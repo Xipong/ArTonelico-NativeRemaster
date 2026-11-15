@@ -83,8 +83,12 @@ class SourceProfile:
 
 
 def load_profile(path=UI_PROFILE_PATH):
-    raw = Path(path).read_bytes()
-    if len(raw) > 128 * 1024:
+    return parse_profile(Path(path).read_bytes())
+
+
+def parse_profile(raw: bytes):
+    """Validate the same data contract for files and archived source profiles."""
+    if not isinstance(raw, bytes) or len(raw) > 128 * 1024:
         raise ValueError('source profile exceeds 128 KiB')
     value = json.loads(raw, object_pairs_hook=_unique_object)
     _keys(value, ('format', 'id', 'serial', 'elf_sha256', 'address_limit', 'evidence', 'hooks', 'menu_evidence'), 'profile')

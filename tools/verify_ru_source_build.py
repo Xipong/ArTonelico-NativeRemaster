@@ -378,6 +378,7 @@ def main():
         modes = stages_for(runtime)
         report['instrumentation_stages'] = list(modes)
         slice_native = {'canonical_native_sources': build.validate_native_sources(runtime),
+                        'resource_manifest': build.resource_manifest_binding(source),
                         'elf_sha256': sha(args.elf)}
         for index, mode in enumerate(modes):
             script = source / ('tools/instrument_' + mode + '_units.py')

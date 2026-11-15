@@ -92,6 +92,7 @@ HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
 SLICE_NATIVE_SOURCES = {
     'native/' + stem + ext: 'runtime/' + ('src/' if ext == '.cpp' else 'include/') + stem + ext
     for stem in ('at1_native_resources', 'at1_native_music') for ext in ('.hpp', '.cpp')}
+SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-passive-v1'}
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
@@ -138,6 +139,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         if digest(path) != result[public]:
             raise ValueError('canonical native/runtime source mismatch: ' + staged)
     if slices:
+        resource_profile(project).validate_manifest(project)
         cmake = (runtime / 'CMakeLists.txt').read_text()
         for name in (*SLICE_NATIVE_SOURCES.values(), *ADX_SOURCES):
             path = runtime / name
@@ -178,6 +180,83 @@ def validate_pointer_sources(runtime: Path, transformed: dict) -> dict:
     return {staged: sources[public] for public, staged in expected.items()}
 
 
+def resource_profile(project: Path | None = None):
+    """Load the reviewed resource generator used by build and export gates."""
+    project = project or Path(__file__).resolve().parents[1]
+    script = project / 'tools/resource_profile.py'
+    spec = importlib.util.spec_from_file_location('_at1_build_resource_profile', script)
+    helper = importlib.util.module_from_spec(spec)
+    search_path = sys.path[:]
+    try:
+        sys.path.insert(0, str(script.parent))
+        spec.loader.exec_module(helper)
+    finally:
+        sys.path[:] = search_path
+    return helper
+
+
+def resource_manifest_binding(project: Path | None = None) -> dict:
+    project = project or Path(__file__).resolve().parents[1]
+    helper = resource_profile(project)
+    profile = helper.load_profile(project / 'config/native-resource-profile.json')
+    return {'format': 'at1-resource-manifest-v1', 'profile': profile,
+            'package': helper.selected_package(project, profile),
+            'sources': helper.validate_manifest(project)}
+
+
+UI_PROFILE_SOURCE = 'config/game-bindings/slps-25604-ui.json'
+UI_PROFILE_VALIDATOR = 'tools/game_source_bindings.py'
+
+
+def ui_profile_validator():
+    # Parse archive/project data with this builder's reviewed validator, never
+    # by executing a Python member supplied inside an archive.
+    name = '_at1_build_ui_bindings'
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name('game_source_bindings.py'))
+    helper = importlib.util.module_from_spec(spec)
+    previous = sys.modules.get(name)
+    sys.modules[name] = helper
+    try:
+        spec.loader.exec_module(helper)
+    finally:
+        if previous is None:
+            sys.modules.pop(name, None)
+        else:
+            sys.modules[name] = previous
+    return helper
+
+
+def ui_source_profile(project: Path | None = None) -> dict:
+    project = project or Path(__file__).resolve().parents[1]
+    for name in (UI_PROFILE_SOURCE, UI_PROFILE_VALIDATOR):
+        path = project / name
+        if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
+            raise ValueError('UI source profile missing/symlink: ' + name)
+    profile = ui_profile_validator().load_profile(project / UI_PROFILE_SOURCE)
+    return {'id': profile.name, 'sha256': profile.profile_sha256,
+            'path': UI_PROFILE_SOURCE, 'validator_sha256': digest(project / UI_PROFILE_VALIDATOR)}
+
+
+def validate_ui_profile_receipt(generated: Path, native: dict, project: Path | None = None) -> dict:
+    """Keep data/validator identity attached to the real UI transform consumer."""
+    hooks = native.get('ui_text_hooks')
+    if hooks is None:
+        return {}
+    project = project or Path(__file__).resolve().parents[1]
+    expected = ui_source_profile(project)
+    path = generated / 'at1-ui-instrumentation.json'
+    if (path.is_symlink() or not path.is_file() or
+            file_binding(path) != {k: v for k, v in hooks.get('receipt', {}).items() if k != 'path'}):
+        raise ValueError('UI source profile generated receipt drift')
+    record = json.loads(path.read_text())
+    if (hooks.get('source_profile') != expected or record.get('source_profile') != expected or
+            record.get('input', {}).get('profile_id') != expected['id'] or
+            record.get('input', {}).get('profile_sha256') != expected['sha256']):
+        raise ValueError('UI source profile/validator binding drift')
+    return {'profile': expected, 'sources': {
+        name: file_binding(project / name) for name in (UI_PROFILE_SOURCE, UI_PROFILE_VALIDATOR)}}
+
+
 def validate_slice_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None) -> dict:
     """Authenticate the selected tree, not a sidecar from an earlier stage.
 
@@ -192,6 +271,8 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
         if any(mode+'_hooks' in native or (generated/name).exists() for mode,name in SLICE_RECEIPTS.items()):
             raise ValueError('native slice producer without canonical sources')
         return {}
+    if native.get('resource_manifest') != resource_manifest_binding(project):
+        raise ValueError('native slice selected resource manifest drift')
     result, previous = {}, None
     for mode, filename in SLICE_RECEIPTS.items():
         hooks = native.get(mode+'_hooks')
@@ -210,12 +291,14 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
         adapters = {'native/'+SLICE_STEMS[mode]+ext: canonical.get('native/'+SLICE_STEMS[mode]+ext)
                     for ext in ('.hpp', '.cpp')}
         if mode=='resource':
-            adapters['tools/build_native_resources.py'] = digest(project/'tools/build_native_resources.py')
+            adapters = resource_profile(project).adapter_sources(project)
         if record.get('adapter_sources') != adapters or None in adapters.values():
             raise ValueError('native slice adapter source drift: '+mode)
         for name, value in adapters.items():
             if digest(project/name) != value:
                 raise ValueError('native slice canonical source drift: '+name)
+            if name in SLICE_NATIVE_SOURCES and canonical.get(name) != value:
+                raise ValueError('native slice canonical receipt drift: '+name)
             if name in SLICE_NATIVE_SOURCES and digest(runtime/SLICE_NATIVE_SOURCES[name]) != value:
                 raise ValueError('native slice staged source drift: '+name)
         inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
@@ -292,11 +375,21 @@ def mapped_windows_command(build: Path, commands: list[list[str]]) -> list[str]:
 
 
 def source_identity(runtime: Path, binding_path: Path | None) -> dict:
+    if binding_path is not None:
+        binding = json.loads(binding_path.read_text())
+        if binding.get('format') == 'at1-source-tree-v1':
+            return source_tree_binding().validate(runtime, binding_path)
     revision = subprocess.check_output(['git', '-C', str(runtime), 'rev-parse', 'HEAD'], text=True).strip()
-    diff = subprocess.check_output(['git', '-C', str(runtime), 'diff', '--binary', 'HEAD'])
-    changed = set(subprocess.check_output(['git', '-C', str(runtime), 'diff', '--name-only', '-z', 'HEAD']).decode().split('\0')) - {''}
-    changed |= set(subprocess.check_output(['git', '-C', str(runtime), 'ls-files', '--others', '--exclude-standard', '-z']).decode().split('\0')) - {''}
+    diff = subprocess.check_output(['git', '-C', str(runtime), 'diff', '--relative', '--binary', 'HEAD', '--', '.'])
+    changed = set(subprocess.check_output(['git', '-C', str(runtime), 'diff', '--relative', '--name-only', '-z', 'HEAD', '--', '.']).decode().split('\0')) - {''}
+    changed |= set(subprocess.check_output(['git', '-C', str(runtime), 'ls-files', '--others', '--exclude-standard', '-z', '--', '.']).decode().split('\0')) - {''}
     if not changed and binding_path is None:
+        prefix = subprocess.check_output(['git', '-C', str(runtime), 'rev-parse', '--show-prefix'], text=True).strip()
+        if prefix:
+            # Vendored sources are already committed in the parent project.
+            # Bind their full scoped inventory, independently of sibling edits.
+            helper = source_tree_binding()
+            return helper.validate(runtime, helper.capture(runtime))
         return {'revision': revision, 'modified_files': {}, 'diff_sha256': hashlib.sha256(diff).hexdigest()}
     if binding_path is None:
         raise ValueError('runtime source is modified; supply its explicit reviewed --source-binding')
@@ -311,6 +404,14 @@ def source_identity(runtime: Path, binding_path: Path | None) -> dict:
         raise ValueError('runtime patch diff drift')
     return {'revision': revision, 'modified_files': binding['files'], 'diff_sha256': binding['diff_sha256'],
             'patches': binding.get('patches', [])}
+
+
+def source_tree_binding():
+    script = Path(__file__).with_name('source_tree_binding.py')
+    spec = importlib.util.spec_from_file_location('_at1_source_tree_binding', script)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
 
 
 # This sole path-only receipt was produced immediately before cache support, with
@@ -805,7 +906,7 @@ def main() -> int:
                'elf_sha256': source_hash, 'elf': str(elf), 'bootstrap_entries': {k: hex(v) for k, v in seeds.items()},
                'generated': str(generated), 'compiler': str(compiler), 'compiler_sha256': digest(compiler),
                'commands': [], 'status': 'started'}
-    if 'host/at1_cursor.hpp' in source.get('modified_files', {}):
+    if 'host/at1_cursor.hpp' in source.get('source_files', source.get('modified_files', {})):
         receipt['cursor_assets'] = {name: file_binding(Path(__file__).resolve().parents[1] / name)
                                     for name in CURSOR_FILES}
     if HD_SAMPLING_SOURCE in canonical_sources:
@@ -835,6 +936,8 @@ def main() -> int:
             transforms.append((mode, script, result_name))
             receipt[mode + '_hooks'] = {'script': {'path': str(script), **file_binding(script)},
                                        'interpreter': {'path': sys.executable, **file_binding(Path(sys.executable))}}
+    if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES):
+        receipt['resource_manifest'] = resource_manifest_binding()
     if args.game_cache_patch is not None:
         receipt['archiver'] = {'path': str(ar), **file_binding(ar)}
     started = time.time()
@@ -920,6 +1023,11 @@ def main() -> int:
                                  ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
                     receipt[mode+'_hooks']['staged_module_sources'] = {
                         sources[name]: value for name, value in expected.items()}
+                    if mode == 'ui_text':
+                        expected_profile = ui_source_profile()
+                        same_binding(transformed.get('source_profile', {}), expected_profile,
+                                     'UI source profile')
+                        receipt[mode+'_hooks']['source_profile'] = expected_profile
             receipt[mode + '_hooks'].update({'raw_generated': str(stage), 'raw_inputs': raw_inputs,
                 'receipt': {'path': str(generated / result_name), **file_binding(result / result_name)}})
             stage = result
@@ -928,6 +1036,9 @@ def main() -> int:
             if 'binding' in receipt[mode + '_hooks']:
                 shutil.copy2(out / (mode + '-hooks-binding.json'), generated / (mode + '-hooks-binding.json'))
         receipt['game_inputs'] = game_inputs(generated, runtime)
+        ui_binding = validate_ui_profile_receipt(generated, receipt)
+        if ui_binding:
+            receipt['ui_source_profile'] = ui_binding
         slices = validate_slice_receipts(generated, runtime, receipt)
         if slices:
             receipt['native_slices'] = slices
@@ -1023,6 +1134,8 @@ def main() -> int:
         if file_binding(translator) != {k: v for k, v in receipt['translator'].items() if k != 'path'}:
             raise RuntimeError('translator changed during native compilation')
         validate_transform_inputs(receipt, runtime)
+        if validate_ui_profile_receipt(generated, receipt) != receipt.get('ui_source_profile', {}):
+            raise RuntimeError('UI source profile changed during native compilation')
         if game_inputs(generated, runtime) != receipt['game_inputs']:
             raise RuntimeError('generated game/header inputs changed during native compilation')
         if validate_slice_receipts(generated, runtime, receipt) != receipt.get('native_slices', {}):

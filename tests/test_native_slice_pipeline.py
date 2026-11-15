@@ -37,6 +37,7 @@ def write_zip(target,payload,manifest):
 
 def native_record(stages):
     native = {'elf_sha256': ep.port.RESOURCE_ELF_SHA, 'generated': str(stages['audio']),
+              'resource_manifest': build.resource_manifest_binding(ROOT),
               'canonical_native_sources': {n:build.digest(ROOT/n) for n in build.SLICE_NATIVE_SOURCES}}
     for mode, prior in (('resource','name_text'),('audio','resource')):
         native[mode+'_hooks'] = {

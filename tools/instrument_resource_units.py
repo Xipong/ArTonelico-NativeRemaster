@@ -14,14 +14,16 @@ from pathlib import Path
 import re
 import shutil
 import build_native_resources as resources
+import resource_profile as profiles
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
-OWNER = 'unit_0000.cpp'
+PROFILE = profiles.load_profile()
+LOADER = PROFILE['loader']
+OWNER = LOADER['owner']
 RECEIPT = 'at1-resource-instrumentation.json'
-LOADER_SHA256 = 'fbdfa54b3f72f57e2576b27ba28683ec292c183f38d96fd588f796d7e9100854'
-ALLOCATOR_SHA256 = 'e591a4f56ebcfc004e55140422ba421ef6ff3987a9340217432777f9cb20b3be'
-WORDS = {0x102298:0x27bdfed0, 0x10243c:0x0040882d,
-         0x1024d8:0xdfb00110, 0x100388:0x27bdfff0}
+LOADER_SHA256 = LOADER['loader_sha256']
+ALLOCATOR_SHA256 = LOADER['allocator_sha256']
+WORDS = dict(LOADER['instruction_words'])
 
 
 def block(text, lo, hi):
@@ -32,27 +34,34 @@ def block(text, lo, hi):
 
 
 def validate(files, elf):
+    if profiles.load_profile()!=PROFILE:
+        raise ValueError('resource profile changed; reload instrumenter')
+    profiles.validate_manifest(Path(__file__).resolve().parents[1])
     data = resources.bound_elf(elf)
-    import struct
+    image = profiles.validate_elf(data, PROFILE)
     for pc, word in WORDS.items():
-        if struct.unpack_from('<I',data,pc-0xff000)[0]!=word:
+        if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
     if RECEIPT in files or any(b'at1_native_resources' in b for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     text = files[OWNER].decode('utf-8')
-    if sha(block(text,0x102298,0x1024f0).encode())!=LOADER_SHA256 or sha(block(text,0x100388,0x1003a4).encode())!=ALLOCATOR_SHA256:
+    if (sha(block(text,LOADER['loader_start'],LOADER['loader_end']).encode())!=LOADER_SHA256 or
+            sha(block(text,LOADER['allocator_start'],LOADER['allocator_end']).encode())!=ALLOCATOR_SHA256):
         raise ValueError('pinned original loader/allocator body drift')
-    for pc, entry in ((0x102298,299),(0x100388,69),(0x10243c,319)):
+    for pc, entry in ((LOADER['loader_start'],LOADER['loader_entry']),
+                      (LOADER['allocator_start'],LOADER['allocator_entry']),
+                      (LOADER['continuation'],LOADER['continuation_entry'])):
         # Actual entry numbers are part of the generated call/depth contract.
         if text.count(f'case {entry}u: goto L_{pc:08X};')!=1:
             raise ValueError('resource direct-entry mapping drift')
-    for pc in (0x102298,0x10243c,0x1024d8):
+    for pc in (LOADER['loader_start'],LOADER['continuation'],LOADER['epilogue']):
         label=f'L_{pc:08X}:\n'
         if sum(b.count(label.encode()) for n,b in files.items() if n.endswith('.cpp'))!=1:
             raise ValueError('duplicate resource label across units')
     return dict(format='at1-resource-aot-input-v1',elf_sha256=resources.ELF_SHA256,
         files={n:sha(b) for n,b in files.items()},loader_sha256=LOADER_SHA256,
-        allocator_sha256=ALLOCATOR_SHA256)
+        allocator_sha256=ALLOCATOR_SHA256,
+        resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
 def instrument(folder, output, elf, binding=None):
@@ -60,27 +69,51 @@ def instrument(folder, output, elf, binding=None):
     if output.exists() or output.is_relative_to(folder) or folder.is_relative_to(output):
         raise ValueError('fresh non-overlapping OWNED output required')
     files = read_inputs(folder)
+    project=Path(__file__).resolve().parents[1]
+    adapter_sources = profiles.adapter_sources(project)
     actual = validate(files,elf)
     if binding is not None and binding!=actual:
         raise ValueError('resource source snapshot drift')
     text=files[OWNER].decode('utf-8')
-    original=block(text,0x102298,0x1024f0)
+    original=block(text,LOADER['loader_start'],LOADER['loader_end'])
+    start=f"L_{LOADER['loader_start']:08X}:\n"
+    continuation=f"L_{LOADER['continuation']:08X}:\n"
+    epilogue=f"L_{LOADER['epilogue']:08X}"
+    allocator_unit=Path(OWNER).stem
     # Retain exact original callee-save frame stores/register moves.
-    prologue=original.split('L_00102298:\n',1)[1].split('    c.r[4].d[0] = c.r[29].d[0] + 0ull;\n',1)[0]
-    begin='    {\n        const auto native_size = ps2::at1_native_resources::session().prepare(c);\n        if (native_size) {\n@PROLOGUE@            set32(c.r[4], 16u);\n            set32(c.r[5], native_size);\n            c.budget -= 14;\n            { c.r[31].sd[0] = static_cast<std::int32_t>(0x0010243Cu); if (depth < kMaxDepth) unit_0000(c, 69u, depth + 1u); else { c.pc = 0x00100388u; return; } if (c.pc != 0x0010243Cu) [[unlikely]] return; }\n            goto L_0010243C;\n        }\n    }\n'.replace('@PROLOGUE@',prologue)
-    text=text.replace('L_00102298:\n','L_00102298:\n'+begin,1)
-    text=text.replace('L_0010243C:\n','L_0010243C:\n    if (ps2::at1_native_resources::session().finish(c)) { goto L_001024D8; }\n',1)
+    prologue=original.split(start,1)[1].split('    c.r[4].d[0] = c.r[29].d[0] + 0ull;\n',1)[0]
+    # The full original bodies remain pinned; only profile-owned call targets
+    # are emitted here. The allocator ABI and restored guest frame are unchanged.
+    begin = (
+        '    {\n'
+        '        const auto native_size = ps2::at1_native_resources::session().prepare(c);\n'
+        '        if (native_size) {\n' + prologue +
+        '            set32(c.r[4], 16u);\n'
+        '            set32(c.r[5], native_size);\n'
+        '            c.budget -= 14;\n'
+        f"            {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{LOADER['continuation']:08X}u); "
+        f"if (depth < kMaxDepth) {allocator_unit}(c, {LOADER['allocator_entry']}u, depth + 1u); "
+        f"else {{ c.pc = 0x{LOADER['allocator_start']:08X}u; return; }} "
+        f"if (c.pc != 0x{LOADER['continuation']:08X}u) [[unlikely]] return; }}\n"
+        f"            goto L_{LOADER['continuation']:08X};\n"
+        '        }\n'
+        '    }\n'
+    )
+    text=text.replace(start,start+begin,1)
+    text=text.replace(continuation,continuation+'    if (ps2::at1_native_resources::session().finish(c)) { goto '+epilogue+'; }\n',1)
     transformed=dict(files)
     transformed[OWNER]=('#include "at1_native_resources.hpp"\n'+text).encode()
-    project=Path(__file__).resolve().parents[1]
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
-        adapter_sources={n:sha((project/n).read_bytes()) for n in ('native/at1_native_resources.hpp','native/at1_native_resources.cpp','tools/build_native_resources.py')},
+        adapter_sources=adapter_sources,
         files={n:sha(b) for n,b in transformed.items()},
-        hooks={'00102298':'handled pre-prologue or unchanged original fallthrough',
-               '0010243C':'actual guest allocator completion -> original epilogue 001024D8'},
-        allocator={'pc':'00100388','unit':'unit_0000','entry':69,'continuation':'0010243C'},
-        scope='nine logical font TIM2; no raw .lzr interception; not whole-engine native')
+        hooks={f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
+               f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}"},
+        allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
+                   'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
+        scope='manifest-bound logical TIM2; original guest allocator, GS and raw .lzr fallthrough retained')
+    if profiles.adapter_sources(project)!=adapter_sources:
+        raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):
         raise ValueError('resource AOT input changed while binding')
     output.parent.mkdir(parents=True,exist_ok=True)

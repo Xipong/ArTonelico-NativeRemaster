@@ -48,10 +48,12 @@ RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.
 NAME_NATIVE_FILES = ('at1_name_text.hpp', 'at1_name_text.cpp')
 BATTLE_NATIVE_FILES = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 GAME_DATA_NATIVE_FILES = ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')
-SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp')
+SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_resource_manifest.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp')
 SLICE_TOOLS = ('tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
-               'tools/instrument_text_units.py', 'tools/artonelico_resources.py')
+               'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
+               'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
+               'config/native-resource-profile.json')
 ADX_SOURCES = ('runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp')
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 RESOURCE_ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
@@ -156,6 +158,8 @@ def git(root: Path, *args: str) -> bytes:
 
 def source_identity(root: Path, binding_path: Path, project: Path) -> dict:
     cfg = load_json(binding_path)
+    if cfg.get('format') == 'at1-source-tree-v1':
+        return build_helper().source_tree_binding().validate(root, binding_path)
     revision = cfg.get('base_revision', '')
     if not re.fullmatch('[0-9a-f]{40}', revision) or git(root, 'rev-parse', 'HEAD').decode().strip() != revision:
         fail('source binding revision drift: ' + str(root))
@@ -166,9 +170,9 @@ def source_identity(root: Path, binding_path: Path, project: Path) -> dict:
         path = contained(root, name)
         if not isinstance(expected, str) or not SHA.fullmatch(expected) or digest(path) != expected:
             fail('source binding content drift: ' + name)
-    changed = set(git(root, 'diff', '--name-only', '-z', 'HEAD').decode().split('\0')) - {''}
-    changed |= set(git(root, 'ls-files', '--others', '--exclude-standard', '-z').decode().split('\0')) - {''}
-    diff = hashlib.sha256(git(root, 'diff', '--binary', 'HEAD')).hexdigest()
+    changed = set(git(root, 'diff', '--relative', '--name-only', '-z', 'HEAD', '--', '.').decode().split('\0')) - {''}
+    changed |= set(git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', '.').decode().split('\0')) - {''}
+    diff = hashlib.sha256(git(root, 'diff', '--relative', '--binary', 'HEAD', '--', '.')).hexdigest()
     if changed != set(files) or cfg.get('diff_sha256') != diff:
         fail('source binding path/diff drift: ' + str(root))
     patches = cfg.get('patches', [])
@@ -181,6 +185,47 @@ def source_identity(root: Path, binding_path: Path, project: Path) -> dict:
         if digest(path) != item.get('sha256'):
             fail('source patch drift: ' + item['path'])
     return {'revision': revision, 'modified_files': files, 'diff_sha256': diff, 'patches': patches}
+
+
+def build_helper():
+    spec = importlib.util.spec_from_file_location('_at1_export_builder', Path(__file__).with_name('build_windows.py'))
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+def verified_source_files(identity: dict) -> dict:
+    """Committed native files and reviewed patches have equal provenance."""
+    if 'source_files' not in identity:
+        if identity.get('binding_format') == 'at1-source-tree-v1':
+            fail('complete source-tree inventory missing')
+        return identity['modified_files']
+    files = identity['source_files']
+    if (set(identity) != {'revision', 'root_prefix', 'modified_files', 'source_files',
+                          'diff_sha256', 'binding_format', 'manifest_sha256'}
+            or identity.get('binding_format') != 'at1-source-tree-v1' or not isinstance(files, dict)
+            or not isinstance(identity.get('modified_files'), dict)
+            or not isinstance(identity.get('revision'), str)
+            or not re.fullmatch(r'[0-9a-f]{40}(?:[0-9a-f]{24})?', identity['revision'])
+            or not isinstance(identity.get('root_prefix'), str)
+            or any(not isinstance(identity.get(key), str) or not SHA.fullmatch(identity[key])
+                   for key in ('diff_sha256', 'manifest_sha256'))
+            or not files or any(not isinstance(h, str) or not SHA.fullmatch(h) for h in files.values())):
+        fail('invalid complete source-tree inventory')
+    if identity['root_prefix']:
+        safe_name(identity['root_prefix'])
+    for name in files:
+        safe_name(name)
+    if not set(identity.get('modified_files', {})) <= set(files) or any(
+            files.get(name) != value for name, value in identity.get('modified_files', {}).items()):
+        fail('complete source-tree/modified-file disagreement')
+    snapshot = {'format': identity['binding_format'], 'base_revision': identity['revision'],
+                'root_prefix': identity['root_prefix'], 'files': files,
+                'diff_sha256': identity['diff_sha256']}
+    encoded = json.dumps(snapshot, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    if hashlib.sha256(encoded).hexdigest() != identity['manifest_sha256']:
+        fail('complete source-tree identity manifest mismatch')
+    return files
 
 
 def pe_imports(path: Path) -> dict:
@@ -395,19 +440,19 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
     # Names are a separate optional pair, not an enlargement of the legacy RU
     # group. Either mirror, a binding or an enabled producer makes it mandatory.
     name_runtime = name_hooks or any(
-        runtime_native_path(n) in runtime['modified_files']
+        runtime_native_path(n) in verified_source_files(runtime)
         or any((root / path).exists() or (root / path).is_symlink() for root, path in (
             (args.project, 'native/' + n), (args.runtime_source, runtime_native_path(n))))
         for n in NAME_NATIVE_FILES)
-    battle_runtime = any(runtime_native_path(n) in runtime['modified_files']
+    battle_runtime = any(runtime_native_path(n) in verified_source_files(runtime)
                          or (args.runtime_source / runtime_native_path(n)).exists()
                          or (args.runtime_source / runtime_native_path(n)).is_symlink()
                          for n in BATTLE_NATIVE_FILES)
-    game_data_runtime = any(runtime_native_path(n) in runtime['modified_files']
+    game_data_runtime = any(runtime_native_path(n) in verified_source_files(runtime)
                             or (args.runtime_source / runtime_native_path(n)).exists()
                             or (args.runtime_source / runtime_native_path(n)).is_symlink()
                             for n in GAME_DATA_NATIVE_FILES)
-    slices = any(runtime_native_path(n) in runtime['modified_files']
+    slices = any(runtime_native_path(n) in verified_source_files(runtime)
                  or (args.runtime_source/runtime_native_path(n)).exists()
                  or (args.runtime_source/runtime_native_path(n)).is_symlink() for n in SLICE_NATIVE_FILES)
     names = (*TEXT_NATIVE_FILES, *(RU_NATIVE_FILES if ru_runtime else ()),
@@ -422,14 +467,15 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
         canonical = digest(contained(args.project, public))
         if canonical != digest(contained(args.runtime_source, staged)):
             fail('canonical native/runtime source mismatch: ' + name)
-        if (ru_runtime or name in (*NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES, *GAME_DATA_NATIVE_FILES, *SLICE_NATIVE_FILES)) and runtime['modified_files'].get(staged) != canonical:
+        if (ru_runtime or name in (*NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES, *GAME_DATA_NATIVE_FILES, *SLICE_NATIVE_FILES)) and verified_source_files(runtime).get(staged) != canonical:
             fail('canonical native source missing from runtime binding: ' + staged)
         result[public] = canonical
     if slices:
+        build_helper().resource_profile(args.project).validate_manifest(args.project)
         cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
         for name in (*ADX_SOURCES, *(runtime_native_path(n) for n in SLICE_NATIVE_FILES)):
             path = contained(args.runtime_source, name)
-            if digest(path)!=runtime['modified_files'].get(name) or (name.endswith('.cpp') and name not in cmake):
+            if digest(path)!=verified_source_files(runtime).get(name) or (name.endswith('.cpp') and name not in cmake):
                 fail('native slice runtime binding/CMake consumer missing: '+name)
         for name in SLICE_TOOLS:
             contained(args.project, name)
@@ -437,10 +483,10 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
         if 'runtime/src/at1_game_data_pak.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
             fail('native game-data source absent from runtime CMake consumer')
         for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp'):
-            if digest(contained(args.runtime_source, name)) != runtime['modified_files'].get(name):
+            if digest(contained(args.runtime_source, name)) != verified_source_files(runtime).get(name):
                 fail('native game-data consumer absent from runtime binding: ' + name)
         contained(args.project, 'tools/build_game_data.py')
-    bound_files = runtime['modified_files']
+    bound_files = verified_source_files(runtime)
     hd = any(name in bound_files or (args.runtime_source / name).exists()
              or (args.runtime_source / name).is_symlink()
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
@@ -481,7 +527,7 @@ def validate_name_hooks(args, native: dict, runtime: dict, canonical: dict) -> d
         expected = staged[path]
         if (not isinstance(expected, str) or not SHA.fullmatch(expected)
                 or expected != digest(contained(args.runtime_source, path))
-                or expected != canonical.get('native/' + name) or expected != runtime['modified_files'].get(path)):
+                or expected != canonical.get('native/' + name) or expected != verified_source_files(runtime).get(path)):
             fail('name_text_hooks canonical/runtime source binding mismatch: ' + path)
     # Staging a module does not establish that its AOT hook was enabled. Only
     # explicit producer metadata produces this normalized (path-free) evidence.
@@ -493,15 +539,19 @@ def non_source_member(name: str) -> bool:
             or re.fullmatch(r'(?:unit_[0-9a-fA-F]{4}|table)\.cpp', Path(name).name) is not None)
 
 
+def included_upstream_source(name: str, gs=False) -> bool:
+    # Use the same source-only boundary for creation and archive readback.
+    return ((not gs or name.startswith(GS_ROOT) or name in {'LICENSE', 'THIRD_PARTY.md'})
+            and '/shadercache/' not in name)
+
+
 def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str, gs=False):
     names = set(git(root, 'ls-tree', '-r', '--name-only', '-z', 'HEAD').decode().split('\0')) - {''}
-    names |= set(identity['modified_files'])
+    names |= set(verified_source_files(identity))
     for name in sorted(names):
         safe_name(name)
-        if gs and not (name.startswith(GS_ROOT) or name in {'LICENSE', 'THIRD_PARTY.md'}):
+        if not included_upstream_source(name, gs):
             continue
-        if '/shadercache/' in name:
-            continue  # pre-generated caches from another game are not source dependencies
         if non_source_member(name):
             fail('non-source upstream member: ' + name)
         payload.file(root, name, prefix + '/' + name)
@@ -521,6 +571,10 @@ def add_project_sources(payload: Payload, project: Path):
         if not path.is_file() or name in payload.files:
             continue
         if len(parts) == 1:
+            # These archive-specific documents are generated below. A source
+            # checkout may itself have come from an earlier SOURCE export.
+            if path.name.casefold() in {'source-build.md', 'notices.md'}:
+                continue
             selected = path.suffix == '.md' or path.name in {'LICENSE', 'NOTICES'}
         else:
             selected = parts[0] in roots and path.suffix.lower() in SOURCE_SUFFIXES
@@ -772,11 +826,19 @@ def prepare(args):
         fail('runtime/GS API header mismatch')
     provenance = {'runtime_source': runtime, 'gs_source': gs, 'producer_receipts': {},
                   'canonical_native_sources': canonical_sources}
+    if not args.player and (args.project/'tools/instrument_ui_text_units.py').exists():
+        builder = build_helper()
+        provenance['ui_source_profile'] = {
+            'profile': builder.ui_source_profile(args.project),
+            'sources': {name: binding(contained(args.project,name)) for name in
+                        (builder.UI_PROFILE_SOURCE,builder.UI_PROFILE_VALIDATOR)}}
     if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
-        provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in SLICE_TOOLS}
+        provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
+        selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
+        provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*SLICE_TOOLS, *selected)}
     if any((args.project / name).exists() or (args.project / name).is_symlink() for name in FRONTEND_FILES):
         provenance['frontend_sources'] = {name: binding(contained(args.project, name)) for name in FRONTEND_FILES}
-    cursor_files = CURSOR_FILES if 'host/at1_cursor.hpp' in runtime['modified_files'] else ()
+    cursor_files = CURSOR_FILES if 'host/at1_cursor.hpp' in verified_source_files(runtime) else ()
     if cursor_files:
         provenance['cursor_assets'] = {name: binding(contained(args.project, name)) for name in cursor_files}
         if not args.player:
@@ -829,6 +891,8 @@ def prepare(args):
             slices = builder.validate_slice_receipts(Path(native.get('generated', '')), args.runtime_source, native, args.project)
             if not slices or slices!=native.get('native_slices'):
                 fail('native slices producer/generated binding mismatch')
+            if native.get('resource_manifest') != provenance['resource_manifest']:
+                fail('native resource manifest producer binding mismatch')
             if any(native.get('canonical_native_sources', {}).get('native/'+n)!=canonical_sources['native/'+n] for n in SLICE_NATIVE_FILES):
                 fail('native slices canonical producer mismatch')
             provenance['native_slices'] = slices
@@ -859,6 +923,12 @@ def prepare(args):
         for mode in ('text', 'ui_text', 'widescreen', 'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer'):
             if mode + '_hooks' in native:
                 validate_project_binding(args.project, native[mode + '_hooks']['script'], 'tools/instrument_' + mode + '_units.py')
+        if 'ui_text_hooks' in native:
+            ui_profile = build_helper().validate_ui_profile_receipt(Path(native.get('generated', '')), native, args.project)
+            if ui_profile != native.get('ui_source_profile'):
+                fail('UI source profile producer binding mismatch')
+            provenance['ui_source_profile'] = ui_profile
+            payload.file(Path(native['generated']), 'at1-ui-instrumentation.json', 'diagnostics/build/at1-ui-instrumentation.json')
         sources = launcher.get('source_files', {})
         if not isinstance(sources, dict) or not {'native/port_launcher.cpp', 'tools/build_launcher.py'} <= set(sources):
             fail('launcher source inventory incomplete')
@@ -887,13 +957,15 @@ def prepare(args):
         provenance['accepted_elf_sha256'] = native['elf_sha256']
         add_texture_localization(payload,provenance,args,native,canonical_sources)
         if native_resources is not None:
-            if native['elf_sha256']!=RESOURCE_ELF_SHA or 'native_slices' not in provenance:
-                fail('native font slice requires verified retail/native slice producer')
+            selected = provenance.get('resource_manifest', {}).get('package', {})
+            if native['elf_sha256']!=selected.get('elf_sha256') or 'native_slices' not in provenance:
+                fail('native resource package requires verified manifest/native slice producer')
             blob = contained(native_resources, 'fonts.at1res')
-            check_binding(blob, RESOURCE_BLOB, 'native nine-font blob')
+            blob_binding = {'size': selected['blob_bytes'], 'sha256': selected['blob_sha256']}
+            check_binding(blob, blob_binding, 'selected native resource blob')
             payload.file(native_resources, 'fonts.at1res', 'game-data/fonts.at1res')
-            provenance['native_resources'] = {'format': 'at1-native-font-resources-v1', 'elf_sha256': RESOURCE_ELF_SHA,
-                'blob': RESOURCE_BLOB, 'producer': binding(contained(args.project, 'tools/build_native_resources.py'))}
+            provenance['native_resources'] = {'format': 'at1-native-resources-v1', 'elf_sha256': selected['elf_sha256'],
+                'blob': blob_binding, 'producer': binding(contained(args.project, 'tools/build_native_resources.py'))}
         if game_data is not None:
             expected_data = {'native/' + n: canonical_sources.get('native/' + n) for n in GAME_DATA_NATIVE_FILES}
             if (None in expected_data.values() or any(
@@ -961,17 +1033,34 @@ def verify_archive(path: Path) -> dict:
             fail('invalid package manifest')
         if set(manifest['files']) | {'package-manifest.json'} != names:
             fail('archive membership mismatch')
+        # Complete vendored identities bind ordinary sources too, not only
+        # the native modules with feature-specific gates below. Rewriting a
+        # ZIP's member hashes must not detach it from the reviewed inventory.
+        for scope in ('runtime', 'gs'):
+            identity = manifest['provenance'][scope + '_source']
+            sources = verified_source_files(identity)
+            if manifest['kind'] != 'source' or identity.get('binding_format') != 'at1-source-tree-v1':
+                continue
+            prefix = 'upstream/' + scope + '/'
+            expected = {prefix + name: value for name, value in sources.items()
+                        if included_upstream_source(name, gs=scope == 'gs')}
+            if {name for name in names if name.startswith(prefix)} != set(expected):
+                fail('archive complete ' + scope + ' source inventory mismatch')
+            if any(manifest['files'][name].get('sha256') != value for name, value in expected.items()):
+                fail('archive complete ' + scope + ' source binding mismatch')
         game_record = manifest['provenance'].get('game_data')
         data_names = {n for n in names if n.startswith('game-data/')}
         resource = manifest['provenance'].get('native_resources')
         resource_name = 'game-data/fonts.at1res'
         if resource is not None or resource_name in names:
+            selected = manifest['provenance'].get('resource_manifest', {}).get('package', {})
+            selected_blob = {'size': selected.get('blob_bytes'), 'sha256': selected.get('blob_sha256')}
             if (manifest['kind']!='player' or not isinstance(resource,dict)
                     or set(resource)!={'format','elf_sha256','blob','producer'}
-                    or resource.get('format')!='at1-native-font-resources-v1'
-                    or resource.get('elf_sha256')!=RESOURCE_ELF_SHA
-                    or manifest['provenance'].get('accepted_elf_sha256')!=RESOURCE_ELF_SHA
-                    or resource.get('blob')!=RESOURCE_BLOB or manifest['files'].get(resource_name)!=RESOURCE_BLOB
+                    or resource.get('format')!='at1-native-resources-v1'
+                    or resource.get('elf_sha256')!=selected.get('elf_sha256')
+                    or manifest['provenance'].get('accepted_elf_sha256')!=selected.get('elf_sha256')
+                    or resource.get('blob')!=selected_blob or manifest['files'].get(resource_name)!=selected_blob
                     or resource.get('producer')!=manifest['provenance'].get('native_slice_tools',{}).get('tools/build_native_resources.py')
                     or 'native_slices' not in manifest['provenance']):
                 fail('native resource archive binding/inventory mismatch')
@@ -1038,7 +1127,7 @@ def verify_archive(path: Path) -> dict:
                         fail('frontend SOURCE content binding mismatch: ' + name)
                 elif manifest['provenance'].get('project_build_inputs', {}).get('launcher_sources', {}).get(name) != record['sha256']:
                     fail('frontend PLAYER producer binding mismatch: ' + name)
-        bound_runtime = manifest['provenance']['runtime_source']['modified_files']
+        bound_runtime = verified_source_files(manifest['provenance']['runtime_source'])
         canonical_settings = manifest['provenance'].get('canonical_native_sources', {}).get('native/at1_player_settings.hpp')
         settings_ref = (manifest['kind'] == 'source' and 'native/port_launcher.cpp' in names
                         and b'at1_player_settings.hpp' in archive.read('native/port_launcher.cpp'))
@@ -1085,7 +1174,7 @@ def verify_archive(path: Path) -> dict:
                     with archive.open(name) as stream:
                         if stream.read(len(magic)) != magic:
                             fail('RU package magic mismatch: ' + name)
-            bound = manifest['provenance']['runtime_source']['modified_files']
+            bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             for hook, label, group in (('name_text_hooks', 'name', NAME_NATIVE_FILES),
                                        ('battle_pointer_hooks', 'battle pointer', BATTLE_NATIVE_FILES),
@@ -1102,7 +1191,7 @@ def verify_archive(path: Path) -> dict:
                          'upstream/gs/' + GS_ROOT + 'pcsx2-gs/CMakeLists.txt'}
             if any(non_source_member(n) or (n.startswith('localization/') and Path(n).suffix != '.md') for n in names):
                 fail('non-source archive member')
-            bound = manifest['provenance']['runtime_source']['modified_files']
+            bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             ru_runtime = any(runtime_native_path(n) in bound
                              or 'upstream/runtime/' + runtime_native_path(n) in names for n in RU_NATIVE_FILES)
@@ -1137,18 +1226,85 @@ def verify_archive(path: Path) -> dict:
                         fail('archive canonical native source binding mismatch: ' + member)
         provenance = manifest['provenance']
         canonical = provenance.get('canonical_native_sources', {})
-        bound = provenance['runtime_source']['modified_files']
+        ui_profile = provenance.get('ui_source_profile')
+        ui_required = ('tools/instrument_ui_text_units.py' in names
+                       or 'diagnostics/build/at1-ui-instrumentation.json' in names
+                       or 'name_text_hooks' in provenance
+                       or (provenance['runtime_source'].get('binding_format') == 'at1-source-tree-v1'
+                           and any('native/' + n in canonical for n in ('at1_ui_text.hpp', 'at1_ui_text.cpp'))))
+        if ui_profile is not None or ui_required:
+            builder = build_helper()
+            expected_paths = {builder.UI_PROFILE_SOURCE,builder.UI_PROFILE_VALIDATOR}
+            if (not isinstance(ui_profile,dict) or set(ui_profile)!={'profile','sources'} or
+                    not isinstance(ui_profile['sources'],dict) or set(ui_profile['sources'])!=expected_paths):
+                fail('UI source profile archive inventory mismatch')
+            profile = ui_profile['profile']
+            for name, value in ui_profile['sources'].items():
+                if (not isinstance(value,dict) or set(value)!={'size','sha256'} or
+                        type(value['size']) is not int or value['size']<=0 or
+                        not isinstance(value['sha256'],str) or not SHA.fullmatch(value['sha256'])):
+                    fail('UI source profile archive source binding malformed: '+name)
+            if (not isinstance(profile,dict) or set(profile)!={'id','sha256','path','validator_sha256'} or
+                    profile['path']!=builder.UI_PROFILE_SOURCE or
+                    ui_profile['sources'][builder.UI_PROFILE_SOURCE].get('sha256')!=profile['sha256'] or
+                    ui_profile['sources'][builder.UI_PROFILE_VALIDATOR].get('sha256')!=profile['validator_sha256']):
+                fail('UI source profile archive binding mismatch')
+            if manifest['kind']=='source':
+                required.update((*expected_paths,'tools/instrument_ui_text_units.py'))
+                for name, value in ui_profile['sources'].items():
+                    if name in names and manifest['files'][name]!=value:
+                        fail('UI source profile SOURCE binding mismatch: '+name)
+                if profile['path'] in names:
+                    if archive.getinfo(profile['path']).file_size > 128 * 1024:
+                        fail('UI source profile archive size bound')
+                    parsed = builder.ui_profile_validator().parse_profile(archive.read(profile['path']))
+                    if parsed.name != profile['id'] or parsed.profile_sha256 != profile['sha256']:
+                        fail('UI source profile SOURCE identity mismatch')
+            else:
+                member = 'diagnostics/build/at1-ui-instrumentation.json'
+                required.add(member)
+                if member in names:
+                    record = json.loads(archive.read(member))
+                    if (record.get('source_profile')!=profile or
+                            record.get('input',{}).get('profile_sha256')!=profile['sha256'] or
+                            record.get('input',{}).get('profile_id')!=profile['id']):
+                        fail('UI source profile archive transform mismatch')
+        bound = verified_source_files(provenance['runtime_source'])
         slices = ('native_slices' in provenance or 'native_slice_tools' in provenance or resource is not None or any(
             'native/'+n in canonical or 'native/'+n in names or runtime_native_path(n) in bound
             or 'upstream/runtime/'+runtime_native_path(n) in names for n in SLICE_NATIVE_FILES))
         if slices:
             tools = provenance.get('native_slice_tools')
-            if not isinstance(tools,dict) or set(tools)!=set(SLICE_TOOLS):
+            resource_manifest = provenance.get('resource_manifest')
+            if (not isinstance(resource_manifest,dict) or
+                    set(resource_manifest)!={'format','profile','package','sources'} or
+                    resource_manifest['format']!='at1-resource-manifest-v1'):
+                fail('native resource manifest inventory missing')
+            resource_helper = build_helper().resource_profile()
+            header = resource_helper.manifest_header(resource_manifest['package'], resource_manifest['profile']).encode()
+            pins = resource_manifest['sources']
+            selected_path = 'config/native-resource-package.json'
+            selected = (selected_path,) if isinstance(pins,dict) and selected_path in pins else ()
+            pin_names = {'native/at1_resource_manifest.hpp','tools/resource_profile.py',
+                         'config/native-resource-profile.json',*selected}
+            if (not isinstance(pins,dict) or set(pins)!=pin_names or
+                    any(not isinstance(h,str) or not SHA.fullmatch(h) for h in pins.values()) or
+                    hashlib.sha256(header).hexdigest()!=pins['native/at1_resource_manifest.hpp'] or
+                    canonical.get('native/at1_resource_manifest.hpp')!=pins['native/at1_resource_manifest.hpp']):
+                fail('native resource generated manifest binding mismatch')
+            if not selected and resource_manifest['package']!=resource_manifest['profile']['default_package']:
+                fail('native resource package has no reviewed selection receipt')
+            if (selected and resource_manifest['package'].get('resource_profile_sha256')!=pins['config/native-resource-profile.json']):
+                fail('native resource selected profile binding mismatch')
+            if not isinstance(tools,dict) or set(tools)!=set((*SLICE_TOOLS,*selected)):
                 fail('native slice tool inventory missing')
             for name, b in tools.items():
                 if (not isinstance(b,dict) or set(b)!={'size','sha256'} or type(b['size']) is not int
                         or b['size']<=0 or not isinstance(b['sha256'],str) or not SHA.fullmatch(b['sha256'])):
                     fail('native slice tool binding missing: '+name)
+            for name in ('tools/resource_profile.py','config/native-resource-profile.json',*selected):
+                if tools[name]['sha256']!=pins[name]:
+                    fail('native resource profile/tool inventory mismatch: '+name)
             for name in SLICE_NATIVE_FILES:
                 public, staged = 'native/'+name, runtime_native_path(name)
                 value = canonical.get(public)
@@ -1162,11 +1318,15 @@ def verify_archive(path: Path) -> dict:
             if any(not isinstance(bound.get(n),str) or not SHA.fullmatch(bound[n]) for n in ADX_SOURCES):
                 fail('native ADX decoder source inventory missing')
             if manifest['kind']=='source':
-                required.update((*SLICE_TOOLS, *('upstream/runtime/'+n for n in ADX_SOURCES),
+                required.update((*SLICE_TOOLS, *selected, *('upstream/runtime/'+n for n in ADX_SOURCES),
                                  'upstream/runtime/host/main.cpp','upstream/runtime/runtime/src/system.cpp'))
                 for name,b in tools.items():
                     if name in names and manifest['files'][name]!=b:
                         fail('native slice SOURCE tool binding mismatch: '+name)
+                if 'config/native-resource-profile.json' in names and json.loads(archive.read('config/native-resource-profile.json'))!=resource_manifest['profile']:
+                    fail('native resource SOURCE profile content mismatch')
+                if selected and selected_path in names and json.loads(archive.read(selected_path))!=resource_manifest['package']:
+                    fail('native resource SOURCE package selection mismatch')
                 for name in ADX_SOURCES:
                     member = 'upstream/runtime/'+name
                     if member in names and manifest['files'][member]['sha256']!=bound[name]:
@@ -1189,7 +1349,9 @@ def verify_archive(path: Path) -> dict:
                     hook = record.get(mode)
                     stem = 'at1_native_resources' if mode=='resource' else 'at1_native_music'
                     adapters = {'native/'+stem+ext: canonical['native/'+stem+ext] for ext in ('.hpp','.cpp')}
-                    if mode=='resource': adapters['tools/build_native_resources.py']=tools['tools/build_native_resources.py']['sha256']
+                    if mode=='resource':
+                        adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
+                                         for name in (*resource_helper.BUILD_INPUTS,*selected)})
                     if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
                             or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
                             or hook.get('adapter_sources')!=adapters or manifest['files'].get(member)!=hook.get('receipt')):
@@ -1261,7 +1423,7 @@ def verify_archive(path: Path) -> dict:
                 staged_path = runtime_native_path(name)
                 expected = staged[staged_path]
                 if (not isinstance(expected, str) or not SHA.fullmatch(expected)
-                        or expected != manifest['provenance']['runtime_source']['modified_files'].get(staged_path)
+                        or expected != verified_source_files(manifest['provenance']['runtime_source']).get(staged_path)
                         or expected != manifest['provenance'].get('canonical_native_sources', {}).get('native/' + name)):
                     fail('archive name_text_hooks canonical/runtime source binding mismatch: ' + staged_path)
         if not required <= names:

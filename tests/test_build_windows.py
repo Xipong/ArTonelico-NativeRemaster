@@ -502,6 +502,10 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     owners = ('at1_ui_text','at1_input_prompts') if mode == 'ui_text' else ('at1_name_text',)
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
+                    if mode == 'ui_text':
+                        result['source_profile'] = module.ui_source_profile(ROOT)
+                        result['input'] = {'profile_id': result['source_profile']['id'],
+                                           'profile_sha256': result['source_profile']['sha256']}
                 (target / result_name).write_text(json.dumps(result))
         elif command[0].endswith('/cmd.exe'):
             shell = command[-1]

@@ -976,6 +976,32 @@ class ExportTests(unittest.TestCase):
             for mode in ('ui_text', 'name_text'):
                 script = put(self.project, 'tools/instrument_' + mode + '_units.py', '# invented ' + mode + ' transform\n')
                 self.native_receipt[mode + '_hooks'] = {'script': {'path': '/historical/' + script.name, **port.binding(script)}}
+            # Complete synthetic UI producer evidence for this exporter seam.
+            # The owned unit below is invented; this does not claim AOT/game
+            # correctness. Real profile/instruction tests live separately.
+            builder = port.build_helper()
+            for name in (builder.UI_PROFILE_SOURCE, builder.UI_PROFILE_VALIDATOR):
+                put(self.project, name, (PROJECT / name).read_bytes())
+            profile = builder.ui_source_profile(self.project)
+            generated = self.root / 'invented UI generated'
+            unit = put(generated, 'unit_0000.cpp', '// invented exporter UI fixture\n')
+            files = {unit.name: port.digest(unit)}
+            source_hooks = json.loads((self.project / builder.UI_PROFILE_SOURCE).read_text())['hooks']
+            by_group = lambda group: [f"{int(hook['address'], 16):08X}" for hook in source_hooks if hook['group'] == group]
+            record = {'format': 'at1-ui-unit-output-v1', 'input': {
+                'format': 'at1-ui-unit-input-v2', 'elf_sha256': self.native_receipt['elf_sha256'],
+                'profile_id': profile['id'], 'profile_sha256': profile['sha256'], 'files': files},
+                'instrumenter_sha256': port.digest(self.project / 'tools/instrument_ui_text_units.py'),
+                'source_profile': profile,
+                'module_sources': {'native/' + name: port.digest(self.project / ('native/' + name)) for name in
+                                   ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp')},
+                'hooks': {pc: unit.name for pc in by_group('ui')},
+                'prompt_hooks': {pc: unit.name for pc in by_group('prompt')},
+                'delegated_metrics': by_group('metric'), 'delegated_copies': by_group('copy'), 'files': files}
+            receipt = json_put(generated, 'at1-ui-instrumentation.json', record)
+            self.native_receipt['generated'] = str(generated)
+            self.native_receipt['ui_text_hooks'].update(source_profile=profile, receipt=port.binding(receipt))
+            self.native_receipt['ui_source_profile'] = builder.validate_ui_profile_receipt(generated, self.native_receipt, self.project)
             # Match the real producer: runtime path -> SHA256 STRING, not a
             # size/hash file binding (the script above has that other shape).
             self.native_receipt['name_text_hooks']['staged_module_sources'] = {
