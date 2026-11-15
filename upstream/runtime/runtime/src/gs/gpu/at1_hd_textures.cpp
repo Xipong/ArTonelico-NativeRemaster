@@ -133,20 +133,33 @@ std::uint32_t decode_texel(const Image &im, std::uint32_t x, std::uint32_t y) {
     return rgb|(alpha<<24); // raw pack alpha, NOT 255->128 normalization
 }
 
-void Consumer::configure(const std::string &root, const std::string &locale_root) {
-    enabled_=false; ++generation_; paths_.clear(); cache_.clear(); memo_.clear(); stats_={};
-    memory_.clear(); valid_.clear(); known_words_.fill(0); known_bits_.fill(0); palettes_.clear();
-    sources_.clear(); page_revisions_={};
-    if (root.empty() && locale_root.empty()) return;
-    // Build transactionally: a bad second root cannot leave an enabled half-config.
-    std::unordered_map<std::string,std::filesystem::path> combined;
-    auto index=[&](const std::string &value, bool locale) {
+const char *override_layer_name(OverrideLayer layer) {
+    switch (layer) {
+    case OverrideLayer::user_hd: return "user-hd";
+    case OverrideLayer::native_fix: return "native-fix";
+    case OverrideLayer::localization: return "localization";
+    default: return "unresolved";
+    }
+}
+const OverrideSource *OverrideResolver::resolve(const std::string &key) const {
+    const auto it=paths_.find(key);
+    return it==paths_.end() ? nullptr : &it->second;
+}
+void OverrideResolver::configure(const std::string &root, const std::string &locale_root,
+                                 const std::string &native_fixes_root) {
+    paths_.clear(); counts_={};
+    // Publish the complete index only. A bad higher-priority root must never
+    // leave a lower-priority language/artwork active after configure fails.
+    std::unordered_map<std::string,OverrideSource> combined;
+    Counts counts;
+    auto index=[&](const std::string &value, OverrideLayer layer) {
         if (value.empty()) return std::size_t(0);
         auto p=std::filesystem::path(std::u8string(value.begin(),value.end()));
         require(p.is_absolute() && std::filesystem::is_directory(p) && !std::filesystem::is_symlink(p),
-                locale ? "PS2_AT1_TEXTURE_LOCALE_ROOT must be an absolute existing non-symlink DDS directory" :
-                         "PS2_NATIVE_TEXTURES must be an absolute existing non-symlink directory");
-        if (!locale && std::filesystem::is_directory(p/"replacements")) p/="replacements";
+                layer==OverrideLayer::localization ? "PS2_AT1_TEXTURE_LOCALE_ROOT must be an absolute existing non-symlink DDS directory" :
+                layer==OverrideLayer::native_fix ? "PS2_AT1_TEXTURE_FIXES_ROOT must be an absolute existing non-symlink DDS directory" :
+                                                   "PS2_NATIVE_TEXTURES must be an absolute existing non-symlink directory");
+        if (layer==OverrideLayer::user_hd && std::filesystem::is_directory(p/"replacements")) p/="replacements";
         require(!std::filesystem::is_symlink(p),"replacement root must not be a symlink");
         std::unordered_map<std::string,std::filesystem::path> lane;
         std::size_t files=0;
@@ -158,14 +171,29 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
             // Non-DDS provenance files are not replacements. No wildcard/TBP/name aliases.
             if (!key.empty()) require(lane.emplace(key,e.path()).second,"duplicate normalized replacement key within root");
         }
-        require(!lane.empty(),locale ? "PS2_AT1_TEXTURE_LOCALE_ROOT contains no supported DDS names" :
-                                     "PS2_NATIVE_TEXTURES contains no supported DDS names");
-        for (const auto &[key,path]:lane) combined.insert_or_assign(key,path);
+        require(!lane.empty(),layer==OverrideLayer::localization ? "PS2_AT1_TEXTURE_LOCALE_ROOT contains no supported DDS names" :
+                             layer==OverrideLayer::native_fix ? "PS2_AT1_TEXTURE_FIXES_ROOT contains no supported DDS names" :
+                                                                "PS2_NATIVE_TEXTURES contains no supported DDS names");
+        for (const auto &[key,path]:lane) combined.insert_or_assign(key,OverrideSource{path,layer});
         return lane.size();
     };
-    const auto hd_count=index(root,false), locale_count=index(locale_root,true);
-    paths_=std::move(combined); enabled_=true; reset();
-    std::fprintf(stderr,"[native-hd] indexed=%zu hd=%zu locale=%zu budget=%zu bytes (no preload)\n",paths_.size(),hd_count,locale_count,budget_);
+    // Resolve by explicit policy, independent of directory traversal order.
+    counts.user_hd=index(root,OverrideLayer::user_hd);
+    counts.native_fix=index(native_fixes_root,OverrideLayer::native_fix);
+    counts.localization=index(locale_root,OverrideLayer::localization);
+    paths_=std::move(combined); counts_=counts;
+}
+void Consumer::configure(const std::string &root, const std::string &locale_root,
+                         const std::string &native_fixes_root) {
+    enabled_=false; ++generation_; overrides_={}; cache_.clear(); memo_.clear(); stats_={};
+    memory_.clear(); valid_.clear(); known_words_.fill(0); known_bits_.fill(0); palettes_.clear();
+    sources_.clear(); page_revisions_={};
+    overrides_.configure(root,locale_root,native_fixes_root);
+    if (!overrides_.indexed()) return;
+    enabled_=true; reset();
+    const auto &n=overrides_.counts();
+    std::fprintf(stderr,"[native-hd] indexed=%zu hd=%zu locale=%zu fixes=%zu budget=%zu bytes (no preload)\n",
+                 overrides_.indexed(),n.user_hd,n.localization,n.native_fix,budget_);
 }
 void Consumer::reset() {
     if (!enabled_) return;
@@ -376,6 +404,7 @@ std::string Consumer::hash(const Request &r) {
     return artonelico::hd::ReplacementKey::from_compatible_hashes(texture_hash,XXH3_64bits_digest(&palette),r.tex0,r.texa,region.width,region.height).lookup_name();
 }
 std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *computed_key) {
+    if (computed_key) computed_key->clear();
     if (!enabled_) return {};
     ++stats_.lookup;
     const std::string desc=std::to_string(r.tex0)+":"+std::to_string(r.texa)+":"+std::to_string(r.clamp)+":"+std::to_string(r.slot)+":"+std::to_string(r.mipmapped);
@@ -384,41 +413,69 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
     if (m.revision!=revision_) { m.key=hash(r); m.revision=revision_; }
     if (computed_key) *computed_key=m.key;
     if (m.key.empty()) { ++stats_.reject; return {}; }
-    auto file=paths_.find(m.key); if (file==paths_.end()) return {};
+    const auto *file=overrides_.resolve(m.key); if (!file) return {};
     ++stats_.hit;
     auto it=cache_.find(m.key);
+    if (it!=cache_.end() && it->second.waiting_for_bytes) {
+        if (!can_fit(it->second.waiting_for_bytes)) {
+            ++stats_.cache_pressure; ++stats_.reject;
+            return {}; // no repeated disk read/decode while the same pins block admission
+        }
+        cache_.erase(it); it=cache_.end();
+    }
     if (it==cache_.end()) {
         Cached c;
         try {
-            const auto size=std::filesystem::file_size(file->second);
+            const auto size=std::filesystem::file_size(file->path);
             require(size<=128u<<20,"DDS file exceeds bounded intake");
-            std::ifstream f(file->second,std::ios::binary); require(bool(f),"cannot open DDS");
+            std::ifstream f(file->path,std::ios::binary); require(bool(f),"cannot open DDS");
             std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
             require(bool(f.read(reinterpret_cast<char *>(bytes.data()),std::streamsize(bytes.size()))),"cannot read DDS");
-            auto im=std::make_shared<Image>(parse_dds(bytes)); im->key=m.key; const auto n=im->blocks.size()*4;
-            require(n<=budget_,"DDS exceeds cache budget");
-            while (stats_.cachebytes+n>budget_) {
-                auto victim=cache_.end();
-                for (auto v=cache_.begin();v!=cache_.end();++v)
-                    if (v->second.image && v->second.image.use_count()==1 && (victim==cache_.end() || v->second.used<victim->second.used)) victim=v;
-                require(victim!=cache_.end(),"HD cache pinned");
-                stats_.cachebytes-=victim->second.image->blocks.size()*4; cache_.erase(victim); ++stats_.evict;
+            auto im=std::make_shared<Image>(parse_dds(bytes)); im->key=m.key; im->source=*file;
+            const auto n=im->blocks.size()*4;
+            if (n>budget_) {
+                ++stats_.over_budget; ++stats_.reject;
+                if (stats_.over_budget<=8) std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",m.key.c_str(),n,budget_);
+            } else if (!can_fit(n)) {
+                c.waiting_for_bytes=n; ++stats_.cache_pressure; ++stats_.reject;
+            } else {
+                while (stats_.cachebytes>budget_-n) {
+                    auto victim=cache_.end();
+                    for (auto v=cache_.begin();v!=cache_.end();++v)
+                        if (v->second.image && v->second.image.use_count()==1 && (victim==cache_.end() || v->second.used<victim->second.used)) victim=v;
+                    require(victim!=cache_.end(),"HD cache ownership changed during admission");
+                    stats_.cachebytes-=victim->second.image->blocks.size()*4; cache_.erase(victim); ++stats_.evict;
+                }
+                stats_.cachebytes+=n; c.image=std::move(im); ++stats_.load;
+                if (stats_.load<=16) std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u BC%u layer=%s\n",m.key.c_str(),c.image->width,c.image->height,c.image->format,override_layer_name(c.image->source.layer));
             }
-            stats_.cachebytes+=n; c.image=std::move(im); ++stats_.load;
-            if (stats_.load<=16) std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u BC%u\n",m.key.c_str(),c.image->width,c.image->height,c.image->format);
+        } catch (const std::bad_alloc &) {
+            // Resource pressure is not evidence that these bytes are corrupt.
+            ++stats_.cache_pressure; ++stats_.reject; return {};
         } catch (const std::exception &e) {
-            c.failed=true; ++stats_.bad_dds; ++stats_.reject;
-            if (stats_.bad_dds<=8) std::fprintf(stderr,"[native-hd] reject key=%s: %s\n",m.key.c_str(),e.what());
+            ++stats_.bad_dds; ++stats_.reject;
+            if (stats_.bad_dds<=8) std::fprintf(stderr,"[native-hd] reject key=%s layer=%s: %s\n",m.key.c_str(),override_layer_name(file->layer),e.what());
         }
         it=cache_.emplace(m.key,std::move(c)).first;
     }
     it->second.used=++clock_; return it->second.image;
 }
+bool Consumer::can_fit(std::size_t bytes) const {
+    if (bytes>budget_) return false;
+    if (stats_.cachebytes<=budget_-bytes) return true;
+    auto pinned=stats_.cachebytes;
+    for (const auto &[key,c]:cache_) {
+        (void)key;
+        if (c.image && c.image.use_count()==1) pinned-=c.image->blocks.size()*4;
+    }
+    return pinned<=budget_-bytes;
+}
 void Consumer::report() const {
     if (!enabled_) return;
     const auto &s=stats_;
-    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu\n",
+    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu\n",
         (unsigned long long)s.lookup,(unsigned long long)s.hit,(unsigned long long)s.load,(unsigned long long)s.draw,(unsigned long long)s.reject,s.cachebytes,
-        (unsigned long long)s.incoherent,(unsigned long long)s.unsupported,(unsigned long long)s.bad_dds,(unsigned long long)s.evict);
+        (unsigned long long)s.incoherent,(unsigned long long)s.unsupported,(unsigned long long)s.bad_dds,(unsigned long long)s.evict,
+        (unsigned long long)s.cache_pressure,(unsigned long long)s.over_budget);
 }
 } // namespace at1::hd

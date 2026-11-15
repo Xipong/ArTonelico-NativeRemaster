@@ -1,0 +1,232 @@
+// Production resolver, DDS parser and Consumer ownership tests. Synthetic 4x4
+// uploads use a linear locator; this is not evidence for GS/GPU/game rendering.
+#include "at1_hd_textures.hpp"
+#include <cstdio>
+#include <fstream>
+#include <stdexcept>
+
+namespace {
+using namespace at1::hd;
+using Bytes=std::vector<std::uint8_t>;
+using Path=std::filesystem::path;
+unsigned checks=0;
+void check(bool ok,const char *message) { ++checks; if (!ok) throw std::runtime_error(message); }
+void put(Bytes &b,std::size_t at,std::uint32_t value) {
+    for (unsigned i=0;i<4;++i) b[at+i]=std::uint8_t(value>>(i*8));
+}
+Bytes dds(std::uint32_t marker,unsigned side=4) {
+    Bytes b(128+std::size_t((side+3)/4)*((side+3)/4)*16);
+    put(b,0,0x20534444); put(b,4,124); put(b,8,0x81007);
+    put(b,12,side); put(b,16,side); put(b,20,unsigned(b.size()-128));
+    put(b,76,32); put(b,80,4); put(b,84,0x35545844); put(b,108,0x1000);
+    for (std::size_t p=128;p<b.size();p+=16) { put(b,p,marker); put(b,p+8,0x07e0f800); }
+    return b;
+}
+void save(const Path &p,const Bytes &bytes) {
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream f(p,std::ios::binary);
+    f.write(reinterpret_cast<const char *>(bytes.data()),std::streamsize(bytes.size()));
+    check(bool(f),"could not write isolated texture fixture");
+}
+Location locate(std::uint32_t psm,std::uint32_t bp,std::uint32_t,
+                std::uint32_t x,std::uint32_t y) {
+    if (psm==0x13) {
+        const auto byte=y*16+x;
+        return {bp*64+byte/4,(byte%4)*8,255u};
+    }
+    check(psm==0,"fixture supports CT32 and T8 only");
+    return {bp*64+y*16+x,0,~0u};
+}
+struct Source {
+    Bytes bytes=Bytes(64);
+    Request request{256u|(1ull<<14)|(2ull<<26)|(2ull<<30),0,0,0,false};
+    explicit Source(unsigned seed) { for (unsigned i=0;i<bytes.size();++i) bytes[i]=std::uint8_t(i+seed); }
+    void feed(Consumer &c) const {
+        const std::uint32_t rec[11]={256,1,0,0,0,4,0,16,0,0,32};
+        c.upload(rec,bytes);
+    }
+    std::string key(Consumer &c) const {
+        feed(c); std::string key; c.lookup(request,&key);
+        check(!key.empty(),"coherent fixture did not produce content key");
+        return key;
+    }
+};
+struct Fixture {
+    Path hd,ru,fix;
+    Source a{17},b{89},c{134};
+    std::string ka,kb,kc;
+    explicit Fixture(const Path &root):hd(root/"hd"),ru(root/"ru"),fix(root/"fixes") {
+        save(hd/"1-00000000.dds",dds(0));
+        Consumer reader(locate);reader.configure(hd.string());
+        ka=a.key(reader);kb=b.key(reader);kc=c.key(reader);
+        check(ka!=kb && kb!=kc && ka!=kc,"source fixture content keys collided");
+        std::filesystem::remove(hd/"1-00000000.dds");
+        save(hd/(ka+".dds"),dds(0x11));save(hd/(kb+".dds"),dds(0x12));save(hd/(kc+".dds"),dds(0x13));
+        save(fix/(ka+".dds"),dds(0x21));save(fix/(kb+".dds"),dds(0x22));
+        save(ru/(ka+".dds"),dds(0x31));
+    }
+};
+void verify(Consumer &c,const Source &s,std::uint32_t value,OverrideLayer layer) {
+    s.feed(c);const auto im=c.lookup(s.request);
+    check(im && im->blocks[0]==value && im->source.layer==layer,"wrong override layer/payload");
+    const auto *source=c.override_source(im->key);
+    check(source && source->layer==layer && source->path==im->source.path,"resolved source lost at lookup");
+}
+void precedence(const Path &root) {
+    Fixture f(root);Consumer c(locate);
+    for (unsigned bits=0;bits<8;++bits) {
+        const auto hd=(bits&1)?f.hd.string():"",fix=(bits&2)?f.fix.string():"",ru=(bits&4)?f.ru.string():"";
+        c.configure(hd,ru,fix);
+        check(c.stats().load==0 && c.stats().bad_dds==0,"index preloaded DDS data");
+        if (bits) verify(c,f.a,(bits&4)?0x31:(bits&2)?0x21:0x11,
+                         (bits&4)?OverrideLayer::localization:(bits&2)?OverrideLayer::native_fix:OverrideLayer::user_hd);
+        else {
+            f.a.feed(c);std::string stale="previous-key";
+            check(!c.lookup(f.a.request,&stale) && !c.enabled() && stale.empty(),"disabled lookup retained replacement/key");
+        }
+    }
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    check(c.indexed()==3,"overlapping keys were counted multiple times");
+    verify(c,f.b,0x22,OverrideLayer::native_fix);
+    verify(c,f.c,0x13,OverrideLayer::user_hd);
+    Source unknown(255);unknown.feed(c);
+    std::string key;check(!c.lookup(unknown.request,&key) && !c.override_source(key),"unmapped source received guessed override");
+    // The familiar PCSX2 pack parent remains an accepted user-HD root.
+    const auto pack=root/"pack";save(pack/"replacements"/(f.ka+".dds"),dds(0x41));
+    c.configure(pack.string());verify(c,f.a,0x41,OverrideLayer::user_hd);
+}
+void corrupt(const Path &root) {
+    Fixture f(root);Consumer c(locate);
+    save(f.ru/(f.ka+".dds"),Bytes{1,2,3});
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    check(c.stats().bad_dds==0,"malformed unused replacement was eagerly parsed");
+    f.a.feed(c);check(!c.lookup(f.a.request) && c.stats().bad_dds==1,"corrupt locale fell through to untranslated art");
+    check(!c.lookup(f.a.request) && c.stats().bad_dds==1,"corrupt DDS was reread without reconfigure");
+    save(f.ru/(f.ka+".dds"),dds(0x32));
+    check(!c.lookup(f.a.request),"file mutation bypassed configured negative-cache lifetime");
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());verify(c,f.a,0x32,OverrideLayer::localization);
+    save(f.fix/(f.ka+".dds"),Bytes{});
+    c.configure(f.hd.string(),"",f.fix.string());f.a.feed(c);
+    check(!c.lookup(f.a.request) && c.stats().bad_dds==1,"corrupt native correction silently used lower layer");
+    c.configure(f.hd.string());verify(c,f.a,0x11,OverrideLayer::user_hd);
+}
+void pressure(const Path &root) {
+    Fixture f(root);Consumer c(locate,16);
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());
+    f.c.feed(c);auto pinned=c.lookup(f.c.request);
+    check(pinned && c.stats().cachebytes==16,"first compressed image not retained");
+    f.a.feed(c);check(!c.lookup(f.a.request),"pinned cache exceeded budget");
+    check(c.stats().bad_dds==0 && c.stats().cache_pressure==1 && c.stats().load==1 && c.stats().evict==0,
+          "temporary pressure was counted as corrupt data or evicted pinned image");
+    // While blocked, metadata alone must reject without reopening/decoding.
+    std::filesystem::remove(f.ru/(f.ka+".dds"));
+    check(!c.lookup(f.a.request) && c.stats().bad_dds==0 && c.stats().cache_pressure==2,
+          "same pin pressure retried file I/O or invalidated the selected layer");
+    save(f.ru/(f.ka+".dds"),dds(0x31));pinned.reset();
+    auto recovered=c.lookup(f.a.request);
+    check(recovered && recovered->blocks[0]==0x31 && recovered->source.layer==OverrideLayer::localization,
+          "valid localized texture stayed blacklisted after pins released");
+    check(c.stats().cachebytes==16 && c.stats().evict==1 && c.stats().load==2 && c.stats().bad_dds==0,
+          "pressure recovery broke LRU accounting");
+    recovered.reset();verify(c,f.c,0x13,OverrideLayer::user_hd);
+    check(c.stats().evict==2 && c.stats().load==3,"evicted image did not reload on demand");
+    // Impossible admission must not evict anything before detecting live pins.
+    Consumer d(locate,32);d.configure(f.hd.string());
+    f.a.feed(d);auto held=d.lookup(f.a.request);f.b.feed(d);check(bool(d.lookup(f.b.request)),"second cache slot did not load");
+    save(f.hd/(f.kc+".dds"),dds(0x13,8)); // 64 bytes exceeds this fixed budget
+    f.c.feed(d);check(!d.lookup(f.c.request),"over-budget DDS admitted");
+    check(d.stats().over_budget==1 && d.stats().bad_dds==0 && d.stats().evict==0 && d.stats().cachebytes==32,
+          "over-budget DDS counted as corrupt or disturbed resident images");
+    check(!d.lookup(f.c.request) && d.stats().over_budget==1,"fixed over-budget failure was repeatedly parsed");
+
+    // Some images are reclaimable, but reclaiming them cannot admit this image
+    // while one owner stays pinned. Do not evict them before checking feasibility.
+    Consumer e(locate,64);e.configure(f.hd.string());
+    f.a.feed(e);auto held_a=e.lookup(f.a.request);
+    f.b.feed(e);check(bool(e.lookup(f.b.request)),"reclaimable cache slot did not load");
+    f.c.feed(e);check(!e.lookup(f.c.request),"partly pinned cache exceeded budget");
+    check(e.stats().cache_pressure==1 && e.stats().bad_dds==0 &&
+          e.stats().evict==0 && e.stats().cachebytes==32,
+          "impossible admission evicted a usable image before observing pins");
+    held_a.reset();
+    check(bool(e.lookup(f.c.request)) && e.stats().evict==2 && e.stats().cachebytes==64,
+          "release did not reclaim exactly the old payloads and admit waiting image");
+}
+void palette(const Path &root) {
+    const auto hd=root/"hd",ru=root/"ru",fix=root/"fixes";
+    save(hd/"1-00000000.dds",dds(0));
+    Consumer c(locate);c.configure(hd.string());
+    // Linear fixture layout, with complete T8 blocks and a 256-entry CT32
+    // palette. Production upload, CLUT lifetime and key logic remain under test.
+    Bytes indices(256),colors(1024);
+    for (unsigned i=0;i<indices.size();++i) indices[i]=std::uint8_t(i);
+    const std::uint32_t source[11]={256,1,0x13,0,0,16,0,256,0,0,8};
+    const std::uint32_t pal_upload[11]={512,1,0,0,0,16,0,256,0,0,32};
+    const std::uint32_t pal_load[10]={0,1,512,0,0,0,1,0,0,0};
+    const Request request{256u|(1ull<<14)|(0x13ull<<20)|(4ull<<26)|(4ull<<30),0,0,1,false};
+    const auto set_palette=[&](unsigned seed) {
+        for (unsigned i=0;i<256;++i) put(colors,i*4,0x80000000u|((i+seed)&0xffffffu));
+        c.upload(pal_upload,colors);c.palette_load(pal_load);
+    };
+    c.upload(source,indices);set_palette(17);
+    std::string ka,kb;c.lookup(request,&ka);
+    set_palette(81);c.lookup(request,&kb);
+    check(!ka.empty() && !kb.empty() && ka!=kb,"historical CLUT was missing from content identity");
+    std::filesystem::remove(hd/"1-00000000.dds");
+    save(hd/(ka+".dds"),dds(0x11,16));save(hd/(kb+".dds"),dds(0x12,16));
+    save(fix/(ka+".dds"),dds(0x21,16));save(ru/(kb+".dds"),dds(0x31,16));
+    c.configure(hd.string(),ru.string(),fix.string());c.upload(source,indices);
+    set_palette(17);auto first=c.lookup(request);
+    check(first && first->key==ka && first->source.layer==OverrideLayer::native_fix,
+          "T8 source selected override with wrong palette identity");
+    set_palette(81);auto second=c.lookup(request);
+    check(second && second->key==kb && second->source.layer==OverrideLayer::localization,
+          "palette change reused stale replacement or lost locale precedence");
+    c.invalidate(std::uint64_t(512)*64*4,(std::uint64_t(512)*64+256)*4);
+    check(c.lookup(request)==second,"VRAM overwrite invalidated already loaded historical CLUT");
+    c.palette_load(pal_load);
+    std::string unknown="stale-key";
+    check(!c.lookup(request,&unknown) && unknown.empty(),"unknown palette bytes admitted stale HD artwork");
+    check(first->key==ka && first->blocks[0]==0x21,"later CLUT choice mutated retained image");
+}
+void validation(const Path &root) {
+    Fixture f(root);Consumer c(locate);
+    auto fail=[&](const std::string &hd,const std::string &ru,const std::string &fix){
+        c.configure(f.hd.string());bool rejected=false;
+        try { c.configure(hd,ru,fix); } catch (const std::exception &) { rejected=true; }
+        check(rejected && !c.enabled() && !c.indexed(),"invalid configure left partial resolver active");
+    };
+    fail(f.hd.string(),"","relative/fixes");
+    fail(f.hd.string(),(root/"missing").string(),f.fix.string());
+    const auto empty=root/"empty";std::filesystem::create_directories(empty);
+    fail(f.hd.string(),"",empty.string());
+    save(f.fix/"duplicate"/(f.ka+".DDS"),dds(0x22));
+    fail(f.hd.string(),f.ru.string(),f.fix.string());
+    std::filesystem::remove_all(f.fix/"duplicate");
+    std::error_code ec;std::filesystem::create_directory_symlink(f.fix,root/"linked",ec);
+    if (!ec) fail(f.hd.string(),"",(root/"linked").string());
+    save(f.fix/"asset-provenance.json",Bytes{'{','}'});
+    c.configure(f.hd.string(),f.ru.string(),f.fix.string());check(c.indexed()==3,"provenance JSON became a texture key");
+    // Same exact key changes selection only through configure, keeping old image owners valid.
+    f.a.feed(c);auto old=c.lookup(f.a.request);const auto generation=c.generation();
+    c.configure(f.hd.string());check(c.generation()!=generation,"layer switch failed to advance renderer generation");
+    check(old && old->blocks[0]==0x31 && old->source.layer==OverrideLayer::localization,"reconfigure mutated retained image");
+    check(!c.lookup(f.a.request),"reconfigure retained source/VRAM validity");
+    verify(c,f.a,0x11,OverrideLayer::user_hd);
+    check(old->blocks[0]==0x31,"new layer aliased retained image data");
+}
+}
+int main(int argc,char **argv) {
+    try {
+        check(argc==3,"test case and isolated fixture root required");
+        const std::string mode=argv[1];const Path root=argv[2];
+        if (mode=="precedence") precedence(root);
+        else if (mode=="corrupt") corrupt(root);
+        else if (mode=="pressure") pressure(root);
+        else if (mode=="palette") palette(root);
+        else if (mode=="validation") validation(root);
+        else throw std::runtime_error("unknown test case");
+        std::printf("TEXTURE_OVERRIDES PASS case=%s checks=%u real_gpu=NOT_RUN real_assets=NOT_RUN\n",mode.c_str(),checks);
+        return 0;
+    } catch (const std::exception &e) { std::fprintf(stderr,"TEXTURE_OVERRIDES FAIL: %s\n",e.what());return 1; }
+}

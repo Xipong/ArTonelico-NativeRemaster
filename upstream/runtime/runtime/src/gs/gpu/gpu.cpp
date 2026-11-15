@@ -3802,7 +3802,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     std::vector<std::uint32_t> tables;
     swizzle_tables(tables);
     g_swizzle = tables;
-    try { g_hd.configure(os::env("PS2_NATIVE_TEXTURES"), os::env("PS2_AT1_TEXTURE_LOCALE_ROOT")); }
+    try { g_hd.configure(os::env("PS2_NATIVE_TEXTURES"), os::env("PS2_AT1_TEXTURE_LOCALE_ROOT"), os::env("PS2_AT1_TEXTURE_FIXES_ROOT")); }
     catch (const std::exception &e) { std::fprintf(stderr, "[native-hd] config error: %s\n", e.what()); std::exit(EXIT_FAILURE); }
     if (!os::env("PS2_EXACT_SELFTEST").empty()) exact_selftest();
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);

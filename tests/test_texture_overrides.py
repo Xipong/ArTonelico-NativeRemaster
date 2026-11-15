@@ -1,0 +1,69 @@
+"""SOURCE-only real Consumer/resolver tests, without original assets or a GPU.
+
+Run: python -m unittest discover -s tests -p test_texture_overrides.py -v
+Set AT1_HD_SANITIZE=1 for AddressSanitizer + UndefinedBehaviorSanitizer.
+"""
+from pathlib import Path
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class TextureOverrides(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        compiler = shlex.split(os.environ.get('CXX', 'g++'))
+        if not compiler or not shutil.which(compiler[0]):
+            raise unittest.SkipTest('C++20 compiler unavailable')
+        cls.temp = tempfile.TemporaryDirectory(prefix='at1-texture-overrides-')
+        cls.addClassCleanup(cls.temp.cleanup)
+        cls.root = Path(cls.temp.name)
+        (cls.root/'replacement_stream.hpp').write_bytes((ROOT/'native/at1_hd_replacement_stream.hpp').read_bytes())
+        cls.binary = cls.root/'texture-overrides'
+        flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror']
+        if os.environ.get('AT1_HD_SANITIZE') == '1':
+            flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+        command = [*compiler, *flags,
+                   *['-I'+str(p) for p in (cls.root, ROOT/'native', ROOT/'src')],
+                   str(ROOT/'tests/native_texture_overrides_test.cpp'),
+                   str(ROOT/'native/at1_hd_textures.cpp'), '-o', str(cls.binary)]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+        if result.returncode:
+            raise RuntimeError(result.stdout + result.stderr)
+
+    def run_case(self, mode):
+        result = subprocess.run([str(self.binary), mode, str(self.root/mode)],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('TEXTURE_OVERRIDES PASS case='+mode, result.stdout)
+        print(result.stdout.strip())
+
+    def test_all_source_layer_combinations_and_lazy_lookup(self):
+        self.run_case('precedence')
+
+    def test_corrupt_high_priority_replacement_never_falls_through(self):
+        self.run_case('corrupt')
+
+    def test_pinned_cache_recovers_without_reconfigure(self):
+        self.run_case('pressure')
+
+    def test_palette_identity_and_historical_clut_keep_layer_selection_exact(self):
+        self.run_case('palette')
+
+    def test_invalid_roots_reconfigure_lifetime_and_generation(self):
+        self.run_case('validation')
+
+    def test_runtime_mirrors_and_fixes_root_consumer(self):
+        gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
+        for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp'):
+            self.assertEqual((ROOT/'native'/name).read_bytes(), (gpu/name).read_bytes(), name)
+        self.assertIn('os::env("PS2_AT1_TEXTURE_FIXES_ROOT")', (gpu/'gpu.cpp').read_text())
+
+
+if __name__ == '__main__':
+    unittest.main()

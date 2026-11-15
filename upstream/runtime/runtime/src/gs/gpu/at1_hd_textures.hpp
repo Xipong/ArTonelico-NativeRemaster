@@ -19,14 +19,40 @@ struct Request {
     std::uint32_t slot = 0;
     bool mipmapped = false;
 };
+// This describes the selected replacement, not the original game's AssetId.
+// A PCSX2-compatible content key alone cannot certify a source asset identity.
+enum class OverrideLayer : std::uint8_t { none, user_hd, native_fix, localization };
+const char *override_layer_name(OverrideLayer);
+struct OverrideSource {
+    std::filesystem::path path;
+    OverrideLayer layer = OverrideLayer::none;
+};
+class OverrideResolver {
+public:
+    struct Counts { std::size_t user_hd = 0, native_fix = 0, localization = 0; };
+    // Exact-key precedence: localization > native correction > user HD.
+    // An absent key returns to the original compatibility renderer. A selected
+    // corrupt file must NOT fall through to a lower-priority language/artwork.
+    // Indexes names only; DDS data remains demand-loaded by Consumer.
+    void configure(const std::string &user_hd, const std::string &localization = {},
+                   const std::string &native_fixes = {});
+    const OverrideSource *resolve(const std::string &key) const;
+    std::size_t indexed() const { return paths_.size(); }
+    const Counts &counts() const { return counts_; }
+private:
+    std::unordered_map<std::string,OverrideSource> paths_;
+    Counts counts_;
+};
 struct Image {
     std::string key;
     std::uint32_t width = 0, height = 0, format = 0; // 1=BC1, 2=BC2, 3=BC3, unorm (not sRGB)
     std::vector<std::uint32_t> blocks; // exact compressed base level, little endian
+    OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
 };
 struct Stats {
     std::uint64_t lookup = 0, hit = 0, load = 0, draw = 0, reject = 0,
-                  incoherent = 0, unsupported = 0, bad_dds = 0, evict = 0;
+                  incoherent = 0, unsupported = 0, bad_dds = 0, evict = 0,
+                  cache_pressure = 0, over_budget = 0;
     std::size_t cachebytes = 0;
 };
 std::string normalize_name(const std::string &name); // empty for unsupported/malformed base names
@@ -38,11 +64,12 @@ public:
     static constexpr std::uint32_t memory_words = 1u << 20, slots = 2048;
     static constexpr std::size_t default_budget = 64u << 20;
     explicit Consumer(Locate locate, std::size_t budget = default_budget):locate_(std::move(locate)),budget_(budget) {}
-    // Independent roots: locale exact-key wins; a missing locale key may use HD.
+    // Independent roots: locale > native corrections > user HD, by exact key.
     // A corrupt locale hit falls back to native, never a differently worded HD label.
-    // Both empty disables. Explicit invalid roots are errors, never silent no-pack.
+    // All empty disables. Explicit invalid roots are errors, never silent no-pack.
     // Locale root is the DDS directory, NOT its parent/manifest (validated at export).
-    void configure(const std::string &absolute_utf8_root, const std::string &locale_utf8_root = {});
+    void configure(const std::string &absolute_utf8_root, const std::string &locale_utf8_root = {},
+                   const std::string &native_fixes_utf8_root = {});
     bool enabled() const { return enabled_; }
     std::uint64_t generation() const { return generation_; }
     void reset(); // unknown VRAM/CLUT after state load; uploads re-establish validity
@@ -56,11 +83,20 @@ public:
     void count_draw(std::uint64_t n) { stats_.draw += n; }
     void refuse() { ++stats_.reject; }
     const Stats &stats() const { return stats_; }
-    std::size_t indexed() const { return paths_.size(); }
+    std::size_t indexed() const { return overrides_.indexed(); }
+    // Valid until configure. This identifies an override, never a guessed game asset.
+    const OverrideSource *override_source(const std::string &key) const { return overrides_.resolve(key); }
     void report() const;
 private:
     struct Palette { std::array<std::uint32_t,512> value{}, valid{}; };
-    struct Cached { std::shared_ptr<Image> image; std::uint64_t used = 0; bool failed = false; };
+    struct Cached {
+        std::shared_ptr<Image> image;
+        std::uint64_t used = 0;
+        // Zero + no image is a persistent intake refusal; nonzero is transient
+        // pin pressure, retried when ownership permits admission, without I/O
+        // while pressure persists. Neither state certifies GPU residency.
+        std::size_t waiting_for_bytes = 0;
+    };
     struct Memo { std::string key; std::uint64_t revision = 0; };
     struct SourcePage { std::uint32_t page; std::uint64_t revision; };
     struct SourceMemo { std::uint64_t digest = 0; std::vector<SourcePage> pages; };
@@ -81,7 +117,7 @@ private:
     // the max of a source's planes detects any change without scanning words.
     std::array<std::array<std::uint64_t,3>, memory_words/page_words> page_revisions_{};
     std::vector<Palette> palettes_;
-    std::unordered_map<std::string,std::filesystem::path> paths_;
+    OverrideResolver overrides_;
     std::unordered_map<std::string,Cached> cache_;
     std::unordered_map<std::string,Memo> memo_;
     // At most 2048 source descriptors, each with at most 512 physical pages.
@@ -92,5 +128,6 @@ private:
     std::uint64_t source_revision(std::uint32_t page, std::uint32_t mask) const;
     std::uint32_t read(Location l, bool &ok) const;
     std::string hash(const Request &);
+    bool can_fit(std::size_t bytes) const;
 };
 } // namespace at1::hd
