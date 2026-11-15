@@ -1,5 +1,6 @@
 #pragma once
 #include "ps2/cpu.hpp"
+#include "at1_resource_manifest.hpp"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -8,35 +9,42 @@
 #include <string_view>
 #include <vector>
 
-// Only read/decode of nine logical font TIM2 resources moves to native code.
+// Manifest-bound logical TIM2 read/decode moves to native code.
 // Original guest allocator/free and TIM2/CLUT/GIF/render consumers remain owners.
 namespace ps2::state { class Stream; }
 namespace ps2::at1_native_resources {
-inline constexpr std::string_view kElfSha256 =
-    "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
-inline constexpr std::string_view kBlobSha256 =
-    "b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071";
-inline constexpr std::uint32_t kBlobBytes = 159008;
+// Compatibility aliases; data is owned by the generated source/package manifest.
+inline constexpr auto kElfSha256 = kResourceLoader.elf_sha256;
+inline constexpr auto kBlobSha256 = kResourcePackage.blob_sha256;
+inline constexpr auto kBlobBytes = kResourcePackage.blob_bytes;
 struct Asset {
     std::string source_name, logical_name;
     std::uint32_t ordinal{}, sector{}, compressed_size{}, decoded_size{}, offset{};
 };
 class Package {
 public:
-    bool load(std::span<const std::uint8_t> bytes, std::string &error);
+    // The descriptor is a reviewed build input. Never read an untrusted hash
+    // next to a blob and treat it as an authenticity check.
+    bool load(std::span<const std::uint8_t> bytes, std::string &error,
+              const PackageBinding &binding = kResourcePackage);
     std::span<const std::uint8_t> payload(std::size_t ordinal) const;
-    const std::array<Asset, 9> &assets() const { return assets_; }
-    bool ready() const { return bytes_.size() == kBlobBytes; }
+    const std::vector<Asset> &assets() const { return assets_; }
+    const Asset *find(std::string_view logical_name) const;
+    std::string_view digest() const { return digest_; }
+    bool ready() const { return !bytes_.empty() && !assets_.empty(); }
 private:
     std::vector<std::uint8_t> bytes_;
-    std::array<Asset, 9> assets_{};
+    std::vector<Asset> assets_;
+    std::vector<std::uint32_t> name_index_;
+    std::string digest_;
 };
 class Session {
 public:
     // Parent calls only at cold boot using independently computed loaded ELF hash.
     // Missing optional file / wrong binding => disabled + original AOT fallback.
     bool configure(const std::filesystem::path &path,
-                   std::string_view actual_loaded_elf_sha256, std::string &error);
+                   std::string_view actual_loaded_elf_sha256, std::string &error,
+                   const PackageBinding &binding = kResourcePackage);
     // EE stopped, at machine reset only: abandon old heap/stack continuations.
     void reset();
     // Version 12: bounded pending frames + package binding, before machine RAM.

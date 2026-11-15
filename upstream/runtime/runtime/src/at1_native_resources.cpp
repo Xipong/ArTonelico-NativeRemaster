@@ -1,10 +1,12 @@
 #include "at1_native_resources.hpp"
 #include "ps2/state.hpp"
-#include "ps2/generated.hpp"
+#include "ps2/memory.hpp"
 #include <algorithm>
 #include <bit>
 #include <cstring>
 #include <fstream>
+#include <numeric>
+#include <unordered_set>
 #include <stdexcept>
 
 namespace ps2::at1_native_resources {
@@ -64,13 +66,41 @@ std::uint32_t u32(std::span<const std::uint8_t> b, std::size_t p) {
     if(p>b.size() || b.size()-p<4) throw std::runtime_error("AT1RES integer bounds");
     return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
 }
+std::uint16_t u16(std::span<const std::uint8_t> b, std::size_t p) {
+    if (p>b.size() || b.size()-p<2) throw std::runtime_error("AT1RES short TIM2 field");
+    return std::uint16_t(b[p] | (std::uint32_t(b[p+1])<<8));
+}
+void tim2_bounds(std::span<const std::uint8_t> b) {
+    // Validate the container envelope only. Original TIM2/GS consumers still
+    // own pixel interpretation; unsupported input is never repaired or guessed.
+    if (b.size()<16 || std::memcmp(b.data(),"TIM2",4) ||
+        (b[4]!=3 && b[4]!=4) || b[5]>1)
+        throw std::runtime_error("AT1RES unsupported TIM2 header");
+    const auto count=u16(b,6);
+    if (!count || count>(b.size()-16)/48) throw std::runtime_error("AT1RES TIM2 picture count");
+    const std::size_t alignment=b[5]?128:16;
+    std::size_t cursor=alignment;
+    for (unsigned i=0;i<count;++i) {
+        if (cursor>b.size() || b.size()-cursor<48) throw std::runtime_error("AT1RES TIM2 picture bounds");
+        const auto total=u32(b,cursor), clut=u32(b,cursor+4), image=u32(b,cursor+8);
+        const auto header=u16(b,cursor+12), width=u16(b,cursor+20), height=u16(b,cursor+22);
+        if (header<48 || !width || !height || !image || total>b.size()-cursor ||
+            total!=std::uint64_t(header)+image+clut)
+            throw std::runtime_error("AT1RES TIM2 image/CLUT bounds");
+        cursor+=total;
+        if (i+1<count) cursor=(cursor+alignment-1)/alignment*alignment;
+    }
+}
 std::string name(std::span<const std::uint8_t> b, std::size_t p) {
     if(p>b.size() || b.size()-p<64) throw std::runtime_error("AT1RES name bounds");
     std::string s;
     for(unsigned i=0;i<64;++i) {
         auto c=b[p+i];
-        if(!c) { if(std::any_of(b.begin()+p+i,b.begin()+p+64,[](auto v){return v!=0;}))
-            throw std::runtime_error("AT1RES name padding"); return s; }
+        if(!c) {
+            if(std::any_of(b.begin()+p+i,b.begin()+p+64,[](auto v){return v!=0;}))
+                throw std::runtime_error("AT1RES name padding");
+            return s;
+        }
         if(c<32 || c>126) throw std::runtime_error("AT1RES name encoding");
         s+=char(c);
     }
@@ -81,36 +111,90 @@ bool overlap(std::uint32_t a,std::uint32_t an,std::uint32_t b,std::uint32_t bn) 
     return std::uint64_t(a)<std::uint64_t(b)+bn && std::uint64_t(b)<std::uint64_t(a)+an;
 }
 }
-bool Package::load(std::span<const std::uint8_t> b,std::string &error) {
-    bytes_.clear(); assets_={}; error.clear();
+bool Package::load(std::span<const std::uint8_t> b, std::string &error,
+                   const PackageBinding &binding) {
+    bytes_.clear(); assets_.clear(); name_index_.clear(); digest_.clear(); error.clear();
     try {
-        // Authenticate ALL bytes, including ordinal/name/extent/payload hashes,
-        // before exposing any row. No user-controlled length allocation here.
-        if(b.size()!=kBlobBytes || hex(sha256(b))!=kBlobSha256)
+        constexpr std::uint32_t header_bytes=128, row_bytes=224, sector_bytes=2048;
+        // Authenticate every byte against a build-time trust anchor BEFORE any
+        // metadata-driven allocation or exposure. Generic bounds remain required
+        // even when a producer has mistakenly bound a malformed package.
+        if (binding.blob_bytes < header_bytes || binding.blob_bytes > kMaximumResourceBytes ||
+            b.size() != binding.blob_bytes || hex(sha256(b)) != binding.blob_sha256)
             throw std::runtime_error("AT1RES size/SHA-256 binding");
-        const std::uint32_t expected[]={1,9,224,128,2144,kBlobBytes,2508,633430,43008,0x2ff920};
-        if(std::memcmp(b.data(),"AT1RES01",8)) throw std::runtime_error("AT1RES magic");
-        for(unsigned i=0;i<10;++i) if(u32(b,8+4*i)!=expected[i]) throw std::runtime_error("AT1RES header");
-        Hash elf_hash{}; std::copy_n(b.begin()+48,32,elf_hash.begin());
-        if(hex(elf_hash)!=kElfSha256)
-            throw std::runtime_error("AT1RES ELF binding");
-        std::uint32_t end=2144;
-        for(unsigned i=0;i<9;++i) {
-            auto p=128+i*224;
-            auto &a=assets_[i]; a.source_name=name(b,p); a.logical_name=name(b,p+64);
+        const auto count=u32(b,12), payload_start=u32(b,24);
+        if (!count || count>kMaximumResourceCount || count!=binding.asset_count ||
+            std::uint64_t(header_bytes)+std::uint64_t(count)*row_bytes!=payload_start ||
+            payload_start>b.size() || !binding.root_bytes || binding.root_bytes>kMaximumResourceBytes)
+            throw std::runtime_error("AT1RES resource count/index bounds");
+        if (std::memcmp(b.data(),"AT1RES01",8) || u32(b,8)!=1 ||
+            u32(b,16)!=row_bytes || u32(b,20)!=header_bytes || u32(b,28)!=b.size() ||
+            u32(b,32)!=binding.root_ordinal || u32(b,36)!=binding.root_sector ||
+            u32(b,40)!=binding.root_bytes || u32(b,44)!=binding.member_table_offset ||
+            std::any_of(b.begin()+112,b.begin()+128,[](auto v){return v!=0;}))
+            throw std::runtime_error("AT1RES header/source extent binding");
+        Hash elf_hash{}, source_hash{};
+        std::copy_n(b.begin()+48,32,elf_hash.begin());
+        std::copy_n(b.begin()+80,32,source_hash.begin());
+        if (hex(elf_hash)!=binding.elf_sha256 || hex(source_hash)!=binding.source_sha256)
+            throw std::runtime_error("AT1RES ELF/source binding");
+        std::uint32_t end=payload_start;
+        std::uint64_t source_end=0;
+        std::vector<Asset> parsed; parsed.reserve(count);
+        std::unordered_set<std::string> seen;
+        const auto safe=[](std::string_view value) {
+            if (value.empty() || value.front()=='/' || value.find_first_of("\\:")!=value.npos) return false;
+            for (std::size_t start=0; start<value.size();) {
+                const auto slash=value.find('/',start);
+                const auto part=value.substr(start,slash==value.npos?value.size()-start:slash-start);
+                if (part.empty() || part=="." || part=="..") return false;
+                if (slash==value.npos) return true;
+                start=slash+1;
+            }
+            return false; // trailing slash
+        };
+        for (std::uint32_t i=0;i<count;++i) {
+            const auto p=header_bytes+i*row_bytes;
+            Asset a; a.source_name=name(b,p); a.logical_name=name(b,p+64);
             a.ordinal=u32(b,p+128); a.sector=u32(b,p+132); a.compressed_size=u32(b,p+136);
             a.decoded_size=u32(b,p+140); a.offset=u32(b,p+144);
-            if(a.ordinal!=i || a.source_name!=a.logical_name+".lzr" ||
-               !a.logical_name.starts_with("res/TIM/font/") || !a.logical_name.ends_with(".tm2") ||
-               a.sector>43008/2048 || !a.compressed_size || a.compressed_size>43008-a.sector*2048 ||
-               !a.decoded_size || a.decoded_size>65536 || a.offset!=end ||
-               a.offset>b.size() || a.decoded_size>b.size()-a.offset ||
-               std::memcmp(b.data()+a.offset,"TIM2",4)) throw std::runtime_error("AT1RES indexed extent");
+            auto folded=a.logical_name;
+            for (auto &c:folded) if (c>='A' && c<='Z') c=char(c-'A'+'a');
+            const std::uint64_t source_offset=std::uint64_t(a.sector)*sector_bytes;
+            if (a.ordinal!=i || !safe(a.source_name) || !safe(a.logical_name) ||
+                a.source_name!=a.logical_name+".lzr" || !a.logical_name.ends_with(".tm2") ||
+                !seen.insert(folded).second || source_offset<source_end ||
+                source_offset>binding.root_bytes || !a.compressed_size ||
+                a.compressed_size>binding.root_bytes-source_offset ||
+                a.decoded_size<16 || a.decoded_size>kMaximumAssetBytes || a.offset!=end ||
+                a.offset>b.size() || a.decoded_size>b.size()-a.offset ||
+                u32(b,p+148)!=0 || std::any_of(b.begin()+p+216,b.begin()+p+224,[](auto v){return v!=0;}) ||
+                std::memcmp(b.data()+a.offset,"TIM2",4))
+                throw std::runtime_error("AT1RES indexed extent/name/format");
+            Hash decoded_hash{}; std::copy_n(b.begin()+p+184,32,decoded_hash.begin());
+            if (sha256(b.subspan(a.offset,a.decoded_size))!=decoded_hash)
+                throw std::runtime_error("AT1RES decoded payload digest");
+            tim2_bounds(b.subspan(a.offset,a.decoded_size));
+            source_end=source_offset+a.compressed_size;
             end+=a.decoded_size;
+            parsed.push_back(std::move(a));
         }
-        if(end!=b.size()) throw std::runtime_error("AT1RES payload end");
-        bytes_.assign(b.begin(),b.end()); return true;
-    } catch(const std::exception &e) { bytes_.clear(); assets_={}; error=e.what(); return false; }
+        if (end!=b.size()) throw std::runtime_error("AT1RES payload end");
+        bytes_.assign(b.begin(),b.end()); assets_=std::move(parsed);
+        name_index_.resize(count); std::iota(name_index_.begin(),name_index_.end(),0u);
+        std::sort(name_index_.begin(),name_index_.end(),[&](auto a,auto c){
+            return assets_[a].logical_name<assets_[c].logical_name;
+        });
+        digest_=std::string(binding.blob_sha256);
+        return true;
+    } catch (const std::exception &e) {
+        bytes_.clear(); assets_.clear(); name_index_.clear(); digest_.clear(); error=e.what(); return false;
+    }
+}
+const Asset *Package::find(std::string_view logical_name) const {
+    const auto found=std::lower_bound(name_index_.begin(),name_index_.end(),logical_name,
+        [&](auto i,std::string_view value){return assets_[i].logical_name<value;});
+    return found!=name_index_.end() && assets_[*found].logical_name==logical_name ? &assets_[*found] : nullptr;
 }
 std::span<const std::uint8_t> Package::payload(std::size_t ordinal) const {
     if(!ready() || ordinal>=assets_.size()) return {};
@@ -119,16 +203,22 @@ std::span<const std::uint8_t> Package::payload(std::size_t ordinal) const {
 std::size_t Session::pending_count() const {
     return std::count_if(pending_.begin(),pending_.end(),[](auto &p){return p.frame!=0;});
 }
-bool Session::configure(const std::filesystem::path &path,std::string_view boot,std::string &error) {
+bool Session::configure(const std::filesystem::path &path,std::string_view boot,std::string &error,
+                        const PackageBinding &binding) {
     if(pending_count()) throw std::runtime_error("AT1RES configure with pending guest allocation");
     package_=Package{}; active_=false; error.clear();
-    if(boot!=kElfSha256) { error="AT1RES unsupported actual boot ELF binding"; return false; }
+    if(boot!=kResourceLoader.elf_sha256 || boot!=binding.elf_sha256) {
+        error="AT1RES unsupported actual boot ELF binding"; return false;
+    }
     try {
+        if (binding.blob_bytes<128 || binding.blob_bytes>kMaximumResourceBytes) {
+            error="AT1RES manifest size limit"; return false;
+        }
         std::ifstream f(path,std::ios::binary|std::ios::ate);
-        if(!f || f.tellg()!=std::streampos(kBlobBytes)) { error="AT1RES missing optional file/size"; return false; }
-        std::vector<std::uint8_t> b(kBlobBytes); f.seekg(0);
+        if(!f || f.tellg()!=std::streampos(binding.blob_bytes)) { error="AT1RES missing optional file/size"; return false; }
+        std::vector<std::uint8_t> b(binding.blob_bytes); f.seekg(0);
         if(!f.read(reinterpret_cast<char*>(b.data()),b.size()) || f.peek()!=EOF) { error="AT1RES short/changed read"; return false; }
-        active_=package_.load(b,error); return active_;
+        active_=package_.load(b,error,binding); return active_;
     } catch(const std::exception &e) { error=e.what(); return false; }
 }
 void Session::reset() { pending_={}; active_=package_.ready(); }
@@ -141,7 +231,7 @@ void Session::state(ps2::state::Stream &s) {
     std::uint32_t active=ready()?1u:0u;
     s.pod(active);
     std::array<char,64> blob{};
-    if(active) std::copy(kBlobSha256.begin(),kBlobSha256.end(),blob.begin());
+    if(active) std::copy(package_.digest().begin(),package_.digest().end(),blob.begin());
     s.pod(blob);
     auto pending=pending_;
     for(auto &p:pending) {
@@ -149,7 +239,7 @@ void Session::state(ps2::state::Stream &s) {
         s.pod(p.caller); s.pod(p.ordinal); s.pod(p.name_size);
     }
     if(active>1 || (active && (!package_.ready() ||
-       std::string_view(blob.data(),blob.size())!=kBlobSha256)) ||
+       std::string_view(blob.data(),blob.size())!=package_.digest())) ||
        (!active && blob!=std::array<char,64>{}))
         throw std::runtime_error("AT1RES state requires exact verified boot package");
     for(std::size_t i=0;i<pending.size();++i) {
@@ -159,11 +249,11 @@ void Session::state(ps2::state::Stream &s) {
                 throw std::runtime_error("AT1RES malformed empty pending state");
             continue;
         }
-        if(!active || p.ordinal>=9 || p.frame<7888 ||
-           !ram(p.frame-7888,8192) || (p.frame&15) || (p.out&3) ||
+        if(!active || p.ordinal>=package_.assets().size() || p.frame<kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes ||
+           !ram(p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) || (p.frame&15) || (p.out&3) ||
            !ram(p.out,4) || p.name_size!=package_.assets()[p.ordinal].logical_name.size()+1 ||
-           !ram(p.name,p.name_size) || overlap(p.out,4,p.frame-7888,8192) ||
-           overlap(p.name,p.name_size,p.frame-7888,8192) || overlap(p.name,p.name_size,p.out,4))
+           !ram(p.name,p.name_size) || overlap(p.out,4,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||
+           overlap(p.name,p.name_size,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) || overlap(p.name,p.name_size,p.out,4))
             throw std::runtime_error("AT1RES malformed pending state");
         for(std::size_t j=0;j<i;++j) if(pending[j].frame==p.frame)
             throw std::runtime_error("AT1RES duplicate pending state");
@@ -175,22 +265,29 @@ std::uint32_t Session::prepare(Cpu &c) {
     // No cached-pack pointer ownership is changed. Explicit .tm2.lzr requests
     // keep their original borrowed/compressed lifetime by falling through.
     const auto n=c.r[4].w[0],out=c.r[5].w[0],sp=c.r[29].w[0];
-    if(ld32(0x102298)!=0x27bdfed0 || ld32(0x100388)!=0x27bdfff0 ||
-       ld32(0x10243c)!=0x0040882d || ld32(0x1024d8)!=0xdfb00110 ||
-       sp<8192 || !ram(sp-8192,8192) || (sp&15) || (out&3) || !ram(out,4) ||
-       overlap(out,4,sp-8192,8192)) return 0;
+    for (const auto &word:kResourceLoader.words)
+        if (ld32(word.address)!=word.instruction) return 0;
+    if(sp<kResourceLoader.stack_guard_bytes ||
+       !ram(sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes) ||
+       (sp&15) || (out&3) || !ram(out,4) ||
+       overlap(out,4,sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes)) return 0;
     auto empty=pending_.end();
     for(auto it=pending_.begin();it!=pending_.end();++it) {
-        if(it->frame==sp-304) throw std::runtime_error("AT1RES duplicate pending stack frame");
+        if(it->frame==sp-kResourceLoader.frame_bytes) throw std::runtime_error("AT1RES duplicate pending stack frame");
         if(!it->frame) empty=it;
     }
     if(empty==pending_.end()) return 0;
-    for(const auto &a:package_.assets()) {
-        const auto size=std::uint32_t(a.logical_name.size()+1);
-        if(!ram(n,size) || overlap(n,size,sp-8192,8192) || overlap(n,size,out,4)) continue;
-        if(std::memcmp(PS2_RAM+n,a.logical_name.c_str(),size)) continue;
-        *empty={sp-304,n,out,c.r[31].w[0],a.ordinal,size};
-        return a.decoded_size;
+    // Bounded guest string, then indexed lookup: no O(asset_count) RAM scans.
+    if (!ram(n,1)) return 0;
+    const auto available=std::min<std::uint32_t>(64,kRamSize-n);
+    const auto *end=static_cast<const std::uint8_t*>(std::memchr(PS2_RAM+n,0,available));
+    if (!end) return 0;
+    const auto size=static_cast<std::uint32_t>(end-(PS2_RAM+n)+1);
+    if (overlap(n,size,sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes) ||
+        overlap(n,size,out,4)) return 0;
+    if (const auto *a=package_.find(std::string_view(reinterpret_cast<const char*>(PS2_RAM+n),size-1))) {
+        *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],a->ordinal,size};
+        return a->decoded_size;
     }
     return 0;
 }
@@ -199,8 +296,8 @@ bool Session::finish(Cpu &c) {
     if(it==pending_.end()) return false;
     const auto p=*it; const auto data=package_.payload(p.ordinal); const auto dest=c.r[2].w[0];
     if(data.empty() || c.r[17].w[0]!=p.name || c.r[18].w[0]!=p.out ||
-       ld32(p.frame+296)!=p.caller || (dest&15) || !ram(dest,std::uint32_t(data.size())) ||
-       dest<0x100000+12745834 || overlap(dest,data.size(),p.frame-7888,8192) ||
+       ld32(p.frame+kResourceLoader.saved_caller_offset)!=p.caller || (dest&15) || !ram(dest,std::uint32_t(data.size())) ||
+       dest<kResourceLoader.minimum_allocation || overlap(dest,data.size(),p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||
        overlap(dest,data.size(),p.name,p.name_size) || overlap(dest,data.size(),p.out,4))
         throw std::runtime_error("AT1RES fatal post-allocation ABI/span/alias drift");
     std::memcpy(PS2_RAM+dest,data.data(),data.size());

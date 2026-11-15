@@ -1,0 +1,172 @@
+// Production Package/Session checks with isolated RAM. The allocator completion
+// is supplied by this fixture; this is not an AOT allocator, game or GPU run.
+#include "at1_native_resources.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/state.hpp"
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+bool g_watch_on=false;
+std::uint32_t g_watch_base{},g_watch_end{};
+void watch_hit(std::uint32_t,std::uint32_t,const char *) { throw std::runtime_error("unexpected watch"); }
+std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected MMIO read"); }
+void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("unexpected MMIO write"); }
+}
+using namespace ps2;
+using namespace ps2::at1_native_resources;
+struct PackageCase { const char *name; const char *file; PackageBinding binding; bool accepted; };
+#include "resource_manifest_cases.hpp"
+namespace {
+unsigned checks=0;
+void check(bool value,const char *message) { ++checks; if (!value) throw std::runtime_error(message); }
+template<class F> void rejected(F action,const char *message) {
+    bool caught=false;
+    try { action(); } catch (const std::runtime_error &) { caught=true; }
+    check(caught,message);
+}
+std::vector<std::uint8_t> read(const std::filesystem::path &path) {
+    std::ifstream input(path,std::ios::binary|std::ios::ate);
+    check(bool(input),"fixture input missing");
+    const auto size=input.tellg();
+    check(size>=0 && std::uint64_t(size)<=kMaximumResourceBytes,"fixture input bound");
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));input.seekg(0);
+    check(bool(input.read(reinterpret_cast<char *>(bytes.data()),std::streamsize(bytes.size()))),"short fixture input");
+    return bytes;
+}
+void package_cases(const std::filesystem::path &root) {
+    std::string error;
+    const auto good=read(root/cases[0].file);
+    for (const auto &test:cases) {
+        Package package;
+        check(package.load(good,error,cases[0].binding),"could not initialize package before reconfiguration");
+        const auto data=read(root/test.file);
+        const bool accepted=package.load(data,error,test.binding);
+        if (accepted!=test.accepted) {
+            std::cerr<<"package case="<<test.name<<" error="<<error<<'\n';
+            throw std::runtime_error("wrong package admission");
+        }
+        check(accepted==package.ready(),"failed package retained ready flag");
+        if (!accepted) {
+            check(!error.empty() && package.assets().empty() && package.payload(0).empty() &&
+                  package.digest().empty() && !package.find("res/TIM/test/asset-000.tm2"),
+                  "failed package retained data/index/digest");
+            continue;
+        }
+        check(error.empty() && package.assets().size()==test.binding.asset_count &&
+              package.digest()==test.binding.blob_sha256,"accepted package has wrong manifest");
+        check(package.payload(package.assets().size()).empty(),"out-of-bounds ordinal admitted");
+        for (const auto &asset:package.assets()) {
+            check(package.find(asset.logical_name)==&asset,"logical index disagrees with ordinal");
+            check(!package.find(asset.source_name),"raw LZR name intercepted as decoded TIM2");
+            const auto payload=package.payload(asset.ordinal);
+            check(payload.size()==asset.decoded_size &&
+                  std::equal(payload.begin(),payload.end(),data.begin()+asset.offset),"decoded bytes changed");
+        }
+    }
+}
+constexpr std::uint32_t name_at=0x200000,out_at=0x200100,stack_at=0x1800000,dest_at=0x1000000,caller=0x102000;
+Cpu request(std::string_view name,std::uint32_t stack=stack_at) {
+    std::fill_n(g_ram+name_at,80,0);
+    std::copy(name.begin(),name.end(),g_ram+name_at);st32(out_at,0xcafebabe);
+    Cpu cpu{};cpu.pc=kResourceLoader.words[0].address;cpu.budget=20000000;
+    cpu.r[4].w[0]=name_at;cpu.r[5].w[0]=out_at;cpu.r[29].w[0]=stack;cpu.r[31].w[0]=caller;
+    return cpu;
+}
+void completion(Cpu &cpu) {
+    cpu.r[29].w[0]-=kResourceLoader.frame_bytes;
+    cpu.r[17].w[0]=name_at;cpu.r[18].w[0]=out_at;cpu.r[2].w[0]=dest_at;
+    st32(cpu.r[29].w[0]+kResourceLoader.saved_caller_offset,caller);
+}
+void unchanged(const Cpu &before,const Cpu &after) {
+    check(std::memcmp(&before,&after,sizeof before)==0 && ld32(out_at)==0xcafebabe,
+          "prepare/fallback changed guest CPU or output");
+}
+void session_cases(const std::filesystem::path &root,const PackageCase &test) {
+    const auto file=root/test.file;
+    std::string error;
+    Package package;check(package.load(read(file),error,test.binding),"session package load failed");
+    Session session;check(session.configure(file,kElfSha256,error,test.binding),"session configure failed");
+    for (const auto &word:kResourceLoader.words) st32(word.address,word.instruction);
+    const auto &asset=package.assets().back();
+    auto cpu=request(asset.logical_name);const auto before=cpu;
+    check(session.prepare(cpu)==asset.decoded_size && session.pending_count()==1,"prepare failed for variable-count last asset");
+    unchanged(before,cpu);
+    rejected([&]{session.prepare(cpu);},"duplicate pending frame admitted");
+    rejected([&]{session.configure(file,kElfSha256,error,test.binding);},"reconfigure abandoned pending allocator");
+    state::Writer saved;saved.set_version(12);session.state(saved);
+    completion(cpu);const auto finish_before=cpu;
+    check(session.finish(cpu) && !session.pending_count(),"allocator continuation was not handled exactly once");
+    check(ld32(out_at)==asset.decoded_size &&
+          std::memcmp(g_ram+dest_at,package.payload(asset.ordinal).data(),asset.decoded_size)==0,
+          "completion did not preserve original payload/size");
+    check(cpu.budget==finish_before.budget-std::int32_t((asset.decoded_size+15)/16) && cpu.pc==finish_before.pc,
+          "completion changed PC or lost copy timing accounting");
+    check(!session.finish(cpu),"completed frame was handled again");
+    Session restored;check(restored.configure(file,kElfSha256,error,test.binding),"restore configure failed");
+    state::Reader reader(saved.out.data(),saved.out.size());reader.set_version(12);restored.state(reader);
+    cpu=request(asset.logical_name);completion(cpu);
+    check(restored.finish(cpu) && !restored.pending_count(),"matching package pending state did not resume");
+    auto malformed=saved.out;
+    const std::uint32_t bad_ordinal=std::uint32_t(package.assets().size());
+    // prepare fills the last free slot. Serialized layout remains state-v12.
+    std::memcpy(malformed.data()+8+4+64+63*24+16,&bad_ordinal,4);
+    state::Reader bad(malformed.data(),malformed.size());bad.set_version(12);
+    rejected([&]{restored.state(bad);},"state accepted an out-of-bounds package ordinal");
+    check(!restored.pending_count(),"rejected state partially published pending frames");
+    for (const auto &name:{asset.source_name,std::string("res/TIM/test/missing.tm2")}) {
+        cpu=request(name);const auto fallback=cpu;
+        check(session.prepare(cpu)==0 && !session.pending_count(),"unknown/compressed request did not fall through");
+        unchanged(fallback,cpu);
+    }
+    cpu=request(asset.logical_name);cpu.r[5].w[0]=cpu.r[29].w[0]-4;
+    check(session.prepare(cpu)==0,"output alias inside guarded stack admitted");
+    cpu=request(asset.logical_name);cpu.r[4].w[0]=kRamSize-2;g_ram[kRamSize-2]='x';g_ram[kRamSize-1]='y';
+    check(session.prepare(cpu)==0,"unterminated name crossed EE RAM boundary");
+    const auto seam=kResourceLoader.words[0];st32(seam.address,seam.instruction^1);
+    cpu=request(asset.logical_name);check(session.prepare(cpu)==0,"drifted loader instruction admitted");
+    st32(seam.address,seam.instruction);
+    cpu=request(asset.logical_name);check(session.prepare(cpu)>0,"failed to prepare fatal ABI case");
+    completion(cpu);cpu.r[18].w[0]^=4;
+    rejected([&]{session.finish(cpu);},"post-allocation ABI drift silently retried");
+    check(session.pending_count()==1 && ld32(out_at)==0xcafebabe,"fatal completion changed output/pending ownership");
+    session.reset();check(!session.pending_count() && session.ready(),"cold reset lost verified package");
+    for (unsigned i=0;i<64;++i) {
+        cpu=request(asset.logical_name,stack_at+i*kResourceLoader.stack_guard_bytes);
+        check(session.prepare(cpu)==asset.decoded_size,"bounded pending capacity too small");
+    }
+    cpu=request(asset.logical_name,stack_at+64*kResourceLoader.stack_guard_bytes);
+    check(session.prepare(cpu)==0 && session.pending_count()==64,"pending capacity overflow");
+    session.reset();
+    state::Reader legacy(saved.out.data(),0);legacy.set_version(11);session.state(legacy);
+    check(!session.ready() && session.prepare(cpu)==0,"legacy state enabled native pending protocol");
+    session.reset();check(session.ready(),"cold reset did not restore verified native package");
+    check(!session.configure(file,"wrong-boot",error,test.binding) && !session.ready(),"wrong loaded ELF admitted");
+    check(!session.configure(file.string()+".missing",kElfSha256,error,test.binding),"missing optional package admitted");
+}
+}
+int main(int argc,char **argv) {
+    try {
+        check(argc==3,"usage: MODE CASE_ROOT");
+        const std::string mode=argv[1];const std::filesystem::path root=argv[2];
+        if (mode=="packages") package_cases(root);
+        else if (mode=="sessions") {
+            for (const auto &test:cases) if (test.accepted) session_cases(root,test);
+            std::string error;
+            Session first,second;
+            check(first.configure(root/cases[0].file,kElfSha256,error,cases[0].binding),"first package configure");
+            check(second.configure(root/cases[1].file,kElfSha256,error,cases[1].binding),"second package configure");
+            state::Writer saved;saved.set_version(12);first.state(saved);
+            state::Reader reader(saved.out.data(),saved.out.size());reader.set_version(12);
+            rejected([&]{second.state(reader);},"state accepted different package content identity");
+        } else throw std::runtime_error("unknown resource test mode");
+        std::cout<<"NATIVE_RESOURCE_MANIFEST PASS mode="<<mode<<" checks="<<checks
+                 <<" game=NOT_RUN allocator=AOT_NOT_EXECUTED gpu=NOT_RUN\n";
+        return 0;
+    } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
+}

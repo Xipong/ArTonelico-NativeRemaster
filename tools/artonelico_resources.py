@@ -40,10 +40,12 @@ def file_digest(path: Path) -> str:
 
 
 def safe_name(name: str) -> str:
+    if not isinstance(name, str):
+        raise FormatError('Resource name must be a string')
     p = PurePosixPath(name)
     if (not name or not name.isascii() or "\\" in name or ":" in name
             or p.is_absolute() or any(s in ("", ".", "..") for s in name.split("/"))
-            or any(ord(c) < 32 for c in name)):
+            or any(ord(c) < 32 or ord(c) == 127 for c in name)):
         raise FormatError(f"Unsafe resource name: {name!r}")
     return name
 
@@ -182,7 +184,8 @@ def read_fp_index(elf: bytes, table_offset: int, count: int, pack_size: int) -> 
         string_off = next((o + ptr - va for o, va, n in segments if va <= ptr < va + n), None)
         if string_off is None:
             raise FormatError("FP name pointer outside ELF load segment")
-        end = elf.find(b"\0", string_off, string_off + 260)
+        segment_remaining = next(n - (ptr - va) for o, va, n in segments if va <= ptr < va + n)
+        end = elf.find(b"\0", string_off, string_off + min(260, segment_remaining))
         if end < 0:
             raise FormatError("Unterminated FP member name")
         try:
@@ -443,6 +446,11 @@ class Source:
             if entry.name.lower().endswith(".evd"):
                 yield entry, parse_evd(self.read(entry))
 
+    def asset_catalog(self, *, profile=None, prefixes=()) -> dict:
+        """General assets alongside the existing text-only translation catalog."""
+        import asset_registry
+        return asset_registry.catalog(self, profile=profile, prefixes=prefixes)
+
     def catalog(self) -> dict:
         resources = []
         records = []
@@ -627,11 +635,14 @@ def extract_entries(source: Source, output: Path, suffix: str | None = ".evd", n
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("index", "extract", "extract-fp", "catalog", "roundtrip", "validate-overlay", "rebuild-evd"):
+    for name in ("index", "extract", "extract-fp", "catalog", "asset-catalog", "roundtrip", "validate-overlay", "rebuild-evd"):
         p = sub.add_parser(name)
         p.add_argument("--root", type=Path, required=True, help="Read-only extracted disc root")
         p.add_argument("--out", type=Path, required=True)
         p.add_argument("--elf-only", action="store_true", help="Discover index without RPK.ID")
+        if name == "asset-catalog":
+            p.add_argument("--profile", type=Path, help="Reviewed source profile for nested FP tables")
+            p.add_argument("--prefix", action="append", default=[], help="Read only matching resource paths")
         if name == "extract-fp":
             p.add_argument("--name", required=True, help="Parent FP resource name")
             p.add_argument("--table-offset", required=True, type=lambda v: int(v, 0))
@@ -695,6 +706,12 @@ def main(argv=None) -> int:
                 with target.open("xb") as stream:
                     stream.write(payload)
             print(json.dumps({"fp_members": len(payloads), "decompressed": args.decompress, "output": str(out)}))
+        elif args.command == "asset-catalog":
+            import resource_profile
+            profile = resource_profile.load_profile(args.profile) if args.profile else None
+            result = source.asset_catalog(profile=profile, prefixes=args.prefix)
+            save_json(out, result)
+            print(json.dumps({"assets": len(result["assets"]), "output": str(out)}))
         elif args.command == "catalog":
             catalog = source.catalog()
             save_json(out, catalog)

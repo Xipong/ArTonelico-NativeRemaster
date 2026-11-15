@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "id": "at1-jp-slps-25604-retail",
+  "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+  "elf_size": 9974324,
+  "fp_descriptors": {
+    "address": 4234664,
+    "count": 671
+  },
+  "loader": {
+    "owner": "unit_0000.cpp",
+    "loader_start": 1057432,
+    "loader_end": 1058032,
+    "allocator_start": 1049480,
+    "allocator_end": 1049508,
+    "continuation": 1057852,
+    "epilogue": 1058008,
+    "loader_entry": 299,
+    "allocator_entry": 69,
+    "continuation_entry": 319,
+    "loader_sha256": "fbdfa54b3f72f57e2576b27ba28683ec292c183f38d96fd588f796d7e9100854",
+    "allocator_sha256": "e591a4f56ebcfc004e55140422ba421ef6ff3987a9340217432777f9cb20b3be",
+    "instruction_words": [
+      [
+        1057432,
+        666762960
+      ],
+      [
+        1049480,
+        666763248
+      ],
+      [
+        1057852,
+        4229165
+      ],
+      [
+        1058008,
+        3752853776
+      ]
+    ],
+    "frame_bytes": 304,
+    "stack_guard_bytes": 8192,
+    "saved_caller_offset": 296,
+    "minimum_allocation": 13794410
+  },
+  "default_package": {
+    "format": "at1-native-font-resources-v1",
+    "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+    "pack_sha256": "7f3c4a8d316ee10c0524a220a26594274c54286eb8ae95bf1b37f67d77630017",
+    "blob_sha256": "b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071",
+    "blob_bytes": 159008,
+    "asset_count": 9,
+    "root_ordinal": 2508,
+    "root_name": "fpack/font.fp",
+    "root_sector": 633430,
+    "root_size": 43008,
+    "root_table_offset": 3076888,
+    "inner_elf_offset": 3143968
+  },
+  "evidence": [
+    "Original v16.4-dev5 build_native_resources.py exact ELF/FP/blob bindings",
+    "Original extract_texture_localization.py source-bound FP descriptor inventory",
+    "Original instrument_resource_units.py loader/allocator instruction checks"
+  ]
+}
