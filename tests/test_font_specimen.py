@@ -96,7 +96,15 @@ class FontSpecimenTests(unittest.TestCase):
         self.assertTrue(all(self.config['preserve_original'].values()))
         self.assertEqual(self.config['default_profile'], self.profiles[0]['id'])
         for p in self.profiles:
-            for flag in ['game_verified', 'proton_verified', 'steam_deck_hardware_verified']:
+            # A stored, explicitly scoped Windows result is distinct from this
+            # CPU specimen test and must not imply Proton/Deck verification.
+            self.assertIsInstance(p['verification']['game_verified'], bool)
+            if p['verification']['game_verified']:
+                scope = p['verification'].get('game_verification_scope')
+                self.assertIsInstance(scope, str)
+                self.assertTrue(scope.strip())
+                self.assertIn('not full UI or game', scope)
+            for flag in ['proton_verified', 'steam_deck_hardware_verified']:
                 self.assertFalse(p['verification'][flag])
         self.assertEqual(self.config['legacy_contract']['outline_inside_tile_px'], 0)
 
