@@ -1,0 +1,304 @@
+{
+  "format": "at1-game-bindings-v1",
+  "id": "slps-25604-jp-ui",
+  "serial": "SLPS_256.04",
+  "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+  "address_limit": "0x02000000",
+  "evidence": "docs/native-ui-text-consumer.md; docs/native-system-menu.md; exact retail ELF instructions and tables",
+  "hooks": [
+    {
+      "name": "ui.draw.begin",
+      "group": "ui",
+      "address": "0x0013233c",
+      "word": "0x27bdf790",
+      "aot_first": "set32(c.r[29], c.r[29].w[0] - 2160u);"
+    },
+    {
+      "name": "ui.draw.end",
+      "group": "ui",
+      "address": "0x001324fc",
+      "word": "0xdfb00850",
+      "aot_first": "c.r[16].d[0] = ld64((c.r[29].w[0] + 2128u));"
+    },
+    {
+      "name": "ui.measure.begin",
+      "group": "ui",
+      "address": "0x00132af0",
+      "word": "0x27bdf780",
+      "aot_first": "set32(c.r[29], c.r[29].w[0] - 2176u);"
+    },
+    {
+      "name": "ui.measure.threshold",
+      "group": "ui",
+      "address": "0x00132c0c",
+      "word": "0x01af6821",
+      "aot_first": "set32(c.r[13], c.r[13].w[0] + c.r[15].w[0]);"
+    },
+    {
+      "name": "ui.measure.end",
+      "group": "ui",
+      "address": "0x00132e34",
+      "word": "0xdfb00850",
+      "aot_first": "c.r[16].d[0] = ld64((c.r[29].w[0] + 2128u));"
+    },
+    {
+      "name": "ui.prompt.sprite",
+      "group": "prompt",
+      "address": "0x00133400",
+      "word": "0x3c0f0080",
+      "aot_first": "c.r[15].sd[0] = static_cast<std::int32_t>(0x00800000u);"
+    },
+    {
+      "name": "ui.text.copy",
+      "group": "copy",
+      "address": "0x0013f2e8",
+      "word": "0xae300040",
+      "aot_first": "st32((c.r[17].w[0] + 64u), c.r[16].w[0]);"
+    },
+    {
+      "name": "ui.draw.advance",
+      "group": "metric",
+      "address": "0x001321d4",
+      "word": "0x01cf7021",
+      "aot_first": "set32(c.r[14], c.r[14].w[0] + c.r[15].w[0]);"
+    },
+    {
+      "name": "ui.measure.advance",
+      "group": "metric",
+      "address": "0x00132cd8",
+      "word": "0x01af6821",
+      "aot_first": "set32(c.r[13], c.r[13].w[0] + c.r[15].w[0]);"
+    }
+  ],
+  "menu_evidence": {
+    "label_table": {
+      "address": "0x00890b40",
+      "rows": 14,
+      "stride": 8,
+      "first_id": 4
+    },
+    "widget_template": {
+      "address": "0x00417c30",
+      "index": 3,
+      "stride": 48,
+      "type_offset": 12,
+      "expected_type": 15
+    },
+    "source_spans": [
+      {
+        "name": "main_menu_label_producer",
+        "unit": "006F",
+        "begin": "0x002bf1b4",
+        "end": "0x002bf218"
+      },
+      {
+        "name": "widget_value_dispatch",
+        "unit": "0007",
+        "begin": "0x0011e0ec",
+        "end": "0x0011e2dc"
+      },
+      {
+        "name": "text_widget_constructor",
+        "unit": "0005",
+        "begin": "0x00116510",
+        "end": "0x00116588"
+      },
+      {
+        "name": "system_initializer",
+        "unit": "0073",
+        "begin": "0x002cd320",
+        "end": "0x002cd39c"
+      },
+      {
+        "name": "system_enter",
+        "unit": "0073",
+        "begin": "0x002cd39c",
+        "end": "0x002cd410"
+      },
+      {
+        "name": "system_leave",
+        "unit": "0073",
+        "begin": "0x002cd410",
+        "end": "0x002cd43c"
+      },
+      {
+        "name": "system_update",
+        "unit": "0073",
+        "begin": "0x002cd43c",
+        "end": "0x002cd860"
+      },
+      {
+        "name": "system_widget_values",
+        "unit": "0073",
+        "begin": "0x002cd860",
+        "end": "0x002cda3c"
+      },
+      {
+        "name": "system_draw",
+        "unit": "0073",
+        "begin": "0x002cda3c",
+        "end": "0x002cdaa4"
+      },
+      {
+        "name": "system_wrapper",
+        "unit": "0073",
+        "begin": "0x002cdaa4",
+        "end": "0x002cdb30"
+      },
+      {
+        "name": "widget_list_draw",
+        "unit": "0005",
+        "begin": "0x001163b0",
+        "end": "0x00116420"
+      }
+    ],
+    "unresolved": [
+      "Source-bound runtime lifetime/active-state admission for a new System child page",
+      "Layout and navigation for a seventh entry with the existing six-row update/highlight loops",
+      "PC-settings page values and text through the original widgets and font consumer",
+      "Host-thread settings transactions across guest menu enter/cancel/return and focus loss",
+      "Real game visual/input acceptance in Japanese and Russian with a fresh user-data directory"
+    ],
+    "system_menu": {
+      "action_id": 11,
+      "dispatch_table": "0x00a294cc",
+      "row_dispatch_table": "0x00a369b8",
+      "highlight_widgets": {
+        "selection": "0x00892f40",
+        "arrows": "0x00892f58"
+      },
+      "instruction_sites": [
+        {
+          "name": "dispatch_call",
+          "address": "0x002bf3ec",
+          "word": "0x0c0b36a9"
+        },
+        {
+          "name": "wrapper_frame",
+          "address": "0x002cdaa4",
+          "word": "0x27bdf9c0"
+        },
+        {
+          "name": "init_call",
+          "address": "0x002cdac4",
+          "word": "0x0c0b34c8"
+        },
+        {
+          "name": "enter_call",
+          "address": "0x002cdacc",
+          "word": "0x0c0b34e7"
+        },
+        {
+          "name": "cancel_result",
+          "address": "0x002cdad4",
+          "word": "0x24120002"
+        },
+        {
+          "name": "update_call",
+          "address": "0x002cdae0",
+          "word": "0x0c0b350f"
+        },
+        {
+          "name": "cancel_branch",
+          "address": "0x002cdae8",
+          "word": "0x10520009"
+        },
+        {
+          "name": "draw_call",
+          "address": "0x002cdaf0",
+          "word": "0x0c0b368f"
+        },
+        {
+          "name": "leave_call",
+          "address": "0x002cdb10",
+          "word": "0x0c0b3504"
+        },
+        {
+          "name": "template_high",
+          "address": "0x002cd338",
+          "word": "0x3c050043"
+        },
+        {
+          "name": "template_low",
+          "address": "0x002cd33c",
+          "word": "0x24a5cb70"
+        },
+        {
+          "name": "template_x",
+          "address": "0x002cd340",
+          "word": "0x240600b3"
+        },
+        {
+          "name": "template_y",
+          "address": "0x002cd348",
+          "word": "0x24070034"
+        },
+        {
+          "name": "selector_base",
+          "address": "0x002cd34c",
+          "word": "0x26040064"
+        },
+        {
+          "name": "selector_columns",
+          "address": "0x002cd350",
+          "word": "0x24050001"
+        },
+        {
+          "name": "selector_init",
+          "address": "0x002cd354",
+          "word": "0x0c0479eb"
+        },
+        {
+          "name": "selector_rows",
+          "address": "0x002cd358",
+          "word": "0x24060006"
+        },
+        {
+          "name": "selector_update",
+          "address": "0x002cd450",
+          "word": "0x0c047a0c"
+        },
+        {
+          "name": "selected_index",
+          "address": "0x002cd464",
+          "word": "0x860e046a"
+        },
+        {
+          "name": "update_bounds",
+          "address": "0x002cd468",
+          "word": "0x2dcf0006"
+        },
+        {
+          "name": "highlight_stride",
+          "address": "0x002cd878",
+          "word": "0x24090030"
+        },
+        {
+          "name": "highlight_bounds",
+          "address": "0x002cd918",
+          "word": "0x29af0006"
+        },
+        {
+          "name": "widget_draw_stride",
+          "address": "0x001163f4",
+          "word": "0x26100030"
+        },
+        {
+          "name": "widget_draw_terminator",
+          "address": "0x001163d8",
+          "word": "0x11e0000a"
+        },
+        {
+          "name": "settings_base_high",
+          "address": "0x002cd45c",
+          "word": "0x3c0f00a8"
+        },
+        {
+          "name": "settings_base_low",
+          "address": "0x002cd460",
+          "word": "0x25eda7a8"
+        }
+      ]
+    }
+  }
+}
