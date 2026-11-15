@@ -336,6 +336,30 @@ def same_binding(actual: dict, expected: dict, label: str) -> None:
         raise ValueError(f'{label} drift (missing={missing}, extra={extra}, changed={changed})')
 
 
+def validate_transform_inputs(receipt: dict, runtime: Path) -> None:
+    """Recheck executed transforms and retained evidence before publication.
+
+    Binding only the final C++ misses edited scripts, intermediate source and
+    sidecars, making the published receipt describe a build that did not run.
+    The final generated tree is checked separately by the compiler-input gate.
+    """
+    for key, record in receipt.items():
+        if not key.endswith('_hooks') or not isinstance(record, dict) or 'script' not in record:
+            continue
+        mode = key.removesuffix('_hooks')
+        try:
+            for field in ('script', 'interpreter', 'binding', 'receipt'):
+                if field not in record:
+                    continue
+                bound = record[field]
+                actual = file_binding(Path(bound['path']))
+                same_binding(actual, {k: v for k, v in bound.items() if k != 'path'}, field)
+            same_binding(game_inputs(Path(record['raw_generated']), runtime), record['raw_inputs'],
+                         'intermediate generated input')
+        except (OSError, KeyError, TypeError, ValueError) as error:
+            raise RuntimeError(f'{mode} transform inputs changed during native compilation: {error}') from error
+
+
 def game_inputs(generated: Path, runtime: Path, original_source: dict | None = None) -> dict:
     """Bind generated files and only their local transitive include closure.
 
@@ -703,9 +727,9 @@ def main() -> int:
     parser.add_argument('--source-binding', type=Path, help='exact reviewed private-runtime patch manifest')
     caches = parser.add_mutually_exclusive_group()
     caches.add_argument('--game-cache', type=Path, metavar='PRIOR_BUILD_DIR',
-                        help='reuse compatible libps2game.a; otherwise compile from current source')
+                        help='require and reuse compatible libps2game.a; refuse invalid or changed cache inputs')
     caches.add_argument('--game-cache-patch', type=Path, metavar='PRIOR_BUILD_DIR',
-                        help='reuse compatible archive and compile changed units; otherwise rebuild generated code')
+                        help='require compatible archive and compile changed units; refuse invalid or missing patch inputs')
     parser.add_argument('--text-hooks', action='store_true',
                         help='snapshot/apply text instrumenter to fresh translation before input binding')
     parser.add_argument('--ui-text-hooks', action='store_true',
@@ -939,12 +963,10 @@ def main() -> int:
         receipt['game_cache'] = {'mode': 'compiled'}
         prior = args.game_cache if args.game_cache is not None else args.game_cache_patch
         if prior is not None:
-            admitted = try_game_cache(prior.resolve(), runtime, elf, generated, compiler, compile_binding,
-                                      allow_cpp_delta=args.game_cache_patch is not None)
-            if admitted is None:
-                prior = None
-                args.game_cache_patch = None
-                receipt['game_cache'] = {'mode': 'compiled', 'cache_miss': True}
+            # An explicit reuse/patch request is a checked build contract. A
+            # fresh source build remains available by omitting both options.
+            admitted = validate_game_cache(prior.resolve(), runtime, elf, generated, compiler, compile_binding,
+                                           allow_cpp_delta=args.game_cache_patch is not None)
         if prior is not None:
             game_archive = build / 'validated-libps2game.a'
             receipt['game_cache'] = admitted['provenance']
@@ -1000,9 +1022,7 @@ def main() -> int:
             raise RuntimeError('compiler changed during native compilation')
         if file_binding(translator) != {k: v for k, v in receipt['translator'].items() if k != 'path'}:
             raise RuntimeError('translator changed during native compilation')
-        # The executed helper/intermediate-tree identities are provenance.
-        # Check the final compile inputs once, not every completed transform
-        # and its Python executable again after compilation.
+        validate_transform_inputs(receipt, runtime)
         if game_inputs(generated, runtime) != receipt['game_inputs']:
             raise RuntimeError('generated game/header inputs changed during native compilation')
         if validate_slice_receipts(generated, runtime, receipt) != receipt.get('native_slices', {}):

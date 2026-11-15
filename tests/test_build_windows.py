@@ -626,8 +626,8 @@ def test_main_refuses_changed_inputs_during_execution(game_cache, tmp_path, monk
 
 def test_real_cmake_import_consumes_game_archive_without_compiling_generated_units(game_cache, tmp_path):
     """Small host-only producer → imported CMake consumer; no Windows/game build."""
-    cmake, compiler = shutil.which('cmake'), shutil.which('clang++')
-    assert cmake and compiler and shutil.which('make'), 'focused integration needs shared CMake/clang++/make'
+    cmake, compiler = shutil.which('cmake'), shutil.which('clang++') or shutil.which('g++')
+    assert cmake and compiler and shutil.which('make'), 'focused integration needs CMake, a host C++20 compiler and make'
     cache = game_cache
     runtime = cache['runtime']
     (runtime / 'source.cpp').write_text('int runtime_value() { return 7; }\n')
