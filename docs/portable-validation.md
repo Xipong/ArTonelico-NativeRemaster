@@ -100,3 +100,20 @@ dialogues, battles, FMV, sound, saves and live settings. Record median/p95/p99
 frame times and separate original simulation cadence from host presentation.
 Synthetic CPU checks and successful AOT generation provide no game FPS,
 GPU-performance or visual-regression result.
+
+## Audio and state compatibility checks
+
+The portable selection includes `test_audio_cpu.py` and
+`test_native_state_layout.py`. They use this checkout's production SPU2,
+SoundPipe, `machine_state` body and resource session, with the selected host
+compiler. Audio tests check PCM saturation, stereo polarity, callback partitioning,
+the original IOP-to-PCM cadence and state round trips; the SPU2 and stereo cases
+also run under UBSan. The state suite compares native writer/reader layouts with
+the existing diagnostic readers, including v11/v12 and malformed pending resource
+prefixes, using the unchanged repository `fonts.at1res` package.
+
+These are CPU component checks: scheduler/device boundaries in the fixtures are
+explicit, and they do not load user saves or certify live game audio. Windows
+audio checks remain separately opt-in through `WINDOWS_CXX` and `WINDOWS_PYTHON`
+(or `python.exe` on PATH) in a WSL environment; missing Windows interop is reported
+as a skip by the portable run.

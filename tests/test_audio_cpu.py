@@ -1,15 +1,16 @@
-"""CPU-only production SPU2 + SoundPipe regressions. Run via agent-storage."""
+"""CPU-only production SPU2 + SoundPipe regressions. No audio device or game."""
 import hashlib
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
 import subprocess
 
 import pytest
 
-W = Path('/home/xipong/agent-work-main')
 P = Path(__file__).resolve().parents[1]
-R = W / 'builds/ArTonelicoNative/private/runtime-desktop-v2'
+R = Path(os.environ.get('AT1_RUNTIME', P / 'upstream/runtime'))
 
 
 def win(path):
@@ -19,6 +20,9 @@ def win(path):
 @pytest.mark.parametrize('platform', ['linux', 'ubsan', 'windows'])
 @pytest.mark.parametrize('consumer', ['spu2', 'stereo', 'upstream'])
 def test_audio_cpu(platform, consumer):
+    windows_compiler = os.environ.get('WINDOWS_CXX')
+    if platform == 'windows' and not windows_compiler:
+        pytest.skip('WINDOWS_CXX selects an existing Windows compiler and requires WSL interop')
     if platform == 'ubsan' and consumer == 'upstream':
         pytest.skip('upstream numerical/virtual-clock suite is covered by both optimized native targets')
     obj = Path(os.environ['AGENT_OBJ_DIR']) / (platform + '-' + consumer)
@@ -46,21 +50,25 @@ def test_audio_cpu(platform, consumer):
     try:
         includes = [R / 'runtime/src', R / 'runtime/include', R / 'host', R / 'tests']
         if platform == 'windows':
+            windows_python = os.environ.get('WINDOWS_PYTHON') or shutil.which('python.exe')
+            assert windows_python, 'WINDOWS_PYTHON or python.exe on PATH is required for Windows interop'
             exe = obj / 'audio.exe'
             env['TEMP'] = env['TMP'] = win(obj)
             env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':') if s and s.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
-            run([W / 'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe',
+            run([windows_compiler,
                  '-std=c++20', '-O2', '-static', '-Wall', '-Wextra', '-Werror',
                  *['-I' + win(p) for p in includes], win(source), win(production), '-o', win(exe)])
             exe.chmod(0o700)
             code = ('import os,subprocess,sys; e={k:v for k,v in os.environ.items() if not k.startswith("PS2_")}; '
                     'p=subprocess.run(sys.argv[1:],env=e,capture_output=True,text=True,creationflags=0x08000000); '
                     'print(p.stdout,end="");print(p.stderr,end="",file=sys.stderr);sys.exit(p.returncode)')
-            cmd = ['/mnt/c/Users/Cosmi/AppData/Local/Programs/Python/Python313/python.exe', '-B', '-c', code, win(exe)]
+            cmd = [windows_python, '-B', '-c', code, win(exe)]
         else:
             exe = obj / 'audio'
-            flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all', '-Wno-error=stringop-truncation'] if platform == 'ubsan' else []
-            run(['g++' if platform == 'ubsan' else 'clang++', '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', *flags,
+            flags = ['-fsanitize=undefined', '-fno-sanitize-recover=all'] if platform == 'ubsan' else []
+            compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+            assert compiler, 'a host C++20 compiler is required'
+            run([*compiler, '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread', *flags,
                  *['-I' + str(p) for p in includes], source, production, '-o', exe])
             cmd = [exe]
         if consumer == 'upstream':

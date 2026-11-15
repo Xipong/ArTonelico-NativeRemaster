@@ -11,15 +11,15 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
+import shutil
 import subprocess
 
 import pytest
 
 P = Path(__file__).resolve().parents[1]
-W = Path('/home/xipong/agent-work-main')
-R = W / 'builds/ArTonelicoNative/private/runtime-desktop-v2/runtime'
-BLOB = W / ('logs/agent-runs/at1-native-resource-slice-freeze-63b21e2c2baf4e7eb9977c5af7acee97/'
-            'kept/out/native-resources/game-data/fonts.at1res')
+R = Path(os.environ.get('AT1_RUNTIME', P / 'upstream/runtime')) / 'runtime'
+BLOB = P / 'game-data/fonts.at1res'
 
 
 def load(name, file):
@@ -55,8 +55,9 @@ def production(tmp_path_factory):
     extracted = constants + '\n' + body + '\n'
     (root / 'production_machine_state.inc').write_text(extracted)
     exe = root / 'state-fixture'
-    compiler = W / 'toolchains/clang-18.1.3/bin/clang++'
-    run([compiler, '-std=c++20', '-O1', '-g0', '-I'+str(root), '-I'+str(P/'native'),
+    compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+    assert compiler, 'a host C++20 compiler is required'
+    run([*compiler, '-std=c++20', '-O1', '-g0', '-I'+str(root), '-I'+str(P/'native'),
          '-I'+str(R/'include'), P/'tests/native_state_layout_fixture.cpp',
          P/'native/at1_native_resources.cpp', '-o', exe])
     info = json.loads(run([exe, 'write', BLOB, root]))
@@ -72,7 +73,7 @@ def production(tmp_path_factory):
                               size=path.stat().st_size))
     receipt = dict(scope=__doc__, source_sha256=hashes,
                    machine_state_excerpt_sha256=hashlib.sha256(extracted.encode()).hexdigest(),
-                   compiler=run([compiler, '--version']).splitlines()[0],
+                   compiler=run([*compiler, '--version']).splitlines()[0],
                    binary_sha256=hashlib.sha256(exe.read_bytes()).hexdigest(),
                    blob_sha256=hashlib.sha256(BLOB.read_bytes()).hexdigest(),
                    legacy_fixture='actual v12 inactive writer minus prefix/version; actual machine reader v11 branch accepted',

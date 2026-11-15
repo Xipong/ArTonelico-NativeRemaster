@@ -37,7 +37,9 @@ public:
 
     void tag(const char *name) {
         char text[8] = {};
-        std::strncpy(text, name, sizeof text);
+        // Tags are fixed-width bytes, not C strings: retain zero padding and
+        // all eight bytes of a long name without asking strncpy to terminate.
+        for (std::size_t i = 0; i < sizeof text && name[i]; ++i) text[i] = name[i];
         char got[8];
         std::memcpy(got, text, sizeof got);
         bytes(got, sizeof got);

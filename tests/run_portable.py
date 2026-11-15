@@ -42,11 +42,9 @@ EXCLUDED = {
     'test_help_texture_native.py': 'Requires prior Windows PLAYER receipt and retail HELP texture fixture.',
     'test_inspect_art_trace.py': 'Requires previously captured retail art trace outside the repository.',
     'test_native_art_trace.py': 'Requires historical capture/retail artifacts and Windows interop.',
-    'test_audio_cpu.py': 'Historical runner hardcodes private runtime and Windows SDK paths.',
     'test_native_ee_load.py': 'Historical runner hardcodes private runtime and Windows SDK paths.',
     'test_native_font_raster.py': 'Historical runner hardcodes private runtime headers and Windows GDI toolchain.',
     'test_native_slice_pipeline.py': 'Requires historical composed AOT/cache fixtures, including native ADX sources.',
-    'test_native_state_layout.py': 'Historical runner hardcodes private runtime and Clang paths.',
 }
 DESELECTED = {
     'test_video_options.py::NativeContract::test_patch_embeds_the_exact_executed_helper_and_applies':
