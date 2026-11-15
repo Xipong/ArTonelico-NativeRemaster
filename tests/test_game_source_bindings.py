@@ -110,6 +110,7 @@ class SourceBindingTests(unittest.TestCase):
     def test_bss_and_ambiguous_virtual_mappings_are_not_source(self):
         image = bindings.ElfImage(self.data)
         self.assertEqual(image.cstring(0x100800), b'Items\0')
+        self.assertEqual(image.memory_end, 0xb01000)
         with self.assertRaisesRegex(ValueError, 'exactly one'):
             image.read(0xb00000, 1)  # file end, while still inside memsz/BSS
         struct.pack_into('<H', self.data, 44, 2)
@@ -197,6 +198,7 @@ class SourceBindingTests(unittest.TestCase):
         if not elf.is_file():
             self.skipTest('exact retail ELF unavailable; synthetic tests are not retail acceptance')
         report = menu.inspect(elf.read_bytes())
+        self.assertEqual(bindings.ElfImage(elf.read_bytes()).memory_end, 0xd27c6a)
         self.assertEqual(next(row['text_cp932'] for row in report['main_menu_labels']
                               if row['native_id'] == 11), 'システム')
         system = report['system_menu']

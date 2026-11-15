@@ -204,7 +204,7 @@ class ElfImage:
         ehsize, entsize, count = struct.unpack_from('<HHH', data, 40)
         if ehsize != 52 or entsize != 32 or not 0 < count <= 64 or phoff < 52 or phoff + count * entsize > len(data):
             raise ValueError('ELF program header bounds')
-        segments = []
+        segments, memory_end = [], 0
         for i in range(count):
             kind, offset, address, _, size, memory, _, _ = struct.unpack_from('<8I', data, phoff + i * entsize)
             if kind != 1:
@@ -212,9 +212,16 @@ class ElfImage:
             if size > memory or offset + size > len(data) or address + memory > address_limit:
                 raise ValueError('ELF PT_LOAD bounds')
             segments.append((offset, address, size))
+            memory_end = max(memory_end, address + memory)
         if not segments:
             raise ValueError('ELF has no loadable segment')
         self.data, self.segments = data, segments
+        self._memory_end = memory_end
+
+    @property
+    def memory_end(self):
+        """Exclusive end of validated PT_LOAD memory spans, including BSS."""
+        return self._memory_end
 
     def offset(self, address, size):
         if type(address) is not int or type(size) is not int or address < 0 or size <= 0:
