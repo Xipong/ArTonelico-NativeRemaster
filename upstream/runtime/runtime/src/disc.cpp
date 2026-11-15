@@ -202,6 +202,23 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
 bool is_open() { return static_cast<bool>(g_reader); }
 bool is_native_data() { return g_native_data; }
 
+void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
+    if (!g_reader || offset > g_size || size > g_size - offset || (size && !out))
+        throw std::runtime_error("[disc] exact byte read outside image or closed reader");
+    if (!size) return;
+    const cost::Timer time_it(cost::kDisc);
+    if (cost::g_on) cost::g_disc_bytes += size;
+    const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
+    const auto got = g_reader(offset, out, size);
+    if (hitch::on()) {
+        const double ms = hitch::ms_since(started);
+        if (ms > hitch::threshold_ms() / 3)
+            std::fprintf(stderr, "[hitch] exact disc read of %zu bytes at offset %llu took %.1f ms\n", size,
+                         static_cast<unsigned long long>(offset), ms);
+    }
+    if (got != size) throw std::runtime_error("[disc] short exact byte read");
+}
+
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {
     if (!g_reader) return false;
     const cost::Timer time_it(cost::kDisc);

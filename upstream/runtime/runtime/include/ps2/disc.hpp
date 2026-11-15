@@ -27,6 +27,11 @@ bool is_native_data();
 // Resolve SYSTEM.CNF without loading a second ELF buffer.
 bool read_boot_program(std::string &program, std::string &why);
 bool read(std::uint32_t sector, std::uint32_t count, void *out);
+// Exact host byte I/O for native file consumers. No sector padding, temporary
+// allocation, or second cache. Throws on a closed/out-of-range/short read or a
+// backing-container CRC error. A failed multi-block read may have filled part
+// of out; guest consumers must publish their staging buffer only on success.
+void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size);
 bool ready(std::uint32_t sector, std::uint32_t count);
 std::optional<Entry> find(const std::string &path);  // layer 0's file system first, as cdvdman's sceCdSearchFile
 std::optional<Entry> find(const std::string &path, int layer);  // sceCdLayerSearchFile: layer 1's entry when it has one

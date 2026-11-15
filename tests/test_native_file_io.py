@@ -1,0 +1,120 @@
+"""Real FILEIO/disc/native-pack byte reads, without game data or GPU SDKs."""
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shlex
+import shutil
+import struct
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / 'upstream/runtime/runtime'
+spec = importlib.util.spec_from_file_location('file_io_game_data', ROOT / 'tools/build_game_data.py')
+game_data = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(game_data)
+
+
+@pytest.fixture(scope='module')
+def executable(tmp_path_factory):
+    root = tmp_path_factory.mktemp('native-file-io')
+    binary = root / 'native-file-io'
+    compiler = shlex.split(os.environ.get('CXX', 'g++'))
+    if not compiler or not shutil.which(compiler[0]):
+        pytest.fail('C++20 compiler unavailable')
+    flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
+             '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
+    if os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
+        flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+    command = [*compiler, *flags, '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
+               str(ROOT / 'tests/native_file_io_cpu.cpp'), str(RUNTIME / 'src/iop/io.cpp'),
+               str(RUNTIME / 'src/disc.cpp'), str(RUNTIME / 'src/at1_game_data_pak.cpp'), '-o', str(binary)]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return binary
+
+
+def record(name, sector, size, directory=False):
+    name = name.encode('ascii') if isinstance(name, str) else name
+    result = bytearray((33 + len(name) + 1) & ~1)
+    result[0] = len(result)
+    struct.pack_into('<I', result, 2, sector)
+    struct.pack_into('>I', result, 6, sector)
+    struct.pack_into('<I', result, 10, size)
+    struct.pack_into('>I', result, 14, size)
+    result[25] = 2 if directory else 0
+    result[32] = len(name)
+    result[33:33 + len(name)] = name
+    return result
+
+
+@pytest.fixture
+def payload(tmp_path):
+    root = tmp_path / 'данные с пробелами'
+    root.mkdir()
+    data = bytearray(12 * game_data.BLOCK)
+    start = 31 * game_data.SECTOR
+    length = 5 * game_data.BLOCK + 29123
+    data[start:start + length] = bytes((i * 13 + i // 257) & 255 for i in range(length))
+    # The source deliberately crosses a sector, several native blocks and one
+    # canonical sparse block. The native decoder must synthesize only this zero.
+    data[3 * game_data.BLOCK:4 * game_data.BLOCK] = bytes(game_data.BLOCK)
+    pvd = memoryview(data)[16 * game_data.SECTOR:17 * game_data.SECTOR]
+    pvd[:7] = b'\x01CD001\x01'
+    struct.pack_into('<I', pvd, 80, len(data) // game_data.SECTOR)
+    root_record = record(b'\0', 20, game_data.SECTOR, True)
+    pvd[156:156 + len(root_record)] = root_record
+    directory = (root_record + record(b'\1', 20, game_data.SECTOR, True)
+                 + record('DATA.BIN;1', 31, length) + record('EMPTY.BIN;1', 31, 0))
+    data[20 * game_data.SECTOR:20 * game_data.SECTOR + len(directory)] = directory
+    image = root / 'source.iso'
+    image.write_bytes(data)
+    expected = root / 'expected.bin'
+    expected.write_bytes(data[start:start + length])
+    pack = root / 'disc.at1pak'
+    game_data.write_pak(image, pack)
+    return image, pack, expected
+
+
+def run(executable, mode, image, expected):
+    env = {key: value for key, value in os.environ.items() if not key.startswith('PS2_')}
+    env['PS2_IOP_LOAD'] = '1'
+    result = subprocess.run([str(executable), mode, str(image), str(expected)], env=env,
+                            capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    report = json.loads(result.stdout)
+    assert report['case'] == mode and report['checks'] > 10
+    print(result.stdout.strip())
+    return report
+
+
+@pytest.mark.parametrize('mode', ['native', 'legacy'])
+def test_real_file_reads_and_existing_fd_state(executable, payload, mode):
+    image, pack, expected = payload
+    result = run(executable, mode, pack if mode == 'native' else image, expected)
+    assert result['state_bytes'] == 37
+    assert result['measured_reads'] == 4096
+    assert result['temporary_allocations'] == (0 if mode == 'native' else 4096)
+    assert result['requested_bytes'] == 4096 * (17 if mode == 'native' else game_data.SECTOR)
+
+
+def test_native_crc_failure_keeps_guest_publication_and_fd_position(executable, payload):
+    _, pack, expected = payload
+    raw = bytearray(pack.read_bytes())
+    offset, size, _ = struct.unpack_from('<QII', raw, 128 + 4 * 16)
+    assert size == game_data.BLOCK
+    raw[offset] ^= 1
+    pack.write_bytes(raw)
+    run(executable, 'crc', pack, expected)
+
+
+def test_native_post_open_truncation_is_not_zero_filled(executable, payload):
+    _, pack, expected = payload
+    run(executable, 'truncated', pack, expected)
+
+
+def test_exact_bounds_short_reads_and_legacy_sector_fallback(executable, payload):
+    image, _, expected = payload
+    run(executable, 'exact', image, expected)
