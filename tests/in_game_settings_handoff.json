@@ -1,0 +1,67 @@
+{
+  "status": "writer-released; source/CPU slice, not GUI/GPU acceptance",
+  "project_root": "/home/xipong/agent-work-main/projects/ArTonelicoNative",
+  "runtime_root": "/home/xipong/agent-work-main/builds/ArTonelicoNative/private/runtime-desktop-v2",
+  "changed_project_files_sha256": {
+    "native/port_launcher.cpp": "02b4ce70aacfc3c1112b11f54ca3e218b0bd4ae68cd6c820e17630c43520b7cf",
+    "native/at1_player_settings.hpp": "bb1f7c43e8d22b14d94c0959a66080dfa99db0c28f6b089b01c84f5e185a4477",
+    "tests/in_game_settings_cpu.cpp": "e176e75f3d6d9e2e6ea5e44bc391e9361e5e1e8d85e21c9dc726844c22db592b",
+    "tests/run_in_game_settings.py": "2a98d22b8188b1a64a5276ffe85314fcc2ae574330d9894d3ad918e9ecb7b68e",
+    "tests/test_port_launcher.py": "0d6c51c6cb3e5517921e72ac0fd836d8bd8caad93fea6795f09f1b8c6a04210e",
+    "tests/test_launcher_frontend.py": "6bfc4dc2c56ffa1512a9eacf3f5db1c350667e9a4ba47b5dff3db539fb0384ec",
+    "tests/test_settings_package.py": "3a1c4de8c8ab3c48aa137db0a17f664d4a52fa9de55155b626bc5ec1a4c704ba",
+    "tests/settings_owner_inventory.patch": "29a42481b8315d984355856fcfcd5cc53083044de2d49e801cb58c27f6323357"
+  },
+  "changed_runtime_files_sha256": {
+    "host/quickmenu.cpp": "cb1cca48f3437cae5a236d1e771d6e4ce89a1ac87897c3be710f48e2c4cfdd5a",
+    "host/quickmenu.hpp": "572ea3d402ea4a8f66d76cea81d5da064f5eccb4ea9d83844a6249be4a12621b",
+    "host/window.cpp": "41d0d7a6f9af3d9e5b1d38c4f21acbeeb472295ac618df660038ef7a19868fdd",
+    "host/settings.hpp": "85f25c7f9fbfb258195bd2cdcf3ebb90dfedc9b75ffc07e6f0d86e03513b4eb6",
+    "host/at1_player_settings.hpp": "bb1f7c43e8d22b14d94c0959a66080dfa99db0c28f6b089b01c84f5e185a4477"
+  },
+  "canonical_owner": "native/at1_player_settings.hpp staged byte-identically as host/at1_player_settings.hpp; launcher and overlay share parser, key inventories, atomic writer and video overlay patch; same user-data/player-settings.ini",
+  "delivered": [
+    "ordinary launch directly enters game executable; explicit --frontend retains an existing legacy automation/tools consumer only",
+    "actual in-window PC root after first picture, Settings entry, persistent clickable settings badge, F1/Guide/Select+Start in-game access; no synthetic guest New Game/Load confirmation",
+    "window size, borderless desktop fullscreen, output FPS cap and cursor scale draft -> real host setter -> 15-second preview -> keep/cancel -> canonical persisted overlay",
+    "preview rollback on cancel, menu close, focus loss, timeout or persistence failure; no guest input while menu open; release guards retained",
+    "internal scale persisted only for next cold start; no runtime GS scale promise; language and HD explicitly read-only/cold-start-only in this slice",
+    "existing private Mplus native glyph rasterizer reused for RU overlay; no external GUI runtime"
+  ],
+  "executed_checks": {
+    "first_consumer_slice": "agent-storage at-settings-first: canonical save -> real presentation boundary -> next-boot read PASS before menu option expansion",
+    "final_receipt": "/home/xipong/agent-work-main/logs/agent-runs/at-settings-final-40ad3de2261d41ee84cb1f95cfe12de3/kept/out/in-game-settings-checks.json",
+    "launcher_receipt": "/home/xipong/agent-work-main/logs/agent-runs/at-settings-final-40ad3de2261d41ee84cb1f95cfe12de3/kept/out/launcher-tests.json",
+    "cpu": "Linux and Windows production menu/store/session/presentation tests PASS; Windows private native RU font rasterization PASS; no HWND/game/GPU/input",
+    "native_compile": "Windows x64 window.cpp and quickmenu.cpp object compilation with PS2_GPU, -Wall -Wextra -Werror PASS; launcher native build/import inventory PASS",
+    "launcher_tests": {"tests_run": 36, "failures": 0, "errors": 0, "skipped": 1, "skip_reason": "real ISO not supplied; no user ISO accessed"},
+    "export_overlay": "git apply --check minimal inventory patch PASS; 5 existing-framework exporter seam cases PASS against disposable patched package_port.py only; parent tools unchanged",
+    "diff_check": "git diff --check on owned tracked runtime files PASS",
+    "visual_cpu_only": "/home/xipong/agent-work-main/logs/agent-runs/at-settings-image-0d00bb28e88b48bbaea5adbeeb24d80b/kept/out/settings-panel.png; 1222x916; RU readable without '?' or overlap; not a game screenshot",
+    "recovered_issue": "first full launcher fixture setup exceeded its old 50-second compiler timeout; bounded compiler-only timeout raised to 180 seconds; final suite green"
+  },
+  "parent_integration_required": [
+    "Apply tests/settings_owner_inventory.patch from project root: exact minimal additions to tools/build_launcher.py, tools/build_windows.py and tools/package_port.py; not applied to respect parent build/export ownership",
+    "Refresh a NEW combined runtime source binding, including host/quickmenu.hpp, host/settings.hpp and host/at1_player_settings.hpp as well as changed quickmenu.cpp/window.cpp; do not overwrite frozen v16i/release evidence",
+    "Then run tests/test_settings_package.py against canonical package_port.py; the reported five GREEN cases were disposable-overlay evidence",
+    "CMake/link/public runtime APIs need no change: existing quickmenu.cpp, window.cpp and linked font_backend provide all consumers"
+  ],
+  "supported_parent_observation_route": [
+    "Use a NEW private PLAYER copy and NEW user-data; never launch the user's read-only PLAYER root or reuse its saves/config",
+    "Ordinary ArTonelicoLauncher.exe with no diagnostic --frames/--press/--snapshot: PS2_PLAYER_MENU=1; these diagnostic flags deliberately suppress startup root",
+    "Observe first-picture in-window PC root; choose Settings by normal focused owned-window keyboard/gamepad/mouse; root explicitly does NOT select original New Game/Load",
+    "Choose size/mode/FPS/cursor; Apply previews for 15 seconds; select Keep changes; Cancel/Esc/focus loss should restore prior actual host state",
+    "Read exact QA user-data/player-settings.ini, exit/relaunch same QA copy and verify boot values plus next-start scale; inspect live presentation separately from EE speed",
+    "During gameplay use visible top settings badge or F1/Guide; retain focus/ownership and actual present/cursor guards; do not bypass them through synthetic OS focus/input",
+    "Old windows_frontend_game_probe.py / at1-remaster-v16-public.py GUI Save smoke is NOT in-game settings acceptance"
+  ],
+  "remaining_gaps": [
+    "Combined runtime link/game/GPU acceptance and actual SDL resize/fullscreen readback remain parent gates; compilation and session CPU observers are not gameplay evidence",
+    "The root is an honest host PC root shown at first picture, not a source-bound augmentation of retail title New Game/Load; no title-state claim",
+    "Language and HD editing/restart orchestration are not implemented here; unchanged values retained in canonical overlay; internal scale applies only on later ordinary cold boot",
+    "Borderless fullscreen uses desktop size; resolution selector is explicitly window client size, not a monitor display-mode switch",
+    "Legacy PCSX2 GS presenter cannot render native overlay; existing refusal/no-invisible-pause guard remains",
+    "Legacy --frontend GUI smoke was migrated to explicit opt-in but not rerun, and is not counted as new feature acceptance"
+  ],
+  "protected": "No audio/GS/GPU/system.cpp edits, no user-root/save/ISO/HD/config writes, no frozen release writes, no desktop switching/OS input/game launch in child"
+}

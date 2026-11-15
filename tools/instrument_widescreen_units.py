@@ -1,0 +1,333 @@
+#!/usr/bin/env python3
+"""Snapshot/apply exact JP-retail inline AOT seams into a FRESH owned directory.
+
+Source hooks only: the C++ session stays disabled until explicit cold-boot bind.
+Compose AFTER instrument_text_units.py; every unrelated byte/guard is preserved.
+No ELF, runtime, SDK or input source is ever written. Review the snapshot first.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+
+ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+ELF_SIZE = 9974324
+# Exact file-backed PT_LOAD witnesses, shared with the proven projection core.
+WORDS = {
+    0x3424b0: 0x46007e86, 0x3424b4: 0, 0x3424b8: 0, 0x3424bc: 0x4613ad43,
+    0x3424c0: 0, 0x3424c4: 0, 0x3424c8: 0x4613a503, 0x3424d0: 0x0c0d07da,
+    0x1a24e4: 0xc62000e8, 0x1a24e8: 0x3c0e00a8, 0x1a24ec: 0x25ce8814,
+    0x1a24f0: 0xc5c10000, 0x1a24f4: 0x46010002, 0x1a24f8: 0xe6800090,
+    0x1a24fc: 0xc62000e8, 0x1a2500: 0x46010002,
+    0xa77b70: 0x3f800000, 0xa77b74: 0x44800000, 0xa77b78: 0xc3a00000,
+    0xa77b7c: 0xc4800000, 0xa78814: 0x44800000, 0xa78818: 0xc4800000,
+    0x1149ac: 0xfdae0030, 0x114a00: 0xfdae0040,
+    0x114e98: 0xfd8e0030, 0x114f14: 0xfd8e0040,
+    0x120c90: 0xfdf10048, 0x120c98: 0xfdf00058,
+    0x131e28: 0xfd8e0048, 0x131ed8: 0xfd8e0058,
+    0x1329b4: 0x7dcf0010, 0x1329c8: 0x7dcf0010,
+    0x14d548: 0x0280202d, 0x14d54c: 0x0c044611, 0x14d550: 0x0200282d,
+    0x14d554: 0x0c041a53, 0x14d558: 0x0280202d,
+}
+# Disjoint from dialogue-pointer's 000F/0010: compose in either order.
+COMPOSITION_UNITS = {
+    'unit_0005.cpp': '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
+    'unit_0008.cpp': 'a83d52803315076f17d341923b2a6d2c9a44f2e7b81ad9cfee3adc287c77bbdc',
+    'unit_000C.cpp': '2b998140d4d3a91928c6cd25d1731558f7feaa15f116411f0733ab5b2d60cd68',
+    'unit_0013.cpp': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
+}
+# Exact result of the UNMODIFIED fastboot helper on the pinned unit above.
+# Do not strip arbitrary prior hooks or let a caller snapshot bless new bytes.
+# Since fastboot refuses widescreen's new 0013, order text -> fastboot -> wide.
+FASTBOOT_0013_SHA256 = '959f371e560fb8feb4b1bbd700c65dcc567cef3686c0b1ce259551d5ac5467bb'
+SESSION = 'ps2::at1_widescreen::session()'
+# Store PC, unit, enclosing function interval, packet base/offset, value wrapper.
+VALUE_SITES = (
+    (0x1149ac, '0005', 0x1147e8, 0x114a28, 13, 48, 'panel_xyz(c.r[17].w[0], c.r[14].d[0])'),
+    (0x114a00, '0005', 0x1147e8, 0x114a28, 13, 64, 'panel_xyz(c.r[17].w[0], c.r[14].d[0])'),
+    (0x114e98, '0005', 0x114ccc, 0x114f44, 12, 48, 'panel_xyz(c.r[17].w[0], c.r[14].d[0])'),
+    (0x114f14, '0005', 0x114ccc, 0x114f44, 12, 64, 'panel_xyz(c.r[17].w[0], c.r[14].d[0])'),
+    (0x131e28, '000C', 0x131c2c, 0x131f14, 12, 72, 'text_xyz(c.r[14].d[0])'),
+    (0x131ed8, '000C', 0x131c2c, 0x131f14, 12, 88, 'text_xyz(c.r[14].d[0])'),
+)
+TILED_SITES = ((0x120c90, 17, 72), (0x120c98, 16, 88))
+FALLBACK_SITES = ((0x1329b4, 18), (0x1329c8, 19))
+MOVIE_ANCHOR = 'L_0014D554:\n    c.budget -= 2;\n'
+MOVIE_CALL = f'    {SESSION}.movie_packet();\n'
+
+INCLUDE = '#include "at1_widescreen.hpp"\n'
+CALL_3D = '    ps2::at1_widescreen::session().projection_3d(c);\n'
+GUARD_2D = '    if (!ps2::at1_widescreen::session().replace_2d_six_words(c)) {\n'
+DIV_1 = '    c.f[21] = fp::ee::div(c.fcr31, c.f[21], c.f[19]);\n'
+DIV_2 = '    c.f[20] = fp::ee::div(c.fcr31, c.f[20], c.f[19]);\n'
+ANCHOR_3D = ('    c.f[24] = c.f[13];\n'
+             '    c.f[23] = c.f[14];\n'
+             '    c.f[26] = c.f[15];\n' + DIV_1 + DIV_2 +
+             '    st64((c.r[29].w[0] + 80u), c.r[31].d[0]);\n'
+             '    c.budget -= 34;\n')
+PREFIX_2D = ('    c.r[18].d[0] = c.r[20].d[0] + 0ull;\n'
+             '    c.f[0] = ld32((c.r[17].w[0] + 232u));\n')
+SIX_2D = ('    c.r[14].sd[0] = static_cast<std::int32_t>(0x00A80000u);\n'
+          '    set32(c.r[14], c.r[14].w[0] - 30700u);\n'
+          '    c.f[1] = ld32((c.r[14].w[0]));\n'
+          '    c.f[0] = fp::ee::mul(c.fcr31, c.f[0], c.f[1]);\n'
+          '    st32((c.r[20].w[0] + 144u), c.f[0]);\n'
+          '    c.f[0] = ld32((c.r[17].w[0] + 232u));\n')
+TAIL_2D = ('    c.f[0] = fp::ee::mul(c.fcr31, c.f[0], c.f[1]);\n'
+           '    st32((c.r[20].w[0] + 164u), c.f[0]);\n'
+           '    c.f[0] = ld32((c.r[17].w[0] + 232u));\n'
+           '    c.r[15].sd[0] = static_cast<std::int32_t>(0x00A80000u);\n'
+           '    set32(c.r[15], c.r[15].w[0] - 30696u);\n'
+           '    c.f[1] = ld32((c.r[15].w[0]));\n'
+           '    c.f[0] = fp::ee::mul(c.fcr31, c.f[0], c.f[1]);\n'
+           '    st32((c.r[20].w[0] + 184u), c.f[0]);\n')
+RECEIPT_NAME = 'at1-widescreen-instrumentation.json'
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def plain_path(path):
+    """Reject symlinks in the whole supplied path, including missing-output parents."""
+    path = Path(path).absolute()
+    if any(p.is_symlink() for p in (path, *path.parents)):
+        raise ValueError('symlink path refused: ' + str(path))
+    return path
+
+
+def read_inputs(folder):
+    folder = plain_path(folder)
+    if not folder.is_dir():
+        raise ValueError('input must be a real generated directory')
+    files = {}
+    for path in sorted(folder.iterdir()):
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('generated input symlink/subdirectory refused')
+        if path.stat().st_size > 16 << 20:
+            raise ValueError('generated file size bound')
+        files[path.name] = path.read_bytes()
+        if len(files) > 4096:
+            raise ValueError('generated file count bound')
+    if 'units.hpp' not in files or not any(re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) for n in files):
+        raise ValueError('missing generated units.hpp/unit sources')
+    return files
+
+
+def elf_binding(elf):
+    data = plain_path(elf).read_bytes()
+    if len(data) != ELF_SIZE or sha(data) != ELF_SHA256:
+        raise ValueError('unsupported actual ELF SHA-256/size')
+    # Do not generalize VMA-0xff000 to another ELF, segment, or BSS.
+    phoff = struct.unpack_from('<I', data, 28)[0]
+    if struct.unpack_from('<6I', data, phoff) != (1, 0x1000, 0x100000, 0x100000, 9938616, 12745834):
+        raise ValueError('ELF PT_LOAD mapping drift')
+    for pc, word in WORDS.items():
+        if struct.unpack_from('<I', data, pc - 0xff000)[0] != word:
+            raise ValueError(f'hook source instruction drift: {pc:08X}')
+    return {'sha256': sha(data), 'size': len(data),
+            'words': {f'{pc:08X}': f'{word:08X}' for pc, word in sorted(WORDS.items())}}
+
+
+def sites(files):
+    texts = {n: b.decode('utf-8', errors='strict') for n, b in files.items() if n.endswith(('.cpp', '.hpp'))}
+    if RECEIPT_NAME in files or any('at1_widescreen' in text for text in texts.values()):
+        raise ValueError('input already widescreen-instrumented')
+
+    def region(owner, start, end):
+        for label in (start, end):
+            hits = [(n, m) for n, text in texts.items()
+                    for m in re.finditer(r'^' + re.escape(label) + r':\n', text, re.M)]
+            if len(hits) != 1:
+                raise ValueError('missing/duplicate hook label: ' + label)
+            if hits[0][0] != owner:
+                raise ValueError('unknown hook label owner: ' + label)
+        text = texts[owner]
+        begin = text.index(start + ':\n') + len(start + ':\n')
+        finish = text.index(end + ':\n')
+        body = text[begin:finish]
+        if finish < begin or re.search(r'^L_[0-9A-F]+:', body, re.M):
+            raise ValueError('unknown hook basic-block boundaries: ' + start)
+        if not text.startswith('#include "units.hpp"\n') and not text.startswith('#include "at1_text_overlay.hpp"\n#include "units.hpp"\n'):
+            raise ValueError('unknown generated include preamble: ' + owner)
+        return body
+
+    body3 = region('unit_0090.cpp', 'L_00342450', 'L_003424D8')
+    body2 = region('unit_0028.cpp', 'L_001A24E0', 'L_001A2558')
+    if body3.count(ANCHOR_3D) != 1 or sum(t.count(ANCHOR_3D) for t in texts.values()) != 1:
+        raise ValueError('unknown/duplicate 3D hook statement witness')
+    if not body2.startswith(PREFIX_2D + SIX_2D + TAIL_2D):
+        raise ValueError('unknown 2D six-word/continuation statement witness')
+    if sum(t.count(PREFIX_2D + SIX_2D + TAIL_2D) for t in texts.values()) != 1:
+        raise ValueError('duplicate 2D hook statement witness')
+    hooks = {
+        '003424C0': {'unit': 'unit_0090.cpp', 'label': 'L_00342450',
+                     'after': '003424BC', 'before': '003424C8', 'statement_sha256': sha(ANCHOR_3D.encode())},
+        '001A24E8': {'unit': 'unit_0028.cpp', 'label': 'L_001A24E0',
+                     'skip_words': 6, 'continue_at': '001A2500',
+                     'statement_sha256': sha((PREFIX_2D + SIX_2D + TAIL_2D).encode())},
+    }
+
+    _, composition = composition_transform(files, apply=False)
+    return dict(hooks, **composition)
+
+
+def composition_transform(files, apply):
+    texts = {}
+    for name, digest in COMPOSITION_UNITS.items():
+        accepted = (digest, FASTBOOT_0013_SHA256) if name == 'unit_0013.cpp' else (digest,)
+        if name not in files or sha(files[name]) not in accepted:
+            raise ValueError('pinned composition unit SHA-256 drift: ' + name)
+        texts[name] = files[name].decode('utf-8', errors='strict')
+    hooks = {}
+    for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
+        name = f'unit_{unit}.cpp'
+        text = texts[name]
+        start, end = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
+        if text.count(start) != 1 or text.count(end) != 1 or text.index(end) <= text.index(start):
+            raise ValueError('composition function boundaries drift')
+        a, b = text.index(start), text.index(end)
+        body = text[a:b]
+        old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
+        new = old.replace('c.r[14].d[0]', SESSION + '.' + expression)
+        if body.count(old) != 1:
+            raise ValueError(f'composition XYZ store drift {pc:08X}')
+        hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'XYZ value', 'statement_sha256': sha(old.encode())}
+        if apply:
+            texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
+    for pc, src, offset in TILED_SITES:
+        name = 'unit_0008.cpp'
+        old = f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n'
+        expression = f'{SESSION}.panel_xyz(ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
+        new = old.replace(f'c.r[{src}].d[0]', expression)
+        text = texts[name]
+        a, b = text.index('L_00120C80:\n'), text.index('L_00120CB0:\n')
+        body = text[a:b]
+        if body.count(old) != 1:
+            raise ValueError(f'tiled panel XYZ seam drift {pc:08X}')
+        hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'tiled XYZ value', 'statement_sha256': sha(old.encode())}
+        if apply:
+            texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
+    for pc, src in FALLBACK_SITES:
+        name = 'unit_000C.cpp'
+        load = f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
+        store = '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n'
+        old = load + store
+        new = load + store.replace('c.r[15]);', f'{SESSION}.text_fallback_xyz(c, c.r[15]));')
+        if texts[name].count(old) != 1:
+            raise ValueError(f'composition fallback XYZ store drift {pc:08X}')
+        hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'packed XYZ value', 'statement_sha256': sha(old.encode())}
+        if apply:
+            texts[name] = texts[name].replace(old, new, 1)
+    if texts['unit_0013.cpp'].count(MOVIE_ANCHOR) != 1:
+        raise ValueError('actual movie strip submission seam drift')
+    hooks['0014D554'] = {'unit': 'unit_0013.cpp', 'kind': 'movie strip submission',
+                         'statement_sha256': sha(MOVIE_ANCHOR.encode())}
+    if apply:
+        label, first = MOVIE_ANCHOR.splitlines(keepends=True)
+        texts['unit_0013.cpp'] = texts['unit_0013.cpp'].replace(MOVIE_ANCHOR, label + MOVIE_CALL + first, 1)
+    return {n: (INCLUDE + t).encode() for n, t in texts.items()}, hooks
+
+
+def input_binding(files, elf):
+    return {'format': 'at1-widescreen-unit-input-v1', 'elf': elf_binding(elf),
+            'files': {name: sha(data) for name, data in files.items()}, 'hooks': sites(files)}
+
+
+def snapshot(folder, elf):
+    return input_binding(read_inputs(folder), elf)
+
+
+def instrument(folder, output, elf, binding):
+    folder, output = plain_path(folder), plain_path(output)
+    if output.exists():
+        raise ValueError('refusing existing output; supply fresh OWNED generated destination')
+    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
+        raise ValueError('input/output overlap')
+    files = read_inputs(folder)
+    if binding != input_binding(files, elf):
+        raise ValueError('source/generated input hash binding drift')
+    transformed = dict(files)
+    owner = 'unit_0090.cpp'
+    text = files[owner].decode('utf-8').replace(ANCHOR_3D, ANCHOR_3D.replace(DIV_1, DIV_1 + CALL_3D), 1)
+    transformed[owner] = (INCLUDE + text).encode('utf-8')
+    owner = 'unit_0028.cpp'
+    original = PREFIX_2D + SIX_2D + TAIL_2D
+    replacement = PREFIX_2D + GUARD_2D + ''.join('    ' + line for line in SIX_2D.splitlines(keepends=True)) + '    }\n' + TAIL_2D
+    text = files[owner].decode('utf-8').replace(original, replacement, 1)
+    transformed[owner] = (INCLUDE + text).encode('utf-8')
+    composed, _ = composition_transform(files, apply=True)
+    transformed.update(composed)
+    project = Path(__file__).resolve().parents[1]
+    receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
+               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
+               'adapter_sources': {name: sha((project / name).read_bytes()) for name in
+                                   ('native/at1_widescreen.hpp', 'native/at1_widescreen.cpp')},
+               'hooks': binding['hooks'], 'files': {n: sha(b) for n, b in transformed.items()}}
+    # Detect source drift before publishing; write only the exclusively created tree.
+    if files != read_inputs(folder):
+        raise ValueError('generated input changed during bound copy')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.mkdir()
+    try:
+        for name, data in transformed.items():
+            with (output / name).open('xb') as stream:
+                stream.write(data)
+        with (output / RECEIPT_NAME).open('x', encoding='utf-8') as stream:
+            json.dump(receipt, stream, indent=2)
+            stream.write('\n')
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return receipt
+
+
+def load_binding(path):
+    path = plain_path(path)
+    if path.stat().st_size > 4 << 20:
+        raise ValueError('binding size bound')
+
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate binding key: ' + key)
+            result[key] = value
+        return result
+
+    return json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=unique,
+                      parse_constant=lambda value: (_ for _ in ()).throw(ValueError('invalid JSON constant: ' + value)))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('operation', choices=('snapshot', 'apply'))
+    parser.add_argument('--input', type=Path, required=True)
+    parser.add_argument('--elf', type=Path, required=True)
+    parser.add_argument('--binding', type=Path, required=True)
+    parser.add_argument('--output', type=Path)
+    args = parser.parse_args()
+    binding = plain_path(args.binding)
+    # Snapshots must not mutate the input either (including an existing directory's ancestor).
+    folder = plain_path(args.input).resolve()
+    if binding.resolve().is_relative_to(folder):
+        parser.error('binding must be outside input')
+    if args.operation == 'snapshot':
+        data = snapshot(args.input, args.elf)
+        with binding.open('x', encoding='utf-8') as stream:
+            json.dump(data, stream, indent=2)
+            stream.write('\n')
+        print('generated widescreen input snapshot created; review/bind before apply')
+    else:
+        if args.output is None:
+            parser.error('apply requires --output')
+        result = instrument(args.input, args.output, args.elf, load_binding(binding))
+        print(json.dumps({'hooks': result['hooks'], 'output_files': len(result['files'])}))
+
+
+if __name__ == '__main__':
+    main()

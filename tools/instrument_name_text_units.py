@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Compose the direct ordinary-name seam onto exact retail generated AOT.
+
+No dispatcher patch, original input mutation or whole-binary regeneration.
+Requires existing UI/text hooks. Bind the complete input inventory, ELF and the
+reviewed complete name-consumer unit; fresh disjoint output only.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+from compile_native_text_overlay import BINDING, load_json
+from compile_native_ui_text import load_segments
+from instrument_text_units import inventory
+
+HOOKS = {0x116588: ('set32(c.r[29], c.r[29].w[0] - 2224u);', 0x27bdf750)}
+REVIEWED_UNITS = {
+    '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
+    '09d1c6bd635099f8e36f14de4d8a10f6f31e50e532921bc88648a0137f513533',
+}
+SOURCE_WORDS = {
+    0x13ffb4: 0x25efffff, 0x13ffb8: 0xa5cf0068,
+    0x1401e4: 0x0c046418, 0x119060: 0x27bdfff0,
+    0x119074: 0x0c0458ec, 0x1163ec: 0x0c045962,
+    0x116588: 0x27bdf750, 0x117164: 0x8eaf0018,
+    0x116510: 0x27bdffe0, 0x117638: 0x0c04c8cf,
+    0x11763c: 0x00000000, 0x117640: 0x10000668, 0x117644: 0x8eaf001c,
+    0x13233c: 0x27bdf790, 0x131440: 0x27bdffe0,
+    0x968110: 0x118b58, 0x96814c: 0x117164,
+}
+
+def sha(b): return hashlib.sha256(b).hexdigest()
+
+def snapshot(folder, elf):
+    folder, elf = Path(folder), Path(elf)
+    data = elf.read_bytes()
+    if sha(data) != BINDING['elf_sha256']:
+        raise ValueError('unsupported actual name ELF')
+    segments = load_segments(data)
+    for pc, word in SOURCE_WORDS.items():
+        offsets = [off+pc-va for off, va, size, _ in segments if va <= pc and pc+4 <= va+size]
+        if len(offsets) != 1 or struct.unpack_from('<I', data, offsets[0])[0] != word:
+            raise ValueError(f'name source instruction/data drift {pc:08X}')
+    files = inventory(folder)
+    if files.get('unit_0005.cpp') not in REVIEWED_UNITS:
+        # Reapply is a separate useful error; never accept unknown source merely
+        # because a caller generated a fresh inventory for it.
+        if 'at1_name_text::observe' in (folder/'unit_0005.cpp').read_text():
+            raise ValueError('name input already instrumented')
+        raise ValueError('unreviewed complete name consumer unit')
+    return {'format': 'at1-name-unit-input-v1', 'elf_sha256': sha(data), 'files': files}
+
+def instrument(folder, output, elf, binding):
+    folder, output = Path(folder), Path(output)
+    if output.exists() or output.is_symlink(): raise ValueError('refusing existing name output')
+    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
+        raise ValueError('name input/output overlap')
+    if binding != snapshot(folder, elf): raise ValueError('name generated source binding drift')
+    files = {n: (folder/n).read_bytes() for n in binding['files']}
+    if {n: sha(b) for n,b in files.items()} != binding['files']:
+        raise ValueError('name input changed during copy')
+    sources = {n: b.decode() for n,b in files.items() if n.endswith('.cpp')}
+    for pc in (0x13233c,0x1324fc):
+        marker = f'if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;'
+        if sum(t.count(marker) for t in sources.values()) != 1:
+            raise ValueError('name stage requires existing native UI hooks')
+    src = sources['unit_0005.cpp']
+    label='L_00116588:\n'
+    if src.count(label)!=1: raise ValueError('name entry label drift')
+    tail=src.split(label,1)[1]
+    tail=re.sub(r'^    probe\(c, 0x00116588u\);\n','',tail,count=1)
+    if not tail.startswith('    '+HOOKS[0x116588][0]+'\n'):
+        raise ValueError('name entry operation drift')
+    src='#include "at1_name_text.hpp"\n'+src.replace(label,label+'    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n',1)
+    # Reviewed native jal 117638 -> 13233c, return 117640, then the original
+    # unconditional epilogue edge. Only the admitted name frame repeats it.
+    label='L_00117640:\n'
+    if src.count(label)!=1 or src.count('L_00117638:\n')!=1:
+        raise ValueError('name outline completed-call label drift')
+    tail=src.split(label,1)[1]
+    tail=re.sub(r'^    probe\(c, 0x00117640u\);\n','',tail,count=1)
+    if not tail.startswith('    c.budget -= 2;\n    { const bool t = 0ull == 0ull; set32(c.r[15], ld32((c.r[21].w[0] + 28u)));'):
+        raise ValueError('name outline original continuation drift')
+    src=src.replace(label,label+'    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n',1)
+    transformed=dict(files);transformed['unit_0005.cpp']=src.encode()
+    project=Path(__file__).resolve().parents[1]
+    receipt={'format':'at1-name-unit-output-v1','input':binding,
+             'instrumenter_sha256':sha(Path(__file__).read_bytes()),
+             'module_sources':{n:sha((project/n).read_bytes()) for n in ('native/at1_name_text.cpp','native/at1_name_text.hpp')},
+             'hooks':{'00116588':'unit_0005.cpp','00117640':'unit_0005.cpp'},'native_name_ids':list(range(1,11)),
+             'outline':{'radius_pixels':1,'white_passes':8,'fill_passes':1,'fill_rgb555':list((0x1918,0x5138,0x592e,0x2a26,0x09f8,0x2a26,0x592e,0x5138,0x65a6,0x39ce))},
+             'files':{n:sha(b) for n,b in transformed.items()}}
+    output.parent.mkdir(parents=True,exist_ok=True);output.mkdir()
+    try:
+        for n,b in transformed.items():
+            with (output/n).open('xb') as f:f.write(b)
+        (output/'at1-name-instrumentation.json').write_text(json.dumps(receipt,indent=2)+'\n')
+    except BaseException:
+        shutil.rmtree(output);raise
+    return receipt
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('operation',choices=('snapshot','apply'))
+    p.add_argument('--input',type=Path,required=True);p.add_argument('--elf',type=Path,required=True)
+    p.add_argument('--binding',type=Path,required=True);p.add_argument('--output',type=Path)
+    a=p.parse_args()
+    if a.operation=='snapshot':
+        with a.binding.open('x') as f:json.dump(snapshot(a.input,a.elf),f,indent=2)
+    else:
+        if a.output is None:p.error('apply requires --output')
+        r=instrument(a.input,a.output,a.elf,load_json(a.binding,4<<20));print(json.dumps({'hooks':r['hooks']}))
+if __name__=='__main__':main()

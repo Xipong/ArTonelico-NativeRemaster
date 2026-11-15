@@ -1,0 +1,28 @@
+{
+  "base_revision": "5d1ebbcf133cb3c31df75a294dbe38e30734c1ce",
+  "diff_sha256": "8e6881c01e55065c2830c80417939575dad3125e67622656d1cad24c2e505004",
+  "patches": [
+    {
+      "path": "patches/native-resolution.patch",
+      "sha256": "a102cf7fd71fab2be218293aa67810543d56b5160803b0c6474de8b656debfa2"
+    },
+    {
+      "path": "patches/native-ipu-decode.patch",
+      "sha256": "e8da7c103348bcac39b2134c734de50d67e498e1f267fb1c99464248cf38133d"
+    }
+  ],
+  "files": {
+    "host/keymap.cpp": "bbe06adb3868cdb1c9fa00a8008d3aab68487be9f432c88965bfbff1f6799254",
+    "host/keymap.hpp": "7e0aaa623a852b09a51eeda48ab85ad1b1d11047f6846fb6219f6e23e63405f0",
+    "host/quickmenu.cpp": "dee579b7b9a2b966f7453c23e69e742f8d60eea4df2102b1ccb6196f46485b14",
+    "host/window.cpp": "963b2018b3b1fdb757e365cc9873ff88bfa7144ef5606e838d4aba01658a8d8d",
+    "runtime/include/ps2/native_video.hpp": "a76eabdc6198a5ea719ef28847d3a39ba9c6f1f347926c981925e336886a3515",
+    "runtime/src/gs/gpu/gpu.cpp": "f103d4fd1397e460f23ea9aacec5029ffdfa378484450edd0671c18e967494a8",
+    "runtime/src/gs/gs.cpp": "07511b515acacc85b162c1a0ea424f909d63544bb737d6b0c391013ebbc26b59",
+    "runtime/src/hw.cpp": "bf2a0656942091f5809df74715f7814f98a1c97afdb09f0b8f6f2bd4e078c648",
+    "runtime/src/hw.hpp": "8cc6c7887887b23873e901f3ba5cd3802555b39a65a22f61044bb7dcfc79bc87",
+    "runtime/src/ipu/ipu.cpp": "fd55e95b7430dea893ef9fa2cb365d69e293e01b4047a5c328987f8c38dace02",
+    "runtime/src/ipu/ipu.hpp": "23f843c7e160898db19a898efa2d782863a7add586bffa25464a0e58d3c7a8af",
+    "runtime/src/system.cpp": "63c3da454754e400f0afb2d5b365b89f771068dbaee656bc0bb3ef0a01a84db4"
+  }
+}

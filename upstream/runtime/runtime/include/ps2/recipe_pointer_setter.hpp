@@ -1,0 +1,16 @@
+#pragma once
+#include "cpu.hpp"
+#include <cstdint>
+
+namespace ps2::kernel {
+// PRE 3132e8 only, independently retail-bound coordinator, real running EE CPU.
+// Executes ONLY original 142f00(G, ordinal) -> 11f31c, on the caller's stack.
+// Its source-bound ten-iteration path fits 192 budget units. If that reserve or
+// any identity/scheduler/row guard is absent, refuses without changing CPU/RAM.
+// Never refills budget, shields interrupts, pumps a scheduler, or resumes a
+// suspended guest call. Unexpected partial execution is fatal, not rollback.
+// Success restores the entire Cpu except charged budget and signed r15 focus;
+// even PC/RA are restored (a direct-AOT label need not have c.pc == its label).
+bool set_recipe_pointer_focus(Cpu &, std::uint32_t continuation,
+                              std::uint32_t owner, int ordinal, int recipe_id);
+}

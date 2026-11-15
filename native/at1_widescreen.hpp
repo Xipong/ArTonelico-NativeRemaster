@@ -1,0 +1,78 @@
+#pragma once
+
+#include "ps2/cpu.hpp"
+#include <cstdint>
+#include <span>
+#include <string>
+
+// JP retail only. Hor+ projection plus selected source-bound dialogue/font
+// consumers. Not a blanket full-game HUD/art classifier; see widescreen-ui.md.
+namespace ps2::at1_widescreen {
+inline constexpr char kElfSha256[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
+inline constexpr std::uint32_t kProjection3dPc = 0x003424c0;
+inline constexpr std::uint32_t kProjection2dPc = 0x001a24e8;
+
+// Fitted 16:9 viewport coordinates STILL use the native 640 x 448 domain.
+// Map the UI layer only, never the world/mouse window to an invented 854 width.
+// Parent pointer hit tests must apply this inverse (or map both panel edges).
+inline constexpr double native_ui_to_screen_x(double x) noexcept { return 80.0 + 0.75*x; }
+inline constexpr double screen_to_native_ui_x(double x) noexcept { return (4.0*x - 320.0)/3.0; }
+
+enum class DisplayAspect : std::uint8_t { unchanged, hor_plus_16_9, native_4_3, unsupported_mixed };
+struct FramePresentation {
+    std::uint64_t frame_id{}; // zero = invalid/missing frame ownership
+    DisplayAspect aspect{DisplayAspect::unchanged};
+    std::uint64_t ui_vertices{}, movie_draws{};
+};
+
+class Patch {
+public:
+    // EE owner only: AFTER load_elf, BEFORE boot/guest execution. Verifies the
+    // complete ELF hash and original RAM witnesses before either data write.
+    // Default is disabled; no hot toggle, state restore or warm ELF reload.
+    bool bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
+    bool enabled() const noexcept { return enabled_; }
+    std::uint64_t projection_3d_hits() const noexcept { return hits_3d_; }
+    std::uint64_t projection_2d_hits() const noexcept { return hits_2d_; }
+
+    // Insert BETWEEN the two generated divs in L_00342450 (after 3424bc,
+    // before 3424c8). Replaces three NOPs; do NOT skip/return from the function.
+    // The moved LUI/MTC1 commute with the first div; EE FPU arithmetic retained.
+    void projection_3d(Cpu &cpu) noexcept;
+
+    // At 1a24e8, after f0 = [s1+e8]. TRUE means SKIP ONLY the six original
+    // instructions 1a24e8..1a24fc, then continue at 1a2500. FALSE = original.
+    // Does not change PC, RA, stack, budget, glyph data or any GS packet.
+    bool replace_2d_six_words(Cpu &cpu);
+
+    // EE owner ONLY, once around the packets belonging to one host frame.
+    // No active frame => all NEW composition hooks are inert. IDs are positive
+    // and strictly increasing; a bad begin retires the previous open frame.
+    bool begin_frame(std::uint64_t frame_id) noexcept;
+    FramePresentation finish_frame(std::uint64_t frame_id) noexcept;
+
+    // Inline VALUES at actual XYZ stores; NEVER alter GPR/FPU/UV/advance/origin.
+    // Exact style-0 body/fill, name-frame/image and ordinary-tail resources;
+    // no global sprite/portrait heuristic. See the bounded consumer coverage.
+    std::uint64_t panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
+
+    // Only cache-miss rectangle called by native text 1320a4 -> 13288c.
+    // Packed GIF XYZ2 uses X/Y/Z in separate 32-bit lanes, not reglist packing.
+    Reg128 text_fallback_xyz(const Cpu &cpu, Reg128 xyz) noexcept;
+
+    // PRE 14D554: common movie strip packet is built, immediately BEFORE its
+    // queue submission (10694c). Survives native yields between strips without
+    // guessed player cleanup, IPU heuristics or a cross-thread global toggle.
+    void movie_packet() noexcept;
+
+private:
+    bool enabled_{};
+    std::uint64_t hits_3d_{}, hits_2d_{};
+    std::uint64_t last_frame_{}, active_frame_{}, frame_ui_{}, frame_movies_{};
+    bool compose_ui() const noexcept { return enabled_ && active_frame_ && !frame_movies_; }
+};
+
+// One instance shared by host startup and direct generated-label hooks.
+Patch &session() noexcept;
+} // namespace ps2::at1_widescreen

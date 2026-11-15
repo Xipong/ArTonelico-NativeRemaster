@@ -1,0 +1,127 @@
+#pragma once
+#include "at1_pointer.hpp"
+
+namespace ps2 { struct Cpu; }
+namespace ps2::at1_battle_pointer {
+using at1_pointer::Rect;
+using at1_pointer::Viewport;
+using at1_pointer::Event;
+using at1_pointer::EventKind;
+using at1_pointer::ActionKind;
+inline constexpr auto retail_sha256 = at1_pointer::retail_sha256;
+inline constexpr std::uint32_t ring_offset = 0xc4e80;
+inline constexpr std::uint32_t target_offset = 0xcce70;
+enum class Stage { unsupported, command, target };
+struct Binding {
+    std::uint32_t owner{}, actor{}; // original battle allocation B and current actor A
+    std::uint64_t generation{};    // native stage4/6 setup generation, NEVER just B/address
+    Stage stage{Stage::unsupported};
+    bool active{};
+    bool operator==(const Binding &) const = default;
+};
+struct Environment {
+    std::uint64_t now{}, viewport_revision{}; // current EE clock, NOT collection token
+    bool focused{}, exclusive{};             // false for ANY competing modal owner
+};
+struct Point { double x{}, y{}; bool operator==(const Point &) const = default; };
+struct Quad { std::array<Point,4> strip{}; bool valid{}; bool operator==(const Quad &) const = default; };
+struct Target { int id{-1}; std::uint32_t actor{}; bool operator==(const Target &) const = default; };
+struct Body { int ordinal{-1}; Quad quad{}; bool operator==(const Body &) const = default; };
+struct Snapshot {
+    Binding binding{};
+    Viewport viewport{};
+    std::uint64_t frame{};
+    int count{}, selected{}, attack_ordinal{-1}, turn_id{-1}, origin_x{}, origin_y{};
+    std::uint32_t phase{};
+    std::array<int,10> ids{};
+    std::array<std::uint32_t,10> sources{};
+    std::array<std::uint8_t,10> flags{};
+    Quad sword{}; // actual original projected XYZ, triangle-strip, not an AABB guess
+    Rect label{};
+    bool label_valid{};
+    // Native single-enemy Attack list, in T+4 order (NOT visible actor-slot order).
+    std::array<Target,8> targets{};
+    std::array<int,8> horizontal_ids{};
+    int target_kind{-1}, horizontal_selected{}, body_count{};
+    std::array<Body,128> bodies{}; // actual emitted multipart sprite quads
+
+};
+// Full geometry equality for down/up arming; identity equality for a publisher
+// retaining a bounded mailbox of immutable ACKed snapshots during icon pulses.
+bool same_surface(const Snapshot &, const Snapshot &);
+bool same_identity_surface(const Snapshot &, const Snapshot &);
+struct IconCall { std::uint32_t pc{}, ring{}, item{}, stack{}; }; // PRE 2ba288
+struct PrimitiveDraw {
+    std::uint32_t pc{}, stack{}, primitive{}, counter10{}, counter13{};
+}; // PRE 12d134, AFTER original projection and draw, BEFORE saved regs restore
+struct LabelDraw { std::uint32_t pc{}, ring{}, stack{}; }; // PRE 2ba510, r17=W
+struct BodyEnter { std::uint32_t pc{}, actor{}, stack{}; }; // 1d573c / 1db800
+struct BodyDraw { std::uint32_t pc{}, stack{}, sprite{}, packet{}, writer{}; }; // 128728
+// Read-only emitted sprite storage: exact112/176 bytes in EE RAM or16KiB SPR.
+// Shared by gameplay hit geometry and diagnostics; unknown domains refuse.
+std::span<const std::uint8_t> sprite_packet_memory(std::span<const std::uint8_t> ram,
+    std::span<const std::uint8_t> scratch, std::uint32_t address, unsigned bytes);
+struct Update { std::uint32_t pc{}, ring{}, stack{}; }; // PRE 2b9df4 r16=W / 1e2704 a0=T
+struct Read {
+    std::uint32_t pc{}, selector{}, stack{}, return_pc{};
+}; // READ 11e870 W+40/ra2b9dfc or 1e2710 T/ra1d14f8; sp=Update.stack-16
+struct Action {
+    ActionKind kind{};
+    int ordinal{-1}, command_id{-1};
+    std::uint32_t setter_pc{}, ring{};
+    int target_id{-1};
+    // REQUEST only: ORIGINAL 2baa74(W,ordinal) / 1e268c(T,target_id) before selector.
+    // No guest RAM writes, native result fabrication, or global pad pulse here.
+};
+class Bridge {
+public:
+    explicit Bridge(std::string_view computed_boot_elf_sha256 = {});
+    void cancel(); // arm + pending only; no native cancellation override
+    void reset();
+    bool begin_draw(std::span<const std::uint8_t>, Binding, std::uint64_t frame, Viewport);
+    bool icon_enter(std::span<const std::uint8_t>, IconCall);
+    bool primitive_draw(std::span<const std::uint8_t>, PrimitiveDraw);
+    bool label_draw(std::span<const std::uint8_t>, LabelDraw);
+    bool body_enter(std::span<const std::uint8_t>, BodyEnter);
+    bool body_draw(std::span<const std::uint8_t>, BodyDraw,
+                   std::span<const std::uint8_t> scratch = {});
+    bool finish_draw(std::span<const std::uint8_t>, Binding, Snapshot &out);
+    Action handle(Event, const Snapshot &presented, Binding live,
+                  std::span<const std::uint8_t>, Update, Environment);
+    // One exact selector operand, only AFTER the original setter was executed.
+    // Competing pressed/held input wins: the mouse intent is then discarded.
+    std::uint32_t pressed_read(std::span<const std::uint8_t>, Binding live,
+                               Read, Environment, std::uint32_t original);
+private:
+    bool supported_{}, drawing_{};
+    Snapshot staged_{}, armed_{}, pending_{};
+    std::uint32_t icon_stack_{}, update_stack_{}, body_actor_{}, body_stack_{}, sprite_stack_{};
+    int armed_target_{-1}, pending_target_{-1};
+    bool armed_valid_{}, pending_valid_{};
+};
+// Optional direct AOT seams; callbacks installed by parent EE coordinator.
+// Null hooks preserve original CPU/register/budget behavior byte for byte.
+enum class Seam { command_enter, command_ready, command_return, draw_begin,
+                  draw_end, icon_enter, primitive_drawn, label_drawn, before_selector,
+                  target_enter, target_return, target_ready, target_draw_begin,
+                  target_draw_end, body_enter, body_renderer, body_drawn,
+                  before_target_selector, actor_reset };
+struct Hooks {
+    void (*observe)(Cpu &, Seam){};
+    std::uint32_t (*pressed)(Cpu &, std::uint32_t){};
+    // Parent kernel adapter; null is a mutation-free refusal, never synthetic focus.
+    bool (*target_focus)(Cpu &, std::uint32_t, std::uint32_t, int){};
+};
+void set_hooks(Hooks);
+void notify(Cpu &, Seam);
+bool focus_target(Cpu &, std::uint32_t continuation, std::uint32_t target, int id);
+std::uint32_t scoped_read(Cpu &, std::uint32_t original);
+} // namespace ps2::at1_battle_pointer
+namespace ps2::kernel {
+// Parent kernel owner: checked original 1e268c(T,id), unit_0038 entry319.
+// PRE 1e2704 only. Preserve complete Cpu except charged budget; NEVER refill.
+// The original leaf is <= 246 budget units for 8+8 entries, no stack or calls.
+inline constexpr int battle_target_pointer_setter_budget = 256;
+bool set_battle_target_pointer_focus(Cpu &, std::uint32_t continuation,
+                                     std::uint32_t target, int target_id);
+}

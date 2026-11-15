@@ -1,0 +1,165 @@
+"""Actual transformed AOT + existing bridges + real host queue, CPU only.
+Native renderer/audio endpoints remain explicit fixture boundaries; no game launch.
+"""
+from __future__ import annotations
+import ast
+import importlib.util
+import os
+from pathlib import Path
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
+ELF = PRIVATE/'retail-files/SLPS_256.04'
+GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
+sys.path.insert(0,str(ROOT/'tools'))
+import instrument_pointer_units as pointer
+import instrument_dialogue_pointer_units as dialogue
+
+
+def load(name, path):
+    spec=importlib.util.spec_from_file_location(name,path)
+    module=importlib.util.module_from_spec(spec)
+    sys.modules[name]=module
+    spec.loader.exec_module(module)
+    return module
+
+
+def checked(command):
+    p=subprocess.run(list(map(str,command)),capture_output=True,text=True,timeout=120)
+    assert p.returncode==0,p.stdout+p.stderr
+    return p.stdout
+
+
+@pytest.fixture
+def transformed(tmp_path):
+    if not ELF.is_file() or not GENERATED.is_dir():
+        pytest.skip('private exact-retail ELF/AOT unavailable')
+    first,last=tmp_path/'dialogue',tmp_path/'desktop'
+    dialogue.instrument(GENERATED,first,ELF)
+    receipt=pointer.instrument(first,last,ELF,desktop_modal=True)
+    return first,last,receipt
+
+
+def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path):
+    first,last,receipt=transformed
+    assert receipt['desktop_modal'] is True
+    assert set(receipt['adapter_sources'])==set(pointer.DESKTOP_SOURCES)
+    assert len(receipt['hooks'])==12
+    for path in first.iterdir():
+        if path.name in dialogue.UNIT_SHA256:
+            actual=(last/path.name).read_text().replace(pointer.DESKTOP_INCLUDE,dialogue.INCLUDE,1).replace(pointer.DESKTOP_SESSION,dialogue.NAMESPACE)
+            assert actual==path.read_text()
+        elif path.name in pointer.UNIT_SHA256:
+            text=(last/path.name).read_text().removeprefix(pointer.DESKTOP_INCLUDE)
+            for pc,(unit,_) in {**pointer.LABELS,**pointer.MENU_LABELS}.items():
+                if unit==path.name:
+                    text=text.replace(pointer.call(pc).replace(pointer.SESSION,pointer.DESKTOP_SESSION),'')
+            text=text.replace(f'    set32(c.r[15], {pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u))));\n',pointer.READ)
+            assert text.encode()==path.read_bytes()
+        else:
+            assert (last/path.name).read_bytes()==path.read_bytes()
+    # Upstream dialogue's complete bodies, not just its callback substrings, are pinned.
+    drift=tmp_path/'drift';shutil.copytree(first,drift)
+    with (drift/'unit_000F.cpp').open('a') as stream:stream.write('// drift\n')
+    refused=tmp_path/'refused'
+    with pytest.raises(ValueError,match='SHA-256 drift'):
+        pointer.instrument(drift,refused,ELF,desktop_modal=True)
+    assert not refused.exists()
+    with pytest.raises(ValueError):
+        pointer.instrument(last,tmp_path/'twice',ELF,desktop_modal=True)
+
+
+def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
+    cxx=os.environ.get('CXX') or shutil.which('clang++')
+    if not cxx:pytest.skip('existing C++20 compiler unavailable')
+    _,out,_=transformed
+    runtime=PRIVATE/'runtime-desktop-v2'
+    system=(runtime/'runtime/src/system.cpp').read_text()
+    vblank=system[system.index('void vblank() {'):system.index('void idle(Cpu &c)')]
+    assert vblank.index('++g_frames;') < vblank.index('g_options.on_vblank()')
+    assert 'std::uint64_t frame_count() { return g_frames; }' in system
+    assert 'std::uint64_t frames_run() { return g_frames; }' in system
+    inc=['-I'+str(ROOT/'native'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host')]
+    checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),
+             *[out/n for n in [*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256]]])
+    old=load('desktop_dialogue_fixture',ROOT/'tests/test_native_dialogue_pointer.py')
+    craft=load('desktop_menu_fixture',ROOT/'tests/test_native_crafting_pointer.py')
+    evd=load('desktop_evd_fixture',ROOT/'tests/test_native_pointer.py')
+    # Reuse the established fixture endpoint stubs verbatim; never ship private AOT.
+    tree=ast.parse((ROOT/'tests/test_native_dialogue_pointer.py').read_text())
+    method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='test_actual_transformed_native_and_host_contract')
+    source=next(n.value.value for n in method.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='source' for t in n.targets))
+    source=source.replace('#include "at1_dialogue_pointer.hpp"','#include "at1_desktop_pointer.hpp"')
+    # Shared selector must execute the real transformed function, not the old
+    # dialogue fixture's renderer stub (entry 135 vs renderer entries 185/188).
+    source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',
+        'void native_confirm(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==135){native_confirm(c,0,d);return;}')
+    source=source.replace('if(c.r[4].w[0]!=21)', 'if(c.r[4].w[0]!=21 && c.r[4].w[0]!=16)')
+    source+='namespace ps2::kernel { bool set_recipe_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected recipe setter in legacy fixture");} }\n'
+    source+='namespace ps2::kernel { bool set_battle_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int){throw std::runtime_error("unexpected battle setter in legacy fixture");} }\n'
+    source+='int native_dispatch_id=-1;\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=399)throw std::runtime_error("unselected main dispatcher");native_dispatch_id=c.r[4].w[0];c.pc=c.r[31].w[0];}\n'
+    part,wrap=old.part,old.wrap
+    for unselected in ('native_init','native_rank','native_countdown'):
+        source+=f'void {unselected}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unselected {unselected}");}}\n'
+    f=(out/'unit_000F.cpp').read_text();g=(out/'unit_0010.cpp').read_text()
+    orig=(GENERATED/'unit_000F.cpp').read_text();text=(GENERATED/'unit_000C.cpp').read_text()
+    for name,body in [
+        ('native_birth',part(f,0x13eff8,0x13effc)),
+        ('native_hide_name',part(orig,0x13f6e4,0x13f704)),
+        ('native_tails_off',part(orig,0x13f7bc,0x13f810)),
+        ('native_no_name',part(orig,0x13ff58,0x13ffc4).replace('[[clang::musttail]] return unit_0010(c, 10u, depth);','goto L_00140028;')+part(g,0x140028,0x140048)),
+        ('native_draw',part(g,0x140188,0x1401f4)),
+        ('native_consumer',part(f,0x13eb98,0x13ec40)),
+        ('native_ready',part(f,0x13e480,0x13e4c0)),
+        ('native_fastforward',part(text,0x132510,0x132584)),
+        ('native_length',part(text,0x1326a0,0x1327f4)),
+        ('native_corners',part((GENERATED/'unit_0008.cpp').read_text(),0x120e4c,0x120ef4)),
+    ]:source+=wrap(name,body)
+    tails=part(orig,0x13f7bc,0x13f9e4)
+    line=next(x for x in tails.splitlines() if 'const std::uint32_t t = c.r[15].w[0]' in x)
+    data=ELF.read_bytes()
+    targets=sorted(set(struct.unpack_from('<8I',data,0x98a2b0-0xff000)))
+    source+=wrap('native_tails',tails.replace(line,'switch(c.r[15].w[0]){'+''.join(f'case 0x{a:08X}:goto L_{a:08X};' for a in targets)+'default:throw std::runtime_error("tail dispatch");}'))
+    ordinary=part(orig,0x13fea0,0x13ffc4).replace('[[clang::musttail]] return unit_0010(c, 10u, depth);','goto L_00140028;')
+    source+=wrap('native_ordinary',ordinary+part(g,0x140004,0x140064)+part(g,0x140184,0x1401f4))
+    source+=wrap('native_confirm',part((out/'unit_0007.cpp').read_text(),0x11e830,0x11efbc))
+    source+=wrap('native_main_result',part((out/'unit_006F.cpp').read_text(),0x2bf5b0,0x2bf5dc))
+    # Direct-label hook + first native statement, and real common draw epilogue.
+    for pc,(unit,_) in {**pointer.LABELS,**pointer.MENU_LABELS}.items():
+        unittext=(out/unit).read_text();at=unittext.index(f'L_{pc:08X}:\n')
+        fragment=''.join(unittext[at:].splitlines(True)[:3])
+        fragment=re.sub(r'^    if \(ps2::at1_text::observe[^\n]+\n','',fragment,flags=re.M)
+        source+=f'void hook_{pc:08X}(Cpu&c){{{fragment}}}\n'
+    source+='void common_draw(Cpu&c){'+part((out/'unit_006F.cpp').read_text(),0x2bee10,0x2bee40)+'}\n'
+    slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
+    harness=old.HARNESS[:old.HARNESS.index('int main(')]
+    harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
+    harness+='#include "at1_desktop_pointer.hpp"\n#include <thread>\n'
+    # Existing source-certified fixture initializers with only the storage adapter
+    # changed from private vectors to actual ps2::g_ram. Proven bridge tests retain
+    # the full admission matrix; this test covers the new owner/scheduler seam.
+    for name,fixture,start,end in [
+        ('mf',craft.HARNESS,'constexpr unsigned titles','Event event('),
+        ('ef',evd.HARNESS,'void fixture()','Event event('),
+    ]:
+        body=fixture[fixture.index(start):fixture.index(end)]
+        body=body.replace('binding.mode=mode;','')
+        body=body.replace('std::fill(ram.begin(),ram.end(),0);','')
+        constants=('constexpr unsigned N=0x1800000,DS=N-96,IS=N-16,T=0x417c30;' if name=='mf' else
+                   'constexpr unsigned D=0x1200000,M=D+0x53f0,SP=0x1d00000,T=0x73b2e0;')
+        harness+='namespace '+name+'{'+constants+'\nvoid w16(unsigned a,unsigned v){ps2::st16(a,v);}\nvoid w32(unsigned a,unsigned v){ps2::st32(a,v);}\n'+body+'}\n'
+    harness+=(ROOT/'tests/desktop_pointer_fixture.cpp').read_text()
+    cpp=tmp_path/'coordinator.cpp';cpp.write_text(harness)
+    image=bytearray(32*1024*1024);image[0x100000:0x100000+9938616]=data[0x1000:0x1000+9938616]
+    ramfile=tmp_path/'ram.bin';ramfile.write_bytes(image)
+    binary=tmp_path/'coordinator'
+    checked([cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-pthread',*inc,
+             *[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp']],
+             cpp,slices,'-o',binary])
+    assert 'unified desktop coordinator PASS' in checked([binary,ramfile])

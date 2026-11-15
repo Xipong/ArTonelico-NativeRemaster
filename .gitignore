@@ -1,0 +1,13 @@
+# Large game image / payload remains local; no LFS.
+/game-data/disc.at1pak
+*.iso
+# Local player and development state.
+/user-data/
+/build/
+/builds/
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+.env
+.env.*

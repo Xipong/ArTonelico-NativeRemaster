@@ -1,0 +1,136 @@
+#pragma once
+#ifndef AT1_PLAYER_SETTINGS_HPP
+#define AT1_PLAYER_SETTINGS_HPP
+// Canonical UTF-8 [launcher] overlay shared by the launcher and in-window menu.
+// Staged byte-for-byte as host/at1_player_settings.hpp; no second schema/reader.
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+namespace at1_player_settings {
+namespace fs = std::filesystem;
+using Settings = std::map<std::string, std::string>;
+inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
+inline const std::set<std::string> player_keys{"iso","game_data","textures","profile","width","height","scale","fullscreen","language","fps_limit","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"iso","textures","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","no_limit"};
+inline std::string trim(const std::string &s) {
+    const auto a=s.find_first_not_of(" \t\r\n"), b=s.find_last_not_of(" \t\r\n");
+    return a==std::string::npos ? std::string{} : s.substr(a,b-a+1);
+}
+inline std::string lower(std::string s) { for (auto &c:s) if(c>='A'&&c<='Z')c+=32; return s; }
+inline void valid_utf8(const std::string &s) {
+    for(std::size_t i=0;i<s.size();) {
+        const auto c=static_cast<unsigned char>(s[i++]);
+        require(c!=0,"NUL in INI");
+        if(c<128)continue;
+        unsigned count=0; std::uint32_t cp=0,minimum=0;
+        if(c>=0xc2&&c<=0xdf){count=1;cp=c&31;minimum=0x80;}
+        else if(c>=0xe0&&c<=0xef){count=2;cp=c&15;minimum=0x800;}
+        else if(c>=0xf0&&c<=0xf4){count=3;cp=c&7;minimum=0x10000;}
+        else require(false,"INI must be valid UTF-8 (optional UTF-8 BOM)");
+        require(i+count<=s.size(),"INI must be valid UTF-8 (optional UTF-8 BOM)");
+        while(count--){const auto b=static_cast<unsigned char>(s[i++]);require((b&0xc0)==0x80,"INI must be valid UTF-8 (optional UTF-8 BOM)");cp=(cp<<6)|(b&63);}
+        require(cp>=minimum&&cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff),"INI must be valid UTF-8 (optional UTF-8 BOM)");
+    }
+}
+inline Settings parse(std::string text) {
+    require(text.size()<=65536,"INI exceeds 64 KiB"); valid_utf8(text);
+    if(text.rfind("\xef\xbb\xbf",0)==0)text.erase(0,3);
+    Settings result; std::string section;
+    for(std::size_t at=0;at<text.size();) {
+        auto end=text.find('\n',at);if(end==std::string::npos)end=text.size();
+        auto line=trim(text.substr(at,end-at));at=end+1;
+        if(line.empty()||line[0]==';'||line[0]=='#')continue;
+        if(line[0]=='['&&line.back()==']'){section=lower(line.substr(1,line.size()-2));require(section=="launcher","unknown INI section");continue;}
+        auto eq=line.find('=');require(section=="launcher"&&eq!=std::string::npos,"invalid INI line/section");
+        auto key=lower(trim(line.substr(0,eq))),value=trim(line.substr(eq+1));
+        require(ini_keys.count(key)&&result.emplace(key,value).second,"unknown/duplicate INI key: "+key);
+    }
+    return result;
+}
+inline void no_reparse(const fs::path &path) {
+    require(path.is_absolute(),"reparse guard requires an absolute path");
+    auto at=path,root=path.root_path();
+#ifdef _WIN32
+    if(at.root_name().wstring().rfind(L"\\\\",0)==0){auto rel=at.relative_path();require(!rel.empty(),"UNC path requires a share");root/=*rel.begin();}
+#endif
+    if(!at.has_filename())at=at.parent_path();
+    while(!at.empty()&&at!=root){
+#ifdef _WIN32
+        auto attr=GetFileAttributesW(at.c_str());require(attr==INVALID_FILE_ATTRIBUTES||!(attr&FILE_ATTRIBUTE_REPARSE_POINT),"user-data may not traverse symlinks/junctions");
+#else
+        std::error_code ec; const auto status=fs::symlink_status(at,ec);
+        require(!ec||ec==std::errc::no_such_file_or_directory,"cannot inspect settings path");
+        require(!fs::is_symlink(status),"user-data may not traverse symlinks/junctions");
+#endif
+        const auto parent=at.parent_path();if(parent==at)break;at=parent;
+    }
+}
+inline Settings read(const fs::path &path,bool required=false) {
+    no_reparse(path);std::error_code ec;const bool exists=fs::exists(path,ec);
+    require(!ec,"cannot inspect INI");if(!exists){require(!required,"INI not found");return {};}
+    require(fs::is_regular_file(path)&&fs::file_size(path)<=65536,"INI exceeds 64 KiB or is not a regular file");
+    std::ifstream in(path,std::ios::binary);require(bool(in),"cannot open INI read-only");
+    std::string text(65537,'\0');in.read(text.data(),std::streamsize(text.size()));text.resize(std::size_t(in.gcount()));require(!in.bad(),"cannot read INI");return parse(text);
+}
+inline Settings read_player(const fs::path &path) {
+    auto s=read(path);for(const auto &[key,value]:s){(void)value;require(player_keys.count(key),"unsupported player setting: "+key);}return s;
+}
+inline std::string serialize(const Settings &values) {
+    std::string bytes="[launcher]\r\n";
+    for(const auto &[key,value]:values){require(ini_keys.count(key)&&key.find_first_of("\r\n=")==std::string::npos&&value.find_first_of("\r\n\0",0,3)==std::string::npos&&value==trim(value),"invalid persisted setting");valid_utf8(value);bytes+=key+'='+value+"\r\n";}
+    require(bytes.size()<=65536,"INI exceeds 64 KiB");return bytes;
+}
+inline void atomic_ini(const fs::path &path,const Settings &values) {
+    no_reparse(path);require(!fs::is_directory(path),"settings destination is a directory");
+    fs::create_directories(path.parent_path());no_reparse(path);
+    const auto bytes=serialize(values);
+#ifdef _WIN32
+    auto temporary=path;temporary+=L".new-"+std::to_wstring(GetCurrentProcessId())+L"-"+std::to_wstring(GetTickCount64());
+    require(temporary.native().size()<=240,"settings temporary path overflow");no_reparse(temporary);
+    HANDLE out=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+    require(out!=INVALID_HANDLE_VALUE,"cannot create atomic settings file");
+    DWORD done=0;const bool written=WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr)&&done==bytes.size()&&FlushFileBuffers(out);CloseHandle(out);
+    try{require(written,"cannot flush settings file");no_reparse(path);no_reparse(temporary);require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
+#else
+    auto temporary=path;temporary+=".new-"+std::to_string(getpid());no_reparse(temporary);
+    int fd=::open(temporary.c_str(),O_CREAT|O_EXCL|O_WRONLY,0600);require(fd>=0,"cannot create atomic settings file");
+    const bool written=::write(fd,bytes.data(),bytes.size())==static_cast<ssize_t>(bytes.size())&&::fsync(fd)==0;::close(fd);
+    try{require(written,"cannot flush settings file");no_reparse(path);fs::rename(temporary,path);}catch(...){fs::remove(temporary);throw;}
+#endif
+}
+struct Video {
+    int width=1920,height=1080,fps=60,cursor=0,scale=4;
+    bool fullscreen=false;
+};
+inline Settings video_patch(const Video &v) {
+    require(v.width>0&&v.height>0&&v.fps>=0&&v.scale>=1&&v.scale<=6,"invalid video setting");
+    require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
+    return {{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"scale",std::to_string(v.scale)}};
+}
+// Snapshot comparison prevents a menu opened earlier from replacing new settings.
+inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v) {
+    auto next=read_player(path);require(next==expected,"player settings changed externally; reopen the menu");
+    for(const auto &[k,value]:video_patch(v))next[k]=value;
+    atomic_ini(path,next);return next;
+}
+}
+
+#endif // AT1_PLAYER_SETTINGS_HPP

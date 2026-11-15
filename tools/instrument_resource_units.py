@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""Add handled/fallthrough to the actual retail resource loader in fresh AOT output.
+
+No runtime dispatch observer and no host allocator. Enter the original loader
+frame, invoke real AOT allocator unit_0000 entry69 (0x100388), then resume at
+original 0x10243c. Pending frame survives normal depth/budget unwinds. Native
+completion explicitly skips read/decode into the original restoring epilogue.
+All original fallthrough statements remain intact. Parent owns build/export.
+"""
+from __future__ import annotations
+import argparse
+import json
+from pathlib import Path
+import re
+import shutil
+import build_native_resources as resources
+from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
+
+OWNER = 'unit_0000.cpp'
+RECEIPT = 'at1-resource-instrumentation.json'
+LOADER_SHA256 = 'fbdfa54b3f72f57e2576b27ba28683ec292c183f38d96fd588f796d7e9100854'
+ALLOCATOR_SHA256 = 'e591a4f56ebcfc004e55140422ba421ef6ff3987a9340217432777f9cb20b3be'
+WORDS = {0x102298:0x27bdfed0, 0x10243c:0x0040882d,
+         0x1024d8:0xdfb00110, 0x100388:0x27bdfff0}
+
+
+def block(text, lo, hi):
+    a, b = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
+    if text.count(a)!=1 or text.count(b)!=1:
+        raise ValueError('missing/duplicate resource seam')
+    return text[text.index(a):text.index(b)]
+
+
+def validate(files, elf):
+    data = resources.bound_elf(elf)
+    import struct
+    for pc, word in WORDS.items():
+        if struct.unpack_from('<I',data,pc-0xff000)[0]!=word:
+            raise ValueError('resource ELF instruction binding')
+    if RECEIPT in files or any(b'at1_native_resources' in b for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
+        raise ValueError('already resource-instrumented')
+    text = files[OWNER].decode('utf-8')
+    if sha(block(text,0x102298,0x1024f0).encode())!=LOADER_SHA256 or sha(block(text,0x100388,0x1003a4).encode())!=ALLOCATOR_SHA256:
+        raise ValueError('pinned original loader/allocator body drift')
+    for pc, entry in ((0x102298,299),(0x100388,69),(0x10243c,319)):
+        # Actual entry numbers are part of the generated call/depth contract.
+        if text.count(f'case {entry}u: goto L_{pc:08X};')!=1:
+            raise ValueError('resource direct-entry mapping drift')
+    for pc in (0x102298,0x10243c,0x1024d8):
+        label=f'L_{pc:08X}:\n'
+        if sum(b.count(label.encode()) for n,b in files.items() if n.endswith('.cpp'))!=1:
+            raise ValueError('duplicate resource label across units')
+    return dict(format='at1-resource-aot-input-v1',elf_sha256=resources.ELF_SHA256,
+        files={n:sha(b) for n,b in files.items()},loader_sha256=LOADER_SHA256,
+        allocator_sha256=ALLOCATOR_SHA256)
+
+
+def instrument(folder, output, elf, binding=None):
+    folder, output = plain_path(folder), plain_path(output)
+    if output.exists() or output.is_relative_to(folder) or folder.is_relative_to(output):
+        raise ValueError('fresh non-overlapping OWNED output required')
+    files = read_inputs(folder)
+    actual = validate(files,elf)
+    if binding is not None and binding!=actual:
+        raise ValueError('resource source snapshot drift')
+    text=files[OWNER].decode('utf-8')
+    original=block(text,0x102298,0x1024f0)
+    # Retain exact original callee-save frame stores/register moves.
+    prologue=original.split('L_00102298:\n',1)[1].split('    c.r[4].d[0] = c.r[29].d[0] + 0ull;\n',1)[0]
+    begin='    {\n        const auto native_size = ps2::at1_native_resources::session().prepare(c);\n        if (native_size) {\n@PROLOGUE@            set32(c.r[4], 16u);\n            set32(c.r[5], native_size);\n            c.budget -= 14;\n            { c.r[31].sd[0] = static_cast<std::int32_t>(0x0010243Cu); if (depth < kMaxDepth) unit_0000(c, 69u, depth + 1u); else { c.pc = 0x00100388u; return; } if (c.pc != 0x0010243Cu) [[unlikely]] return; }\n            goto L_0010243C;\n        }\n    }\n'.replace('@PROLOGUE@',prologue)
+    text=text.replace('L_00102298:\n','L_00102298:\n'+begin,1)
+    text=text.replace('L_0010243C:\n','L_0010243C:\n    if (ps2::at1_native_resources::session().finish(c)) { goto L_001024D8; }\n',1)
+    transformed=dict(files)
+    transformed[OWNER]=('#include "at1_native_resources.hpp"\n'+text).encode()
+    project=Path(__file__).resolve().parents[1]
+    receipt=dict(format='at1-resource-aot-output-v1',input=actual,
+        instrumenter_sha256=sha(Path(__file__).read_bytes()),
+        adapter_sources={n:sha((project/n).read_bytes()) for n in ('native/at1_native_resources.hpp','native/at1_native_resources.cpp','tools/build_native_resources.py')},
+        files={n:sha(b) for n,b in transformed.items()},
+        hooks={'00102298':'handled pre-prologue or unchanged original fallthrough',
+               '0010243C':'actual guest allocator completion -> original epilogue 001024D8'},
+        allocator={'pc':'00100388','unit':'unit_0000','entry':69,'continuation':'0010243C'},
+        scope='nine logical font TIM2; no raw .lzr interception; not whole-engine native')
+    if files!=read_inputs(folder):
+        raise ValueError('resource AOT input changed while binding')
+    output.parent.mkdir(parents=True,exist_ok=True)
+    output.mkdir()
+    try:
+        for name,data in transformed.items():
+            with (output/name).open('xb') as f: f.write(data)
+        with (output/RECEIPT).open('x',encoding='utf-8') as f:
+            json.dump(receipt,f,indent=2); f.write('\n')
+    except BaseException:
+        shutil.rmtree(output)
+        raise
+    return receipt
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('operation',choices=('snapshot','apply'))
+    for name in ('input','elf','output','binding'):
+        p.add_argument('--'+name,type=Path,required=name in ('input','elf'))
+    a=p.parse_args()
+    if a.operation=='snapshot':
+        if not a.binding: p.error('snapshot needs --binding')
+        result=validate(read_inputs(a.input),a.elf)
+        path=plain_path(a.binding)
+        if path.is_relative_to(plain_path(a.input)): p.error('binding must be outside input')
+        with path.open('x',encoding='utf-8') as f: json.dump(result,f,indent=2);f.write('\n')
+    else:
+        if not a.output: p.error('apply needs --output')
+        result=instrument(a.input,a.output,a.elf,load_binding(a.binding) if a.binding else None)
+    print(json.dumps({'format':result['format'],'files':len(result['files'])}))
+
+
+if __name__=='__main__':
+    main()

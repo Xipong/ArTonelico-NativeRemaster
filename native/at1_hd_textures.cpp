@@ -1,0 +1,424 @@
+#include "at1_hd_textures.hpp"
+#include "replacement_stream.hpp"
+#include "pcsx2_replacement_key.hpp"
+#define XXH_INLINE_ALL
+#include "at1_hd_xxhash.h"
+#include <algorithm>
+#include <charconv>
+#include <bit>
+static_assert(std::endian::native == std::endian::little, "native GS/BC payload stream requires little endian");
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
+namespace at1::hd {
+namespace {
+using ps2::gs::gpu::replacement::Region;
+namespace stream = ps2::gs::gpu::replacement;
+void require(bool yes, const char *what) { if (!yes) throw std::runtime_error(what); }
+std::uint64_t number(std::string_view s, int base) {
+    std::uint64_t n = 0;
+    const auto r = std::from_chars(s.data(), s.data()+s.size(), n, base);
+    require(!s.empty() && r.ec == std::errc{} && r.ptr == s.data()+s.size(), "invalid filename number");
+    return n;
+}
+std::uint32_t u32(std::span<const std::uint8_t> b, std::size_t p) {
+    require(p + 4 <= b.size(), "truncated DDS");
+    return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
+}
+std::uint32_t rgb565(std::uint32_t v) {
+    const auto r = (v>>11)&31u, g=(v>>5)&63u, b=v&31u;
+    return ((r<<3)|(r>>2)) | (((g<<2)|(g>>4))<<8) | (((b<<3)|(b>>2))<<16);
+}
+std::uint32_t mix_rgb(std::uint32_t a, std::uint32_t b, unsigned wa, unsigned wb, unsigned d) {
+    std::uint32_t c = 0;
+    for (unsigned k=0;k<24;k+=8) c |= ((((a>>k)&255u)*wa+((b>>k)&255u)*wb)/d)<<k;
+    return c;
+}
+}
+std::string normalize_name(const std::string &name) {
+    try {
+        std::string n = name;
+        for (char &c:n) if (c>='A' && c<='Z') c=char(c-'A'+'a');
+        if (n.size()<5 || n.substr(n.size()-4)!=".dds") return {};
+        n.resize(n.size()-4);
+        std::vector<std::string> parts;
+        std::size_t start=0;
+        for (;;) { auto p=n.find('-',start); parts.push_back(n.substr(start,p-start)); if(p==n.npos)break; start=p+1; }
+        require(parts.size()>=2 && parts.size()<=4 && parts.back().size()==8,"invalid name fields");
+        artonelico::hd::ReplacementKey k;
+        k.tex0_hash=number(parts[0],16); require(parts[0].size()<=16,"long hash");
+        k.bits=std::uint32_t(number(parts.back(),16)) & ~(1u<<14);
+        std::size_t i=1;
+        if (artonelico::hd::ReplacementKey::has_palette(k.bits&63u)) {
+            require(i<parts.size()-1 && parts[i].size()<=16,"missing palette");
+            k.clut_hash=number(parts[i++],16);
+        } else require((k.bits&63u)==0 || (k.bits&63u)==1 || (k.bits&63u)==2 || (k.bits&63u)==10 || ((k.bits&63u)>=48 && (k.bits&63u)<=58),"unsupported PSM");
+        if (i<parts.size()-1) {
+            auto r=parts[i++]; require(r.size()>1 && r[0]=='r',"invalid region"); r.erase(0,1);
+            auto x=r.find('x');
+            if (x!=r.npos) {
+                const auto w=number(std::string_view(r).substr(0,x),10), h=number(std::string_view(r).substr(x+1),10);
+                require(w<=65535 && h<=65535,"large region"); k.region_width=std::uint32_t(w); k.region_height=std::uint32_t(h);
+            } else {
+                require(r.size()<=16,"long region"); const auto v=number(r,16);
+                const auto a=std::int16_t(v), b=std::int16_t(v>>16), c=std::int16_t(v>>32), d=std::int16_t(v>>48);
+                require(b>=a && d>=c,"negative region"); k.region_width=unsigned(b-a); k.region_height=unsigned(d-c);
+            }
+            require(k.region_width || k.region_height,"empty region");
+        }
+        require(i==parts.size()-1,"extra fields");
+        return k.lookup_name();
+    } catch (const std::exception &) { return {}; }
+}
+Image parse_dds(std::span<const std::uint8_t> b) {
+    require(b.size()>=128 && u32(b,0)==0x20534444 && u32(b,4)==124 && u32(b,76)==32,"invalid DDS header");
+    const auto flags=u32(b,8), h=u32(b,12), w=u32(b,16), mips=u32(b,28), caps=u32(b,108);
+    require((flags&0x1007)==0x1007 && w && h && w<=8192 && h<=8192,"DDS dimensions/flags");
+    // Legacy writers may add DDPF_ALPHAPIXELS to DDPF_FOURCC. It is an
+    // alpha-presence hint, not a different encoding or premultiplication mode;
+    // the BC payload still supplies the exact (raw GS) alpha. Reject other flags.
+    require((u32(b,80)&~1u)==4 && u32(b,24)<=1 && u32(b,112)==0 && (caps&0x1000),"DDS must be single 2D FOURCC");
+    require(bool(flags&0x20000)==bool(mips) && mips<=unsigned(std::bit_width(std::max(w,h))),"DDS mip count");
+    require(mips<=1 || (caps&0x400008)==0x400008,"DDS mip caps");
+    Image im; im.width=w; im.height=h;
+    std::size_t off=128;
+    const auto fourcc=u32(b,84);
+    if (fourcc==0x31545844) im.format=1;
+    else if (fourcc==0x33545844) im.format=2;
+    else if (fourcc==0x35545844) im.format=3;
+    else if (fourcc==0x30315844) {
+        require(b.size()>=148 && u32(b,132)==3 && u32(b,136)==0 && u32(b,140)==1 && u32(b,144)<=1,"unsupported DX10 shape/alpha");
+        const auto fmt=u32(b,128);
+        // Explicit sRGB/premultiplied/typeless input is not silently converted.
+        im.format=fmt==71 ? 1 : fmt==74 ? 2 : fmt==77 ? 3 : 0; off=148;
+    }
+    require(im.format!=0,"unsupported DDS compression/color space");
+    const auto stride=im.format==1 ? 8u : 16u;
+    std::size_t size=0, total=off;
+    std::uint32_t mw=w,mh=h;
+    for (std::uint32_t i=0;i<std::max(1u,mips);++i) {
+        const auto n=std::size_t((mw+3)/4)*((mh+3)/4)*stride;
+        if (!i) size=n;
+        require(i==0 || mw>1 || mh>1 || i+1==mips,"excess mip levels");
+        total+=n; mw=std::max(1u,mw>>1); mh=std::max(1u,mh>>1);
+    }
+    require(total==b.size() && (!(flags&0x80000) || u32(b,20)==size),"DDS payload size");
+    im.blocks.resize(size/4);
+    for (std::size_t i=0;i<im.blocks.size();++i) im.blocks[i]=u32(b,off+i*4);
+    return im;
+}
+std::uint32_t decode_texel(const Image &im, std::uint32_t x, std::uint32_t y) {
+    require(x<im.width && y<im.height && im.format>=1 && im.format<=3,"DDS texel bounds");
+    const auto words=im.format==1 ? 2u : 4u, p=(y&3u)*4+(x&3u);
+    const auto at=((y/4)*((im.width+3)/4)+x/4)*words, c=at+(im.format==1?0u:2u);
+    require(at+words<=im.blocks.size(),"DDS block bounds");
+    const auto a=im.blocks[c]&65535, b=im.blocks[c]>>16, n=(im.blocks[c+1]>>(p*2))&3u;
+    const auto ca=rgb565(a), cb=rgb565(b);
+    std::uint32_t rgb=n==0?ca:n==1?cb:0, alpha=255;
+    if (im.format==1 && a<=b) {
+        if (n==2) rgb=mix_rgb(ca,cb,1,1,2);
+        if (n==3) alpha=0;
+    } else if (n>=2) rgb=mix_rgb(ca,cb,n==2?2:1,n==2?1:2,3);
+    if (im.format==2) alpha=((im.blocks[at+p/8]>>((p%8)*4))&15u)*17u;
+    if (im.format==3) {
+        const auto a0=im.blocks[at]&255u,a1=(im.blocks[at]>>8)&255u;
+        const std::uint64_t indices=(std::uint64_t(im.blocks[at+1])<<16)|(im.blocks[at]>>16);
+        const auto ai=unsigned((indices>>(p*3))&7);
+        alpha=ai==0?a0:ai==1?a1:0;
+        if (ai>=2) alpha=a0>a1?((8-ai)*a0+(ai-1)*a1)/7:ai<6?((6-ai)*a0+(ai-1)*a1)/5:ai==6?0:255;
+    }
+    return rgb|(alpha<<24); // raw pack alpha, NOT 255->128 normalization
+}
+
+void Consumer::configure(const std::string &root, const std::string &locale_root) {
+    enabled_=false; ++generation_; paths_.clear(); cache_.clear(); memo_.clear(); stats_={};
+    memory_.clear(); valid_.clear(); known_words_.fill(0); known_bits_.fill(0); palettes_.clear();
+    sources_.clear(); page_revisions_={};
+    if (root.empty() && locale_root.empty()) return;
+    // Build transactionally: a bad second root cannot leave an enabled half-config.
+    std::unordered_map<std::string,std::filesystem::path> combined;
+    auto index=[&](const std::string &value, bool locale) {
+        if (value.empty()) return std::size_t(0);
+        auto p=std::filesystem::path(std::u8string(value.begin(),value.end()));
+        require(p.is_absolute() && std::filesystem::is_directory(p) && !std::filesystem::is_symlink(p),
+                locale ? "PS2_AT1_TEXTURE_LOCALE_ROOT must be an absolute existing non-symlink DDS directory" :
+                         "PS2_NATIVE_TEXTURES must be an absolute existing non-symlink directory");
+        if (!locale && std::filesystem::is_directory(p/"replacements")) p/="replacements";
+        require(!std::filesystem::is_symlink(p),"replacement root must not be a symlink");
+        std::unordered_map<std::string,std::filesystem::path> lane;
+        std::size_t files=0;
+        for (const auto &e:std::filesystem::recursive_directory_iterator(p)) {
+            require(++files<=100000 && !e.is_symlink(),"replacement root too large or contains symlinks");
+            if (!e.is_regular_file()) continue;
+            const auto n=e.path().filename().u8string();
+            const auto key=normalize_name(std::string(n.begin(),n.end()));
+            // Non-DDS provenance files are not replacements. No wildcard/TBP/name aliases.
+            if (!key.empty()) require(lane.emplace(key,e.path()).second,"duplicate normalized replacement key within root");
+        }
+        require(!lane.empty(),locale ? "PS2_AT1_TEXTURE_LOCALE_ROOT contains no supported DDS names" :
+                                     "PS2_NATIVE_TEXTURES contains no supported DDS names");
+        for (const auto &[key,path]:lane) combined.insert_or_assign(key,path);
+        return lane.size();
+    };
+    const auto hd_count=index(root,false), locale_count=index(locale_root,true);
+    paths_=std::move(combined); enabled_=true; reset();
+    std::fprintf(stderr,"[native-hd] indexed=%zu hd=%zu locale=%zu budget=%zu bytes (no preload)\n",paths_.size(),hd_count,locale_count,budget_);
+}
+void Consumer::reset() {
+    if (!enabled_) return;
+    memory_.assign(memory_words,0); valid_.assign(memory_words,0); known_words_.fill(0); known_bits_.fill(0); palettes_.assign(slots,{});
+    ++revision_; memo_.clear(); sources_.clear(); page_revisions_={};
+}
+void Consumer::touch_page(std::uint32_t page, std::uint32_t changed_bits) {
+    auto &p=page_revisions_[page];
+    if (changed_bits&0x00ffffffu) p[0]=revision_+1;
+    if (changed_bits&0x0f000000u) p[1]=revision_+1;
+    if (changed_bits&0xf0000000u) p[2]=revision_+1;
+}
+std::uint64_t Consumer::source_revision(std::uint32_t page, std::uint32_t mask) const {
+    const auto &p=page_revisions_[page];
+    return std::max({(mask&0x00ffffffu)?p[0]:0, (mask&0x0f000000u)?p[1]:0, (mask&0xf0000000u)?p[2]:0});
+}
+std::uint32_t Consumer::read(Location l, bool &ok) const {
+    l.word&=memory_words-1;
+    ok=ok && ((valid_[l.word]>>l.shift)&l.mask)==l.mask;
+    return (memory_[l.word]>>l.shift)&l.mask;
+}
+void Consumer::upload(const std::uint32_t *r, std::span<const std::uint8_t> bytes) {
+    if (!enabled_ || !r[5]) return;
+    const auto bpp=r[10]&255u;
+    require(bpp && bpp<=32 && std::uint64_t(r[9])+std::uint64_t(r[7])*bpp<=bytes.size()*8,"HD upload input bounds");
+    bool changed=false;
+    for (std::uint32_t i=0;i<r[7];++i) {
+        const auto bit=std::uint64_t(r[9])+std::uint64_t(i)*bpp;
+        std::uint32_t value=0;
+        for (unsigned k=0;k<bpp;++k) value|=((bytes[std::size_t((bit+k)/8)]>>((bit+k)%8))&1u)<<k;
+        const auto p=r[6]+i;
+        auto l=locate_(r[2],r[0],r[1],(r[3]+p%r[5])&2047u,(r[4]+p/r[5])&2047u);
+        l.word&=memory_words-1; const auto mask=l.mask<<l.shift, v=(value&l.mask)<<l.shift;
+        const auto delta=((memory_[l.word]^v)|~valid_[l.word])&mask;
+        if (delta) { touch_page(l.word/page_words,delta); changed=true; }
+        if (!valid_[l.word] && mask) ++known_words_[l.word/page_words];
+        known_bits_[l.word/page_words]|=mask;
+        memory_[l.word]=(memory_[l.word]&~mask)|v; valid_[l.word]|=mask;
+    }
+    if (changed) ++revision_;
+}
+void Consumer::invalidate(std::uint64_t lo, std::uint64_t hi, std::uint32_t mask) {
+    if (!enabled_ || hi<=lo || !mask) return;
+    // Ranges conservatively cover words/pages; only possibly written bitplanes
+    // lose validity. Skip already-unknown pages and keep full-word clears fast.
+    // Divide before rounding so hi==UINT64_MAX cannot overflow into an empty range.
+    const auto first=lo/4, end=hi/4+(hi%4!=0);
+    auto left=std::min<std::uint64_t>(end-first,memory_words);
+    auto at=std::uint32_t(first&(memory_words-1));
+    bool changed=false;
+    while (left) {
+        const auto offset=at%page_words;
+        const auto count=std::uint32_t(std::min<std::uint64_t>(left,page_words-offset));
+        auto &known=known_words_[at/page_words];
+        auto &bits=known_bits_[at/page_words];
+        if (known && (bits&mask)) {
+            if (mask==~0u && !offset && count==page_words) {
+                std::fill_n(valid_.begin()+at,page_words,0u);
+                touch_page(at/page_words,~0u);
+                known=0; bits=0; changed=true;
+            } else {
+                std::uint32_t remaining=0;
+                for (auto w=at;w<at+count;++w) {
+                    if (const auto removed=valid_[w]&mask) {
+                        touch_page(at/page_words,removed);
+                        valid_[w]&=~mask;
+                        if (!valid_[w]) --known;
+                        changed=true;
+                    }
+                    remaining|=valid_[w];
+                }
+                if (!offset && count==page_words) bits=remaining;
+                else if (!known) bits=0; // otherwise retain a safe overestimate
+            }
+        }
+        left-=count; at=(at+count)&(memory_words-1);
+    }
+    if (changed) ++revision_;
+}
+void Consumer::local_copy(const std::uint32_t *from, const std::uint32_t *to) {
+    if (!enabled_ || !from[5] || !from[6]) return;
+    // The native scratch buffer holds 2 Mi logical words (copy + two fields).
+    // Read the whole source snapshot first, including overlap and TRXPOS DIR.
+    const auto count=std::min<std::uint64_t>(std::uint64_t(from[5])*from[6],2u<<20);
+    struct Pixel { std::uint32_t value; bool valid; };
+    std::vector<Pixel> pixels(static_cast<std::size_t>(count));
+    for (std::size_t i=0;i<count;++i) {
+        bool ok=true; const auto l=locate_(from[2],from[0],from[1],(from[3]+unsigned(i%from[5]))&2047u,(from[4]+unsigned(i/from[5]))&2047u);
+        pixels[i]={read(l,ok),ok};
+    }
+    bool changed=false;
+    for (std::uint64_t i=0;i<std::uint64_t(to[5])*to[6];++i) {
+        const auto x=unsigned(i%to[5]), y=unsigned(i/to[5]);
+        const auto sx=(to[7]&1u)?to[5]-1-x:x, sy=(to[7]&2u)?to[6]-1-y:y;
+        const auto at=std::uint64_t(sy)*to[5]+sx;
+        if (at>=count) continue; // native copy_write also skips outside scratch
+        const auto p=pixels[std::size_t(at)];
+        auto l=locate_(to[2],to[0],to[1],(to[3]+x)&2047u,(to[4]+y)&2047u); l.word&=memory_words-1;
+        const auto mask=l.mask<<l.shift,v=(p.value&l.mask)<<l.shift,valid=p.valid?mask:0u;
+        const auto delta=((memory_[l.word]^v)|(valid_[l.word]^valid))&mask;
+        if (delta) { touch_page(l.word/page_words,delta); changed=true; }
+        const auto next_valid=(valid_[l.word]&~mask)|valid;
+        auto &known=known_words_[l.word/page_words];
+        if (!valid_[l.word] && next_valid) ++known;
+        else if (valid_[l.word] && !next_valid) --known;
+        auto &bits=known_bits_[l.word/page_words];
+        if (!known) bits=0;
+        else bits|=next_valid;
+        memory_[l.word]=(memory_[l.word]&~mask)|v; valid_[l.word]=next_valid;
+    }
+    if (changed) ++revision_;
+}
+void Consumer::palette_load(const std::uint32_t *r) {
+    if (!enabled_) return;
+    auto next=palettes_[r[0]%slots];
+    const auto count=r[6]?256u:16u, start=r[4]?(r[5]*16u)&511u:r[6]?0u:(r[5]&15u)*16u;
+    for (unsigned k=0;k<count;++k) {
+        auto x=k&7u,y=k>>3;
+        if (r[4]) x=r[8]*16+k,y=r[9];
+        else if (r[6]) { const auto j=(k&~24u)|((k&8u)<<1)|((k&16u)>>1); x=j&15; y=j>>4; }
+        const auto l=locate_(r[3],r[2],r[4]?r[7]:1u,x,y); bool ok=true;
+        const auto j=(start+k)&511u; next.value[j]=read(l,ok); next.valid[j]=ok?1u:0u;
+    }
+    palettes_[r[1]%slots]=next; ++revision_;
+}
+std::string Consumer::hash(const Request &r) {
+    const auto psm=std::uint32_t((r.tex0>>20)&63), tw=std::uint32_t((r.tex0>>26)&15), th=std::uint32_t((r.tex0>>30)&15);
+    const auto count=stream::palette_entries(psm), cpsm=std::uint32_t((r.tex0>>51)&15);
+    if ((!count && psm!=0) || tw>10 || th>10 || r.mipmapped ||
+        (count && cpsm!=0 && cpsm!=1 && cpsm!=2 && cpsm!=10)) { ++stats_.unsupported; return {}; }
+    const auto region=stream::source_region(r.tex0,r.clamp);
+    const auto bp=std::uint32_t(r.tex0&16383), bw=std::uint32_t((r.tex0>>14)&63);
+    // Only physical layout and the CURRENT source region own this digest.
+    // Bind actual stream callback pages once, not an approximate page formula:
+    // raw T4/T8 blocks consume all 64 words; CT32 regions use the pinned byte offset.
+    const std::string source_desc=std::to_string(r.tex0&((1ull<<34)-1))+":"+
+        std::to_string(region.x)+":"+std::to_string(region.y)+":"+
+        std::to_string(region.width)+":"+std::to_string(region.height);
+    auto found=sources_.find(source_desc);
+    if (found==sources_.end()) {
+        if (sources_.size()>=2048) sources_.clear();
+        found=sources_.emplace(source_desc,SourceMemo{}).first;
+    }
+    auto &source=found->second;
+    const auto mask=psm==0x1b?0xff000000u:psm==0x24?0x0f000000u:psm==0x2c?0xf0000000u:~0u;
+    bool reusable=!source.pages.empty();
+    for (const auto &p:source.pages)
+        if (p.revision!=source_revision(p.page,mask)) { reusable=false; break; }
+    bool ok=true;
+    if (!reusable) {
+        const bool bind=source.pages.empty();
+        std::array<bool,memory_words/page_words> used{};
+        XXH3_state_t tex; XXH3_64bits_reset(&tex);
+        // Unwind only this hash's callbacks on unknown bits. Neither publish a
+        // prefix nor swallow unrelated locator exceptions. Failed hashes never
+        // refresh dependency stamps or certify an old digest as current.
+        struct IncoherentSource {};
+        stream::Result res;
+        try {
+            const auto pixel=[&](auto x,auto y){
+                const auto l=locate_(psm,bp,bw,x,y);
+                if (bind) used[(l.word&(memory_words-1))/page_words]=true;
+                const auto value=read(l,ok);
+                if (!ok) throw IncoherentSource{};
+                return value;
+            };
+            const auto block=[&](auto x,auto y){
+                const auto block=locate_(psm,bp,bw,x,y).word&~63u;
+                if (bind) used[block/page_words]=true;
+                for (unsigned i=0;i<64;++i)
+                    if (valid_[block+i]!=0xffffffffu) throw IncoherentSource{};
+                return std::span<const std::uint8_t,256>(reinterpret_cast<const std::uint8_t *>(memory_.data()+block),256);
+            };
+            const auto update=[&](auto b){ XXH3_64bits_update(&tex,b.data(),b.size()); };
+            res=count ? stream::stream_indexed_level(psm,tw,th,region,pixel,block,update) :
+                        stream::stream_color32_level(tw,th,region,pixel,block,update);
+        } catch (const IncoherentSource &) { ++stats_.incoherent; return {}; }
+        if (res!=stream::Result::ok) { ++stats_.unsupported; return {}; }
+        if (bind) {
+            std::vector<SourcePage> pages;
+            pages.reserve(std::count(used.begin(),used.end(),true));
+            for (std::uint32_t page=0;page<used.size();++page)
+                if (used[page]) pages.push_back({page,source_revision(page,mask)});
+            source.pages=std::move(pages); // publish only a complete binding
+        } else {
+            for (auto &p:source.pages) p.revision=source_revision(p.page,mask);
+        }
+        source.digest=XXH3_64bits_digest(&tex);
+    }
+    const auto texture_hash=source.digest;
+    if (!count) {
+        return artonelico::hd::ReplacementKey::from_compatible_hashes(texture_hash,0,r.tex0,r.texa,region.width,region.height).lookup_name();
+    }
+    std::array<std::uint32_t,256> pal{};
+    const auto csa=std::uint32_t((r.tex0>>56)&31), ta0=std::uint32_t(r.texa&255),ta1=std::uint32_t((r.texa>>32)&255);
+    const auto &slot=palettes_[r.slot%slots];
+    for (unsigned i=0;i<count;++i) {
+        const auto j=count==256?i:((csa&15)*16+i)&511u; ok=ok && slot.valid[j]; auto v=slot.value[j];
+        if (cpsm==2 || cpsm==10) {
+            const auto a=(v&0x8000)?ta1:((r.texa&0x8000) && !(v&0x7fff))?0:ta0;
+            v=((v&31)<<3)|(((v>>5)&31)<<11)|(((v>>10)&31)<<19)|(a<<24);
+        }
+        pal[i]=v;
+    }
+    if (!ok) { ++stats_.incoherent; return {}; }
+    XXH3_state_t palette; XXH3_64bits_reset(&palette);
+    stream::stream_palette(psm,std::span<const std::uint32_t>(pal.data(),count),[&](auto b){XXH3_64bits_update(&palette,b.data(),b.size());});
+    return artonelico::hd::ReplacementKey::from_compatible_hashes(texture_hash,XXH3_64bits_digest(&palette),r.tex0,r.texa,region.width,region.height).lookup_name();
+}
+std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *computed_key) {
+    if (!enabled_) return {};
+    ++stats_.lookup;
+    const std::string desc=std::to_string(r.tex0)+":"+std::to_string(r.texa)+":"+std::to_string(r.clamp)+":"+std::to_string(r.slot)+":"+std::to_string(r.mipmapped);
+    if (memo_.size()>=2048) memo_.clear();
+    auto &m=memo_[desc];
+    if (m.revision!=revision_) { m.key=hash(r); m.revision=revision_; }
+    if (computed_key) *computed_key=m.key;
+    if (m.key.empty()) { ++stats_.reject; return {}; }
+    auto file=paths_.find(m.key); if (file==paths_.end()) return {};
+    ++stats_.hit;
+    auto it=cache_.find(m.key);
+    if (it==cache_.end()) {
+        Cached c;
+        try {
+            const auto size=std::filesystem::file_size(file->second);
+            require(size<=128u<<20,"DDS file exceeds bounded intake");
+            std::ifstream f(file->second,std::ios::binary); require(bool(f),"cannot open DDS");
+            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
+            require(bool(f.read(reinterpret_cast<char *>(bytes.data()),std::streamsize(bytes.size()))),"cannot read DDS");
+            auto im=std::make_shared<Image>(parse_dds(bytes)); im->key=m.key; const auto n=im->blocks.size()*4;
+            require(n<=budget_,"DDS exceeds cache budget");
+            while (stats_.cachebytes+n>budget_) {
+                auto victim=cache_.end();
+                for (auto v=cache_.begin();v!=cache_.end();++v)
+                    if (v->second.image && v->second.image.use_count()==1 && (victim==cache_.end() || v->second.used<victim->second.used)) victim=v;
+                require(victim!=cache_.end(),"HD cache pinned");
+                stats_.cachebytes-=victim->second.image->blocks.size()*4; cache_.erase(victim); ++stats_.evict;
+            }
+            stats_.cachebytes+=n; c.image=std::move(im); ++stats_.load;
+            if (stats_.load<=16) std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u BC%u\n",m.key.c_str(),c.image->width,c.image->height,c.image->format);
+        } catch (const std::exception &e) {
+            c.failed=true; ++stats_.bad_dds; ++stats_.reject;
+            if (stats_.bad_dds<=8) std::fprintf(stderr,"[native-hd] reject key=%s: %s\n",m.key.c_str(),e.what());
+        }
+        it=cache_.emplace(m.key,std::move(c)).first;
+    }
+    it->second.used=++clock_; return it->second.image;
+}
+void Consumer::report() const {
+    if (!enabled_) return;
+    const auto &s=stats_;
+    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu\n",
+        (unsigned long long)s.lookup,(unsigned long long)s.hit,(unsigned long long)s.load,(unsigned long long)s.draw,(unsigned long long)s.reject,s.cachebytes,
+        (unsigned long long)s.incoherent,(unsigned long long)s.unsupported,(unsigned long long)s.bad_dds,(unsigned long long)s.evict);
+}
+} // namespace at1::hd

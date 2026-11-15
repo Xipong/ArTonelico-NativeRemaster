@@ -1,0 +1,238 @@
+// Console-only adapter/API + transformed AOT slices. No runtime/guest is run.
+// Private bodies are selected by test_fastboot_instrumentation.py at test time.
+#include "at1_fastboot.hpp"
+#include "ps2/generated.hpp"
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <stdexcept>
+#include <vector>
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{};
+alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
+bool g_watch_on = false;
+std::uint32_t g_watch_base = 0, g_watch_end = 0;
+void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("unexpected watched write"); }
+std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("slow ld8"); }
+std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("slow ld32"); }
+std::uint64_t slow_ld64(std::uint32_t) { throw std::runtime_error("slow ld64"); }
+void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("slow st32"); }
+void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("slow st64"); }
+bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
+}
+using namespace ps2;
+using namespace ps2::at1_fastboot;
+void native_title(Cpu &, std::uint32_t);
+void native_loop_entry(Cpu &, std::uint32_t);
+void native_poll(Cpu &, std::uint32_t);
+void plain_poll(Cpu &, std::uint32_t);
+void native_cleanup_return(Cpu &, std::uint32_t);
+void plain_cleanup_return(Cpu &, std::uint32_t);
+void native_poll_result(Cpu &, std::uint32_t);
+void native_decoder_cleanup(Cpu &, std::uint32_t);
+
+void check(bool value, const char *message) { if (!value) throw std::runtime_error(message); }
+unsigned init_calls = 0, cleanup_calls = 0;
+// Original decoder cleanup executes; only codec/deallocator leaf calls are
+// bounded stubs. This proves native control flow, not actual decoder playback.
+void unit_0010(Cpu &c, std::uint32_t, std::uint32_t) { c.pc = 0xdead0000; }
+void unit_0013(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
+    if (entry == 86) { ++init_calls; c.pc = 0xdead0000; return; }
+    if (entry == 111) { ++cleanup_calls; native_decoder_cleanup(c, depth); return; }
+    throw std::runtime_error("unselected external call");
+}
+void unit_0000(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 73, "unexpected deallocator"); c.pc = c.r[31].w[0];
+}
+void unit_0001(Cpu &, std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected movie-wait edge"); }
+void unit_0098(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 47 || entry == 377 || entry == 251, "unexpected codec cleanup"); c.pc = c.r[31].w[0];
+}
+void unit_00A8(Cpu &c, std::uint32_t entry, std::uint32_t) {
+    check(entry == 93, "unexpected decoder stop"); c.pc = c.r[31].w[0];
+}
+std::span<const std::uint8_t> ram() { return {g_ram, kRamSize}; }
+constexpr unsigned SP = 0x1e00000, CTX = SP - 464, GP = 0xa7ea70;
+Cpu title(unsigned ra = 0x2d37dc) {
+    Cpu c{}; c.r[29].w[0] = SP; c.r[31].w[0] = ra; c.r[4].d[0] = 35; c.budget = 9000;
+    return c;
+}
+Cpu loop() {
+    Cpu c{}; c.r[28].w[0] = GP; c.r[29].w[0] = SP; c.r[31].w[0] = 0x14ca60; c.r[4].w[0] = 0x990910; c.budget = 9000;
+    return c;
+}
+Cpu poll() {
+    Cpu c{}; c.r[16].w[0] = CTX; c.r[29].w[0] = CTX - 32; c.r[28].w[0] = GP;
+    c.pc = 0x14ced8; c.budget = 9000;
+    st64(CTX - 32, 0x12345678); st64(CTX - 24, 0x87654321); st64(CTX - 16, 0x14d034);
+    return c;
+}
+void arm(SkipOpening &s) {
+    auto t = title(); s.before_instruction(t, kTitleMovieEntry, ram());
+    auto l = loop(); s.before_instruction(l, kMovieLoopEntry, ram());
+    check(s.phase() == Phase::playing, "local identity/context setup");
+}
+void same_cpu(const Cpu &a, const Cpu &b) { check(std::memcmp(&a, &b, sizeof a) == 0, "CPU/PC/budget/slot drift"); }
+void compare_original() {
+    auto a = poll(), b = a;
+    std::vector<std::uint8_t> before(g_ram, g_ram + kRamSize);
+    plain_poll(a, 0); native_poll(b, 0); same_cpu(a, b);
+    check(std::equal(before.begin(), before.end(), g_ram), "poll/hook wrote guest RAM");
+}
+int main(int argc, char **argv) { try {
+    check(argc == 3, "actual ELF and mode required");
+    const bool passive = std::string(argv[2]) == "passive";
+    std::ifstream stream(argv[1], std::ios::binary);
+    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(stream)), {});
+    check(elf.size() == 9974324, "actual ELF size");
+    std::memcpy(g_ram + 0x100000, elf.data() + 0x1000, 9938616);
+    st32(0x592ac0, 35); st32(CTX + 56, 1); st32(CTX + 200, 31);
+    auto &s = session();
+    check(&s == &session() && s.phase() == Phase::disabled && !s.state_requires_cold_boot(), "default singleton");
+    compare_original();
+    auto inactive = title(); native_title(inactive, 0);
+    check(s.phase() == Phase::disabled && inactive.r[29].w[0] == SP - 16, "default direct title/prologue");
+    SkipOpening cancelled;
+    cancelled.cancel();
+    check(!cancelled.state_requires_cold_boot(), "unbound cancel is not ever-bound");
+    std::string error;
+    check(!cancelled.bind_cold_boot(elf, ram(), error), "cancel/rearm refusal");
+    auto wrong = elf; wrong.back() ^= 1;
+    SkipOpening rejected;
+    check(!rejected.bind_cold_boot(wrong, ram(), error) && !error.empty(), "full ELF hash gate");
+    check(!rejected.state_requires_cold_boot(), "failed ELF bind marked ever-bound");
+    g_ram[0x14cf00] ^= 1;
+    check(!rejected.bind_cold_boot(elf, ram(), error), "RAM source gate");
+    g_ram[0x14cf00] ^= 1;
+    check(!rejected.state_requires_cold_boot(), "failed RAM bind marked ever-bound");
+    if (passive) {
+        check(!rejected.bind_cold_boot(wrong, ram(), error, false), "passive full ELF hash gate");
+        check(s.bind_cold_boot(elf, ram(), error, false), "passive actual loaded ELF bind");
+        check(!s.state_requires_cold_boot(), "passive alias added a global warm-state prohibition");
+        st32(0xadea30, 0x2000);
+        for (auto caller : {0x1929c0u, 0x192a04u, 0x2d6ff4u}) {
+            auto event = title(caller); native_title(event, 0);
+            auto story = loop(); native_loop_entry(story, 0);
+            compare_original();
+            check(s.phase() == Phase::waiting_title, "story/event movie gained title alias");
+        }
+        auto unknown = poll(); const auto unchanged = unknown;
+        check(!s.before_instruction(unknown, 0x2b9df4, ram()), "battle PC accepted"); same_cpu(unknown, unchanged);
+        auto t = title(); native_title(t, 0);
+        auto l = loop(); native_loop_entry(l, 0);
+        st32(0xadea30, 0); compare_original();
+        check(s.phase() == Phase::playing && s.skip_requests() == 0, "passive no-input auto-skip");
+        st32(0xadea30, 0x4000); compare_original(); // Cross / Esc stays cancel, not Start
+        st32(0xadea30, 0x2000); st32(CTX + 200, 30); compare_original();
+        st32(CTX + 200, 31); g_ram[0xa77a6c] = 1; compare_original();
+        g_ram[0xa77a6c] = 0; st32(CTX + 56, 0);
+        auto no_picture = poll();
+        check(!s.before_instruction(no_picture, kStartBranch, ram()), "passive first-picture gate");
+        st32(CTX + 56, 1);
+        st32(0xadea30, 8); compare_original();
+        check(s.skip_requests() == 0, "passive replaced real Start");
+        auto natural = poll(); plain_poll(natural, 0);
+        st32(0xadea30, 0x2000);
+        auto confirm = poll();
+        std::vector<std::uint8_t> before(g_ram, g_ram + kRamSize);
+        native_poll(confirm, 0); same_cpu(natural, confirm);
+        check(confirm.r[2].d[0] == 2 && confirm.pc == 0x14d034 && s.skip_requests() == 1,
+              "passive confirm did not take exact original Start result");
+        check(std::equal(before.begin(), before.end(), g_ram), "passive changed RAM/global pad");
+        compare_original(); // one-shot until cleanup and a new certified title entry
+        st32(GP - 28692, 1); st32(GP - 28688, 0);
+        auto cleanup = l; cleanup.r[2] = confirm.r[2];
+        native_poll_result(cleanup, 0);
+        check(s.cleanups_seen() == 1 && s.phase() == Phase::finished && ld32(GP - 28692) == 0 &&
+              cleanup.pc == 0x14ca60 && cleanup.r[29].w[0] == SP, "original nonzero/decoder cleanup continuation");
+        compare_original();
+        auto event = title(0x1929c0); native_title(event, 0);
+        check(s.phase() == Phase::finished, "event rearmed passive alias");
+        t = title(); native_title(t, 0); l = loop(); native_loop_entry(l, 0);
+        check(s.phase() == Phase::playing, "new certified title did not rearm");
+        st32(0xadea30, 0); compare_original(); // natural playback still allowed
+        st32(0xadea30, 0x2000); auto second = poll(); native_poll(second, 0);
+        check(second.r[2].d[0] == 2 && s.skip_requests() == 2, "second title confirm");
+        // Lifecycle seams use cancel(), but passive cancellation never forbids state globally.
+        s.cancel(); check(!s.state_requires_cold_boot(), "passive cancel enabled cold-only gate");
+        t = title(); native_title(t, 0); compare_original();
+        check(s.phase() == Phase::cancelled && !s.bind_cold_boot(elf, ram(), error, false), "cancel/replay/state rearmed passive alias");
+        SkipOpening variant; check(variant.bind_cold_boot(elf, ram(), error, false), "variant bind");
+        t = title(); variant.before_instruction(t, kTitleMovieEntry, ram()); st32(0x592ac0, 41);
+        l = loop(); variant.before_instruction(l, kMovieLoopEntry, ram());
+        check(variant.phase() == Phase::cancelled, "alternate variant authorized"); st32(0x592ac0, 35);
+        SkipOpening cross; check(cross.bind_cold_boot(elf, ram(), error, false), "passive cross bind"); arm(cross);
+        auto bad = poll(); bad.r[16].w[0] += 16;
+        check(!cross.before_instruction(bad, kStartBranch, ram()) && cross.phase() == Phase::cancelled, "passive cross context");
+        SkipOpening drift; check(drift.bind_cold_boot(elf, ram(), error, false), "passive drift bind"); arm(drift);
+        g_ram[0x14cefc] ^= 1; bad = poll();
+        check(!drift.before_instruction(bad, kStartBranch, ram()) && drift.phase() == Phase::cancelled, "passive code drift");
+        std::cout << "PASS passive exact original Start CPU/slot/budget, original nonzero/cleanup body, no-input/cancel/story/battle guards, repeated certified title, lifecycle cancel without cold gate; codec/free leaves stubbed\n";
+        return 0;
+    }
+    check(s.bind_cold_boot(elf, ram(), error) && error.empty(), "real ELF bind");
+    check(s.state_requires_cold_boot() && &s == &session(), "bound singleton lifetime");
+    auto event = title(0x1929c0); native_title(event, 0);
+    check(s.phase() == Phase::waiting_title, "non-title caller armed");
+    auto t = title(); native_title(t, 0);
+    check(s.phase() == Phase::armed && t.r[31].w[0] == 0x14c8d0 && t.r[29].w[0] == SP - 16,
+          "title hook must precede original prologue/RA mutation");
+    auto l = loop(); native_loop_entry(l, 0);
+    check(s.phase() == Phase::playing && l.r[29].w[0] == CTX && init_calls == 1,
+          "loop hook must capture pre-prologue SP and continue to original init call");
+    st32(CTX + 200, 30); compare_original();
+    check(s.skip_requests() == 0, "31-picture guard bypassed");
+    st32(CTX + 200, 31); g_ram[0xa77a6c] = 1; compare_original();
+    check(s.skip_requests() == 0, "skip lock bypassed");
+    g_ram[0xa77a6c] = 0; st32(0xadea30, 8); compare_original();
+    check(s.skip_requests() == 0 && s.phase() == Phase::playing, "real Start replaced");
+    st32(CTX + 56, 0);
+    auto not_ready = poll();
+    check(!s.before_instruction(not_ready, kStartBranch, ram()) && not_ready.r[15].d[0] == 0, "picture gate");
+    st32(CTX + 56, 1);
+    // Original natural-Start result versus injected local operand: every CPU
+    // field (including saved r16 delay-slot load, PC/SP and budget) must agree.
+    auto natural = poll(); plain_poll(natural, 0);
+    st32(0xadea30, 0);
+    auto injected = poll();
+    std::vector<std::uint8_t> before(g_ram, g_ram + kRamSize);
+    native_poll(injected, 0); same_cpu(natural, injected);
+    check(injected.r[2].d[0] == 2 && injected.pc == 0x14d034, "original Start result/return");
+    check(s.skip_requests() == 1 && s.phase() == Phase::requested, "inline hook missed actual branch");
+    check(std::equal(before.begin(), before.end(), g_ram), "injected skip wrote RAM/pad");
+    auto again = poll(); native_poll(again, 0);
+    check(again.r[2].d[0] == 0 && s.skip_requests() == 1, "not one-shot");
+    check(s.cleanups_seen() == 0, "cleanup observed before return");
+    auto cleanup = l;
+    st32(GP - 28692, 1); st32(GP - 28688, 0);
+    auto original_cleanup = cleanup;
+    std::vector<std::uint8_t> before_cleanup(g_ram, g_ram + kRamSize);
+    plain_cleanup_return(original_cleanup, 0);
+    std::vector<std::uint8_t> after_cleanup(g_ram, g_ram + kRamSize);
+    std::copy(before_cleanup.begin(), before_cleanup.end(), g_ram);
+    native_cleanup_return(cleanup, 0); same_cpu(cleanup, original_cleanup);
+    check(std::equal(after_cleanup.begin(), after_cleanup.end(), g_ram), "cleanup RAM drift");
+    check(cleanup_calls == 2 && s.cleanups_seen() == 1 && s.phase() == Phase::finished, "cleanup return continuation");
+    check(cleanup.pc == 0x14ca60 && cleanup.r[29].w[0] == SP && ld32(GP - 28692) == 0,
+          "cleanup hook changed epilogue/stack/budget/continuation");
+    check(s.state_requires_cold_boot() && session().phase() == Phase::finished, "finish must retain bound history");
+    s.cancel();
+    check(s.state_requires_cold_boot() && session().phase() == Phase::cancelled, "cancel must retain bound history");
+    check(!s.bind_cold_boot(elf, ram(), error), "global rearm after cancel");
+    SkipOpening cross;
+    check(cross.bind_cold_boot(elf, ram(), error), "local bind"); arm(cross);
+    auto bad_context = poll(); bad_context.r[16].w[0] += 16;
+    check(!cross.before_instruction(bad_context, kStartBranch, ram()) && cross.phase() == Phase::cancelled &&
+          cross.state_requires_cold_boot(), "cross-context did not fail closed");
+    SkipOpening drift;
+    check(drift.bind_cold_boot(elf, ram(), error), "drift bind"); arm(drift);
+    g_ram[0x14cefc] ^= 1;
+    auto changed = poll();
+    check(!drift.before_instruction(changed, kStartBranch, ram()) && drift.phase() == Phase::cancelled,
+          "live RAM code drift did not cancel");
+    std::cout << "PASS singleton/ever-bound, real ELF gates, four transformed direct seams, original Start branch/slot/budget, one-shot and cleanup continuation; external decoder stubbed\n";
+    return 0;
+} catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; } }

@@ -1,0 +1,101 @@
+diff --git a/runtime/src/hw.cpp b/runtime/src/hw.cpp
+index f91c5f7..5811ef1 100644
+--- a/runtime/src/hw.cpp
++++ b/runtime/src/hw.cpp
+@@ -392,6 +392,7 @@ namespace ps2::hw {
+ 
+ std::function<void()> event_action(int id, std::uint64_t at) {
+     if (id == kEventVblankEnd) return [] { intc_raise(3); };
++    if (id == kEventIpuDecode) return ipu::decode_event;
+     if (id == kEventGsFinish) return gs::raise_finish;
+     if (id >= kEventTimer0 && id <= kEventTimer3) return [n = id - kEventTimer0, at] { timer_event(n, at); };
+     return [] {};
+diff --git a/runtime/src/hw.hpp b/runtime/src/hw.hpp
+index bae4e6c..cc2980e 100644
+--- a/runtime/src/hw.hpp
++++ b/runtime/src/hw.hpp
+@@ -33,7 +33,9 @@ enum Event {
+     kEventDma0,
+     kEventIop = kEventDma0 + 10,
+     kEventGsFinish,
+-    kEventCount
++    kEventCount,
++    // Keep existing device and kernel-alarm IDs stable in saved states.
++    kEventIpuDecode = -1
+ };
+ 
+ void vblank_start();
+diff --git a/runtime/src/ipu/ipu.cpp b/runtime/src/ipu/ipu.cpp
+index ce79bf3..0082836 100644
+--- a/runtime/src/ipu/ipu.cpp
++++ b/runtime/src/ipu/ipu.cpp
+@@ -771,6 +771,10 @@ void drain() {
+ }
+ 
+ void step() {
++    // IDEC is a hardware operation, not a synchronous side effect of a register
++    // store. Let the EE finish configuring its output DMA before work begins at
++    // the next device-event boundary. FIFO/DMA notifications must not bypass it.
++    if (g_last == kIdec && scheduled_at(hw::kEventIpuDecode) != UINT64_MAX) return;
+     if (g_busy && g_decoding) {
+         try {
+             g_starved = !run_command();
+@@ -855,7 +859,10 @@ void write32(std::uint32_t a, std::uint32_t v) {
+         g_qsc = (v >> 16) & 0x1Fu;
+         g_first = true;
+         g_count = v & 0x7FFu;
+-        step();
++        if (g_last == kIdec)
++            schedule(hw::kEventIpuDecode, now() + 1, decode_event);
++        else
++            step();
+         {
+             static const char *trace = std::getenv("PS2_TRACE_IPU");
+             static std::uint64_t traced = 0, from = trace ? std::strtoull(trace, nullptr, 10) : 0;
+@@ -904,6 +911,11 @@ void read_fifo(std::uint8_t *qword) {
+ 
+ void dma_started(int) { step(); }
+ 
++void decode_event() {
++    // Reset/BCLR may have cancelled this command before the event was due.
++    if (g_last == kIdec && g_busy && g_decoding) step();
++}
++
+ void stats() {
+     std::fprintf(stderr, "[ipu] commands:");
+     for (int i = 0; i < 16; ++i)
+diff --git a/runtime/src/ipu/ipu.hpp b/runtime/src/ipu/ipu.hpp
+index 5dc3f1e..4d02103 100644
+--- a/runtime/src/ipu/ipu.hpp
++++ b/runtime/src/ipu/ipu.hpp
+@@ -16,6 +16,7 @@ void write32(std::uint32_t a, std::uint32_t v);
+ void write_fifo(const std::uint8_t *qword);
+ void read_fifo(std::uint8_t *qword);
+ void dma_started(int channel);
++void decode_event();
+ void stats();
+ 
+ }
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 30b3a1a..c7da8e4 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -500,7 +500,7 @@ std::uint32_t video_options() { return g_video_options.load(std::memory_order_re
+ namespace {
+ 
+ constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
+-constexpr std::uint32_t kStateVersion = 10;
++constexpr std::uint32_t kStateVersion = 11;
+ 
+ std::function<void()> event_action(int id, std::uint64_t at) {
+     if (id == hw::kEventVblank) return vblank;
+@@ -531,7 +531,8 @@ void machine_state(state::Stream &s) {
+     // 8 adds the IOP's low-level hardware timers (AllocHardTimer, SetTimerCompare, SetTimerMode) that raise an interrupt;
+     // 9 adds the count of GS FINISH events that wait until the game has cleared CSR.FINISH;
+     // 10 adds the picture pace's last picture and a hold that is due (kernel.cpp, ps2/pace.hpp).
+-    if (version != kStateVersion && !(s.loading() && (version >= 4 && version <= 9))) throw std::runtime_error("state file from another version");
++    // 11 adds a resumable asynchronous IPU IDEC event; older readers must reject it.
++    if (version != kStateVersion && !(s.loading() && (version >= 4 && version <= 10))) throw std::runtime_error("state file from another version");
+     s.set_version(version);
+     s.tag("ee");
+     s.pod(g_cpu);

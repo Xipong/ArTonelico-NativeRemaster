@@ -1,0 +1,136 @@
+#include "at1_game_data_pak.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <stdexcept>
+
+namespace ps2::at1::data {
+namespace {
+std::uint32_t u32(const std::uint8_t *p) {
+    return std::uint32_t(p[0]) | (std::uint32_t(p[1]) << 8) |
+           (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[3]) << 24);
+}
+std::uint64_t u64(const std::uint8_t *p) { return u32(p) | (std::uint64_t(u32(p + 4)) << 32); }
+[[noreturn]] void fail(const char *why) { throw std::runtime_error(std::string("[AT1PAK01] ") + why); }
+std::uint32_t crc32(const std::uint8_t *p, std::size_t size) {
+    static const auto table = [] {
+        std::array<std::uint32_t, 256> t{};
+        for (unsigned i = 0; i < t.size(); ++i) {
+            auto c = i;
+            for (int bit = 0; bit < 8; ++bit) c = (c >> 1) ^ ((c & 1) ? 0xedb88320u : 0);
+            t[i] = c;
+        }
+        return t;
+    }();
+    std::uint32_t c = 0xffffffffu;
+    while (size--) c = table[(c ^ *p++) & 255] ^ (c >> 8);
+    return c ^ 0xffffffffu;
+}
+}
+
+void Pak::exact(std::uint64_t offset, void *out, std::size_t size) {
+    if (offset > physical_ || size > physical_ - offset) fail("physical read outside container");
+    file_.clear();
+    file_.seekg(static_cast<std::streamoff>(offset));
+    if (!file_ || !file_.read(static_cast<char *>(out), static_cast<std::streamsize>(size))) fail("seek/short physical read");
+    ++stats_.physical_reads;
+    stats_.physical_bytes += size;
+}
+
+bool Pak::open(const std::filesystem::path &path, std::string &why) {
+    std::lock_guard lock(mutex_);
+    file_.close();
+    file_.clear();
+    index_.clear();
+    logical_ = physical_ = 0;
+    stats_ = {};
+    next_ = 0;
+    for (auto &c : cache_) c.block = UINT64_MAX;
+    why.clear();
+    try {
+        // libc++ defaults to 4 KiB refills: costly on the native Windows UNC route.
+        // Keep exact seeks/CRC/refusals; let filebuf own one bounded block buffer.
+        file_.rdbuf()->pubsetbuf(nullptr, block_bytes);
+        file_.open(path, std::ios::binary | std::ios::ate);
+        const auto end = file_ ? file_.tellg() : std::streampos(-1);
+        if (end < 128) fail("missing/truncated header");
+        physical_ = static_cast<std::uint64_t>(end);
+        std::array<std::uint8_t, 128> h{};
+        exact(0, h.data(), h.size());
+        if (std::memcmp(h.data(), "AT1PAK01", 8) || u32(h.data() + 8) != 1 ||
+            u32(h.data() + 12) != 128 || u32(h.data() + 16) != 2048 || u32(h.data() + 20) != block_bytes ||
+            u64(h.data() + 40) != 128 || std::any_of(h.begin() + 88, h.end(), [](auto b) { return b != 0; }))
+            fail("unsupported magic/version/geometry/reserved fields");
+        const auto logical = u64(h.data() + 24), count = u64(h.data() + 32), data = u64(h.data() + 48);
+        // Prevent allocation attacks and overflow before reading any untrusted index.
+        if (!logical || logical > (16ull << 30) || logical % 2048 || count != (logical + block_bytes - 1) / block_bytes ||
+            data != 128 + count * 16 || data > physical_)
+            fail("invalid logical size/index bounds");
+        std::vector<std::uint8_t> raw(static_cast<std::size_t>(count * 16));
+        exact(128, raw.data(), raw.size());
+        std::uint64_t tail = data;
+        index_.reserve(static_cast<std::size_t>(count));
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto *p = raw.data() + i * 16;
+            const Entry e{u64(p), u32(p + 8), u32(p + 12)};
+            const auto want = static_cast<std::uint32_t>(std::min<std::uint64_t>(block_bytes, logical - i * block_bytes));
+            if (!e.size) {
+                if (e.offset || e.crc) fail("noncanonical zero block");
+            } else {
+                if (e.size != want || e.offset != tail || e.offset > physical_ || e.size > physical_ - e.offset)
+                    fail("invalid/truncated/overlapping block extent");
+                tail += e.size;
+            }
+            index_.push_back(e);
+        }
+        if (tail != physical_) fail("unindexed/trailing bytes");
+        logical_ = logical;
+        return true;
+    } catch (const std::exception &e) {
+        why = e.what();
+        file_.close();
+        index_.clear();
+        logical_ = physical_ = 0;
+        return false;
+    }
+}
+
+std::size_t Pak::read(std::uint64_t offset, void *out, std::size_t size) {
+    std::lock_guard lock(mutex_);
+    if (!file_.is_open() || offset > logical_ || size > logical_ - offset || (size && !out))
+        fail("read outside logical disc or closed reader");
+    const auto requested = size;
+    auto *dst = static_cast<std::uint8_t *>(out);
+    while (size) {
+        const auto block = offset / block_bytes;
+        const auto within = static_cast<std::size_t>(offset % block_bytes);
+        const auto n = std::min(size, block_bytes - within);
+        const auto &e = index_[static_cast<std::size_t>(block)];
+        if (!e.size) {
+            std::memset(dst, 0, n);
+        } else {
+            auto c = std::find_if(cache_.begin(), cache_.end(), [block](const Cache &c) { return c.block == block; });
+            if (c == cache_.end()) {
+                c = cache_.begin() + next_;
+                next_ = (next_ + 1) % cache_blocks;
+                c->block = UINT64_MAX; // a failed read must never create a valid cache entry
+                exact(e.offset, c->bytes.data(), e.size);
+                if (crc32(c->bytes.data(), e.size) != e.crc) fail("block CRC mismatch");
+                c->block = block;
+            } else {
+                ++stats_.cache_hits;
+            }
+            std::memcpy(dst, c->bytes.data() + within, n);
+        }
+        dst += n;
+        offset += n;
+        size -= n;
+    }
+    return requested;
+}
+
+Pak::Stats Pak::stats() const {
+    std::lock_guard lock(mutex_);
+    return stats_;
+}
+} // namespace ps2::at1::data

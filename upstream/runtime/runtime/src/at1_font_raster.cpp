@@ -1,0 +1,271 @@
+#include "at1_font_raster.hpp"
+#include <algorithm>
+#include <memory>
+#include <stdexcept>
+#include <utility>
+#include <vector>
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+namespace ps2::at1_text::font_backend {
+namespace {
+bool owned_scalar(char32_t c) {
+    return (c >= 0x410 && c <= 0x44f) || c == 0x401 || c == 0x451 || c == 0x2026 || (c >= 0x20 && c <= 0x7e);
+}
+#ifdef _WIN32
+using Bytes = std::vector<std::uint8_t>;
+constexpr std::size_t kMaxFont = 16u << 20;
+struct FileStamp {
+    BY_HANDLE_FILE_INFORMATION id{};
+    FILE_BASIC_INFO basic{};
+    bool operator==(const FileStamp &o) const {
+        return id.dwVolumeSerialNumber == o.id.dwVolumeSerialNumber &&
+            id.nFileIndexHigh == o.id.nFileIndexHigh && id.nFileIndexLow == o.id.nFileIndexLow &&
+            id.nFileSizeHigh == o.id.nFileSizeHigh && id.nFileSizeLow == o.id.nFileSizeLow &&
+            basic.CreationTime.QuadPart == o.basic.CreationTime.QuadPart &&
+            basic.LastWriteTime.QuadPart == o.basic.LastWriteTime.QuadPart &&
+            basic.ChangeTime.QuadPart == o.basic.ChangeTime.QuadPart &&
+            basic.FileAttributes == o.basic.FileAttributes;
+    }
+};
+struct SourceFile {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    FileStamp stamp{};
+    ~SourceFile() { if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle); }
+    SourceFile() = default;
+    SourceFile(const SourceFile &) = delete;
+    SourceFile &operator=(const SourceFile &) = delete;
+    bool snapshot(FileStamp &s) const {
+        return GetFileInformationByHandle(handle, &s.id) &&
+            GetFileInformationByHandleEx(handle, FileBasicInfo, &s.basic, sizeof s.basic);
+    }
+    bool open(const std::filesystem::path &path, std::string &error) {
+        // Deny write/delete while registered. Reopening the pathname on each call
+        // also detects replacement/repointing (including a WSL-side replacement).
+        handle = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                             OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE || !snapshot(stamp) ||
+            (stamp.id.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+            stamp.id.nFileSizeHigh || stamp.id.nFileSizeLow > kMaxFont ||
+            path.extension() != L".ttf") {
+            error = "private bundled TTF required";
+            return false;
+        }
+        return true;
+    }
+    bool read(Bytes &bytes, std::string &error) const {
+        bytes.resize(stamp.id.nFileSizeLow);
+        DWORD n = 0;
+        if (!ReadFile(handle, bytes.data(), DWORD(bytes.size()), &n, nullptr) || n != bytes.size()) {
+            error = "private TTF read failed";
+            return false;
+        }
+        FileStamp after;
+        if (!snapshot(after) || !(stamp == after)) {
+            error = "private TTF changed during read";
+            return false;
+        }
+        return true;
+    }
+};
+bool same_config(const NativeFontConfig &a, const NativeFontConfig &b) {
+    return a.file == b.file && a.face == b.face && a.weight == b.weight &&
+        a.em == b.em && a.baseline == b.baseline && a.registration == b.registration &&
+        a.proportional == b.proportional;
+}
+std::wstring wide(const std::string &s) {
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), int(s.size()), nullptr, 0);
+    std::wstring result(n, L'\0');
+    if (n) MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), int(s.size()), result.data(), n);
+    return result;
+}
+struct Session {
+    NativeFontConfig config;
+    std::unique_ptr<SourceFile> source;
+    Bytes supplied, bitmap;
+    HANDLE memory{};
+    std::wstring registered_file;
+    HDC dc{};
+    HFONT font{};
+    HGDIOBJ old{};
+    ~Session() {
+        // Deselect/delete every GDI consumer BEFORE unregistering the font or
+        // releasing its bytes/pinned file. Also runs for partial initialization.
+        if (dc && old && old != HGDI_ERROR) SelectObject(dc, old);
+        if (font) DeleteObject(font);
+        if (dc) DeleteDC(dc);
+        if (memory) RemoveFontMemResourceEx(memory);
+        if (!registered_file.empty()) RemoveFontResourceExW(registered_file.c_str(), FR_PRIVATE, nullptr);
+    }
+    bool initialize(const std::wstring &face_name, std::string &error) {
+        if (source) {
+            if (!source->read(supplied, error)) return false;
+            if (config.registration == FontRegistration::file_private) {
+                if (AddFontResourceExW(config.file.c_str(), FR_PRIVATE, nullptr) <= 0) {
+                    error = "AddFontResourceExW FR_PRIVATE failed (UNC paths may be unsupported)";
+                    return false;
+                }
+                registered_file = config.file.wstring();
+            } else {
+                DWORD count = 0;
+                memory = AddFontMemResourceEx(supplied.data(), DWORD(supplied.size()), nullptr, &count);
+                if (!memory || !count) { error = "AddFontMemResourceEx private registration failed"; return false; }
+            }
+        }
+        dc = CreateCompatibleDC(nullptr);
+        if (!dc) { error = "CreateCompatibleDC failed"; return false; }
+        font = CreateFontW(-config.em, 0, 0, 0, config.weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                          OUT_TT_ONLY_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, face_name.c_str());
+        if (!font) { error = "CreateFontW exact face failed"; return false; }
+        old = SelectObject(dc, font);
+        if (!old || old == HGDI_ERROR) { error = "SelectObject failed"; return false; }
+        wchar_t face[64]{};
+        if (!GetTextFaceW(dc, 64, face) || lstrcmpW(face, face_name.c_str()) != 0) {
+            error = "exact font face substitution refused"; return false;
+        }
+        TEXTMETRICW tm{};
+        if (!GetTextMetricsW(dc, &tm)) { error = "GetTextMetricsW failed"; return false; }
+        if (source) {
+            auto be16 = [&](std::size_t p) -> unsigned {
+                if (p > supplied.size() || supplied.size() - p < 2) throw std::runtime_error("TTF field bound");
+                return unsigned(supplied[p]) * 256 + supplied[p + 1];
+            };
+            auto be32 = [&](std::size_t p) -> std::uint32_t { return (std::uint32_t(be16(p)) << 16) | be16(p + 2); };
+            bool actual_weight = false;
+            const auto tables = be16(4);
+            for (unsigned i = 0; i < tables; ++i) {
+                const std::size_t p = 12 + std::size_t(i) * 16;
+                if (be32(p) != 0x4f532f32) continue;
+                const auto at = be32(p + 8), size = be32(p + 12);
+                if (at > supplied.size() || size > supplied.size() - at || size < 6)
+                    throw std::runtime_error("OS/2 table bound");
+                actual_weight = int(be16(at + 4)) == config.weight;
+            }
+            if (!actual_weight) { error = "exact intrinsic TTF weight mismatch (synthetic weight refused)"; return false; }
+            const auto n = GetFontData(dc, 0, 0, nullptr, 0);
+            if (n == GDI_ERROR || n != supplied.size()) { error = "selected font is not the bundled TTF"; return false; }
+            Bytes actual(n);
+            if (GetFontData(dc, 0, 0, actual.data(), n) != n || actual != supplied) {
+                error = "selected private font data drift/substitution"; return false;
+            }
+            FileStamp after;
+            if (!source->snapshot(after) || !(source->stamp == after)) {
+                error = "private TTF changed during registration"; return false;
+            }
+        }
+        if (tm.tmWeight != config.weight || tm.tmHeight - tm.tmInternalLeading != config.em) {
+            error = "exact font weight/em mismatch"; return false;
+        }
+        return true;
+    }
+    bool glyph(char32_t c, Tile &out, std::string &error, NativeGlyphMetrics *metrics, int pen_inset) {
+        const wchar_t ch = wchar_t(c);
+        WORD index = 0xffff;
+        if (GetGlyphIndicesW(dc, &ch, 1, &index, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR || index == 0xffff || !index) {
+            error = "missing actual private font glyph"; return false;
+        }
+        MAT2 matrix{{0,1},{0,0},{0,0},{0,1}};
+        GLYPHMETRICS gm{};
+        if (c == U' ') {
+            if (GetGlyphOutlineW(dc, index, GGO_METRICS | GGO_GLYPH_INDEX, &gm, 0, nullptr, &matrix) == GDI_ERROR || gm.gmCellIncX <= 0 || gm.gmCellIncX > 24) {
+                error = "blank advance bound"; return false;
+            }
+            if (metrics) *metrics = {int(gm.gmCellIncX), 0};
+            return true;
+        }
+        constexpr UINT flags = GGO_GRAY8_BITMAP | GGO_GLYPH_INDEX;
+        const auto bytes = GetGlyphOutlineW(dc, index, flags, &gm, 0, nullptr, &matrix);
+        if (bytes == GDI_ERROR || !bytes || bytes > 65536) { error = "unavailable glyph outline"; return false; }
+        const int x = config.proportional ? int(gm.gmptGlyphOrigin.x) + pen_inset : (24 - int(gm.gmBlackBoxX)) / 2;
+        int y = config.baseline - gm.gmptGlyphOrigin.y;
+        if (c == U'…') {
+            // Japanese faces (including the bundled Mplus) place U+2026 at
+            // midline. This PRIVATE translated glyph keeps its actual outline,
+            // horizontal bearing and advance, but aligns its ink bottom to the
+            // same face's period. Never touch the retail 8163 glyph/cache key.
+            const wchar_t period = L'.'; WORD dot = 0xffff; GLYPHMETRICS dm{};
+            if (GetGlyphIndicesW(dc, &period, 1, &dot, GGI_MARK_NONEXISTING_GLYPHS) == GDI_ERROR ||
+                dot == 0xffff || !dot || GetGlyphOutlineW(dc, dot, GGO_METRICS | GGO_GLYPH_INDEX,
+                    &dm, 0, nullptr, &matrix) == GDI_ERROR || !dm.gmBlackBoxY) {
+                error = "ellipsis period baseline unavailable"; return false;
+            }
+            y = config.baseline - int(dm.gmptGlyphOrigin.y) + int(dm.gmBlackBoxY) - int(gm.gmBlackBoxY);
+        }
+        if (gm.gmCellIncX <= 0 || gm.gmCellIncX > 24) { error = "glyph advance bound"; return false; }
+        if (metrics) *metrics = {int(gm.gmCellIncX), int(gm.gmptGlyphOrigin.x) + int(gm.gmBlackBoxX) + (config.proportional ? pen_inset : 0)};
+        if (x < 0 || y < 0 || x + gm.gmBlackBoxX > 24 || y + gm.gmBlackBoxY > 24) {
+            error = "glyph would crop outside 24x24: " + std::to_string(x) + "," + std::to_string(y) + " + " +
+                std::to_string(gm.gmBlackBoxX) + "," + std::to_string(gm.gmBlackBoxY); return false;
+        }
+        bitmap.resize(bytes);
+        if (GetGlyphOutlineW(dc, index, flags, &gm, bytes, bitmap.data(), &matrix) == GDI_ERROR) {
+            error = "glyph outline read failed"; return false;
+        }
+        const auto stride = (gm.gmBlackBoxX + 3) & ~3u;
+        if (std::uint64_t(stride) * gm.gmBlackBoxY > bytes) { error = "glyph bitmap stride bound"; return false; }
+        for (unsigned row = 0; row < gm.gmBlackBoxY; ++row) for (unsigned col = 0; col < gm.gmBlackBoxX; ++col) {
+            const auto v = bitmap[row * stride + col];
+            if (v > 64) { error = "GDI gray level bound"; out.fill(0); return false; }
+            const unsigned px = unsigned(x) + col, py = unsigned(y) + row, n = (unsigned(v) * 15 + 32) / 64;
+            out[py * 12 + px / 2] |= std::uint8_t(n << ((px % 2) * 4));
+        }
+        if (std::all_of(out.begin(), out.end(), [](auto b) { return b == 0; })) { error = "empty actual glyph"; return false; }
+        return true;
+    }
+};
+#endif
+} // namespace
+
+bool rasterize(char32_t c, const NativeFontConfig &font, Tile &out, std::string &error,
+               NativeGlyphMetrics *metrics, int pen_inset) {
+    out.fill(0);
+    error.clear();
+    if (!owned_scalar(c)) { error = "not a Russian/printable ASCII glyph"; return false; }
+#ifdef _WIN32
+    // Thread-local HDC ownership, bounded to one configuration; no global lock,
+    // installed-font mutation, unbounded glyph map or default-Japanese work.
+    static thread_local std::unique_ptr<Session> cached;
+    try {
+        if (font.weight < 100 || font.weight > 900 || font.em < 1 || font.em > 24 || font.baseline < 0 || font.baseline > 24 ||
+            font.face.empty() || font.face.find('\0') != std::string::npos ||
+            (font.registration != FontRegistration::memory_private && font.registration != FontRegistration::file_private)) {
+            error = "invalid exact font metrics"; return false;
+        }
+        const auto face = wide(font.face);
+        if (face.empty() || face.size() >= LF_FACESIZE) { error = "font UTF8/face bound"; return false; }
+        if (pen_inset < 0 || pen_inset > 1) { error = "invalid glyph pen inset"; return false; }
+        NativeFontConfig key = font;
+        std::unique_ptr<SourceFile> source;
+        if (!key.file.empty()) {
+            key.file = std::filesystem::absolute(key.file);
+            source = std::make_unique<SourceFile>();
+            if (!source->open(key.file, error)) { cached.reset(); return false; }
+        }
+        // Empty-file compatibility is intentionally uncached: there is no pinned
+        // supplied TTF against which to prove a stable installed font identity.
+        if (!source || !cached || !same_config(cached->config, key) || !(cached->source->stamp == source->stamp)) {
+            cached.reset(); // unregister the old face before selecting a replacement
+            auto next = std::make_unique<Session>();
+            next->config = std::move(key);
+            next->source = std::move(source);
+            if (!next->initialize(face, error)) return false;
+            if (!next->source) return next->glyph(c, out, error, metrics, pen_inset);
+            cached = std::move(next);
+        }
+        return cached->glyph(c, out, error, metrics, pen_inset);
+    } catch (const std::exception &e) {
+        cached.reset(); error = e.what(); return false;
+    }
+#else
+    (void)font; (void)metrics; (void)pen_inset;
+    error = "actual Windows GDI required"; return false;
+#endif
+}
+} // namespace ps2::at1_text::font_backend

@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""Source-bound passive ADXT probes. Never patches an input/generated release.
+
+snapshot -> review binding -> apply to fresh OWNED output. No handled/skip or
+native audio routing is emitted: every original instruction remains executed.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import struct
+from instrument_text_units import inventory
+
+ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+HOOKS = {
+    0x1482D0: (0x27BDFFE0, 'game_play'),
+    0x148348: (0x27BDFFB0, 'game_control'),
+    0x148628: (0x27BDFFC0, 'game_volume'),
+    0x3AA378: (0x27BDFFE0, 'StartAfs'),
+    0x3AA3AC: (0xDFB00000, 'StartAfs_return'),
+    0x3A7968: (0x27BDFFF0, 'Stop'),
+    0x3A7984: (0xDFB00000, 'Stop_return'),
+    0x3A7A58: (0x27BDFFF0, 'GetStat'),
+    0x3A7A74: (0x0C0E695C, 'GetStat_result_r2'),
+    0x3A8770: (0x27BDFFE0, 'SetOutVol'),
+    0x3A8798: (0xDFB00000, 'SetOutVol_return'),
+    0x3A9428: (0x27BDFFE0, 'SetLpFlg'),
+    0x3A9450: (0xDFB00000, 'SetLpFlg_return'),
+    0x3A96B0: (0x27BDFFE0, 'Pause'),
+    0x3A96D8: (0xDFB00000, 'Pause_return'),
+    0x3A7DD8: (0x27BDFFE0, 'GetTime'),
+    0x3A7E0C: (0xDFB00000, 'GetTime_return'),
+    0x3A81A8: (0x27BDFFF0, 'GetNumSmpl'),
+    0x3A81C4: (0x0C0E695C, 'GetNumSmpl_result_r2'),
+    0x3A9120: (0x27BDFFF0, 'IsCompleted'),
+    0x3A913C: (0x0C0E695C, 'IsCompleted_result_r2'),
+    0x3A93C0: (0x27BDFFF0, 'GetLpCnt'),
+    0x3A93DC: (0x0C0E695C, 'GetLpCnt_result_r2'),
+    0x3AA4A8: (0xDFB00020, 'StartAfs_post_state'),
+}
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def first_instruction(word):
+    if word >> 16 == 0x27BD:
+        return f'set32(c.r[29], c.r[29].w[0] - {65536-(word & 65535)}u);'
+    if word == 0x0C0E695C:
+        return 'c.budget -= 2;'
+    return 'c.r[16].d[0] = ld64((c.r[29].w[0]' + (' + 32u' if word == 0xDFB00020 else '') + '));'
+
+
+def snapshot(folder, elf):
+    data = Path(elf).read_bytes()
+    if sha(data) != ELF_SHA256:
+        raise ValueError('unsupported actual ELF')
+    for pc, (word, _) in HOOKS.items():
+        if struct.unpack_from('<I', data, pc-0xFF000)[0] != word:
+            raise ValueError('source instruction drift')
+    # Source .data table: ordinal 0 really is STREAM, 1 is SSE; not display titles.
+    if struct.unpack_from('<I', data, 0x591070-0xFF000)[0] != 0x98DD58:
+        raise ValueError('source AFS table drift')
+    return {'format': 'at1-audio-input-v1', 'elf_sha256': sha(data), 'files': inventory(folder)}
+
+
+def instrument(folder, output, elf, binding):
+    folder, output = Path(folder), Path(output)
+    if output.exists() or output.is_symlink():
+        raise ValueError('existing output refused')
+    if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
+        raise ValueError('input/output overlap')
+    if binding != snapshot(folder, elf):
+        raise ValueError('source/generated binding drift')
+    files = {name: (folder/name).read_bytes() for name in binding['files']}
+    if {n: sha(b) for n, b in files.items()} != binding['files']:
+        raise ValueError('input changed during copy')
+    if any(b'at1_native_music' in b for b in files.values()):
+        raise ValueError('already instrumented')
+    hooks = {}
+    for pc, (word, name) in HOOKS.items():
+        label = f'L_{pc:08X}:\n'
+        found = [(n, b) for n, b in files.items() if re.fullmatch(r'unit_[0-9A-F]{4}\.cpp', n) and label.encode() in b]
+        if len(found) != 1 or found[0][1].count(label.encode()) != 1:
+            raise ValueError('missing/duplicate hook label '+label.strip())
+        n, raw = found[0]
+        text = raw.decode('utf-8')
+        # Other owners may have inserted a void probe; retain it, never skip it.
+        after = text.split(label, 1)[1]
+        after = re.sub(r'^    probe\(c, 0x'+f'{pc:08X}'+r'u\);\n', '', after, count=1)
+        if not after.startswith('    '+first_instruction(word)+'\n'):
+            raise ValueError('generated first instruction drift '+label.strip())
+        text = text.replace(label, label+f'    ps2::at1_native_music::observe(c, 0x{pc:08X}u);\n', 1)
+        if '#include "at1_native_music.hpp"' not in text:
+            if not text.startswith('#include "units.hpp"\n'):
+                raise ValueError('generated include drift')
+            text = '#include "at1_native_music.hpp"\n'+text
+        files[n] = text.encode()
+        hooks[f'{pc:08X}'] = {'file': n, 'name': name, 'source_instruction': f'{word:08X}'}
+    project = Path(__file__).resolve().parents[1]
+    result = {'format': 'at1-audio-passive-v1', 'input': binding, 'hooks': hooks,
+              'instrumenter_sha256': sha(Path(__file__).read_bytes()),
+              'adapter_sources': {n: sha((project/n).read_bytes()) for n in
+                                  ('native/at1_native_music.hpp', 'native/at1_native_music.cpp')},
+              'files': {n: sha(b) for n, b in files.items()}}
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.mkdir()
+    try:
+        for n, b in files.items():
+            with (output/n).open('xb') as f:
+                f.write(b)
+        (output/'at1-audio-instrumentation.json').write_text(json.dumps(result, indent=2)+'\n')
+    except BaseException:
+        shutil.rmtree(output)  # only our newly-created destination
+        raise
+    return result
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument('operation', choices=('snapshot', 'apply'))
+    ap.add_argument('--input', type=Path, required=True)
+    ap.add_argument('--elf', type=Path, required=True)
+    ap.add_argument('--binding', type=Path, required=True)
+    ap.add_argument('--output', type=Path)
+    a = ap.parse_args()
+    if a.operation == 'snapshot':
+        with a.binding.open('x') as f:
+            json.dump(snapshot(a.input, a.elf), f, indent=2)
+    else:
+        if a.output is None:
+            ap.error('apply requires --output')
+        result = instrument(a.input, a.output, a.elf, json.loads(a.binding.read_text()))
+        print(json.dumps({'hooks': len(result['hooks']), 'output_files': len(result['files'])}))
+
+
+if __name__ == '__main__':
+    main()

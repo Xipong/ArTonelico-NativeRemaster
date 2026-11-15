@@ -1,0 +1,107 @@
+#pragma once
+#include "at1_pointer_runtime.hpp"
+#include "at1_crafting_pointer.hpp"
+#include "at1_dialogue_pointer.hpp"
+#include "at1_recipe_pointer.hpp"
+#include "at1_battle_pointer.hpp"
+
+namespace ps2::at1_desktop_pointer {
+enum class Owner { none, main_menu, choice, dialogue, recipe, battle };
+// One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
+// it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
+class Coordinator {
+public:
+    Coordinator(desktop_input::PointerBridge &, at1_pointer::Runtime &,
+                at1_dialogue_pointer::Bridge &);
+    bool bind_cold_boot(std::string_view actual_loaded_elf_sha256);
+    void cancel(); // BEFORE state-load/reset/replay/ELF replacement; no rebind
+    // EE only. Parent must supply focus/external/wide policy and a nonzero
+    // fitted-viewport revision, changed on resize/DPI/crop/transform. Wide is
+    // deliberately unsupported until the renderer owner proves the inverse.
+    void set_environment(bool focused, bool external, bool widescreen,
+                         std::uint64_t viewport_revision);
+    // Clock contract: system::vblank does ++g_frames BEFORE on_vblank. During
+    // interval N the AOT wrappers capture with immutable present token N+1.
+    // post_present must seal N+1 before any frame_boundary call in that callback;
+    // on_frame_submitted then opens N+2. Never retag a last draw at submission.
+    // EE before next native draw/input (also called by our AOT wrappers).
+    void frame_boundary(std::span<const std::uint8_t> ram);
+    void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
+    void recipe_observe(Cpu &, at1_recipe_pointer::Seam, std::span<const std::uint8_t> ram);
+    at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
+    void battle_observe(Cpu &, at1_battle_pointer::Seam, std::span<const std::uint8_t> ram);
+    at1_battle_pointer::Binding battle_binding() const noexcept { return battle_identity_; }
+    std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
+    void before_draw(Cpu &, std::span<const std::uint8_t> ram);
+    void after_draw(Cpu &, std::span<const std::uint8_t> ram);
+    bool native_lifetime(std::span<const std::uint8_t> ram, std::uint32_t pc, std::uint32_t slot = 0);
+    std::uint32_t pressed_read(Cpu &, std::span<const std::uint8_t> ram, std::uint32_t original);
+    // EE immediately BEFORE GS kPresent post, using that job's exact frame ID.
+    // Do NOT call the old choice Runtime submit/present/set_modal_owner path:
+    // it now supplies native lifetimes only; this is the single ACK mailbox.
+    void on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame);
+    // Render AFTER checked actual surface present; success=false for skip/failure.
+    bool on_frame_presented(std::uint64_t frame, bool success);
+    Owner owner() const noexcept { return owner_; } // EE diagnostics only
+    at1_crafting_pointer::Binding main_menu_binding() const noexcept;
+private:
+    struct MenuFrame { std::uint32_t stack{}; at1_crafting_pointer::Binding binding{}; };
+    struct Submitted {
+        std::uint64_t frame{}, epoch{};
+        Owner owner{};
+        bool valid{}, acknowledged{}, success{};
+        at1_pointer::Snapshot choice{};
+        at1_crafting_pointer::Snapshot menu{};
+        at1_dialogue_pointer::Snapshot dialogue{};
+        at1_recipe_pointer::Snapshot recipe{};
+        at1_battle_pointer::Snapshot battle{};
+    };
+    bool clock_ok(std::uint64_t frame) const;
+    void refresh(std::span<const std::uint8_t> ram, bool start_collection = true);
+    void handoff(Owner next);
+    void revoke();
+    void flush(std::span<const std::uint8_t> ram);
+    void menu_lifetime(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    bool serial(std::uint64_t &value);
+    desktop_input::PointerBridge &transport_;
+    at1_pointer::Runtime &choice_;
+    at1_dialogue_pointer::Bridge &dialogue_;
+    at1_crafting_pointer::Bridge menu_{""};
+    at1_pointer::Bridge choice_bridge_{""};
+    at1_recipe_pointer::Bridge recipe_{""};
+    at1_recipe_pointer::Snapshot recipe_collected_{}, recipe_presented_{};
+    at1_recipe_pointer::Binding recipe_identity_{};
+    bool recipe_collected_valid_{}, recipe_presented_valid_{}, recipe_pending_{};
+    std::uint64_t consumed_recipe_{};
+    std::uint32_t recipe_update_sp_{};
+    at1_battle_pointer::Bridge battle_{""};
+    at1_battle_pointer::Binding battle_identity_{};
+    at1_battle_pointer::Snapshot battle_collected_{}, battle_presented_{};
+    // EE-owned bounded history, separate from render's submitted ACK mailbox.
+    // A click retains its immutable image even after a newer pulsing sword ACK.
+    std::array<at1_battle_pointer::Snapshot,3> battle_acked_{};
+    unsigned battle_ack_slot_{};
+    bool battle_collected_valid_{}, battle_presented_valid_{}, battle_pending_{};
+    std::uint64_t battle_serial_{}, consumed_battle_{};
+    std::uint32_t battle_setup_sp_{}, battle_setup_owner_{}, battle_turn_{};
+    bool attempted_{}, enabled_{}, available_{};
+    Owner owner_{};
+    std::uint64_t viewport_{}, epoch_{}, frame_{}, last_submitted_{}, menu_serial_{};
+    std::uint64_t menu_surface_{}, consumed_menu_{}, consumed_choice_{}, collection_token_{};
+    at1_pointer::Snapshot choice_collected_{}, choice_presented_{};
+    bool choice_collected_valid_{}, choice_presented_valid_{};
+    std::uint32_t dialogue_slot_{};
+    std::uint64_t dialogue_generation_{};
+    // Bound recursion ledger: overflow permanently refuses this cold boot,
+    // rather than adopting a stack address as a new lifetime.
+    std::array<MenuFrame, 16> menus_{};
+    unsigned menu_depth_{};
+    at1_crafting_pointer::Snapshot collected_{}, presented_{};
+    bool collected_valid_{}, presented_valid_{};
+    std::mutex mutex_;
+    std::array<Submitted, 3> submitted_{};
+    std::uint64_t last_ack_{};
+};
+Coordinator &session();
+} // namespace ps2::at1_desktop_pointer

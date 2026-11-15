@@ -1,0 +1,711 @@
+#include "at1_desktop_pointer.hpp"
+#include "desktop_pointer.hpp"
+#include "ps2/cpu.hpp"
+#include "ps2/system.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/recipe_pointer_setter.hpp"
+#include "ps2/battle_pointer_setter.hpp"
+#include "at1_input_prompts.hpp"
+#include <algorithm>
+#include <limits>
+#include <charconv>
+#include <cstdio>
+#include <cstdlib>
+#include <sstream>
+#include <string>
+
+
+namespace ps2::at1_desktop_pointer {
+namespace {
+
+constexpr std::uint32_t menu_words[][2] = {
+    {0x2bf4ec,0x340caf30}, {0x2bf064,0x27bdffe0}, {0x2bf544,0x5600000a},
+    {0x2bf5b0,0x240f0001}, {0x2bf5dc,0x0040802d}, {0x2bf6ac,0x0c042162},
+    {0x2bf6cc,0x019d6821},
+};
+bool range(std::span<const std::uint8_t> r, std::uint64_t a, unsigned n) {
+    return a && a+n<=r.size() && a+n<=32u*1024u*1024u;
+}
+std::uint32_t u32(std::span<const std::uint8_t> r, std::uint32_t a) {
+    if (!range(r,a,4)) return 0xffffffffu;
+    return r[a] | (std::uint32_t(r[a+1])<<8) | (std::uint32_t(r[a+2])<<16) | (std::uint32_t(r[a+3])<<24);
+}
+unsigned u16(std::span<const std::uint8_t> r, std::uint32_t a) {
+    return range(r,a,2) ? r[a] | (unsigned(r[a+1])<<8) : 0xffffu;
+}
+// Match the retail writer's real memory domains, not just fixture RAM packets.
+std::span<const std::uint8_t> art_packet_memory(std::span<const std::uint8_t> ram,
+        std::span<const std::uint8_t> scratch, std::uint32_t p, unsigned n) {
+    return ps2::at1_battle_pointer::sprite_packet_memory(ram,scratch,p,n);
+}
+void (*g_art_trace_finish)()=nullptr;
+// Read-only PRE128728 diagnostic. Candidate packet != emission/pixel certificate.
+// Its EE frame is NOT an acknowledged image ID or the render trace's frame.
+std::string art_trace_row(const Cpu &c, std::span<const std::uint8_t> ram,
+                          std::uint64_t frame, std::uint64_t sequence, std::span<const std::uint8_t> scratch={}) {
+    const auto sp=c.r[29].w[0], part=c.r[19].w[0], packet=c.r[12].w[0], writer=c.r[16].w[0];
+    const auto encode=[](std::span<const std::uint8_t> bytes) {
+        std::string text;text.reserve(bytes.size()*2);constexpr char digits[]="0123456789abcdef";
+        for(const auto b:bytes){text+=digits[b>>4];text+=digits[b&15];}return text;
+    };
+    const auto hex=[&](std::uint64_t p,unsigned n) {
+        return range(ram,p,n)?encode(ram.subspan(static_cast<std::size_t>(p),n)):std::string{};
+    };
+    const auto stack_word=[&](unsigned off) {return range(ram,std::uint64_t(sp)+off,4)?std::to_string(u32(ram,sp+off)):std::string("null");};
+    const auto end=range(ram,writer,4)?u32(ram,writer):0;
+    const std::uint64_t bytes=end>=packet?std::uint64_t(end)-packet:0;
+    const auto packet_memory=(bytes==112||bytes==176)?art_packet_memory(ram,scratch,packet,static_cast<unsigned>(bytes)):std::span<const std::uint8_t>{};
+    const bool shape=packet>=0x100000&&!packet_memory.empty();
+    const auto packet_word=[&](unsigned off) {const auto *b=packet_memory.data()+off;return std::uint32_t(b[0])|(std::uint32_t(b[1])<<8)|(std::uint32_t(b[2])<<16)|(std::uint32_t(b[3])<<24);};
+    const bool projected=range(ram,std::uint64_t(sp)+128,64);
+    bool copies=shape&&projected;
+    const unsigned vertices=shape?(bytes==112?2:4):0;
+    for(unsigned i=0;i<vertices&&copies;++i)
+        copies=packet_word(64+32*i)==u32(ram,sp+128+16*i)&&packet_word(68+32*i)==u32(ram,sp+132+16*i);
+    const bool part_ok=range(ram,part,28), bound=u32(ram,0x128728)==0x25ce0001;
+    std::ostringstream out;
+    out<<"{\"type\":\"sprite\",\"ee_frame\":"<<frame<<",\"sequence\":"<<sequence
+       <<",\"pc\":"<<0x128728u<<",\"source_word_ok\":"<<(bound?"true":"false")<<",\"sp\":"<<sp
+       <<",\"sprite\":"<<c.r[20].w[0]<<",\"part\":"<<part<<",\"ra\":"<<c.r[31].w[0]
+       <<",\"saved_returns\":["<<stack_word(296)<<","<<stack_word(352)<<","<<stack_word(384)
+       <<"],\"part_ordinal\":"<<stack_word(208)<<",\"part_count\":"<<stack_word(196)
+       <<",\"projected_hex\":\""<<hex(std::uint64_t(sp)+128,64)<<"\",\"part_hex\":\""<<hex(part,28)
+       <<"\",\"part_wh\":["<<(part_ok?std::to_string(u16(ram,part+12)):"null")<<","<<(part_ok?std::to_string(u16(ram,part+14)):"null")
+       <<"],\"packet\":"<<packet<<",\"writer\":"<<writer<<",\"writer_end\":"<<end
+       <<",\"projector_result\":"<<c.r[2].sw[0]<<",\"packet_status\":\""<<(!bound?"unsupported_source":!shape?"no_packet":copies?"candidate":"unsupported_packet")
+       <<"\",\"projected_matches\":"<<(copies?"true":"false")<<",\"emission_certificate\":false,\"packet_bytes\":"<<(shape?bytes:0)
+       <<",\"packet_hex\":\""<<(shape?encode(packet_memory):std::string{})<<"\"}";
+    return out.str();
+}
+void art_trace_body(const Cpu &c,std::span<const std::uint8_t> ram,std::uint64_t frame,std::span<const std::uint8_t> scratch={}) {
+    struct Writer {
+        std::string path;std::uint64_t first{},last{},records{};std::FILE *file{};bool enabled{},finished{};
+        Writer() {
+            const char *p=std::getenv("PS2_AT1_ART_TRACE");if(!p||!*p)return;path=p;
+            const char *r=std::getenv("PS2_AT1_ART_TRACE_FRAMES");
+            if(r){const std::string value(r);const auto colon=value.find(':');
+                if(colon!=std::string::npos){
+                    const auto a=std::from_chars(value.data(),value.data()+colon,first);
+                    const auto b=std::from_chars(value.data()+colon+1,value.data()+value.size(),last);
+                    enabled=a.ec==std::errc{}&&a.ptr==value.data()+colon&&b.ec==std::errc{}&&b.ptr==value.data()+value.size()&&first<=last;
+                }
+            }
+            if(!enabled)std::fprintf(stderr,"[art-trace] disabled: explicit decimal first:last frame interval required\n");
+        }
+        void close(const char *why) {
+            if(file){std::fprintf(file,"{\"type\":\"end\",\"reason\":\"%s\",\"records\":%llu,\"coverage_complete\":false}\n",why,static_cast<unsigned long long>(records));std::fclose(file);file=nullptr;}
+            finished=true;
+        }
+        ~Writer(){close("process_exit");}
+        void write(const Cpu &cpu,std::span<const std::uint8_t> bytes,std::uint64_t now,std::span<const std::uint8_t> scratch) {
+            if(!enabled||finished||now<first)return;
+            if(now>last){close("frame_interval_end");return;}
+            if(!file){
+                file=std::fopen(path.c_str(),"wbx");
+                if(!file){std::fprintf(stderr,"[art-trace] disabled: cannot create exclusive output\n");finished=true;return;}
+                std::setvbuf(file,nullptr,_IOFBF,65536);
+                std::fprintf(file,"{\"type\":\"header\",\"format\":\"AT1_ART_TRACE01\",\"first\":%llu,\"last\":%llu,\"record_limit\":4096,\"frame_domain\":\"EE clock, not presented image\"}\n",static_cast<unsigned long long>(first),static_cast<unsigned long long>(last));
+            }
+            const auto row=art_trace_row(cpu,bytes,now,records+1,scratch)+"\n";
+            if(std::fwrite(row.data(),1,row.size(),file)!=row.size()){std::fprintf(stderr,"[art-trace] output failure; diagnostic stopped\n");close("output_failure");return;}
+            if(++records==4096)close("record_limit");
+        }
+    };
+    static Writer trace;
+    g_art_trace_finish=[]{trace.close("session_end");};
+    trace.write(c,ram,frame,scratch);
+}
+void art_trace_finish() {if(g_art_trace_finish)g_art_trace_finish();}
+bool same_choice(const at1_pointer::Snapshot &a, const at1_pointer::Snapshot &b) {
+    if (!(a.binding==b.binding) || a.menu!=b.menu || a.count!=b.count || a.viewport.revision!=b.viewport.revision) return false;
+    for (int i=0;i<a.count;++i) {
+        const auto &x=a.items[i], &y=b.items[i];
+        if (x.source!=y.source || x.selectable!=y.selectable || x.confirmable!=y.confirmable ||
+            x.rect.left!=y.rect.left || x.rect.top!=y.rect.top ||
+            x.rect.right!=y.rect.right || x.rect.bottom!=y.rect.bottom) return false;
+    }
+    return true;
+}
+bool same_menu(const at1_crafting_pointer::Snapshot &a, const at1_crafting_pointer::Snapshot &b) {
+    if (!(a.binding==b.binding) || a.count!=b.count || a.craft_guard!=b.craft_guard ||
+        a.viewport.revision!=b.viewport.revision) return false;
+    for (int i=0;i<a.count;++i) {
+        const auto &x=a.items[i], &y=b.items[i];
+        if (x.source!=y.source || x.flags!=y.flags || x.action_id!=y.action_id ||
+            x.rect.left!=y.rect.left || x.rect.top!=y.rect.top ||
+            x.rect.right!=y.rect.right || x.rect.bottom!=y.rect.bottom) return false;
+    }
+    return true;
+}
+}
+Coordinator::Coordinator(desktop_input::PointerBridge &t, at1_pointer::Runtime &c,
+                         at1_dialogue_pointer::Bridge &d) : transport_(t), choice_(c), dialogue_(d) {}
+// Private host lifecycle hook: run_window uses _Exit, so static destructors do
+// not close this diagnostic. No public/AOT header or gameplay API is changed.
+void finish_diagnostics() {art_trace_finish();}
+bool Coordinator::bind_cold_boot(std::string_view hash) {
+    if (attempted_) { cancel(); return false; }
+    attempted_=true;
+    enabled_=choice_.bind_cold_boot(hash);
+    dialogue_.bind_boot(enabled_ ? hash : std::string_view{});
+    dialogue_.attach(&transport_);
+    menu_=at1_crafting_pointer::Bridge(enabled_ ? hash : std::string_view{});
+    choice_bridge_=at1_pointer::Bridge(enabled_ ? hash : std::string_view{});
+    recipe_=at1_recipe_pointer::Bridge(enabled_ ? hash : std::string_view{});
+    battle_=at1_battle_pointer::Bridge(enabled_ ? hash : std::string_view{});
+    return enabled_;
+}
+bool Coordinator::serial(std::uint64_t &v) {
+    if (v==std::numeric_limits<std::uint64_t>::max()) { cancel(); return false; }
+    ++v; return true;
+}
+void Coordinator::revoke() {
+    // Release the previous publisher BEFORE another can acquire the shared queue.
+    choice_.set_modal_owner(false);
+    dialogue_.deactivate();
+    if (owner_!=Owner::none) transport_.clear();
+    menu_.cancel(); collected_valid_=presented_valid_=false;
+    recipe_.cancel(); recipe_collected_valid_=recipe_presented_valid_=recipe_pending_=false;
+    recipe_update_sp_=0;
+    battle_.reset(); battle_collected_valid_=battle_presented_valid_=battle_pending_=false;
+    battle_acked_={}; battle_ack_slot_=0;
+    choice_bridge_.cancel(); choice_collected_valid_=choice_presented_valid_=false;
+    collected_={}; presented_={};
+    std::lock_guard lock(mutex_);
+    submitted_={};
+}
+void Coordinator::handoff(Owner next) {
+    if (next==owner_) return;
+    revoke(); owner_=next;
+    if (!serial(epoch_)) return;
+    dialogue_slot_=0; dialogue_generation_=0;
+}
+void Coordinator::cancel() {
+    enabled_=false; revoke(); owner_=Owner::none;
+    choice_.cancel(); dialogue_.bind_boot({});
+    menus_={}; menu_depth_=0; recipe_.reset(); recipe_identity_={};
+    battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
+}
+void Coordinator::set_environment(bool focus, bool external, bool wide, std::uint64_t revision) {
+    const bool available=focus && !external && !wide && revision;
+    if (available_!=available || viewport_!=revision) {
+        revoke(); owner_=Owner::none;
+        serial(epoch_);
+    }
+    available_=available; viewport_=revision;
+}
+bool Coordinator::clock_ok(std::uint64_t f) const {
+    return f && f<=std::numeric_limits<std::uint32_t>::max() &&
+           f==ps2::frame_count() && f==ps2::frames_run();
+}
+at1_crafting_pointer::Binding Coordinator::main_menu_binding() const noexcept {
+    return menu_depth_ ? menus_[menu_depth_-1].binding : at1_crafting_pointer::Binding{};
+}
+void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collection) {
+    const auto env=transport_.environment();
+    if (env.published) set_environment(env.focused,env.external,env.widescreen,env.viewport_revision);
+    const auto frame=ps2::frame_count();
+
+    if (!enabled_ || !available_ || !clock_ok(frame)) { handoff(Owner::none); return; }
+    if (frame!=frame_) {
+        if (frame<frame_) { cancel(); return; }
+        frame_=frame;
+    }
+    if (start_collection && collection_token_!=frame+1) {
+        collection_token_=frame+1; collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
+        dialogue_.begin_frame(collection_token_);
+    }
+    Owner next=Owner::none;
+    std::uint32_t slot=0; std::uint64_t generation=0;
+    const auto recipe=recipe_.binding();
+    if (!(recipe==recipe_identity_)) {
+        revoke(); serial(epoch_); recipe_identity_=recipe;
+    }
+    const auto battle_owner=u32(ram,0x863dd0);
+    const bool in_battle=range(ram,battle_owner,0x1b2ba0) && !(battle_owner&15);
+    const auto b=battle_identity_;
+    if (b.owner && (!in_battle || battle_owner!=b.owner ||
+        (b.active && (!range(ram,b.actor,35904) || !ram[b.actor+35817] ||
+         u32(ram,b.actor+32)!=0 || u32(ram,b.actor+36)!=battle_turn_ ||
+         u32(ram,b.owner+0xcd224)!=battle_turn_)))) {
+        revoke(); serial(epoch_); battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
+    }
+    if (recipe.active) next=Owner::recipe;
+    else if (menu_depth_) {
+        if (main_menu_binding().active) next=Owner::main_menu;
+        // Native dispatcher/recursion/open/close blocks lower surfaces, including
+        // unsupported recipes. A hidden parent menu is never an input owner.
+    } else if (in_battle) {
+        // A real stage4/6 setup may publish. Unknown/retired battle stages
+        // block story/EVD instead of falling through to a background surface.
+        if (battle_identity_.active && (battle_identity_.stage==at1_battle_pointer::Stage::command ||
+            battle_identity_.stage==at1_battle_pointer::Stage::target))
+            next=Owner::battle;
+    } else {
+        const auto choice=choice_.binding();
+        if (choice.generation && choice.group>=0 && range(ram,choice.descriptor,1111) &&
+            ram[choice.descriptor+1110]==1) next=Owner::choice;
+        else {
+            constexpr auto b=at1_dialogue_pointer::base;
+            const auto index=u16(ram,b+2400);
+            if (index<5 && range(ram,b,2420) && u16(ram,b+2402)==0 &&
+                ram[b+2410]==1 && ram[b+2415]==0) {
+                slot=b+index*at1_dialogue_pointer::stride;
+                generation=dialogue_.native_generation(slot);
+                if (generation && u16(ram,slot)!=0xffff && ram[slot+18]==0 &&
+                    ram[slot+19]==0 && u16(ram,slot+28)==100) next=Owner::dialogue;
+            }
+        }
+    }
+    handoff(next);
+    if (next==Owner::dialogue) {
+        if (slot!=dialogue_slot_ || generation!=dialogue_generation_) {
+            revoke(); serial(epoch_);
+            dialogue_slot_=slot; dialogue_generation_=generation;
+        }
+        dialogue_.set_context({slot,generation,epoch_,viewport_,true});
+    } else dialogue_.set_context({});
+}
+void Coordinator::flush(std::span<const std::uint8_t> ram) {
+    std::array<Submitted,3> ready{};
+    {
+        std::lock_guard lock(mutex_);
+        unsigned n=0;
+        for (auto &s:submitted_) if (s.acknowledged) { ready[n++]=s; s={}; }
+    }
+    std::sort(ready.begin(),ready.end(),[](const auto &a,const auto &b){return a.frame<b.frame;});
+    for (const auto &s:ready) {
+        if (!s.frame || s.epoch!=epoch_ || s.owner!=owner_) continue;
+        if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) { revoke(); continue; }
+        if (owner_==Owner::battle) {
+            if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
+            if (!battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,s.battle)) {
+                transport_.clear(); battle_.cancel(); battle_pending_=false;
+                battle_acked_={}; battle_ack_slot_=0;
+                if (!serial(menu_surface_)) return;
+            }
+            battle_presented_=s.battle; battle_presented_valid_=true;
+            battle_acked_[battle_ack_slot_]=s.battle;
+            battle_ack_slot_=(battle_ack_slot_+1)%battle_acked_.size();
+            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+        } else if (owner_==Owner::recipe) {
+            if (!(s.recipe.binding==recipe_.binding()) || consumed_recipe_==s.recipe.binding.generation) continue;
+            if (!recipe_presented_valid_ || !at1_recipe_pointer::same_surface(recipe_presented_,s.recipe)) {
+                transport_.clear(); recipe_.cancel(); recipe_pending_=false;
+                if (!serial(menu_surface_)) return;
+            }
+            recipe_presented_=s.recipe; recipe_presented_valid_=true;
+            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+        } else if (owner_==Owner::choice) {
+            if (!(s.choice.binding==choice_.binding()) || consumed_choice_==s.choice.binding.generation) continue;
+            // Runtime supplies only native lifetime. Its old same-clock queue is
+            // not submitted: all consumers share THIS producer-token mailbox.
+            if (!choice_presented_valid_ || !same_choice(choice_presented_,s.choice)) {
+                transport_.clear();
+                if (!serial(menu_surface_)) return;
+            }
+            choice_presented_=s.choice; choice_presented_valid_=true;
+            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+        } else if (owner_==Owner::dialogue) {
+            dialogue_.publish_presented(ram,s.dialogue,frame_);
+        } else if (owner_==Owner::main_menu) {
+            if (!(s.menu.binding==main_menu_binding()) || consumed_menu_==s.menu.binding.generation) continue;
+            if (!presented_valid_ || !same_menu(presented_,s.menu)) {
+                transport_.clear();
+                if (!serial(menu_surface_)) return;
+            }
+            presented_=s.menu; presented_valid_=true;
+            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+        }
+    }
+}
+void Coordinator::frame_boundary(std::span<const std::uint8_t> ram) { refresh(ram); flush(ram); }
+void Coordinator::menu_lifetime(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+    const auto site=std::find_if(std::begin(menu_words),std::end(menu_words),[pc](const auto &w){return w[0]==pc;});
+    if (site==std::end(menu_words)) return;
+    if (u32(ram,pc)!=(*site)[1]) { cancel(); return; }
+    const auto sp=c.r[29].w[0];
+    if (pc==0x2bf4ec) {
+        if (menu_depth_==menus_.size() || sp<44848 || !range(ram,sp-44848,44848)) { cancel(); return; }
+        if (menu_depth_) menus_[menu_depth_-1].binding.active=false;
+        handoff(Owner::none);
+        menus_[menu_depth_++]={sp-44848,{}};
+        return;
+    }
+    if (!menu_depth_) return; // never adopt a builder/resume without real entry
+    auto &top=menus_[menu_depth_-1];
+    if (pc==0x2bf064) {
+        const auto mode=c.r[5].w[0];
+        if (c.r[4].w[0]!=top.stack || sp!=top.stack || c.r[31].w[0]!=0x2bf544 || mode>2) {
+            top.binding={}; handoff(Owner::none); return;
+        }
+        if (serial(menu_serial_)) top.binding={top.stack,menu_serial_,int(mode),at1_crafting_pointer::Consumer::main_menu,false};
+    } else if (sp==top.stack) {
+        if (pc==0x2bf544 && top.binding.generation) top.binding.active=true;
+        if (pc==0x2bf5dc && top.binding.generation && c.r[18].w[0]==top.stack) {
+            if (serial(menu_serial_)) { top.binding.generation=menu_serial_; top.binding.active=true; }
+        }
+        if (pc==0x2bf6ac || (pc==0x2bf5b0 && (c.r[2].w[0]==1 || c.r[2].w[0]==2))) {
+            top.binding.active=false; handoff(Owner::none);
+        }
+        if (pc==0x2bf6cc) {
+            top={}; --menu_depth_; handoff(Owner::none);
+        }
+    }
+}
+void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+    if (!enabled_) return;
+    menu_lifetime(c,pc,ram);
+    if (pc!=0x2bee10) choice_.before_instruction(c,pc,ram);
+    frame_boundary(ram);
+    if (pc==0x2bee10 && owner_==Owner::choice) {
+        choice_collected_valid_=choice_bridge_.capture(ram,choice_.binding(),
+            {pc,c.r[16].w[0],c.r[29].w[0],collection_token_},{0,0,65536,65536,viewport_},choice_collected_);
+    }
+    if (pc==0x2bee10 && owner_==Owner::main_menu) {
+        collected_valid_=menu_.capture(ram,main_menu_binding(),{pc,c.r[16].w[0],c.r[29].w[0],collection_token_},
+                                      {0,0,65536,65536,viewport_},collected_);
+    }
+}
+void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::span<const std::uint8_t> ram) {
+    namespace bp=at1_battle_pointer;
+    using bp::Seam;
+    if (!enabled_) return;
+    constexpr std::uint32_t sites[][2]={
+        {0x1d04c8,0x27bdffa0},{0x1d0698,0xdfb00010},{0x1d07f0,0x0260102d},
+        {0x2ba528,0x27bdff90},{0x2ba8b8,0xdfb10028},{0x2ba288,0x27bdfd80},
+        {0x12d134,0xdfb00010},{0x2ba510,0xdfb00000},{0x2b9df4,0x0c047a0c},
+        {0x1d12e4,0x27bdffd0},{0x1d15c8,0xdfb00000},
+        {0x1d149c,0xdfb00000},{0x1ced54,0x27bdff40},{0x1cf648,0xdfb00070},
+        {0x1d573c,0x27bdffa0},{0x1db800,0x27bdffe0},{0x128728,0x25ce0001},
+        {0x1e2704,0x27bdfff0},{0x1d5104,0x27bdfff0}};
+    const auto index=static_cast<unsigned>(seam), sp=c.r[29].w[0];
+    if (index>=std::size(sites) || u32(ram,sites[index][0])!=sites[index][1]) { cancel(); return; }
+    if (seam==Seam::body_drawn) {
+        static const bool trace_art=std::getenv("PS2_AT1_ART_TRACE")!=nullptr;
+        if(trace_art)art_trace_body(c,ram,ps2::frame_count(),{PS2_SPR,kScratchpadSize});
+    }
+    if (seam==Seam::command_enter) {
+        revoke(); owner_=Owner::none; serial(epoch_);
+        battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
+        const auto b=c.r[4].w[0];
+        // Actual stage4 dispatcher -> setup, before the 96-byte prologue.
+        // Entry token is consumed by ready; an address/settled bytes are no birth.
+        if (range(ram,b,0x1b2ba0) && !(b&15) && u32(ram,0x863dd0)==b &&
+            c.r[16].w[0]==b && c.r[17].w[0]==4 && c.r[31].w[0]==0x1cf830 &&
+            !(sp&15) && sp>=96 && range(ram,sp-96,144) && u32(ram,sp+40)==0x1e1214) {
+            battle_setup_sp_=sp-96; battle_setup_owner_=b;
+        }
+    } else if (seam==Seam::command_ready) {
+        const auto b=c.r[19].w[0], a=c.r[18].w[0];
+        const bool ready=battle_setup_sp_ && sp==battle_setup_sp_ && b==battle_setup_owner_ &&
+            range(ram,b,0x1b2ba0) && u32(ram,0x863dd0)==b &&
+            u32(ram,sp+88)==0x1cf830 && u32(ram,sp+136)==0x1e1214 &&
+            a>=b+0xdfee0 && (a-b-0xdfee0)%35904==0 && (a-b-0xdfee0)/35904<23 &&
+            range(ram,a,35904) && ram[a+35817] && u32(ram,a+32)==0 &&
+            u32(ram,a+36)==u32(ram,b+0xcd224);
+        battle_setup_sp_=battle_setup_owner_=0;
+        revoke(); owner_=Owner::none; serial(epoch_);
+        battle_identity_={};
+        if (ready && serial(battle_serial_)) {
+            battle_identity_={b,a,battle_serial_,bp::Stage::command,true};
+            battle_turn_=u32(ram,a+36);
+        }
+    } else if (seam==Seam::command_return) {
+        // End of EVERY evaluation (-1 included). Only a real setup can rearm
+        // after a non-loop return; native cancel remains the original consumer.
+        battle_.cancel(); battle_pending_=false;
+        if (battle_identity_.active && (c.r[18].w[0]!=battle_identity_.owner ||
+            u32(ram,sp+32)!=0x1cf874 || c.r[19].sw[0]!=-1)) {
+            revoke(); battle_identity_.active=false; battle_identity_.stage=bp::Stage::unsupported;
+        }
+    } else if (seam==Seam::target_enter) {
+        revoke(); owner_=Owner::none; serial(epoch_);
+        battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
+        const auto b=c.r[4].w[0];
+        if (range(ram,b,0x1b2ba0) && !(b&15) && u32(ram,0x863dd0)==b &&
+            c.r[16].w[0]==b && c.r[17].w[0]==6 && c.r[31].w[0]==0x1cf830 &&
+            !(sp&15) && sp>=48 && range(ram,sp-48,96) && u32(ram,sp+40)==0x1d12d8) {
+            battle_setup_sp_=sp-48; battle_setup_owner_=b;
+        }
+    } else if (seam==Seam::target_ready) {
+        const auto b=c.r[18].w[0]; unsigned actor=0;
+        const bool ready=battle_setup_sp_ && sp==battle_setup_sp_ && b==battle_setup_owner_ &&
+            range(ram,b,0x1b2ba0) && u32(ram,0x863dd0)==b &&
+            u32(ram,sp+40)==0x1cf830 && u32(ram,sp+88)==0x1d12d8;
+        if (ready) for (unsigned slot=0;slot<23;++slot) {
+            const auto a=b+0xdfee0+slot*35904;
+            if (ram[a+35817] && u32(ram,a+32)==0 && u32(ram,a+36)==u32(ram,b+0xcd224)) {
+                if (actor) { actor=0; break; } actor=a;
+            }
+        }
+        battle_setup_sp_=battle_setup_owner_=0;
+        revoke(); owner_=Owner::none; serial(epoch_); battle_identity_={};
+        if (actor && serial(battle_serial_)) {
+            battle_identity_={b,actor,battle_serial_,bp::Stage::target,true};
+            battle_turn_=u32(ram,actor+36);
+        }
+    } else if (seam==Seam::target_return) {
+        battle_.cancel(); battle_pending_=false;
+        if (battle_identity_.active && (c.r[20].w[0]!=battle_identity_.owner ||
+            u32(ram,sp+40)!=0x1cf874 || c.r[2].sw[0]!=-1)) {
+            revoke(); battle_identity_.active=false; battle_identity_.stage=bp::Stage::unsupported;
+        }
+    } else if (seam==Seam::actor_reset) {
+        const auto b=battle_identity_.owner, actor=c.r[4].w[0];
+        if (b && actor>=b+0xdfee0 && (actor-b-0xdfee0)%35904==0 &&
+            (actor-b-0xdfee0)/35904<23) {
+            revoke(); battle_identity_.active=false; battle_identity_.stage=bp::Stage::unsupported;
+            battle_setup_sp_=battle_setup_owner_=0;
+        }
+    }
+    frame_boundary(ram);
+    if (owner_!=Owner::battle) return;
+    const auto b=battle_identity_; const auto w=b.owner+bp::ring_offset;
+    if (seam==Seam::target_draw_begin && b.stage==bp::Stage::target) {
+        battle_collected_valid_=false;
+        if (c.r[4].w[0]==b.owner) battle_.begin_draw(ram,b,collection_token_,{0,0,65536,65536,viewport_});
+        else battle_.reset();
+    } else if (seam==Seam::target_draw_end && b.stage==bp::Stage::target) {
+        if (c.r[23].w[0]==b.owner)
+            battle_collected_valid_=battle_.finish_draw(ram,b,battle_collected_);
+    } else if (seam==Seam::body_enter || seam==Seam::body_renderer) {
+        battle_.body_enter(ram,{sites[index][0],c.r[5].w[0],sp});
+    } else if (seam==Seam::body_drawn) {
+        battle_.body_draw(ram,{0x128728,sp,c.r[20].w[0],c.r[12].w[0],c.r[16].w[0]},
+                          {PS2_SPR,kScratchpadSize});
+    } else if (seam==Seam::draw_begin && b.stage==bp::Stage::command) {
+        battle_collected_valid_=false;
+        if (c.r[5].w[0]==w) battle_.begin_draw(ram,b,collection_token_,{0,0,65536,65536,viewport_});
+        else battle_.reset();
+    } else if (seam==Seam::icon_enter) {
+        battle_.icon_enter(ram,{0x2ba288,c.r[5].w[0],c.r[6].w[0],sp});
+    } else if (seam==Seam::primitive_drawn) {
+        battle_.primitive_draw(ram,{0x12d134,sp,c.r[16].w[0],c.r[10].w[0],c.r[13].w[0]});
+    } else if (seam==Seam::label_drawn && b.stage==bp::Stage::command && c.r[17].w[0]==w && u32(ram,sp+24)==0x1cf1d0) {
+        battle_.label_draw(ram,{0x2ba510,c.r[17].w[0],sp});
+        // The sword precedes the label. draw_end is too early to seal, and a
+        // non-Attack selected label must not erase the independently drawn sword.
+        battle_collected_valid_=battle_.finish_draw(ram,b,battle_collected_);
+    } else if (seam==Seam::before_selector || seam==Seam::before_target_selector) {
+        battle_.cancel(); battle_pending_=false;
+        if (!battle_presented_valid_ || consumed_battle_==b.generation) return;
+        desktop_input::PointerCommand command{};
+        for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
+            battle_.cancel();
+            if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
+                command.y<0 || command.y>=65536) continue;
+            const auto found=std::find_if(battle_acked_.begin(),battle_acked_.end(),[&](const auto &s) {
+                return s.frame && s.frame==command.presented_frame && s.binding==b;
+            });
+            if (found==battle_acked_.end()) continue; // unknown/retired image: NEVER latest fallback
+            const auto image=*found;
+            const bool target=b.stage==bp::Stage::target;
+            if (target != (seam==Seam::before_target_selector)) continue;
+            const bp::Update update{target ? 0x1e2704u : 0x2b9df4u,target ? c.r[4].w[0] : c.r[16].w[0],sp};
+            const bp::Environment environment{frame_,viewport_,available_,true};
+            bp::Event event{bp::EventKind::primary_down,double(command.x),double(command.y),image.frame,viewport_};
+            if (battle_.handle(event,image,b,ram,update,environment).kind!=bp::ActionKind::focus) continue;
+            event.kind=bp::EventKind::primary_up;
+            const auto action=battle_.handle(event,image,b,ram,update,environment);
+            if (action.kind!=bp::ActionKind::confirm || action.command_id!=0) continue;
+            if (target ? (action.setter_pc!=0x1e268c || action.ring!=b.owner+bp::target_offset || action.target_id<0) :
+                         (action.setter_pc!=0x2baa74 || action.ring!=w)) continue;
+            try {
+                const bool done=target ? bp::focus_target(c,0x1e2704,action.ring,action.target_id) :
+                                         kernel::set_battle_pointer_focus(c,0x2b9df4,w,action.ordinal);
+                if (!done) { revoke(); return; }
+            } catch (...) { revoke(); throw; } // preserve the native fatal/unwind state
+            battle_pending_=true;
+            return; // original command/target selector and its native consumer run next
+        }
+    }
+}
+void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::span<const std::uint8_t> ram) {
+    using at1_recipe_pointer::Seam;
+    if (!enabled_) return;
+    constexpr std::uint32_t sites[][2]={{0x317488,0x0c0c5caf},{0x312ec8,0x27bdffe0},
+        {0x313558,0x01c0102d},{0x317490,0x0040882d},{0x142338,0x27bdffb0},
+        {0x117e68,0x1000045e},{0x142704,0xdfb00000},{0x3132e8,0x000f7840}};
+    const auto index=static_cast<unsigned>(seam);
+    if (index>=std::size(sites) || u32(ram,sites[index][0])!=sites[index][1]) { cancel(); return; }
+    if (seam==Seam::allocation_ready || seam==Seam::allocation_retire)
+        recipe_.lifetime(sites[index][0],c.r[16].w[0]);
+    else if (seam==Seam::recipe_enter) recipe_.lifetime(0x312ec8,c.r[4].w[0]);
+    else if (seam==Seam::recipe_return) {
+        recipe_.lifetime(0x313558,c.r[19].w[0],c.r[14].sw[0]);
+        recipe_.cancel(); recipe_pending_=false; // end of this evaluation, even -1
+    }
+    frame_boundary(ram);
+    if (owner_!=Owner::recipe) return;
+    const auto b=recipe_.binding(); const auto g=b.owner+2416, sp=c.r[29].w[0];
+    if (seam==Seam::list_begin && c.r[5].w[0]==g) {
+        recipe_collected_valid_=false;
+        recipe_.begin_draw(b,collection_token_,{0,0,65536,65536,viewport_});
+    } else if (seam==Seam::row_rendered && range(ram,sp,2288) &&
+               u32(ram,sp+2216)==0x1163f4 && u32(ram,sp+2232)==g && u32(ram,sp+2256)==0x1425fc) {
+        recipe_.row_draw(ram,{0x117e68,sp,c.r[21].w[0]});
+    } else if (seam==Seam::list_rendered && c.r[17].w[0]==g) {
+        recipe_collected_valid_=recipe_.finish_draw(ram,{0x142704,g,sp},recipe_collected_);
+    } else if (seam==Seam::before_mapping) {
+        // A pending pulse belongs to ONE update evaluation, not the next frame.
+        recipe_.cancel(); recipe_pending_=false;
+        if (!recipe_presented_valid_ || consumed_recipe_==b.generation ||
+            c.r[19].w[0]!=b.owner || frame_<recipe_presented_.frame ||
+            frame_-recipe_presented_.frame>2 || u32(ram,0xadea30) || u32(ram,0xadea28)) { revoke(); return; }
+        desktop_input::PointerCommand command{};
+        for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
+            if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
+                command.y<0 || command.y>=65536) { recipe_.cancel(); continue; }
+            at1_pointer::Event e{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),recipe_presented_.frame,viewport_};
+            if (recipe_.handle(e,recipe_presented_,b,ram,{0x3132e8,b.owner}).kind!=at1_pointer::ActionKind::focus) continue;
+            e.kind=at1_pointer::EventKind::primary_up;
+            const auto action=recipe_.handle(e,recipe_presented_,b,ram,{0x3132e8,b.owner});
+            if (action.kind!=at1_pointer::ActionKind::confirm) continue;
+            if (!kernel::set_recipe_pointer_focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)) { revoke(); return; }
+            recipe_pending_=true; recipe_update_sp_=sp;
+            return; // original 3132e8 mapping runs next, never manufactured here
+        }
+    }
+}
+std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original) {
+    frame_boundary(ram);
+    if (owner_==Owner::battle) {
+        if (!battle_pending_) return original;
+        battle_pending_=false;
+        const auto operand=battle_.pressed_read(ram,battle_identity_,
+            {battle_identity_.stage==at1_battle_pointer::Stage::target ? 0x1e2710u : 0x11e870u,
+             c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},
+            {frame_,viewport_,available_,true},original);
+        if (operand!=original) {
+            consumed_battle_=battle_identity_.generation;
+            at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+        }
+        revoke(); return operand;
+    }
+    if (owner_==Owner::recipe) {
+        if (!recipe_pending_) return original;
+        recipe_pending_=false;
+        const auto b=recipe_.binding();
+        if (original || u32(ram,0xadea30) || u32(ram,0xadea28) || !recipe_presented_valid_ ||
+            frame_<recipe_presented_.frame || frame_-recipe_presented_.frame>2 ||
+            c.r[19].w[0]!=b.owner || std::uint64_t(c.r[29].w[0])+64!=recipe_update_sp_) { revoke(); return original; }
+        const auto operand=recipe_.pressed_read(ram,b,{0x11e870,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
+        if (operand!=original) {
+            consumed_recipe_=b.generation;
+            at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+        }
+        revoke(); return operand;
+    }
+    if (owner_==Owner::choice) {
+        const auto binding=choice_.binding();
+        if (!choice_presented_valid_ || c.r[4].w[0]!=choice_presented_.menu+28 ||
+            consumed_choice_==binding.generation) return original;
+        if (!(binding==choice_presented_.binding) || frame_<choice_presented_.frame ||
+            frame_-choice_presented_.frame>2) { revoke(); return original; }
+        desktop_input::PointerCommand command{};
+        for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
+            choice_bridge_.cancel();
+            if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
+                command.y<0 || command.y>=65536) continue;
+            at1_pointer::Event event{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),choice_presented_.frame,viewport_};
+            if (choice_bridge_.handle(event,choice_presented_,binding,ram,c.r[4].w[0]).kind!=at1_pointer::ActionKind::focus) continue;
+            event.kind=at1_pointer::EventKind::primary_up;
+            const auto action=choice_bridge_.handle(event,choice_presented_,binding,ram,c.r[4].w[0]);
+            if (action.kind==at1_pointer::ActionKind::confirm) {
+                at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+                consumed_choice_=binding.generation; revoke(); return action.pressed_mask;
+            }
+        }
+        return original;
+    }
+    const auto live=main_menu_binding();
+    if (owner_!=Owner::main_menu || !presented_valid_ || consumed_menu_==live.generation ||
+        c.r[4].w[0]!=live.menu+28 || c.r[31].w[0]!=0x2bec6c ||
+        std::uint64_t(c.r[29].w[0])+32!=live.menu || u32(ram,c.r[29].w[0]+16)!=0x2bf5b0) return original;
+    if (frame_<presented_.frame || frame_-presented_.frame>2) { revoke(); return original; }
+    desktop_input::PointerCommand command{};
+    for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
+        menu_.cancel();
+        if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
+            command.y<0 || command.y>=65536) continue;
+        // Operand is after the native selector prologue (sp -= 16). Reconstruct
+        // its PRE-entry call stack; the semantic bridge checks the real caller.
+        const at1_crafting_pointer::SelectorCall call{0x11e830,c.r[4].w[0],c.r[29].w[0]+16,c.r[31].w[0]};
+        at1_pointer::Event event{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),presented_.frame,viewport_};
+        if (menu_.handle(event,presented_,live,ram,call).kind!=at1_pointer::ActionKind::focus) continue;
+        event.kind=at1_pointer::EventKind::primary_up;
+        const auto action=menu_.handle(event,presented_,live,ram,call);
+        if (action.kind==at1_pointer::ActionKind::confirm) {
+            at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+            consumed_menu_=live.generation; revoke(); return action.pressed_mask;
+        }
+    }
+    return original;
+}
+void Coordinator::before_draw(Cpu &c, std::span<const std::uint8_t> ram) {
+
+    frame_boundary(ram); if (owner_==Owner::dialogue) dialogue_.before_draw(c,ram);
+}
+void Coordinator::after_draw(Cpu &c, std::span<const std::uint8_t> ram) {
+    frame_boundary(ram); if (owner_==Owner::dialogue) dialogue_.after_draw(c,ram);
+}
+bool Coordinator::native_lifetime(std::span<const std::uint8_t> ram, std::uint32_t pc, std::uint32_t slot) {
+    if (!enabled_) return false;
+    const bool result=dialogue_.native_lifetime(ram,pc,slot);
+
+    frame_boundary(ram); return result;
+}
+std::uint32_t Coordinator::pressed_read(Cpu &c, std::span<const std::uint8_t> ram, std::uint32_t original) {
+    frame_boundary(ram);
+    return owner_==Owner::dialogue ? dialogue_.pressed_read(ram,0x13ebcc,c.r[15].w[0]-5584u,
+                                                          c.r[4].w[0],frame_,original) : original;
+}
+void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame) {
+    // system::vblank increments g_frames BEFORE on_vblank/post_present. Seal
+    // the existing collection token FIRST; do not begin/reset the next interval.
+    refresh(ram,false); flush(ram);
+    if (!enabled_ || !clock_ok(frame) || frame<=last_submitted_ || collection_token_!=frame) { revoke(); return; }
+
+    last_submitted_=frame;
+    Submitted s{}; s.frame=frame; s.epoch=epoch_; s.owner=owner_;
+    if (owner_==Owner::main_menu) {
+        s.valid=collected_valid_ && collected_.frame==frame && consumed_menu_!=collected_.binding.generation;
+        if (s.valid) s.menu=collected_;
+    } else if (owner_==Owner::battle) {
+        s.valid=battle_collected_valid_ && battle_collected_.frame==frame && consumed_battle_!=battle_collected_.binding.generation;
+        if (s.valid) s.battle=battle_collected_;
+    } else if (owner_==Owner::recipe) {
+        s.valid=recipe_collected_valid_ && recipe_collected_.frame==frame && consumed_recipe_!=recipe_collected_.binding.generation;
+        if (s.valid) s.recipe=recipe_collected_;
+    } else if (owner_==Owner::choice) {
+        s.valid=choice_collected_valid_ && choice_collected_.frame==frame && consumed_choice_!=choice_collected_.binding.generation;
+        if (s.valid) s.choice=choice_collected_;
+    }
+    else if (owner_==Owner::dialogue) {
+        if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) { s.valid=true; s.dialogue=*draw; }
+    }
+    collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
+    collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
+    bool full=false;
+    {
+        std::lock_guard lock(mutex_);
+        auto free=std::find_if(submitted_.begin(),submitted_.end(),[](const auto &x){return !x.frame;});
+        full=free==submitted_.end();
+        if (!full) *free=s;
+    }
+    if (full) revoke(); // bounded refusal, never latest-draw fallback
+}
+bool Coordinator::on_frame_presented(std::uint64_t frame, bool success) {
+    std::lock_guard lock(mutex_);
+    if (frame<=last_ack_) return false;
+    for (auto &s:submitted_) if (s.frame==frame) {
+        s.acknowledged=true; s.success=success; last_ack_=frame; return true;
+    }
+    return false; // retired/unsubmitted ACK cannot clear the next owner
+}
+Coordinator &session() {
+    static Coordinator coordinator(desktop_input::pointer_bridge(),at1_pointer::session(),at1_dialogue_pointer::session());
+    return coordinator;
+}
+} // namespace ps2::at1_desktop_pointer

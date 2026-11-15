@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+<!-- Hand-authored silver/graphite arrow. Hotspot=(3,3). No external art/fonts. -->
+<polygon points="3,3 3,35 11,28 18,43 24,40 17,26 31,25" fill="#101726" stroke="#101726" stroke-width="3" stroke-linejoin="round"/>
+<polygon points="4,5 4,32 12,25 19,40 22,39 15,24 27,24" fill="#cbd9e9" stroke="#f2f7fd" stroke-width="1"/>
+<polygon points="6,10 6,27 13,21 24,23" fill="#718baa"/>
+<polygon points="13,21 18,26 16,33 11,27" fill="#7c68af" stroke="#20283b" stroke-width="1"/>
+<polygon points="13,22 16,26 13,28 12,26" fill="#d9d1f2"/>
+<polyline points="14,24 15,27 14,30" fill="none" stroke="#c7e9ff" stroke-width="0.8"/>
+</svg>

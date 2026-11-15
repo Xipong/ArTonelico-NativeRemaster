@@ -1,0 +1,549 @@
+"""Fresh-output AOT binding, exact inline seams and real private no-game slices."""
+from __future__ import annotations
+import copy
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('instrument_widescreen_units', ROOT / 'tools/instrument_widescreen_units.py')
+wide = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(wide)
+PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
+
+
+def put_sources(folder):
+    folder.mkdir()
+    (folder / 'units.hpp').write_text('#pragma once\n')
+    (folder / 'registry.cpp').write_text('#include "units.hpp"\n// unchanged registry\n')
+    (folder / 'unit_0090.cpp').write_text('#include "units.hpp"\nvoid unit3() {\nL_00342450:\n' +
+        wide.ANCHOR_3D + 'L_003424D8:\n    c.pc = 1;\n}\n')
+    (folder / 'unit_0028.cpp').write_text('#include "units.hpp"\nvoid unit2() {\nL_001A24E0:\n' +
+        wide.PREFIX_2D + wide.SIX_2D + wide.TAIL_2D + '    c.pc = 2;\nL_001A2558:\n}\n')
+    # Minimal invented statement fixtures, NOT copied retail function bodies.
+    for unit in ('0005', '000C'):
+        text = '#include "units.hpp"\n'
+        regions = {}
+        for _, owner, lo, hi, base, offset, _ in wide.VALUE_SITES:
+            if owner == unit:
+                regions.setdefault((lo, hi), []).append(
+                    f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n')
+        for (lo, hi), lines in regions.items():
+            text += f'L_{lo:08X}:\n' + ''.join(lines) + f'L_{hi:08X}:\n'
+        if unit == '000C':
+            for _, src in wide.FALLBACK_SITES:
+                text += (f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
+                         '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n')
+        (folder / f'unit_{unit}.cpp').write_text(text)
+    (folder / 'unit_0008.cpp').write_text('#include "units.hpp"\nL_00120C80:\n' + ''.join(
+        f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n' for _, src, offset in wide.TILED_SITES) + 'L_00120CB0:\n')
+    (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR)
+    (folder / 'bootstrap-entries.txt').write_bytes(b'100000\n')
+    (folder / 'producer.json').write_bytes(b'{"unchanged":"metadata"}\n')
+    return folder
+
+
+@pytest.fixture(scope='module')
+def synthetic_elf(tmp_path_factory):
+    path = tmp_path_factory.mktemp('wide-elf') / 'game.elf'
+    data = bytearray(wide.ELF_SIZE)
+    struct.pack_into('<I', data, 28, 52)
+    struct.pack_into('<6I', data, 52, 1, 0x1000, 0x100000, 0x100000, 9938616, 12745834)
+    for pc, word in wide.WORDS.items():
+        struct.pack_into('<I', data, pc - 0xff000, word)
+    path.write_bytes(data)
+    return path, wide.sha(data)
+
+
+@pytest.fixture
+def bound(tmp_path, synthetic_elf, monkeypatch):
+    elf, digest = synthetic_elf
+    # Only the synthetic ELF hash is substituted; production word/statement gates run.
+    monkeypatch.setattr(wide, 'ELF_SHA256', digest)
+    source = put_sources(tmp_path / 'raw')
+    monkeypatch.setattr(wide, 'COMPOSITION_UNITS', {n: wide.sha((source/n).read_bytes()) for n in wide.COMPOSITION_UNITS})
+    return source, elf, wide.snapshot(source, elf)
+
+
+def contents(folder):
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def test_exact_transform_preserves_every_other_byte_and_continues_after_six_words(bound, tmp_path):
+    source, elf, binding = bound
+    before = contents(source)
+    output = tmp_path / 'wide'
+    result = wide.instrument(source, output, elf, binding)
+    assert contents(source) == before
+    assert binding['files'] == {n: wide.sha(b) for n, b in before.items()}
+    assert binding['elf']['sha256'] == wide.sha(elf.read_bytes())
+    assert len(binding['elf']['words']) == len(wide.WORDS)
+    assert result['input'] == binding
+    assert result['instrumenter_sha256'] == wide.sha((ROOT / 'tools/instrument_widescreen_units.py').read_bytes())
+    assert set(result['adapter_sources']) == {'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp'}
+    assert json.loads((output / wide.RECEIPT_NAME).read_text()) == result
+    assert {n: wide.sha((output / n).read_bytes()) for n in before} == result['files']
+    changed = {n for n in before if (output / n).read_bytes() != before[n]}
+    assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS}
+    assert len(result['hooks']) == 13
+    text3 = (output / 'unit_0090.cpp').read_text()
+    assert wide.DIV_1 + wide.CALL_3D + wide.DIV_2 in text3
+    assert text3.count(wide.CALL_3D) == 1
+    assert text3.removeprefix(wide.INCLUDE).replace(wide.CALL_3D, '') == before['unit_0090.cpp'].decode()
+    text2 = (output / 'unit_0028.cpp').read_text()
+    guarded = wide.GUARD_2D + ''.join('    ' + l for l in wide.SIX_2D.splitlines(keepends=True)) + '    }\n'
+    assert wide.PREFIX_2D + guarded + wide.TAIL_2D in text2
+    assert text2.count(wide.GUARD_2D) == 1
+    assert text2.removeprefix(wide.INCLUDE).replace(guarded, wide.SIX_2D) == before['unit_0028.cpp'].decode()
+    assert 'return' not in text2 and 'bind_cold_boot' not in text2 + text3
+
+
+@pytest.mark.parametrize('drift', ['unit', 'header', 'metadata', 'extra', 'missing', 'binding'])
+def test_all_input_bytes_and_exact_binding_are_required(bound, tmp_path, drift):
+    source, elf, binding = bound
+    names = {'unit': 'registry.cpp', 'header': 'units.hpp', 'metadata': 'producer.json', 'extra': 'extra.txt'}
+    if drift in names:
+        (source / names[drift]).write_bytes(b'changed\n')
+    elif drift == 'missing':
+        (source / 'producer.json').unlink()
+    else:
+        binding = {**binding, 'unexpected': True}
+    before = contents(source)
+    output = tmp_path / 'wide'
+    with pytest.raises(ValueError, match='hash binding drift'):
+        wide.instrument(source, output, elf, binding)
+    assert not output.exists() and contents(source) == before
+
+
+@pytest.mark.parametrize('drift,message', [
+    ('missing', 'missing/duplicate'), ('duplicate', 'missing/duplicate'), ('cross_duplicate', 'missing/duplicate'),
+    ('owner', 'owner'), ('first_div', '3D hook statement'), ('second_div', '3D hook statement'),
+    ('six', '2D six-word'), ('tail_y', '2D six-word'), ('tail_z', '2D six-word'),
+    ('boundary', 'boundaries'), ('duplicate_statements', 'duplicate 3D'), ('preamble', 'preamble'),
+])
+def test_even_a_fresh_snapshot_refuses_unknown_statements_labels_or_owners(bound, tmp_path, drift, message):
+    source, elf, _ = bound
+    p3, p2 = source / 'unit_0090.cpp', source / 'unit_0028.cpp'
+    text = p3.read_text()
+    if drift == 'missing':
+        text = text.replace('L_00342450:', 'L_00342454:')
+    elif drift == 'duplicate':
+        text += 'L_00342450:\n'
+    elif drift == 'cross_duplicate':
+        (source / 'registry.cpp').write_text('L_00342450:\n')
+    elif drift == 'owner':
+        p3.rename(source / 'unit_0091.cpp')
+    elif drift == 'first_div':
+        text = text.replace(wide.DIV_1, wide.DIV_1.replace('[21]', '[22]'))
+    elif drift == 'second_div':
+        text = text.replace(wide.DIV_2, wide.DIV_2.replace('[20]', '[22]'))
+    elif drift in ['six', 'tail_y', 'tail_z']:
+        original = {'six': wide.SIX_2D, 'tail_y': wide.TAIL_2D.splitlines(keepends=True)[1],
+                    'tail_z': wide.TAIL_2D.splitlines(keepends=True)[-1]}[drift]
+        p2.write_text(p2.read_text().replace(original, original.replace('c.', 'changed.', 1)))
+    elif drift == 'boundary':
+        text = text.replace(wide.DIV_1, 'L_003424BC:\n' + wide.DIV_1)
+    elif drift == 'duplicate_statements':
+        (source / 'registry.cpp').write_text(wide.ANCHOR_3D)
+    else:
+        text = '// unknown prefix\n' + text
+    if drift != 'owner':
+        p3.write_text(text)
+    with pytest.raises(ValueError, match=message):
+        wide.snapshot(source, elf)
+    assert not (tmp_path / 'wide').exists()
+
+
+@pytest.mark.parametrize('kind', ['hash', 'word', 'mapping', 'truncated'])
+def test_elf_full_hash_mapping_and_each_word_gate(bound, tmp_path, monkeypatch, kind):
+    source, elf, _ = bound
+    data = bytearray(elf.read_bytes())
+    if kind == 'hash':
+        data[-1] ^= 1
+    elif kind == 'word':
+        data[0x3424c4 - 0xff000] ^= 1
+    elif kind == 'mapping':
+        data[56] ^= 1
+    else:
+        data = data[:100]
+    path = tmp_path / 'wrong.elf'
+    path.write_bytes(data)
+    if kind in ['word', 'mapping']:
+        monkeypatch.setattr(wide, 'ELF_SHA256', wide.sha(data))
+    with pytest.raises(ValueError, match={'hash': 'SHA-256', 'word': 'instruction drift', 'mapping': 'mapping drift', 'truncated': 'SHA-256'}[kind]):
+        wide.snapshot(source, path)
+
+
+@pytest.mark.parametrize('kind', ['directory', 'file', 'link', 'parent_link', 'inside', 'ancestor', 'input_link', 'member_link', 'subdirectory'])
+def test_fresh_nonoverlapping_nonsymlink_output_and_flat_input(bound, tmp_path, kind):
+    source, elf, binding = bound
+    output = tmp_path / 'wide'
+    if kind == 'directory':
+        output.mkdir()
+    elif kind == 'file':
+        output.write_bytes(b'owned by someone else')
+    elif kind == 'link':
+        output.symlink_to(tmp_path / 'missing')
+    elif kind == 'parent_link':
+        (tmp_path / 'alias').symlink_to(tmp_path, target_is_directory=True)
+        output = tmp_path / 'alias/wide'
+    elif kind == 'inside':
+        output = source / 'wide'
+    elif kind == 'ancestor':
+        output = tmp_path
+    elif kind == 'input_link':
+        alias = tmp_path / 'alias'
+        alias.symlink_to(source, target_is_directory=True)
+        source = alias
+    elif kind == 'member_link':
+        (source / 'evil').symlink_to(elf)
+    else:
+        (source / 'nested').mkdir()
+    with pytest.raises(ValueError, match='existing output|symlink|overlap|subdirectory'):
+        wide.instrument(source, output, elf, binding)
+    assert (source / 'unit_0090.cpp').read_bytes().count(wide.CALL_3D.encode()) == 0
+
+
+def test_reinstrumentation_is_rejected_and_owned_partial_output_is_removed(bound, tmp_path, monkeypatch):
+    source, elf, binding = bound
+    output = tmp_path / 'wide'
+    wide.instrument(source, output, elf, binding)
+    with pytest.raises(ValueError, match='already widescreen'):
+        wide.snapshot(output, elf)
+    real_open = Path.open
+    def failing_open(path, *args, **kwargs):
+        if path.parent == tmp_path / 'partial' and path.name == 'unit_0090.cpp':
+            raise OSError('injected write failure')
+        return real_open(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'open', failing_open)
+    with pytest.raises(OSError, match='injected'):
+        wide.instrument(source, tmp_path / 'partial', elf, binding)
+    assert not (tmp_path / 'partial').exists() and output.is_dir()
+
+
+def test_cli_snapshot_apply_refuses_overwrite_and_in_input_binding(bound, tmp_path, monkeypatch):
+    source, elf, _ = bound
+    binding, output = tmp_path / 'binding.json', tmp_path / 'wide'
+    argv = ['instrument_widescreen_units.py', 'snapshot', '--input', str(source), '--elf', str(elf), '--binding', str(binding)]
+    monkeypatch.setattr(sys, 'argv', argv)
+    wide.main()
+    with pytest.raises(FileExistsError):
+        wide.main()
+    monkeypatch.setattr(sys, 'argv', [argv[0], 'apply', *argv[2:], '--output', str(output)])
+    wide.main()
+    assert (output / wide.RECEIPT_NAME).is_file()
+    monkeypatch.setattr(sys, 'argv', [*argv[:-1], str(source / 'binding.json')])
+    with pytest.raises(SystemExit):
+        wide.main()
+    assert not (source / 'binding.json').exists()
+
+
+@pytest.mark.parametrize('value', ['{"a":1,"a":2}', '{"a":NaN}', '{} {}'])
+def test_binding_json_rejects_ambiguous_values(tmp_path, value):
+    path = tmp_path / 'bad.json'
+    path.write_text(value)
+    with pytest.raises(ValueError):
+        wide.load_binding(path)
+
+
+def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(tmp_path):
+    """Execute production-generated hooks, not a separately hand-inserted callback."""
+    elf = PRIVATE / 'retail-files/SLPS_256.04'
+    source = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
+    include = PRIVATE / 'runtime-desktop-v2/runtime/include'
+    if not elf.is_file() or not source.is_dir():
+        pytest.skip('requires private exact-retail ELF/AOT; never downloads game data')
+    output = tmp_path / 'actual-wide'
+    binding = wide.snapshot(source, elf)
+    assert binding['files']['unit_0090.cpp'] == 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f'
+    assert binding['files']['unit_0028.cpp'] == 'abb3d488bd063d72309291d8f13f09873ae90608afe2aa00d7a0e539df4c12c4'
+    result = wide.instrument(source, output, elf, binding)
+    guards_before = guards_after = 0
+    for name in binding['files']:
+        before, after = (source / name).read_bytes(), (output / name).read_bytes()
+        guards_before += before.count(b'if (ps2::at1_text::observe')
+        guards_after += after.count(b'if (ps2::at1_text::observe')
+        if name not in ['unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS]:
+            assert before == after
+    assert guards_before == guards_after == 7
+    assert result['input'] == wide.snapshot(source, elf)  # complete source unchanged
+    text3 = (output / 'unit_0090.cpp').read_text()
+    def part(lo, hi):
+        return text3[text3.index(f'L_{lo:08X}:'):text3.index(f'L_{hi:08X}:')]
+    body = ''.join(part(lo, hi) for lo, hi in [(0x341c70, 0x341cb8), (0x341f68, 0x341f90), (0x342450, 0x342788)])
+    import re
+    labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
+    cases = [(i, label) for i, label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', text3) if label in labels]
+    entry = dict((label, i) for i, label in cases)['L_00342450']
+    switch = ''.join(f'case {i}u:goto {label};\n' for i, label in cases)
+    body = body.replace('unit_0090(', 'native_unit(')
+    text2 = (output / 'unit_0028.cpp').read_text()
+    projection = text2[text2.index('L_001A24E0:\n') + len('L_001A24E0:\n'):]
+    projection = projection.split('    set32(c.r[20], c.r[20].w[0] + 80u);', 1)[0]
+    slices = tmp_path / 'actual-slices.cpp'
+    slices.write_text('#include "at1_widescreen.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
+        'void native_unit(Cpu &c, std::uint32_t entry, std::uint32_t depth){switch(entry){' + switch +
+        'default:throw std::runtime_error("unselected edge");}\n' + body + '}\n' +
+        f'void native_projection_3d(Cpu &c){{native_unit(c,{entry},0);}}\n' +
+        'void native_projection_2d(Cpu &c){\n' + projection + '}\n')
+    # Reuse the established real memory/CPU harness, replacing only its test main.
+    harness = (ROOT / 'tests/native_widescreen_test.cpp').read_text().split('int main(', 1)[0]
+    harness += r'''int main(int argc,char **argv){try{
+    check(argc==2,"ELF required");std::ifstream input(argv[1],std::ios::binary);
+    std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});load(elf);
+    auto &patch=at1_widescreen::session();check(!patch.enabled(),"default must be disabled");
+    auto c=camera_cpu();native_projection_3d(c);auto base_cpu=c;
+    std::array<std::uint32_t,16> base{};std::memcpy(base.data(),g_ram+0x1700000,64);
+    auto two=[&](float zoom,bool enabled){Cpu d{};d.budget=4567;d.pc=0x1a24e0;
+        d.r[17].w[0]=0x1600000;d.r[20].w[0]=0x1610000;st32(0x16000e8,bits(zoom));
+        native_projection_2d(d);check(ld32(0x1610090)==bits(zoom*(enabled?768:1024)),"X seam");
+        check(ld32(0x16100a4)==bits(zoom*1024)&&ld32(0x16100b8)==bits(zoom*-1024),"continued Y/Z");
+        check(d.budget==4567&&d.pc==0x1a24e0,"no early return/control mutation");};
+    for(float z:{0.5f,1.0f,2.0f})two(z,false);
+    check(patch.projection_3d_hits()==0&&patch.projection_2d_hits()==0,"disabled counters");
+    std::string error;check(patch.bind_cold_boot(elf,error),error.c_str());
+    c=camera_cpu();native_projection_3d(c);check(c.pc==base_cpu.pc&&c.budget==base_cpu.budget,"3D ABI/budget");
+    std::array<std::uint32_t,16> result{};std::memcpy(result.data(),g_ram+0x1700000,64);
+    check(base[0]==bits(2)&&result[0]==bits(1.5f),"actual M00");
+    for(int i=1;i<16;++i)check(base[i]==result[i],"non-X matrix drift");
+    for(float z:{0.5f,1.0f,2.0f})two(z,true);
+    check(patch.projection_3d_hits()==1&&patch.projection_2d_hits()==3,"exact inline hook counts");
+    std::cout<<"PASS production inline session hooks: disabled/original, 3D matrix, 3 zooms Y/Z continuation; no game/window\n";
+    return 0;
+}catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
+'''
+    main = tmp_path / 'harness.cpp'
+    main.write_text(harness)
+    cxx = shutil.which('clang++') or shutil.which('g++')
+    assert cxx, 'requires existing C++20 compiler'
+    binary = tmp_path / 'actual-hooks'
+    command = [cxx, '-std=c++20', '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
+               '-I' + str(ROOT / 'native'), '-I' + str(include), str(ROOT / 'native/at1_widescreen.cpp'),
+               str(slices), str(main), '-o', str(binary)]
+    compile_result = subprocess.run(command, capture_output=True, text=True, timeout=120)
+    assert compile_result.returncode == 0, compile_result.stderr
+    actual = subprocess.run([str(binary), str(elf)], capture_output=True, text=True, timeout=30)
+    assert actual.returncode == 0, actual.stderr
+    assert 'PASS production inline session hooks' in actual.stdout
+
+
+@pytest.mark.parametrize('unit', ['0005', '0008', '000C', '0013'])
+def test_composition_complete_unit_drift_is_refused_even_after_fresh_snapshot(bound, unit):
+    source, elf, _ = bound
+    p = source / f'unit_{unit}.cpp'
+    p.write_bytes(p.read_bytes() + b'// unreviewed change\n')
+    with pytest.raises(ValueError, match='pinned composition unit'):
+        wide.snapshot(source, elf)
+
+
+def test_actual_private_ui_geometry_movie_frames_and_composition(tmp_path):
+    """Run transformed consumers to their real packet writes, with no GS/game loop."""
+    import re
+    elf = PRIVATE / 'retail-files/SLPS_256.04'
+    source = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
+    include = PRIVATE / 'runtime-desktop-v2/runtime/include'
+    if not elf.is_file() or not source.is_dir():
+        pytest.skip('private retail input required')
+    sys.path.insert(0, str(ROOT / 'tools'))
+    import instrument_fastboot_units as fastboot
+    fast_first = tmp_path/'fast-first'
+    fastboot.instrument(source, fast_first, elf)
+    assert wide.sha((fast_first/'unit_0013.cpp').read_bytes()) == wide.FASTBOOT_0013_SHA256
+    # Exact prior-seam normalization witness: stripping ONLY the four known
+    # fastboot calls and include recovers the pinned complete raw unit. A byte
+    # outside those insertions may not be blessed by taking a fresh snapshot.
+    prior = (fast_first/'unit_0013.cpp').read_text()
+    normalized = prior.removeprefix(fastboot.INCLUDE)
+    for pc in [*fastboot.LABEL_FIRST, 0x14cf00]:
+        assert normalized.count(fastboot.call(pc)) == 1
+        normalized = normalized.replace(fastboot.call(pc), '', 1)
+    assert wide.sha(normalized.encode()) == wide.COMPOSITION_UNITS['unit_0013.cpp']
+    corrupt_prior = wide.read_inputs(fast_first)
+    corrupt_prior['unit_0013.cpp'] += b'// unreviewed prior-stage drift\n'
+    with pytest.raises(ValueError, match='pinned composition unit'):
+        wide.composition_transform(corrupt_prior, apply=False)
+    source = fast_first
+    binding = wide.snapshot(source, elf)
+    output = tmp_path / 'ui-generated'
+    wide.instrument(source, output, elf, binding)
+    cxx = shutil.which('clang++') or shutil.which('g++')
+    assert cxx
+    common = [cxx, '-std=c++20', '-I' + str(ROOT / 'native'), '-I' + str(include)]
+    syntax = subprocess.run([*common, '-fsyntax-only', '-I' + str(output),
+        *(str(output/n) for n in wide.COMPOSITION_UNITS)], capture_output=True, text=True, timeout=120)
+    assert syntax.returncode == 0, syntax.stderr
+    # Compose actual dialogue-pointer first, and after widescreen, without
+    # relaxing either helper's pinned bodies. No writes to baseline generated.
+    sys.path.insert(0, str(ROOT / 'tools'))
+    import instrument_dialogue_pointer_units as dialogue
+    dfirst, wfirst = tmp_path/'dialogue-first', tmp_path/'wide-first'
+    dialogue.instrument(source, dfirst, elf)
+    wide.instrument(dfirst, wfirst, elf, wide.snapshot(dfirst, elf))
+    both = tmp_path/'both'
+    dialogue.instrument(output, both, elf)
+    for n in [*wide.COMPOSITION_UNITS, 'unit_0090.cpp', 'unit_0028.cpp', 'unit_000F.cpp', 'unit_0010.cpp']:
+        assert (wfirst/n).read_bytes() == (both/n).read_bytes()
+    texts = {u: (output/f'unit_{u}.cpp').read_text() for u in ('0005','0008','000C','0013')}
+    def part(u, lo, hi):
+        text = texts[u]
+        return text[text.index(f'L_{lo:08X}:'):text.index(f'L_{hi:08X}:')]
+    def wrap(name, body, entries=''):
+        labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
+        missing = set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels
+        traps = ''.join(f'{l}:throw std::runtime_error("unselected edge {l}");\n' for l in sorted(missing))
+        return f'void {name}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{{entries}\n{body}\nreturn;\n{traps}}}\n'
+    body5 = ''.join(part('0005', lo, hi) for lo, hi in ((0x1147e8,0x114a28),(0x114a28,0x114a90),
+        (0x114ccc,0x114f44),(0x1158f0,0x115948)))
+    entry5 = {label: i for i,label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', texts['0005'])}
+    selected = ['L_001147E8','L_00114A28','L_00114CCC','L_001158F0']
+    dispatch = 'switch(entry){' + ''.join(f'case {entry5[l]}:goto {l};' for l in selected) + 'default:throw std::runtime_error("renderer entry");}'
+    code = '#include "at1_widescreen.hpp"\n#include "at1_fastboot.hpp"\n#include "ps2/generated.hpp"\n#include <stdexcept>\nusing namespace ps2;\n'
+    code += '''void native5(Cpu&,std::uint32_t,std::uint32_t);
+void native_submit(Cpu&,std::uint32_t,std::uint32_t);
+void unit_0005(Cpu &c,std::uint32_t e,std::uint32_t d){native5(c,e,d);}
+void unit_0003(Cpu &c,std::uint32_t,std::uint32_t){c.pc=c.r[31].w[0];}
+bool split_frames=false;std::uint64_t submit_frame=0;
+ps2::at1_widescreen::FramePresentation submitted{};
+void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=119)throw std::runtime_error("texture flush");c.pc=c.r[31].w[0];}
+void unit_0001(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=259)throw std::runtime_error("packet flush");
+ if(split_frames){auto &p=ps2::at1_widescreen::session();submitted=p.finish_frame(submit_frame);p.begin_frame(++submit_frame);}c.pc=c.r[31].w[0];}
+int movie_mode=0,movie_calls=0;
+void unit_008F(Cpu &c,std::uint32_t,std::uint32_t){c.pc=c.r[31].w[0];}
+void unit_0099(Cpu &c,std::uint32_t,std::uint32_t){set32(c.r[2],movie_mode==1?3:0);c.pc=c.r[31].w[0];}
+void unit_0098(Cpu &c,std::uint32_t e,std::uint32_t){if(e==323)st32(c.r[5].w[0],0x1900000);c.pc=c.r[31].w[0];}
+void unit_009A(Cpu &c,std::uint32_t,std::uint32_t){c.pc=c.r[31].w[0];}
+void unit_00A8(Cpu &c,std::uint32_t,std::uint32_t){c.pc=c.r[31].w[0];}
+void unit_00B5(Cpu &c,std::uint32_t,std::uint32_t){set32(c.r[2],0x551100);c.pc=c.r[31].w[0];}
+void unit_0013(Cpu &c,std::uint32_t e,std::uint32_t){if(e!=166)throw std::runtime_error("movie draw entry");++movie_calls;const auto ret=c.r[31].w[0];if(movie_mode!=2)native_submit(c,0,0);c.r[31].w[0]=ret;c.pc=movie_mode==2?0x1234:ret;}
+'''
+    code += wrap('native5', body5, dispatch)
+    code += wrap('native_glyphs', part('000C',0x131c2c,0x131f14))
+    code += wrap('native_fallback', part('000C',0x13288c,0x1329f4))
+    code += wrap('native_corners', part('0008',0x120e4c,0x120ef4))
+    code += wrap('native_tiles', part('0008',0x120c80,0x120cb0))
+    code += wrap('native_movie', part('0013',0x14ce04,0x14cf30))
+    code += wrap('native_submit', part('0013',0x14d548,0x14d55c))
+    slices = tmp_path/'ui-slices.cpp'
+    slices.write_text(code)
+    harness = (ROOT/'tests/native_widescreen_test.cpp').read_text().split('int main(',1)[0]
+    harness += r'''
+#include "at1_fastboot.hpp"
+void native5(Cpu&,std::uint32_t,std::uint32_t);
+void native_glyphs(Cpu&,std::uint32_t,std::uint32_t);
+void native_fallback(Cpu&,std::uint32_t,std::uint32_t);
+void native_corners(Cpu&,std::uint32_t,std::uint32_t);
+void native_tiles(Cpu&,std::uint32_t,std::uint32_t);
+void native_movie(Cpu&,std::uint32_t,std::uint32_t);
+namespace ps2 {
+void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("breakpoint");}
+std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow ld8");}
+std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("slow ld16");}
+void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("slow st16");}
+}
+extern int movie_mode,movie_calls;
+extern bool split_frames;extern std::uint64_t submit_frame;
+extern ps2::at1_widescreen::FramePresentation submitted;
+using namespace ps2::at1_widescreen;
+constexpr unsigned SP=0x1e00000,Q=0x1700000,BUF=0x1800000,CTX=0x1600000,T=0xc3fbd8;
+unsigned gsx(int x){return unsigned((x+1728)*16);}
+unsigned gsy(int y){return unsigned((y+1824)*16);}
+unsigned corrected(unsigned x){return (3*x+32768)/4;}
+std::vector<std::uint8_t> saved;
+const char *stage="sprites";unsigned case_id=0;
+void fixture(){std::memcpy(g_ram,saved.data(),saved.size());st32(Q,BUF);st32(Q+48,0);}
+Cpu cpu(){Cpu c{};c.budget=1000000;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;c.r[4].w[0]=Q;return c;}
+std::vector<std::uint8_t> packet(unsigned bytes){return {g_ram+BUF,g_ram+BUF+bytes};}
+void compare(const std::vector<std::uint8_t> &base,const std::vector<std::uint8_t> &wide,std::vector<unsigned> offsets){
+ check(base.size()==wide.size(),"packet size");auto expected=base;
+ for(auto off:offsets){unsigned x=unsigned(base[off])|(unsigned(base[off+1])<<8);x=corrected(x);expected[off]=x&255;expected[off+1]=x>>8;}
+ if(expected!=wide){for(unsigned i=0;i<expected.size();++i)if(expected[i]!=wide[i]){
+  std::cerr<<stage<<" case="<<case_id<<" packet byte "<<i<<" expected="<<unsigned(expected[i])<<" actual="<<unsigned(wide[i])<<'\n';break;}}
+ check(expected==wide,"UV/Y/Z/colour/tag or XYZ output mismatch");
+}
+int main(int argc,char **argv){try{
+ check(argc==2,"ELF");std::ifstream input(argv[1],std::ios::binary);
+ std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});load(elf);
+ auto &p=session();check(!p.begin_frame(1),"disabled frame");p.movie_packet();check(p.finish_frame(1).frame_id==0,"disabled tag");
+ std::string error;check(p.bind_cold_boot(elf,error),error.c_str());
+ auto &skip=ps2::at1_fastboot::session();check(skip.bind_cold_boot(elf,{g_ram,kRamSize},error),"combined fastboot bind");
+ saved.assign(g_ram,g_ram+kRamSize);
+ std::uint64_t frame=0;
+ for(double x:{0.0,102.0,320.0,640.0,-10.0,700.0})
+  check(screen_to_native_ui_x(native_ui_to_screen_x(x))==x,"pointer inverse 640-domain");
+ // Full real packet builders, including source sprite offsets and BOTH vertices.
+ for(unsigned n=0;n<10;++n)for(unsigned e:{24u,39u}){
+  case_id=n*100+e;fixture();auto c=cpu();c.r[5].w[0]=0x410dd0+n*20;c.r[6].w[0]=gsx(102);c.r[7].w[0]=gsy(203);
+  c.r[8].w[0]=186*16;c.r[9].w[0]=66*16;auto initial=c;
+  native5(c,e,0);auto base=packet(80);auto original_cpu=c;
+  fixture();c=initial;check(p.begin_frame(++frame),"frame begin");native5(c,e,0);
+  compare(base,packet(80),{48,64});check(std::memcmp(&c,&original_cpu,sizeof c)==0,"UI CPU ABI drift");
+  auto f=p.finish_frame(frame);check(f.ui_vertices==2&&f.aspect==DisplayAspect::hor_plus_16_9,"panel coverage");
+ }
+ // Actual corner placement producer feeds the full low-level consumer, not a capture stub.
+ auto corners=[&](){auto c=cpu();c.r[11].w[0]=CTX;st32(CTX,0x410dd0);st32(CTX+4,gsx(102));st32(CTX+8,gsy(203));
+  st32(CTX+12,200*16);st32(CTX+16,80*16);st32(SP+32,Q);st32(SP+36,CTX);native_corners(c,0,0);};
+ stage="corners";fixture();corners();auto corners_base=packet(320);fixture();p.begin_frame(++frame);corners();
+ compare(corners_base,packet(320),{48,64,128,144,208,224,288,304});check(p.finish_frame(frame).ui_vertices==8,"four corners");
+ // Native tiled emitter: two rows, no origin/register scaling or UV changes.
+ auto tiles=[&](){auto c=cpu();st32(SP+36,CTX);st32(CTX,0x410dd0);c.r[13].w[0]=BUF;c.r[19].w[0]=2;
+  c.r[17].d[0]=std::uint64_t(gsx(126))|(std::uint64_t(gsy(203))<<16);c.r[16].d[0]=std::uint64_t(gsx(150))|(std::uint64_t(gsy(227))<<16);
+  c.r[12].d[0]=std::uint64_t(24*16)<<16;native_tiles(c,0,0);};
+ stage="tiles";fixture();tiles();auto tilebase=packet(128);fixture();p.begin_frame(++frame);tiles();
+ compare(tilebase,packet(128),{72,88,104,120});check(p.finish_frame(frame).ui_vertices==4,"tiled endpoints");
+ // Actual native font batch math (two cached CP932 glyph slots; different X).
+ auto glyphs=[&](){auto c=cpu();c.r[5].w[0]=T;c.r[6].w[0]=CTX;
+  st32(CTX+2096,2);st16(T+22,384);st16(T+24,384);st16(T+174,100);st16(T+176,100);st16(CTX+60,100);st16(CTX+62,100);
+  for(unsigned i=0;i<2;++i){st32(CTX+64+i*16,gsx(110)+i*384);st32(CTX+68+i*16,gsy(210));st32(CTX+72+i*16,i+10);}
+  native_glyphs(c,0,0);return c;};
+ stage="glyphs";fixture();auto baseline_cpu=glyphs();auto glyphbase=packet(128);fixture();p.begin_frame(++frame);auto wide_cpu=glyphs();
+ compare(glyphbase,packet(128),{72,88,104,120});check(std::memcmp(&baseline_cpu,&wide_cpu,sizeof(Cpu))==0,"glyph CPU/typewriter ABI");
+ check(ld16(T+22)==384&&p.finish_frame(frame).ui_vertices==4,"font metric mutated");
+ // Cache-miss packed GIF endpoints: separate 32-bit X/Y/Z lanes, no UV.
+ auto fallback=[&](unsigned caller){auto c=cpu();c.r[31].w[0]=caller;c.r[5].w[0]=0x58ded0;c.r[6].w[0]=0x58dee0;
+  st32(0x58ded0,gsx(110));st32(0x58ded4,gsy(210));st32(0x58dee0,gsx(134));st32(0x58dee4,gsy(234));native_fallback(c,0,0);};
+ stage="fallback";fixture();fallback(0x1320ac);auto missbase=packet(64);fixture();p.begin_frame(++frame);fallback(0x1320ac);
+ compare(missbase,packet(64),{32,48});check(p.finish_frame(frame).ui_vertices==2,"cache miss");
+ fixture();p.begin_frame(++frame);fallback(0x9999);check(packet(64)==missbase&&p.finish_frame(frame).ui_vertices==0,"foreign rectangle");
+ // Resource/edge identity and all fixed-point residues, independent of counters.
+ p.begin_frame(++frame);for(unsigned x=0;x<65536;++x){auto v=std::uint64_t(0xaabbccddeeff0000ull)|x;
+  check(p.text_xyz(v)==((v&~65535ull)|corrected(x)),"fixed X/residue");check(p.panel_xyz(0x410dd1,v)==v,"misaligned resource");}
+ p.finish_frame(frame);check(p.text_xyz(1)==1,"sealed frame not inert");
+ // Real movie update branches: only actual strip submission tags that frame.
+ for(int mode:{0,1,2}){fixture();movie_mode=mode;movie_calls=0;p.begin_frame(++frame);auto c=cpu();c.r[4].w[0]=CTX;native_movie(c,0,0);
+  auto f=p.finish_frame(frame);check(f.movie_draws==unsigned(mode==0),"movie submission/EOF admission");
+  check(f.aspect==(mode==0?DisplayAspect::native_4_3:DisplayAspect::hor_plus_16_9),"frame DAR");
+  check(c.r[2].w[0]==unsigned(mode==1),"native movie/story result drift");}
+ // Simulate presenter sealing the frame INSIDE queue submission. A post-draw
+ // return hook would be too late and would incorrectly tag the following frame.
+ fixture();movie_mode=0;split_frames=true;submit_frame=++frame;p.begin_frame(frame);
+ auto split_cpu=cpu();split_cpu.r[4].w[0]=CTX;native_movie(split_cpu,0,0);
+ check(submitted.frame_id==frame&&submitted.aspect==DisplayAspect::native_4_3,"late movie frame stamp");
+ frame=submit_frame;check(p.finish_frame(frame).movie_draws==0,"movie tag leaked after submission");split_frames=false;
+ fixture();p.begin_frame(++frame);p.movie_packet();check(p.text_xyz(1)==1,"movie UI double correction");
+ auto movie=p.finish_frame(frame);p.begin_frame(++frame);check(p.finish_frame(frame).aspect==DisplayAspect::hor_plus_16_9,"stale movie tag");
+ check(movie.aspect==DisplayAspect::native_4_3&&p.finish_frame(movie.frame_id).frame_id==0,"stale frame receipt");
+ p.begin_frame(++frame);p.text_xyz(1);p.movie_packet();check(p.finish_frame(frame).aspect==DisplayAspect::unsupported_mixed,"mixed frame falsely accepted");
+ check(!p.begin_frame(frame)&&p.finish_frame(frame).frame_id==0,"duplicate frame");
+ p.begin_frame(++frame);p.movie_packet();check(p.finish_frame(frame+1).frame_id==0,"wrong seal");
+ check(skip.phase()==ps2::at1_fastboot::Phase::waiting_title&&skip.skip_requests()==0,"story movie armed fastboot");
+ std::cout<<"PASS actual UI endpoint packets, glyphs/fallback, tiled/corner geometry, movie frame DAR, native continuation; no game/GS\n";
+ return 0;
+ }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+'''
+    main = tmp_path/'ui-harness.cpp'
+    main.write_text(harness)
+    binary = tmp_path/'ui-consumers'
+    result = subprocess.run([*common, '-O1', '-Wall', '-Wextra', '-Werror', '-Wno-unused-label', '-Wno-unused-parameter',
+        '-ffunction-sections', '-fdata-sections', str(ROOT/'native/at1_widescreen.cpp'),
+        str(ROOT/'native/at1_fastboot.cpp'), str(ROOT/'native/at1_text_overlay.cpp'), str(ROOT/'native/at1_font_raster.cpp'), str(ROOT/'native/at1_ui_text.cpp'), str(ROOT/'native/at1_story_controls.cpp'),
+        str(slices), str(main), '-Wl,--gc-sections', '-o', str(binary)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stderr
+    actual = subprocess.run([str(binary), str(elf)], capture_output=True, text=True, timeout=30)
+    assert actual.returncode == 0, actual.stderr
+    assert 'PASS actual UI endpoint packets' in actual.stdout

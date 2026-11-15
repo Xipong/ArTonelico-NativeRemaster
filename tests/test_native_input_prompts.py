@@ -1,0 +1,132 @@
+"""Focused CPU/source evidence for bounded native PC prompt contexts.
+
+Run through agent-storage. Raw AOT copies/builds stay in its disposable output;
+retain only source-receipt.json and cpu-result.txt. No game, GPU or host input.
+"""
+from __future__ import annotations
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import unittest
+
+import test_native_ui_text as shared
+
+# NUL-inclusive identities independently pinned to the actual ELF, not generated
+# from the implementation's allowlist. This is not a bulk game-data fixture.
+SOURCES = (
+    (0xa368e0,71,'f296929ed5b9afe90688900b7df5f77399d5ce8db441d0daeece7772da430127',0x2cceb0),
+    (0xa36928,71,'6b13d7972bb95d6e5c116b53b40a084f38f090573f30c128d02d9bfe95df2ea6',0x2cd138),
+    (0xa36970,71,'a87be2a4594cfbaf000c64ea9fad6d985aa1fb3c15bb15bd8e3936f9ddb5194f',0x2cd3f0),
+    (0xa3c810,71,'f26184bf81a210861206d5c8b43b275fe46f12cc0bad05dd3385941d1b977871',0x2dc15c),
+    (0xa3c868,71,'7bae3beed7d3d79fa89d339c3d0100401dd829bf852f7bd43a258d997092230d',0x2dcb0c),
+    (0xa41608,29,'16e12314110a8bfc8a880da2dc751c2833ae743897389595cd799559e0c076cd',0x30ead4),
+)
+
+
+def add_producer_witnesses(staged, output):
+    """Reuse shared consumers; append private, trapped producer instruction slices."""
+    receipt = shared.make_slices(staged,output)
+    spans = {
+        '0007': [(0x11e504,0x11e530)],
+        '0071': [(0x2c5554,0x2c5570),(0x2c55a8,0x2c55c8),(0x2c568c,0x2c56a8)],
+        '0073': [(0x2cd118,0x2cd144),(0x2cd3ec,0x2cd3fc)],
+        '0077': [(0x2dc150,0x2dc168),(0x2dcb00,0x2dcb18)],
+        '0083': [(0x30eab0,0x30eae0)],
+    }
+    parts = ['\nnamespace prompt_native { using namespace ps2;\n']
+    parts += [f'void unit_{u}(Cpu&,std::uint32_t,std::uint32_t);\n' for u in spans]
+    entries = {}
+    for unit,ranges in spans.items():
+        src = (staged/f'unit_{unit}.cpp').read_text()
+        body = ''
+        for lo,hi in ranges:
+            raw = src[src.index(f'L_{lo:08X}:'):src.index(f'L_{hi:08X}:')]
+            receipt[f'prompt:{unit}:{lo:08x}-{hi:08x}'] = hashlib.sha256(raw.encode()).hexdigest()
+            # Every removed fallthrough traps in its ORIGINAL position. Unknown
+            # calls/branches are not success stubs or silently concatenated blocks.
+            body += raw + f'L_{hi:08X}: throw std::runtime_error("EXPECTED prompt boundary {hi:08x}");\n'
+        labels = set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))
+        cases = [(n,l) for n,l in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',src) if l in labels]
+        # Internal basic blocks are deliberately entered only by this bounded
+        # fixture, not added to the production AOT dispatch table.
+        for index,(lo,_) in enumerate(ranges):
+            label=f'L_{lo:08X}'
+            if not any(l==label for _,l in cases):cases.append((str(65536+index),label))
+        entries[unit] = {int(l[2:],16):n for n,l in cases}
+        parts += [f'void unit_{unit}(Cpu &c,std::uint32_t entry,std::uint32_t depth){{switch(entry){{\n',
+                  ''.join(f'case {n}u:goto {l};\n' for n,l in cases),
+                  'default:throw std::runtime_error("unexecuted prompt producer edge");}\n',body,'}\n']
+    parts += ['}\nvoid prompt_witness_dispatch(ps2::Cpu &c,unsigned source){switch(source){\n']
+    for source,unit,lo in ((0xa36928,'0073',0x2cd118),(0xa36970,'0073',0x2cd3ec),
+                           (0xa3c810,'0077',0x2dc150),(0xa3c868,'0077',0x2dcb00),(0xa41608,'0083',0x30eab0)):
+        parts += [f'case 0x{source:x}:prompt_native::unit_{unit}(c,{entries[unit][lo]},0);return;\n']
+    parts += ['default:throw std::runtime_error("unknown prompt source witness");}}\n',
+              f'void prompt_witness_publish(ps2::Cpu &c){{prompt_native::unit_0071(c,{entries["0071"][0x2c55a8]},0);}}\n']
+    output.write_text(output.read_text()+''.join(parts))
+    return receipt
+
+
+class PromptTests(unittest.TestCase):
+    def test_certified_sources_and_native_consumers(self):
+        out=Path(os.environ['AGENT_OUT_DIR'])/'native-input-prompts';out.mkdir()
+        (out/'source-receipt.json').write_text(json.dumps({'passed':False,'stage':'started'})+'\n')
+        (out/'cpu-result.txt').write_text('NOT EXECUTED: source/compile checks pending\n')
+        elf=shared.ELF.read_bytes()
+        self.assertEqual(len(elf),9974324)
+        self.assertEqual(hashlib.sha256(elf).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
+        segments=shared.comp.load_segments(elf)
+        source_rows=[]
+        for va,size,digest,producer in SOURCES:
+            offsets=[off+va-base for off,base,n,_ in segments if base<=va and va+size<=base+n]
+            self.assertEqual(len(offsets),1)
+            off=offsets[0];raw=elf[off:off+size]
+            self.assertEqual(shared.comp.guest_address(segments,off,size),va)
+            self.assertEqual(hashlib.sha256(raw).hexdigest(),digest)
+            self.assertEqual(raw[-1],0);self.assertNotIn(0,raw[:-1])
+            source_rows.append(dict(va=f'{va:08x}',file_offset=f'{off:08x}',nul_bytes=size,sha256=digest,
+                                    controls=re.findall(r'IM\d\d',raw[:-1].decode('cp932')),producer=f'{producer:08x}'))
+        payload,_=shared.comp.compile_package(elf,shared.comp.load_json(shared.CATALOG))
+        package=out/'ui.at1ui';package.write_bytes(payload)
+        staged=out/'staged';shared.ins.instrument(shared.GENERATED,staged,shared.ELF,shared.ins.snapshot(shared.GENERATED,shared.ELF))
+        slices=out/'prompt-slices.cpp';slice_hashes=add_producer_witnesses(staged,slices)
+        project=shared.PROJECT
+        modules=['native/at1_input_prompts.cpp','native/at1_input_prompts.hpp','tests/native_input_prompt_checks.hpp',
+                 'tests/native_input_prompt_context_checks.hpp','tests/native_input_prompts_test.cpp','tests/test_native_input_prompts.py']
+        hashes={p:hashlib.sha256((project/p).read_bytes()).hexdigest() for p in modules}
+        exe=out/'prompt-cpu'
+        heap=['-DUI_TEST_CORE_HAS_SHARED_HEAP'] if 'bool reserve_external_text_blob(' in (project/'native/at1_text_overlay.cpp').read_text() else []
+        args=['clang++','-std=c++20','-O1','-w','-ffunction-sections','-fdata-sections',*heap,'-DAT1_PROMPT_SOURCE_WITNESS',
+              '-I',project/'native','-I',shared.RUNTIME,'-I',staged,project/'tests/native_input_prompts_test.cpp',
+              project/'native/at1_font_raster.cpp',project/'native/at1_name_text.cpp',project/'native/at1_story_controls.cpp',
+              project/'native/at1_input_prompts.cpp',slices,'-Wl,--gc-sections','-o',exe]
+        shared.command(args)
+        result=shared.subprocess.run([str(exe),str(shared.ELF),str(package)],capture_output=True,text=True,timeout=30)
+        (out/'cpu-result.txt').write_text(result.stdout+result.stderr)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertEqual(result.stdout.count('PROMPT_CONTEXT '),5)
+        self.assertEqual(result.stdout.count('PROMPT_PRODUCER '),5)
+        self.assertIn('PASS focused prompt contexts=6',result.stdout)
+        self.assertEqual(hashes,{p:hashlib.sha256((project/p).read_bytes()).hexdigest() for p in modules})
+        # A bounded old-behavior control removes ONLY the added source rows from
+        # a disposable implementation copy. The unchanged consumer tests must RED.
+        control=out/'old-single-context.cpp'
+        code=(project/'native/at1_input_prompts.cpp').read_text()
+        code=re.sub(r'^    \{0x(?:a36928|a36970|a3c810|a3c868|a41608),[^\n]+\n','',code,flags=re.M)
+        control.write_text(code)
+        self.assertNotEqual(code,(project/'native/at1_input_prompts.cpp').read_text())
+        control_args=list(args);control_args[control_args.index(project/'native/at1_input_prompts.cpp')]=control
+        control_args[-1]=out/'old-prompt-cpu';shared.command(control_args)
+        p=shared.subprocess.run([str(out/'old-prompt-cpu'),str(shared.ELF),str(package)],capture_output=True,text=True,timeout=30)
+        self.assertNotEqual(p.returncode,0);self.assertIn('new source missing native measure scope',p.stderr)
+        receipt=dict(format='at1-prompt-context-evidence-v1',sources=source_rows,module_sha256=hashes,
+                     native_slices=slice_hashes,producer_witnesses=5,contexts=6,passed=True,
+                     old_single_context_control=dict(returncode=p.returncode,expected_error=p.stderr.strip()),
+                     limits='CPU-only controlled RAM/font/cache/flush completion; no game/GPU/visible input')
+        (out/'source-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+        print(result.stdout)
+
+
+if __name__=='__main__':unittest.main()

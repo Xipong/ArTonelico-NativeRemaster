@@ -1,0 +1,382 @@
+{
+  "candidate": "nativeV16g / V16.4-dev3",
+  "overall_goal": "in_progress, not a completed campaign/remaster",
+  "implementation": {
+    "owner": "native/at1_battle_pointer.cpp::sprite_packet_memory + Bridge::body_draw; native/at1_desktop_pointer.cpp::battle_observe",
+    "change": "explicit bounded scratch span; exact112/176-byte RAM/SPR packet reader shared with diagnostics",
+    "preserved": [
+      "guest RAM untouched by reader",
+      "no native CPU/global pad result fabrication",
+      "owner/stack/source/projection/alpha identity",
+      "stale image/viewport/focus/native-input priority guards",
+      "no visible input/desktop switch"
+    ],
+    "full_build_reason": "public header changed: full178-game-unit rebuild, not stale cache blessing"
+  },
+  "actual_domain_evidence": {
+    "archive": "/home/xipong/agent-work-main/logs/agent-runs/at-battle-packet-domain-a27e92cf906840549617b4efeb106540/kept/out/battle-packet-evidence.zip",
+    "native": "V16f SHA30982f0f4392911029023482bb31ab4e27b488f06d4092fbc9f31da76cb29457",
+    "frames": [
+      27999,
+      28000,
+      28001
+    ],
+    "total_rows": 372,
+    "body_call_family_rows": 186,
+    "candidate_body_rows": 135,
+    "candidate_body_storage": "all135 in16KiB EE scratchpad",
+    "body_no_packet_rows": 51,
+    "candidate_enemy_actor": "0x1611c40",
+    "candidate_enemy_parts_inside_viewport_nonzero_alpha": 57,
+    "identity_limit": "enemyID0/side1 from separate prior state28000; no unique cross-run pixel/temporal attribution",
+    "footer": "session_end",
+    "physical_mouse_acceptance": false
+  },
+  "cpu_checks": {
+    "red": "actual original actor/sprite producer into SPR failed old RAM-only reader: missing body must not reuse prior snapshot",
+    "integrated": "9pytest cases PASS; original target/command, Linux+nativeWindows art, coordinator+kernel",
+    "expanded_coordinator": "changed test module rerun PASS after adding SPR→ACK→typed pointer→original target setter/native committed enemy202/count1; controlled context, not OS mouse",
+    "native_windows_original_producer": {
+      "scope": "Native Windows original-retail SPR target witness; CPU only, no game/UI/GPU.",
+      "exit_code": 0,
+      "output": "original Attack -> emitted target body -> native target setter/confirm/commit -> original normal-Attack command receipt PASS; RAM/SPR producer and packet boundaries PASS\n",
+      "sources": {
+        "native/at1_battle_pointer.hpp": "b037bba2989c9e67366b613ef12315b0d9ee60aee65cf5e8a26c8837a278aaa6",
+        "native/at1_battle_pointer.cpp": "fd8849f40248866da84657c4e7c5a207ca2c659ef08d7f238af71d60c5f82ad7",
+        "tests/test_native_battle_target_pointer.py": "4ab678e002141bd60112d9f48781a44d26b4fffefa5e33053eccc4eda10cce78"
+      },
+      "compiler": "/home/xipong/agent-work-main/toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe",
+      "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"
+    },
+    "bounds": [
+      "real producer RAM and SPR",
+      "original producer exact176-byte RAM/SPR end",
+      "reader exact112/176-byte end",
+      "crossing/zero/unknown/wrap/short/missing-domain/unknown-size refusals"
+    ]
+  },
+  "settings_cursor_baseline_evidence": {
+    "md": "/home/xipong/agent-work-main/logs/agent-runs/at-settings-cursor-evidence-21fa6135d2ec4952bf19f8a4a514db12/kept/out/EVIDENCE-RU.md",
+    "json": "/home/xipong/agent-work-main/logs/agent-runs/at-settings-cursor-evidence-21fa6135d2ec4952bf19f8a4a514db12/kept/out/evidence.json",
+    "scope": "immutable V16.4-dev2/old measured consumers, not fresh V16g GUI acceptance",
+    "cursor_at96DPI": {
+      "48px_hotspot3,3": [
+        "640x480",
+        "960x540",
+        "1280x800",
+        "1600x900"
+      ],
+      "32px_hotspot2,2": [
+        "1920x1080"
+      ]
+    },
+    "artwork": "originalV15 SVG+RGBA byte-equal, nativeDrawIconEx maxdelta1/255",
+    "settings_old_native_GUI": {
+      "version": "V16.3",
+      "saved": "1600x900/internal3x/windowed/Japanese/cursorauto/cap30/normalclock",
+      "EE": 569,
+      "presents": 281,
+      "intervals": 280,
+      "interval_ms": 9314.145,
+      "output_fps": 30.061803847803528,
+      "EE_refresh_window_estimate": 61.0898799621436
+    },
+    "fresh_V16g_GUI": {
+      "receipt": "/home/xipong/agent-work-main/logs/agent-runs/at-v16g-public-settings-52283451516e465697aca77f365f82c8/kept/out/remaster-public.json",
+      "actual_settings": {
+        "scope": "exact production launcher GUI save/restart/play -> actual bundled-data game",
+        "desktop": "AT1ActualPlayerQA-30792",
+        "global_input": false,
+        "input_desktop_switched": false,
+        "captures": {
+          "settings": {
+            "width": 856,
+            "height": 833,
+            "sha256": "065dd2f039ed7ee44f32fc900dee49fca8624322e648fbd3f39c4cdc7a4f8c8f"
+          },
+          "main": {
+            "width": 786,
+            "height": 609,
+            "sha256": "8f65e3de060af867a5c18de756a277ad198e069a5ed8581f857458d30e02666f"
+          }
+        },
+        "saved_preferences": "[launcher]\ncursor_scale=auto\nfps_limit=30\nfullscreen=0\ngame_data=\nheight=900\niso=\nlanguage=japanese\nno_limit=0\nprofile=custom\nscale=3\ntextures=\nwidth=1600\n",
+        "saved_plan": {
+          "ok": true,
+          "launched": false,
+          "source_kind": "game-data",
+          "boot2": "SLPS_256.04",
+          "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+          "elf_offset": 0,
+          "elf_bytes": 9974324,
+          "boot_file_bytes": 9974324,
+          "bytes_read": 9974376,
+          "profile": "custom",
+          "renderer": "native",
+          "language": "japanese",
+          "aspect": "4:3 (bars; original geometry)",
+          "cwd": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player",
+          "user_data": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player",
+          "command_line": "\"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\ArTonelico.exe\" \"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\boot.elf\" \"--disc\" \"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\disc.at1pak\" \"--window\" \"--memcard\" \"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\\card.ps2\" \"--game-dir\" \"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\" \"--no-record\"",
+          "argv": [
+            "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\ArTonelico.exe",
+            "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\boot.elf",
+            "--disc",
+            "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\disc.at1pak",
+            "--window",
+            "--memcard",
+            "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\\card.ps2",
+            "--game-dir",
+            "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player",
+            "--no-record"
+          ],
+          "environment": {
+            "PS2_CURSOR_SCALE": "auto",
+            "PS2_EE_LIVE": "0",
+            "PS2_FULLSCREEN": "0",
+            "PS2_GS": "gpu",
+            "PS2_GS_BACKEND": "",
+            "PS2_NO_LIMIT": "0",
+            "PS2_PRESENT_FPS": "30",
+            "PS2_SCALE": "3",
+            "PS2_VU_LIVE": "0",
+            "PS2_WINDOW_HEIGHT": "900",
+            "PS2_WINDOW_TITLE": "Ar tonelico",
+            "PS2_WINDOW_WIDTH": "1600",
+            "TEMP": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\\tmp",
+            "TMP": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\\tmp"
+          },
+          "sanitized_environment": "inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved",
+          "writes": "launch only: user-data/card.ps2, cache/gs, logs, tmp and runtime game-dir files; validation/dry-run create nothing"
+        },
+        "actual_game_pid": 27232,
+        "game_close": "WM_CLOSE to image-verified owned HWND after 10 seconds of native presentation",
+        "observed_frames": 570,
+        "presentation_statistics": {
+          "ee": 570,
+          "presents": 281,
+          "failed": 282,
+          "capped": 282,
+          "intervals": 280,
+          "interval_total_ms": 9322.337,
+          "p95_ms": 34.465,
+          "max_ms": 53.89
+        },
+        "observed_present_fps": 30.035387049406175,
+        "observed_game_refresh_hz": 61.143466493434005,
+        "native_summary": [
+          "[disc] \\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\disc.at1pak: 132 files, 1847248 sectors, layer 1 at 0",
+          "[video] requested SDL client 1600x900; actual client 1600x900, drawable 1600x900; windowed; internal scale requested 3x",
+          "[video] internal scale 3x (not output resolution); VRAM 37748736, scratch 75497472 bytes; granted storage 2147483644, buffer 2147483648, texture2D 16384",
+          "[video] GPU drawable 1600x900; aspect 4:3 with centered black bars; internal scale 3x",
+          "[window] presenting through WebGPU",
+          "[disc] \\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\disc.at1pak: 132 files, 1847248 sectors, layer 1 at 0",
+          "[ee] stopped after 570 frames, 2808548218 cycles: window closed",
+          "[window-stats] ee=570 presents=281 failed=282 capped=282 intervals=280 interval_total_ms=9322.337 p95_ms=34.465 max_ms=53.890"
+        ],
+        "status": "passed"
+      },
+      "scope": "THIS V16.4-dev3 PLAYER production GUI Save/exit/restart/reload/ordinaryPlay, fresh owned profile"
+    }
+  },
+  "remaining_spikes": {
+    "report": "/home/xipong/agent-work-main/logs/agent-runs/at-readback-next-cause-final-fe657d96fd50426082e49d9ccff26426/kept/out/report.md",
+    "cause_owner": "guest134420 / tile loop1344AC..134554",
+    "source_model": {
+      "tiles": 1120,
+      "tile16x16_PSMCT24_useful_bytes": 768,
+      "per_tile_page_download_bytes": 8192,
+      "unique_pages": 140
+    },
+    "inference": "1120serial completion boundaries probably dominate; no render-thread per-transfer time yet, bulk optimization not implemented or certified"
+  },
+  "runtime_build": {
+    "status": "built",
+    "mode": "full-fresh-build",
+    "directory": "/home/xipong/agent-work-main/builds/ArTonelicoNative/private/native-windows/retail-2f0a3fe2-native-remaster-v16g",
+    "native_sha256": "15fb603770979e6ae88d0251e0c28dfbb80354eceaca9889e85bda574664a9be",
+    "source_files": 81,
+    "game_cache": {
+      "mode": "compiled"
+    }
+  },
+  "remaining": [
+    "full mouse Attack→target→effect with actual accepted window input",
+    "campaign acceptance",
+    "remaining readback spikes"
+  ],
+  "source_sha256": {
+    "native/at1_battle_pointer.hpp": "b037bba2989c9e67366b613ef12315b0d9ee60aee65cf5e8a26c8837a278aaa6",
+    "native/at1_battle_pointer.cpp": "fd8849f40248866da84657c4e7c5a207ca2c659ef08d7f238af71d60c5f82ad7",
+    "native/at1_desktop_pointer.cpp": "043b5d6d9d571d09ff6eceb6006cfc291dd2a8b9f92eab9a359223eb7ca19096",
+    "tests/test_native_battle_target_pointer.py": "4ab678e002141bd60112d9f48781a44d26b4fffefa5e33053eccc4eda10cce78",
+    "tests/test_native_art_trace.py": "e99e594ba80995855277f136d261a582722d9acfe7abaa7f7c090f6f3335f5ad",
+    "tests/test_battle_desktop_pointer.py": "f9504041386f18afc91ac0a40ce33f0b9f886b71d67fbc864726a29a3cbf2098"
+  },
+  "public_player": {
+    "scope": "actual relocated public entrypoint, bundled source only; no host input/usercards",
+    "archive": "/home/xipong/agent-work-main/builds/ArTonelicoNative/releases/native-remaster-v16.4-dev3/ArTonelico-NativeRemaster-v16.4-dev3-PLAYER.zip",
+    "archive_sha256": "4f7988f11c584484ecd0858c6a7d7ba6385d1a90b24930ee09591930a167d1b1",
+    "cases": {
+      "JP-unlimited": {
+        "exit_code": 0,
+        "boot_source": {
+          "kind": "game-data",
+          "path": "/home/xipong/.hermes/cache/scratch/agent-at-v16g-public-settings-3ahcssto/obj/relocated player with spaces/game-data",
+          "inside_player": true
+        },
+        "requested_frames": 600,
+        "observed_frames": 600,
+        "elapsed_seconds": 15.372,
+        "presentation_statistics": {
+          "ee": 600,
+          "presents": 594,
+          "failed": 0,
+          "capped": 0,
+          "intervals": 593,
+          "interval_total_ms": 9884.388,
+          "p95_ms": 17.384,
+          "max_ms": 21.754
+        },
+        "capture": {
+          "file": "last-frame.png",
+          "size": [
+            1280,
+            896
+          ],
+          "domain": "native GPU display_frame"
+        },
+        "speed_limiter": "enabled"
+      },
+      "RU-normal": {
+        "exit_code": 0,
+        "boot_source": {
+          "kind": "game-data",
+          "path": "/home/xipong/.hermes/cache/scratch/agent-at-v16g-public-settings-3ahcssto/obj/relocated player with spaces/game-data",
+          "inside_player": true
+        },
+        "requested_frames": 1200,
+        "observed_frames": 1200,
+        "elapsed_seconds": 36.559,
+        "presentation_statistics": {
+          "ee": 1200,
+          "presents": 1177,
+          "failed": 17,
+          "capped": 17,
+          "intervals": 1176,
+          "interval_total_ms": 19911.58,
+          "p95_ms": 17.655,
+          "max_ms": 33.099
+        },
+        "capture": {
+          "file": "last-frame.png",
+          "size": [
+            1280,
+            896
+          ],
+          "domain": "native GPU display_frame"
+        },
+        "speed_limiter": "enabled"
+      }
+    },
+    "actual_settings": {
+      "scope": "exact production launcher GUI save/restart/play -> actual bundled-data game",
+      "desktop": "AT1ActualPlayerQA-30792",
+      "global_input": false,
+      "input_desktop_switched": false,
+      "captures": {
+        "settings": {
+          "width": 856,
+          "height": 833,
+          "sha256": "065dd2f039ed7ee44f32fc900dee49fca8624322e648fbd3f39c4cdc7a4f8c8f"
+        },
+        "main": {
+          "width": 786,
+          "height": 609,
+          "sha256": "8f65e3de060af867a5c18de756a277ad198e069a5ed8581f857458d30e02666f"
+        }
+      },
+      "saved_preferences": "[launcher]\ncursor_scale=auto\nfps_limit=30\nfullscreen=0\ngame_data=\nheight=900\niso=\nlanguage=japanese\nno_limit=0\nprofile=custom\nscale=3\ntextures=\nwidth=1600\n",
+      "saved_plan": {
+        "ok": true,
+        "launched": false,
+        "source_kind": "game-data",
+        "boot2": "SLPS_256.04",
+        "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+        "elf_offset": 0,
+        "elf_bytes": 9974324,
+        "boot_file_bytes": 9974324,
+        "bytes_read": 9974376,
+        "profile": "custom",
+        "renderer": "native",
+        "language": "japanese",
+        "aspect": "4:3 (bars; original geometry)",
+        "cwd": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player",
+        "user_data": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player",
+        "command_line": "\"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\ArTonelico.exe\" \"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\boot.elf\" \"--disc\" \"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\disc.at1pak\" \"--window\" \"--memcard\" \"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\\card.ps2\" \"--game-dir\" \"\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\" \"--no-record\"",
+        "argv": [
+          "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\ArTonelico.exe",
+          "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\boot.elf",
+          "--disc",
+          "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\disc.at1pak",
+          "--window",
+          "--memcard",
+          "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\\card.ps2",
+          "--game-dir",
+          "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player",
+          "--no-record"
+        ],
+        "environment": {
+          "PS2_CURSOR_SCALE": "auto",
+          "PS2_EE_LIVE": "0",
+          "PS2_FULLSCREEN": "0",
+          "PS2_GS": "gpu",
+          "PS2_GS_BACKEND": "",
+          "PS2_NO_LIMIT": "0",
+          "PS2_PRESENT_FPS": "30",
+          "PS2_SCALE": "3",
+          "PS2_VU_LIVE": "0",
+          "PS2_WINDOW_HEIGHT": "900",
+          "PS2_WINDOW_TITLE": "Ar tonelico",
+          "PS2_WINDOW_WIDTH": "1600",
+          "TEMP": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\\tmp",
+          "TMP": "\\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\out\\actual-settings\\new-player\\tmp"
+        },
+        "sanitized_environment": "inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved",
+        "writes": "launch only: user-data/card.ps2, cache/gs, logs, tmp and runtime game-dir files; validation/dry-run create nothing"
+      },
+      "actual_game_pid": 27232,
+      "game_close": "WM_CLOSE to image-verified owned HWND after 10 seconds of native presentation",
+      "observed_frames": 570,
+      "presentation_statistics": {
+        "ee": 570,
+        "presents": 281,
+        "failed": 282,
+        "capped": 282,
+        "intervals": 280,
+        "interval_total_ms": 9322.337,
+        "p95_ms": 34.465,
+        "max_ms": 53.89
+      },
+      "observed_present_fps": 30.035387049406175,
+      "observed_game_refresh_hz": 61.143466493434005,
+      "native_summary": [
+        "[disc] \\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\disc.at1pak: 132 files, 1847248 sectors, layer 1 at 0",
+        "[video] requested SDL client 1600x900; actual client 1600x900, drawable 1600x900; windowed; internal scale requested 3x",
+        "[video] internal scale 3x (not output resolution); VRAM 37748736, scratch 75497472 bytes; granted storage 2147483644, buffer 2147483648, texture2D 16384",
+        "[video] GPU drawable 1600x900; aspect 4:3 with centered black bars; internal scale 3x",
+        "[window] presenting through WebGPU",
+        "[disc] \\\\wsl.localhost\\Ubuntu-24.04\\home\\xipong\\.hermes\\cache\\scratch\\agent-at-v16g-public-settings-3ahcssto\\obj\\relocated player with spaces\\game-data\\disc.at1pak: 132 files, 1847248 sectors, layer 1 at 0",
+        "[ee] stopped after 570 frames, 2808548218 cycles: window closed",
+        "[window-stats] ee=570 presents=281 failed=282 capped=282 intervals=280 interval_total_ms=9322.337 p95_ms=34.465 max_ms=53.890"
+      ],
+      "status": "passed"
+    }
+  },
+  "cursor_consumers_verified_for_g": {
+    "host/at1_cursor.hpp": "62d9fd05b459afc8ecfb033d00452fe3b6dce25d2cecbd02ca5797da7e116c36",
+    "host/window.cpp": "65027d3f5dfc2b266fdab777a6361f5ded8b586d1287f743197d22a7e7af028a",
+    "host/presentation.hpp": "a560dc5d04648cee8a5cc1ed5c1846fd975973da6f7ca18de54faff634d69928"
+  },
+  "runtime_diff_check": "passed"
+}

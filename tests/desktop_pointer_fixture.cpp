@@ -1,0 +1,124 @@
+// Included after the existing source-certified fixture initializers by Python.
+// No game dispatch is replaced with a successful return in these assertions.
+namespace ps2 {
+std::uint64_t test_frame=10;
+std::uint64_t test_run=10;
+std::uint64_t frame_count(){return test_frame;}
+std::uint64_t frames_run(){return test_run;}
+}
+void hook_002BF4EC(ps2::Cpu&);void hook_002BF064(ps2::Cpu&);void hook_002BF544(ps2::Cpu&);
+void hook_002BF5B0(ps2::Cpu&);void hook_002BF5DC(ps2::Cpu&);void hook_002BF6AC(ps2::Cpu&);void hook_002BF6CC(ps2::Cpu&);
+void hook_0018BDD0(ps2::Cpu&);void hook_00195D74(ps2::Cpu&);void common_draw(ps2::Cpu&);
+void native_confirm(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void native_main_result(ps2::Cpu&,std::uint32_t,std::uint32_t);extern int native_dispatch_id;
+using ps2::at1_desktop_pointer::Owner;
+auto &co=ps2::at1_desktop_pointer::session();
+void clock_at(unsigned f){ps2::test_frame=ps2::test_run=f;}
+void submit(unsigned f){clock_at(f);co.on_frame_submitted(ram,f);}
+bool ack(unsigned f,bool success=true){bool r=false;std::thread render([&]{r=co.on_frame_presented(f,success);});render.join();return r;}
+void flush(){co.frame_boundary(ram);}
+void draw_dialogue(){ps2::Cpu c{};c.budget=1000000;c.r[17].w[0]=SLOT+16;c.r[29].w[0]=SP;c.r[13].w[0]=0x58efe0;c.r[12].w[0]=20;native_draw(c,0,0);}
+void dclick(int x=110,int y=220){auto r=transport.click(ps2::test_frame,(x*65536+639)/640,(y*65536+447)/448,false);check(r.buttons==0,"global confirm leaked");}
+void start_menu(ps2::Cpu &c,unsigned n=mf::N,unsigned mode=1){
+ c.r[4].w[0]=mode;c.r[29].w[0]=n+44848;hook_002BF4EC(c); // allocation is observed before the real prologue
+ c.r[4].w[0]=n;c.r[5].w[0]=mode;c.r[29].w[0]=n;c.r[31].w[0]=0x2bf544;hook_002BF064(c);
+ c.r[29].w[0]=n;c.r[16].w[0]=mode;hook_002BF544(c);
+}
+void draw_menu(ps2::Cpu &c){c.r[16].w[0]=mf::N;c.r[29].w[0]=mf::DS;common_draw(c);}
+void selector(ps2::Cpu &c,unsigned n=mf::N){
+ c.budget=1000000;c.r[4].w[0]=n+28;c.r[29].w[0]=n-16;c.r[31].w[0]=0x2bec6c;ps2::st32(n-16,0x2bf5b0);
+ native_confirm(c,0,0);check(ps2::ld32(0xadea30)==0,"global pressed RAM mutated");
+}
+int main(int argc,char **argv){try{
+ check(argc==2,"image argument");std::ifstream input(argv[1],std::ios::binary);
+ image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
+ fixture();check(co.bind_cold_boot(retail_sha256),"binding");co.set_environment(true,false,false,1);birth();
+ // Native draw happens in interval 10; vblank increments BEFORE post header 11.
+ // A real ACK queues only: even the host publication waits for the EE flush.
+ draw_dialogue();submit(11);check(ack(11),"matching render ACK");
+ check(!transport.click(11,100,100,false).owned,"render callback published/called EE bridge");
+ flush();check(co.owner()==Owner::dialogue&&session().presented()&&session().presented()->frame==11,"EE ACK old snapshot");
+ dclick();consumer();check(ram[SLOT+95]==8&&ram[base+2415]==0,"typing did not use original consumer");
+ consumer();check(ram[base+2415]==0,"duplicate typing+advance");
+ draw_dialogue();submit(12);ack(12);flush();dclick();consumer();check(ram[base+2415]==1,"original dialogue advance");
+ // Same slot/text ABA is a real native birth, not a frame-generated identity.
+ fixture();birth();auto generation=session().native_generation(SLOT);draw_dialogue();submit(13);ack(13);flush();dclick();birth();
+ check(session().native_generation(SLOT)>generation,"ABA native generation");consumer();check(ram[SLOT+95]==2,"old click survived birth");
+ // ACK11 geometry cannot be replaced with newest geometry. Both draws share
+ // native lifetime and slot identity; changing only final x proves exact copying.
+ draw_dialogue();submit(14);
+ {ps2::Cpu moved{};moved.r[17].w[0]=SLOT+16;moved.r[15].w[0]=0x58efe0;moved.r[29].w[0]=SP;moved.r[6].w[0]=130;moved.r[7].w[0]=203;co.before_draw(moved,ram);co.after_draw(moved,ram);}
+ submit(15);ack(14);flush();
+ check(session().presented()&&session().presented()->frame==14&&session().presented()->rect.left==102,"newest draw substituted for ACK");
+ check(!ack(14),"duplicate ACK");ack(15,false);flush();check(!session().presented(),"failed surface retained dialogue");
+ // Named/tail body is the same proven primitive, not full-viewport confirm.
+ fixture();birth();named();submit(16);ack(16);flush();check(session().presented()&&session().presented()->rect.top==179,"named final body");
+ dclick(10,10);consumer();check(ram[SLOT+95]==2,"outside named body confirmed");
+ // Resize/focus/wide cancel publication/queue without inventing births.
+ dclick();co.set_environment(true,false,false,2);consumer();check(ram[SLOT+95]==2,"resize kept queued click");
+ named();submit(17);ack(17);flush();co.set_environment(false,false,false,2);consumer();check(co.owner()==Owner::none,"focus ownership");
+ co.set_environment(true,false,true,2);draw_dialogue();submit(18);ack(18);flush();check(!session().presented(),"wide guard bypass");
+ co.set_environment(true,false,false,3);
+ // Higher active EVD wins over enabled current dialogue; shared native selector
+ // changes only native focus, executes original confirm, never copies result=1.
+ fixture();birth();ef::fixture();ram[ef::D+1110]=0;ps2::Cpu c{};c.budget=1000000;
+ c.r[4].w[0]=ef::D;c.r[5].w[0]=0;hook_0018BDD0(c);ram[ef::D+1110]=1;
+ c.r[16].w[0]=ef::M;c.r[29].w[0]=ef::SP;common_draw(c);submit(19);ack(19);flush();check(co.owner()==Owner::choice,"EVD precedence");
+ dclick(110,297);c.r[4].w[0]=SLOT;check(co.pressed_read(c,ram,0)==0,"dialogue stole choice click");
+ c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
+ check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2,"real EVD selector");
+ // Real main-menu builder, higher than still-active EVD; source mode/owner
+ // restored only by native resume, never an arbitrary parent-supplied generation.
+ mf::fixture();start_menu(c);auto menu_gen=co.main_menu_binding().generation;check(menu_gen!=0,"main-menu native builder birth");
+ draw_menu(c);submit(20);ack(20);flush();check(co.owner()==Owner::main_menu,"main-menu precedence");
+ dclick(40,81);selector(c);check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14,"coordinate actual ID14 not old ID17");
+ // Native accepted result retires the interval before its recursive dispatcher.
+ c.r[29].w[0]=mf::N;c.r[18].w[0]=mf::N;native_main_result(c,0,0);
+ check(native_dispatch_id==14&&co.owner()==Owner::none,"original mapping did not dispatch ID14/suspend");
+ c.r[4].w[0]=14;c.r[29].w[0]=mf::N;hook_002BF4EC(c);flush();check(co.owner()==Owner::none,"recipe dispatcher adopted parent/menu/EVD");
+ // End the native recursive frame, then resume the parent's actual return seam.
+ c.r[29].w[0]=mf::N-44848;hook_002BF6CC(c);
+ c.r[29].w[0]=mf::N;c.r[18].w[0]=mf::N;hook_002BF5DC(c);flush();check(co.main_menu_binding().generation>menu_gen&&co.owner()==Owner::main_menu,"native recursion resume");
+ mf::fixture();draw_menu(c);submit(21);ack(21);flush();dclick(40,81);
+ c.r[29].w[0]=mf::N;hook_002BF6AC(c);selector(c);check(c.r[2].w[0]!=1,"close kept main-menu click");
+ c.r[29].w[0]=mf::N;hook_002BF6CC(c); // outer stack lifetime retired
+ c.r[5].w[0]=ef::D;hook_00195D74(c); // retire underlying EVD
+ // Three immutable nonconsecutive tokens, mailbox overrun/no-draw and failure.
+ fixture();birth();clock_at(21);draw_dialogue();submit(22);clock_at(24);draw_dialogue();submit(25);clock_at(27);draw_dialogue();submit(28);
+ check(ack(22)&&ack(25)&&ack(28),"bounded mailbox frames");flush(); // old ACKs expire, fail closed
+ fixture();birth();draw_dialogue();submit(29);ack(29);flush();check(session().presented(),"fresh after stale ACKs");
+ submit(30);ack(30);flush();check(!session().presented(),"empty frame reused latest draw");
+ draw_dialogue();submit(31);draw_dialogue();submit(32);draw_dialogue();submit(33);draw_dialogue();submit(34);
+ check(!ack(31)&&!ack(34),"overrun accepted latest-draw fallback");
+ draw_dialogue();submit(35);ack(35);flush();check(session().presented(),"overrun recovery");
+ dclick();ps2::test_run=36;consumer();check(ram[SLOT+95]==2,"frame clocks drift did not refuse");ps2::test_run=35;
+ // Published host context is authoritative at EVERY AOT/input seam; no seal
+ // is needed for a focus/geometry cancellation. Default unpublished fixtures
+ // above still exercise the explicit EE environment API.
+ transport.publish_environment({true,true,false,false,4});flush();
+ draw_dialogue();submit(36);ack(36);flush();check(session().presented(),"host environment did not enable draw");
+ dclick();transport.publish_environment({true,false,false,false,4});consumer();
+ check(co.owner()==Owner::none&&ram[SLOT+95]==2,"host focus failed immediate input cancellation");
+ transport.publish_environment({true,true,false,false,5});draw_dialogue();submit(37);ack(37);flush();
+ dclick();transport.publish_environment({true,true,false,false,6});consumer();
+ check(ram[SLOT+95]==2&&!session().presented(),"host viewport failed immediate input cancellation");
+ // Rendering may trail EE by two frames. The open capture token is EE+1,
+ // but ACK freshness AND original-consumer freshness use the current EE frame.
+ transport.publish_environment({true,true,false,false,7});fixture();birth();clock_at(37);
+ draw_dialogue();submit(38);draw_dialogue();submit(39);draw_dialogue();submit(40);
+ check(ack(38),"two-frame render ACK missing");
+ // Native speaker tracking updates its target anchor each animation tick;
+ // the final drawn/smoothed body position at +48/+52 is unchanged here.
+ ps2::st32(SLOT+20,209);ps2::st32(SLOT+24,241);flush();
+ check(session().presented()&&session().presented()->frame==38,"capture token aged valid two-frame ACK");
+ dclick();consumer();check(ram[SLOT+95]==8&&ps2::ld32(0xadea30)==0,"two-frame original consumer rejected or leaked global confirm");
+ // Retire the other outstanding ACKs before the independent age-three case.
+ transport.publish_environment({true,true,false,false,8});flush();
+ draw_dialogue();submit(41);draw_dialogue();submit(42);draw_dialogue();submit(43);
+ check(ack(41),"age-three ACK mailbox missing");clock_at(44);flush();
+ check(!session().presented(),"age-three ACK must still refuse");
+ co.cancel();transport.publish({desktop_input::SurfaceKind::menu,999,38,false,false});ack(38,false);
+ check(transport.click(38,100,100,false).generation==999,"retired ACK cleared another publisher");
+ check(!co.bind_cold_boot(retail_sha256),"cancelled process rebound");
+ std::cout<<"unified desktop coordinator PASS\n";return 0;
+ }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

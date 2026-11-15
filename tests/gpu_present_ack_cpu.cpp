@@ -1,0 +1,228 @@
+// CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
+// Real present(), post job/worker/drain and async capture block are compiled.
+namespace fake { int display_calls = 0; }
+#include "gpu_present_scopes.cpp"
+#include <stdexcept>
+
+namespace fake {
+int checks = 0;
+void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
+struct Ack { std::uint64_t frame; bool success; };
+std::mutex mutex;
+std::condition_variable cv;
+std::vector<Ack> acks;
+bool block = false, inside_present = false, release = false;
+int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
+bool outstanding_image = false;
+WGPUSurfaceGetCurrentTextureStatus acquire = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+WGPUStatus present_status = WGPUStatus_Success;
+bool missing_texture = false, missing_view = false;
+std::uint64_t latest_ee_frame = 0;
+WGPUTexture texture = reinterpret_cast<WGPUTexture>(2);
+WGPUTextureView target = reinterpret_cast<WGPUTextureView>(3);
+std::vector<Ack> events() { std::lock_guard lock(mutex); return acks; }
+void expect_ack(std::size_t count, std::uint64_t frame, bool success) {
+    auto values = events();
+    check(values.size() == count, "expected exactly one acknowledgement per tracked present");
+    check(values.back().frame == frame && values.back().success == success, "ack frame/status mismatch");
+}
+}
+
+namespace ps2 {
+Options g_options;
+std::uint32_t video_options() { return 0; }
+std::uint64_t frame_count() { return fake::latest_ee_frame; }
+}
+namespace ps2 {
+void native_pointer_presented(std::uint64_t frame, bool success) {
+    std::lock_guard lock(fake::mutex);
+    if (fake::inside_present) std::abort(); // an ack before surfacePresent returns is invalid
+    fake::acks.push_back({frame, success});
+}
+}
+
+extern "C" {
+void wgpuSurfaceGetCurrentTexture(WGPUSurface, WGPUSurfaceTexture *out) {
+    fake::check(!fake::outstanding_image, "next acquire while previous image is outstanding");
+    ++fake::acquisitions;
+    out->status = fake::acquire;
+    out->texture = fake::missing_texture ? nullptr : fake::texture;
+    fake::outstanding_image = out->texture && (out->status == WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal ||
+                                               out->status == WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal);
+}
+WGPUTextureView wgpuTextureCreateView(WGPUTexture texture, const WGPUTextureViewDescriptor *) {
+    fake::check(texture != nullptr, "creating a view without an acquired texture");
+    return fake::missing_view ? nullptr : fake::target;
+}
+WGPUStatus wgpuSurfacePresent(WGPUSurface) {
+    std::unique_lock lock(fake::mutex);
+    fake::inside_present = true;
+    fake::cv.notify_all();
+    if (fake::block) fake::cv.wait(lock, [] { return fake::release; });
+    fake::check(fake::outstanding_image, "present without an admitted acquired image");
+    fake::outstanding_image = false;
+    ++fake::presents;
+    fake::inside_present = false;
+    return fake::present_status;
+}
+void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
+void wgpuTextureViewRelease(WGPUTextureView) { ++fake::view_releases; }
+void wgpuTextureRelease(WGPUTexture) {
+    // A failed view is an explicit discard in this fixture; a successful view
+    // must reach native present, not be abandoned by a late cap veto.
+    fake::check(!fake::outstanding_image || fake::missing_view, "acquired image released without present/discard");
+    fake::outstanding_image = false;
+    ++fake::texture_releases;
+}
+void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer, std::uint64_t, const void *, std::size_t) {}
+WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder, const WGPUCommandBufferDescriptor *) {
+    return reinterpret_cast<WGPUCommandBuffer>(12);
+}
+void wgpuQueueSubmit(WGPUQueue, std::size_t, const WGPUCommandBuffer *) { ++fake::submissions; }
+void wgpuCommandBufferRelease(WGPUCommandBuffer) {}
+void wgpuCommandEncoderRelease(WGPUCommandEncoder) {}
+WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *) { return true; }
+WGPUFuture wgpuBufferMapAsync(WGPUBuffer, WGPUMapMode, std::size_t, std::size_t, WGPUBufferMapCallbackInfo) { std::abort(); }
+// GCC sanitizer metadata may retain the unused mip compiler worker thunk.
+WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *) { std::abort(); }
+void wgpuShaderModuleRelease(WGPUShaderModule) { std::abort(); }
+}
+
+int main() {
+    using namespace ps2::gs::gpu;
+    using fake::check;
+    try {
+        g_surface = reinterpret_cast<WGPUSurface>(1);
+        g_surface_width = 1280; g_surface_height = 720;
+        g_video_limits.maxTextureDimension2D = 16384;
+        DisplaySource src{0, 640, 0, 0, 0, 640, 448, false, {}};
+        std::size_t expected = 0;
+        if (post::enabled()) {
+            // Surface present is blocked after handover, while the EE advances.
+            constexpr std::uint64_t frame_a = (std::uint64_t{1} << 40) + 100;
+            constexpr std::uint64_t frame_b = frame_a + 1;
+            { std::lock_guard lock(fake::mutex); fake::block = true; fake::release = false; }
+            fake::latest_ee_frame = frame_a;
+            check(present(src, frame_a), "async GPU present must preserve handled=true");
+            bool token_ok;
+            {
+                std::unique_lock lock(fake::mutex);
+                check(fake::cv.wait_for(lock, std::chrono::seconds(3), [] { return fake::inside_present; }), "submit worker did not reach surface present");
+                check(fake::acks.empty(), "async submission is not presentation");
+                token_ok = post::g_state->job.present_frame == frame_a;
+                fake::latest_ee_frame = frame_b; // callback must not read this newer clock
+                fake::release = true;
+                fake::cv.notify_all();
+            }
+            post::drain();
+            check(token_ok, "queued frame token was not captured with encoder/texture");
+            fake::expect_ack(++expected, frame_a, true);
+            check(post::g_state->job.present_frame == 0, "completed job retained a frame token");
+            { std::lock_guard lock(fake::mutex); fake::block = false; }
+            check(present(src, frame_b), "second async frame rejected");
+            post::drain();
+            fake::expect_ack(++expected, frame_b, true);
+            // A normal upload reuses the same job, but must not re-ack frame B.
+            submit(); post::drain();
+            check(fake::events().size() == expected, "non-present submit replayed a completed frame");
+        }
+        for (auto status : {WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal,
+                            WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal}) {
+            fake::acquire = status;
+            const auto frame = 200 + expected;
+            check(present(src, frame), "successful present changed handled contract");
+            post::drain();
+            fake::expect_ack(++expected, frame, true);
+        }
+        for (auto status : {WGPUSurfaceGetCurrentTextureStatus_Timeout,
+                            WGPUSurfaceGetCurrentTextureStatus_Outdated,
+                            WGPUSurfaceGetCurrentTextureStatus_Lost,
+                            WGPUSurfaceGetCurrentTextureStatus_Error,
+                            static_cast<WGPUSurfaceGetCurrentTextureStatus>(WGPUSurfaceGetCurrentTextureStatus_Occluded)}) {
+            fake::acquire = status;
+            const int before = fake::presents;
+            const auto frame = 300 + expected;
+            check(present(src, frame), "acquire failure must remain handled=true, not CPU fallback");
+            post::drain();
+            fake::expect_ack(++expected, frame, false);
+            check(fake::presents == before, "failed acquire reached surfacePresent");
+        }
+        fake::acquire = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
+        for (bool no_texture : {true, false}) {
+            fake::missing_texture = no_texture; fake::missing_view = !no_texture;
+            const int before = fake::presents;
+            const auto frame = 400 + expected;
+            check(present(src, frame), "missing acquire resource changed handled bool");
+            post::drain();
+            fake::expect_ack(++expected, frame, false);
+            check(fake::presents == before, "missing texture/view was acknowledged as shown");
+        }
+        fake::missing_texture = fake::missing_view = false;
+        fake::present_status = WGPUStatus_Error;
+        check(present(src, 500), "surface present error changed handled bool"); post::drain();
+        fake::expect_ack(++expected, 500, false);
+        fake::present_status = WGPUStatus_Success;
+        check(present(src), "legacy present(src) signature stopped working"); post::drain();
+        check(fake::events().size() == expected, "zero/untracked frame produced an acknowledgement");
+        check(present_again(), "untracked overlay redraw stopped working"); post::drain();
+        check(fake::events().size() == expected, "overlay redraw acknowledged a fresh snapshot");
+        // Cap admission must precede acquire, after the previous async owner
+        // drained. Capped sources retain compute/field work and exact false ACK.
+        host_presentation::boundary.configure(1);
+        const auto stats_before = host_presentation::boundary.snapshot();
+        const auto presents_before = fake::presents;
+        check(present(src, 800), "first capped-policy source not handled"); post::drain();
+        fake::expect_ack(++expected, 800, true);
+        const int acquire_before_cap = fake::acquisitions, submit_before_cap = fake::submissions;
+        const int display_before_cap = fake::display_calls;
+        const auto field_before_cap = g_field;
+        check(present(src, 801), "capped source must still retire as handled"); post::drain();
+        fake::expect_ack(++expected, 801, false);
+        check(fake::acquisitions == acquire_before_cap && !fake::outstanding_image, "capped source acquired a swapchain image");
+        check(fake::submissions == submit_before_cap + 1 && fake::display_calls == display_before_cap + 1,
+              "capped source lost GPU compute submission");
+        check(g_field == field_before_cap + 1 && g_have_previous && g_last_width == src.width && g_last_height == src.height,
+              "capped source lost field bookkeeping");
+        check(fake::presents == presents_before + 1, "capped source reached native surfacePresent");
+        const auto stats_after = host_presentation::boundary.snapshot();
+        check(stats_after.presents == stats_before.presents + 1, "GPU success counter is not native completion count");
+        check(stats_after.failed == stats_before.failed + 1 && stats_after.capped == stats_before.capped + 1, "capped source lost failure/cap accounting");
+        check(!present_again(), "capped menu redraw must remain dirty for retry");
+        check(fake::acquisitions == acquire_before_cap && !fake::outstanding_image, "capped menu redraw acquired a swapchain image");
+        check(fake::events().size() == expected, "capped redraw acknowledged an unrelated source");
+        host_presentation::boundary.configure(0);
+        const int released_before_next = fake::texture_releases, views_before_next = fake::view_releases;
+        check(present(src, 802), "next admitted source rejected after cap"); post::drain();
+        fake::expect_ack(++expected, 802, true);
+        check(fake::acquisitions == acquire_before_cap + 1 && fake::presents == presents_before + 2 && !fake::outstanding_image,
+              "next admitted source did not acquire/present exactly once");
+        check(fake::texture_releases == released_before_next + 1 && fake::view_releases == views_before_next + 1,
+              "next admitted source resource ownership mismatch");
+        // Menu redraws reserve once before acquire as well, without source ACKs.
+        host_presentation::boundary.configure(1);
+        check(present_again(), "admitted menu redraw was vetoed after acquire");
+        const int acquire_after_menu = fake::acquisitions;
+        check(!present_again() && fake::acquisitions == acquire_after_menu && !fake::outstanding_image,
+              "second capped menu redraw acquired an image");
+        check(fake::events().size() == expected, "menu redraw acknowledged an unrelated source");
+        host_presentation::boundary.configure(0);
+        g_surface = nullptr;
+        check(!present(src, 600), "no-surface must preserve handled=false");
+        fake::expect_ack(++expected, 600, false);
+        if (post::g_state) {
+            // A job without a view cannot report success; token is consumed once.
+            auto &job = post::g_state->job;
+            job.present_frame = 700;
+            job.enc = reinterpret_cast<WGPUCommandEncoder>(11);
+            post::run(job);
+            fake::expect_ack(++expected, 700, false);
+            check(job.present_frame == 0, "no-view job retained token");
+        }
+        check(fake::texture_releases >= fake::view_releases, "surface texture ownership mismatch");
+        std::printf("GPU presentation acknowledgement CPU: PASS (mode=%d; %d assertions; %zu acks)\n", post::mode(), fake::checks, expected);
+        return 0;
+    } catch (const std::exception &e) {
+        std::fprintf(stderr, "GPU presentation acknowledgement CPU: FAIL: %s\n", e.what());
+        return 1;
+    }
+}

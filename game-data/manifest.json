@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "kind": "at1-native-game-data",
+  "format": "AT1PAK01",
+  "sector_bytes": 2048,
+  "block_bytes": 65536,
+  "logical_bytes": 3783163904,
+  "source_sha256": "e35baa27f64b60f05e9abb532b89fce19aedc1a3466c0d5329c77359bcc8cb0e",
+  "boot_program": "cdrom0:\\SLPS_256.04;1",
+  "files": [
+    {
+      "path": "boot.elf",
+      "size": 9974324,
+      "sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"
+    },
+    {
+      "path": "disc.at1pak",
+      "size": 3762854000,
+      "sha256": "d9096c0283ef01be72d2d8a6e4c35c51130ec8ed5ba93f8dfa7c33eeeb9093b5"
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+diff --git a/third_party/src/pcsx2gs/pcsx2-gs/compat/Bridge.cpp b/third_party/src/pcsx2gs/pcsx2-gs/compat/Bridge.cpp
+index 39270f4..46d133a 100644
+--- a/third_party/src/pcsx2gs/pcsx2-gs/compat/Bridge.cpp
++++ b/third_party/src/pcsx2gs/pcsx2-gs/compat/Bridge.cpp
+@@ -15,6 +15,7 @@
+ #include "GS/Renderers/HW/GSTextureCache.h"
+ #include "GS/Renderers/HW/GSTextureReplacements.h"
+ #include "common/ScopedGuard.h"
++#include "common/FileSystem.h"
+ 
+ #include <algorithm>
+ #include <cstdio>
+@@ -525,7 +526,7 @@ namespace
+                 c |= 0xFF000000u; // R in the low byte: RGBA rows
+             return GSTextureReplacements::SavePNGImage(path, width, height, reinterpret_cast<const u8 *>(pixels.data()), width * 4u) ? 1 : 0;
+         }
+-        std::FILE *file = std::fopen(path, "wb");
++        std::FILE *file = FileSystem::OpenCFile(path, "wb");
+         if (!file)
+             return 0;
+         std::fprintf(stderr, "[snapshot-aspect] field=%llu aspect=%s path=%s\n", g_dodGsField,
+@@ -635,6 +636,15 @@ extern "C" __declspec(dllexport) void pcsx2gs_gif_path(uint32_t path, const uint
+     }
+ }
+ 
++// Project-owned ArTonelicoNative extension: parser reset only. The native queue
++// sends masks 1/2/4 for PATH1/2/3, 7 for GIF reset. No VRAM replacement/reset here.
++// Call on the same GS owner as open/gif/read_fifo/vsync.
++extern "C" __declspec(dllexport) void pcsx2gs_gif_soft_reset(uint32_t mask)
++{
++    if (g_open && g_gs_renderer)
++        GSgifSoftReset(mask & 7u);
++}
++
+ // The aspect ratio while the game runs (0 = 4:3, 1 = 16:9, 2 = fill the window), read at every present: the port uses
+ // it to follow the game's own 4:3 / 16:9 option. Exported on its own so that the API table above stays the same.
+ extern "C" __declspec(dllexport) void pcsx2gs_set_aspect(uint32_t mode)
+diff --git a/third_party/src/pcsx2gs/pcsx2-gs/compat/HostStubs.cpp b/third_party/src/pcsx2gs/pcsx2-gs/compat/HostStubs.cpp
+index bf1e196..d883fbf 100644
+--- a/third_party/src/pcsx2gs/pcsx2-gs/compat/HostStubs.cpp
++++ b/third_party/src/pcsx2gs/pcsx2-gs/compat/HostStubs.cpp
+@@ -22,6 +22,7 @@
+ #include "VMManager.h"
+ #include "common/CrashHandler.h"
+ #include "common/Image.h"
++#include "common/StringUtil.h"
+ #include "imgui.h"
+ #include "imgui_freetype.h"
+ 
+@@ -288,7 +289,8 @@ void pcsx2gs::SetFolders(const std::string &resources, const std::string &cache)
+ 
+ void pcsx2gs::SetTextureFolder(const std::string &folder)
+ {
+-    std::filesystem::path path(folder);
++    // Public bridge paths are UTF-8, not the machine's legacy ANSI code page.
++    std::filesystem::path path(StringUtil::UTF8StringToWideString(folder));
+     while (!path.empty() && !path.has_filename())
+     {
+         const auto parent = path.parent_path();
+@@ -297,8 +299,8 @@ void pcsx2gs::SetTextureFolder(const std::string &folder)
+     }
+     if (path.filename() == "replacements")
+         path = path.parent_path();
+-    EmuFolders::Textures = path.parent_path().string();
+-    g_textureSerial = path.filename().string();
++    EmuFolders::Textures = StringUtil::WideStringToUTF8String(path.parent_path().native());
++    g_textureSerial = StringUtil::WideStringToUTF8String(path.filename().native());
+ }
+ 
+ void pcsx2gs::SetVerticalFrequency(double hz)

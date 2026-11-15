@@ -1,0 +1,14 @@
+{
+  "base_revision": "c5a71482dd99f1351bd1ac9d9549098645ddf12c",
+  "files": {
+    "third_party/src/pcsx2gs/pcsx2-gs/compat/Bridge.cpp": "c208cecef7d8c8b2b753f474851b5d462a8892e8bd810310b401d840419cd7b3",
+    "third_party/src/pcsx2gs/pcsx2-gs/compat/HostStubs.cpp": "021bfd50628808d95d48ca5c0b0171f7140e36be417b793115fea6e06bbdf65d"
+  },
+  "diff_sha256": "4da909f7f45b3465b932201965516a4547baf10ab02b70edceb97ffefec0bd96",
+  "patches": [
+    {
+      "path": "patches/external-gs-portable-extension.patch",
+      "sha256": "9b9a08da4d7bd6a9fc4bcb5a4219d9a0e1a613ff9008ea879d20c8a3c6b175cc"
+    }
+  ]
+}

@@ -1,0 +1,719 @@
+// Portable Win32 x64 entrypoint. No runtime SDK, WSL, registry or Steam dependency.
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <shellapi.h>
+#include <commdlg.h>
+#include <bcrypt.h>
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <memory>
+#include "at1_launcher_frontend.hpp"
+#include "at1_player_settings.hpp"
+
+namespace port {
+using Bytes = std::vector<unsigned char>;
+namespace fs = std::filesystem;
+constexpr size_t path_limit = 240; // shared runtime/GS are not long-path certified
+#ifdef ARTONELICO_TEST_SOURCE_SHA256
+// Compile-time synthetic fixture only. No production CLI/environment hash bypass.
+constexpr const char *source_hash = ARTONELICO_TEST_SOURCE_SHA256;
+#else
+constexpr const char *source_hash = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
+#endif
+[[noreturn]] void fail(const std::string &s) { throw std::runtime_error(s); }
+void require(bool ok, const std::string &s) { if (!ok) fail(s); }
+std::string utf8(const W &s) {
+    if (s.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
+    require(n > 0, "invalid UTF-16");
+    std::string out(n, '\0');
+    WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s.data(), int(s.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+W wide(const std::string &s) {
+    if (s.empty()) return {};
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), int(s.size()), nullptr, 0);
+    require(n > 0, "INI must be valid UTF-8 (optional UTF-8 BOM)");
+    W out(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s.data(), int(s.size()), out.data(), n);
+    return out;
+}
+std::string json(const std::string &s) {
+    std::string out = "\"";
+    const char *hex = "0123456789abcdef";
+    for (unsigned char c : s) {
+        if (c == '"' || c == '\\') { out += '\\'; out += char(c); }
+        else if (c < 32) { out += "\\u00"; out += hex[c >> 4]; out += hex[c & 15]; }
+        else out += char(c);
+    }
+    return out + '"';
+}
+std::string json(const W &s) { return json(utf8(s)); }
+void output(const std::string &s) {
+    DWORD done = 0;
+    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s.data(), DWORD(s.size()), &done, nullptr);
+}
+W lower(W s) { for (auto &c : s) if (c >= L'A' && c <= L'Z') c += 32; return s; }
+W trim(const W &s) {
+    size_t a = s.find_first_not_of(L" \t\r\n"), b = s.find_last_not_of(L" \t\r\n");
+    return a == W::npos ? W() : s.substr(a, b - a + 1);
+}
+W absolute(const W &s, const W &base) {
+    require(!s.empty() && s.find_first_of(L"\r\n\"<>|*?") == W::npos, "invalid/empty Windows path");
+    require(s.rfind(L"\\\\.\\", 0) != 0 && s.rfind(L"\\\\?\\", 0) != 0, "device/extended paths unsupported");
+    fs::path p(s);
+    require(!p.has_root_name() || p.is_absolute(), "drive-relative paths are ambiguous");
+    if (!p.is_absolute()) {
+        require(!p.has_root_directory(), "root-relative path requires a drive");
+        p = fs::path(base) / p;
+    }
+    W value = p.lexically_normal().wstring();
+    DWORD n = GetFullPathNameW(value.c_str(), 0, nullptr, nullptr);
+    require(n && n <= 32767, "Windows path overflow");
+    W result(n, L'\0');
+    DWORD got = GetFullPathNameW(value.c_str(), n, result.data(), nullptr);
+    require(got && got < n, "cannot resolve path");
+    result.resize(got);
+    require(result.size() <= path_limit, "path overflow: portable runtime limit is 240 UTF-16 code units: " + utf8(result));
+    // Forbid alternate data streams; only the drive separator may contain a colon.
+    require(result.find(L':', result.size() > 1 && result[1] == L':' ? 2 : 0) == W::npos, "alternate data streams unsupported");
+    return result;
+}
+W join(const W &base, const W &leaf) { return absolute(leaf, base); }
+W executable_dir() {
+    W p(32768, L'\0');
+    DWORD n = GetModuleFileNameW(nullptr, p.data(), DWORD(p.size()));
+    require(n && n < p.size(), "launcher executable path overflow");
+    p.resize(n);
+    return fs::path(p).parent_path().wstring();
+}
+bool file(const W &p) { auto a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
+bool directory(const W &p) { auto a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY); }
+void no_reparse(const W &p) {
+    fs::path at(p), root = at.root_path();
+    require(at.is_absolute() && !root.empty(), "reparse guard requires an absolute path");
+    if (at.root_name().wstring().rfind(L"\\\\", 0) == 0) {
+        // std::filesystem treats only \\server as root_name; the share is part
+        // of the canonical UNC volume root, not a writable path component.
+        auto relative = at.relative_path();
+        require(!relative.empty(), "UNC path requires a share");
+        root /= *relative.begin();
+    }
+    if (!at.has_filename()) at = at.parent_path();
+    // Wine/Proton implement drive roots (C:\\, Z:\\) as mappings/symlinks.
+    // Trust only the canonical drive/share root; inspect EVERY component below
+    // it, including existing parents of not-yet-created user-data paths.
+    while (!at.empty() && at != root) {
+        auto a = GetFileAttributesW(at.c_str());
+        require(a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_REPARSE_POINT), "user-data may not traverse symlinks/junctions: " + utf8(at.wstring()));
+        fs::path parent = at.parent_path();
+        if (parent == at) break;
+        at = parent;
+    }
+}
+bool within(const W &child, const W &parent) {
+    W c = lower(fs::path(child).lexically_normal().wstring());
+    W p = lower(fs::path(parent).lexically_normal().wstring());
+    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) p.pop_back();
+    return c == p || (c.size() > p.size() && c.compare(0, p.size(), p) == 0 && (c[p.size()] == L'\\' || c[p.size()] == L'/'));
+}
+struct Handle {
+    HANDLE h = INVALID_HANDLE_VALUE;
+    explicit Handle(HANDLE value) : h(value) {}
+    ~Handle() { if (h != INVALID_HANDLE_VALUE && h) CloseHandle(h); }
+    Handle(const Handle &) = delete;
+    Handle &operator=(const Handle &) = delete;
+};
+struct Reader {
+    Handle handle;
+    uint64_t size = 0, bytes_read = 0;
+    explicit Reader(const W &path) : handle(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr)) {
+        require(handle.h != INVALID_HANDLE_VALUE, "cannot open input read-only, Win32 " + std::to_string(GetLastError()) + ": " + utf8(path));
+        LARGE_INTEGER s{};
+        require(GetFileSizeEx(handle.h, &s) && s.QuadPart >= 0, "cannot size input");
+        size = uint64_t(s.QuadPart);
+    }
+    Bytes read(uint64_t offset, uint32_t count) {
+        require(offset <= size && count <= size - offset, "ISO member/read extends past input bounds");
+        LARGE_INTEGER at{}; at.QuadPart = LONGLONG(offset);
+        require(SetFilePointerEx(handle.h, at, nullptr, FILE_BEGIN), "input seek failed");
+        Bytes data(count); DWORD done = 0;
+        require(ReadFile(handle.h, data.data(), count, &done, nullptr) && done == count, "short input read");
+        bytes_read += done;
+        return data;
+    }
+};
+uint32_t le32(const unsigned char *p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
+uint32_t be32(const unsigned char *p) { return uint32_t(p[3]) | uint32_t(p[2]) << 8 | uint32_t(p[1]) << 16 | uint32_t(p[0]) << 24; }
+uint32_t both32(const unsigned char *p) { auto n = le32(p); require(n == be32(p + 4), "ISO endian copies disagree"); return n; }
+uint16_t both16(const unsigned char *p) {
+    auto n = uint16_t(p[0] | uint16_t(p[1]) << 8);
+    require(n == uint16_t(p[3] | uint16_t(p[2]) << 8), "ISO endian copies disagree");
+    return n;
+}
+struct Entry { uint64_t offset; uint32_t size; unsigned char flags; };
+Entry entry(const unsigned char *p, size_t available, uint64_t volume_bytes) {
+    require(available >= 34 && p[0] >= 34 && p[0] <= available && size_t(33 + p[32]) <= p[0], "invalid ISO directory record/name bounds");
+    require(p[1] == 0 && p[26] == 0 && p[27] == 0 && !(p[25] & 0x80), "extended/interleaved/multi-extent ISO member unsupported");
+    require(both16(p + 28) == 1, "ISO volume sequence must be 1");
+    Entry e{uint64_t(both32(p + 2)) * 2048, both32(p + 10), p[25]};
+    require(e.offset <= volume_bytes && e.size <= volume_bytes - e.offset, "ISO member exceeds volume bounds");
+    return e;
+}
+struct Source { std::string boot, hash; uint64_t elf_offset = 0; uint32_t elf_size = 0; bool bundled = false; };
+std::string boot_program(const Bytes &bytes) {
+    std::string text(bytes.begin(), bytes.end());
+    if (text.rfind("\xef\xbb\xbf", 0) == 0) text.erase(0, 3);
+    require(text.find('\0') == std::string::npos, "NUL in SYSTEM.CNF");
+    std::string boot; size_t at = 0; int count = 0;
+    while (at < text.size()) {
+        size_t end = text.find('\n', at); if (end == std::string::npos) end = text.size();
+        W line = trim(wide(text.substr(at, end - at))); at = end + 1;
+        size_t eq = line.find(L'=');
+        if (eq == W::npos || lower(trim(line.substr(0, eq))) != L"boot2") continue;
+        ++count;
+        W v = lower(trim(line.substr(eq + 1)));
+        require(v.rfind(L"cdrom0:", 0) == 0, "BOOT2 must reference cdrom0");
+        v.erase(0, 7); if (!v.empty() && v.front() == L'\\') v.erase(0, 1);
+        require(v.size() == 13 && v.substr(11) == L";1", "BOOT2 must be a single root serial filename;1");
+        W name = v.substr(0, 11);
+        require(name[4] == L'_' && name[8] == L'.', "unsupported BOOT2 serial format");
+        for (size_t i = 0; i < name.size(); ++i) {
+            if (i < 4) require(name[i] >= L'a' && name[i] <= L'z', "unsupported BOOT2 serial format");
+            else if (i != 4 && i != 8) require(name[i] >= L'0' && name[i] <= L'9', "unsupported BOOT2 serial format");
+        }
+        for (auto &c : name) if (c >= L'a' && c <= L'z') c -= 32;
+        boot = utf8(name);
+    }
+    require(count == 1, "SYSTEM.CNF must name exactly one BOOT2 program");
+    return boot;
+}
+std::string hash_member(Reader &reader, const Entry &e) {
+    require(e.size >= 52 && e.size <= 64u * 1024 * 1024, "BOOT2 ELF size outside supported bounds (52..64 MiB)");
+    auto header = reader.read(e.offset, 52);
+    require(std::memcmp(header.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && header[18] == 8 && header[19] == 0, "BOOT2 is not a little-endian MIPS ELF32");
+    BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE hash = nullptr;
+    require(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0, "CNG SHA256 unavailable");
+    NTSTATUS status = BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0);
+    if (status != 0) { BCryptCloseAlgorithmProvider(alg, 0); fail("CNG hash creation failed"); }
+    for (uint32_t at = 0; at < e.size;) {
+        auto data = reader.read(e.offset + at, std::min<uint32_t>(65536, e.size - at));
+        status = BCryptHashData(hash, data.data(), ULONG(data.size()), 0);
+        if (status != 0) break;
+        at += uint32_t(data.size());
+    }
+    unsigned char value[32]{};
+    if (status == 0) status = BCryptFinishHash(hash, value, 32, 0);
+    BCryptDestroyHash(hash); BCryptCloseAlgorithmProvider(alg, 0);
+    require(status == 0, "CNG hashing failed");
+    std::string out; const char *hex = "0123456789abcdef";
+    for (auto c : value) { out += hex[c >> 4]; out += hex[c & 15]; }
+    return out;
+}
+Source inspect(Reader &reader) {
+    require(reader.size >= 18 * 2048 && reader.size % 2048 == 0, "expected unencrypted ISO9660 image with 2048-byte sectors");
+    Bytes pvd;
+    for (uint64_t sector = 16; sector < 80; ++sector) {
+        auto data = reader.read(sector * 2048, 2048);
+        require(std::memcmp(data.data() + 1, "CD001", 5) == 0 && data[6] == 1, "invalid ISO9660 volume descriptor");
+        if (data[0] == 1) { pvd = std::move(data); break; }
+        if (data[0] == 255) break;
+    }
+    require(!pvd.empty() && both16(pvd.data() + 128) == 2048, "ISO9660 primary volume/2048-byte block missing");
+    uint64_t volume = uint64_t(both32(pvd.data() + 80)) * 2048;
+    require(volume && volume <= reader.size, "ISO volume exceeds input bounds");
+    auto root = entry(pvd.data() + 156, 2048 - 156, volume);
+    require((root.flags & 2) && root.size && root.size <= 4u * 1024 * 1024, "invalid/oversized ISO root directory");
+    auto data = reader.read(root.offset, root.size);
+    std::map<std::string, Entry> files;
+    for (size_t at = 0; at < data.size();) {
+        size_t length = data[at];
+        if (!length) { at = (at / 2048 + 1) * 2048; continue; }
+        require(length <= 2048 - at % 2048, "ISO record crosses sector boundary");
+        auto e = entry(data.data() + at, data.size() - at, volume);
+        size_t namesize = data[at + 32];
+        std::string name(reinterpret_cast<const char *>(data.data() + at + 33), namesize);
+        at += length;
+        if (name.size() == 1 && (name[0] == 0 || name[0] == 1)) continue;
+        for (auto &c : name) if (c >= 'a' && c <= 'z') c -= 32;
+        auto version = name.find(';');
+        if (version != std::string::npos) { require(name.substr(version) == ";1", "unsupported ISO file version"); name.resize(version); }
+        require(files.emplace(name, e).second, "duplicate case-insensitive ISO root name");
+    }
+    auto cnf = files.find("SYSTEM.CNF");
+    require(cnf != files.end() && !(cnf->second.flags & 2) && cnf->second.size > 0 && cnf->second.size <= 65536, "SYSTEM.CNF absent/invalid/oversized");
+    Source s; s.boot = boot_program(reader.read(cnf->second.offset, cnf->second.size));
+    auto elf = files.find(s.boot);
+    require(elf != files.end() && !(elf->second.flags & 2), "BOOT2 ELF missing from ISO root");
+    s.hash = hash_member(reader, elf->second);
+    s.elf_offset = elf->second.offset; s.elf_size = elf->second.size;
+    require(s.boot == "SLPS_256.04" && s.hash == source_hash,
+            "source-mismatch: BOOT2=" + s.boot + " ELF_SHA256=" + s.hash + "; required Japanese retail SLPS_256.04 ELF_SHA256=" + source_hash + "; prototype/other builds are not supported");
+    return s;
+}
+// Microsoft C/C++ argv quoting, including embedded quotes and terminal backslashes.
+W quote(const W &s) {
+    W out = L"\""; size_t slashes = 0;
+    for (wchar_t c : s) {
+        if (c == L'\\') { ++slashes; continue; }
+        if (c == L'\"') out.append(slashes * 2 + 1, L'\\');
+        else out.append(slashes, L'\\');
+        slashes = 0; out += c;
+    }
+    out.append(slashes * 2, L'\\'); return out + L'\"';
+}
+at1_player_settings::Settings narrow_settings(const Settings &values) {
+    at1_player_settings::Settings result;
+    for (const auto &[key,value] : values) result[utf8(key)] = utf8(value);
+    return result;
+}
+Settings wide_settings(const at1_player_settings::Settings &values) {
+    Settings result;
+    for (const auto &[key,value] : values) result[wide(key)] = wide(value);
+    return result;
+}
+void read_ini(Settings &settings, const W &path, bool required) {
+    for (const auto &[key,value] : wide_settings(at1_player_settings::read(fs::path(path),required))) settings[key]=value;
+}
+uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
+    require(!s.empty(), std::string("invalid ") + name);
+    uint64_t n = 0;
+    for (wchar_t c : s) {
+        require(c >= L'0' && c <= L'9', std::string("invalid ") + name);
+        uint64_t digit = uint64_t(c - L'0');
+        require(digit <= hi && n <= (hi - digit) / 10, std::string(name) + " outside supported range");
+        n = n * 10 + digit;
+    }
+    require(n >= lo, std::string(name) + " outside supported range"); return n;
+}
+int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s, uint64_t(lo), uint64_t(hi), name)); }
+struct Diagnostics {
+    W frames, snapshot;
+    std::vector<W> presses;
+    bool silent = false;
+    bool no_limit = false;
+};
+void validate_press(const W &s) {
+    const char *format = "invalid --press: expected frame:button[+button][:frames]";
+    auto colon = s.find(L':'); require(colon != W::npos, format);
+    uint64_t frame = decimal(s.substr(0, colon), 0, UINT64_MAX, "--press frame");
+    auto second = s.find(L':', colon + 1);
+    uint64_t duration = second == W::npos ? 6 : decimal(s.substr(second + 1), 1, UINT32_MAX, "--press frames");
+    require(frame <= UINT64_MAX - duration, "--press frame + duration overflow");
+    W buttons = s.substr(colon + 1, second == W::npos ? W::npos : second - colon - 1);
+    const std::set<W> names{L"select", L"l3", L"r3", L"start", L"up", L"right", L"down", L"left", L"l2", L"r2", L"l1", L"r1",
+        L"triangle", L"circle", L"cross", L"square", L"lup", L"ldown", L"lleft", L"lright"};
+    for (size_t at = 0;;) {
+        auto plus = buttons.find(L'+', at);
+        require(names.count(buttons.substr(at, plus == W::npos ? W::npos : plus - at)), format);
+        if (plus == W::npos) break;
+        at = plus + 1;
+    }
+}
+struct Plan {
+    W root, iso, game_data, boot_elf, data, textures, runner, dll, resources, cache, temp, card, logs, profile, command, snapshot;
+    std::vector<W> args;
+    Settings environment;
+    W renderer = L"native", language = L"japanese";
+    bool widescreen = false, skip_opening = false;
+    int width = 1920, height = 1080, scale = 4, fullscreen = 0;
+    int fps_limit = 60; W cursor_scale = L"auto"; bool no_limit = false;
+};
+void snapshot_target(const Plan &p) {
+    if (p.snapshot.empty()) return;
+    require(p.snapshot != p.data && within(p.snapshot, p.data), "--snapshot must be inside user-data");
+    require(!within(p.snapshot, p.iso) && (p.textures.empty() || !within(p.snapshot, p.textures)), "--snapshot must be outside ISO/textures");
+    no_reparse(p.snapshot);
+    const W extension = p.renderer == L"native" ? L".ppm" : L".bmp";
+    require(fs::path(p.snapshot).extension() == extension && directory(fs::path(p.snapshot).parent_path().wstring()), "--snapshot requires " + utf8(extension) + " extension and an existing parent directory");
+    auto attr = GetFileAttributesW(p.snapshot.c_str());
+    require(attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --snapshot target");
+}
+Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
+    Plan p; p.root = root; p.profile = settings.count(L"profile") ? settings[L"profile"] : L"desktop-fhd";
+    p.language = settings.count(L"language") ? settings[L"language"] : L"japanese";
+    require(p.language == L"japanese" || p.language == L"ru-opening", "language must be japanese or ru-opening");
+    if (p.language == L"ru-opening") {
+        // Opt-in uses only the bundled packages, relative to this executable.
+        // Never replace an advanced user's custom paths or presentation mode.
+        for (const auto &[key, bundled] : Settings{{L"text_package", L"localization/ru-opening/opening.at1ru"},
+                                                  {L"ui_text_package", L"localization/ru-opening/basic-ui.at1ui"}}) {
+            require(!settings.count(key) || settings[key].empty() || lower(join(root, settings[key])) == lower(join(root, bundled)),
+                    "language=ru-opening conflicts with custom " + utf8(key) + "; use language=japanese for explicit packages");
+            settings[key] = bundled;
+        }
+        for (const auto &[key, value] : Settings{{L"text_mode", L"present"}, {L"text_proportional", L"1"}}) {
+            require(!settings.count(key) || settings[key].empty() || settings[key] == value,
+                    "language=ru-opening requires " + utf8(key) + "=" + utf8(value) + "; use language=japanese for advanced text settings");
+            settings[key] = value;
+        }
+    }
+    p.renderer = settings.count(L"renderer") ? settings[L"renderer"] : L"native";
+    require(p.renderer == L"native" || p.renderer == L"pcsx2", "renderer must be native or pcsx2");
+    if (settings.count(L"widescreen")) p.widescreen = number(settings[L"widescreen"], 0, 1, "widescreen") != 0;
+    if (settings.count(L"skip_opening")) p.skip_opening = number(settings[L"skip_opening"], 0, 1, "skip_opening") != 0;
+    if (p.profile == L"steam-deck") { p.width = 1280; p.height = 800; p.scale = 2; p.fullscreen = 1; }
+    else if (p.profile == L"desktop-qhd") { p.width = 2560; p.height = 1440; p.scale = 6; }
+    else if (p.profile == L"desktop-4k") { p.width = 3840; p.height = 2160; p.scale = 6; }
+    else require(p.profile == L"desktop-fhd" || p.profile == L"custom", "unknown profile (steam-deck, desktop-fhd, desktop-qhd, desktop-4k, custom)");
+    if (p.profile == L"custom") {
+        require(settings.count(L"width") && settings.count(L"height") && settings.count(L"scale"), "custom requires width, height and scale");
+        p.width = number(settings[L"width"], 1, INT32_MAX, "width");
+        p.height = number(settings[L"height"], 1, INT32_MAX, "height");
+        p.scale = number(settings[L"scale"], 1, 6, "scale");
+    } else require(!settings.count(L"width") && !settings.count(L"height") && !settings.count(L"scale"), "width/height/scale require profile=custom");
+    if (settings.count(L"fullscreen")) p.fullscreen = number(settings[L"fullscreen"], 0, 1, "fullscreen");
+    const W iso = settings.count(L"iso") ? settings[L"iso"] : L"";
+    const W game_data = settings.count(L"game_data") ? settings[L"game_data"] : L"";
+    require(iso.empty() || game_data.empty(), "choose iso or game_data, not both");
+    const W bundled = join(root, L"game-data");
+    if (!game_data.empty() || (iso.empty() && GetFileAttributesW(bundled.c_str()) != INVALID_FILE_ATTRIBUTES)) {
+        p.game_data = game_data.empty() ? bundled : join(root, game_data);
+        no_reparse(p.game_data);
+        require(directory(p.game_data), "game-data must be an existing directory");
+        p.boot_elf = join(p.game_data, L"boot.elf"); p.iso = join(p.game_data, L"disc.at1pak");
+        no_reparse(p.boot_elf); no_reparse(p.iso);
+        require(file(p.boot_elf) && file(p.iso), "incomplete game-data: boot.elf and disc.at1pak required; refusing ISO fallback");
+    } else p.iso = join(root, iso.empty() ? L"game.iso" : iso);
+    if (settings.count(L"fps_limit")) p.fps_limit = number(settings[L"fps_limit"], 0, INT32_MAX, "fps_limit");
+    if (settings.count(L"cursor_scale")) p.cursor_scale = settings[L"cursor_scale"];
+    require(p.cursor_scale == L"auto" || p.cursor_scale == L"100" || p.cursor_scale == L"150" || p.cursor_scale == L"200", "cursor_scale must be auto, 100, 150 or 200");
+    p.no_limit = settings.count(L"no_limit") && number(settings[L"no_limit"], 0, 1, "no_limit") != 0;
+    p.no_limit = p.no_limit || diagnostics.no_limit;
+    p.data = join(root, settings.count(L"user_data") ? settings[L"user_data"] : L"user-data");
+    p.runner = join(root, L"ArTonelico.exe"); p.dll = join(root, L"gs/pcsx2gs.dll");
+    p.resources = join(root, L"gs/resources"); p.cache = join(p.data, L"cache/gs");
+    p.card = join(p.data, L"card.ps2"); p.logs = join(p.data, L"logs"); p.temp = join(p.data, L"tmp");
+    no_reparse(p.data); no_reparse(p.card); no_reparse(p.cache); no_reparse(p.temp); no_reparse(p.logs);
+    require(!within(p.iso, p.data), "ISO/disc must be outside user-data (read-only source protection)");
+    require(p.game_data.empty() || (!within(p.game_data, p.data) && !within(p.data, p.game_data)), "game-data and user-data must not overlap");
+    if (settings.count(L"textures") && !settings[L"textures"].empty()) {
+        p.textures = join(root, settings[L"textures"]);
+        require(directory(p.textures) && p.textures.find_first_of(L";\r\n") == W::npos, "textures must be an existing directory without option delimiters; do not rename its region");
+        require(!within(p.textures, p.data) && !within(p.data, p.textures), "textures and user-data must not overlap");
+    }
+    p.environment = {{L"PS2_EE_LIVE", L"0"}, {L"PS2_VU_LIVE", L"0"}, {L"PS2_NO_LIMIT", p.no_limit ? L"1" : L"0"},
+        {L"PS2_WINDOW_TITLE", L"Ar tonelico"}, {L"PS2_PRESENT_FPS", std::to_wstring(p.fps_limit)}, {L"PS2_CURSOR_SCALE", p.cursor_scale},
+        {L"PS2_WINDOW_WIDTH", std::to_wstring(p.width)}, {L"PS2_WINDOW_HEIGHT", std::to_wstring(p.height)},
+        {L"PS2_SCALE", std::to_wstring(p.scale)}, {L"PS2_FULLSCREEN", std::to_wstring(p.fullscreen)},
+        {L"TEMP", p.temp}, {L"TMP", p.temp},
+        {L"PS2_PLAYER_SETTINGS", join(p.data,L"player-settings.ini")},
+        {L"PS2_PLAYER_MENU", diagnostics.frames.empty() && diagnostics.presses.empty() && diagnostics.snapshot.empty() ? L"1" : L"0"}};
+    if (p.renderer == L"pcsx2") {
+        p.environment.insert({{L"PS2_GS_BACKEND", L"pcsx2"}, {L"PS2_PCSX2_GS_DLL", p.dll},
+            {L"PS2_PCSX2_GS_RESOURCES", p.resources}, {L"PS2_PCSX2_GS_CACHE", p.cache},
+            {L"PS2_PCSX2_GS_TEXTURES", p.textures}});
+    } else {
+        p.environment.insert({{L"PS2_GS", L"gpu"}, {L"PS2_GS_BACKEND", L""}});
+        if (!p.textures.empty()) p.environment[L"PS2_NATIVE_TEXTURES"] = p.textures;
+    }
+    // Bitmap localization is independent of optional external HD and is never
+    // inferred from custom text packages. The actual source ELF is still checked
+    // by CheckedSource before any child is created; inherited PS2_* are removed.
+    if (p.renderer == L"native" && p.language == L"ru-opening") {
+        const W locale = join(root, L"localization/ru-opening/textures");
+        no_reparse(locale);
+        if (GetFileAttributesW(locale.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            require(directory(locale), "bundled texture locale root must be a directory");
+            require(!within(locale, p.data) && !within(p.data, locale), "texture locale and user-data must not overlap");
+            p.environment[L"PS2_AT1_TEXTURE_LOCALE_ROOT"] = locale;
+        }
+    }
+    bool text_enabled = settings.count(L"text_package") && !settings[L"text_package"].empty();
+    if (!text_enabled) {
+        for (auto key : {L"ui_text_package", L"text_source", L"text_mode", L"text_font_profile", L"text_proportional"})
+            require(!settings.count(key) || settings[key].empty(), "text option requires text_package: " + utf8(key));
+    } else {
+        require(settings.count(L"text_mode") && (settings[L"text_mode"] == L"present" || settings[L"text_mode"] == L"observe"), "text_mode must explicitly be present or observe");
+        W package = join(root, settings[L"text_package"]);
+        no_reparse(package);
+        require(file(package), "text_package must be an existing file");
+        require(!within(package, p.data), "text_package must be outside user-data");
+        if (settings.count(L"ui_text_package") && !settings[L"ui_text_package"].empty()) {
+            W ui = join(root, settings[L"ui_text_package"]);
+            no_reparse(ui);
+            require(file(ui), "ui_text_package must be an existing file");
+            require(!within(ui, p.data), "ui_text_package must be outside user-data");
+            p.environment[L"PS2_AT1_UI_PACKAGE"] = ui;
+        }
+        // ISO bootstraps bind the actual boot ELF and the open disc's RPK.
+        // Retain the explicit extracted-source option, validating it if supplied.
+        if (settings.count(L"text_source") && !settings[L"text_source"].empty()) {
+            W source = join(root, settings[L"text_source"]);
+            no_reparse(source); no_reparse(join(source, L"SLPS_256.04")); no_reparse(join(source, L"RPK.BIN"));
+            require(directory(source) && file(join(source, L"SLPS_256.04")) && file(join(source, L"RPK.BIN")), "text_source requires existing SLPS_256.04 and RPK.BIN; launcher does not extract ISO");
+            require(!within(source, p.data) && !within(p.data, source), "text_source and user-data must not overlap");
+            p.environment[L"PS2_AT1_TEXT_SOURCE"] = source;
+        }
+        W profile = settings.count(L"text_font_profile") ? settings[L"text_font_profile"] : L"mplus-rounded-medium";
+        require(profile == L"mplus-rounded-medium" || profile == L"pt-serif-caption", "unknown text_font_profile (mplus-rounded-medium, pt-serif-caption)");
+        W font = join(root, profile == L"mplus-rounded-medium" ? L"assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf" : L"assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf");
+        no_reparse(font);
+        require(file(font), "bundled text font missing: " + utf8(font));
+        W proportional = settings.count(L"text_proportional") ? settings[L"text_proportional"] : L"1";
+        require(proportional == L"0" || proportional == L"1", "text_proportional must be exactly 0 or 1");
+        p.environment.insert({{L"PS2_AT1_TEXT_PACKAGE", package},
+            {L"PS2_AT1_TEXT_MODE", settings[L"text_mode"]}, {L"PS2_AT1_TEXT_FONT_PROFILE", profile},
+            {L"PS2_AT1_TEXT_FONT", font}, {L"PS2_AT1_TEXT_PROPORTIONAL", proportional}});
+    }
+    p.args = {p.runner};
+    if (!p.boot_elf.empty()) p.args.push_back(p.boot_elf);
+    p.args.insert(p.args.end(), {L"--disc", p.iso, L"--window", L"--memcard", p.card, L"--game-dir", p.data, L"--no-record"});
+    if (p.widescreen) p.args.push_back(L"--widescreen");
+    if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
+    if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }
+    for (auto &press : diagnostics.presses) { p.args.push_back(L"--press"); p.args.push_back(press); }
+    if (!diagnostics.snapshot.empty()) {
+        p.snapshot = join(root, diagnostics.snapshot); snapshot_target(p);
+        p.environment[p.renderer == L"native" ? L"PS2_NATIVE_SNAPSHOT" : L"PS2_PCSX2_GS_SNAPSHOT"] = p.snapshot;
+    }
+    if (diagnostics.silent) p.environment[L"SDL_AUDIODRIVER"] = L"dummy";
+    for (const auto &arg : p.args) { if (!p.command.empty()) p.command += L' '; p.command += quote(arg); }
+    require(p.command.size() < 32767, "command-line overflow");
+    return p;
+}
+void payload(const Plan &p) {
+    require(file(p.runner), "payload missing: ArTonelico.exe alongside launcher");
+    if (p.renderer == L"pcsx2")
+        require(file(p.dll) && directory(join(p.resources, L"shaders")), "payload missing: gs/pcsx2gs.dll or gs/resources/shaders");
+}
+struct CheckedSource {
+    Reader boot;
+    std::unique_ptr<Reader> disc;
+    Source source;
+    explicit CheckedSource(const Plan &p) : boot(p.boot_elf.empty() ? p.iso : p.boot_elf) {
+        if (p.boot_elf.empty()) { source = inspect(boot); return; }
+        require(boot.size <= 64u * 1024 * 1024, "boot.elf exceeds supported bounds");
+        source.boot = "SLPS_256.04"; source.bundled = true;
+        source.hash = hash_member(boot, Entry{0, uint32_t(boot.size), 0});
+        source.elf_size = uint32_t(boot.size);
+        require(source.hash == source_hash, "source-mismatch: boot.elf ELF_SHA256=" + source.hash + "; required " + source_hash);
+        disc = std::make_unique<Reader>(p.iso);
+        require(disc->size >= 8 && disc->read(0, 8) == Bytes({'A','T','1','P','A','K','0','1'}), "disc.at1pak must have AT1PAK01 magic; refusing ISO fallback");
+        // Full container/index/content integrity belongs to the runtime's pak
+        // reader. Launcher binds the actual direct ELF, never a manifest claim.
+    }
+};
+std::string source_json(const Source &s, const Reader &r) {
+    return "\"source_kind\":" + json(std::string(s.bundled ? "game-data" : "iso")) + ",\"boot2\":" + json(s.boot) + ",\"elf_sha256\":" + json(s.hash) + ",\"elf_offset\":" + std::to_string(s.elf_offset) +
+        ",\"elf_bytes\":" + std::to_string(s.elf_size) + (s.bundled ? ",\"boot_file_bytes\":" : ",\"iso_bytes\":") + std::to_string(r.size) + ",\"bytes_read\":" + std::to_string(r.bytes_read);
+}
+std::string plan_json(const Plan &p, const Source &s, const Reader &r) {
+    std::string out = "{\"ok\":true,\"launched\":false," + source_json(s, r) + ",\"profile\":" + json(p.profile) +
+        ",\"renderer\":" + json(p.renderer) + ",\"language\":" + json(p.language) + ",\"aspect\":" + json(std::string(p.widescreen ? "16:9 source-bound projection core (experimental)" : "4:3 (bars; original geometry)")) + ",\"cwd\":" + json(p.data) + ",\"user_data\":" + json(p.data) + ",\"command_line\":" + json(p.command) + ",\"argv\":[";
+    bool first = true;
+    for (auto &a : p.args) { if (!first) out += ','; first = false; out += json(a); }
+    out += "],\"environment\":{"; first = true;
+    for (auto &[key, value] : p.environment) { if (!first) out += ','; first = false; out += json(key) + ':' + json(value); }
+    return out + "},\"sanitized_environment\":\"inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved\",\"writes\":\"launch only: user-data/card.ps2, cache/gs, logs, tmp and runtime game-dir files; validation/dry-run create nothing\"}\n";
+}
+std::vector<wchar_t> environment(const Plan &p) {
+    // Windows environment keys are case-insensitive. Preserve Steam/controller entries.
+    Settings values; wchar_t *block = GetEnvironmentStringsW(); require(block, "cannot read environment");
+    for (const wchar_t *at = block; *at; at += wcslen(at) + 1) {
+        W item(at); auto eq = item.find(L'=', item[0] == L'=' ? 1 : 0); if (eq == W::npos) continue;
+        W key = item.substr(0, eq), l = lower(key);
+        if (l.rfind(L"ps2_", 0) == 0 || l.rfind(L"dod_", 0) == 0 || l == L"sdl_audiodriver" || l == L"sdl_videodriver" || l == L"wslenv" || l == L"wsl_interop") continue;
+        values[lower(key)] = item.substr(eq + 1);
+    }
+    FreeEnvironmentStringsW(block);
+    for (auto &[key, value] : p.environment) values[lower(key)] = value;
+    std::vector<wchar_t> result;
+    for (auto &[key, value] : values) { W item = key + L'=' + value; result.insert(result.end(), item.begin(), item.end()); result.push_back(0); }
+    result.push_back(0); return result;
+}
+void mkdir_owned(const W &path) {
+    no_reparse(path); std::error_code ec; fs::create_directories(fs::path(path), ec);
+    require(!ec && directory(path), "cannot create user-data directory: " + utf8(path));
+}
+DWORD launch(const Plan &p) {
+    snapshot_target(p); // Recheck no-overwrite before any user-data mutation.
+    for (auto &path : {p.data, p.cache, p.logs, p.temp}) mkdir_owned(path);
+    // Exclusivity prevents two launcher instances from using the same memory card.
+    Handle lock(CreateFileW(join(p.data, L"launcher.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    require(lock.h != INVALID_HANDLE_VALUE, "user-data already in use or not writable");
+    W logpath = join(p.logs, L"launcher-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".log");
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    Handle log(CreateFileW(logpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    require(log.h != INVALID_HANDLE_VALUE, "cannot create user-data log");
+    Handle input(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr));
+    require(input.h != INVALID_HANDLE_VALUE, "cannot open child standard input");
+    STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdOutput = log.h; si.hStdError = log.h; si.hStdInput = input.h;
+    auto env = environment(p); W cmd = p.command; PROCESS_INFORMATION pi{};
+    require(CreateProcessW(p.runner.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
+            env.data(), p.data.c_str(), &si, &pi), "CreateProcessW failed, Win32 " + std::to_string(GetLastError()));
+    Handle process(pi.hProcess), thread(pi.hThread);
+    require(WaitForSingleObject(process.h, INFINITE) == WAIT_OBJECT_0, "waiting for game failed");
+    DWORD code = 0; require(GetExitCodeProcess(process.h, &code), "cannot read game exit code");
+    std::string result = "{\"ok\":" + std::string(code == 0 ? "true" : "false") + ",\"launched\":true,\"source_kind\":" + json(std::string(p.boot_elf.empty() ? "iso" : "game-data")) + ",\"child_exit_code\":" + std::to_string(code) + ",\"log\":" + json(logpath) + "}\n";
+    output(result); return code;
+}
+// GUI preferences are an overlay, never a rewrite of a supplied/default INI.
+// The tiny location record is used only when --user-data is not explicit.
+const std::set<W> player_keys = [] {
+    std::set<W> keys; for (const auto &key : at1_player_settings::player_keys) keys.insert(wide(key)); return keys;
+}();
+void atomic_ini(const W &path, const Settings &values) {
+    at1_player_settings::atomic_ini(fs::path(path),narrow_settings(values));
+}
+Settings effective_values(const W &root, const Settings &settings) {
+    Plan p = plan(root, settings, Diagnostics{});
+    Settings result = settings;
+    result[L"profile"] = p.profile; result[L"width"] = std::to_wstring(p.width); result[L"height"] = std::to_wstring(p.height);
+    result[L"scale"] = std::to_wstring(p.scale); result[L"fullscreen"] = std::to_wstring(p.fullscreen);
+    result[L"language"] = p.language; result[L"fps_limit"] = std::to_wstring(p.fps_limit);
+    result[L"cursor_scale"] = p.cursor_scale; result[L"no_limit"] = p.no_limit ? L"1" : L"0"; result[L"user_data"] = p.data;
+    return result;
+}
+struct PlayerStore {
+    W root, anchor, selected;
+    bool location_enabled;
+    Settings saved;
+    PlayerStore(const W &base, const Settings &defaults, const Settings &cli) : root(base), location_enabled(!cli.count(L"user_data")) {
+        W initial = cli.count(L"user_data") ? cli.at(L"user_data") : defaults.count(L"user_data") ? defaults.at(L"user_data") : L"user-data";
+        anchor = selected = join(root, initial); no_reparse(anchor);
+        if (location_enabled) {
+            Settings location; const W path = join(anchor, L"player-location.ini"); no_reparse(path); read_ini(location, path, false);
+            require(location.empty() || (location.size() == 1 && location.count(L"user_data") && !location.at(L"user_data").empty()), "invalid player location record");
+            if (!location.empty()) selected = join(root, location.at(L"user_data"));
+        }
+        no_reparse(selected);
+        const W path = join(selected, L"player-settings.ini"); saved = wide_settings(at1_player_settings::read_player(fs::path(path)));
+        for (const auto &[key, value] : saved) { (void)value; require(player_keys.count(key), "unsupported player setting: " + utf8(key)); }
+    }
+    Settings merge(Settings defaults, const Settings &cli) const {
+        auto apply = [&](const Settings &layer) {
+            if (layer.count(L"profile") && layer.at(L"profile") != L"custom") for (auto k : {L"width", L"height", L"scale"}) defaults.erase(k);
+            for (const auto &[key, value] : layer) defaults[key] = value;
+        };
+        defaults[L"user_data"] = selected; apply(saved); apply(cli);
+        if (cli.count(L"iso")) defaults[L"game_data"] = L"";
+        if (cli.count(L"game_data")) defaults[L"iso"] = L"";
+        return defaults;
+    }
+    void save(const Settings &candidate) {
+        Plan p = plan(root, candidate, Diagnostics{}); // same validators/consumers as launch
+        Settings next = saved;
+        for (const auto &key : player_keys) {
+            if (candidate.count(key)) next[key] = candidate.at(key); else next.erase(key);
+        }
+        if (location_enabled) {
+            Settings anchor_settings = candidate; anchor_settings[L"user_data"] = anchor;
+            (void)plan(root, anchor_settings, Diagnostics{}); // location record must not mutate source/HD trees either
+        }
+        atomic_ini(join(p.data, L"player-settings.ini"), next);
+        if (location_enabled) atomic_ini(join(anchor, L"player-location.ini"), Settings{{L"user_data", p.data}});
+        selected = p.data; saved = std::move(next);
+    }
+};
+const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
+    "No arguments: game window with its own PC menu and settings. --frontend: explicit legacy tools only.\n"
+    "--non-interactive: direct nonmodal launch (any CLI invocation is direct unless --frontend).\n"
+    "--game-data DIR : boot.elf + disc.at1pak (default autodetect EXE/game-data); or --iso PATH\n"
+    "--textures PATH --user-data PATH --config PATH\n"
+    "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
+    "--profile desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
+    "--renderer native|pcsx2 (default native; native HD uses the own WGPU renderer)\n"
+    "--no-hd : disable external HD for this run, overriding INI textures; Russian bitmap UI stays enabled; conflicts with --textures\n"
+    "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
+    "--widescreen 0|1 (source-bound projection core, experimental) --skip-opening 0|1 (title opening only)\n"
+    "--width 1..2147483647 --height 1..2147483647 --scale 1..6 (custom only) --fullscreen 0|1\n"
+    "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
+    "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
+    "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
+    "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
+    "--snapshot PATH : new .ppm (native) or .bmp (pcsx2) inside user-data, existing parent; no overwrite\n"
+    "--silent : dummy audio, requires --frames; pacing stays enabled\n"
+    "--validate : source ISO/BOOT2/ELF SHA256 only; no windows, writes or game\n"
+    "--dry-run  : validate source + required GS payload; print JSON plan; no windows, writes or game\n"
+    "Relative paths are based on this EXE, never the caller cwd. INI: UTF-8 [launcher].\n"
+    "Japanese retail by default; ru-opening is a partial translation, not a full Russian game. ISO supplies text sources. Deck/Proton not hardware-tested.\n";
+#ifndef ARTONELICO_LAUNCHER_NO_MAIN
+DWORD main(const std::vector<W> &args, bool &noninteractive) {
+    bool force_frontend = std::find(args.begin(), args.end(), L"--frontend") != args.end();
+    noninteractive = !force_frontend || std::any_of(args.begin(), args.end(), [](const W &s) { return s == L"--help" || s == L"--dry-run" || s == L"--validate" || s == L"--non-interactive"; });
+    Settings cli; Diagnostics diagnostics; bool validate = false, dry = false, show_help = false, no_hd = false;
+    W root = executable_dir(), config;
+    std::set<W> seen;
+    const Settings keys{{L"--iso", L"iso"}, {L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"},
+        {L"--textures", L"textures"}, {L"--profile", L"profile"},
+        {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
+        {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
+        {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"},
+        {L"--renderer", L"renderer"}, {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};
+    for (size_t i = 1; i < args.size(); ++i) {
+        W arg = args[i]; require(arg == L"--press" || seen.insert(arg).second, "duplicate argument: " + utf8(arg));
+        if (arg == L"--validate") validate = true;
+        else if (arg == L"--dry-run") dry = true;
+        else if (arg == L"--help") show_help = true;
+        else if (arg == L"--non-interactive" || arg == L"--frontend") {}
+        else if (arg == L"--no-hd") no_hd = true;
+        else if (arg == L"--silent") diagnostics.silent = true;
+        else if (arg == L"--no-limit") diagnostics.no_limit = true;
+        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot") {
+            require(i + 1 < args.size(), "missing value: " + utf8(arg));
+            W value = args[++i];
+            if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
+            else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
+            else { require(!value.empty(), "invalid --snapshot path"); diagnostics.snapshot = value; }
+        }
+        else {
+            require((keys.count(arg) || arg == L"--config") && i + 1 < args.size(), "unknown argument or missing value: " + utf8(arg));
+            W value = args[++i];
+            if (arg == L"--config") config = join(root, value);
+            else cli[keys.at(arg)] = value;
+        }
+    }
+    require(!(dry && validate), "choose either --validate or --dry-run");
+    require(!cli.count(L"iso") || !cli.count(L"game_data"), "choose --iso or --game-data, not both");
+    require(!force_frontend || (!dry && !validate && !seen.count(L"--non-interactive") && diagnostics.frames.empty() && diagnostics.snapshot.empty() && diagnostics.presses.empty() && !diagnostics.silent), "--frontend conflicts with headless/diagnostic options");
+    require(!no_hd || !cli.count(L"textures"), "--no-hd conflicts with --textures");
+    require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
+    if (show_help) { output(help); return 0; }
+    Settings defaults; read_ini(defaults, config.empty() ? join(root, L"config/launcher-defaults.ini") : config, !config.empty());
+    PlayerStore store(root, defaults, cli);
+    Settings settings = store.merge(defaults, cli);
+    if (no_hd) settings[L"textures"] = L"";
+    if (!noninteractive) {
+        if (diagnostics.no_limit) { settings[L"no_limit"] = L"1"; diagnostics.no_limit = false; }
+        FrontendServices services;
+        services.effective = [&](const Settings &candidate) { return effective_values(root, candidate); };
+        services.save = [&](const Settings &candidate) { store.save(candidate); };
+        services.play = [&](const Settings &candidate) {
+            Plan p = plan(root, candidate, diagnostics); CheckedSource checked(p); payload(p);
+            return launch(p); // both source handles remain read-only through child exit
+        };
+        return frontend(settings, services);
+    }
+    Plan p = plan(root, settings, diagnostics); CheckedSource checked(p);
+    if (validate) { output("{\"ok\":true,\"launched\":false,\"mode\":\"validate\",\"iso\":" + json(p.iso) + ',' + source_json(checked.source, checked.boot) + "}\n"); return 0; }
+    payload(p);
+    if (dry) { output(plan_json(p, checked.source, checked.boot)); return 0; }
+    return launch(p);
+}
+#endif
+} // namespace port
+#ifndef ARTONELICO_LAUNCHER_NO_MAIN
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    bool noninteractive = true;
+    try {
+        int argc = 0; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        port::require(argv != nullptr, "cannot decode command line");
+        std::vector<port::W> args(argv, argv + argc); LocalFree(argv);
+        return int(port::main(args, noninteractive));
+    } catch (const std::exception &error) {
+        port::output("{\"ok\":false,\"launched\":false,\"error\":" + port::json(std::string(error.what())) + "}\n");
+        if (!noninteractive) MessageBoxW(nullptr, port::wide(error.what()).c_str(), L"Ar tonelico: launcher error", MB_OK | MB_ICONERROR);
+        return 2;
+    }
+}
+#endif

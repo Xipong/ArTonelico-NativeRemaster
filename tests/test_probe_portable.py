@@ -1,0 +1,99 @@
+import importlib.util
+from pathlib import Path
+import pytest
+spec=importlib.util.spec_from_file_location('probe_portable',Path(__file__).resolve().parents[1]/'tools/probe_portable.py')
+module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+
+BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1077 new pictures; held 0 times (pace: off)\n'
+
+@pytest.mark.parametrize('environment,text,expected',[
+    ({},'',True),
+    ({'PS2_AT1_TEXTURE_LOCALE_ROOT':'C:\\qa\\localization\\ru-opening\\textures'},
+     '[native-hd] indexed=8 hd=0 locale=8 budget=67108864 bytes (no preload)\n',True),
+    ({},'[native-hd] indexed=4807 hd=4807 locale=0 budget=67108864\n',False),
+    ({},'[native-hd] indexed=4807 budget=67108864\n',False),
+    ({},'[native-hd] indexed=broken\n',False),
+    ({},'[hd-texture] loaded external replacement\n',False),
+    ({'PS2_NATIVE_TEXTURES':'C:\\external'},'',False),
+    ({'PS2_PCSX2_GS_TEXTURES':'C:\\external'},'',False),
+])
+def test_no_hd_acceptance_distinguishes_localized_ui_from_external_pack(environment,text,expected):
+    assert module.external_hd_disabled({'environment':environment},text) is expected
+
+def test_self_contained_probe_chooses_bundled_game_data_without_an_iso(tmp_path):
+    data=tmp_path/'game-data';data.mkdir()
+    for name in ('boot.elf','disc.at1pak','manifest.json'):(data/name).write_bytes(b'fixture')
+    assert module.boot_source(tmp_path)==('game-data',data.resolve())
+    assert not tuple(tmp_path.glob('*.iso'))
+    assert module.source_plan_matches({'source_kind':'game-data'},'game-data')
+    assert not module.source_plan_matches({},'game-data')
+    assert not module.source_plan_matches({'source_kind':'iso'},'game-data')
+
+
+def test_missing_bundled_data_does_not_discover_or_fall_back_to_an_iso(tmp_path):
+    iso=tmp_path/'old.iso';iso.write_bytes(b'fixture')
+    with pytest.raises(ValueError,match='no ISO fallback'):module.boot_source(tmp_path)
+    assert module.boot_source(tmp_path,iso)==('iso',iso.resolve())
+    assert module.source_plan_matches({},'iso')
+
+
+def test_bundled_probe_requires_all_real_payload_files_and_one_source(tmp_path):
+    data=tmp_path/'game-data';data.mkdir()
+    (data/'boot.elf').write_bytes(b'fixture')
+    with pytest.raises(ValueError,match='disc.at1pak'):module.boot_source(tmp_path)
+    iso=tmp_path/'old.iso';iso.write_bytes(b'fixture')
+    with pytest.raises(ValueError,match='not both'):module.boot_source(tmp_path,iso,data)
+
+
+def test_picture_cadence_disabled_does_not_mean_clock_limiter_disabled():
+    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE,1200,True,0)
+
+
+@pytest.mark.parametrize('stats,expected',[
+ ('',False),
+ ('[window-stats] ee=1200 presents=1 failed=1199 capped=0',False),
+ ('[window-stats] ee=1200 presents=600 failed=600 capped=600 intervals=599 interval_total_ms=19966.667',True),
+ ('[window-stats] ee=1200 presents=100 failed=1100 capped=0',False),
+])
+def test_bundled_native_run_requires_actual_presents_not_only_initial_backend_marker(stats,expected):
+    text=BASE+'[window] presenting through WebGPU\n'+stats+'\n'
+    assert module.accepted({'child_exit_code':0,'timed_out':False},
+        {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,'native',
+        presentation_required=True) is expected
+
+
+def test_presentation_percentile_key_is_preserved_not_truncated_to_suffix():
+    text='[window-stats] ee=600 presents=297 intervals=296 interval_total_ms=298194.548 p95_ms=1009.668 max_ms=1011.129\n'
+    assert module.presentation_statistics(text)=={
+        'ee':600,'presents':297,'intervals':296,'interval_total_ms':298194.548,
+        'p95_ms':1009.668,'max_ms':1011.129}
+
+@pytest.mark.parametrize('backend,expected',[('WebGPU',True),('SDL',False),('standalone PCSX2 GS',False)])
+def test_native_public_entrypoint_must_execute_native_gpu_owner(backend,expected):
+    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
+                          BASE+f'[window] presenting through {backend}\n',1200,True,0,'native') is expected
+
+@pytest.mark.parametrize('extra', ['[pace] PS2_NO_LIMIT is set: the game runs with no speed limit\n',
+ '[ee] halted: missing code\n','[sys] unhandled syscall\n','[at1-text] configured V2\n'])
+def test_production_limits_and_failed_native_execution_are_not_hidden(extra):
+    assert not module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE+extra,1200,True,0)
+
+@pytest.mark.parametrize('frames,image,transport,private,public',[
+ (1199,True,0,{'child_exit_code':0},{'ok':True,'launched':True,'child_exit_code':0}),
+ (1200,False,0,{'child_exit_code':0},{'ok':True,'launched':True,'child_exit_code':0}),
+ (1200,True,1,{'child_exit_code':0},{'ok':True,'launched':True,'child_exit_code':0}),
+ (1200,True,0,{'child_exit_code':0,'timed_out':True},{'ok':True,'launched':True,'child_exit_code':0}),
+ (1200,True,0,{'child_exit_code':0},{'ok':False,'launched':False,'child_exit_code':0}),
+])
+def test_missing_capture_timeout_and_launcher_contracts(frames,image,transport,private,public):
+    assert not module.accepted(private,public,BASE,frames,image,transport)
+
+@pytest.mark.parametrize('configured,draw,metrics,refusals,expected',[
+ (True,3,12,0,True),(False,3,12,0,False),(True,0,12,0,False),
+ (True,3,0,0,False),(True,3,12,1,False)])
+def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,metrics,refusals,expected):
+    text=BASE+'[window] presenting through WebGPU\n'
+    if configured:text+='[at1-text] configured source-bound mode=present\n'
+    text+=f'[at1-ui] targets=263 unique_seen=2 draw={draw} metrics={metrics} refusals={refusals}\n'
+    assert module.accepted({'child_exit_code':0,'timed_out':False},
+        {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,'native','ru-opening') is expected

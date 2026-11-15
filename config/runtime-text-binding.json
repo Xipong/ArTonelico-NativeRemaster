@@ -1,0 +1,56 @@
+{
+  "base_revision": "5d1ebbcf133cb3c31df75a294dbe38e30734c1ce",
+  "files": {
+    "CMakeLists.txt": "e89942b8bd06c0852432e8884c8480d29d39f4083dce4e528d7e9ae35c13b008",
+    "host/keymap.cpp": "bbe06adb3868cdb1c9fa00a8008d3aab68487be9f432c88965bfbff1f6799254",
+    "host/keymap.hpp": "7e0aaa623a852b09a51eeda48ab85ad1b1d11047f6846fb6219f6e23e63405f0",
+    "host/main.cpp": "c8a9f34fb3df6bd9b0257dbae8cd1178a5110e0e56b2f5475eb32a4433fc1b42",
+    "host/quickmenu.cpp": "dee579b7b9a2b966f7453c23e69e742f8d60eea4df2102b1ccb6196f46485b14",
+    "host/window.cpp": "5ca279e5b6b24156b7b2fa3c69bd86cf0a0e6c66096355f8f2c0608a1dcdef8e",
+    "runtime/include/at1_text_bootstrap.hpp": "3a05915423a6407bc72277cb32e0204153ed1fd1a034676eed05b7089c498c07",
+    "runtime/include/at1_text_overlay.hpp": "40a6d305c99d03c7fe224a2ad47b8ecf8fd59061913c4d74b2f8651aa9f20a5e",
+    "runtime/include/ps2/external_gs.hpp": "436537283c8365cae710522ec0070d614702fd9351eea6e63f51d9d98e59f1d6",
+    "runtime/include/ps2/native_video.hpp": "a76eabdc6198a5ea719ef28847d3a39ba9c6f1f347926c981925e336886a3515",
+    "runtime/include/ps2/text_guest_heap.hpp": "3b729862630c8142c534399d575da506ccc06582a7495d74793ffbe12ff60688",
+    "runtime/src/at1_text_bootstrap.cpp": "085e8870888b79847759a932582c297dd9a43edc68f4b2c878945e40d3d25f15",
+    "runtime/src/at1_text_overlay.cpp": "3a29d1f9b0cab59eba8f64b91a394e6f6aec52b9dd332a65bac313e96b067420",
+    "runtime/src/gs/external.cpp": "2ee8fa9575c586d58be12cdffcd2ac101e32eb42bea6b55806c06a1b533e0b65",
+    "runtime/src/gs/external.hpp": "277d38379d278832551784baa1720a3788742f30a0e4ca6c19fa61438532872b",
+    "runtime/src/gs/external_contract.hpp": "a39dc93d58a9a4a0fb338b398329a74665ec626a4a9e2576ebc019432f6dc77e",
+    "runtime/src/gs/gif.cpp": "d6762ec36bfe7bbd61a5b3cd22b608ab4f55133269ebd8b7043ee29c50238a99",
+    "runtime/src/gs/gif.hpp": "c1397ed3d49ee0425cd8fa3db4e97c948c26fc88277cbaabee47017f9569f88c",
+    "runtime/src/gs/gpu/gpu.cpp": "f103d4fd1397e460f23ea9aacec5029ffdfa378484450edd0671c18e967494a8",
+    "runtime/src/gs/gs.cpp": "98cbcdeb57c8dc16d0e683dcb5d75de93d6f1eec5452448fd9d2bd9cc2827a70",
+    "runtime/src/gs/gs.hpp": "6150c82264037f892691dae8ed1e9660955b315c47744e8496b49f4e1445a036",
+    "runtime/src/gs/pcsx2gs_api.h": "ba3aa4bd96abe099409574b1210876ae31f394759288479fbeea5b460cb559c6",
+    "runtime/src/hw.cpp": "bf2a0656942091f5809df74715f7814f98a1c97afdb09f0b8f6f2bd4e078c648",
+    "runtime/src/hw.hpp": "8cc6c7887887b23873e901f3ba5cd3802555b39a65a22f61044bb7dcfc79bc87",
+    "runtime/src/ipu/ipu.cpp": "fd55e95b7430dea893ef9fa2cb365d69e293e01b4047a5c328987f8c38dace02",
+    "runtime/src/ipu/ipu.hpp": "23f843c7e160898db19a898efa2d782863a7add586bffa25464a0e58d3c7a8af",
+    "runtime/src/kernel.cpp": "d9965ed643f4f87a30e4ee5fbbbfde8e3dd9b1bd338177e9940bb177f3d562f1",
+    "runtime/src/system.cpp": "feeb212d3ea0a5d2e0f5f615e954431f262a4096b7460c5a7af232406d2d8222"
+  },
+  "diff_sha256": "b9e784df3655a17c69fd66c16ef3bb30c43aaf29f5ba92f2be09554983267629",
+  "patches": [
+    {
+      "path": "patches/native-resolution.patch",
+      "sha256": "a102cf7fd71fab2be218293aa67810543d56b5160803b0c6474de8b656debfa2"
+    },
+    {
+      "path": "patches/native-ipu-decode.patch",
+      "sha256": "e8da7c103348bcac39b2134c734de50d67e498e1f267fb1c99464248cf38133d"
+    },
+    {
+      "path": "patches/native-external-gs.patch",
+      "sha256": "a3779a4e080c4c2138de2a007e1a8048d5450d883c92770cef2265e978846b34"
+    },
+    {
+      "path": "patches/native-text-guest-heap.patch",
+      "sha256": "adaf83977f89af3eb106f501431ebab9777234c35a6fe3d68c64781920e9909c"
+    },
+    {
+      "path": "patches/native-text-integration.patch",
+      "sha256": "996cdf79946413042aed9873069d23013a57ae17641b959e48460b8a5c18650e"
+    }
+  ]
+}

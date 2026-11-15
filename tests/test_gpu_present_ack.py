@@ -1,0 +1,142 @@
+"""CPU-only acknowledgement scope test; no GPU SDK library, window or game.
+
+Keep production present(), post::Job/run/loop/drain and the submit handover block.
+Replace only unrelated draw/display recording with empty CPU stand-ins. The
+separate test_shader_startup.py compiles the complete, unmodified gpu.cpp.
+Run through scripts/agent-storage; overrides match test_shader_startup.py.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import unittest
+
+PROJECT = Path(__file__).resolve().parents[1]
+WORK = Path('/home/xipong/agent-work-main')
+RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', WORK / 'builds/ArTonelicoNative/private/runtime-desktop-v2'))
+WGPU = Path(os.environ.get('AT1_WGPU_ROOT', WORK / 'toolchains/ps2-native-deps/windows-x64/wgpu-native'))
+
+
+def scope(source: str, marker: str) -> str:
+    start = source.index(marker)
+    opening = source.index('{', start)
+    # Ignore comments and literals while balancing the C++ scope. Preserve offsets.
+    masked = re.sub(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'',
+                    lambda m: ' ' * len(m.group()), source[opening:], flags=re.S)
+    depth = 0
+    for n, char in enumerate(masked):
+        depth += (char == '{') - (char == '}')
+        if depth == 0:
+            return source[start:opening + n + 1]
+    raise ValueError('Unbalanced scope: ' + marker)
+
+
+def presentation_scopes(source: str) -> str:
+    submit = scope(source, 'void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {')
+    handover = scope(submit, 'if (async) {')
+    standin = '''void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackCopy readback) {
+    (void)present_frame;
+    const rb::Token profile{};
+    if (readback.source) throw std::runtime_error("unexpected readback in presentation-only fixture");
+    const bool async = post::enabled() && (!present_view || post::g_present_texture);
+    post::g_presented_async = false;
+    const bool measure = false, post_writes = post::mode() == 1;
+    const bool post_blit = post::g_blit_pending && post_writes && present_view;
+    WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
+    ''' + handover + ''' else {
+        WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
+        wgpuQueueSubmit(g_queue, 1, &cmd);
+        wgpuCommandBufferRelease(cmd);
+        wgpuCommandEncoderRelease(enc);
+    }
+}'''
+    source = source.replace(submit, standin, 1)
+    for marker, body in [
+        ('void flush_all() {', '{}'),
+        ('std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at) {', '{ (void)src; (void)scratch_at; return 0; }'),
+        ('void push_display(const DisplaySource &src, std::uint32_t scratch_at, std::uint32_t param) {', '{ (void)src; (void)scratch_at; (void)param; ++fake::display_calls; }'),
+    ]:
+        original = scope(source, marker)
+        source = source.replace(original, original[:original.index('{')] + body, 1)
+    return source
+
+
+class GPUPresentAcknowledgementCPU(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        out = os.environ.get('AGENT_OUT_DIR')
+        if not out:
+            raise RuntimeError('Run through scripts/agent-storage: AGENT_OUT_DIR required')
+        cls.out = Path(out)
+        source = (RUNTIME / 'runtime/src/gs/gpu/gpu.cpp').read_text()
+        cls.scoped = presentation_scopes(source)
+        cls.binary = cls.compile(cls.scoped, 'gpu-present-ack')
+
+    @classmethod
+    def compile(cls, source: str, name: str) -> Path:
+        generated = cls.out / 'gpu_present_scopes.cpp'
+        generated.write_text(source)
+        binary = cls.out / name
+        flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
+                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                 '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',
+                 '-Wno-missing-field-initializers', '-pthread']
+        if os.environ.get('AT1_GPU_ACK_SANITIZE') == '1':
+            flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+        cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
+               '-I' + str(cls.out), '-I' + str(RUNTIME / 'runtime/src/gs/gpu'),
+               '-I' + str(RUNTIME / 'runtime/src'), '-I' + str(RUNTIME / 'runtime/include'),
+               '-I' + str(WGPU / 'include'), str(PROJECT / 'tests/gpu_present_ack_cpu.cpp'),
+               '-o', str(binary)]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if proc.returncode:
+            raise RuntimeError('CPU scope harness compilation failed:\n' + proc.stdout + proc.stderr)
+        return binary
+
+    def run_case(self, binary, mode):
+        env = os.environ.copy()
+        for key in ('PS2_PRESENT_FAKE', 'PS2_PRESENT_LOG', 'PS2_HITCH_LOG'):
+            env.pop(key, None)
+        env['PS2_GPU_SUBMIT_THREAD'] = str(mode)
+        return subprocess.run([str(binary)], env=env, capture_output=True, text=True, timeout=20)
+
+    def test_sync_and_both_async_write_modes(self):
+        for mode in (0, 1, 2):
+            with self.subTest(submit_thread=mode):
+                proc = self.run_case(self.binary, mode)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('GPU presentation acknowledgement CPU: PASS', proc.stdout)
+                print(proc.stdout.strip())
+
+    def test_lost_queued_frame_token_is_detected(self):
+        capture = 'j.present_frame = present_view ? present_frame : 0;'
+        self.assertEqual(self.scoped.count(capture), 1)
+        mutant = self.compile(self.scoped.replace(capture, 'j.present_frame = 0;', 1), 'gpu-present-lost-token')
+        proc = self.run_case(mutant, 1)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('queued frame token', proc.stderr)
+
+    def test_reintroduced_late_cap_veto_is_detected(self):
+        present = 'presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;'
+        self.assertEqual(self.scoped.count(present), 3)
+        mutant = self.compile(self.scoped.replace(
+            present, 'presented = host_presentation::begin() && wgpuSurfacePresent(g_surface) == WGPUStatus_Success;'),
+            'gpu-present-late-cap')
+        proc = self.run_case(mutant, 0)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('acquired image released without present/discard', proc.stderr)
+
+    def test_bypassed_native_presentation_cap_is_detected(self):
+        gate = 'if (!host_presentation::begin()) {'
+        self.assertEqual(self.scoped.count(gate), 1)
+        mutant = self.compile(self.scoped.replace(gate, 'if (false) {'), 'gpu-present-bypassed-cap')
+        proc = self.run_case(mutant, 0)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('ack frame/status mismatch', proc.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()

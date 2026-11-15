@@ -1,0 +1,808 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 97b5c69..15a3163 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -59,6 +59,8 @@ else()
+         runtime/src/dispatch.cpp
+         runtime/src/system.cpp
+         runtime/src/kernel.cpp
++        runtime/src/at1_text_overlay.cpp
++        runtime/src/at1_text_bootstrap.cpp
+         runtime/src/hw.cpp
+         runtime/src/cop.cpp
+         runtime/src/disc.cpp
+@@ -114,6 +116,9 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
+     target_link_libraries(ps2runtime ${PS2_API} ${CMAKE_DL_LIBS})  # vu_live.cpp loads libraries with dlopen
+ endif()
+ target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
++if(WIN32)
++    target_link_libraries(ps2runtime ${PS2_API} gdi32)
++endif()
+ 
+ # the IOP thread manager tested through a synthetic module, no game needed: ninja ps2thbasetest
+ if(NOT EMSCRIPTEN)
+diff --git a/host/main.cpp b/host/main.cpp
+index 6ba18a5..d6066d9 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -5,6 +5,8 @@
+ #include "ps2/system.hpp"
+ #include "ps2/ee_live.hpp"
+ #include "ps2/vu_live.hpp"
++#include "at1_text_overlay.hpp"
++#include "at1_text_bootstrap.hpp"
+ 
+ #include "big_stack_thread.hpp"
+ #ifdef PS2_WINDOW
+@@ -812,6 +814,15 @@ int main(int argc, char **argv) {
+             return 1;
+         }
+         // Segments are in EE RAM and live analysis owns its ELF bytes; release the host boot buffer.
++        std::string text_error;
++        if (!ps2::at1_text::configure_from_environment(program, from_disc, disc_elf, text_error)) {
++            std::fprintf(stderr, "[at1-text] startup refused: %s\n", text_error.c_str());
++            return 2;
++        }
++        if (!load_path.empty() && ps2::at1_text::state_requires_cold_boot()) {
++            std::fprintf(stderr, "[at1-text] startup state loading requires a new cold process; memory cards unchanged\n");
++            return 2;
++        }
+         std::vector<std::uint8_t>().swap(disc_elf);
+         ps2::boot(entry, args);
+         if (load_path == "newest") {  // the newest quick save (F5) of this game
+@@ -828,18 +839,29 @@ int main(int argc, char **argv) {
+         } else {
+             ps2::record_begin_run();
+         }
++        const auto run_session = [&]() -> int {
++            try {
++                const int status = ps2::run();
++                if (ps2::at1_text::requested()) ps2::at1_text::report();
++                return status;
++            } catch (const std::exception &error) {
++                std::fprintf(stderr, "[ee] session aborted: %s\n", error.what());
++                if (ps2::at1_text::requested()) ps2::at1_text::report();
++                return 2;
++            }
++        };
+ #ifdef PS2_PROFILE
+         const char *profile = std::getenv("PS2_PROFILE");
+         const char *profile_from = std::getenv("PS2_PROFILE_FROM");
+         if (profile) start_profile(profile_from ? std::strtoull(profile_from, nullptr, 10) : 0);
+-        const int result = ps2::run();
++        const int result = run_session();
+         if (profile) write_profile(profile);
+         ps2::flush_memory_card();
+         if (ps2::replay_active()) return ps2::replay_status();
+         return result;
+ #else
+         // run() ends however the game ends: the window was closed, --frames was reached, the program quit or stopped (halt)
+-        const int result = ps2::run();
++        const int result = run_session();
+         ps2::flush_memory_card();  // a save in the last 50 frames is not written by the usual timer yet
+         if (ps2::replay_active()) return ps2::replay_status();  // 0 same to the end, 3 another way, 4 the game ended early, 5 wrong start
+         return result;
+diff --git a/runtime/include/at1_text_bootstrap.hpp b/runtime/include/at1_text_bootstrap.hpp
+new file mode 100644
+index 0000000..29575cb
+--- /dev/null
++++ b/runtime/include/at1_text_bootstrap.hpp
+@@ -0,0 +1,11 @@
++#pragma once
++#include <cstdint>
++#include <span>
++#include <string>
++namespace ps2::at1_text {
++// Called on the EE owner after ELF load and before the first cold boot.
++// With no package variable this is inert. ISO boot must pass its actual ELF bytes.
++bool configure_from_environment(const std::string &program, bool from_disc,
++                                std::span<const std::uint8_t> boot_elf, std::string &error);
++bool requested();
++}
+diff --git a/runtime/include/at1_text_overlay.hpp b/runtime/include/at1_text_overlay.hpp
+new file mode 100644
+index 0000000..731acfa
+--- /dev/null
++++ b/runtime/include/at1_text_overlay.hpp
+@@ -0,0 +1,50 @@
++#pragma once
++#include "ps2/cpu.hpp"
++#include <array>
++#include <cstdint>
++#include <filesystem>
++#include <span>
++#include <string>
++
++namespace ps2::at1_text {
++using Tile = std::array<std::uint8_t, 24 * 12>; // low nibble = left pixel
++// Configure once BEFORE cold boot on the EE thread; no hot toggle/savestates.
++enum class Mode { observe_only, present };
++enum class FontRegistration { memory_private, file_private };
++struct NativeFontConfig {
++    std::filesystem::path file; // bundled, private TTF; mandatory for V2 present
++    std::string face;           // exact UTF-8 GDI face (no substitution)
++    int weight = 400, em = 22, baseline = 20;
++    FontRegistration registration = FontRegistration::memory_private;
++    bool proportional = false; // opt-in, strict left/100%-scale/zero-gap slot domain
++};
++struct Counters {
++    std::uint64_t parser_entries{}, source_matches{}, substitutions{}, dialogues{}, glyphs{}, refusals{};
++};
++bool configure(const std::filesystem::path &package, const std::filesystem::path &elf,
++               const std::filesystem::path &rpk, Mode mode, const NativeFontConfig &font, std::string &error);
++// Compatibility overload is observe-only/empty-safe; never silently uses Arial.
++bool configure(const std::filesystem::path &package, const std::filesystem::path &elf,
++               const std::filesystem::path &rpk, Mode mode, std::string &error);
++// Gate startup state-load, quicksave/load AND warm reset before any EE/RAM change.
++bool state_requires_cold_boot();
++// Bind ISO-only boot bytes to the same retail ELF before enabling presentation.
++bool supports_elf(std::span<const std::uint8_t> elf);
++// Compact EE-owner diagnostics; never changes guest state.
++void report();
++// False ALWAYS falls through; true ONLY completes glyph leaf before prologue.
++// Fatal checked-heap errors throw and MUST terminate the emulation session.
++bool observe(Cpu &cpu, std::uint32_t guest_pc);
++Counters counters();
++struct NativeGlyphMetrics { int advance{}, ink_right{}; };
++// Shared exact private-font path; only Russian or printable ASCII, never PUA/fullwidth.
++// Proportional virtual-domain tiles share a one-texel pen inset (supports j=-1's
++// bearing without clipping); advances stay GDI, ink_right includes the inset.
++// ASCII space is a valid all-zero tile with its real GDI advance.
++bool rasterize_translated_glyph(char32_t scalar, const NativeFontConfig &font, Tile &out, std::string &error, NativeGlyphMetrics *metrics = nullptr);
++std::uint16_t translated_ascii_cp932(char32_t scalar); // F040..F09F, skips F07F
++bool rasterize_russian(char32_t scalar, const NativeFontConfig &font, Tile &out, std::string &error, NativeGlyphMetrics *metrics = nullptr);
++// Explicit legacy technical-test-only rasterizer. configure(V2) never calls it.
++bool rasterize_russian(char32_t scalar, Tile &out, std::string &error);
++std::uint16_t russian_cp932(char32_t scalar);
++}
+diff --git a/runtime/src/at1_text_bootstrap.cpp b/runtime/src/at1_text_bootstrap.cpp
+new file mode 100644
+index 0000000..04a2a15
+--- /dev/null
++++ b/runtime/src/at1_text_bootstrap.cpp
+@@ -0,0 +1,72 @@
++#include "at1_text_bootstrap.hpp"
++#include "at1_text_overlay.hpp"
++#include "ps2/os.hpp"
++#include <cstdio>
++#include <filesystem>
++#include <stdexcept>
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#define NOMINMAX
++#include <windows.h>
++#endif
++
++namespace ps2::at1_text {
++namespace {
++std::filesystem::path absolute_setting(const char *name) {
++    const auto value = os::env(name);
++    const auto path = os::path(value);
++    if (value.empty() || !path.is_absolute())
++        throw std::runtime_error(std::string(name) + " requires an explicit absolute path");
++    return path;
++}
++std::filesystem::path distribution() {
++#ifdef _WIN32
++    std::wstring name(32768, L'\0');
++    const auto n = GetModuleFileNameW(nullptr, name.data(), static_cast<DWORD>(name.size()));
++    if (!n || n >= name.size()) throw std::runtime_error("cannot resolve native executable folder");
++    name.resize(n);
++    return std::filesystem::path(name).parent_path();
++#else
++    return std::filesystem::read_symlink("/proc/self/exe").parent_path();
++#endif
++}
++}
++bool requested() { return !os::env("PS2_AT1_TEXT_PACKAGE").empty(); }
++bool configure_from_environment(const std::string &program, bool from_disc,
++                                std::span<const std::uint8_t> boot_elf, std::string &error) {
++    error.clear();
++    if (!requested()) return true;
++    try {
++        const auto package = absolute_setting("PS2_AT1_TEXT_PACKAGE");
++        const auto source = absolute_setting("PS2_AT1_TEXT_SOURCE");
++        const auto mode_name = os::env("PS2_AT1_TEXT_MODE");
++        if (mode_name != "present" && mode_name != "observe")
++            throw std::runtime_error("PS2_AT1_TEXT_MODE must explicitly be present or observe");
++        if (from_disc && !supports_elf(boot_elf))
++            throw std::runtime_error("actual ISO boot ELF does not match the supported retail text hooks");
++        auto elf = from_disc ? source / "SLPS_256.04" : os::path(program);
++        NativeFontConfig font;
++        auto profile = os::env("PS2_AT1_TEXT_FONT_PROFILE");
++        if (profile.empty() || profile == "mplus-rounded-medium") {
++            font.face = "Rounded Mplus 1c Medium"; font.weight = 500; font.em = 20; font.baseline = 19;
++            font.file = distribution() / "assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf";
++        } else if (profile == "pt-serif-caption") {
++            font.face = "PT Serif Caption"; font.weight = 400; font.em = 22; font.baseline = 20;
++            font.file = distribution() / "assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf";
++        } else throw std::runtime_error("unknown bundled AT1 font profile");
++        if (!os::env("PS2_AT1_TEXT_FONT").empty()) font.file = absolute_setting("PS2_AT1_TEXT_FONT");
++        const auto proportional = os::env("PS2_AT1_TEXT_PROPORTIONAL");
++        if (proportional != "0" && proportional != "1")
++            throw std::runtime_error("PS2_AT1_TEXT_PROPORTIONAL must explicitly be 0 or 1");
++        font.proportional = proportional == "1";
++        const auto mode = mode_name == "present" ? Mode::present : Mode::observe_only;
++        if (!configure(package, elf, source / "RPK.BIN", mode, font, error)) return false;
++        std::fprintf(stderr, "[at1-text] configured V2 mode=%s proportional=%d font=%s; original EVD/VM remain unchanged\n",
++                     mode_name.c_str(), font.proportional, font.face.c_str());
++        return true;
++    } catch (const std::exception &e) {
++        error = e.what();
++        return false;
++    }
++}
++}
+diff --git a/runtime/src/at1_text_overlay.cpp b/runtime/src/at1_text_overlay.cpp
+new file mode 100644
+index 0000000..d02640b
+--- /dev/null
++++ b/runtime/src/at1_text_overlay.cpp
+@@ -0,0 +1,525 @@
++#include "at1_text_overlay.hpp"
++#include "ps2/memory.hpp"
++#include "ps2/system.hpp"
++#include "ps2/text_guest_heap.hpp"
++#include <algorithm>
++#include <cstring>
++#include <fstream>
++#include <limits>
++#include <stdexcept>
++#include <vector>
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#define NOMINMAX
++#include <windows.h>
++#endif
++
++namespace ps2::at1_text {
++namespace {
++using Bytes = std::vector<std::uint8_t>;
++using Hash = std::array<std::uint8_t, 32>;
++constexpr char kElf[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
++constexpr char kRpk[] = "d8de9ee3f846e7e5db2561a25f355742c118916fe08815731a21be607e3c7784";
++constexpr char kIndex[] = "d48a70e04ab8020748684f547d0bfe8f1b8307d4f6c4ca9690221479e41a353c";
++constexpr std::uint32_t kCache = 0xc2ee20, kDirty = 0xa76fb2;
++// Generated from Python strict CP932, roundtripped by the compiler and native test.
++constexpr std::uint16_t kRussian[] = {0x8440, 0x8441, 0x8442, 0x8443, 0x8444, 0x8445, 0x8447, 0x8448, 0x8449, 0x844a, 0x844b, 0x844c, 0x844d, 0x844e, 0x844f, 0x8450, 0x8451, 0x8452, 0x8453, 0x8454, 0x8455, 0x8456, 0x8457, 0x8458, 0x8459, 0x845a, 0x845b, 0x845c, 0x845d, 0x845e, 0x845f, 0x8460, 0x8470, 0x8471, 0x8472, 0x8473, 0x8474, 0x8475, 0x8477, 0x8478, 0x8479, 0x847a, 0x847b, 0x847c, 0x847d, 0x847e, 0x8480, 0x8481, 0x8482, 0x8483, 0x8484, 0x8485, 0x8486, 0x8487, 0x8488, 0x8489, 0x848a, 0x848b, 0x848c, 0x848d, 0x848e, 0x848f, 0x8490, 0x8491, 0x8446, 0x8476};
++int russian_index(char32_t c) {
++    if (c >= 0x410 && c <= 0x44f) return int(c - 0x410);
++    if (c == 0x401) return 64;
++    if (c == 0x451) return 65;
++    return -1;
++}
++char32_t scalar(int i) { return i < 64 ? char32_t(0x410 + i) : (i == 64 ? U'Ё' : U'ё'); }
++constexpr int kRussianCount=66,kAsciiCount=95,kGlyphCount=kRussianCount+kAsciiCount;
++// U+E000..E05E strict CP932 F040..F09F, skipping the invalid trail 7F.
++constexpr std::uint16_t ascii_pair(unsigned i){return std::uint16_t(0xf040+i+(i>=63));}
++int ascii_index(std::uint16_t pair){return pair>=0xf040&&pair<=0xf09f&&pair!=0xf07f?int(pair-0xf040-(pair>0xf07f)):-1;}
++int glyph_index(std::uint16_t pair){
++    auto ru=std::find(std::begin(kRussian),std::end(kRussian),pair);
++    if(ru!=std::end(kRussian))return int(ru-std::begin(kRussian));
++    auto i=ascii_index(pair);return i<0?-1:kRussianCount+i;
++}
++char32_t glyph_scalar(int i){return i<kRussianCount?scalar(i):char32_t(0x20+i-kRussianCount);}
++// Small streaming SHA-256: no platform provider/SDK dependency. Inputs remain private.
++struct Sha {
++    std::uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
++    std::uint8_t tail[64]{}; std::size_t used{}; std::uint64_t size{};
++    static std::uint32_t ro(std::uint32_t x, int n) { return (x >> n) | (x << (32 - n)); }
++    void block(const std::uint8_t *p) {
++        static constexpr std::uint32_t k[] = {
++            0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
++            0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
++            0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
++            0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
++            0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
++            0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
++            0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
++            0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
++        std::uint32_t w[64];
++        for (int i=0;i<16;++i) w[i]=(std::uint32_t(p[4*i])<<24)|(std::uint32_t(p[4*i+1])<<16)|(std::uint32_t(p[4*i+2])<<8)|p[4*i+3];
++        for (int i=16;i<64;++i) w[i]=w[i-16]+(ro(w[i-15],7)^ro(w[i-15],18)^(w[i-15]>>3))+w[i-7]+(ro(w[i-2],17)^ro(w[i-2],19)^(w[i-2]>>10));
++        auto a=h[0],b=h[1],c=h[2],d=h[3],e=h[4],f=h[5],g=h[6],v=h[7];
++        for(int i=0;i<64;++i) {
++            auto t=v+(ro(e,6)^ro(e,11)^ro(e,25))+((e&f)^(~e&g))+k[i]+w[i];
++            auto u=(ro(a,2)^ro(a,13)^ro(a,22))+((a&b)^(a&c)^(b&c));
++            v=g;g=f;f=e;e=d+t;d=c;c=b;b=a;a=t+u;
++        }
++        h[0]+=a;h[1]+=b;h[2]+=c;h[3]+=d;h[4]+=e;h[5]+=f;h[6]+=g;h[7]+=v;
++    }
++    void add(const std::uint8_t *p, std::size_t n) {
++        size+=n;
++        while(n) { auto take=std::min(n,64-used);std::memcpy(tail+used,p,take);used+=take;p+=take;n-=take;
++            if(used==64){block(tail);used=0;} }
++    }
++    Hash finish() {
++        const auto bits=size*8; const std::uint8_t one=0x80,zero=0; add(&one,1);
++        while(used!=56) add(&zero,1);
++        std::uint8_t b[8];for(int i=0;i<8;++i)b[7-i]=std::uint8_t(bits>>(i*8));add(b,8);
++        Hash out{};for(int i=0;i<32;++i)out[i]=std::uint8_t(h[i/4]>>(24-8*(i%4)));return out;
++    }
++};
++Hash hash(const std::uint8_t *p,std::size_t n){Sha s;s.add(p,n);return s.finish();}
++Hash unhex(const char *s) {
++    Hash h{};for(int i=0;i<32;++i){auto v=[](char c){return c<='9'?c-'0':c-'a'+10;};h[i]=std::uint8_t(v(s[2*i])*16+v(s[2*i+1]));}return h;
++}
++void require(bool yes,const char *s){if(!yes)throw std::runtime_error(s);}
++Hash file_hash(const std::filesystem::path &p) {
++    std::ifstream f(p,std::ios::binary);require(bool(f),"cannot open source input");Sha s;std::array<std::uint8_t,65536>b;
++    while(f){f.read(reinterpret_cast<char*>(b.data()),b.size());s.add(b.data(),std::size_t(f.gcount()));}
++    require(f.eof(),"source input read failed");return s.finish();
++}
++Bytes read_file(const std::filesystem::path &p,std::size_t bound) {
++    std::ifstream f(p,std::ios::binary|std::ios::ate);require(bool(f),"cannot open package/ELF");auto n=f.tellg();
++    require(n>=0 && std::uint64_t(n)<=bound,"package/ELF size bound");Bytes b{ };b.resize(std::size_t(n));f.seekg(0);
++    f.read(reinterpret_cast<char*>(b.data()),n);require(bool(f),"truncated package/ELF");return b;
++}
++std::uint32_t word(const Bytes &b,std::size_t p) {
++    require(p<=b.size() && b.size()-p>=4,"truncated source word");
++    return b[p]|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);
++}
++struct Reader {
++    const Bytes &b;std::size_t p{};
++    Bytes take(std::size_t n){require(p<=b.size() && n<=b.size()-p,"truncated package");Bytes v(b.begin()+p,b.begin()+p+n);p+=n;return v;}
++    std::uint32_t u32(){auto v=word(b,p);p+=4;return v;}
++    Hash sha(){auto v=take(32);Hash h;std::copy(v.begin(),v.end(),h.begin());return h;}
++};
++struct Record {std::uint32_t offset,length;std::array<std::uint32_t,5> h;};
++struct Choice {std::uint32_t group,option,offset;};
++struct Target {
++    std::uint32_t event{},ordinal{},offset{},source_length{},blob_offset{};
++    Bytes evd,replacement; std::vector<Record> records; std::array<std::uint32_t,2> vm{};
++    bool virtual_ascii{}; // additive V2 domain; no reinterpretation of original pairs
++    std::vector<Choice> choices; std::vector<std::uint32_t> choice_counts;
++    std::string id() const { return "Event/"+std::to_string(event)+".evd:dialogue/"+std::to_string(ordinal); }
++};
++struct Config {
++    Mode mode{}; Bytes font,blob; std::vector<Target> targets;
++    std::array<Tile,kGlyphCount> tiles{}; std::array<NativeGlyphMetrics,kGlyphCount> metrics{}; NativeGlyphMetrics blank{};
++    std::uint32_t guest_blob{}; bool heap_declined{},proportional{},virtual_ascii{};
++};
++Config config; Counters stats; bool attempted{}, cold_only{};
++struct Pending {bool used{};std::uint32_t event{},desc{},raw{},sp{};std::uint64_t generation{};};
++struct Active {bool used{};std::uint32_t event{},desc{},raw{},records{};std::uint64_t generation{};};
++std::array<Pending,16> pending{}; std::array<Active,16> active{}; std::uint64_t generation{};
++struct Selection {bool used{};std::size_t target{};Active source{};std::uint32_t sp{};};
++Selection selected;
++constexpr std::uint32_t kLayoutCapacity=4096,kLayoutStride=4112;
++struct Slot {
++    std::uint64_t generation{};std::uint32_t pointer{};bool metric{};
++    std::uint16_t d{},h{},v{};Bytes layout;
++    std::vector<std::uint32_t> offsets,advances;
++};
++std::array<Slot,5> slots{};
++bool span(std::uint32_t a,std::size_t n){return a>=0x100000 && a<kRamSize && n<=kRamSize-a;}
++bool overlap(std::uint32_t a,std::size_t n,std::uint32_t b,std::size_t m){return std::uint64_t(a)<std::uint64_t(b)+m && std::uint64_t(b)<std::uint64_t(a)+n;}
++bool equal_guest(std::uint32_t p,const Bytes &b){if(!span(p,b.size()))return false;for(std::size_t i=0;i<b.size();++i)if(ld8(p+std::uint32_t(i))!=b[i])return false;return true;}
++constexpr std::uint16_t kKinsoku[] = {0x8141,0x8142,0x8166,0x8168,0x816a,0x816c,0x816e,0x8170,0x8172,0x8174,0x8176,0x8178,0x817a,0x8148,0x8149};
++constexpr const char *kControls[] = {"CR","CLBK","CLRE","CLGR","CLBL","CLNR","CLR1","CLG1","CLP1"};
++std::size_t control(const Bytes &b,std::size_t p) {
++    for(auto s:kControls){auto n=std::strlen(s);if(p<=b.size() && n<=b.size()-p && !std::memcmp(b.data()+p,s,n))return n;}
++    throw std::runtime_error("unsupported geometry/control before measurement");
++}
++unsigned preflight(const Bytes &b,unsigned columns) {
++    require(columns>0 && columns<=255,"native columns bound");
++    require(!b.empty() && b.back()==0 && std::find(b.begin(),b.end()-1,0)==b.end()-1,"target NUL contract");
++    unsigned glyphs=0,line=0,col=0;
++    for(std::size_t i=0;i+1<b.size();){
++        if(b[i]>=128){
++            require(i+2<b.size() && ((b[i]>=0x81&&b[i]<=0x9f)||(b[i]>=0xe0&&b[i]<=0xfc)) && b[i+1]>=0x40&&b[i+1]<=0xfc&&b[i+1]!=0x7f,"ordinary native pair");
++            ++glyphs; ++col; i+=2;
++            unsigned next=i+1<b.size()?unsigned(b[i])*256+b[i+1]:0;
++            if(col>=columns && next!=0x4352 && std::find(std::begin(kKinsoku),std::end(kKinsoku),next)==std::end(kKinsoku)){++line;col=0;}
++        }else{auto n=control(b,i);if(n==2){++line;col=0;}i+=n;}
++        require(glyphs<=255,"native uint8 glyph capacity 255 exceeded");
++        require(line<20,"native line capacity 20 exceeded (index 20)");
++    }
++    return line;
++}
++std::vector<Bytes> tokens(const Bytes &b,bool target) {
++    std::vector<Bytes> out;
++    for(std::size_t i=0;i+1<b.size();){
++        if(b[i]>=128){require(i+2<b.size(),"source pair bound");i+=2;continue;}
++        if(!target){auto at=i;while(i+1<b.size() && b[i]<128)++i;
++            Bytes run(b.begin()+at,b.begin()+i); // validate every original opaque byte
++            for(std::size_t j=0;j<run.size();) {auto n=control(run,j);out.emplace_back(run.begin()+j,run.begin()+j+n);j+=n;}
++        }else{auto n=control(b,i);out.emplace_back(b.begin()+i,b.begin()+i+n);i+=n;}
++    }
++    return out;
++}
++void validate_target(Target &c,const Bytes &font) {
++    for(std::size_t k=0;k+1<font.size();k+=2)
++        require(ascii_index(std::uint16_t(font[k]*256+font[k+1]))<0,"virtual ASCII collision with bound main FontList");
++    c.virtual_ascii=false;
++    Bytes original(c.evd.begin()+c.offset,c.evd.begin()+c.offset+c.source_length);
++    preflight(c.replacement,13);
++    auto src=tokens(original,false),dst=tokens(c.replacement,true);std::size_t j=0;
++    for(auto &v:dst){if(j<src.size() && v==src[j])++j;else require(v==Bytes{'C','R'},"protected source controls changed");}
++    require(j==src.size(),"protected source controls missing");
++    for(std::size_t i=0;i+1<c.replacement.size();){
++        if(c.replacement[i]<128){i+=control(c.replacement,i);continue;}
++        std::uint16_t pair=std::uint16_t(c.replacement[i]*256+c.replacement[i+1]);
++        bool owned=glyph_index(pair)>=0,found=false;
++        c.virtual_ascii=c.virtual_ascii||ascii_index(pair)>=0;
++        for(std::size_t k=0;k+1<font.size();k+=2)if(font[k]==c.replacement[i]&&font[k+1]==c.replacement[i+1])found=true;
++        require(owned||found,"unsupported target glyph");i+=2;
++    }
++}
++bool guest_binding(const Cpu &c) {
++    if(c.r[28].w[0]!=0xa7ea70 || ld32(0x195d74)!=0x27bdfed0 || ld32(0x196014)!=0x24020001 || ld32(0x13f444)!=0x27bdffe0 || ld32(0x13f2e8)!=0xae300040 || ld32(0x131440)!=0x27bdffe0 || ld32(0x58de80)!=0x644ef0 || ld32(0x58dea8)!=0x6460c0)return false;
++    // Native 130adc uses this live table: don't assume an ELF snapshot if RAM drifted.
++    for(unsigned i=0;i<15;++i){auto p=ld32(0x58ddb0+4*i);if(!span(p,2)||ld8(p)!=(kKinsoku[i]>>8)||ld8(p+1)!=(kKinsoku[i]&255))return false;}
++    return ld32(0x58ddb0+60)==0;
++}
++bool descriptor(const Active &p,const Target &c) {
++    if(!span(p.desc,0x332)||!equal_guest(p.raw,c.evd)||!span(p.records,c.records.size()*24)||ld32(p.desc)!=c.records.size()||ld32(p.desc+4)!=p.records)return false;
++    if(overlap(p.raw,c.evd.size(),p.desc,0x332)||overlap(p.raw,c.evd.size(),p.records,c.records.size()*24)||overlap(p.desc,0x332,p.records,c.records.size()*24))return false;
++    for(std::size_t i=0;i<c.records.size();++i){auto &r=c.records[i];auto a=p.records+std::uint32_t(i)*24;
++        if(ld16(a)!=std::uint16_t(r.h[0])||ld32(a+4)!=r.h[1]||ld32(a+8)!=r.h[2]||ld32(a+12)!=r.h[3]||ld16(a+16)!=std::uint16_t(r.h[4])||ld8(a+18)!=std::uint8_t(r.h[4]>>16)||ld32(a+20)!=p.raw+r.offset)return false;
++    }
++    for(int i=0;i<2;++i)if(ld32(p.desc+8+i*4)!=p.raw+c.vm[i])return false;
++    if(ld16(p.desc+0x330)!=c.choice_counts.size())return false;
++    for(auto &v:c.choices)if(ld32(p.desc+16+v.group*40+v.option*4)!=p.raw+v.offset)return false;
++    for(std::size_t g=0;g<c.choice_counts.size();++g)if(ld32(p.desc+16+std::uint32_t(g)*40+c.choice_counts[g]*4)!=0)return false;
++    return true;
++}
++Slot plan_layout(const Target &target,std::uint32_t text) {
++    Slot s;s.metric=true;s.d=ld16(text+22);s.h=ld16(text+24);s.v=ld16(text+28);
++    require(s.d&&s.h&&ld16(text+26)==0&&(ld32(text+4)&15)==0&&ld16(text+174)==100&&ld16(text+176)==100,"proportional requires positive D/H, left alignment, zero gap and 100% scale");
++    const auto width=std::uint64_t(ld8(text+30))*s.d;
++    require(width&&width<=65535,"proportional native width bound");
++    struct Token {Bytes bytes;std::uint32_t advance{},ink{};bool glyph{},space{};};
++    std::vector<Token> word;unsigned lines=0,columns=0,total=0;std::uint64_t x=0;
++    auto newline=[&]{require(++lines<20,"proportional native 20-line capacity");s.layout.insert(s.layout.end(),{'C','R'});x=0;columns=0;};
++    auto flush=[&]{
++        std::uint64_t pen=0,right=0;unsigned count=0;
++        for(auto &t:word)if(t.glyph){right=std::max(right,pen+t.ink);pen+=t.advance;++count;}
++        require(std::max(pen,right)<=width&&count<=254,"unbreakable word exceeds native pixel width/254-pair line");
++        if(columns&&(std::max(x+pen,x+right)>width||columns+count>254))newline();
++        for(auto &t:word){if(t.glyph){s.offsets.push_back(std::uint32_t(s.layout.size()));s.advances.push_back(t.advance);++total;++columns;x+=t.advance;}
++            s.layout.insert(s.layout.end(),t.bytes.begin(),t.bytes.end());}
++        word.clear();require(total<=255,"proportional native 255-glyph capacity");
++    };
++    const auto &b=target.replacement;
++    for(std::size_t i=0;i+1<b.size();){
++        if(b[i]<128){auto n=control(b,i);if(n==2){flush();newline();}else word.push_back({Bytes(b.begin()+i,b.begin()+i+n),0,0,false,false});i+=n;continue;}
++        auto pair=unsigned(b[i])*256+b[i+1];NativeGlyphMetrics metric{24,24};
++        auto owned=glyph_index(std::uint16_t(pair));
++        if(owned>=0)metric=config.metrics[owned];
++        else if(pair==0x8140&&!target.virtual_ascii)metric=config.blank; // old V2 space compatibility only
++        require(metric.advance>0&&metric.advance<=24&&metric.ink_right>=0&&metric.ink_right<=24,"proportional glyph metric bound");
++        auto advance=std::uint32_t(std::uint64_t(metric.advance)*s.d/24);
++        auto ink=std::uint32_t((std::uint64_t(metric.ink_right)*s.d+23)/24);
++        require(advance>0,"proportional quantized advance is zero");
++        const bool space=pair==ascii_pair(0)||pair==0x8140;
++        word.push_back({Bytes{b[i],b[i+1]},advance,ink,true,space});i+=2;
++        if(space)flush();
++    }
++    flush();require(std::uint64_t(lines+1)*(unsigned(s.h)+s.v)<=65535,"native proportional halfword height overflow");
++    s.layout.push_back(0);require(s.layout.size()<=kLayoutCapacity,"derived layout exceeds 4096 bytes including inserted CR");
++    preflight(s.layout,255);return s;
++}
++bool metric_advance(Cpu &c,std::uint32_t pc) {
++    auto text=pc==0x1321d4?c.r[17].w[0]:c.r[16].w[0];
++    if(text<0xc3fbd8||text>=0xc40538||(text-0xc3fbd8)%480)return false;
++    auto index=(text-0xc3fbd8)/480;if(index>=slots.size()||!slots[index].metric)return false;
++    auto &s=slots[index];auto context=pc==0x1321d4?c.r[16].w[0]:c.r[29].w[0];
++    require(span(context,64)&&ld32(text)==s.pointer&&ld16(text-64)!=0xffff&&ld16(text+22)==s.d&&ld16(text+24)==s.h&&ld16(text+28)==s.v&&
++            !ld16(text+26)&&!(ld32(text+4)&15)&&ld8(text+30)==255&&ld16(text+174)==100&&ld16(text+176)==100&&ld16(context+60)==100&&c.r[15].w[0]==s.d,
++            "published proportional slot geometry/consumer drift; terminate session");
++    auto pointer=ld32(context+36);
++    require(pointer>=s.pointer,"proportional current pointer underflow");auto offset=pointer-s.pointer;
++    auto at=std::lower_bound(s.offsets.begin(),s.offsets.end(),offset);
++    require(at!=s.offsets.end()&&*at==offset&&equal_guest(s.pointer,s.layout),"proportional slot generation/token/blob drift; terminate session");
++    c.r[15].sd[0]=s.advances[at-s.offsets.begin()];return false;
++}
++void parse_source(Target &c) {
++    auto n=word(c.evd,0);require(n<=c.evd.size()/28,"dialogue count bound");std::size_t p=4;
++    auto text=[&](std::size_t length_at,std::size_t at){auto len=word(c.evd,length_at);auto end=at+(std::uint64_t(len)/4+1)*4;
++        require(len>0 && end<=c.evd.size(),"text span bound");
++        require(c.evd[at+len-1]==0 && std::find(c.evd.begin()+at,c.evd.begin()+at+len-1,0)==c.evd.begin()+at+len-1,"text NUL contract");return std::pair{len,std::size_t(end)};};
++    for(std::uint32_t i=0;i<n;++i){Record r{};for(int j=0;j<5;++j)r.h[j]=word(c.evd,p+j*4);
++        auto [len,end]=text(p+20,p+24);r.offset=std::uint32_t(p+24);r.length=len;c.records.push_back(r);p=end;}
++    for(int i=0;i<2;++i){auto words=word(c.evd,p);p+=4;c.vm[i]=std::uint32_t(p);require(words<=(c.evd.size()-p)/4,"VM span bound");p+=std::size_t(words)*4;}
++    auto groups=word(c.evd,p);p+=4;require(groups<=20,"descriptor choice group bound");
++    for(std::uint32_t g=0;g<groups;++g){auto count=word(c.evd,p);p+=4;require(count<10,"choice pointer/null capacity bound");c.choice_counts.push_back(count);
++        for(std::uint32_t i=0;i<count;++i){auto [len,end]=text(p,p+4);(void)len;c.choices.push_back({g,i,std::uint32_t(p+4)});p=end;}}
++    require(p==c.evd.size(),"EVD trailing bytes");
++    require(c.ordinal<c.records.size(),"target ordinal bound");auto &r=c.records[c.ordinal];
++    require(r.offset==c.offset && r.length==c.source_length,"target span identity drift");
++}
++} // namespace
++
++std::uint16_t russian_cp932(char32_t c){int i=russian_index(c);return i<0?0:kRussian[i];}
++std::uint16_t translated_ascii_cp932(char32_t c){return c>=0x20&&c<=0x7e?ascii_pair(unsigned(c-0x20)):0;}
++
++static bool rasterize_glyph(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics,int pen_inset) {
++    out.fill(0);error.clear();if(russian_index(c)<0 && !(c>=0x20&&c<=0x7e)){error="not a Russian/printable ASCII glyph";return false;}
++#ifdef _WIN32
++    if(font.weight<100||font.weight>900||font.em<1||font.em>24||font.baseline<0||font.baseline>24||font.face.empty()||font.face.find('\0')!=std::string::npos||(font.registration!=FontRegistration::memory_private&&font.registration!=FontRegistration::file_private)) {error="invalid exact font metrics";return false;}
++    auto wide=[](const std::string &s){int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),nullptr,0);std::wstring out(n,L'\0');if(n)MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),out.data(),n);return out;};
++    auto face_name=wide(font.face); if(face_name.empty()||face_name.size()>=LF_FACESIZE){error="font UTF8/face bound";return false;}
++    struct PrivateFont {
++        std::wstring file; Bytes bytes; HANDLE memory{};
++        ~PrivateFont(){if(memory)RemoveFontMemResourceEx(memory);if(!file.empty())RemoveFontResourceExW(file.c_str(),FR_PRIVATE,nullptr);}
++    } registration;
++    if(!font.file.empty()) {
++        if(!std::filesystem::is_regular_file(font.file)||font.file.extension()!=L".ttf"){error="private bundled TTF required";return false;}
++        if(font.registration==FontRegistration::file_private) {
++            registration.file=font.file.wstring();
++            if(AddFontResourceExW(registration.file.c_str(),FR_PRIVATE,nullptr)<=0){registration.file.clear();error="AddFontResourceExW FR_PRIVATE failed (UNC paths may be unsupported)";return false;}
++        }else{
++            // Memory fonts are inherently process-private and work on WSL UNC.
++            // Retain the bundled bytes/handle until every selected HFONT is gone.
++            registration.bytes=read_file(font.file,16u<<20);DWORD count=0;
++            registration.memory=AddFontMemResourceEx(registration.bytes.data(),DWORD(registration.bytes.size()),nullptr,&count);
++            if(!registration.memory||!count){error="AddFontMemResourceEx private registration failed";return false;}
++        }
++    }
++    struct Gdi {
++        HDC dc=CreateCompatibleDC(nullptr);HFONT font{};HGDIOBJ old{};
++        ~Gdi(){if(dc && old && old!=HGDI_ERROR)SelectObject(dc,old);if(font)DeleteObject(font);if(dc)DeleteDC(dc);}
++    } g;
++    if(!g.dc){error="CreateCompatibleDC failed";return false;}
++    g.font=CreateFontW(-font.em,0,0,0,font.weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_TT_ONLY_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,face_name.c_str());
++    if(!g.font){error="CreateFontW exact face failed";return false;}
++    g.old=SelectObject(g.dc,g.font);if(!g.old || g.old==HGDI_ERROR){error="SelectObject failed";return false;}
++    wchar_t face[64]{};if(!GetTextFaceW(g.dc,64,face)||lstrcmpW(face,face_name.c_str())!=0){error="exact font face substitution refused";return false;}
++    wchar_t ch=wchar_t(c);WORD glyph=0xffff;
++    if(GetGlyphIndicesW(g.dc,&ch,1,&glyph,GGI_MARK_NONEXISTING_GLYPHS)==GDI_ERROR || glyph==0xffff || glyph==0){error="missing actual private font glyph";return false;}
++    MAT2 matrix{{0,1},{0,0},{0,0},{0,1}};GLYPHMETRICS gm{};TEXTMETRICW tm{};
++    if(!GetTextMetricsW(g.dc,&tm)){error="GetTextMetricsW failed";return false;}
++    if(!font.file.empty()) {
++        auto supplied=read_file(font.file,16u<<20);auto n=GetFontData(g.dc,0,0,nullptr,0);
++        // Reject GDI synthetic weight: bind OS/2.usWeightClass in this static TTF.
++        auto be16=[&](std::size_t p)->unsigned {require(p<=supplied.size()&&supplied.size()-p>=2,"TTF field bound");return unsigned(supplied[p])*256+supplied[p+1];};
++        auto be32=[&](std::size_t p)->std::uint32_t {return (std::uint32_t(be16(p))<<16)|be16(p+2);};
++        bool actual_weight=false;auto tables=be16(4);
++        for(unsigned i=0;i<tables;++i){std::size_t p=12+std::size_t(i)*16;
++            if(be32(p)==0x4f532f32){auto at=be32(p+8),size=be32(p+12);require(at<=supplied.size()&&size<=supplied.size()-at&&size>=6,"OS/2 table bound");actual_weight=int(be16(at+4))==font.weight;}}
++        if(!actual_weight){error="exact intrinsic TTF weight mismatch (synthetic weight refused)";return false;}
++        if(n==GDI_ERROR||n!=supplied.size()){error="selected font is not the bundled TTF";return false;}
++        Bytes actual(n);if(GetFontData(g.dc,0,0,actual.data(),n)!=n||actual!=supplied){error="selected private font data drift/substitution";return false;}
++    }
++    if(tm.tmWeight!=font.weight || tm.tmHeight-tm.tmInternalLeading!=font.em){error="exact font weight/em mismatch";return false;}
++    if(c==U' ') {
++        if(GetGlyphOutlineW(g.dc,glyph,GGO_METRICS|GGO_GLYPH_INDEX,&gm,0,nullptr,&matrix)==GDI_ERROR||gm.gmCellIncX<=0||gm.gmCellIncX>24){error="blank advance bound";return false;}
++        if(metrics)*metrics={int(gm.gmCellIncX),0};return true;
++    }
++    const UINT flags=GGO_GRAY8_BITMAP|GGO_GLYPH_INDEX;
++    auto bytes=GetGlyphOutlineW(g.dc,glyph,flags,&gm,0,nullptr,&matrix);
++    if(bytes==GDI_ERROR || bytes==0 || bytes>65536){error="unavailable glyph outline";return false;}
++    const int x=font.proportional?int(gm.gmptGlyphOrigin.x)+pen_inset:(24-int(gm.gmBlackBoxX))/2,y=font.baseline-gm.gmptGlyphOrigin.y;
++    if(gm.gmCellIncX<=0||gm.gmCellIncX>24){error="glyph advance bound";return false;}
++    if(metrics)*metrics={int(gm.gmCellIncX),int(gm.gmptGlyphOrigin.x)+int(gm.gmBlackBoxX)+(font.proportional?pen_inset:0)};
++    if(x<0 || y<0 || x+gm.gmBlackBoxX>24 || y+gm.gmBlackBoxY>24){error="glyph would crop outside 24x24: "+std::to_string(x)+","+std::to_string(y)+" + "+std::to_string(gm.gmBlackBoxX)+","+std::to_string(gm.gmBlackBoxY);return false;}
++    Bytes bitmap(bytes);if(GetGlyphOutlineW(g.dc,glyph,flags,&gm,bytes,bitmap.data(),&matrix)==GDI_ERROR){error="glyph outline read failed";return false;}
++    auto stride=(gm.gmBlackBoxX+3)&~3u;
++    if(std::uint64_t(stride)*gm.gmBlackBoxY>bytes){error="glyph bitmap stride bound";return false;}
++    for(unsigned row=0;row<gm.gmBlackBoxY;++row)for(unsigned col=0;col<gm.gmBlackBoxX;++col){auto v=bitmap[row*stride+col];if(v>64){error="GDI gray level bound";out.fill(0);return false;}
++        unsigned px=unsigned(x)+col,py=unsigned(y)+row,n=(unsigned(v)*15+32)/64;out[py*12+px/2]|=std::uint8_t(n<<((px%2)*4));}
++    if(std::all_of(out.begin(),out.end(),[](auto b){return b==0;})){error="empty actual glyph";return false;}return true;
++#else
++    (void)font;(void)metrics;(void)pen_inset;error="actual Windows GDI required";return false;
++#endif
++}
++
++bool rasterize_translated_glyph(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics){
++    // One shared guard pixel for ALL owned glyphs in the virtual domain. Mplus
++    // 'j' has bearing -1. Preserve its ink/advance without clipping or per-glyph
++    // recentering: the complete translated run is uniformly inset by one texel.
++    return rasterize_glyph(c,font,out,error,metrics,1);
++}
++bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::string &error,NativeGlyphMetrics *metrics){
++    if(russian_index(c)<0&&!(c==U' '&&metrics)){out.fill(0);error="not one of the 66 Russian letters";return false;}
++    return rasterize_glyph(c,font,out,error,metrics,0);
++}
++bool rasterize_russian(char32_t c,Tile &out,std::string &error){return rasterize_russian(c,NativeFontConfig{{},"Arial",400,22,20},out,error);}
++
++bool configure(const std::filesystem::path &package,const std::filesystem::path &elf,const std::filesystem::path &rpk,Mode mode,const NativeFontConfig &font,std::string &error) {
++    error.clear();if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}attempted=true;
++    try {
++        require(mode==Mode::observe_only||mode==Mode::present,"unknown presentation mode");
++        auto bytes=read_file(package,64u<<20);require(bytes.size()>=140,"package too short");
++        require(hash(bytes.data(),bytes.size()-32)==[&]{Hash h;std::copy(bytes.end()-32,bytes.end(),h.begin());return h;}(),"package checksum drift");
++        Reader r{bytes};auto magic=r.take(8);
++        require(std::memcmp(magic.data(),"AT1RU01\0",8)!=0,"V1 raw-mutation packages retired; recompile typed overlay as V2");
++        require(std::memcmp(magic.data(),"AT1RU02\0",8)==0,"package format");
++        require(r.sha()==unhex(kElf)&&r.sha()==unhex(kRpk)&&r.sha()==unhex(kIndex),"package retail binding drift");
++        auto elf_bytes=read_file(elf,16u<<20);require(hash(elf_bytes.data(),elf_bytes.size())==unhex(kElf),"actual ELF hash drift");
++        require(file_hash(rpk)==unhex(kRpk),"actual RPK hash drift");
++        Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();require(count<=4096,"target count bound");
++        next.font=Bytes(elf_bytes.begin()+0x545ef0,elf_bytes.begin()+0x545ef0+4558);
++        for(unsigned ti=0;ti<count;++ti){
++            Target t;t.event=r.u32();t.ordinal=r.u32();t.offset=r.u32();t.source_length=r.u32();auto len=r.u32(),evdlen=r.u32();auto evdhash=r.sha(),sourcehash=r.sha();
++            try {
++                require(t.event<=0x7fffffff&&evdlen<=(1u<<20)&&len>0&&len<=4096,"package field bound");
++                t.evd=r.take(evdlen);t.replacement=r.take(len);parse_source(t);
++                require(hash(t.evd.data(),t.evd.size())==evdhash&&hash(t.evd.data()+t.offset,t.source_length)==sourcehash,"source identity hash drift");
++                for(auto &old:next.targets)if(t.event==old.event){require(t.ordinal!=old.ordinal,"duplicate target identity");require(t.evd==old.evd,"same resource source drift");}
++                std::string name="Event/"+std::to_string(t.event)+".evd";bool found=false;
++                for(unsigned i=0;i<2805;++i){std::size_t at=0x2e7d88+i*12;auto ptr=word(elf_bytes,at);require(ptr>=0x100000&&ptr-0xff000<elf_bytes.size(),"ELF index pointer bound");
++                    std::size_t off=ptr-0xff000;if(off+name.size()+1>elf_bytes.size()||std::memcmp(elf_bytes.data()+off,name.c_str(),name.size()+1))continue;
++                    require(!found,"duplicate source event index");found=true;require(word(elf_bytes,at+8)==t.evd.size(),"RPK event size drift");
++                    std::ifstream f(rpk,std::ios::binary);f.seekg(std::uint64_t(word(elf_bytes,at+4))*2048);Bytes actual(t.evd.size());f.read(reinterpret_cast<char*>(actual.data()),actual.size());
++                    require(bool(f)&&actual==t.evd,"actual RPK EVD source drift");
++                }
++                require(found,"event number absent from ELF index");validate_target(t,next.font);
++                require(next.blob.size()+len+32<=(4u<<20),"session text blob bound");
++                t.blob_offset=std::uint32_t(next.blob.size());next.blob.insert(next.blob.end(),t.replacement.begin(),t.replacement.end());
++                next.blob.resize((next.blob.size()+16+15)&~std::size_t(15),0); // NUL + >=16 readable zero padding per string
++                next.targets.push_back(std::move(t));
++            }catch(const std::exception &e){throw std::runtime_error(t.id()+": "+e.what());}
++        }
++        require(r.p+32==bytes.size(),"package EOF/trailing bytes");
++        next.virtual_ascii=std::any_of(next.targets.begin(),next.targets.end(),[](const auto &t){return t.virtual_ascii;});
++        if(count&&mode==Mode::present){
++            require(!font.file.empty(),"production V2 requires an explicit private bundled TTF, not implicit Arial");
++            const bool ascii=next.virtual_ascii;
++            for(int i=0;i<(ascii?kGlyphCount:kRussianCount);++i){std::string why;
++                if(!(ascii?rasterize_translated_glyph(glyph_scalar(i),font,next.tiles[i],why,&next.metrics[i]):
++                            rasterize_russian(glyph_scalar(i),font,next.tiles[i],why,&next.metrics[i])))
++                    throw std::runtime_error("glyph scalar "+std::to_string(unsigned(glyph_scalar(i)))+" (decimal): "+why);
++                // Latin/Cyrillic lookalikes may be identical; Russian identity guard stays.
++                if(i<kRussianCount)for(int j=0;j<i;++j)require(next.tiles[i]!=next.tiles[j],"duplicate Russian glyph tile refused");}
++        }
++        if(count&&mode==Mode::present&&font.proportional){Tile ignored;std::string why;
++            require(rasterize_russian(U' ',font,ignored,why,&next.blank),why.c_str());
++            require(next.blob.size()+5*kLayoutStride<=(4u<<20),"canonical plus five derived buffers exceed heap blob bound");}
++        config=std::move(next);cold_only=count!=0;return true;
++    }catch(const std::exception &e){error=e.what();return false;}
++}
++bool configure(const std::filesystem::path &p,const std::filesystem::path &e,const std::filesystem::path &r,Mode m,std::string &why){return configure(p,e,r,m,NativeFontConfig{},why);}
++bool state_requires_cold_boot(){return cold_only;}
++bool supports_elf(std::span<const std::uint8_t> elf){return !elf.empty()&&hash(elf.data(),elf.size())==unhex(kElf);}
++void report(){
++    std::fprintf(stderr,"[at1-text] parser_entries=%llu source_matches=%llu substitutions=%llu dialogues=%llu glyphs=%llu refusals=%llu heap=0x%08x proportional=%d\n",
++        static_cast<unsigned long long>(stats.parser_entries),static_cast<unsigned long long>(stats.source_matches),
++        static_cast<unsigned long long>(stats.substitutions),static_cast<unsigned long long>(stats.dialogues),
++        static_cast<unsigned long long>(stats.glyphs),static_cast<unsigned long long>(stats.refusals),config.guest_blob,config.proportional);
++    for(unsigned i=0;i<slots.size();++i){const auto &s=slots[i];if(!s.pointer)continue;const auto t=0xc3fb98+i*480+64;
++        const bool current=ld32(t)==s.pointer;
++        std::fprintf(stderr,"[at1-text] slot=%u generation=%llu T=0x%08x S=0x%08x current=%d metric=%d lines=%u width_fixed=%u height_fixed=%u layout_bytes=%zu\n",
++            i,static_cast<unsigned long long>(s.generation),t,s.pointer,current,s.metric,
++            current?ld16(t+48):0,current?ld16(t+170):0,current?ld16(t+172):0,s.layout.size());}
++}
++
++bool observe(Cpu &c,std::uint32_t pc) {
++    if(config.targets.empty())return false;
++    if(pc==0x1321d4||pc==0x132cd8)return metric_advance(c,pc);
++    if(pc==0x195d74){
++        ++stats.parser_entries;auto desc=c.r[5].w[0],raw=c.r[6].w[0];selected={};
++        auto it=std::find_if(config.targets.begin(),config.targets.end(),[&](auto &t){return t.event==c.r[4].w[0];});
++        // A parser entry is a new generation even if ALL bytes/addresses match.
++        // Unknown resource size: conservatively expire all source associations
++        // (published slot pointers remain owned/immutable). Known resources use
++        // FULL spans, including cross-aliases; start-address equality is not enough.
++        const bool unknown=it==config.targets.end();
++        const auto raw_size=unknown?std::size_t(0):it->evd.size();
++        auto incoming=[&](std::uint32_t p,std::size_t n){return unknown||overlap(desc,0x332,p,n)||overlap(raw,raw_size,p,n);};
++        for(auto &a:active)if(a.used){auto &t=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &v){return v.event==a.event;});
++            if(incoming(a.desc,0x332)||incoming(a.raw,t.evd.size())||incoming(a.records,t.records.size()*24))a={};}
++        for(auto &p:pending)if(p.used){auto &t=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &v){return v.event==p.event;});
++            if(incoming(p.desc,0x332)||incoming(p.raw,t.evd.size()))p={};}
++        if(unknown)return false;
++        if(!guest_binding(c)||!span(desc,0x332)||!span(raw,it->evd.size())||c.r[29].w[0]<304){++stats.refusals;return false;}
++        for(auto &p:pending)if(!p.used){p={true,it->event,desc,raw,c.r[29].w[0],++generation};return false;}
++        ++stats.refusals;return false;
++    }
++    if(pc==0x196014){
++        for(auto &p:pending)if(p.used&&p.desc==c.r[18].w[0]&&p.raw==c.r[16].w[0]&&std::uint64_t(c.r[29].w[0])+304==p.sp){
++            auto witness=p;p={};auto &t=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &v){return v.event==witness.event;});
++            Active a{true,witness.event,witness.desc,witness.raw,span(witness.desc,8)?ld32(witness.desc+4):0,witness.generation};
++            for(auto &old:active)if(old.used){auto &bound=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &v){return v.event==old.event;});
++                if(overlap(a.records,t.records.size()*24,old.desc,0x332)||overlap(a.records,t.records.size()*24,old.raw,bound.evd.size())||overlap(a.records,t.records.size()*24,old.records,bound.records.size()*24))old={};}
++            if(!guest_binding(c)||!equal_guest(0x644ef0,config.font)||!descriptor(a,t)){++stats.refusals;return false;}
++            for(auto &v:active)if(!v.used){v=a;++stats.source_matches;return false;}
++            ++stats.refusals;return false;
++        }
++        return false;
++    }
++    if(pc==0x13f444){
++        selected={};
++        for(auto &a:active)if(a.used)for(std::size_t i=0;i<config.targets.size();++i){auto &t=config.targets[i];
++            if(a.event==t.event&&c.r[4].w[0]==a.records+t.ordinal*24){
++                if(guest_binding(c)&&descriptor(a,t)){selected={true,i,a,c.r[29].w[0]};++stats.dialogues;}
++                else{a={};++stats.refusals;}return false;
++            }
++        }
++        return false;
++    }
++    if(pc==0x13f2e8){
++        auto slot=c.r[17].w[0];
++        if(slot>=0xc3fb98&&slot<0xc404f8&&(slot-0xc3fb98)%480==0)slots[(slot-0xc3fb98)/480]={};
++        auto selection=selected;selected={};if(!selection.used||config.mode!=Mode::present)return false;
++        auto &t=config.targets[selection.target];
++        bool live=std::any_of(active.begin(),active.end(),[&](auto &v){return v.used&&v.desc==selection.source.desc&&v.generation==selection.source.generation;});
++        // 13f444 frame32 + setup frame112 (verified generated prologues).
++        if(!live||!guest_binding(c)||!descriptor(selection.source,t)||c.r[30].w[0]!=selection.source.raw+t.offset||
++           slot<0xc3fb98||slot>=0xc404f8||(slot-0xc3fb98)%480||c.r[16].w[0]!=slot+244||
++           !span(c.r[29].w[0],112)||std::uint64_t(c.r[29].w[0])+144!=selection.sp||
++           !equal_guest(slot+244,Bytes(t.evd.begin()+t.offset,t.evd.begin()+t.offset+t.source_length))){++stats.refusals;return false;}
++        Slot planned;
++        try{if(config.proportional)planned=plan_layout(t,slot+64);else preflight(t.replacement,ld8(slot+0x5e));}catch(const std::exception &e){++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s\n",t.id().c_str(),e.what());return false;}
++        if(config.heap_declined)return false;
++        if(!config.guest_blob){
++            std::vector<kernel::TextProtectedSpan> protected_spans;
++            for(auto &v:active)if(v.used){auto &bound=*std::find_if(config.targets.begin(),config.targets.end(),[&](auto &x){return x.event==v.event;});
++                protected_spans.push_back({v.desc,0x332});protected_spans.push_back({v.raw,std::uint32_t(bound.evd.size())});protected_spans.push_back({v.records,std::uint32_t(bound.records.size()*24)});}
++            std::string error;std::uint32_t base=0;
++            if(!kernel::allocate_text_blob(c,0x13f2e8,std::uint32_t(config.blob.size()+(config.proportional?5*kLayoutStride:0)),protected_spans,base,error)){
++                config.heap_declined=true;++stats.refusals;std::fprintf(stderr,"[at1-text] %s: %s; presentation disabled this process\n",t.id().c_str(),error.c_str());return false;}
++            require(span(base,config.blob.size())&&(base&15)==0,"checked heap returned invalid blob");
++            for(std::size_t i=0;i<config.blob.size();++i)st8(base+std::uint32_t(i),config.blob[i]);
++            config.guest_blob=base;
++        }
++        require(equal_guest(config.guest_blob,config.blob),"immutable text blob drift; cold process restart required");
++        auto index=(slot-0xc3fb98)/480;auto pointer=config.guest_blob+t.blob_offset;
++        if(config.proportional){
++            pointer=config.guest_blob+std::uint32_t(config.blob.size())+index*kLayoutStride;
++            require(span(pointer,kLayoutStride),"derived slot slice bound");
++            for(unsigned i=0;i<kLayoutStride;++i)st8(pointer+i,i<planned.layout.size()?planned.layout[i]:0);
++            planned.generation=selection.source.generation;planned.pointer=pointer;slots[index]=std::move(planned);
++            st8(slot+0x5e,255); // admitted <=254 pairs per hard-break run; no native autowrap
++        }else{slots[index].generation=selection.source.generation;slots[index].pointer=pointer;}
++        // Fixed mode changes only s0; proportional also publishes this T+30=255.
++        // Native next instruction stores the owned pointer, then
++        // the original measure/preload/typewriter/draw/count consume this pointer.
++        c.r[16].sd[0]=pointer;++stats.substitutions;return false;
++    }
++    if(pc!=0x131440||config.mode!=Mode::present||!config.guest_blob)return false;
++    if(!span(c.r[4].w[0],2)||c.r[6].w[0]!=0)return false;
++    auto pair=std::uint16_t(ld8(c.r[4].w[0])*256+ld8(c.r[4].w[0]+1));
++    auto owned=glyph_index(pair);if(owned<0||(owned>=kRussianCount&&!config.virtual_ascii))return false;
++    auto slot=c.r[5].w[0],ra=c.r[31].w[0];
++    if(slot>=210||!guest_binding(c)||!equal_guest(0x644ef0,config.font)||ra!=0x1313c4){++stats.refusals;return false;}
++    const auto &tile=config.tiles[owned];
++    const auto dst=kCache+0x100+(slot/21)*24*256+(slot%21)*12;
++    if(!span(dst,23*256+12)){++stats.refusals;return false;}
++    for(unsigned y=0;y<24;++y)for(unsigned x=0;x<12;++x)st8(dst+y*256+x,tile[y*12+x]);
++    st8(kDirty,1);++stats.glyphs;
++    auto budget=std::int64_t(c.budget)-2601;c.budget=std::int32_t(std::max(budget,std::int64_t(std::numeric_limits<std::int32_t>::min())));
++    c.pc=ra;if(c.budget<0&&preempt(c))c.pc=ra|kUnwind;return true;
++}
++Counters counters(){return stats;}
++} // namespace ps2::at1_text
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 126c4fe..c2bc3ed 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -24,6 +24,7 @@
+ #include "ps2/state_request.hpp"
+ #include "ps2/system.hpp"
+ #include "ps2/video.hpp"
++#include "at1_text_overlay.hpp"
+ 
+ #ifdef __EMSCRIPTEN__
+ #include <emscripten.h>
+@@ -520,6 +521,7 @@ void sync_vu_thread() {
+ }
+ 
+ void machine_state(state::Stream &s) {
++    if (at1_text::state_requires_cold_boot()) throw std::runtime_error("native text state requires process cold boot; memory cards unchanged");
+     // Refuse BEFORE a load mutates EE/RAM/IOP or a save can serialize stale native VRAM.
+     if (gs::external::selected()) throw std::runtime_error("external GS savestates are unsupported (cold boot only; memory cards unchanged)");
+     char magic[8];
+@@ -642,6 +644,10 @@ bool load_elf(const std::string &path, std::uint32_t &entry) {
+ }
+ 
+ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
++    if (at1_text::state_requires_cold_boot()) {
++        std::fprintf(stderr, "[at1-text] warm ELF reload refused before RAM mutation; start a new process\n");
++        return false;
++    }
+     if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) return false;
+     const auto u32 = [&](std::size_t o) { std::uint32_t v; std::memcpy(&v, data.data() + o, 4); return v; };
+     const auto u16 = [&](std::size_t o) { std::uint16_t v; std::memcpy(&v, data.data() + o, 2); return v; };
+@@ -732,6 +738,10 @@ static void setup_pace() {
+ }
+ 
+ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
++    static bool boot_started = false;
++    if (boot_started && at1_text::state_requires_cold_boot())
++        throw std::runtime_error("native text warm boot refused before machine reset; start a new process");
++    boot_started = true;
+     init_watch();
+     hw::reset();
+     kernel::reset();

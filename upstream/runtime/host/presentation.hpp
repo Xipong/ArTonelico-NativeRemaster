@@ -1,0 +1,99 @@
+#pragma once
+// Host presentation only. Never used by EE/SPU pacing or source-queue fences.
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <mutex>
+#include <string_view>
+
+namespace host_presentation {
+using Clock = std::chrono::steady_clock;
+inline bool parse_limit(const char *text, int &fps) {
+    fps = 60;
+    if (!text) return true;
+    const std::string_view value(text);
+    if (value.empty()) return false;
+    unsigned n = 0;
+    for (const char ch : value) {
+        if (ch < '0' || ch > '9') return false;
+        const unsigned digit = unsigned(ch - '0');
+        if (n > (2147483647u - digit) / 10u) return false;
+        n = n * 10 + digit;
+    }
+    fps = int(n); // 0 explicitly means unlimited PRESENTATION, not PS2_NO_LIMIT.
+    return true;
+}
+struct Snapshot {
+    std::uint64_t ee{}, presents{}, failed{}, capped{}, intervals{};
+    double interval_ms{}, p95_ms{}, max_ms{};
+};
+class Boundary {
+public:
+    void configure(int fps) {
+        std::lock_guard lock(mutex_);
+        period_ = fps > 0 ? std::chrono::nanoseconds(std::int64_t(std::ceil(1e9 / fps))) : std::chrono::nanoseconds::zero();
+        armed_ = false;
+    }
+    bool ready(Clock::time_point now = Clock::now()) const {
+        std::lock_guard lock(mutex_);
+        return !period_.count() || !armed_ || now >= next_;
+    }
+    // Call immediately BEFORE the actual SDL_RenderPresent/wgpuSurfacePresent.
+    // No sleep or source-clock change. Keep phase across normal source jitter,
+    // but discard a full missed period instead of accumulating a catch-up debt.
+    bool begin(Clock::time_point now = Clock::now()) {
+        std::lock_guard lock(mutex_);
+        if (period_.count() && armed_ && now < next_) { ++capped_; return false; }
+        if (period_.count() && armed_ && now-next_ < period_) next_ += period_;
+        else next_ = now + period_;
+        armed_ = true;
+        return true;
+    }
+    // Call only AFTER the native presentation result is known; acquire failure
+    // is false. A queue drain / handled GPU request is NOT a success.
+    void completed(bool success, Clock::time_point now = Clock::now()) {
+        std::lock_guard lock(mutex_);
+        if (!success) { ++failed_; return; }
+        ++presents_;
+        if (have_present_) {
+            const double ms = std::chrono::duration<double, std::milli>(now - last_).count();
+            gaps_[write_++ % gaps_.size()] = ms;
+            used_ = std::min(used_ + 1, gaps_.size());
+            ++intervals_;
+            interval_ms_ += ms;
+        }
+        have_present_ = true;
+        last_ = now;
+    }
+    void ee_vblank() { ee_.fetch_add(1, std::memory_order_relaxed); }
+    Snapshot snapshot() const {
+        std::lock_guard lock(mutex_);
+        Snapshot s{ee_.load(std::memory_order_relaxed), presents_, failed_, capped_, intervals_, interval_ms_, 0, 0};
+        if (used_) {
+            auto sorted = gaps_;
+            std::sort(sorted.begin(), sorted.begin() + used_);
+            s.p95_ms = sorted[(used_ * 95 + 99) / 100 - 1];
+            s.max_ms = sorted[used_ - 1];
+        }
+        return s;
+    }
+private:
+    mutable std::mutex mutex_;
+    std::atomic<std::uint64_t> ee_{0};
+    std::chrono::nanoseconds period_{};
+    Clock::time_point next_{}, last_{};
+    bool armed_{}, have_present_{};
+    std::uint64_t presents_{}, failed_{}, capped_{}, intervals_{};
+    double interval_ms_{};
+    std::array<double, 240> gaps_{}; // bounded recent successful-present intervals
+    std::size_t used_{}, write_{};
+};
+// One instance shared with the native GPU completion owner, including its
+// asynchronous submit thread. Do NOT replace with one TU-local instance.
+inline Boundary boundary;
+inline bool begin() { return boundary.begin(); }
+inline void completed(bool success) { boundary.completed(success); }
+}

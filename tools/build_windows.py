@@ -1,0 +1,1066 @@
+#!/usr/bin/env python3
+"""Build the game-specific native Windows/SDL2/wgpu executable with shared SDKs.
+
+The Linux translator emits C++, but every shipped object is compiled by Windows
+llvm-mingw. Build objects stay in agent-storage; only the bound runtime is kept.
+"""
+from __future__ import annotations
+import argparse
+
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import posixpath
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import time
+
+
+def digest(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(4 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def hook_script(mode: str) -> Path:
+    return Path(__file__).resolve().with_name('instrument_' + mode + '_units.py')
+
+
+def apply_api_transform(script: Path, source: Path, destination: Path, elf: Path, **options) -> dict:
+    """Optional helper's public API; never import it for ordinary builds."""
+    spec = importlib.util.spec_from_file_location('_at1_build_' + script.stem, script)
+    helper = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = helper
+    search_path = sys.path[:]
+    try:
+        sys.path.insert(0, str(script.parent))
+        spec.loader.exec_module(helper)
+        result = helper.instrument(source, destination, elf, **options)
+    finally:
+        sys.path[:] = search_path
+    if not isinstance(result, dict):
+        raise ValueError(script.name + ' must return its binding receipt object')
+    return result
+
+
+POINTER_NATIVE_SOURCES = {
+    'native/at1_pointer.hpp': 'runtime/include/at1_pointer.hpp',
+    'native/at1_pointer.cpp': 'runtime/src/at1_pointer.cpp',
+    'native/at1_pointer_runtime.hpp': 'runtime/include/at1_pointer_runtime.hpp',
+    'native/at1_pointer_runtime.cpp': 'runtime/src/at1_pointer_runtime.cpp',
+}
+
+
+DESKTOP_NATIVE_SOURCES = {**POINTER_NATIVE_SOURCES, **{
+    'native/'+name+ext: 'runtime/'+('include/' if ext=='.hpp' else 'src/')+name+ext
+    for name in ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer')
+    for ext in ('.hpp', '.cpp')}}
+
+
+TEXT_NATIVE_SOURCES = {
+    'native/' + name + ext: 'runtime/' + ('include/' if ext == '.hpp' else 'src/') + name + ext
+    for name in ('at1_text_bootstrap', 'at1_text_overlay') for ext in ('.hpp', '.cpp')}
+RU_NATIVE_SOURCES = {
+    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
+    for name in ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
+                 'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
+                 'at1_input_prompts.hpp', 'at1_input_prompts.cpp')}
+
+
+NAME_NATIVE_SOURCES = {
+    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
+    for name in ('at1_name_text.hpp', 'at1_name_text.cpp')}
+
+BATTLE_NATIVE_SOURCES = {
+    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
+    for name in ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')}
+
+HD_NATIVE_SOURCES = {
+    **{'native/' + name: 'runtime/src/gs/gpu/' + name for name in
+       ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h')},
+    'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
+    'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
+}
+HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
+SLICE_NATIVE_SOURCES = {
+    'native/' + stem + ext: 'runtime/' + ('src/' if ext == '.cpp' else 'include/') + stem + ext
+    for stem in ('at1_native_resources', 'at1_native_music') for ext in ('.hpp', '.cpp')}
+SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
+SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-passive-v1'}
+SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
+ADX_SOURCES = ('runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp')
+GAME_DATA_NATIVE_SOURCES = {
+    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
+    for name in ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')}
+CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
+
+
+def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
+                            name_text_hooks: bool = False, battle_pointer_hooks: bool = False) -> dict:
+    """RU is optional for old runtimes, but partial/stale staged modules are not."""
+    names = name_text_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
+                                   for name in NAME_NATIVE_SOURCES.values())
+    ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
+                                      for name in RU_NATIVE_SOURCES.values())
+    hd = any((runtime / name).exists() or (runtime / name).is_symlink()
+             for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
+    battle = battle_pointer_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
+                                         for name in BATTLE_NATIVE_SOURCES.values())
+    game_data = any((runtime / name).exists() or (runtime / name).is_symlink()
+                    for name in GAME_DATA_NATIVE_SOURCES.values())
+    settings = any((runtime / name).exists() or (runtime / name).is_symlink()
+                   for name in ('host/at1_player_settings.hpp', 'host/settings.hpp'))
+    slices = any((runtime / name).exists() or (runtime / name).is_symlink()
+                 for name in SLICE_NATIVE_SOURCES.values())
+    if not ru and not hd and not battle and not game_data and not settings and not slices:
+        return {}
+    project = Path(__file__).resolve().parents[1]
+    result = {}
+    sources = {**({**TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES} if ru else {}),
+               **(NAME_NATIVE_SOURCES if names else {}), **(HD_NATIVE_SOURCES if hd else {}),
+               **(BATTLE_NATIVE_SOURCES if battle else {}),
+               **(GAME_DATA_NATIVE_SOURCES if game_data else {}),
+               **(SLICE_NATIVE_SOURCES if slices else {}),
+               **({'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'} if settings else {})}
+    for public, staged in sources.items():
+        canonical, path = project / public, runtime / staged
+        for candidate in (canonical, path):
+            if not candidate.is_file() or any(p.is_symlink() for p in (candidate, *candidate.parents)):
+                raise ValueError('canonical native/runtime source missing or symlink: ' + str(candidate))
+        result[public] = digest(canonical)
+        if digest(path) != result[public]:
+            raise ValueError('canonical native/runtime source mismatch: ' + staged)
+    if slices:
+        cmake = (runtime / 'CMakeLists.txt').read_text()
+        for name in (*SLICE_NATIVE_SOURCES.values(), *ADX_SOURCES):
+            path = runtime / name
+            if not path.is_file() or path.is_symlink():
+                raise ValueError('native slice runtime source missing: ' + name)
+            if name.endswith('.cpp') and name not in cmake:
+                raise ValueError('native slice source absent from runtime CMake: ' + name)
+    if game_data:
+        if 'runtime/src/at1_game_data_pak.cpp' not in (runtime / 'CMakeLists.txt').read_text():
+            raise ValueError('native game-data source absent from runtime CMake consumer')
+        for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp'):
+            if not (runtime / name).is_file() or (runtime / name).is_symlink():
+                raise ValueError('native game-data consumer missing: ' + name)
+    if hd:
+        fragment = project / HD_SAMPLING_SOURCE
+        if not fragment.is_file() or any(p.is_symlink() for p in (fragment, *fragment.parents)):
+            raise ValueError('canonical native HD sampling source missing or symlink')
+        code = fragment.read_bytes().strip()
+        shader = runtime / 'runtime/src/gs/gpu/gs.wgsl'
+        if not code or not shader.is_file() or shader.is_symlink() or shader.read_bytes().count(code) != 1:
+            raise ValueError('canonical native HD sampling/runtime shader mismatch')
+        if 'runtime/src/gs/gpu/at1_hd_textures.cpp' not in (runtime / 'CMakeLists.txt').read_text():
+            raise ValueError('native HD source absent from runtime CMake consumer')
+        result[HD_SAMPLING_SOURCE] = digest(fragment)
+    return result
+
+
+def validate_pointer_sources(runtime: Path, transformed: dict) -> dict:
+    """Do not bind current project helpers while compiling stale staged copies."""
+    sources = transformed.get('adapter_sources', {})
+    expected = DESKTOP_NATIVE_SOURCES if transformed.get('desktop_modal') else POINTER_NATIVE_SOURCES
+    if set(sources) != set(expected):
+        raise ValueError('pointer adapter source binding set drift')
+    for public, staged in expected.items():
+        path = runtime / staged
+        if not path.is_file() or path.is_symlink() or digest(path) != sources[public]:
+            raise ValueError('pointer staged adapter source binding drift: ' + staged)
+    return {staged: sources[public] for public, staged in expected.items()}
+
+
+def validate_slice_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None) -> dict:
+    """Authenticate the selected tree, not a sidecar from an earlier stage.
+
+    Resource then passive audio are LAST. Audio's input authenticates resource's
+    entire output (including its receipt); only known binding sidecars follow.
+    This is also the exporter gate; no compiler/game execution is involved.
+    """
+    project = project or Path(__file__).resolve().parents[1]
+    canonical = native.get('canonical_native_sources', {})
+    enabled = any(n in canonical for n in SLICE_NATIVE_SOURCES)
+    if not enabled:
+        if any(mode+'_hooks' in native or (generated/name).exists() for mode,name in SLICE_RECEIPTS.items()):
+            raise ValueError('native slice producer without canonical sources')
+        return {}
+    result, previous = {}, None
+    for mode, filename in SLICE_RECEIPTS.items():
+        hooks = native.get(mode+'_hooks')
+        if not isinstance(hooks, dict):
+            raise ValueError('native slice missing producer receipt: '+mode)
+        script = project / ('tools/instrument_'+mode+'_units.py')
+        if {k:v for k,v in hooks.get('script', {}).items() if k!='path'} != file_binding(script):
+            raise ValueError('native slice stale instrumenter: '+mode)
+        path = generated / filename
+        if path.is_symlink() or not path.is_file() or {k:v for k,v in hooks.get('receipt', {}).items() if k!='path'} != file_binding(path):
+            raise ValueError('native slice missing/tampered generated receipt: '+mode)
+        record = json.loads(path.read_text())
+        if (record.get('format') != SLICE_FORMATS[mode] or record.get('instrumenter_sha256') != digest(script)
+                or record.get('input', {}).get('elf_sha256') != native.get('elf_sha256')):
+            raise ValueError('native slice receipt format/ELF/instrumenter drift: '+mode)
+        adapters = {'native/'+SLICE_STEMS[mode]+ext: canonical.get('native/'+SLICE_STEMS[mode]+ext)
+                    for ext in ('.hpp', '.cpp')}
+        if mode=='resource':
+            adapters['tools/build_native_resources.py'] = digest(project/'tools/build_native_resources.py')
+        if record.get('adapter_sources') != adapters or None in adapters.values():
+            raise ValueError('native slice adapter source drift: '+mode)
+        for name, value in adapters.items():
+            if digest(project/name) != value:
+                raise ValueError('native slice canonical source drift: '+name)
+            if name in SLICE_NATIVE_SOURCES and digest(runtime/SLICE_NATIVE_SOURCES[name]) != value:
+                raise ValueError('native slice staged source drift: '+name)
+        inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
+        if not inputs or set(inputs)!=set(outputs):
+            raise ValueError('native slice generated inventory drift: '+mode)
+        raw = hooks.get('raw_inputs', {}).get('generated_files', {})
+        if {n:b.get('sha256') for n,b in raw.items()} != {n:h for n,h in inputs.items() if Path(n).suffix in CPP_SUFFIXES}:
+            raise ValueError('native slice raw input receipt drift: '+mode)
+        if previous is not None and inputs!=previous:
+            raise ValueError('native slice transform chain drift: '+mode)
+        previous = {**outputs, filename: digest(path)}
+        result[mode] = {'script': file_binding(script), 'receipt': file_binding(path), 'adapter_sources': adapters}
+    expected = dict(previous)
+    for key, hooks in native.items():
+        if key.endswith('_hooks') and isinstance(hooks, dict) and 'binding' in hooks:
+            path = generated / Path(hooks['binding']['path']).name
+            if path.is_symlink() or {k:v for k,v in hooks['binding'].items() if k!='path'} != file_binding(path):
+                raise ValueError('native slice final binding sidecar drift: '+key)
+            expected[path.name] = digest(path)
+    actual = {}
+    for path in generated.iterdir():
+        if path.is_symlink() or not path.is_file():
+            raise ValueError('native slice nonregular generated payload')
+        actual[path.name] = digest(path)
+    same_binding(actual, expected, 'native slice selected generated tree')
+    for name in ADX_SOURCES:
+        result.setdefault('decoder_sources', {})[name] = file_binding(runtime/name)
+    return {'format': 'at1-native-slices-v1', **result}
+
+
+def bootstrap_entries(path: Path) -> dict[str, int]:
+    data = path.read_bytes()
+    if data[:7] != b'\x7fELF\x01\x01\x01' or len(data) < 52:
+        raise ValueError('not a little-endian ELF32')
+    shoff = struct.unpack_from('<I', data, 32)[0]
+    width, count, strings_index = struct.unpack_from('<HHH', data, 46)
+    if width < 40 or strings_index >= count or shoff + width * count > len(data):
+        raise ValueError('invalid ELF section table')
+    string_header = shoff + width * strings_index
+    strings_at, strings_length = struct.unpack_from('<II', data, string_header + 16)
+    if strings_at + strings_length > len(data):
+        raise ValueError('invalid ELF section name table')
+    strings = data[strings_at:strings_at + strings_length]
+    result = {}
+    for index in range(count):
+        entry = shoff + index * width
+        name_at, kind, flags, address, offset, size = struct.unpack_from('<6I', data, entry)
+        if name_at >= len(strings):
+            raise ValueError('invalid section name')
+        name = strings[name_at:].split(b'\0', 1)[0].decode('ascii')
+        # .vutext is executable too, but it is VU ISA, not EE MIPS. Do not seed it.
+        if name in ['.init', '.fini'] and kind == 1 and flags & 4 and size:
+            if offset + size > len(data) or address % 4:
+                raise ValueError('invalid bootstrap code section')
+            result[name] = address
+    return result
+
+
+def winpath(path: Path) -> str:
+    return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip().replace('\\', '/')
+
+
+def mapped_windows_command(build: Path, commands: list[list[str]]) -> list[str]:
+    """Keep configure/build on one owned pushd mapping for their whole sequence."""
+    if not commands or any(not command for command in commands):
+        raise ValueError('empty mapped Windows command sequence')
+    build_unc = winpath(build).replace('/', '\\')
+    for value in [build_unc] + [item for command in commands for item in command]:
+        if any(c in value for c in ' \t"&|<>^!()'):
+            raise ValueError('mapped Windows build requires workspace paths without shell metacharacters')
+    shell_command = ('pushd ' + build_unc + ' && (' + ' && '.join(' '.join(command) for command in commands)
+                     + ') & set AT_BUILD_RC=!errorlevel! & popd & exit /b !AT_BUILD_RC!')
+    return ['/mnt/c/Windows/System32/cmd.exe', '/d', '/v:on', '/c', shell_command]
+
+
+def source_identity(runtime: Path, binding_path: Path | None) -> dict:
+    revision = subprocess.check_output(['git', '-C', str(runtime), 'rev-parse', 'HEAD'], text=True).strip()
+    diff = subprocess.check_output(['git', '-C', str(runtime), 'diff', '--binary', 'HEAD'])
+    changed = set(subprocess.check_output(['git', '-C', str(runtime), 'diff', '--name-only', '-z', 'HEAD']).decode().split('\0')) - {''}
+    changed |= set(subprocess.check_output(['git', '-C', str(runtime), 'ls-files', '--others', '--exclude-standard', '-z']).decode().split('\0')) - {''}
+    if not changed and binding_path is None:
+        return {'revision': revision, 'modified_files': {}, 'diff_sha256': hashlib.sha256(diff).hexdigest()}
+    if binding_path is None:
+        raise ValueError('runtime source is modified; supply its explicit reviewed --source-binding')
+    binding = json.loads(binding_path.read_text())
+    if binding.get('base_revision') != revision or set(binding.get('files', {})) != changed:
+        raise ValueError('runtime source binding revision/path drift')
+    for name, expected in binding['files'].items():
+        relative = Path(name)
+        if relative.is_absolute() or '..' in relative.parts or digest(runtime / relative) != expected:
+            raise ValueError('runtime source binding content drift: ' + name)
+    if hashlib.sha256(diff).hexdigest() != binding.get('diff_sha256'):
+        raise ValueError('runtime patch diff drift')
+    return {'revision': revision, 'modified_files': binding['files'], 'diff_sha256': binding['diff_sha256'],
+            'patches': binding.get('patches', [])}
+
+
+# This sole path-only receipt was produced immediately before cache support, with
+# unchanged compiler/generated files. Do not admit arbitrary unbound old caches.
+KNOWN_FRESH_LEGACY_RECEIPT = 'b8028329906bd317230449f3070d47c9dc27a35f760d970649f6d0799774558c'
+# Admission-time pin, established while this compiler was known unchanged since
+# that build; explicitly NOT a digest recorded by the original producer.
+KNOWN_FRESH_LEGACY_COMPILER = 'a8b7a614eeadd9105f814be3701a7f312cda4cea51751b75b408c16100c94e85'
+CPP_SUFFIXES = {'.cpp', '.cc', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inc', '.inl'}
+LEGACY_FLAGS = ['-DPS2_GPU', '-I$GENERATED', '-I$RUNTIME_INCLUDE', '-ffp-contract=off',
+                '-O3', '-DNDEBUG', '-std=gnu++20', '-Wno-unused-label', '-Wno-unused-variable']
+WINDOWS_TARGET = 'x86_64-w64-windows-gnu'
+
+
+def file_binding(path: Path) -> dict:
+    return {'size': path.stat().st_size, 'sha256': digest(path)}
+
+
+def same_binding(actual: dict, expected: dict, label: str) -> None:
+    if actual != expected:
+        missing, extra = sorted(set(expected) - set(actual)), sorted(set(actual) - set(expected))
+        changed = sorted(k for k in set(actual) & set(expected) if actual[k] != expected[k])
+        raise ValueError(f'{label} drift (missing={missing}, extra={extra}, changed={changed})')
+
+
+def game_inputs(generated: Path, runtime: Path, original_source: dict | None = None) -> dict:
+    """Bind generated files and only their local transitive include closure.
+
+    Historical unmodified headers come from Git, NEVER from today's worktree.
+    A historical modified header is readable only if its bytes still match the
+    original receipt. No SDK walk, assets, or unrelated runtime source hashing.
+    """
+    if not generated.is_dir():
+        raise ValueError('missing generated input directory: ' + str(generated))
+    files = {p.relative_to(generated).as_posix(): p for p in generated.rglob('*')
+             if p.is_file() and p.suffix in CPP_SUFFIXES}
+    if not any('/' not in name and name.endswith('.cpp') for name in files):
+        raise ValueError('missing generated C++ sources: ' + str(generated))
+    for name, path in files.items():
+        if path.is_symlink() or not path.resolve().is_relative_to(generated.resolve()):
+            raise ValueError('generated input escapes its directory: ' + name)
+    generated_binding = {name: file_binding(path) for name, path in sorted(files.items())}
+    revision, modified = None, {}
+    if original_source is not None:
+        revision = original_source.get('revision', '')
+        modified = original_source.get('modified_files')
+        if not re.fullmatch(r'[0-9a-f]{40}', revision) or not isinstance(modified, dict):
+            raise ValueError('missing original runtime source revision/modified_files binding')
+        try:
+            subprocess.check_output(['git', '-C', str(runtime), 'cat-file', '-e', revision + '^{commit}'],
+                                    stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError as error:
+            raise ValueError('missing original runtime Git base: ' + revision) from error
+    contents = {}
+
+    def read_runtime(name):
+        if name not in contents:
+            path = runtime / name
+            if revision is None:
+                contents[name] = path.read_bytes() if path.is_file() else None
+            elif name in modified:
+                if not path.is_file() or digest(path) != modified[name]:
+                    raise ValueError('original modified runtime header unavailable/content drift: ' + name)
+                contents[name] = path.read_bytes()
+            else:
+                result = subprocess.run(['git', '-C', str(runtime), 'show', revision + ':' + name],
+                                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+                contents[name] = result.stdout if result.returncode == 0 else None
+        return contents[name]
+
+    pending = [('generated', name) for name in files]
+    visited, headers = set(), {}
+    while pending:
+        kind, name = pending.pop()
+        if (kind, name) in visited:
+            continue
+        visited.add((kind, name))
+        data = files[name].read_bytes() if kind == 'generated' else read_runtime(name)
+        if kind == 'runtime':
+            headers[name] = {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+        # Conservative across #if branches. Macro includes cannot be proven by
+        # this quoted-include binding, so fail closed rather than guess.
+        text = data.decode('utf-8').replace('\\\n', '')
+        text = re.sub(r'/\*.*?\*/|//[^\n]*', '', text, flags=re.S)
+        for directive in re.findall(r'^\s*#\s*include\s+([^\n]+)', text, flags=re.M):
+            match = re.fullmatch(r'"([^"\n]+)"\s*', directive)
+            if not match:
+                if directive.lstrip().startswith('<'):
+                    continue  # compiler/standard-library headers: identity via compiler, not an SDK tree hash
+                raise ValueError('unbound macro include in ' + name + ': ' + directive)
+            quoted = match.group(1)
+            if '\\' in quoted or quoted.startswith('/') or ':' in quoted:
+                raise ValueError('unsupported quoted include in ' + name + ': ' + quoted)
+            candidates = [(kind, posixpath.join(posixpath.dirname(name), quoted)),
+                          ('generated', quoted), ('runtime', 'runtime/include/' + quoted)]
+            for location, candidate in candidates:
+                candidate = posixpath.normpath(candidate)
+                if location == 'generated':
+                    exists = candidate in files
+                else:
+                    exists = candidate.startswith('runtime/include/') and read_runtime(candidate) is not None
+                if exists:
+                    pending.append((location, candidate))
+                    break
+            else:
+                raise ValueError('missing quoted header ' + quoted + ' included by ' + name)
+    return {'generated_files': generated_binding, 'runtime_headers': dict(sorted(headers.items()))}
+
+
+def game_compile_commands(build: Path, generated_windows: str, include_windows: str,
+                          compiler_windows: str, target: str) -> dict:
+    """Capture CMake's actual per-unit flags, omitting only source/output paths."""
+    units = {}
+    prefix = generated_windows.replace('\\', '/').rstrip('/') + '/'
+    for entry in json.loads((build / 'compile_commands.json').read_text()):
+        source = entry['file'].replace('\\', '/')
+        if not source.casefold().startswith(prefix.casefold()):
+            continue
+        name = source[len(prefix):]
+        # CMake's Windows commands use forward-slash paths; accepting arbitrary
+        # Windows shell escaping here would make flag comparison ambiguous.
+        command = entry.get('arguments')
+        if command is None:
+            command = [part.replace('"', '') for part in re.findall(r'(?:[^\s"]+|"[^"]*")+', entry['command'])]
+        command = [part.replace('\\', '/') for part in command]
+        if command[0].casefold() != compiler_windows.replace('\\', '/').casefold():
+            raise ValueError('generated compiler path drift in compile_commands.json')
+        flags, index = [], 1
+        while index < len(command):
+            item = command[index]
+            if item == '-o':
+                index += 2
+                continue
+            if item == '-c' and index + 1 < len(command) and command[index + 1].casefold() == source.casefold():
+                index += 2
+                continue
+            item = item.replace(generated_windows, '$GENERATED').replace(include_windows, '$RUNTIME_INCLUDE')
+            flags.append(item)
+            index += 1
+        if name in units:
+            raise ValueError('duplicate generated compile command: ' + name)
+        units[name] = flags
+    return {'target': target, 'units': dict(sorted(units.items())), 'basis': 'cmake-compile-commands'}
+
+
+def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
+                        compiler: Path, compile_binding: dict, *, allow_cpp_delta: bool = False) -> dict:
+    """Read-only cache admission. The build caller may compile current source on a miss."""
+    try:
+        receipt_path = prior / 'build-receipt.json'
+        prior_receipt = json.loads(receipt_path.read_text())
+        if not isinstance(prior_receipt, dict):
+            raise ValueError('invalid prior build receipt: expected an object')
+        receipt_hash = digest(receipt_path)
+        if prior_receipt.get('status') != 'built' or prior_receipt.get('platform') != 'windows-x64':
+            raise ValueError('prior build must have status=built and platform=windows-x64')
+        if prior_receipt.get('elf_sha256') != digest(elf):
+            raise ValueError('ELF binding drift')
+        seeds = {k: hex(v) for k, v in bootstrap_entries(elf).items()}
+        if prior_receipt.get('bootstrap_entries') != seeds:
+            raise ValueError('bootstrap binding drift')
+        archive = prior / 'build-cache/libps2game.a'
+        archive_binding = file_binding(archive)
+        if archive_binding != prior_receipt.get('build_cache', {}).get('libps2game.a'):
+            raise ValueError('libps2game.a archive bytes drift from build_cache receipt')
+        if prior_receipt.get('compiler') != str(compiler):
+            raise ValueError('compiler path drift')
+        compiler_hash = digest(compiler)
+        legacy = 'compiler_sha256' not in prior_receipt
+        if legacy and allow_cpp_delta:
+            raise ValueError('partial cache requires recorded compiler, generated inputs and compile contract')
+        if legacy:
+            if receipt_hash != KNOWN_FRESH_LEGACY_RECEIPT:
+                raise ValueError('missing compiler digest; only the pinned known-fresh legacy receipt is supported')
+            if compiler_hash != KNOWN_FRESH_LEGACY_COMPILER:
+                raise ValueError('legacy compiler digest drift from known-fresh admission pin')
+            compiler_verification = 'known-fresh-legacy-admission-pin (no original compiler digest)'
+        else:
+            if prior_receipt['compiler_sha256'] != compiler_hash:
+                raise ValueError('compiler digest drift')
+            if prior_receipt.get('compiler_target') != compile_binding.get('target'):
+                raise ValueError('compiler target binding drift')
+            compiler_verification = 'path-and-sha256'
+        source = prior_receipt.get('runtime_source', {})
+        if prior_receipt.get('runtime_revision') != source.get('revision'):
+            raise ValueError('original runtime revision binding drift')
+        old_generated = Path(prior_receipt.get('generated', ''))
+        if not old_generated.is_absolute():
+            raise ValueError('missing absolute prior generated input path')
+        original = game_inputs(old_generated, runtime, source)
+        current = game_inputs(generated, runtime)
+        rebuilt, reused = [], []
+        if allow_cpp_delta:
+            same_binding(original, prior_receipt.get('game_inputs', {}), 'recorded game input binding')
+            old_files, new_files = original['generated_files'], current['generated_files']
+            if set(old_files) != set(new_files):
+                raise ValueError('generated source set drift')
+            roots = {name for name in old_files if '/' not in name and name.endswith('.cpp')}
+            same_binding({k: v for k, v in new_files.items() if k not in roots},
+                         {k: v for k, v in old_files.items() if k not in roots}, 'shared generated headers/non-root sources')
+            # Check the OLD closure against today's bytes even if new code no
+            # longer includes a dependency. Added hook headers are bound by the
+            # new closure, but cannot silently shadow/change an old dependency.
+            same_binding(game_inputs(old_generated, runtime)['runtime_headers'], original['runtime_headers'],
+                         'original compile-time runtime header closure')
+            rebuilt = sorted(k for k in roots if new_files[k] != old_files[k])
+            reused = sorted(roots - set(rebuilt))
+        else:
+            same_binding(current['generated_files'], original['generated_files'], 'generated source/header file set or bytes')
+            same_binding(current['runtime_headers'], original['runtime_headers'], 'original compile-time runtime header closure')
+        if not legacy:
+            same_binding(original, prior_receipt.get('game_inputs', {}), 'recorded game input binding')
+            valid_compile = compile_binding == prior_receipt.get('game_compile')
+        else:
+            expected_units = {name for name in current['generated_files']
+                              if '/' not in name and name.endswith('.cpp')}
+            # This recipe has no repeated/overriding flags: CMake versions may
+            # place -std before or after target options without changing it.
+            valid_compile = (compile_binding.get('target') == WINDOWS_TARGET
+                             and set(compile_binding.get('units', {})) == expected_units
+                             and all(len(flags) == len(LEGACY_FLAGS) and set(flags) == set(LEGACY_FLAGS)
+                                     for flags in compile_binding['units'].values()))
+        if not valid_compile:
+            raise ValueError('generated game compile flags/target drift')
+        origin = prior_receipt.get('game_cache', {}).get('origin', {
+            'receipt_sha256': receipt_hash,
+            'compiler_binding': compiler_verification,
+            'generated_binding': 'known-fresh-legacy-files' if legacy else 'recorded-sha256',
+            'compile_binding': 'known-fresh-legacy-recipe' if legacy else 'recorded-cmake-compile-commands',
+            'runtime_header_binding': 'original-git-base-plus-modified-file-hashes',
+        })
+        return {'archive': archive, 'archive_binding': archive_binding, 'inputs': current,
+                'old_generated': old_generated, 'original_inputs': original,
+                'rebuilt_units': rebuilt, 'reused_units': reused,
+                'provenance': {'mode': 'patched' if allow_cpp_delta else 'reused',
+                               'prior_build': str(prior), 'prior_receipt_sha256': receipt_hash,
+                               'prior_archive_binding': archive_binding,
+                               'compiler_verification': compiler_verification, 'origin': origin}}
+    except (OSError, KeyError, TypeError, json.JSONDecodeError, UnicodeError) as error:
+        raise ValueError('game cache missing/invalid input: ' + str(error)) from error
+
+
+def try_game_cache(*args, **kwargs):
+    """A cache is optional acceleration, not a prerequisite for a source build."""
+    try:
+        return validate_game_cache(*args, **kwargs)
+    except ValueError as error:
+        print(f'[game-cache] not reusable: {error}; rebuilding generated code', flush=True)
+        return None
+
+
+def game_object_targets(build: Path, generated_windows: str, units: dict) -> dict[str, str]:
+    """Only CMake/Ninja's ordinary root-TU object targets; never rebuild flags."""
+    prefix = generated_windows.replace('\\', '/').rstrip('/') + '/'
+    objects = {}
+    ninja = (build / 'build.ninja').read_text().replace('$:', ':')
+    for entry in json.loads((build / 'compile_commands.json').read_text()):
+        source = entry['file'].replace('\\', '/')
+        if not source.casefold().startswith(prefix.casefold()):
+            continue
+        name = source[len(prefix):]
+        command = entry.get('arguments')
+        if command is None:
+            command = [part.replace('"', '') for part in re.findall(r'(?:[^\s"]+|"[^"]*")+', entry['command'])]
+        outputs = [command[i + 1].replace('\\', '/') for i, flag in enumerate(command[:-1]) if flag == '-o']
+        if (not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\.cpp', name) or len(outputs) != 1
+                or not re.fullmatch(r'CMakeFiles/ps2game\.dir/(?:[A-Za-z0-9_.-]+/)*' + re.escape(name) + r'\.(?:obj|o)', outputs[0])
+                or any(part in ['.', '..'] for part in Path(outputs[0]).parts)):
+            raise ValueError('unsafe/unexpected generated object target: ' + name + ': ' + repr(command))
+        output = outputs[0]
+        if not re.search(r'^build ' + re.escape(output) + r': CXX_COMPILER__ps2game[^\n]*', ninja, re.M):
+            raise ValueError('generated object missing from real Ninja plan: ' + output)
+        if name in objects:
+            raise ValueError('duplicate generated object target: ' + name)
+        objects[name] = output
+    if set(objects) != set(units) or len({Path(p).name.casefold() for p in objects.values()}) != len(objects):
+        raise ValueError('generated object source set/member collision')
+    return dict(sorted(objects.items()))
+
+
+def archive_members(path: Path, expected: set[str]) -> dict:
+    """Hash exact object payloads without extracting hostile archive paths.
+
+    llvm-ar's mingw COFF archives have two '/' symbol tables and a GNU long
+    name table (NUL-terminated on COFF, /newline on ELF). Thin/BSD/foreign
+    formats are deliberately not an admitted patch source.
+    """
+    data = path.read_bytes()
+    if data[:8] != b'!<arch>\n':
+        raise ValueError('unsupported/thin game archive')
+    at, strings, symbols, objects = 8, None, 0, {}
+    while at < len(data):
+        header = data[at:at + 60]
+        if len(header) != 60 or header[58:] != b'`\n' or not header[48:58].strip().isdigit():
+            raise ValueError('invalid game archive member header')
+        size = int(header[48:58])
+        payload = data[at + 60:at + 60 + size]
+        if len(payload) != size or at + 60 + size + size % 2 > len(data):
+            raise ValueError('truncated game archive member')
+        at += 60 + size + size % 2
+        name = header[:16].decode('ascii').rstrip()
+        if name in ['/', '/SYM64/']:
+            symbols += 1
+            if symbols > 2:
+                raise ValueError('unexpected game archive symbol tables')
+            continue
+        if name == '//':
+            if strings is not None:
+                raise ValueError('duplicate game archive name table')
+            strings = payload
+            continue
+        if re.fullmatch(r'/[0-9]+', name):
+            offset = int(name[1:])
+            if strings is None or offset >= len(strings) or (offset and strings[offset - 1:offset] not in [b'\n', b'\0']):
+                raise ValueError('invalid game archive long member name')
+            tail = strings[offset:]
+            ends = [end for ending in [b'\0', b'/\n'] if (end := tail.find(ending)) >= 0]
+            if not ends:
+                raise ValueError('unterminated game archive member name')
+            name = tail[:min(ends)].decode('ascii')
+        else:
+            name = name.removesuffix('/')
+        if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*\.cpp\.(?:obj|o)', name):
+            raise ValueError('unsafe/unexpected game archive member: ' + name)
+        if name.casefold() in {key.casefold() for key in objects}:
+            raise ValueError('duplicate game archive member: ' + name)
+        objects[name] = {'size': size, 'sha256': hashlib.sha256(payload).hexdigest()}
+    if set(objects) != expected:
+        raise ValueError('game archive member source set/count drift')
+    return dict(sorted(objects.items()))
+
+
+def verify_game_import(build: Path, archive_windows: str) -> dict:
+    """Require both the cache request AND ps2run's actual link dependency."""
+    archive = archive_windows.replace('\\', '/')
+    cache = (build / 'CMakeCache.txt').read_text().replace('\\', '/')
+    match = re.search(r'^PS2_GAME_LIB:FILEPATH=(.*)$', cache, re.M)
+    if not match or match[1].casefold() != archive.casefold():
+        raise ValueError('CMake did not consume PS2_GAME_LIB: cache path drift')
+    ninja = (build / 'build.ninja').read_text().replace('\\', '/').replace('$:', ':')
+    edge = re.search(r'^build ps2run\.exe: CXX_EXECUTABLE_LINKER[^\n]*\n(?:(?:  [^\n]*|)\n)*', ninja, re.M)
+    if not edge:
+        raise ValueError('CMake did not consume PS2_GAME_LIB: missing ps2run Ninja link edge')
+    # An unused variable or no generated compile commands is not consumption.
+    # Require the archive as a graph dependency AND in the linker libraries.
+    lines = edge[0].splitlines()
+    libraries = next((line.partition(' = ')[2] for line in lines if line.startswith('  LINK_LIBRARIES = ')), '')
+    if (archive.casefold() not in [v.strip('"').casefold() for v in lines[0].split()]
+            or archive.casefold() not in [v.strip('"').casefold() for v in libraries.split()]):
+        raise ValueError('CMake did not consume PS2_GAME_LIB in ps2run link inputs')
+    return {'archive_windows': archive, 'target': 'ps2run.exe',
+            'cmake_cache': file_binding(build / 'CMakeCache.txt'), 'ninja_plan': file_binding(build / 'build.ninja')}
+
+
+def patch_game_archive(admitted: dict, objects: dict, delta: Path, staged: Path, ar: Path, windows_run) -> dict:
+    """Clone, replace exactly changed members, then verify every payload."""
+    expected = {Path(p).name for p in objects.values()}
+    before = archive_members(admitted['archive'], expected)
+    shutil.copy2(admitted['archive'], staged)
+    if file_binding(staged) != admitted['archive_binding']:
+        raise ValueError('game archive changed while staging validated copy')
+    rebuilt = admitted['rebuilt_units']
+    compiled = {unit: file_binding(delta / objects[unit]) for unit in rebuilt}
+    if rebuilt:
+        windows_run([winpath(ar), 'rcs', winpath(staged),
+                     *[winpath(delta / objects[unit]) for unit in rebuilt]])
+    after = archive_members(staged, expected)
+    for unit, output in objects.items():
+        member = Path(output).name
+        wanted = compiled[unit] if unit in compiled else before[member]
+        if after[member] != wanted:
+            raise ValueError('patched archive object bytes mismatch: ' + member)
+    return {'rebuilt_units': rebuilt, 'reused_units': admitted['reused_units'],
+            'objects': {unit: {'target': output, 'member': Path(output).name,
+                               'action': 'rebuilt' if unit in compiled else 'reused',
+                               'prior': before[Path(output).name], 'result': after[Path(output).name]}
+                        for unit, output in objects.items()},
+            'archiver': {'path': str(ar), **file_binding(ar)}, 'archive_binding': file_binding(staged)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--runtime', type=Path, required=True)
+    parser.add_argument('--translator', type=Path, required=True)
+    parser.add_argument('--elf', type=Path, required=True)
+    parser.add_argument('--generated', type=Path, required=True)
+    parser.add_argument('--destination', type=Path, required=True)
+    parser.add_argument('--sdk-root', type=Path, default=Path('/home/xipong/agent-work-main/toolchains'))
+    parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--source-binding', type=Path, help='exact reviewed private-runtime patch manifest')
+    caches = parser.add_mutually_exclusive_group()
+    caches.add_argument('--game-cache', type=Path, metavar='PRIOR_BUILD_DIR',
+                        help='reuse compatible libps2game.a; otherwise compile from current source')
+    caches.add_argument('--game-cache-patch', type=Path, metavar='PRIOR_BUILD_DIR',
+                        help='reuse compatible archive and compile changed units; otherwise rebuild generated code')
+    parser.add_argument('--text-hooks', action='store_true',
+                        help='snapshot/apply text instrumenter to fresh translation before input binding')
+    parser.add_argument('--ui-text-hooks', action='store_true',
+                        help='requires --text-hooks; add bound UI seams after desktop transforms, before optional names')
+    parser.add_argument('--name-text-hooks', action='store_true',
+                        help='requires --ui-text-hooks; add source-bound speaker-name consumer LAST')
+    parser.add_argument('--widescreen-hooks', action='store_true',
+                        help='add source-bound projection/UI seams after text/fastboot; NOT runtime enablement')
+    parser.add_argument('--fastboot-hooks', action='store_true',
+                        help='add source-bound fastboot seams after text, before widescreen; NOT runtime --skip-title-opening')
+    parser.add_argument('--pointer-hooks', action='store_true',
+                        help='add exact EVD seams last; with --dialogue-pointer-hooks route all supported modals to one coordinator')
+    parser.add_argument('--dialogue-pointer-hooks', action='store_true',
+                        help='with --pointer-hooks: named-dialogue + native main-menu unified desktop coordinator')
+    parser.add_argument('--recipe-pointer-hooks', action='store_true',
+                        help='after unified desktop hooks: source-bound recipe cells and checked original setter')
+    parser.add_argument('--battle-pointer-hooks', action='store_true',
+                        help='after unified desktop hooks: source-bound battle Attack and original focus setter')
+    parser.add_argument('--resource-hooks', action='store_true', help='source-bound nine-font allocator seams, after names')
+    parser.add_argument('--audio-hooks', action='store_true', help='passive ADXT labels LAST; no playback replacement')
+    args = parser.parse_args()
+    if args.ui_text_hooks and not args.text_hooks:
+        parser.error('--ui-text-hooks requires --text-hooks')
+    if args.name_text_hooks and not args.ui_text_hooks:
+        parser.error('--name-text-hooks requires --ui-text-hooks')
+    if args.dialogue_pointer_hooks and not args.pointer_hooks:
+        parser.error('--dialogue-pointer-hooks requires --pointer-hooks (single desktop owner)')
+    if args.recipe_pointer_hooks and not (args.pointer_hooks and args.dialogue_pointer_hooks):
+        parser.error('--recipe-pointer-hooks requires --pointer-hooks --dialogue-pointer-hooks')
+    if args.battle_pointer_hooks and not (args.pointer_hooks and args.dialogue_pointer_hooks):
+        parser.error('--battle-pointer-hooks requires --pointer-hooks --dialogue-pointer-hooks')
+    if not os.environ.get('AGENT_OBJ_DIR'):
+        parser.error('run through agent-storage')
+    runtime = args.runtime.resolve(strict=True)
+    elf = args.elf.resolve(strict=True)
+    generated = args.generated.resolve()
+    destination = args.destination.resolve()
+    if destination.exists() or (generated.exists() and any(generated.iterdir())):
+        parser.error('refusing to overwrite a prior revision')
+    try:
+        source = source_identity(runtime, args.source_binding)
+        canonical_sources = validate_native_sources(runtime, ui_text_hooks=args.ui_text_hooks,
+                                                     name_text_hooks=args.name_text_hooks,
+                                                     battle_pointer_hooks=args.battle_pointer_hooks)
+        if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES) and not (args.resource_hooks and args.audio_hooks):
+            raise ValueError('staged native slices require --resource-hooks --audio-hooks')
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
+    sdk = args.sdk_root.resolve(strict=True)
+    compiler_dir = sdk / 'llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin'
+    compiler = compiler_dir / 'clang++.exe'
+    ar = compiler_dir / 'llvm-ar.exe'
+    cmake = sdk / 'cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe'
+    ninja = sdk / 'ninja-windows/ninja.exe'
+    deps = sdk / 'ps2-native-deps/windows-x64'
+    for path in [compiler, cmake, ninja, deps / 'wgpu-native/lib/libwgpu_native.a', deps / 'sdl2/bin/SDL2.dll']:
+        if not path.is_file():
+            parser.error('missing shared dependency: ' + str(path))
+    if args.game_cache_patch is not None and not ar.is_file():
+        parser.error('missing shared archiver: ' + str(ar))
+    out = Path(os.environ['AGENT_OUT_DIR'])
+    build = Path(os.environ['AGENT_OBJ_DIR']) / 'w'
+    build.mkdir(parents=True)
+    raw = Path(os.environ['AGENT_OBJ_DIR']) / 'raw-generated' if any((args.text_hooks, args.widescreen_hooks, args.fastboot_hooks, args.pointer_hooks, args.dialogue_pointer_hooks, args.resource_hooks, args.audio_hooks)) else generated
+    raw.mkdir(parents=True, exist_ok=True)
+    seeds = bootstrap_entries(elf)
+    entries = raw / 'bootstrap-entries.txt'
+    entries.write_text(''.join(f'{value:x}\n' for value in seeds.values()))
+    log = out / 'build.log'
+    source_hash = digest(elf)
+    receipt = {'platform': 'windows-x64', 'runtime_revision': source['revision'], 'runtime_source': source,
+               'canonical_native_sources': canonical_sources,
+               'elf_sha256': source_hash, 'elf': str(elf), 'bootstrap_entries': {k: hex(v) for k, v in seeds.items()},
+               'generated': str(generated), 'compiler': str(compiler), 'compiler_sha256': digest(compiler),
+               'commands': [], 'status': 'started'}
+    if 'host/at1_cursor.hpp' in source.get('modified_files', {}):
+        receipt['cursor_assets'] = {name: file_binding(Path(__file__).resolve().parents[1] / name)
+                                    for name in CURSOR_FILES}
+    if HD_SAMPLING_SOURCE in canonical_sources:
+        receipt['native_hd'] = {
+            'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
+            'source_files': {name: canonical_sources[name]
+                             for name in (*HD_NATIVE_SOURCES, HD_SAMPLING_SOURCE)}}
+    translator = args.translator.resolve(strict=True)
+    receipt['translator'] = {'path': str(translator), **file_binding(translator)}
+    driver = Path(__file__).resolve()
+    receipt['build_driver'] = {'path': str(driver), **file_binding(driver)}
+    transforms = []
+    for mode, enabled, result_name in [
+            ('text', args.text_hooks, 'at1-text-instrumentation.json'),
+            ('fastboot', args.fastboot_hooks, 'fastboot-hooks-receipt.json'),
+            ('widescreen', args.widescreen_hooks, 'at1-widescreen-instrumentation.json'),
+            ('dialogue_pointer', args.dialogue_pointer_hooks, 'dialogue-pointer-hooks-receipt.json'),
+            ('pointer', args.pointer_hooks, 'pointer-hooks-receipt.json'),
+            ('recipe_pointer', args.recipe_pointer_hooks, 'recipe-pointer-hooks-receipt.json'),
+            ('battle_pointer', args.battle_pointer_hooks, 'at1-battle-pointer-instrumentation.json'),
+            ('ui_text', args.ui_text_hooks, 'at1-ui-instrumentation.json'),
+            ('name_text', args.name_text_hooks, 'at1-name-instrumentation.json'),
+            ('resource', args.resource_hooks, SLICE_RECEIPTS['resource']),
+            ('audio', args.audio_hooks, SLICE_RECEIPTS['audio'])]:
+        if enabled:
+            script = hook_script(mode)
+            transforms.append((mode, script, result_name))
+            receipt[mode + '_hooks'] = {'script': {'path': str(script), **file_binding(script)},
+                                       'interpreter': {'path': sys.executable, **file_binding(Path(sys.executable))}}
+    if args.game_cache_patch is not None:
+        receipt['archiver'] = {'path': str(ar), **file_binding(ar)}
+    started = time.time()
+    # CMD pushd drive mappings are shared by concurrent Windows processes.
+    # Keep one owner across preflight, compilation and archive/link commands;
+    # a second build using the same SDK must not recycle its temporary drive.
+    native_lock = (sdk / '.at1-windows-build.lock').open('a+b')
+
+    def run(command: list[str]) -> None:
+        receipt['commands'].append(command)
+        print('+', ' '.join(command), flush=True)
+        with log.open('ab') as stream:
+            stream.write(('\n+ ' + ' '.join(command) + '\n').encode())
+            environment = os.environ.copy()
+            environment['TEMP'] = winpath(Path(os.environ['AGENT_RUN_DIR']))
+            environment['TMP'] = environment['TEMP']
+            inherited = [item for item in environment.get('WSLENV', '').split(':') if item and item.split('/')[0] not in {'TEMP', 'TMP'}]
+            environment['WSLENV'] = ':'.join(inherited + ['TEMP', 'TMP'])
+            result = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, check=False, env=environment)
+        if result.returncode:
+            print('\n'.join(log.read_text(errors='replace').splitlines()[-60:]), flush=True)
+            raise subprocess.CalledProcessError(result.returncode, command)
+
+    def windows_run(*commands: list[str], workdir: Path = build) -> None:
+        run(mapped_windows_command(workdir, list(commands)))
+
+    try:
+        import fcntl  # WSL execution only; keep bootstrap/source imports portable.
+        fcntl.flock(native_lock, fcntl.LOCK_EX)
+        target = subprocess.check_output([str(compiler), '-dumpmachine'], text=True).strip()
+        receipt['compiler_target'] = target
+        if target != WINDOWS_TARGET:
+            raise ValueError('unexpected compiler target: ' + target)
+        run([str(translator), str(elf), '--entries', str(entries), '--out', str(raw)])
+        stage = raw
+        for index, (mode, script, result_name) in enumerate(transforms):
+            # The text instrumenter's flat inventory reads EVERY file. Never
+            # transform in place or mutate a stage after the next snapshot.
+            result = generated if index == len(transforms) - 1 else Path(os.environ['AGENT_OBJ_DIR']) / (mode + '-generated')
+            raw_inputs = game_inputs(stage, runtime)
+            if mode in ('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer', 'battle_pointer'):
+                # This helper owns its exact source/ELF binding and fresh-output
+                # checks. Preserve its returned receipt without guessing a CLI.
+                options = {'desktop_modal': True} if (mode=='pointer' and args.dialogue_pointer_hooks) or mode=='recipe_pointer' else {}
+                transformed = apply_api_transform(script, stage, result, elf, **options)
+                if mode in ('pointer', 'recipe_pointer'):
+                    receipt[mode + '_hooks']['staged_adapter_sources'] = validate_pointer_sources(runtime, transformed)
+                if mode == 'recipe_pointer':
+                    receipt['recipe_pointer_hooks']['setter_sources'] = {
+                        name: file_binding(runtime / name) for name in
+                        ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp')}
+                if mode == 'battle_pointer':
+                    expected = {Path(name).name: canonical_sources[name] for name in BATTLE_NATIVE_SOURCES}
+                    same_binding(transformed.get('module', {}), expected, 'battle module source binding')
+                    receipt['battle_pointer_hooks']['staged_module_sources'] = {
+                        staged: canonical_sources[public] for public, staged in BATTLE_NATIVE_SOURCES.items()}
+                    receipt['battle_pointer_hooks']['setter_sources'] = {
+                        name: file_binding(runtime / name) for name in
+                        ('runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp')}
+                if mode == 'battle_pointer':
+                    if json.loads((result / result_name).read_text()) != transformed:
+                        raise ValueError('battle instrumenter receipt/return mismatch')
+                else:
+                    with (result / result_name).open('x', encoding='utf-8') as stream:
+                        json.dump(transformed, stream, indent=2)
+                        stream.write('\n')
+                receipt[mode + '_hooks']['execution'] = ('instrument(source, destination, elf, desktop_modal=True)'
+                                                         if options else 'instrument(source, destination, elf)')
+            else:
+                binding = out / (mode + '-hooks-binding.json')
+                run([sys.executable, str(script), 'snapshot', '--input', str(stage), '--elf', str(elf),
+                     '--binding', str(binding)])
+                run([sys.executable, str(script), 'apply', '--input', str(stage), '--elf', str(elf),
+                     '--binding', str(binding), '--output', str(result)])
+                receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
+                if mode in ('ui_text', 'name_text'):
+                    transformed = json.loads((result / result_name).read_text())
+                    owners = ('at1_ui_text', 'at1_input_prompts') if mode == 'ui_text' else ('at1_name_text',)
+                    sources = RU_NATIVE_SOURCES if mode == 'ui_text' else NAME_NATIVE_SOURCES
+                    expected = {'native/'+owner+ext: canonical_sources['native/'+owner+ext]
+                                for owner in owners for ext in ('.hpp', '.cpp')}
+                    same_binding(transformed.get('module_sources', {}), expected,
+                                 ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
+                    receipt[mode+'_hooks']['staged_module_sources'] = {
+                        sources[name]: value for name, value in expected.items()}
+            receipt[mode + '_hooks'].update({'raw_generated': str(stage), 'raw_inputs': raw_inputs,
+                'receipt': {'path': str(generated / result_name), **file_binding(result / result_name)}})
+            stage = result
+        # Bindings are sidecars, published only AFTER all fresh-output transforms.
+        for mode, _, _ in transforms:
+            if 'binding' in receipt[mode + '_hooks']:
+                shutil.copy2(out / (mode + '-hooks-binding.json'), generated / (mode + '-hooks-binding.json'))
+        receipt['game_inputs'] = game_inputs(generated, runtime)
+        slices = validate_slice_receipts(generated, runtime, receipt)
+        if slices:
+            receipt['native_slices'] = slices
+        # Keep Ninja-generated object/depfile paths short on the UNC-backed
+        # native Windows build route, including temporary output names.
+        configure = [winpath(cmake), '-S', winpath(runtime), '-B', '.', '-G', 'Ninja',
+                     '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_OBJECT_PATH_MAX=160',
+                     '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DPS2_GAME_LIB=',
+                     '-DCMAKE_CXX_COMPILER=' + winpath(compiler), '-DCMAKE_MAKE_PROGRAM=' + winpath(ninja),
+                     '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(generated),
+                     '-DPS2_WGPU_DIR=' + winpath(deps / 'wgpu-native'),
+                     '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
+        compile_command = [winpath(cmake), '--build', '.', '--parallel', str(args.jobs), '--target', 'ps2run']
+        # Configure the normal target first, without compiling it: compare the
+        # real current flags, not a guessed policy or an imported target's void
+        # compile options. This configure costs seconds, not the game compile.
+        receipt['mapped_configure'] = configure
+        # Preflight has its own disposable tree. Its released drive mapping must
+        # never become the real build's cached absolute binary directory.
+        plan = Path(os.environ['AGENT_OBJ_DIR']) / ('delta' if args.game_cache_patch is not None else 'plan')
+        plan.mkdir()
+        windows_run(configure, workdir=plan)
+        compile_binding = game_compile_commands(plan, winpath(generated), winpath(runtime / 'runtime/include'),
+                                                winpath(compiler), target)
+        expected_units = {name for name in receipt['game_inputs']['generated_files']
+                          if '/' not in name and name.endswith('.cpp')}
+        if set(compile_binding['units']) != expected_units:
+            raise ValueError('CMake generated compile source set drift')
+        receipt['game_compile'] = compile_binding
+        receipt['game_compile_plan'] = {name: file_binding(plan / name)
+                                        for name in ['compile_commands.json', 'build.ninja']}
+        game_archive = build / 'libps2game.a'
+        receipt['game_cache'] = {'mode': 'compiled'}
+        prior = args.game_cache if args.game_cache is not None else args.game_cache_patch
+        if prior is not None:
+            admitted = try_game_cache(prior.resolve(), runtime, elf, generated, compiler, compile_binding,
+                                      allow_cpp_delta=args.game_cache_patch is not None)
+            if admitted is None:
+                prior = None
+                args.game_cache_patch = None
+                receipt['game_cache'] = {'mode': 'compiled', 'cache_miss': True}
+        if prior is not None:
+            game_archive = build / 'validated-libps2game.a'
+            receipt['game_cache'] = admitted['provenance']
+            if args.game_cache_patch is not None:
+                objects = game_object_targets(plan, winpath(generated), compile_binding['units'])
+                # Reject a malformed/foreign archive before even delta compilation.
+                archive_members(admitted['archive'], {Path(p).name for p in objects.values()})
+                delta = plan
+                changed_targets = [objects[unit] for unit in admitted['rebuilt_units']]
+                if changed_targets:
+                    # Keep the exact planned binary directory AND its identity.
+                    # Reset only CMake's released-drive cache, through Windows,
+                    # then reconfigure/build in that same CMD lifetime.
+                    windows_run([winpath(cmake), '-E', 'rm', '-f', 'CMakeCache.txt'],
+                                configure, [winpath(cmake), '--build', '.', '--parallel', str(args.jobs),
+                                            '--target', *changed_targets], workdir=delta)
+                    if (game_compile_commands(delta, winpath(generated), winpath(runtime / 'runtime/include'),
+                                              winpath(compiler), target) != compile_binding
+                            or game_object_targets(delta, winpath(generated), compile_binding['units']) != objects):
+                        raise RuntimeError('delta generated compile contract changed during native compilation')
+                    actual_objects = {p.relative_to(delta).as_posix() for p in (delta / 'CMakeFiles/ps2game.dir').rglob('*')
+                                      if p.is_file() and p.suffix in ['.obj', '.o']}
+                    if actual_objects != set(changed_targets):
+                        raise RuntimeError('delta build did not compile exactly the changed generated objects')
+                receipt['game_cache'].update(patch_game_archive(admitted, objects, delta, game_archive, ar, windows_run))
+            else:
+                shutil.copy2(admitted['archive'], game_archive)
+                if file_binding(game_archive) != admitted['archive_binding']:
+                    raise ValueError('game archive changed while staging validated copy')
+            staged_binding = file_binding(game_archive)
+            imported = [item for item in configure if not item.startswith('-DPS2_GAME_LIB=')]
+            imported.append('-DPS2_GAME_LIB=' + winpath(game_archive))
+            receipt['mapped_configure'] = imported
+            imported_plan = Path(os.environ['AGENT_OBJ_DIR']) / 'import-plan'
+            imported_plan.mkdir()
+            windows_run(imported, workdir=imported_plan)
+            if game_compile_commands(imported_plan, winpath(generated), winpath(runtime / 'runtime/include'),
+                                     winpath(compiler), target)['units']:
+                raise ValueError('CMake did not consume PS2_GAME_LIB; generated game would be recompiled')
+            verify_game_import(imported_plan, winpath(game_archive))
+            configure = imported
+        windows_run(configure, compile_command)
+        final_compile = game_compile_commands(build, winpath(generated), winpath(runtime / 'runtime/include'),
+                                             winpath(compiler), target)
+        if ((prior is None and final_compile != compile_binding)
+                or (prior is not None and final_compile['units'])):
+            raise RuntimeError('generated game compile contract changed during native compilation')
+        if prior is not None:
+            receipt['game_cache']['consumer'] = verify_game_import(build, winpath(game_archive))
+        if digest(elf) != source_hash:
+            raise RuntimeError('ELF changed during native compilation')
+        if digest(compiler) != receipt['compiler_sha256']:
+            raise RuntimeError('compiler changed during native compilation')
+        if file_binding(translator) != {k: v for k, v in receipt['translator'].items() if k != 'path'}:
+            raise RuntimeError('translator changed during native compilation')
+        # The executed helper/intermediate-tree identities are provenance.
+        # Check the final compile inputs once, not every completed transform
+        # and its Python executable again after compilation.
+        if game_inputs(generated, runtime) != receipt['game_inputs']:
+            raise RuntimeError('generated game/header inputs changed during native compilation')
+        if validate_slice_receipts(generated, runtime, receipt) != receipt.get('native_slices', {}):
+            raise RuntimeError('native slice receipts changed during native compilation')
+        if source_identity(runtime, args.source_binding) != source:
+            raise RuntimeError('runtime source changed during native compilation')
+        for name, expected in receipt.get('cursor_assets', {}).items():
+            if file_binding(Path(__file__).resolve().parents[1] / name) != expected:
+                raise RuntimeError('cursor source changed during native compilation: ' + name)
+        if validate_native_sources(runtime, ui_text_hooks=args.ui_text_hooks,
+                                    name_text_hooks=args.name_text_hooks) != canonical_sources:
+            raise RuntimeError('canonical native sources changed during native compilation')
+        if prior is not None:
+            if (file_binding(game_archive) != staged_binding
+                    or file_binding(admitted['archive']) != admitted['archive_binding']
+                    or digest(prior.resolve() / 'build-receipt.json') != admitted['provenance']['prior_receipt_sha256']):
+                raise RuntimeError('validated game archive/origin changed during native compilation')
+        if args.game_cache_patch is not None:
+            if file_binding(ar) != {k: v for k, v in receipt['archiver'].items() if k != 'path'}:
+                raise RuntimeError('archiver changed during native compilation')
+            if game_inputs(admitted['old_generated'], runtime)['generated_files'] != admitted['original_inputs']['generated_files']:
+                raise RuntimeError('original generated source changed during native compilation')
+            for unit in admitted['rebuilt_units']:
+                if file_binding(delta / objects[unit]) != receipt['game_cache']['objects'][unit]['result']:
+                    raise RuntimeError('compiled delta object changed during native compilation')
+        destination.mkdir(parents=True)
+        shutil.copy2(build / 'ps2run.exe', destination / 'ArTonelico.exe')
+        (destination / 'ArTonelico.exe').chmod(0o755)
+        shutil.copy2(deps / 'sdl2/bin/SDL2.dll', destination / 'SDL2.dll')
+        for name in ['libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll']:
+            if (compiler_dir / name).is_file():
+                shutil.copy2(compiler_dir / name, destination / name)
+        for name in receipt.get('cursor_assets', {}):
+            (destination / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(Path(__file__).resolve().parents[1] / name, destination / name)
+        cache = destination / 'build-cache'
+        cache.mkdir()
+        shutil.copy2(game_archive, cache / 'libps2game.a')
+        shutil.copy2(build / 'libps2runtime.a', cache / 'libps2runtime.a')
+        receipt['build_cache'] = {p.name: file_binding(p) for p in cache.iterdir()}
+        if prior is not None and receipt['build_cache']['libps2game.a'] != staged_binding:
+            raise RuntimeError('validated game archive changed during publication')
+        receipt['status'] = 'built'
+        payload_names = [p.name for p in destination.iterdir() if p.is_file()] + list(receipt.get('cursor_assets', {}))
+        receipt['payload'] = {name: file_binding(destination / name) for name in payload_names}
+        print('Native Windows runtime:', destination, flush=True)
+    except Exception as error:
+        receipt['status'] = 'failed'
+        receipt['error'] = str(error)
+        raise
+    finally:
+        native_lock.close()
+        receipt['elapsed_seconds'] = round(time.time() - started, 3)
+        (out / 'build-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        if destination.exists():
+            shutil.copy2(out / 'build-receipt.json', destination / 'build-receipt.json')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

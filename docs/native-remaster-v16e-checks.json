@@ -1,0 +1,124 @@
+{
+  "scope": "implemented candidate V16e; tests/build/native diagnostic, not whole campaign or mouse acceptance",
+  "native_runner_sha256": "824c0dbc6e56dbb2fe1d3cff532b425c9d7f6d3603a3cb12491056d3272ea74b",
+  "build_binding": "/home/xipong/agent-work-main/projects/ArTonelicoNative/config/runtime-native-remaster-v16e-binding.json",
+  "test_execution": {
+    "selection": [
+      "test_native_ui_text.py",
+      "test_native_input_prompts.py",
+      "test_desktop_pointer_coordinator.py",
+      "test_battle_desktop_pointer.py"
+    ],
+    "passed": 8,
+    "subtests_passed": 12,
+    "wrapper_exit_code": 1,
+    "wrapper_error": "missing keep path out/ui-ellipsis; no test replay",
+    "original_wrapper_receipt": "logs/agent-runs/at-combined-ui-pointer-a179a3a541d54ea0bacd319cb9580bf8/receipt.json",
+    "correct_future_keeps": [
+      "out/native-ui-text/ellipsis/source-receipt.json",
+      "out/native-ui-text/ellipsis/native-result.txt",
+      "out/native-input-prompts/source-receipt.json",
+      "out/native-input-prompts/cpu-result.txt"
+    ],
+    "evidence_reuse": [
+      "logs/agent-runs/at-ui-ellipsis-focused-e6aee2f9784441bca6c6c33f28dab04d",
+      "logs/agent-runs/at1-prompt-ui-diagnostic-dab0e39edd4c486097802ed58dad6774",
+      "logs/agent-runs/at1-prompt-contexts-final-788e2484993f4eae896c5a5632b65519"
+    ]
+  },
+  "cpu_only_additional": {
+    "ee_load_tests": 2,
+    "art_trace_tests": 3,
+    "platforms": [
+      "Linux Clang",
+      "native Windows Clang/execution"
+    ],
+    "no_game_gpu_input": true
+  },
+  "diagnostic_run": {
+    "path": "/home/xipong/agent-work-main/logs/agent-runs/at-v16e-ee-owner-c67c35d20d5743adaa568102b862d63c/kept/out",
+    "exit_code": 0,
+    "frames": 5600,
+    "misses": [],
+    "graphics_api": [
+      "[gpu] graphics API: Direct3D 12 (asked for by PS2_GPU_BACKEND)"
+    ],
+    "quality": "1920x1080/internal4x/HD/normal clock, fresh card, private desktop; no visible input",
+    "primitives": 205196,
+    "ee_meter_rows": 56,
+    "early_intervals": [
+      {
+        "frame": 5401,
+        "wall_ms": 167.43,
+        "cpu_ms": 93.75,
+        "wait_window_ms": 0.02,
+        "wait_sound_ms": 0.0,
+        "shapes": 87,
+        "interpreted": 0,
+        "audio_ms": 28.0
+      },
+      {
+        "frame": 5402,
+        "wall_ms": 129.42,
+        "cpu_ms": 62.5,
+        "wait_window_ms": 0.02,
+        "wait_sound_ms": 0.15,
+        "shapes": 0,
+        "interpreted": 0,
+        "audio_ms": 42.0
+      },
+      {
+        "frame": 5403,
+        "wall_ms": 131.4,
+        "cpu_ms": 93.75,
+        "wait_window_ms": 0.02,
+        "wait_sound_ms": 0.0,
+        "shapes": 0,
+        "interpreted": 0,
+        "audio_ms": 46.0
+      },
+      {
+        "frame": 5404,
+        "wall_ms": 130.47,
+        "cpu_ms": 31.25,
+        "wait_window_ms": 0.02,
+        "wait_sound_ms": 0.0,
+        "shapes": 0,
+        "interpreted": 0,
+        "audio_ms": 37.0
+      },
+      {
+        "frame": 5405,
+        "wall_ms": 110.13,
+        "cpu_ms": 78.12,
+        "wait_window_ms": 0.02,
+        "wait_sound_ms": 0.0,
+        "shapes": 0,
+        "interpreted": 0,
+        "audio_ms": 39.0
+      }
+    ],
+    "five_wall_ms": 668.85,
+    "five_wait_window_ms": 0.1,
+    "owner_rows": [
+      "[load-ee] frames 5300-5400, exclusive ms per frame: dispatch 1.063, syscall 0.046, events 20.582, outside 0.017; syscall includes native guest callbacks, events includes nested IOP/window/audio",
+      "[load-ee] frames 5400-5500, exclusive ms per frame: dispatch 8.315, syscall 0.041, events 15.482, outside 0.050; syscall includes native guest callbacks, events includes nested IOP/window/audio",
+      "[load-ee] frames 5500-5600, exclusive ms per frame: dispatch 3.001, syscall 0.055, events 13.647, outside 0.129; syscall includes native guest callbacks, events includes nested IOP/window/audio"
+    ],
+    "conclusion": "dispatch bucket rises from1.063 to8.315ms/frame in100-frame window; events falls, syscalls small. This bucket includes hidden GS readback waits, not only AOT CPU. Later existing native sampler5399..5406 found321/365 wall samples in queue::wait<-gs::read_image<-dmac::start and18 in post_present. Root narrowed to synchronous local-to-host GS readback; no cause-level fix yet. Evidence at logs/agent-runs/at-v16e-early-leaf-1c710e09e3594c6bb3d27ea57a0e5003/kept/out/profile-evidence.zip. Intrusive diagnostic, not a speedup score."
+  },
+  "not_executed": [
+    "scene-specific foreground/crop classification",
+    "actual mouse Attack-target-effect",
+    "systematic campaign traversal"
+  ],
+  "current_canonical_sha256": {
+    "native/at1_ui_text.cpp": "95c59c365592b30109a16fae8e6c0be512ec9bc1c754da3e027ca11e05145479",
+    "native/at1_input_prompts.cpp": "9c4dc03dd9c20a6f8af7e2af06337c3a1b5077b7a902c1e947b847c7d160be10",
+    "native/at1_desktop_pointer.cpp": "5ab64b6622e1fa4de00d8c96dcdb579cb131cffdc62030c2a73d6f8cedfbccfa",
+    "tools/compile_native_ui_text.py": "4aafa8c6ff9eb98841597cce2918d70b81449cae9c0be8227bf156bf6b6d0192",
+    "tools/compile_native_text_overlay.py": "a3318b6c76d53fb3f7438f654998631b9ee9e1f2cccc6ffccf3e09440ee9500b",
+    "tests/test_native_ee_load.py": "27e508014f392bce64f55baf789ee859e04b3045be8f903405665203a83e46b1",
+    "tests/test_native_art_trace.py": "bc9a5f09ce425eb34e57096a15974d4cfc40b672084de8b88c93a62f42b14c16"
+  }
+}

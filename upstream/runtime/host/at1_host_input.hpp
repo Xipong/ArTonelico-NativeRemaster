@@ -1,0 +1,138 @@
+#pragma once
+// Ar tonelico-specific semantic profile layered on the existing keymap owner.
+// Keep keymap's frozen stock profiles intact for exact whole-map migration.
+#include "desktop_input.hpp"
+#include "at1_input_prompts.hpp"
+#include <algorithm>
+#include <cctype>
+
+namespace at1_host_input {
+namespace prompts=ps2::at1_input_prompts;
+inline keymap::Config defaults() {
+    auto c=keymap::desktop_defaults();
+    c.inputs[keymap::Cross]={SDL_SCANCODE_ESCAPE,SDL_SCANCODE_BACKSPACE};
+    c.inputs[keymap::Triangle]={SDL_SCANCODE_TAB,SDL_SCANCODE_T};
+    c.inputs[keymap::Start]={SDL_SCANCODE_P};
+    c.inputs[keymap::Select]={SDL_SCANCODE_F3};
+    return c;
+}
+inline bool same_inputs(const keymap::Config &a,const keymap::Config &b) {
+    for(int i=0;i<keymap::ActionCount;++i)if(a.inputs[i]!=b.inputs[i])return false;
+    return true;
+}
+inline bool upgrade_stock(keymap::Config &c) {
+    if(!same_inputs(c,keymap::defaults()) && !same_inputs(c,keymap::desktop_defaults()))return false;
+    const auto replacement=defaults();
+    for(int i=0;i<keymap::ActionCount;++i)c.inputs[i]=replacement.inputs[i];
+    return true; // settings retained, existing file NEVER rewritten
+}
+inline std::string default_file_text() {
+    auto text=keymap::default_file_text();const auto c=defaults();
+    for(int i=0;i<keymap::ActionCount;++i)text=keymap::with_inputs(text,i,c.inputs[i]);
+    return text;
+}
+inline void restore(keymap::Config &c,std::vector<int> &changed) {
+    const auto d=defaults();changed.clear();
+    for(int i=0;i<=keymap::Rage;++i)if(c.inputs[i]!=d.inputs[i]){c.inputs[i]=d.inputs[i];changed.push_back(i);}
+}
+inline prompts::Label key_label(const keymap::Config &c,int action) {
+    // Display the actual first bound input, not a hardcoded action synonym.
+    if(c.inputs[action].empty())return {};
+    const auto input=c.inputs[action].front();std::string s;
+    switch(input) {
+    case SDL_SCANCODE_RETURN:s="ENTER";break;
+    case SDL_SCANCODE_KP_ENTER:s="KPENT";break;
+    case SDL_SCANCODE_BACKSPACE:s="BKSP";break;
+    case SDL_SCANCODE_ESCAPE:s="ESC";break;
+    case SDL_SCANCODE_LSHIFT:s="LSHIFT";break;
+    case SDL_SCANCODE_RSHIFT:s="RSHIFT";break;
+    case SDL_SCANCODE_LCTRL:s="LCTRL";break;
+    case SDL_SCANCODE_RCTRL:s="RCTRL";break;
+    case keymap::kMouseLeft:s="M1";break;
+    case keymap::kMouseMiddle:s="M3";break;
+    case keymap::kMouseRight:s="M2";break;
+    case keymap::kMouseX1:s="MX1";break;
+    case keymap::kMouseX2:s="MX2";break;
+    case keymap::kWheelUp:s="WUP";break;
+    case keymap::kWheelDown:s="WDOWN";break;
+    default:s=keymap::input_name(input);for(auto &ch:s)ch=char(std::toupper(static_cast<unsigned char>(ch)));break;
+    }
+    return {prompts::Mark::keycap,s}; // rasterizer refuses unknown/overlong names
+}
+inline void publish(const keymap::Config &c) {
+    prompts::publish_bindings({key_label(c,keymap::Circle),key_label(c,keymap::Cross)});
+}
+// One canonical SDL logical mapping, shared by polling and prompt consequence
+// tests: JP game's Circle is confirm; a modern SDL A/Cross must produce Circle.
+inline std::uint16_t pad_mask(SDL_GameControllerButton b) {
+    switch(b){
+    case SDL_CONTROLLER_BUTTON_A:return 1u<<13;
+    case SDL_CONTROLLER_BUTTON_B:return 1u<<14;
+    case SDL_CONTROLLER_BUTTON_X:return 1u<<15;
+    case SDL_CONTROLLER_BUTTON_Y:return 1u<<12;
+    case SDL_CONTROLLER_BUTTON_LEFTSHOULDER:return 1u<<10;
+    case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER:return 1u<<11;
+    case SDL_CONTROLLER_BUTTON_LEFTSTICK:return 1u<<1;
+    case SDL_CONTROLLER_BUTTON_RIGHTSTICK:return 1u<<2;
+    case SDL_CONTROLLER_BUTTON_BACK:return 1u<<0;
+    case SDL_CONTROLLER_BUTTON_START:return 1u<<3;
+    case SDL_CONTROLLER_BUTTON_DPAD_UP:return 1u<<4;
+    case SDL_CONTROLLER_BUTTON_DPAD_DOWN:return 1u<<6;
+    case SDL_CONTROLLER_BUTTON_DPAD_LEFT:return 1u<<7;
+    case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:return 1u<<5;
+    default:return 0;
+    }
+}
+inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
+    switch(t){
+    case SDL_CONTROLLER_TYPE_XBOX360:case SDL_CONTROLLER_TYPE_XBOXONE:return prompts::Device::xbox;
+    case SDL_CONTROLLER_TYPE_PS3:case SDL_CONTROLLER_TYPE_PS4:case SDL_CONTROLLER_TYPE_PS5:return prompts::Device::playstation;
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:return labels?prompts::Device::nintendo_labels:prompts::Device::nintendo_position;
+    default:return prompts::Device::unknown_pad;
+    }
+}
+class Activity {
+public:
+    // Called AFTER State::handle and the menu/focus/blocked-input guards. Raw
+    // clicks, connection events, repeat keys and neutral jitter don't select a UI.
+    void event(const SDL_Event &e,const keymap::Config &c,const desktop_input::Snapshot &accepted,
+               SDL_JoystickID port0,prompts::Device kind,bool allowed,const desktop_input::Snapshot &before={}) {
+        if(!allowed)return;
+        if((e.type==SDL_KEYDOWN && !e.key.repeat)||e.type==SDL_MOUSEBUTTONDOWN||e.type==SDL_MOUSEWHEEL) {
+            bool meaningful=false;
+            if(e.type==SDL_KEYDOWN || e.type==SDL_MOUSEBUTTONDOWN) {
+                int input=e.type==SDL_KEYDOWN?int(e.key.keysym.scancode):desktop_input::mouse_input(e.button.button);
+                if(input>0 && input<desktop_input::kInputCount && accepted.test(input))
+                    for(int a=0;a<=keymap::Rage;++a)
+                        if(std::find(c.inputs[a].begin(),c.inputs[a].end(),input)!=c.inputs[a].end())meaningful=true;
+                if(e.type==SDL_MOUSEBUTTONDOWN && ((accepted.test(desktop_input::kPointerConfirm)&&!before.test(desktop_input::kPointerConfirm)) ||
+                    (accepted.test(desktop_input::kPointerCancel)&&!before.test(desktop_input::kPointerCancel))))meaningful=true;
+            } else {
+                for(int input:{keymap::kWheelUp,keymap::kWheelDown})if(accepted.test(input))
+                    for(int a=0;a<=keymap::Rage;++a)if(std::find(c.inputs[a].begin(),c.inputs[a].end(),input)!=c.inputs[a].end())meaningful=true;
+            }
+            if(meaningful)prompts::accepted_input(prompts::Device::keyboard_mouse);
+        } else if(e.type==SDL_MOUSEMOTION && c.mouse_stick && (e.motion.xrel||e.motion.yrel)) {
+            prompts::accepted_input(prompts::Device::keyboard_mouse);
+        } else if(e.type==SDL_CONTROLLERBUTTONDOWN && e.cbutton.which==port0 && pad_mask(SDL_GameControllerButton(e.cbutton.button)) && e.cbutton.button!=SDL_CONTROLLER_BUTTON_BACK) {
+            prompts::accepted_input(kind);
+        } else if(e.type==SDL_CONTROLLERAXISMOTION && e.caxis.which==port0 && e.caxis.axis<SDL_CONTROLLER_AXIS_MAX) {
+            const auto a=e.caxis.axis;const int value=e.caxis.value;
+            // Hysteresis: only entering a meaningful deflection from neutral or
+            // changing direction switches device. A held stick cannot steal it
+            // back after a keyboard press; small idle drift never selects a pad.
+            int side=value>16000?1:(a<SDL_CONTROLLER_AXIS_TRIGGERLEFT && value<-16000?-1:0);
+            if(!side && std::abs(value)<8000)axis_side_[a]=0;
+            if(side && side!=axis_side_[a]){axis_side_[a]=side;prompts::accepted_input(kind);}
+        }
+    }
+    void select_delivered(bool down,prompts::Device kind,bool allowed) {
+        if(allowed && down && !select_down_)prompts::accepted_input(kind);
+        select_down_=down;
+    }
+    void disconnected() {axis_side_={};select_down_=false;} // no mode switch on connect/disconnect
+private:
+    std::array<int,SDL_CONTROLLER_AXIS_MAX> axis_side_{};
+    bool select_down_{};
+};
+}

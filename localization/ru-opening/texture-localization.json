@@ -1,0 +1,3321 @@
+{
+  "format": "at1-texture-localization-v1",
+  "locale": "ru",
+  "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+  "scope": "source-bound authored atlases; content-derived T4/T4HL/T4HH or T8/T8H variants; RGBA32 CSM0 CSA0 CLUT, full level CLAMP0, no mips; 90-minute coverage unknown",
+  "source_identities": {
+    "catalog_sha256": "bbfbc0eaf5e2f2bcb9abd51a26d17b8f82ffec3fbd1f7e034c673b9ae84035b7",
+    "recipe_sha256": "dccfe0fbcbe3456554ed8d9a45277204f6223ac6c8954d3bd08005ffce8fec9a",
+    "key_witness_sha256": "2227f9c21608f69b52aef5450438e8cf3cac008672e036b2b5b277d9c7cf0308",
+    "font_sha256": "e96751caa996c6bcb786d7b728a8afaa55147e4fe74c3d1ddef8d9a7c1a2f640",
+    "base_manifest_sha256": "25a188b80830316e1c70143654eadd16495d58a5a4d48139af4902ff41c8d7ad",
+    "format_witness": "native CPU upload/CLUT/hash; see authoring-root native-format-witness.json"
+  },
+  "textures": [
+    {
+      "key": "dac1a02e5ffabe03-4514c7b761160214-000021d4",
+      "path": "textures/dac1a02e5ffabe03-4514c7b761160214-000021d4.dds",
+      "size": 524416,
+      "sha256": "a05b09f47abfe9845c1710d72b78f8301307e6ffed1d3fbb4f93be224cde5930",
+      "width": 512,
+      "height": 1024,
+      "source_width": 128,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 15,
+        "member_name": "res/TIM/battle/AT_RING_MOJI.tm2.lzr",
+        "extent_sha256": "bd058fea049be468b9d5651b4ba62cb8868112b098f956516a264a10580b1a36",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 68,
+        "extent_offset": 1256888320,
+        "extent_size": 5682
+      },
+      "text_regions": [
+        {
+          "ja": "攻撃",
+          "ru": "Атака",
+          "rect": [
+            0,
+            0,
+            46,
+            23
+          ]
+        },
+        {
+          "ja": "スキル",
+          "ru": "Навык",
+          "rect": [
+            0,
+            23,
+            66,
+            23
+          ]
+        },
+        {
+          "ja": "護る",
+          "ru": "Защита",
+          "rect": [
+            0,
+            46,
+            46,
+            23
+          ]
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предмет",
+          "rect": [
+            0,
+            69,
+            86,
+            23
+          ]
+        },
+        {
+          "ja": "詩を謳う",
+          "ru": "Петь",
+          "rect": [
+            0,
+            92,
+            90,
+            23
+          ]
+        },
+        {
+          "ja": "詩の変更",
+          "ru": "Сменить песню",
+          "rect": [
+            0,
+            115,
+            90,
+            23
+          ]
+        },
+        {
+          "ja": "詩の発動",
+          "ru": "Исполнить песню",
+          "rect": [
+            0,
+            138,
+            90,
+            23
+          ]
+        },
+        {
+          "ja": "撤退",
+          "ru": "Отход",
+          "rect": [
+            0,
+            161,
+            46,
+            23
+          ]
+        },
+        {
+          "ja": "キャンセル",
+          "ru": "Отмена",
+          "rect": [
+            0,
+            184,
+            92,
+            23
+          ]
+        },
+        {
+          "ja": "待機",
+          "ru": "Ждать",
+          "rect": [
+            0,
+            207,
+            46,
+            23
+          ]
+        }
+      ]
+    },
+    {
+      "key": "3de99bceacf70448-4514c7b761160214-000021e4",
+      "path": "textures/3de99bceacf70448-4514c7b761160214-000021e4.dds",
+      "size": 524416,
+      "sha256": "a05b09f47abfe9845c1710d72b78f8301307e6ffed1d3fbb4f93be224cde5930",
+      "width": 512,
+      "height": 1024,
+      "source_width": 128,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 15,
+        "member_name": "res/TIM/battle/AT_RING_MOJI.tm2.lzr",
+        "extent_sha256": "bd058fea049be468b9d5651b4ba62cb8868112b098f956516a264a10580b1a36",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 68,
+        "extent_offset": 1256888320,
+        "extent_size": 5682
+      },
+      "text_regions": [
+        {
+          "ja": "攻撃",
+          "ru": "Атака",
+          "rect": [
+            0,
+            0,
+            46,
+            23
+          ]
+        },
+        {
+          "ja": "スキル",
+          "ru": "Навык",
+          "rect": [
+            0,
+            23,
+            66,
+            23
+          ]
+        },
+        {
+          "ja": "護る",
+          "ru": "Защита",
+          "rect": [
+            0,
+            46,
+            46,
+            23
+          ]
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предмет",
+          "rect": [
+            0,
+            69,
+            86,
+            23
+          ]
+        },
+        {
+          "ja": "詩を謳う",
+          "ru": "Петь",
+          "rect": [
+            0,
+            92,
+            90,
+            23
+          ]
+        },
+        {
+          "ja": "詩の変更",
+          "ru": "Сменить песню",
+          "rect": [
+            0,
+            115,
+            90,
+            23
+          ]
+        },
+        {
+          "ja": "詩の発動",
+          "ru": "Исполнить песню",
+          "rect": [
+            0,
+            138,
+            90,
+            23
+          ]
+        },
+        {
+          "ja": "撤退",
+          "ru": "Отход",
+          "rect": [
+            0,
+            161,
+            46,
+            23
+          ]
+        },
+        {
+          "ja": "キャンセル",
+          "ru": "Отмена",
+          "rect": [
+            0,
+            184,
+            92,
+            23
+          ]
+        },
+        {
+          "ja": "待機",
+          "ru": "Ждать",
+          "rect": [
+            0,
+            207,
+            46,
+            23
+          ]
+        }
+      ]
+    },
+    {
+      "key": "3de99bceacf70448-4514c7b761160214-000021ec",
+      "path": "textures/3de99bceacf70448-4514c7b761160214-000021ec.dds",
+      "size": 524416,
+      "sha256": "a05b09f47abfe9845c1710d72b78f8301307e6ffed1d3fbb4f93be224cde5930",
+      "width": 512,
+      "height": 1024,
+      "source_width": 128,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 15,
+        "member_name": "res/TIM/battle/AT_RING_MOJI.tm2.lzr",
+        "extent_sha256": "bd058fea049be468b9d5651b4ba62cb8868112b098f956516a264a10580b1a36",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 68,
+        "extent_offset": 1256888320,
+        "extent_size": 5682
+      },
+      "text_regions": [
+        {
+          "ja": "攻撃",
+          "ru": "Атака",
+          "rect": [
+            0,
+            0,
+            46,
+            23
+          ]
+        },
+        {
+          "ja": "スキル",
+          "ru": "Навык",
+          "rect": [
+            0,
+            23,
+            66,
+            23
+          ]
+        },
+        {
+          "ja": "護る",
+          "ru": "Защита",
+          "rect": [
+            0,
+            46,
+            46,
+            23
+          ]
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предмет",
+          "rect": [
+            0,
+            69,
+            86,
+            23
+          ]
+        },
+        {
+          "ja": "詩を謳う",
+          "ru": "Петь",
+          "rect": [
+            0,
+            92,
+            90,
+            23
+          ]
+        },
+        {
+          "ja": "詩の変更",
+          "ru": "Сменить песню",
+          "rect": [
+            0,
+            115,
+            90,
+            23
+          ]
+        },
+        {
+          "ja": "詩の発動",
+          "ru": "Исполнить песню",
+          "rect": [
+            0,
+            138,
+            90,
+            23
+          ]
+        },
+        {
+          "ja": "撤退",
+          "ru": "Отход",
+          "rect": [
+            0,
+            161,
+            46,
+            23
+          ]
+        },
+        {
+          "ja": "キャンセル",
+          "ru": "Отмена",
+          "rect": [
+            0,
+            184,
+            92,
+            23
+          ]
+        },
+        {
+          "ja": "待機",
+          "ru": "Ждать",
+          "rect": [
+            0,
+            207,
+            46,
+            23
+          ]
+        }
+      ]
+    },
+    {
+      "key": "82adecd43a54e076-b56909fd387b070e-00001e14",
+      "path": "textures/82adecd43a54e076-b56909fd387b070e-00001e14.dds",
+      "size": 524416,
+      "sha256": "51bb771a1cd1bbb6cdd3bcf324a1d8de66e8562b06ce627ddce5900d712e38e1",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 6,
+        "member_name": "res/TIM/status/MENU_MOJI.tm2.lzr",
+        "extent_sha256": "e039ea6fc2b412b14da440acce83716f24f7f2d2460ee76c4c3c8926b2886c10",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 24,
+        "extent_offset": 1239250944,
+        "extent_size": 7449
+      },
+      "text_regions": [
+        {
+          "ja": "メインメニュー",
+          "ru": "Главное меню",
+          "rect": [
+            0,
+            0,
+            142,
+            24
+          ]
+        },
+        {
+          "ja": "オリカ",
+          "ru": "Орика",
+          "rect": [
+            29,
+            24,
+            63,
+            24
+          ]
+        },
+        {
+          "ja": "ミシャ",
+          "ru": "Миша",
+          "rect": [
+            121,
+            24,
+            64,
+            24
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            29,
+            48,
+            91,
+            24
+          ]
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предметы",
+          "rect": [
+            120,
+            48,
+            93,
+            24
+          ]
+        },
+        {
+          "ja": "インストール",
+          "ru": "Установка",
+          "rect": [
+            0,
+            72,
+            120,
+            25
+          ]
+        },
+        {
+          "ja": "再結晶化",
+          "ru": "Перекристаллизация",
+          "rect": [
+            120,
+            72,
+            93,
+            25
+          ]
+        },
+        {
+          "ja": "グラスメルク合成中",
+          "ru": "Грасмелк: идёт синтез",
+          "rect": [
+            0,
+            103,
+            196,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "bd6877e962bda113-b56909fd387b070e-00001e24",
+      "path": "textures/bd6877e962bda113-b56909fd387b070e-00001e24.dds",
+      "size": 524416,
+      "sha256": "51bb771a1cd1bbb6cdd3bcf324a1d8de66e8562b06ce627ddce5900d712e38e1",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 6,
+        "member_name": "res/TIM/status/MENU_MOJI.tm2.lzr",
+        "extent_sha256": "e039ea6fc2b412b14da440acce83716f24f7f2d2460ee76c4c3c8926b2886c10",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 24,
+        "extent_offset": 1239250944,
+        "extent_size": 7449
+      },
+      "text_regions": [
+        {
+          "ja": "メインメニュー",
+          "ru": "Главное меню",
+          "rect": [
+            0,
+            0,
+            142,
+            24
+          ]
+        },
+        {
+          "ja": "オリカ",
+          "ru": "Орика",
+          "rect": [
+            29,
+            24,
+            63,
+            24
+          ]
+        },
+        {
+          "ja": "ミシャ",
+          "ru": "Миша",
+          "rect": [
+            121,
+            24,
+            64,
+            24
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            29,
+            48,
+            91,
+            24
+          ]
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предметы",
+          "rect": [
+            120,
+            48,
+            93,
+            24
+          ]
+        },
+        {
+          "ja": "インストール",
+          "ru": "Установка",
+          "rect": [
+            0,
+            72,
+            120,
+            25
+          ]
+        },
+        {
+          "ja": "再結晶化",
+          "ru": "Перекристаллизация",
+          "rect": [
+            120,
+            72,
+            93,
+            25
+          ]
+        },
+        {
+          "ja": "グラスメルク合成中",
+          "ru": "Грасмелк: идёт синтез",
+          "rect": [
+            0,
+            103,
+            196,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "bd6877e962bda113-b56909fd387b070e-00001e2c",
+      "path": "textures/bd6877e962bda113-b56909fd387b070e-00001e2c.dds",
+      "size": 524416,
+      "sha256": "51bb771a1cd1bbb6cdd3bcf324a1d8de66e8562b06ce627ddce5900d712e38e1",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 6,
+        "member_name": "res/TIM/status/MENU_MOJI.tm2.lzr",
+        "extent_sha256": "e039ea6fc2b412b14da440acce83716f24f7f2d2460ee76c4c3c8926b2886c10",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 24,
+        "extent_offset": 1239250944,
+        "extent_size": 7449
+      },
+      "text_regions": [
+        {
+          "ja": "メインメニュー",
+          "ru": "Главное меню",
+          "rect": [
+            0,
+            0,
+            142,
+            24
+          ]
+        },
+        {
+          "ja": "オリカ",
+          "ru": "Орика",
+          "rect": [
+            29,
+            24,
+            63,
+            24
+          ]
+        },
+        {
+          "ja": "ミシャ",
+          "ru": "Миша",
+          "rect": [
+            121,
+            24,
+            64,
+            24
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            29,
+            48,
+            91,
+            24
+          ]
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предметы",
+          "rect": [
+            120,
+            48,
+            93,
+            24
+          ]
+        },
+        {
+          "ja": "インストール",
+          "ru": "Установка",
+          "rect": [
+            0,
+            72,
+            120,
+            25
+          ]
+        },
+        {
+          "ja": "再結晶化",
+          "ru": "Перекристаллизация",
+          "rect": [
+            120,
+            72,
+            93,
+            25
+          ]
+        },
+        {
+          "ja": "グラスメルク合成中",
+          "ru": "Грасмелк: идёт синтез",
+          "rect": [
+            0,
+            103,
+            196,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "2726293e35e00a5c-ae0a9158283ce5f7-00001e14",
+      "path": "textures/2726293e35e00a5c-ae0a9158283ce5f7-00001e14.dds",
+      "size": 524416,
+      "sha256": "45df2858f15243c57fa9be2a04112af5bd45deae478f5c714673c55a0487d55a",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 7,
+        "member_name": "res/TIM/status/MENU_MOJI2.tm2.lzr",
+        "extent_sha256": "56ee9954da57be95c26ecd857152eb6d4bec97793f6dda182bdadda91058c8fa",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 28,
+        "extent_offset": 1239259136,
+        "extent_size": 7921
+      },
+      "text_regions": [
+        {
+          "ja": "再結晶化後",
+          "ru": "После перекристаллизации",
+          "rect": [
+            0,
+            0,
+            106,
+            23
+          ]
+        },
+        {
+          "ja": "行き先",
+          "ru": "Назначение",
+          "rect": [
+            0,
+            23,
+            60,
+            23
+          ]
+        },
+        {
+          "ja": "報酬",
+          "ru": "Награда",
+          "rect": [
+            60,
+            23,
+            68,
+            23
+          ]
+        },
+        {
+          "ja": "ダイブロード",
+          "ru": "Загрузка погружения",
+          "rect": [
+            0,
+            46,
+            128,
+            23
+          ]
+        },
+        {
+          "ja": "セーブ",
+          "ru": "Сохранить",
+          "rect": [
+            0,
+            69,
+            65,
+            25
+          ]
+        },
+        {
+          "ja": "隊列",
+          "ru": "Построение",
+          "rect": [
+            65,
+            69,
+            55,
+            25
+          ]
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предметы",
+          "rect": [
+            164,
+            0,
+            76,
+            24
+          ]
+        },
+        {
+          "ja": "モンスター",
+          "ru": "Монстры",
+          "rect": [
+            164,
+            26,
+            92,
+            25
+          ]
+        },
+        {
+          "ja": "人物",
+          "ru": "Персонажи",
+          "rect": [
+            164,
+            51,
+            74,
+            25
+          ]
+        },
+        {
+          "ja": "ひみつ",
+          "ru": "Секреты",
+          "rect": [
+            164,
+            76,
+            62,
+            24
+          ]
+        },
+        {
+          "ja": "カードコレクション",
+          "ru": "Коллекция карточек",
+          "rect": [
+            0,
+            103,
+            156,
+            25
+          ]
+        },
+        {
+          "ja": "システム",
+          "ru": "Система",
+          "rect": [
+            172,
+            103,
+            84,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "e16fca664f8544b6-ae0a9158283ce5f7-00001e24",
+      "path": "textures/e16fca664f8544b6-ae0a9158283ce5f7-00001e24.dds",
+      "size": 524416,
+      "sha256": "45df2858f15243c57fa9be2a04112af5bd45deae478f5c714673c55a0487d55a",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 7,
+        "member_name": "res/TIM/status/MENU_MOJI2.tm2.lzr",
+        "extent_sha256": "56ee9954da57be95c26ecd857152eb6d4bec97793f6dda182bdadda91058c8fa",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 28,
+        "extent_offset": 1239259136,
+        "extent_size": 7921
+      },
+      "text_regions": [
+        {
+          "ja": "再結晶化後",
+          "ru": "После перекристаллизации",
+          "rect": [
+            0,
+            0,
+            106,
+            23
+          ]
+        },
+        {
+          "ja": "行き先",
+          "ru": "Назначение",
+          "rect": [
+            0,
+            23,
+            60,
+            23
+          ]
+        },
+        {
+          "ja": "報酬",
+          "ru": "Награда",
+          "rect": [
+            60,
+            23,
+            68,
+            23
+          ]
+        },
+        {
+          "ja": "ダイブロード",
+          "ru": "Загрузка погружения",
+          "rect": [
+            0,
+            46,
+            128,
+            23
+          ]
+        },
+        {
+          "ja": "セーブ",
+          "ru": "Сохранить",
+          "rect": [
+            0,
+            69,
+            65,
+            25
+          ]
+        },
+        {
+          "ja": "隊列",
+          "ru": "Построение",
+          "rect": [
+            65,
+            69,
+            55,
+            25
+          ]
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предметы",
+          "rect": [
+            164,
+            0,
+            76,
+            24
+          ]
+        },
+        {
+          "ja": "モンスター",
+          "ru": "Монстры",
+          "rect": [
+            164,
+            26,
+            92,
+            25
+          ]
+        },
+        {
+          "ja": "人物",
+          "ru": "Персонажи",
+          "rect": [
+            164,
+            51,
+            74,
+            25
+          ]
+        },
+        {
+          "ja": "ひみつ",
+          "ru": "Секреты",
+          "rect": [
+            164,
+            76,
+            62,
+            24
+          ]
+        },
+        {
+          "ja": "カードコレクション",
+          "ru": "Коллекция карточек",
+          "rect": [
+            0,
+            103,
+            156,
+            25
+          ]
+        },
+        {
+          "ja": "システム",
+          "ru": "Система",
+          "rect": [
+            172,
+            103,
+            84,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "e16fca664f8544b6-ae0a9158283ce5f7-00001e2c",
+      "path": "textures/e16fca664f8544b6-ae0a9158283ce5f7-00001e2c.dds",
+      "size": 524416,
+      "sha256": "45df2858f15243c57fa9be2a04112af5bd45deae478f5c714673c55a0487d55a",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 7,
+        "member_name": "res/TIM/status/MENU_MOJI2.tm2.lzr",
+        "extent_sha256": "56ee9954da57be95c26ecd857152eb6d4bec97793f6dda182bdadda91058c8fa",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 28,
+        "extent_offset": 1239259136,
+        "extent_size": 7921
+      },
+      "text_regions": [
+        {
+          "ja": "再結晶化後",
+          "ru": "После перекристаллизации",
+          "rect": [
+            0,
+            0,
+            106,
+            23
+          ]
+        },
+        {
+          "ja": "行き先",
+          "ru": "Назначение",
+          "rect": [
+            0,
+            23,
+            60,
+            23
+          ]
+        },
+        {
+          "ja": "報酬",
+          "ru": "Награда",
+          "rect": [
+            60,
+            23,
+            68,
+            23
+          ]
+        },
+        {
+          "ja": "ダイブロード",
+          "ru": "Загрузка погружения",
+          "rect": [
+            0,
+            46,
+            128,
+            23
+          ]
+        },
+        {
+          "ja": "セーブ",
+          "ru": "Сохранить",
+          "rect": [
+            0,
+            69,
+            65,
+            25
+          ]
+        },
+        {
+          "ja": "隊列",
+          "ru": "Построение",
+          "rect": [
+            65,
+            69,
+            55,
+            25
+          ]
+        },
+        {
+          "ja": "アイテム",
+          "ru": "Предметы",
+          "rect": [
+            164,
+            0,
+            76,
+            24
+          ]
+        },
+        {
+          "ja": "モンスター",
+          "ru": "Монстры",
+          "rect": [
+            164,
+            26,
+            92,
+            25
+          ]
+        },
+        {
+          "ja": "人物",
+          "ru": "Персонажи",
+          "rect": [
+            164,
+            51,
+            74,
+            25
+          ]
+        },
+        {
+          "ja": "ひみつ",
+          "ru": "Секреты",
+          "rect": [
+            164,
+            76,
+            62,
+            24
+          ]
+        },
+        {
+          "ja": "カードコレクション",
+          "ru": "Коллекция карточек",
+          "rect": [
+            0,
+            103,
+            156,
+            25
+          ]
+        },
+        {
+          "ja": "システム",
+          "ru": "Система",
+          "rect": [
+            172,
+            103,
+            84,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "b133a1c6cd3a989f-cea47bcbadaadddd-00001dd4",
+      "path": "textures/b133a1c6cd3a989f-cea47bcbadaadddd-00001dd4.dds",
+      "size": 262272,
+      "sha256": "724f92dbbce21a2887c8c91ad040d1ffa7720e91c93b2ee239b927b55bb5fd31",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 8,
+        "member_name": "res/TIM/status/MENU_MOJI3.tm2.lzr",
+        "extent_sha256": "94bc17b15b11490d2ced4675864e56dbb5262097c6a88b84c4ccd5eabb58bf1d",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 32,
+        "extent_offset": 1239267328,
+        "extent_size": 4502
+      },
+      "text_regions": [
+        {
+          "ja": "装備",
+          "ru": "Снаряжение",
+          "rect": [
+            0,
+            0,
+            48,
+            25
+          ]
+        },
+        {
+          "ja": "詩魔法",
+          "ru": "Песенная магия",
+          "rect": [
+            48,
+            0,
+            68,
+            25
+          ]
+        },
+        {
+          "ja": "ヘルプ",
+          "ru": "Справка",
+          "rect": [
+            0,
+            46,
+            69,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "1e6d24d79cd382b7-cea47bcbadaadddd-00001de4",
+      "path": "textures/1e6d24d79cd382b7-cea47bcbadaadddd-00001de4.dds",
+      "size": 262272,
+      "sha256": "724f92dbbce21a2887c8c91ad040d1ffa7720e91c93b2ee239b927b55bb5fd31",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 8,
+        "member_name": "res/TIM/status/MENU_MOJI3.tm2.lzr",
+        "extent_sha256": "94bc17b15b11490d2ced4675864e56dbb5262097c6a88b84c4ccd5eabb58bf1d",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 32,
+        "extent_offset": 1239267328,
+        "extent_size": 4502
+      },
+      "text_regions": [
+        {
+          "ja": "装備",
+          "ru": "Снаряжение",
+          "rect": [
+            0,
+            0,
+            48,
+            25
+          ]
+        },
+        {
+          "ja": "詩魔法",
+          "ru": "Песенная магия",
+          "rect": [
+            48,
+            0,
+            68,
+            25
+          ]
+        },
+        {
+          "ja": "ヘルプ",
+          "ru": "Справка",
+          "rect": [
+            0,
+            46,
+            69,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "1e6d24d79cd382b7-cea47bcbadaadddd-00001dec",
+      "path": "textures/1e6d24d79cd382b7-cea47bcbadaadddd-00001dec.dds",
+      "size": 262272,
+      "sha256": "724f92dbbce21a2887c8c91ad040d1ffa7720e91c93b2ee239b927b55bb5fd31",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 8,
+        "member_name": "res/TIM/status/MENU_MOJI3.tm2.lzr",
+        "extent_sha256": "94bc17b15b11490d2ced4675864e56dbb5262097c6a88b84c4ccd5eabb58bf1d",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 32,
+        "extent_offset": 1239267328,
+        "extent_size": 4502
+      },
+      "text_regions": [
+        {
+          "ja": "装備",
+          "ru": "Снаряжение",
+          "rect": [
+            0,
+            0,
+            48,
+            25
+          ]
+        },
+        {
+          "ja": "詩魔法",
+          "ru": "Песенная магия",
+          "rect": [
+            48,
+            0,
+            68,
+            25
+          ]
+        },
+        {
+          "ja": "ヘルプ",
+          "ru": "Справка",
+          "rect": [
+            0,
+            46,
+            69,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "fda563e72e93e4ef-5f4e3e35ef0f6407-00002214",
+      "path": "textures/fda563e72e93e4ef-5f4e3e35ef0f6407-00002214.dds",
+      "size": 1048704,
+      "sha256": "41cc4b90475cc2655682e9d9e2a506921b7bb04722c8b5c3f3903c9e7fd7b2da",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2504,
+        "root_name": "fpack/map.fp",
+        "member_ordinal": 7,
+        "member_name": "res/TIM/map/TOWNMAP2.tm2.lzr",
+        "extent_sha256": "563dc657ecd82c122fe899e63a909027f910ef20812f513b9fb0c585a6773541",
+        "root_sector": 633344,
+        "root_size": 77824,
+        "member_sector": 34,
+        "extent_offset": 1297158144,
+        "extent_size": 8043
+      },
+      "text_regions": [
+        {
+          "ja": "空港都市ネモ",
+          "ru": "Немо — город-аэропорт",
+          "rect": [
+            0,
+            34,
+            170,
+            34
+          ]
+        },
+        {
+          "ja": "カルル村",
+          "ru": "Деревня Карулу",
+          "rect": [
+            28,
+            68,
+            112,
+            34
+          ]
+        },
+        {
+          "ja": "プラティナ",
+          "ru": "Платина",
+          "rect": [
+            18,
+            136,
+            132,
+            34
+          ]
+        }
+      ]
+    },
+    {
+      "key": "ee00965228e2f371-5f4e3e35ef0f6407-00002224",
+      "path": "textures/ee00965228e2f371-5f4e3e35ef0f6407-00002224.dds",
+      "size": 1048704,
+      "sha256": "41cc4b90475cc2655682e9d9e2a506921b7bb04722c8b5c3f3903c9e7fd7b2da",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2504,
+        "root_name": "fpack/map.fp",
+        "member_ordinal": 7,
+        "member_name": "res/TIM/map/TOWNMAP2.tm2.lzr",
+        "extent_sha256": "563dc657ecd82c122fe899e63a909027f910ef20812f513b9fb0c585a6773541",
+        "root_sector": 633344,
+        "root_size": 77824,
+        "member_sector": 34,
+        "extent_offset": 1297158144,
+        "extent_size": 8043
+      },
+      "text_regions": [
+        {
+          "ja": "空港都市ネモ",
+          "ru": "Немо — город-аэропорт",
+          "rect": [
+            0,
+            34,
+            170,
+            34
+          ]
+        },
+        {
+          "ja": "カルル村",
+          "ru": "Деревня Карулу",
+          "rect": [
+            28,
+            68,
+            112,
+            34
+          ]
+        },
+        {
+          "ja": "プラティナ",
+          "ru": "Платина",
+          "rect": [
+            18,
+            136,
+            132,
+            34
+          ]
+        }
+      ]
+    },
+    {
+      "key": "ee00965228e2f371-5f4e3e35ef0f6407-0000222c",
+      "path": "textures/ee00965228e2f371-5f4e3e35ef0f6407-0000222c.dds",
+      "size": 1048704,
+      "sha256": "41cc4b90475cc2655682e9d9e2a506921b7bb04722c8b5c3f3903c9e7fd7b2da",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2504,
+        "root_name": "fpack/map.fp",
+        "member_ordinal": 7,
+        "member_name": "res/TIM/map/TOWNMAP2.tm2.lzr",
+        "extent_sha256": "563dc657ecd82c122fe899e63a909027f910ef20812f513b9fb0c585a6773541",
+        "root_sector": 633344,
+        "root_size": 77824,
+        "member_sector": 34,
+        "extent_offset": 1297158144,
+        "extent_size": 8043
+      },
+      "text_regions": [
+        {
+          "ja": "空港都市ネモ",
+          "ru": "Немо — город-аэропорт",
+          "rect": [
+            0,
+            34,
+            170,
+            34
+          ]
+        },
+        {
+          "ja": "カルル村",
+          "ru": "Деревня Карулу",
+          "rect": [
+            28,
+            68,
+            112,
+            34
+          ]
+        },
+        {
+          "ja": "プラティナ",
+          "ru": "Платина",
+          "rect": [
+            18,
+            136,
+            132,
+            34
+          ]
+        }
+      ]
+    },
+    {
+      "key": "55a9b82bc2dcdb13-36c8bcafb18d7258-00001dd4",
+      "path": "textures/55a9b82bc2dcdb13-36c8bcafb18d7258-00001dd4.dds",
+      "size": 262272,
+      "sha256": "38a1aecd76b9528498ece338c44a743c9d5975bb0a9f5c9827a162a5a7cf0474",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2406,
+        "root_name": "fpack/config.fp",
+        "member_ordinal": 0,
+        "member_name": "res/TIM/config/AT_CONFIG_MOJI.tm2.lzr",
+        "extent_sha256": "36d633aed483cf6c4d0228cf2987ef4b2412bc47d968044a6b0ae0c3caa9b7fb",
+        "root_sector": 618571,
+        "root_size": 45056,
+        "member_sector": 0,
+        "extent_offset": 1266833408,
+        "extent_size": 3496
+      },
+      "text_regions": [
+        {
+          "ja": "文字表示",
+          "ru": "Показ текста",
+          "rect": [
+            0,
+            0,
+            80,
+            25
+          ]
+        },
+        {
+          "ja": "振動",
+          "ru": "Вибрация",
+          "rect": [
+            0,
+            25,
+            42,
+            25
+          ]
+        },
+        {
+          "ja": "サウンド",
+          "ru": "Звук",
+          "rect": [
+            42,
+            25,
+            74,
+            25
+          ]
+        },
+        {
+          "ja": "音声",
+          "ru": "Голос",
+          "rect": [
+            0,
+            50,
+            42,
+            25
+          ]
+        },
+        {
+          "ja": "効果音",
+          "ru": "Эффекты",
+          "rect": [
+            0,
+            100,
+            62,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "56979d2bec34a3bf-36c8bcafb18d7258-00001de4",
+      "path": "textures/56979d2bec34a3bf-36c8bcafb18d7258-00001de4.dds",
+      "size": 262272,
+      "sha256": "38a1aecd76b9528498ece338c44a743c9d5975bb0a9f5c9827a162a5a7cf0474",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2406,
+        "root_name": "fpack/config.fp",
+        "member_ordinal": 0,
+        "member_name": "res/TIM/config/AT_CONFIG_MOJI.tm2.lzr",
+        "extent_sha256": "36d633aed483cf6c4d0228cf2987ef4b2412bc47d968044a6b0ae0c3caa9b7fb",
+        "root_sector": 618571,
+        "root_size": 45056,
+        "member_sector": 0,
+        "extent_offset": 1266833408,
+        "extent_size": 3496
+      },
+      "text_regions": [
+        {
+          "ja": "文字表示",
+          "ru": "Показ текста",
+          "rect": [
+            0,
+            0,
+            80,
+            25
+          ]
+        },
+        {
+          "ja": "振動",
+          "ru": "Вибрация",
+          "rect": [
+            0,
+            25,
+            42,
+            25
+          ]
+        },
+        {
+          "ja": "サウンド",
+          "ru": "Звук",
+          "rect": [
+            42,
+            25,
+            74,
+            25
+          ]
+        },
+        {
+          "ja": "音声",
+          "ru": "Голос",
+          "rect": [
+            0,
+            50,
+            42,
+            25
+          ]
+        },
+        {
+          "ja": "効果音",
+          "ru": "Эффекты",
+          "rect": [
+            0,
+            100,
+            62,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "56979d2bec34a3bf-36c8bcafb18d7258-00001dec",
+      "path": "textures/56979d2bec34a3bf-36c8bcafb18d7258-00001dec.dds",
+      "size": 262272,
+      "sha256": "38a1aecd76b9528498ece338c44a743c9d5975bb0a9f5c9827a162a5a7cf0474",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2406,
+        "root_name": "fpack/config.fp",
+        "member_ordinal": 0,
+        "member_name": "res/TIM/config/AT_CONFIG_MOJI.tm2.lzr",
+        "extent_sha256": "36d633aed483cf6c4d0228cf2987ef4b2412bc47d968044a6b0ae0c3caa9b7fb",
+        "root_sector": 618571,
+        "root_size": 45056,
+        "member_sector": 0,
+        "extent_offset": 1266833408,
+        "extent_size": 3496
+      },
+      "text_regions": [
+        {
+          "ja": "文字表示",
+          "ru": "Показ текста",
+          "rect": [
+            0,
+            0,
+            80,
+            25
+          ]
+        },
+        {
+          "ja": "振動",
+          "ru": "Вибрация",
+          "rect": [
+            0,
+            25,
+            42,
+            25
+          ]
+        },
+        {
+          "ja": "サウンド",
+          "ru": "Звук",
+          "rect": [
+            42,
+            25,
+            74,
+            25
+          ]
+        },
+        {
+          "ja": "音声",
+          "ru": "Голос",
+          "rect": [
+            0,
+            50,
+            42,
+            25
+          ]
+        },
+        {
+          "ja": "効果音",
+          "ru": "Эффекты",
+          "rect": [
+            0,
+            100,
+            62,
+            25
+          ]
+        }
+      ]
+    },
+    {
+      "key": "6389ca14493b3488-9cce886315f7ddc8-00002214",
+      "path": "textures/6389ca14493b3488-9cce886315f7ddc8-00002214.dds",
+      "size": 1048704,
+      "sha256": "594cbb1c5f31c78a0e329f840662c599886b0f4e5f60f2160032378708f5be1c",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2682,
+        "root_name": "fpack/wm_window.fp",
+        "member_ordinal": 3,
+        "member_name": "res/TIM/wm_window/WM_PLACE1_1.tm2.lzr",
+        "extent_sha256": "67a6c8aea167fab3f72b2bd1ca8e8d0137435791aeacfe8d8737a1ba1a52b97a",
+        "root_sector": 653494,
+        "root_size": 100352,
+        "member_sector": 25,
+        "extent_offset": 1338406912,
+        "extent_size": 15623
+      },
+      "text_regions": [
+        {
+          "ja": "カルル村",
+          "ru": "Деревня Карулу",
+          "rect": [
+            0,
+            0,
+            128,
+            19
+          ]
+        },
+        {
+          "ja": "ヴィオラ森",
+          "ru": "Лес Виола",
+          "rect": [
+            0,
+            38,
+            128,
+            19
+          ]
+        },
+        {
+          "ja": "空港都市ネモ",
+          "ru": "Немо — город-аэропорт",
+          "rect": [
+            0,
+            95,
+            128,
+            19
+          ]
+        }
+      ]
+    },
+    {
+      "key": "c2cc30d325ebc568-9cce886315f7ddc8-00002224",
+      "path": "textures/c2cc30d325ebc568-9cce886315f7ddc8-00002224.dds",
+      "size": 1048704,
+      "sha256": "594cbb1c5f31c78a0e329f840662c599886b0f4e5f60f2160032378708f5be1c",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2682,
+        "root_name": "fpack/wm_window.fp",
+        "member_ordinal": 3,
+        "member_name": "res/TIM/wm_window/WM_PLACE1_1.tm2.lzr",
+        "extent_sha256": "67a6c8aea167fab3f72b2bd1ca8e8d0137435791aeacfe8d8737a1ba1a52b97a",
+        "root_sector": 653494,
+        "root_size": 100352,
+        "member_sector": 25,
+        "extent_offset": 1338406912,
+        "extent_size": 15623
+      },
+      "text_regions": [
+        {
+          "ja": "カルル村",
+          "ru": "Деревня Карулу",
+          "rect": [
+            0,
+            0,
+            128,
+            19
+          ]
+        },
+        {
+          "ja": "ヴィオラ森",
+          "ru": "Лес Виола",
+          "rect": [
+            0,
+            38,
+            128,
+            19
+          ]
+        },
+        {
+          "ja": "空港都市ネモ",
+          "ru": "Немо — город-аэропорт",
+          "rect": [
+            0,
+            95,
+            128,
+            19
+          ]
+        }
+      ]
+    },
+    {
+      "key": "c2cc30d325ebc568-9cce886315f7ddc8-0000222c",
+      "path": "textures/c2cc30d325ebc568-9cce886315f7ddc8-0000222c.dds",
+      "size": 1048704,
+      "sha256": "594cbb1c5f31c78a0e329f840662c599886b0f4e5f60f2160032378708f5be1c",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2682,
+        "root_name": "fpack/wm_window.fp",
+        "member_ordinal": 3,
+        "member_name": "res/TIM/wm_window/WM_PLACE1_1.tm2.lzr",
+        "extent_sha256": "67a6c8aea167fab3f72b2bd1ca8e8d0137435791aeacfe8d8737a1ba1a52b97a",
+        "root_sector": 653494,
+        "root_size": 100352,
+        "member_sector": 25,
+        "extent_offset": 1338406912,
+        "extent_size": 15623
+      },
+      "text_regions": [
+        {
+          "ja": "カルル村",
+          "ru": "Деревня Карулу",
+          "rect": [
+            0,
+            0,
+            128,
+            19
+          ]
+        },
+        {
+          "ja": "ヴィオラ森",
+          "ru": "Лес Виола",
+          "rect": [
+            0,
+            38,
+            128,
+            19
+          ]
+        },
+        {
+          "ja": "空港都市ネモ",
+          "ru": "Немо — город-аэропорт",
+          "rect": [
+            0,
+            95,
+            128,
+            19
+          ]
+        }
+      ]
+    },
+    {
+      "key": "ca9d817268255dda-505ca7b0cf703644-00002214",
+      "path": "textures/ca9d817268255dda-505ca7b0cf703644-00002214.dds",
+      "size": 1048704,
+      "sha256": "ada509c9869583963338246e6e0eb1bb3e178e4d8e14c975abd533be36e9ed7c",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2682,
+        "root_name": "fpack/wm_window.fp",
+        "member_ordinal": 5,
+        "member_name": "res/TIM/wm_window/WM_PLACE2_1.tm2.lzr",
+        "extent_sha256": "5f56f87ee58631b8341710f3fbfb676a3f23f434360dcf1dcc5561f0c11e8d43",
+        "root_sector": 653494,
+        "root_size": 100352,
+        "member_sector": 34,
+        "extent_offset": 1338425344,
+        "extent_size": 16619
+      },
+      "text_regions": [
+        {
+          "ja": "カルル村",
+          "ru": "Деревня Карулу",
+          "rect": [
+            0,
+            0,
+            128,
+            21
+          ]
+        },
+        {
+          "ja": "ヴィオラ森",
+          "ru": "Лес Виола",
+          "rect": [
+            0,
+            42,
+            128,
+            21
+          ]
+        },
+        {
+          "ja": "空港都市ネモ",
+          "ru": "Немо — город-аэропорт",
+          "rect": [
+            0,
+            105,
+            128,
+            21
+          ]
+        }
+      ]
+    },
+    {
+      "key": "aeafcba9c9c9f94d-505ca7b0cf703644-00002224",
+      "path": "textures/aeafcba9c9c9f94d-505ca7b0cf703644-00002224.dds",
+      "size": 1048704,
+      "sha256": "ada509c9869583963338246e6e0eb1bb3e178e4d8e14c975abd533be36e9ed7c",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2682,
+        "root_name": "fpack/wm_window.fp",
+        "member_ordinal": 5,
+        "member_name": "res/TIM/wm_window/WM_PLACE2_1.tm2.lzr",
+        "extent_sha256": "5f56f87ee58631b8341710f3fbfb676a3f23f434360dcf1dcc5561f0c11e8d43",
+        "root_sector": 653494,
+        "root_size": 100352,
+        "member_sector": 34,
+        "extent_offset": 1338425344,
+        "extent_size": 16619
+      },
+      "text_regions": [
+        {
+          "ja": "カルル村",
+          "ru": "Деревня Карулу",
+          "rect": [
+            0,
+            0,
+            128,
+            21
+          ]
+        },
+        {
+          "ja": "ヴィオラ森",
+          "ru": "Лес Виола",
+          "rect": [
+            0,
+            42,
+            128,
+            21
+          ]
+        },
+        {
+          "ja": "空港都市ネモ",
+          "ru": "Немо — город-аэропорт",
+          "rect": [
+            0,
+            105,
+            128,
+            21
+          ]
+        }
+      ]
+    },
+    {
+      "key": "aeafcba9c9c9f94d-505ca7b0cf703644-0000222c",
+      "path": "textures/aeafcba9c9c9f94d-505ca7b0cf703644-0000222c.dds",
+      "size": 1048704,
+      "sha256": "ada509c9869583963338246e6e0eb1bb3e178e4d8e14c975abd533be36e9ed7c",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2682,
+        "root_name": "fpack/wm_window.fp",
+        "member_ordinal": 5,
+        "member_name": "res/TIM/wm_window/WM_PLACE2_1.tm2.lzr",
+        "extent_sha256": "5f56f87ee58631b8341710f3fbfb676a3f23f434360dcf1dcc5561f0c11e8d43",
+        "root_sector": 653494,
+        "root_size": 100352,
+        "member_sector": 34,
+        "extent_offset": 1338425344,
+        "extent_size": 16619
+      },
+      "text_regions": [
+        {
+          "ja": "カルル村",
+          "ru": "Деревня Карулу",
+          "rect": [
+            0,
+            0,
+            128,
+            21
+          ]
+        },
+        {
+          "ja": "ヴィオラ森",
+          "ru": "Лес Виола",
+          "rect": [
+            0,
+            42,
+            128,
+            21
+          ]
+        },
+        {
+          "ja": "空港都市ネモ",
+          "ru": "Немо — город-аэропорт",
+          "rect": [
+            0,
+            105,
+            128,
+            21
+          ]
+        }
+      ]
+    },
+    {
+      "key": "6d554d93b9debc56-2f92954d6b2d85de-00001e13",
+      "path": "textures/6d554d93b9debc56-2f92954d6b2d85de-00001e13.dds",
+      "size": 524416,
+      "sha256": "1daf6b652ed1789b86e8e79adfd27d4d3b721d5d7ae85ec0247a74181de7aa36",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 7,
+        "member_name": "res/TIM/battle/A7_RESULT2.tm2.lzr",
+        "extent_sha256": "c6621a4787311f0178ebbfb0c458d9e45fe3686f79793e7c54cf450183f9edc3",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 39,
+        "extent_offset": 1256828928,
+        "extent_size": 7652
+      },
+      "text_regions": [
+        {
+          "ja": "取得アイテム",
+          "ru": "Добыча",
+          "rect": [
+            0,
+            28,
+            166,
+            30
+          ]
+        }
+      ]
+    },
+    {
+      "key": "ed4a5d6c671bb69a-2f92954d6b2d85de-00001e1b",
+      "path": "textures/ed4a5d6c671bb69a-2f92954d6b2d85de-00001e1b.dds",
+      "size": 524416,
+      "sha256": "1daf6b652ed1789b86e8e79adfd27d4d3b721d5d7ae85ec0247a74181de7aa36",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 7,
+        "member_name": "res/TIM/battle/A7_RESULT2.tm2.lzr",
+        "extent_sha256": "c6621a4787311f0178ebbfb0c458d9e45fe3686f79793e7c54cf450183f9edc3",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 39,
+        "extent_offset": 1256828928,
+        "extent_size": 7652
+      },
+      "text_regions": [
+        {
+          "ja": "取得アイテム",
+          "ru": "Добыча",
+          "rect": [
+            0,
+            28,
+            166,
+            30
+          ]
+        }
+      ]
+    },
+    {
+      "key": "9caa81828d9f40e3-9750e0315958138e-00001dd4",
+      "path": "textures/9caa81828d9f40e3-9750e0315958138e-00001dd4.dds",
+      "size": 262272,
+      "sha256": "03a860027a319c57e4e7ae5d77192949e06a3eca8e955b01040cdd35cc6ffcd5",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 8,
+        "member_name": "res/TIM/battle/A7_RESULT3.tm2.lzr",
+        "extent_sha256": "f5a8de8c117a4e9f722b62032950d7c332b543e8e07ba9c341a1962a8299062c",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 43,
+        "extent_offset": 1256837120,
+        "extent_size": 3042
+      },
+      "text_regions": [
+        {
+          "ja": "経験値",
+          "ru": "Опыт",
+          "rect": [
+            0,
+            0,
+            68,
+            21
+          ]
+        }
+      ]
+    },
+    {
+      "key": "8d74c41354524a4-9750e0315958138e-00001de4",
+      "path": "textures/8d74c41354524a4-9750e0315958138e-00001de4.dds",
+      "size": 262272,
+      "sha256": "03a860027a319c57e4e7ae5d77192949e06a3eca8e955b01040cdd35cc6ffcd5",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 8,
+        "member_name": "res/TIM/battle/A7_RESULT3.tm2.lzr",
+        "extent_sha256": "f5a8de8c117a4e9f722b62032950d7c332b543e8e07ba9c341a1962a8299062c",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 43,
+        "extent_offset": 1256837120,
+        "extent_size": 3042
+      },
+      "text_regions": [
+        {
+          "ja": "経験値",
+          "ru": "Опыт",
+          "rect": [
+            0,
+            0,
+            68,
+            21
+          ]
+        }
+      ]
+    },
+    {
+      "key": "8d74c41354524a4-9750e0315958138e-00001dec",
+      "path": "textures/8d74c41354524a4-9750e0315958138e-00001dec.dds",
+      "size": 262272,
+      "sha256": "03a860027a319c57e4e7ae5d77192949e06a3eca8e955b01040cdd35cc6ffcd5",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 8,
+        "member_name": "res/TIM/battle/A7_RESULT3.tm2.lzr",
+        "extent_sha256": "f5a8de8c117a4e9f722b62032950d7c332b543e8e07ba9c341a1962a8299062c",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 43,
+        "extent_offset": 1256837120,
+        "extent_size": 3042
+      },
+      "text_regions": [
+        {
+          "ja": "経験値",
+          "ru": "Опыт",
+          "rect": [
+            0,
+            0,
+            68,
+            21
+          ]
+        }
+      ]
+    },
+    {
+      "key": "e5ed0e7dc6babf77-ca017aa60ebcf47d-00001e13",
+      "path": "textures/e5ed0e7dc6babf77-ca017aa60ebcf47d-00001e13.dds",
+      "size": 524416,
+      "sha256": "c69bdf6798dbf11148bb13d9c11d1be275b30bb6285fce773f75c46db4389160",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 11,
+        "member_name": "res/TIM/battle/AT_BATTLE.tm2.lzr",
+        "extent_sha256": "2274371ef3cb1ed2f320950b87552738709c7bd284e5c0a2dce9097a8590a15e",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 50,
+        "extent_offset": 1256851456,
+        "extent_size": 10267
+      },
+      "text_regions": [
+        {
+          "ja": "ライナー",
+          "ru": "Лайнер",
+          "rect": [
+            59,
+            22,
+            62,
+            17
+          ]
+        },
+        {
+          "ja": "オリカ",
+          "ru": "Орика",
+          "rect": [
+            65,
+            41,
+            44,
+            17
+          ]
+        },
+        {
+          "ja": "ミシャ",
+          "ru": "Миша",
+          "rect": [
+            65,
+            59,
+            43,
+            17
+          ]
+        },
+        {
+          "ja": "ジャック",
+          "ru": "Джек",
+          "rect": [
+            124,
+            22,
+            53,
+            17
+          ]
+        },
+        {
+          "ja": "クルシェ",
+          "ru": "Круше",
+          "rect": [
+            123,
+            40,
+            54,
+            18
+          ]
+        },
+        {
+          "ja": "ラードルフ",
+          "ru": "Радольф",
+          "rect": [
+            117,
+            59,
+            65,
+            17
+          ]
+        },
+        {
+          "ja": "アヤタネ",
+          "ru": "Аятанэ",
+          "rect": [
+            186,
+            22,
+            58,
+            17
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            183,
+            40,
+            63,
+            18
+          ]
+        }
+      ]
+    },
+    {
+      "key": "de1fc09421e7b499-ca017aa60ebcf47d-00001e1b",
+      "path": "textures/de1fc09421e7b499-ca017aa60ebcf47d-00001e1b.dds",
+      "size": 524416,
+      "sha256": "c69bdf6798dbf11148bb13d9c11d1be275b30bb6285fce773f75c46db4389160",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 11,
+        "member_name": "res/TIM/battle/AT_BATTLE.tm2.lzr",
+        "extent_sha256": "2274371ef3cb1ed2f320950b87552738709c7bd284e5c0a2dce9097a8590a15e",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 50,
+        "extent_offset": 1256851456,
+        "extent_size": 10267
+      },
+      "text_regions": [
+        {
+          "ja": "ライナー",
+          "ru": "Лайнер",
+          "rect": [
+            59,
+            22,
+            62,
+            17
+          ]
+        },
+        {
+          "ja": "オリカ",
+          "ru": "Орика",
+          "rect": [
+            65,
+            41,
+            44,
+            17
+          ]
+        },
+        {
+          "ja": "ミシャ",
+          "ru": "Миша",
+          "rect": [
+            65,
+            59,
+            43,
+            17
+          ]
+        },
+        {
+          "ja": "ジャック",
+          "ru": "Джек",
+          "rect": [
+            124,
+            22,
+            53,
+            17
+          ]
+        },
+        {
+          "ja": "クルシェ",
+          "ru": "Круше",
+          "rect": [
+            123,
+            40,
+            54,
+            18
+          ]
+        },
+        {
+          "ja": "ラードルフ",
+          "ru": "Радольф",
+          "rect": [
+            117,
+            59,
+            65,
+            17
+          ]
+        },
+        {
+          "ja": "アヤタネ",
+          "ru": "Аятанэ",
+          "rect": [
+            186,
+            22,
+            58,
+            17
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            183,
+            40,
+            63,
+            18
+          ]
+        }
+      ]
+    },
+    {
+      "key": "251796a43607578d-5cc3f64fa0899573-00001dd3",
+      "path": "textures/251796a43607578d-5cc3f64fa0899573-00001dd3.dds",
+      "size": 262272,
+      "sha256": "abd8e70d3e61e2013d56a7719984520c129931f3cdf97a7aa0af833b26cc9f7e",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 12,
+        "member_name": "res/TIM/battle/AT_BATTLE2.tm2.lzr",
+        "extent_sha256": "3700c04a43b2c884661ca743c914cfb0d1f2f4bc99a8465e8b40078ba11ae6a1",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 56,
+        "extent_offset": 1256863744,
+        "extent_size": 5711
+      },
+      "text_regions": [
+        {
+          "ja": "レーヴァテイル",
+          "ru": "Рейватель",
+          "rect": [
+            38,
+            62,
+            90,
+            21
+          ]
+        },
+        {
+          "ja": "コマンド",
+          "ru": "Команды",
+          "rect": [
+            38,
+            83,
+            68,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "key": "15d4d915f1b03269-5cc3f64fa0899573-00001ddb",
+      "path": "textures/15d4d915f1b03269-5cc3f64fa0899573-00001ddb.dds",
+      "size": 262272,
+      "sha256": "abd8e70d3e61e2013d56a7719984520c129931f3cdf97a7aa0af833b26cc9f7e",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 12,
+        "member_name": "res/TIM/battle/AT_BATTLE2.tm2.lzr",
+        "extent_sha256": "3700c04a43b2c884661ca743c914cfb0d1f2f4bc99a8465e8b40078ba11ae6a1",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 56,
+        "extent_offset": 1256863744,
+        "extent_size": 5711
+      },
+      "text_regions": [
+        {
+          "ja": "レーヴァテイル",
+          "ru": "Рейватель",
+          "rect": [
+            38,
+            62,
+            90,
+            21
+          ]
+        },
+        {
+          "ja": "コマンド",
+          "ru": "Команды",
+          "rect": [
+            38,
+            83,
+            68,
+            20
+          ]
+        }
+      ]
+    },
+    {
+      "key": "ea8da5c75a4e464f-7e8adecf41bddc8d-00001e14",
+      "path": "textures/ea8da5c75a4e464f-7e8adecf41bddc8d-00001e14.dds",
+      "size": 524416,
+      "sha256": "ff653a48c910f831550f2b277c14c7bafa540866ddfe474e96053658313b5aca",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 48,
+        "member_name": "res/TIM/battle/RESULT_MOJI1.tm2.lzr",
+        "extent_sha256": "4eeb1dd00f1e9f7b71ed97138911e27265426b3e518858989aea196bee881ba9",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 241,
+        "extent_offset": 1257242624,
+        "extent_size": 6787
+      },
+      "text_regions": [
+        {
+          "ja": "ライナー",
+          "ru": "Лайнер",
+          "rect": [
+            0,
+            0,
+            87,
+            19
+          ]
+        },
+        {
+          "ja": "オリカ",
+          "ru": "Орика",
+          "rect": [
+            0,
+            19,
+            66,
+            19
+          ]
+        },
+        {
+          "ja": "ミシャ",
+          "ru": "Миша",
+          "rect": [
+            0,
+            38,
+            62,
+            18
+          ]
+        },
+        {
+          "ja": "ジャック",
+          "ru": "Джек",
+          "rect": [
+            0,
+            56,
+            86,
+            20
+          ]
+        },
+        {
+          "ja": "クルシェ",
+          "ru": "Круше",
+          "rect": [
+            0,
+            76,
+            87,
+            19
+          ]
+        },
+        {
+          "ja": "ラードルフ",
+          "ru": "Радольф",
+          "rect": [
+            0,
+            95,
+            97,
+            19
+          ]
+        },
+        {
+          "ja": "アヤタネ",
+          "ru": "Аятанэ",
+          "rect": [
+            97,
+            90,
+            105,
+            20
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            97,
+            110,
+            104,
+            18
+          ]
+        }
+      ]
+    },
+    {
+      "key": "b6149d45fea596c4-7e8adecf41bddc8d-00001e24",
+      "path": "textures/b6149d45fea596c4-7e8adecf41bddc8d-00001e24.dds",
+      "size": 524416,
+      "sha256": "ff653a48c910f831550f2b277c14c7bafa540866ddfe474e96053658313b5aca",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 48,
+        "member_name": "res/TIM/battle/RESULT_MOJI1.tm2.lzr",
+        "extent_sha256": "4eeb1dd00f1e9f7b71ed97138911e27265426b3e518858989aea196bee881ba9",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 241,
+        "extent_offset": 1257242624,
+        "extent_size": 6787
+      },
+      "text_regions": [
+        {
+          "ja": "ライナー",
+          "ru": "Лайнер",
+          "rect": [
+            0,
+            0,
+            87,
+            19
+          ]
+        },
+        {
+          "ja": "オリカ",
+          "ru": "Орика",
+          "rect": [
+            0,
+            19,
+            66,
+            19
+          ]
+        },
+        {
+          "ja": "ミシャ",
+          "ru": "Миша",
+          "rect": [
+            0,
+            38,
+            62,
+            18
+          ]
+        },
+        {
+          "ja": "ジャック",
+          "ru": "Джек",
+          "rect": [
+            0,
+            56,
+            86,
+            20
+          ]
+        },
+        {
+          "ja": "クルシェ",
+          "ru": "Круше",
+          "rect": [
+            0,
+            76,
+            87,
+            19
+          ]
+        },
+        {
+          "ja": "ラードルフ",
+          "ru": "Радольф",
+          "rect": [
+            0,
+            95,
+            97,
+            19
+          ]
+        },
+        {
+          "ja": "アヤタネ",
+          "ru": "Аятанэ",
+          "rect": [
+            97,
+            90,
+            105,
+            20
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            97,
+            110,
+            104,
+            18
+          ]
+        }
+      ]
+    },
+    {
+      "key": "b6149d45fea596c4-7e8adecf41bddc8d-00001e2c",
+      "path": "textures/b6149d45fea596c4-7e8adecf41bddc8d-00001e2c.dds",
+      "size": 524416,
+      "sha256": "ff653a48c910f831550f2b277c14c7bafa540866ddfe474e96053658313b5aca",
+      "width": 1024,
+      "height": 512,
+      "source_width": 256,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2355,
+        "root_name": "fpack/battle.fp",
+        "member_ordinal": 48,
+        "member_name": "res/TIM/battle/RESULT_MOJI1.tm2.lzr",
+        "extent_sha256": "4eeb1dd00f1e9f7b71ed97138911e27265426b3e518858989aea196bee881ba9",
+        "root_sector": 613647,
+        "root_size": 567296,
+        "member_sector": 241,
+        "extent_offset": 1257242624,
+        "extent_size": 6787
+      },
+      "text_regions": [
+        {
+          "ja": "ライナー",
+          "ru": "Лайнер",
+          "rect": [
+            0,
+            0,
+            87,
+            19
+          ]
+        },
+        {
+          "ja": "オリカ",
+          "ru": "Орика",
+          "rect": [
+            0,
+            19,
+            66,
+            19
+          ]
+        },
+        {
+          "ja": "ミシャ",
+          "ru": "Миша",
+          "rect": [
+            0,
+            38,
+            62,
+            18
+          ]
+        },
+        {
+          "ja": "ジャック",
+          "ru": "Джек",
+          "rect": [
+            0,
+            56,
+            86,
+            20
+          ]
+        },
+        {
+          "ja": "クルシェ",
+          "ru": "Круше",
+          "rect": [
+            0,
+            76,
+            87,
+            19
+          ]
+        },
+        {
+          "ja": "ラードルフ",
+          "ru": "Радольф",
+          "rect": [
+            0,
+            95,
+            97,
+            19
+          ]
+        },
+        {
+          "ja": "アヤタネ",
+          "ru": "Аятанэ",
+          "rect": [
+            97,
+            90,
+            105,
+            20
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            97,
+            110,
+            104,
+            18
+          ]
+        }
+      ]
+    },
+    {
+      "key": "e27348e2137dfad2-24255de0a1edb49e-00002214",
+      "path": "textures/e27348e2137dfad2-24255de0a1edb49e-00002214.dds",
+      "size": 1048704,
+      "sha256": "03c6c4021f0ac1f28a773982c92f2c904821f7cbe1260549f1aaa430cb1ca109",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 11,
+        "member_name": "res/TIM/status/STATUS_MOJI.tm2.lzr",
+        "extent_sha256": "9e1878af81d492399ad445d03c9d8a1138859f91596309f5852333259e392461",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 58,
+        "extent_offset": 1239320576,
+        "extent_size": 13463
+      },
+      "text_regions": [
+        {
+          "ja": "ライナー・バルセルト",
+          "ru": "Лайнер Барсерт",
+          "rect": [
+            0,
+            0,
+            163,
+            21
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            175,
+            0,
+            81,
+            21
+          ]
+        },
+        {
+          "ja": "オリカ・ネストミール",
+          "ru": "Орика Нестмиль",
+          "rect": [
+            0,
+            21,
+            160,
+            21
+          ]
+        },
+        {
+          "ja": "ミシャ・アルトセルク・リューン",
+          "ru": "Миша Альтсерк Люн",
+          "rect": [
+            0,
+            42,
+            232,
+            21
+          ]
+        },
+        {
+          "ja": "ジャック・ハミルトン",
+          "ru": "Джек Гамильтон",
+          "rect": [
+            0,
+            63,
+            160,
+            21
+          ]
+        },
+        {
+          "ja": "クルシェ・エレンディア",
+          "ru": "Круше Элендия",
+          "rect": [
+            0,
+            84,
+            175,
+            21
+          ]
+        },
+        {
+          "ja": "ラードルフ・シュナイゼン",
+          "ru": "Радольф Шнайцен",
+          "rect": [
+            0,
+            105,
+            186,
+            21
+          ]
+        },
+        {
+          "ja": "アヤタネ・ミチタカ",
+          "ru": "Аятанэ Мититака",
+          "rect": [
+            0,
+            126,
+            145,
+            21
+          ]
+        },
+        {
+          "ja": "武器のパワード",
+          "ru": "Усиление оружия",
+          "rect": [
+            20,
+            166,
+            136,
+            20
+          ]
+        },
+        {
+          "ja": "防具のパワード",
+          "ru": "Усиление брони",
+          "rect": [
+            20,
+            186,
+            136,
+            20
+          ]
+        },
+        {
+          "ja": "アクセサリのパワード",
+          "ru": "Усиление аксессуаров",
+          "rect": [
+            0,
+            206,
+            158,
+            19
+          ]
+        }
+      ]
+    },
+    {
+      "key": "734a2e2a43c5c54-24255de0a1edb49e-00002224",
+      "path": "textures/734a2e2a43c5c54-24255de0a1edb49e-00002224.dds",
+      "size": 1048704,
+      "sha256": "03c6c4021f0ac1f28a773982c92f2c904821f7cbe1260549f1aaa430cb1ca109",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 11,
+        "member_name": "res/TIM/status/STATUS_MOJI.tm2.lzr",
+        "extent_sha256": "9e1878af81d492399ad445d03c9d8a1138859f91596309f5852333259e392461",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 58,
+        "extent_offset": 1239320576,
+        "extent_size": 13463
+      },
+      "text_regions": [
+        {
+          "ja": "ライナー・バルセルト",
+          "ru": "Лайнер Барсерт",
+          "rect": [
+            0,
+            0,
+            163,
+            21
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            175,
+            0,
+            81,
+            21
+          ]
+        },
+        {
+          "ja": "オリカ・ネストミール",
+          "ru": "Орика Нестмиль",
+          "rect": [
+            0,
+            21,
+            160,
+            21
+          ]
+        },
+        {
+          "ja": "ミシャ・アルトセルク・リューン",
+          "ru": "Миша Альтсерк Люн",
+          "rect": [
+            0,
+            42,
+            232,
+            21
+          ]
+        },
+        {
+          "ja": "ジャック・ハミルトン",
+          "ru": "Джек Гамильтон",
+          "rect": [
+            0,
+            63,
+            160,
+            21
+          ]
+        },
+        {
+          "ja": "クルシェ・エレンディア",
+          "ru": "Круше Элендия",
+          "rect": [
+            0,
+            84,
+            175,
+            21
+          ]
+        },
+        {
+          "ja": "ラードルフ・シュナイゼン",
+          "ru": "Радольф Шнайцен",
+          "rect": [
+            0,
+            105,
+            186,
+            21
+          ]
+        },
+        {
+          "ja": "アヤタネ・ミチタカ",
+          "ru": "Аятанэ Мититака",
+          "rect": [
+            0,
+            126,
+            145,
+            21
+          ]
+        },
+        {
+          "ja": "武器のパワード",
+          "ru": "Усиление оружия",
+          "rect": [
+            20,
+            166,
+            136,
+            20
+          ]
+        },
+        {
+          "ja": "防具のパワード",
+          "ru": "Усиление брони",
+          "rect": [
+            20,
+            186,
+            136,
+            20
+          ]
+        },
+        {
+          "ja": "アクセサリのパワード",
+          "ru": "Усиление аксессуаров",
+          "rect": [
+            0,
+            206,
+            158,
+            19
+          ]
+        }
+      ]
+    },
+    {
+      "key": "734a2e2a43c5c54-24255de0a1edb49e-0000222c",
+      "path": "textures/734a2e2a43c5c54-24255de0a1edb49e-0000222c.dds",
+      "size": 1048704,
+      "sha256": "03c6c4021f0ac1f28a773982c92f2c904821f7cbe1260549f1aaa430cb1ca109",
+      "width": 1024,
+      "height": 1024,
+      "source_width": 256,
+      "source_height": 256,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 11,
+        "member_name": "res/TIM/status/STATUS_MOJI.tm2.lzr",
+        "extent_sha256": "9e1878af81d492399ad445d03c9d8a1138859f91596309f5852333259e392461",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 58,
+        "extent_offset": 1239320576,
+        "extent_size": 13463
+      },
+      "text_regions": [
+        {
+          "ja": "ライナー・バルセルト",
+          "ru": "Лайнер Барсерт",
+          "rect": [
+            0,
+            0,
+            163,
+            21
+          ]
+        },
+        {
+          "ja": "シュレリア",
+          "ru": "Шурелия",
+          "rect": [
+            175,
+            0,
+            81,
+            21
+          ]
+        },
+        {
+          "ja": "オリカ・ネストミール",
+          "ru": "Орика Нестмиль",
+          "rect": [
+            0,
+            21,
+            160,
+            21
+          ]
+        },
+        {
+          "ja": "ミシャ・アルトセルク・リューン",
+          "ru": "Миша Альтсерк Люн",
+          "rect": [
+            0,
+            42,
+            232,
+            21
+          ]
+        },
+        {
+          "ja": "ジャック・ハミルトン",
+          "ru": "Джек Гамильтон",
+          "rect": [
+            0,
+            63,
+            160,
+            21
+          ]
+        },
+        {
+          "ja": "クルシェ・エレンディア",
+          "ru": "Круше Элендия",
+          "rect": [
+            0,
+            84,
+            175,
+            21
+          ]
+        },
+        {
+          "ja": "ラードルフ・シュナイゼン",
+          "ru": "Радольф Шнайцен",
+          "rect": [
+            0,
+            105,
+            186,
+            21
+          ]
+        },
+        {
+          "ja": "アヤタネ・ミチタカ",
+          "ru": "Аятанэ Мититака",
+          "rect": [
+            0,
+            126,
+            145,
+            21
+          ]
+        },
+        {
+          "ja": "武器のパワード",
+          "ru": "Усиление оружия",
+          "rect": [
+            20,
+            166,
+            136,
+            20
+          ]
+        },
+        {
+          "ja": "防具のパワード",
+          "ru": "Усиление брони",
+          "rect": [
+            20,
+            186,
+            136,
+            20
+          ]
+        },
+        {
+          "ja": "アクセサリのパワード",
+          "ru": "Усиление аксессуаров",
+          "rect": [
+            0,
+            206,
+            158,
+            19
+          ]
+        }
+      ]
+    },
+    {
+      "key": "6f19aa536ad20d40-d53c4699d35b8d5b-00001dd4",
+      "path": "textures/6f19aa536ad20d40-d53c4699d35b8d5b-00001dd4.dds",
+      "size": 262272,
+      "sha256": "b48900bb60f0589e211fc6e14f36d3ef87b610f8bf91561609a5e113d177c61a",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 0,
+        "member_name": "res/TIM/status/AT_MOJI.tm2.lzr",
+        "extent_sha256": "b0fb81a4a056c8fb86ab169bee106d4af77e9e27e69ae7f4d46a089b2fa1aa1b",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 0,
+        "extent_offset": 1239201792,
+        "extent_size": 3957
+      },
+      "text_regions": [
+        {
+          "ja": "クリティカル",
+          "ru": "Крит. удар",
+          "rect": [
+            0,
+            15,
+            70,
+            16
+          ]
+        },
+        {
+          "ja": "バーストスピード",
+          "ru": "Скорость накопл.",
+          "rect": [
+            0,
+            47,
+            117,
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "key": "d081bc7ef1d5840f-d53c4699d35b8d5b-00001de4",
+      "path": "textures/d081bc7ef1d5840f-d53c4699d35b8d5b-00001de4.dds",
+      "size": 262272,
+      "sha256": "b48900bb60f0589e211fc6e14f36d3ef87b610f8bf91561609a5e113d177c61a",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 0,
+        "member_name": "res/TIM/status/AT_MOJI.tm2.lzr",
+        "extent_sha256": "b0fb81a4a056c8fb86ab169bee106d4af77e9e27e69ae7f4d46a089b2fa1aa1b",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 0,
+        "extent_offset": 1239201792,
+        "extent_size": 3957
+      },
+      "text_regions": [
+        {
+          "ja": "クリティカル",
+          "ru": "Крит. удар",
+          "rect": [
+            0,
+            15,
+            70,
+            16
+          ]
+        },
+        {
+          "ja": "バーストスピード",
+          "ru": "Скорость накопл.",
+          "rect": [
+            0,
+            47,
+            117,
+            16
+          ]
+        }
+      ]
+    },
+    {
+      "key": "d081bc7ef1d5840f-d53c4699d35b8d5b-00001dec",
+      "path": "textures/d081bc7ef1d5840f-d53c4699d35b8d5b-00001dec.dds",
+      "size": 262272,
+      "sha256": "b48900bb60f0589e211fc6e14f36d3ef87b610f8bf91561609a5e113d177c61a",
+      "width": 512,
+      "height": 512,
+      "source_width": 128,
+      "source_height": 128,
+      "source": {
+        "root_ordinal": 2269,
+        "root_name": "fpack/status.fp",
+        "member_ordinal": 0,
+        "member_name": "res/TIM/status/AT_MOJI.tm2.lzr",
+        "extent_sha256": "b0fb81a4a056c8fb86ab169bee106d4af77e9e27e69ae7f4d46a089b2fa1aa1b",
+        "root_sector": 605079,
+        "root_size": 167936,
+        "member_sector": 0,
+        "extent_offset": 1239201792,
+        "extent_size": 3957
+      },
+      "text_regions": [
+        {
+          "ja": "クリティカル",
+          "ru": "Крит. удар",
+          "rect": [
+            0,
+            15,
+            70,
+            16
+          ]
+        },
+        {
+          "ja": "バーストスピード",
+          "ru": "Скорость накопл.",
+          "rect": [
+            0,
+            47,
+            117,
+            16
+          ]
+        }
+      ]
+    }
+  ],
+  "counts": {
+    "unique_atlases": 15,
+    "translated_regions": 80,
+    "physical_dds_variants": 42,
+    "physical_dds_bytes": 24646912
+  },
+  "coverage_verified": false
+}

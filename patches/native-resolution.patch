@@ -1,0 +1,489 @@
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index 2241140..e6868a8 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -1,6 +1,7 @@
+ #include "keymap.hpp"
+ 
+ #include "ps2/pace.hpp"
++#include "ps2/native_video.hpp"
+ 
+ #include <SDL.h>
+ 
+@@ -278,9 +279,10 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+             continue;
+         }
+         if (name == "scale") {
+-            const std::string v = squash(value);
+-            if (v == "1" || v == "2" || v == "3" || v == "4") config.scale = v[0] - '0';
+-            else bad("scale is 1, 2, 3 or 4, ignored");
++            const std::string &v = value; // preserve signs: squash("-1") would turn it into a valid "1"
++            int parsed = 1;
++            if (ps2::native_video::scale(v.c_str(), parsed)) config.scale = parsed;
++            else bad("scale is an integer from 1 to 6, ignored");
+             continue;
+         }
+         if (name == "sharp2d") {
+@@ -387,7 +389,7 @@ std::string default_file_text() {
+         "#   soft          a smooth blend, like an old TV\n"
+         "#   soft_edges    soft, and the jagged stairs along edges are smoothed\n"
+         "look = " + std::string(look_word(kDefaultLook)) + "\n"
+-        "\n# The inner resolution: 1, 2, 3 or 4 times the console's (sharper, and more work for the graphics chip). Used when the game\n"
++        "\n# The internal scale: 1 to 6 times the console's (sharper, and more work for the graphics chip). Used when the game\n"
+         "# starts; the quick menu (F1) writes it here. The environment variable PS2_SCALE, when it is set, wins over this line.\n"
+         "# scale = 1\n"
+         "\n# Text, icons and menus drawn at the console's own size, when the inner resolution is above 1: soft (plain bilinear, as\n"
+diff --git a/host/keymap.hpp b/host/keymap.hpp
+index 103299e..3171565 100644
+--- a/host/keymap.hpp
++++ b/host/keymap.hpp
+@@ -34,7 +34,7 @@ struct Config {
+     int mouse_invert = 0;      // 0 none, 1 left-right, 2 up-down, 3 both
+     double mouse_deadzone = 0; // 0 to 0.9: how far the stick jumps out as soon as the mouse moves
+     int look = -1;             // the picture look (F2) written in keys.ini, -1 when the file has no 'look' line
+-    int scale = 0;             // the inner resolution (1 to 4 times the console's) used at the next start, 0 when the file has no 'scale' line
++    int scale = 0;             // the inner resolution (1 to 6 times the console's) used at the next start, 0 when the file has no 'scale' line
+     int sharp_2d = -1;         // how upscaled 2D art is filtered (0 soft, 1 sharp, 2 sharpest) at the next start, -1 when the file has no line
+     std::string pace;          // the picture pace ('30', '60', 'off', ...; ps2/pace.hpp) used at the next start, "" when the file has no 'pace' line
+ };
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index 2857114..eedb82e 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -148,8 +148,8 @@ std::string entry_text(int i, const Values &v, bool quit_armed) {
+     case Command::look: return "Picture look:  < " + v.look + " >";
+     case Command::scale: {
+         const std::string now = std::to_string(v.scale_now) + "x";
+-        if (v.scale_locked) return "Resolution: " + now + " (set by PS2_SCALE)";
+-        return "Resolution:  < " + std::to_string(v.scale_next) + "x >" + (v.scale_next != v.scale_now ? "  at the next start" : "");
++        if (v.scale_locked) return "Internal scale: " + now + " (set by PS2_SCALE)";
++        return "Internal scale:  < " + std::to_string(v.scale_next) + "x >" + (v.scale_next != v.scale_now ? "  at the next start" : "");
+     }
+     case Command::sharp_2d: {
+         static const char *const kNames[] = {"soft", "sharp", "sharpest"};
+diff --git a/host/window.cpp b/host/window.cpp
+index 430d27b..06ea4db 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -50,6 +50,7 @@
+ #include "ps2/hitch.hpp"
+ #include "ps2/os.hpp"
+ #include "ps2/video.hpp"
++#include "ps2/native_video.hpp"
+ #include "stretch.hpp"
+ #ifdef PS2_GPU
+ #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
+@@ -874,7 +875,8 @@ void cycle_look(int step = 1) {
+ 
+ void toggle_fullscreen() {
+     const bool full = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
+-    SDL_SetWindowFullscreen(g_window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
++    if (SDL_SetWindowFullscreen(g_window, full ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP) != 0)
++        std::fprintf(stderr, "[video] fullscreen change failed: %s\n", SDL_GetError());
+ }
+ 
+ void window_pixels(int &w, int &h) {
+@@ -954,8 +956,13 @@ void menu_show_again() {
+     }
+ #endif
+     if (!g_renderer || !g_texture) return;
+-    SDL_RenderClear(g_renderer);
+-    SDL_RenderCopy(g_renderer, g_texture, nullptr, nullptr);
++    int output_w = 0, output_h = 0;
++    SDL_GetRendererOutputSize(g_renderer, &output_w, &output_h);
++    const auto fitted = ps2::native_video::fit(output_w, output_h, ps2::g_options.widescreen);
++    const SDL_Rect destination{fitted.x, fitted.y, fitted.width, fitted.height};
++    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
++    SDL_RenderClear(g_renderer); // black bars; no crop, no dependence on the source's pixel aspect
++    if (destination.w && destination.h) SDL_RenderCopy(g_renderer, g_texture, nullptr, &destination);
+     draw_menu_sdl();
+     SDL_RenderPresent(g_renderer);
+ }
+@@ -1082,14 +1089,14 @@ void menu_command(quickmenu::Command c, int step) {
+     case Command::look: cycle_look(step); break;
+     case Command::scale:
+         if (g_scale_locked) {
+-            set_notice("The resolution is set by PS2_SCALE; remove it to choose here");
++            set_notice("Internal scale is set by PS2_SCALE; remove it to choose here");
+             break;
+         }
+-        g_scale_next = (g_scale_next - 1 + step + 4) % 4 + 1;
++        g_scale_next = ps2::native_video::cycle_scale(g_scale_next, step);
+         g_keys.scale = g_scale_next;
+-        rewrite_keys_file([](const std::string &t) { return keymap::with_scale(t, g_scale_next); }, "resolution");
+-        set_notice("Resolution " + std::to_string(g_scale_next) + "x" + (g_scale_next == g_scale_now ? "" : ": used when the game starts the next time"));
+-        std::fprintf(stderr, "[menu] resolution %dx for the next start (this run: %dx)\n", g_scale_next, g_scale_now);
++        rewrite_keys_file([](const std::string &t) { return keymap::with_scale(t, g_scale_next); }, "internal scale");
++        set_notice("Internal scale " + std::to_string(g_scale_next) + "x" + (g_scale_next == g_scale_now ? "" : ": used when the game starts the next time"));
++        std::fprintf(stderr, "[menu] internal scale %dx for the next start (this run: %dx)\n", g_scale_next, g_scale_now);
+         break;
+     case Command::sharp_2d:
+         if (g_sharp_locked) {
+@@ -1368,13 +1375,18 @@ void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
+     if (w != g_tex_w || h != g_tex_h) {
+         if (g_texture) SDL_DestroyTexture(g_texture);
+         g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, static_cast<int>(w), static_cast<int>(h));
+-        SDL_RenderSetLogicalSize(g_renderer, static_cast<int>(w), static_cast<int>(w) * (ps2::g_options.widescreen ? 9 : 3) / (ps2::g_options.widescreen ? 16 : 4));
++        SDL_RenderSetLogicalSize(g_renderer, 0, 0); // destination is in drawable pixels, as in the GPU path
+         g_tex_w = w;
+         g_tex_h = h;
+     }
+     SDL_UpdateTexture(g_texture, nullptr, rgba, static_cast<int>(w * 4));
+-    SDL_RenderClear(g_renderer);
+-    SDL_RenderCopy(g_renderer, g_texture, nullptr, nullptr);
++    int output_w = 0, output_h = 0;
++    SDL_GetRendererOutputSize(g_renderer, &output_w, &output_h);
++    const auto fitted = ps2::native_video::fit(output_w, output_h, ps2::g_options.widescreen);
++    const SDL_Rect destination{fitted.x, fitted.y, fitted.width, fitted.height};
++    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
++    SDL_RenderClear(g_renderer); // black bars; no crop, no dependence on the source's pixel aspect
++    if (destination.w && destination.h) SDL_RenderCopy(g_renderer, g_texture, nullptr, &destination);
+     draw_menu_sdl();
+     SDL_RenderPresent(g_renderer);
+ }
+@@ -1815,6 +1827,13 @@ void finish_audio() {
+ void poll_input() { poll(); }
+ 
+ bool open_window(bool fullscreen) {
++    ps2::native_video::Initial video;
++    if (const char *error = ps2::native_video::initial(std::getenv("PS2_WINDOW_WIDTH"), std::getenv("PS2_WINDOW_HEIGHT"),
++            std::getenv("PS2_FULLSCREEN"), ps2::g_options.widescreen, fullscreen, video)) {
++        std::fprintf(stderr, "[video] %s\n", error);
++        return false;
++    }
++    fullscreen = video.fullscreen;
+     const std::string script = ps2::os::env("PS2_PAD_SCRIPT"), pad_log = ps2::os::env("PS2_PAD_LOG"), no_beep = ps2::os::env("PS2_NO_BEEP");
+     g_beep_on = no_beep.empty() || no_beep == "0";
+     g_pad_log = !pad_log.empty() && pad_log != "0";
+@@ -1841,17 +1860,20 @@ bool open_window(bool fullscreen) {
+     load_keys();
+     // The inner resolution: PS2_SCALE when it is set, else the 'scale' line of keys.ini (the quick menu writes it), else 1. It is read
+     // when the graphics start (run_window, after this), so setting it here is in time.
+-    g_scale_locked = !ps2::os::env("PS2_SCALE").empty();
+-    if (!g_scale_locked && g_keys.scale >= 1 && g_keys.scale <= 4) {
++    g_scale_locked = std::getenv("PS2_SCALE") != nullptr; // even an explicitly empty value must be validated, not masked by keys.ini
++    if (!g_scale_locked && g_keys.scale >= 1 && g_keys.scale <= ps2::native_video::kMaxScale) {
+         ps2::os::set_env("PS2_SCALE", std::to_string(g_keys.scale));
+-        std::fprintf(stderr, "[video] resolution %dx from %s (scale = %d)\n", g_keys.scale, g_keys_path.c_str(), g_keys.scale);
++        std::fprintf(stderr, "[video] internal scale %dx from %s (scale = %d)\n", g_keys.scale, g_keys_path.c_str(), g_keys.scale);
+     }
+     // The picture pace (ps2/pace.hpp): the 'pace' line of keys.ini, unless PS2_PACE is set. The runtime reads it at boot, after this.
+     if (!g_keys.pace.empty() && ps2::os::env("PS2_PACE").empty()) {
+         ps2::os::set_env("PS2_PACE", g_keys.pace);
+         ps2::os::set_env("PS2_PACE_FROM", g_keys_path);
+     }
+-    g_scale_now = std::clamp(std::atoi(ps2::os::env("PS2_SCALE").c_str()), 1, 4);
++    if (!ps2::native_video::scale(std::getenv("PS2_SCALE"), g_scale_now)) {
++        std::fprintf(stderr, "[video] PS2_SCALE must be a decimal integer in 1..%d; no silent clamp\n", ps2::native_video::kMaxScale);
++        return false;
++    }
+     g_scale_next = g_scale_locked ? g_scale_now : (g_keys.scale >= 1 ? g_keys.scale : g_scale_now);
+     // the 2D art filter the same way: PS2_SHARP_2D, else the 'sharp_2d' line of keys.ini, else sharp (gpu.cpp reads it at its start)
+     g_sharp_locked = !ps2::os::env("PS2_SHARP_2D").empty();
+@@ -1864,11 +1886,19 @@ bool open_window(bool fullscreen) {
+ #endif
+     g_game_title = ps2::os::env("PS2_WINDOW_TITLE");
+     const std::string initial_title = g_game_title.empty() ? g_speed_title : g_game_title + "   |   " + g_speed_title;
+-    g_window = SDL_CreateWindow(initial_title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, ps2::g_options.widescreen ? 1280 : 960, 720, flags);
++    g_window = SDL_CreateWindow(initial_title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, video.width, video.height, flags);
+     if (!g_window) {
+         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
+         return false;
+     }
++    int actual_w = 0, actual_h = 0, pixels_w = 0, pixels_h = 0;
++    SDL_GetWindowSize(g_window, &actual_w, &actual_h);
++    SDL_GetWindowSizeInPixels(g_window, &pixels_w, &pixels_h);
++    std::fprintf(stderr, "[video] requested SDL client %dx%d; actual client %dx%d, drawable %dx%d; %s; internal scale requested %dx\n",
++                 video.width, video.height, actual_w, actual_h, pixels_w, pixels_h,
++                 fullscreen ? "borderless desktop fullscreen (desktop mode, not a mode switch)" : "windowed", g_scale_now);
++    if (!fullscreen && (actual_w != video.width || actual_h != video.height))
++        std::fprintf(stderr, "[video] WARNING: OS/SDL changed requested client size; use actual drawable dimensions, not the preset label\n");
+     SDL_ShowWindow(g_window);
+     SDL_RaiseWindow(g_window);
+ #ifdef _WIN32
+diff --git a/runtime/include/ps2/native_video.hpp b/runtime/include/ps2/native_video.hpp
+new file mode 100644
+index 0000000..1dac6f5
+--- /dev/null
++++ b/runtime/include/ps2/native_video.hpp
+@@ -0,0 +1,81 @@
++#pragma once
++// Project-owned, dependency-free contract; copied into runtime/include/ps2/native_video.hpp by the patch.
++#include <cstdint>
++#include <string_view>
++
++namespace ps2::native_video {
++constexpr int kMaxScale = 6;
++constexpr int kMaxClientDimension = 2147483647; // SDL's signed int input, NOT a device capability promise.
++
++inline bool decimal(std::string_view text, int maximum, int &out) {
++    if (text.empty()) return false;
++    int value = 0;
++    for (char ch : text) {
++        if (ch < '0' || ch > '9' || value > (maximum - (ch - '0')) / 10) return false;
++        value = value * 10 + ch - '0';
++    }
++    if (value < 1 || value > maximum) return false;
++    out = value;
++    return true;
++}
++inline bool scale(const char *text, int &out) {
++    if (!text) { out = 1; return true; }
++    return decimal(text, kMaxScale, out);
++}
++inline int cycle_scale(int current, int step) {
++    const auto n = static_cast<std::int64_t>(current) - 1 + step;
++    return static_cast<int>((n % kMaxScale + kMaxScale) % kMaxScale) + 1;
++}
++struct Initial {
++    int width = 960, height = 720;
++    bool fullscreen = false;
++};
++inline const char *initial(const char *width, const char *height, const char *fullscreen,
++                           bool widescreen, bool cli_fullscreen, Initial &out) {
++    out = {widescreen ? 1280 : 960, 720, cli_fullscreen};
++    if ((width != nullptr) != (height != nullptr)) return "PS2_WINDOW_WIDTH and PS2_WINDOW_HEIGHT must be set together";
++    if (width && (!decimal(width, kMaxClientDimension, out.width) || !decimal(height, kMaxClientDimension, out.height)))
++        return "PS2_WINDOW_WIDTH/HEIGHT must be decimal integers in 1..2147483647";
++    if (fullscreen) {
++        const std::string_view word(fullscreen);
++        if (word != "0" && word != "1") return "PS2_FULLSCREEN must be 0 or 1";
++        out.fullscreen = cli_fullscreen || word == "1";
++    }
++    return nullptr;
++}
++struct Rect { int x, y, width, height; };
++// Integer pixel fit, centered, no crop. At most one pixel of rounding asymmetry.
++inline Rect fit(int width, int height, bool widescreen) {
++    if (width <= 0 || height <= 0) return {0, 0, 0, 0};
++    const std::int64_t n = widescreen ? 16 : 4, d = widescreen ? 9 : 3;
++    int w = width, h = height;
++    if (static_cast<std::int64_t>(width) * d > static_cast<std::int64_t>(height) * n)
++        w = static_cast<int>(static_cast<std::int64_t>(height) * n / d);
++    else
++        h = static_cast<int>(static_cast<std::int64_t>(width) * d / n);
++    // Sub-pixel-aspect windows still get one pixel, not an invalid zero viewport.
++    if (w < 1) w = 1;
++    if (h < 1) h = 1;
++    return {(width - w) / 2, (height - h) / 2, w, h};
++}
++struct Resources {
++    std::uint64_t vram, scratch, readback;
++};
++inline Resources resources(int s) {
++    if (s < 1 || s > kMaxScale) return {};
++    const auto square = static_cast<std::uint64_t>(s) * s;
++    // gpu.cpp: 4 MiB GS VRAM, 1 Mi words snapshot + TWO 512 Ki words display fields.
++    return {(4ull << 20) * square, (8ull << 20) * square, (4ull << 20) * square};
++}
++inline bool supports_scale(int s, std::uint64_t storage_binding, std::uint64_t max_buffer) {
++    if (s < 1 || s > kMaxScale) return false;
++    const auto r = resources(s);
++    return r.vram <= storage_binding && r.scratch <= storage_binding &&
++           r.vram <= max_buffer && r.scratch <= max_buffer && r.readback <= max_buffer;
++}
++inline int supported_scale(std::uint64_t storage_binding, std::uint64_t max_buffer) {
++    for (int s = kMaxScale; s >= 1; --s)
++        if (supports_scale(s, storage_binding, max_buffer)) return s;
++    return 0;
++}
++} // namespace ps2::native_video
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+index 5c4b1cc..814be85 100644
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -7,6 +7,7 @@
+ #include "ps2/os.hpp"
+ #include "ps2/system.hpp"
+ #include "ps2/video.hpp"
++#include "ps2/native_video.hpp"
+ 
+ #include <webgpu/webgpu.h>
+ #ifndef __EMSCRIPTEN__
+@@ -107,6 +108,7 @@ WGPUBuffer g_query_resolve = nullptr, g_query_read = nullptr;
+ bool g_query_pending = false, g_query_ready = false;
+ std::uint64_t g_measured_ns = 0, g_measured = 0, g_total_passes = 0;
+ WGPUDevice g_device = nullptr;
++WGPULimits g_video_limits = WGPU_LIMITS_INIT;
+ WGPUQueue g_queue = nullptr;
+ WGPUBuffer g_vram = nullptr, g_tables = nullptr, g_params = nullptr, g_data = nullptr, g_clut = nullptr, g_scratch = nullptr, g_readback = nullptr, g_decoded = nullptr;
+ std::uint32_t g_decoded_used = 0;
+@@ -1813,7 +1815,9 @@ void flush_all() {
+ }
+ 
+ void on_error(WGPUDevice const *, WGPUErrorType type, WGPUStringView message, void *, void *) {
+-    std::fprintf(stderr, "[gpu] error %d: %.*s\n", static_cast<int>(type), static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
++    std::fprintf(stderr, "[gpu] fatal error %d: %.*s\n", static_cast<int>(type), static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length), message.data);
++    // A limits check is not a VRAM-availability guarantee. Never keep presenting after allocation/validation failure.
++    std::exit(EXIT_FAILURE);
+ }
+ 
+ void pump() {
+@@ -1932,10 +1936,21 @@ bool wt::post_totals(std::uint64_t &ns, std::uint64_t &jobs) {
+ }
+ 
+ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
++    if (size > g_video_limits.maxBufferSize || ((usage & WGPUBufferUsage_Storage) && size > g_video_limits.maxStorageBufferBindingSize)) {
++        std::fprintf(stderr, "[video] buffer %llu bytes exceeds device bounds (storage %llu, buffer %llu); lower PS2_SCALE or workload\n",
++                     static_cast<unsigned long long>(size), static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize),
++                     static_cast<unsigned long long>(g_video_limits.maxBufferSize));
++        std::exit(EXIT_FAILURE);
++    }
+     WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
+     d.size = size;
+     d.usage = usage;
+-    return wgpuDeviceCreateBuffer(g_device, &d);
++    WGPUBuffer buffer = wgpuDeviceCreateBuffer(g_device, &d);
++    if (!buffer) {
++        std::fprintf(stderr, "[video] GPU buffer allocation failed (%llu bytes); lower PS2_SCALE\n", static_cast<unsigned long long>(size));
++        std::exit(EXIT_FAILURE);
++    }
++    return buffer;
+ }
+ 
+ WGPUBindGroup make_group(WGPUBuffer params, WGPUBuffer data) {
+@@ -2207,10 +2222,9 @@ void submit(WGPUTextureView present_view = nullptr) {
+         rd.colorAttachmentCount = 1;
+         rd.colorAttachments = &color;
+         WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
+-        const float w = static_cast<float>(g_surface_width), h = static_cast<float>(g_surface_height);
+-        const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+-        const float vw = std::min(w, h * aspect), vh = vw / aspect;
+-        wgpuRenderPassEncoderSetViewport(rp, (w - vw) * 0.5f, (h - vh) * 0.5f, vw, vh, 0.0f, 1.0f);
++        const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), g_options.widescreen);
++        wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
++                                        static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
+         wgpuRenderPassEncoderSetPipeline(rp, g_blit);
+         wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
+         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+@@ -3221,10 +3235,14 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
+         if (software && !software_ok) return give_up();
+     }
+     WGPULimits supported = WGPU_LIMITS_INIT;
+-    wgpuAdapterGetLimits(adapter, &supported);
++    if (wgpuAdapterGetLimits(adapter, &supported) != WGPUStatus_Success) {
++        std::fprintf(stderr, "[gpu] cannot query adapter limits\n");
++        return give_up();
++    }
+     WGPULimits limits = WGPU_LIMITS_INIT;
+     limits.maxStorageBufferBindingSize = supported.maxStorageBufferBindingSize;
+     limits.maxBufferSize = supported.maxBufferSize;
++    limits.maxTextureDimension2D = supported.maxTextureDimension2D;
+     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
+     dd.requiredLimits = &limits;
+     WGPUFeatureName features[2];
+@@ -3249,6 +3267,10 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
+         std::fprintf(stderr, "[gpu] no device on %s\n", name);
+         return give_up();
+     }
++    if (wgpuDeviceGetLimits(g_device, &g_video_limits) != WGPUStatus_Success) {
++        std::fprintf(stderr, "[gpu] cannot query granted device limits\n");
++        return give_up();
++    }
+     g_adapter = adapter;
+     // The requested backend mask may include DX12 even when wgpu selects Metal or Vulkan.
+     g_dx12_compiler = selected_dx12 ? (dxc_dll.empty() ? "FXC" : "DXC") : nullptr;
+@@ -3341,7 +3363,25 @@ bool init(Mode m) {
+             g_bench.reps = std::clamp<unsigned long long>(reps, 1, 500);
+         }
+     }
+-    if (const char *scale = std::getenv("PS2_SCALE")) g_scale = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(scale)), 1u, 4u);
++    int requested_scale = 1;
++    if (!native_video::scale(std::getenv("PS2_SCALE"), requested_scale)) {
++        std::fprintf(stderr, "[video] PS2_SCALE must be an integer in 1..%d\n", native_video::kMaxScale);
++        std::exit(EXIT_FAILURE);
++    }
++    g_scale = static_cast<std::uint32_t>(requested_scale);
++    static_assert(kMemorySize == (4u << 20), "native_video resource math follows GS memory size");
++    const auto required = native_video::resources(requested_scale);
++    if (!native_video::supports_scale(requested_scale, g_video_limits.maxStorageBufferBindingSize, g_video_limits.maxBufferSize)) {
++        std::fprintf(stderr, "[video] requested internal scale %dx requires scratch %llu bytes and VRAM/readback %llu bytes each; granted storage %llu, max buffer %llu. Highest scale fitting these bounds: %dx. Set PS2_SCALE explicitly; refusing silent fallback\n",
++                     requested_scale, static_cast<unsigned long long>(required.scratch), static_cast<unsigned long long>(required.vram),
++                     static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize), static_cast<unsigned long long>(g_video_limits.maxBufferSize),
++                     native_video::supported_scale(g_video_limits.maxStorageBufferBindingSize, g_video_limits.maxBufferSize));
++        std::exit(EXIT_FAILURE);
++    }
++    std::fprintf(stderr, "[video] internal scale %ux (not output resolution); VRAM %llu, scratch %llu bytes; granted storage %llu, buffer %llu, texture2D %u\n",
++                 g_scale, static_cast<unsigned long long>(required.vram), static_cast<unsigned long long>(required.scratch),
++                 static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize), static_cast<unsigned long long>(g_video_limits.maxBufferSize),
++                 g_video_limits.maxTextureDimension2D);
+     // PS2_SHARP_2D: how upscaled 2D art (text, icons, menus) is filtered, see SHARP in gs.wgsl: 0 plain bilinear, 1 sharp (the
+     // default), 2 sharpest
+     if (const char *sharp = std::getenv("PS2_SHARP_2D")) g_sharp_2d = std::clamp<std::uint32_t>(static_cast<std::uint32_t>(std::atoi(sharp)), 0u, 2u);
+@@ -4082,6 +4122,13 @@ void stats() {
+ 
+ void configure_surface() {
+     post::drain();  // no present of the old swap chain may be in flight
++    if (g_surface_width > g_video_limits.maxTextureDimension2D || g_surface_height > g_video_limits.maxTextureDimension2D) {
++        std::fprintf(stderr, "[video] drawable %ux%u exceeds granted maxTextureDimension2D=%u; choose a smaller client size/desktop mode\n",
++                     g_surface_width, g_surface_height, g_video_limits.maxTextureDimension2D);
++        std::exit(EXIT_FAILURE);
++    }
++    std::fprintf(stderr, "[video] GPU drawable %ux%u; aspect %s with centered black bars; internal scale %ux\n",
++                 g_surface_width, g_surface_height, g_options.widescreen ? "16:9" : "4:3", g_scale);
+     WGPUSurfaceConfiguration config = WGPU_SURFACE_CONFIGURATION_INIT;
+     config.device = g_device;
+     config.format = g_surface_format;
+@@ -4375,9 +4422,8 @@ bool present(const DisplaySource &src) {
+     const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
+     const std::uint32_t param = display_params(src, current);
+     push_display(src, current, param);
+-    const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
+-    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+-    const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
++    const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), g_options.widescreen);
++    const auto vw = rect.width, vh = rect.height;
+     const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u, static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+     post::drain();  // the last picture is presented before this one's acquire
+     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
+@@ -4570,9 +4616,8 @@ bool present_again() {
+     post::drain();
+     // the same picture as the last present (its fields are still in the scratch buffer: the game draws nothing while it waits), with the
+     // window's size and the picture look of now
+-    const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
+-    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+-    const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
++    const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), g_options.widescreen);
++    const auto vw = rect.width, vh = rect.height;
+     const std::uint32_t tail[3] = {static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+     wgpuQueueWriteBuffer(g_queue, g_blit_params, 20, tail, sizeof tail);
+     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
+diff --git a/runtime/src/gs/gs.cpp b/runtime/src/gs/gs.cpp
+index 748841c..f9c0b5b 100644
+--- a/runtime/src/gs/gs.cpp
++++ b/runtime/src/gs/gs.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include "ps2/hitch.hpp"
+ #include "ps2/os.hpp"
++#include "ps2/native_video.hpp"
+ #include "ps2/state.hpp"
+ #include "ps2/system.hpp"
+ 
+@@ -545,10 +546,25 @@ void init() {
+     if (built) return;
+     build_tables();
+     built = true;
++    int requested_scale = 1;
++    if (!native_video::scale(std::getenv("PS2_SCALE"), requested_scale)) {
++        std::fprintf(stderr, "[video] PS2_SCALE must be an integer in 1..%d; refusing silent clamp\n", native_video::kMaxScale);
++        std::exit(EXIT_FAILURE);
++    }
+ #ifdef PS2_GPU
+     const char *backend = std::getenv("PS2_GS");
+     const gpu::Mode wanted = !backend || std::strcmp(backend, "gpu") == 0 ? gpu::Mode::primary : std::strcmp(backend, "both") == 0 ? gpu::Mode::mirror : gpu::Mode::off;
+-    if (wanted != gpu::Mode::off && !gpu::init(wanted)) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer\n");
++    const bool gpu_ready = wanted != gpu::Mode::off && gpu::init(wanted);
++    if (!gpu_ready && requested_scale > 1) {
++        std::fprintf(stderr, "[video] internal scale %dx requires the GPU painter; refusing software 1x fallback. Set PS2_SCALE=1 or enable a working GPU backend\n", requested_scale);
++        std::exit(EXIT_FAILURE);
++    }
++    if (wanted != gpu::Mode::off && !gpu_ready) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer at 1x\n");
++#else
++    if (requested_scale > 1) {
++        std::fprintf(stderr, "[video] internal supersampling requires a PS2_GPU build; set PS2_SCALE=1\n");
++        std::exit(EXIT_FAILURE);
++    }
+ #endif
+ }
+ 
