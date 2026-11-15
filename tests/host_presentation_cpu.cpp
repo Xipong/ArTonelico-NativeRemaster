@@ -1,0 +1,162 @@
+// Exact production presentation boundary and settings owner; no window/game.
+#include "presentation.hpp"
+#include "settings.hpp"
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <thread>
+
+namespace hp = host_presentation;
+namespace settings = at1_player_settings;
+using namespace std::chrono;
+const hp::Clock::time_point zero{};
+
+void rates_and_clock_independence() {
+    const auto &rates = settings::presentation_rates;
+    for (int requested : {60, 120, 165, 200, 240})
+        assert(std::count(rates.begin(), rates.end(), requested) == 1);
+    assert(host_settings::cycle(165, 1, rates) == 200);
+    assert(host_settings::cycle(240, -1, rates) == 200);
+    assert(host_settings::cycle(0, 1, rates) == rates.front());
+
+    for (int rate : rates) {
+        int parsed = -1;
+        assert(hp::parse_limit(std::to_string(rate).c_str(), parsed) && parsed == rate);
+        settings::Video video;
+        video.fps = rate;
+        assert(settings::video_patch(video).at("fps_limit") == std::to_string(rate));
+
+        // Enough available host frames to measure the cap independently of EE.
+        hp::Boundary available;
+        available.configure(rate);
+        for (int i = 0; i < 100000; ++i) {
+            auto now = zero + microseconds(i * 10);
+            if (available.begin(now)) available.completed(true, now);
+        }
+        const auto capped = available.snapshot();
+        assert(capped.ee == 0);
+        assert(capped.presents == std::uint64_t(rate ? rate : 100000));
+        assert(capped.capped + capped.presents == 100000);
+
+        // Sixty source pictures remain sixty simulation steps at every cap.
+        hp::Boundary source;
+        source.configure(rate);
+        for (int i = 0; i < 60; ++i) {
+            source.ee_vblank();
+            auto now = zero + nanoseconds(std::int64_t(i) * 1000000000 / 60);
+            if (source.begin(now)) source.completed(true, now);
+        }
+        const auto actual = source.snapshot();
+        assert(actual.ee == 60 && actual.presents <= 60);
+        if (!rate || rate > 60) assert(actual.presents == 60);
+        if (rate == 60) assert(actual.presents >= 59);
+        if (rate == 30) assert(actual.presents == 30);
+    }
+
+    int parsed = -1;
+    assert(hp::parse_limit(nullptr, parsed) && parsed == 60);
+    for (const char *bad : {"", "-1", "+200", "200.0", " 200", "200 ", "2147483648"})
+        assert(!hp::parse_limit(bad, parsed));
+    assert(hp::parse_limit("2147483647", parsed) && parsed == 2147483647);
+    hp::Boundary maximum;
+    maximum.configure(parsed);
+    assert(maximum.begin(zero) && !maximum.begin(zero) && maximum.begin(zero + nanoseconds(1)));
+}
+
+void phase_stall_and_live_change() {
+    hp::Boundary jitter;
+    jitter.configure(60);
+    for (int i = 0; i < 600; ++i) {
+        auto now = zero + microseconds(std::int64_t(i) * 16500);
+        if (jitter.begin(now)) jitter.completed(true, now);
+    }
+    assert(jitter.snapshot().presents >= 590 && jitter.snapshot().presents <= 595);
+
+    hp::Boundary live;
+    live.configure(30);
+    live.ee_vblank();
+    assert(live.begin(zero));
+    live.completed(true, zero);
+    assert(!live.begin(zero + milliseconds(1)));
+    const auto before = live.snapshot();
+    live.configure(200); // setting applies immediately without restarting EE
+    assert(live.snapshot().ee == before.ee && live.snapshot().presents == before.presents);
+    assert(live.begin(zero + milliseconds(1)));
+    live.completed(true, zero + milliseconds(1));
+    assert(!live.begin(zero + milliseconds(5)));
+    assert(live.begin(zero + milliseconds(6)));
+    assert(live.begin(zero + seconds(2)));
+    assert(!live.begin(zero + seconds(2))); // no backlog burst after a stall
+}
+
+void bounded_distribution_and_failure() {
+    hp::Boundary timing;
+    assert(timing.snapshot().recent_intervals == 0);
+    auto now = zero;
+    timing.completed(true, now);
+    for (int gap = 1; gap <= 300; ++gap) {
+        timing.completed(false, now + microseconds(1));
+        now += milliseconds(gap);
+        timing.completed(true, now);
+    }
+    const auto result = timing.snapshot();
+    assert(result.presents == 301 && result.failed == 300 && result.intervals == 300);
+    assert(result.recent_intervals == 240 && result.interval_ms == 45150);
+    assert(result.median_ms == 180.5 && result.p95_ms == 288 && result.p99_ms == 298 && result.max_ms == 300);
+
+    hp::Boundary single;
+    single.completed(true, zero);
+    single.completed(true, zero + milliseconds(7));
+    const auto one = single.snapshot();
+    assert(one.recent_intervals == 1 && one.median_ms == 7 && one.p95_ms == 7 && one.p99_ms == 7);
+
+    hp::Boundary concurrent;
+    std::thread writer([&] {
+        for (int i = 0; i < 10000; ++i) {
+            concurrent.ee_vblank();
+            concurrent.completed(i % 4 != 0, zero + microseconds(i * 10));
+        }
+    });
+    for (int i = 0; i < 1000; ++i) {
+        const auto s = concurrent.snapshot();
+        assert(s.presents + s.failed <= 10000 && s.recent_intervals <= 240);
+        assert(s.median_ms <= s.p95_ms && s.p95_ms <= s.p99_ms && s.p99_ms <= s.max_ms);
+    }
+    writer.join();
+    const auto s = concurrent.snapshot();
+    assert(s.ee == 10000 && s.presents == 7500 && s.failed == 2500);
+}
+
+void persisted_live_rate_changes(const std::filesystem::path &directory) {
+    host_settings::Session session;
+    session.path = directory / "presentation-settings.ini";
+    const settings::Settings unrelated{{"language", "ru-opening"}, {"no_limit", "0"}, {"iso", "disc 日本.iso"}};
+    settings::atomic_ini(session.path, unrelated);
+    hp::Boundary boundary;
+    boundary.ee_vblank();
+    int applied = 60;
+    const auto setter = [&](const settings::Video &video, std::string &) {
+        applied = video.fps;
+        boundary.configure(video.fps);
+        return true;
+    };
+    for (int rate : settings::presentation_rates) {
+        session.edit();
+        session.draft.fps = rate;
+        assert(session.apply(0, setter) && session.preview && applied == rate);
+        assert(session.apply(1, setter) && !session.preview);
+        const auto saved = settings::read_player(session.path);
+        assert(saved.at("fps_limit") == std::to_string(rate));
+        for (const auto &[key, value] : unrelated) assert(saved.at(key) == value);
+        assert(boundary.snapshot().ee == 1 && boundary.snapshot().presents == 0);
+    }
+}
+
+int main(int argc, char **argv) {
+    assert(argc == 2);
+    rates_and_clock_independence();
+    phase_stall_and_live_change();
+    bounded_distribution_and_failure();
+    persisted_live_rate_changes(std::filesystem::absolute(argv[1]));
+    std::cout << "presentation presets, independent clocks, live settings, bounded median/p95/p99 and concurrency PASS\n";
+}

@@ -63,10 +63,11 @@ def test_bundled_native_run_requires_actual_presents_not_only_initial_backend_ma
 
 
 def test_presentation_percentile_key_is_preserved_not_truncated_to_suffix():
-    text='[window-stats] ee=600 presents=297 intervals=296 interval_total_ms=298194.548 p95_ms=1009.668 max_ms=1011.129\n'
+    text='[window-stats] ee=600 presents=297 intervals=296 interval_total_ms=298194.548 p95_ms=1009.668 max_ms=1011.129 median_ms=1007.25 p99_ms=1010.4 recent_intervals=240\n'
     assert module.presentation_statistics(text)=={
         'ee':600,'presents':297,'intervals':296,'interval_total_ms':298194.548,
-        'p95_ms':1009.668,'max_ms':1011.129}
+        'p95_ms':1009.668,'max_ms':1011.129,'median_ms':1007.25,
+        'p99_ms':1010.4,'recent_intervals':240}
 
 @pytest.mark.parametrize('backend,expected',[('WebGPU',True),('SDL',False),('standalone PCSX2 GS',False)])
 def test_native_public_entrypoint_must_execute_native_gpu_owner(backend,expected):

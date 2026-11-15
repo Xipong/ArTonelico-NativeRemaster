@@ -60,6 +60,7 @@ def summarize(rows: dict[int, dict], start: int, end: int) -> dict:
         'samples': count,
         'wall_median_ms': statistics.median(wall),
         'wall_p95_ms': wall[math.ceil(count*.95)-1],
+        'wall_p99_ms': wall[math.ceil(count*.99)-1],
         'wall_max_ms': wall[-1],
         'wall_total_ms': sum(wall),
         'process_cpu_total_ms': sum(row['cpu_ms'] for row in selected),
@@ -82,7 +83,7 @@ def main() -> None:
     before, after = load(a.before), load(a.after)
     if before.keys() != after.keys():
         raise ValueError('before/after frame identities differ')
-    ranges = a.ranges or ['2:28000', '25233:25294', '26001:28000']
+    ranges = a.ranges or [f'{next(iter(before))}:{next(reversed(before))}']
     result = {'percentiles': 'nearest rank',
               'scope': 'logged refresh intervals only; process CPU is not GPU time; workload counts retained',
               'sources': {label: {'path': str(path), 'sha256': hashlib.file_digest(path.open('rb'), 'sha256').hexdigest()}

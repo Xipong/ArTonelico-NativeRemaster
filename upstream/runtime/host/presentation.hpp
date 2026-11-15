@@ -29,6 +29,10 @@ inline bool parse_limit(const char *text, int &fps) {
 struct Snapshot {
     std::uint64_t ee{}, presents{}, failed{}, capped{}, intervals{};
     double interval_ms{}, p95_ms{}, max_ms{};
+    // Distribution covers only the bounded recent successful-present gaps.
+    // intervals/interval_ms above remain lifetime totals for delta reporting.
+    double median_ms{}, p99_ms{};
+    std::size_t recent_intervals{};
 };
 class Boundary {
 public:
@@ -75,8 +79,11 @@ public:
         if (used_) {
             auto sorted = gaps_;
             std::sort(sorted.begin(), sorted.begin() + used_);
+            s.median_ms = (sorted[(used_ - 1) / 2] + sorted[used_ / 2]) / 2;
             s.p95_ms = sorted[(used_ * 95 + 99) / 100 - 1];
+            s.p99_ms = sorted[(used_ * 99 + 99) / 100 - 1];
             s.max_ms = sorted[used_ - 1];
+            s.recent_intervals = used_;
         }
         return s;
     }

@@ -27,6 +27,9 @@
 namespace at1_player_settings {
 namespace fs = std::filesystem;
 using Settings = std::map<std::string, std::string>;
+// Shared suggestions for every settings UI. Custom nonnegative rates remain
+// valid; 0 removes only the presentation cap, never the game/audio limiter.
+inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 0};
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
 inline const std::set<std::string> player_keys{"iso","game_data","textures","profile","width","height","scale","fullscreen","language","fps_limit","cursor_scale","no_limit"};
 inline const std::set<std::string> ini_keys{"iso","textures","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","no_limit"};

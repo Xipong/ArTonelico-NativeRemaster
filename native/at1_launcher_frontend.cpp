@@ -2,6 +2,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include "at1_launcher_frontend.hpp"
+#include "at1_player_settings.hpp"
 #include <commdlg.h>
 #include <shobjidl.h>
 #include <algorithm>
@@ -21,6 +22,11 @@ enum Id { play_id = 100, settings_id, exit_id, main_status,
     save_id = IDOK, cancel_id = IDCANCEL };
 const std::vector<W> profiles{L"desktop-fhd", L"desktop-qhd", L"desktop-4k", L"steam-deck", L"custom"};
 const std::vector<W> cursors{L"auto", L"100", L"150", L"200"};
+const std::vector<W> presentation_labels = [] {
+    std::vector<W> labels;
+    for (int rate : at1_player_settings::presentation_rates) labels.push_back(std::to_wstring(rate));
+    return labels;
+}();
 const COLORREF background = RGB(18, 28, 41), foreground = RGB(232, 238, 244), muted = RGB(171, 191, 207);
 W from_utf8(const char *text) {
     int n = MultiByteToWideChar(CP_UTF8, 0, text, -1, nullptr, 0);
@@ -146,7 +152,7 @@ struct App {
         label(settings, L"Режим окна", 562, 116, 230); combo(settings, {L"Окно", L"Полный экран"}, fullscreen_id, 562, 151, 250);
         label(settings, L"Внутренний масштаб", 28, 194, 195); combo(settings, {L"1×",L"2×",L"3×",L"4×",L"5×",L"6×"}, scale_id, 228, 190, 138);
         label(settings, L"Курсор", 400, 194, 130); combo(settings, {L"Авто / DPI",L"100%",L"150%",L"200%"}, cursor_id, 562, 190, 250);
-        label(settings, L"Макс. вывода FPS", 28, 233, 195); combo(settings, {L"30",L"60",L"90",L"120",L"144",L"165",L"240",L"0"}, fps_id, 228, 229, 138, true);
+        label(settings, L"Макс. вывода FPS", 28, 233, 195); combo(settings, presentation_labels, fps_id, 228, 229, 138, true);
         label(settings, L"0 = без лимита; это потолок, не новые кадры анимации.", 400, 232, 412, 44);
         label(settings, L"Скорость игры", 28, 278, 195); combo(settings, {L"Обычная · ~60 Гц игры",L"Без pacing · ускорение игры/звука"}, speed_id, 228, 274, 584);
         label(settings, L"Язык игры", 28, 317, 195); combo(settings, {L"日本語 · японский (оригинал)",L"RU-opening · русский пролог и базовый UI"}, language_id, 228, 313, 584);

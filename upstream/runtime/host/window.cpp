@@ -1145,7 +1145,7 @@ void menu_command(quickmenu::Command c, int step) {
             const int n=int(sizes.size()),index=it==sizes.end()?(step<0?0:n-1):int(it-sizes.begin());
             const auto next=sizes[(index+(step<0?-1:1)+n)%n];g_settings.draft.width=next.first;g_settings.draft.height=next.second;
         } else if(c==Command::fullscreen)g_settings.draft.fullscreen=!g_settings.draft.fullscreen;
-        else if(c==Command::fps)g_settings.draft.fps=host_settings::cycle(g_settings.draft.fps,step,{30,60,90,120,144,165,240,0});
+        else if(c==Command::fps)g_settings.draft.fps=host_settings::cycle(g_settings.draft.fps,step,at1_player_settings::presentation_rates);
         else if(c==Command::cursor)g_settings.draft.cursor=host_settings::cycle(g_settings.draft.cursor,step,{0,100,150,200});
         else if(c==Command::scale) {
             if(!g_settings.path.empty())g_settings.draft.scale=ps2::native_video::cycle_scale(g_settings.draft.scale,step);
@@ -1673,8 +1673,8 @@ void show_speed() {
     const auto current = host_presentation::boundary.snapshot();
     const double cpu = process_cpu_seconds(), gpu = ps2::gpu_busy_ms();
     const auto gaps = current.intervals-seen.intervals;
-    char frame[96] = "present dt n/a";
-    if (gaps) std::snprintf(frame,sizeof frame,"present dt %.1f ms p95/max %.1f/%.1f",(current.interval_ms-seen.interval_ms)/gaps,current.p95_ms,current.max_ms);
+    char frame[160] = "present dt n/a";
+    if (gaps) std::snprintf(frame,sizeof frame,"present dt %.1f ms; recent %zu median/p95/p99/max %.1f/%.1f/%.1f/%.1f",(current.interval_ms-seen.interval_ms)/gaps,current.recent_intervals,current.median_ms,current.p95_ms,current.p99_ms,current.max_ms);
     char title[384],present_rate[64];
     if(ps2::external_gs_selected())std::snprintf(present_rate,sizeof present_rate,"present n/a (external GS)");
     else std::snprintf(present_rate,sizeof present_rate,"present %.1f FPS",double(current.presents-seen.presents)/seconds);
@@ -2266,10 +2266,11 @@ void watchdog() {
 
 static void report_presentation_statistics() {
     const auto s = host_presentation::boundary.snapshot();
-    std::fprintf(stderr, "[window-stats] ee=%llu presents=%llu failed=%llu capped=%llu intervals=%llu interval_total_ms=%.3f p95_ms=%.3f max_ms=%.3f\n",
+    std::fprintf(stderr, "[window-stats] ee=%llu presents=%llu failed=%llu capped=%llu intervals=%llu interval_total_ms=%.3f p95_ms=%.3f max_ms=%.3f median_ms=%.3f p99_ms=%.3f recent_intervals=%zu\n",
                  static_cast<unsigned long long>(s.ee), static_cast<unsigned long long>(s.presents),
                  static_cast<unsigned long long>(s.failed), static_cast<unsigned long long>(s.capped),
-                 static_cast<unsigned long long>(s.intervals), s.interval_ms, s.p95_ms, s.max_ms);
+                 static_cast<unsigned long long>(s.intervals), s.interval_ms, s.p95_ms, s.max_ms,
+                 s.median_ms, s.p99_ms, s.recent_intervals);
 }
 
 int run_window(const std::function<int()> &emulate) {
