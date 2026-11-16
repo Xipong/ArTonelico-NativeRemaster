@@ -56,6 +56,10 @@ namespace bozo::native::irx
         int32_t startImage(const std::string &name, std::span<const std::string> arguments = {});
         void reset();
         audio::Mixer *advanceTo(uint64_t eeCycle);
+        // Pinned AT1 CRI queue426..429 only; failure blocks execution until reset.
+        // No native callbacks, scheduling, or native waits run within the batch.
+        // body must be synchronous and use only queue RPCs / owned buffer views.
+        void withCriQueueBatch(uint64_t eeCycle,const std::function<void()> &body);
         void writeBuffer(uint32_t address, const uint8_t *data, uint32_t bytes);
         uint32_t allocateBuffer(uint32_t bytes);
         bool freeBuffer(uint32_t address);

@@ -78,6 +78,17 @@ namespace bozo::native::irx
         struct CallbackExclusion { int32_t owner; uint32_t token; };
         std::vector<CallbackExclusion> exclusions;
         uint64_t deferredTarget = 0;
+        unsigned queueBatchDepth = 0;
+        bool queueBatchPoisoned = false, qualifiedCriQueueImage = false, queueTargetOverridden = false;
+        static bool queueTarget(uint32_t pc) {
+            switch(pc) {
+            case 0x100720: case 0x108c7c: case 0x108cd4: case 0x108d24: case 0x108d74:
+            case 0x106c9c: case 0x106d00: case 0x107124: case 0x107178:
+            case 0x106f30: case 0x106f84: case 0x106ba8: case 0x106bf0:
+            case 0x1065a8: case 0x1065f4: return true;
+            default: return false;
+            }
+        }
         uint32_t transferSerial = 0;
         uint32_t nextStack = 0x1fe000, invokeDepth = 0;
         struct Interrupt
@@ -161,7 +172,7 @@ namespace bozo::native::irx
         }
         void deliverReadyAudio()
         {
-            if (!readyAudioCompletions || deliveringReadyAudio || !exclusions.empty()) return;
+            if (!readyAudioCompletions || deliveringReadyAudio || !exclusions.empty() || queueBatchDepth) return;
             deliveringReadyAudio = true;
             struct Scope { bool &active; ~Scope(){active=false;} } scope{deliveringReadyAudio};
             unsigned count = 0;
@@ -179,7 +190,7 @@ namespace bozo::native::irx
         }
         void deliverReadyDisc()
         {
-            if (!nativeDiscFiles || deliveringReadyDisc || !exclusions.empty()) return;
+            if (!nativeDiscFiles || deliveringReadyDisc || !exclusions.empty() || queueBatchDepth) return;
             deliveringReadyDisc = true;
             struct Scope { bool &active; ~Scope(){active=false;} } scope{deliveringReadyDisc};
             unsigned work = 0;
@@ -194,7 +205,7 @@ namespace bozo::native::irx
         }
         void deliverFrames()
         {
-            if (!nativeFrameCallbacks || deliveringFrames || !exclusions.empty()) return;
+            if (!nativeFrameCallbacks || deliveringFrames || !exclusions.empty() || queueBatchDepth) return;
             deliveringFrames = true;
             struct Scope { bool &active; ~Scope(){active=false;} } scope{deliveringFrames};
             unsigned work = 0;
@@ -292,6 +303,12 @@ namespace bozo::native::irx
                     {
                         try
                         {
+                            if(owner.queueBatchDepth) {
+                                const auto &i=imported->second;
+                                if(!((i.library=="intrman" && (i.ordinal==17 || i.ordinal==18)) ||
+                                     (i.library=="sysclib" && i.ordinal==12)))
+                                    throw std::runtime_error("non-queue import during CRI batch");
+                            }
                             owner.service(*this, imported->second);
                         }
                         catch (const std::runtime_error &error)
@@ -308,6 +325,8 @@ namespace bozo::native::irx
                     }
                     else
                     {
+                        if(owner.queueBatchDepth && !Impl::queueTarget(cpu.pc))
+                            throw std::runtime_error(std::format("non-queue native target 0x{:x} during CRI batch",cpu.pc));
                         const auto fn = owner.functions.find(cpu.pc);
                         if (fn == owner.functions.end())
                             throw std::runtime_error(std::format("no compiled IRX target at 0x{:x}", cpu.pc));
@@ -462,7 +481,7 @@ namespace bozo::native::irx
         }
         void runReady()
         {
-            if (!exclusions.empty()) return;
+            if (!exclusions.empty() || queueBatchDepth) return;
             for (unsigned pass = 0; pass < 32; ++pass)
             {
                 bool ran = false;
@@ -592,7 +611,8 @@ namespace bozo::native::irx
         }
         void advance(uint64_t target)
         {
-            if (!exclusions.empty()) { deferredTarget = std::max(deferredTarget, target); return; }
+            if(queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
+            if (!exclusions.empty() || queueBatchDepth) { deferredTarget = std::max(deferredTarget, target); return; }
             target = std::max(target, deferredTarget);
             deferredTarget = 0;
             deliverFrames();
@@ -1592,12 +1612,20 @@ namespace bozo::native::irx
             {
                 const uint32_t function = a2, buffer = a3, gp = c.gpr[28];
                 const int32_t ownerTask = logicalTask();
-                libraries.sif.servers[a1] = [this, function, buffer, gp, ownerTask](libs::Libraries &, libs::Guest &guest,
+                libraries.sif.servers[a1] = [this, function, buffer, gp, ownerTask, service=a1](libs::Libraries &, libs::Guest &guest,
                                                                          const libs::NativeRpcRequest &request)
                 {
-                    syncEe(libraries.now(guest));
+                    try {
+                    if(queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
+                    if(queueBatchDepth) {
+                        if(service!=0x90000200u || function!=0x100720u || request.command<0x426u || request.command>0x429u ||
+                           request.sendBytes>16 || request.receiveBytes>8)
+                            throw std::runtime_error("RPC outside qualified CRI queue batch");
+                    } else syncEe(libraries.now(guest));
                     copy(buffer, guest.in(request.send, request.sendBytes), request.sendBytes);
-                    const uint32_t reply = serve(ownerTask, function, gp, request.command, buffer, request.sendBytes);
+                    const uint32_t reply = queueBatchDepth
+                        ? invoke(function,gp,request.command,buffer,request.sendBytes,ownerTask)
+                        : serve(ownerTask, function, gp, request.command, buffer, request.sendBytes);
                     if (request.receiveBytes)
                     {
                         try
@@ -1612,6 +1640,7 @@ namespace bozo::native::irx
                         }
                     }
                     runReady();
+                    } catch(...) {if(queueBatchDepth)queueBatchPoisoned=true;throw;}
                 };
                 write(a0 + 0x20, a1);
                 write(a0 + 0x28, a2);
@@ -1685,6 +1714,8 @@ namespace bozo::native::irx
     CompiledLibraries::~CompiledLibraries() = default;
     void CompiledLibraries::addImage(Image image)
     {
+        if(impl_->queueBatchDepth)throw std::logic_error("operation within CRI queue batch");
+        if(impl_->queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
         auto &p = *impl_;
         if (image.bytes.empty() || uint64_t(image.base) + image.bytes.size() > p.heapStart ||
             image.entry < image.base || uint64_t(image.entry) >= uint64_t(image.base) + image.bytes.size())
@@ -1715,10 +1746,18 @@ namespace bozo::native::irx
             if (image.nativeLibsd && audio::Libsd::handles(e.ordinal))
                 p.imports[e.address] = e;
         }
+        if(image.hash==0x16db41d604cb7475ull && image.base==0x100000u &&
+           image.entry==0x10057cu && image.gp==0x1157c0u && image.bytes.size()==0x16200u) {
+            uint64_t hash=0xcbf29ce484222325ull;
+            for(auto byte:image.bytes)hash=(hash^byte)*0x100000001b3ull;
+            p.qualifiedCriQueueImage=hash==0xb83b8e73ad5e44cdull;
+        }
         p.images.push_back(std::move(image));
     }
     void CompiledLibraries::bindNative(uint32_t address, std::function<void(Env &)> function)
     {
+        if(impl_->queueBatchDepth)throw std::logic_error("operation within CRI queue batch");
+        if(impl_->queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
         auto &p = *impl_;
         const auto image = std::find_if(p.images.begin(), p.images.end(), [&](const auto &i) {
             return address >= i.base && uint64_t(address) < uint64_t(i.base) + i.bytes.size();
@@ -1727,10 +1766,13 @@ namespace bozo::native::irx
             throw std::runtime_error("native binding requires an admitted linked game entry");
         if (!p.started.empty() || p.invokeDepth || !p.tasks.empty())
             throw std::runtime_error("native bindings must be installed before library execution");
+        if(Impl::queueTarget(address))p.queueTargetOverridden=true;
         p.functions.at(address) = std::move(function);
     }
     int32_t CompiledLibraries::startImage(const std::string &name, std::span<const std::string> arguments)
     {
+        if(impl_->queueBatchDepth)throw std::logic_error("operation within CRI queue batch");
+        if(impl_->queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
         auto &p = *impl_;
         if (auto it = p.started.find(name); it != p.started.end())
             return it->second;
@@ -1775,6 +1817,8 @@ namespace bozo::native::irx
     }
     void CompiledLibraries::useReadyAudioCompletions()
     {
+        if(impl_->queueBatchDepth)throw std::logic_error("operation within CRI queue batch");
+        if(impl_->queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
         auto &p = *impl_;
         if (!p.started.empty() || p.invokeDepth || !p.tasks.empty() || p.calls)
             throw std::runtime_error("native audio completion policy must be installed before execution");
@@ -1782,6 +1826,8 @@ namespace bozo::native::irx
     }
     void CompiledLibraries::useNativeFrameCallbacks()
     {
+        if(impl_->queueBatchDepth)throw std::logic_error("operation within CRI queue batch");
+        if(impl_->queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
         auto &p = *impl_;
         if (!p.started.empty() || p.invokeDepth || !p.tasks.empty() || p.calls)
             throw std::runtime_error("native frame policy must be installed before execution");
@@ -1789,6 +1835,8 @@ namespace bozo::native::irx
     }
     void CompiledLibraries::useNativeDiscFiles()
     {
+        if(impl_->queueBatchDepth)throw std::logic_error("operation within CRI queue batch");
+        if(impl_->queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
         auto &p=*impl_;
         if(!p.started.empty() || p.invokeDepth || !p.tasks.empty() || p.calls)
             throw std::runtime_error("native disc file policy must be installed before execution");
@@ -1796,6 +1844,8 @@ namespace bozo::native::irx
     }
     void CompiledLibraries::notifyFrameCompleted()
     {
+        if(impl_->queueBatchDepth)throw std::logic_error("operation within CRI queue batch");
+        if(impl_->queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
         auto &p = *impl_;
         if (!p.nativeFrameCallbacks) throw std::runtime_error("native frame callbacks are not enabled");
         if (p.completedFrames.size() >= 1024) throw std::runtime_error("native frame callback queue limit");
@@ -1810,6 +1860,8 @@ namespace bozo::native::irx
     }
     uint32_t CompiledLibraries::submitCommand(uint32_t command,std::span<const uint8_t> data)
     {
+        if(impl_->queueBatchDepth)throw std::logic_error("operation within CRI queue batch");
+        if(impl_->queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
         auto &p = *impl_;
         const auto found=p.commandHandlers.find(command);
         if (command >= p.commandCapacity || found == p.commandHandlers.end())
@@ -1830,6 +1882,7 @@ namespace bozo::native::irx
     }
     void CompiledLibraries::reset()
     {
+        if(impl_->queueBatchDepth)throw std::logic_error("operation within CRI queue batch");
         auto &p = *impl_;
         p.tasks.clear();
         p.events.clear();
@@ -1854,6 +1907,7 @@ namespace bozo::native::irx
         p.callbackTask = 0;
         p.exclusions.clear();
         p.deferredTarget = 0;
+        p.queueBatchDepth=0;p.queueBatchPoisoned=false;
         p.transferSerial = 0;
         p.cycle = 0;
         p.origin = false;
@@ -1864,9 +1918,27 @@ namespace bozo::native::irx
         p.libsd.init();
         p.mixer.advanceTo(0);
     }
+    void CompiledLibraries::withCriQueueBatch(uint64_t eeCycle,const std::function<void()> &body)
+    {
+        auto &p=*impl_;
+        if(p.queueBatchPoisoned)throw std::runtime_error("CRI queue batch requires reset");
+        if(p.current || p.invokeDepth || !p.exclusions.empty() || p.queueBatchDepth>=8)
+            throw std::logic_error("CRI queue batch requires host safe point");
+        if(!p.qualifiedCriQueueImage || p.queueTargetOverridden)
+            throw std::logic_error("CRI queue batch requires pinned unmodified code");
+        if(!p.queueBatchDepth)p.syncEe(eeCycle);
+        ++p.queueBatchDepth;
+        try {body();if(p.queueBatchPoisoned)throw std::runtime_error("nested CRI queue batch failed");}
+        catch(...) {--p.queueBatchDepth;p.queueBatchPoisoned=true;throw;}
+        --p.queueBatchDepth;
+        if(!p.queueBatchDepth) {
+            try {p.advance(p.cycle);}catch(...){p.queueBatchPoisoned=true;throw;}
+        }
+    }
     audio::Mixer *CompiledLibraries::advanceTo(uint64_t eeCycle)
     {
         auto &p = *impl_;
+        if(p.queueBatchDepth)throw std::logic_error("advance within CRI queue batch");
         p.syncEe(eeCycle);
         return &p.mixer;
     }

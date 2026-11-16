@@ -7,6 +7,8 @@
 #include <iomanip>
 #include <sstream>
 #include <string>
+#include <limits>
+#include <stdexcept>
 #include <map>
 
 namespace ps2::iop::native_music {
@@ -28,9 +30,20 @@ struct Source {
 struct LosslessMusicCatalog::Impl { std::map<std::uint64_t,Source> sources; };
 LosslessMusicCatalog::LosslessMusicCatalog():impl_(std::make_unique<Impl>()) {}
 LosslessMusicCatalog::~LosslessMusicCatalog()=default;
-void LosslessMusicCatalog::clear() { impl_->sources.clear(); }
+std::optional<TrackDescription> LosslessMusicCatalog::describe(TrackKey track) const {
+    const auto it=impl_->sources.find(key(track));
+    if(it==impl_->sources.end()) return std::nullopt;
+    // add() admits precisely this PCM format. Return a value so future clear or
+    // manifest reload cannot invalidate a caller's metadata snapshot.
+    return TrackDescription{48000,2,it->second.frames,it->second.loop};
+}
+void LosslessMusicCatalog::clear() {
+    if(revision_==std::numeric_limits<std::uint64_t>::max())
+        throw std::overflow_error("lossless catalog revision exhausted");
+    impl_->sources.clear();++revision_;
+}
 bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,std::optional<FrameLoop> loop) {
-    if(impl_->sources.contains(key(track))) return false;
+    if(revision_==std::numeric_limits<std::uint64_t>::max()||impl_->sources.contains(key(track))) return false;
     Source s; s.file.open(path,std::ios::binary|std::ios::ate);
     if(!s.file) return false;
     auto size=s.file.tellg(); if(size<12) return false;
@@ -57,9 +70,10 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     }
     if(!fmt||!data) return false;
     if(loop&&(loop->begin>=loop->end||loop->end>s.frames)) return false;
-    s.loop=loop;impl_->sources.emplace(key(track),std::move(s));return true;
+    s.loop=loop;impl_->sources.emplace(key(track),std::move(s));++revision_;return true;
 }
 bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest) {
+    if(revision_==std::numeric_limits<std::uint64_t>::max()) return false;
     std::error_code ec;
     const auto bytes=std::filesystem::file_size(manifest,ec);
     if(ec||bytes>1024*1024) return false;
@@ -102,7 +116,7 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest) 
         if(!pending.add(track,resolved,loop)) return false;
     }
     if(!input.eof()||!count) return false;
-    impl_.swap(pending.impl_);return true;
+    impl_.swap(pending.impl_);++revision_;return true;
 }
 bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span<std::int16_t> left,std::span<std::int16_t> right) {
     if(left.size()!=right.size()||left.empty()||left.size()>max_block_frames) return false;

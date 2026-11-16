@@ -67,6 +67,10 @@ public:
     bool begin_lossless_pcm(native_music::LosslessMusicCatalog &, native_music::TrackKey,
                             std::uint64_t frame_offset, std::uint32_t frames,
                             std::uint32_t status_ee);
+    // Opaque monotonically changing lease: reset/reopen invalidates old producers.
+    std::uint64_t source_token() const;
+    // Whole 256-frame stereo chunk or backpressure(false); never partial L/R.
+    bool refill_stereo_pcm(std::uint64_t token,std::span<const std::int16_t> interleaved);
     void request_stop_source();
     SourceState source_state() const;
     std::array<std::uint32_t,2> queued_source_bytes();
@@ -80,6 +84,7 @@ public:
     void reset();
 private:
     std::uint64_t generation_ = 0;
+    std::uint64_t source_serial_ = 0;
     void begin_pcm(std::span<const std::int16_t>,std::uint32_t status_ee,std::uint32_t channels);
     struct Impl;
     std::unique_ptr<Impl> impl_;

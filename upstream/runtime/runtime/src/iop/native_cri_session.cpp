@@ -316,8 +316,50 @@ void Session::begin_pcm(std::span<const std::int16_t> samples,std::uint32_t stat
         source.transportRecord=impl_->source_rpc(2,{1,status_ee,source.transportBuffer,2176},1)[0];
         if(source.transportRecord!=0x10e2d4u)throw std::runtime_error("native command transport refused");
         std::fill(impl_->ram.begin()+source.statusEe,impl_->ram.begin()+source.statusEe+2176,0);
+        if(source_serial_==UINT64_MAX)throw std::runtime_error("source lease exhausted");
+        ++source_serial_;
         source.sequence=0;source.stopRequested=false;impl_->publish_source(false);
     } catch(...) {impl_->failed=true;throw;}
+}
+std::uint64_t Session::source_token() const {
+    if(!ready() || impl_->source.state==SourceState::Idle)throw std::logic_error("no active source lease");
+    return source_serial_;
+}
+bool Session::refill_stereo_pcm(std::uint64_t token,std::span<const std::int16_t> samples) {
+    auto &source=impl_->source;
+    if(!ready() || source.state==SourceState::Idle || source.stopRequested ||
+       source.channels!=2 || token!=source_serial_)
+        throw std::logic_error("stale or unavailable stereo source lease");
+    if(samples.size()!=512)throw std::invalid_argument("stereo refill requires 256 frames");
+    bool accepted=false;
+    try {
+        impl_->host->withCriQueueBatch(impl_->clock(),[&]{
+            std::array<std::array<std::uint32_t,2>,2> chunk{};
+            for(unsigned c=0;c<2;++c) {
+                chunk[c]=impl_->source_rpc(0x426,{source.queue[c],0,512},2);
+                const auto [ptr,bytes]=chunk[c];
+                if(bytes>512 || (bytes && (ptr<source.buffer[c] ||
+                    std::uint64_t(ptr)+bytes>std::uint64_t(source.buffer[c])+source.capacity)))
+                    throw std::runtime_error("stereo refill reservation outside owned channel");
+            }
+            if(chunk[0][1]!=512 || chunk[1][1]!=512) {
+                for(unsigned c=0;c<2;++c)if(chunk[c][1])
+                    impl_->source_rpc(0x427,{source.queue[c],0,chunk[c][0],chunk[c][1]});
+                return;
+            }
+            for(unsigned c=0;c<2;++c) {
+                auto bytes=impl_->host->allocatedBuffer(chunk[c][0],512);
+                for(unsigned frame=0;frame<256;++frame) {
+                    const auto v=static_cast<std::uint16_t>(samples[2*frame+c]);
+                    bytes[2*frame]=std::uint8_t(v);bytes[2*frame+1]=std::uint8_t(v>>8);
+                }
+            }
+            for(unsigned c=0;c<2;++c)impl_->source_rpc(0x428,{source.queue[c],1,chunk[c][0],512});
+            accepted=true;
+        });
+        impl_->source_after_advance();
+    } catch(...) {impl_->failed=true;throw;}
+    return accepted;
 }
 void Session::request_stop_source() {
     if(!ready() || impl_->source.state==SourceState::Idle)throw std::logic_error("native PCM source is not active");

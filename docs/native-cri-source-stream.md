@@ -90,9 +90,39 @@ This is explicit opt-in, producer-thread, bounded 256..2048-frame submission,
 not automatic whole-track game replacement. It does not attach an audio device,
 register another SIF server, infer identity from a handle, advance a replacement
 clock, or overwrite the original game decoder. No game assets are shipped.
-The source accepts only PCM16 stereo48k; FLAC/24-bit/high-rate output, refill,
-EOF draining, production track binding and save-state integration remain open.
+The source accepts only PCM16 stereo48k; FLAC/24-bit/high-rate output, production track binding and save-state integration remain open.
 
 In particular, StartAfs does not prove a zero decoder sample counter. Automatic
 mid-track replacement is disabled until fresh-start/loop position is established.
 The existing runtime remains the production fallback.
+
+## Transactional stereo streaming
+
+`refill_stereo_pcm(source_token, interleaved256frames)` supports continuous source
+publication. It executes only the pinned CRI queue handlers 426..429 inside a
+bounded host safe point: reserve both channels, roll back short reservations with
+427, write owned buffers, then publish both with 428. Native scheduler/callbacks
+cannot run between the two publications. The native instruction/import whitelist
+excludes waits and unrelated RPCs. An exception poisons the host until reset;
+there is no flush of a partly published pair. Stale source tokens fail before
+mutation. The token is scoped to its original Session object.
+
+Actual IRX qualification covers 96 refills, 26624 contiguous stereo frames,
+299 backpressure outcomes, exact sample order, rollback/reacquire, nesting,
+partial-publication failure and recovery by reset. This does not replace the
+production game's RPC owner.
+
+`LosslessStream` now connects a complete catalog track to that consumer, with
+256-frame bounded refills and a source cursor advanced only on accepted writes.
+A single cursor drives both channels and source loops. Finite tails are padded
+with silence only after the last real frame, then the source queues drain before
+stop; output-ring tail is not cleared. The caller still supplies the actual
+clock and takes output. No busy waits, device callback I/O or fabricated clock.
+Catalog revision changes stop the owned source rather than silently switching
+assets. Midstream file failure is explicit, not a guessed original-ADX resume.
+
+Actual-module synthetic WAV tests cover complete 1-, 255- and 13213-frame files,
+exact output without interior silence gaps, an intro followed by a 191-frame
+loop, explicit stop, catalog invalidation and reset. Loop coordinates describe
+the replacement source; they are not claimed to match any retail ADX or album
+edit. Live listening/loop alignment and production device takeover remain open.

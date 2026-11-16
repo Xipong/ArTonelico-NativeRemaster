@@ -11,6 +11,12 @@ struct TrackKey {
     std::uint32_t archive, member;
 };
 struct FrameLoop { std::uint64_t begin, end; }; // end-exclusive, source frames
+struct TrackDescription {
+    std::uint32_t sample_rate;
+    std::uint16_t channels;
+    std::uint64_t frame_count;
+    std::optional<FrameLoop> loop;
+};
 class LosslessMusicCatalog final {
 public:
     static constexpr std::size_t max_block_frames = 8192;
@@ -31,8 +37,15 @@ public:
                  std::span<std::int16_t> left, std::span<std::int16_t> right);
     // Transactional manifest load; relative files must remain under its directory.
     bool load_manifest(const std::filesystem::path&);
+    // Snapshot of validated metadata, without file I/O or a shared mutable cursor.
+    // Registration and reads still require the same serialized owner. A later
+    // file read can fail even when metadata exists; handle replacement failure.
+    std::optional<TrackDescription> describe(TrackKey) const;
+    // Changes on every successful mutation, including clear of an empty catalog.
+    std::uint64_t revision() const noexcept { return revision_; }
     void clear();
 private:
+    std::uint64_t revision_ = 0;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

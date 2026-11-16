@@ -193,6 +193,38 @@ int main(int argc,char**argv) {
         clock+=6144u*64u;session->take_pcm(pcm);
     }
     assert(session->source_state()==Session::SourceState::Idle);
+    // Continuous real queue refill: 12 ring wraps, backpressure, exact L/R order.
+    session->stop_output(0);session->start_output(0);session->take_pcm(pcm);
+    std::vector<int16_t> initial(4096),refill(512);
+    for(unsigned f=0;f<2048;++f){initial[2*f]=(f%64<32)?12000:-12000;initial[2*f+1]=-initial[2*f];}
+    std::copy_n(initial.begin(),512,refill.begin());
+    session->begin_stereo_pcm(initial,0x4000);
+    const auto lease=session->source_token();
+    unsigned accepted=0,backpressure=0;std::size_t audible_frames=0,output_frames=0,first_frame=0,last_frame=0;
+    for(unsigned step=0;step<1600;++step) {
+        if(accepted<96) {
+            if(session->refill_stereo_pcm(lease,refill))++accepted;else ++backpressure;
+        }
+        clock+=6144u*64u;
+        const auto received=session->take_pcm(pcm);
+        for(std::size_t f=0;f<received;++f)if(pcm[2*f] || pcm[2*f+1]) {
+            if(!audible_frames)first_frame=output_frames+f;last_frame=output_frames+f;
+            const bool positive=audible_frames%64<32;
+            assert(pcm[2*f]==(positive?11997:-12000));
+            assert(pcm[2*f+1]==(positive?-12000:11997));
+            ++audible_frames;
+        }
+        output_frames+=received;
+    }
+    assert(accepted==96 && backpressure>0 && audible_frames==2048+96*256);
+    assert(last_frame-first_frame+1==audible_frames);
+    session->request_stop_source();
+    for(unsigned step=0;step<64 && session->source_state()!=Session::SourceState::Idle;++step){clock+=6144u*64u;session->take_pcm(pcm);}
+    session->begin_stereo_pcm(stereo_pending,0x4000);
+    try{session->refill_stereo_pcm(lease,refill);assert(false);}catch(const std::logic_error&){}
+    session->request_stop_source();
+    for(unsigned step=0;step<64 && session->source_state()!=Session::SourceState::Idle;++step){clock+=6144u*64u;session->take_pcm(pcm);}
+    std::cout<<"stream refill 96 chunks, backpressure="<<backpressure<<", exact stereo frames="<<audible_frames<<"\n";
     // Reset with an active source and pending command/audio completions.
     session->begin_stereo_pcm(stereo_pending,0x4000);
     clock+=6144u*512u;
@@ -209,5 +241,45 @@ int main(int argc,char**argv) {
     assert(!session->ready());
     session.reset();
     try{rpc(0,0x100,16,0x200,16);assert(false);}catch(const std::runtime_error&){}
+    // Host transaction failure cannot flush a partially published channel.
+    {
+        bozo::libs::Libraries services(ram.data(),ram.size());services.printOutput=false;
+        bozo::native::irx::CompiledLibraries host(services,0x120000);
+        auto start=[&]{services.setEeCycle(clock);host.advanceTo(clock);host.addImage(descriptor(image));host.startImage("cri_adxi.irx;1");};
+        start();
+        auto queue_rpc=[&](uint32_t method,std::initializer_list<uint32_t> words,unsigned reply) {
+            std::array<uint32_t,4> buffer{};std::copy(words.begin(),words.end(),buffer.begin());
+            bozo::libs::Guest guest(reinterpret_cast<uint8_t*>(buffer.data()),sizeof(buffer));
+            services.sif.servers.at(Session::server_id)(services,guest,{method,0,uint32_t(words.size()*4),0,reply*4});
+            return buffer;
+        };
+        const auto storage=host.allocateBuffer(512);
+        const auto queue=queue_rpc(0x420,{storage,512,0},1)[0];
+        host.withCriQueueBatch(clock,[&]{
+            const auto acquired=queue_rpc(0x426,{queue,0,512},2);
+            assert(acquired[0]==storage && acquired[1]==512);
+            host.withCriQueueBatch(clock,[&]{queue_rpc(0x427,{queue,0,acquired[0],acquired[1]},0);});
+            const auto again=queue_rpc(0x426,{queue,0,512},2);
+            assert(again[0]==storage && again[1]==512);
+            queue_rpc(0x427,{queue,0,again[0],again[1]},0);
+        });
+        try {
+            host.withCriQueueBatch(clock,[&]{
+                auto a=queue_rpc(0x426,{queue,0,512},2);
+                queue_rpc(0x428,{queue,1,a[0],a[1]},0);
+                throw std::runtime_error("injected after first channel publish");
+            });assert(false);
+        }catch(const std::runtime_error&){}
+        try{host.advanceTo(clock);assert(false);}catch(const std::runtime_error&){}
+        try{queue_rpc(0x429,{queue,1},1);assert(false);}catch(const std::runtime_error&){}
+        host.reset();host.advanceTo(clock);host.startImage("cri_adxi.irx;1");
+        try {
+            host.withCriQueueBatch(clock,[&]{
+                try{host.withCriQueueBatch(clock,[&]{queue_rpc(0,{},0);});}catch(const std::runtime_error&){}
+            });assert(false);
+        }catch(const std::runtime_error&){}
+        try{host.advanceTo(clock);assert(false);}catch(const std::runtime_error&){}
+        host.reset();host.advanceTo(clock);
+    }
     std::cout<<"real CRI startup, SIF echo, owned transport, native PCM silence/half callbacks/stop/restart, bounds, lifecycle PASS\n";
 }
