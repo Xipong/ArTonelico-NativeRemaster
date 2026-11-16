@@ -18,7 +18,11 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     if ((canvas.sprite_state || canvas.textured_state) && ((c.alpha & 255u) != 0x44u || state.pabe || c.fba ||
         (c.test & 0x4001u) || !(c.zbuf & (1ull << 32)) ||
         ((c.test & (1u << 16)) && ((c.test >> 17) & 3u) != 1u))) return false;
-    if (canvas.textured_state && c.tex0 != canvas.texture_tail.tex0) return false;
+    // The owned caption canvas does not sample the previous atlas. Its tail
+    // requires CLD=0 (valid_texture_tail), so the exact TEX0 write can retire
+    // after raster without a palette read or CBP side effect. Requiring the
+    // previous TEX0 to match would leave the first label in the old font.
+
     const auto psm = std::uint32_t(c.frame >> 24) & 63;
     if ((psm != PSMCT32 && psm != PSMCT24) || (c.frame >> 32) ||
         (c.xyoffset & 0xffff) != 1728 * 16 || (c.xyoffset >> 32 & 0xffff) != 1824 * 16) return false;

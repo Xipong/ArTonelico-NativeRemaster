@@ -157,3 +157,23 @@ commands can be native within one accumulated batch**. Runtime admission may
 still refuse incompatible GS state or resource bindings. Ordinary menu titles
 remain deliberately excluded pending their complete caller-through-flush
 integration. No actual game screenshot or Windows playthrough is claimed here.
+
+## First caption after an atlas change
+
+The native bridge no longer requires the *previous* context TEX0 to equal the
+caption packet's TEX0. That unnecessarily left the first caption on the original
+font after an atlas switch, while later captions could become native.
+
+This is not a relaxation of palette ownership: a caption tail still requires
+CLD=0. The native canvas never samples the old texture or CLUT; the exact original
+TEX0 write retires after successful raster, with no palette load or CBP latch
+change for CLD0. It still invalidates the normal setup generation. Nonzero tail
+CLD, incompatible blend/depth/target storage, trace and external paths refuse as
+before. A previous TEX0 with nonzero CLD does not repeat its old palette load.
+
+The actual bridge/GIF/GS oracle now passes 28,701 checks. Added cases cover 128
+previous atlas/CLD combinations, the first native caption and a subsequent
+ordinary textured sprite: full GS state, register/primitive counters and setup
+generation match the original sequence, with no palette reads. Reinstating the
+old equality guard fails this test at runtime (check 26,651). Raster acceptance
+remains controlled in this CPU test; this does not claim a live battle capture.
