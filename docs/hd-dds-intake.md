@@ -88,6 +88,12 @@ across nine semantic modes plus the separate allocation regression. The new
 metadata mode executes 1,647 checks and injects 21 failures (11 in an empty
 cache and 10 with residents), each followed by a successful retry.
 
+The separate [cache-admission comparison](hd-cache-admission-benchmark.md)
+pins the already-streaming `4ff8af1` baseline and `a88201c` candidate. It records
+read-syscall bytes and process peak RSS for fixed-budget and pinned refusals,
+with an executable driver and source digests. It does not reuse the successful
+lookup timing measurements below as evidence for the later admission change.
+
 ## Measured allocation and intake scope
 
 `tests/native_hd_dds_intake_bench.cpp` compiles against the actual production
