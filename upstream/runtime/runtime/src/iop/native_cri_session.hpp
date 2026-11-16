@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <span>
+#include <utility>
 
 namespace ps2::iop::native_cri {
 class Session final : public std::enable_shared_from_this<Session> {
@@ -20,6 +21,21 @@ public:
     // Same ABI consumed by sif::register_hle_server. Obtaining it does NOT register
     // or replace an existing server. Caller must qualify handoff/save-state first.
     ps2::sif::HleServer control_handler();
+    // Opaque identity, never a guest/native pointer. Shared buffer is not a PCM channel.
+    class Transport {
+    public:
+        std::uint32_t payload_bytes() const { return payload_bytes_; }
+    private:
+        friend class Session;
+        std::weak_ptr<Session> owner_;
+        std::uint64_t generation_, serial_;
+        std::uint32_t payload_bytes_;
+        Transport(std::weak_ptr<Session> owner,std::uint64_t generation,std::uint64_t serial,std::uint32_t bytes)
+            : owner_(std::move(owner)),generation_(generation),serial_(serial),payload_bytes_(bytes) {}
+    };
+    Transport open_transport(std::uint32_t slot, std::uint32_t ee_buffer, std::uint32_t total_bytes);
+    bool close_transport(Transport transport);
+    std::size_t transport_count() const;
     bool ready() const;
     std::uint64_t native_calls() const;
     // Drops this session's tasks/RPCs only. Never touches global SIF or SPU state.

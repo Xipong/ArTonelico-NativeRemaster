@@ -35,7 +35,27 @@ int main(int argc,char**argv) {
     assert(session->ready());
     try{rpc(0,0x1ffffff,16,0x400,16);assert(false);}catch(const std::out_of_range&){}
     assert(session->ready());
+    try{session->open_transport(0,0x2000,256);assert(false);}catch(const std::invalid_argument&){}
+    try{session->open_transport(1,0x2000,256);assert(false);}catch(const std::invalid_argument&){}
+    const auto transport=session->open_transport(15,0x1000,256);
+    assert(transport.payload_bytes()==192 && session->transport_count()==1);
+    try{session->open_transport(15,0x2000,256);assert(false);}catch(const std::invalid_argument&){}
+    try{session->open_transport(14,0x1000,256);assert(false);}catch(const std::invalid_argument&){}
+    try{session->open_transport(14,0x2001,256);assert(false);}catch(const std::invalid_argument&){}
+    try{session->open_transport(14,0x2000,0);assert(false);}catch(const std::invalid_argument&){}
+    auto other=std::make_shared<Session>(ram,[&]{return clock;});
+    other->start(descriptor(image));
+    const auto other_transport=other->open_transport(15,0x3000,256);
+    assert(!other->close_transport(transport) && other->transport_count()==1);
+    assert(!session->close_transport(other_transport) && session->transport_count()==1);
+    assert(other->close_transport(other_transport));
+    other.reset();
+    assert(session->close_transport(transport));assert(!session->close_transport(transport));
+    assert(session->transport_count()==0);
+    const auto reopened=session->open_transport(15,0x1000,256);
+    assert(session->transport_count()==1);
     session->reset();assert(!session->ready());
+    assert(session->transport_count()==0 && !session->close_transport(reopened));
     try{rpc(0,0x100,16,0x200,16);assert(false);}catch(const std::runtime_error&){}
     session->start(descriptor(image));assert(session->ready());
     try{rpc(0,0x100,16,0x200,16);assert(false);}catch(const std::runtime_error&){}
@@ -46,5 +66,5 @@ int main(int argc,char**argv) {
     assert(!session->ready());
     session.reset();
     try{rpc(0,0x100,16,0x200,16);assert(false);}catch(const std::runtime_error&){}
-    std::cout<<"real CRI startup, SIF control echo, bounds, reset/restart, expired ownership PASS\n";
+    std::cout<<"real CRI startup, SIF echo, owned transport open/close, bounds, reset/restart, lifetime PASS\n";
 }

@@ -1,6 +1,9 @@
 #include "native_cri_session.hpp"
 #include <stdexcept>
 #include <algorithm>
+#include <array>
+#include <cstring>
+#include <map>
 #include <utility>
 
 namespace ps2::iop::native_cri {
@@ -30,6 +33,20 @@ struct Session::Impl {
     bozo::libs::Libraries services;
     std::unique_ptr<bozo::native::irx::CompiledLibraries> host;
     bool started = false, failed = false;
+    struct OwnedTransport { std::uint32_t slot, ee, native, bytes, record; };
+    std::map<std::uint64_t, OwnedTransport> transports;
+    std::uint64_t nextTransport = 1;
+    std::uint32_t rpc_words(std::uint32_t command, std::span<const std::uint32_t> words, bool reply) {
+        if(words.size()>4)throw std::invalid_argument("native CRI internal RPC exceeds bounded request");
+        std::array<std::uint8_t,16> local{};
+        for(std::size_t i=0;i<words.size();++i)
+            for(unsigned b=0;b<4;++b)local[i*4+b]=std::uint8_t(words[i]>>(b*8));
+        bozo::libs::Guest guest(local.data(),local.size());
+        services.setEeCycle(clock());
+        const bozo::libs::NativeRpcRequest request{command,0,static_cast<std::uint32_t>(words.size()*4),0,reply?4u:0u};
+        services.sif.servers.at(Session::server_id)(services,guest,request);
+        return std::uint32_t(local[0])|(std::uint32_t(local[1])<<8)|(std::uint32_t(local[2])<<16)|(std::uint32_t(local[3])<<24);
+    }
     Impl(std::span<std::uint8_t> memory, Clock now)
         : ram(memory), clock(std::move(now)), services(memory.data(), static_cast<std::uint32_t>(memory.size())) {
         if (memory.size() != (32u << 20) || !clock) throw std::invalid_argument("native CRI needs bounded EE RAM and an explicit clock");
@@ -85,6 +102,50 @@ ps2::sif::HleServer Session::control_handler() {
         if (!self || self->generation_ != generation) throw std::runtime_error("native CRI session has expired");
         return self->control(method,args,bytes,result,result_bytes);
     };
+}
+std::size_t Session::transport_count() const { return impl_->transports.size(); }
+Session::Transport Session::open_transport(std::uint32_t slot,std::uint32_t ee_buffer,std::uint32_t bytes) {
+    if(!ready())throw std::logic_error("native CRI transport session is not ready");
+    const auto owner=weak_from_this();
+    if(owner.expired())throw std::logic_error("native CRI transport requires shared session ownership");
+    // Only callback-free slot15 is qualified. Slots0/1/2 have real command consumers.
+    if(slot!=15 || (ee_buffer&63u) || bytes<64 || (bytes&63u) || bytes>0x60000u)
+        throw std::invalid_argument("invalid native CRI shared-buffer geometry");
+    bozo::libs::Guest guest(impl_->ram.data(),static_cast<std::uint32_t>(impl_->ram.size()));
+    guest.in(ee_buffer,bytes);
+    const auto ee=ee_buffer&0x1fffffffu;
+    for(const auto &[id,owned]:impl_->transports) {
+        (void)id;
+        if(owned.slot==slot || (std::uint64_t(ee)<std::uint64_t(owned.ee)+owned.bytes &&
+                               std::uint64_t(owned.ee)<std::uint64_t(ee)+bytes))
+            throw std::invalid_argument("native CRI transport slot or EE span already owned");
+    }
+    const auto native=impl_->host->allocateBuffer(bytes);
+    if(!native)throw std::runtime_error("native CRI transport heap exhausted");
+    if(native&31u) {impl_->host->freeBuffer(native);throw std::runtime_error("native CRI transport allocation alignment");}
+    const std::array<std::uint32_t,4> request{slot,ee_buffer,native,bytes};
+    std::uint32_t record=0;
+    try {record=impl_->rpc_words(2,request,true);}
+    catch(...) {impl_->failed=true;throw;} // Keep potentially live storage until reset after partial execution.
+    if(!record) {impl_->host->freeBuffer(native);throw std::runtime_error("native CRI transport slot refused");}
+    if(record!=0x10e290u+68u*slot) {impl_->failed=true;throw std::runtime_error("native CRI transport record mismatch");}
+    const auto serial=impl_->nextTransport++;
+    try {impl_->transports.emplace(serial,Impl::OwnedTransport{slot,ee,native,bytes,record});}
+    catch(...) {impl_->failed=true;throw;}
+    return {owner,generation_,serial,bytes-64};
+}
+bool Session::close_transport(Transport transport) {
+    if(transport.owner_.lock().get()!=this || transport.generation_!=generation_)return false;
+    const auto found=impl_->transports.find(transport.serial_);
+    if(found==impl_->transports.end())return false;
+    if(!ready())throw std::logic_error("native CRI transport session requires reset");
+    const auto owned=found->second;
+    const std::array<std::uint32_t,1> request{owned.record};
+    try {impl_->rpc_words(3,request,false);}
+    catch(...) {impl_->failed=true;throw;}
+    if(!impl_->host->freeBuffer(owned.native)) {impl_->failed=true;throw std::runtime_error("native CRI transport allocation lost");}
+    impl_->transports.erase(found);
+    return true;
 }
 void Session::reset() {
     auto replacement = std::make_unique<Impl>(impl_->ram,impl_->clock);
