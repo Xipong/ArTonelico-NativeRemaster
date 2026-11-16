@@ -50,6 +50,7 @@
 #include "at1_host_input.hpp"
 #include "at1_cursor.hpp"
 #include "presentation.hpp"
+#include "simulation_clock.hpp"
 #include "ps2/native_pointer.hpp"
 #include "native_snapshot.hpp"
 #include "quickmenu.hpp"
@@ -93,7 +94,7 @@ SDL_GameController *g_pads[2] = {};
 // PS2_PAD_LOG=1 prints every change of what the two controller ports send to the game, and every rumble request
 bool g_pad_log = false;
 std::uint32_t g_tex_w = 0, g_tex_h = 0;
-std::uint64_t g_last = 0;
+host_simulation::Clock g_simulation_clock;
 std::vector<std::uint32_t> g_pixels;
 bool g_gpu_present = false;
 // Native threaded backends ingest source pictures independently of presentation.
@@ -1723,13 +1724,7 @@ void pace() {
         const double steer = std::clamp((g_pipe->queued_ms() - kSteerMs) / kSteerMs * 0.02, -0.01, 0.01);
         const auto period = static_cast<std::uint64_t>(frequency / (ps2::g_options.pal ? 50.0 : 60.0) * (1.0 + steer));
         const std::uint64_t now = SDL_GetPerformanceCounter();
-        // more than two frames behind (a load, a hold): start counting again from now rather than rushing to catch up
-        if (g_last && now < g_last + 2 * period) {
-            g_last += period;
-            wait_until(g_last);
-        } else {
-            g_last = now;
-        }
+        wait_until(g_simulation_clock.deadline(now, period));
         // a device that takes far less than the game makes (or none at all) must still hold the game: the old wait, as a ceiling
         const double hold = audio_seconds();
         while (g_pipe->queued_ms() > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
@@ -1758,12 +1753,10 @@ void pace() {
     const std::uint64_t frequency = SDL_GetPerformanceFrequency();
     const std::uint64_t period = frequency / (ps2::g_options.pal ? 50 : 60);
     const std::uint64_t now = SDL_GetPerformanceCounter();
-    if (g_last && now - g_last < period) {
-        SDL_Delay(static_cast<Uint32>((period - (now - g_last)) * 1000 / frequency));
-        g_last += period;
-    } else {
-        g_last = now;
-    }
+    // Use the same exact deadline wait without an audio device. SDL_Delay's
+    // integer-ms floor previously returned early, left g_last in the future,
+    // then unsigned now-g_last reset the phase on the next fast frame.
+    wait_until(g_simulation_clock.deadline(now, period));
 }
 
 double process_cpu_seconds() {
@@ -1905,7 +1898,7 @@ void on_vblank() {
             SDL_Delay(10);
         }
         if (g_pipe) g_pipe->note_wait(audio_seconds() - since);  // the wait is no slowness of the game: no stretched sound after it
-        g_last = 0;
+        g_simulation_clock.reset();
     }
 }
 
@@ -1915,7 +1908,7 @@ void hold_for_menu() {
     const double since = audio_seconds();
     while (g_menu_hold.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     if (g_pipe) g_pipe->note_wait(audio_seconds() - since);  // the wait is no slowness of the game: no stretched sound after it
-    g_last = 0;
+    g_simulation_clock.reset();
 }
 
 // PS2_AUDIO_DUMP=<file.wav>: the sound exactly as the stretcher hands it to the sound device (no silence where it ran short),
@@ -2575,4 +2568,5 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
