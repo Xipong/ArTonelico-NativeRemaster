@@ -362,6 +362,13 @@ if(NOT EMSCRIPTEN)
     if(WIN32)
         target_link_libraries(ps2sifunhandledtest PRIVATE synchronization)
     endif()
+    # Pending interrupts are observed at EI/MTC0 Status and syscall return.
+    add_executable(ps2eipendingtest EXCLUDE_FROM_ALL tests/ei_pending.cpp)
+    target_include_directories(ps2eipendingtest PRIVATE runtime/src)
+    target_link_libraries(ps2eipendingtest PRIVATE ps2runtime)
+    if(WIN32)
+        target_link_libraries(ps2eipendingtest PRIVATE synchronization)
+    endif()
     # Upstream 82b8f2f8: consumed ADMA progress and SPU2 noise (no game data).
     add_executable(ps2admaprogresstest EXCLUDE_FROM_ALL tests/adma_progress.cpp)
     target_include_directories(ps2admaprogresstest PRIVATE runtime/src)
