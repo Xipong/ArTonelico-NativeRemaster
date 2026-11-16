@@ -1,6 +1,7 @@
 #include "kernel.hpp"
 
 #include "hw.hpp"
+#include "native_memory.hpp"
 
 #include "ps2/state.hpp"
 #include "ps2/system.hpp"
@@ -1079,11 +1080,25 @@ void install_sysclib() {
         c.r[2] = t;
     });
     def("sysclib", 10, "memchr", [](Cpu &c) {
+        const auto address = arg(c, 0), count = arg(c, 2);
+        if (std::uint64_t{phys(address)} + count <= 0x00800000u) {
+            const auto found = native_memory::find({g_ram, kRamSize}, phys(address) & (kRamSize - 1),
+                                                   count, static_cast<std::uint8_t>(arg(c, 1)));
+            c.r[2] = found == count ? 0u : address + static_cast<std::uint32_t>(found);
+            return;
+        }
         for (std::uint32_t i = 0; i < arg(c, 2); ++i)
             if (read8(arg(c, 0) + i) == (arg(c, 1) & 0xFF)) { c.r[2] = arg(c, 0) + i; return; }
         c.r[2] = 0;
     });
     def("sysclib", 11, "memcmp", [](Cpu &c) {
+        const auto left = arg(c, 0), right = arg(c, 1), count = arg(c, 2);
+        if (std::uint64_t{phys(left)} + count <= 0x00800000u &&
+            std::uint64_t{phys(right)} + count <= 0x00800000u) {
+            c.r[2] = static_cast<std::uint32_t>(native_memory::compare({g_ram, kRamSize},
+                phys(left) & (kRamSize - 1), phys(right) & (kRamSize - 1), count));
+            return;
+        }
         for (std::uint32_t i = 0; i < arg(c, 2); ++i) {
             const int d = read8(arg(c, 0) + i) - read8(arg(c, 1) + i);
             if (d) { c.r[2] = static_cast<std::uint32_t>(d); return; }
@@ -1138,8 +1153,10 @@ void install_sysclib() {
         }
     });
     def("sysclib", 22, "strcmp", [](Cpu &c) {
-        const int r = std::strcmp(ram_string(arg(c, 0), 4096).c_str(), ram_string(arg(c, 1), 4096).c_str());
-        c.r[2] = static_cast<std::uint32_t>(r < 0 ? -1 : r > 0 ? 1 : 0);
+        // Match the existing RAM-only, 4096-byte string contract, including
+        // truncated strings, without allocating either temporary std::string.
+        c.r[2] = static_cast<std::uint32_t>(native_memory::compare_strings({g_ram, kRamSize},
+            phys(arg(c, 0)) & (kRamSize - 1), phys(arg(c, 1)) & (kRamSize - 1), 4096));
     });
     def("sysclib", 23, "strcpy", [](Cpu &c) {
         const std::string s = ram_string(arg(c, 1), 4096);
@@ -1151,15 +1168,19 @@ void install_sysclib() {
         const auto pos = s.find(static_cast<char>(arg(c, 1)));
         c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
     });
-    def("sysclib", 27, "strlen", [](Cpu &c) { c.r[2] = static_cast<std::uint32_t>(ram_string(arg(c, 0), 65536).size()); });
+    def("sysclib", 27, "strlen", [](Cpu &c) {
+        c.r[2] = static_cast<std::uint32_t>(native_memory::find({g_ram, kRamSize},
+            phys(arg(c, 0)) & (kRamSize - 1), 65536, 0));
+    });
     def("sysclib", 28, "strncat", [](Cpu &c) {
         const std::string a = ram_string(arg(c, 0), 4096), b = ram_string(arg(c, 1), arg(c, 2));
         put_ram("sysclib strncat", arg(c, 0) + static_cast<std::uint32_t>(a.size()), b.c_str(), b.size() + 1);
         c.r[2] = arg(c, 0);
     });
     def("sysclib", 29, "strncmp", [](Cpu &c) {
-        const int r = std::strncmp(ram_string(arg(c, 0), 4096).c_str(), ram_string(arg(c, 1), 4096).c_str(), arg(c, 2));
-        c.r[2] = static_cast<std::uint32_t>(r < 0 ? -1 : r > 0 ? 1 : 0);
+        c.r[2] = static_cast<std::uint32_t>(native_memory::compare_strings({g_ram, kRamSize},
+            phys(arg(c, 0)) & (kRamSize - 1), phys(arg(c, 1)) & (kRamSize - 1),
+            std::min<std::uint32_t>(arg(c, 2), 4096)));
     });
     def("sysclib", 30, "strncpy", [](Cpu &c) {
         const std::string s = ram_string(arg(c, 1), arg(c, 2));
