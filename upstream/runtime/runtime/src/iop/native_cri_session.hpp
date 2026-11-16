@@ -50,6 +50,14 @@ public:
     void shutdown_outputs();
     OutputState advance_outputs();
     std::size_t take_pcm(std::span<std::int16_t> stereo);
+    enum class SourceState { Idle, AwaitingStart, Playing, AwaitingStop };
+    // Bounded single-fill mono 48k source through the real queue/command protocol.
+    // status_ee is an exclusive aligned 2176-byte EE status lease until stop ack.
+    // All Session operations and that RAM lease require one serialized owner.
+    void begin_mono_pcm(std::span<const std::int16_t> samples, std::uint32_t status_ee);
+    void request_stop_mono();
+    SourceState mono_state() const;
+    std::uint32_t queued_mono_bytes();
 
     bool ready() const;
     std::uint64_t native_calls() const;

@@ -1,0 +1,67 @@
+# Owned native CRI mono source path
+
+The source boundary here accepts planar signed16 little-endian PCM, **not ADX
+frames**. Equal 48 kHz input/output reaches the original CRI resampler copy path.
+Connecting the game's ADX producers, stereo/refill and production audio ownership
+remains separate work. No device or global SIF endpoint is replaced by this API.
+
+## Actual protocol
+
+After output RPC `0x40c`, RPC `0x40a` configures one owned 1024-byte mono scratch
+slot. Ordering matters: the first output initialization clears scratch metadata.
+RPC `0x420` constructs a circular source queue over an owned allocation. RPC
+`0x426 {queue,0,maxBytes}` acquires a free span and returns **two** words, pointer
+and byte count. The wrapper checks the complete returned interval before writing
+samples, then RPC `0x428 {queue,1,pointer,bytes}` publishes ready PCM.
+RPC `0x429 {queue,1}` reports remaining ready bytes.
+
+RPC `0x408 {1,0,queue,0}` creates the real mono stream. RPC2 opens command
+transport slot1 using a 2176-byte owned native buffer and an exclusive bounded
+EE status lease. Its payload is 2112 bytes plus a 64-byte tail. A single-entry
+packet uses count1, opcode0 and the admitted stream handle. The tail sequence
+is published last. The host's real pump consumes the command, increments the
+sequence and copies the status back to EE. The wrapper waits for this exact
+acknowledgement via subsequent explicit clock advances, not a fabricated timer.
+
+**Opcode8=1 is not playback enable:** it activates source drain/discard in the
+original stream updater. This path deliberately sends no such command.
+
+Stop uses a single opcode1 packet and waits for its acknowledgement before
+RPC `0x409` destroys the stream, `0x423` destroys the source queue, and RPC3
+closes transport. Native source/transport allocations are released only after
+those operations. The scratch pool remains owned until output shutdown, after
+its native references have been released. Reset discards the whole host on a
+partial failure instead of freeing buffers beneath native callbacks.
+
+## Typed API and ownership
+
+`begin_mono_pcm(samples,status_ee)` accepts one bounded fill of mono 48 kHz PCM:
+256-sample quanta, at most 2048 samples. All native handles remain private.
+The caller leases an aligned 2176-byte EE status span exclusively until stop
+acknowledgement or reset; its stale contents are cleared at admission. An active
+source cannot coexist with the generic qualification transports, and a second
+source is rejected before any native mutation.
+
+State progresses `Idle → AwaitingStart → Playing → AwaitingStop → Idle`.
+`request_stop_mono()` during `AwaitingStart` queues the stop intent until the start
+acknowledgement. `advance_outputs()` and `take_pcm()` both service acknowledgements
+using the caller's monotonic EE clock. `queued_mono_bytes()` returns native ready
+bytes, not a guessed playback position or DAC-completion estimate. Output shutdown
+is rejected while a source still owns its transport. The raw SIF callback still
+accepts only control0/1; callers cannot smuggle arbitrary pointers or packets
+through it.
+
+## Evidence and limits
+
+The private proof used only public RPCs, owned buffers and the actual queue
+acquire/commit interface. It did not edit private object fields, synthesize
+vtables or fill an output ring directly. Two deterministic UBSan runs yielded
+9088 mixed frames, 4096 nonzero interleaved samples from a 2048-sample synthetic
+mono signal, zero source bytes remaining and successful native teardown.
+
+The integrated Session regression covers the same nonzero path, invalid
+geometry/bounds, duplicate source admission, stop acknowledgement, reopen,
+cancel-before-start-ack and reset with active native work. Retail IRX, images
+and generated source remain private fixtures. Waveform equality, stereo routing,
+continuous refill/wrap, pause behavior and real game music/DAC synchronization
+are not claimed by this qualification.
