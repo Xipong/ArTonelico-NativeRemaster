@@ -1,0 +1,85 @@
+# Source-bound scene observations and the replay boundary
+
+`--scene-capture user-data/scene.json` opts into bounded read-only observations
+on the native window route. The parent directory must already exist; the launcher
+rejects outside-user-data paths, reparse points, existing files and external GS.
+The runtime independently uses exclusive creation. Nothing is uploaded. This is
+a diagnostic option, not a player setting and not an interpolation switch.
+
+## What actually runs
+
+The production resource/AOT stage binds complete original ELF and generated AOT
+bodies by SHA-256, then adds observations to the real `0x1b248c` wrapper entry
+and `0x1b24b0` epilogue. Its calls remain original:
+
+- `0x1af380` walks actor slots **1..29**, calling `0x1b5034`.
+- `0x1afcf0` and `0x1b0fc0` execute afterward, unchanged.
+- The update wrapper `0x1b2458` calls `0x1af328` separately. It is never driven
+  by native presentation frequency.
+
+The observed actor renderer temporarily adds shake at object+400 to position
+at object+96, builds matrices in render context `0xd01850`, calls the guarded
+sprite route `0x127a88 -> 0x127abc` (or alternate effects), and restores position
+through `0x1b5298`. It writes working render and guest state. Calling it again
+from a GPU timer would **not** be a pure render-only operation.
+
+When explicitly enabled, the entry copies all 30 registry records (432 bytes
+each, including slot0 as an **observation**, not proof of slot0 draw coverage)
+and 1184 bytes of render context. The epilogue records context after drawing,
+checks table identity and restoration of actor position words. Each record owns
+its bytes; original addresses are provenance, never live renderer resources.
+These opaque context bytes are not mislabeled as a fully recovered camera.
+
+Capture is fixed-size, with one pending and one retained record. No per-frame
+allocation, disk write, guest-memory write or CPU mutation occurs. Default off
+cost is a relaxed enabled check at each boundary. Watched memory, changed source
+code, unsupported/duplicate actor pointers, mismatched stack ownership or a
+changed source frame reject the observation. A new entry invalidates an orphaned
+pending transaction. The newest completed record is written once after EE exit.
+Failed observations retain the last completed record, explicitly identified by
+source frame and transaction, plus rejection/interruption counts.
+
+## Explicit full-scene fallback
+
+The report always states `interpolation_enabled=false`, `replay_enabled=false`,
+and `fallback=original-raster`. Missing coverage is not silently inferred:
+
+- background geometry and its draw order/resources;
+- slot0's actual draw path;
+- camera reconstruction/replay rather than context bytes;
+- resource lifetimes and complete GS state;
+- actor generation identity across removal/reallocation.
+
+A copied actor pointer, or even an equal pointer and actor ID in two records,
+does not prove the same allocation. No interpolation consumer is connected until
+these contracts exist. The current GPU retains rasterized pictures and caption
+sidecars, neither of which is a full-scene command replay. This stage supplies
+source-grounded evidence for that next implementation; it does not create new
+animation poses or use image blending as a substitute.
+
+## Checks and limits
+
+The actual original and instrumented outer AOT wrapper execute against the same
+CPU/RAM fixture, including yields after each of its three calls. CPU and full RAM
+remain identical. Downstream callees are controlled in this test: it proves the
+wrapper/hook contract, **not** execution of the whole actor renderer or gameplay.
+ASan/UBSan checks immutable snapshots, all30 slots, disabled path, ownership,
+code drift, invalid pointers, duplicates, watched memory and frame discontinuity.
+The complete resource transform validates source hashes and emits the hooks in
+its real build receipt. Canonical/runtime header mirrors, Windows build staging
+and source-package inventories include the implementation.
+
+The report includes opaque game-state metadata, not texture/audio payloads. Keep
+observations private with other local diagnostics; generated AOT and the original
+ELF are never committed by these tests. A Windows playthrough and real scene
+observations are still needed before making animation or visual claims.
+
+## Native QHD/UHD widescreen target
+
+A future replay consumer must retain world geometry and recover the camera,
+compute projection for the requested aspect and viewport, and rasterize into
+2560x1440 or 3840x2160 targets. Enlarging or stretching the captured GS framebuffer
+is not that implementation. UI coordinates/anchors need a separate policy;
+blindly interpolating the final projection-matrix words is not camera recovery.
+The explicit missing-coverage fallback applies equally to resolution/aspect
+changes. This observation mode does not change the output resolution.

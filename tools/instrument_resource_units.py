@@ -43,6 +43,35 @@ SCENE_QUERIES = {
 }
 
 
+CAPTURE_OWNER = 'unit_002C.cpp'
+CAPTURE_SPANS = (
+    ('unit_002C.cpp', 0x1b248c, 0x1b24c0, '5e9b82ab3d67da0705b0fc30b20543fe666be9fe4ccb330d97e8b7b2e0481acb', '62687199a69b1bb2c25ba9016be1266d576552eb9c898c34f711e1d205e47236'),
+    ('unit_002B.cpp', 0x1af380, 0x1af3ec, 'a4b5ff1097e3c417a306ada6eddf2b24c3f1cec1d0c52213c814a2024594e26e', '9c8750e5b8e99ee7a38d780fef7f4926562a4f281c86438c104592cf41407191'),
+    ('unit_002D.cpp', 0x1b5034, 0x1b52c0, '4cf2651af152dcdcf89058229eb365287a711b6deff7bedeb3d7cd1af942f89d', '8c91f0dee7aabe61ed6ec05e0c6ecbf4c9f849f3aaf616908ad133db15b54afd'),
+    ('unit_0009.cpp', 0x127a88, 0x127abc, '84d671a4a6e6333f2f400bbc6aa42b1c28cf5245a338f4100f4885ca3de6bdd0', '14e71b1807329d5f5d85847e4c45b4d44eac06c51ba8c554100da69107f9262d'),
+)
+
+
+def instrument_scene_capture(source):
+    if 'at1_scene_capture' in source:
+        raise ValueError('already scene capture instrumented')
+    if sha(block(source, 0x1b248c, 0x1b24c0).encode()) != CAPTURE_SPANS[0][3]:
+        raise ValueError('scene capture outer draw drift')
+    for pc, entry, call in ((0x1b248c, 209, 'begin'), (0x1b24b0, 212, 'end')):
+        if source.count(f'case {entry}u: goto L_{pc:08X};') != 1:
+            raise ValueError('scene capture dispatch drift')
+        label=f'L_{pc:08X}:\n'
+        source=source.replace(label,label+f'    ps2::at1_scene_capture::{call}(c);\n',1)
+    return '#include "at1_scene_capture.hpp"\n'+source
+
+
+def inverse_scene_capture(source):
+    source=source.removeprefix('#include "at1_scene_capture.hpp"\n')
+    for call in ('begin','end'):
+        source=source.replace(f'    ps2::at1_scene_capture::{call}(c);\n','',1)
+    return source
+
+
 def instrument_scene_registry(source):
     if 'at1_scene_registry' in source:
         raise ValueError('already native scene registry instrumented')
@@ -80,7 +109,7 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_scene_registry'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_scene_registry', b'at1_scene_capture'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     text = files[OWNER].decode('utf-8')
@@ -90,6 +119,10 @@ def validate(files, elf):
     if (sha(block(text,0x1037bc,0x1039c4).encode()) != LZR_DECODER_SHA256 or
             sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
         raise ValueError('pinned original LZR decoder/wrapper body drift')
+    instrument_scene_capture(files[CAPTURE_OWNER].decode('utf-8'))
+    for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
+        if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
+            raise ValueError('scene capture complete source/ELF drift')
     scene = files[SCENE_OWNER].decode('utf-8')
     instrument_scene_registry(scene)  # Exact complete bodies and entry dispatch.
     for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
@@ -139,6 +172,7 @@ def validate(files, elf):
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
+        scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS},
         scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
@@ -191,6 +225,7 @@ def instrument(folder, output, elf, binding=None):
     strings=strings.replace('L_003D5BB8:\n','L_003D5BB8:\n    ps2::at1_native_memory::fill_blocks(c);\n',1)
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     transformed[SCENE_OWNER]=instrument_scene_registry(files[SCENE_OWNER].decode()).encode()
+    transformed[CAPTURE_OWNER]=instrument_scene_capture(files[CAPTURE_OWNER].decode()).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -199,6 +234,8 @@ def instrument(folder, output, elf, binding=None):
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary',
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
+               '001B248C':'opt-in immutable scene evidence begin; unchanged guest draw',
+               '001B24B0':'opt-in immutable scene evidence end; no replay/interpolation',
                '003D5BB8':'bounded native memset blocks; original terminal/preemption continuation',
                **{f'{pc:08X}':'bounded native strlen nonzero chunks; original terminal/preemption continuation' for pc in STRLEN_LOOPS}},
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
@@ -241,3 +278,4 @@ def main():
 
 if __name__=='__main__':
     main()
+

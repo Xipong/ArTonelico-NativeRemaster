@@ -1,0 +1,100 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import pytest
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_scene_capture_real_wrapper(tmp_path):
+    generated = os.environ.get('AT1_GENERATED')
+    elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
+    if not generated or not elf.is_file():
+        pytest.skip('original AT1_GENERATED and AT1_ELF required')
+    sys.path.insert(0, str(ROOT / 'tools'))
+    import instrument_resource_units as hooks
+    from game_source_bindings import ElfImage
+    image = ElfImage(elf.read_bytes())
+    for owner, lo, hi, aot_hash, elf_hash in hooks.CAPTURE_SPANS:
+        source = (Path(generated) / owner).read_text()
+        assert hashlib.sha256(hooks.block(source,lo,hi).encode()).hexdigest() == aot_hash
+        assert hashlib.sha256(image.read(lo,hi-lo)).hexdigest() == elf_hash
+    source = (Path(generated) / hooks.CAPTURE_OWNER).read_text()
+    observed = hooks.instrument_scene_capture(source)
+    assert hooks.inverse_scene_capture(observed) == source
+    with pytest.raises(ValueError): hooks.instrument_scene_capture(observed)
+    with pytest.raises(ValueError): hooks.instrument_scene_capture(source.replace('L_001B248C:\n', 'L_001B248C:\n    c.budget -= 1;\n'))
+    output = ''
+    for name, text in [('original_aot',source),('observed_aot',observed)]:
+        body = hooks.block(text,0x1b248c,0x1b24c0)
+        body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',r'callee(c, \1);',body)
+        assert 'depth' not in body
+        output += 'namespace '+name+' {using namespace ps2; void run(Cpu &c){switch(c.pc){'
+        output += ''.join(f'case 0x{pc:x}:goto L_{pc:08X};' for pc in (0x1b248c,0x1b24a0,0x1b24a8,0x1b24b0))
+        output += 'default:throw std::runtime_error("bad capture continuation");}\n'+body+'}}\n'
+    (tmp_path/'scene_capture_aot.inc').write_text(output)
+    binary=tmp_path/'capture'
+    runtime=Path(os.environ.get('AT1_TEST_RUNTIME',ROOT/'upstream/runtime/runtime/include'))
+    subprocess.run(['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',
+                    '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
+                    '-I'+str(ROOT/'native'),'-I'+str(runtime),'-I'+str(tmp_path),str(ROOT/'tests/scene_capture_cpu.cpp'),'-o',str(binary)],check=True)
+    report=tmp_path/'observation.json'
+    subprocess.run([str(binary),str(elf),str(report)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    data=json.loads(report.read_text())
+    assert data['available'] and len(data['actors'])==30
+    assert not data['replay_enabled'] and not data['interpolation_enabled']
+    assert 'slot0-draw' in data['missing'] and 'background-draw' in data['missing']
+    assert data['fallback']=='original-raster'
+    assert len(data['context_before'])==1184*2
+    assert all(len(actor['bytes'])==432*2 for actor in data['actors'])
+
+
+def test_scene_capture_delivery():
+    sys.path.insert(0, str(ROOT/'tools'))
+    import build_windows as build
+    import package_port as package
+    import resource_profile as profiles
+    name='native/at1_scene_capture.hpp'
+    assert build.SLICE_NATIVE_SOURCES[name]=='runtime/include/at1_scene_capture.hpp'
+    assert 'at1_scene_capture.hpp' in package.SLICE_NATIVE_FILES
+    assert "(11 if mode=='resource' else 37)" in (ROOT/'tools/package_port.py').read_text()
+    assert (ROOT/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_scene_capture.hpp').read_bytes()
+    assert profiles.adapter_sources(ROOT)[name]==hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
+    host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
+    assert 'at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run)' in host
+    assert 'ps2::os::open(scene_path,"wx")' in host
+    assert 'at1_scene_capture::write_report(file)' in host
+
+
+def test_scene_capture_launcher_target(tmp_path):
+    source=(ROOT/'native/port_launcher.cpp').read_text()
+    helper=source[source.index('void scene_capture_target('):source.index('Plan plan(')]
+    assert 'arg == L"--scene-capture"' in source
+    assert 'p.environment[L"PS2_SCENE_CAPTURE"]=p.scene_capture;' in source
+    assert source.count('scene_capture_target(p);')==2
+    harness=r'''
+#include <filesystem>
+#include <string>
+#include <stdexcept>
+#include <cassert>
+namespace fs=std::filesystem;using W=std::wstring;
+struct Plan{W data=L"/game/user-data",scene_capture,renderer=L"native";};
+void require(bool b,const char*s){if(!b)throw std::runtime_error(s);}
+bool within(const W&c,const W&p){return c==p||c.rfind(p+L"/",0)==0;}
+void no_reparse(const W&p){require(p.find(L"link")==W::npos,"reparse");}
+bool directory(const W&p){return p.find(L"missing")==W::npos;}
+constexpr unsigned INVALID_FILE_ATTRIBUTES=~0u,ERROR_FILE_NOT_FOUND=2;
+unsigned GetFileAttributesW(const wchar_t*p){return W(p).find(L"existing")!=W::npos?0:INVALID_FILE_ATTRIBUTES;}
+unsigned GetLastError(){return ERROR_FILE_NOT_FOUND;}
+'''+helper+r'''
+int main(){Plan p;scene_capture_target(p);p.scene_capture=L"/game/user-data/new.json";scene_capture_target(p);
+for(auto bad:{L"/game/out.json",L"/game/user-data",L"/game/user-data/existing.json",L"/game/user-data/new.ppm",L"/game/user-data/link/new.json",L"/game/user-data/missing/new.json"}){
+p.scene_capture=bad;bool rejected=false;try{scene_capture_target(p);}catch(...){rejected=true;}assert(rejected);}
+p.scene_capture=L"/game/user-data/new.json";p.renderer=L"pcsx2";bool rejected=false;try{scene_capture_target(p);}catch(...){rejected=true;}assert(rejected);}
+'''
+    unit=tmp_path/'launcher.cpp';unit.write_text(harness);binary=tmp_path/'launcher'
+    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(unit),'-o',str(binary)],check=True)
+    subprocess.run([str(binary)],check=True)

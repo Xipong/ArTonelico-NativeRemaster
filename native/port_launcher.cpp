@@ -296,7 +296,7 @@ uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
 }
 int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s, uint64_t(lo), uint64_t(hi), name)); }
 struct Diagnostics {
-    W frames, snapshot;
+    W frames, snapshot, scene_capture;
     std::vector<W> presses;
     bool silent = false;
     bool no_limit = false;
@@ -319,7 +319,7 @@ void validate_press(const W &s) {
     }
 }
 struct Plan {
-    W root, iso, game_data, boot_elf, data, textures, runner, dll, resources, cache, temp, card, logs, profile, command, snapshot;
+    W root, iso, game_data, boot_elf, data, textures, runner, dll, resources, cache, temp, card, logs, profile, command, snapshot, scene_capture;
     std::vector<W> args;
     Settings environment;
     W renderer = L"native", language = L"japanese";
@@ -336,6 +336,15 @@ void snapshot_target(const Plan &p) {
     require(fs::path(p.snapshot).extension() == extension && directory(fs::path(p.snapshot).parent_path().wstring()), "--snapshot requires " + utf8(extension) + " extension and an existing parent directory");
     auto attr = GetFileAttributesW(p.snapshot.c_str());
     require(attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --snapshot target");
+}
+void scene_capture_target(const Plan &p) {
+    if(p.scene_capture.empty())return;
+    require(p.renderer==L"native", "--scene-capture requires native renderer");
+    require(p.scene_capture!=p.data && within(p.scene_capture,p.data), "--scene-capture must be inside user-data");
+    no_reparse(p.scene_capture);
+    require(fs::path(p.scene_capture).extension()==L".json" && directory(fs::path(p.scene_capture).parent_path().wstring()), "--scene-capture requires .json and an existing parent directory");
+    const auto attr=GetFileAttributesW(p.scene_capture.c_str());
+    require(attr==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --scene-capture target");
 }
 Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     Plan p; p.root = root; p.profile = settings.count(L"profile") ? settings[L"profile"] : L"desktop-fhd";
@@ -520,6 +529,10 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         p.snapshot = join(root, diagnostics.snapshot); snapshot_target(p);
         p.environment[p.renderer == L"native" ? L"PS2_NATIVE_SNAPSHOT" : L"PS2_PCSX2_GS_SNAPSHOT"] = p.snapshot;
     }
+    if(!diagnostics.scene_capture.empty()) {
+        p.scene_capture=join(root,diagnostics.scene_capture);scene_capture_target(p);
+        p.environment[L"PS2_SCENE_CAPTURE"]=p.scene_capture;
+    }
     if (diagnostics.silent) p.environment[L"SDL_AUDIODRIVER"] = L"dummy";
     for (const auto &arg : p.args) { if (!p.command.empty()) p.command += L' '; p.command += quote(arg); }
     require(p.command.size() < 32767, "command-line overflow");
@@ -580,6 +593,7 @@ void mkdir_owned(const W &path) {
     require(!ec && directory(path), "cannot create user-data directory: " + utf8(path));
 }
 DWORD launch(const Plan &p) {
+    scene_capture_target(p);
     snapshot_target(p); // Recheck no-overwrite before any user-data mutation.
     for (auto &path : {p.data, p.cache, p.logs, p.temp}) mkdir_owned(path);
     // Exclusivity prevents two launcher instances from using the same memory card.
@@ -680,6 +694,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--native-labels-package FILE : optional editable heading catalog; native + ru-opening only; bundled menu.at1labels used when present\n"
     "--native-battle-names 0|1 --native-battle-commands 0|1 : default 0; native + ru-opening + caption catalog required\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
+    "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
     "--snapshot PATH : new .ppm (native) or .bmp (pcsx2) inside user-data, existing parent; no overwrite\n"
     "--silent : dummy audio, requires --frames; pacing stays enabled\n"
     "--validate : source ISO/BOOT2/ELF SHA256 only; no windows, writes or game\n"
@@ -709,11 +724,12 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
-        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot") {
+        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
             else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
+            else if(arg==L"--scene-capture") { require(!value.empty(), "invalid --scene-capture path"); diagnostics.scene_capture=value; }
             else { require(!value.empty(), "invalid --snapshot path"); diagnostics.snapshot = value; }
         }
         else {
@@ -725,7 +741,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     }
     require(!(dry && validate), "choose either --validate or --dry-run");
     require(!cli.count(L"iso") || !cli.count(L"game_data"), "choose --iso or --game-data, not both");
-    require(!force_frontend || (!dry && !validate && !seen.count(L"--non-interactive") && diagnostics.frames.empty() && diagnostics.snapshot.empty() && diagnostics.presses.empty() && !diagnostics.silent), "--frontend conflicts with headless/diagnostic options");
+    require(!force_frontend || (!dry && !validate && !seen.count(L"--non-interactive") && diagnostics.frames.empty() && diagnostics.snapshot.empty() && diagnostics.scene_capture.empty() && diagnostics.presses.empty() && !diagnostics.silent), "--frontend conflicts with headless/diagnostic options");
     require(!no_hd || !cli.count(L"textures"), "--no-hd conflicts with --textures");
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
     if (show_help) { output(help); return 0; }
@@ -767,3 +783,4 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 }
 #endif
+

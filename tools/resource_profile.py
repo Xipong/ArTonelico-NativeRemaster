@@ -329,7 +329,7 @@ def adapter_sources(project):
                  'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
                  'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
                  'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
-                 'native/at1_scene_registry.hpp'):
+                 'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp'):
         sources[name] = ar.digest((project / name).read_bytes())
     return sources
 
@@ -363,3 +363,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

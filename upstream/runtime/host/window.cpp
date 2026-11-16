@@ -51,6 +51,7 @@
 #include "at1_cursor.hpp"
 #include "presentation.hpp"
 #include "simulation_clock.hpp"
+#include "at1_scene_capture.hpp"
 #include "ps2/native_pointer.hpp"
 #include "native_snapshot.hpp"
 #include "quickmenu.hpp"
@@ -2411,6 +2412,15 @@ void watchdog() {
 #endif
 
 static void report_presentation_statistics() {
+    // Explicit opt-in diagnostic, written once after EE completion. It contains
+    // owned scene metadata, not textures, music or an interpolated-frame claim.
+    const auto scene_path=ps2::os::env("PS2_SCENE_CAPTURE");
+    if(!scene_path.empty()) {
+        auto *file=ps2::os::open(scene_path,"wx"); // never replace an existing file
+        bool ok=file && ps2::at1_scene_capture::write_report(file);
+        if(file && std::fclose(file))ok=false;
+        std::fprintf(stderr,"[scene-capture] %s; original raster fallback, interpolation disabled\n",ok?"observation saved":"cannot save new observation file");
+    }
     const auto s = host_presentation::boundary.snapshot();
     std::fprintf(stderr, "[window-stats] ee=%llu presents=%llu failed=%llu capped=%llu intervals=%llu interval_total_ms=%.3f p95_ms=%.3f max_ms=%.3f median_ms=%.3f p99_ms=%.3f recent_intervals=%zu\n",
                  static_cast<unsigned long long>(s.ee), static_cast<unsigned long long>(s.presents),
@@ -2420,6 +2430,7 @@ static void report_presentation_statistics() {
 }
 
 int run_window(const std::function<int()> &emulate) {
+    ps2::at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run);
     const bool want_native_snapshot = !ps2::os::env("PS2_NATIVE_SNAPSHOT").empty();
     g_gpu_present = attach_gpu();
     // Forced SDL, missing WMInfo and unsupported targets still initialize GS.
@@ -2559,6 +2570,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
 
 
