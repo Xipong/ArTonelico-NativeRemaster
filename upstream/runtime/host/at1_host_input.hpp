@@ -90,7 +90,14 @@ inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     switch(t){
     case SDL_CONTROLLER_TYPE_XBOX360:case SDL_CONTROLLER_TYPE_XBOXONE:return prompts::Device::xbox;
     case SDL_CONTROLLER_TYPE_PS3:case SDL_CONTROLLER_TYPE_PS4:case SDL_CONTROLLER_TYPE_PS5:return prompts::Device::playstation;
-    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:return labels?prompts::Device::nintendo_labels:prompts::Device::nintendo_position;
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+    // SDL combines both Joy-Cons through the Switch driver's button-label
+    // remapper. Singles deliberately retain fallback: rotated/vertical modes
+    // have different printed controls and are not interchangeable with a pair.
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+#endif
+        return labels?prompts::Device::nintendo_labels:prompts::Device::nintendo_position;
     default:return prompts::Device::unknown_pad;
     }
 }
@@ -175,4 +182,5 @@ private:
     bool select_down_{};
 };
 }
+
 
