@@ -607,15 +607,19 @@ def add_project_sources(payload: Payload, project: Path):
             continue
         if not path.is_file() or name in payload.files:
             continue
+        # Vendored headers may carry LICENSE.MIT, COPYING.vendor or extensionless
+        # NOTICE files. Keep those alongside their source without admitting
+        # original game/binary suffixes merely because of a license-like name.
+        notice = (re.match(r'^(?:licen[cs]e|copying|copyright|notices?)(?:[.-]|$)', path.name, re.IGNORECASE) is not None
+                  and not non_source_member(name))
         if len(parts) == 1:
             # These archive-specific documents are generated below. A source
             # checkout may itself have come from an earlier SOURCE export.
             if path.name.casefold() in {'source-build.md', 'notices.md'}:
                 continue
-            selected = path.suffix == '.md' or path.name in {'LICENSE', 'NOTICES'}
+            selected = path.suffix == '.md' or notice
         else:
-            license_name = re.fullmatch(r'(?:LICENSE|LICENCE|COPYING|NOTICE)(?:\..+)?', path.name, re.I)
-            selected = parts[0] in roots and (path.suffix.lower() in SOURCE_SUFFIXES or license_name is not None)
+            selected = parts[0] in roots and (path.suffix.lower() in SOURCE_SUFFIXES or notice)
             if parts[0] == 'localization':
                 selected = path.suffix == '.md'  # workbook/data are deliberately private
         if not selected:

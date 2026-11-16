@@ -524,6 +524,26 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures', 'renderer'])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
+    def test_source_retains_vendored_license_and_notice_files(self):
+        # The real pinned WGPU headers have LICENSE.MIT and LICENSE.BSD-3-Clause.
+        # Their legal texts must survive SOURCE export with non-source suffixes.
+        expected = {}
+        for name in ('LICENSE', 'LICENSE.MIT', 'LICENSE.BSD-3-Clause', 'LICENCE', 'COPYING.vendor', 'NOTICE'):
+            relative = 'tests/vendor/wgpu-native/' + name
+            expected[relative] = ('unchanged invented license ' + name + '\n').encode()
+            put(self.project, relative, expected[relative])
+        excluded = ('tests/vendor/wgpu-native/LICENSE.elf',
+                    'tests/vendor/wgpu-native/NOTICE.dds',
+                    'tests/private/LICENSE.MIT', 'localization/NOTICE')
+        for name in excluded:
+            put(self.project, name, b'private or non-source fixture')
+        self.call(source=True)
+        with zipfile.ZipFile(self.destination) as archive:
+            for name, contents in expected.items():
+                self.assertEqual(archive.read(name), contents)
+            self.assertFalse(set(excluded) & set(archive.namelist()))
+        self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
+
     def test_native_hd_source_export_includes_complete_mirrors_shader_and_xxhash_notice(self):
         self.hd_sources()
         self.assertEqual(port.HD_NATIVE_SOURCES, HD_SOURCES)
@@ -1008,18 +1028,6 @@ class ExportTests(unittest.TestCase):
                 port.runtime_native_path(n): port.digest(self.runtime / port.runtime_native_path(n))
                 for n in port.NAME_NATIVE_FILES}
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
-
-    def test_source_retains_vendored_license_and_notice_files(self):
-        expected = {}
-        for name in ('LICENSE', 'LICENSE.MIT', 'LICENSE.BSD-3-Clause', 'LICENCE', 'COPYING.vendor', 'NOTICE'):
-            relative = 'tests/vendor/wgpu-native/' + name
-            expected[relative] = ('unchanged invented license ' + name + '\n').encode()
-            put(self.project, relative, expected[relative])
-        self.call(source=True)
-        with zipfile.ZipFile(self.destination) as archive:
-            for name, contents in expected.items():
-                self.assertEqual(archive.read(name), contents)
-        self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
     def system_sources(self, hooks=False):
         for name in port.SYSTEM_NATIVE_FILES:
