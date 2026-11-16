@@ -44,3 +44,37 @@ then adapt the required native-host services to this port's actual SIF and
 audio consumers. Do not replace the transport clock, queues or save/load state
 until their behavior has been compared with the existing path. Current native
 ADX arithmetic/block decoding is not complete native audio playback.
+
+## Retail input received and qualified
+
+The user-supplied pack has now been verified and all 14 LZR members decoded.
+`modules.fp` SHA-256:
+`7691d0c6b0b8e214e0a8b264f5cc6046d66550c0adbf6c1b38739023c3f63c98`.
+The actual CRI_ADXI is 75173 bytes, SHA-256:
+`0ec1993f5aaeda6e0c2cc2a1ba062d6b05b0386a0d5bb815757a17df701e3127`.
+The pinned Bozo tools relocate it and strictly translate 312 discovered functions
+with zero rejected functions; generated C++ passes GCC C++17 syntax checking.
+This is real-module build qualification, **not** a listening/playback test or a
+proof that all runtime-indirect targets have been discovered.
+
+Reproduce from a repository checkout (Python 3; optional GCC/Clang):
+
+```sh
+python tools/prepare_native_audio_irx.py --modules /path/to/modules.fp --output .native-irx-private --cxx g++
+```
+
+Omit `--cxx` to prepare without compile checking. The output directory must not
+already exist. It contains private IRX/image/generated C++ plus a qualification
+receipt and `.gitignore` excluding everything. Do not force-add or distribute
+these files. The wrapper checks pack and module hashes **before** exposing bytes
+to the generic upstream ELF parser. It refuses unsupported inputs and unsafe
+translation instead of generating a partial success. The relocation base
+`0x100000` is only the offline qualification layout, not a runtime allocation.
+The original transport and fallback are untouched.
+
+The real module exposes no export functions and imports 44 stubs across ten
+libraries: intrman, libsd, loadcore, sifcmd, sifman, stdio, sysclib, thbase,
+thsemap and vblank. Ordinals are written into the generated qualification
+receipt. Therefore native integration requires the real task/RPC/callback host,
+not merely a replacement ADX decoder. Vendored tools and generated-code ABI are
+MIT with the original notice in `third_party/bozo_native_irx/LICENSE`.
