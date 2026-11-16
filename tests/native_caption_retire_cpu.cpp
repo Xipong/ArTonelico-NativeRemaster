@@ -28,7 +28,7 @@ namespace gif { bool native_ui_render_ready(){return true;} bool native_packet_r
 namespace gpu {
 bool accepted=true,validate_bridge=false;unsigned calls=0;State before{};
 std::vector<State> ordered_before;unsigned ordered_index=0;
-bool draw_native_ui(const State &s,const at1::native_ui::Canvas&canvas){
+bool draw_native_ui(const State &s,const at1::native_ui::Canvas&canvas,const char ** = nullptr){
     ++calls;const auto &expected=ordered_before.empty()?before:ordered_before.at(ordered_index++);if(std::memcmp(&s,&expected,sizeof s))throw std::runtime_error("retirement before GPU acceptance");native_ui_bridge::Target target;return accepted&&(!validate_bridge||native_ui_bridge::admit(s,canvas,target));
 }
 }

@@ -14,7 +14,7 @@ void render_reset();bool native_packet_render_ready();
 void end_runaway_kick(unsigned){throw std::runtime_error("unexpected runaway");}
 }
 namespace gs {
-struct State {float q=0;}g_state;
+struct State {float q=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
 unsigned native_draws=0,image_qwords=0;bool reject_gpu=false,trace=false;
 std::vector<std::pair<unsigned,std::uint64_t>> writes;
 std::vector<std::size_t> native_positions;
@@ -40,7 +40,7 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
 }
 }
 bool native_sprite_ready(){return !trace;}
-namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c){if(reject_gpu||!at1::native_ui::valid(c))return false;native_positions.push_back(writes.size());++native_draws;return true;}}
+namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c,const char ** = nullptr){if(reject_gpu||!at1::native_ui::valid(c))return false;native_positions.push_back(writes.size());++native_draws;return true;}}
 void retire_native_texture(const at1::native_ui::Canvas&c){
  const auto&t=c.texture_tail;write(0,0x156);write(6,t.tex0);write(1,t.rgbaq);write(3,t.uv0);write(5,t.xyz0);write(3,t.uv1);write(5,t.xyz1);write(15,0);
 }

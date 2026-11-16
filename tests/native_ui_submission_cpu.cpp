@@ -76,7 +76,10 @@ int main() {
             if (kind == 6) bad.rgba.back() = 0x81000000;
             if (kind == 7) bad.rgba.pop_back();
             if (kind == 8) g_native_ui_dense = false;
-            check(!draw_native_ui(state, bad));
+            const char *reason=nullptr;
+            check(!draw_native_ui(state, bad,&reason));
+            const char *expected[]={"non-primary-renderer","non-primary-renderer","native-ui-pipeline-unavailable","experimental-hardware-lane","native-ui-pipeline-unavailable","invalid-canvas","opacity-domain","invalid-canvas","dense-ui-disabled"};
+            check(reason && !std::strcmp(reason,expected[kind]));
             check(events.empty() && g_arena.size() == words && g_commands.size() == commands && g_param_records.size() == params);
             g_mode = Mode::primary; g_device = true; g_live = false; g_pipelines[kNativeUi] = true; g_native_ui_dense = true;
         }

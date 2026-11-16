@@ -23,7 +23,7 @@ namespace external { bool selected(){return false;} }
 namespace gif { bool native_ui_render_ready(){return true;} }
 namespace gpu {
 bool accepted=true;unsigned calls=0;State before{};
-bool draw_native_ui(const State &s,const at1::native_ui::Canvas&){
+bool draw_native_ui(const State &s,const at1::native_ui::Canvas&,const char ** = nullptr){
     ++calls;if(std::memcmp(&s,&before,sizeof s))throw std::runtime_error("retirement before GPU acceptance");return accepted;
 }
 }

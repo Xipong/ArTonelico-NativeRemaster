@@ -4041,27 +4041,31 @@ bool init(Mode m, const SurfaceTarget *target) {
     return true;
 }
 
-bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas) {
+bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, const char **reason) {
+    if (reason) *reason = nullptr;
+    const auto refuse = [&](const char *why) { if (reason) *reason = why; return false; };
     native_ui_bridge::Target target;
     // Mirror/CPU/external/experimental HW lanes retain the complete guest draw.
     // Refusal changes no arena, batch, CLUT, target or presentation state.
-    if (g_mode != Mode::primary || !g_device || g_live || !g_pipelines[kNativeUi] ||
-        (canvas.raster_scale != 1 && !g_native_ui_dense) ||
-        (canvas.glyph_mode && !g_native_ui_glyphs) ||
-        !native_ui_bridge::admit(state, canvas, target)) return false;
+    if (g_mode != Mode::primary) return refuse("non-primary-renderer");
+    if (!g_device || !g_pipelines[kNativeUi]) return refuse("native-ui-pipeline-unavailable");
+    if (g_live) return refuse("experimental-hardware-lane");
+    if (canvas.raster_scale != 1 && !g_native_ui_dense) return refuse("dense-ui-disabled");
+    if (canvas.glyph_mode && !g_native_ui_glyphs) return refuse("glyph-ui-disabled");
+    if (!native_ui_bridge::admit(state, canvas, target, reason)) return false;
     at1::native_ui::PixelStream stream;
     bool compact = false;
     std::vector<std::uint32_t> glyph_words;
     if (canvas.glyph_mode) {
         if (!canvas.glyph_opacity || canvas.glyphs.empty()) return true;
-        try { if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return false; }
-        catch (const std::bad_alloc &) { return false; }
+        try { if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid"); }
+        catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
     }
     if (!canvas.glyph_mode && g_native_ui_stream) {
         // Build owned native records before touching render state. Missing
         // memory refuses the native draw while the original guest path is live.
         try { compact = at1::native_ui::make_pixel_stream(canvas, stream); }
-        catch (const std::bad_alloc &) { return false; }
+        catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
     }
     // Source-over with zero alpha is a true no-op, including CT32 alpha and
     // CT24's physical high byte. Never clear the previous framebuffer here.

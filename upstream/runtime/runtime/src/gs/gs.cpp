@@ -105,8 +105,30 @@ bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> 
     at1::native_ui::Canvas canvas;
     if (!at1::native_packets::take(token,packet,canvas)) return false;
 #ifdef PS2_GPU
-    if (!canvas.textured_state || !native_sprite_ready() || external::selected() ||
-        !gif::native_packet_render_ready() || !gpu::draw_native_ui(g_state,canvas)) return false;
+    // Diagnose the actual immutable-DMA consumer, not only the standalone UI
+    // lane. One line per fixed reason per process, with no heap or log flood.
+    const auto refused = [&](const char *reason) {
+        static std::array<const char *,32> seen{};
+        for (auto &entry : seen) {
+            if (entry && !std::strcmp(entry,reason)) return false;
+            if (entry) continue;
+            entry=reason;
+            std::fprintf(stderr,"[at1-native-ui] scratch caption fallback reason=%s canvas=%ux%u@%d,%d frame=%llx test=%llx alpha=%llx zbuf=%llx; original packet retained\n",
+                reason,canvas.width,canvas.height,canvas.x,canvas.y,
+                static_cast<unsigned long long>(g_state.ctx[0].frame),
+                static_cast<unsigned long long>(g_state.ctx[0].test),
+                static_cast<unsigned long long>(g_state.ctx[0].alpha),
+                static_cast<unsigned long long>(g_state.ctx[0].zbuf));
+            return false;
+        }
+        return false;
+    };
+    if (!canvas.textured_state) return refused("missing-source-texture-state");
+    if (!native_sprite_ready()) return refused("gs-sequence-or-tracing");
+    if (external::selected()) return refused("external-renderer");
+    if (!gif::native_packet_render_ready()) return refused("gif-path-not-ready");
+    const char *reason=nullptr;
+    if (!gpu::draw_native_ui(g_state,canvas,&reason)) return refused(reason ? reason : "gpu-refused");
     retire_native_texture(canvas);
     if (!g_native_ui_accepted++) std::fprintf(stderr,"[at1-native-ui] scratch DMA caption consumed on GPU\n");
     return true;

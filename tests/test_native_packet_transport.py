@@ -36,5 +36,9 @@ def test_native_packet_transport():
         p=subprocess.run([str(tmp/'test')],capture_output=True,text=True,timeout=60,
                          env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
         assert p.returncode==0,p.stdout+p.stderr
+        reasons=[line.split("reason=",1)[1].split()[0] for line in p.stderr.splitlines()
+                 if "scratch caption fallback reason=" in line]
+        assert "gpu-refused" in reasons,p.stderr
+        assert len(reasons)==len(set(reasons)),"repeated fallback log flood"
         print(p.stdout)
 if __name__=='__main__':test_native_packet_transport()

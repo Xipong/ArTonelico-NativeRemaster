@@ -85,7 +85,10 @@ int main() {
         if (kind == 8) bad.ctx[0].scissor |= 700;
         if (kind == 9) picture.x = -1;
         target = {1, 2, 3, 4, 5, 6}; auto before = target;
-        check(!ps2::gs::gpu::native_ui_bridge::admit(bad, picture, target));
+        const char *reason=nullptr;
+        check(!ps2::gs::gpu::native_ui_bridge::admit(bad, picture, target,&reason));
+        const char *expected[]={"framebuffer-format","framebuffer-write-mask","scanline-mask","coordinate-origin","framebuffer-pitch","framebuffer-wrap","opacity-domain","invalid-canvas","empty-scissor","invalid-canvas"};
+        check(reason && !std::strcmp(reason,expected[kind]));
         check(!std::memcmp(&target, &before, sizeof target));
     }
     // The original glyph packet writes CTXT=0. The previous decorative draw's

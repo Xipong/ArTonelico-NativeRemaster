@@ -10,31 +10,37 @@ struct Target {
 // Hardware adaptation stays here. The source's standalone PC UI owns white
 // source-over ink and no depth write, not the previous primitive's texture,
 // alpha-test, Z or blend state. Unknown target storage/masks/offsets refuse.
-inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Target &out) {
-    if (!at1::native_ui::valid(canvas) || state.scanmsk || !(state.prmodecont & 1)) return false;
+inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Target &out, const char **reason = nullptr) {
+    if (reason) *reason = nullptr;
+    const auto refuse = [&](const char *why) { if (reason) *reason = why; return false; };
+    if (!at1::native_ui::valid(canvas)) return refuse("invalid-canvas");
+    if (state.scanmsk) return refuse("scanline-mask");
+    if (!(state.prmodecont & 1)) return refuse("prmode-override");
     // Original 131c2c packet explicitly writes PRIM=0x156 (CTXT=0), pinned
     // by the UI producer. Never select a target from the previous draw's PRIM.
     const auto &c = state.ctx[0];
     if ((canvas.sprite_state || canvas.textured_state) && ((c.alpha & 255u) != 0x44u || state.pabe || c.fba ||
         (c.test & 0x4001u) || !(c.zbuf & (1ull << 32)) ||
-        ((c.test & (1u << 16)) && ((c.test >> 17) & 3u) != 1u))) return false;
+        ((c.test & (1u << 16)) && ((c.test >> 17) & 3u) != 1u))) return refuse("source-blend-depth-state");
     // The owned caption canvas does not sample the previous atlas. Its tail
     // requires CLD=0 (valid_texture_tail), so the exact TEX0 write can retire
     // after raster without a palette read or CBP side effect. Requiring the
     // previous TEX0 to match would leave the first label in the old font.
 
     const auto psm = std::uint32_t(c.frame >> 24) & 63;
-    if ((psm != PSMCT32 && psm != PSMCT24) || (c.frame >> 32) ||
-        (c.xyoffset & 0xffff) != 1728 * 16 || (c.xyoffset >> 32 & 0xffff) != 1824 * 16) return false;
+    if (psm != PSMCT32 && psm != PSMCT24) return refuse("framebuffer-format");
+    if (c.frame >> 32) return refuse("framebuffer-write-mask");
+    if ((c.xyoffset & 0xffff) != 1728 * 16 || (c.xyoffset >> 32 & 0xffff) != 1824 * 16) return refuse("coordinate-origin");
     const auto bw = std::uint32_t(c.frame >> 16) & 63;
-    if (!bw || canvas.x + canvas.width > bw * 64) return false;
+    if (!bw || canvas.x + canvas.width > bw * 64) return refuse("framebuffer-pitch");
     Target next{(std::uint32_t(c.frame) & 511) * 32, bw,
         std::uint32_t(c.scissor) & 2047, std::uint32_t(c.scissor >> 32) & 2047,
         std::uint32_t(c.scissor >> 16) & 2047, std::uint32_t(c.scissor >> 48) & 2047, psm};
     // Non-wrapping, non-aliased CT32 pages only. No inference from TBP/name.
     const auto last_page = (canvas.y + canvas.height - 1) / 32 * bw + (canvas.x + canvas.width - 1) / 64;
-    if (next.left > next.right || next.top > next.bottom || std::uint64_t(next.bp) * 256 + (last_page + 1) * 8192 > kMemorySize) return false;
-    for (auto pixel : canvas.rgba) if ((pixel >> 24) > 128) return false;
+    if (next.left > next.right || next.top > next.bottom) return refuse("empty-scissor");
+    if (std::uint64_t(next.bp) * 256 + (last_page + 1) * 8192 > kMemorySize) return refuse("framebuffer-wrap");
+    for (auto pixel : canvas.rgba) if ((pixel >> 24) > 128) return refuse("opacity-domain");
     out = next; return true;
 }
 }
