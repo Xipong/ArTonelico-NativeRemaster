@@ -20,6 +20,10 @@ class WindowsRuntimeCI(unittest.TestCase):
         source=(ROOT/'tools/ci_windows_runtime.py').read_text()
         self.assertIn("sdl/'lib/cmake/SDL2/sdl2-config.cmake'",source)
         self.assertNotIn("sdl/'lib/cmake/SDL2/SDL2Config.cmake'",source)
+    def test_windows_checkout_preserves_reviewed_bytes(self):
+        workflow=(ROOT/'.github/workflows/windows-runtime.yml').read_text()
+        self.assertLess(workflow.index('git config --global core.autocrlf false'),workflow.index('uses: actions/checkout@'))
+        self.assertLess(workflow.index('git config --global core.eol lf'),workflow.index('uses: actions/checkout@'))
     def test_artifact_allowlist(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);(root/'ArTonelico.exe').write_bytes(b'MZ')
