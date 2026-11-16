@@ -5,6 +5,9 @@
 #include <string>
 
 namespace ps2::at1_input_prompts {
+// Direct canvas submission bypasses the original flush/bank lifecycle. Keep
+// only the source-bound REGLIST producer until the actual GIF owner admits it.
+inline constexpr bool direct_contract_verified = false;
 enum class Device : std::uint8_t { keyboard_mouse, xbox, playstation, nintendo_labels, nintendo_position, unknown_pad };
 enum class Mark : std::uint8_t { none, keycap, letter, cross, circle };
 struct Label { Mark mark{}; std::string text; bool operator==(const Label &) const = default; };

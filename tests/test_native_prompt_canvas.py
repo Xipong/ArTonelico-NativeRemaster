@@ -1,4 +1,4 @@
-"""Actual source-bound prompt leaf, controlled flush and native renderer sink."""
+"""Fail-closed prompt admission; preserve packet fallback and pure transport tests."""
 import hashlib
 import json
 import os

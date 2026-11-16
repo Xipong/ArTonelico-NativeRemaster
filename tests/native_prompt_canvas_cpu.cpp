@@ -1,4 +1,5 @@
-// Real source-bound prompt hook and bridge; controlled flush/sink, not AOT/game.
+// Real source-bound fallback hook plus pure canvas/bridge transport tests.
+// Direct draw admission is disabled until the actual DMA/GIF lifecycle is owned.
 #include "../native/at1_input_prompts.cpp"
 #include "gs/gpu/at1_native_ui_bridge.hpp"
 #include <fstream>
@@ -44,11 +45,25 @@ int main(int argc,char**argv){try{
         st32(context+36,src.pointer+unsigned(at-src.original.begin()));st32(context+16,1728*16+62*16+3);
         st32(queue,packet);st32(queue+4,packet);st32(queue+48,0);
         const auto original=c;const auto calls=submissions;
-        check(ip::observe(c,0x133400)&&c.pc==0x13342c&&submissions==calls+1);
-        check(ld32(queue)==packet&&ld32(queue+48)==0&&captured.sprite_state&&ui::valid(captured));
-        auto direct=captured;captures.push_back(direct);
-        // Rejecting sink must produce precisely the previous REGLIST route.
-        c=original;accept=false;check(ip::observe(c,0x133400)&&c.pc==0x13342c);accept=true;
+        check(!ip::direct_contract_verified);
+        // Retain pure canvas transport/oracle coverage without enabling the
+        // production bypass. This call cannot submit or modify guest state.
+        auto rects=ip::rectangles(ip::label(ip::snapshot(),id));
+        ui::Canvas direct;
+        check(ip::native_canvas(rects,int(ld32(context+16)),int(c.r[19].w[0]),
+            int(c.r[21].w[0]),int(c.r[18].w[0]),64,ld32(0xa7a798),direct));
+        check(direct.sprite_state&&ui::valid(direct));captured=direct;captures.push_back(direct);
+        // Even an installed accepting sink with an empty batch MUST emit the
+        // exact existing packet and retain its later original flush lifecycle.
+        check(ip::observe(c,0x133400)&&c.pc==0x13342c&&submissions==calls);
+        const auto bytes=ld32(queue)-packet;
+        check(bytes>0&&ld32(queue+48)==bytes/16);
+        std::vector<std::uint8_t> fallback(g_ram+packet,g_ram+packet+bytes);
+        auto expected_cpu=c;
+        c=original;st32(queue,packet);st32(queue+48,0);accept=false;
+        check(ip::observe(c,0x133400)&&c.pc==0x13342c&&submissions==calls);accept=true;
+        check(!std::memcmp(&c,&expected_cpu,sizeof c)&&ld32(queue)==packet+bytes&&ld32(queue+48)==bytes/16);
+        check(std::equal(fallback.begin(),fallback.end(),g_ram+packet));
         const auto count=ld64(packet)&0x7fff;check(count>0&&ld64(packet+8)==0x5510);
         std::vector<unsigned> expected(direct.rgba.size());
         for(unsigned i=0;i<count;++i){
@@ -67,12 +82,13 @@ int main(int argc,char**argv){try{
         c=original;st32(queue,packet);st32(queue+4,packet);st32(queue+48,511);auto before=submissions;
         check(ip::observe(c,0x133400)&&c.pc==0x10694c&&submissions==before);
         st32(queue+48,0);c.r[2].d[0]=0; // controlled return clobber; original alpha restored
-        check(ip::observe(c,0x133400)&&c.pc==0x13342c&&submissions==before+1);
-        check(captured.rgba==direct.rgba);
+        check(ip::observe(c,0x133400)&&c.pc==0x13342c&&submissions==before&&ld32(queue)==packet+bytes&&ld32(queue+48)==bytes/16);
+        check(std::equal(fallback.begin(),fallback.end(),g_ram+packet));
         c=original;c.r[2].d[0]=0;st32(queue+48,0);st32(queue,packet);before=submissions;
         check(ip::observe(c,0x133400)&&submissions==before&&ld32(queue)>packet); // alpha0 packet fallback
         c.r[29].w[0]=stack-2160;c.r[16].w[0]=object;check(!ip::observe(c,0x1324fc));
     }
+    check(submissions==0&&ip::counters().native_draws==0);
     using namespace ps2::gs;namespace bridge=ps2::gs::gpu::native_ui_bridge;
     State state{};state.prmodecont=1;state.ctx[0].frame=2ull<<16;state.ctx[0].xyoffset=1728*16ull|(1824*16ull<<32);state.ctx[0].scissor=127ull<<16|63ull<<48;
     state.ctx[0].alpha=0x44;state.ctx[0].zbuf=1ull<<32;bridge::Target target;

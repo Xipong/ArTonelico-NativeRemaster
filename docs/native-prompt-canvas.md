@@ -1,3 +1,13 @@
+> Safety update: direct native submission is currently disabled. Omitting the
+> queued prompt packet changes the later original DMA/packet-bank lifecycle.
+> Input-device keycaps remain available through the existing explicit-PRIM
+> REGLIST packet fallback. The Canvas encoder and GS retirement tests below
+> validate those components, not admission through the disabled direct branch.
+>
+> The gate regression passes ASan/UBSan: 30 source/device cases, 1,568 checks,
+> zero native submissions with an accepting sink; fallback bytes/CPU/count and
+> capacity-flush resume match. The independent GS retirement fixture still passes.
+
 # Source-bound shop/equipment prompt canvas
 
 The six existing authenticated input-prompt identities now have an optional

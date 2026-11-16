@@ -213,8 +213,9 @@ bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
     bool direct=false;
     // Do not add a new guest flush/yield boundary: the existing prompt scopes
     // and overflow continuation are host-owned, not a new savestate protocol.
-    // Direct drawing is admitted only at an already-drained packet boundary.
-    if(submit && !used) try { direct=native_canvas(rects,x,y,w,h,unsigned(c.r[2].d[0]>>24)&255,ld32(0xa7a798),canvas); }
+    // An empty batch alone does NOT prove later DMA/bank equivalence.
+    // Fail closed until the downstream transport contract is verified.
+    if(direct_contract_verified && submit && !used) try { direct=native_canvas(rects,x,y,w,h,unsigned(c.r[2].d[0]>>24)&255,ld32(0xa7a798),canvas); }
     catch(const std::bad_alloc &) {} // no state changed; original packet remains available
     if(used+qwords>=512){
         // Use the game's REAL packet-flush owner, not an unbounded host buffer.
