@@ -524,6 +524,26 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures', 'renderer'])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
+    def test_source_retains_vendored_license_and_notice_files(self):
+        # The real pinned WGPU headers have LICENSE.MIT and LICENSE.BSD-3-Clause.
+        # Their legal texts must survive SOURCE export with non-source suffixes.
+        expected = {}
+        for name in ('LICENSE.MIT', 'LICENSE.BSD-3-Clause', 'COPYING.vendor', 'NOTICE'):
+            relative = 'tests/vendor/wgpu-native/' + name
+            expected[relative] = ('unchanged invented license ' + name + '\n').encode()
+            put(self.project, relative, expected[relative])
+        excluded = ('tests/vendor/wgpu-native/LICENSE.elf',
+                    'tests/vendor/wgpu-native/NOTICE.dds',
+                    'tests/private/LICENSE.MIT', 'localization/NOTICE')
+        for name in excluded:
+            put(self.project, name, b'private or non-source fixture')
+        self.call(source=True)
+        with zipfile.ZipFile(self.destination) as archive:
+            for name, contents in expected.items():
+                self.assertEqual(archive.read(name), contents)
+            self.assertFalse(set(excluded) & set(archive.namelist()))
+        self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
+
     def test_native_hd_source_export_includes_complete_mirrors_shader_and_xxhash_notice(self):
         self.hd_sources()
         self.assertEqual(port.HD_NATIVE_SOURCES, HD_SOURCES)
