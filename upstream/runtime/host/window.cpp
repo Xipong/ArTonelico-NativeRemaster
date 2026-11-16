@@ -963,6 +963,14 @@ ps2::at1_system_menu::HostView system_settings_view() {
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
     result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;
+    // Keep the auto-revert deadline visible inside the original 30-glyph page,
+    // not only in the debug overlay. Preserve errors (especially failed revert).
+    if (g_settings.preview && (g_settings.note == "Preview: keep changes or cancel within 15 seconds." ||
+                               g_settings.note == "Keep or cancel the preview before editing.")) {
+        std::snprintf(result.note.data(), result.note.size(), "Revert in %d s: keep / cancel",
+                      g_settings.remaining(SDL_GetTicks()));
+        return result;
+    }
     // The recovered guest text widget accepts ASCII. Do not feed UTF-8 error
     // paths through its CP932 decoder or falsely imply Cyrillic glyph support.
     for (std::size_t i=0; i+1<result.note.size() && i<g_settings.note.size(); ++i) {

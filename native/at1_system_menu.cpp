@@ -411,7 +411,20 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
     const auto ascii = [](std::string_view s) { return std::u32string(s.begin(), s.end()); };
     if (index == 0) { if (source != "PC SETTINGS") return false; out = U"Настройки ПК"; return true; }
     if (index == 8) {
-        out = source == "Waiting for host..." ? U"Ожидание ответа..." : ascii(source);
+        if (source == "Waiting for host...") out = U"Ожидание ответа...";
+        else if (source.starts_with("Revert in ") && source.ends_with(" s: keep / cancel")) {
+            const auto seconds = std::string_view(source).substr(10, source.size() - 27);
+            // Only the bounded host countdown protocol is translated. Do not
+            // reinterpret unrelated error text as a successful preview.
+            unsigned value = 0;
+            if (seconds.empty() || seconds.size() > 2) return false;
+            for (const char ch : seconds) {
+                if (ch < '0' || ch > '9') return false;
+                value = value * 10 + unsigned(ch - '0');
+            }
+            if (value > 15) return false;
+            out = U"До отмены: " + ascii(seconds) + U" с. Сохранить?";
+        } else out = ascii(source);
         return true;
     }
     if (source.size() < 2 || (source[0] != ' ' && source[0] != '>') || source[1] != ' ') return false;
@@ -585,4 +598,3 @@ void release_page(Cpu &c, const PageBinding &b) {
     c.r[29].sd[0] = static_cast<std::int32_t>(h + extra_bytes);
 }
 }
-
