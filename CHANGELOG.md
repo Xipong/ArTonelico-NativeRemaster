@@ -30,6 +30,16 @@
   пути. Все 11 преобразований и проверки build/export выполняются; настоящий
   исторический Windows cache остаётся отдельным явным prerequisite.
 
+- При объединении сохранены guards пустых byte spans в savestate, проверка
+  System source pair по CMake reference и усиленный DDS corruption test при
+  реальном вытеснении. Строгие ASan/UBSan builds завершаются при диагностике;
+  18 файловых, 11 HD и полный differential System проходят без диагностик.
+
+- Финальный отчёт отделяет общий прогон (900 passed / 62 skipped) от повторной
+  проверки объединения. Обнаруженный пропуск System-файлов в export fixture
+  исправлен без ослабления guards; актуальные исходные hashes, пропуски и
+  журналы результатов описаны в `docs/native-first-io-cache-validation.json`.
+
 ## Native-first: ресурсы, проверяемые исходники и presentation
 
 Основа этой итерации — `3a107ea3975b79aacb68fef6d25dc55901226a66`

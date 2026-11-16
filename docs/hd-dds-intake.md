@@ -83,10 +83,14 @@ memo construction and source-key hashing precede this admission boundary and
 are outside the scope of this failure sweep.
 
 The expanded suite passes **11 tests** in both normal and ASan/UBSan builds,
-with **10,048 C++ checks**
+with **10,214 C++ checks**
 across nine semantic modes plus the separate allocation regression. The new
 metadata mode executes 1,647 checks and injects 21 failures (11 in an empty
-cache and 10 with residents), each followed by a successful retry.
+cache and 10 with residents), each followed by a successful retry. The strengthened
+intake mode executes 1,253 checks: mutable/truncated files preserve an unpinned
+resident that the intact candidate must evict at the exact same budget. Both
+C++ builds enable `-fno-sanitize-recover=all`, making diagnostics fatal; no
+ASan/UBSan diagnostics were observed in the merged run.
 
 The separate [cache-admission comparison](hd-cache-admission-benchmark.md)
 pins the already-streaming `4ff8af1` baseline and `a88201c` candidate. It records

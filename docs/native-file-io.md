@@ -158,9 +158,12 @@ and a named section, verify untouched memory and reply fields, and confirm that
 native CRC/truncation failure publishes neither segment/section bytes nor reply.
 The existing file fixture also executes the real CDVD whole-file consumer.
 
-The combined file, module, LOADFILE and IOPHEAP suite passes **18 cases**. The
-13 file/module/LOADFILE cases also passed AddressSanitizer and
-UndefinedBehaviorSanitizer; these results do not imply runtime/game execution.
+The combined file, module, LOADFILE and IOPHEAP suite passes **18 cases /
+29,713 C++ checks**. All 18 also passed AddressSanitizer and
+UndefinedBehaviorSanitizer after the merged empty-state-span fix, with
+`-fno-sanitize-recover=all` and fatal runtime diagnostic options. No sanitizer
+diagnostics were observed; LeakSanitizer was disabled. These results do not
+imply runtime/game execution.
 The separate pack/export suite passes **37 cases** using workspace temporary
 storage with the producer's unchanged free-space reserve.
 

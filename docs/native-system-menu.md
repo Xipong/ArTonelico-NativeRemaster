@@ -63,10 +63,13 @@ widget fields and test-controlled inputs.
 Three additional cases run the actual hook plus preserved AOT body with budgets
 0, 32 and 64. Each must yield at the original loop label `0x002cd898`, with the
 same full CPU/widget state as the unhooked body, then resume at that label and
-return to the original continuation. The harness models only generated-unit
-dispatch; it executes the unchanged source function in both runs. This checks
-real fallback scheduling behavior as well as the earlier atomic `false` return.
-These cases passed in both normal and ASan/UBSan runs.
+return to the original continuation. The harness supplies generated-unit
+dispatch and a controlled `preempt` callback; it executes the unchanged source
+function in both runs. This verifies the original yield/resume contract and
+continuation PC, in addition to the earlier atomic `false` return. It does not
+run production event scheduling, budget refill, thread switching or subsequent
+caller code. These cases passed in both normal and ASan/UBSan runs; the merged
+sanitizer run enables `-fno-sanitize-recover=all` and reports no diagnostics.
 
 ```sh
 AT1_SYSTEM_MENU_GENERATED=/path/to/generated-raw \
