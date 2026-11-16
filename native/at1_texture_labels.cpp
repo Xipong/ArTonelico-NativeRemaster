@@ -1,4 +1,6 @@
 #include "at1_texture_labels.hpp"
+#include "at1_battle_commands.hpp"
+#include "at1_battle_names.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
 #include <algorithm>
@@ -176,6 +178,117 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
     }
     return false;
 }
+
+// Supplementary battle captions reuse only verified em24 Rodin glyph assets.
+// Existing catalogs/profile hashes and all original menu layouts stay valid.
+struct BattleCaptions { bool attempted{}, commands_ready{}, names_ready{}; std::array<Label,10> commands; std::array<Label,8> names; } battle;
+void prepare_battle_captions() {
+    if(battle.attempted || !state.ready) return;
+    battle.attempted=true;
+    const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==24;});
+    if(face==state.faces.end())return;
+    if(os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1") {
+        battle.names_ready=true;
+        for(unsigned i=0;i<8;++i) if(!at1::battle_names::render(i,[&](char32_t c){return glyph(*face,c);},battle.names[i].prepared)) {
+            battle.names_ready=false;break;
+        }
+    }
+    if(battle.names_ready)for(auto &l:battle.names)l.preset=1;
+    if(os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")!="1")return;
+    for(unsigned i=0;i<10;++i) {
+        const auto render=[&](std::u32string_view text,ui::Canvas &canvas){
+            Label l;l.text=text;l.preferred=l.minimum=24;l.width=256;l.height=40;l.align=1;
+            return outline_a(l,state.faces,canvas);
+        };
+        if(!at1::battle_commands::prepare(i,render,battle.commands[i].prepared))return;
+    }
+    for(auto &l:battle.commands)l.preset=1;
+    battle.commands_ready=true;
+}
+bool battle_command_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
+    if(!battle.commands_ready || seam!=0x118b58 || widget!=0x4a39a8 || !span(sp,2320))return false;
+    constexpr std::array<std::uint8_t,48> original_widget{
+        48,222,73,0,24,0,1,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,232,182,148,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,
+    };
+    for(unsigned i=0;i<48;++i) if(i!=8 && i!=9 && PS2_RAM[widget+i]!=original_widget[i])return false;
+    constexpr std::array<std::uint8_t,200> sprites{
+        22,3,0,0,0,0,90,0,22,0,91,0,23,0,0,0,0,0,0,0,
+        22,3,0,0,23,0,90,0,45,0,91,0,23,0,0,0,0,0,0,0,
+        22,3,0,0,46,0,90,0,68,0,91,0,23,0,0,0,0,0,0,0,
+        22,3,0,0,69,0,90,0,91,0,91,0,23,0,0,0,0,0,0,0,
+        22,3,0,0,92,0,90,0,114,0,91,0,23,0,0,0,0,0,0,0,
+        22,3,0,0,115,0,90,0,137,0,91,0,23,0,0,0,0,0,0,0,
+        22,3,0,0,138,0,90,0,160,0,91,0,23,0,0,0,0,0,0,0,
+        22,3,0,0,161,0,90,0,183,0,91,0,23,0,0,0,0,0,0,0,
+        22,3,0,0,184,0,90,0,206,0,91,0,23,0,0,0,0,0,0,0,
+        22,3,0,0,207,0,90,0,229,0,91,0,23,0,0,0,0,0,0,0,
+    };
+    constexpr std::array<std::uint8_t,108> caller{
+        224,255,189,39,0,0,176,255,8,0,177,255,16,0,178,255,24,0,191,255,
+        45,144,128,0,13,0,175,144,13,0,224,17,45,136,160,0,74,0,16,60,
+        120,57,16,38,145,234,10,12,45,32,160,0,56,0,2,166,80,4,38,142,
+        60,255,198,36,84,4,39,142,230,255,231,36,0,0,68,142,24,100,4,12,
+        45,40,0,2,0,0,176,223,8,0,177,223,16,0,178,223,24,0,191,223,
+        8,0,224,3,32,0,189,39,
+    };
+    return std::equal(sprites.begin(),sprites.end(),PS2_RAM+0x49de30) &&
+        std::equal(caller.begin(),caller.end(),PS2_RAM+0x2ba4bc) &&
+        read<std::uint64_t>(sp+2216)==0x1163f4 && read<std::uint64_t>(sp+2256)==0x11907c &&
+        read<std::uint64_t>(sp+2272)==0x2ba510 && read<std::uint64_t>(sp+2312)==0x1cf1d0;
+}
+
+
+bool battle_name_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
+    if(!battle.names_ready || seam!=0x118b58 || (widget!=0x4a2da8 && widget!=0x4a2f58) || !span(sp,2304))return false;
+    constexpr std::array<std::uint8_t,48> original_widget{
+        112,217,73,0,30,0,3,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,232,182,148,0,0,0,0,0,0,0,0,0,0,0,0,0,
+        0,0,0,0,0,0,0,0,
+    };
+    for(unsigned i=0;i<48;++i)if(i!=8 && i!=9 && PS2_RAM[widget+i]!=original_widget[i])return false;
+    constexpr std::array<std::uint8_t,160> sprites{
+        17,3,54,0,22,0,117,0,39,0,64,0,18,0,0,0,0,0,0,0,
+        17,3,54,0,40,0,117,0,57,0,64,0,18,0,0,0,0,0,0,0,
+        17,3,54,0,58,0,117,0,75,0,64,0,18,0,0,0,0,0,0,0,
+        17,3,118,0,22,0,181,0,39,0,64,0,18,0,0,0,0,0,0,0,
+        17,3,118,0,40,0,181,0,57,0,64,0,18,0,0,0,0,0,0,0,
+        17,3,118,0,58,0,181,0,75,0,64,0,18,0,0,0,0,0,0,0,
+        17,3,182,0,22,0,245,0,39,0,64,0,18,0,0,0,0,0,0,0,
+        17,3,182,0,40,0,245,0,57,0,64,0,18,0,0,0,0,0,0,0,
+    };
+    constexpr std::array<std::uint8_t,456> caller{
+        240,255,189,39,0,0,176,255,8,0,191,255,56,0,174,132,255,255,15,36,
+        190,0,207,17,45,128,160,0,58,0,175,132,9,0,227,5,80,0,15,142,
+        58,0,160,164,60,0,175,140,68,0,175,172,72,0,175,172,76,0,175,140,
+        84,0,175,172,88,0,175,172,80,0,15,142,39,0,224,93,74,0,14,60,
+        74,0,14,60,120,45,206,37,92,0,15,158,255,0,239,49,1,0,239,49,
+        255,0,239,49,8,0,207,165,45,104,192,1,88,0,15,222,1,0,14,36,
+        124,112,14,0,36,120,238,1,2,0,224,21,10,0,14,36,56,0,14,150,
+        56,0,174,165,74,0,5,60,120,45,165,36,60,0,15,142,160,0,175,172,
+        64,0,15,142,0,1,175,172,5,0,15,36,88,1,175,164,68,0,15,142,
+        112,1,175,172,72,0,15,142,116,1,175,172,120,1,160,172,64,0,15,142,
+        124,1,175,172,4,0,6,142,3,49,6,0,64,249,198,36,8,0,7,142,
+        3,57,7,0,52,0,0,16,224,248,231,36,40,47,206,37,92,0,15,158,
+        255,0,239,49,1,0,239,49,255,0,239,49,8,0,207,165,45,104,192,1,
+        88,0,15,222,1,0,14,36,124,112,14,0,36,120,238,1,2,0,224,21,
+        10,0,14,36,56,0,14,150,56,0,174,165,74,0,5,60,40,47,165,36,
+        60,0,15,142,160,0,175,172,64,0,15,142,0,1,175,172,5,0,14,36,
+        88,1,174,164,68,0,15,142,112,1,175,172,72,0,15,142,116,1,175,172,
+        120,1,160,172,64,0,15,142,124,1,175,172,76,0,15,142,192,1,175,172,
+        80,0,15,142,32,2,175,172,120,2,174,164,84,0,15,142,144,2,175,172,
+        88,0,15,142,148,2,175,172,152,2,160,172,80,0,15,142,156,2,175,172,
+        8,0,7,142,3,57,7,0,224,248,231,36,70,1,238,40,69,1,15,36,
+        10,56,238,1,4,0,6,142,3,49,6,0,64,249,198,36,24,100,4,12,
+        0,0,0,0,68,0,14,142,60,0,15,142,6,0,207,21,
+    };
+    return std::equal(sprites.begin(),sprites.end(),PS2_RAM+0x49d970) &&
+        std::equal(caller.begin(),caller.end(),PS2_RAM+0x2b8bb4) &&
+        read<std::uint64_t>(sp+2216)==0x1163f4 && read<std::uint64_t>(sp+2256)==0x11907c &&
+        read<std::uint64_t>(sp+2272)==0x2b8d70 && read<std::uint64_t>(sp+2296)==0x2b9264;
+}
+
 struct Positioned { ui::Glyph glyph; int x{}, y{}, line{}; };
 // Fit metrics/actual alpha ink at a uniform font size. Never stretch a translated
 // bitmap to match the old UV or silently clip overflow. Same private native font
@@ -353,24 +466,38 @@ int draw(Cpu &c, const Binding &b, std::uint32_t seam) {
             std::fprintf(stderr, "[at1-labels] %s; original sprites retained\n", error.c_str());
     }
     if (!same(b) || !ui::submitter.load() || (state.faces.empty() && !caption_font.raster) || g_watch_on || c.budget < 0) return 0;
+    prepare_battle_captions();
     const auto widget = c.r[21].w[0], context = c.r[23].w[0], sp = c.r[29].w[0];
+    const bool command=battle_command_source(widget,sp,seam);
+    const bool name=battle_name_source(widget,sp,seam);
+    const bool supplementary=command || name;
+    const auto active_table=command ? 0x49de30u : name ? 0x49d970u : table;
     // The original 2224-byte 116588 frame is still alive; kind0 has decoded its
     // current animation/origin/tint. Saved RA belongs to the original list.
     if (c.r[28].d[0] != b.global_pointer || c.r[21].d[0] != widget || c.r[23].d[0] != context || c.r[29].d[0] != sp ||
         (sp & 15) || !span(sp, 2224) || (widget & 3) || !span(widget, 48) ||
         (context & 15) || !span(context, 104) || read<std::int32_t>(context + 100) < 0 ||
         read<std::uint32_t>(context + 48) >= 512 || read<std::uint32_t>(context + 64) > 1 ||
-        !packet_pointer(read<std::uint32_t>(context)) || !packet_pointer(read<std::uint32_t>(context + 4)) || read<std::uint32_t>(widget) != table ||
+        !packet_pointer(read<std::uint32_t>(context)) || !packet_pointer(read<std::uint32_t>(context + 4)) || read<std::uint32_t>(widget) != active_table ||
         read<std::uint16_t>(widget + 10) != 0 || read<std::uint32_t>(widget + 12) != (seam == 0x116690 ? 1u : 0u) ||
         read<std::uint32_t>(0x56e288) != 0x3f800000 || read<std::uint32_t>(0x56e28c) != 0x3f800000) return 0;
     const auto index = read<std::int16_t>(widget + 8);
-    if (index < 0 || index > 19) return 0;
-    const auto sprite = table + unsigned(index) * 20;
-    const auto row = std::find_if(state.labels.begin(), state.labels.end(), [&](const auto &l) { return l.sprite == sprite; });
-    if (row == state.labels.end()) return 0;
-    const auto source = std::find_if(b.sources.begin(), b.sources.end(), [&](const auto &s) { return s.sprite == sprite; });
-    if (source == b.sources.end() || !std::equal(source->bytes.begin(), source->bytes.end(), PS2_RAM + sprite) || !resident(b)) {
-        ++stats.refused; return 0;
+    if (index < 0 || index > (command ? 9 : name ? 7 : 19)) return 0;
+    const auto sprite = active_table + unsigned(index) * 20;
+    const Label *row=nullptr;
+    const Source *source=nullptr;
+    if(supplementary) {
+        if(!resident(b))return 0;
+        row=command ? &battle.commands[unsigned(index)] : &battle.names[unsigned(index)];
+    } else {
+        const auto found=std::find_if(state.labels.begin(),state.labels.end(),[&](const auto &l){return l.sprite==sprite;});
+        if(found==state.labels.end())return 0;
+        row=&*found;
+        const auto original=std::find_if(b.sources.begin(),b.sources.end(),[&](const auto &v){return v.sprite==sprite;});
+        if(original==b.sources.end() || !std::equal(original->bytes.begin(),original->bytes.end(),PS2_RAM+sprite) || !resident(b)) {
+            ++stats.refused;return 0;
+        }
+        source=&*original;
     }
     if (row->layout) {
         // The ONLY widened route: exact shared title, its real list/wrapper/
@@ -418,3 +545,4 @@ int draw(Cpu &c, const Binding &b, std::uint32_t seam) {
 }
 Counters counters() { return stats; }
 }
+
