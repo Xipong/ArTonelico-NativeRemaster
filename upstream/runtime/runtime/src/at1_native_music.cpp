@@ -277,6 +277,8 @@ void invalidate_replacement_bindings(){replacement_bindings={};}
 ReplacementStats replacement_stats(){return replacement_counters;}
 void replacement_observe(const Cpu &c,std::uint32_t pc) {
     if(!replacement_provider)return;
+    // Preserve original instrumented memory writes while a debugger watch is active.
+    if(g_watch_on){invalidate_replacement_bindings();return;}
     if(pc==0x3aa378) {
         const auto h=c.r[4].w[0];
         ReplacementBinding *slot=nullptr;

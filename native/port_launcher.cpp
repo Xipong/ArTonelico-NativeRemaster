@@ -409,6 +409,20 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         // Original System owns the public PC settings entry. Disable only the
         // legacy startup overlay/banner; the runtime's F1 debug menu stays available.
         {L"PS2_PLAYER_MENU", L"0"}};
+    // Explicit pack overrides inherited environment. Empty INI value disables it.
+    // The runtime owns manifest/WAV validation; this plan only protects paths.
+    if (settings.count(L"music_pack")) {
+        p.environment[L"AT1_LOSSLESS_MUSIC"] = L"";
+        if (!settings[L"music_pack"].empty()) {
+            const W manifest = join(root, settings[L"music_pack"]);
+            no_reparse(manifest);
+            require(file(manifest), "music_pack must be an existing accessible manifest file");
+            const W pack_dir = fs::path(manifest).parent_path().wstring();
+            require(!within(pack_dir, p.data) && !within(p.data, pack_dir),
+                    "music_pack directory and user-data must not overlap");
+            p.environment[L"AT1_LOSSLESS_MUSIC"] = manifest;
+        }
+    }
     if (p.renderer == L"pcsx2") {
         p.environment.insert({{L"PS2_GS_BACKEND", L"pcsx2"}, {L"PS2_PCSX2_GS_DLL", p.dll},
             {L"PS2_PCSX2_GS_RESOURCES", p.resources}, {L"PS2_PCSX2_GS_CACHE", p.cache},
@@ -652,6 +666,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--non-interactive: direct nonmodal launch (any CLI invocation is direct unless --frontend).\n"
     "--game-data DIR : boot.elf + disc.at1pak (default autodetect EXE/game-data); or --iso PATH\n"
     "--textures PATH --user-data PATH --config PATH\n"
+    "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
     "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
     "--profile desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
     "--renderer native|pcsx2 (default native; native HD uses the own WGPU renderer)\n"
@@ -679,7 +694,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     W root = executable_dir(), config;
     std::set<W> seen;
     const Settings keys{{L"--iso", L"iso"}, {L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"},
-        {L"--textures", L"textures"}, {L"--profile", L"profile"},
+        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
@@ -752,4 +767,3 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 }
 #endif
-

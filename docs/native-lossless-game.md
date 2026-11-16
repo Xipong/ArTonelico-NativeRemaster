@@ -9,18 +9,48 @@ predictor history, scheduling, gain, pause, stop and transport continue running.
 
 Create an `AT1_LOSSLESS_MUSIC_V1` manifest as described in
 [native-lossless-music-source.md](native-lossless-music-source.md), with explicit
-archive/member IDs and relative WAV files. Then set `AT1_LOSSLESS_MUSIC` to the
-manifest path before launching the port. For example, in PowerShell:
+archive/member IDs and relative WAV files. Copy/edit
+[the example](../config/music-pack.example.txt); its member ID and filename are
+illustrative, not a verified game track mapping. Keep the pack in its own folder,
+separate from user-data.
+
+Launch from PowerShell without setting an environment variable:
+
+```powershell
+.\ArTonelicoLauncher.exe --music-pack "music-pack\manifest.txt"
+```
+
+Relative paths are resolved from the launcher EXE, not the shell's working
+directory. Absolute paths and spaces are supported. Missing files, junctions and
+a pack directory overlapping user-data are rejected before launching/writing.
+The runtime remains responsible for validating the manifest and WAV contents.
+
+Alternatively add this to the selected launcher INI:
+
+```ini
+[launcher]
+music_pack=music-pack\manifest.txt
+```
+
+`music_pack=` explicitly disables an inherited pack for that configuration.
+An explicit CLI value overrides INI. This is an advanced INI/CLI setting, not a
+saved in-game PC-menu preference.
+
+For direct runner use, the documented environment route remains available:
 
 ```powershell
 $env:AT1_LOSSLESS_MUSIC = 'C:\MyMusicPack\manifest.txt'
-# Launch the port normally from this same PowerShell process.
+# Launch the port from this same PowerShell process.
 ```
+
+The launcher preserves this inherited variable when no `music_pack` setting is
+specified. An explicit setting replaces it with the validated absolute path.
 
 No music is bundled, downloaded or converted. The setup log distinguishes a
 configured pack from admitted tracks. On exit the log reports accepted header,
 block and frame counts; zero accepted frames means original fallback throughout.
-Unset the variable to disable the provider.
+Remove the CLI option/INI value and unset the environment variable to disable it;
+or explicitly set `music_pack=` in the chosen INI.
 
 ## Deliberately narrow admission
 
