@@ -44,11 +44,11 @@ inline bool valid(const Canvas &c) {
 // All glyphs/metrics and bounds are checked before publication. Never silently
 // clip a missing glyph or overflowing label into a successful native page.
 inline bool line(std::u32string_view text, int x, int y, Raster raster, std::vector<Quad> &out) {
-    if (!raster || text.size() > 60 || x < 0 || y < 0 || y + 14 > 268) return false;
+    if (!raster || text.size() > 60 || x < 0 || x > 432 || y < 0 || y > 268 - 14) return false;
     std::vector<Quad> next;
     for (auto scalar : text) {
         Glyph glyph;
-        if (!raster(scalar, glyph) || glyph.advance <= 0 || glyph.advance > 24 || x + 14 > 432) return false;
+        if (!raster(scalar, glyph) || glyph.advance <= 0 || glyph.advance > 24 || x > 432 - 14) return false;
         next.push_back({x, y, 14, glyph});
         x += std::max(1, (glyph.advance * 14 + 12) / 24);
     }
@@ -58,7 +58,7 @@ inline bool line(std::u32string_view text, int x, int y, Raster raster, std::vec
 inline bool paint(std::span<const Quad> quads, unsigned opacity, Canvas &out) {
     if (!valid(out) || opacity > 128 || quads.size() > 540) return false;
     for (const auto &q : quads)
-        if (q.size != 14 || q.x < 0 || q.y < 0 || q.x + q.size > int(out.width) || q.y + q.size > int(out.height)) return false;
+        if (q.size != 14 || q.x < 0 || q.y < 0 || q.x > int(out.width) - q.size || q.y > int(out.height) - q.size) return false;
     std::fill(out.rgba.begin(), out.rgba.end(), 0);
     // Legacy alpha4 glyphs can fill a dense target, but cannot invent detail
     // beyond their 24px source. Outline/caption producers supply dense RGBA.
