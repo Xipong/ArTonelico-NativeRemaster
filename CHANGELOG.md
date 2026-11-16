@@ -1,5 +1,12 @@
 # История изменений
 
+## Native-first: продолжение от `17adcf2`
+
+- SOURCE export сохраняет исходные `LICENSE`, `LICENCE`, `COPYING` и `NOTICE`
+  с суффиксами в project dependencies. Ранее фильтр расширений исключал лицензии
+  vendored WebGPU headers, хотя сами headers попадали в архив. Проверка экспортирует
+  и повторно читает настоящий SOURCE ZIP с независимыми fixtures.
+
 ## Native-first: ресурсы, проверяемые исходники и presentation
 
 Основа этой итерации — `3a107ea3975b79aacb68fef6d25dc55901226a66`

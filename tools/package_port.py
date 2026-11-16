@@ -614,7 +614,8 @@ def add_project_sources(payload: Payload, project: Path):
                 continue
             selected = path.suffix == '.md' or path.name in {'LICENSE', 'NOTICES'}
         else:
-            selected = parts[0] in roots and path.suffix.lower() in SOURCE_SUFFIXES
+            license_name = re.fullmatch(r'(?:LICENSE|LICENCE|COPYING|NOTICE)(?:\..+)?', path.name, re.I)
+            selected = parts[0] in roots and (path.suffix.lower() in SOURCE_SUFFIXES or license_name is not None)
             if parts[0] == 'localization':
                 selected = path.suffix == '.md'  # workbook/data are deliberately private
         if not selected:

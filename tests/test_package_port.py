@@ -1009,6 +1009,18 @@ class ExportTests(unittest.TestCase):
                 for n in port.NAME_NATIVE_FILES}
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
 
+    def test_source_retains_vendored_license_and_notice_files(self):
+        expected = {}
+        for name in ('LICENSE', 'LICENSE.MIT', 'LICENSE.BSD-3-Clause', 'LICENCE', 'COPYING.vendor', 'NOTICE'):
+            relative = 'tests/vendor/wgpu-native/' + name
+            expected[relative] = ('unchanged invented license ' + name + '\n').encode()
+            put(self.project, relative, expected[relative])
+        self.call(source=True)
+        with zipfile.ZipFile(self.destination) as archive:
+            for name, contents in expected.items():
+                self.assertEqual(archive.read(name), contents)
+        self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
+
     def system_sources(self, hooks=False):
         for name in port.SYSTEM_NATIVE_FILES:
             put(self.project, 'native/' + name, 'invented System source ' + name)
