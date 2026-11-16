@@ -64,6 +64,19 @@ def prepare(pack, output, compiler=None):
             raise ValueError('strict translator rejected functions: ' + ', '.join(rejected))
         source = staging / 'cri_adxi_iop.cpp'
         source.write_text(translator.emit_module(module, functions, True), encoding='utf-8')
+        # Metadata only here; generated header remains private with its image/code.
+        descriptor = ["#pragma once", "#include \"bozo/native/compiled_libraries.h\"",
+                      "inline bozo::native::irx::Image descriptor(std::vector<uint8_t> bytes) {",
+                      "bozo::native::irx::Image image;",
+                      f'image.name={json.dumps(module.name)}; image.hash=0x{module.hash}ull;',
+                      f'image.base={module.base}u; image.entry={module.entry}u; image.gp={module.gp}u;',
+                      'image.bytes=std::move(bytes);']
+        for address, (library, ordinal) in sorted(imports.items()):
+            descriptor.append(f'image.imports.push_back({{{address}u,{json.dumps(library)},{ordinal}u}});')
+        for address, (library, ordinal) in sorted(exports.items()):
+            descriptor.append(f'image.exports.push_back({{{address}u,{json.dumps(library)},{ordinal}u}});')
+        descriptor.extend(['return image;', '}'])
+        (staging / 'cri_adxi_descriptor.hpp').write_text('\n'.join(descriptor)+'\n', encoding='utf-8')
         if compiler:
             subprocess.run([compiler, '-std=c++17', '-fsyntax-only', '-I', str(VENDOR / 'include'), str(source)], check=True)
         report = dict(schema=1, purpose='offline-native-irx-qualification',
