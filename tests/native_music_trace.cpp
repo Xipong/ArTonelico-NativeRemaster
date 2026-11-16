@@ -9,7 +9,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <vector>
-namespace ps2 { alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{}; }
+namespace ps2 { bool g_watch_on=false; alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{}; }
 namespace {
 using namespace ps2::at1_native_music;
 constexpr std::uint32_t h1=0x20000, h2=0x20100, ptr=0x120000;

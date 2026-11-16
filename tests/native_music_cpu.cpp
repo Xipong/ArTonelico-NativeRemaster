@@ -8,7 +8,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <vector>
-namespace ps2 { alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{}; }
+namespace ps2 { bool g_watch_on=false; alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{}; }
 using namespace ps2::iop::native_adx;
 void require(bool b, const char *s) { if (!b) throw std::runtime_error(s); }
 Source source(std::vector<std::uint8_t> &v) {
@@ -110,3 +110,4 @@ int main(int argc,char **argv) try {
     std::cout<<"{\"status\":\"passed\",\"frames\":"<<h.samples<<",\"loop_start\":"<<h.loop_start<<",\"loop_end\":"<<h.loop_end<<",\"loop_test_frames\":"<<frames<<",\"coef\":["<<d.coefficients()[0]<<","<<d.coefficients()[1]<<"],\"trace_capacity\":"<<ps2::at1_native_music::trace_capacity<<"}\n";
     return 0;
 } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
+

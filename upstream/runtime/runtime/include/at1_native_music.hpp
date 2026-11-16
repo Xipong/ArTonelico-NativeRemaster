@@ -49,5 +49,6 @@ void write_trace_json(std::ostream &);
 // Always passive: never edits CPU, guest RAM, budget, PC, status or audio.
 // Direct label hooks are required: dispatcher-only interception misses AOT calls.
 void observe(const Cpu &, std::uint32_t pc);
+// Exact retail decoder pair; false means untouched generated fallback.
+bool decode_adx_pair(Cpu &);
 }
-

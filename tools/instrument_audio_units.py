@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Source-bound passive ADXT probes. Never patches an input/generated release.
+"""Source-bound ADXT probes and native ADX sample-pair consumer. Never patches an input/generated release.
 
-snapshot -> review binding -> apply to fresh OWNED output. No handled/skip or
-native audio routing is emitted: every original instruction remains executed.
+snapshot -> review binding -> apply to fresh OWNED output. ADXT probes remain
+passive. The exact decoder pair is replaced only after guarded validation;
+original block framing, queue, transport and scheduler remain the owner.
 """
 from __future__ import annotations
 import argparse
@@ -13,6 +14,9 @@ import re
 import shutil
 import struct
 from instrument_text_units import inventory
+
+ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
+ADX_PAIR_ELF_SHA256 = '09913dd07d2c09eba9d3925d1f73eae988c571874c920ae6fe6570e05d703e0f'
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 HOOKS = {
@@ -62,6 +66,8 @@ def snapshot(folder, elf):
     for pc, (word, _) in HOOKS.items():
         if struct.unpack_from('<I', data, pc-0xFF000)[0] != word:
             raise ValueError('source instruction drift')
+    if sha(data[0x3bfeb8-0xff000:0x3bff68-0xff000]) != ADX_PAIR_ELF_SHA256:
+        raise ValueError('ADX pair instruction drift')
     # Source .data table: ordinal 0 really is STREAM, 1 is SSE; not display titles.
     if struct.unpack_from('<I', data, 0x591070-0xFF000)[0] != 0x98DD58:
         raise ValueError('source AFS table drift')
@@ -101,8 +107,24 @@ def instrument(folder, output, elf, binding):
             text = '#include "at1_native_music.hpp"\n'+text
         files[n] = text.encode()
         hooks[f'{pc:08X}'] = {'file': n, 'name': name, 'source_instruction': f'{word:08X}'}
+    name = 'unit_00AF.cpp'
+    text = files[name].decode('utf-8')
+    start, end = 'L_003BFEB8:\n', 'L_003BFF68:\n'
+    if text.count(start) != 1 or text.count(end) != 1:
+        raise ValueError('ADX pair labels missing/duplicated')
+    body = text.split(start, 1)[1].split(end, 1)[0]
+    if sha(body.encode()) != ADX_PAIR_AOT_SHA256:
+        raise ValueError('ADX pair generated source drift')
+    text = text.replace(start, start +
+        '    if (ps2::at1_native_music::decode_adx_pair(c)) goto L_003BFF68;\n', 1)
+    if '#include "at1_native_music.hpp"' not in text:
+        text = '#include "at1_native_music.hpp"\n' + text
+    files[name] = text.encode()
+    hooks['003BFEB8'] = {'file': name, 'name': 'native_adx_pair',
+                        'source_sha256': ADX_PAIR_ELF_SHA256,
+                        'generated_sha256': ADX_PAIR_AOT_SHA256}
     project = Path(__file__).resolve().parents[1]
-    result = {'format': 'at1-audio-passive-v1', 'input': binding, 'hooks': hooks,
+    result = {'format': 'at1-audio-native-pair-v2', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_native_music.hpp', 'native/at1_native_music.cpp')},
@@ -140,3 +162,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

@@ -1,6 +1,7 @@
 #include "at1_native_music.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstring>
 #include <ostream>
@@ -227,5 +228,65 @@ void observe(const Cpu &c, std::uint32_t pc) {
         e.time_output_valid[1] = word(c.r[18].w[0], e.time_outputs[1]);
     }
 }
-}
 
+// Retail ADX decoder's two-sample recurrence. Keep the original tail store,
+// backedge/preemption, block framing, queue ownership and ADXT state machine.
+// A false return is transactional: original generated instructions run unchanged.
+bool decode_adx_pair(Cpu &c) {
+    constexpr std::uint32_t code[]{0x91a30000u, 0x25ad0001u, 0x020e1018u, 0x00a0702du, 0x72252018u, 0x00031e00u, 0x00032f03u, 0x00031e03u, 0x00af2818u, 0x020ec018u, 0x00822021u, 0x3062000fu, 0x00042303u, 0x00021080u, 0x00852021u, 0x004b6021u, 0x00891021u, 0x28838000u, 0x0102102bu, 0x0324282au, 0x10400004u, 0x38630000u, 0x0325200bu, 0x24028000u, 0x0043200bu, 0x0080282du, 0x8d830000u, 0x02251018u, 0xa4c50000u, 0x006f2018u, 0x00a0702du, 0x24c60002u, 0x00581021u, 0x00021303u, 0x00442021u, 0x00891821u, 0x28828000u, 0x0103182bu, 0x0324282au, 0x10600004u, 0x384c0000u, 0x0325200bu, 0x24028000u, 0x004c200bu};
+    constexpr std::int32_t nibble_table[]{0,1,2,3,4,5,6,7,-8,-7,-6,-5,-4,-3,-2,-1};
+    const auto input=c.r[13].d[0], output=c.r[6].d[0];
+    if (g_watch_on || input>=kRamSize || output<0x3e6d30 ||
+        output>kRamSize-4 || (output&1) ||
+        (output<0xa73708 && output+4>0xa736c8) ||
+        c.r[11].d[0]!=0xa736c8 || c.r[8].d[0]!=65535 ||
+        c.r[9].d[0]!=32768 || c.r[25].d[0]!=32767 ||
+        c.r[15].d[0]<1 || c.r[15].d[0]>32768 ||
+        c.budget < -2147483604 ||
+        std::memcmp(PS2_RAM+0x3bfeb8,code,sizeof code) ||
+        std::memcmp(PS2_RAM+0xa736c8,nibble_table,sizeof nibble_table)) return false;
+    for (const unsigned r : {5u,14u,16u,17u})
+        if (c.r[r].sd[0]<-32768 || c.r[r].sd[0]>32767) return false;
+    // Explicit signed 32-bit wrapping matches EE ADDU even at predictor overflow.
+    const auto signed32=[](std::uint32_t v) { return std::bit_cast<std::int32_t>(v); };
+    const auto sum=[&](std::int32_t a,std::int32_t b) {
+        return signed32(std::uint32_t(a)+std::uint32_t(b));
+    };
+    const auto shift12=[](std::int32_t v) {
+        return std::int32_t(v>=0 ? v/4096 : -((-std::int64_t(v)+4095)/4096));
+    };
+    const auto set=[&](unsigned r,std::int32_t v){c.r[r].sd[0]=v;};
+    const std::int32_t h1=c.r[5].sd[0], h2=c.r[14].sd[0];
+    const std::int32_t c1=c.r[17].sd[0], c2=c.r[16].sd[0], scale=c.r[15].d[0];
+    const unsigned packed=PS2_RAM[input];
+    const std::int32_t hi=nibble_table[packed>>4], lo=nibble_table[packed&15];
+    const auto first_raw=sum(shift12(sum(c1*h1,c2*h2)),hi*scale);
+    const auto first=std::clamp(first_raw,-32768,32767);
+    const auto second_raw=sum(shift12(sum(c1*first,c2*h1)),lo*scale);
+    const auto second=std::clamp(second_raw,-32768,32767);
+    const bool first_clip=first_raw<-32768 || first_raw>32767;
+    const bool second_clip=second_raw<-32768 || second_raw>32767;
+    const auto sample=std::int16_t(first);
+    std::memcpy(PS2_RAM+output,&sample,sizeof sample);
+    // Architectural scratch registers and both multiply pipelines survive the
+    // shortcut exactly, not merely the ABI return value or generated PCM.
+    const auto hilo=[&](unsigned pipe,std::int64_t product) {
+        const auto bits=std::uint64_t(product);
+        c.lo.sd[pipe]=signed32(std::uint32_t(bits));
+        c.hi.sd[pipe]=signed32(std::uint32_t(bits>>32));
+    };
+    hilo(1,std::int64_t(c1)*h1);
+    hilo(0,std::int64_t(lo)*scale);
+    set(2,second_clip ? -32768 : std::int32_t(second_raw<-32768));
+    c.r[3].d[0]=second_clip;
+    set(4,second);
+    c.r[5].d[0]=second_raw>32767;
+    set(6,std::uint32_t(output)+2);
+    c.r[12].d[0]=second_raw<-32768;
+    set(13,std::uint32_t(input)+1);
+    set(14,first);
+    set(24,c2*h1);
+    c.budget-=38+3*int(first_clip)+3*int(second_clip);
+    return true;
+}
+}
