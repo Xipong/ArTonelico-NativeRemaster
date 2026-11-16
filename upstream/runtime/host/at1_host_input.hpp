@@ -91,6 +91,37 @@ inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     default:return prompts::Device::unknown_pad;
     }
 }
+// Each physical controller lifetime owns its deferred Select state. A detached
+// pad must never leave an 80 ms tap or 300 ms hold for its replacement.
+class SelectGate {
+public:
+    bool poll(bool select, bool start, std::uint32_t now) {
+        bool held = false;
+        if (select) {
+            if (!down_) { since_ = now; down_ = true; }
+            if (start) combo_ = true;
+            held = !combo_ && std::uint32_t(now - since_) >= 300;
+        } else {
+            if (down_ && !combo_) { tap_at_ = now; tapping_ = true; }
+            down_ = combo_ = false;
+        }
+        if (tapping_ && std::uint32_t(now - tap_at_) >= 80) tapping_ = false;
+        // A new Select+Start combo cancels any previous pending short tap too.
+        if (combo_) tapping_ = false;
+        return held || tapping_;
+    }
+    void reset() { *this = {}; }
+private:
+    std::uint32_t since_{}, tap_at_{};
+    bool down_{}, combo_{}, tapping_{};
+};
+inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
+                    std::uint8_t rx, std::uint8_t ry) {
+    // Same ~8000 raw-axis neutral band as prompt hysteresis, not exact
+    // center: real sticks jitter and rarely rest at precisely 32768/256.
+    const auto centered=[](std::uint8_t v) { return v >= 97 && v <= 159; };
+    return !pressed && centered(lx) && centered(ly) && centered(rx) && centered(ry);
+}
 class Activity {
 public:
     // Called AFTER State::handle and the menu/focus/blocked-input guards. Raw
@@ -130,9 +161,15 @@ public:
         if(allowed && down && !select_down_)prompts::accepted_input(kind);
         select_down_=down;
     }
-    void disconnected() {axis_side_={};select_down_=false;} // no mode switch on connect/disconnect
+    void disconnected() {
+        axis_side_={}; select_down_=false;
+        // Port 0 disappeared: only the PC controls remain usable. Connecting an
+        // idle replacement does not steal mode; its first accepted action does.
+        prompts::accepted_input(prompts::Device::keyboard_mouse);
+    }
 private:
     std::array<int,SDL_CONTROLLER_AXIS_MAX> axis_side_{};
     bool select_down_{};
 };
 }
+
