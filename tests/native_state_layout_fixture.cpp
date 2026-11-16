@@ -1,5 +1,5 @@
-// CPU-only exact machine_state body + production Stream/Session. Later machine
-// subsystems and cold-boot policy are explicit controlled no-op boundaries.
+// CPU-only exact machine_state/caption policy + production Stream/Session.
+// Later subsystems and other cold-boot policies are controlled no-op boundaries.
 // No game boot, AOT, graphics, device, input, original saves, or package writes.
 #include "at1_native_resources.hpp"
 #include "ps2/memory.hpp"
@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <string_view>
 
 static void check(bool ok, const char *why) { if (!ok) throw std::runtime_error(why); }
 namespace ps2 {
@@ -23,6 +24,20 @@ namespace at1_desktop_pointer { Policy &session() { static Policy s; return s; }
 namespace at1_fastboot { Policy &session() { static Policy s; return s; } }
 namespace at1_widescreen { Policy &session() { static Policy s; return s; } }
 namespace at1_text { bool state_requires_cold_boot() { return false; } }
+// Controlled dependencies of the verbatim native_labels_cold_boot helper.
+// Exercise both an already active catalog and an environment-selected catalog
+// that has not yet loaded, rather than stubbing out the production guard.
+namespace at1_texture_labels {
+bool cold_boot_required = false;
+bool state_requires_cold_boot() { return cold_boot_required; }
+}
+namespace os {
+std::string labels_environment;
+std::string env(const char *name) {
+    check(std::string_view(name) == "PS2_AT1_NATIVE_LABELS", "unexpected environment query");
+    return labels_environment;
+}
+}
 namespace gs { namespace external { bool selected() { return false; } } void state(state::Stream &) {} }
 #define BOUNDARY(N) namespace N { void state(state::Stream &) {} }
 BOUNDARY(kernel) BOUNDARY(hw) BOUNDARY(dmac) BOUNDARY(vif) BOUNDARY(vu)
@@ -63,6 +78,38 @@ int main(int argc,char **argv) { try {
             state::Reader r(b.data(),b.size()); char magic[8]; r.bytes(magic,8); std::uint32_t v{}; r.pod(v); r.set_version(v);
             at1_native_resources::session().state(r); std::cout<<"accepted\n";
         } catch(const std::exception &) { std::cout<<"refused\n"; }
+        return 0;
+    }
+    if (mode=="cold-boot-policy") {
+        unsigned refused = 0;
+        for (unsigned selection : {1u, 2u, 3u}) {
+            at1_texture_labels::cold_boot_required = (selection & 1u) != 0;
+            os::labels_environment = (selection & 2u) ? "fixture.at1labels" : "";
+            auto expect_refusal = [&](state::Stream &stream) {
+                try { machine_state(stream); }
+                catch (const std::runtime_error &error) {
+                    check(std::string_view(error.what()) ==
+                        "native labels require process cold boot; memory cards unchanged",
+                        "caption policy must refuse before any state reads");
+                    ++refused;
+                    return;
+                }
+                throw std::runtime_error("active caption policy accepted state IO");
+            };
+            Capture writer;
+            expect_refusal(writer);
+            check(writer.out.empty(), "caption refusal wrote a state prefix");
+            // Any attempted read would throw the Stream truncation error instead.
+            state::Reader reader(nullptr, 0);
+            expect_refusal(reader);
+        }
+        at1_texture_labels::cold_boot_required = false;
+        os::labels_environment.clear();
+        Capture inactive;
+        machine_state(inactive);
+        check(!inactive.out.empty(), "inactive caption writer failed");
+        std::cout << "{\"refused_before_io\":" << refused
+                  << ",\"inactive_writer_accepted\":true}\n";
         return 0;
     }
     check(mode=="write","mode");
