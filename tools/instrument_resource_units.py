@@ -52,6 +52,40 @@ CAPTURE_SPANS = (
 )
 
 
+SPRITE_SPANS = (
+    ('unit_0009.cpp', 0x127abc, 0x128000, '1ef380b7a1d06ed70a9f33e50dde52c8f699585fc4e897eef41b673a01c12ca9', 'a0810ada8c2eda8b915ad280122e6bc41b216a2260a855db85225c28ee344712'),
+    ('unit_000A.cpp', 0x128000, 0x1287d8, 'be8eca87ec05fd91eb4f2baf8f07b30a745033641a21af9fb8e4e01cedaca189', 'feaf570485c273297a4094d0c6c1a54a4d70282091295cc43efa075143919695'),
+)
+
+
+def sprite_block(source,lo,hi):
+    # First body crosses an AOT translation-unit boundary; bind its entire tail.
+    begin=f'L_{lo:08X}:\n';end=f'L_{hi:08X}:\n'
+    if source.count(begin)!=1:raise ValueError('sprite source entry drift')
+    tail=source[source.index(begin):]
+    if hi==0x128000:
+        if end in tail or not tail.endswith('}\n'):raise ValueError('sprite unit tail drift')
+        return tail
+    if tail.count(end)!=1:raise ValueError('sprite source end drift')
+    return tail[:tail.index(end)]
+
+
+def instrument_sprite_capture(source,owner):
+    if 'at1_scene_capture' in source:raise ValueError('already sprite capture instrumented')
+    row=next(row for row in SPRITE_SPANS if row[0]==owner)
+    if sha(sprite_block(source,row[1],row[2]).encode())!=row[3]:raise ValueError('sprite complete AOT drift')
+    pc,call=(0x127f08,'sprite_begin') if owner=='unit_0009.cpp' else (0x128728,'sprite_end')
+    label=f'L_{pc:08X}:\n'
+    if source.count(label)!=1:raise ValueError('sprite hook seam drift')
+    return '#include "at1_scene_capture.hpp"\n'+source.replace(label,label+f'    ps2::at1_scene_capture::{call}(c);\n',1)
+
+
+def inverse_sprite_capture(source):
+    source=source.removeprefix('#include "at1_scene_capture.hpp"\n')
+    for call in ('sprite_begin','sprite_end'):source=source.replace(f'    ps2::at1_scene_capture::{call}(c);\n','',1)
+    return source
+
+
 def instrument_scene_capture(source):
     if 'at1_scene_capture' in source:
         raise ValueError('already scene capture instrumented')
@@ -123,6 +157,9 @@ def validate(files, elf):
     for owner, lo, hi, aot_hash, elf_hash in CAPTURE_SPANS:
         if sha(block(files[owner].decode(),lo,hi).encode())!=aot_hash or sha(image.read(lo,hi-lo))!=elf_hash:
             raise ValueError('scene capture complete source/ELF drift')
+    for owner,lo,hi,aot_hash,elf_hash in SPRITE_SPANS:
+        instrument_sprite_capture(files[owner].decode(),owner)
+        if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('sprite complete ELF drift')
     scene = files[SCENE_OWNER].decode('utf-8')
     instrument_scene_registry(scene)  # Exact complete bodies and entry dispatch.
     for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
@@ -172,7 +209,7 @@ def validate(files, elf):
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
-        scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS},
+        scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS+SPRITE_SPANS},
         scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
@@ -226,6 +263,8 @@ def instrument(folder, output, elf, binding=None):
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     transformed[SCENE_OWNER]=instrument_scene_registry(files[SCENE_OWNER].decode()).encode()
     transformed[CAPTURE_OWNER]=instrument_scene_capture(files[CAPTURE_OWNER].decode()).encode()
+    for owner,*_ in SPRITE_SPANS:
+        transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -234,6 +273,8 @@ def instrument(folder, output, elf, binding=None):
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary',
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
+               '00127F08':'opt-in actor packed sprite producer ownership begin; no guest mutation',
+               '00128728':'opt-in owned sprite packet/transform evidence; not GPU identity',
                '001B248C':'opt-in immutable scene evidence begin; unchanged guest draw',
                '001B24B0':'opt-in immutable scene evidence end; no replay/interpolation',
                '003D5BB8':'bounded native memset blocks; original terminal/preemption continuation',
@@ -278,4 +319,5 @@ def main():
 
 if __name__=='__main__':
     main()
+
 

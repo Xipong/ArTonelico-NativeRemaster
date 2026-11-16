@@ -115,3 +115,36 @@ uninstrumented wrapper. It also verifies owned origin bytes after live mutation
 and detection of an origin change inside the draw transaction. No extra game
 update or draw call is introduced. This is still diagnostic evidence, not an
 interpolated-presentation implementation.
+
+## Producer-to-packet evidence (packed sprite arm)
+
+Two additional opt-in observations now bracket the actual packed sprite writer:
+`0x127f08` before its 112-byte reservation/write and `0x128728` after completion.
+Complete producer ELF spans `0x127abc..0x128000` and `0x128000..0x1287d8`, and their
+AOT bodies, are source-bound before instrumentation. Runtime checks cover the
+same code. The untouched writer reserves seven qwords and emits the packed GIF
+tag/register sequence `60ab400000008001 / ffffffffff535316`.
+
+A capture is attributed only when the saved sprite caller is `0x1b5294`, context
+is `0xd01850`, sprite-state register `r20` equals an observed actor address +64,
+and the same stack/component/context/actor and registry slot still own completion.
+Only aligned, bank-contained scratchpad spans are accepted. Each retained record
+owns the full packet, two local/projected vertices, working transform, component
+ordinal and source-address provenance. Packet reads never replace or edit guest
+bytes. Clipped or alternative polygon paths without this begin marker produce
+no attribution. Orphans, source drift, changed owners and malformed tags reject;
+capacity is fixed at 256 records with explicit overflow reporting.
+
+The regression executes the original AOT packet-writing arm, not a rewritten
+mock producer: both scratchpad banks × four mirror branches × depth override
+on/off (16 cases), comparing full CPU, guest RAM and scratchpad against the
+instrumented version under ASan/UBSan. It also checks owned-byte persistence,
+JSON transport, invalid callers/bank crossings/owner changes and capacity refusal.
+The full production resource stage emits 179 source files and 13 hooks.
+
+This establishes a source-grounded **actor → produced packet** observation, not
+allocation-generation identity, consumed-DMA identity, or GPU primitive identity.
+The report explicitly keeps `sprite_gpu_identity_proven=false`. There is no
+matching by pixel appearance, no packet rewrite, no positional lerp, and no
+interpolated presentation. The remaining transport must prove scratch revision,
+DMA ownership, GIF primitive assembly, batching and draw-order correspondence.

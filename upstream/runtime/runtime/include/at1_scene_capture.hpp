@@ -17,11 +17,22 @@ struct Actor {
     std::uint32_t source_address{}; // provenance only, never dereferenced by a consumer
     std::array<std::uint8_t, kActorBytes> bytes{};
 };
+constexpr unsigned kSpritePackets=256;
+struct SpritePacket {
+    std::uint32_t actor_slot{}, actor_address{}, component_address{}, component_index{}, scratch_offset{};
+    // Value ownership only. These addresses are provenance, never replay pointers.
+    std::array<std::uint8_t,112> packet{};
+    std::array<std::uint8_t,32> local_vertices{}, projected_vertices{};
+    std::array<std::uint8_t,64> transform{};
+};
 struct Frame {
     std::uint64_t transaction{}, source_frame{};
     std::array<Actor, kActors> actors{};
     std::array<std::uint8_t, kContextBytes> context_before{}, context_after{};
     std::array<std::uint8_t,16> origin_before{}, origin_after{};
+    std::array<SpritePacket,kSpritePackets> sprites{};
+    unsigned sprite_count{}, sprite_rejected{};
+    bool sprite_overflow{};
     bool table_unchanged{}, actor_positions_restored{}, origin_unchanged{};
 };
 struct Stats { std::uint64_t begun{}, completed{}, rejected{}, interrupted{}; };
@@ -33,13 +44,16 @@ inline Frame pending, retained;
 inline Stats stats;
 inline std::uint32_t pending_sp{}, pending_ra{};
 inline bool active{}, have_retained{};
+struct SpritePending { unsigned stack{}, actor{}, component{}, index{}, packet{}, context{}; bool active{}; };
+inline SpritePending sprite_pending;
+
 inline std::mutex report_mutex;
 inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     // Host startup/shutdown only: never reconfigure beneath a running EE.
     enabled.store(on);
     frame_number = number;
     active = have_retained = false;
-    pending = {}; retained = {}; stats = {};
+    pending = {}; retained = {}; stats = {};sprite_pending={};
 }
 inline bool range(unsigned address, unsigned size) {
     return address >= 0x100000 && address <= kRamSize-size && !(address & 15);
@@ -50,6 +64,7 @@ inline bool source_matches() {
     constexpr unsigned spans[][3] = {
         {0x1b248c,0x34,0xe44463ca}, {0x1af380,0x6c,0x63fc564b},
         {0x1b5034,0x28c,0x24710ec4}, {0x127a88,0x34,0x129902c6},
+        {0x127abc,0x544,0x1235d50b}, {0x128000,0x7d8,0x2ddab0f3},
     };
     for (const auto &span : spans) {
         unsigned hash=2166136261u;
@@ -63,7 +78,7 @@ inline void begin(const Cpu &c) {
     if(active){++stats.interrupted;active=false;}
     ++stats.begun;
     if(g_watch_on || !range(c.r[29].w[0]-16u,16) || !source_matches()) {++stats.rejected;return;}
-    pending={};pending.transaction=stats.begun;
+    pending={};sprite_pending={};pending.transaction=stats.begun;
     pending.source_frame=frame_number?frame_number():0;
     pending_sp=c.r[29].w[0];pending_ra=c.r[31].w[0];
     for(unsigned i=0;i<kActors;++i){
@@ -79,9 +94,46 @@ inline void begin(const Cpu &c) {
     std::memcpy(pending.origin_before.data(),PS2_RAM+kOriginAddress,16);
     active=true;
 }
+// Only the packed two-vertex sprite arm. No consumer attribution is inferred.
+inline void sprite_begin(const Cpu &c) {
+    if(!enabled.load(std::memory_order_relaxed)||!active)return;
+    if(sprite_pending.active)++pending.sprite_rejected;
+    sprite_pending={};
+    const unsigned sp=c.r[29].w[0], ptr=c.r[13].w[0], actor=c.r[20].w[0]-64u;
+    if(g_watch_on||!range(sp,352)||c.r[30].w[0]!=0xd01850||
+       load<unsigned>(PS2_RAM+sp+296)!=0x1b5294||!range(actor,kActorBytes)||
+       ptr<0x70000000u||ptr>0x70004000u-112u||(ptr&15)||
+       (ptr&8191u)>8192-112||!source_matches()) {++pending.sprite_rejected;return;}
+    bool found=false;for(const auto &a:pending.actors)found|=a.source_address==actor;
+    if(!found){++pending.sprite_rejected;return;}
+    sprite_pending={sp,actor,c.r[19].w[0],load<unsigned>(PS2_RAM+sp+208),ptr,c.r[30].w[0],true};
+}
+inline void sprite_end(const Cpu &c) {
+    if(!enabled.load(std::memory_order_relaxed)||!active||!sprite_pending.active)return;
+    const auto owner=sprite_pending;sprite_pending={};
+    if(g_watch_on||c.r[29].w[0]!=owner.stack||c.r[20].w[0]!=owner.actor+64||
+       c.r[30].w[0]!=owner.context||c.r[19].w[0]!=owner.component||c.r[12].w[0]!=owner.packet||
+       load<unsigned>(PS2_RAM+owner.stack+296)!=0x1b5294||
+       load<unsigned>(PS2_RAM+owner.stack+208)!=owner.index||
+       (frame_number&&frame_number()!=pending.source_frame)||!source_matches()) {++pending.sprite_rejected;return;}
+    const auto *packet=PS2_SPR+(owner.packet-0x70000000u);
+    if(load<std::uint64_t>(packet)!=0x60ab400000008001ull||
+       load<std::uint64_t>(packet+8)!=0xffffffffff535316ull) {++pending.sprite_rejected;return;}
+    unsigned slot=0;for(;slot<kActors;++slot)if(pending.actors[slot].source_address==owner.actor)break;
+    if(slot==kActors||load<unsigned>(PS2_RAM+0xd11e20+slot*4)!=owner.actor){++pending.sprite_rejected;return;}
+    if(pending.sprite_count==kSpritePackets){pending.sprite_overflow=true;return;}
+    auto &out=pending.sprites[pending.sprite_count++];
+    out.actor_slot=slot;out.actor_address=owner.actor;out.component_address=owner.component;
+    out.component_index=owner.index;out.scratch_offset=owner.packet-0x70000000u;
+    std::memcpy(out.packet.data(),packet,112);
+    std::memcpy(out.local_vertices.data(),PS2_RAM+owner.stack+64,32);
+    std::memcpy(out.projected_vertices.data(),PS2_RAM+owner.stack+128,32);
+    std::memcpy(out.transform.data(),PS2_RAM+owner.context+208,64);
+}
 inline void end(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed)||!active)return;
     active=false;
+    if(sprite_pending.active){++pending.sprite_rejected;sprite_pending={};}
     if(g_watch_on || c.r[29].w[0]!=pending_sp-16u ||
        load<std::uint32_t>(PS2_RAM+c.r[29].w[0]+8)!=pending_ra || !source_matches() ||
        (frame_number && frame_number()!=pending.source_frame)) {++stats.rejected;return;}
@@ -118,6 +170,13 @@ inline bool write_report(std::FILE *file) {
         std::fputs(",\"context_after\":\"",file);hex(f.context_after);std::fputs("\",\"actors\":[",file);
         bool comma=false;for(unsigned i=0;i<kActors;++i){const auto &actor=f.actors[i];if(!actor.source_address)continue;
             std::fprintf(file,"%s{\"slot\":%u,\"source_address\":%u,\"bytes\":\"",comma?",":"",i,actor.source_address);hex(actor.bytes);std::fputs("\"}",file);comma=true;}
+        std::fprintf(file,"],\"sprite_packet_count\":%u,\"sprite_packet_rejected\":%u,\"sprite_packet_overflow\":%s,\"sprite_gpu_identity_proven\":false,\"sprite_packets\":[",f.sprite_count,f.sprite_rejected,f.sprite_overflow?"true":"false");
+        for(unsigned i=0;i<f.sprite_count;++i){const auto &p=f.sprites[i];
+            std::fprintf(file,"%s{\"actor_slot\":%u,\"actor_address\":%u,\"component_address\":%u,\"component_index\":%u,\"scratch_offset\":%u,\"packet\":\"",i?",":"",p.actor_slot,p.actor_address,p.component_address,p.component_index,p.scratch_offset);hex(p.packet);
+            std::fputs("\",\"local_vertices\":\"",file);hex(p.local_vertices);
+            std::fputs("\",\"projected_vertices\":\"",file);hex(p.projected_vertices);
+            std::fputs("\",\"transform\":\"",file);hex(p.transform);std::fputs("\"}",file);
+        }
         std::fputc(']',file);
     }
     std::fputs("}\n",file);return !std::ferror(file);

@@ -35,14 +35,43 @@ def test_scene_capture_real_wrapper(tmp_path):
         output += 'namespace '+name+' {using namespace ps2; void run(Cpu &c){switch(c.pc){'
         output += ''.join(f'case 0x{pc:x}:goto L_{pc:08X};' for pc in (0x1b248c,0x1b24a0,0x1b24a8,0x1b24b0))
         output += 'default:throw std::runtime_error("bad capture continuation");}\n'+body+'}}\n'
+    units={}
+    for owner,lo,hi,aot_hash,elf_hash in hooks.SPRITE_SPANS:
+        text=(Path(generated)/owner).read_text()
+        assert hashlib.sha256(hooks.sprite_block(text,lo,hi).encode()).hexdigest()==aot_hash
+        assert hashlib.sha256(image.read(lo,hi-lo)).hexdigest()==elf_hash
+        changed=hooks.instrument_sprite_capture(text,owner)
+        assert hooks.inverse_sprite_capture(changed)==text
+        with pytest.raises(ValueError):hooks.instrument_sprite_capture(changed,owner)
+        with pytest.raises(ValueError):hooks.instrument_sprite_capture(text.replace(f'L_{lo:08X}:\n',f'L_{lo:08X}:\n    c.budget -= 1;\n'),owner)
+        units[owner]=(text,changed)
+    for index,name in enumerate(('original_sprite','observed_sprite')):
+        first=units['unit_0009.cpp'][index]
+        body=first[first.index('L_00127F08:\n'):]
+        suffix='    [[clang::musttail]] return unit_000A(c, 1u, depth);\n}\n\n}\n'
+        assert body.endswith(suffix)
+        body=body[:-len(suffix)]+'    goto L_00128000;\n'
+        body+=hooks.block(units['unit_000A.cpp'][index],0x128000,0x128080)
+        body+=hooks.block(units['unit_000A.cpp'][index],0x128724,0x128728)
+        body+='L_00128728:\n'
+        if index:body+='    ps2::at1_scene_capture::sprite_end(c);\n'
+        body+='    return;\n'
+        assert 'depth' not in body
+        output+='namespace '+name+' {using namespace ps2; void run(Cpu &c){'+body+'}}\n'
     (tmp_path/'scene_capture_aot.inc').write_text(output)
     binary=tmp_path/'capture'
     runtime=Path(os.environ.get('AT1_TEST_RUNTIME',ROOT/'upstream/runtime/runtime/include'))
-    subprocess.run(['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-misleading-indentation',
+    subprocess.run(['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-Wno-unused-label',
                     '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
                     '-I'+str(ROOT/'native'),'-I'+str(runtime),'-I'+str(tmp_path),str(ROOT/'tests/scene_capture_cpu.cpp'),'-o',str(binary)],check=True)
     report=tmp_path/'observation.json'
     subprocess.run([str(binary),str(elf),str(report)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+    sprite_report=json.loads(Path(str(report)+'.sprites').read_text())
+    assert sprite_report['sprite_packet_count']==1 and not sprite_report['sprite_gpu_identity_proven']
+    packet=sprite_report['sprite_packets'][0]
+    assert len(packet['packet'])==224 and len(packet['transform'])==128
+    assert len(packet['local_vertices'])==64 and len(packet['projected_vertices'])==64
+    assert packet['scratch_offset']==8192+256 and packet['component_index']==3
     data=json.loads(report.read_text())
     assert data['available'] and len(data['actors'])==30
     assert not data['replay_enabled'] and not data['interpolation_enabled']
@@ -64,7 +93,7 @@ def test_scene_capture_delivery():
     name='native/at1_scene_capture.hpp'
     assert build.SLICE_NATIVE_SOURCES[name]=='runtime/include/at1_scene_capture.hpp'
     assert 'at1_scene_capture.hpp' in package.SLICE_NATIVE_FILES
-    assert "(11 if mode=='resource' else 37)" in (ROOT/'tools/package_port.py').read_text()
+    assert "(13 if mode=='resource' else 37)" in (ROOT/'tools/package_port.py').read_text()
     assert (ROOT/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_scene_capture.hpp').read_bytes()
     assert profiles.adapter_sources(ROOT)[name]==hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
     host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
