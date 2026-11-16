@@ -319,6 +319,19 @@ void Consumer::palette_load(const std::uint32_t *r) {
     }
     palettes_[r[1]%slots]=next; ++revision_;
 }
+std::size_t Consumer::RequestHash::operator()(const Request &r) const noexcept {
+    // Hash named fields only: Request has padding, which is not part of its
+    // identity. Equality still compares every field after a hash collision.
+    const std::array<std::uint64_t,4> fields{
+        r.tex0,r.texa,r.clamp,std::uint64_t(r.slot)|(std::uint64_t(r.mipmapped)<<32)};
+    return static_cast<std::size_t>(XXH3_64bits(fields.data(),sizeof(fields)));
+}
+std::size_t Consumer::SourceHash::operator()(const SourceKey &s) const noexcept {
+    const std::array<std::uint64_t,3> fields{s.layout,
+        std::uint64_t(s.x)|(std::uint64_t(s.y)<<32),
+        std::uint64_t(s.width)|(std::uint64_t(s.height)<<32)};
+    return static_cast<std::size_t>(XXH3_64bits(fields.data(),sizeof(fields)));
+}
 std::string Consumer::hash(const Request &r) {
     const auto psm=std::uint32_t((r.tex0>>20)&63), tw=std::uint32_t((r.tex0>>26)&15), th=std::uint32_t((r.tex0>>30)&15);
     const auto count=stream::palette_entries(psm), cpsm=std::uint32_t((r.tex0>>51)&15);
@@ -329,9 +342,8 @@ std::string Consumer::hash(const Request &r) {
     // Only physical layout and the CURRENT source region own this digest.
     // Bind actual stream callback pages once, not an approximate page formula:
     // raw T4/T8 blocks consume all 64 words; CT32 regions use the pinned byte offset.
-    const std::string source_desc=std::to_string(r.tex0&((1ull<<34)-1))+":"+
-        std::to_string(region.x)+":"+std::to_string(region.y)+":"+
-        std::to_string(region.width)+":"+std::to_string(region.height);
+    const SourceKey source_desc{r.tex0&((1ull<<34)-1),
+        region.x,region.y,region.width,region.height};
     auto found=sources_.find(source_desc);
     if (found==sources_.end()) {
         if (sources_.size()>=2048) sources_.clear();
@@ -407,9 +419,14 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
     if (computed_key) computed_key->clear();
     if (!enabled_) return {};
     ++stats_.lookup;
-    const std::string desc=std::to_string(r.tex0)+":"+std::to_string(r.texa)+":"+std::to_string(r.clamp)+":"+std::to_string(r.slot)+":"+std::to_string(r.mipmapped);
-    if (memo_.size()>=2048) memo_.clear();
-    auto &m=memo_[desc];
+    auto found=memo_.find(r);
+    if (found==memo_.end()) {
+        // The bound limits insertions, not reuse: a full cache must keep an
+        // existing hot descriptor until a genuinely new request needs space.
+        if (memo_.size()>=2048) memo_.clear();
+        found=memo_.emplace(r,Memo{}).first;
+    }
+    auto &m=found->second;
     if (m.revision!=revision_) { m.key=hash(r); m.revision=revision_; }
     if (computed_key) *computed_key=m.key;
     if (m.key.empty()) { ++stats_.reject; return {}; }

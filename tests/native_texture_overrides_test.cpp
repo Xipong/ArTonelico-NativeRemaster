@@ -215,6 +215,49 @@ void validation(const Path &root) {
     verify(c,f.a,0x11,OverrideLayer::user_hd);
     check(old->blocks[0]==0x31,"new layer aliased retained image data");
 }
+void descriptors(const Path &root) {
+    Fixture f(root);Consumer c(locate);
+    c.configure(f.hd.string());f.a.feed(c);
+    const auto base=f.a.request;
+    std::vector<Request> variants{base};
+    for (const unsigned bit:{0u,14u,20u,26u,30u,34u,51u,56u,63u}) {
+        auto r=base;r.tex0^=1ull<<bit;variants.push_back(r);
+    }
+    for (const unsigned bit:{0u,15u,32u,63u}) {
+        auto r=base;r.texa^=1ull<<bit;variants.push_back(r);
+    }
+    for (const auto clamp:{2ull|(1ull<<4)|(3ull<<14),
+                          (2ull<<2)|(1ull<<24)|(3ull<<34),
+                          2ull|(3ull<<14)|(2ull<<2)|(3ull<<34)}) {
+        auto r=base;r.clamp=clamp;variants.push_back(r);
+    }
+    auto r=base;r.slot=0xffffffffu;variants.push_back(r);
+    r=base;r.mipmapped=true;variants.push_back(r);
+    // Compare a cache containing every descriptor against independently cold
+    // consumers. Changes to layout, region and refusal fields cannot alias.
+    std::vector<std::string> expected;
+    for (const auto &request:variants) {
+        Consumer oracle(locate);oracle.configure(f.hd.string());f.a.feed(oracle);
+        std::string key;oracle.lookup(request,&key);expected.push_back(key);
+    }
+    for (unsigned pass=0;pass<3;++pass) {
+        for (std::size_t i=variants.size();i>0;--i) {
+            std::string key;c.lookup(variants[i-1],&key);
+            check(key==expected[i-1],"memo descriptor aliased a different layout/region/request");
+        }
+    }
+    // A full bounded memo must retain its current entries. Unsupported mip
+    // requests are observable without reading any texture or palette bytes.
+    c.configure(f.hd.string());r=base;r.mipmapped=true;
+    for (unsigned i=0;i<2048;++i) { r.slot=i;c.lookup(r); }
+    check(c.stats().unsupported==2048,"distinct descriptors shared a refusal memo");
+    for (unsigned i=0;i<2048;++i) { r.slot=i;c.lookup(r); }
+    check(c.stats().unsupported==2048,"full memo discarded existing hot requests");
+    r.slot=2048;c.lookup(r);r.slot=0;c.lookup(r);
+    check(c.stats().unsupported==2050,"new descriptor failed to retire bounded memo entries");
+    f.a.feed(c);r.slot=0;c.lookup(r);
+    check(c.stats().unsupported==2051,"source revision failed to retire a cached refusal");
+}
 }
 int main(int argc,char **argv) {
     try {
@@ -225,6 +268,7 @@ int main(int argc,char **argv) {
         else if (mode=="pressure") pressure(root);
         else if (mode=="palette") palette(root);
         else if (mode=="validation") validation(root);
+        else if (mode=="descriptors") descriptors(root);
         else throw std::runtime_error("unknown test case");
         std::printf("TEXTURE_OVERRIDES PASS case=%s checks=%u real_gpu=NOT_RUN real_assets=NOT_RUN\n",mode.c_str(),checks);
         return 0;

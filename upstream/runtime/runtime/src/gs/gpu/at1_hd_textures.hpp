@@ -18,6 +18,7 @@ struct Request {
     std::uint64_t tex0 = 0, texa = 0, clamp = 0;
     std::uint32_t slot = 0;
     bool mipmapped = false;
+    bool operator==(const Request &) const = default;
 };
 // This describes the selected replacement, not the original game's AssetId.
 // A PCSX2-compatible content key alone cannot certify a source asset identity.
@@ -98,6 +99,13 @@ private:
         std::size_t waiting_for_bytes = 0;
     };
     struct Memo { std::string key; std::uint64_t revision = 0; };
+    struct RequestHash { std::size_t operator()(const Request &) const noexcept; };
+    struct SourceKey {
+        std::uint64_t layout;
+        std::uint32_t x, y, width, height;
+        bool operator==(const SourceKey &) const = default;
+    };
+    struct SourceHash { std::size_t operator()(const SourceKey &) const noexcept; };
     struct SourcePage { std::uint32_t page; std::uint64_t revision; };
     struct SourceMemo { std::uint64_t digest = 0; std::vector<SourcePage> pages; };
     Locate locate_;
@@ -119,10 +127,10 @@ private:
     std::vector<Palette> palettes_;
     OverrideResolver overrides_;
     std::unordered_map<std::string,Cached> cache_;
-    std::unordered_map<std::string,Memo> memo_;
+    std::unordered_map<Request,Memo,RequestHash> memo_;
     // At most 2048 source descriptors, each with at most 512 physical pages.
     // Palette/TEXA/TCC/slot/file availability do not own source byte lifetime.
-    std::unordered_map<std::string,SourceMemo> sources_;
+    std::unordered_map<SourceKey,SourceMemo,SourceHash> sources_;
     Stats stats_;
     void touch_page(std::uint32_t page, std::uint32_t changed_bits);
     std::uint64_t source_revision(std::uint32_t page, std::uint32_t mask) const;

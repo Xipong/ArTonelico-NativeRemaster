@@ -58,6 +58,9 @@ class TextureOverrides(unittest.TestCase):
     def test_invalid_roots_reconfigure_lifetime_and_generation(self):
         self.run_case('validation')
 
+    def test_exact_descriptor_keys_and_hot_entries_at_memo_capacity(self):
+        self.run_case('descriptors')
+
     def test_runtime_mirrors_and_fixes_root_consumer(self):
         gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
         for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp'):
