@@ -14,7 +14,7 @@ the file's absolute byte offset and clamped requested size. It adds no second
 file handle, index, cache or resource format.
 
 The real consumers of `io::read` are the `ioman` read HLE, both existing FILEIO
-RPC layouts and the LOADFILE file-to-IOP transfer in `iop/sif.cpp`. Those consumers
+RPC layouts and the IOPHEAP `sceSifLoadIopHeap` transfer in `iop/sif.cpp`. Those consumers
 already own staging buffers and copy them to guest RAM only after a successful
 return. This change removes only the inner sector vector. It preserves their
 guest publication points, RPC completion, scheduling and remaining copies.
@@ -33,7 +33,9 @@ boundary, not removal of IOP, ISO9660 or the game's CDVD APIs.
   Unknown file descriptors still return the existing error even for an empty read.
 - Native pack exceptions propagate before the file position advances. A failed
   multi-block read can modify the caller's staging buffer but is not published
-  to guest RAM by the existing consumers.
+  to guest RAM by the existing consumers. This guarantee is per read call:
+  IOPHEAP retains earlier successful chunks if a later chunk fails, as before;
+  it does not roll back a complete file transfer.
 - The file descriptor structure and serialized `iopio` fields are unchanged.
   Saved position and native/raw selection continue to belong to their existing
   owners; no new state version is introduced.

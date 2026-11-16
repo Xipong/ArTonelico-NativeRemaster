@@ -130,7 +130,7 @@ int read(int fd, std::uint8_t *out, std::uint32_t size) {
         std::memcpy(out, f.memory.data() + f.position, n);
     } else if (disc::is_native_data()) {
         // The native pack already supports bounded, cached byte reads. Ioman,
-        // FILEIO and LOADFILE own the buffer published to guest RAM after this
+        // FILEIO and IOPHEAP own the buffer published to guest RAM after this
         // returns; a container error must propagate before that publication and
         // before f.position advances. Keep the serialized file layout unchanged.
         disc::read_exact_bytes(std::uint64_t{f.sector} * disc::kSector + f.position, out, n);
