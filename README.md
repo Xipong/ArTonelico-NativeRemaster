@@ -49,7 +49,7 @@ Rodin A, PC Settings и native-only упаковку. В игре провере
 - `localization/ru-opening/` — готовые `opening.at1ru`, `basic-ui.at1ui`, манифест и 42 DDS-варианта русских bitmap-текстур.
 - `assets/` — шрифты, лицензии и курсоры.
 
-**Это исходники и частичный набор данных, не готовый PLAYER.** Большой `disc.at1pak`, ISO, внешний HD-пак, Windows EXE и пользовательские сохранения не загружены. Для запуска понадобится полный набор игровых данных и собранный порт. [Состав игровых данных](game-data/README.md) · [Сборка](SOURCE-BUILD.md).
+**Git-дерево содержит исходники и частичный набор данных, не полный PLAYER.** Большой `disc.at1pak`, ISO, внешний HD-пак и пользовательские сохранения не загружены. Готовый Windows runtime без игровых данных и отдельный SOURCE доступны в [native-first release](https://github.com/Xipong/ArTonelico-NativeRemaster/releases/tag/native-first-rodin-a). Для запуска runtime добавь свой полный matching `game-data`. [Состав игровых данных](game-data/README.md) · [Сборка](SOURCE-BUILD.md).
 
 V16m включает внутриигровые настройки, Gaussian-интерполяцию SPU2, исправления CT24/high-plane coherence и повторного source hashing. В игре подтверждён русский заголовок «Справка»; полное покрытие первых 90 минут и прохождение всей кампании не заявлены.
 
