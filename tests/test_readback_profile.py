@@ -8,8 +8,8 @@ import shlex
 import subprocess
 import unittest
 
-WORK = Path('/home/xipong/agent-work-main')
-RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', WORK / 'builds/ArTonelicoNative/private/runtime-desktop-v2'))
+PROJECT = Path(__file__).resolve().parents[1]
+RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
 SOURCE = r'''
 #include "gs/readback_profile.hpp"
 #include <cassert>
@@ -105,7 +105,7 @@ class ReadbackProfileCPU(unittest.TestCase):
                           'ps2::gs::readback_profile::render_boundary(1);\n'
                           'return result; }\n')
         binary = self.out / 'readback-profile-gpu'
-        wgpu = Path(os.environ.get('AT1_WGPU_ROOT', WORK / 'toolchains/ps2-native-deps/windows-x64/wgpu-native'))
+        wgpu = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
         flags = ['-std=c++20', '-O1', '-g', '-ffp-contract=off', '-DPS2_GPU',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                  '-Wall', '-Wextra', '-Werror', '-Wno-unused-function',

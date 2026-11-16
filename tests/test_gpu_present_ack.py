@@ -16,8 +16,8 @@ import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
 WORK = Path('/home/xipong/agent-work-main')
-RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', WORK / 'builds/ArTonelicoNative/private/runtime-desktop-v2'))
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', WORK / 'toolchains/ps2-native-deps/windows-x64/wgpu-native'))
+RUNTIME = Path(os.environ.get('AT1_RUNTIME_ROOT', PROJECT / 'upstream/runtime'))
+WGPU = Path(os.environ.get('AT1_WGPU_ROOT', PROJECT / 'tests/vendor/wgpu-native'))
 
 
 def scope(source: str, marker: str) -> str:

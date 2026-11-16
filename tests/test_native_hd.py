@@ -13,9 +13,9 @@ import unittest
 
 P = Path(__file__).resolve().parents[1]
 W = Path('/home/xipong/agent-work-main')
-R = Path(os.environ.get('AT1_RUNTIME_ROOT', W / 'builds/ArTonelicoNative/private/runtime-desktop-v2'))
+R = Path(os.environ.get('AT1_RUNTIME_ROOT', P / 'upstream/runtime'))
 G = R / 'runtime/src/gs/gpu'
-WGPU = Path(os.environ.get('AT1_WGPU_ROOT', W / 'toolchains/ps2-native-deps/windows-x64/wgpu-native'))
+WGPU = Path(os.environ.get('AT1_WGPU_ROOT', P / 'tests/vendor/wgpu-native'))
 
 class NativeHD(unittest.TestCase):
     @classmethod

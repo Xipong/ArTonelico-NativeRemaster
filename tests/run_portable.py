@@ -25,10 +25,6 @@ RUNTIME = ROOT / 'upstream/runtime'
 # These are source/tool prerequisites, not an allowlist of passing assertions.
 # New test modules are included automatically and failures remain failures.
 EXCLUDED = {
-    **dict.fromkeys(('test_gpu_page_cache.py', 'test_gpu_pipeline_upload_coverage.py',
-                    'test_gpu_present_ack.py', 'test_gpu_upload_batch.py',
-                    'test_native_hd.py', 'test_shader_startup.py'),
-                   'Requires separately supplied WGPU SDK headers; no GPU validation in this runner.'),
     **dict.fromkeys(('test_port_launcher.py', 'test_launcher_frontend.py', 'test_texture_localization.py'),
                    'Requires Windows compiler/process/desktop interop.'),
     **dict.fromkeys(('test_native_external_dialogue.py', 'test_native_mirrored_balloon.py',
@@ -49,8 +45,6 @@ EXCLUDED = {
 DESELECTED = {
     'test_video_options.py::NativeContract::test_patch_embeds_the_exact_executed_helper_and_applies':
         'Requires historical Git revision 5d1ebbc and its SDL headers; remaining video tests execute.',
-    'test_readback_profile.py::ReadbackProfileCPU::test_enabled_actual_gpu_fake_api_modes_and_fallbacks':
-        'Requires separately supplied WGPU SDK headers; remaining CPU profiler tests execute.',
 }
 
 

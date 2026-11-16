@@ -117,3 +117,23 @@ explicit, and they do not load user saves or certify live game audio. Windows
 audio checks remain separately opt-in through `WINDOWS_CXX` and `WINDOWS_PYTHON`
 (or `python.exe` on PATH) in a WSL environment; missing Windows interop is reported
 as a skip by the portable run.
+
+## Production GPU-owner checks without a GPU
+
+The portable selection also includes the existing page-cache, pipeline/upload,
+presentation acknowledgement, upload-batch, native HD, readback-profile and
+shader-startup suites. Their fake C API fixtures compile the production owners
+against the unmodified official WebGPU declarations in
+`tests/vendor/wgpu-native/include`. These headers match the runtime's existing
+wgpu-native `v29.0.1.1` pin and its exact webgpu-headers submodule. The vendor
+manifest records upstream commits, Git blob IDs, SHA-256, byte counts and licenses.
+No separately installed SDK is needed for these CPU fixtures. A caller can still
+select another explicit header tree through `AT1_WGPU_ROOT` when running a suite
+directly; the portable runner intentionally clears inherited overrides.
+
+These checks cover production upload/cache ownership, invalidation and bitplanes,
+submission order, present acknowledgement, device loss and the CPU-side shader
+startup contract. The fixtures implement WGPU calls explicitly; they do not link
+a WGPU library, run a graphics driver, execute WGSL on a GPU, render a game frame
+or measure GPU time. The actual game build still needs its configured graphics
+SDK and libraries. Existing source-capture/platform opt-ins remain explicit skips.
