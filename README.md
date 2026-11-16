@@ -12,6 +12,10 @@ whole-file reader с точными byte reads для нативного пак�
 проверяют полные исходные деревья runtime/GS, профили ELF и соответствие
 сгенерированных адаптеров.
 
+FILEIO также читает точные байты без секторного staging, а IOPHEAP публикует
+порции через существующий bulk writer. Типизированные HD memo-ключи убирают
+временные строки из горячего lookup.
+
 Общие настройки содержат лимиты presentation 60/120/165/200/240 FPS; они не
 изменяют частоту исходной игровой симуляции и сами по себе не создают новые
 кадры анимации. Штатное меню «Система» использует проверяемую нативную
@@ -27,6 +31,9 @@ source bindings и экспорт SOURCE. Новый PLAYER, игровой/GPU-
 - [Архитектура, выполненные изменения и ограничения](docs/native-first-status.md)
 - [Продолжение: файловые consumers, HD-кэш и проверка System](docs/native-first-io-cache.md)
 - [Ресурсы и generated manifests](docs/native-resource-manifests.md)
+- [Нативные файловые consumers](docs/native-file-io.md)
+- [Подготовка штатного System UI и границы интеграции](docs/native-system-menu.md)
+- [Проверки FILEIO, HD и System по ревизиям](docs/native-first-followup-validation.json)
 - [Повторяемые проверки без частного рабочего окружения](docs/portable-validation.md)
 - [История изменений](CHANGELOG.md)
 

@@ -13,13 +13,45 @@ bounded reader для IOP-модулей и SIF LOADFILE.
 [native-first-io-cache.md](native-first-io-cache.md). Ниже результаты разных
 контрольных точек разделены по коммитам; их количества не складываются.
 
+## Дополнительная сводка CPU/AOT проверок
+
+Отдельная сводка по последним принятым результатам каждого модуля на коде
+`d24f31a`: **913 passed, 63 skipped, 0 failures/errors** в 64 модулях;
+**594 успешных subtests** учитываются отдельно. В 53 модулях есть выполненные
+cases, 11 полностью пропущены; 20 модулей и один video case исключены явно.
+Это составной итог, а не новый единый rebuild всех зависимых fixtures.
+Предыдущий снимок `87a30e3` и его исходные неуспешные запуски сохранены отдельно.
+
+После объединения повторены текущие HD overrides и полный renderer owner,
+а также вновь включённый native-slice module:
+
+| Проверка | Результат | Граница |
+| --- | --- | --- |
+| HD overrides/cache | 11 passed; 10 488 C++ checks; тот же набор под строгими ASan/UBSan | 13 failure/retry points в пустом кэше и 12 с resident images; частичных вытеснений нет |
+| Renderer HD owner | 8 passed, 1 skipped, 6 subtests; 55 424 независимых C++ checks | Текущие production bytes и fake WGPU API; внешний HD-пак не предоставлен |
+| Resource/audio build-export pipeline | 9 passed, 1 historical-cache skip | 11 реальных transforms, source/receipt mutants, System pair и resource manifest; Windows compile/link моделируются |
+| AOT и игровые входы | 76 source pins, 180 файлов генерации и original ELF/fonts совпали | Проверенный translator повторно использован для свежей owned translation |
+| SOURCE export | 1 148 файлов, 14 119 461 байт; membership/CRC/SHA-256 прошли | Код `d24f31a`, native mirrors и licenses; снимок до финальных отчётных правок |
+
+Полные source hashes, команды, пропуски и выбор результатов приведены в
+[native-first-followup-validation.json](native-first-followup-validation.json).
+Allocation sweep считает реально наблюдавшиеся точки выделения; его числа
+относятся к этому запуску. Другие отчёты сохраняют собственные результаты.
+Последующее объединение документации `d2674fe` не меняет код и тестовые sources.
+Игровой/GPU-прогон, новая PC-страница и визуальная приёмка остаются невыполненными.
+
+Прямой FILEIO исключает sector staging для native-пакета. Типизированные HD
+memo-ключи убирают временные строки из горячего lookup: в отдельном измерении
+median 101,790 → 18,457 нс и 1 → 0 аллокаций. Это CPU microbenchmark, без вывода
+об игровом FPS. Методика: [hd-lookup-cache.md](hd-lookup-cache.md).
+
 ## Подсистемы и реальные потребители
 
 | Подсистема | Что было в базе | Что изменено сейчас | Сохраняемая граница |
 | --- | --- | --- | --- |
 | Ресурсы | Нативное чтение готового пакета девяти шрифтов через AOT loader | Профиль источника, генерируемый manifest, пакеты переменного состава, индекс имён и строгий reader | Реальный `Session::prepare/finish`; оригинальный allocator, время жизни и последующая обработка TIM2 сохранены |
 | Каталог ресурсов | Чтение ELF/RPK/FP/LZR | Обнаружение FP по проверенным ELF descriptors, устойчивый AssetId, исходные индексы и хеши в receipt | Producer и CLI используют общий каталог; связь исходного AssetId с GPU пока `unresolved` |
-| HD и локализованные текстуры | Точные ключи с учётом GS, DDS reader, кэш, русские замены | Общий resolver и приоритеты; DDS blocks читаются сразу в итоговый кэш; budget и metadata admission проверяются до payload/eviction | Рабочий `at1::hd::Consumer` в WGPU GS renderer; прежние VRAM/CLUT, cache ownership и GS fallback |
+| HD и локализованные текстуры | Точные ключи с учётом GS, DDS reader, кэш, русские замены | Общий resolver, приоритеты и типизированные memo-ключи; DDS blocks читаются сразу в итоговый кэш; budget и metadata admission проверяются до payload/eviction | Рабочий `at1::hd::Consumer` в WGPU GS renderer; прежние VRAM/CLUT, cache ownership и GS fallback |
 | UI | Русские text observers, host quickmenu и восстановленный System | В checked UI stage оригинальный System draw использует нативный расчёт подсветки и значений шести строк | Исходная AOT-функция остаётся fallback; навигация, изменение настроек и GS draw сохраняют владельцев; PC-пункт не установлен |
 | Presentation | Ограничитель host presentation и settings backend | Общие presets launcher/quickmenu; median/p95/p99 и ограниченное окно измерений | Ограничитель не ускоряет EE/SPU и не создаёт дополнительные кадры анимации |
 | Сборка и экспорт | AOT receipts, копии native sources в runtime, проверки кэша | Полные source bindings, System producer/mirrors/CMake; SOURCE сохраняет лицензии vendored headers | Проверяются фактический состав исходников и последовательность преобразований; отсутствующие SDK не подменяются |

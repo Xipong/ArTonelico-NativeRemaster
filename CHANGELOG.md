@@ -1,5 +1,26 @@
 # История изменений
 
+## FILEIO, HD lookup и дополнительная проверка объединения
+
+- FILEIO читает точные bytes `AT1PAK01` без временного sector buffer; callback,
+  ISO/CDVD и формат состояния сохранены. Дополняет bounded whole-file reader
+  и IOPHEAP bulk publication, описанные ниже.
+- Типизированные memo-ключи убирают transient strings из HD lookup. Попадание
+  в полный кэш больше не очищает его. В отдельном CPU benchmark: median
+  101,790 → 18,457 нс, 1 → 0 аллокаций на вызов.
+- Production audio/state и GPU-owner CPU fixtures запускаются из checkout;
+  официальные WGPU headers закреплены вместе с licenses и hashes.
+- Найденный строгим UBSan пустой `memcpy` с null устранён ранними возвратами
+  State reader/writer без изменения wire format; 52 state-layout tests прошли.
+  CMake source guards требуют System pair даже после удаления обеих копий
+  и пересоздания binding.
+- Дополнительная составная сводка проверенного кода `d24f31a`:
+  **913 passed, 63 skipped, 0 failures/errors** в 64 модулях, отдельно 594 subtests.
+  Текущие 11 HD cases и renderer owner, новый native-slice module и SOURCE export
+  перепроверены после объединения. Прежний checkpoint `87a30e3` (903/62)
+  сохранён; sanitizer-повторы не увеличивают число уникальных cases.
+  [Полный отчёт и ограничения](docs/native-first-followup-validation.json).
+
 ## 2026-11-16 — нативная подготовка System, DDS intake и IOPHEAP
 
 Продолжение с `17adcf2`, отдельными проверенными коммитами в `main`.
