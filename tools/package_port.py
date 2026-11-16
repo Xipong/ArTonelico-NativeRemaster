@@ -45,6 +45,7 @@ TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text
 RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
                    'at1_input_prompts.hpp', 'at1_input_prompts.cpp')
+SYSTEM_NATIVE_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp')
 NAME_NATIVE_FILES = ('at1_name_text.hpp', 'at1_name_text.cpp')
 BATTLE_NATIVE_FILES = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 GAME_DATA_NATIVE_FILES = ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')
@@ -431,7 +432,7 @@ def runtime_native_path(name: str) -> str:
     return 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
 
 
-def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=False) -> dict:
+def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=False, system_hooks=False) -> dict:
     # A settled legacy runtime without these modules remains exportable. Once
     # any RU module is staged (or RU payload requested), require the whole set.
     ru_runtime = ru_requested or any((args.runtime_source / runtime_native_path(n)).exists()
@@ -444,6 +445,13 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
         or any((root / path).exists() or (root / path).is_symlink() for root, path in (
             (args.project, 'native/' + n), (args.runtime_source, runtime_native_path(n))))
         for n in NAME_NATIVE_FILES)
+    # The native original-menu consumer is independent of the legacy RU set.
+    # Public project sources alone do not require an older runtime to stage it.
+    system_runtime = system_hooks or any(
+        runtime_native_path(n) in verified_source_files(runtime)
+        or (args.runtime_source / runtime_native_path(n)).exists()
+        or (args.runtime_source / runtime_native_path(n)).is_symlink()
+        for n in SYSTEM_NATIVE_FILES)
     battle_runtime = any(runtime_native_path(n) in verified_source_files(runtime)
                          or (args.runtime_source / runtime_native_path(n)).exists()
                          or (args.runtime_source / runtime_native_path(n)).is_symlink()
@@ -456,6 +464,7 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
                  or (args.runtime_source/runtime_native_path(n)).exists()
                  or (args.runtime_source/runtime_native_path(n)).is_symlink() for n in SLICE_NATIVE_FILES)
     names = (*TEXT_NATIVE_FILES, *(RU_NATIVE_FILES if ru_runtime else ()),
+             *(SYSTEM_NATIVE_FILES if system_runtime else ()),
              *(NAME_NATIVE_FILES if name_runtime else ()), *(BATTLE_NATIVE_FILES if battle_runtime else ()),
              *(GAME_DATA_NATIVE_FILES if game_data_runtime else ()), *(SLICE_NATIVE_FILES if slices else ()))
     if any((args.runtime_source / n).exists() or (args.runtime_source / n).is_symlink()
@@ -467,9 +476,11 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
         canonical = digest(contained(args.project, public))
         if canonical != digest(contained(args.runtime_source, staged)):
             fail('canonical native/runtime source mismatch: ' + name)
-        if (ru_runtime or name in (*NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES, *GAME_DATA_NATIVE_FILES, *SLICE_NATIVE_FILES)) and verified_source_files(runtime).get(staged) != canonical:
+        if (ru_runtime or name in (*SYSTEM_NATIVE_FILES, *NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES, *GAME_DATA_NATIVE_FILES, *SLICE_NATIVE_FILES)) and verified_source_files(runtime).get(staged) != canonical:
             fail('canonical native source missing from runtime binding: ' + staged)
         result[public] = canonical
+    if system_runtime and 'runtime/src/at1_system_menu.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
+        fail('native System source absent from runtime CMake consumer')
     if slices:
         build_helper().resource_profile(args.project).validate_manifest(args.project)
         cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
@@ -509,6 +520,32 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
             fail('native HD source absent from runtime CMake consumer')
         result[HD_SAMPLING_SOURCE] = digest(fragment)
     return result
+
+
+def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict) -> dict:
+    """Bind System ownership to the UI producer without inferring it from staging."""
+    if not isinstance(hooks, dict) or not isinstance(record, dict):
+        fail('System UI producer metadata must be an object')
+    modules, staged = record.get('module_sources', {}), hooks.get('staged_module_sources', {})
+    owned = ('system_widgets' in record
+             or any((isinstance(modules, dict) and 'native/' + n in modules)
+                    or (isinstance(staged, dict) and runtime_native_path(n) in staged) for n in SYSTEM_NATIVE_FILES))
+    if not owned:
+        return {}
+    expected = {}
+    for name in SYSTEM_NATIVE_FILES:
+        value = canonical.get('native/' + name)
+        path = runtime_native_path(name)
+        if not isinstance(value, str) or not SHA.fullmatch(value) or bound.get(path) != value:
+            fail('System UI canonical/runtime source binding mismatch: ' + name)
+        expected[path] = value
+    if (not isinstance(record.get('system_widgets'), dict)
+            or not isinstance(modules, dict) or not isinstance(staged, dict)
+            or any(modules.get('native/' + n) != expected[runtime_native_path(n)]
+                   or staged.get(runtime_native_path(n)) != expected[runtime_native_path(n)]
+                   for n in SYSTEM_NATIVE_FILES)):
+        fail('System UI producer module inventory mismatch')
+    return expected
 
 
 def validate_name_hooks(args, native: dict, runtime: dict, canonical: dict) -> dict:
@@ -811,7 +848,9 @@ def prepare(args):
     gs = source_identity(args.gs_source, args.gs_binding, args.project)
     native_receipt = contained(args.runtime_build, 'build-receipt.json') if args.player else None
     native = load_json(native_receipt) if args.player else {}
-    canonical_sources = validate_native_sources(args, runtime, ru_requested, 'name_text_hooks' in native)
+    ui_modules = native.get('ui_text_hooks', {}).get('staged_module_sources', {})
+    canonical_sources = validate_native_sources(args, runtime, ru_requested, 'name_text_hooks' in native,
+        isinstance(ui_modules, dict) and any(runtime_native_path(n) in ui_modules for n in SYSTEM_NATIVE_FILES))
     for stem in ('at1_widescreen', 'at1_fastboot', 'at1_pointer', 'at1_pointer_runtime',
                  'at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer'):
         paths = [('native/' + stem + ext, 'runtime/' + sub + '/' + stem + ext)
@@ -928,6 +967,13 @@ def prepare(args):
             if ui_profile != native.get('ui_source_profile'):
                 fail('UI source profile producer binding mismatch')
             provenance['ui_source_profile'] = ui_profile
+            record = load_json(Path(native['generated']) / 'at1-ui-instrumentation.json')
+            system = system_hook_sources(native['ui_text_hooks'], record, canonical_sources, verified_source_files(runtime))
+            if system:
+                if any(native.get('canonical_native_sources', {}).get('native/' + n) != canonical_sources['native/' + n]
+                       for n in SYSTEM_NATIVE_FILES):
+                    fail('System UI canonical producer source mismatch')
+                provenance['system_menu_hooks'] = {'staged_module_sources': system}
             payload.file(Path(native['generated']), 'at1-ui-instrumentation.json', 'diagnostics/build/at1-ui-instrumentation.json')
         sources = launcher.get('source_files', {})
         if not isinstance(sources, dict) or not {'native/port_launcher.cpp', 'tools/build_launcher.py'} <= set(sources):
@@ -1177,6 +1223,7 @@ def verify_archive(path: Path) -> dict:
             bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             for hook, label, group in (('name_text_hooks', 'name', NAME_NATIVE_FILES),
+                                       ('system_menu_hooks', 'System UI', SYSTEM_NATIVE_FILES),
                                        ('battle_pointer_hooks', 'battle pointer', BATTLE_NATIVE_FILES),
                                        ('native_game_data', 'native game data', GAME_DATA_NATIVE_FILES)):
                 if (hook == 'native_game_data' and game_record is not None) or hook in manifest['provenance'] or any(
@@ -1195,6 +1242,11 @@ def verify_archive(path: Path) -> dict:
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             ru_runtime = any(runtime_native_path(n) in bound
                              or 'upstream/runtime/' + runtime_native_path(n) in names for n in RU_NATIVE_FILES)
+            system_runtime = any(runtime_native_path(n) in bound or 'native/' + n in canonical
+                                 or 'upstream/runtime/' + runtime_native_path(n) in names for n in SYSTEM_NATIVE_FILES)
+            cmake = 'upstream/runtime/CMakeLists.txt'
+            if system_runtime and cmake in names and b'runtime/src/at1_system_menu.cpp' not in archive.read(cmake):
+                fail('archive native System CMake consumer missing')
             name_runtime = 'name_text_hooks' in manifest['provenance'] or any(
                 runtime_native_path(n) in bound or 'native/' + n in canonical or 'native/' + n in names
                 or 'upstream/runtime/' + runtime_native_path(n) in names for n in NAME_NATIVE_FILES)
@@ -1210,6 +1262,7 @@ def verify_archive(path: Path) -> dict:
                 required.update(('tools/build_game_data.py', 'upstream/runtime/host/game_data_boot.hpp',
                                  'upstream/runtime/runtime/src/disc.cpp', 'upstream/runtime/runtime/include/ps2/disc.hpp'))
             for name in (*TEXT_NATIVE_FILES, *(RU_NATIVE_FILES if ru_runtime else ()),
+                         *(SYSTEM_NATIVE_FILES if system_runtime else ()),
                          *(NAME_NATIVE_FILES if name_runtime else ()), *(BATTLE_NATIVE_FILES if battle_runtime else ()),
                          *(GAME_DATA_NATIVE_FILES if game_data_runtime else ())):
                 public, staged = 'native/' + name, runtime_native_path(name)
@@ -1221,7 +1274,7 @@ def verify_archive(path: Path) -> dict:
                     if (expected != manifest['files'].get(public, {}).get('sha256')
                             or (staged in bound and expected != bound[staged])
                             or (canonical and canonical.get(public) != expected)
-                            or (name in (*NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES, *GAME_DATA_NATIVE_FILES) and
+                            or (name in (*SYSTEM_NATIVE_FILES, *NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES, *GAME_DATA_NATIVE_FILES) and
                                 (bound.get(staged) != expected or canonical.get(public) != expected))):
                         fail('archive canonical native source binding mismatch: ' + member)
         provenance = manifest['provenance']
@@ -1230,6 +1283,7 @@ def verify_archive(path: Path) -> dict:
         ui_required = ('tools/instrument_ui_text_units.py' in names
                        or 'diagnostics/build/at1-ui-instrumentation.json' in names
                        or 'name_text_hooks' in provenance
+                       or 'system_menu_hooks' in provenance
                        or (provenance['runtime_source'].get('binding_format') == 'at1-source-tree-v1'
                            and any('native/' + n in canonical for n in ('at1_ui_text.hpp', 'at1_ui_text.cpp'))))
         if ui_profile is not None or ui_required:
@@ -1269,6 +1323,11 @@ def verify_archive(path: Path) -> dict:
                             record.get('input',{}).get('profile_sha256')!=profile['sha256'] or
                             record.get('input',{}).get('profile_id')!=profile['id']):
                         fail('UI source profile archive transform mismatch')
+                    system = system_hook_sources(provenance.get('system_menu_hooks', {}), record,
+                                                 canonical, bound_runtime)
+                    expected_system = {'staged_module_sources': system} if system else None
+                    if provenance.get('system_menu_hooks') != expected_system:
+                        fail('System UI archive producer inventory mismatch')
         bound = verified_source_files(provenance['runtime_source'])
         slices = ('native_slices' in provenance or 'native_slice_tools' in provenance or resource is not None or any(
             'native/'+n in canonical or 'native/'+n in names or runtime_native_path(n) in bound

@@ -1,9 +1,99 @@
 # Original System menu and checked UI bindings
 
-The current PC settings UI is still the host quickmenu. This change does **not**
-install a PC settings entry in the original System menu. It establishes the exact
-retail source path and removes the UI instrumenter's separate address table, so
-the next menu change can be tied to the original selector, widgets and cleanup.
+The current PC settings UI is still the host quickmenu. A PC settings entry in
+the original System menu is **not installed**. Builds using the checked UI
+instrumentation stage route the original System draw through native widget
+preparation, with a complete original AOT fallback. This prepares its existing
+six rows; navigation, settings changes, draw packets and the GS renderer keep
+their original owners.
+
+## Native preparation used by the original System draw
+
+The existing UI instrumentation stage replaces the entry to the original pure
+preparation function `0x002cd860` with
+`ps2::at1_system_menu::prepare`. The consumer is the original System draw
+`0x002cda3c`, including Japanese runs where the RU text adapter is disabled.
+`native/at1_system_menu.cpp` separates the native display calculation from the
+small guest-memory/calling-convention adapter:
+
+* `at1::system_menu::prepare` accepts ordinary values and layout data. It computes
+  six highlight states, three option labels, two volume meters and the last
+  mode value without CPU, GS, guest addresses or an emulated instruction loop.
+* The adapter admits the original owner, caller, global pointer, template and
+  table values before obtaining a bounded RAM view. It writes only the original
+  widget fields, preserving the source settings, input state and disk files.
+* It reproduces **all CPU bytes**, including caller-saved registers, HI/LO,
+  untouched upper register lanes and the original **205-instruction** charge.
+  Insufficient budget falls through to the original loop and its preemption.
+* Memory watches, an unknown owner/caller, changed lookup tables and unsupported
+  option/volume/mode values return false before any CPU or RAM mutation. The
+  complete original function remains immediately after the injected call.
+
+The owner admission comes from the actual source bodies. The wrapper reserves
+1600 bytes and keeps that stack address in `r17`. Initialization passes template
+`0x0042cb70` to `0x0011e34c`, whose original body directly stores its `a1` argument
+into `owner[0]`; it does not clone the template into a heap allocation. The
+wrapper passes the owner as the draw's `a1`. Draw reserves 32 bytes, sets `a0` to
+that owner and calls preparation with return address `0x002cda5c`. Consequently
+the admitted `sp + 32 == owner` and template pointer are properties of the real
+consumer. The global pointer also matches the ELF `.reginfo`/bootstrap value.
+
+The **same** `slps-25604-ui.json` profile owns the complete 476-byte original
+function digest, unchanged AOT-body digest, global pointer and instruction
+charge. The instrumenter decodes layout fields and lookup values from the
+validated ELF, then emits a constexpr binding into `unit_0073.cpp`. There are no
+retail addresses or texture IDs in the native implementation. All outputs are
+in the UI receipt, including the generated binding and its digest. Removing the
+prefix and one hook restores the input unit byte for byte.
+
+### Differential evidence and its limits
+
+`tests/test_native_system_menu.py` extracts the **unchanged real generated AOT
+body**, checks its digest, and compiles it with the original `cpu`, `memory`,
+`mmi` and `set32` helpers. It does not substitute a second semantic model as its
+oracle. The suite compares all 1,468,944 combinations of six rows, eight boolean
+option combinations, three modes and both volume ranges `0..100`, plus five
+16-bit coordinate edge cases: **1,468,949 cases**. The five coordinate cases run
+at the exact minimum admitted budget of **205**, and both original and native
+consumers finish with budget zero. Every widget byte and the full
+CPU state match. Fifteen separate refusal cases compare all 32 MiB of RAM and the full
+CPU before/after. A full-RAM check also rejects writes outside the admitted
+widget fields and test-controlled inputs.
+
+```sh
+AT1_SYSTEM_MENU_GENERATED=/path/to/generated-raw \
+  python -B -m unittest discover -s tests -p test_native_system_menu.py -v
+AT1_SYSTEM_MENU_GENERATED=/path/to/generated-raw AT1_SYSTEM_MENU_SANITIZE=1 \
+  python -B -m unittest discover -s tests -p test_native_system_menu.py -v
+```
+
+Without the exact ELF and a generated source directory the actual differential
+test skips explicitly. `test_game_source_bindings.py` separately uses an
+explicitly synthetic opcode-form fixture for decoder/instrumenter failures;
+those cases are not the actual AOT oracle.
+
+When `AGENT_OUT_DIR` is supplied, a successful run writes
+`native-system-menu-checks.json` there. It binds the source files, runtime helpers,
+ELF, profile, original AOT, generated harness and binary hashes, preserves the
+actual compile/run commands and all nine alternating timing samples for both
+implementations. Without that variable the runner keeps its original temporary
+directory behavior and leaves no report file.
+
+The same complete case set also passed AddressSanitizer and UndefinedBehaviorSanitizer.
+The traced cloud executor required `ASAN_OPTIONS=detect_leaks=0` because
+LeakSanitizer cannot run under its ptrace supervisor; leak detection is not
+included in that result. Sanitizer timings are diagnostic overhead, not a
+production performance comparison.
+
+The harness also alternates nine batches of 100,000 calls in the same executable.
+A fresh run during concurrent validation recorded **104.072 ns original AOT /
+111.616 ns native** median per call; its receipt preserves all nine samples.
+Samples varied substantially (AOT 87.8–181.1 ns, native 89.1–387.3 ns), so this
+run does not establish a speedup or a stable performance difference. The
+component measurement includes harness overhead and is not a menu-frame, game
+FPS or GPU measurement. The benefit verified here is the source-bound native
+calculation and its compatibility contract. Frame pacing, visual output and
+live-game behavior still require separate acceptance.
 
 ## Current consumer
 
@@ -88,13 +178,19 @@ and delegated observer ordering. When `game-data/boot.elf` is present, a separat
 case verifies the actual retail System route rather than silently treating the
 synthetic fixture as game evidence.
 
-The checked retail ELF was also passed through the repository's freshly built
+The earlier checked retail ELF was also passed through the repository's freshly built
 EE translator, the existing text stage and this UI stage. The raw generated tree
-contained 179 files. UI instrumentation changed only `unit_000C.cpp`; removing
+contained 179 files. That earlier UI instrumentation changed only `unit_000C.cpp`; removing
 exactly its includes and observer insertions restored every input byte. The two
 metric observers and the copy observer were preserved once each. This verifies
 real generated-source compatibility, while leaving linked-game and GPU
-acceptance open.
+acceptance open. The native System preparation stage additionally changes
+`unit_0073.cpp`; its exact inverse is now checked as well. Fresh
+production-seeded translation also passed all eleven existing instrumentation
+stages in their production order. The native C++ consumer and actual AOT
+function compile in the differential harness. Compiling the complete generated
+unit additionally requires Clang for the existing VU helpers; GCC cannot
+compile that unit, and the runtime Clang gate remains intact.
 
 ## Next implementation gate
 
