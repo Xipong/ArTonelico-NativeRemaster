@@ -3,6 +3,7 @@
 #include "at1_texture_labels.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_names.hpp"
+#include "at1_caption_geometry.hpp"
 #include "at1_rodin_pc_font.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
@@ -561,17 +562,32 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     const auto packet_x=c.r[22].sd[0]+(std::int64_t(read<std::int16_t>(widget+4))-
         (seam==0x116690 ? original_width/2 : 0))*16;
     const auto packet_y=c.r[30].sd[0]+std::int64_t(read<std::int16_t>(widget+6))*16;
+    static const bool geometry_trace=os::env("PS2_AT1_TEXT_GEOMETRY_TRACE")=="1";
+    static at1::caption_geometry::Trace trace;
+    const auto geometry=[&](at1::caption_geometry::Result result) {
+        if(!geometry_trace)return;
+        using GeometrySource=at1::caption_geometry::Source;
+        const auto source=command?GeometrySource::battle_command:name?GeometrySource::battle_name:GeometrySource::menu;
+        trace.write(stderr,{source,result,widget,sprite,index,
+            row->preset?int(row->prepared.width):row->width,row->preset?int(row->prepared.height):row->height,
+            packet_x,packet_y,packet_x+original_width*16,packet_y+original_height*16,
+            std::int64_t(tail.xyz0&0xffff),std::int64_t((tail.xyz0>>16)&0xffff),
+            std::int64_t(tail.xyz1&0xffff),std::int64_t((tail.xyz1>>16)&0xffff),fx,fy});
+    };
     if(original_width<=0 || original_height<=0 || packet_x<0 || packet_y<0 ||
        (tail.xyz0&0xffff)!=std::uint64_t(packet_x) || ((tail.xyz0>>16)&0xffff)!=std::uint64_t(packet_y) ||
        (tail.xyz1&0xffff)!=std::uint64_t(packet_x+original_width*16) ||
-       ((tail.xyz1>>16)&0xffff)!=std::uint64_t(packet_y+original_height*16))return 0;
+       ((tail.xyz1>>16)&0xffff)!=std::uint64_t(packet_y+original_height*16)) {
+        geometry(at1::caption_geometry::Result::packet_mismatch);return 0;
+    }
     const auto rgba = read<std::uint32_t>(0xa7a778);
     if ((rgba >> 24) > 128) return 0;
     ui::Canvas canvas; canvas.x = int(fx / 16 - 1728); canvas.y = int(fy / 16 - 1824);
     if (row->preset) {
-        if (row->prepared.rgba.empty()) { ++stats.layout_refused; return 0; }
+        if (row->prepared.rgba.empty()) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return 0; }
         const auto x=canvas.x,y=canvas.y; canvas=row->prepared; canvas.x=x; canvas.y=y;
-    } else if (!layout(*row, caption_font.raster, caption_font.em, canvas)) { ++stats.layout_refused; return 0; }
+    } else if (!layout(*row, caption_font.raster, caption_font.em, canvas)) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return 0; }
+    geometry(at1::caption_geometry::Result::prepared);
     for (auto &pixel : canvas.rgba) {
         const auto a = (pixel >> 24) * (rgba >> 24) / 128;
         std::uint32_t tinted = a << 24;
