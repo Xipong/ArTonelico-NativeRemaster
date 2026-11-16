@@ -75,6 +75,8 @@ else()
         runtime/src/at1_native_strings.cpp
         runtime/src/at1_native_memory.cpp
         runtime/src/at1_native_music.cpp
+        runtime/src/iop/native_lossless_music.cpp
+        runtime/src/iop/native_lossless_game.cpp
         runtime/src/at1_pointer.cpp
         runtime/src/at1_pointer_runtime.cpp
         runtime/src/at1_crafting_pointer.cpp
@@ -565,7 +567,7 @@ if(AT1_NATIVE_CRI_CONTROL)
     endif()
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/bozo_native_irx" "${CMAKE_CURRENT_BINARY_DIR}/native-irx-host")
     target_sources(ps2runtime PRIVATE runtime/src/iop/native_cri_session.cpp
-        runtime/src/iop/native_cri_lossless.cpp runtime/src/iop/native_lossless_music.cpp
+        runtime/src/iop/native_cri_lossless.cpp
         runtime/src/iop/native_lossless_stream.cpp)
     target_link_libraries(ps2runtime PRIVATE at1_native_irx_host)
 endif()

@@ -31,6 +31,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
+#include "at1_native_music.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "ps2/native_pointer.hpp"
 
@@ -648,6 +649,7 @@ bool save_state(const std::string &path) {
 }
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
+    at1_native_music::invalidate_replacement_bindings(); // even a partial failed load invalidates source position
     try {
         state::Reader r(data, size);
         machine_state(r);
@@ -827,6 +829,7 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
         throw std::runtime_error("native text warm boot refused before machine reset; start a new process");
     boot_started = true;
     at1_native_resources::session().reset();
+    at1_native_music::invalidate_replacement_bindings();
     init_watch();
     hw::reset();
     kernel::reset();
@@ -1498,4 +1501,3 @@ void test_here(const char *where) {
 
 
 }
-

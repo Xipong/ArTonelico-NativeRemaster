@@ -111,9 +111,11 @@ SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
-SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-native-block-v5'}
+SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-native-block-v6'}
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
-ADX_SOURCES = ('runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp')
+ADX_SOURCES = ('runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
+               'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
+               'runtime/src/iop/native_lossless_game.hpp', 'runtime/src/iop/native_lossless_game.cpp')
 GAME_DATA_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
     for name in ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')}
@@ -1345,4 +1347,5 @@ def main() -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
 

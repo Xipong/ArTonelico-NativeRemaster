@@ -126,3 +126,8 @@ exact output without interior silence gaps, an intro followed by a 191-frame
 loop, explicit stop, catalog invalidation and reset. Loop coordinates describe
 the replacement source; they are not claimed to match any retail ADX or album
 edit. Live listening/loop alignment and production device takeover remain open.
+
+The opt-in [game decoder replacement provider](native-lossless-game.md) is now a
+separate, narrow production consumer for witnessed nonloop tracks. It preserves
+the original transport; it does **not** connect this experimental CRI session as
+a replacement global server or claim whole-game native transport completion.

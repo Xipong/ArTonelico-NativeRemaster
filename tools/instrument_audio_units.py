@@ -16,6 +16,8 @@ import struct
 from instrument_text_units import inventory
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
+REPLACEMENT_HOOKS = {3806164: ('unit_00A8.cpp', 3806192, '0ea69d8eecefb19545453d18a11cb985d190a47d585e9b59f4f8db2df3dd7182', '8f2081a72a23f52e267e5aff0d2ed1b367fe0fd8a04b72f993b6c297dc55eef5', 604110849), 3806728: ('unit_00A8.cpp', 3806736, '7b5a7a72e05dcbc25124360d9bc0222b5ed77d2ca7fc06526885abea0fe79874', 'a4b898ff82ec1e33b5dc5c21a8a8c31bcdce2f5562186927f880b49db039c071', 202269460), 3774088: ('unit_00A6.cpp', 3774096, '1c099b83f78c02b095138095f0eab361bfa409212cc6963714c0ec86aa9f3b57', 'd77aa54f7a59f24b3dfb4f594c1d39ad747546d7c6aab661e425315519f1826c', 202269950)}
+
 ADX_PAIR_ELF_SHA256 = '09913dd07d2c09eba9d3925d1f73eae988c571874c920ae6fe6570e05d703e0f'
 
 STEREO_PAIR_AOT_SHA256 = 'ca2d1ed962823d10c1adb22529afc38d8b240c8155de10a3a39c57cbd0b5f043'
@@ -83,6 +85,9 @@ def snapshot(folder, elf):
         raise ValueError('mono ADX block instruction drift')
     if sha(data[0x3c0418-0xff000:0x3c0674-0xff000]) != STEREO_BLOCK_ELF_SHA256:
         raise ValueError('stereo ADX block instruction drift')
+    for pc, (_, end, _, digest, _) in REPLACEMENT_HOOKS.items():
+        if sha(data[pc-0xff000:end-0xff000]) != digest:
+            raise ValueError('replacement hook ELF drift')
     # Source .data table: ordinal 0 really is STREAM, 1 is SSE; not display titles.
     if struct.unpack_from('<I', data, 0x591070-0xFF000)[0] != 0x98DD58:
         raise ValueError('source AFS table drift')
@@ -119,6 +124,14 @@ def instrument(folder, output, elf, binding):
     stereo_body = stereo_original.split(stereo_start,1)[1].split(stereo_end,1)[0]
     if sha(stereo_body.encode()) != STEREO_BLOCK_AOT_SHA256:
         raise ValueError('stereo ADX block generated source drift')
+    for pc, (unit, end, digest, _, _) in REPLACEMENT_HOOKS.items():
+        text=files[unit].decode('utf-8')
+        start_label,end_label=f'L_{pc:08X}:\n',f'L_{end:08X}:\n'
+        if text.count(start_label)!=1 or text.count(end_label)!=1:
+            raise ValueError('replacement label missing/duplicated')
+        body=start_label+text.split(start_label,1)[1].split(end_label,1)[0]
+        if sha(body.encode())!=digest:
+            raise ValueError('replacement AOT label drift')
     hooks = {}
     for pc, (word, name) in HOOKS.items():
         label = f'L_{pc:08X}:\n'
@@ -139,6 +152,21 @@ def instrument(folder, output, elf, binding):
             text = '#include "at1_native_music.hpp"\n'+text
         files[n] = text.encode()
         hooks[f'{pc:08X}'] = {'file': n, 'name': name, 'source_instruction': f'{word:08X}'}
+    # Replacement is independent of passive trace and disabled unless configured.
+    for pc in (0x3AA378,0x3AA4A8,0x3AA3AC,0x3A7968):
+        for name,raw in list(files.items()):
+            label=f'L_{pc:08X}:\n'.encode()
+            if label in raw:
+                files[name]=raw.replace(label,label+f'    ps2::at1_native_music::replacement_observe(c, 0x{pc:08X}u);\n'.encode(),1)
+    for pc,(name,end,aot_digest,elf_digest,word) in REPLACEMENT_HOOKS.items():
+        text=files[name].decode('utf-8')
+        label=f'L_{pc:08X}:\n'
+        text=text.replace(label,label+f'    ps2::at1_native_music::replacement_observe(c, 0x{pc:08X}u);\n',1)
+        if '#include "at1_native_music.hpp"' not in text:
+            text='#include "at1_native_music.hpp"\n'+text
+        files[name]=text.encode()
+        hooks[f'{pc:08X}']={'file':name,'name':'opt_in_replacement_witness','source_instruction':f'{word:08X}',
+            'source_sha256':elf_digest,'generated_sha256':aot_digest}
     name = 'unit_00AF.cpp'
     text = files[name].decode('utf-8')
     start, end = 'L_003BFEB8:\n', 'L_003BFF68:\n'
@@ -200,7 +228,7 @@ def instrument(folder, output, elf, binding):
                         'source_sha256':STEREO_BLOCK_ELF_SHA256,
                         'generated_sha256':STEREO_BLOCK_AOT_SHA256}
     project = Path(__file__).resolve().parents[1]
-    result = {'format': 'at1-audio-native-block-v5', 'input': binding, 'hooks': hooks,
+    result = {'format': 'at1-audio-native-block-v6', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_native_music.hpp', 'native/at1_native_music.cpp')},

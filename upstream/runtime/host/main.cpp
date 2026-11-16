@@ -13,6 +13,7 @@
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_music.hpp"
+#include "iop/native_lossless_game.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_battle_pointer.hpp"
 
@@ -871,6 +872,28 @@ int main(int argc, char **argv) {
             : program_file.parent_path() / "game-data" / "fonts.at1res";
         if (!ps2::at1_native_resources::session().configure(resource_path, verified_loaded_elf_sha256, text_error))
             std::fprintf(stderr, "[at1-resource] original fallback: %s\n", text_error.c_str());
+        // Explicit replacement pack, not a second audio player. Original decoder,
+        // queue/gain/pause/clock remain authoritative; unsupported tracks fall back.
+        struct LosslessExit {
+            ~LosslessExit() {
+                const auto stats=ps2::at1_native_music::replacement_stats();
+                if(stats.enabled)std::fprintf(stderr, "[at1-music] replacement accepted headers=%llu blocks=%llu frames=%llu rejected=%llu\n",
+                    static_cast<unsigned long long>(stats.headers),static_cast<unsigned long long>(stats.blocks),
+                    static_cast<unsigned long long>(stats.frames),static_cast<unsigned long long>(stats.rejected));
+                ps2::iop::native_music::disable_game_lossless();
+            }
+        } lossless_exit;
+        if (const auto manifest = ps2::os::env("AT1_LOSSLESS_MUSIC"); !manifest.empty()) {
+            try {
+                const bool enabled = ps2::iop::native_music::configure_game_lossless(
+                    verified_loaded_elf_sha256, ps2::os::path(manifest));
+                std::fprintf(stderr, "[at1-music] lossless pack %s; nonloop stereo48k exact-length tracks only\n",
+                    enabled ? "configured (per-track admission required)" : "rejected, original fallback");
+            } catch (const std::exception &e) {
+                ps2::iop::native_music::disable_game_lossless();
+                std::fprintf(stderr, "[at1-music] lossless pack error, original fallback: %s\n", e.what());
+            }
+        }
         // Diagnostic opt-in, fixed owned userdata destination, never PCM routing.
         // Configure/export execute on this EE owner, outside run(), including
         // --load/replay and exception exits. No producer-time I/O.
@@ -1025,4 +1048,3 @@ int main(int argc, char **argv) {
     }
     return emulate();
 }
-

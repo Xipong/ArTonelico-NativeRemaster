@@ -229,6 +229,124 @@ void observe(const Cpu &c, std::uint32_t pc) {
     }
 }
 
+namespace {
+ReplacementProvider replacement_provider{};
+void *replacement_context{};
+ReplacementStats replacement_counters{};
+enum class BindStage { Empty, Pending, Started, Reset, Bound };
+struct ReplacementBinding {
+    BindStage stage{};
+    std::uint32_t h{},t{},d{},j{},archive{},member{},baseline{},total{},next{};
+};
+std::array<ReplacementBinding,4> replacement_bindings{};
+constexpr std::uint32_t replacement_max_frames=8192;
+std::array<std::int16_t,replacement_max_frames> replacement_left{},replacement_right{};
+bool readable(std::uint32_t p,std::uint32_t n) { return p && p<=kRamSize && n<=kRamSize-p; }
+bool get32(std::uint32_t p,std::uint32_t &v) { return word(p,v); }
+std::uint32_t get(std::uint32_t p) { std::uint32_t v{};get32(p,v);return v; }
+std::uint16_t get16(std::uint32_t p) { std::uint16_t v{};std::memcpy(&v,PS2_RAM+p,2);return v; }
+bool overlaps(std::uint32_t a,std::uint32_t an,std::uint32_t b,std::uint32_t bn) {
+    return std::uint64_t(a)<std::uint64_t(b)+bn && std::uint64_t(b)<std::uint64_t(a)+an;
+}
+bool ownership(ReplacementBinding &b,bool capture) {
+    if(!readable(b.h,200) || (b.h&3))return false;
+    auto t=get(b.h+4);if(!readable(t,168)||(t&3))return false;
+    auto d=get(t+4);if(!readable(d,260)||(d&3))return false;
+    auto j=get(d+8);if(!readable(j,60)||(j&3))return false;
+    if(capture){b.t=t;b.d=d;b.j=j;}
+    return b.t==t && b.d==d && b.j==j;
+}
+void reject(ReplacementBinding &b) { b={};++replacement_counters.rejected; }
+bool invoke_provider(const ReplacementRequest &r) {
+    try{return replacement_provider(replacement_context,r);}catch(...){return false;}
+}
+bool normal_stereo(std::uint32_t d) {
+    return PS2_RAM[d+12]==3 && PS2_RAM[d+13]==4 && PS2_RAM[d+14]==2 && PS2_RAM[d+15]==18 &&
+        get(d+16)==32 && get(d+20)==48000 && get(d+80)==2 && get(d+84)==18 && get(d+88)==32 &&
+        get16(d+36)==0 && get16(d+152)==0 && get(d+180)==0 && get(d+192)==0 && get(d+232)==0 &&
+        get(d+128)==0x398558 && get(d+132)==d && get(d+120)==0x3a1728;
+}
+}
+bool configure_replacement(std::string_view sha,ReplacementProvider provider,void *context) {
+    replacement_bindings={};replacement_counters={};
+    replacement_provider=sha==retail_sha256?provider:nullptr;
+    replacement_context=replacement_provider?context:nullptr;
+    replacement_counters.enabled=replacement_provider!=nullptr;return replacement_counters.enabled;
+}
+void invalidate_replacement_bindings(){replacement_bindings={};}
+ReplacementStats replacement_stats(){return replacement_counters;}
+void replacement_observe(const Cpu &c,std::uint32_t pc) {
+    if(!replacement_provider)return;
+    if(pc==0x3aa378) {
+        const auto h=c.r[4].w[0];
+        ReplacementBinding *slot=nullptr;
+        for(auto &b:replacement_bindings)if(b.stage!=BindStage::Empty&&b.h==h){slot=&b;break;}
+        if(!slot)for(auto &b:replacement_bindings)if(b.stage==BindStage::Empty){slot=&b;break;}
+        if(!slot){++replacement_counters.rejected;return;}
+        *slot={};slot->h=h;slot->archive=c.r[5].w[0];slot->member=c.r[6].w[0];
+        if(slot->archive!=0 || slot->member>0x7fffffffu || !ownership(*slot,true)){reject(*slot);return;}
+        for(auto &other:replacement_bindings)if(&other!=slot && other.stage!=BindStage::Empty &&
+            (other.t==slot->t || other.d==slot->d || other.j==slot->j)) {reject(other);reject(*slot);return;}
+        slot->stage=BindStage::Pending;return;
+    }
+    for(auto &b:replacement_bindings) {
+        if(b.stage==BindStage::Empty)continue;
+        if(pc==0x3a7968 && c.r[4].w[0]==b.h) {
+            if(b.stage!=BindStage::Pending || c.r[31].w[0]!=0x3aa408)reject(b);
+            continue;
+        }
+        if(pc==0x3aa4a8 && c.r[16].w[0]==b.h) {
+            if(b.stage!=BindStage::Pending || c.r[17].w[0]!=b.archive || c.r[18].w[0]!=b.member ||
+               !ownership(b,false) || PS2_RAM[b.h+1]!=1){reject(b);continue;}
+            b.stage=BindStage::Started;continue;
+        }
+        if(pc==0x3aa3ac && c.r[16].w[0]==b.h && b.stage==BindStage::Pending){reject(b);continue;}
+        if(pc==0x3a13d4 && c.r[16].w[0]==b.t) {
+            if(b.stage!=BindStage::Started || !ownership(b,false) || get(b.t+44)||get(b.t+48)||get(b.t+52)||get(b.t+64)||get(b.t+68)){
+                reject(b);continue;
+            }
+            b.stage=BindStage::Reset;continue;
+        }
+        if(pc==0x3a1608 && c.r[19].w[0]==b.t) {
+            const auto d=c.r[18].w[0],sp=c.r[29].w[0],n=c.r[17].w[0];
+            if(b.stage!=BindStage::Reset || !ownership(b,false)||d!=b.d||!normal_stereo(d)||
+               !readable(sp,8)||get(b.t+8)!=c.r[16].w[0]||n<24||n>4096||get(b.t+48)||get(b.t+52)||get(b.t+64)||get(d+124)!=b.t){reject(b);continue;}
+            auto p=get(sp),available=get(sp+4),total=get(d+24);
+            if(available<n||!readable(p,n)||PS2_RAM[p]!=0x80||PS2_RAM[p+1]!=0||
+               ((std::uint32_t(PS2_RAM[p+2])<<8)|PS2_RAM[p+3])+4!=n || !total || total%32 || total>0x7fffffffu){reject(b);continue;}
+            auto version=PS2_RAM[p+18];auto loopOffset=version==3?22u:34u;
+            if((version!=3&&version!=4)||n<loopOffset+2||PS2_RAM[p+loopOffset]||PS2_RAM[p+loopOffset+1]){reject(b);continue;}
+            // Source header and parser must agree before catalog admission.
+            auto be=[&](unsigned off){return std::uint32_t(PS2_RAM[p+off])<<24|std::uint32_t(PS2_RAM[p+off+1])<<16|std::uint32_t(PS2_RAM[p+off+2])<<8|PS2_RAM[p+off+3];};
+            if(PS2_RAM[p+4]!=3||PS2_RAM[p+5]!=18||PS2_RAM[p+6]!=4||PS2_RAM[p+7]!=2||be(8)!=48000||be(12)!=total){reject(b);continue;}
+            ReplacementRequest r{ReplacementPhase::Header,b.archive,b.member,48000,total,0,{PS2_RAM+p,n},{},{}};
+            if(!invoke_provider(r)){reject(b);continue;}
+            b.baseline=get(d+136);b.total=total;b.next=0;b.stage=BindStage::Bound;++replacement_counters.headers;continue;
+        }
+        if(pc!=0x399688 || c.r[16].w[0]!=b.d)continue;
+        if(b.stage!=BindStage::Bound||!ownership(b,false)||!normal_stereo(b.d)||get(b.d+124)!=b.t){reject(b);continue;}
+        const auto d=b.d,j=b.j,k=get(j+16),counter=get(d+136),remaining=get(d+112);
+        const std::uint64_t frames=std::uint64_t(k/2)*32;
+        if(get(j+12)!=3||get(j+20)!=2||!k||(k&1)||k>get(j+28)||frames>replacement_max_frames||
+           counter<b.baseline||counter-b.baseline!=b.next||get(b.t+64)!=b.next||get(d+24)!=b.total||
+           remaining!=b.total-b.next||remaining%32||frames>remaining||std::uint64_t(counter)+frames>0xffffffffu){reject(b);continue;}
+        const auto l=get(j+32),r=get(j+36),bytes=static_cast<std::uint32_t>(frames*2),input=get(j+24);
+        if(!readable(input,k*18)||!readable(c.r[29].w[0],48)||(l&1)||(r&1)||!readable(l,bytes)||!readable(r,bytes)||overlaps(l,bytes,r,bytes)||
+           get(j+24)!=get(d+72)||std::uint64_t(get(d+104))+frames>get(d+96)||
+           std::uint64_t(get(d+92))+std::uint64_t(get(d+104))*2!=l||std::uint64_t(l)+std::uint64_t(get(d+100))*2!=r){reject(b);continue;}
+        bool alias=false;
+        for(auto [p,n]:std::array<std::pair<std::uint32_t,std::uint32_t>,6>{{{b.h,200},{b.t,168},{d,260},{j,60},{input,k*18},{c.r[29].w[0],48}}})
+            alias|=overlaps(l,bytes,p,n)||overlaps(r,bytes,p,n);
+        if(alias){reject(b);continue;}
+        std::memcpy(replacement_left.data(),PS2_RAM+l,bytes);std::memcpy(replacement_right.data(),PS2_RAM+r,bytes);
+        ReplacementRequest req{ReplacementPhase::Pcm,b.archive,b.member,48000,b.total,b.next,{},
+            {replacement_left.data(),static_cast<std::size_t>(frames)},{replacement_right.data(),static_cast<std::size_t>(frames)}};
+        if(!invoke_provider(req)){reject(b);continue;}
+        std::memcpy(PS2_RAM+l,replacement_left.data(),bytes);std::memcpy(PS2_RAM+r,replacement_right.data(),bytes);
+        b.next+=static_cast<std::uint32_t>(frames);++replacement_counters.blocks;replacement_counters.frames+=frames;
+    }
+}
+
 // Retail ADX decoder's two-sample recurrence. Keep the original tail store,
 // backedge/preemption, block framing, queue ownership and ADXT state machine.
 // A false return is transactional: original generated instructions run unchanged.

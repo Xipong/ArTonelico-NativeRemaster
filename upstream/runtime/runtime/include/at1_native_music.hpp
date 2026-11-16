@@ -49,6 +49,27 @@ void write_trace_json(std::ostream &);
 // Always passive: never edits CPU, guest RAM, budget, PC, status or audio.
 // Direct label hooks are required: dispatcher-only interception misses AOT calls.
 void observe(const Cpu &, std::uint32_t pc);
+// Opt-in, stopped-EE configuration. Header admission must validate the original
+// archive/member key and exact original rate/frame count against the catalog.
+// A stored original-header hash is optional extra content-drift protection.
+// PCM is staged, never guest memory.
+enum class ReplacementPhase { Header, Pcm };
+struct ReplacementRequest {
+    ReplacementPhase phase{};
+    std::uint32_t archive{}, member{}, sample_rate{}, total_frames{};
+    std::uint64_t frame_offset{};
+    std::span<const std::uint8_t> original_header;
+    std::span<std::int16_t> left, right;
+};
+// Synchronous single-EE-thread provider; must not reenter/configure/invalidate.
+using ReplacementProvider = bool (*)(void *, const ReplacementRequest &);
+struct ReplacementStats { std::uint64_t headers{}, blocks{}, frames{}, rejected{}; bool enabled{}; };
+bool configure_replacement(std::string_view verified_boot_elf_sha256, ReplacementProvider, void *context=nullptr);
+// Required on reset/load, owner teardown, or timeline discontinuity. Keeps provider.
+void invalidate_replacement_bindings();
+ReplacementStats replacement_stats();
+// Separate from passive trace; no CPU/status/clock edits, only validated PCM commits.
+void replacement_observe(const Cpu &, std::uint32_t pc);
 // Exact retail decoder pair; false means untouched generated fallback.
 bool decode_adx_pair(Cpu &);
 // Independent left/right sample pair; does not change transport ownership.
