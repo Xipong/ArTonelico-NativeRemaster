@@ -35,6 +35,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -184,6 +185,7 @@ WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
 bool g_native_ui_dense = false; // old explicit shader overrides may own only scale1 ABI
+bool g_native_ui_stream = false; // optional compact logical-pixel transport ABI
 // The draw program with mipmap levels (HAS_MIP = true in gs.wgsl) takes as long to translate as all the others together on FXC, so it is built
 // in the background after the plain programs; a batch that needs it waits for it (pipeline_of), every other batch never does.
 WGPUComputePipeline g_raster_mip = nullptr;
@@ -3940,6 +3942,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     // No declared native UI entry means source-bound original list fallthrough.
     const bool has_native_ui = shader_text.empty() || shader_text.find("fn native_ui(") != std::string::npos;
     g_native_ui_dense = shader_text.empty() || shader_text.find("fn native_ui_source(") != std::string::npos;
+    g_native_ui_stream = shader_text.empty() || shader_text.find("fn native_ui_stream_pixel(") != std::string::npos;
     const bool hd_enabled = g_hd.enabled();
     if (hd_enabled && (!has_hd || hw::enabled())) {
         std::fprintf(stderr, "[native-hd] HD requires the native compute painter and its HAS_HD shader\n"); std::exit(EXIT_FAILURE);
@@ -4043,11 +4046,25 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas) {
     if (g_mode != Mode::primary || !g_device || g_live || !g_pipelines[kNativeUi] ||
         (canvas.raster_scale != 1 && !g_native_ui_dense) ||
         !native_ui_bridge::admit(state, canvas, target)) return false;
+    at1::native_ui::PixelStream stream;
+    bool compact = false;
+    if (g_native_ui_stream) {
+        // Build owned native records before touching render state. Missing
+        // memory refuses the native draw while the original guest path is live.
+        try { compact = at1::native_ui::make_pixel_stream(canvas, stream); }
+        catch (const std::bad_alloc &) { return false; }
+    }
+    // Source-over with zero alpha is a true no-op, including CT32 alpha and
+    // CT24's physical high byte. Never clear the previous framebuffer here.
+    if (compact && !stream.count) return true;
+    const auto &payload = compact ? stream.words : canvas.rgba;
+    const auto count = compact ? stream.count : canvas.width * canvas.height;
     flush_all(); // retire preceding uploads/batch BEFORE our independent canvas
-    const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(canvas.rgba.data()), canvas.rgba.size() * 4);
+    const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size() * 4);
     const auto param = push_params({target.bp, target.bw, std::uint32_t(canvas.x), std::uint32_t(canvas.y),
-        canvas.width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm, canvas.raster_scale});
-    dispatch_linear(kNativeUi, canvas.width * canvas.height * g_scale * g_scale, param);
+        canvas.width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
+        canvas.raster_scale, std::uint32_t(compact), count});
+    dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
     const auto written = pages(target.bp, target.bw, target.psm, canvas.x, canvas.y,
         canvas.x + int(canvas.width) - 1, canvas.y + int(canvas.height) - 1);
     hd_written(written, target.psm);

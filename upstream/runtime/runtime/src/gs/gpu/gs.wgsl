@@ -1717,16 +1717,29 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 }
 
 // Dense row-major source; geometry and scissor remain in logical GS pixels.
-fn native_ui_source(pixel: u32, k: u32) -> u32 {
+// The compact transport owns complete source blocks for nontransparent logical
+// pixels. It preserves the same dense sampling/coverage rule at every GS scale.
+fn native_ui_stream_pixel(record: u32) -> u32 {
+    if (prm(13u) == 0u) { return record; }
+    let density = prm(12u);
+    return data[prm(6u) + record * (1u + density * density)];
+}
+fn native_ui_texel(pixel: u32, p: vec2<u32>) -> u32 {
+    let density = prm(12u);
+    if (prm(13u) != 0u) {
+        return data[prm(6u) + pixel * (1u + density * density) + 1u + p.y * density + p.x];
+    }
     let width = prm(4u);
-    let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
     let origin = vec2<u32>(pixel % width, pixel / width) * density;
+    return data[prm(6u) + (origin.y + p.y) * width * density + origin.x + p.x];
+}
+fn native_ui_source(pixel: u32, k: u32) -> u32 {
+    let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
     let sub = vec2<u32>(k % SCALE, k / SCALE);
-    let stride = width * density;
     if (SCALE >= density) {
         // Exact at equal density; center sample for enlargement, no blur kernel.
-        let p = origin + (2u * sub + vec2<u32>(1u)) * density / (2u * SCALE);
-        return data[prm(6u) + p.y * stride + p.x];
+        let p = (2u * sub + vec2<u32>(1u)) * density / (2u * SCALE);
+        return native_ui_texel(pixel, p);
     }
     // Exact box coverage in integer units of 1/SCALE source texel. This also
     // covers non-divisible 4 -> 3 reduction. At most 4x4 texels per sample.
@@ -1739,7 +1752,7 @@ fn native_ui_source(pixel: u32, k: u32) -> u32 {
         let wy = min(hi.y, (sy + 1u) * SCALE) - max(lo.y, sy * SCALE);
         for (var sx = lo.x / SCALE; sx < (hi.x + SCALE - 1u) / SCALE; sx += 1u) {
             let wx = min(hi.x, (sx + 1u) * SCALE) - max(lo.x, sx * SCALE);
-            let src = data[prm(6u) + (origin.y + sy) * stride + origin.x + sx];
+            let src = native_ui_texel(pixel, vec2<u32>(sx, sy));
             let a = (src >> 24u) * wx * wy;
             alpha += a;
             rgb += vec3<u32>(src & 255u, (src >> 8u) & 255u, (src >> 16u) & 255u) * a;
@@ -1758,11 +1771,13 @@ fn native_ui_source(pixel: u32, k: u32) -> u32 {
 fn native_ui(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
     let width = prm(4u);
-    if (i >= width * prm(5u) * SCALE * SCALE) { return; }
+    let count = select(width * prm(5u), prm(14u), prm(13u) != 0u);
+    if (i >= count * SCALE * SCALE) { return; }
     let pixel = i / (SCALE * SCALE);
     let k = i % (SCALE * SCALE);
-    let x = prm(2u) + pixel % width;
-    let y = prm(3u) + pixel / width;
+    let logical = native_ui_stream_pixel(pixel);
+    let x = prm(2u) + logical % width;
+    let y = prm(3u) + logical / width;
     if (x < prm(7u) || x > prm(8u) || y < prm(9u) || y > prm(10u)) { return; }
     let src = native_ui_source(pixel, k);
     let a = i32(src >> 24u);
