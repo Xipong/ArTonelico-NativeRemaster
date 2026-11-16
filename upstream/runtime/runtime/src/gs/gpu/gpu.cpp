@@ -4197,6 +4197,34 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     return true;
 }
 
+namespace rt_trace {
+// Opt-in evidence only. Bounded window/work/logging; never changes GS state.
+struct Window {
+    std::uint64_t first{}, last{};
+    unsigned scans{}, reports{};
+    bool enabled{};
+    explicit Window(const char *text) {
+        if (!text || !*text) return;
+        auto number = [&](std::uint64_t &out) {
+            if (*text < '0' || *text > '9') return false;
+            while (*text >= '0' && *text <= '9') {
+                const unsigned digit = unsigned(*text++ - '0');
+                if (out > (UINT64_MAX - digit)/10) return false;
+                out = out*10 + digit;
+            }
+            return true;
+        };
+        enabled = number(first) && *text++ == ',' && number(last) && !*text &&
+            first > 0 && last >= first && last-first < 600;
+    }
+    bool scan(std::uint64_t frame) {
+        if (!enabled || frame < first || frame > last || scans >= 4096 || reports >= 32) return false;
+        ++scans; return true;
+    }
+};
+}
+// end rt_trace
+
 void draw(const State &st, const Vertex *v, int count) {
     if (g_image.active && !g_image.pending.empty()) flush_image();
     std::uint64_t attr = st.prim;
@@ -4438,13 +4466,30 @@ void draw(const State &st, const Vertex *v, int count) {
     // Upscaled, a bilinear texture the GS drew itself (a copy of the picture for an effect) holds SCALE x SCALE samples per texel: the
     // shader then filters between those samples instead of between whole texels (kUpscaledSource, sample_upscaled in gs.wgsl). Only
     // the texels this shape reads count: a big texture may reach round to the frame buffer without reading it.
-    if (g_scale > 1 && (flags & 2u) && (flags & 16384u)) {
+    static rt_trace::Window rt_window(std::getenv("PS2_GPU_RT_TRACE"));
+    const bool nearest_probe = g_scale > 1 && (flags & 2u) && !(flags & 16384u) &&
+        rt_window.scan(frame_count());
+    if (g_scale > 1 && (flags & 2u) && ((flags & 16384u) || nearest_probe)) {
         int rect[4];
         if (texel_rect(setup, v, count, prim, fst, rect)) {
             const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
-            if (rendered(pages(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3])) ||
-                (!b.prims.empty() && used.overlaps(b.fb_range.lo, b.fb_range.hi)))
-                rec[1] |= kUpscaledSource;
+            const bool drawn = rendered(pages(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]));
+            const bool pending = !b.prims.empty() && used.overlaps(b.fb_range.lo, b.fb_range.hi);
+            if (drawn || pending) {
+                if (flags & 16384u) rec[1] |= kUpscaledSource;
+                if (nearest_probe) {
+                    ++rt_window.reports;
+                    std::fprintf(stderr, "[rt-nearest-candidate] frame=%llu scale=%u primitive=%u fst=%u flags=%08x source=%u/%u/%u target=%u/%u/%u texrect=%d,%d,%d,%d box=%d,%d,%d,%d drawn=%d pending=%d mip=%08x scan=%u report=%u",
+                        static_cast<unsigned long long>(frame_count()), g_scale, prim, unsigned(fst), flags,
+                        setup[12], setup[13], setup[14], setup[1], setup[2], setup[3],
+                        rect[0], rect[1], rect[2], rect[3], minx, miny, maxx, maxy,
+                        int(drawn), int(pending), cache.mip[0], rt_window.scans, rt_window.reports);
+                    for (int i=0; i<std::min(count,3); ++i)
+                        std::fprintf(stderr, " v%d=%u,%u,%u uv=%u,%u stq=%a,%a,%a", i,
+                            v[i].x,v[i].y,v[i].z,v[i].u,v[i].v,double(v[i].s),double(v[i].t),double(v[i].q));
+                    std::fprintf(stderr, "\n");
+                }
+            }
         }
     }
     rec[0] = setup_index;
