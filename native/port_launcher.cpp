@@ -418,6 +418,12 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         // Original System owns the public PC settings entry. Disable only the
         // legacy startup overlay/banner; the runtime's F1 debug menu stays available.
         {L"PS2_PLAYER_MENU", L"0"}};
+    // Audio output policy: fixed PCM16/stereo48k pipeline, no codec/engine swap.
+    // Direct preserves accepted host sample pairs and disables only host notices.
+    const W audio_mode=settings.count(L"audio_mode")?settings[L"audio_mode"]:L"adaptive";
+    require(audio_mode==L"adaptive"||audio_mode==L"direct", "audio_mode must be adaptive or direct");
+    p.environment[L"PS2_AUDIO_STRETCH"]=audio_mode==L"direct"?L"0":L"1";
+    p.environment[L"PS2_NO_BEEP"]=audio_mode==L"direct"?L"1":L"0";
     // Explicit pack overrides inherited environment. Empty INI value disables it.
     // The runtime owns manifest/WAV validation; this plan only protects paths.
     if (settings.count(L"music_pack")) {
@@ -680,6 +686,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--non-interactive: direct nonmodal launch (any CLI invocation is direct unless --frontend).\n"
     "--game-data DIR : boot.elf + disc.at1pak (default autodetect EXE/game-data); or --iso PATH\n"
     "--textures PATH --user-data PATH --config PATH\n"
+    "--audio-mode adaptive|direct : default adaptive; direct disables host time-stretch and notice tones, not game effects\n"
     "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
     "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
     "--profile desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
@@ -709,7 +716,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     W root = executable_dir(), config;
     std::set<W> seen;
     const Settings keys{{L"--iso", L"iso"}, {L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"},
-        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--profile", L"profile"},
+        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
@@ -783,4 +790,5 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 }
 #endif
+
 

@@ -121,3 +121,8 @@ Exit codes: `0` valid catalog with at least one candidate, `2` invalid catalog,
 `3` valid catalog but no currently supported candidate. `game_binding_verified`,
 `pcm_fully_verified` and `playback_qualified` remain false. This bounded check
 probes the source; it does not decode every FLAC frame or prove audible playback.
+
+For phase-sensitive comparisons, the launcher also offers
+[`--audio-mode direct`](native-audio-output-policy.md). It disables host time
+stretching/notification tones, not original game DSP. Adaptive remains the default;
+both paths are currently PCM16 stereo/48 kHz, not a high-resolution device bypass.
