@@ -1,0 +1,57 @@
+# Mouse interaction with the native PC settings child
+
+The native PC settings page now supports clicking its **actually displayed
+text rows**. Resolution, fullscreen, presentation FPS, cursor and restart-scale
+rows use the existing forward-step command; Apply and Back retain their existing
+transaction semantics. Right click backs out of the active PC child. Accepted
+mouse commands select PC input prompts. No global pad pulse, guessed widget
+ordinal or direct settings-file mutation is introduced.
+
+## Source and presentation ownership
+
+Only `draw_native_list`'s authenticated PC child can collect a candidate. The
+existing exact widget/source checks still run. Bounds come from the successful
+native glyph quads for rows 1–7, not the whole panel or enlarged row padding.
+Header, status note, row gaps and blank panel space are not activation regions.
+The source-text witness, owner/header, host epoch, viewport revision, geometry,
+aspect and generation travel with the immutable image.
+
+Collection is not permission to click. The existing modal Coordinator seals the
+candidate with that render job's frame ID, receives the render thread's success
+ACK, then publishes it on the EE thread. The render thread never reads guest RAM.
+Failed/unacknowledged images are not interactive. The PC child takes priority
+over hidden parent menus; other game's widescreen pointer refusals are unchanged.
+
+Hit tests use the same normalized fitted viewport as existing pointer consumers.
+For native wide rendering, exact quarter-pixel edges use `x'=80+3*x/4` in the
+640×448 domain. They do not use the rounded GPU dispatch box or invent an
+854-wide input space. Existing SDL/letterbox handling remains upstream.
+
+## Action and revocation
+
+The authenticated native `update_page` accepts a row only while the shown owner
+and text remain current, clocks agree, the fully visible page has no pending
+host request, and focus/aspect/viewport still match. It writes only the owned
+selector row and calls the existing asynchronous host command path. Simultaneous
+original pad input wins. Duplicate clicks cannot queue multiple settings actions.
+
+Changed text/geometry, focus, viewport, fade, pending transaction, reset, page
+close or failed presentation revoke stale clicks. Refused clicks are not saved
+for later replay. If the native renderer/font/page admission fails, original
+keyboard/controller widgets remain available and no invisible mouse targets
+are published. This feature does not enable the seventh root entry, unrelated
+game menus, hover selection, wheel navigation or click-to-move.
+
+## Verification
+
+`python tests/test_native_pc_mouse.py` runs the real PC draw owner, modal
+Coordinator, render-thread ACK, pointer queue, page update and host request
+consumer with controlled RAM/font/submission boundaries. It covers all settings
+command rows, Apply/Back, 4:3/wide geometry, precise outside edges, duplicate and
+stale input, changed text/geometry, failed presentation/submit, focus, viewport,
+fade, pending transactions and closing the page. Optional
+`AT1_PC_MOUSE_SANITIZE=1` enables ASan/UBSan.
+
+The exact-retail System AOT fixture separately retains lifecycle/selector/font
+consumer regression coverage. These are CPU/source tests, not a claim of live
+Windows gameplay or physical mouse acceptance.

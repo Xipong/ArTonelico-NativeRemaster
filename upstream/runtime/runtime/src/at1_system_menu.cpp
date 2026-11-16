@@ -1,6 +1,9 @@
 #include "at1_system_menu.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/system.hpp"
+#include "desktop_pointer.hpp"
+#include "at1_input_prompts.hpp"
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
@@ -176,6 +179,12 @@ HostView host_view;
 HostRequest request;
 std::uint64_t epoch = 1, sequence = 0, completed = 0;
 bool queued = false, taken = false, completion_ok = false;
+PointerSnapshot pointer_draw{}, pointer_shown{};
+PageBinding pointer_binding{};
+std::uint64_t pointer_serial{}, pointer_surface{};
+bool pointer_pending_draw=false;
+void pointer_reset() { pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
+bool pointer_take(unsigned &, bool &);
 struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted; };
 HostState view() {
     std::lock_guard lock(host_mutex);
@@ -234,6 +243,7 @@ void text_widget(std::uint32_t address, std::uint32_t h, unsigned index,
     put(address + 28, std::uint32_t(0x80808080));
 }
 void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
+    pointer_reset();
     put(owner, h + root_offset);
     put(owner + b.selected_offset, std::uint16_t(6));
     put(h + 12, std::uint32_t(1));
@@ -316,7 +326,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
         c.r[31].d[0] != b.update_continuation || c.r[28].d[0] != b.global_pointer ||
         read<std::uint64_t>(c.r[29].w[0] + 16) != b.update_caller ||
         read<std::uint32_t>(h + 12) == 0) return false;
-    const auto selected = read<std::uint16_t>(owner + b.selected_offset);
+    auto selected = read<std::uint16_t>(owner + b.selected_offset);
     const auto phase = read<std::uint32_t>(h + 12);
     const auto state = view();
     if (read<std::uint64_t>(h + 16) != state.epoch) {
@@ -330,6 +340,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
         if (c.r[2].d[0] == 1 && state.view.available) {
             send(h, Command::begin, 1);
             if (read<std::uint64_t>(h + 24)) {
+                pointer_reset();
                 put(h + 12, std::uint32_t(2)); put(owner, h + child_offset);
                 put(owner + b.selected_offset, std::uint16_t(0));
             }
@@ -338,8 +349,9 @@ bool update_page(Cpu &c, const PageBinding &b) {
         return true; // root cancel result 2 still reaches original cleanup
     }
     if (phase != 2) throw std::runtime_error("System page lifetime drift");
-    const auto result = c.r[2].d[0]; c.r[2].sd[0] = 0;
+    auto result = c.r[2].d[0]; c.r[2].sd[0] = 0;
     if (const auto pending = read<std::uint64_t>(h + 24)) {
+        if(pointer_shown.owner==owner) {pointer_revoke();desktop_input::pointer_bridge().clear();}
         if (pending == state.completed) {
             const auto command = Command(read<std::uint32_t>(h + 32));
             put(h + 24, std::uint64_t(0));
@@ -351,6 +363,15 @@ bool update_page(Cpu &c, const PageBinding &b) {
         // Parent must restore preview before withdrawing availability/reset.
         root(owner, h, b); return true;
     }
+    bool mouse=false, cancel=false;unsigned row=0;
+    const bool pointer_owner=pointer_shown.owner==owner && pointer_shown.header==h;
+    if (pointer_owner && (result || read<std::uint32_t>(b.input+8))) {
+        pointer_revoke();desktop_input::pointer_bridge().clear();
+    }
+    if (pointer_owner && !result && !read<std::uint32_t>(b.input+8) && pointer_take(row,cancel)) {
+        mouse=true;result=cancel?2:1;
+        if (!cancel) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
+    }
     if (result == 2 || (result == 1 && selected == 6)) send(h, Command::cancel, 1);
     else if (result == 1 && selected == 5) send(h, Command::apply, 1);
     else if (selected < 5) {
@@ -360,6 +381,8 @@ bool update_page(Cpu &c, const PageBinding &b) {
                                      Command::cursor, Command::scale};
         if (step) send(h, commands[selected], step);
     }
+    if (mouse && read<std::uint64_t>(h+24))
+        at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
     return true;
 }
 
@@ -511,6 +534,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         static const bool trace = std::getenv("PS2_AT1_SOURCE_TRACE") != nullptr;
         const auto trace_owner = list >= child_offset + b.owner_bytes ? list - child_offset - b.owner_bytes : 0;
         const auto trace_h = trace_owner ? header(trace_owner, b) : 0;
+        if(trace_h && pointer_draw.owner==trace_owner) pointer_pending_draw=false;
         // Our extra original DMA flush is a real call and clobbers a0. On a
         // refused post-flush draw, restore the argument that 1163e4 originally
         // received. The durable RA and original saved caller authenticate it.
@@ -560,6 +584,10 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     ui::Canvas canvas{int(fx / 16 - 1728), int(fy / 16 - 1824), 432, 268,
                       {}, 2};
     std::vector<ui::Quad> quads;
+    PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;
+    pointer.epoch=view().epoch;pointer.wide=view().view.widescreen;
+    pointer.frame=ps2::frame_count()+1;
+    pointer.viewport=desktop_input::pointer_bridge().environment().viewport_revision;
     for (unsigned i = 0; i < 9; ++i) {
         auto expected = b.text_widget;
         const std::uint16_t x = 12, y = std::uint16_t(i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28);
@@ -581,7 +609,16 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         }
         if (read<std::uint8_t>(source + j * 2)) return refuse(7);
         std::u32string text;
+        const auto first=quads.size();
         if (!pc_line(i, ascii, text) || !ui::line(text, x, y, ui::rasterizer.load(), quads)) return refuse(8);
+        if (i>=1 && i<=7) {
+            if (quads.size()==first) return refuse(8);
+            auto &box=pointer.bounds[i-1];
+            const int left=canvas.x+quads[first].x,right=canvas.x+quads.back().x+quads.back().size;
+            box={pointer.wide?320+3*left:4*left,4*(canvas.y+y),
+                 pointer.wide?320+3*right:4*right,4*(canvas.y+y+14)};
+            std::copy_n(PS2_RAM+source,61,pointer.text[i-1].begin());
+        }
     }
     if (read<std::uint32_t>(list + 9 * 48) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
     canvas.glyphs = std::move(quads);
@@ -595,15 +632,76 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     // original caller before this hook; no native pending pointer survives yield.
     if (c.r[31].d[0] != b.native_list_resume) return 1;
     const auto submit = ui::submitter.load();
-    return submit && submit(canvas) ? 2 : refuse(11);
+    if (!submit || !submit(canvas)) { pointer_pending_draw=false;return refuse(11); }
+    const bool same=pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
+        pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide &&
+        pointer_draw.bounds==pointer.bounds && pointer_draw.text==pointer.text;
+    if (!same) {
+        if (pointer_serial==UINT64_MAX) { pointer_reset();return 2; }
+        ++pointer_serial;
+    }
+    pointer.generation=pointer_serial;pointer_draw=pointer;pointer_binding=b;
+    pointer_pending_draw=canvas.glyph_opacity==128;
+    return 2;
 }
 
 void release_page(Cpu &c, const PageBinding &b) {
     const auto h = c.r[29].w[0];
     if (h < b.owner_bytes || !header(h - b.owner_bytes, b) ||
         c.r[31].d[0] != b.wrapper_caller) return;
+    pointer_reset();
     put(h, std::uint32_t(0));
     c.r[29].sd[0] = static_cast<std::int32_t>(h + extra_bytes);
 }
+bool pointer_live() {
+    const auto &p=pointer_draw;const auto state=view();
+    return p.generation && state.view.available && state.epoch==p.epoch &&
+        state.view.widescreen==p.wide && header(p.owner,pointer_binding)==p.header &&
+        read<std::uint32_t>(p.header+12)==2 && read<std::uint32_t>(p.owner)==p.header+child_offset;
 }
+namespace {
+bool pointer_matches(const PointerSnapshot &p) {
+    if (!pointer_live() || p.generation!=pointer_draw.generation ||
+        p.viewport!=pointer_draw.viewport || read<std::uint64_t>(p.header+24) ||
+        !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
+    for(unsigned i=0;i<7;++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
+        PS2_RAM+p.header+strings_offset+(i+1)*string_bytes))return false;
+    return true;
+}
+bool pointer_take(unsigned &row,bool &cancel) {
+    auto &bridge=desktop_input::pointer_bridge();const auto env=bridge.environment();
+    const auto frame=ps2::frame_count();const auto p=pointer_shown;
+    if (!pointer_surface) return false;
+    if (frame!=ps2::frames_run() || !pointer_matches(p) || !env.focused || env.external ||
+        env.widescreen!=p.wide || env.viewport_revision!=p.viewport || frame<p.frame || frame-p.frame>2) {
+        pointer_revoke();bridge.clear();return false; // never replay a refused click later
+    }
+    desktop_input::PointerCommand cmd;
+    while(bridge.take(frame,pointer_surface,cmd)) {
+        if(cmd.action==desktop_input::PointerAction::cancel){cancel=true;pointer_revoke();bridge.clear();return true;}
+        // Compare fixed-point intervals directly. The viewport was normalized by
+        // State; quarter pixels preserve exact 80+3*x/4 wide glyph endpoints.
+        for(unsigned i=0;i<7;++i){const auto &r=p.bounds[i];
+            const std::int64_t x=std::int64_t(cmd.x)*640*4,y=std::int64_t(cmd.y)*448*4;
+            if(x>=std::int64_t(r[0])*65536 && x<std::int64_t(r[2])*65536 &&
+               y>=std::int64_t(r[1])*65536 && y<std::int64_t(r[3])*65536){
+                row=i;cancel=false;pointer_revoke();bridge.clear();return true;
+            }
+        }
+    }
+    return false;
+}
+}
+bool pointer_collect(std::uint64_t frame,std::uint64_t viewport,PointerSnapshot &out) {
+    const bool valid=pointer_pending_draw && pointer_draw.frame==frame && pointer_draw.viewport==viewport && pointer_matches(pointer_draw);
+    pointer_pending_draw=false;if(valid)out=pointer_draw;return valid;
+}
+bool pointer_present(const PointerSnapshot &p,std::uint64_t surface) {
+    if(!surface || !pointer_matches(p))return false;
+    pointer_shown=p;pointer_surface=surface;return true;
+}
+void pointer_revoke(){pointer_shown={};pointer_surface=0;}
+
+}
+
 

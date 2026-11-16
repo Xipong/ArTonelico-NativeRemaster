@@ -4,9 +4,10 @@
 #include "at1_dialogue_pointer.hpp"
 #include "at1_recipe_pointer.hpp"
 #include "at1_battle_pointer.hpp"
+#include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, recipe, battle };
+enum class Owner { none, main_menu, choice, dialogue, recipe, battle, pc_page };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -17,7 +18,8 @@ public:
     void cancel(); // BEFORE state-load/reset/replay/ELF replacement; no rebind
     // EE only. Parent must supply focus/external/wide policy and a nonzero
     // fitted-viewport revision, changed on resize/DPI/crop/transform. Wide is
-    // deliberately unsupported until the renderer owner proves the inverse.
+    // accepted only for the authenticated native PC glyph-row affine contract;
+    // other game surfaces retain their existing refusal.
     void set_environment(bool focused, bool external, bool widescreen,
                          std::uint64_t viewport_revision);
     // Clock contract: system::vblank does ++g_frames BEFORE on_vblank. During
@@ -56,6 +58,7 @@ private:
         at1_dialogue_pointer::Snapshot dialogue{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
+        at1_system_menu::PointerSnapshot pc{};
     };
     bool clock_ok(std::uint64_t frame) const;
     void refresh(std::span<const std::uint8_t> ram, bool start_collection = true);
@@ -85,7 +88,8 @@ private:
     bool battle_collected_valid_{}, battle_presented_valid_{}, battle_pending_{};
     std::uint64_t battle_serial_{}, consumed_battle_{};
     std::uint32_t battle_setup_sp_{}, battle_setup_owner_{}, battle_turn_{};
-    bool attempted_{}, enabled_{}, available_{};
+    bool attempted_{}, enabled_{}, available_{}, widescreen_{};
+    std::uint64_t pc_presented_generation_{};
     Owner owner_{};
     std::uint64_t viewport_{}, epoch_{}, frame_{}, last_submitted_{}, menu_serial_{};
     std::uint64_t menu_surface_{}, consumed_menu_{}, consumed_choice_{}, collection_token_{};
@@ -105,3 +109,4 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+

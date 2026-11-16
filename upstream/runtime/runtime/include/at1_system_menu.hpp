@@ -90,6 +90,19 @@ struct PageBinding {
     std::uint32_t native_list_resume{}, native_list_caller{}, fade{};
     std::array<std::uint8_t, 48> text_widget;
 };
+// EE-owned immutable native PC glyph-row geometry. Only the common render
+// ACK coordinator may promote a collected image to an interactive surface.
+struct PointerSnapshot {
+    std::uint64_t generation{}, frame{}, viewport{}, epoch{};
+    std::uint32_t owner{}, header{};
+    bool wide{};
+    std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
+    std::array<std::array<std::uint8_t,61>,7> text{};
+};
+bool pointer_live();
+bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapshot &);
+bool pointer_present(const PointerSnapshot &, std::uint64_t surface);
+void pointer_revoke();
 // Checked AOT calls are explicit control-flow edges, never c.pc-only observers.
 void reserve_page(Cpu &, const PageBinding &); // before original wrapper prologue
 void initialize_page(Cpu &, const PageBinding &); // after real selector initializer
@@ -105,5 +118,6 @@ int draw_native_list(Cpu &, const PageBinding &);
 // Windows GDI family. Never substitute an individual missing character.
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);
 }
+
 
 

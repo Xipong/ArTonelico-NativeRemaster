@@ -162,6 +162,7 @@ bool Coordinator::serial(std::uint64_t &v) {
 void Coordinator::revoke() {
     // Release the previous publisher BEFORE another can acquire the shared queue.
     choice_.set_modal_owner(false);
+    at1_system_menu::pointer_revoke();pc_presented_generation_=0;
     dialogue_.deactivate();
     if (owner_!=Owner::none) transport_.clear();
     menu_.cancel(); collected_valid_=presented_valid_=false;
@@ -187,12 +188,12 @@ void Coordinator::cancel() {
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
 }
 void Coordinator::set_environment(bool focus, bool external, bool wide, std::uint64_t revision) {
-    const bool available=focus && !external && !wide && revision;
-    if (available_!=available || viewport_!=revision) {
+    const bool available=focus && !external && revision;
+    if (available_!=available || viewport_!=revision || widescreen_!=wide) {
         revoke(); owner_=Owner::none;
         serial(epoch_);
     }
-    available_=available; viewport_=revision;
+    available_=available; viewport_=revision; widescreen_=wide;
 }
 bool Coordinator::clock_ok(std::uint64_t f) const {
     return f && f<=std::numeric_limits<std::uint32_t>::max() &&
@@ -230,7 +231,9 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
          u32(ram,b.owner+0xcd224)!=battle_turn_)))) {
         revoke(); serial(epoch_); battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
     }
-    if (recipe.active) next=Owner::recipe;
+    if (at1_system_menu::pointer_live()) next=Owner::pc_page;
+    else if(widescreen_) { handoff(Owner::none);return; } // other sources retain their existing wide refusal
+    else if (recipe.active) next=Owner::recipe;
     else if (menu_depth_) {
         if (main_menu_binding().active) next=Owner::main_menu;
         // Native dispatcher/recursion/open/close blocks lower surfaces, including
@@ -277,7 +280,14 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
     for (const auto &s:ready) {
         if (!s.frame || s.epoch!=epoch_ || s.owner!=owner_) continue;
         if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) { revoke(); continue; }
-        if (owner_==Owner::battle) {
+        if (owner_==Owner::pc_page) {
+            if(pc_presented_generation_!=s.pc.generation) {
+                transport_.clear();if(!serial(menu_surface_))return;
+            }
+            if(!at1_system_menu::pointer_present(s.pc,menu_surface_)){revoke();continue;}
+            pc_presented_generation_=s.pc.generation;
+            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true});
+        } else if (owner_==Owner::battle) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
             if (!battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,s.battle)) {
                 transport_.clear(); battle_.cancel(); battle_pending_=false;
@@ -669,7 +679,9 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
 
     last_submitted_=frame;
     Submitted s{}; s.frame=frame; s.epoch=epoch_; s.owner=owner_;
-    if (owner_==Owner::main_menu) {
+    if(owner_==Owner::pc_page) {
+        s.valid=at1_system_menu::pointer_collect(frame,viewport_,s.pc);
+    } else if (owner_==Owner::main_menu) {
         s.valid=collected_valid_ && collected_.frame==frame && consumed_menu_!=collected_.binding.generation;
         if (s.valid) s.menu=collected_;
     } else if (owner_==Owner::battle) {
@@ -709,3 +721,4 @@ Coordinator &session() {
     return coordinator;
 }
 } // namespace ps2::at1_desktop_pointer
+

@@ -12,7 +12,11 @@
 #include <vector>
 #include <set>
 
+#include "at1_input_prompts.hpp"
+namespace ps2::at1_input_prompts { void accepted_input(Device) {} }
 namespace ps2 {
+std::uint64_t frame_count(){return 10;}
+std::uint64_t frames_run(){return 10;}
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 bool g_watch_on = false;
 std::uint32_t g_watch_base{}, g_watch_end{};
@@ -442,4 +446,5 @@ int main(int argc, char **argv) {
                   << ",\"reserve_refusals\":5,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
+
 

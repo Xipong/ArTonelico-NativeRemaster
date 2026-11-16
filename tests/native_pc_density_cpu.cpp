@@ -3,7 +3,11 @@
 #include "../native/at1_system_menu.cpp"
 #include <iostream>
 
+#include "at1_input_prompts.hpp"
+namespace ps2::at1_input_prompts { void accepted_input(Device) {} }
 namespace ps2 {
+std::uint64_t frame_count(){return 10;}
+std::uint64_t frames_run(){return 10;}
 std::uint8_t g_ram[kRamSize] = {}, g_spr[kScratchpadSize] = {};
 bool g_watch_on = false;
 std::uint32_t g_watch_base = 0, g_watch_end = 0;
@@ -116,3 +120,4 @@ int main() {
     std::cout << "{\"checks\":" << checks << ",\"atlas_bytes\":" << atlas_words.size()*4 << ",\"glyph_count\":" << glyph_count << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"game_launched\":false}\n";
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
+
