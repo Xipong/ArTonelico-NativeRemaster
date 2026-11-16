@@ -87,7 +87,7 @@ def main():
                 report['inputs_unchanged'] = all(sha(Path(p)) == h for p, h in binding.items())
                 save()
                 print(label, scale, proc.returncode, output)
-                marker = f'PRODUCTION_WGSL_NATIVE_UI scale={scale} cases=120 '
+                marker = f'PRODUCTION_WGSL_NATIVE_UI scale={scale} cases=180 '
                 if proc.returncode != expected or marker not in output or 'api_errors=0' not in output:
                     raise RuntimeError('native WGPU gate failed (see native-ui-wgpu.json)')
                 if expected == 0 and marker + 'mismatches=0' not in output:
