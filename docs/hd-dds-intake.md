@@ -56,10 +56,37 @@ intact on those failures. There are no production mutation hooks.
 For a 1024-square BC3 fixture with mips, the complete file is 1,398,256 bytes,
 the retained payload is 1,048,576 bytes and this reader consumes 1,048,704 bytes.
 The fixture observes exactly one allocation at least as large as the base level.
-The combined suite, preserving the earlier streaming and allocation tests,
-passes **10 tests** in both normal and ASan/UBSan builds. The newly added intake
-case executes 1,087 C++ checks. These are CPU consumer checks, without retail
-textures or GPU execution.
+The initial admission suite, preserving the earlier streaming and allocation
+tests, passed **10 tests** in both normal and ASan/UBSan builds. The intake case
+executes 1,087 C++ checks. These are CPU consumer checks, without retail textures
+or GPU execution.
+
+### Atomic metadata allocation
+
+A further failure injection found that allocating the cache map node after
+loading and accounting an image could throw outside the intake error boundary.
+The failed insertion left `cachebytes` accounting for an image that the cache
+did not own; an admission needing eviction could also discard old residents
+before that failure.
+
+Cache node/key/bucket allocation now precedes file intake, image allocation,
+eviction and accounting, inside the same error boundary. A transient
+`std::bad_alloc` removes the incomplete entry, records cache pressure and leaves
+resident images intact. A later lookup retries normally. Invalid DDS and
+fixed-budget refusals retain their existing negative-cache behavior.
+
+The test allocator sweeps every real allocation after exact-key selection,
+without depending on a library-specific node size or allocation order. It
+checks an empty cache and a cache containing two reclaimable images, then
+requires a successful same-key retry after every injected failure. Request
+memo construction and source-key hashing precede this admission boundary and
+are outside the scope of this failure sweep.
+
+The expanded suite passes **11 tests** in both normal and ASan/UBSan builds,
+with **10,048 C++ checks**
+across nine semantic modes plus the separate allocation regression. The new
+metadata mode executes 1,647 checks and injects 21 failures (11 in an empty
+cache and 10 with residents), each followed by a successful retry.
 
 ## Measured allocation and intake scope
 
@@ -122,8 +149,9 @@ AT1_HD_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 \
   python -m unittest discover -s tests -p test_texture_overrides.py -v
 ```
 
-The sanitizer run passed all **9 tests**, including **7,314** semantic fixture
-checks plus the allocation regression. AddressSanitizer and UndefinedBehaviorSanitizer
+The initial streaming validation at `4ff8af1` passed all **9 tests** under
+sanitizers, including **7,314** semantic fixture checks plus the allocation
+regression. AddressSanitizer and UndefinedBehaviorSanitizer
 were enabled; LeakSanitizer was disabled in this environment. These fixtures use
 a synthetic linear locator. They do not establish retail texture correctness,
 hardware swizzle behavior, real GPU output or game regression acceptance.

@@ -89,6 +89,9 @@ class TextureOverrides(unittest.TestCase):
     def test_dds_header_admission_base_only_intake_and_file_mutation(self):
         self.run_case('intake')
 
+    def test_cache_allocation_failures_preserve_residents_and_retry(self):
+        self.run_case('allocation')
+
     def test_runtime_mirrors_and_fixes_root_consumer(self):
         gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
         for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp'):

@@ -34,7 +34,26 @@ struct Scope {
     ~Scope() { active=false;resize_path=nullptr;fail_payload=false; }
 };
 }
+namespace cache_probe {
+const at1::hd::Stats *stats=nullptr;
+std::uint64_t previous_hits=0;
+std::size_t calls=0, fail_at=0, failed_size=0;
+bool failed=false;
+void observe(std::size_t size) {
+    // Only the real selected-key cache admission is under injection. Request
+    // memo/source hashing occurs before hit, and has a separate error boundary.
+    if (!stats || stats->hit==previous_hits) return;
+    if (++calls==fail_at) { failed=true;failed_size=size;throw std::bad_alloc{}; }
+}
+struct Scope {
+    Scope(const at1::hd::Stats &value,std::size_t failure) {
+        stats=&value;previous_hits=value.hit;calls=0;fail_at=failure;failed=false;failed_size=0;
+    }
+    ~Scope() { stats=nullptr; }
+};
+}
 void *operator new(std::size_t size) {
+    cache_probe::observe(size);
     intake_probe::observe(size);
     if (auto *p=std::malloc(size?size:1)) return p;
     throw std::bad_alloc{};
@@ -492,6 +511,67 @@ void intake(const Path &root) {
     }
     check(bool(c.lookup(f.a.request)) && c.stats().load==1,"transient payload allocation failure permanently blacklisted DDS");
 }
+void allocation(const Path &root) {
+    Fixture f(root);save(f.ru/(f.kc+".dds"),dds(0x33,8));
+    const auto prepare=[&](Consumer &consumer,bool populated) {
+        std::array<std::weak_ptr<const Image>,2> owners;
+        consumer.configure(f.hd.string(),f.ru.string(),f.fix.string());
+        if (populated) {
+            f.a.feed(consumer);owners[0]=consumer.lookup(f.a.request);
+            f.b.feed(consumer);owners[1]=consumer.lookup(f.b.request);
+            check(!owners[0].expired() && !owners[1].expired(),"allocation fixture failed to retain reclaimable images");
+        }
+        f.c.feed(consumer);return owners;
+    };
+    for (const bool populated:{false,true}) {
+        std::size_t allocations=0;
+        {
+            Consumer consumer(locate,64);prepare(consumer,populated);
+            std::shared_ptr<const Image> image;
+            {
+                cache_probe::Scope observe(consumer.stats(),0);image=consumer.lookup(f.c.request);
+                allocations=cache_probe::calls;
+            }
+            check(image && image->blocks[0]==0x33 && consumer.stats().cachebytes==64 && allocations>0,
+                  "successful cache admission probe did not exercise actual allocations");
+        }
+        // Exercise every allocation, including the actual unordered_map node,
+        // key and first bucket array. No STL-private node size/order is assumed.
+        for (std::size_t failure=1;failure<=allocations;++failure) {
+            Consumer consumer(locate,64);const auto owners=prepare(consumer,populated);
+            const auto before=consumer.stats();
+            std::shared_ptr<const Image> image;bool escaped=false,injected=false;
+            {
+                cache_probe::Scope inject(consumer.stats(),failure);
+                try { image=consumer.lookup(f.c.request); } catch (const std::bad_alloc &) { escaped=true; }
+                injected=cache_probe::failed;
+            }
+            if (escaped || image || consumer.stats().bad_dds!=before.bad_dds || consumer.stats().cachebytes!=before.cachebytes)
+                std::fprintf(stderr,"DDS_CACHE_ALLOCATION populated=%u failure=%zu bytes=%zu escaped=%u cachebytes=%zu before=%zu bad_dds=%llu\n",
+                             unsigned(populated),failure,cache_probe::failed_size,unsigned(escaped),consumer.stats().cachebytes,before.cachebytes,
+                             (unsigned long long)consumer.stats().bad_dds);
+            check(injected && !escaped && !image,"cache admission allocation failure escaped or published an image");
+            check(consumer.stats().cachebytes==before.cachebytes && consumer.stats().load==before.load &&
+                  consumer.stats().evict==before.evict && consumer.stats().bad_dds==before.bad_dds &&
+                  consumer.stats().over_budget==before.over_budget && consumer.stats().cache_pressure==before.cache_pressure+1 &&
+                  consumer.stats().reject==before.reject+1,
+                  "failed cache metadata/payload allocation changed resident accounting or error classification");
+            if (failure==1) check(consumer.stats().dds_read_bytes==before.dds_read_bytes,
+                                  "cache metadata admission happened after file intake");
+            if (populated) check(!owners[0].expired() && !owners[1].expired(),
+                                 "failed cache allocation partially evicted reclaimable resident images");
+            image=consumer.lookup(f.c.request);
+            check(image && image->blocks[0]==0x33 && image->source.layer==OverrideLayer::localization &&
+                  consumer.stats().cachebytes==64 && consumer.stats().load==before.load+1 &&
+                  consumer.stats().evict==before.evict+(populated?2:0),
+                  "failed cache admission left a permanent null entry or broke retry/budget accounting");
+            if (populated) check(owners[0].expired() && owners[1].expired(),
+                                 "successful retry did not reclaim exactly the former residents");
+        }
+        std::printf("DDS_CACHE_ALLOCATION populated=%u failures=%zu retries=%zu partial_evictions=0 CPU_ONLY\n",
+                    unsigned(populated),allocations,allocations);
+    }
+}
 }
 int main(int argc,char **argv) {
     try {
@@ -505,6 +585,7 @@ int main(int argc,char **argv) {
         else if (mode=="descriptors") descriptors(root);
         else if (mode=="dds-stream") dds_stream(root);
         else if (mode=="intake") intake(root);
+        else if (mode=="allocation") allocation(root);
         else throw std::runtime_error("unknown test case");
         std::printf("TEXTURE_OVERRIDES PASS case=%s checks=%u real_gpu=NOT_RUN real_assets=NOT_RUN\n",mode.c_str(),checks);
         return 0;
