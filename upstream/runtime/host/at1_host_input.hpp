@@ -39,25 +39,28 @@ inline prompts::Label key_label(const keymap::Config &c,int action) {
     // Display the actual first bound input, not a hardcoded action synonym.
     if(c.inputs[action].empty())return {};
     const auto input=c.inputs[action].front();std::string s;
+    auto mark=prompts::Mark::keycap;
     switch(input) {
-    case SDL_SCANCODE_RETURN:s="ENTER";break;
+    case SDL_SCANCODE_RETURN:s="ENTER";mark=prompts::Mark::enter;break;
+    case SDL_SCANCODE_SPACE:s="SPACE";mark=prompts::Mark::space;break;
+    case SDL_SCANCODE_TAB:s="TAB";mark=prompts::Mark::tab;break;
     case SDL_SCANCODE_KP_ENTER:s="KPENT";break;
-    case SDL_SCANCODE_BACKSPACE:s="BKSP";break;
+    case SDL_SCANCODE_BACKSPACE:s="BKSP";mark=prompts::Mark::backspace;break;
     case SDL_SCANCODE_ESCAPE:s="ESC";break;
-    case SDL_SCANCODE_LSHIFT:s="LSHIFT";break;
-    case SDL_SCANCODE_RSHIFT:s="RSHIFT";break;
+    case SDL_SCANCODE_LSHIFT:s="LSHIFT";mark=prompts::Mark::shift;break;
+    case SDL_SCANCODE_RSHIFT:s="RSHIFT";mark=prompts::Mark::shift;break;
     case SDL_SCANCODE_LCTRL:s="LCTRL";break;
     case SDL_SCANCODE_RCTRL:s="RCTRL";break;
-    case keymap::kMouseLeft:s="M1";break;
-    case keymap::kMouseMiddle:s="M3";break;
-    case keymap::kMouseRight:s="M2";break;
-    case keymap::kMouseX1:s="MX1";break;
-    case keymap::kMouseX2:s="MX2";break;
-    case keymap::kWheelUp:s="WUP";break;
-    case keymap::kWheelDown:s="WDOWN";break;
+    case keymap::kMouseLeft:s="M1";mark=prompts::Mark::mouse_left;break;
+    case keymap::kMouseMiddle:s="M3";mark=prompts::Mark::mouse_middle;break;
+    case keymap::kMouseRight:s="M2";mark=prompts::Mark::mouse_right;break;
+    case keymap::kMouseX1:s="MX1";mark=prompts::Mark::mouse_x1;break;
+    case keymap::kMouseX2:s="MX2";mark=prompts::Mark::mouse_x2;break;
+    case keymap::kWheelUp:s="WUP";mark=prompts::Mark::wheel_up;break;
+    case keymap::kWheelDown:s="WDOWN";mark=prompts::Mark::wheel_down;break;
     default:s=keymap::input_name(input);for(auto &ch:s)ch=char(std::toupper(static_cast<unsigned char>(ch)));break;
     }
-    return {prompts::Mark::keycap,s}; // rasterizer refuses unknown/overlong names
+    return {mark,s}; // exact binding; rasterizer refuses unknown/overlong names
 }
 inline void publish(const keymap::Config &c) {
     prompts::publish_bindings({key_label(c,keymap::Circle),key_label(c,keymap::Cross)});

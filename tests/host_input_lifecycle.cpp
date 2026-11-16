@@ -49,6 +49,28 @@ int main() {
     activity.disconnected();
     assert(prompts::active==prompts::Device::keyboard_mouse);
     auto config=defaults(); desktop_input::Snapshot accepted;
+    assert(key_label(config,keymap::Circle).mark==prompts::Mark::enter);
+    assert(key_label(config,keymap::Circle).text=="ENTER");
+    assert(key_label(config,keymap::Cross).mark==prompts::Mark::keycap);
+    const std::pair<int,prompts::Mark> bindings[]={
+        {SDL_SCANCODE_SPACE,prompts::Mark::space},
+        {SDL_SCANCODE_BACKSPACE,prompts::Mark::backspace},
+        {SDL_SCANCODE_TAB,prompts::Mark::tab},
+        {SDL_SCANCODE_LSHIFT,prompts::Mark::shift},
+        {SDL_SCANCODE_RSHIFT,prompts::Mark::shift},
+        {keymap::kMouseLeft,prompts::Mark::mouse_left},
+        {keymap::kMouseRight,prompts::Mark::mouse_right},
+        {keymap::kMouseMiddle,prompts::Mark::mouse_middle},
+        {keymap::kMouseX1,prompts::Mark::mouse_x1},
+        {keymap::kMouseX2,prompts::Mark::mouse_x2},
+        {keymap::kWheelUp,prompts::Mark::wheel_up},
+        {keymap::kWheelDown,prompts::Mark::wheel_down}};
+    for(auto [input,mark]:bindings){auto custom=config;custom.inputs[keymap::Circle]={input};
+        assert(key_label(custom,keymap::Circle).mark==mark);}
+    auto keypad=config;keypad.inputs[keymap::Circle]={SDL_SCANCODE_KP_ENTER};
+    assert(key_label(keypad,keymap::Circle).text=="KPENT"&&key_label(keypad,keymap::Circle).mark==prompts::Mark::keycap);
+    auto unbound=config;unbound.inputs[keymap::Circle].clear();
+    assert(key_label(unbound,keymap::Circle).mark==prompts::Mark::none);
     SDL_Event e{}; e.type=SDL_CONTROLLERDEVICEADDED;
     activity.event(e,config,accepted,7,prompts::Device::xbox,true);
     assert(prompts::active==prompts::Device::keyboard_mouse);

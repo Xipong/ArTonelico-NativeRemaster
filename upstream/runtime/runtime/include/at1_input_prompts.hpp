@@ -9,7 +9,11 @@ namespace ps2::at1_input_prompts {
 // only the source-bound REGLIST producer until the actual GIF owner admits it.
 inline constexpr bool direct_contract_verified = false;
 enum class Device : std::uint8_t { keyboard_mouse, xbox, playstation, nintendo_labels, nintendo_position, unknown_pad };
-enum class Mark : std::uint8_t { none, keycap, letter, cross, circle };
+enum class Mark : std::uint8_t {
+    none, keycap, letter, cross, circle,
+    enter, space, backspace, tab, shift,
+    mouse_left, mouse_middle, mouse_right, mouse_x1, mouse_x2, wheel_up, wheel_down
+};
 struct Label { Mark mark{}; std::string text; bool operator==(const Label &) const = default; };
 struct Snapshot {
     std::uint64_t revision{};
@@ -28,3 +32,4 @@ Counters counters();
 // IM04 selection and every unknown icon/control remain the original consumer.
 bool observe(Cpu &, std::uint32_t pc, std::uint32_t source_identity = 0);
 }
+
