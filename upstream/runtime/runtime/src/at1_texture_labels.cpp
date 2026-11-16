@@ -322,14 +322,17 @@ bool layout(const Label &l, ui::Raster raster, unsigned source_em, ui::Canvas &c
         std::vector<Positioned> glyphs;
         struct Extent { int left = 100000, right = -1; };
         std::array<Extent, 4> lines{};
-        int line = 0, pen = 0, top = 100000, bottom = -1;
+        int line = 0, pen24 = 0, top = 100000, bottom = -1;
         bool bad = false;
         for (auto c : l.text) {
-            if (c == U'\n') { ++line; pen = 0; continue; }
+            if (c == U'\n') { ++line; pen24 = 0; continue; }
             ui::Glyph glyph;
             if (!raster(c, glyph) || glyph.advance < 1 || glyph.advance > 24) return false;
-            const int advance = std::max(1, (glyph.advance * size + 12) / 24);
-            if (advance + l.spacing <= 0 || pen > 1024) { bad = true; break; }
+            // Accumulate exact 1/24-pixel advances; rounding each glyph makes
+            // long labels drift and can trigger an unnecessary smaller font.
+            const int advance24 = std::max(24, glyph.advance * size) + 24 * l.spacing;
+            const int pen = (pen24 + 12) / 24;
+            if (advance24 <= 0 || pen > 1024) { bad = true; break; }
             glyphs.push_back({glyph, pen, line * size, line});
             for (int y = 0; y < size; ++y) for (int x = 0; x < size; ++x) {
                 const auto sx = x * 24 / size, sy = y * 24 / size;
@@ -338,7 +341,7 @@ bool layout(const Label &l, ui::Raster raster, unsigned source_em, ui::Canvas &c
                 lines[line].right = std::max(lines[line].right, pen + x);
                 top = std::min(top, line * size + y); bottom = std::max(bottom, line * size + y);
             }
-            pen += advance + l.spacing;
+            pen24 += advance24;
         }
         const int border = l.padding + radius;
         if (bad || bottom < top || bottom - top + 1 + 2 * border > l.height) continue;
