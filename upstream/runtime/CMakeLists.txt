@@ -362,6 +362,12 @@ if(NOT EMSCRIPTEN)
     if(WIN32)
         target_link_libraries(ps2sifunhandledtest PRIVATE synchronization)
     endif()
+    # Rewritten EE instructions after FlushCache/iFlushCache (no game data).
+    add_executable(ps2icachetest EXCLUDE_FROM_ALL tests/ee_icache.cpp)
+    target_link_libraries(ps2icachetest PRIVATE ps2runtime)
+    if(WIN32)
+        target_link_libraries(ps2icachetest PRIVATE synchronization)
+    endif()
     # Pending interrupts are observed at EI/MTC0 Status and syscall return.
     add_executable(ps2eipendingtest EXCLUDE_FROM_ALL tests/ei_pending.cpp)
     target_include_directories(ps2eipendingtest PRIVATE runtime/src)

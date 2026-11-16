@@ -16,6 +16,7 @@ std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
 void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
 void dispatch(Cpu&, std::uint32_t, std::uint32_t) { std::abort(); }
+void invalidate_window_instances() { std::abort(); }
 bool has_code(std::uint32_t) { return false; }
 namespace gs {
 void reset() {}
