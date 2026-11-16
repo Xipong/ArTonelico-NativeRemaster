@@ -7,7 +7,7 @@ not an audio device, decoder replacement, or proof of full native playback.
 
 - Register explicit `(archive ordinal, member ordinal)` keys with `add`; never
   infer music identity from an ADXT/IOP pointer, file basename, or encounter order.
-- Input: ordinary little-endian RIFF/WAVE, PCM16, two channels, 48000 Hz. Unknown
+- Input: ordinary little-endian RIFF/WAVE or native FLAC, PCM16, two channels, 48000 Hz. Unknown
   padded chunks are skipped. Duplicate format/data chunks, impossible lengths,
   truncated data, invalid loops and other codecs/formats are rejected.
 - Loop points are source frame offsets `[begin,end)`. A playback offset starts
@@ -41,7 +41,7 @@ C++20, warnings-as-errors and UBSan. Synthetic fixtures cover exact PCM values
 fields, malformed chunks, late I/O failure, missing IDs, duplicate registration,
 finite EOF and all-or-nothing fallback. No game/music assets are committed.
 
-FLAC, PCM24/float, sample-rate conversion, replacement
+PCM24/float, sample-rate conversion, replacement
 pack UI, live device listening, save-state integration and whole-game validation
 are not provided by this source module. Integration evidence belongs to its real
 lifecycle consumer; a passing source unit test is not evidence of game playback.
@@ -63,6 +63,32 @@ may be comments beginning `#` or empty; LF and CRLF are supported. Quote filenam
 with spaces. Both `-` tokens mean no loop. Files must exist beneath the manifest's
 directory after canonical/symlink resolution; absolute paths and parent traversal
 are rejected. Limits: 1 MiB manifest, 4096 entries, 4096 characters per row. Missing
-files, duplicate keys, incompatible WAVs and malformed rows reject the whole load,
+files, duplicate keys, incompatible WAV/FLAC files and malformed rows reject the whole load,
 preserving the previously registered catalog. Input files must not be modified
 concurrently with loading/playback. Manifest parsing runs only at setup.
+
+## FLAC source
+
+Native FLAC uses the unmodified, commit-pinned official `mackron/dr_libs`
+`dr_flac` decoder under its MIT-0 option (see `third_party/dr_flac`). It uses the
+same manifest, metadata, revision invalidation, frame-offset and loop contracts
+as WAV, so the existing lossless streamer/Session consumer needs no format branch.
+Detection uses file magic, not the filename extension. Ogg FLAC is not enabled.
+
+Only 16-bit stereo 48000-Hz input is accepted. 24-bit, mono, alternate sample
+rates and unspecified total frame counts are rejected, not silently converted.
+Registration probes the first physical frame with CRC checking; setup work is
+bounded rather than decoding every full track. Playback decodes requested chunks
+and verifies physical frame numbers, size, format and exact sample position.
+A late corrupt/truncated frame or a decoder CRC-skip fails the entire requested
+chunk without changing either output channel, retaining the original source.
+Seeks undergo the same strict position checks. Native sample pairs are returned unchanged; there is no extra
+lossy compression or postprocessing. A FLAC file is losslessly compressed storage,
+not a claim that its recording has higher source quality.
+
+The FFmpeg-generated synthetic FLAC acceptance test compares exact planar samples
+against the corresponding WAV across sequential/random seeks and repeated loops,
+including the maximal 64-bit playback offset. It rejects malformed/truncated/
+CRC-corrupted input, 24-bit sources, mono and 44100-Hz sources, and checks failure
+does not mutate catalog revision. Tests generate fixtures locally; none are game
+assets. Live-game listening and Dolby certification remain unverified.

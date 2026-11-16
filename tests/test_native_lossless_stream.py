@@ -36,7 +36,12 @@ class NativeLosslessStreamTest(unittest.TestCase):
                     stream.setnchannels(2);stream.setsampwidth(2);stream.setframerate(48000)
                     stream.writeframes(b''.join(struct.pack('<hh',12000 if i%64<32 else -12000,
                                                         -12000 if i%64<32 else 12000) for i in range(count)))
-                rows.append(f'0 {count} "{count}.wav" - -')
+                source=wav.name
+                if count==13213 and shutil.which('ffmpeg'):
+                    flac=Path(tmp)/f'{count}.flac'
+                    subprocess.run(['ffmpeg','-v','error','-i',str(wav),'-c:a','flac',str(flac)],check=True,timeout=30)
+                    source=flac.name
+                rows.append(f'0 {count} "{source}" - -')
             rows.append('0 77 "255.wav" 64 255')
             manifest=Path(tmp)/'replacement.txt' 
             manifest.write_text('\n'.join(rows)+'\n')

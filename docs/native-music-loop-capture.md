@@ -65,3 +65,26 @@ resets at segment boundaries; a raw modulo would be wrong. The after-increment
 label can also be reached with looping disabled, so it is not proof of a wrap
 without the corresponding post-history-restore witness. This capture provides
 evidence for a future checked loop implementation, not a full playback claim.
+
+## Offline witness check
+
+With Python installed, run this read-only tool from the source checkout:
+
+```powershell
+python tools/verify_music_loop_capture.py 'C:\Port\user-data\diagnostics\native-music-loop.json'
+```
+
+It prints a bounded JSON report and does not modify the input or enable anything.
+`consistent_witness` means retained scalar records fit the narrow aligned-loop
+contract: a complete intro snapshot, two history-restored wraps with exact count
+increments and matching decoded/publication frame cadence. It is **not** a live
+capture authenticity check, listening test or proof of full playback correctness.
+`insufficient` requests missing evidence; `inconsistent` identifies a mismatch
+with this narrow contract, not necessarily a defect in the original game.
+
+Header records also contain length, version and an opaque hash, never header
+bytes. Metadata immediately around boundaries is promoted to the reserved pool
+(reason 5), so subsequent normal decoding cannot erase those timing witnesses.
+A report with reserved-record losses, missing header metadata, a state-load
+boundary, sub-block endpoints or unpaired loop exits is not treated as complete.
+The exported `replacement_enabled` and `playback_qualified` fields remain false.

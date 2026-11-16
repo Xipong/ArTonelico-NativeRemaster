@@ -686,7 +686,7 @@ bool decode_adx_stereo_block(Cpu &c) {
 
 namespace ps2::at1_native_music {
 namespace {
-struct LoopOwner {std::uint32_t h{},t{},d{},j{},archive{},member{};std::uint64_t generation{};bool pending{};};
+struct LoopOwner {std::uint32_t h{},t{},d{},j{},archive{},member{};std::uint64_t generation{};bool pending{};std::uint32_t boundary_budget{};};
 std::array<LoopOwner,4> loop_owners{};
 std::array<LoopCapture,256> loop_records{};
 LoopCaptureStats loop_stats{};
@@ -707,17 +707,27 @@ bool loop_chain(LoopOwner &o,bool initial=false){
  for(const auto &other:loop_owners)if(&other!=&o&&other.h&&(other.t==t||other.d==d||other.j==j))return false;
  o.t=t;o.d=d;o.j=j;return true;
 }
-bool loop_sample(std::uint32_t pc){return pc==0x399688||pc==0x3a1d44;}
+bool loop_sample(std::uint32_t pc,std::uint32_t reason=0){return (pc==0x399688||pc==0x3a1d44)&&reason!=5;}
 void loop_push(LoopCapture e){e.sequence=++loop_stats.observed;
- if(loop_sample(e.pc)){
+ if(loop_sample(e.pc,e.reason)){
   if(loop_sample_count==128){
    std::size_t oldest=loop_records.size();
-   for(std::size_t i=0;i<loop_stats.retained;++i)if(loop_sample(loop_records[i].pc)&&
+   for(std::size_t i=0;i<loop_stats.retained;++i)if(loop_sample(loop_records[i].pc,loop_records[i].reason)&&
       (oldest==loop_records.size()||loop_records[i].sequence<loop_records[oldest].sequence))oldest=i;
    loop_records[oldest]=e;++loop_stats.evicted;return;
   }++loop_sample_count;
  }else{if(loop_control_count==128){++loop_stats.dropped;return;}++loop_control_count;}
  loop_records[loop_stats.retained++]=e;
+}
+void loop_preserve_boundary_tail(std::uint64_t generation){
+ for(unsigned count=0;count<2;++count){
+  std::size_t newest=loop_records.size();
+  for(std::size_t i=0;i<loop_stats.retained;++i)if(loop_records[i].generation==generation&&loop_sample(loop_records[i].pc,loop_records[i].reason)&&
+    (newest==loop_records.size()||loop_records[i].sequence>loop_records[newest].sequence))newest=i;
+  if(newest==loop_records.size())return;
+  if(loop_control_count==128){++loop_stats.dropped;return;}
+  loop_records[newest].reason=5;--loop_sample_count;++loop_control_count;
+ }
 }
 std::uint64_t history_hash(const std::array<std::uint16_t,7>&v){
  std::uint64_t hash=14695981039346656037ull;
@@ -763,6 +773,13 @@ void loop_capture_observe(const Cpu&c,std::uint32_t pc){
  for(auto &o:loop_owners){if(!o.h||o.pending||!((h&&h==o.h)||(t&&t==o.t)||(d&&d==o.d)))continue;
   LoopCapture e{};e.pc=pc;e.h=o.h;e.t=o.t;e.d=o.d;e.j=o.j;e.generation=o.generation;e.archive=o.archive;e.member=o.member;
   if(!loop_chain(o)||loop_u32(o.d+124)!=o.t){e.reason=1;loop_push(e);o={};return;}
+  if(pc==0x3a1608 && loop_range(c.r[29].w[0],8)) {
+   const auto sp=c.r[29].w[0],n=c.r[17].w[0],p=loop_u32(sp);
+   if(n>=24&&n<=4096&&n<=loop_u32(sp+4)&&p&&p<=kRamSize-n) {
+    e.header_bytes=n;e.header_version=PS2_RAM[p+18];e.header_hash=14695981039346656037ull;
+    for(unsigned i=0;i<n;++i){e.header_hash^=PS2_RAM[p+i];e.header_hash*=1099511628211ull;}
+   }
+  }
   const std::uint32_t ho[]={76,80,140,144,196},to[]={44,48,52,60,64,68,72,76},dd[]={24,32,40,44,48,52,72,76,104,112,136,140,144,148},jo[]={12,20,16,28,32,36};
   e.h_values[0]=PS2_RAM[o.h+2];e.h_values[1]=PS2_RAM[o.h+108];
   for(unsigned i=0;i<5;++i)e.h_values[i+2]=loop_u32(o.h+ho[i]);
@@ -773,11 +790,14 @@ void loop_capture_observe(const Cpu&c,std::uint32_t pc){
   for(unsigned i=0;i<6;++i)e.j_values[i]=loop_u32(o.j+jo[i]);
   e.saved_history_hash=history_hash({loop_u16(o.d+166),loop_u16(o.d+168),loop_u16(o.d+170),loop_u16(o.d+172),loop_u16(o.d+174),loop_u16(o.d+176),loop_u16(o.d+178)});
   e.current_history_hash=history_hash({loop_u16(o.j+52),loop_u16(o.j+54),loop_u16(o.j+56),loop_u16(o.j+40),loop_u16(o.j+44),loop_u16(o.j+42),loop_u16(o.j+46)});
+  if(pc==0x3aa980||pc==0x3aaa38)loop_preserve_boundary_tail(o.generation);
+  if(loop_sample(pc)&&o.boundary_budget){e.reason=5;--o.boundary_budget;}
+  if(pc==0x3a1608||pc==0x3aaa08||pc==0x3aabb0)o.boundary_budget=4;
   loop_push(e);return;
  }
 }
 void write_loop_capture_json(std::ostream&out){
- out<<"{\"format\":\"at1-loop-capture-v1\",\"boot_elf_sha256\":\""<<retail_sha256<<"\",\"reason_codes\":{\"0\":\"snapshot\",\"1\":\"invalid_owner\",\"2\":\"stop\",\"3\":\"timeline_discontinuity\",\"4\":\"owner_capacity\"},\"field_offsets\":{\"h\":[2,108,76,80,140,144,196],\"t\":[44,48,52,60,64,68,72,76],\"d\":[24,32,40,44,48,52,72,76,104,112,136,140,144,148,36,38,20,16,80,84,12],\"j\":[12,20,16,28,32,36]},\"observed\":"<<loop_stats.observed<<",\"dropped\":"<<loop_stats.dropped<<",\"evicted_samples\":"<<loop_stats.evicted<<",\"records\":[";
+ out<<"{\"format\":\"at1-loop-capture-v1\",\"boot_elf_sha256\":\""<<retail_sha256<<"\",\"reason_codes\":{\"0\":\"snapshot\",\"1\":\"invalid_owner\",\"2\":\"stop\",\"3\":\"timeline_discontinuity\",\"4\":\"owner_capacity\",\"5\":\"boundary_snapshot\"},\"field_offsets\":{\"h\":[2,108,76,80,140,144,196],\"t\":[44,48,52,60,64,68,72,76],\"d\":[24,32,40,44,48,52,72,76,104,112,136,140,144,148,36,38,20,16,80,84,12],\"j\":[12,20,16,28,32,36]},\"observed\":"<<loop_stats.observed<<",\"dropped\":"<<loop_stats.dropped<<",\"evicted_samples\":"<<loop_stats.evicted<<",\"records\":[";
  std::array<std::size_t,256> order{};
  for(std::size_t i=0;i<loop_stats.retained;++i)order[i]=i;
  std::sort(order.begin(),order.begin()+loop_stats.retained,[](auto a,auto b){return loop_records[a].sequence<loop_records[b].sequence;});
@@ -787,7 +807,7 @@ void write_loop_capture_json(std::ostream&out){
   out<<"{\"sequence\":"<<e.sequence<<",\"generation\":"<<e.generation<<",\"pc\":"<<e.pc<<",\"reason\":"<<e.reason<<",\"archive\":"<<e.archive<<",\"member\":"<<e.member<<",\"owners\":["<<e.h<<','<<e.t<<','<<e.d<<','<<e.j<<']';
   auto array=[&](const char*name,const auto&values){out<<",\""<<name<<"\":[";bool f=true;for(auto v:values){if(!f)out<<',';f=false;out<<v;}out<<']';};
   array("h",e.h_values);array("t",e.t_values);array("d",e.d_values);array("j",e.j_values);
-  out<<",\"saved_history_hash\":"<<e.saved_history_hash<<",\"current_history_hash\":"<<e.current_history_hash<<'}';
+  out<<",\"header\":{\"bytes\":"<<e.header_bytes<<",\"version\":"<<e.header_version<<",\"hash\":"<<e.header_hash<<"},\"saved_history_hash\":"<<e.saved_history_hash<<",\"current_history_hash\":"<<e.current_history_hash<<'}';
  }out<<"]}\n";
 }
 

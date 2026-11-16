@@ -25,7 +25,7 @@ public:
     LosslessMusicCatalog(const LosslessMusicCatalog&) = delete;
     LosslessMusicCatalog& operator=(const LosslessMusicCatalog&) = delete;
     // Explicit stable AFS identity, never a transient handle/address. PCM16 stereo
-    // 48 kHz RIFF/WAVE only. Reject duplicates, malformed/truncated files and loops.
+    // 48 kHz RIFF/WAVE or native FLAC only. Reject duplicates, malformed/truncated files and loops.
     // Open during setup, not on the device callback. No lossy transcoding/resampling.
     bool add(TrackKey, const std::filesystem::path&, std::optional<FrameLoop> = {});
     // Serialized producer-thread operation (file I/O, not real-time safe).

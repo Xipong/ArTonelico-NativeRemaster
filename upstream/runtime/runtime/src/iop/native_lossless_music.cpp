@@ -11,19 +11,53 @@
 #include <stdexcept>
 #include <map>
 
+#define DR_FLAC_IMPLEMENTATION
+#define DR_FLAC_NO_OGG
+#include "vendor/dr_flac.h"
+
 namespace ps2::iop::native_music {
 namespace {
 std::uint32_t le32(const unsigned char* p) { return p[0]|(std::uint32_t(p[1])<<8)|(std::uint32_t(p[2])<<16)|(std::uint32_t(p[3])<<24); }
 std::uint16_t le16(const unsigned char* p) { return p[0]|(std::uint16_t(p[1])<<8); }
 bool tag(const unsigned char* p,const char* s) { return p[0]==s[0]&&p[1]==s[1]&&p[2]==s[2]&&p[3]==s[3]; }
 std::uint64_t key(TrackKey k) { return (std::uint64_t(k.archive)<<32)|k.member; }
+struct FlacCloser { void operator()(drflac* p) const { drflac_close(p); } };
 struct Source {
+    std::unique_ptr<drflac,FlacCloser> flac;
     std::ifstream file;
     std::uint64_t data=0, frames=0;
     std::optional<FrameLoop> loop;
     bool read(std::uint64_t at,unsigned char* dst,std::size_t size) {
         file.clear(); file.seekg(static_cast<std::streamoff>(at));
         return bool(file.read(reinterpret_cast<char*>(dst),static_cast<std::streamsize>(size)));
+    }
+    bool flac_position(std::uint64_t expected) const {
+        const auto &frame=flac->currentFLACFrame;const auto &header=frame.header;
+        const auto size=header.blockSizeInPCMFrames;
+        const auto first=header.pcmFrameNumber?header.pcmFrameNumber:
+            std::uint64_t(header.flacFrameNumber)*flac->maxBlockSizeInPCMFrames;
+        return size && size<=flac->maxBlockSizeInPCMFrames && frame.pcmFramesRemaining<=size &&
+            header.bitsPerSample==16 && header.sampleRate==48000 &&
+            (header.channelAssignment==1 || (header.channelAssignment>=8 && header.channelAssignment<=10)) &&
+            first<=frames && size<=frames-first &&
+            first+size-frame.pcmFramesRemaining==expected && flac->currentPCMFrame==expected;
+    }
+    bool read_flac(std::uint64_t at,drflac_int16* output,std::size_t count) {
+        if(at>frames || count>frames-at ||
+           (flac->currentPCMFrame!=at&&!drflac_seek_to_pcm_frame(flac.get(),at)))return false;
+        std::size_t done=0;
+        while(done<count) {
+            const auto remaining=flac->currentFLACFrame.pcmFramesRemaining;
+            if(remaining && !flac_position(at+done))return false;
+            // Load one sample when crossing a FLAC frame boundary, then verify
+            // the physical frame number before accepting it. dr_flac may skip
+            // bad-CRC frames: a logical read count alone would silently shift PCM.
+            const auto n=remaining?std::min<std::size_t>(count-done,remaining):1;
+            if(drflac_read_pcm_frames_s16(flac.get(),n,output+done*2)!=n ||
+               !flac_position(at+done+n))return false;
+            done+=n;
+        }
+        return true;
     }
 };
 }
@@ -48,7 +82,26 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     if(!s.file) return false;
     auto size=s.file.tellg(); if(size<12) return false;
     std::array<unsigned char,16> b{};
-    if(!s.read(0,b.data(),12)||!tag(b.data(),"RIFF")||!tag(b.data()+8,"WAVE")) return false;
+    if(!s.read(0,b.data(),12)) return false;
+    if(tag(b.data(),"fLaC")) {
+#ifdef _WIN32
+        s.flac.reset(drflac_open_file_w(path.c_str(),nullptr));
+#else
+        s.flac.reset(drflac_open_file(path.c_str(),nullptr));
+#endif
+        if(!s.flac||s.flac->channels!=2||s.flac->sampleRate!=48000||
+           s.flac->bitsPerSample!=16||!s.flac->totalPCMFrameCount) return false;
+        s.frames=s.flac->totalPCMFrameCount;
+        if(loop&&(loop->begin>=loop->end||loop->end>s.frames)) return false;
+        // Bounded setup only: decode/validate the first physical FLAC frame.
+        // Later CRC/truncation failures are reported transactionally at read,
+        // never concealed by the decoder's default damaged-frame skipping.
+        std::array<drflac_int16,2> first{};
+        if(!s.read_flac(0,first.data(),1)||!drflac_seek_to_pcm_frame(s.flac.get(),0))return false;
+        s.file.close();s.loop=loop;
+        impl_->sources.emplace(key(track),std::move(s));++revision_;return true;
+    }
+    if(!tag(b.data(),"RIFF")||!tag(b.data()+8,"WAVE")) return false;
     const std::uint64_t end=std::uint64_t(le32(b.data()+4))+8;
     if(end<12||end>static_cast<std::uint64_t>(size)) return false;
     bool fmt=false,data=false;
@@ -128,6 +181,7 @@ bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span
     auto& s=it->second;
     if(!s.loop&&(offset>s.frames||left.size()>s.frames-offset)) return false;
     std::array<unsigned char,max_block_frames*4> raw;
+    std::array<drflac_int16,max_block_frames*2> decoded;
     std::size_t done=0;
     // Map once, then advance inside the bounded source domain: UINT64_MAX
     // playback offsets cannot overflow when crossing a loop boundary.
@@ -136,13 +190,16 @@ bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span
     while(done<left.size()) {
         const auto end=s.loop?s.loop->end:s.frames;
         const auto count=static_cast<std::size_t>(std::min<std::uint64_t>(left.size()-done,end-frame));
-        if(!count||!s.read(s.data+frame*4,raw.data()+done*4,count*4)) return false;
+        if(!count) return false;
+        if(s.flac) {
+            if(!s.read_flac(frame,decoded.data()+done*2,count)) return false;
+        } else if(!s.read(s.data+frame*4,raw.data()+done*4,count*4)) return false;
         done+=count;frame+=count;
         if(s.loop&&frame==s.loop->end) frame=s.loop->begin;
     }
     for(std::size_t i=0;i<left.size();++i) {
-        left[i]=std::bit_cast<std::int16_t>(le16(raw.data()+i*4));
-        right[i]=std::bit_cast<std::int16_t>(le16(raw.data()+i*4+2));
+        left[i]=s.flac?decoded[i*2]:std::bit_cast<std::int16_t>(le16(raw.data()+i*4));
+        right[i]=s.flac?decoded[i*2+1]:std::bit_cast<std::int16_t>(le16(raw.data()+i*4+2));
     }
     return true;
 }

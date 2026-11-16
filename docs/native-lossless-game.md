@@ -9,7 +9,7 @@ predictor history, scheduling, gain, pause, stop and transport continue running.
 
 Create an `AT1_LOSSLESS_MUSIC_V1` manifest as described in
 [native-lossless-music-source.md](native-lossless-music-source.md), with explicit
-archive/member IDs and relative WAV files. Copy/edit
+archive/member IDs and relative WAV or FLAC files (PCM16, stereo, 48000 Hz). Copy/edit
 [the example](../config/music-pack.example.txt); its member ID and filename are
 illustrative, not a verified game track mapping. Keep the pack in its own folder,
 separate from user-data.
@@ -23,7 +23,7 @@ Launch from PowerShell without setting an environment variable:
 Relative paths are resolved from the launcher EXE, not the shell's working
 directory. Absolute paths and spaces are supported. Missing files, junctions and
 a pack directory overlapping user-data are rejected before launching/writing.
-The runtime remains responsible for validating the manifest and WAV contents.
+The runtime remains responsible for validating the manifest and source contents.
 
 Alternatively add this to the selected launcher INI:
 
@@ -92,3 +92,4 @@ Actual game loops, FLAC, arbitrary album timing, midtrack state restoration and
 full native transport takeover remain separate work. The native CRI whole-track
 streamer already tests source loops independently, but that does not qualify
 retail ADX loop mapping.
+

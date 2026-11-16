@@ -74,7 +74,8 @@ void replacement_observe(const Cpu &, std::uint32_t pc);
 // Scalar array offsets are embedded in exported JSON. Physical record order
 // is not chronological after sample eviction; JSON export sorts by sequence.
 struct LoopCapture {
- std::uint64_t sequence{},generation{},saved_history_hash{},current_history_hash{};
+ std::uint64_t sequence{},generation{},saved_history_hash{},current_history_hash{},header_hash{};
+ std::uint32_t header_bytes{},header_version{};
  std::uint32_t pc{},reason{},archive{},member{},h{},t{},d{},j{};
  std::array<std::uint32_t,7> h_values{};
  std::array<std::uint32_t,8> t_values{};
