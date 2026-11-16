@@ -34,9 +34,9 @@ def test_native_scratch_caption():
         out=Path(tmp);(out/'caption_packet_aot.inc').write_text(header)
         (out/'actual_dma.inc').write_text(scope(dma,'void deliver(int ch,')+'\n')
         (out/'caption_impl.inc').write_text((ROOT/'native/at1_texture_labels.cpp').read_text())
-        # Exercise the candidate while the released gate stays CLOSED. This is
-        # the only deliberate test change, not a substituted producer body.
-        h=(ROOT/'native/at1_texture_labels.hpp').read_text().replace('scratch_packet_contract_verified = false','scratch_packet_contract_verified = true')
+        # Exercise the released gate unchanged, never force-enable a test copy.
+        h=(ROOT/'native/at1_texture_labels.hpp').read_text()
+        assert 'scratch_packet_contract_verified = true' in h
         (out/'at1_texture_labels.hpp').write_text(h)
         cmd=['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(out),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_scratch_caption_cpu.cpp'),'-o',str(out/'test')]
         built=subprocess.run(cmd,capture_output=True,text=True,timeout=90);assert built.returncode==0,built.stdout+built.stderr

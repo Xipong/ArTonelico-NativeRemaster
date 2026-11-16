@@ -45,7 +45,9 @@ int draw(Cpu &, const Binding &, std::uint32_t seam);
 // Quarantined: removing a prepared packet also suppresses the later original
 // DMA flush and packet-bank transition. Preserve that lifecycle before admission.
 inline constexpr bool packet_contract_verified = false;
-inline constexpr bool scratch_packet_contract_verified = false; // enable only after owner-lifecycle oracle
+// Source-bound scratchpad consumer only; explicit battle name/command opt-in
+// is still required. Unsafe rollback/direct seams above remain disabled.
+inline constexpr bool scratch_packet_contract_verified = true;
 bool draw_packet(Cpu &, const Binding &);
 struct Counters { std::uint64_t loaded{}, matched{}, submitted{}, refused{}, layout_refused{}, font_glyphs{}, prepared{}; };
 Counters counters();

@@ -1,8 +1,13 @@
 # Source-bound scratchpad captions through the native GPU consumer
 
-**Current release gate: `scratch_packet_contract_verified=false`.** The complete
-consumer is integrated but is not active in gameplay until exact-SHA Windows
-compilation passes. Existing explicit battle-caption opt-ins remain required.
+**Current release gate: `scratch_packet_contract_verified=true`, opt-in only.**
+The integrated owner-lifecycle consumer passed Windows runtime/launcher build and
+tests in CI #9 at `679ef9249c8c64a80bc0622f71d7b65662b5c35f`.
+Enable a category explicitly with `PS2_AT1_NATIVE_BATTLE_NAMES=1` and/or
+`PS2_AT1_NATIVE_BATTLE_COMMANDS=1`, plus the valid explicit
+`PS2_AT1_NATIVE_LABELS` catalog. Absent/other values keep original sprites.
+The old `draw_contract_verified` and `packet_contract_verified` remain false.
+This is build/contract acceptance, **not live gameplay acceptance**.
 
 This slice preserves original packet generation, resource accounting, CPU
 registers/budget, DMA submission and packet-bank rotation. It replaces only the
@@ -67,12 +72,34 @@ cross-DLL copy of the scratchpad tracker can therefore authorize a claim.
   normalized to (10,20) only in that offscreen loader; this is not visual
   gameplay acceptance. Existing standard and keycap GPU regressions pass.
 
-The integration must additionally pass transport/reset ordering tests and a
-whole-runtime compile before its new scratchpad gate is enabled. Windows CI and
-an actual battle/menu run remain separate acceptance stages. No claim of full
+Transport/reset ordering contracts and whole-runtime Windows compilation have
+passed. An actual battle/menu run remains a separate acceptance stage. No claim of full
 native graphics or flawless gameplay follows from these focused tests.
 
 AOT archives compiled against the old memory header must be rebuilt. The existing
 compile-time header-closure binding rejects reusing those archives, including
 partial-cache patching. This is necessary for scratchpad generations to cover
 the generated CPU stores.
+
+## Required live acceptance before recommending the opt-in
+
+Use a freshly rebuilt static AOT archive and the matching caption catalog, not
+an old cached archive. Record commit SHA, GPU/backend, resolution and UI scale.
+Keep a baseline run with both battle flags unset, then cold-boot the identical
+save with names only, commands only, and both enabled (flags are process-cached).
+
+- Compare the same battle party/command selection: baseline geometry and HP bars
+  must stay unchanged; names/commands must be legible, correctly centered and
+  clipped, with no missing/double sprites or stale labels after selection.
+- Exercise transitions into/out of battle, command submenu changes, repeated
+  opening/closing and at least two consecutive battles. Test 1x and higher UI
+  scales, then widescreen separately. Capture paired stills/video, not only logs.
+- Save/load and reset while captions are visible; ensure no old caption survives
+  and newly prepared captions resume. Repeat with threaded VU/render enabled.
+- Verify default flags and a missing/invalid catalog retain original rendering;
+  do not treat fallback-only screenshots as proof of native drawing. Confirm
+  native acceptance via the consumer's accepted-draw counter in a diagnostic
+  build/debugger, without enabling a GIF trace mode (which forces fallback).
+- Check frame pacing and compare non-caption scene pixels. Any ghosting, ordering
+  difference, crash or stale text blocks recommendation; keep the flags unset
+  while investigating. No automatic user-mode enablement is part of this gate.

@@ -18,6 +18,8 @@ void slow_st32(unsigned,std::uint32_t){throw std::runtime_error("slow word store
 void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("slow wide store");}
 inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
 }
+// Static-AOT fixture: no live DLL has been loaded. RAM packet owners still refuse.
+namespace ps2::ee::live { bool has_loaded_libraries(){return false;} }
 namespace ps2::at1_widescreen {
 // Projection is a controlled boundary; both AOT bodies call the same owner.
 unsigned shift=0;struct Session { std::uint64_t panel_xyz(unsigned,std::uint64_t v){return v+shift;} };
