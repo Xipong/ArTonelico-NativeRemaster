@@ -83,3 +83,35 @@ is not that implementation. UI coordinates/anchors need a separate policy;
 blindly interpolating the final projection-matrix words is not camera recovery.
 The explicit missing-coverage fallback applies equally to resolution/aspect
 changes. This observation mode does not change the output resolution.
+
+## Actor-transform input boundary (source-pinned refinement)
+
+The existing SHA-256/FNV-bound `0x1b5034..0x1b52c0` body loads four scalar
+words at `0x00a0ff98..0x00a0ffa7`. These are an additional global origin vector,
+not contained in the actor records or context. The observation now owns those
+16 bytes before and after the wrapper and reports `origin_unchanged`. A change
+is preserved as evidence, never treated as a stable interpolation input.
+
+The proven data flow is:
+
+1. actor position `+96` is temporarily offset by actor shake `+400`;
+2. the global origin is added to that temporary position;
+3. the matrix at context `+80` transforms the sum into context `+384`, the last
+   column of the matrix beginning at context `+336`;
+4. context `+144` multiplies that matrix into context `+208`;
+5. the sprite builder at `0x127abc` can further scale the working matrix using
+   actor `+204` and `+208` (sprite-state offsets `+140` and `+144`).
+
+These are observed arithmetic/data-flow roles, not proof of complete camera
+semantics. In particular, interpolating only actor position or the final GS XY
+coordinates misses origin changes and camera transforms. The renderer's retained
+compute commands still have no proven association with actor allocation identity
+or producer-owned primitive spans. `actor_generation_identity_proven=false`
+remains explicit even when two source frames have equal registry pointers.
+
+Regression executes two sequential source observations and all four original
+wrapper yield cases, comparing the entire CPU and 32 MiB guest RAM against the
+uninstrumented wrapper. It also verifies owned origin bytes after live mutation
+and detection of an origin change inside the draw transaction. No extra game
+update or draw call is introduced. This is still diagnostic evidence, not an
+interpolated-presentation implementation.

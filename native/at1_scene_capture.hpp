@@ -11,6 +11,8 @@
 
 namespace ps2::at1_scene_capture {
 constexpr unsigned kActors = 30, kActorBytes = 432, kContextBytes = 1184;
+// Four scalar loads in source-bound actor draw 0x1b5034, not a guessed camera.
+constexpr unsigned kOriginAddress = 0xa0ff98;
 struct Actor {
     std::uint32_t source_address{}; // provenance only, never dereferenced by a consumer
     std::array<std::uint8_t, kActorBytes> bytes{};
@@ -19,7 +21,8 @@ struct Frame {
     std::uint64_t transaction{}, source_frame{};
     std::array<Actor, kActors> actors{};
     std::array<std::uint8_t, kContextBytes> context_before{}, context_after{};
-    bool table_unchanged{}, actor_positions_restored{};
+    std::array<std::uint8_t,16> origin_before{}, origin_after{};
+    bool table_unchanged{}, actor_positions_restored{}, origin_unchanged{};
 };
 struct Stats { std::uint64_t begun{}, completed{}, rejected{}, interrupted{}; };
 // One EE producer owns pending state, the report reader receives a value copy.
@@ -73,6 +76,7 @@ inline void begin(const Cpu &c) {
         std::memcpy(actor.bytes.data(),PS2_RAM+actor.source_address,kActorBytes);
     }
     std::memcpy(pending.context_before.data(),PS2_RAM+0xd01850,kContextBytes);
+    std::memcpy(pending.origin_before.data(),PS2_RAM+kOriginAddress,16);
     active=true;
 }
 inline void end(const Cpu &c) {
@@ -89,6 +93,8 @@ inline void end(const Cpu &c) {
         if(pointer && std::memcmp(actor.bytes.data()+96,PS2_RAM+pointer+96,16))pending.actor_positions_restored=false;
     }
     std::memcpy(pending.context_after.data(),PS2_RAM+0xd01850,kContextBytes);
+    std::memcpy(pending.origin_after.data(),PS2_RAM+kOriginAddress,16);
+    pending.origin_unchanged=pending.origin_before==pending.origin_after;
     std::lock_guard lock(report_mutex);
     retained=pending;have_retained=true;++stats.completed;
 }
@@ -106,7 +112,10 @@ inline bool write_report(std::FILE *file) {
     const auto hex=[&](const auto &bytes){for(auto byte:bytes)std::fprintf(file,"%02x",unsigned(byte));};
     if(available){
         std::fprintf(file,",\"transaction\":%llu,\"source_frame\":%llu,\"table_unchanged\":%s,\"actor_positions_restored\":%s,\"context_before\":\"",(unsigned long long)f.transaction,(unsigned long long)f.source_frame,f.table_unchanged?"true":"false",f.actor_positions_restored?"true":"false");hex(f.context_before);
-        std::fputs("\",\"context_after\":\"",file);hex(f.context_after);std::fputs("\",\"actors\":[",file);
+        std::fputs("\",\"origin_before\":\"",file);hex(f.origin_before);
+        std::fputs("\",\"origin_after\":\"",file);hex(f.origin_after);
+        std::fprintf(file,"\",\"origin_unchanged\":%s,\"actor_generation_identity_proven\":false,\"origin_source_address\":%u",f.origin_unchanged?"true":"false",kOriginAddress);
+        std::fputs(",\"context_after\":\"",file);hex(f.context_after);std::fputs("\",\"actors\":[",file);
         bool comma=false;for(unsigned i=0;i<kActors;++i){const auto &actor=f.actors[i];if(!actor.source_address)continue;
             std::fprintf(file,"%s{\"slot\":%u,\"source_address\":%u,\"bytes\":\"",comma?",":"",i,actor.source_address);hex(actor.bytes);std::fputs("\"}",file);comma=true;}
         std::fputc(']',file);

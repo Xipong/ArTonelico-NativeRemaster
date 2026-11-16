@@ -49,6 +49,10 @@ def test_scene_capture_real_wrapper(tmp_path):
     assert 'slot0-draw' in data['missing'] and 'background-draw' in data['missing']
     assert data['fallback']=='original-raster'
     assert len(data['context_before'])==1184*2
+    assert data['origin_source_address']==0xa0ff98
+    assert len(data['origin_before'])==32 and len(data['origin_after'])==32
+    assert not data['origin_unchanged'] and not data['actor_generation_identity_proven']
+    assert bytes.fromhex(data['origin_before'])[0]^0x80==bytes.fromhex(data['origin_after'])[0]
     assert all(len(actor['bytes'])==432*2 for actor in data['actors'])
 
 
