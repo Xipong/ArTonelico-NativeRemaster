@@ -922,7 +922,19 @@ fn sample_hd(s: Setup, uin: f32, vin: f32) -> u32 {
     return blend4(hd_tap(s,x,y), hd_tap(s,x+1,y), hd_tap(s,x,y+1), hd_tap(s,x+1,y+1), u-f32(x), v-f32(y));
 }
 
+// Opt-in source-owned CT32/FST sprites only. Host range admission proves each
+// i32 product and sum fits; floor division preserves negative exact ties.
+override HAS_EXACT_RT: bool = false;
+var<private> exact_rt_nearest: bool = false;
+var<private> exact_rt_coord: vec2<i32>;
+fn native_rt_axis(base: u32, pixel: u32, sub: u32, den: u32, x: i32, k: i32) -> i32 {
+    let n=bitcast<i32>(base)+bitcast<i32>(pixel)*x+bitcast<i32>(sub)*k;
+    let d=i32(den);
+    return n/d-select(0,1,n%d<0);
+}
 fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+    if(HAS_EXACT_RT && exact_rt_nearest) { return tap_upscaled(s,exact_rt_coord.x,exact_rt_coord.y); }
+
     if (HAS_HD && s.hd != 0xFFFFFFFFu) { return sample_hd(s, uin, vin); }
     if (rt_copy) {
         return sample_scaled(s, uin, vin);
@@ -1437,6 +1449,15 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
 
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     rt_copy = false;
+    exact_rt_nearest = HAS_EXACT_RT && SCALE>1u && (data[p+1u]&0x200u)!=0u &&
+        (data[p+1u]&255u)==1u && has(s,F_FST) && !has(s,F_BILINEAR) &&
+        s.tpsm==0u && s.fpsm==0u && s.dec==0xFFFFFFFFu && s.hd==0xFFFFFFFFu && s.mip==0u;
+    if(exact_rt_nearest) {
+        let lo=data[p+2u];
+        exact_rt_coord=vec2<i32>(native_rt_axis(data[p+8u],data[p+9u],data[p+10u],data[p+14u],x-i32(lo&65535u),i32(k%SCALE)),
+            native_rt_axis(data[p+21u],data[p+22u],data[p+23u],data[p+25u],y-i32(lo>>16u),i32(k/SCALE)));
+    }
+
     // word 1: the kind of shape in the low byte, bit 8 when the texture is an upscaled picture the GS drew (gpu.cpp, kUpscaledSource)
     let kind = data[p + 1u] & 0xFFu;
     upscaled_source = (data[p + 1u] & 0x100u) != 0u;

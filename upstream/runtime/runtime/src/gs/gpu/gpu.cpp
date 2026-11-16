@@ -34,6 +34,7 @@
 #include <ctime>
 #include <deque>
 #include <limits>
+#include <numeric>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -106,7 +107,7 @@ constexpr std::uint32_t kPrimWords = 28;
 static_assert(kPrimWords == tiles::kPrimWords, "the tile lists (tiles.cpp) read the shape records");
 // word 1 of a shape: its kind (0 triangle, 1 sprite, 2 line, 3 point) in the low byte, and kUpscaledSource when its texture is an
 // upscaled picture the GS drew (gs.wgsl reads both)
-constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u;
+constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u, kExactRtNearest = 0x200u;
 static_assert(kKindMask == tiles::kKindMask, "the tile lists (tiles.cpp) read the shape records");
 constexpr std::uint32_t kSetupWords = 40;  // 25 fields, then the texture, frame and depth formats as the shader needs them (fmt_words)
 constexpr std::uint32_t kMipWords = 8;     // the mipmap words of a setup, in a table beside the setups (Batch::mips, make_mip)
@@ -186,6 +187,7 @@ WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
 bool g_native_ui_dense = false; // old explicit shader overrides may own only scale1 ABI
+bool g_native_rt_exact = false; // opt-in, admitted CT32 FST sprite experiment
 bool g_native_ui_affine = false; // source-bound PC horizontal affine ABI
 bool g_native_ui_glyphs = false; // optional native glyph atlas ABI
 bool g_native_ui_stream = false; // optional compact logical-pixel transport ABI
@@ -4048,9 +4050,12 @@ bool init(Mode m, const SurfaceTarget *target) {
     // No declared native UI entry means source-bound original list fallthrough.
     const bool has_native_ui = shader_text.empty() || shader_text.find("fn native_ui(") != std::string::npos;
     g_native_ui_dense = shader_text.empty() || shader_text.find("fn native_ui_source(") != std::string::npos;
+    const bool has_exact_rt = shader_text.empty() || (shader_text.find("override HAS_EXACT_RT") != std::string::npos && shader_text.find("fn native_rt_axis(") != std::string::npos);
+    g_native_rt_exact = has_exact_rt && os::env("PS2_NATIVE_RT_NEAREST") == "1";
     g_native_ui_affine = shader_text.empty() || shader_text.find("fn native_ui_affine_source(") != std::string::npos;
     g_native_ui_glyphs = shader_text.empty() || shader_text.find("fn native_ui_glyph_texel(") != std::string::npos;
     g_native_ui_stream = shader_text.empty() || shader_text.find("fn native_ui_stream_pixel(") != std::string::npos;
+    const bool exact_rt_enabled = g_native_rt_exact;
     const bool hd_enabled = g_hd.enabled();
     if (hd_enabled && (!has_hd || hw::enabled())) {
         std::fprintf(stderr, "[native-hd] HD requires the native compute painter and its HAS_HD shader\n"); std::exit(EXIT_FAILURE);
@@ -4071,7 +4076,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         cd.compute.module = module;
         cd.compute.entryPoint = view(kEntryPoints[entry]);
         // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
-        WGPUConstantEntry constants[6];
+        WGPUConstantEntry constants[7];
         std::size_t count = 0;
         const auto set = [&](bool declared, const char *key, double value) {
             if (!declared) return;
@@ -4086,6 +4091,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         set(has_sharp, "SHARP", static_cast<double>(sharp));
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
         set(has_hd, "HAS_HD", hd_enabled ? 1.0 : 0.0);
+        set(has_exact_rt, "HAS_EXACT_RT", exact_rt_enabled && !mip ? 1.0 : 0.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
         const auto start = std::chrono::steady_clock::now();
@@ -4196,6 +4202,42 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         x + int(width) - 1, canvas.y + int(canvas.height) - 1, hwcache::kDraw);
     return true;
 }
+
+namespace native_rt_nearest {
+struct Axis { std::int32_t base{}, pixel{}, sample{}, denominator{}; };
+// Original fixed16 screen/UV endpoints. Output coordinate is a native source
+// sample index, not a console texel or a resampled presentation coordinate.
+inline bool axis(int screen0, int screen1, unsigned uv0, unsigned uv1,
+                 int low, int high, unsigned scale, Axis &out) {
+    if (scale<2 || scale>6 || uv0>16383 || uv1>16383 || low<0 || high<low || high>2047 ||
+        screen0 < -65535 || screen0>65535 || screen1 < -65535 || screen1>65535 || screen0==screen1) return false;
+    // P=(2*S*x+2*sub+1-S)/(2*S) is the existing sample centre.
+    // Native source index = floor(S/16 * (U0 + dU*(16*P-X0)/dX)).
+    // Keep the entire expression rational, including exact ties at S=3/5.
+    const std::int64_t s=scale, delta=std::int64_t(screen1)-screen0, du=std::int64_t(uv1)-uv0;
+    std::int64_t d=32*delta;
+    std::int64_t b=2*s*delta*uv0 + du*(32*s*low+16*(1-s)-2*s*screen0);
+    std::int64_t p=32*s*du, k=32*du;
+    if(d<0){d=-d;b=-b;p=-p;k=-k;}
+    const auto gcd=std::gcd(std::gcd(b,p),std::gcd(k,d)); b/=gcd;p/=gcd;k/=gcd;d/=gcd;
+    const auto fits=[](std::int64_t n){return n>=INT32_MIN && n<=INT32_MAX;};
+    if(!fits(b)||!fits(p)||!fits(k)||!fits(d)||!fits(p*(high-low))||!fits(k*(scale-1))) return false;
+    for(int x:{0,high-low})for(unsigned sub:{0u,scale-1})
+        if(!fits(b+p*x)||!fits(b+p*x+k*sub)) return false;
+    out={std::int32_t(b),std::int32_t(p),std::int32_t(k),std::int32_t(d)};return true;
+}
+
+inline bool source_inside(const Axis &a, int pixels, unsigned scale, unsigned extent, int lo, int hi) {
+    if(!extent || extent>2048 || lo<0 || hi<lo) return false;
+    for(int x:{0,pixels})for(unsigned k:{0u,scale-1}) {
+        const std::int64_t n=std::int64_t(a.base)+std::int64_t(a.pixel)*x+std::int64_t(a.sample)*k;
+        const auto q=n/a.denominator-(n%a.denominator<0);
+        if(q<0 || q>=std::int64_t(extent)*scale || q/scale<lo || q/scale>hi) return false;
+    }
+    return true;
+}
+}
+// end native_rt_nearest
 
 namespace rt_trace {
 // Opt-in evidence only. Bounded window/work/logging; never changes GS state.
@@ -4467,14 +4509,35 @@ void draw(const State &st, const Vertex *v, int count) {
     // shader then filters between those samples instead of between whole texels (kUpscaledSource, sample_upscaled in gs.wgsl). Only
     // the texels this shape reads count: a big texture may reach round to the frame buffer without reading it.
     static rt_trace::Window rt_window(std::getenv("PS2_GPU_RT_TRACE"));
+    // This is deliberately not a general nearest-texture replacement. The
+    // experimental sprite must reuse the original tracked read footprint.
+    const bool exact_candidate = g_native_rt_exact && g_mode==Mode::primary && !g_live &&
+        !hw::enabled() && !hwcache::g_on && !g_hd.enabled() &&
+        prim==6 && count==2 && fst && g_scale>1 && (flags&2u) && !(flags&16384u) &&
+        cache.mip[0]==0 && (setup[15]&255u)<=11 && (setup[15]>>8)<=11 && setup[14]==PSMCT32 && setup[3]==PSMCT32 && !(setup[12]&31u);
     const bool nearest_probe = g_scale > 1 && (flags & 2u) && !(flags & 16384u) &&
         rt_window.scan(frame_count());
-    if (g_scale > 1 && (flags & 2u) && ((flags & 16384u) || nearest_probe)) {
+    if (g_scale > 1 && (flags & 2u) && ((flags & 16384u) || nearest_probe || exact_candidate)) {
         int rect[4];
         if (texel_rect(setup, v, count, prim, fst, rect)) {
             const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
             const bool drawn = rendered(pages(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]));
             const bool pending = !b.prims.empty() && used.overlaps(b.fb_range.lo, b.fb_range.hi);
+            if(exact_candidate && drawn && !pending && used.hi<=kMemorySize &&
+                !used.overlaps(b.fb_range.lo,b.fb_range.hi)) {
+                const auto source_pages=pages(setup[12],setup[13],setup[14],rect[0],rect[1],rect[2],rect[3]);
+                bool owned=source_pages.lo<source_pages.hi && source_pages.hi<=kMemorySize;
+                for(auto at=source_pages.lo;owned && at<source_pages.hi;at+=8192) owned=g_rendered[at>>13];
+                native_rt_nearest::Axis ax,ay;
+                if(owned && native_rt_nearest::axis(int(v[0].x)-ofx,int(v[1].x)-ofx,v[0].u,v[1].u,minx,maxx,g_scale,ax) &&
+                    native_rt_nearest::axis(int(v[0].y)-ofy,int(v[1].y)-ofy,v[0].v,v[1].v,miny,maxy,g_scale,ay) &&
+                    native_rt_nearest::source_inside(ax,maxx-minx,g_scale,1u<<(setup[15]&255u),rect[0],rect[2]) &&
+                    native_rt_nearest::source_inside(ay,maxy-miny,g_scale,1u<<(setup[15]>>8),rect[1],rect[3])) {
+                    rec[8]=std::uint32_t(ax.base);rec[9]=std::uint32_t(ax.pixel);rec[10]=std::uint32_t(ax.sample);rec[14]=std::uint32_t(ax.denominator);
+                    rec[21]=std::uint32_t(ay.base);rec[22]=std::uint32_t(ay.pixel);rec[23]=std::uint32_t(ay.sample);rec[25]=std::uint32_t(ay.denominator);
+                    rec[1]|=kExactRtNearest;
+                }
+            }
             if (drawn || pending) {
                 if (flags & 16384u) rec[1] |= kUpscaledSource;
                 if (nearest_probe) {
