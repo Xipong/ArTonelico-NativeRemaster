@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace at1::native_ui {
@@ -40,6 +41,49 @@ inline bool valid(const Canvas &c) {
         c.width && c.width <= 432 && c.height && c.height <= 268 &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale;
+}
+// Native draw stream: each fixed-size record owns a logical pixel index followed
+// by all density*density source texels for that pixel, in local row-major order.
+// Entirely transparent logical pixels need no record: source-over preserves all
+// destination bytes there, even when the source has nonzero hidden RGB.
+struct PixelStream {
+    std::vector<std::uint32_t> words;
+    std::uint32_t count = 0;
+};
+// Use the stream only when it is strictly smaller than the dense canvas. False
+// preserves out and selects the ordinary dense path; allocation failure also
+// leaves out untouched and is handled before renderer publication by the caller.
+inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
+    if (!valid(c)) return false;
+    const auto density = c.raster_scale, stride = c.width * density;
+    const auto record_words = 1u + density * density;
+    std::uint32_t count = 0;
+    for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < c.width; ++x) {
+        bool visible = false;
+        for (unsigned sy = 0; sy < density; ++sy) for (unsigned sx = 0; sx < density; ++sx) {
+            const auto alpha = c.rgba[(y * density + sy) * stride + x * density + sx] >> 24;
+            if (alpha > 128) return false;
+            visible |= alpha != 0;
+        }
+        count += visible;
+    }
+    if (std::size_t(count) * record_words >= c.rgba.size()) return false;
+    PixelStream next;
+    next.count = count;
+    next.words.reserve(std::size_t(count) * record_words);
+    for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < c.width; ++x) {
+        bool visible = false;
+        for (unsigned sy = 0; sy < density; ++sy) for (unsigned sx = 0; sx < density; ++sx)
+            visible |= (c.rgba[(y * density + sy) * stride + x * density + sx] >> 24) != 0;
+        if (!visible) continue;
+        next.words.push_back(y * c.width + x);
+        for (unsigned sy = 0; sy < density; ++sy) {
+            const auto first = c.rgba.begin() + (y * density + sy) * stride + x * density;
+            next.words.insert(next.words.end(), first, first + density);
+        }
+    }
+    out = std::move(next);
+    return true;
 }
 // All glyphs/metrics and bounds are checked before publication. Never silently
 // clip a missing glyph or overflowing label into a successful native page.

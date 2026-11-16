@@ -50,6 +50,22 @@ def test_native_ui_canonical_headers_match_runtime():
         assert (ROOT / canonical).read_bytes() == (RUNTIME / runtime).read_bytes()
 
 
+def test_native_ui_pixel_stream_matches_dense_samples():
+    output = Path(os.environ['AGENT_OBJ_DIR']) / 'native-ui-stream'
+    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
+               '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'native'),
+               str(ROOT / 'tests/native_ui_stream_cpu.cpp'), '-o', str(output)]
+    if os.environ.get('AT1_UI_SANITIZE') == '1':
+        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
+    build = subprocess.run(command, text=True, capture_output=True, timeout=90)
+    assert build.returncode == 0, build.stdout + build.stderr
+    run = subprocess.run([str(output)], text=True, capture_output=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr
+    result = json.loads(run.stdout)
+    assert result['checks'] >= 360000
+    Path(os.environ['AGENT_OUT_DIR'], 'native-ui-stream.json').write_text(json.dumps(result) + '\n')
+
+
 def test_native_ui_owned_dense_submission():
     from test_gpu_present_ack import scope
     gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
