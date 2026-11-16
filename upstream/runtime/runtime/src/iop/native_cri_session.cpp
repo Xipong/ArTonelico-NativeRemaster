@@ -32,7 +32,7 @@ struct Session::Impl {
     Clock clock;
     bozo::libs::Libraries services;
     std::unique_ptr<bozo::native::irx::CompiledLibraries> host;
-    bool started = false, failed = false;
+    bool started = false, failed = false, outputs = false;
     struct OwnedTransport { std::uint32_t slot, ee, native, bytes, record; };
     std::map<std::uint64_t, OwnedTransport> transports;
     std::uint64_t nextTransport = 1;
@@ -146,6 +146,49 @@ bool Session::close_transport(Transport transport) {
     if(!impl_->host->freeBuffer(owned.native)) {impl_->failed=true;throw std::runtime_error("native CRI transport allocation lost");}
     impl_->transports.erase(found);
     return true;
+}
+void Session::initialize_outputs_48k() {
+    if(!ready() || impl_->outputs)throw std::logic_error("native CRI output initialization state");
+    const std::array<std::uint32_t,1> request{48000u};
+    try {impl_->rpc_words(0x40c,request,true);impl_->outputs=true;}
+    catch(...) {impl_->failed=true;throw;}
+}
+void Session::start_output(std::uint32_t channel) {
+    if(!ready() || !impl_->outputs)throw std::logic_error("native CRI outputs are not initialized");
+    if(channel>=2)throw std::invalid_argument("native CRI output index");
+    const std::array<std::uint32_t,1> request{channel};
+    try {impl_->rpc_words(0x410,request,false);}
+    catch(...) {impl_->failed=true;throw;}
+}
+void Session::stop_output(std::uint32_t channel) {
+    if(!ready() || !impl_->outputs)throw std::logic_error("native CRI outputs are not initialized");
+    if(channel>=2)throw std::invalid_argument("native CRI output index");
+    const std::array<std::uint32_t,1> request{channel};
+    try {impl_->rpc_words(0x411,request,false);}
+    catch(...) {impl_->failed=true;throw;}
+}
+void Session::shutdown_outputs() {
+    if(!ready() || !impl_->outputs)throw std::logic_error("native CRI outputs are not initialized");
+    try {impl_->rpc_words(0x40d,{},false);impl_->outputs=false;}
+    catch(...) {impl_->failed=true;throw;}
+}
+Session::OutputState Session::advance_outputs() {
+    if(!ready() || !impl_->outputs)throw std::logic_error("native CRI outputs are not initialized");
+    try {
+        impl_->services.setEeCycle(impl_->clock());
+        auto *mixer=impl_->host->advanceTo(impl_->services.eeCycles);
+        const auto stats=mixer->stats();
+        return {{mixer->inputPlaying(0),mixer->inputPlaying(1)},
+                {mixer->inputOffset(0),mixer->inputOffset(1)},stats.frames,stats.halves};
+    } catch(...) {impl_->failed=true;throw;}
+}
+std::size_t Session::take_pcm(std::span<std::int16_t> stereo) {
+    if(stereo.size()%2)throw std::invalid_argument("native CRI PCM requires whole stereo frames");
+    if(!ready() || !impl_->outputs)throw std::logic_error("native CRI outputs are not initialized");
+    try {
+        impl_->services.setEeCycle(impl_->clock());
+        return impl_->host->advanceTo(impl_->services.eeCycles)->take(stereo.data(),stereo.size()/2);
+    } catch(...) {impl_->failed=true;throw;}
 }
 void Session::reset() {
     auto replacement = std::make_unique<Impl>(impl_->ram,impl_->clock);

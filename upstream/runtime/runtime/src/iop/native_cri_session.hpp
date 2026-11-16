@@ -1,8 +1,9 @@
 #pragma once
-// Opt-in native CRI control-plane adapter. No device/output or global server ownership.
+// Opt-in native CRI session. No device or global server ownership.
 #include "sif.hpp"
 #include "bozo/native/compiled_libraries.h"
 #include <functional>
+#include <array>
 #include <memory>
 #include <span>
 #include <utility>
@@ -36,6 +37,20 @@ public:
     Transport open_transport(std::uint32_t slot, std::uint32_t ee_buffer, std::uint32_t total_bytes);
     bool close_transport(Transport transport);
     std::size_t transport_count() const;
+    // Actual native output lifecycle, currently qualified with silence/no streams.
+    // The session remains the sole PCM owner; this never attaches a device.
+    struct OutputState {
+        std::array<bool,2> playing;
+        std::array<std::uint32_t,2> byte_offset;
+        std::uint64_t frames, halves;
+    };
+    void initialize_outputs_48k();
+    void start_output(std::uint32_t channel);
+    void stop_output(std::uint32_t channel);
+    void shutdown_outputs();
+    OutputState advance_outputs();
+    std::size_t take_pcm(std::span<std::int16_t> stereo);
+
     bool ready() const;
     std::uint64_t native_calls() const;
     // Drops this session's tasks/RPCs only. Never touches global SIF or SPU state.

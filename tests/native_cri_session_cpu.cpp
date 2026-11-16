@@ -57,14 +57,47 @@ int main(int argc,char**argv) {
     session->reset();assert(!session->ready());
     assert(session->transport_count()==0 && !session->close_transport(reopened));
     try{rpc(0,0x100,16,0x200,16);assert(false);}catch(const std::runtime_error&){}
+    const auto output_origin=clock;
     session->start(descriptor(image));assert(session->ready());
     try{rpc(0,0x100,16,0x200,16);assert(false);}catch(const std::runtime_error&){}
     rpc=session->control_handler();
     assert(rpc(0,0x100,16,0x200,16));
+    session->initialize_outputs_48k();
+    auto output=session->advance_outputs();
+    assert(output.playing[0] || output.playing[1]);
+    try{session->initialize_outputs_48k();assert(false);}catch(const std::logic_error&){}
+    try{session->start_output(2);assert(false);}catch(const std::invalid_argument&){}
+    const auto before_frames=output.frames,before_halves=output.halves;
+    const auto before_native=session->native_calls();
+    for(unsigned step=0;step<12;++step){clock+=6144u*128u;output=session->advance_outputs();}
+    std::cerr<<"PCM frames "<<before_frames<<" -> "<<output.frames<<" halves "<<before_halves<<" -> "<<output.halves<<" offset "<<output.byte_offset[0]<<","<<output.byte_offset[1]<<" playing "<<output.playing[0]<<","<<output.playing[1]<<"\n";
+    // Initialization charged 10 native frames before the EE clock caught up.
+    // The final count is absolute since the host origin, not an additional delta.
+    assert(output.frames==(clock-output_origin)/6144u && output.halves-before_halves>=2);
+    assert(session->native_calls()>before_native);
+    std::vector<int16_t> pcm(4096,-123);
+    const auto frames=session->take_pcm(pcm);
+    assert(frames>=1535 && frames<=2048);
+    assert(std::all_of(pcm.begin(),pcm.begin()+frames*2,[](auto sample){return sample==0;}));
+    session->start_output(1);output=session->advance_outputs();assert(output.playing[0] && output.playing[1]);
+    session->stop_output(0);session->stop_output(1);
+    output=session->advance_outputs();assert(!output.playing[0] && !output.playing[1]);
+    session->start_output(0);output=session->advance_outputs();assert(output.playing[0]);
+    session->stop_output(0);session->shutdown_outputs();
+    session->initialize_outputs_48k();
+    clock+=6144u*512u;
+    session->advance_outputs(); // crosses a half; reset owns any deferred completion
+    session->reset();assert(!session->ready());
+    try{rpc(0,0x100,16,0x200,16);assert(false);}catch(const std::runtime_error&){}
+    session->start(descriptor(image));
+    session->initialize_outputs_48k();
+    session->stop_output(0);session->stop_output(1);
+    session->shutdown_outputs();
+    rpc=session->control_handler();
     --clock;
     try{rpc(0,0x100,16,0x200,16);assert(false);}catch(const std::invalid_argument&){}
     assert(!session->ready());
     session.reset();
     try{rpc(0,0x100,16,0x200,16);assert(false);}catch(const std::runtime_error&){}
-    std::cout<<"real CRI startup, SIF echo, owned transport open/close, bounds, reset/restart, lifetime PASS\n";
+    std::cout<<"real CRI startup, SIF echo, owned transport, native PCM silence/half callbacks/stop/restart, bounds, lifecycle PASS\n";
 }
