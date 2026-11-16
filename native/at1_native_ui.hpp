@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cstdint>
 #include <span>
 #include <string_view>
@@ -57,6 +58,10 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
     if (!valid(c)) return false;
     const auto density = c.raster_scale, stride = c.width * density;
     const auto record_words = 1u + density * density;
+    // Bounded scratch occupancy avoids a second scan of the dense RGBA image.
+    // At maximum canvas extent this is 14,472 stack bytes, independent of
+    // raster density; the second pass touches only retained source blocks.
+    std::array<std::uint64_t, (432 * 268 + 63) / 64> occupied{};
     std::uint32_t count = 0;
     for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < c.width; ++x) {
         bool visible = false;
@@ -65,21 +70,27 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
             if (alpha > 128) return false;
             visible |= alpha != 0;
         }
-        count += visible;
+        if (visible) {
+            const auto pixel = y * c.width + x;
+            occupied[pixel / 64] |= std::uint64_t{1} << (pixel % 64);
+            ++count;
+        }
     }
     if (std::size_t(count) * record_words >= c.rgba.size()) return false;
     PixelStream next;
     next.count = count;
     next.words.reserve(std::size_t(count) * record_words);
-    for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < c.width; ++x) {
-        bool visible = false;
-        for (unsigned sy = 0; sy < density; ++sy) for (unsigned sx = 0; sx < density; ++sx)
-            visible |= (c.rgba[(y * density + sy) * stride + x * density + sx] >> 24) != 0;
-        if (!visible) continue;
-        next.words.push_back(y * c.width + x);
-        for (unsigned sy = 0; sy < density; ++sy) {
-            const auto first = c.rgba.begin() + (y * density + sy) * stride + x * density;
-            next.words.insert(next.words.end(), first, first + density);
+    for (unsigned bucket = 0; bucket < (c.width * c.height + 63) / 64; ++bucket) {
+        auto bits = occupied[bucket];
+        while (bits) {
+            const auto pixel = bucket * 64 + std::countr_zero(bits);
+            bits &= bits - 1;
+            const auto x = pixel % c.width, y = pixel / c.width;
+            next.words.push_back(pixel);
+            for (unsigned sy = 0; sy < density; ++sy) {
+                const auto first = c.rgba.begin() + (y * density + sy) * stride + x * density;
+                next.words.insert(next.words.end(), first, first + density);
+            }
         }
     }
     out = std::move(next);
