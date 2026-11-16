@@ -104,8 +104,10 @@ does not establish Windows gameplay performance or complete game compatibility.
 bundled font files and runs the production C++ encoder compiled with GCC `-O2`.
 The System workload uses the actual eight nonempty PC-page labels and positions,
 production `line`/`paint`, and the Mplus font rasterized to the glyph ABI by
-FreeType. This font boundary is not Windows GDI. Density1 is the current System
-producer; densities2/4 exercise the supported denser transport at the same extent.
+FreeType. This font boundary is not Windows GDI. The original measurement used a
+density1 System producer; the [current producer](native-pc-page-density.md) uses
+density2 at the same logical extent. The density2 row below measures that supported
+transport; density4 remains a denser component case.
 
 Observed on an AMD EPYC 9V74 shared host, with Pillow13.0.0/FreeType2.14.3:
 
