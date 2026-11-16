@@ -58,13 +58,13 @@ int main(int argc,char **argv){try{
    check(ld32(at1_texture_label_binding.global_pointer-17172)==102); // actual 10d908 residency owner ran
    const auto packet=ld32(ctx)-80;std::array<std::uint64_t,10> words{};std::memcpy(words.data(),g_ram+packet,80);
    std::memcpy(g_ram,before.data(),kRamSize);auto native=c;const auto old_submits=submits;reject=mode==3;caption_aot::run_native(native);reject=false;
-   check(!std::memcmp(&original,&native,sizeof c));const bool consumed=mode==0;
+   check(!std::memcmp(&original,&native,sizeof c));const bool consumed=packet_contract_verified && mode==0;
    if(consumed){++accepted;ps2::store(expected.data()+ctx,base);ps2::store(expected.data()+ctx+48,0u);
     check(submits==old_submits+1 && last.textured_state);check(last.texture_tail.tex0==words[3] && last.texture_tail.rgbaq==words[4]);
     check(last.texture_tail.uv0==words[5] && last.texture_tail.uv1==words[7] && last.texture_tail.xyz0==words[6] && last.texture_tail.xyz1==words[8]);
-   }else check(submits==old_submits+unsigned(mode==3));
+   }else check(submits==old_submits+unsigned(packet_contract_verified && mode==3));
    check(!std::memcmp(expected.data(),g_ram,kRamSize));check(ld32(at1_texture_label_binding.global_pointer-17172)==102);
   }
  }
- check(accepted==26);std::cout<<"{\"checks\":"<<checks<<",\"cases\":"<<cases<<",\"accepted\":"<<accepted<<",\"actual_resource_accounting\":true,\"game_launched\":false}\n";
+ check(accepted==(packet_contract_verified ? 26u : 0u));std::cout<<"{\"checks\":"<<checks<<",\"cases\":"<<cases<<",\"accepted\":"<<accepted<<",\"actual_resource_accounting\":true,\"game_launched\":false}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

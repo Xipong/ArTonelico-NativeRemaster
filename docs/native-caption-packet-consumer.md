@@ -1,3 +1,10 @@
+> Safety update: this packet hook is now fail-closed. The preparation-only
+> differential below did not cover the later original `10694c` flush: removing
+> the only packet also skips DMA submission and the packet-bank transition.
+> Explicit caption flags cannot enable this unsafe path. Original sprite packets
+> remain intact until a complete flush-equivalent consumer is verified. The
+> historical accepted-canvas result below is not a claim of safe current admission.
+
 # Downstream native caption packet consumer
 
 The historical high-level `118b58`/`116690` hooks remain fail-closed. A new

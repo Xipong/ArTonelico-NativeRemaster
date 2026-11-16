@@ -42,6 +42,9 @@ inline constexpr bool draw_contract_verified = false;
 int draw(Cpu &, const Binding &, std::uint32_t seam);
 // Called only after original 1147e8 has completed resource preparation and
 // packet construction. False leaves the original packet completely intact.
+// Quarantined: removing a prepared packet also suppresses the later original
+// DMA flush and packet-bank transition. Preserve that lifecycle before admission.
+inline constexpr bool packet_contract_verified = false;
 bool draw_packet(Cpu &, const Binding &);
 struct Counters { std::uint64_t loaded{}, matched{}, submitted{}, refused{}, layout_refused{}, font_glyphs{}, prepared{}; };
 Counters counters();

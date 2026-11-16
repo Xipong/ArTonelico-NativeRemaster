@@ -48,6 +48,6 @@ def test_actual_caption_packet_consumer():
         env=dict(os.environ,PS2_AT1_NATIVE_BATTLE_COMMANDS='1',PS2_AT1_NATIVE_BATTLE_NAMES='1',ASAN_OPTIONS='detect_leaks=0:halt_on_error=1')
         run=subprocess.run([str(out/'test'),str(elf),catalog],capture_output=True,text=True,env=env,timeout=90)
         assert run.returncode==0,run.stdout+run.stderr
-        result=json.loads(run.stdout);assert result['accepted']==26
+        result=json.loads(run.stdout);assert result['accepted']==0
         print(run.stdout)
         if dest:=os.environ.get('AGENT_OUT_DIR'):Path(dest,'caption-packet-consumer.json').write_text(json.dumps(result)+'\n')

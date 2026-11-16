@@ -562,6 +562,7 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     ++stats.refused; return 0;
 }
 bool draw_packet(Cpu &c, const Binding &b) {
+    if (!packet_contract_verified) return false;
     // Downstream of the actual 1147e8 resource owners, natural capacity flush
     // and complete 80-byte packet construction. No additional call or yield.
     const auto sp=c.r[29].d[0],context=c.r[16].d[0],sprite=c.r[17].d[0];
