@@ -62,6 +62,18 @@ std::string hex(const Hash &h) {
     for (auto b:h) { s+=digits[b>>4]; s+=digits[b&15]; }
     return s;
 }
+// Same canonical JSON bytes as asset_registry.asset_id. Retain archive ancestry,
+// not dense package ordinals, decoded hashes or guessed renderer keys.
+std::string json_string(std::string_view value) {
+    std::string out="\"";
+    for (auto c:value) { if (c=='"' || c=='\\') out+='\\'; out+=c; }
+    return out+'"';
+}
+std::string source_id(std::string_view root,std::string_view original) {
+    if (root.empty()) return {}; // Old aggregate bindings carry no ancestry.
+    const auto bytes="[\"at1-resource-path-v1\",[\"RPK.BIN\","+json_string(root)+"],"+json_string(original)+"]";
+    return "at1:"+hex(sha256({reinterpret_cast<const std::uint8_t*>(bytes.data()),bytes.size()}));
+}
 std::uint32_t u32(std::span<const std::uint8_t> b, std::size_t p) {
     if(p>b.size() || b.size()-p<4) throw std::runtime_error("AT1RES integer bounds");
     return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
@@ -113,7 +125,15 @@ bool overlap(std::uint32_t a,std::uint32_t an,std::uint32_t b,std::uint32_t bn) 
 }
 bool Package::load(std::span<const std::uint8_t> b, std::string &error,
                    const PackageBinding &binding) {
-    bytes_.clear(); assets_.clear(); name_index_.clear(); digest_.clear(); error.clear();
+    return load_impl(b,error,binding,nullptr);
+}
+bool Package::load_owned(std::vector<std::uint8_t> b, std::string &error,
+                         const PackageBinding &binding) {
+    return load_impl(b,error,binding,&b);
+}
+bool Package::load_impl(std::span<const std::uint8_t> b, std::string &error,
+                        const PackageBinding &binding, std::vector<std::uint8_t> *owned) {
+    bytes_.clear(); assets_.clear(); name_index_.clear(); digest_.clear(); catalog_.reset(); error.clear();
     try {
         constexpr std::uint32_t header_bytes=128, row_bytes=224, sector_bytes=2048;
         // Authenticate every byte against a build-time trust anchor BEFORE any
@@ -153,9 +173,15 @@ bool Package::load(std::span<const std::uint8_t> b, std::string &error,
             }
             return false; // trailing slash
         };
+        if (!binding.root_name.empty() && (!safe(binding.root_name) ||
+            !binding.root_name.ends_with(".fp") || std::any_of(binding.root_name.begin(),binding.root_name.end(),
+                [](unsigned char c){return c<32 || c>126;})))
+            throw std::runtime_error("AT1RES source ancestry");
         for (std::uint32_t i=0;i<count;++i) {
             const auto p=header_bytes+i*row_bytes;
             Asset a; a.source_name=name(b,p); a.logical_name=name(b,p+64);
+            a.asset_id=source_id(binding.root_name,a.source_name);
+            a.source_container=binding.root_name;
             a.ordinal=u32(b,p+128); a.sector=u32(b,p+132); a.compressed_size=u32(b,p+136);
             a.decoded_size=u32(b,p+140); a.offset=u32(b,p+144);
             auto folded=a.logical_name;
@@ -180,7 +206,9 @@ bool Package::load(std::span<const std::uint8_t> b, std::string &error,
             parsed.push_back(std::move(a));
         }
         if (end!=b.size()) throw std::runtime_error("AT1RES payload end");
-        bytes_.assign(b.begin(),b.end()); assets_=std::move(parsed);
+        if (owned) bytes_=std::move(*owned);
+        else bytes_.assign(b.begin(),b.end());
+        assets_=std::move(parsed);
         name_index_.resize(count); std::iota(name_index_.begin(),name_index_.end(),0u);
         std::sort(name_index_.begin(),name_index_.end(),[&](auto a,auto c){
             return assets_[a].logical_name<assets_[c].logical_name;
@@ -196,6 +224,22 @@ const Asset *Package::find(std::string_view logical_name) const {
         [&](auto i,std::string_view value){return assets_[i].logical_name<value;});
     return found!=name_index_.end() && assets_[*found].logical_name==logical_name ? &assets_[*found] : nullptr;
 }
+std::shared_ptr<const at1::resources::SourceCatalog> Package::source_catalog() const {
+    if (!ready()) return {};
+    if (catalog_) return catalog_;
+    auto result=std::make_shared<at1::resources::SourceCatalog>();
+    result->package_sha256=digest_;
+    result->root_ordinal=u32(bytes_,32);result->root_sector=u32(bytes_,36);
+    result->member_table_offset=u32(bytes_,44);
+    for (const auto &a:assets_) {
+        if (a.asset_id.empty()) continue;
+        const auto data=payload(a.ordinal);
+        result->assets.push_back({a.asset_id,a.source_container,a.source_name,a.ordinal,a.sector,
+                                 a.compressed_size,{data.begin(),data.end()}});
+    }
+    if (!result->assets.empty()) catalog_=std::move(result);
+    return catalog_;
+}
 std::span<const std::uint8_t> Package::payload(std::size_t ordinal) const {
     if(!ready() || ordinal>=assets_.size()) return {};
     const auto &a=assets_[ordinal]; return std::span<const std::uint8_t>(bytes_).subspan(a.offset,a.decoded_size);
@@ -207,6 +251,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
                         const PackageBinding &binding) {
     if(pending_count()) throw std::runtime_error("AT1RES configure with pending guest allocation");
     package_=Package{}; active_=false; error.clear();
+    std::atomic_store(&at1::resources::source_catalog, std::shared_ptr<const at1::resources::SourceCatalog>{});
     if(boot!=kResourceLoader.elf_sha256 || boot!=binding.elf_sha256) {
         error="AT1RES unsupported actual boot ELF binding"; return false;
     }
@@ -218,7 +263,12 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         if(!f || f.tellg()!=std::streampos(binding.blob_bytes)) { error="AT1RES missing optional file/size"; return false; }
         std::vector<std::uint8_t> b(binding.blob_bytes); f.seekg(0);
         if(!f.read(reinterpret_cast<char*>(b.data()),b.size()) || f.peek()!=EOF) { error="AT1RES short/changed read"; return false; }
-        active_=package_.load(b,error,binding); return active_;
+        active_=package_.load_owned(std::move(b),error,binding);
+        // Optional evidence allocation cannot disable a valid native load.
+        if (active_) try {
+            std::atomic_store(&at1::resources::source_catalog, package_.source_catalog());
+        } catch (const std::bad_alloc &) {}
+        return active_;
     } catch(const std::exception &e) { error=e.what(); return false; }
 }
 void Session::reset() { pending_={}; active_=package_.ready(); }

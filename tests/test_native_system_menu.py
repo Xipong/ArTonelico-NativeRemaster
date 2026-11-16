@@ -83,6 +83,7 @@ class NativeSystemMenuTests(unittest.TestCase):
 
                 source_paths = [
                     'native/at1_system_menu.hpp', 'native/at1_system_menu.cpp',
+                    'native/at1_native_ui.hpp',
                     'tests/native_system_menu_test.cpp', 'tests/test_native_system_menu.py',
                     'tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py',
                     *('upstream/runtime/runtime/include/ps2/' + name

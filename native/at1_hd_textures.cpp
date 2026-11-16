@@ -18,6 +18,13 @@ namespace {
 using ps2::gs::gpu::replacement::Region;
 namespace stream = ps2::gs::gpu::replacement;
 void require(bool yes, const char *what) { if (!yes) throw std::runtime_error(what); }
+bool known_transfer_psm(std::uint32_t psm) {
+    switch (psm) {
+    case 0: case 1: case 2: case 10: case 0x13: case 0x14: case 0x1b:
+    case 0x24: case 0x2c: case 0x30: case 0x31: case 0x32: case 0x3a: return true;
+    default: return false;
+    }
+}
 std::uint64_t number(std::string_view s, int base) {
     std::uint64_t n = 0;
     const auto r = std::from_chars(s.data(), s.data()+s.size(), n, base);
@@ -44,6 +51,11 @@ std::string normalize_name(const std::string &name) {
         for (char &c:n) if (c>='A' && c<='Z') c=char(c-'A'+'a');
         if (n.size()<5 || n.substr(n.size()-4)!=".dds") return {};
         n.resize(n.size()-4);
+        if (n.starts_with("asset-")) {
+            require(n.size()==70 && std::all_of(n.begin()+6,n.end(),[](char c){
+                return (c>='0' && c<='9') || (c>='a' && c<='f');}),"invalid AssetId filename");
+            return n;
+        }
         std::vector<std::string> parts;
         std::size_t start=0;
         for (;;) { auto p=n.find('-',start); parts.push_back(n.substr(start,p-start)); if(p==n.npos)break; start=p+1; }
@@ -153,13 +165,18 @@ const char *override_layer_name(OverrideLayer layer) {
     default: return "unresolved";
     }
 }
-const OverrideSource *OverrideResolver::resolve(const std::string &key) const {
+const OverrideSource *OverrideResolver::resolve(const std::string &key,const std::string &source_key) const {
     const auto it=paths_.find(key);
-    return it==paths_.end() ? nullptr : &it->second;
+    const auto source=source_key.empty()?paths_.end():paths_.find(source_key);
+    const auto *exact=it==paths_.end()?nullptr:&it->second;
+    const auto *asset=source==paths_.end()?nullptr:&source->second;
+    // Language/correction priority dominates naming style. Exact GS key wins
+    // ties within a layer; a selected corrupt file still cannot fall through.
+    return asset && (!exact || asset->layer>exact->layer)?asset:exact;
 }
 void OverrideResolver::configure(const std::string &root, const std::string &locale_root,
                                  const std::string &native_fixes_root) {
-    paths_.clear(); counts_={};
+    paths_.clear(); counts_={}; source_keys_=false;
     // Publish the complete index only. A bad higher-priority root must never
     // leave a lower-priority language/artwork active after configure fails.
     std::unordered_map<std::string,OverrideSource> combined;
@@ -186,7 +203,7 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
         require(!lane.empty(),layer==OverrideLayer::localization ? "PS2_AT1_TEXTURE_LOCALE_ROOT contains no supported DDS names" :
                              layer==OverrideLayer::native_fix ? "PS2_AT1_TEXTURE_FIXES_ROOT contains no supported DDS names" :
                                                                 "PS2_NATIVE_TEXTURES contains no supported DDS names");
-        for (const auto &[key,path]:lane) combined.insert_or_assign(key,OverrideSource{path,layer});
+        for (const auto &[key,path]:lane) combined.insert_or_assign(key,OverrideSource{path,layer,key});
         return lane.size();
     };
     // Resolve by explicit policy, independent of directory traversal order.
@@ -194,23 +211,39 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
     counts.native_fix=index(native_fixes_root,OverrideLayer::native_fix);
     counts.localization=index(locale_root,OverrideLayer::localization);
     paths_=std::move(combined); counts_=counts;
+    for (const auto &[key,path]:paths_) { (void)path; source_keys_|=key.starts_with("asset-"); }
 }
 void Consumer::configure(const std::string &root, const std::string &locale_root,
                          const std::string &native_fixes_root) {
     enabled_=false; ++generation_; overrides_={}; cache_.clear(); memo_.clear(); stats_={};
     memory_.clear(); valid_.clear(); known_words_.fill(0); known_bits_.fill(0); palettes_.clear();
-    sources_.clear(); page_revisions_={};
+    sources_.clear(); matches_.clear(); page_revisions_={};
     overrides_.configure(root,locale_root,native_fixes_root);
-    if (!overrides_.indexed()) return;
+    if (!overrides_.indexed()) { if (source_catalog_) reset(); return; }
     enabled_=true; reset();
     const auto &n=overrides_.counts();
     std::fprintf(stderr,"[native-hd] indexed=%zu hd=%zu locale=%zu fixes=%zu budget=%zu bytes (no preload)\n",
                  overrides_.indexed(),n.user_hd,n.localization,n.native_fix,budget_);
 }
 void Consumer::reset() {
-    if (!enabled_) return;
+    matches_.clear();
+    if (!enabled_ && !source_catalog_) return;
     memory_.assign(memory_words,0); valid_.assign(memory_words,0); known_words_.fill(0); known_bits_.fill(0); palettes_.assign(slots,{});
     ++revision_; memo_.clear(); sources_.clear(); page_revisions_={};
+}
+void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
+    if (source_catalog_==catalog) return;
+    source_catalog_=std::move(catalog); matches_.clear();
+    if (!source_catalog_ && !enabled_) { memory_.clear();valid_.clear();palettes_.clear();return; }
+    if (!source_catalog_ || tracking()) return;
+    try {
+        // Commit the optional shadow only after every allocation succeeds.
+        std::vector<std::uint32_t> memory(memory_words), valid(memory_words);
+        std::vector<Palette> palettes(slots);
+        memory_.swap(memory); valid_.swap(valid); palettes_.swap(palettes);
+        known_words_.fill(0); known_bits_.fill(0); page_revisions_={};
+        ++revision_;
+    } catch (const std::bad_alloc &) { /* source_match remains unresolved */ }
 }
 void Consumer::touch_page(std::uint32_t page, std::uint32_t changed_bits) {
     auto &p=page_revisions_[page];
@@ -228,7 +261,12 @@ std::uint32_t Consumer::read(Location l, bool &ok) const {
     return (memory_[l.word]>>l.shift)&l.mask;
 }
 void Consumer::upload(const std::uint32_t *r, std::span<const std::uint8_t> bytes) {
-    if (!enabled_ || !r[5]) return;
+    if (!tracking() || !r[5]) return;
+    // Unknown GS interpretations cannot establish asset evidence. Keep the real
+    // transfer untouched; only abandon this optional shadow.
+    if (source_catalog_ && !known_transfer_psm(r[2])) {
+        invalidate(0,std::uint64_t(memory_words)*4); return;
+    }
     const auto bpp=r[10]&255u;
     require(bpp && bpp<=32 && std::uint64_t(r[9])+std::uint64_t(r[7])*bpp<=bytes.size()*8,"HD upload input bounds");
     bool changed=false;
@@ -248,7 +286,7 @@ void Consumer::upload(const std::uint32_t *r, std::span<const std::uint8_t> byte
     if (changed) ++revision_;
 }
 void Consumer::invalidate(std::uint64_t lo, std::uint64_t hi, std::uint32_t mask) {
-    if (!enabled_ || hi<=lo || !mask) return;
+    if (!tracking() || hi<=lo || !mask) return;
     // Ranges conservatively cover words/pages; only possibly written bitplanes
     // lose validity. Skip already-unknown pages and keep full-word clears fast.
     // Divide before rounding so hi==UINT64_MAX cannot overflow into an empty range.
@@ -286,7 +324,10 @@ void Consumer::invalidate(std::uint64_t lo, std::uint64_t hi, std::uint32_t mask
     if (changed) ++revision_;
 }
 void Consumer::local_copy(const std::uint32_t *from, const std::uint32_t *to) {
-    if (!enabled_ || !from[5] || !from[6]) return;
+    if (!tracking() || !from[5] || !from[6]) return;
+    if (source_catalog_ && (!known_transfer_psm(from[2]) || !known_transfer_psm(to[2]))) {
+        invalidate(0,std::uint64_t(memory_words)*4); return;
+    }
     // The native scratch buffer holds 2 Mi logical words (copy + two fields).
     // Read the whole source snapshot first, including overlap and TRXPOS DIR.
     const auto count=std::min<std::uint64_t>(std::uint64_t(from[5])*from[6],2u<<20);
@@ -319,7 +360,10 @@ void Consumer::local_copy(const std::uint32_t *from, const std::uint32_t *to) {
     if (changed) ++revision_;
 }
 void Consumer::palette_load(const std::uint32_t *r) {
-    if (!enabled_) return;
+    if (!tracking()) return;
+    if (source_catalog_ && r[3]!=0 && r[3]!=1 && r[3]!=2 && r[3]!=10) {
+        palettes_[r[1]%slots]={}; ++revision_; return;
+    }
     auto next=palettes_[r[0]%slots];
     const auto count=r[6]?256u:16u, start=r[4]?(r[5]*16u)&511u:r[6]?0u:(r[5]&15u)*16u;
     for (unsigned k=0;k<count;++k) {
@@ -441,10 +485,22 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
     auto &m=found->second;
     if (m.revision!=revision_) { m.key=hash(r); m.revision=revision_; }
     if (computed_key) *computed_key=m.key;
-    if (m.key.empty()) { ++stats_.reject; return {}; }
-    const auto *file=overrides_.resolve(m.key); if (!file) return {};
+    std::string source_key;
+    if (overrides_.source_keys()) try {
+        const auto source=source_match(r);
+        if (source.status==SourceMatch::Status::unique_package_content)
+            source_key="asset-"+source.asset->asset_id.substr(4);
+    } catch (const std::bad_alloc &) {
+        ++stats_.cache_pressure; ++stats_.reject; return {};
+    }
+    // The legacy GS key and exact source evidence are independent selectors.
+    // In particular CT16/CT24 have no admitted PCSX2 hash implementation here;
+    // do not invent a CT32 alias or block their proven source-named replacement.
+    if (m.key.empty() && source_key.empty()) { ++stats_.reject; return {}; }
+    const auto *file=overrides_.resolve(m.key,source_key); if (!file) return {};
+    const auto &cache_key=file->key;
     ++stats_.hit;
-    auto it=cache_.find(m.key);
+    auto it=cache_.find(cache_key);
     if (it!=cache_.end() && it->second.waiting_for_bytes) {
         if (!can_fit(it->second.waiting_for_bytes)) {
             ++stats_.cache_pressure; ++stats_.reject;
@@ -457,7 +513,7 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
             // Allocate the node/key/buckets before intake can evict residents
             // or account a new image. Null Cached entries are already supported
             // refusal states: can_fit and eviction ignore their absent payload.
-            it=cache_.try_emplace(m.key).first;
+            it=cache_.try_emplace(cache_key).first;
             auto &c=it->second;
             std::ifstream f(file->path,std::ios::binary|std::ios::ate); require(bool(f),"cannot open DDS");
             const auto end=f.tellg();
@@ -478,7 +534,7 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
             const auto n=layout.bytes;
             if (n>budget_) {
                 ++stats_.over_budget; ++stats_.reject;
-                if (stats_.over_budget<=8) std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",m.key.c_str(),n,budget_);
+                if (stats_.over_budget<=8) std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",cache_key.c_str(),n,budget_);
             } else if (!can_fit(n)) {
                 c.waiting_for_bytes=n; ++stats_.cache_pressure; ++stats_.reject;
             } else {
@@ -487,7 +543,7 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
                 // and a second whole-file allocation serves no consumer.
                 auto im=std::make_shared<Image>();
                 im->width=layout.width; im->height=layout.height; im->format=layout.format;
-                im->blocks.resize(n/4); im->key=m.key; im->source=*file;
+                im->blocks.resize(n/4); im->key=cache_key; im->source=*file;
                 read_bytes(im->blocks.data(),n);
                 // The initial extent came from this opened file, not a separate
                 // path stat. Detect truncation/growth of the discarded tail too.
@@ -501,7 +557,7 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
                     stats_.cachebytes-=victim->second.image->blocks.size()*4; cache_.erase(victim); ++stats_.evict;
                 }
                 stats_.cachebytes+=n; c.image=std::move(im); ++stats_.load;
-                if (stats_.load<=16) std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u BC%u layer=%s\n",m.key.c_str(),c.image->width,c.image->height,c.image->format,override_layer_name(c.image->source.layer));
+                if (stats_.load<=16) std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u BC%u layer=%s\n",cache_key.c_str(),c.image->width,c.image->height,c.image->format,override_layer_name(c.image->source.layer));
             }
         } catch (const std::bad_alloc &) {
             // Resource pressure is not evidence that these bytes are corrupt.
@@ -511,10 +567,87 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
             ++stats_.cache_pressure; ++stats_.reject; return {};
         } catch (const std::exception &e) {
             ++stats_.bad_dds; ++stats_.reject;
-            if (stats_.bad_dds<=8) std::fprintf(stderr,"[native-hd] reject key=%s layer=%s: %s\n",m.key.c_str(),override_layer_name(file->layer),e.what());
+            if (stats_.bad_dds<=8) std::fprintf(stderr,"[native-hd] reject key=%s layer=%s: %s\n",cache_key.c_str(),override_layer_name(file->layer),e.what());
         }
     }
     it->second.used=++clock_; return it->second.image;
+}
+SourceMatch Consumer::source_match(const Request &r) {
+    if (!tracking() || !source_catalog_ || r.mipmapped) return {};
+    const auto psm=std::uint32_t((r.tex0>>20)&63), tw=std::uint32_t((r.tex0>>26)&15), th=std::uint32_t((r.tex0>>30)&15);
+    const bool four=psm==0x14 || psm==0x24 || psm==0x2c;
+    const bool eight=psm==0x13 || psm==0x1b;
+    const bool color16=psm==2 || psm==10;
+    if ((!four && !eight && !color16 && psm!=0 && psm!=1) || tw>10 || th>10) return {};
+    if ((four || eight) && ((r.tex0>>51)&31)) return {}; // CT32 CSM1 only
+    const auto region=stream::source_region(r.tex0,r.clamp);
+    if (region.x || region.y || region.width || region.height) return {}; // no inferred crop
+    auto it=matches_.find(r);
+    if (it!=matches_.end() && it->second.revision==revision_) return it->second.match;
+    SourceMatch result;
+    const auto width=1u<<tw, height=1u<<th, bits=four?4u:eight?8u:color16?16u:psm==1?24u:32u;
+    const auto bp=std::uint32_t(r.tex0&16383), bw=std::uint32_t((r.tex0>>14)&63);
+    // Compare all logical image bits and the latched (not current VRAM) CLUT.
+    // A hash/key can shortlist candidates, but never establishes this evidence.
+    for (const auto &asset:source_catalog_->assets) {
+        const auto b=std::span<const std::uint8_t>(asset.tim2);
+        if (asset.asset_id.empty() || b.size()<16 || std::memcmp(b.data(),"TIM2",4) ||
+            (b[4]!=3 && b[4]!=4) || b[5]>1) continue;
+        const auto short_at=[&](std::size_t p) { return std::uint32_t(b[p])|(std::uint32_t(b[p+1])<<8); };
+        const auto alignment=b[5]?128u:16u;
+        std::size_t cursor=alignment;
+        const auto pictures=short_at(6);
+        if (pictures!=1 || pictures>(b.size()-16)/48) continue; // no multi-picture aliases
+        for (std::uint32_t picture=0;picture<pictures;++picture) {
+            if (cursor>b.size() || b.size()-cursor<48) break;
+            const auto total=u32(b,cursor), clut=u32(b,cursor+4), image=u32(b,cursor+8);
+            const auto header=short_at(cursor+12), colors=short_at(cursor+14);
+            if (header<48 || total>b.size()-cursor || total!=std::uint64_t(header)+image+clut) break;
+            const auto next=(cursor+total+alignment-1)/alignment*alignment;
+            const auto tex0=std::uint64_t(u32(b,cursor+24))|(std::uint64_t(u32(b,cursor+28))<<32);
+            const auto original_psm=std::uint32_t((tex0>>20)&63);
+            const bool layout=four?original_psm==0x14:eight?original_psm==0x13:
+                color16?(original_psm==2 || original_psm==10):original_psm==psm;
+            const auto count=four?16u:eight?256u:0u;
+            const bool supported=b[cursor+16]==0 && b[cursor+17]==1 &&
+                b[cursor+19]==(four?4u:eight?5u:color16?1u:psm==1?2u:3u) &&
+                short_at(cursor+20)==width && short_at(cursor+22)==height &&
+                layout && ((tex0>>26)&15)==tw && ((tex0>>30)&15)==th &&
+                image==std::uint64_t(width)*height*bits/8 &&
+                (count ? b[cursor+18]==3 && colors==count && clut==count*4 &&
+                         ((tex0>>51)&0x3ff)==0 : !clut && !colors);
+            bool same=supported;
+            for (std::uint32_t y=0;same && y<height;++y) for (std::uint32_t x=0;same && x<width;++x) {
+                const auto pixel=y*width+x;
+                const auto at=cursor+header+std::size_t(pixel)*bits/8;
+                // Compare native logical bits, not palette-expanded RGBA or
+                // TEXA-dependent display colours. CT24 never owns high8 VRAM.
+                std::uint32_t expected=four?(b[at]>>((pixel&1)*4))&15u:0u;
+                if (!four) for (unsigned k=0;k<bits/8;++k) expected|=std::uint32_t(b[at+k])<<(k*8);
+                bool known=true;
+                same=read(locate_(psm,bp,bw,x,y),known)==expected && known;
+            }
+            const auto csa=std::uint32_t((r.tex0>>56)&15);
+            const auto &palette=palettes_[r.slot%slots];
+            for (std::uint32_t k=0;same && k<count;++k) {
+                const auto logical=four?csa*16+k:k;
+                const auto stored=eight?(k&~24u)|((k&8u)<<1)|((k&16u)>>1):k;
+                same=palette.valid[logical] && palette.value[logical]==u32(b,cursor+header+image+stored*4);
+            }
+            if (same) {
+                if (result.status!=SourceMatch::Status::unresolved) {
+                    result={SourceMatch::Status::ambiguous,nullptr,0}; break;
+                }
+                result={SourceMatch::Status::unique_package_content,&asset,picture};
+            }
+            cursor=next;
+        }
+    }
+    try {
+        if (matches_.size()>=2048) matches_.clear();
+        matches_.insert_or_assign(r,MatchMemo{revision_,result});
+    } catch (const std::bad_alloc &) {} // diagnostic memo is never a draw requirement
+    return result;
 }
 bool Consumer::can_fit(std::size_t bytes) const {
     if (bytes>budget_) return false;

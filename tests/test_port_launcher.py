@@ -185,7 +185,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
                     L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER",
                     L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
-                    L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE",
+                    L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
                     L"TEMP", L"TMP", L"SteamAppId", L"SDL_GAMECONTROLLERCONFIG"}) {
         if (!first) out += ','; first = false; out += port::json(port::W(key)) + ':' + port::json(env_value(key));
     }
@@ -226,7 +226,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertFalse(payload['launched'])
         self.assertIn(fragment, payload['error'])
 
-    def test_ordinary_no_argument_entry_launches_game_window_root_not_frontend(self):
+    def test_ordinary_no_argument_entry_launches_game_without_legacy_overlay(self):
         # Entire root is synthetic and private; no game or HWND can be created.
         root = self.root / 'ordinary-player'
         root.mkdir()
@@ -234,17 +234,39 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         shutil.copy2(self.child, root / 'ArTonelico.exe')
         (root / 'ArTonelico.exe').chmod(0o755)
         (root / 'game.iso').write_bytes(iso_bytes())
-        result = run([exe], env=self.winenv)
+        env = self.winenv.copy()
+        env['PS2_PLAYER_MENU'] = '1'
+        env['PS2_PLAYER_SETTINGS'] = 'inherited-unowned-settings.ini'
+        env['WSLENV'] += ':PS2_PLAYER_MENU:PS2_PLAYER_SETTINGS'
+        result = run([exe], env=env)
         payload = json.loads(result.stdout)
         self.assertEqual(result.returncode, 37, payload)
         data = root / 'user-data'
         observed = json.loads((data / 'logs' / Path(payload['log'].replace('\\', '/')).name).read_text(encoding='utf-8'))['environment']
         self.assertEqual(observed['PS2_PLAYER_SETTINGS'], builder.winpath(data / 'player-settings.ini'))
-        self.assertEqual(observed['PS2_PLAYER_MENU'], '1')
+        self.assertEqual(observed['PS2_PLAYER_MENU'], '0')
         self.assertFalse((data / 'player-settings.ini').exists())  # launch itself does not rewrite preferences
-        diagnostic, plan = native_json(exe, '--dry-run', '--frames', '1', env=self.winenv)
+        diagnostic, plan = native_json(exe, '--dry-run', '--frames', '1', env=env)
         self.assertEqual(diagnostic.returncode, 0, plan)
         self.assertEqual(plan['environment']['PS2_PLAYER_MENU'], '0')
+
+    def test_ordinary_and_diagnostic_plans_disable_legacy_overlay_explicitly(self):
+        data = self.root / 'overlay-free plans'; data.mkdir()
+        env = self.winenv.copy()
+        env['PS2_PLAYER_MENU'] = '1'
+        env['WSLENV'] += ':PS2_PLAYER_MENU'
+        for renderer, extension in [('native', '.ppm'), ('pcsx2', '.bmp')]:
+            for diagnostics in [[], ['--frames', '1'], ['--press', '0:start'],
+                                ['--snapshot', builder.winpath(data / ('closing' + extension))]]:
+                with self.subTest(renderer=renderer, diagnostics=diagnostics):
+                    result, payload = self.call('--dry-run', '--renderer', renderer,
+                                                '--user-data', builder.winpath(data), *diagnostics, env=env)
+                    self.assertEqual(result.returncode, 0, payload)
+                    self.assertFalse(payload['launched'])
+                    self.assertEqual(payload['environment']['PS2_PLAYER_MENU'], '0')
+                    self.assertEqual(payload['environment']['PS2_PLAYER_SETTINGS'], builder.winpath(data / 'player-settings.ini'))
+                    self.assertEqual(list(data.iterdir()), [])
+        self.assertFalse((self.fixture / 'user-data').exists())
 
     def test_atomic_player_settings_commit_failure_and_reparse(self):
         data = self.root / 'atomic-player'; data.mkdir()
@@ -838,6 +860,73 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             finally:
                 saved.rename(target)
         self.assertFalse((self.fixture / 'user-data').exists())
+
+    def test_native_labels_locale_optional_and_path_guards(self):
+        bundled = self.ru_ui.parent / 'menu.at1labels'
+        custom = self.fixture / 'caption русский.at1labels'
+        key = 'PS2_AT1_NATIVE_LABELS'
+        args = ['--dry-run', '--renderer', 'native', '--language', 'ru-opening']
+        self.assertFalse(bundled.exists())
+        result, payload = self.call(*args)
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertNotIn(key, payload['environment'])
+        bundled.write_bytes(b'catalog format is validated by the runtime, not launcher')
+        custom.write_bytes(b'custom caption catalog')
+        try:
+            config = self.root / 'native-labels.ini'
+            config.write_text('[launcher]\nrenderer=native\nlanguage=ru-opening\nnative_labels_package=' + custom.name + '\n', encoding='utf-8')
+            for extra, expected in [([], bundled), (['--native-labels-package', custom.name], custom)]:
+                result, payload = self.call(*args, *extra)
+                self.assertEqual(result.returncode, 0, payload)
+                self.assertEqual(payload['environment'][key], builder.winpath(expected))
+            result, payload = self.call('--dry-run', '--config', builder.winpath(config))
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertEqual(payload['environment'][key], builder.winpath(custom))
+            for renderer, language in [('native', 'japanese'), ('pcsx2', 'ru-opening')]:
+                result, payload = self.call('--dry-run', '--renderer', renderer, '--language', language)
+                self.assertEqual(result.returncode, 0, payload)
+                self.assertNotIn(key, payload['environment'])
+                result, payload = self.call('--dry-run', '--renderer', renderer, '--language', language,
+                                            '--native-labels-package', custom.name)
+                self.assertEqual(result.returncode, 2, payload)
+                self.assertIn('requires renderer=native and language=ru-opening', payload['error'])
+            data = self.root / 'caption-private-data'
+            data.mkdir()
+            writable = data / 'menu.at1labels'
+            writable.write_bytes(b'not a permitted catalog location')
+            for extra, fragment in [(['--native-labels-package', 'missing.at1labels'], 'existing accessible file'),
+                                    (['--native-labels-package', 'C:relative.at1labels'], 'drive-relative'),
+                                    (['--native-labels-package', builder.winpath(writable), '--user-data', builder.winpath(data)], 'outside user-data')]:
+                result, payload = self.call(*args, *extra)
+                self.assertEqual(result.returncode, 2, payload)
+                self.assertIn(fragment, payload['error'])
+            bundled.unlink()
+            os.symlink(custom, bundled)
+            result, payload = self.call(*args)
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn('symlinks/junctions', payload['error'])
+        finally:
+            bundled.unlink(missing_ok=True)
+            custom.unlink(missing_ok=True)
+
+    def test_native_labels_actual_child_locale_and_inherited_isolation(self):
+        bundled = self.ru_ui.parent / 'menu.at1labels'
+        key = 'PS2_AT1_NATIVE_LABELS'
+        env = self.winenv.copy()
+        env[key] = 'inherited-must-not-enable'
+        env['WSLENV'] += ':' + key
+        bundled.write_bytes(b'synthetic catalog; child only records environment')
+        try:
+            for language in ['japanese', 'ru-opening']:
+                data = self.root / ('native-label-child-' + language)
+                result, payload = self.call('--renderer', 'native', '--language', language,
+                                            '--user-data', builder.winpath(data), env=env)
+                self.assertEqual(result.returncode, 37, payload)
+                log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
+                observed = json.loads(log.read_text(encoding='utf-8'))['environment']
+                self.assertEqual(observed[key], builder.winpath(bundled) if language == 'ru-opening' else '')
+        finally:
+            bundled.unlink(missing_ok=True)
 
     def test_optional_ui_package_and_iso_only_advanced_cli_ini(self):
         config = self.root / 'advanced-ui.ini'

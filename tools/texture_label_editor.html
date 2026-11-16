@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; font-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Ar tonelico · редактор надписей текстур</title>
+<style>
+:root{color-scheme:dark;--bg:#111820;--panel:#18222d;--line:#344555;--muted:#afbdcb;--text:#edf3f9;--accent:#7ed8d0;--danger:#ffb4b4;--input:#101923;font:15px/1.5 system-ui,"Segoe UI",sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text)}button,input,textarea,select{font:inherit}button,.file-button{border:1px solid var(--line);border-radius:7px;padding:.55rem .85rem;background:#233341;color:var(--text);cursor:pointer}button:hover,.file-button:hover{border-color:var(--accent)}button:disabled{opacity:.45;cursor:not-allowed}button.primary,.file-button{background:#183e40;border-color:#4a9d99}input,textarea,select{width:100%;padding:.55rem .65rem;border:1px solid #4b5e70;border-radius:6px;background:var(--input);color:var(--text)}textarea{resize:vertical;min-height:5rem;line-height:1.5}input:disabled,textarea:disabled,select:disabled{opacity:.5}input[type=checkbox]{width:auto;accent-color:var(--accent);margin-right:.5rem}input:focus-visible,textarea:focus-visible,select:focus-visible,button:focus-visible,.file-button:focus-within{outline:2px solid var(--accent);outline-offset:3px}[aria-invalid=true]{border-color:var(--danger)}header{padding:1.3rem 2rem;border-bottom:1px solid var(--line);display:flex;gap:1rem;justify-content:space-between;align-items:center}h1{font-size:1.3rem;margin:0}h2{font-size:1.1rem;margin:0 0 1rem}p{margin:.45rem 0}small,.muted{color:var(--muted)}.eyebrow{font-size:.76rem;letter-spacing:.12em;color:var(--accent);margin:0 0 .25rem}.actions{display:flex;gap:.6rem;flex-wrap:wrap;align-items:center}.file-button input{position:absolute;width:1px;height:1px;opacity:0;padding:0}#status{padding:.8rem 2rem;border-bottom:1px solid var(--line);color:var(--muted);overflow-wrap:anywhere}#error{margin:1rem 2rem;padding:1rem;border:1px solid #d48d8d;border-radius:8px;color:var(--danger);white-space:pre-wrap}#error:empty{display:none}.workspace{display:grid;grid-template-columns:320px minmax(0,1fr);max-width:1500px;margin:0 auto}aside{padding:1.4rem 1rem;border-right:1px solid var(--line);min-width:0}aside label{display:block;margin-bottom:.5rem}#count{margin:.7rem 0;color:var(--muted)}#list{max-height:calc(100vh - 280px);min-height:200px;overflow:auto;display:grid;gap:.45rem;align-content:start}.region{width:100%;text-align:left;padding:.7rem .8rem;display:block;background:var(--panel);overflow-wrap:anywhere}.region[aria-current=true]{border-color:var(--accent);background:#203c44}.region strong,.region small{display:block}.region small{font-size:.78rem}.region .ja{font-size:.86rem;color:#c6d1dc}.main{padding:1.5rem 2rem;min-width:0}.empty{max-width:700px;margin:2.5rem auto;border:1px dashed var(--line);padding:2rem;border-radius:12px}.empty ol{padding-left:1.3rem}.card{border:1px solid var(--line);border-radius:10px;padding:1.1rem 1.25rem;background:var(--panel);margin-bottom:1.2rem}.context{display:grid;grid-template-columns:1fr 1fr;gap:.5rem 1.3rem}.context div{min-width:0;overflow-wrap:anywhere}.context dt{font-size:.78rem;color:var(--muted)}.context dd{margin:0;white-space:pre-wrap}#ja{font-size:1.3rem}pre{font:12px/1.6 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;color:#c6d1dc}summary{cursor:pointer;color:var(--muted)}.fields{display:grid;grid-template-columns:1fr 1fr;gap:1rem 1.3rem}.wide{grid-column:1/-1}.field>label{display:block;margin-bottom:.35rem}.field small{display:block;margin-top:.35rem}.optional-heading{display:flex;align-items:center;margin-bottom:.35rem}.optional-heading label{cursor:pointer}.channels{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.45rem}.channels label{color:var(--muted);font-size:.8rem}.notice{padding:.75rem 1rem;border-left:3px solid var(--accent);background:#142c33;color:#c9e2e5}.footer{display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap;margin-top:1.2rem}.tag{font-size:.78rem;color:var(--accent)}[hidden]{display:none!important}@media(max-width:900px){header{align-items:flex-start;flex-direction:column;padding:1rem}.workspace{grid-template-columns:260px minmax(0,1fr)}.main{padding:1rem}.fields{grid-template-columns:1fr}.context{grid-template-columns:1fr}.wide{grid-column:auto}#status{padding:.7rem 1rem}}@media(max-width:650px){.workspace{display:block}aside{border-right:0;border-bottom:1px solid var(--line)}#list{max-height:230px;min-height:0}.empty{margin:1rem 0}.main{padding:1rem}.card{padding:1rem}#error{margin:1rem}}
+</style>
+</head>
+<body>
+<header>
+  <div><p class="eyebrow">AR TONELICO · ЛОКАЛЬНЫЙ ИНСТРУМЕНТ</p><h1>Надписи на текстурах</h1><p class="muted">Текст и типографика recipe JSON. Не игровой интерфейс.</p></div>
+  <div class="actions"><label class="file-button">Открыть JSON<input id="file" type="file" accept=".json,application/json" aria-label="Открыть локальный recipe JSON"></label><button id="export" class="primary" disabled>Скачать JSON-копию</button></div>
+</header>
+<div id="status" role="status" aria-live="polite">Файл не открыт. Всё работает офлайн; данные остаются в этой вкладке.</div>
+<div id="error" role="alert"></div>
+<div class="workspace">
+<aside><label for="search">Найти надпись</label><input id="search" type="search" placeholder="Русский, 日本語, ID, примечание…" disabled><div id="count">Сначала откройте recipes.json</div><nav id="list" aria-label="Области надписей"></nav></aside>
+<main class="main">
+<section id="empty" class="empty"><h2>Исходники остаются нетронутыми</h2><ol><li>Откройте свой <code>recipes.json</code>.</li><li>Найдите область и измените русский текст или оформление.</li><li>Скачайте копию и передайте её существующему Python-сборщику.</li></ol><p class="muted">JA, ID, source bindings, прямоугольники и неизвестные поля не редактируются. Нет автосохранения, сетевых запросов, доступа к игровым файлам или изменения DDS.</p><p class="muted">Сборка, проверка вмещения и игровая приёмка выполняются отдельно. Инструкция: <code>docs/editing-texture-labels.md</code>.</p></section>
+<div id="editor" hidden>
+<section class="card" aria-labelledby="context-title"><div class="actions" style="justify-content:space-between"><h2 id="context-title">Источник · только чтение</h2><span id="position" class="tag"></span></div><dl class="context"><div><dt>Атлас / область</dt><dd id="identity"></dd></div><div><dt>Прямоугольник [x, y, ширина, высота]</dt><dd id="rect"></dd></div><div><dt>Японский оригинал · ja</dt><dd id="ja" lang="ja"></dd></div><div><dt>Стиль / масштаб / source_subdir</dt><dd id="source"></dd></div><div class="wide"><dt>Контекст / примечание автора</dt><dd id="note"></dd></div></dl><details><summary>Все поля исходной области и атласа (не изменяются здесь)</summary><pre id="raw-context"></pre></details></section>
+<form id="form" novalidate>
+<section class="card"><h2>Русская надпись</h2><div class="fields"><div class="field wide"><label for="ru">Полный перевод · ru</label><textarea id="ru" spellcheck="true" lang="ru" aria-describedby="ru-help"></textarea><small id="ru-help">Полный термин сохраняется отдельно от короткой формы. Разрешён перенос строки; управляющие символы запрещены.</small></div><div class="field wide"><div class="optional-heading"><input id="use-render" type="checkbox" data-optional="render"><label for="use-render">Отдельный текст для изображения · render</label></div><textarea id="render" spellcheck="true" lang="ru" aria-label="Короткая надпись render"></textarea><small>Без галочки поле отсутствует: сборщик рисует ru. Снятие галочки явно удаляет только render.</small></div></div></section>
+<section class="card"><h2>Оформление · в пикселях исходника</h2><p class="muted">Галочка задаёт явное значение. Без галочки поле не записывается: действуют правила сборщика, а не подставленный редактором default.</p><div id="typography" class="fields" style="margin-top:1rem"></div><p class="notice" style="margin-top:1rem">Редактор не измеряет глифы. Корректный JSON не доказывает вмещение, внешний вид DDS или результат в игре. Новые параметры требуют сборщика с поддержкой этих полей.</p><div class="footer"><button id="reset" type="button">Отменить правки этой области</button><span id="region-status" class="muted"></span></div></section>
+</form>
+</div>
+</main>
+</div>
+<script id="recipe-core">
+/* Pure authoring logic: also exercised directly by Node in the scoped tests.
+   Only changed, allowlisted region members are spliced into the original JSON.
+   Unknown tokens (including large numbers) are never JSON.stringify'd. */
+(function (root) {
+'use strict';
+const OPTIONAL = ['render','font_size','minimum_font_size','stroke_width','fill_rgba','outline_rgba','align','padding','letter_spacing'];
+const ALLOWED = new Set(['ru', ...OPTIONAL]);
+const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+const MAX_FILE = 8 * 1024 * 1024;
+function parseTree(text) {
+  if (typeof text !== 'string' || text.length > MAX_FILE) throw Error('JSON должен быть текстом размером не более 8 МиБ.');
+  let pos = 0, count = 0;
+  function fail(message) { throw Error(message + ' · позиция ' + (pos + 1)); }
+  function ws() { while (pos < text.length && /[ \t\r\n]/.test(text[pos])) pos++; }
+  function string() {
+    const start = pos++;
+    let closed = false;
+    while (pos < text.length) {
+      const c = text[pos++];
+      if (c === '\\') { pos++; continue; }
+      if (c === '"') { closed = true; break; }
+    }
+    if (!closed) fail('Незакрытая JSON-строка');
+    let value;
+    try { value = JSON.parse(text.slice(start, pos)); } catch (_) { fail('Некорректная JSON-строка'); }
+    return {type:'string', start, end:pos, value};
+  }
+  function node(depth) {
+    ws();
+    if (++count > 250000 || depth > 128) fail('Слишком сложный JSON');
+    const start = pos, c = text[pos];
+    if (c === '"') return string();
+    if (c === '{') {
+      pos++; ws();
+      const props = [], value = Object.create(null), seen = new Set();
+      if (text[pos] !== '}') while (true) {
+        if (text[pos] !== '"') fail('Ожидается имя поля');
+        const key = string();
+        if (seen.has(key.value)) fail('Повторяющееся имя поля: ' + key.value);
+        seen.add(key.value); ws();
+        if (text[pos++] !== ':') fail('Ожидается двоеточие');
+        const child = node(depth + 1);
+        props.push({key, node:child}); value[key.value] = child.value;
+        ws(); if (text[pos] === '}') break;
+        if (text[pos++] !== ',') fail('Ожидается запятая');
+        ws();
+      }
+      if (text[pos++] !== '}') fail('Ожидается }');
+      return {type:'object', start, end:pos, props, value};
+    }
+    if (c === '[') {
+      pos++; ws(); const items = [];
+      if (text[pos] !== ']') while (true) {
+        items.push(node(depth + 1)); ws();
+        if (text[pos] === ']') break;
+        if (text[pos++] !== ',') fail('Ожидается запятая массива');
+        ws();
+      }
+      if (text[pos++] !== ']') fail('Ожидается ]');
+      return {type:'array', start, end:pos, items, value:items.map(n => n.value)};
+    }
+    const token = /^(?:-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)/.exec(text.slice(pos));
+    if (!token) fail('Ожидается JSON-значение');
+    pos += token[0].length;
+    const value = JSON.parse(token[0]);
+    return {type:value === null ? 'null' : typeof value, start, end:pos, value};
+  }
+  const tree = node(0); ws();
+  if (pos !== text.length) fail('Лишний текст после JSON');
+  return tree;
+}
+function property(node, key) { return node.props.find(p => p.key.value === key)?.node; }
+// Python's consumer distinguishes JSON integers from 1.0 / 1e0, unlike JS.
+function integerToken(node, text) { return node?.type === 'number' && /^-?(?:0|[1-9]\d*)$/.test(text.slice(node.start,node.end)); }
+function validateText(value, label) {
+  if (typeof value !== 'string' || !value.trim()) throw Error(label + ': нужен непустой текст.');
+  if (value.length > 4096 || value.split('\n').length > 64) throw Error(label + ': не более 4096 UTF-16 единиц и 64 строк.');
+  if (/[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/u.test(value)) throw Error(label + ': управляющие символы запрещены; для переноса используйте Enter (LF).');
+  for (let i = 0; i < value.length; i++) {
+    const n = value.charCodeAt(i);
+    if (n >= 0xd800 && n <= 0xdbff) {
+      const next = value.charCodeAt(++i);
+      if (!(next >= 0xdc00 && next <= 0xdfff)) throw Error(label + ': непарный Unicode surrogate.');
+    } else if (n >= 0xdc00 && n <= 0xdfff) throw Error(label + ': непарный Unicode surrogate.');
+  }
+}
+function numeric(value, label, min, max, integer = false) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isSafeInteger(value)))
+    throw Error(label + ': ' + (integer ? 'целое' : 'конечное число') + ' от ' + min + ' до ' + max + '.');
+}
+function parseNumeric(text, label, min, max, integer = false) {
+  const s = String(text).trim();
+  if (!/^-?(?:\d+(?:\.\d*)?|\.\d+)$/.test(s)) throw Error(label + ': введите число без экспоненты; дробная часть — через точку.');
+  const number = Number(s); numeric(number, label, min, max, integer); return number;
+}
+function validateFields(fields, rect) {
+  for (const key of Object.keys(fields)) if (!ALLOWED.has(key)) throw Error('Поле закрыто для редактирования: ' + key);
+  validateText(fields.ru, 'ru');
+  if (own(fields, 'render')) validateText(fields.render, 'render');
+  for (const key of ['font_size','minimum_font_size']) if (own(fields, key)) numeric(fields[key], key, 1, Number.MAX_SAFE_INTEGER);
+  if (own(fields, 'stroke_width')) numeric(fields.stroke_width, 'stroke_width', 0, Number.MAX_SAFE_INTEGER);
+  if ((fields.minimum_font_size ?? 8) > (fields.font_size ?? 18)) throw Error('minimum_font_size не может быть больше font_size (без поля: 8 и 18).');
+  if (own(fields, 'padding')) {
+    numeric(fields.padding, 'padding', 0, Number.MAX_SAFE_INTEGER, true);
+    if (2 * fields.padding >= Math.min(rect[2], rect[3])) throw Error('padding: отступы должны оставлять положительную ширину и высоту.');
+  }
+  if (own(fields, 'letter_spacing')) numeric(fields.letter_spacing, 'letter_spacing', -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, true);
+  if (own(fields, 'align') && !['left','center','right'].includes(fields.align)) throw Error('align: только left, center или right.');
+  for (const key of ['fill_rgba','outline_rgba']) if (own(fields, key)) {
+    if (!Array.isArray(fields[key]) || fields[key].length !== 4) throw Error(key + ': нужны четыре канала R, G, B, A.');
+    fields[key].forEach((value, i) => numeric(value, key + '[' + i + ']', 0, i === 3 ? 128 : 255, true));
+  }
+}
+function same(a, b) {
+  if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v,i) => Object.is(v,b[i]));
+  return Object.is(a,b);
+}
+function fieldsOf(value) {
+  const out = Object.create(null);
+  for (const key of ALLOWED) if (own(value,key)) out[key] = Array.isArray(value[key]) ? [...value[key]] : value[key];
+  return out;
+}
+class Recipe {
+  constructor(text) {
+    this.text = text; this.tree = parseTree(text); this.edits = new Map(); this.regions = [];
+    if (this.tree.type !== 'object') throw Error('Корень JSON должен быть объектом с assets.');
+    if (own(this.tree.value,'format') && this.tree.value.format !== 'at1-texture-authoring-recipes-v1') throw Error('Это не at1-texture-authoring-recipes-v1.');
+    const assets = property(this.tree, 'assets');
+    if (!assets || assets.type !== 'array' || assets.items.length < 1 || assets.items.length > 4096) throw Error('Нужен массив assets: от 1 до 4096 атласов.');
+    for (const [ai,asset] of assets.items.entries()) {
+      if (asset.type !== 'object' || typeof asset.value.id !== 'string' || !asset.value.id || typeof asset.value.style !== 'string') throw Error('Атлас ' + ai + ': нужны id и style.');
+      if (![1,2,4].includes(asset.value.scale ?? 4) || (own(asset.value,'scale') && !integerToken(property(asset,'scale'),text))) throw Error('Атлас ' + ai + ': scale может быть целым 1, 2 или 4.');
+      const regions = property(asset, 'text_regions');
+      if (!regions || regions.type !== 'array') throw Error('Атлас ' + ai + ': нужен text_regions.');
+      for (const [ri,region] of regions.items.entries()) {
+        const r = region.value, rect = r?.rect;
+        if (region.type !== 'object' || typeof r.ja !== 'string' || !Array.isArray(rect) || rect.length !== 4 || rect.some(v => !Number.isSafeInteger(v)) || rect[0]<0 || rect[1]<0 || rect[2]<=0 || rect[3]<=0 || !Number.isSafeInteger(rect[0]+rect[2]) || !Number.isSafeInteger(rect[1]+rect[3])) throw Error(asset.value.id + ': некорректные ja или rect в области ' + ri + '.');
+        const rectNode = region.type === 'object' ? property(region,'rect') : null;
+        if (!rectNode || rectNode.type !== 'array' || rectNode.items.some(n => !integerToken(n,text))) throw Error(asset.value.id + ': rect требует JSON-целые, не дробные/экспоненциальные записи.');
+        for (const key of ['padding','letter_spacing']) if (own(r,key) && !integerToken(property(region,key),text)) throw Error(key + ': требуется JSON-целое.');
+        for (const key of ['fill_rgba','outline_rgba']) if (own(r,key)) {
+          const color = property(region,key);
+          if (color.type !== 'array' || color.items.some(n => !integerToken(n,text))) throw Error(key + ': каналы должны быть JSON-целыми.');
+        }
+        try { validateFields(fieldsOf(r),rect); } catch(e) { throw Error(asset.value.id + ' / ' + (ri+1) + ': ' + e.message); }
+        this.regions.push({asset, node:region, assetIndex:ai, regionIndex:ri});
+      }
+    }
+    if (!this.regions.length) throw Error('В рецепте нет текстовых областей.');
+  }
+  fields(index) {
+    const region = this.regions[index]; if (!region) throw Error('Область не найдена.');
+    return fieldsOf(this.edits.get(index) || region.node.value);
+  }
+  setFields(index, fields) {
+    const region = this.regions[index]; if (!region) throw Error('Область не найдена.');
+    validateFields(fields,region.node.value.rect);
+    const original = fieldsOf(region.node.value), copy = fieldsOf(fields);
+    if ([...ALLOWED].every(k => own(original,k) === own(copy,k) && same(original[k],copy[k]))) this.edits.delete(index);
+    else this.edits.set(index,copy);
+  }
+  reset(index) { this.edits.delete(index); }
+  exportText() {
+    const replacements = [];
+    for (const [index,fields] of this.edits) {
+      const region = this.regions[index].node, props = region.props, parts = [], found = new Set();
+      const prefix = this.text.slice(region.start+1,props[0].key.start);
+      const suffix = this.text.slice(props[props.length-1].node.end,region.end-1);
+      for (const p of props) {
+        const key = p.key.value; found.add(key);
+        if (!ALLOWED.has(key) || (own(fields,key) && same(fields[key],p.node.value))) parts.push(this.text.slice(p.key.start,p.node.end));
+        else if (own(fields,key)) parts.push(this.text.slice(p.key.start,p.node.start)+JSON.stringify(fields[key]));
+      }
+      for (const key of ALLOWED) if (own(fields,key) && !found.has(key)) parts.push(JSON.stringify(key)+': '+JSON.stringify(fields[key]));
+      replacements.push({start:region.start,end:region.end,text:'{'+prefix+parts.join(','+(prefix || ' '))+suffix+'}'});
+    }
+    replacements.sort((a,b) => a.start-b.start);
+    let out = '', offset = 0;
+    for (const r of replacements) { out += this.text.slice(offset,r.start)+r.text; offset = r.end; }
+    return out+this.text.slice(offset);
+  }
+}
+root.TextureLabelEditorCore = {Recipe, parseNumeric, validateFields, OPTIONAL, MAX_FILE};
+})(typeof globalThis !== 'undefined' ? globalThis : this);
+</script>
+<script id="recipe-ui">
+(function () {
+'use strict';
+const {Recipe,parseNumeric,OPTIONAL,MAX_FILE} = TextureLabelEditorCore;
+const $ = id => document.getElementById(id);
+const defs = [
+  {key:'font_size',label:'Желаемый кегль',hint:'≥ 1 px; дробный размер допустим; стандарт: 18',min:1,max:Number.MAX_SAFE_INTEGER,suggest:'18'},
+  {key:'minimum_font_size',label:'Минимальный кегль',hint:'≥ 1 px; не выше желаемого; стандарт: 8',min:1,max:Number.MAX_SAFE_INTEGER,suggest:'8'},
+  {key:'stroke_width',label:'Толщина обводки',hint:'≥ 0 px; дробная толщина допустима; стандарт: 1',min:0,max:Number.MAX_SAFE_INTEGER,suggest:'1'},
+  {key:'align',label:'Выравнивание',hint:'Горизонтально внутри исходного rect',kind:'select',suggest:'left'},
+  {key:'padding',label:'Внутренний отступ',hint:'Целые px ≥ 0; должен оставаться внутренний rect',min:0,max:Number.MAX_SAFE_INTEGER,integer:true,suggest:'1'},
+  {key:'letter_spacing',label:'Межбуквенный интервал',hint:'Знаковые целые px. Ненулевой: простые Latin/Cyrillic/Greek без combining/RTL; 0 сохраняет shaping. Fit — в сборщике.',min:-Number.MAX_SAFE_INTEGER,max:Number.MAX_SAFE_INTEGER,integer:true,suggest:'0'},
+  {key:'fill_rgba',label:'Цвет букв · fill_rgba',hint:'R/G/B: 0…255; raw GS alpha: 0…128',kind:'rgba'},
+  {key:'outline_rgba',label:'Цвет обводки · outline_rgba',hint:'R/G/B: 0…255; raw GS alpha: 0…128',kind:'rgba'}
+];
+let recipe = null, selected = -1, filename = '', draftError = '', lastExport = '', loadVersion = 0, exported = false;
+const error = text => { $('error').textContent = text; };
+function make(tag,text,className) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if(className) e.className=className; return e; }
+for (const d of defs) {
+  const box = make('div',undefined,'field'), heading = make('div',undefined,'optional-heading');
+  const check = make('input'); check.type='checkbox'; check.id='use-'+d.key; check.dataset.optional=d.key;
+  const label = make('label',d.label+' · '+(d.kind==='rgba' ? 'RGBA' : d.key)); label.htmlFor=check.id;
+  heading.append(check,label); box.append(heading);
+  if (d.kind==='rgba') {
+    const channels=make('div',undefined,'channels');
+    ['R','G','B','A'].forEach((channel,i) => {
+      const label=make('label',channel), input=make('input'); input.id=d.key+'-'+i; input.type='text'; input.inputMode='numeric'; input.autocomplete='off'; input.setAttribute('aria-label',d.key+' '+channel); input.placeholder=i===3?'128':'0…255'; label.append(input); channels.append(label);
+    }); box.append(channels);
+  } else {
+    const control=make(d.kind==='select'?'select':'input'); control.id=d.key;
+    if (d.kind==='select') for (const [value,text] of [['left','Слева · left'],['center','По центру · center'],['right','Справа · right']]) { const option=make('option',text); option.value=value; control.append(option); }
+    else { control.type='text'; control.inputMode=d.integer?'numeric':'decimal'; control.autocomplete='off'; control.placeholder='Не задано (стандарт сборщика)'; }
+    control.setAttribute('aria-label',d.label+' '+d.key); box.append(control);
+  }
+  const hint=make('small',d.hint); hint.id='help-'+d.key; box.append(hint); $('typography').append(box);
+  for (const input of box.querySelectorAll('input:not([type=checkbox]),select')) input.setAttribute('aria-describedby',hint.id);
+}
+function controls(key) { return key.endsWith('_rgba') ? [0,1,2,3].map(i => $(key+'-'+i)) : [$(key)]; }
+function syncEnabled() { for (const key of OPTIONAL) controls(key).forEach(c => { c.disabled=!$('use-'+key).checked; }); }
+function pending() { return !!draftError || (recipe && recipe.exportText() !== lastExport); }
+function updateStatus() {
+  $('export').disabled = !recipe || !!draftError;
+  if (!recipe) return;
+  const count=recipe.edits.size;
+  $('status').textContent=filename+' · '+recipe.regions.length+' областей · '+count+' изменено'+(draftError?' · Ошибка: экспорт и переход заблокированы.':pending()?' · Есть неэкспортированные правки.':exported?' · Текущая версия передана браузеру для скачивания. Проверьте папку загрузок.':' · Без изменений.')+' Оригинал на диске не изменяется.';
+  $('region-status').textContent=draftError?'Исправьте ошибку или отмените правки области.':recipe.edits.has(selected)?'Область изменена в памяти.':'Исходные значения области.';
+}
+function renderList() {
+  $('list').replaceChildren(); if (!recipe) return;
+  const query=$('search').value.trim().toLocaleLowerCase('ru'); let shown=0;
+  recipe.regions.forEach((r,i) => {
+    const f=recipe.fields(i), a=r.asset.value, v=r.node.value;
+    const haystack=[a.id,a.source_subdir,f.ru,f.render,v.ja,v.ui_form_note].filter(x => x!==undefined).join(' ').toLocaleLowerCase('ru');
+    if (query && !haystack.includes(query)) return; shown++;
+    const b=make('button',undefined,'region'); b.type='button'; b.dataset.index=String(i); b.setAttribute('aria-current',String(i===selected));
+    b.append(make('small',a.id+' / '+(r.regionIndex+1)+(recipe.edits.has(i)?' · изменено':'')),make('strong',f.render ?? f.ru),make('span',v.ja,'ja'));
+    b.addEventListener('click',()=> { if(draftError){error('Сначала исправьте текущую ошибку или нажмите «Отменить правки этой области».\n'+draftError);return;} selected=i; renderForm();renderList(); }); $('list').append(b);
+  });
+  $('count').textContent='Показано '+shown+' из '+recipe.regions.length;
+  if (!shown) $('list').append(make('p','Ничего не найдено. Измените запрос.','muted'));
+}
+function renderForm() {
+  const r=recipe.regions[selected], f=recipe.fields(selected), a=r.asset.value,v=r.node.value;
+  $('editor').hidden=false; $('empty').hidden=true;
+  $('identity').textContent=a.id+' / '+(r.regionIndex+1); $('rect').textContent=JSON.stringify(v.rect);
+  $('ja').textContent=v.ja; $('source').textContent=a.style+' / '+(a.scale ?? 4)+'× / '+(a.source_subdir || '(корень источников)');
+  $('note').textContent=typeof v.ui_form_note==='string'?v.ui_form_note:'Примечание не задано.';
+  $('position').textContent=(selected+1)+' / '+recipe.regions.length;
+  const source=recipe.text;
+  $('raw-context').textContent='Атлас (кроме text_regions):\n'+r.asset.props.filter(p=>p.key.value!=='text_regions').map(p=>source.slice(p.key.start,p.node.end)).join(',\n')+'\n\nИсходная область:\n'+source.slice(r.node.start,r.node.end);
+  $('ru').value=f.ru; $('render').value=f.render ?? '';
+  for (const key of OPTIONAL) $('use-'+key).checked=Object.prototype.hasOwnProperty.call(f,key);
+  for (const d of defs) {
+    const value=f[d.key];
+    if (d.kind==='rgba') controls(d.key).forEach((c,i) => {c.value=value===undefined?'':String(value[i]);});
+    else $(d.key).value=value===undefined?(d.kind==='select'?'left':''):String(value);
+  }
+  draftError=''; for(const c of $('form').querySelectorAll('[aria-invalid]')) c.removeAttribute('aria-invalid');
+  syncEnabled(); error(''); updateStatus();
+}
+function readForm() {
+  const f=Object.create(null); f.ru=$('ru').value;
+  if ($('use-render').checked) f.render=$('render').value;
+  for (const d of defs) if ($('use-'+d.key).checked) {
+    if (d.kind==='rgba') f[d.key]=controls(d.key).map((c,i)=>parseNumeric(c.value,d.key+' '+['R','G','B','A'][i],0,i===3?128:255,true));
+    else if(d.kind==='select') f[d.key]=$(d.key).value;
+    else f[d.key]=parseNumeric($(d.key).value,d.key,d.min,d.max,d.integer);
+  }
+  return f;
+}
+function changed(event) {
+  if (!recipe) return;
+  if (event?.target.dataset.optional) {
+    const key=event.target.dataset.optional;
+    if (event.target.checked) {
+      if (key==='render' && !$('render').value) $('render').value=$('ru').value;
+      const def=defs.find(d=>d.key===key);
+      if (def && def.kind!=='rgba' && !$(key).value) $(key).value=def.suggest;
+      // Style-derived colors are deliberately not guessed. Enter every channel.
+    }
+    syncEnabled();
+  }
+  try { recipe.setFields(selected,readForm()); draftError=''; error(''); renderList(); }
+  catch(e) { draftError=e.message; error('Правки ещё не применены: '+e.message); }
+  updateStatus();
+}
+$('form').addEventListener('submit',e=>e.preventDefault());
+$('form').addEventListener('input',changed);
+$('form').addEventListener('change',e=>{if(e.target.type==='checkbox'||e.target.tagName==='SELECT')changed(e);});
+$('search').addEventListener('input',renderList);
+$('reset').addEventListener('click',()=>{if(!recipe)return;if((draftError||recipe.edits.has(selected))&&!confirm('Вернуть все редактируемые поля этой области к загруженному файлу?'))return;recipe.reset(selected);renderForm();renderList();});
+$('file').addEventListener('change',async e=>{
+  const file=e.target.files[0]; e.target.value=''; if(!file)return;
+  if(pending()&&!confirm('Есть неэкспортированные правки или ошибка. Открыть другой файл и потерять текущие правки?'))return;
+  const version=++loadVersion;
+  try {
+    if(file.size>MAX_FILE)throw Error('Файл больше 8 МиБ.');
+    const bytes=await file.arrayBuffer();
+    const text=new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes);
+    const next=new Recipe(text); if(version!==loadVersion)return;
+    recipe=next; selected=0; filename=file.name; lastExport=text;exported=false;draftError=''; $('search').disabled=false;$('search').value='';renderForm();renderList();
+  } catch(e) { if(version===loadVersion){error('Не удалось открыть файл: '+e.message+'\nПредыдущий документ, если был, сохранён в памяти.');updateStatus();} }
+});
+$('export').addEventListener('click',()=>{
+  if(!recipe||draftError)return;
+  try {
+    const text=recipe.exportText(); new Recipe(text);
+    const url=URL.createObjectURL(new Blob([text],{type:'application/json;charset=utf-8'}));
+    const link=make('a');link.href=url;link.download=filename.replace(/\.json$/i,'')+'-edited.json';document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
+    lastExport=text;exported=true;error('');updateStatus();
+  } catch(e) {error('Экспорт не выполнен: '+e.message);}
+});
+window.addEventListener('beforeunload',e=>{if(pending()){e.preventDefault();e.returnValue='';}});
+})();
+</script>
+</body>
+</html>

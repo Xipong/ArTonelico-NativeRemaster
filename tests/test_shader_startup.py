@@ -41,6 +41,7 @@ def integration_source() -> str:
 #include "gs/external.hpp"
 #include "ps2/native_video.hpp"
 #include "ps2/os.hpp"
+#include "at1_native_ui.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -53,8 +54,16 @@ void *hinstance = reinterpret_cast<void *>(10), *hwnd = reinterpret_cast<void *>
 void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
 }
 namespace ps2 { Options g_options; }
+namespace ps2::at1_system_menu {
+bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &) {
+    throw std::runtime_error("startup must register, not execute, the glyph callback");
+}
+}
 namespace ps2::gs {
 void build_tables() { ++fake::tables; }
+bool submit_native_ui(const ::at1::native_ui::Canvas &) {
+    throw std::runtime_error("startup must register, not execute, the canvas callback");
+}
 namespace external {
 bool selected() { return fake::external; }
 void validate() { ++fake::validations; }
@@ -134,6 +143,11 @@ int main(int argc, char **argv) {
             const bool presented = mode == "native";
             check(g_gpu_present == presented && fake::attaches == int(presented), "host attach/readback route changed");
         }
+        const bool native_ink = !fake::external && fake::gpu_ready && mode != "software" && mode != "mirror";
+        check(::at1::native_ui::submitter.load() == (native_ink ? ps2::gs::submit_native_ui : nullptr),
+              "native canvas callback registration does not follow successful primary GPU startup");
+        check(::at1::native_ui::rasterizer.load() == (native_ink ? ps2::at1_system_menu::rasterize_pc_glyph : nullptr),
+              "native font callback registration does not follow successful primary GPU startup");
         std::printf("graphics startup integration CPU: PASS (%s; %d assertions)\n", mode.c_str(), fake::checks);
         return 0;
     } catch (const std::exception &e) {

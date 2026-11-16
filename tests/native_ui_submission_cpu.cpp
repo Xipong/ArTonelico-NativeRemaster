@@ -1,0 +1,102 @@
+// Exact production draw_native_ui / Arena / append / parameter / dispatch slice.
+// Hardware/cache notifications and flush are recording boundaries, NOT a GPU.
+#include "gs/gpu/gpu.hpp"
+#include "gs/gpu/at1_native_ui_bridge.hpp"
+#include "native_ui_samples.hpp"
+#include <array>
+#include <cstring>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+namespace ps2::gs::gpu {
+#include "native_ui_submit_types.inc"
+Mode g_mode = Mode::primary;
+bool g_device = true, g_live = false, g_dec_on = true, g_native_ui_dense = true;
+std::array<bool, kPipelines> g_pipelines;
+unsigned g_scale = 1;
+std::vector<std::string> events;
+struct Written { unsigned bp, bw, psm; int x0, y0, x1, y1; };
+Written bounds{};
+void flush_all() { events.push_back("flush"); }
+Written pages(unsigned bp, unsigned bw, unsigned psm, int x0, int y0, int x1, int y1) {
+    return bounds = {bp, bw, psm, x0, y0, x1, y1};
+}
+void hd_written(Written, unsigned) { events.push_back("hd"); }
+void mark_rendered(Written) { events.push_back("rendered"); }
+void stamp_pages(Written, bool) { events.push_back("decode"); }
+namespace hwcache {
+bool g_on = true;
+constexpr unsigned kDraw = 1;
+void write_region(unsigned, unsigned, unsigned, int, int, int, int, unsigned) { events.push_back("hwcache"); }
+}
+#include "native_ui_submit_functions.inc"
+}
+int main() {
+    using namespace ps2::gs;
+    using namespace ps2::gs::gpu;
+    unsigned checks = 0;
+    const auto check = [&](bool ok) { ++checks; if (!ok) throw std::runtime_error("native submission " + std::to_string(checks)); };
+    try {
+        g_pipelines.fill(true);
+        State state{}; state.prmodecont = 1;
+        state.ctx[0].frame = 2ull << 16;
+        state.ctx[0].xyoffset = (1728 * 16ull) | ((1824 * 16ull) << 32);
+        state.ctx[0].scissor = 127ull << 16 | 63ull << 48;
+        for (unsigned scale : {1u, 2u, 3u, 4u, 5u, 6u}) for (unsigned density : {1u, 2u, 4u}) {
+            g_scale = scale;
+            auto c = native_ui_samples::grid(density, 0);
+            const auto old_words = g_arena.size(), old_commands = g_commands.size();
+            events.clear();
+            check(draw_native_ui(state, c));
+            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode", "hwcache"}));
+            check(g_commands.size() == old_commands + 1 && g_param_records.size() == g_commands.size());
+            const auto &p = g_param_records.back();
+            check(p[2] == 62 && p[3] == 30 && p[4] == 3 && p[5] == 3 && p[6] == old_words && p[12] == density);
+            check(g_arena.size() == old_words + c.rgba.size() + 1);
+            check(std::equal(c.rgba.begin(), c.rgba.end(), g_arena.data() + p[6]));
+            const auto command = g_commands.back();
+            check(command.pipeline == kNativeUi && command.x == (9 * scale * scale + 63) / 64 && command.y == 1);
+            check(bounds.x0 == 62 && bounds.y0 == 30 && bounds.x1 == 64 && bounds.y1 == 32);
+            const auto owned = c.rgba;
+            c.rgba.assign(c.rgba.size(), 0xdeadbeef);
+            check(std::equal(owned.begin(), owned.end(), g_arena.data() + p[6]));
+        }
+        auto c = native_ui_samples::grid(4, 3);
+        for (unsigned kind = 0; kind < 9; ++kind) {
+            const auto words = g_arena.size(), commands = g_commands.size(), params = g_param_records.size();
+            events.clear(); auto bad = c;
+            if (kind == 0) g_mode = Mode::off;
+            if (kind == 1) g_mode = Mode::mirror;
+            if (kind == 2) g_device = false;
+            if (kind == 3) g_live = true;
+            if (kind == 4) g_pipelines[kNativeUi] = false;
+            if (kind == 5) bad.raster_scale = 3;
+            if (kind == 6) bad.rgba.back() = 0x81000000;
+            if (kind == 7) bad.rgba.pop_back();
+            if (kind == 8) g_native_ui_dense = false;
+            check(!draw_native_ui(state, bad));
+            check(events.empty() && g_arena.size() == words && g_commands.size() == commands && g_param_records.size() == params);
+            g_mode = Mode::primary; g_device = true; g_live = false; g_pipelines[kNativeUi] = true; g_native_ui_dense = true;
+        }
+        // Old explicit shaders retain their byte-identical scale1 lane only.
+        g_native_ui_dense = false;
+        check(draw_native_ui(state, native_ui_samples::grid(1, 3)));
+        g_native_ui_dense = true;
+        // Force the real Arena growth path at the admitted maximum, preserving
+        // previously published payloads. Never store caller pointers in queue.
+        std::vector<unsigned> previous(g_arena.data(), g_arena.data() + g_arena.size());
+        c = {0, 0, 432, 268, std::vector<std::uint32_t>(432 * 268 * 16, 0x80ffffff), 4};
+        state.ctx[0].frame = 10ull << 16; state.ctx[0].scissor = 639ull << 16 | 319ull << 48;
+        check(draw_native_ui(state, c));
+        check(std::equal(previous.begin(), previous.end(), g_arena.data()));
+        check(g_arena.size() == previous.size() + c.rgba.size() + 1);
+        c = {}; // producer lifetime ends before hardware submission
+        check(g_arena[g_arena.size() - 2] == 0x80ffffff && g_arena[g_arena.size() - 1] == 0);
+        // The old queue's clear/reuse boundary has no density-specific state.
+        g_arena.clear(); g_commands.clear(); g_param_records.clear();
+        c = native_ui_samples::grid(1, 3); g_scale = 1;
+        check(draw_native_ui(state, c)); check(g_param_records[0][6] == 0 && g_param_records[0][12] == 1);
+        std::cout << "{\"checks\":" << checks << ",\"gpu_executed\":false}\n";
+    } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+}

@@ -1,0 +1,87 @@
+"""Bounded native PC UI component gates; requires the workspace storage wrapper."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shlex
+import subprocess
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / 'upstream/runtime'
+
+
+def test_native_ui_geometry_and_target_admission():
+    output = Path(os.environ['AGENT_OBJ_DIR']) / 'native-ui-cpu'
+    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
+               '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'native'),
+               '-I' + str(RUNTIME / 'runtime/include'), '-I' + str(RUNTIME / 'runtime/src'),
+               str(ROOT / 'tests/native_ui_cpu.cpp'), '-o', str(output)]
+    if os.environ.get('AT1_UI_SANITIZE') == '1':
+        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
+    build = subprocess.run(command, text=True, capture_output=True, timeout=90)
+    assert build.returncode == 0, build.stdout + build.stderr
+    run = subprocess.run([str(output)], text=True, capture_output=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr
+    result = json.loads(run.stdout)
+    assert result['checks'] >= 40
+    Path(os.environ['AGENT_OUT_DIR'], 'native-ui-cpu.json').write_text(json.dumps(result) + '\n')
+
+
+def test_native_ui_refuses_held_or_partial_gif_streams():
+    output = Path(os.environ['AGENT_OBJ_DIR']) / 'native-ui-gif'
+    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1',
+               '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',
+               '-I' + str(RUNTIME / 'runtime/include'), '-I' + str(RUNTIME / 'runtime/src'),
+               str(ROOT / 'tests/native_ui_gif_cpu.cpp'), '-o', str(output)]
+    if os.environ.get('AT1_UI_SANITIZE') == '1':
+        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
+    build = subprocess.run(command, text=True, capture_output=True, timeout=90)
+    assert build.returncode == 0, build.stdout + build.stderr
+    run = subprocess.run([str(output)], text=True, capture_output=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr
+    result = json.loads(run.stdout)
+    assert result['checks'] == 13
+    Path(os.environ['AGENT_OUT_DIR'], 'native-ui-gif.json').write_text(json.dumps(result) + '\n')
+
+
+def test_native_ui_canonical_headers_match_runtime():
+    for canonical, runtime in [('native/at1_native_ui.hpp', 'runtime/include/at1_native_ui.hpp'),
+                               ('native/at1_native_ui_bridge.hpp', 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp')]:
+        assert (ROOT / canonical).read_bytes() == (RUNTIME / runtime).read_bytes()
+
+
+def test_native_ui_owned_dense_submission():
+    from test_gpu_present_ack import scope
+    gpu = RUNTIME / 'runtime/src/gs/gpu/gpu.cpp'
+    obj = Path(os.environ['AGENT_OBJ_DIR'])
+
+    def slices(source):
+        types = source[source.index('enum Pipeline {'):source.index('\n', source.index('enum Pipeline {'))] + '\n'
+        types += source[source.index('constexpr std::uint32_t kParamStride ='):source.index('\n', source.index('constexpr std::uint32_t kParamStride ='))] + '\n'
+        types += scope(source, 'struct Command {') + ';\n'
+        types += scope(source, 'struct Arena {') + ' g_arena;\n'
+        types += 'std::vector<Command> g_commands;\nstd::vector<std::array<std::uint32_t, kParamStride / 4>> g_param_records;\n'
+        functions = '\n'.join(scope(source, signature) for signature in [
+            'std::uint32_t push_params(', 'void dispatch_linear(',
+            'std::uint32_t arena_append(', 'bool draw_native_ui('])
+        return types, functions
+
+    types, functions = slices(gpu.read_text())
+    (obj / 'native_ui_submit_types.inc').write_text(types)
+    (obj / 'native_ui_submit_functions.inc').write_text(functions)
+    output = obj / 'native-ui-submission'
+    command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
+               '-Wall', '-Wextra', '-Werror', '-I' + str(ROOT / 'native'), '-I' + str(obj),
+               '-I' + str(RUNTIME / 'runtime/include'), '-I' + str(RUNTIME / 'runtime/src'),
+               str(ROOT / 'tests/native_ui_submission_cpu.cpp'), '-o', str(output)]
+    if os.environ.get('AT1_UI_SANITIZE') == '1':
+        command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie']
+    build = subprocess.run(command, text=True, capture_output=True, timeout=90)
+    assert build.returncode == 0, build.stdout + build.stderr
+    run = subprocess.run([str(output)], text=True, capture_output=True, timeout=30)
+    assert run.returncode == 0, run.stdout + run.stderr
+    result = json.loads(run.stdout)
+    assert result['checks'] >= 180
+    assert slices(gpu.read_text()) == (types, functions), 'submission owner changed during acceptance'
+    result['source_slice_sha256'] = hashlib.sha256((types + functions).encode()).hexdigest()
+    Path(os.environ['AGENT_OUT_DIR'], 'native-ui-submission.json').write_text(json.dumps(result) + '\n')

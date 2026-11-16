@@ -264,7 +264,7 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
     def test_instrumentation(self):
         if not self.elf.exists() or not GENERATED.exists():self.skipTest('private exact retail unavailable')
         for name in self.ins.UNIT_SHA256:
-            for folder in [GENERATED,PRIVATE/'generated/retail-2f0a3fe2-ru-native-hd-v14']:
+            for folder in [GENERATED]:
                 raw=(folder/name).read_text();text=self.ins.transform_unit(name,raw)
                 self.assertIn('at1_battle_pointer',text)
                 with self.assertRaises(ValueError):self.ins.transform_unit(name,text)
@@ -274,7 +274,17 @@ void unit_0037(Cpu &c,unsigned e,unsigned){if(e!=180)throw std::runtime_error("s
         for name in self.ins.UNIT_SHA256:
             self.run_checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),'-I'+str(PRIVATE/'runtime-desktop-v2/runtime/include'),output/name])
         with self.assertRaises(ValueError):self.ins.instrument(GENERATED,output,self.elf)
-        print('complete ELF/raw/V14 unit pins; fresh output hashes; direct hook syntax; drift/reinstrumentation refusal PASS')
+        print('complete ELF/raw unit pins; fresh output hashes; direct hook syntax; drift/reinstrumentation refusal PASS')
+
+    def test_historical_v14_instrumentation(self):
+        folder=PRIVATE/'generated/retail-2f0a3fe2-ru-native-hd-v14'
+        if not all((folder/name).is_file() for name in self.ins.UNIT_SHA256):
+            self.skipTest('historical V14 generated units unavailable; current raw/composed checks remain separate')
+        for name in self.ins.UNIT_SHA256:
+            raw=(folder/name).read_text();text=self.ins.transform_unit(name,raw)
+            self.assertIn('at1_battle_pointer',text)
+            with self.assertRaises(ValueError):self.ins.transform_unit(name,text)
+            with self.assertRaises(ValueError):self.ins.transform_unit(name,raw+'\n')
 
     @staticmethod
     def run_checked(args):

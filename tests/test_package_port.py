@@ -1045,7 +1045,7 @@ class ExportTests(unittest.TestCase):
             # retail instructions and CPU parity are tested by the native suite.
             record['system_widgets'] = {'unit': 'unit_0000.cpp', 'entry': '002CD860', 'fixture': True}
             record['module_sources'].update({'native/' + n: port.digest(self.project / 'native' / n)
-                                             for n in port.SYSTEM_NATIVE_FILES})
+                                             for n in port.SYSTEM_UI_FILES})
             receipt = json_put(generated, 'at1-ui-instrumentation.json', record)
             self.native_receipt['ui_text_hooks'].update(
                 receipt=port.binding(receipt),
@@ -1056,7 +1056,10 @@ class ExportTests(unittest.TestCase):
         self.rebind_runtime_receipt()
 
     def test_system_pair_is_optional_for_legacy_ru_even_with_new_public_sources(self):
-        self.assertEqual(set(port.SYSTEM_NATIVE_FILES), {'at1_system_menu.hpp', 'at1_system_menu.cpp'})
+        self.assertEqual(port.SYSTEM_UI_FILES, ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp'))
+        self.assertEqual(port.SYSTEM_NATIVE_FILES, (*port.SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp'))
+        self.assertEqual(port.runtime_native_path('at1_native_ui.hpp'), 'runtime/include/at1_native_ui.hpp')
+        self.assertEqual(port.runtime_native_path('at1_native_ui_bridge.hpp'), 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp')
         self.assertFalse(set(port.SYSTEM_NATIVE_FILES) & set(port.RU_NATIVE_FILES))
         for name in port.SYSTEM_NATIVE_FILES:
             put(self.project, 'native/' + name, 'new optional public module ' + name)
@@ -1095,8 +1098,16 @@ class ExportTests(unittest.TestCase):
         self.destination.unlink()
         player = self.call()
         expected = {port.runtime_native_path(n): port.digest(self.runtime / port.runtime_native_path(n))
-                    for n in port.SYSTEM_NATIVE_FILES}
+                    for n in port.SYSTEM_UI_FILES}
         self.assertEqual(player['provenance']['system_menu_hooks'], {'staged_module_sources': expected})
+        with zipfile.ZipFile(self.destination) as archive:
+            record = json.loads(archive.read('diagnostics/build/at1-ui-instrumentation.json'))
+        self.assertEqual(set(record['module_sources']), {'native/' + n for n in (
+            'at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp',
+            *port.SYSTEM_UI_FILES)})
+        bridge = 'native/at1_native_ui_bridge.hpp'
+        self.assertIn(bridge, player['provenance']['canonical_native_sources'])
+        self.assertNotIn(bridge, record['module_sources'])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
     def test_system_missing_or_changed_public_and_staged_modules_refuse_export(self):
@@ -1152,6 +1163,7 @@ class ExportTests(unittest.TestCase):
         self.system_sources(hooks=True)
         for name in port.SYSTEM_NATIVE_FILES:
             (self.runtime / port.runtime_native_path(name)).unlink()
+        for name in port.SYSTEM_UI_FILES:
             self.native_receipt['ui_text_hooks']['staged_module_sources'].pop(port.runtime_native_path(name))
         put(self.runtime, 'CMakeLists.txt', '# System staging and CMake reference both removed\n')
         self.rebind_runtime_receipt()
@@ -1168,14 +1180,16 @@ class ExportTests(unittest.TestCase):
             (lambda r, n: n['ui_text_hooks'].pop('staged_module_sources'), 'System UI producer module inventory mismatch'),
             (lambda r, n: n['ui_text_hooks'].update(staged_module_sources=None), 'System UI producer module inventory mismatch'),
         ]
-        for name in port.SYSTEM_NATIVE_FILES:
+        for name in port.SYSTEM_UI_FILES:
             public, staged = 'native/' + name, port.runtime_native_path(name)
             mutations.extend([
                 (lambda r, n, p=public: r['module_sources'].pop(p), 'System UI producer module inventory mismatch'),
                 (lambda r, n, s=staged: n['ui_text_hooks']['staged_module_sources'].update({s: '0' * 64}),
                  'System UI producer module inventory mismatch'),
-                (lambda r, n, p=public: n['canonical_native_sources'].pop(p), 'System UI canonical producer source mismatch'),
             ])
+        for name in port.SYSTEM_NATIVE_FILES:
+            mutations.append((lambda r, n, p='native/' + name: n['canonical_native_sources'].pop(p),
+                              'System UI canonical producer source mismatch'))
         for mutate, error in mutations:
             changed = json.loads(json.dumps(record))
             self.native_receipt = json.loads(json.dumps(original))
@@ -1231,13 +1245,16 @@ class ExportTests(unittest.TestCase):
         self.call()
         for name in port.SYSTEM_NATIVE_FILES:
             staged = port.runtime_native_path(name)
-            for mutate, error in (
-                (lambda m, s=staged: m['provenance']['system_menu_hooks']['staged_module_sources'].pop(s),
-                 'System UI producer module inventory mismatch'),
+            mutations = [
                 (lambda m, s=staged: m['provenance']['runtime_source']['modified_files'].pop(s),
                  'System UI canonical/runtime source binding mismatch'),
                 (lambda m, p='native/' + name: m['provenance']['canonical_native_sources'].pop(p),
-                 'System UI canonical/runtime source binding mismatch')):
+                 'System UI canonical/runtime source binding mismatch')]
+            if name in port.SYSTEM_UI_FILES:
+                mutations.append(
+                    (lambda m, s=staged: m['provenance']['system_menu_hooks']['staged_module_sources'].pop(s),
+                     'System UI producer module inventory mismatch'))
+            for mutate, error in mutations:
                 with self.subTest(name=name, error=error):
                     replacement = self.rewrite_archive({}, mutate)
                     with self.assertRaisesRegex(ValueError, error):
@@ -1423,8 +1440,11 @@ class ExportTests(unittest.TestCase):
 
     def test_name_source_archive_relocated_real_instrumenter_import_closure(self):
         self.name_sources()
-        for name in port.NAME_SOURCE_TOOLS:
-            shutil.copyfile(PROJECT / name, self.project / name)
+        # Current names snapshot lazily authenticates the native UI list; stage
+        # the real transitive UI/profile inputs, not only the old CLI imports.
+        modules = (*port.NAME_SOURCE_TOOLS, 'tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py')
+        for name in (*modules, 'config/game-bindings/slps-25604-ui.json'):
+            put(self.project, name, (PROJECT / name).read_bytes())
         for name in port.NAME_NATIVE_FILES:
             data = (PROJECT / 'native' / name).read_bytes()
             put(self.project, 'native/' + name, data)
@@ -1444,10 +1464,12 @@ for relative in sys.argv[2:]:
     module = importlib.import_module(pathlib.Path(relative).stem)
     assert pathlib.Path(module.__file__).resolve() == root / relative, module.__file__
 module = importlib.import_module('instrument_name_text_units')
+ui = importlib.import_module('instrument_ui_text_units')
+assert ui.active_profile().profile_sha256
 sys.argv = [str(root / 'tools/instrument_name_text_units.py'), '--help']
 module.main()
 """
-        result = subprocess.run([sys.executable, '-I', '-B', '-c', check, str(relocated), *port.NAME_SOURCE_TOOLS],
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', check, str(relocated), *modules],
                                 cwd=relocated, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('{snapshot,apply}', result.stdout)

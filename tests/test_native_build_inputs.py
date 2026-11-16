@@ -91,11 +91,11 @@ def source_export(tmp_path, monkeypatch):
         for name in ('tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py',
                      'tools/source_tree_binding.py', 'config/game-bindings/slps-25604-ui.json'):
             ep.put(test.project, name, (ROOT / name).read_bytes())
-        for name in port.SLICE_NATIVE_FILES:
+        for name in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES):
             data = (ROOT / 'native' / name).read_bytes()
             ep.put(test.project, 'native/' + name, data)
             ep.put(test.runtime, port.runtime_native_path(name), data)
-        for name in port.SLICE_TOOLS:
+        for name in (*port.SLICE_TOOLS, *build.TEXTURE_LABEL_TOOLS):
             ep.put(test.project, name, (ROOT / name).read_bytes())
         for name in port.ADX_SOURCES:
             ep.put(test.runtime, name, (ROOT / 'upstream/runtime' / name).read_bytes())
@@ -104,7 +104,7 @@ def source_export(tmp_path, monkeypatch):
         ep.put(test.runtime, 'runtime/src/inventory_probe.cpp', '// ordinary committed source\n')
         ep.put(test.runtime, 'CMakeLists.txt', '\n'.join(
             ['# invented source inventory fixture'] + [port.runtime_native_path(n)
-             for n in port.SLICE_NATIVE_FILES if n.endswith('.cpp')] + ['runtime/src/iop/native_adx.cpp']) + '\n')
+             for n in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES) if n.endswith('.cpp')] + ['runtime/src/iop/native_adx.cpp']) + '\n')
         git(test.project, 'init', '-q')
         git(test.project, 'config', 'user.name', 'Build input test')
         git(test.project, 'config', 'user.email', 'build-inputs@example.invalid')
@@ -118,6 +118,23 @@ def source_export(tmp_path, monkeypatch):
         test.doCleanups()
 
 
+def test_historical_game_headers_resolve_committed_subtree(source_export, tmp_path):
+    test = source_export
+    generated = tmp_path / 'generated'
+    generated.mkdir()
+    (generated / 'unit.cpp').write_text('#include "at1_resource_identity.hpp"\n')
+    identity = build.source_identity(test.runtime, test.runtime_binding)
+    expected = build.game_inputs(generated, test.runtime)
+    assert build.game_inputs(generated, test.runtime, identity) == expected
+    header = test.runtime / 'runtime/include/at1_resource_identity.hpp'
+    header.write_text('// current worktree must not replace historical bytes\n')
+    assert build.game_inputs(generated, test.runtime, identity) == expected
+    assert build.game_inputs(generated, test.runtime) != expected
+    for prefix in ('../runtime', '/runtime', 'upstream//runtime', 'upstream/../runtime'):
+        with pytest.raises(ValueError, match='root prefix'):
+            build.game_inputs(generated, test.runtime, {**identity, 'root_prefix': prefix})
+
+
 def test_builder_exporter_share_clean_scoped_identity_and_ignore_parent_dirt(source_export):
     test = source_export
     explicit = build.source_identity(test.runtime, test.runtime_binding)
@@ -126,6 +143,11 @@ def test_builder_exporter_share_clean_scoped_identity_and_ignore_parent_dirt(sou
     assert explicit['modified_files'] == {}
     assert explicit['root_prefix'] == 'upstream/runtime'
     assert 'runtime/include/at1_resource_manifest.hpp' in explicit['source_files']
+    assert 'runtime/include/at1_resource_identity.hpp' in explicit['source_files']
+    assert 'runtime/include/at1_native_ui.hpp' in explicit['source_files']
+    assert 'runtime/include/at1_texture_labels.hpp' in explicit['source_files']
+    assert 'runtime/src/at1_texture_labels.cpp' in explicit['source_files']
+    assert 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp' in explicit['source_files']
     ep.put(test.project, 'README.md', 'unrelated tracked parent change\n')
     ep.put(test.project, 'untracked-parent.md', 'unrelated untracked parent change\n')
     git(test.project, 'add', 'README.md')
@@ -171,7 +193,8 @@ def test_source_export_handles_existing_generated_docs_and_committed_modules(sou
 
 @pytest.mark.parametrize('member', [
     'config/game-bindings/slps-25604-ui.json', 'tools/game_source_bindings.py',
-    'config/native-resource-profile.json', 'native/at1_resource_manifest.hpp',
+    'config/native-resource-profile.json', 'native/at1_resource_manifest.hpp', 'native/at1_resource_identity.hpp',
+    'native/at1_native_ui.hpp', 'native/at1_native_ui_bridge.hpp',
 ])
 def test_source_export_refuses_missing_profile_header_or_validator(source_export, member):
     test = source_export
@@ -217,7 +240,8 @@ def test_source_archive_strictly_parses_ui_profile_even_with_rehashed_provenance
 
 @pytest.mark.parametrize('member', [
     'config/game-bindings/slps-25604-ui.json', 'tools/game_source_bindings.py',
-    'config/native-resource-profile.json', 'native/at1_resource_manifest.hpp',
+    'config/native-resource-profile.json', 'native/at1_resource_manifest.hpp', 'native/at1_resource_identity.hpp',
+    'native/at1_native_ui.hpp', 'native/at1_native_ui_bridge.hpp',
 ])
 def test_source_archive_refuses_missing_dependency_with_consistent_member_hashes(source_export, member):
     test = source_export

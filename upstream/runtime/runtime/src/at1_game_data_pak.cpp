@@ -13,17 +13,34 @@ std::uint32_t u32(const std::uint8_t *p) {
 std::uint64_t u64(const std::uint8_t *p) { return u32(p) | (std::uint64_t(u32(p + 4)) << 32); }
 [[noreturn]] void fail(const char *why) { throw std::runtime_error(std::string("[AT1PAK01] ") + why); }
 std::uint32_t crc32(const std::uint8_t *p, std::size_t size) {
+    // CRC32/IEEE slicing-by-8: verify every byte without the serial per-byte
+    // dependency on the full-RPK startup path. No ISA requirement (SSE4.2's
+    // CRC32 instruction uses a different polynomial), alignment or read-ahead.
     static const auto table = [] {
-        std::array<std::uint32_t, 256> t{};
-        for (unsigned i = 0; i < t.size(); ++i) {
+        std::array<std::array<std::uint32_t, 256>, 8> t{};
+        for (unsigned i = 0; i < t[0].size(); ++i) {
             auto c = i;
             for (int bit = 0; bit < 8; ++bit) c = (c >> 1) ^ ((c & 1) ? 0xedb88320u : 0);
-            t[i] = c;
+            t[0][i] = c;
         }
+        for (unsigned slice = 1; slice < t.size(); ++slice)
+            for (unsigned i = 0; i < t[slice].size(); ++i) {
+                const auto c = t[slice - 1][i];
+                t[slice][i] = t[0][c & 255] ^ (c >> 8);
+            }
         return t;
     }();
     std::uint32_t c = 0xffffffffu;
-    while (size--) c = table[(c ^ *p++) & 255] ^ (c >> 8);
+    while (size >= 8) {
+        const auto lo = u32(p) ^ c, hi = u32(p + 4);
+        c = table[7][lo & 255] ^ table[6][(lo >> 8) & 255] ^
+            table[5][(lo >> 16) & 255] ^ table[4][lo >> 24] ^
+            table[3][hi & 255] ^ table[2][(hi >> 8) & 255] ^
+            table[1][(hi >> 16) & 255] ^ table[0][hi >> 24];
+        p += 8;
+        size -= 8;
+    }
+    while (size--) c = table[0][(c ^ *p++) & 255] ^ (c >> 8);
     return c ^ 0xffffffffu;
 }
 }

@@ -47,11 +47,25 @@ def snapshot(folder, elf):
             raise ValueError(f'name source instruction/data drift {pc:08X}')
     files = inventory(folder)
     if files.get('unit_0005.cpp') not in REVIEWED_UNITS:
+        source = (folder/'unit_0005.cpp').read_text()
         # Reapply is a separate useful error; never accept unknown source merely
         # because a caller generated a fresh inventory for it.
-        if 'at1_name_text::observe' in (folder/'unit_0005.cpp').read_text():
+        if 'at1_name_text::observe' in source:
             raise ValueError('name input already instrumented')
-        raise ValueError('unreviewed complete name consumer unit')
+        # UI now owns the original list loop in this same unit. Authenticate
+        # its exact ELF-derived prefix/insertion, then the complete predecessor;
+        # do not add a fresh output hash as a substitute for producer proof.
+        import instrument_ui_text_units as ui
+        profile = ui.active_profile()
+        page = ui.system_page_binding(profile, profile.validate(data))
+        prefix = '#include "at1_system_menu.hpp"\n' + ui.system_page_prefix(page)
+        insertion = 'L_001163E4:\n' + ui.native_list_insertion()
+        if not source.startswith(prefix) or source.count(insertion) != 1:
+            raise ValueError('unreviewed complete name consumer unit')
+        predecessor = source[len(prefix):].replace(insertion, 'L_001163E4:\n', 1)
+        if (sha(predecessor.encode()) not in REVIEWED_UNITS or
+                prefix + ui.instrument_native_list(predecessor) != source):
+            raise ValueError('unreviewed complete name consumer unit')
     return {'format': 'at1-name-unit-input-v1', 'elf_sha256': sha(data), 'files': files}
 
 def instrument(folder, output, elf, binding):

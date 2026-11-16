@@ -21,6 +21,7 @@ MAX_ASSETS = 65536
 RAM_BYTES = 32 << 20
 BUILD_INPUTS = (
     'native/at1_resource_manifest.hpp', 'tools/build_native_resources.py',
+    'native/at1_resource_identity.hpp',
     'tools/artonelico_resources.py', 'tools/asset_registry.py',
     'tools/resource_profile.py', 'tools/game_source_bindings.py',
     'config/native-resource-profile.json',
@@ -250,6 +251,7 @@ struct PackageBinding {{
     std::string_view elf_sha256, blob_sha256, source_sha256;
     std::uint32_t blob_bytes, asset_count, root_ordinal, root_sector,
                   root_bytes, member_table_offset;
+    std::string_view root_name = {{}};
 }};
 struct LoaderBinding {{
     struct Word {{ std::uint32_t address, instruction; }};
@@ -263,7 +265,8 @@ inline constexpr PackageBinding kResourcePackage{{
     "{receipt['blob_sha256']}",
     "{receipt['pack_sha256']}",
     {receipt['blob_bytes']}u, {count}u, {receipt['root_ordinal']}u,
-    {receipt['root_sector']}u, {receipt['root_size']}u, {receipt['inner_elf_offset']}u
+    {receipt['root_sector']}u, {receipt['root_size']}u, {receipt['inner_elf_offset']}u,
+    {json.dumps(receipt['root_name'])}
 }};
 inline constexpr LoaderBinding kResourceLoader{{
     "{profile['elf_sha256']}",

@@ -44,7 +44,10 @@ void reset() {
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
 }
 }
-namespace ps2 { Options g_options; }
+namespace ps2 {
+Options g_options;
+void native_pointer_presented(std::uint64_t, bool) { fake::check(false, "startup retired an unowned picture"); }
+}
 namespace ps2::gs::gpu::hw { bool enabled() { return fake::card; } }
 const char kBlitShader[] = "fake blit WGSL";
 extern "C" {

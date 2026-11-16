@@ -35,7 +35,7 @@ def write_zip(target,payload,manifest):
         z.writestr('package-manifest.json',json.dumps(manifest))
 
 
-def native_record(stages):
+def native_record(stages, labels=False, runtime=R):
     native = {'elf_sha256': ep.port.RESOURCE_ELF_SHA, 'generated': str(stages['audio']),
               'resource_manifest': build.resource_manifest_binding(ROOT),
               'canonical_native_sources': {n:build.digest(ROOT/n) for n in build.SLICE_NATIVE_SOURCES}}
@@ -44,12 +44,25 @@ def native_record(stages):
             'script': build.file_binding(ROOT/('tools/instrument_'+mode+'_units.py')),
             'raw_inputs': build.game_inputs(stages[prior],R),
             'receipt': build.file_binding(stages['audio']/build.SLICE_RECEIPTS[mode])}
-    native['native_slices'] = build.validate_slice_receipts(stages['audio'],R,native)
+    if labels:
+        native['generated'] = str(stages['texture_label'])
+        native['canonical_native_sources'].update({n: build.digest(ROOT/n) for n in
+            (*build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')})
+        native.update({key+'_hooks': {} for key in ('text', 'ui_text', 'name_text')})
+        mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+        native['texture_label_hooks'] = {
+            'script': build.file_binding(ROOT/'tools/instrument_texture_label_units.py'),
+            'receipt': build.file_binding(stages['texture_label']/build.TEXTURE_LABEL_RECEIPT),
+            'raw_inputs': build.game_inputs(stages['audio'],R),
+            'source_files': build.texture_label_source_files(ROOT),
+            'staged_module_sources': {mirror: build.digest(ROOT/name) for name, mirror in mappings.items()}}
+    native['native_slices'] = build.validate_slice_receipts(Path(native['generated']),runtime,native)
     return native
 
 
 @pytest.mark.parametrize('failure',['missing','tampered','symlink','cmake','decoder'])
-def test_atomic_canonical_slice_source_maps(fixture_repo,failure):
+@pytest.mark.parametrize('member', ['native/at1_native_music.hpp', 'native/at1_resource_identity.hpp'])
+def test_atomic_canonical_slice_source_maps(fixture_repo,failure,member):
     for public,staged in build.SLICE_NATIVE_SOURCES.items():
         path=fixture_repo/staged;path.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/public,path)
     for name in build.ADX_SOURCES:
@@ -58,10 +71,10 @@ def test_atomic_canonical_slice_source_maps(fixture_repo,failure):
     cmake.write_text('\n'.join(n for n in (*build.SLICE_NATIVE_SOURCES.values(),*build.ADX_SOURCES) if n.endswith('.cpp')))
     expected={n:build.digest(ROOT/n) for n in build.SLICE_NATIVE_SOURCES}
     assert build.validate_native_sources(fixture_repo)==expected
-    path=fixture_repo/build.SLICE_NATIVE_SOURCES['native/at1_native_music.hpp']
+    path=fixture_repo/build.SLICE_NATIVE_SOURCES[member]
     if failure=='missing':path.unlink()
     elif failure=='tampered':path.write_bytes(path.read_bytes()+b'// drift')
-    elif failure=='symlink':path.unlink();path.symlink_to(ROOT/'native/at1_native_music.hpp')
+    elif failure=='symlink':path.unlink();path.symlink_to(ROOT/member)
     elif failure=='cmake':cmake.write_text('')
     else:(fixture_repo/build.ADX_SOURCES[0]).unlink()
     with pytest.raises(ValueError,match='canonical|CMake|runtime source missing'):build.validate_native_sources(fixture_repo)
@@ -93,7 +106,7 @@ def test_real_selected_receipts_and_strict_generated_tree(composed):
     report['selected_receipt_refusals']='PASS'
 
 
-def test_real_historical_retained_cache(composed):
+def test_real_historical_retained_cache(composed, tmp_path):
     # This assertion genuinely needs the frozen Windows archive and toolchain.
     # Fresh generated sources must not impersonate that historical oracle.
     _, _, stages, report = composed
@@ -109,19 +122,35 @@ def test_real_historical_retained_cache(composed):
     compiler = Path(receipt['compiler'])
     if not compiler.is_file():
         pytest.skip('historical retained-cache compiler unavailable: ' + str(compiler))
-    admitted = build.validate_game_cache(prior,runtime,elf,stages['audio'],
+    historical = Path(receipt['generated'])
+    if not historical.is_dir():
+        pytest.skip('historical generated inputs unavailable: ' + str(historical))
+    # Exercise a real cache delta against its own frozen header ABI, not today's
+    # new System page with a historical runtime that never had its header.
+    delta = tmp_path / 'historical-delta'
+    shutil.copytree(historical, delta)
+    changed = delta / 'unit_0012.cpp'
+    changed.write_bytes(changed.read_bytes() + b'\n// owned cache delta witness\n')
+    admitted = build.validate_game_cache(prior,runtime,elf,delta,
         compiler,receipt['game_compile'],allow_cpp_delta=True)
-    assert {'unit_0000.cpp','unit_0012.cpp','unit_00A9.cpp','unit_00AA.cpp'} <= set(admitted['rebuilt_units'])
+    assert admitted['rebuilt_units'] == ['unit_0012.cpp']
     assert admitted['reused_units']
-    report['real_retained_cache'] = {'rebuilt_units':admitted['rebuilt_units'], 'reused_count':len(admitted['reused_units'])}
+    if not (runtime/'runtime/include/at1_system_menu.hpp').is_file():
+        with pytest.raises(ValueError, match='missing quoted header at1_system_menu.hpp'):
+            build.validate_game_cache(prior,runtime,elf,stages['audio'],
+                compiler,receipt['game_compile'],allow_cpp_delta=True)
+    report['real_retained_cache'] = {'rebuilt_units':admitted['rebuilt_units'], 'reused_count':len(admitted['reused_units']),
+                                    'scope':'real historical archive with owned one-unit delta; not current-header ABI reuse'}
 
 
-def test_actual_builder_executes_both_last_without_global_include(game_cache,tmp_path,monkeypatch,composed):
+@pytest.mark.parametrize('labels', [False, True])
+def test_actual_builder_executes_last_stages_without_global_include(game_cache,tmp_path,monkeypatch,composed,labels):
     _,_,stages,_=composed
     cache=game_cache; runtime=cache['runtime']
     shutil.copytree(R/'runtime/include',runtime/'runtime/include',dirs_exist_ok=True)
     sources={**build.TEXT_NATIVE_SOURCES,**build.RU_NATIVE_SOURCES,**build.SYSTEM_NATIVE_SOURCES,**build.NAME_NATIVE_SOURCES,
              **build.BATTLE_NATIVE_SOURCES,**build.DESKTOP_NATIVE_SOURCES,**build.SLICE_NATIVE_SOURCES,
+             **build.TEXTURE_LABEL_NATIVE_SOURCES,
              **build.GAME_DATA_NATIVE_SOURCES}
     for public,staged in sources.items():
         target=runtime/staged; target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/public,target)
@@ -143,10 +172,17 @@ def test_actual_builder_executes_both_last_without_global_include(game_cache,tmp
     argv,events,dest,_=bw.install_fake_windows_boundary(cache,tmp_path,monkeypatch,real_transforms=True,translation_source=stages['raw'])
     argv += ['--'+mode.replace('_','-')+'-hooks' for mode in
              ('text','fastboot','widescreen','dialogue_pointer','pointer','recipe_pointer','battle_pointer','ui_text','name_text','resource','audio')]
+    if labels: argv += ['--texture-label-hooks']
     argv += ['--game-cache-patch',str(cache['prior'])]
     assert build.main()==0
     receipt=json.loads((dest/'build-receipt.json').read_text())
-    assert list(k for k in receipt if k.endswith('_hooks'))[-2:]==['resource_hooks','audio_hooks']
+    expected = ['resource_hooks', 'audio_hooks', *(['texture_label_hooks'] if labels else [])]
+    assert list(k for k in receipt if k.endswith('_hooks'))[-len(expected):] == expected
+    assert ('texture_label_hooks' in receipt) is labels
+    assert 'native/at1_texture_labels.cpp' in receipt['canonical_native_sources']
+    if labels:
+        assert 'runtime/include/at1_texture_labels.hpp' in receipt['game_inputs']['runtime_headers']
+        assert build.validate_texture_label_receipt(Path(receipt['generated']), runtime, receipt)
     assert receipt['native_slices']==build.validate_slice_receipts(Path(receipt['generated']),runtime,receipt)
     assert receipt['game_compile']==cache['compile']
     assert 'native/at1_native_resources.hpp' in receipt['canonical_native_sources']
@@ -162,11 +198,11 @@ def export_fixture(composed):
         port=ep.port
         # The checkout's CMake also owns System preparation; export its actual
         # canonical/runtime pair instead of staging an incomplete source tree.
-        native_files=(*port.SLICE_NATIVE_FILES,*port.SYSTEM_NATIVE_FILES)
+        native_files=(*port.SLICE_NATIVE_FILES,*port.SYSTEM_NATIVE_FILES,*port.TEXTURE_LABEL_NATIVE_FILES)
         for n in native_files:
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
-            ep.put(test.runtime,port.runtime_native_path(n),(R/port.runtime_native_path(n)).read_bytes())
-        for n in port.SLICE_TOOLS: ep.put(test.project,n,(ROOT/n).read_bytes())
+            ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())
+        for n in (*port.SLICE_TOOLS, *build.TEXTURE_LABEL_TOOLS): ep.put(test.project,n,(ROOT/n).read_bytes())
         for n in (*port.ADX_SOURCES,'host/main.cpp','runtime/src/system.cpp'):
             ep.put(test.runtime,n,(R/n).read_bytes())
         ep.put(test.runtime,'CMakeLists.txt',(R/'CMakeLists.txt').read_bytes())

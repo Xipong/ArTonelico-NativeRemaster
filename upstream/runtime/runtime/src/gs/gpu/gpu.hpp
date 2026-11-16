@@ -4,6 +4,7 @@
 
 #include <cstdint>
 #include <vector>
+#include "at1_native_ui.hpp"
 
 namespace ps2::gs::gpu {
 
@@ -28,6 +29,8 @@ extern Mode g_current_mode;  // set by init(); read through mode() on every shap
 inline Mode mode() { return g_current_mode; }
 bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
+// Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
+bool draw_native_ui(const State &, const at1::native_ui::Canvas &);
 void image_begin(const State &s);
 void image_data(const std::uint8_t *data, std::size_t bytes);
 void local_copy(const State &s);
@@ -52,6 +55,13 @@ bool has_surface();
 // Nonzero frame: acknowledge the exact submitted snapshot after native present.
 // aspect_override: -1 uses the host preference, 0 fits 4:3, 1 fits 16:9.
 bool present(const DisplaySource &src, std::uint64_t frame = 0, int aspect_override = -1);
+// Render owner only. Scheduled mode ingests source fields without acquiring a
+// surface; the host deadline pumps the retained picture independently. Default off.
+void set_scheduled_presentation(bool enabled);
+bool scheduled_picture_available();
+void suspend_presentation(); // drain completion, retire an unseen token; keep pixels for restore
+void reset_presentation();   // drain completion, invalidate source/field history
+bool present_again();
 double busy_ms();
 void stats();
 

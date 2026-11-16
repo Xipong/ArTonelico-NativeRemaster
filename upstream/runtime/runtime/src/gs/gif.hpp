@@ -29,5 +29,9 @@ void set_path3_masked(bool masked);
 void drop_held();
 // VIF1 has run out of work (its DMA ended), so an unmasked PATH3 has the GIF to itself
 void vif1_idle();
+// Native UI admission probes, read-only on the named owner. A masked/held or
+// incomplete GIF stream must finish through compatibility before native writes.
+bool native_ui_transfer_ready(); // GIF transfer owner (EE or VU)
+bool native_ui_render_ready();   // render owner only
 
 }

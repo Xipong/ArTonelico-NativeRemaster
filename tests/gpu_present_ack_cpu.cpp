@@ -164,7 +164,11 @@ int main() {
         fake::present_status = WGPUStatus_Success;
         check(present(src), "legacy present(src) signature stopped working"); post::drain();
         check(fake::events().size() == expected, "zero/untracked frame produced an acknowledgement");
-        check(present_again(), "untracked overlay redraw stopped working"); post::drain();
+        const auto redraw_count = fake::presents;
+        const bool redraw_completed = present_again();
+        check(redraw_completed == !post::g_presented_async, "enqueue is not native completion");
+        post::drain();
+        check(fake::presents == redraw_count + 1, "untracked overlay redraw stopped working");
         check(fake::events().size() == expected, "overlay redraw acknowledged a fresh snapshot");
         // Cap admission must precede acquire, after the previous async owner
         // drained. Capped sources retain compute/field work and exact false ACK.
@@ -186,7 +190,7 @@ int main() {
         check(fake::presents == presents_before + 1, "capped source reached native surfacePresent");
         const auto stats_after = host_presentation::boundary.snapshot();
         check(stats_after.presents == stats_before.presents + 1, "GPU success counter is not native completion count");
-        check(stats_after.failed == stats_before.failed + 1 && stats_after.capped == stats_before.capped + 1, "capped source lost failure/cap accounting");
+        check(stats_after.failed == stats_before.failed && stats_after.capped == stats_before.capped + 1, "cap is recorded separately from native failure");
         check(!present_again(), "capped menu redraw must remain dirty for retry");
         check(fake::acquisitions == acquire_before_cap && !fake::outstanding_image, "capped menu redraw acquired a swapchain image");
         check(fake::events().size() == expected, "capped redraw acknowledged an unrelated source");
@@ -200,7 +204,11 @@ int main() {
               "next admitted source resource ownership mismatch");
         // Menu redraws reserve once before acquire as well, without source ACKs.
         host_presentation::boundary.configure(1);
-        check(present_again(), "admitted menu redraw was vetoed after acquire");
+        const auto menu_presents = fake::presents;
+        const bool menu_completed = present_again();
+        check(menu_completed == !post::g_presented_async, "async menu enqueue reported completion");
+        post::drain();
+        check(fake::presents == menu_presents + 1, "admitted menu redraw did not complete");
         const int acquire_after_menu = fake::acquisitions;
         check(!present_again() && fake::acquisitions == acquire_after_menu && !fake::outstanding_image,
               "second capped menu redraw acquired an image");
@@ -208,12 +216,15 @@ int main() {
         host_presentation::boundary.configure(0);
         g_surface = nullptr;
         check(!present(src, 600), "no-surface must preserve handled=false");
+        check(fake::events().size() == expected, "unhandled source stole fallback ACK ownership");
+        ps2::native_pointer_presented(600, false); // stand-in for caller fallback completion
         fake::expect_ack(++expected, 600, false);
         if (post::g_state) {
             // A job without a view cannot report success; token is consumed once.
             auto &job = post::g_state->job;
             job.present_frame = 700;
             job.enc = reinterpret_cast<WGPUCommandEncoder>(11);
+            start_present(700); // production admission normally establishes this attempt
             post::run(job);
             fake::expect_ack(++expected, 700, false);
             check(job.present_frame == 0, "no-view job retained token");

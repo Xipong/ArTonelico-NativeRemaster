@@ -69,6 +69,10 @@ Reader удерживает индекс и **четыре raw-блока по 6
 
 ### Буфер чтения и русский source bind
 
+Исторический результат V16d ниже относится к filebuf repair. В текущей
+native-first итерации дополнительно ускорен CRC32/IEEE без изменения полного
+source authentication: [изменение, компонентные замеры и границы](native-pak-startup.md).
+
 Перед `file_.open` reader задаёт `file_.rdbuf()->pubsetbuf(nullptr, block_bytes)`.
 На поставляемом Windows llvm-mingw/libc++ это один внутренний owned-буфер
 **64 KiB** вместо default refills по 4 KiB. Exact seeks, CRC каждого нового

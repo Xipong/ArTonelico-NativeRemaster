@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include "at1_native_ui.hpp"
 
 namespace ps2 { struct Cpu; }
 
@@ -51,4 +52,51 @@ struct Binding {
 // True returns to the checked original caller; false is a byte-preserving
 // fallthrough to the complete original AOT function, including its preemption.
 bool prepare(Cpu &, const Binding &);
+
+// Narrow, asynchronous UI-thread seam. The EE worker never calls SDL or writes
+// an INI. Host takes each request once and completes it after using its existing
+// settings transaction (including preview, keep, cancel and focus-loss rollback).
+// No host publication => the original six-row menu, with no stack extension.
+enum class Command : std::uint32_t {
+    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel
+};
+struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
+struct HostView {
+    bool available = false, preview = false;
+    int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
+    bool fullscreen = false;
+    // Host status protocol is printable ASCII. The page lowers it to verified
+    // original fullwidth bank-0 glyph pairs; raw ASCII is native control syntax.
+    // UTF-8/Russian needs an authenticated translated-font lifetime, not a cast.
+    // Native display is bounded to 30 glyphs; longer diagnostics are truncated.
+    std::array<char, 96> note{};
+};
+void host_publish(const HostView &);
+bool host_take(HostRequest &);
+bool host_complete(const HostRequest &, const HostView &, bool accepted);
+// Host must cancel its preview before reset/cold boot/quickload. Invalidates
+// outstanding replies, so a restored guest page cannot replay a stale command.
+void host_reset();
+
+struct PageBinding {
+    std::uint32_t global_pointer, owner_bytes, stack_floor, wrapper_caller, wrapper_return_offset,
+                  init_continuation, init_caller, update_continuation, update_caller,
+                  prepare_continuation, selector_offset, selected_offset,
+                  rows_offset, flags_offset, input, widgets, widget_bytes;
+    std::uint32_t native_list_resume{}, native_list_caller{}, fade{};
+    std::array<std::uint8_t, 48> text_widget;
+};
+// Checked AOT calls are explicit control-flow edges, never c.pc-only observers.
+void reserve_page(Cpu &, const PageBinding &); // before original wrapper prologue
+void initialize_page(Cpu &, const PageBinding &); // after real selector initializer
+bool update_page(Cpu &, const PageBinding &); // true => original update epilogue
+bool prepare_page(Cpu &, const Binding &, const PageBinding &);
+void decorate_page(Cpu &, const PageBinding &); // after real preparation
+void release_page(Cpu &, const PageBinding &); // after original stack restoration
+// Actual list consumer, after the original owner animation and pixel->fixed
+// transform. 1 asks the AOT edge to flush the guest DMA buffer and resume this
+// same real label; 2 commits a native replacement; 0 keeps the original list.
+int draw_native_list(Cpu &, const PageBinding &);
+// Exact bundled GDI font, frozen into an owned atlas (false on other platforms).
+bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);
 }

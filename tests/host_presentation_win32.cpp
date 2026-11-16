@@ -21,6 +21,8 @@ namespace {
 std::uint32_t fixture_frame=701;
 std::vector<std::pair<std::uint64_t,bool>> acknowledgements;
 unsigned measured_requests=0;std::uint64_t measured_presents=0,measured_capped=0;double measured_seconds=0;
+struct ScheduledMeasurement { int rate; unsigned sources; std::uint64_t presents; double wall, cpu; };
+std::vector<ScheduledMeasurement> scheduled_measurements;
 }
 namespace ps2 {
 Options g_options;
@@ -34,7 +36,8 @@ SDL_Window *g_window=nullptr;
 SDL_Renderer *g_renderer=nullptr;
 SDL_Texture *g_texture=nullptr,*g_menu_texture=nullptr;
 std::uint32_t g_tex_w=0,g_tex_h=0;
-bool g_overlay_on=false,g_menu_redraw=false;
+bool g_overlay_on=false,g_menu_redraw=false,g_scheduled_sdl=false;
+host_presentation::LatestPicture g_sdl_picture;
 quickmenu::Picture g_menu_picture;
 std::string g_speed_title,g_notice_text,g_game_title;
 ps2sound::SoundPipe *g_pipe=nullptr;
@@ -111,6 +114,61 @@ void presentation_cases() {
     SDL_Delay(1010);show_speed();
     const std::string title=SDL_GetWindowTitle(h.window);
     check(title.find("EE/vblank ")!=std::string::npos&&title.find(" Hz | present 0.0 FPS")!=std::string::npos&&title.find("CPU ")!=std::string::npos&&title.find(" cores")!=std::string::npos&&title.find("GPU-time est ")!=std::string::npos,"actual_window_header_separates_EE_present_CPUcores_GPUtime_estimate");
+    // Independent production source upload -> timer pump -> real SDL present.
+    // A frame-ID fixture is not EE/SPU execution, and repeats are not animation.
+    acknowledgements.clear();g_scheduled_sdl=true;hp::boundary.configure(0);
+    const auto staged_before=hp::boundary.snapshot().presents;
+    fixture_frame=3001;show_pixels(pixels.data(),4,4);
+    fixture_frame=3002;show_pixels(pixels.data(),4,4);
+    check(hp::boundary.snapshot().presents==staged_before&&acknowledgements==std::vector<std::pair<std::uint64_t,bool>>{{3001,false}},"source_upload_is_not_a_present_and_unseen_replacement_retires_only_old_token");
+    fixture_frame=9999; // mutable/latest EE ID MUST NOT replace retained picture ID
+    service_sdl_presentation();service_sdl_presentation();
+    check(hp::boundary.snapshot().presents==staged_before+2&&acknowledgements==std::vector<std::pair<std::uint64_t,bool>>{{3001,false},{3002,true}},"scheduled_native_presents_ACK_exact_picture_once_not_latest_EE_or_repeats");
+    fixture_frame=3003;show_pixels(pixels.data(),4,4);SDL_HideWindow(h.window);
+    const auto hidden_before=hp::boundary.snapshot().presents;
+    service_sdl_presentation();service_sdl_presentation();
+    check(hp::boundary.snapshot().presents==hidden_before&&acknowledgements.back()==std::make_pair(std::uint64_t(3003),false)&&presentation_wait_timeout()==4,"hidden_timer_pump_never_counts_or_ACKs_unshown_image_and_does_not_spin");
+    SDL_ShowWindow(h.window);
+    service_sdl_presentation();
+    check(hp::boundary.snapshot().presents==hidden_before+1&&acknowledgements.size()==3,"restored_last_picture_repeat_does_not_resurrect_retired_token");
+    ps2::g_options.sync_pictures=false;fixture_frame=3004;show_pixels(pixels.data(),4,4);service_sdl_presentation();
+    check(acknowledgements.back()==std::make_pair(std::uint64_t(3004),false),"scheduled_unknown_async_pixels_never_ACK_current_frame");
+    ps2::g_options.sync_pictures=true;
+    for (int rate : {60,120,165,200,240}) {
+        g_sdl_picture.clear(ps2::native_pointer_presented);acknowledgements.clear();
+        hp::boundary.configure(rate);
+        const auto before_rate=hp::boundary.snapshot();
+        const auto start_rate=hp::Clock::now();auto source_due=start_rate;
+        const double cpu_before=process_cpu_seconds();unsigned sources=0;
+        do {
+            const auto now=hp::Clock::now();
+            if(now>=source_due) {
+                source_due+=nanoseconds(1000000000/60);++fixture_frame;++sources;
+                hp::boundary.ee_vblank();show_pixels(pixels.data(),4,4);
+            }
+            // Exact functions called by the production owner, including the
+            // queue-empty branch. Source publication remains 60 Hz at all caps.
+            service_sdl_presentation();
+            const int timeout=presentation_wait_timeout();
+            if(timeout)SDL_Delay(Uint32(timeout));else std::this_thread::yield();
+        } while(hp::Clock::now()-start_rate<milliseconds(500));
+        const double wall=duration<double>(hp::Clock::now()-start_rate).count();
+        const auto after_rate=hp::boundary.snapshot();
+        const auto shown=after_rate.presents-before_rate.presents;
+        scheduled_measurements.push_back({rate,sources,shown,wall,process_cpu_seconds()-cpu_before});
+        g_sdl_picture.clear(ps2::native_pointer_presented);
+        bool exact=acknowledgements.size()==sources;
+        for(std::size_t i=0;i<acknowledgements.size();++i)exact=exact&&acknowledgements[i].first==fixture_frame-sources+1+i;
+        check(exact&&after_rate.ee-before_rate.ee==sources,"scheduled_all_source_tokens_retire_exactly_once_and_EE_fixture_count_is_independent");
+        check(shown>=std::uint64_t(rate*wall*.70)&&shown<=std::uint64_t(std::ceil(rate*wall))+2,"bounded_native_SDL_rate_observed_not_inferred_from_config");
+        if(rate>60)check(shown>sources,"more_native_presents_than_60Hz_source_pictures_without_more_simulation");
+    }
+    // No source while paused: live cap must still immediately affect presenter.
+    fixture_frame=4001;show_pixels(pixels.data(),4,4);hp::boundary.configure(1);service_sdl_presentation();
+    const auto paused_acks=acknowledgements.size(),paused_before=hp::boundary.snapshot().presents;
+    hp::boundary.configure(240);service_sdl_presentation();
+    check(hp::boundary.snapshot().presents==paused_before+1&&acknowledgements.size()==paused_acks,"live_cap_rearms_paused_picture_without_new_source_or_pointer_ACK");
+    g_sdl_picture.clear(ps2::native_pointer_presented);g_scheduled_sdl=false;
     SDL_DestroyTexture(g_texture);g_texture=nullptr;g_tex_w=g_tex_h=0;
     SDL_DestroyRenderer(g_renderer);g_renderer=nullptr;g_window=nullptr;
 }
@@ -119,7 +177,14 @@ int presentation_worker(const wchar_t *report) {
     auto *f=_wfopen(report,L"wb");if(!f)return 7;
     std::fprintf(f,"{\"status\":\"%s\",\"game_launched\":false,\"boundary\":\"production window.cpp SDL_RenderPresent\",\"checks\":%zu,\"cases\":[",failure.empty()?"passed":"failed",passed.size());
     for(std::size_t i=0;i<passed.size();++i)std::fprintf(f,"%s\"%s\"",i?",":"",passed[i].c_str());
-    std::fprintf(f,"],\"measurements\":{\"source_requests\":%u,\"successful_SDL_present_calls\":%llu,\"capped_requests\":%llu,\"wall_seconds\":%.6f},\"failure\":\"%s\"}\n",measured_requests,static_cast<unsigned long long>(measured_presents),static_cast<unsigned long long>(measured_capped),measured_seconds,failure.c_str());std::fclose(f);return failure.empty()?0:1;
+    std::fprintf(f,"],\"measurements\":{\"source_requests\":%u,\"successful_SDL_present_calls\":%llu,\"capped_requests\":%llu,\"wall_seconds\":%.6f},\"failure\":\"%s\"",measured_requests,static_cast<unsigned long long>(measured_presents),static_cast<unsigned long long>(measured_capped),measured_seconds,failure.c_str());
+    // Append bounded per-cap native observations, not configured/invented FPS.
+    std::fputs(",\"scheduled_measurements\":[",f);
+    for(std::size_t i=0;i<scheduled_measurements.size();++i) {
+        const auto &m=scheduled_measurements[i];
+        std::fprintf(f,"%s{\"requested_cap\":%d,\"source_pictures\":%u,\"successful_SDL_present_calls\":%llu,\"wall_seconds\":%.6f,\"process_cpu_seconds\":%.6f}",i?",":"",m.rate,m.sources,static_cast<unsigned long long>(m.presents),m.wall,m.cpu);
+    }
+    std::fputs("]}\n",f);std::fclose(f);return failure.empty()?0:1;
 }
 int wmain(int argc,wchar_t **argv) {
     if(argc==3&&std::wstring(argv[1])==L"--worker")return presentation_worker(argv[2]);if(argc!=2)return 2;

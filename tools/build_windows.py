@@ -75,12 +75,22 @@ RU_NATIVE_SOURCES = {
 
 SYSTEM_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp')}
+    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp')}
+SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
 
 
 NAME_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
     for name in ('at1_name_text.hpp', 'at1_name_text.cpp')}
+
+TEXTURE_LABEL_NATIVE_SOURCES = {
+    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
+    for name in ('at1_texture_labels.hpp', 'at1_texture_labels.cpp')}
+TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
+TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
+TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
+                       'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
+                       'tools/extract_texture_localization.py', TEXTURE_LABEL_PROFILE)
 
 BATTLE_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
@@ -97,6 +107,7 @@ SLICE_NATIVE_SOURCES = {
     'native/' + stem + ext: 'runtime/' + ('src/' if ext == '.cpp' else 'include/') + stem + ext
     for stem in ('at1_native_resources', 'at1_native_music') for ext in ('.hpp', '.cpp')}
 SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
+SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-passive-v1'}
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
@@ -108,14 +119,20 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 
 def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
-                            name_text_hooks: bool = False, battle_pointer_hooks: bool = False) -> dict:
+                            name_text_hooks: bool = False, battle_pointer_hooks: bool = False,
+                            texture_label_hooks: bool = False) -> dict:
     """Optional native groups must be complete when staged or owned by a hook."""
     names = name_text_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                    for name in NAME_NATIVE_SOURCES.values())
     ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
                                       for name in RU_NATIVE_SOURCES.values())
+    labels = texture_label_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
+                                        for name in TEXTURE_LABEL_NATIVE_SOURCES.values())
     cmake = runtime / 'CMakeLists.txt'
-    system = (ui_text_hooks or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text())
+    labels = labels or (cmake.is_file() and 'runtime/src/at1_texture_labels.cpp' in cmake.read_text())
+    system_source = runtime / 'runtime/src/system.cpp'
+    labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())
+    system = (ui_text_hooks or labels or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text())
               or any((runtime / name).exists() or (runtime / name).is_symlink()
                      for name in SYSTEM_NATIVE_SOURCES.values()))
     hd = any((runtime / name).exists() or (runtime / name).is_symlink()
@@ -135,6 +152,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     sources = {**({**TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES} if ru else {}),
                **(SYSTEM_NATIVE_SOURCES if system else {}),
                **(NAME_NATIVE_SOURCES if names else {}), **(HD_NATIVE_SOURCES if hd else {}),
+               **(TEXTURE_LABEL_NATIVE_SOURCES if labels else {}),
                **(BATTLE_NATIVE_SOURCES if battle else {}),
                **(GAME_DATA_NATIVE_SOURCES if game_data else {}),
                **(SLICE_NATIVE_SOURCES if slices else {}),
@@ -151,6 +169,8 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         cmake = runtime / 'CMakeLists.txt'
         if not cmake.is_file() or 'runtime/src/at1_system_menu.cpp' not in cmake.read_text():
             raise ValueError('native System source absent from runtime CMake consumer')
+    if labels and 'runtime/src/at1_texture_labels.cpp' not in cmake.read_text():
+        raise ValueError('native texture-label source absent from runtime CMake consumer')
     if slices:
         resource_profile(project).validate_manifest(project)
         cmake = (runtime / 'CMakeLists.txt').read_text()
@@ -273,8 +293,8 @@ def validate_ui_profile_receipt(generated: Path, native: dict, project: Path | N
 def validate_slice_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None) -> dict:
     """Authenticate the selected tree, not a sidecar from an earlier stage.
 
-    Resource then passive audio are LAST. Audio's input authenticates resource's
-    entire output (including its receipt); only known binding sidecars follow.
+    Resource then passive audio precede the optional LAST texture-label stage.
+    Each input authenticates the preceding output including its receipt.
     This is also the exporter gate; no compiler/game execution is involved.
     """
     project = project or Path(__file__).resolve().parents[1]
@@ -324,6 +344,13 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
             raise ValueError('native slice transform chain drift: '+mode)
         previous = {**outputs, filename: digest(path)}
         result[mode] = {'script': file_binding(script), 'receipt': file_binding(path), 'adapter_sources': adapters}
+    if 'texture_label_hooks' in native:
+        validate_texture_label_receipt(generated, runtime, native, project)
+        path = generated / TEXTURE_LABEL_RECEIPT
+        record = json.loads(path.read_text())
+        if record['input']['files'] != previous:
+            raise ValueError('native slice transform chain drift: texture_label')
+        previous = {**record['files'], TEXTURE_LABEL_RECEIPT: digest(path)}
     expected = dict(previous)
     for key, hooks in native.items():
         if key.endswith('_hooks') and isinstance(hooks, dict) and 'binding' in hooks:
@@ -340,6 +367,86 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
     for name in ADX_SOURCES:
         result.setdefault('decoder_sources', {})[name] = file_binding(runtime/name)
     return {'format': 'at1-native-slices-v1', **result}
+
+
+def texture_label_source_files(project: Path) -> dict:
+    result = {}
+    for name in TEXTURE_LABEL_TOOLS:
+        path = project / name
+        if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
+            raise ValueError('texture-label source missing/symlink: ' + name)
+        result[name] = file_binding(path)
+    profile = json.loads((project / TEXTURE_LABEL_PROFILE).read_text())
+    if profile.get('format') != 'at1-texture-label-binding-v1':
+        raise ValueError('texture-label source profile format drift')
+    return result
+
+
+def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
+                                   project: Path | None = None) -> dict:
+    """Optional AOT producer; staging the cold-state module does not enable it."""
+    project = project or Path(__file__).resolve().parents[1]
+    path = generated / TEXTURE_LABEL_RECEIPT
+    hooks = native.get('texture_label_hooks')
+    if hooks is None:
+        if path.exists() or path.is_symlink():
+            raise ValueError('texture-label generated receipt without producer metadata')
+        return {}
+    if not isinstance(hooks, dict) or not {'text_hooks', 'ui_text_hooks', 'name_text_hooks'} <= native.keys():
+        raise ValueError('texture-label producer requires text/UI/name producer metadata')
+    sources = texture_label_source_files(project)
+    if hooks.get('source_files') != sources:
+        raise ValueError('texture-label producer source inventory drift')
+    script = sources['tools/instrument_texture_label_units.py']
+    same_binding({k: v for k, v in hooks.get('script', {}).items() if k != 'path'}, script,
+                 'texture-label instrumenter')
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('texture-label generated receipt missing/symlink')
+    same_binding({k: v for k, v in hooks.get('receipt', {}).items() if k != 'path'}, file_binding(path),
+                 'texture-label generated receipt')
+    record = json.loads(path.read_text())
+    profile = json.loads((project / TEXTURE_LABEL_PROFILE).read_text())
+    if (record.get('format') != 'at1-texture-label-unit-output-v1'
+            or record.get('instrumenter_sha256') != script['sha256']
+            or record.get('profile_sha256') != sources[TEXTURE_LABEL_PROFILE]['sha256']
+            or record.get('input', {}).get('profile_sha256') != sources[TEXTURE_LABEL_PROFILE]['sha256']
+            or record.get('input', {}).get('elf_sha256') != native.get('elf_sha256')
+            or native.get('elf_sha256') != profile.get('elf_sha256')
+            or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp'}):
+        raise ValueError('texture-label producer format/profile/ELF/hooks drift')
+    mappings = {**TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+    canonical = native.get('canonical_native_sources', {})
+    expected = {name: canonical.get(name) for name in mappings}
+    staged = {mirror: expected[name] for name, mirror in mappings.items()}
+    if None in expected.values() or record.get('module_sources') != expected or hooks.get('staged_module_sources') != staged:
+        raise ValueError('texture-label producer module inventory drift')
+    for name, mirror in mappings.items():
+        for source in (project / name, runtime / mirror):
+            if not source.is_file() or source.is_symlink() or digest(source) != expected[name]:
+                raise ValueError('texture-label canonical/runtime source drift: ' + name)
+    inputs, outputs = record.get('input', {}).get('files', {}), record.get('files', {})
+    if not inputs or set(inputs) != set(outputs):
+        raise ValueError('texture-label generated inventory drift')
+    raw = hooks.get('raw_inputs', {}).get('generated_files', {})
+    if {n: b.get('sha256') for n, b in raw.items()} != {n: h for n, h in inputs.items() if Path(n).suffix in CPP_SUFFIXES}:
+        raise ValueError('texture-label raw input receipt drift')
+    expected_files = {**outputs, TEXTURE_LABEL_RECEIPT: digest(path)}
+    for key, owner in native.items():
+        if key.endswith('_hooks') and isinstance(owner, dict) and 'binding' in owner:
+            sidecar = generated / Path(owner['binding']['path']).name
+            if sidecar.is_symlink() or not sidecar.is_file():
+                raise ValueError('texture-label final binding sidecar missing/symlink')
+            same_binding(file_binding(sidecar), {k: v for k, v in owner['binding'].items() if k != 'path'},
+                         'texture-label final binding sidecar')
+            expected_files[sidecar.name] = digest(sidecar)
+    actual = {}
+    for member in generated.iterdir():
+        if not member.is_file() or member.is_symlink():
+            raise ValueError('texture-label nonregular generated payload')
+        actual[member.name] = digest(member)
+    same_binding(actual, expected_files, 'texture-label selected generated tree')
+    return {'script': script, 'receipt': file_binding(path), 'source_files': sources,
+            'staged_module_sources': staged}
 
 
 def bootstrap_entries(path: Path) -> dict[str, int]:
@@ -491,8 +598,13 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
         if path.is_symlink() or not path.resolve().is_relative_to(generated.resolve()):
             raise ValueError('generated input escapes its directory: ' + name)
     generated_binding = {name: file_binding(path) for name, path in sorted(files.items())}
-    revision, modified = None, {}
+    revision, modified, prefix = None, {}, ''
     if original_source is not None:
+        prefix = original_source.get('root_prefix', '')
+        if (not isinstance(prefix, str) or (prefix and
+                (prefix.startswith('/') or '\\' in prefix or ':' in prefix or
+                 any(part in ('', '.', '..') for part in prefix.split('/'))))):
+            raise ValueError('invalid original runtime root prefix')
         revision = original_source.get('revision', '')
         modified = original_source.get('modified_files')
         if not re.fullmatch(r'[0-9a-f]{40}', revision) or not isinstance(modified, dict):
@@ -514,7 +626,8 @@ def game_inputs(generated: Path, runtime: Path, original_source: dict | None = N
                     raise ValueError('original modified runtime header unavailable/content drift: ' + name)
                 contents[name] = path.read_bytes()
             else:
-                result = subprocess.run(['git', '-C', str(runtime), 'show', revision + ':' + name],
+                git_name = posixpath.join(prefix, name) if prefix else name
+                result = subprocess.run(['git', '-C', str(runtime), 'show', revision + ':' + git_name],
                                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
                 contents[name] = result.stdout if result.returncode == 0 else None
         return contents[name]
@@ -849,7 +962,7 @@ def main() -> int:
     parser.add_argument('--ui-text-hooks', action='store_true',
                         help='requires --text-hooks; add bound UI seams after desktop transforms, before optional names')
     parser.add_argument('--name-text-hooks', action='store_true',
-                        help='requires --ui-text-hooks; add source-bound speaker-name consumer LAST')
+                        help='requires --ui-text-hooks; add source-bound speaker names before resource/audio/texture labels')
     parser.add_argument('--widescreen-hooks', action='store_true',
                         help='add source-bound projection/UI seams after text/fastboot; NOT runtime enablement')
     parser.add_argument('--fastboot-hooks', action='store_true',
@@ -863,12 +976,16 @@ def main() -> int:
     parser.add_argument('--battle-pointer-hooks', action='store_true',
                         help='after unified desktop hooks: source-bound battle Attack and original focus setter')
     parser.add_argument('--resource-hooks', action='store_true', help='source-bound nine-font allocator seams, after names')
-    parser.add_argument('--audio-hooks', action='store_true', help='passive ADXT labels LAST; no playback replacement')
+    parser.add_argument('--audio-hooks', action='store_true', help='passive ADXT labels after resources, before optional texture labels; no playback replacement')
+    parser.add_argument('--texture-label-hooks', action='store_true',
+                        help='requires --name-text-hooks; source-bound native captions LAST, after audio; no catalog required')
     args = parser.parse_args()
     if args.ui_text_hooks and not args.text_hooks:
         parser.error('--ui-text-hooks requires --text-hooks')
     if args.name_text_hooks and not args.ui_text_hooks:
         parser.error('--name-text-hooks requires --ui-text-hooks')
+    if args.texture_label_hooks and not args.name_text_hooks:
+        parser.error('--texture-label-hooks requires --name-text-hooks (and --ui-text-hooks --text-hooks)')
     if args.dialogue_pointer_hooks and not args.pointer_hooks:
         parser.error('--dialogue-pointer-hooks requires --pointer-hooks (single desktop owner)')
     if args.recipe_pointer_hooks and not (args.pointer_hooks and args.dialogue_pointer_hooks):
@@ -887,7 +1004,8 @@ def main() -> int:
         source = source_identity(runtime, args.source_binding)
         canonical_sources = validate_native_sources(runtime, ui_text_hooks=args.ui_text_hooks,
                                                      name_text_hooks=args.name_text_hooks,
-                                                     battle_pointer_hooks=args.battle_pointer_hooks)
+                                                     battle_pointer_hooks=args.battle_pointer_hooks,
+                                                     texture_label_hooks=args.texture_label_hooks)
         if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES) and not (args.resource_hooks and args.audio_hooks):
             raise ValueError('staged native slices require --resource-hooks --audio-hooks')
     except (ValueError, OSError) as error:
@@ -943,12 +1061,15 @@ def main() -> int:
             ('ui_text', args.ui_text_hooks, 'at1-ui-instrumentation.json'),
             ('name_text', args.name_text_hooks, 'at1-name-instrumentation.json'),
             ('resource', args.resource_hooks, SLICE_RECEIPTS['resource']),
-            ('audio', args.audio_hooks, SLICE_RECEIPTS['audio'])]:
+            ('audio', args.audio_hooks, SLICE_RECEIPTS['audio']),
+            ('texture_label', args.texture_label_hooks, TEXTURE_LABEL_RECEIPT)]:
         if enabled:
             script = hook_script(mode)
             transforms.append((mode, script, result_name))
             receipt[mode + '_hooks'] = {'script': {'path': str(script), **file_binding(script)},
                                        'interpreter': {'path': sys.executable, **file_binding(Path(sys.executable))}}
+            if mode == 'texture_label':
+                receipt[mode + '_hooks']['source_files'] = texture_label_source_files(driver.parents[1])
     if any(n in canonical_sources for n in SLICE_NATIVE_SOURCES):
         receipt['resource_manifest'] = resource_manifest_binding()
     if args.game_cache_patch is not None:
@@ -1026,12 +1147,16 @@ def main() -> int:
                 run([sys.executable, str(script), 'apply', '--input', str(stage), '--elf', str(elf),
                      '--binding', str(binding), '--output', str(result)])
                 receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
-                if mode in ('ui_text', 'name_text'):
+                if mode in ('ui_text', 'name_text', 'texture_label'):
                     transformed = json.loads((result / result_name).read_text())
-                    owners = ('at1_ui_text', 'at1_input_prompts', 'at1_system_menu') if mode == 'ui_text' else ('at1_name_text',)
-                    sources = {**RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES} if mode == 'ui_text' else NAME_NATIVE_SOURCES
+                    owners = (('at1_ui_text', 'at1_input_prompts', 'at1_system_menu') if mode == 'ui_text'
+                              else ('at1_texture_labels',) if mode == 'texture_label' else ('at1_name_text',))
+                    sources = ({**RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES} if mode == 'ui_text' else
+                               {**TEXTURE_LABEL_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES} if mode == 'texture_label' else NAME_NATIVE_SOURCES)
                     expected = {'native/'+owner+ext: canonical_sources['native/'+owner+ext]
                                 for owner in owners for ext in ('.hpp', '.cpp')}
+                    if mode in ('ui_text', 'texture_label'):
+                        expected['native/at1_native_ui.hpp'] = canonical_sources['native/at1_native_ui.hpp']
                     same_binding(transformed.get('module_sources', {}), expected,
                                  ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
                     receipt[mode+'_hooks']['staged_module_sources'] = {
@@ -1049,6 +1174,7 @@ def main() -> int:
             if 'binding' in receipt[mode + '_hooks']:
                 shutil.copy2(out / (mode + '-hooks-binding.json'), generated / (mode + '-hooks-binding.json'))
         receipt['game_inputs'] = game_inputs(generated, runtime)
+        validate_texture_label_receipt(generated, runtime, receipt)
         ui_binding = validate_ui_profile_receipt(generated, receipt)
         if ui_binding:
             receipt['ui_source_profile'] = ui_binding
@@ -1147,6 +1273,7 @@ def main() -> int:
         if file_binding(translator) != {k: v for k, v in receipt['translator'].items() if k != 'path'}:
             raise RuntimeError('translator changed during native compilation')
         validate_transform_inputs(receipt, runtime)
+        validate_texture_label_receipt(generated, runtime, receipt)
         if validate_ui_profile_receipt(generated, receipt) != receipt.get('ui_source_profile', {}):
             raise RuntimeError('UI source profile changed during native compilation')
         if game_inputs(generated, runtime) != receipt['game_inputs']:
@@ -1159,7 +1286,9 @@ def main() -> int:
             if file_binding(Path(__file__).resolve().parents[1] / name) != expected:
                 raise RuntimeError('cursor source changed during native compilation: ' + name)
         if validate_native_sources(runtime, ui_text_hooks=args.ui_text_hooks,
-                                    name_text_hooks=args.name_text_hooks) != canonical_sources:
+                                    name_text_hooks=args.name_text_hooks,
+                                    battle_pointer_hooks=args.battle_pointer_hooks,
+                                    texture_label_hooks=args.texture_label_hooks) != canonical_sources:
             raise RuntimeError('canonical native sources changed during native compilation')
         if prior is not None:
             if (file_binding(game_archive) != staged_binding

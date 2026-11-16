@@ -146,7 +146,19 @@ def parse_profile(raw: bytes):
         raise ValueError('widget template bounds')
     system = menu['system_menu']
     _keys(system, ('action_id', 'dispatch_table', 'row_dispatch_table', 'highlight_widgets',
-                   'instruction_sites', 'native_widget_prepare'), 'System menu evidence')
+                   'instruction_sites', 'native_widget_prepare', 'pc_page'), 'System menu evidence')
+    page = system['pc_page']
+    _keys(page, ('bodies', 'text_widget_sha256'), 'System PC page')
+    if not isinstance(page['bodies'], dict) or not page['bodies']:
+        raise ValueError('System PC page requires complete source/AOT body pins')
+    digests = [page['text_widget_sha256']]
+    for name, proof in page['bodies'].items():
+        if not isinstance(name, str) or not re.fullmatch(r'[a-z][a-z0-9_]{0,95}', name):
+            raise ValueError('invalid System PC page body name')
+        _keys(proof, ('source_sha256', 'aot_sha256'), 'System PC page body')
+        digests.extend(proof.values())
+    if any(not isinstance(v, str) or not re.fullmatch(r'[0-9a-f]{64}', v) for v in digests):
+        raise ValueError('invalid System PC page digest')
     native = system['native_widget_prepare']
     _keys(native, ('source_sha256', 'aot_sha256', 'global_pointer', 'instruction_budget'),
           'System native widget preparation')

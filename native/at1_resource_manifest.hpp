@@ -9,6 +9,7 @@ struct PackageBinding {
     std::string_view elf_sha256, blob_sha256, source_sha256;
     std::uint32_t blob_bytes, asset_count, root_ordinal, root_sector,
                   root_bytes, member_table_offset;
+    std::string_view root_name = {};
 };
 struct LoaderBinding {
     struct Word { std::uint32_t address, instruction; };
@@ -22,7 +23,8 @@ inline constexpr PackageBinding kResourcePackage{
     "b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071",
     "7f3c4a8d316ee10c0524a220a26594274c54286eb8ae95bf1b37f67d77630017",
     159008u, 9u, 2508u,
-    633430u, 43008u, 3143968u
+    633430u, 43008u, 3143968u,
+    "fpack/font.fp"
 };
 inline constexpr LoaderBinding kResourceLoader{
     "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",

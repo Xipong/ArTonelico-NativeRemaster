@@ -1,0 +1,505 @@
+{
+  "format": "at1-texture-label-binding-v1",
+  "serial": "SLPS_256.04",
+  "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+  "producer": "116588 kind0/1 dispatch968110/968114 -> 118b58/116690 -> 114a28 -> 1147e8",
+  "table": "00411c18",
+  "source_spans": [
+    {
+      "name": "shared_title_update_wrapper",
+      "begin": "0011e3d4",
+      "size": 112,
+      "sha256": "989455a4749856b212a5cdf3a3dda8629db79a15615e3dd4cb53ed3709413b2a"
+    },
+    {
+      "name": "widget_decoder",
+      "begin": "00116588",
+      "size": 264,
+      "sha256": "36aff551c66a12b5cf50e85482f4cac9f0229fe429a5815cc9813829d430e279"
+    },
+    {
+      "name": "type0",
+      "begin": "00118b58",
+      "size": 64,
+      "sha256": "db16355836648c17dacd53afebde5869b55e278344be997458321c1594a593db"
+    },
+    {
+      "name": "sprite_wrapper",
+      "begin": "00114a28",
+      "size": 104,
+      "sha256": "ed639fcb99d0586aac20a163a10f32edb4ad6d228a790591ded39e1c1c45d82f"
+    },
+    {
+      "name": "sprite_packet",
+      "begin": "001147e8",
+      "size": 576,
+      "sha256": "8d976ca43fff622089cf737106f8f6376007d9900882ac2c7585d78ebaec3130"
+    },
+    {
+      "name": "widget_epilogue",
+      "begin": "00118fe4",
+      "size": 124,
+      "sha256": "0467e4e7cafb6ce1869054f6aca2958661026d358da8d1615734c0606e07e952"
+    },
+    {
+      "name": "packet_flush",
+      "begin": "0010694c",
+      "size": 192,
+      "sha256": "5b815340e28a08c19911a54ca1764f09dd744fe34bf678959354ab10ff4b37fe"
+    },
+    {
+      "name": "kind1_center",
+      "begin": "00116690",
+      "size": 64,
+      "sha256": "ae68b5587ba97af3132fb0255c2dc00da281dc6b21ea36c02c41838f30123c71"
+    },
+    {
+      "name": "shared_title_owner_init",
+      "begin": "002bfa50",
+      "size": 188,
+      "sha256": "a53bdf0e6f19c4a45ed296210a5cf88c9ed49f3e05e115ef148ee3d032e9e032"
+    },
+    {
+      "name": "shared_title_owner_draw",
+      "begin": "002bfb44",
+      "size": 88,
+      "sha256": "90049cb8b30b695c2433000539209218cb6dcd93c99123c24572ddbbaa344441"
+    },
+    {
+      "name": "shared_title_parent_draw",
+      "begin": "0011e444",
+      "size": 192,
+      "sha256": "89048607563aea5993c20c597deb725f62707ca0fce3e5151dd11812370db9e5"
+    },
+    {
+      "name": "shared_title_list",
+      "begin": "001163b0",
+      "size": 112,
+      "sha256": "c8e8f0485056a15282ba6ef798e6768b2f40e333911c92935d392f032057224a"
+    },
+    {
+      "name": "shared_title_wrapper",
+      "begin": "00119060",
+      "size": 40,
+      "sha256": "26f952f39589b8a5adbbf19f8d94e6e9c42fc42026ecbe677a2cceb3a18b0af9"
+    },
+    {
+      "name": "shared_title_template_prefix",
+      "begin": "00419760",
+      "size": 8,
+      "sha256": "c29b5861cd78d78b858cd7236c461aef70a737be24ea174922ae09c795a03297"
+    },
+    {
+      "name": "shared_title_template_suffix",
+      "begin": "0041976a",
+      "size": 86,
+      "sha256": "b9cf911fc14ad4705675354657d1167f579bba21a921585e9603c4926c17d2d2"
+    },
+    {
+      "name": "shared_title_background_list",
+      "begin": "00418170",
+      "size": 192,
+      "sha256": "78130be55eb63c41bad5ba898b09f72ae203240ae97b07ad91adc581595d66bf"
+    },
+    {
+      "name": "shared_title_secondary_prefix",
+      "begin": "00426c90",
+      "size": 8,
+      "sha256": "d826fcc3195df1cda7d07cfeb1f9fa5b8c1e2876f5a1f9563ac7389237d6e15a"
+    },
+    {
+      "name": "shared_title_secondary_suffix",
+      "begin": "00426c9a",
+      "size": 86,
+      "sha256": "0a196aa8287e2aaa5892a72d0ef96365c126584397467b3b11f6afb915275501"
+    },
+    {
+      "name": "shared_title_background_sprites",
+      "begin": "004123c8",
+      "size": 60,
+      "sha256": "888e311981345702c2735224faf03f3db1bcd74ad7b2e3ca10fc9e4c4fa3b2bd"
+    }
+  ],
+  "aot_spans": [
+    {
+      "name": "shared_title_update_wrapper",
+      "unit": "0007",
+      "begin": "0011e3d4",
+      "end": "0011e444",
+      "sha256": "cd3b1921d5e8771ce7f786e3b587d0155f416c3c45ae3e237e6d336198e95fe8"
+    },
+    {
+      "name": "type0",
+      "unit": "0006",
+      "begin": "00118b58",
+      "end": "00118b98",
+      "sha256": "38c8d3d2a71b4f6b4b2ae99ca6b650e36092334b06d5b4bf88e23a118f5c9771"
+    },
+    {
+      "name": "widget_epilogue",
+      "unit": "0006",
+      "begin": "00118fe4",
+      "end": "00119060",
+      "sha256": "9ebdb53fa1f228dede650ab4f0638a685168d0d87cc4ea992703598af66cd477"
+    },
+    {
+      "name": "widget_decoder",
+      "unit": "0005",
+      "begin": "00116588",
+      "end": "00116690",
+      "sha256": "e465051133e8140ad6bfba650c03f7fc84356243f82090f3323852b7ac295494"
+    },
+    {
+      "name": "sprite_wrapper",
+      "unit": "0005",
+      "begin": "00114a28",
+      "end": "00114a90",
+      "sha256": "5fecc598f01763a3c6ae7a6d21c48caf4e12a6ae09db058c7ed45d4b6dd4055c"
+    },
+    {
+      "name": "sprite_packet",
+      "unit": "0005",
+      "begin": "001147e8",
+      "end": "00114a28",
+      "sha256": "1df2930d27dea03904d84656ae2de88a3a51adc32f9f6ccece6c31406ef61e4d"
+    },
+    {
+      "name": "packet_flush",
+      "unit": "0001",
+      "begin": "0010694c",
+      "end": "00106a0c",
+      "sha256": "05ed51bdc2c573ae2f01b4d99d0262984b61fde7269e15463cc82df4512761be"
+    },
+    {
+      "name": "kind1_center",
+      "unit": "0005",
+      "begin": "00116690",
+      "end": "001166d0",
+      "sha256": "860368aaac23295342ceb3de06319480af792afd2101687c6c9e6f99fa43e72b"
+    }
+  ],
+  "assets": [
+    {
+      "id": "r2269-m6",
+      "root_ordinal": 2269,
+      "member_ordinal": 6,
+      "root_name": "fpack/status.fp",
+      "member_name": "res/TIM/status/MENU_MOJI.tm2.lzr",
+      "offset": 1239250944,
+      "size": 7449,
+      "extent_sha256": "e039ea6fc2b412b14da440acce83716f24f7f2d2460ee76c4c3c8926b2886c10",
+      "decoded_sha256": "c6359badc9f8ffe7fb2ca29cb355e41b77fced33f2b83fdb0b30ee0dc5a6544a",
+      "registry": "0040f434",
+      "registry_bytes": "3c0000000163630000bc9400"
+    },
+    {
+      "id": "r2269-m7",
+      "root_ordinal": 2269,
+      "member_ordinal": 7,
+      "root_name": "fpack/status.fp",
+      "member_name": "res/TIM/status/MENU_MOJI2.tm2.lzr",
+      "offset": 1239259136,
+      "size": 7921,
+      "extent_sha256": "56ee9954da57be95c26ecd857152eb6d4bec97793f6dda182bdadda91058c8fa",
+      "decoded_sha256": "dad11e0cf387fb402997feca7ec2ca78ba89353362cb19e6280976e9edb1f025",
+      "registry": "0040f440",
+      "registry_bytes": "3d0000000163630020bc9400"
+    },
+    {
+      "id": "r2269-m8",
+      "root_ordinal": 2269,
+      "member_ordinal": 8,
+      "root_name": "fpack/status.fp",
+      "member_name": "res/TIM/status/MENU_MOJI3.tm2.lzr",
+      "offset": 1239267328,
+      "size": 4502,
+      "extent_sha256": "94bc17b15b11490d2ced4675864e56dbb5262097c6a88b84c4ccd5eabb58bf1d",
+      "decoded_sha256": "3c12e7556a2b448853caa7c7a6de69d40383b8ccb7ddba2d4d649fe293be9dbb",
+      "registry": "0040f44c",
+      "registry_bytes": "3e0000000163630040bc9400"
+    }
+  ],
+  "labels": [
+    {
+      "asset_id": "r2269-m6",
+      "ja": "メインメニュー",
+      "rect": [
+        0,
+        0,
+        142,
+        24
+      ],
+      "table": "00411c18",
+      "index": 0,
+      "sprite": "00411c18",
+      "sprite_bytes": "3c00000000008b0017008c001800000000000000",
+      "size": [
+        140,
+        24
+      ],
+      "uv": [
+        0,
+        0,
+        139,
+        23
+      ]
+    },
+    {
+      "asset_id": "r2269-m6",
+      "ja": "インストール",
+      "rect": [
+        0,
+        72,
+        120,
+        25
+      ],
+      "table": "00411c18",
+      "index": 1,
+      "sprite": "00411c2c",
+      "sprite_bytes": "3c000000480077005f0078001800000000000000",
+      "size": [
+        120,
+        24
+      ],
+      "uv": [
+        0,
+        72,
+        119,
+        95
+      ]
+    },
+    {
+      "asset_id": "r2269-m6",
+      "ja": "アイテム",
+      "rect": [
+        120,
+        48,
+        93,
+        24
+      ],
+      "table": "00411c18",
+      "index": 2,
+      "sprite": "00411c40",
+      "sprite_bytes": "3c0080003000d200470053001800000000000000",
+      "size": [
+        83,
+        24
+      ],
+      "uv": [
+        128,
+        48,
+        210,
+        71
+      ]
+    },
+    {
+      "asset_id": "r2269-m6",
+      "ja": "再結晶化",
+      "rect": [
+        120,
+        72,
+        93,
+        25
+      ],
+      "table": "00411c18",
+      "index": 4,
+      "sprite": "00411c68",
+      "sprite_bytes": "3c0078004800d20060005b001900000000000000",
+      "size": [
+        91,
+        25
+      ],
+      "uv": [
+        120,
+        72,
+        210,
+        96
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "セーブ",
+      "rect": [
+        0,
+        69,
+        65,
+        25
+      ],
+      "table": "00411c18",
+      "index": 6,
+      "sprite": "00411c90",
+      "sprite_bytes": "3d000000450041005d0042001900000000000000",
+      "size": [
+        66,
+        25
+      ],
+      "uv": [
+        0,
+        69,
+        65,
+        93
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "カードコレクション",
+      "rect": [
+        0,
+        103,
+        156,
+        25
+      ],
+      "table": "00411c18",
+      "index": 8,
+      "sprite": "00411cb8",
+      "sprite_bytes": "3d000000680099007f009a001800000000000000",
+      "size": [
+        154,
+        24
+      ],
+      "uv": [
+        0,
+        104,
+        153,
+        127
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "隊列",
+      "rect": [
+        65,
+        69,
+        55,
+        25
+      ],
+      "table": "00411c18",
+      "index": 9,
+      "sprite": "00411ccc",
+      "sprite_bytes": "3d004200450073005d0032001900000000000000",
+      "size": [
+        50,
+        25
+      ],
+      "uv": [
+        66,
+        69,
+        115,
+        93
+      ]
+    },
+    {
+      "asset_id": "r2269-m7",
+      "ja": "システム",
+      "rect": [
+        172,
+        103,
+        84,
+        25
+      ],
+      "table": "00411c18",
+      "index": 10,
+      "sprite": "00411ce0",
+      "sprite_bytes": "3d00ac006700ff007f0054001900000000000000",
+      "size": [
+        84,
+        25
+      ],
+      "uv": [
+        172,
+        103,
+        255,
+        127
+      ]
+    },
+    {
+      "asset_id": "r2269-m8",
+      "ja": "装備",
+      "rect": [
+        0,
+        0,
+        48,
+        25
+      ],
+      "table": "00411c18",
+      "index": 11,
+      "sprite": "00411cf4",
+      "sprite_bytes": "3e00000000002d0018002e001900000000000000",
+      "size": [
+        46,
+        25
+      ],
+      "uv": [
+        0,
+        0,
+        45,
+        24
+      ]
+    },
+    {
+      "asset_id": "r2269-m8",
+      "ja": "詩魔法",
+      "rect": [
+        48,
+        0,
+        68,
+        25
+      ],
+      "table": "00411c18",
+      "index": 12,
+      "sprite": "00411d08",
+      "sprite_bytes": "3e002e0000007100180044001900000000000000",
+      "size": [
+        68,
+        25
+      ],
+      "uv": [
+        46,
+        0,
+        113,
+        24
+      ]
+    },
+    {
+      "asset_id": "r2269-m8",
+      "ja": "ヘルプ",
+      "rect": [
+        0,
+        46,
+        69,
+        25
+      ],
+      "table": "00411c18",
+      "index": 19,
+      "sprite": "00411d94",
+      "sprite_bytes": "3e0000002e004300460044001900000000000000",
+      "size": [
+        68,
+        25
+      ],
+      "uv": [
+        0,
+        46,
+        67,
+        70
+      ]
+    }
+  ],
+  "scope": "11 complete original menu heading sprites only. No partial labels, English decoration, help illustration, chronology or GS upload-key claim.",
+  "global_pointer": "00a7ea70",
+  "shared_title_layout": {
+    "id": 1,
+    "widget": "00419760",
+    "parent_draw": "002bfb44",
+    "parent_title_return": "002bfb88",
+    "size": [
+      154,
+      32
+    ],
+    "logical_xy": [
+      53,
+      19
+    ],
+    "evidence": "Parent 2bfa50 installs background418170, title419760 at owner+100, secondary426c90 at owner+200 with XY209,20. Parent2bfb44 draws exactly these owners. Preserve 2px before secondary column; height32 stays above next background region at y71. Requires exact original stack/caller chain, unanimated origin0,0 and resident source guards. No same-texture-ID expansion."
+  }
+}

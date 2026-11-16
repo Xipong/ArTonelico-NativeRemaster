@@ -11,7 +11,9 @@ from collections import Counter
 import hashlib
 import io
 import json
+import math
 from pathlib import Path
+import unicodedata
 import re
 import struct
 import os
@@ -53,53 +55,214 @@ def encode_bc3(image):
     return bytes(data)
 
 
-def fit_text(text, fontpath, rect, scale, preferred=18, minimum=8, stroke=1):
-    w,h=rect[2]*scale,rect[3]*scale
-    for px in range(round(preferred*scale),round(minimum*scale)-1,-1):
-        font=ImageFont.truetype(str(fontpath),px)
-        spacing=0
-        d=ImageDraw.Draw(Image.new('RGBA',(1,1)))
-        box=d.multiline_textbbox((0,0),text,font=font,spacing=spacing,stroke_width=round(stroke*scale))
-        if box[2]-box[0]<=w-2*scale and box[3]-box[1]<=h-2*scale:
-            return font,box,spacing
-    raise ValueError('text does not fit declared source rectangle: '+text)
+# These are defaults, not a palette restriction. Region colours override each
+# channel independently and stay in the original raw GS alpha range.
+STYLE_COLORS = {
+    'ring': ((81,81,120,128), (255,255,255,88)),
+    'map': ((65,55,140,128), (255,255,255,128)),
+    'config': ((81,81,120,128), (255,255,255,128)),
+    'wm': ((255,255,255,128), (74,34,182,66)),
+    'wm_dim': ((185,186,244,128), (1,1,1,128)),
+    'plain': ((255,255,255,128), (255,255,255,128)),
+    'battle': ((255,255,255,128), (0,0,0,128)),
+    'battle_purple': ((248,231,255,128), (52,1,214,127)),
+    'result': ((0,108,255,128), (255,255,255,128)),
+}
+MENU_COLORS = ((81,96,131,128), (212,220,243,128))
+
+
+def _integer(value, name, minimum=None):
+    if type(value) is not int or (minimum is not None and value < minimum):
+        raise ValueError(f'{name} must be an integer' +
+                         (f' >= {minimum}' if minimum is not None else ''))
+    return value
+
+
+def _rgba(value, name):
+    if (not isinstance(value, (list, tuple)) or len(value) != 4 or
+            any(type(v) is not int or not 0 <= v <= limit
+                for v, limit in zip(value, (255,255,255,128)))):
+        raise ValueError(f'{name} requires four integers: RGB 0..255, raw GS alpha 0..128')
+    return tuple(value)
+
+
+def _typography(align, padding, letter_spacing):
+    if not isinstance(align, str) or align not in ('left', 'center', 'right'):
+        raise ValueError('align must be left, center or right')
+    _integer(padding, 'padding', 0)
+    _integer(letter_spacing, 'letter_spacing')
+
+
+def _rect(rect):
+    if not isinstance(rect, (list, tuple)) or len(rect) != 4:
+        raise ValueError('rect requires four source-pixel integers')
+    for v in rect:
+        _integer(v, 'rect coordinate')
+    if min(rect[:2]) < 0 or min(rect[2:]) <= 0:
+        raise ValueError('region outside source')
+
+
+def _tracked_text(text):
+    # Per-character tracking is not a shaping engine. Refuse clusters/RTL instead
+    # of silently detaching accents or breaking cursive/contextual forms.
+    for c in text:
+        category = unicodedata.category(c)
+        if c == '\n':
+            continue
+        if (category[0] in 'MC' or unicodedata.bidirectional(c) in ('R','AL','AN') or
+                (category[0] == 'L' and
+                 not unicodedata.name(c, '').startswith(('LATIN ', 'CYRILLIC ', 'GREEK ')))):
+            raise ValueError('letter_spacing supports uncombined Latin/Cyrillic/Greek text only; '
+                             'use zero tracking for shaped or combining text')
+
+
+def _layout_label(text, font, spacing, stroke, tracking=0, align='left'):
+    """Return the exact measurement and draw runs; no glyph bitmap resampling.
+
+    Zero tracking deliberately retains Pillow's original whole-run layout. For
+    tracked simple scripts, disable optional ligatures and retain FreeType's
+    fractional advances and kerning before adding source-pixel tracking.
+    """
+    d = ImageDraw.Draw(Image.new('RGBA', (1,1)))
+    if not tracking:
+        return d.multiline_textbbox((0,0), text, font=font, spacing=spacing,
+                                    stroke_width=stroke, align=align), None
+    _tracked_text(text)
+    features = ['-liga', '-clig'] if font.layout_engine == ImageFont.Layout.RAQM else None
+    # Derive the same baseline step as the whole-run renderer, not glyph height.
+    one = d.multiline_textbbox((0,0), 'A', font=font, spacing=spacing, stroke_width=stroke)
+    two = d.multiline_textbbox((0,0), 'A\nA', font=font, spacing=spacing, stroke_width=stroke)
+    step = two[3] - one[3]
+    lines = []
+    for line in text.split('\n'):
+        runs, boxes = [], []
+        for i, c in enumerate(line):
+            # Prefix includes the preceding kerning pair; subtract the current
+            # advance to get its origin. A bitmap's ink width is NOT an advance.
+            x = font.getlength(line[:i+1], features=features) - font.getlength(c, features=features) + i*tracking
+            runs.append((x, c))
+            boxes.append(d.textbbox((x,0), c, font=font, stroke_width=stroke, features=features))
+        box = (min(b[0] for b in boxes), min(b[1] for b in boxes),
+               max(b[2] for b in boxes), max(b[3] for b in boxes)) if boxes else (0,0,0,0)
+        lines.append((runs, box))
+    width = max(b[2]-b[0] for _, b in lines)
+    runs, boxes = [], []
+    for j, (line, box) in enumerate(lines):
+        offset = {'left': 0, 'center': (width-box[2]+box[0])/2,
+                  'right': width-box[2]+box[0]}[align] - box[0]
+        for x, c in line:
+            runs.append((x+offset, j*step, c, features))
+        boxes.append((box[0]+offset, box[1]+j*step, box[2]+offset, box[3]+j*step))
+    return (0, min(b[1] for b in boxes), width, max(b[3] for b in boxes)), runs
+
+
+def fit_text(text, fontpath, rect, scale, preferred=18, minimum=8, stroke=1, *,
+             align='left', padding=1, letter_spacing=0):
+    """Fit real font outlines, never stretch/chop text or go below minimum.
+
+    Original positional API and (font, bbox, line_spacing) result are retained.
+    New controls are optional keyword-only arguments in source-pixel units.
+    """
+    _integer(scale, 'scale')
+    if scale not in (1,2,4):
+        raise ValueError('integer source scale only')
+    _rect(rect)
+    _typography(align, padding, letter_spacing)
+    if not isinstance(text, str):
+        raise ValueError('rendered text must be a string')
+    for value, name in ((preferred,'font_size'), (minimum,'minimum_font_size'), (stroke,'stroke_width')):
+        if type(value) not in (int, float) or not math.isfinite(value) or value < (0 if name == 'stroke_width' else 1):
+            raise ValueError(f'{name} must be a finite number ' + ('>= 0' if name == 'stroke_width' else '>= 1'))
+    if minimum > preferred:
+        raise ValueError('minimum_font_size must not exceed font_size')
+    w,h = (rect[2]-2*padding)*scale, (rect[3]-2*padding)*scale
+    for px in range(math.floor(preferred*scale), math.ceil(minimum*scale)-1, -1):
+        font = ImageFont.truetype(str(fontpath), px)
+        box, _ = _layout_label(text, font, 0, round(stroke*scale), letter_spacing*scale, align)
+        if box[2]-box[0] <= w and box[3]-box[1] <= h:
+            return font, box, 0
+    raise ValueError(f'text does not fit declared source rectangle at minimum {minimum}px '
+                     f'(padding={padding}, letter_spacing={letter_spacing}): {text}')
+
+
+def _render_label(size, transparent, text, font, box, spacing, stroke,
+                  fill, outline, align, padding, tracking):
+    """Rasterize with a guard, reject clipping, then return the declared tile."""
+    w,h = size
+    bx,by,bw,bh = box[0],box[1],box[2]-box[0],box[3]-box[1]
+    left = {'left': padding, 'center': padding+(w-2*padding-bw)//2,
+            'right': w-padding-bw}[align]
+    pos = (left-bx, (h-bh)//2-by)
+    guard = max(2, stroke+2)
+    tile = Image.new('RGBA', (w+2*guard,h+2*guard), transparent)
+    d = ImageDraw.Draw(tile)
+    origin = (pos[0]+guard, pos[1]+guard)
+    _, runs = _layout_label(text, font, spacing, stroke, tracking, align)
+    if runs is None:
+        d.multiline_text(origin, text, font=font, spacing=spacing, align=align,
+                         fill=fill, stroke_width=stroke, stroke_fill=outline)
+    else:
+        # Paint all outlines first so tight tracking cannot paint one glyph's
+        # outline over its neighbour's fill. Both passes use identical origins.
+        if stroke:
+            for x,y,c,features in runs:
+                d.text((origin[0]+x,origin[1]+y), c, font=font, features=features,
+                       fill=outline, stroke_width=stroke, stroke_fill=outline)
+        for x,y,c,features in runs:
+            d.text((origin[0]+x,origin[1]+y), c, font=font, features=features, fill=fill)
+    changed = np.any(np.asarray(tile) != transparent, axis=2)
+    inside = np.zeros(changed.shape, bool)
+    inside[guard+padding:guard+h-padding, guard+padding:guard+w-padding] = True
+    if np.any(changed & ~inside):
+        raise ValueError('text raster exceeds declared padded rectangle; no clipped output written')
+    ys,xs = np.nonzero(changed)
+    raster_box = [int(xs.min())-guard,int(ys.min())-guard,
+                  int(xs.max())+1-guard,int(ys.max())+1-guard] if len(xs) else None
+    return tile.crop((guard,guard,guard+w,guard+h)), raster_box
 
 
 def author(source, regions, fontpath, scale, style):
+    _integer(scale, 'scale')
     if scale not in (1,2,4):raise ValueError('integer source scale only')
+    if source.mode != 'RGBA' or source.getchannel('A').getextrema()[1] > 128:
+        raise ValueError('source requires RGBA with raw GS alpha 0..128')
     master=source.resize((source.width*scale,source.height*scale),Image.Resampling.NEAREST)
     original=np.array(master)
     allowed=np.zeros((master.height,master.width),bool)
-    transparent=Counter(p for p in source.get_flattened_data() if p[3]==0).most_common(1)[0][0]
+    colours=Counter(p for p in source.get_flattened_data() if p[3]==0)
+    if not colours:
+        raise ValueError('source has no transparent erase colour; background restoration unsupported')
+    transparent=colours.most_common(1)[0][0]
     checks=[]
     for region in regions:
+        _rect(region['rect'])
         x,y,w,h=region['rect']
-        if min(x,y)<0 or min(w,h)<=0 or x+w>source.width or y+h>source.height:
+        if x+w>source.width or y+h>source.height:
             raise ValueError('region outside source')
         if allowed[y*scale:(y+h)*scale,x*scale:(x+w)*scale].any():
             raise ValueError('overlapping source text regions')
-        allowed[y*scale:(y+h)*scale,x*scale:(x+w)*scale]=True
-        master.paste(transparent,(x*scale,y*scale,(x+w)*scale,(y+h)*scale))
+        align=region.get('align','left');padding=region.get('padding',1)
+        tracking=region.get('letter_spacing',0)
+        _typography(align,padding,tracking)
+        fill,outline=STYLE_COLORS.get(style,MENU_COLORS)
+        fill=_rgba(region.get('fill_rgba',fill),'fill_rgba')
+        outline=_rgba(region.get('outline_rgba',outline),'outline_rgba')
         stroke=region.get('stroke_width',1)
-        font,box,spacing=fit_text(region.get('render',region['ru']),fontpath,region['rect'],scale,
-            preferred=region.get('font_size',18),minimum=region.get('minimum_font_size',8),stroke=stroke)
-        bx,by,bw,bh=box[0],box[1],box[2]-box[0],box[3]-box[1]
-        pos=(x*scale+scale-bx,y*scale+(h*scale-bh)//2-by)
-        if style=='ring':fill=(81,81,120,128);outline=(255,255,255,88)
-        elif style=='map':fill=(65,55,140,128);outline=(255,255,255,128)
-        elif style=='config':fill=(81,81,120,128);outline=(255,255,255,128)
-        elif style=='wm':fill=(255,255,255,128);outline=(74,34,182,66)
-        elif style=='wm_dim':fill=(185,186,244,128);outline=(1,1,1,128)
-        elif style=='plain':fill=(255,255,255,128);outline=fill
-        elif style=='battle':fill=(255,255,255,128);outline=(0,0,0,128)
-        elif style=='battle_purple':fill=(248,231,255,128);outline=(52,1,214,127)
-        elif style=='result':fill=(0,108,255,128);outline=(255,255,255,128)
-        else:fill=(81,96,131,128);outline=(212,220,243,128)
-        ImageDraw.Draw(master).multiline_text(pos,region.get('render',region['ru']),font=font,
-            spacing=spacing,fill=fill,stroke_width=round(stroke*scale),stroke_fill=outline)
+        text=region.get('render',region['ru'])
+        font,box,spacing=fit_text(text,fontpath,region['rect'],scale,
+            preferred=region.get('font_size',18),minimum=region.get('minimum_font_size',8),stroke=stroke,
+            align=align,padding=padding,letter_spacing=tracking)
+        bw,bh=box[2]-box[0],box[3]-box[1]
+        tile,raster_box=_render_label((w*scale,h*scale),transparent,text,font,box,spacing,
+            round(stroke*scale),fill,outline,align,padding*scale,tracking*scale)
+        allowed[y*scale:(y+h)*scale,x*scale:(x+w)*scale]=True
+        master.paste(tile,(x*scale,y*scale))
         checks.append(dict(ja=region['ja'],ru=region['ru'],rect=region['rect'],
-            rendered_ru=region.get('render',region['ru']),stroke_width=stroke,
-            native_font_px=font.size/scale,ink_size=[bw/scale,bh/scale],fits=True))
+            rendered_ru=text,stroke_width=stroke,fill_rgba=list(fill),outline_rgba=list(outline),
+            align=align,padding=padding,letter_spacing=tracking,
+            native_font_px=font.size/scale,ink_size=[bw/scale,bh/scale],
+            raster_bbox=None if raster_box is None else [v/scale for v in raster_box],
+            raster_within_padding=True,fits=True))
     if not np.array_equal(original[~allowed],np.array(master)[~allowed]):
         raise ValueError('non-text pixels changed in authoring master')
     return master,checks,allowed

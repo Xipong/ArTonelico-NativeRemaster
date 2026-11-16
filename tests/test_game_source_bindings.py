@@ -25,6 +25,37 @@ import instrument_ui_text_units as ui
 SYNTHETIC_SYSTEM_BODY = 'L_002CD860:\n    /* explicitly synthetic transform fixture, never an AOT oracle */\n'
 
 
+
+def synthetic_page_sources(evidence):
+    """Non-executable shape only. Retail consumer execution lives in another test."""
+    units = {}
+    for span in evidence['source_spans']:
+        if span['name'] not in ui.PAGE_BODY_NAMES and not span['name'].startswith('system_'):
+            continue
+        labels = units.setdefault(span['unit'], set())
+        labels.update(int(span[key], 16) for key in ('begin', 'end'))
+    units['0073'].update((0x2cd35c, 0x2cd458, 0x2cda5c))
+    units['0005'].add(0x1163e4)
+    result = {}
+    for unit, labels in units.items():
+        text = ''
+        for pc in sorted(labels):
+            if pc == 0x2cd860:
+                text += SYNTHETIC_SYSTEM_BODY
+            else:
+                text += f'L_{pc:08X}:\n    /* synthetic {pc:08X} */\n'
+            if pc == 0x2cdaa4:
+                text += '    { const std::uint32_t t = 0; set32(c.r[29], c.r[29].w[0] + 1600u);  c.pc = t; return; }\n'
+        if unit in ('0001', '0005'):
+            pc, entry = (0x10694c, 259) if unit == '0001' else (0x1163e4, 137)
+            values = [0] * 4096
+            values[(pc - (0x100000 + int(unit, 16) * 0x4000)) // 4] = entry
+            text = (f'const std::uint16_t entries_{unit}[4096] = {{' + ','.join(map(str, values)) +
+                    '\n};\n' + f'case {entry}u: goto L_{pc:08X};\n' + text)
+        result[f'unit_{unit}.cpp'] = text
+    return result
+
+
 def widget_operand_fixture(write):
     # Sparse opcode-form fixture for the production operand decoder. Unlisted
     # instructions are zero; this is never executed or called retail evidence.
@@ -49,6 +80,12 @@ def widget_operand_fixture(write):
         write(0x2cd860 + index * 4, struct.pack('<I', opcode << 26 | rs << 21 | rt << 16 | value & 0xffff))
     write(0x2cda3c, struct.pack('<I', 0x27bdffe0))
     write(0x2cda54, struct.pack('<I', 3 << 26 | 0x2cd860 >> 2))
+    write(0x11f410, struct.pack('<I', 41 << 26 | 15 << 21 | 6 << 16 | 1024))
+    write(0x11e6d4, struct.pack('<I', 37 << 26 | 4 << 21 | 15 << 16 | 1036))
+    write(0x2cd490, struct.pack('<2I', 0x3c0f00ae, 0x25eefa28))
+    write(0x2cdab4, struct.pack('<I', 0xffbf0638))
+    write(0x116510 + 21 * 4, struct.pack('<2I', 0x3c0f00c2, 0x91ef65dc))
+    write(0x131c2c + 36 * 4, struct.pack('<I', 0x240f0156))
 
 
 def fixture():
@@ -79,7 +116,7 @@ def fixture():
     evidence['widget_template']['address'] = '0x00100400'
     evidence['source_spans'] = [{'name': 'synthetic_label_producer', 'unit': '0000',
                                  'begin': '0x00100600', 'end': '0x00100608'}] + [
-        span for span in evidence['source_spans'] if span['name'].startswith('system_')]
+        span for span in evidence['source_spans'] if span['name'].startswith('system_') or span['name'] in ui.PAGE_BODY_NAMES]
     evidence['system_menu']['action_id'] = 5
     write(0xa294cc + 4, struct.pack('<I', 0x2bf3ec))
     write(0xa369b8, struct.pack('<6I', 0x2cd490, 0x2cd510, 0x2cd590, 0x2cd610, 0x2cd6c8, 0x2cd780))
@@ -90,6 +127,15 @@ def fixture():
     evidence['system_menu']['native_widget_prepare'].update(
         source_sha256=hashlib.sha256(data[0x2cd860-0xff000:0x2cda3c-0xff000]).hexdigest(),
         aot_sha256=hashlib.sha256(SYNTHETIC_SYSTEM_BODY.encode()).hexdigest())
+    page_sources = synthetic_page_sources(evidence)
+    for name, proof in evidence['system_menu']['pc_page']['bodies'].items():
+        span = next(s for s in evidence['source_spans'] if s['name'] == name)
+        begin, end = (int(span[key], 16) for key in ('begin', 'end'))
+        text = page_sources[f"unit_{span['unit']}.cpp"]
+        body = text[text.index(f'L_{begin:08X}:\n'):text.index(f'L_{end:08X}:\n')]
+        proof.update(source_sha256=hashlib.sha256(data[begin-0xff000:end-0xff000]).hexdigest(),
+                     aot_sha256=hashlib.sha256(body.encode()).hexdigest())
+    evidence['system_menu']['pc_page']['text_widget_sha256'] = hashlib.sha256(data[0x1490:0x14c0]).hexdigest()
     profile = replace(source, name='synthetic-ui-fixture', elf_sha256=hashlib.sha256(data).hexdigest(),
                       profile_sha256='f' * 64, menu_evidence=evidence)
     return data, profile
@@ -253,7 +299,9 @@ class SourceBindingTests(unittest.TestCase):
                 source += f'    if (ps2::at1_text::observe(c, 0x{hook.address:08X}u)) return;\n'
             source += '    ' + hook.aot_first + '\n'
         (folder / 'unit_000C.cpp').write_text(source)
-        (folder / 'unit_0073.cpp').write_text(SYNTHETIC_SYSTEM_BODY + 'L_002CDA3C:\n')
+        for name, text in synthetic_page_sources(self.profile.menu_evidence).items():
+            path = folder / name
+            path.write_text((path.read_text() if path.exists() else '') + text)
         elf = self.path / 'synthetic.elf'
         elf.write_bytes(self.data)
         return folder, elf
@@ -280,6 +328,10 @@ class SourceBindingTests(unittest.TestCase):
         self.assertEqual((output / 'units.hpp').read_bytes(), (folder / 'units.hpp').read_bytes())
         system = receipt['system_widgets']
         original = (output / system['unit']).read_text().removeprefix(ui.system_widget_prefix(system['binding']))
+        original = original.removeprefix(ui.system_page_prefix(receipt['system_page']['binding']))
+        for call in ui.page_insertions(self.profile).values():
+            original = original.replace(call, '', 1)
+        original = original.replace('ps2::at1_system_menu::release_page(c, at1_system_page_binding); ', '', 1)
         original = original.replace('    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n', '', 1)
         self.assertEqual(original, (folder / system['unit']).read_text())
         self.assertEqual(system['entry'], '002CD860')
@@ -287,6 +339,17 @@ class SourceBindingTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'binding drift'):
             ui.instrument(folder, self.path / 'bad-output', elf, bad, profile=self.profile)
         self.assertFalse((self.path / 'bad-output').exists())
+
+    def test_native_list_flush_and_resume_dispatch_drift_is_refused(self):
+        sources = synthetic_page_sources(self.profile.menu_evidence)
+        for unit, entry, pc in (('0001', 259, 0x10694c), ('0005', 137, 0x1163e4)):
+            with self.subTest(unit=unit):
+                before = sources[f'unit_{unit}.cpp']
+                tampered = dict(sources)
+                tampered[f'unit_{unit}.cpp'] = before.replace(
+                    f'case {entry}u: goto L_{pc:08X};', f'case {entry + 1}u: goto L_{pc:08X};', 1)
+                with self.assertRaisesRegex(ValueError, 'flush/resume AOT dispatch drift'):
+                    ui.validate_page_aot(self.profile, tampered)
 
     def test_aot_statement_drift_rejected_before_output_creation(self):
         folder, elf = self.make_units()
@@ -329,6 +392,25 @@ class SourceBindingTests(unittest.TestCase):
         elf.write_bytes(data)
         with self.assertRaisesRegex(ValueError, 'source body drift'):
             ui.snapshot(folder, elf, profile=profile)
+
+
+    def test_page_complete_consumers_and_text_template_fail_closed(self):
+        folder, elf = self.make_units()
+        source = folder / 'unit_0007.cpp'
+        source.write_text(source.read_text().replace('synthetic 0011E7AC', 'tampered 0011E7AC'))
+        with self.assertRaisesRegex(ValueError, 'PC page complete AOT body drift'):
+            ui.instrument(folder, self.path / 'bad-page', elf, ui.snapshot(folder, elf, profile=self.profile),
+                          profile=self.profile)
+        self.assertFalse((self.path / 'bad-page').exists())
+        for address, reason in ((0x11e6d8, 'complete source body drift'),
+                                 (0x100490, 'original text widget drift')):
+            with self.subTest(address=address):
+                data = bytearray(self.data)
+                data[address - 0xff000] ^= 1
+                profile = replace(self.profile, elf_sha256=hashlib.sha256(data).hexdigest())
+                elf.write_bytes(data)
+                with self.assertRaisesRegex(ValueError, reason):
+                    ui.snapshot(folder, elf, profile=profile)
 
 
 if __name__ == '__main__':

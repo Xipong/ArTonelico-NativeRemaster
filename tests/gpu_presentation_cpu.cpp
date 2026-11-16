@@ -1,0 +1,174 @@
+// Executes byte-preserved production GPU presentation functions. WGPU/submit are
+// controlled boundaries: this is ownership/error coverage, not GPU performance.
+#include "presentation.hpp"
+#include "ps2/native_video.hpp"
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <stdexcept>
+#include <thread>
+#include <vector>
+#include <string>
+#include <array>
+namespace ps2 {
+struct { bool widescreen=false; } g_options;
+std::uint32_t look_options=17;
+std::uint32_t video_options() { return look_options; }
+std::vector<std::pair<std::uint64_t,bool>> acks;
+void native_pointer_presented(std::uint64_t frame,bool success) { acks.emplace_back(frame,success); }
+namespace hitch {
+bool on(){return false;}
+void enter_present_stage(const char*){}
+double threshold_ms(){return 100;}
+struct Times {double f,a,s,p;};
+Times& picture_times(){static Times result{};return result;}
+}
+}
+namespace ps2::gs::gpu {
+using namespace ps2;
+using WGPUTexture=void*;
+using WGPUTextureView=void*;
+enum WGPUStatus {WGPUStatus_Success,WGPUStatus_Error};
+enum WGPUSurfaceGetCurrentTextureStatus {WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal,
+    WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal,WGPUSurfaceGetCurrentTextureStatus_Timeout};
+struct WGPUSurfaceTexture {WGPUTexture texture; WGPUSurfaceGetCurrentTextureStatus status;};
+#define WGPU_SURFACE_TEXTURE_INIT {}
+struct DisplaySource {std::uint32_t width=640,height=448;bool halved=true;};
+bool device_lost=false,async=false,view_ok=true,present_ok=true,acquire_ok=true,texture_ok=true;
+void* g_surface=reinterpret_cast<void*>(1);
+std::atomic<bool> g_device_lost{false};
+std::uint32_t g_surface_width=1920,g_surface_height=1080,g_scale=1;
+std::uint32_t g_field=0,g_last_width=0,g_last_height=0;
+bool g_have_previous=false;
+unsigned computes=0,submits=0,acquires=0,native_presents=0,reconfigures=0;
+std::uint32_t field_base(std::uint32_t field){return 1024+(field&1)*512;}
+void require_live_device(){if(device_lost)throw std::runtime_error("device lost");}
+bool pending_guest_batch=false;
+void flush_all(){pending_guest_batch=false;}
+std::uint32_t display_params(const DisplaySource&,std::uint32_t){return 0;}
+void push_display(const DisplaySource&,std::uint32_t,std::uint32_t){++computes;}
+void configure_surface(){++reconfigures;}
+struct PresentLog {
+    using Clock=std::chrono::steady_clock;
+    bool on=false;double flush=0,acquire=0,submit=0,present=0;Clock::time_point mark{};
+    void lap(double&){}void picture(){}
+};
+constexpr double kSlowMs=500;
+struct FakeStatus {unsigned status=0;bool hit(){return false;}};
+bool note_acquire(unsigned status,double){return status==WGPUSurfaceGetCurrentTextureStatus_Timeout;}
+namespace wt {enum{kAcquire,kPresent,kPipelines};struct Scope{explicit Scope(int){}};}
+constexpr int kPipelines=1;
+const char* kEntryPoints[]={"display"};
+struct HitchWork {unsigned submits=0;double arena_bytes=0;unsigned commands[1]={};std::uint64_t groups[1]={};};
+HitchWork g_hitch_now{},g_hitch_before[3]{};
+void wgpuSurfaceGetCurrentTexture(void*,WGPUSurfaceTexture* texture){
+    ++acquires;texture->status=acquire_ok?WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal:WGPUSurfaceGetCurrentTextureStatus_Timeout;
+    texture->texture=acquire_ok&&texture_ok?reinterpret_cast<void*>(2):nullptr;
+}
+void wgpuTextureRelease(void*){}
+void wgpuTextureViewRelease(void*){}
+WGPUTextureView wgpuTextureCreateView(void*,void*){return view_ok?reinterpret_cast<void*>(3):nullptr;}
+WGPUStatus wgpuSurfacePresent(void*){++native_presents;return present_ok?WGPUStatus_Success:WGPUStatus_Error;}
+namespace post {
+std::uint32_t g_blit[8]={};bool g_blit_pending=false,g_presented_async=false;
+WGPUTexture g_present_texture=nullptr;
+struct {bool busy=false;std::uint64_t frame=0;std::array<std::uint32_t,8> blit{};} job;
+void drain();
+}
+void submit(WGPUTextureView view=nullptr,std::uint64_t frame=0);
+#include "gpu_presentation_slice.hpp"
+namespace post {
+void drain(){
+    if(!job.busy)return;
+    // Deterministic completion of a native async attempt, never enqueue success.
+    const bool ok=wgpuSurfacePresent(g_surface)==WGPUStatus_Success;
+    acknowledge_present(job.frame,ok);job.busy=false;
+}
+}
+void submit(WGPUTextureView view,std::uint64_t frame){
+    if(pending_guest_batch)throw std::runtime_error("submit retired arena while GS batch still referenced it");
+    ++submits;post::g_presented_async=false;
+    if(view&&async&&post::g_present_texture){
+        post::job.busy=true;post::job.frame=frame;
+        std::copy(post::g_blit,post::g_blit+8,post::job.blit.begin());post::g_presented_async=true;
+    }
+    post::g_blit_pending=false;
+}
+}
+int main(){
+    using namespace ps2;using namespace ps2::gs::gpu;
+    namespace hp=host_presentation;
+    unsigned checks=0;
+    auto check=[&](bool ok,const char* name){if(!ok)throw std::runtime_error(name);++checks;};
+    try{
+        DisplaySource src;hp::boundary.configure(0);
+        set_scheduled_presentation(true);
+        const auto baseline=hp::boundary.snapshot();
+        check(present(src,101,0)&&computes==1&&submits==1&&acquires==0&&acks.empty(),"source ingest computes/submits without native attempt or early ACK");
+        check(scheduled_picture_available()&&g_field==1&&!g_picture.blit[4],"retained fields and first deinterlace state");
+        present(src,102,0);
+        check(acks==decltype(acks){{101,false}}&&g_picture.blit[4]==1,"unseen supersession retires only old token and advances source history");
+        check(hp::boundary.snapshot().failed==baseline.failed,"supersession is not native presentation failure");
+        g_options.widescreen=true;look_options=33;
+        pending_guest_batch=true; // timer can interrupt recording the next source picture
+        check(present_again()&&acks.back()==std::make_pair(std::uint64_t(102),true),"native success consumes exact retained source token");
+        check(post::g_blit[5]==1440&&post::g_blit[6]==1080&&post::g_blit[7]==33 && g_picture.blit[7]==17,"repeat keeps source DAR but applies live host look without altering source tuple");
+        const auto old_fields=g_field;const auto old_computes=computes;
+        present_again();present_again();
+        check(acks.size()==2&&g_field==old_fields&&computes==old_computes,"repeats have no synthetic ACK/field/compute advance");
+        hp::boundary.configure(1);present_again();present(src,103,1);
+        const auto before_cap=hp::boundary.snapshot();const auto old_acquires=acquires;
+        check(!present_again()&&acquires==old_acquires&&g_pending_present_frame==103,"closed native slot retains new source without acquiring");
+        check(hp::boundary.snapshot().failed==before_cap.failed,"capped attempt is not completed/failed native present");
+        hp::boundary.configure(0);present_again();
+        check(acks.back()==std::make_pair(std::uint64_t(103),true)&&post::g_blit[5]==1920,"live cap rearm shows source with immutable widescreen");
+        for(int error=0;error<4;++error){
+            present(src,200+error,0);auto count=acks.size();auto snap=hp::boundary.snapshot();
+            acquire_ok=error!=0;texture_ok=error!=1;view_ok=error!=2;present_ok=error!=3;
+            check(!present_again(),"acquire/null texture/view/present failures report false");
+            check(acks.size()==count+1&&acks.back()==std::make_pair(std::uint64_t(200+error),false),"failed native attempt retires exact source once");
+            check(hp::boundary.snapshot().failed==snap.failed+1&&hp::boundary.snapshot().presents==snap.presents,"each native failure counted once without fabricated FPS");
+            acquire_ok=texture_ok=view_ok=present_ok=true;
+            present_again();check(acks.size()==count+1,"successful repeat cannot resurrect failed source token");
+        }
+        async=true;present(src,301,0);auto snap=hp::boundary.snapshot();auto count=acks.size();
+        check(!present_again()&&post::job.busy&&acks.size()==count&&hp::boundary.snapshot().presents==snap.presents,"async enqueue is not native completion");
+        const auto sealed=post::job.blit;
+        present(src,302,1);
+        check(!post::job.busy&&acks.back()==std::make_pair(std::uint64_t(301),true)&&post::job.blit==sealed,"next source drains immutable async frame/blit before field reuse");
+        present_ok=false;present_again();present_ok=true;
+        // The completion sees the actual outcome at drain, not enqueue time.
+        present_ok=false;suspend_presentation();present_ok=true;
+        check(acks.back()==std::make_pair(std::uint64_t(302),false)&&hp::boundary.snapshot().failed==snap.failed+1,"async native failure accurately retires its own token");
+        async=false;present(src,303,0);snap=hp::boundary.snapshot();suspend_presentation();
+        check(acks.back()==std::make_pair(std::uint64_t(303),false)&&scheduled_picture_available()&&hp::boundary.snapshot().failed==snap.failed,"hidden suspension retires token but preserves repeat pixels without fake native failure");
+        count=acks.size();present_again();check(acks.size()==count,"restore repeats never resurrect hidden token");
+        present(src,304,0);reset_presentation();
+        check(!scheduled_picture_available()&&!g_have_previous&&g_field==0&&acks.back()==std::make_pair(std::uint64_t(304),false),"reset/load invalidate ownership and field history");
+        present(src,305,0);set_scheduled_presentation(false);
+        check(!scheduled_picture_available()&&acks.back()==std::make_pair(std::uint64_t(305),false),"shutdown/mode disable retires retained token");
+        const auto before_legacy=native_presents;present(src,306,0);
+        check(native_presents==before_legacy+1&&acks.back()==std::make_pair(std::uint64_t(306),true),"default legacy route still presents source synchronously");
+        set_scheduled_presentation(true);present(src,400,0);g_device_lost=true;
+        check(!scheduled_picture_available(),"device loss refuses retained replay");
+        fail_lost_presentation();
+        check(acks.back()==std::make_pair(std::uint64_t(400),false),"device loss retires pending source");g_device_lost=false;
+        start_present(401);snap=hp::boundary.snapshot();fail_lost_presentation();fail_lost_presentation();
+        check(acks.back()==std::make_pair(std::uint64_t(401),false)&&hp::boundary.snapshot().failed==snap.failed+1,"terminal inflight failure counts once");
+        reset_presentation();
+        present(src,501,0);count=acks.size();present(src,501,0);
+        check(acks.size()==count&&g_pending_present_frame==501&&g_picture.frame==501,"same source frame staging does not prematurely retire its token");
+        present_again();count=acks.size();present(src,501,0);present_again();
+        check(acks.size()==count,"same completed source frame cannot be ACKed a second time");
+        reset_presentation();auto surface=g_surface;g_surface=nullptr;count=acks.size();snap=hp::boundary.snapshot();
+        check(!present(src,502,0)&&acks.size()==count&&hp::boundary.snapshot().failed==snap.failed,"unhandled surface fallback keeps source ACK ownership with caller");g_surface=surface;
+        set_scheduled_presentation(false);hp::boundary.configure(1);present(src,503,0);snap=hp::boundary.snapshot();present(src,504,0);
+        check(acks.back()==std::make_pair(std::uint64_t(504),false)&&hp::boundary.snapshot().failed==snap.failed,"legacy cap retirement is not native error");
+        start_present(505);snap=hp::boundary.snapshot();count=acks.size();fail_lost_presentation();acknowledge_present(505,true);
+        check(acks.size()==count+1&&hp::boundary.snapshot().presents==snap.presents&&hp::boundary.snapshot().failed==snap.failed+1,"late completion cannot double-ACK terminal device loss");
+        std::printf("{\"passed\":%u,\"native_boundary\":\"controlled\"}\n",checks);
+        return 0;
+    }catch(const std::exception& error){std::fprintf(stderr,"after %u checks: %s\n",checks,error.what());return 1;}
+}

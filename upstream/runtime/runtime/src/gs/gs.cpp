@@ -2,6 +2,7 @@
 #include "readback_profile.hpp"
 #include "ps2/native_pointer.hpp"
 #include "at1_widescreen.hpp"
+#include "at1_system_menu.hpp"
 
 #include "gif.hpp"
 #include "external.hpp"
@@ -27,6 +28,7 @@
 #include <sstream>
 #include <functional>
 #include <mutex>
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -67,6 +69,45 @@ bool cpu_raster() { return gpu::mode() != gpu::Mode::primary; }
 constexpr bool gpu_on() { return false; }
 constexpr bool cpu_raster() { return true; }
 #endif
+
+// A synchronous admission only, not a present/ACK. The native canvas is owned
+// by this EE call until render has copied it into its submit arena. Queue order
+// includes the VU outbox, and no pointer/pending native work enters a savestate.
+struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
+    const at1::native_ui::Canvas *canvas = nullptr;
+    std::atomic<std::uint32_t> done{0};
+    bool accepted = false;
+};
+std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
+bool render_native_ui(const at1::native_ui::Canvas &canvas) {
+    bool accepted = false;
+#ifdef PS2_GPU
+    accepted = !external::selected() && gif::native_ui_render_ready() && gpu::draw_native_ui(g_state, canvas);
+#endif
+    if (accepted) {
+        if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] original PC list replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
+    } else {
+        if (!g_native_ui_refused++) std::fprintf(stderr, "[at1-native-ui] target refused; original glyph/widgets retained (frame=%llx xyoffset=%llx scissor=%llx scanmsk=%u prmodecont=%llu gif_ready=%d external=%d)\n",
+            static_cast<unsigned long long>(g_state.ctx[0].frame), static_cast<unsigned long long>(g_state.ctx[0].xyoffset),
+            static_cast<unsigned long long>(g_state.ctx[0].scissor), unsigned(g_state.scanmsk),
+            static_cast<unsigned long long>(g_state.prmodecont), int(gif::native_ui_render_ready()), int(external::selected()));
+    }
+    return accepted;
+}
+bool submit_native_ui(const at1::native_ui::Canvas &canvas) {
+    if (!at1::native_ui::valid(canvas)) return false;
+    if (!queue::vu_active() && !gif::native_ui_transfer_ready()) return false;
+    if (!queue::active()) return render_native_ui(canvas);
+    if (queue::role() != queue::Role::Emulation) return false;
+    auto request = std::make_shared<NativeUiRequest>();
+    request->canvas = &canvas;
+    const auto pointer = reinterpret_cast<std::uintptr_t>(request.get());
+    queue::post(queue::kNativeUi, 0, 0, &pointer, sizeof pointer);
+    queue::outbox().flush();
+    for (auto done = request->done.load(std::memory_order_acquire); !done; done = request->done.load(std::memory_order_acquire))
+        queue::wait(request->done, done);
+    return request->accepted;
+}
 
 bool trace_display() {
     static const bool enabled = std::getenv("PS2_TRACE_DISPLAY") != nullptr;
@@ -595,6 +636,8 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
         std::exit(EXIT_FAILURE);
     }
     if (wanted != gpu::Mode::off && !gpu_ready) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer at 1x\n");
+    if (gpu_ready && wanted == gpu::Mode::primary)
+        at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
 #else
     if (requested_scale > 1) {
         std::fprintf(stderr, "[video] internal supersampling requires a PS2_GPU build; set PS2_SCALE=1\n");
@@ -1647,6 +1690,15 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             break;
         }
         case queue::kState: serve_state(payload); break;
+        case queue::kNativeUi: {
+            std::uintptr_t pointer;
+            std::memcpy(&pointer, payload, sizeof pointer);
+            auto request = reinterpret_cast<NativeUiRequest *>(pointer)->shared_from_this();
+            request->accepted = !h.arg0 && render_native_ui(*request->canvas);
+            request->done.store(1, std::memory_order_release);
+            queue::notify(request->done);
+            break;
+        }
         case queue::kDownload: {
             std::uintptr_t target;
             std::memcpy(&target, payload, sizeof target);

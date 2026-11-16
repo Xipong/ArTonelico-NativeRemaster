@@ -54,6 +54,14 @@ def stages_for(runtime):
         if not all(p.is_file() and not p.is_symlink() for p in slices):
             raise ValueError('partial or symlink native slices in SOURCE')
         stages.extend(('resource', 'audio'))
+    labels = [Path(runtime)/'runtime'/sub/('at1_texture_labels'+ext)
+              for sub, ext in (('include', '.hpp'), ('src', '.cpp'))]
+    if any(p.exists() or p.is_symlink() for p in labels):
+        if not all(p.is_file() and not p.is_symlink() for p in labels):
+            raise ValueError('partial or symlink texture-label module in SOURCE')
+        if 'name_text' not in stages:
+            raise ValueError('texture-label SOURCE producer requires name_text module')
+        stages.append('texture_label')
     return tuple(stages)
 
 
@@ -384,7 +392,7 @@ def main():
             script = source / ('tools/instrument_' + mode + '_units.py')
             destination = obj / ('generated-' + mode)
             raw_inputs = build.game_inputs(prior, runtime)
-            if mode in ('text', 'widescreen', 'ui_text', 'name_text', 'resource', 'audio'):
+            if mode in ('text', 'widescreen', 'ui_text', 'name_text', 'resource', 'audio', 'texture_label'):
                 binding = out / (mode + '-input.json')
                 log = out / ('transform-' + mode + '.log')
                 logs.append(log)
@@ -404,10 +412,21 @@ def main():
             if mode in build.SLICE_RECEIPTS:
                 slice_native[mode+'_hooks'] = {'script': bound(script), 'raw_inputs': raw_inputs,
                     'receipt': bound(destination/build.SLICE_RECEIPTS[mode])}
+            if mode in ('text', 'ui_text', 'name_text'):
+                slice_native[mode+'_hooks'] = {}
+            if mode == 'texture_label':
+                mappings = {**build.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+                slice_native['texture_label_hooks'] = {
+                    'script': bound(script), 'raw_inputs': raw_inputs,
+                    'receipt': bound(destination/build.TEXTURE_LABEL_RECEIPT),
+                    'source_files': build.texture_label_source_files(source),
+                    'staged_module_sources': {mirror: slice_native['canonical_native_sources'][name]
+                                              for name, mirror in mappings.items()}}
             report['stages'].append({'name': 'transform-' + mode, 'status': 'passed', 'script': bound(script)})
             save()
             print('PASS transform-' + mode, flush=True)
             prior = destination
+        report['texture_label_hooks'] = build.validate_texture_label_receipt(prior, runtime, slice_native, source)
         report['native_slices'] = build.validate_slice_receipts(prior, runtime, slice_native, source)
         native = obj / 'n'
         report['compiled_game_inputs'] = build.game_inputs(prior, runtime)

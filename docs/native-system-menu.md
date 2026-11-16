@@ -1,11 +1,59 @@
 # Original System menu and checked UI bindings
 
-The current PC settings UI is still the host quickmenu. A PC settings entry in
-the original System menu is **not installed**. Builds using the checked UI
-instrumentation stage route the original System draw through native widget
-preparation, with a complete original AOT fallback. This prepares its existing
-six rows; navigation, settings changes, draw packets and the GS renderer keep
-their original owners.
+The checked UI stage now contains a genuine seventh System entry and a PC child
+page, using the original selector, widget list and text-widget constructor, not
+quickmenu or a host overlay. `host/window.cpp` publishes availability and executes
+its single-request mailbox through the same settings transaction as the debug
+menu. The UI-thread contract is in
+[native-system-menu-host-seam.md](native-system-menu-host-seam.md). Without that
+consumer, the runtime retains the original six-row System menu.
+All original AOT functions remain as fallback. The established native six-row
+preparation and its exact CPU/instruction-budget contract are preserved.
+
+## PC page CPU vertical slice
+
+The source-bound wrapper reserves a private **6144-byte stack extension** only
+when the host backend is available and caller/GP/alignment/RAM/ELF-end admission
+passes. The original 1600-byte owner, initialization, selector reset, frame loop,
+cleanup and register restoration still execute. A private clone retains the 47
+original widget records and appends a type-15 text entry; the child has its own
+null-terminated text-widget list. No global template, game settings or save is
+modified. The existing six update cases remain complete, while handled new-page
+updates explicitly branch to their original epilogue.
+
+The child shows resolution, fullscreen, presentation FPS, cursor, internal scale
+(marked restart), apply/keep and back/cancel. The real selector supplies wrapping,
+confirm and cancel; an asynchronous single-request mailbox crosses to the host
+transaction. It waits for acknowledgement, refuses stale/duplicate replies and
+returns to the original parent only after successful cancel/rollback. Host reset
+invalidates pending work; the guest owner/header/widgets are ordinary serialized
+stack RAM. The original epilogue releases the extension after restoring its frame.
+
+`tests/test_native_system_page.py` checks the actual complete generated consumer
+bodies before compiling them. The CPU witness runs System wrapper/init/enter/
+update/draw/leave, selector and widget-list traversal and text-widget constructor;
+scheduler refill, decorative animation and GS/font leaves are controlled fixture
+boundaries. It exercises the real `host_settings::Session` with an owned INI and
+a modeled live-window setter: enter, FPS changes through 120/165/200/240, preview,
+focus-loss rollback, re-edit, keep/save, cancel, return, reopen and pending reset.
+The latest normal and strict ASan/UBSan executions each observed **19 host
+requests, 53 draws, 437 text-widget consumers, 5 atomic reserve refusals and 225
+original preemptions/resumptions** with a bounded 64-instruction refill fixture.
+That refill is not the production scheduler. A second test instruments the real
+text-stage tree; removing the new page hooks/prefix and existing preparation hook
+restores `unit_0073.cpp` byte for byte. Only it and `unit_000C.cpp` change.
+
+Labels are Latin text lowered to **95 verified fullwidth/CP932 pairs** in the
+original bank-0 FontList, at 14 px with a 30-glyph display bound. Raw ASCII is
+not sent to the renderer: the real lookup returned -1 for `PC`, causing the
+bitmap consumer to read before the font bank. The extended witness executes
+the actual type-15 style/init, classifier, glyph lookup and 10,312 bitmap-copy
+operations. Original FontList/bitmap/template bytes remain unchanged.
+
+The rebuilt Windows/WGPU page has been visually checked: seven readable rows
+inside the original System frame, no garbage tiles or host overlay. Real entry
+reaches the host `begin` command. New Russian labels remain a separate missing
+feature; this page uses the same Latin labels in JP and RU sessions.
 
 ## Native preparation used by the original System draw
 
@@ -111,6 +159,18 @@ FPS or GPU measurement. The benefit verified here is the source-bound native
 calculation and its compatibility contract. Frame pacing, visual output and
 live-game behavior still require separate acceptance.
 
+## Native PC-page rendering in current source
+
+The next bounded slice replaces the admitted child list, not a host overlay:
+real widget runtime → original DMA flush/resume → native font assets/geometry →
+independent RGBA canvas → direct compute framebuffer bridge. Unsupported targets
+explicitly fall through to the original list/glyph consumer. Original root rows,
+selector and game settings stay on their existing route. Russian native PC labels
+use the bundled private GDI atlas; the independent original-font fallback remains
+Latin/fullwidth. See [source contracts, integration changes and deferred QA](native-ui-render-slice.md).
+This source implementation has focused AOT/CPU/Windows syntax evidence, not a new
+linked-game or native font/GPU visual acceptance claim.
+
 ## Current consumer
 
 `tools/instrument_ui_text_units.py` reads
@@ -208,14 +268,12 @@ function compile in the differential harness. Compiling the complete generated
 unit additionally requires Clang for the existing VU helpers; GCC cannot
 compile that unit, and the runtime Clang gate remains intact.
 
-## Next implementation gate
+## Remaining integration gate
 
-The next vertical slice must add a genuine child page using the original widget
-and selector lifecycle. It needs a checked lifetime predicate for the active
-System owner, a layout for the PC entry, actual confirm/return transitions and
-original text rendering for labels and values. Settings commands must then cross
-to the existing host-thread transaction backend and return their results to that
-page, preserving preview/rollback and focus-loss behavior. Validate in Japanese
-and Russian through enter, edit, apply, cancel, return and reopen with fresh
-user-data before enabling the entry. Opening quickmenu from the System branch
-would not satisfy that gate.
+Connect the documented mailbox to the existing host-thread settings transaction,
+without routing it through quickmenu. Rebuild with fresh UI receipts and validate
+the new entry/page in Japanese and Russian through enter, edit, preview, keep,
+focus-loss rollback, cancel, return, reopen and quickload with fresh user-data.
+The CPU tests establish translated consumer/lifecycle behavior, not linked-game
+or GPU/font acceptance. Localized new labels require their own real text binding;
+ASCII is an explicit current limitation, not a claim of Russian integration.

@@ -1715,3 +1715,67 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
         shade_at(p, s, x, y, k, px, py);
     }
 }
+
+// Dense row-major source; geometry and scissor remain in logical GS pixels.
+fn native_ui_source(pixel: u32, k: u32) -> u32 {
+    let width = prm(4u);
+    let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
+    let origin = vec2<u32>(pixel % width, pixel / width) * density;
+    let sub = vec2<u32>(k % SCALE, k / SCALE);
+    let stride = width * density;
+    if (SCALE >= density) {
+        // Exact at equal density; center sample for enlargement, no blur kernel.
+        let p = origin + (2u * sub + vec2<u32>(1u)) * density / (2u * SCALE);
+        return data[prm(6u) + p.y * stride + p.x];
+    }
+    // Exact box coverage in integer units of 1/SCALE source texel. This also
+    // covers non-divisible 4 -> 3 reduction. At most 4x4 texels per sample.
+    // Average premultiplied RGB, then return straight RGB to the /128 blend.
+    let lo = sub * density;
+    let hi = (sub + vec2<u32>(1u)) * density;
+    var alpha = 0u;
+    var rgb = vec3<u32>(0u);
+    for (var sy = lo.y / SCALE; sy < (hi.y + SCALE - 1u) / SCALE; sy += 1u) {
+        let wy = min(hi.y, (sy + 1u) * SCALE) - max(lo.y, sy * SCALE);
+        for (var sx = lo.x / SCALE; sx < (hi.x + SCALE - 1u) / SCALE; sx += 1u) {
+            let wx = min(hi.x, (sx + 1u) * SCALE) - max(lo.x, sx * SCALE);
+            let src = data[prm(6u) + (origin.y + sy) * stride + origin.x + sx];
+            let a = (src >> 24u) * wx * wy;
+            alpha += a;
+            rgb += vec3<u32>(src & 255u, (src >> 8u) & 255u, (src >> 16u) & 255u) * a;
+        }
+    }
+    let area = density * density;
+    let a = (alpha + area / 2u) / area;
+    if (a == 0u) { return 0u; }
+    let c = (rgb + vec3<u32>(alpha / 2u)) / alpha;
+    return c.x | (c.y << 8u) | (c.z << 16u) | (a << 24u);
+}
+
+// Standalone native 2D canvas -> compatibility framebuffer bridge. No GS
+// primitive/setup/texture/glyph command is interpreted on this lane.
+@compute @workgroup_size(64)
+fn native_ui(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + gid.y * 64u * 1024u;
+    let width = prm(4u);
+    if (i >= width * prm(5u) * SCALE * SCALE) { return; }
+    let pixel = i / (SCALE * SCALE);
+    let k = i % (SCALE * SCALE);
+    let x = prm(2u) + pixel % width;
+    let y = prm(3u) + pixel / width;
+    if (x < prm(7u) || x > prm(8u) || y < prm(9u) || y > prm(10u)) { return; }
+    let src = native_ui_source(pixel, k);
+    let a = i32(src >> 24u);
+    if (a == 0) { return; }
+    let dst = read_sample(prm(11u), prm(0u), prm(1u), x, y, k);
+    var blended = src & 0xFF000000u;
+    for (var shift = 0u; shift < 24u; shift += 8u) {
+        let s = i32((src >> shift) & 255u);
+        let d = i32((dst >> shift) & 255u);
+        // Arithmetic shift is the PS2 /128 floor, including negative deltas.
+        let c = clamp(d + (((s - d) * a) >> 7u), 0, 255);
+        blended |= u32(c) << shift;
+    }
+    // CT24 locate/store masks only RGB; the stored high byte is untouched.
+    write_sample(prm(11u), prm(0u), prm(1u), x, y, k, blended);
+}

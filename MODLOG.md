@@ -1,5 +1,12 @@
 # Ar tonelico native PC port
 
+## Rodin A native caption admission repair
+
+- Cold Help trace `at-caption-admission-589c28db73d3422bbadda06f5c2223e4` identified the missing `11e3d4` update-wrapper frame: saved return at decoder SP+2304 is `11e430`, not `2bfb88`. Actual AOT `2bfb44 →11e3d4 →11e444` proves the additional 32 bytes; final title return is SP+2336. Original sprite fallback remained intact.
+- Canonical/runtime caption consumers now require the complete chain and matching owner at SP+2320. Added ELF/AOT pins for the wrapper; corrected CPU parent fixture and added omitted-wrapper/foreign-owner refusal controls. Focused production tests: **42 passed, 11 subtests passed**, including ASan/UBSan caption consumer. New private catalog `native-rodin-a-stack/menu.at1labels` SHA `1b725ef76ea9856e6f3287dceb01d8b4f5259a30bed60e53a539bd1b06f23e22`.
+- Canonical Windows rebuild completed at `native-rodin-a-stack`, using the strictly validated previous `native-rodin-a` cache; EXE SHA `ce8330bbbd0a701af6e3bf11ea5be27ab4da1a3db61d9dd02fdda061fc17cdb2`. No diagnostic instrumentation in production. Bundled font files staged for private QA. Cold Help completed 11300 EE frames: matched1386/submitted693/refused0/layout_refused1357, presentation failures0. Parent viewed `at-rodin-stack-help-c821b37ea99440efae1e3864fe91e17b/kept/out/last-frame.png`: native «Справка» complete, legible, no clipping. Layout refusals retain original longer headings. Settings/JP runs and package export are underway; PLAYER acceptance remains pending.
+- Pinned wgpu notice input recovered locally at private/licenses/wgpu-v29.0.1.1; manifest verified and exporter preflight passed. README/verification retain source-superset versus linked-closure limits.
+
 ## V16m actual native header accepted; delivery export follows
 
 - V16m built95boundruntimefiles with whole178AOTcache reused; EXE SHA`5e98872cc559d6ccc993cccc3083f5fdb5fdd63d42341f1a7f551f54ec485f6f`. Same cold copied-card/tape12 000EEframes completed native/probe0 in218.1145237wall/174.546875processCPU seconds; previousL reachedabout8400before380s timeout. Bothuncappeddiagnostics, not normalFPS/music acceptance.

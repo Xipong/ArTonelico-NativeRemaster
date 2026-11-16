@@ -237,7 +237,12 @@ def test_ru_sources_optional_for_legacy_runtime_but_required_for_ui(fixture_repo
 
 def test_system_native_sources_do_not_require_russian_text_modules(fixture_repo):
     expected = stage_system_sources(fixture_repo)
-    assert set(module.SYSTEM_NATIVE_SOURCES) == {'native/at1_system_menu.hpp', 'native/at1_system_menu.cpp'}
+    assert module.SYSTEM_NATIVE_SOURCES == {
+        'native/at1_system_menu.hpp': 'runtime/include/at1_system_menu.hpp',
+        'native/at1_system_menu.cpp': 'runtime/src/at1_system_menu.cpp',
+        'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp',
+        'native/at1_native_ui_bridge.hpp': 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp',
+    }
     assert not (module.SYSTEM_NATIVE_SOURCES.keys() & module.RU_NATIVE_SOURCES.keys())
     assert module.validate_native_sources(fixture_repo) == expected
 
@@ -543,7 +548,8 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     stream.write('// changed root unit\n')
         elif len(command) > 2 and Path(command[1]).name in [
                 'instrument_text_units.py', 'instrument_widescreen_units.py',
-                'instrument_ui_text_units.py', 'instrument_name_text_units.py']:
+                'instrument_ui_text_units.py', 'instrument_name_text_units.py',
+                'instrument_resource_units.py', 'instrument_audio_units.py', 'instrument_texture_label_units.py']:
             mode = Path(command[1]).stem.removeprefix('instrument_').removesuffix('_units')
             events.append(mode + '-' + command[2])
             if real_transforms:
@@ -565,6 +571,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
+                        result['module_sources']['native/at1_native_ui.hpp'] = module.digest(ROOT/'native/at1_native_ui.hpp')
                         result['source_profile'] = module.ui_source_profile(ROOT)
                         result['input'] = {'profile_id': result['source_profile']['id'],
                                            'profile_sha256': result['source_profile']['sha256']}
@@ -1258,7 +1265,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
             generated = fresh_raw_generated(private)
     names = ['unit_0007.cpp', 'unit_0022.cpp', 'unit_0023.cpp', 'unit_0025.cpp', 'unit_006F.cpp']
     if desktop:
-        names += ['unit_000F.cpp', 'unit_0010.cpp', 'unit_0005.cpp', 'unit_0008.cpp', 'unit_000C.cpp',
+        names += ['unit_0001.cpp', 'unit_0006.cpp', 'unit_000F.cpp', 'unit_0010.cpp', 'unit_0005.cpp', 'unit_0008.cpp', 'unit_000C.cpp',
                   'unit_0013.cpp', 'unit_0028.cpp', 'unit_0090.cpp', 'unit_0074.cpp', 'unit_0073.cpp']
     if recipe:
         names += ['unit_0084.cpp', 'unit_0085.cpp']
@@ -1479,6 +1486,11 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
     assert hook['staged_module_sources'] == {ui_sources[name]: value
                                            for name, value in transformed['module_sources'].items()}
     assert receipt['canonical_native_sources'] == module.validate_native_sources(cache['runtime'], ui_text_hooks=True)
+    assert set(transformed['module_sources']) == {
+        'native/at1_ui_text.hpp', 'native/at1_ui_text.cpp',
+        'native/at1_input_prompts.hpp', 'native/at1_input_prompts.cpp',
+        'native/at1_system_menu.hpp', 'native/at1_system_menu.cpp', 'native/at1_native_ui.hpp',
+    }
     # Exact inverse of ONLY the last UI stage recovers every preceding byte,
     # including widescreen's inlined metric/packet statements and all sidecars.
     direct = (ui_final/'unit_000C.cpp').read_text().removeprefix('#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n')
@@ -1491,14 +1503,30 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
     assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
     monkeypatch.syspath_prepend(str(ROOT / 'tools'))
     import instrument_ui_text_units as ui_transform
-    prefix = ui_transform.system_widget_prefix(system['binding'])
+    prefix = (ui_transform.system_widget_prefix(system['binding']) +
+              ui_transform.system_page_prefix(transformed['system_page']['binding']))
     system_source = (ui_final/system['unit']).read_text()
     assert system_source.startswith(prefix)
     system_inverse = system_source[len(prefix):].replace(
         '    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n', '', 1)
+    for call in ui_transform.page_insertions(ui_transform.load_profile()).values():
+        assert system_inverse.count(call) == 1
+        system_inverse = system_inverse.replace(call, '', 1)
+    release = 'ps2::at1_system_menu::release_page(c, at1_system_page_binding); '
+    assert system_inverse.count(release) == 1
+    system_inverse = system_inverse.replace(release, '', 1)
     assert system_inverse.encode() == (stage/system['unit']).read_bytes()
+    list_unit = 'unit_0005.cpp'
+    list_prefix = '#include "at1_system_menu.hpp"\n' + ui_transform.system_page_prefix(transformed['system_page']['binding'])
+    list_source = (ui_final/list_unit).read_text()
+    assert list_source.startswith(list_prefix)
+    list_inverse = list_source[len(list_prefix):]
+    insertion = ui_transform.native_list_insertion()
+    assert list_inverse.count('L_001163E4:\n' + insertion) == 1
+    list_inverse = list_inverse.replace(insertion, '', 1)
+    assert list_inverse.encode() == (stage/list_unit).read_bytes()
     for path in stage.iterdir():
-        if path.name not in ('unit_000C.cpp', system['unit']):
+        if path.name not in ('unit_000C.cpp', system['unit'], list_unit):
             assert (ui_final/path.name).read_bytes() == path.read_bytes()
     if with_names:
         name_hook = receipt['name_text_hooks']
@@ -1532,7 +1560,7 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
         expected = ['unit_000C.cpp', 'unit_0022.cpp']
     if with_names:
         expected = sorted(set(expected) | {'unit_0005.cpp'})
-    expected = sorted(set(expected) | {'unit_0010.cpp', 'unit_0073.cpp'}) # named dialogue and original System widgets
+    expected = sorted(set(expected) | {'unit_0005.cpp', 'unit_0010.cpp', 'unit_0073.cpp'}) # native UI list, named dialogue and original System widgets
     patch = receipt['game_cache']
     assert patch['rebuilt_units'] == sorted(expected)
     assert patch['reused_units'] == sorted({p.name for p in cache['old'].glob('*.cpp')} - set(expected))
@@ -1565,9 +1593,16 @@ def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypat
     assert json.loads((out/'build-receipt.json').read_text())['status'] == 'failed'
 
 
-@pytest.mark.parametrize('mode,owner', [('ui_text', 'at1_ui_text'), ('ui_text', 'at1_system_menu'),
-                                        ('name_text', 'at1_name_text')])
-def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources(game_cache, tmp_path, monkeypatch, mode, owner):
+@pytest.mark.parametrize('mode,source,change', [
+    ('ui_text', 'native/at1_ui_text.cpp', 'hash'),
+    ('ui_text', 'native/at1_system_menu.cpp', 'hash'),
+    ('ui_text', 'native/at1_native_ui.hpp', 'hash'),
+    ('ui_text', 'native/at1_native_ui.hpp', 'missing'),
+    ('ui_text', 'native/at1_native_ui_bridge.hpp', 'unknown'),
+    ('ui_text', 'native/unrelated.hpp', 'unknown'),
+    ('name_text', 'native/at1_name_text.cpp', 'hash'),
+])
+def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources(game_cache, tmp_path, monkeypatch, mode, source, change):
     cache = game_cache
     stage_ru_sources(cache['runtime'])
     stage_system_sources(cache['runtime'])
@@ -1581,7 +1616,10 @@ def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources
         if len(command) > 2 and command[1].endswith('/instrument_'+mode+'_units.py') and command[2] == 'apply':
             path = Path(command[command.index('--output')+1])/('at1-ui-instrumentation.json' if mode=='ui_text' else 'at1-name-instrumentation.json')
             receipt = json.loads(path.read_text())
-            receipt['module_sources']['native/'+owner+'.cpp'] = '0'*64
+            if change == 'missing':
+                receipt['module_sources'].pop(source)
+            else:
+                receipt['module_sources'][source] = module.digest(ROOT/source) if change == 'unknown' and (ROOT/source).is_file() else '0'*64
             path.write_text(json.dumps(receipt))
         return result
     monkeypatch.setattr(module.subprocess, 'run', drift)

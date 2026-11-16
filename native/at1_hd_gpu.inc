@@ -8,6 +8,11 @@ at1::hd::Location hd_locate(std::uint32_t psm, std::uint32_t bp, std::uint32_t b
     return {(a&0x3fffffu)>>2,(f[3]>>11)+(a&((f[3]>>8)&3u))*8u+(n&nbit)*4u,f[4]};
 }
 at1::hd::Consumer g_hd(hd_locate);
+void hd_bind_sources() {
+    static const bool trace=os::env("PS2_AT1_SOURCE_TRACE")=="1";
+    // No extra shadow/scan for ordinary no-pack or GS-key-only configurations.
+    g_hd.bind_sources(trace || g_hd.source_keys()?std::atomic_load(&at1::resources::source_catalog):nullptr);
+}
 at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
     const auto &c=st.ctx[(attr>>9)&1u];
     // Preserve the actual TEX1 even when a diagnostic PS2_MIPMAP=0 masks it.
@@ -34,8 +39,12 @@ std::uint32_t hd_write_mask(std::uint32_t psm) {
     // No FBMSK refinement: every other/unknown format remains conservative.
     return psm==0x01 || psm==0x31 ? 0x00ffffffu : ~0u;
 }
-std::uint32_t plan_hd(std::uint32_t prims) {
-    if (!g_hd.enabled()) return ~0u;
+// Per dispatched primitive, not GPU completion or EE pointer lineage.
+std::array<std::uint64_t,3> g_source_draws{}; // unresolved, unique package content, ambiguous
+std::uint32_t g_source_messages=0;
+std::uint32_t plan_hd(std::uint32_t prims) try {
+    hd_bind_sources();
+    if (!g_hd.tracking()) return ~0u;
     auto &b=g_batch;
     if (b.hd.size()!=b.setups.size()/kSetupWords) return ~0u;
     if (g_hd_submit!=g_serial) { g_hd_submit=g_serial; g_hd_submit_bytes=0; g_hd_payload.clear(); }
@@ -43,6 +52,7 @@ std::uint32_t plan_hd(std::uint32_t prims) {
     // exact key. Keep prior arena allocations alive but never alias their payload.
     if (g_hd_generation!=g_hd.generation()) { g_hd_generation=g_hd.generation(); g_hd_payload.clear(); }
     std::vector<std::array<std::uint32_t,8>> table(b.hd.size());
+    std::vector<std::uint8_t> provenance(b.hd.size());
     for (auto &t:table) t[0]=~0u;
     const auto fb=pages(b.fbp,b.fbw,b.fpsm,b.minx,b.miny,b.maxx,b.maxy);
     const auto z=pages(b.zbp,b.fbw,b.zpsm,b.minx,b.miny,b.maxx,b.maxy);
@@ -62,6 +72,16 @@ std::uint32_t plan_hd(std::uint32_t prims) {
         if (unsafe(used) || unsafe(fb) || (b.zwrite && unsafe(z)) ||
             (used.overlaps(fb.lo,fb.hi) && (read_mask&hd_write_mask(b.fpsm))) ||
             (b.zwrite && used.overlaps(z.lo,z.hi) && (read_mask&hd_write_mask(b.zpsm)))) { g_hd.refuse(); continue; }
+        const auto source=g_hd.source_match(r);
+        if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
+            provenance[i]=1;
+            if (g_source_messages<16) {
+                ++g_source_messages;
+                std::fprintf(stderr,"[native-source] evidence=unique-package-content asset=%s container=%s original=%s picture=%u tex0=%016llx slot=%u direct2d=0\n",
+                    source.asset->asset_id.c_str(),source.asset->container.c_str(),source.asset->original_name.c_str(),source.picture,
+                    static_cast<unsigned long long>(r.tex0),r.slot);
+            }
+        } else if (source.status==at1::hd::SourceMatch::Status::ambiguous) provenance[i]=2;
         const auto im=g_hd.lookup(r);
         if (!im) continue;
         // Fractional tap wrap on the HD grid needs integral source->HD scale.
@@ -79,10 +99,14 @@ std::uint32_t plan_hd(std::uint32_t prims) {
         }
         table[i]={at,im->width,im->height,sr.x,sr.y,sw,sh,im->format}; any=true;
     }
+    for (std::uint32_t i=0;i<prims;++i) ++g_source_draws[provenance[b.prims[i*kPrimWords]]];
     if (!any) return ~0u;
     std::uint64_t draws=0;
     for (std::uint32_t i=0;i<prims;++i) if (table[b.prims[i*kPrimWords]][0]!=~0u) ++draws;
+    const auto at=arena_append(table.data(),table.size()*sizeof(table[0]));
     g_hd.count_draw(draws); // dispatched replacement primitives, not pixel coverage/GPU completion
-    return arena_append(table.data(),table.size()*sizeof(table[0]));
+    return at;
+} catch (const std::bad_alloc &) {
+    g_hd.refuse(); return ~0u; // evidence/replacement allocation is not needed by GS
 }
 void hd_written(const Range &r,std::uint32_t psm) { g_hd.invalidate(r.lo,r.hi,hd_write_mask(psm)); }

@@ -1,0 +1,32 @@
+#pragma once
+#include "../gs.hpp"
+#include "at1_native_ui.hpp"
+
+namespace ps2::gs::gpu::native_ui_bridge {
+struct Target {
+    std::uint32_t bp{}, bw{}, left{}, top{}, right{}, bottom{};
+    std::uint32_t psm = PSMCT32;
+};
+// Hardware adaptation stays here. The source's standalone PC UI owns white
+// source-over ink and no depth write, not the previous primitive's texture,
+// alpha-test, Z or blend state. Unknown target storage/masks/offsets refuse.
+inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Target &out) {
+    if (!at1::native_ui::valid(canvas) || state.scanmsk || !(state.prmodecont & 1)) return false;
+    // Original 131c2c packet explicitly writes PRIM=0x156 (CTXT=0), pinned
+    // by the UI producer. Never select a target from the previous draw's PRIM.
+    const auto &c = state.ctx[0];
+    const auto psm = std::uint32_t(c.frame >> 24) & 63;
+    if ((psm != PSMCT32 && psm != PSMCT24) || (c.frame >> 32) ||
+        (c.xyoffset & 0xffff) != 1728 * 16 || (c.xyoffset >> 32 & 0xffff) != 1824 * 16) return false;
+    const auto bw = std::uint32_t(c.frame >> 16) & 63;
+    if (!bw || canvas.x + canvas.width > bw * 64) return false;
+    Target next{(std::uint32_t(c.frame) & 511) * 32, bw,
+        std::uint32_t(c.scissor) & 2047, std::uint32_t(c.scissor >> 32) & 2047,
+        std::uint32_t(c.scissor >> 16) & 2047, std::uint32_t(c.scissor >> 48) & 2047, psm};
+    // Non-wrapping, non-aliased CT32 pages only. No inference from TBP/name.
+    const auto last_page = (canvas.y + canvas.height - 1) / 32 * bw + (canvas.x + canvas.width - 1) / 64;
+    if (next.left > next.right || next.top > next.bottom || std::uint64_t(next.bp) * 256 + (last_page + 1) * 8192 > kMemorySize) return false;
+    for (auto pixel : canvas.rgba) if ((pixel >> 24) > 128) return false;
+    out = next; return true;
+}
+}

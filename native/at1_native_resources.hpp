@@ -1,6 +1,7 @@
 #pragma once
 #include "ps2/cpu.hpp"
 #include "at1_resource_manifest.hpp"
+#include "at1_resource_identity.hpp"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -18,7 +19,7 @@ inline constexpr auto kElfSha256 = kResourceLoader.elf_sha256;
 inline constexpr auto kBlobSha256 = kResourcePackage.blob_sha256;
 inline constexpr auto kBlobBytes = kResourcePackage.blob_bytes;
 struct Asset {
-    std::string source_name, logical_name;
+    std::string source_name, logical_name, asset_id, source_container;
     std::uint32_t ordinal{}, sector{}, compressed_size{}, decoded_size{}, offset{};
 };
 class Package {
@@ -27,16 +28,26 @@ public:
     // next to a blob and treat it as an authenticity check.
     bool load(std::span<const std::uint8_t> bytes, std::string &error,
               const PackageBinding &binding = kResourcePackage);
+    // Same admission, but retain the caller's already-read allocation. The cold
+    // boot file consumer must not copy the complete authenticated blob again.
+    bool load_owned(std::vector<std::uint8_t> bytes, std::string &error,
+                    const PackageBinding &binding = kResourcePackage);
     std::span<const std::uint8_t> payload(std::size_t ordinal) const;
     const std::vector<Asset> &assets() const { return assets_; }
     const Asset *find(std::string_view logical_name) const;
     std::string_view digest() const { return digest_; }
+    // Cold-boot owner only, like load: reuse the immutable snapshot rather than
+    // clone every decoded TIM2 again. Published snapshots survive Package reload.
+    std::shared_ptr<const at1::resources::SourceCatalog> source_catalog() const;
     bool ready() const { return !bytes_.empty() && !assets_.empty(); }
 private:
     std::vector<std::uint8_t> bytes_;
     std::vector<Asset> assets_;
     std::vector<std::uint32_t> name_index_;
     std::string digest_;
+    mutable std::shared_ptr<const at1::resources::SourceCatalog> catalog_;
+    bool load_impl(std::span<const std::uint8_t>, std::string &, const PackageBinding &,
+                   std::vector<std::uint8_t> *owned);
 };
 class Session {
 public:

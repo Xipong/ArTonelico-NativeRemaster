@@ -16,6 +16,11 @@
 #include <deque>
 #include <vector>
 
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define AT1_SPU2_INPUT_SSE2 1
+#endif
+
 namespace ps2::iop {
 // libs.cpp: a guest address that reaches past the end of memory is said there (rate-limited).
 void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
@@ -477,6 +482,59 @@ void render_input(int core, const Routing &route, std::int32_t *dry, std::int32_
     --k.input_count;
 }
 
+// The PCM produced by the guest driver already arrives in the ADMA ring.
+// Execute its input gain and dry/wet accumulation four stereo frames at once,
+// not a second decoder/sink. SSE2 is baseline on the x64 production target;
+// other targets, short tails and interrupt-bearing spans keep render_input.
+void render_inputs(int core, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2],
+                   std::int16_t *raw_l, std::int16_t *raw_r) {
+    unsigned n = 0;
+#if defined(AT1_SPU2_INPUT_SSE2)
+    Core &k = g_cores[core];
+    const auto left = static_cast<std::int16_t>(k.bvol[0]), right = static_cast<std::int16_t>(k.bvol[1]);
+    const __m128i gains = _mm_setr_epi16(left, right, left, right, left, right, left, right);
+    while (n + 4 <= kBatch && k.input_count >= 4 && k.input_read + 4 <= kInputFrames) {
+        const unsigned slot = k.input_read;
+        // check_irq observes BOTH cores. Never move an interrupt ahead of its
+        // original per-sample boundary (or read later frames before it): leave
+        // the whole remaining span to the original scalar consumer instead.
+        bool can_irq = false;
+        for (const Core &irq_core : g_cores)
+            if ((irq_core.attr & 0x40u) && !irq_core.irq &&
+                ((irq_core.irqa - (kInputBase[core] + slot)) & kRamMask) < 4)
+                can_irq = true;
+        if (can_irq) break;
+        const __m128i pcm = _mm_loadu_si128(reinterpret_cast<const __m128i *>(k.input[slot]));
+        const __m128i low = _mm_mullo_epi16(pcm, gains), high = _mm_mulhi_epi16(pcm, gains);
+        // Reconstruct SIGNED s32 products before the arithmetic shift. Do not
+        // use mulhi alone, round, or pack/saturate: -32768 * -32768 >> 15 is
+        // +32768 and must retain that headroom until the existing mix clamps.
+        const __m128i scaled[2] = {_mm_srai_epi32(_mm_unpacklo_epi16(low, high), 15),
+                                   _mm_srai_epi32(_mm_unpackhi_epi16(low, high), 15)};
+        for (unsigned pair = 0; pair < 2; ++pair) {
+            auto *dst = reinterpret_cast<__m128i *>(dry[n + pair * 2]);
+            _mm_storeu_si128(dst, _mm_add_epi32(_mm_loadu_si128(dst), scaled[pair]));
+            if (route.input_wet[0] || route.input_wet[1]) {
+                const __m128i mask = _mm_setr_epi32(route.input_wet[0] ? -1 : 0, route.input_wet[1] ? -1 : 0,
+                                                   route.input_wet[0] ? -1 : 0, route.input_wet[1] ? -1 : 0);
+                auto *echo = reinterpret_cast<__m128i *>(wet[n + pair * 2]);
+                _mm_storeu_si128(echo, _mm_add_epi32(_mm_loadu_si128(echo), _mm_and_si128(scaled[pair], mask)));
+            }
+        }
+        for (unsigned i = 0; i < 4; ++i) {
+            if (raw_l) raw_l[n + i] = k.input[slot + i][0];
+            if (raw_r) raw_r[n + i] = k.input[slot + i][1];
+        }
+        k.input_read = (slot + 4) % kInputFrames;
+        k.input_count -= 4;
+        n += 4;
+    }
+#endif
+    std::int16_t unused[2];
+    for (; n < kBatch; ++n)
+        render_input(core, route, dry[n], wet[n], raw_l ? raw_l[n] : unused[0], raw_r ? raw_r[n] : unused[1]);
+}
+
 std::int32_t master(std::uint16_t reg) { return reg & 0x8000u ? 0x7FFF : static_cast<std::int16_t>(reg << 1); }
 
 // The reverb. The chip's reverb is the one of the first PlayStation's sound chip, written about in the public PlayStation hardware
@@ -583,9 +641,7 @@ void tick() {
             rings[c][4][n] = clamp16(sum[c][n][0]);
             rings[c][5][n] = clamp16(sum[c][n][1]);
         }
-        std::int16_t unused[2];
-        for (unsigned n = 0; n < kBatch; ++n)
-            render_input(c, route, sum[c][n], wet[c][n], c ? unused[0] : rings[0][0][n], c ? unused[1] : rings[0][1][n]);
+        render_inputs(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
         if (route.reverb) {
             run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], last_echo[c]);
             for (unsigned n = 0; n < kBatch; ++n) {

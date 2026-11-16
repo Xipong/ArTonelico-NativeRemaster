@@ -5,6 +5,7 @@
 #include "setup.hpp"
 #include "tiles.hpp"
 #include "at1_hd_textures.hpp"
+#include "at1_native_ui_bridge.hpp"
 #include "replacement_stream.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
@@ -57,15 +58,44 @@ namespace rb = ::ps2::gs::readback_profile;
 
 namespace {
 
+// Pixels live in the two display-field regions, disjoint from draw/readback
+// scratch. Only the render owner replaces this tuple, AFTER post::drain().
+struct RetainedPicture {
+    bool available = false, widescreen = false;
+    std::uint64_t frame = 0;
+    std::uint32_t blit[8] = {};
+} g_picture;
+bool g_scheduled_presentation = false;
+// Atomic only for terminal device-loss retirement from the submit worker.
+std::atomic<std::uint64_t> g_pending_present_frame{0}, g_inflight_present_frame{0};
+std::atomic<bool> g_present_inflight{false};
+
+void retire_pending_picture() {
+    if (const auto frame = g_pending_present_frame.exchange(0)) native_pointer_presented(frame, false);
+}
+void start_present(std::uint64_t frame) {
+    g_inflight_present_frame.store(frame);
+    g_present_inflight.store(true);
+}
 // Presentation owner only: never read the EE's latest frame or mutable draw.
-// Zero is an untracked redraw/legacy caller, not a submitted choice snapshot.
+// Zero is an untracked redraw, not a submitted choice snapshot.
 void acknowledge_present(std::uint64_t frame, bool success) {
+    if (!g_present_inflight.exchange(false)) return; // terminal loss and completion cannot both retire it
+    g_inflight_present_frame.store(0);
     host_presentation::completed(success);
     if (frame) native_pointer_presented(frame, success);
 }
+void fail_lost_presentation() {
+    if (g_present_inflight.exchange(false)) {
+        const auto frame = g_inflight_present_frame.exchange(0);
+        host_presentation::completed(false);
+        if (frame) native_pointer_presented(frame, false);
+    }
+    retire_pending_picture();
+}
 
-enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kPipelines };
-const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode"};
+enum Pipeline { kUpload, kCopyRead, kCopyWrite, kLoadClut, kDisplay, kRaster, kResolve, kSnapshot, kDecode, kNativeUi, kPipelines };
+const char *const kEntryPoints[kPipelines] = {"upload", "copy_read", "copy_write", "load_clut", "display", "raster", "resolve", "snapshot", "decode", "native_ui"};
 
 constexpr std::uint32_t kParamStride = 256;
 constexpr std::uint32_t kClutSlots = 2048;
@@ -99,6 +129,7 @@ void on_device_lost(WGPUDevice const *, WGPUDeviceLostReason reason, WGPUStringV
 void require_live_device() {
     if (!g_device_lost.load(std::memory_order_acquire)) return;
     std::fprintf(stderr, "[gpu] terminal device loss: refusing further native GPU work (no renderer fallback)\n");
+    fail_lost_presentation(); // no retained source or queued native attempt survives terminal loss
     // The submit worker may be the owner here. Normal exit runs its own
     // atexit drain(), which would wait forever for this same busy worker.
     std::_Exit(EXIT_FAILURE);
@@ -152,6 +183,7 @@ WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
+bool g_native_ui_dense = false; // old explicit shader overrides may own only scale1 ABI
 // The draw program with mipmap levels (HAS_MIP = true in gs.wgsl) takes as long to translate as all the others together on FXC, so it is built
 // in the background after the plain programs; a batch that needs it waits for it (pipeline_of), every other batch never does.
 WGPUComputePipeline g_raster_mip = nullptr;
@@ -1957,6 +1989,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     op.rect_unaliased = op.range.hi <= kMemorySize && op.x1 < std::min(pitch, 2048u) && op.y1 < 2048u;
     const Range pal_range_of_upload = op.range;
     queue_pre(op);
+    hd_bind_sources();
     g_hd.upload(op.rec, std::span<const std::uint8_t>(bytes, n));
     if (g_dec_on) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre, as hwcache below
     if (g_live) hw::pal_upload(im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, static_cast<std::uint32_t>(lead_bits), im.bpp, bytes, size, pal_range_of_upload.lo, pal_range_of_upload.hi);
@@ -3903,6 +3936,10 @@ bool init(Mode m, const SurfaceTarget *target) {
     const bool has_fma = shader_text.empty() || shader_text.find("override EXPLICIT_FMA") != std::string::npos;
     const bool has_mip = shader_text.empty() || shader_text.find("override HAS_MIP") != std::string::npos;
     const bool has_hd = shader_text.empty() || shader_text.find("override HAS_HD") != std::string::npos;
+    // Older explicit PS2_GS_SHADER overrides remain valid compatibility painters.
+    // No declared native UI entry means source-bound original list fallthrough.
+    const bool has_native_ui = shader_text.empty() || shader_text.find("fn native_ui(") != std::string::npos;
+    g_native_ui_dense = shader_text.empty() || shader_text.find("fn native_ui_source(") != std::string::npos;
     const bool hd_enabled = g_hd.enabled();
     if (hd_enabled && (!has_hd || hw::enabled())) {
         std::fprintf(stderr, "[native-hd] HD requires the native compute painter and its HAS_HD shader\n"); std::exit(EXIT_FAILURE);
@@ -3978,10 +4015,13 @@ bool init(Mode m, const SurfaceTarget *target) {
         g_raster_mip_thread = new std::thread(build_mip);
     }
 #endif
+    int compiled_pipelines = 0;
     for (int i = 0; i < kPipelines; ++i) {
+        if (i == kNativeUi && !has_native_ui) { g_pipelines[i] = nullptr; continue; }
         g_pipelines[i] = make_pipeline(i, false);
+        ++compiled_pipelines;
     }
-    std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", kPipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
+    std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", compiled_pipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
 #ifdef __EMSCRIPTEN__
     if (mip_enabled) build_mip();  // the browser build has no threads
 #endif
@@ -3993,6 +4033,28 @@ bool init(Mode m, const SurfaceTarget *target) {
     }
     g_mode = m;
     g_current_mode = m;
+    return true;
+}
+
+bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas) {
+    native_ui_bridge::Target target;
+    // Mirror/CPU/external/experimental HW lanes retain the complete guest draw.
+    // Refusal changes no arena, batch, CLUT, target or presentation state.
+    if (g_mode != Mode::primary || !g_device || g_live || !g_pipelines[kNativeUi] ||
+        (canvas.raster_scale != 1 && !g_native_ui_dense) ||
+        !native_ui_bridge::admit(state, canvas, target)) return false;
+    flush_all(); // retire preceding uploads/batch BEFORE our independent canvas
+    const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(canvas.rgba.data()), canvas.rgba.size() * 4);
+    const auto param = push_params({target.bp, target.bw, std::uint32_t(canvas.x), std::uint32_t(canvas.y),
+        canvas.width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm, canvas.raster_scale});
+    dispatch_linear(kNativeUi, canvas.width * canvas.height * g_scale * g_scale, param);
+    const auto written = pages(target.bp, target.bw, target.psm, canvas.x, canvas.y,
+        canvas.x + int(canvas.width) - 1, canvas.y + int(canvas.height) - 1);
+    hd_written(written, target.psm);
+    mark_rendered(written);
+    if (g_dec_on) stamp_pages(written, true);
+    if (hwcache::g_on) hwcache::write_region(target.bp, target.bw, target.psm, canvas.x, canvas.y,
+        canvas.x + int(canvas.width) - 1, canvas.y + int(canvas.height) - 1, hwcache::kDraw);
     return true;
 }
 
@@ -4212,12 +4274,12 @@ void draw(const State &st, const Vertex *v, int count) {
     } else {
         if (setups && std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0 &&
             std::memcmp(b.mips.data() + (setups - 1) * kMipWords, cache.mip, kMipWords * 4) == 0 &&
-            (!g_hd.enabled() || (!b.hd.empty() && hd_same(b.hd.back(), hd_request(st, attr))))) {
+            (!g_hd.tracking() || (!b.hd.empty() && hd_same(b.hd.back(), hd_request(st, attr))))) {
             setup_index = static_cast<std::uint32_t>(setups - 1);
         } else {
             setup_index = static_cast<std::uint32_t>(setups);
             b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
-            if (g_hd.enabled()) b.hd.push_back(hd_request(st, attr));
+            if (g_hd.tracking()) b.hd.push_back(hd_request(st, attr));
             b.mips.insert(b.mips.end(), cache.mip, cache.mip + kMipWords);
             if (cache.mip[0]) {
                 b.any_mip = true;
@@ -4475,6 +4537,7 @@ bool collect_download() {
 }
 
 void reset_downloads(bool cancel_pending) {
+    reset_presentation(); // hard/soft GS reset and load invalidate fields as well as the source token
     page_cache_advance(g_download_page.lifecycle);
     if (!cancel_pending) return;
     // Retire the existing slot before its buffer/callback can be reused. Do not
@@ -4993,7 +5056,10 @@ std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at)
 
 bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override) {
     require_live_device();
-    if (!g_surface) { acknowledge_present(frame, false); return false; }
+    if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
+    post::drain(); // finish the immutable async tuple BEFORE reusing either field region
+    const bool same_picture = g_scheduled_presentation && g_picture.available && frame && g_picture.frame == frame;
+    if (!same_picture) retire_pending_picture(); // supersession is not a failed native attempt
     static PresentLog log;
     const double flush0 = log.flush, acquire0 = log.acquire, submit0 = log.submit, present0 = log.present;
     if (log.on) log.mark = PresentLog::Clock::now();
@@ -5011,21 +5077,33 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     post::drain();  // the last picture is presented before this one's acquire
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
     post::g_blit_pending = true;
+    g_picture.available = true;
+    g_picture.frame = frame;
+    g_picture.widescreen = widescreen;
+    std::memcpy(g_picture.blit, blit, sizeof blit);
     ++g_field;
     g_have_previous = true;
     g_last_width = src.width;
     g_last_height = src.height;
     if (log.on) log.lap(log.flush);
+    if (g_scheduled_presentation) {
+        if (!same_picture) g_pending_present_frame.store(frame);
+        submit(); // all source compute/deinterlace work, even with a closed presentation slot
+        if (log.on) log.lap(log.submit);
+        log.picture();
+        return true; // handled, NOT shown; the token stays with these fields
+    }
 #ifndef __EMSCRIPTEN__
     // Admission belongs before acquire: vetoing an already acquired DX12 image
     // strands the swapchain. The previous async owner has drained above, and
     // capped sources still submit all compute/field work and retire their token.
     if (!host_presentation::begin()) {
         submit();
-        acknowledge_present(frame, false);
+        if (frame) native_pointer_presented(frame, false); // cap retirement is not a native error
         return true;
     }
 #endif
+    start_present(frame);
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
     const auto acquire_from = PresentLog::Clock::now();
@@ -5216,38 +5294,88 @@ void set_overlay(const std::uint32_t *rgba, std::uint32_t width, std::uint32_t h
     g_overlay.on = g_overlay.group != nullptr;
 }
 
+void suspend_presentation() {
+    post::drain(); // completion must retire its own immutable token first
+    retire_pending_picture();
+}
+
+void reset_presentation() {
+    suspend_presentation();
+    g_picture = {};
+    g_field = g_last_width = g_last_height = 0;
+    g_have_previous = false;
+    post::g_blit_pending = false;
+}
+
+void set_scheduled_presentation(bool enabled) {
+    if (g_scheduled_presentation == enabled) return;
+    reset_presentation();
+    g_scheduled_presentation = enabled;
+}
+
+bool scheduled_picture_available() {
+    return g_scheduled_presentation && g_picture.available && g_surface &&
+           g_surface_width && g_surface_height && !g_device_lost.load(std::memory_order_acquire);
+}
+
 bool present_again() {
     require_live_device();
-    if (!g_surface || !g_have_previous) return false;
+    if (!g_surface || !g_picture.available || !g_surface_width || !g_surface_height) return false;
     post::drain();
+    // Admission is before acquire (a capped acquired DX12 image would be stranded).
     if (!host_presentation::begin()) return false;
-    // the same picture as the last present (its fields are still in the scratch buffer: the game draws nothing while it waits), with the
-    // window's size and the picture look of now
-    const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), g_options.widescreen);
-    const auto vw = rect.width, vh = rect.height;
-    const std::uint32_t tail[3] = {static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
-    wgpuQueueWriteBuffer(g_queue, g_blit_params, 20, tail, sizeof tail);
+    // A timer may arrive between GS packets, unlike the old paused-menu redraw.
+    // submit() retires arena/CLUT/decode storage: first emit every outstanding
+    // upload and batch referencing it. Retained display fields stay disjoint;
+    // this does not run display_params or advance source/deinterlace history.
+    flush_all();
+    // Fields, deinterlace selection and resolved DAR belong to the source.
+    // Destination dimensions and host-only postfilter follow live settings.
+    const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), g_picture.widescreen);
+    std::memcpy(post::g_blit, g_picture.blit, sizeof post::g_blit);
+    post::g_blit[5] = static_cast<std::uint32_t>(rect.width);
+    post::g_blit[6] = static_cast<std::uint32_t>(rect.height);
+    post::g_blit[7] = ps2::video_options(); // F2/debug look must still work while EE is held
+    post::g_blit_pending = true;
+    const auto frame = g_pending_present_frame.exchange(0); // only this attempt may ACK it
+    start_present(frame);
+    static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
-    require_live_device();
-    wgpuSurfaceGetCurrentTexture(g_surface, &st);
-    if (st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) {
+    const auto acquire_from = PresentLog::Clock::now();
+    const bool faked = fake.hit();
+    if (faked && !fake.status) std::this_thread::sleep_for(std::chrono::seconds(12));
+    if (faked && fake.status) st.status = static_cast<WGPUSurfaceGetCurrentTextureStatus>(fake.status);
+    else {
+        wt::Scope s(wt::kAcquire);
+        require_live_device();
+        wgpuSurfaceGetCurrentTexture(g_surface, &st);
+    }
+    const double acquire_ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - acquire_from).count();
+    const bool reconfigure = note_acquire(st.status, acquire_ms);
+    if ((st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal && st.status != WGPUSurfaceGetCurrentTextureStatus_SuccessSuboptimal) || !st.texture) {
         if (st.texture) wgpuTextureRelease(st.texture);
-        if (st.status == WGPUSurfaceGetCurrentTextureStatus_Outdated || st.status == WGPUSurfaceGetCurrentTextureStatus_Lost) configure_surface();
+        if (reconfigure) configure_surface();
+        acknowledge_present(frame, false);
         return false;
     }
     WGPUTextureView target = wgpuTextureCreateView(st.texture, nullptr);
     if (!target) {
-        acknowledge_present(0, false);
         wgpuTextureRelease(st.texture);
+        acknowledge_present(frame, false);
         return false;
     }
-    submit(target);
+    // The existing async job carries the exact token, words and surface handles;
+    // enqueue is not completion. drain() precedes replacement/reset/next acquire.
+    post::g_present_texture = st.texture;
+    submit(target, frame);
+    post::g_present_texture = nullptr;
+    if (post::g_presented_async) return false; // not yet a known native success
     bool presented = false;
 #ifndef __EMSCRIPTEN__
     require_live_device();
     presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
 #endif
-    acknowledge_present(0, presented);
+    acknowledge_present(frame, presented);
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);
     return presented;

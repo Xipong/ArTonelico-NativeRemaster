@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Compile EXISTING bitmap-authoring recipes to source-bound native UI labels.
+
+No second translation catalog: identity=(asset id, ja, rect); display=render or
+ru. Read retail sources only. Unknown/partial sprites are never inferred.
+"""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import struct
+import zlib
+import artonelico_resources as ar
+
+PROFILE = Path(__file__).resolve().parents[1] / 'config/game-bindings/slps-25604-texture-labels.json'
+MAGIC = b'AT1LBL1\0'
+HEADER = struct.Struct('<8s32s32sI')
+MAGIC2 = b'AT1LBL2\0'
+FONT_SHA = '0987c57944b505e7bc62b51efc2102942aacb9ec735a4276e86572a8c8be5ac7'
+PRESET = 'rodin-outline-a'
+SCALARS = [*range(32, 127), 0x401, *range(0x410, 0x450), 0x451]
+FONT_HEADER = struct.Struct('<32sII')
+FACE = struct.Struct('<IiiI')
+GLYPH = struct.Struct('<IiiiIII')
+V2_ROW = struct.Struct('<I6i')  # sprite, preferred/minimum/align/pad/width/height
+ROW = struct.Struct('<I8iII')  # sprite, preferred/min/stroke/align/pad/spacing/width/height, fill/outline
+# Match the existing authoring defaults, not translated text or font selection.
+MENU_FILL = [81, 96, 131, 128]
+MENU_OUTLINE = [212, 220, 243, 128]
+SUPPORTED_REGION_FIELDS = {'ja', 'ru', 'rect', 'render', 'ui_form_note', 'font_size',
+    'minimum_font_size', 'stroke_width', 'fill_rgba', 'outline_rgba', 'align', 'padding', 'letter_spacing'}
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+def load(path):
+    def unique(pairs):
+        result = {}
+        for k, v in pairs:
+            if k in result: raise ValueError('duplicate JSON key: ' + k)
+            result[k] = v
+        return result
+    raw = Path(path).read_bytes()
+    if len(raw) > 2 << 20: raise ValueError('label JSON too large')
+    return json.loads(raw.decode('utf-8'), object_pairs_hook=unique)
+
+def profile(path=PROFILE):
+    raw = Path(path).read_bytes()
+    p = load(path)
+    if p['format'] != 'at1-texture-label-binding-v1': raise ValueError('binding format')
+    return p, sha(raw)
+
+def elf_reader(data, p):
+    if sha(data) != p['elf_sha256']: raise ValueError('texture label ELF binding drift')
+    segments = ar.elf_segments(data)
+    def read(va, count):
+        found = [off + va - base for off, base, size in segments if base <= va and va + count <= base + size]
+        if len(found) != 1: raise ValueError('label ELF PT_LOAD bounds')
+        return data[found[0]:found[0] + count]
+    for s in p['source_spans']:
+        if sha(read(int(s['begin'], 16), s['size'])) != s['sha256']:
+            raise ValueError('label source body drift: ' + s['name'])
+    for row in p['labels']:
+        if read(int(row['sprite'], 16), 20).hex() != row['sprite_bytes']:
+            raise ValueError('label sprite drift')
+    return read
+
+def integer(v, lo, hi, name):
+    if type(v) is not int or not lo <= v <= hi: raise ValueError('label ' + name + ' outside supported integer domain')
+    return v
+
+def color(v):
+    if not isinstance(v, list) or len(v) != 4: raise ValueError('RGBA must have four integers')
+    return sum(integer(c, 0, 128 if i == 3 else 255, 'RGBA') << (8 * i) for i, c in enumerate(v))
+
+def fields(region, source):
+    if set(region) - SUPPORTED_REGION_FIELDS:
+        raise ValueError('native label has unsupported fields: ' + ', '.join(sorted(set(region) - SUPPORTED_REGION_FIELDS)))
+    text = region.get('render', region['ru'])
+    if not isinstance(text, str) or not 1 <= len(text) <= 120 or not all(c == '\n' or 32 <= ord(c) <= 126 or 0x410 <= ord(c) <= 0x44f or c in 'Ёё' for c in text):
+        raise ValueError('label supports bounded ASCII/Cyrillic text and explicit newlines only')
+    if any(not line for line in text.split('\n')) or len(text.split('\n')) > 4:
+        raise ValueError('empty or excessive label lines')
+    preferred = integer(region.get('font_size', 18), 8, 32, 'font_size')
+    minimum = integer(region.get('minimum_font_size', 8), 8, preferred, 'minimum_font_size')
+    stroke_value = region.get('stroke_width', 1)
+    if type(stroke_value) not in (int, float) or stroke_value not in (0, 0.5, 1, 1.5, 2, 2.5, 3):
+        raise ValueError('native stroke_width supports half-pixel steps 0..3')
+    stroke = int(stroke_value * 2)  # half-source-pixel wire units
+    align = region.get('align', 'left')
+    if align not in ('left', 'center', 'right'): raise ValueError('label align')
+    padding = integer(region.get('padding', 1), 0, 16, 'padding')
+    spacing = integer(region.get('letter_spacing', 0), -4, 16, 'letter_spacing')
+    values = [preferred, minimum, stroke, ('left', 'center', 'right').index(align), padding, spacing, *source['size']]
+    return text, values, color(region.get('fill_rgba', MENU_FILL)), color(region.get('outline_rgba', MENU_OUTLINE))
+
+def font_asset(path, sizes):
+    """Bounded glyph-only provider: no OS lookup, substituted glyphs or labels."""
+    from PIL import Image, ImageDraw, ImageFont, __version__ as pillow_version
+    from fontTools.ttLib import TTFont
+    raw = Path(path).read_bytes()
+    if len(raw) > 32 << 20 or sha(raw) != FONT_SHA:
+        raise ValueError('rodin-outline-a requires the exact accepted OTF SHA-256')
+    with TTFont(path) as tt:
+        cmap = tt.getBestCmap()
+        if any(c not in cmap or cmap[c] == '.notdef' for c in SCALARS):
+            raise ValueError('font lacks printable ASCII / full Russian coverage')
+    payload = [FONT_HEADER.pack(bytes.fromhex(sha(raw)), 4, len(sizes))]
+    faces, report = {}, []
+    for em in sorted(sizes):
+        font = ImageFont.truetype(str(path), em * 4)
+        ascent, descent = font.getmetrics()
+        glyphs = {}
+        payload.append(FACE.pack(em, ascent, descent, len(SCALARS)))
+        for c in SCALARS:
+            ch = chr(c)
+            b = tuple(map(int,font.getbbox(ch, anchor='ls')))
+            im = Image.new('L', (max(1,b[2]-b[0]), max(1,b[3]-b[1])))
+            ImageDraw.Draw(im).text((-b[0],-b[1]), ch, font=font, anchor='ls', fill=255)
+            ink = im.getbbox()
+            if c == 32:
+                if ink is not None: raise ValueError('unexpected space ink')
+                mask, bx, by, w, h = b'', 0, 0, 0, 0
+            else:
+                if ink is None: raise ValueError('empty font glyph: '+ch)
+                im = im.crop(ink); w,h = im.size
+                bx,by,mask = b[0]+ink[0],b[1]+ink[1],im.tobytes()
+                if not (1 <= w <= 192 and 1 <= h <= 192 and -192 <= by <= 192 and -192 <= bx <= 192):
+                    raise ValueError('font glyph raster/metric bounds')
+            advance = round(font.getlength(ch)*64)
+            if not 1 <= advance <= 192*64: raise ValueError('font advance bounds')
+            payload.extend((GLYPH.pack(c,bx,by,advance,w,h,len(mask)), mask))
+            glyphs[ch] = dict(width=w,height=h,x=bx,y=by,mask_sha256=sha(mask),advance26_6=advance)
+        faces[em] = glyphs
+        report.append(dict(em=em,ascent=ascent,descent=descent,glyphs=len(glyphs),
+            masks_sha256=sha(b''.join(bytes.fromhex(g['mask_sha256']) for g in glyphs.values()))))
+    result = b''.join(payload)
+    if len(result) > 16 << 20: raise ValueError('font asset budget')
+    return result,faces,dict(sha256=sha(raw),raster_scale=4,bytes=len(result),faces=report,
+        pillow_version=pillow_version,freetype_version=ImageFont.core.freetype2_version,
+        provider='Pillow/FreeType alpha8 cropped glyphs; original bearings/advances; full ASCII/RU')
+
+
+def outline_a_fields(region, source, asset):
+    allowed = SUPPORTED_REGION_FIELDS | {'native_preset','native_layout'}
+    if set(region)-allowed: raise ValueError('unsupported native label fields')
+    if region.get('native_preset',asset.get('native_preset')) != PRESET:
+        raise ValueError('--font requires explicit native_preset: rodin-outline-a for every bound row')
+    if set(region) & {'stroke_width','fill_rgba','outline_rgba','letter_spacing'}:
+        raise ValueError('rodin-outline-a owns effects/ink spacing; conflicting legacy fields')
+    legacy = {k:v for k,v in region.items() if k not in ('native_preset','native_layout')}
+    legacy.setdefault('font_size',24); legacy.setdefault('minimum_font_size',24); legacy.setdefault('padding',0)
+    text,values,fill,outline = fields(legacy,source)
+    layout = region.get('native_layout',asset.get('native_layout','original'))
+    if layout not in ('original','shared-title-left'): raise ValueError('unsupported native_layout')
+    if '\n' in text or not text.strip(): raise ValueError('rodin-outline-a requires one nonempty heading line')
+    if layout == 'shared-title-left': values[6:8] = [154,32]
+    return text,values,fill,outline,int(layout == 'shared-title-left')
+
+
+def outline_a_metrics(text, em, glyphs, width, height, padding):
+    import math
+    left,right,top,bottom,pen = 100000,-1,100000,-1,16.0
+    for ch in text:
+        if ch == ' ': pen += em*4*.28; continue
+        g = glyphs[ch]; x = round(pen+4)
+        left,right = min(left,x),max(right,x+g['width'])
+        top,bottom = min(top,g['y']),max(bottom,g['y']+g['height'])
+        pen += g['width']+8
+    dense = [right-left+math.ceil((bottom-top)*.20)+32,bottom-top+32]
+    needed = [math.ceil(n/4) for n in dense]
+    return dict(em=em,required_extent=needed,dense_body_extent=[right-left,bottom-top],
+        fits=all(n+2*padding <= v for n,v in zip(needed,(width,height))))
+
+
+def compile_labels(recipes_path, source_dir, elf_path, rpk_path, output, binding_path=PROFILE, *, font=None):
+    p, digest = profile(binding_path)
+    elf = Path(elf_path).read_bytes()
+    read = elf_reader(elf, p)
+    # Reuse bounded index recovery. No complete RPK hash or source mutation.
+    from extract_texture_localization import inventory
+    indexed = inventory(elf_path, rpk_path)
+    for asset in p['assets']:
+        matches = [r for r in indexed if r['root_ordinal'] == asset['root_ordinal'] and r['member_ordinal'] == asset['member_ordinal']]
+        if len(matches) != 1: raise ValueError('native label FP source identity')
+        row = matches[0]
+        for key in ('offset', 'size', 'member_name', 'root_name'):
+            if row[key] != asset[key]: raise ValueError('native label FP metadata drift')
+        with Path(rpk_path).open('rb') as f:
+            f.seek(row['offset']); packed = f.read(row['size'])
+        if sha(packed) != asset['extent_sha256']: raise ValueError('native label RPK extent drift')
+        source = ar.decompress_lzr(packed, 8 << 20)
+        if sha(source) != asset['decoded_sha256']: raise ValueError('native label TIM2 source drift')
+        private = Path(source_dir) / 'sources' / (asset['id'] + '.tm2')
+        if sha(private.read_bytes()) != asset['decoded_sha256']: raise ValueError('recipe source copy drift')
+        registry = int(asset['registry'], 16)
+        if read(registry, 12).hex() != asset['registry_bytes']: raise ValueError('native label registry drift')
+    recipes = load(recipes_path)
+    if recipes.get('format') != 'at1-texture-authoring-recipes-v1': raise ValueError('existing authoring recipe format required')
+    assets = {}
+    for a in recipes['assets']:
+        if a['id'] in assets: raise ValueError('duplicate recipe asset identity')
+        assets[a['id']] = a
+    output_rows, report, pending, sizes = [], [], [], set()
+    for s in p['labels']:
+        a = assets.get(s['asset_id'])
+        if a is None: continue  # explicit recipe subset; absent translations stay original
+        if a.get('style') != 'menu': raise ValueError('native family requires menu style; other styles are texture-only')
+        rs = [r for r in a['text_regions'] if r['ja'] == s['ja'] and r['rect'] == s['rect']]
+        if len(rs) > 1: raise ValueError('duplicate recipe label identity')
+        if not rs: continue
+        if font is None:
+            if 'native_preset' in a or 'native_layout' in a: raise ValueError('native preset/layout requires --font')
+            text, values, fill, outline = fields(rs[0], s)
+            layout = 0
+        else:
+            text, values, fill, outline, layout = outline_a_fields(rs[0], s, a)
+            sizes.update(range(values[1], values[0]+1))
+            pending.append((text, values, layout))
+        raw = text.encode('utf-8')
+        row = (struct.pack('<II',1,layout) + V2_ROW.pack(int(s['sprite'],16),*(values[i] for i in (0,1,3,4,6,7)))) if font else ROW.pack(int(s['sprite'],16),*values,fill,outline)
+        output_rows.append(row + struct.pack('<I',len(raw)) + raw)
+        report.append({'asset_id': s['asset_id'], 'ja': s['ja'], 'rect': s['rect'], 'sprite': s['sprite'], 'index': s['index'], 'render': text,
+                       'admitted_extent': s['size'], 'layout_policy': 'original sprite bounds; overflow retains original; no unproved expansion'})
+    if not output_rows: raise ValueError('no confirmed native labels in recipes')
+    font_bytes, font_report = b'', None
+    if font:
+        font_bytes,faces,font_report = font_asset(font,sizes)
+        for row,(text,values,layout) in zip(report,pending):
+            attempts = [outline_a_metrics(text,em,faces[em],values[6],values[7],values[4]) for em in range(values[0],values[1]-1,-1)]
+            chosen = next((m for m in attempts if m['fits']),None)
+            row.update(native_preset=PRESET,native_layout='shared-title-left' if layout else 'original',
+                admitted_extent=values[6:8],fit=chosen,minimum_attempt=attempts[-1],
+                layout_policy='exact parent/caller guarded shared title only' if layout else 'original sprite bounds',
+                runtime_outcome='eligible (draw guards still required)' if chosen else 'original sprite: minimum size overflow')
+    payload = HEADER.pack(MAGIC2 if font else MAGIC, bytes.fromhex(p['elf_sha256']), bytes.fromhex(digest), len(output_rows)) + font_bytes + b''.join(output_rows)
+    if font: payload += struct.pack('<I',zlib.crc32(payload))
+    if len(payload) > (16 << 20 if font else 64 << 10): raise ValueError('native label package budget')
+    out = Path(output)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with out.open('xb') as f: f.write(payload)
+    return {'format': 'at1-native-label-build-v2' if font else 'at1-native-label-build-v1', 'font': font_report, 'recipes_sha256': sha(Path(recipes_path).read_bytes()), 'binding_sha256': digest,
+        'payload_sha256': sha(payload), 'labels': report, 'count': len(report),
+        'texture_only': ['asset scale','unbound regions/styles'] + ([] if font else ['authoring font file/face','pixel-exact original gradient/bevel'])}
+
+def main():
+    a = argparse.ArgumentParser(description=__doc__)
+    for name in ('recipes', 'source-dir', 'elf', 'rpk', 'output'): a.add_argument('--' + name, type=Path, required=True)
+    a.add_argument('--binding', type=Path, default=PROFILE)
+    a.add_argument('--report', type=Path)
+    a.add_argument('--font', type=Path, help='exact accepted Rodin OTF; self-contained glyph catalog v2')
+    n = a.parse_args()
+    result = compile_labels(n.recipes, n.source_dir, n.elf, n.rpk, n.output, n.binding, font=n.font)
+    if n.report:
+        with n.report.open('x', encoding='utf-8') as f: json.dump(result, f, ensure_ascii=False, indent=2)
+    print(json.dumps({'count': result['count'], 'payload_sha256': result['payload_sha256']}))
+if __name__ == '__main__': main()

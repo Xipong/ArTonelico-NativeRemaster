@@ -26,6 +26,7 @@
 #include "ps2/system.hpp"
 #include "ps2/video.hpp"
 #include "at1_text_overlay.hpp"
+#include "at1_texture_labels.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
@@ -113,6 +114,13 @@ std::string card_note(const std::filesystem::path &state_file);
 namespace {
 
 constexpr std::int64_t kMaxSlice = 20000;
+
+bool boot_started = false;
+bool native_labels_cold_boot() {
+    // Lazy caption loading must not allow a pre-hook state restore to bypass
+    // the cold-process contract. The first normal ELF load is still permitted.
+    return at1_texture_labels::state_requires_cold_boot() || !os::env("PS2_AT1_NATIVE_LABELS").empty();
+}
 
 struct Event {
     int id;
@@ -551,6 +559,8 @@ void sync_vu_thread() {
 }
 
 void machine_state(state::Stream &s) {
+    if (native_labels_cold_boot())
+        throw std::runtime_error("native labels require process cold boot; memory cards unchanged");
     if (s.loading()) {
         at1_desktop_pointer::session().cancel();
         at1_fastboot::session().cancel(); // passive alias never survives a state load
@@ -686,6 +696,10 @@ bool load_elf(const std::string &path, std::uint32_t &entry) {
 }
 
 bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
+    if (at1_texture_labels::state_requires_cold_boot() || (boot_started && native_labels_cold_boot())) {
+        std::fprintf(stderr, "[at1-labels] warm ELF reload refused before RAM mutation; start a new process\n");
+        return false;
+    }
     at1_desktop_pointer::session().cancel(); // invalidate old native UI before any RAM replacement
     if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
         at1_fastboot::session().cancel();
@@ -788,7 +802,8 @@ static void setup_pace() {
 }
 
 void boot(std::uint32_t entry, const std::vector<std::string> &args) {
-    static bool boot_started = false;
+    if (boot_started && native_labels_cold_boot())
+        throw std::runtime_error("native labels warm boot refused before machine reset; start a new process");
     if (boot_started) {
         at1_desktop_pointer::session().cancel();
         at1_fastboot::session().cancel();
@@ -971,6 +986,13 @@ int run() {
         }
     }
     gs::readback_profile::session_stop();
+    if (native_labels_cold_boot()) {
+        const auto captions = at1_texture_labels::counters();
+        std::fprintf(stderr, "[at1-labels] summary loaded=%llu matched=%llu submitted=%llu refused=%llu layout_refused=%llu\n",
+            static_cast<unsigned long long>(captions.loaded), static_cast<unsigned long long>(captions.matched),
+            static_cast<unsigned long long>(captions.submitted), static_cast<unsigned long long>(captions.refused),
+            static_cast<unsigned long long>(captions.layout_refused));
+    }
     quick::finish();  // a quick save or a report that is still being written to the disk
     kernel::dump();
     iop::dump();
@@ -1055,6 +1077,11 @@ void run_vu_thread() {
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
             case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
+            case gs::queue::kNativeUi:
+                // PATH3 can still be held behind VIF's mask although its EE
+                // DMA completed. Never let native UI overtake that pending GIF.
+                out.post(gs::queue::kNativeUi, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
+                break;
             case gs::queue::kGifReset:
                 gif::drop_held();
                 gs::queue::render().post(gs::queue::kGifReset, h.arg0, h.arg1, payload, h.bytes);

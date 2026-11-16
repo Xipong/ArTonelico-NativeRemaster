@@ -1,0 +1,43 @@
+#pragma once
+// Independent lattice-integration oracle. Shader uses rectangle intersections;
+// reference enumerates unit-area cells in the common integer coordinate grid.
+#include "at1_native_ui.hpp"
+#include <stdexcept>
+namespace native_ui_samples {
+using at1::native_ui::Canvas;
+inline std::uint32_t sample(const Canvas &c, unsigned pixel, unsigned k, unsigned scale) {
+    const auto r = c.raster_scale, px = pixel % c.width, py = pixel / c.width;
+    const auto sx = k % scale, sy = k / scale;
+    const auto texel = [&](unsigned x, unsigned y) {
+        return c.rgba[(py * r + y) * c.width * r + px * r + x];
+    };
+    if (scale >= r) return texel((sx * r + r / 2.0) / scale, (sy * r + r / 2.0) / scale);
+    unsigned alpha = 0, rgb[3]{};
+    for (unsigned y = 0; y < r; ++y) for (unsigned x = 0; x < r; ++x) {
+        const auto p = texel((sx * r + x) / scale, (sy * r + y) / scale);
+        const auto a = p >> 24;
+        alpha += a;
+        for (unsigned ch = 0; ch < 3; ++ch) rgb[ch] += ((p >> (ch * 8)) & 255) * a;
+    }
+    const auto a = (alpha + r * r / 2) / (r * r);
+    if (!a) return 0;
+    auto out = a << 24;
+    for (unsigned ch = 0; ch < 3; ++ch) out |= ((rgb[ch] + alpha / 2) / alpha) << (ch * 8);
+    return out;
+}
+inline Canvas grid(unsigned density, unsigned pattern) {
+    Canvas c{62, 30, 3, 3, std::vector<std::uint32_t>(9 * density * density), density};
+    for (unsigned y = 0; y < c.height * density; ++y)
+    for (unsigned x = 0; x < c.width * density; ++x) {
+        unsigned a = (x * 29 + y * 43) % 129;
+        unsigned rgb = ((x * 57 + y * 23) & 255) | (((x * 11 + y * 97) & 255) << 8) |
+                       (((x * 79 + y * 37) & 255) << 16);
+        if (pattern == 1) { a = (x + y) % 2 ? 128 : 0; rgb = a ? 0xffffff : 0x0000ff; }
+        if (pattern == 2) { a = 0; rgb = 0xffffff; } // transparent hidden RGB must never leak
+        if (pattern == 3) { a = 128; } // every true dense texel observable at matching scale
+        if (pattern == 4) { a = x % density == density - 1 && y % density == density - 1 ? 128 : 0; rgb = 0xffffff; }
+        c.rgba[y * c.width * density + x] = rgb | (a << 24);
+    }
+    return c;
+}
+}

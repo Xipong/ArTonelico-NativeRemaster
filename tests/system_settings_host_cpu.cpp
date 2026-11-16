@@ -1,0 +1,95 @@
+// Execute the actual window.cpp bridge and settings transaction. SDL/window,
+// page transport and quickload are controlled boundaries; this is not game QA.
+#include "settings.hpp"
+#include "quickmenu.hpp"
+#include "at1_system_menu.hpp"
+#include "ps2/native_video.hpp"
+#include <cassert>
+#include <cstdio>
+#include <fstream>
+#include <iostream>
+
+using Uint32=std::uint32_t;
+constexpr unsigned SDL_WINDOW_FULLSCREEN=1;
+int window_token;
+int *g_window=&window_token;
+unsigned window_flags=0;
+Uint32 now=100;
+unsigned SDL_GetWindowFlags(int *) { return window_flags; }
+Uint32 SDL_GetTicks() { return now; }
+void SDL_GetWindowSize(int *,int *w,int *h) { *w=1920;*h=1080; }
+struct MenuBoundary { bool open=false; bool is_open() const {return open;} } g_menu;
+host_settings::Session g_settings;
+host_settings::Video g_live_video;
+int g_scale_next=1, setter_calls=0;
+bool refuse_set=false;
+bool set_player_video(const host_settings::Video &v,std::string &error) {
+    ++setter_calls;
+    if(refuse_set){error="fixture rejection";return false;}
+    g_live_video=v;return true;
+}
+namespace ps2 {
+bool external=false;
+bool external_gs_selected(){return external;}
+enum class QuickKey{save,load,report};
+unsigned loads=0;
+void quick_request(QuickKey key){if(key==QuickKey::load)++loads;}
+}
+namespace page=ps2::at1_system_menu;
+namespace ps2::at1_system_menu {
+HostRequest request; HostView snapshot; bool queued=false,accepted=false;
+unsigned resets=0,completions=0;
+void host_publish(const HostView &v){snapshot=v;}
+bool host_take(HostRequest &v){if(!queued)return false;v=request;queued=false;return true;}
+bool host_complete(const HostRequest &r,const HostView &v,bool ok){assert(r.id==request.id);++completions;snapshot=v;accepted=ok;return true;}
+void host_reset(){++resets;queued=false;snapshot={};}
+}
+#include "system-settings-owner.inc"
+
+bool send(page::Command c,int step=1){
+    ++page::request.id;page::request.command=c;page::request.step=step;page::queued=true;
+    const auto before=page::completions;service_system_settings();assert(page::completions==before+1);
+    return page::accepted;
+}
+int main(int argc,char **argv){
+    assert(argc==2);
+    g_settings.path=std::filesystem::path(argv[1])/"player.ini";
+    {std::ofstream f(g_settings.path);f<<"[launcher]\nlanguage=japanese\nwidth=1920\nheight=1080\nfullscreen=0\nfps_limit=60\ncursor_scale=100\nscale=1\n";}
+    g_settings.current.width=1920;g_settings.current.height=1080;
+    g_settings.current.fps=60;g_settings.current.scale=1;g_settings.current.cursor=100;
+    g_live_video=g_settings.current;
+    service_system_settings();assert(page::snapshot.available && !g_system_settings);
+    assert(!send(page::Command::fps)); // cannot edit outside transaction
+    assert(send(page::Command::begin) && g_system_settings);
+    assert(send(page::Command::fps));assert(g_settings.draft.fps==90 && g_live_video.fps==60);
+    assert(send(page::Command::fps));assert(g_settings.draft.fps==120);
+    assert(send(page::Command::apply));assert(g_settings.preview && g_live_video.fps==120);
+    assert(!send(page::Command::fps));assert(g_live_video.fps==120);
+    assert(send(page::Command::apply));assert(!g_settings.preview && g_settings.current.fps==120);
+    assert(at1_player_settings::read_player(g_settings.path).at("fps_limit")=="120");
+    assert(send(page::Command::fps));assert(g_settings.draft.fps==144);
+    assert(send(page::Command::apply));assert(g_live_video.fps==144);
+    assert(send(page::Command::cancel));assert(!g_system_settings && g_live_video.fps==120);
+    assert(send(page::Command::begin));assert(send(page::Command::fps));assert(send(page::Command::apply));
+    assert(g_settings.tick(now,false,set_player_video));service_system_settings();
+    assert(!page::snapshot.preview && page::snapshot.fps==120 && g_live_video.fps==120);
+    assert(send(page::Command::fps));assert(send(page::Command::apply));
+    refuse_set=true;const auto resets=page::resets;request_quick(ps2::QuickKey::load);
+    assert(ps2::loads==0 && page::resets==resets && g_settings.preview);
+    refuse_set=false;request_quick(ps2::QuickKey::load);
+    assert(ps2::loads==1 && page::resets==resets+1 && !g_settings.preview && !g_system_settings);
+    assert(g_live_video.fps==120);
+    assert(send(page::Command::begin));g_settings.note="bad \xd0\xbf path";
+    auto v=system_settings_view();assert(std::string(v.note.data())=="bad ?? path");
+    assert(send(page::Command::cancel));g_menu.open=true;service_system_settings();
+    assert(!page::snapshot.available && !send(page::Command::begin));g_menu.open=false;
+    ps2::external=true;service_system_settings();assert(!page::snapshot.available);ps2::external=false;
+    g_settings.path.clear();assert(send(page::Command::begin));assert(send(page::Command::fps));
+    assert(!send(page::Command::apply) && !g_settings.preview && g_live_video.fps==120);
+    assert(!send(page::Command::scale));assert(send(page::Command::cancel));
+    g_settings.path=std::filesystem::path(argv[1])/"invalid.ini";
+    {std::ofstream f(g_settings.path);f<<"[invalid]";}
+    assert(!send(page::Command::begin) && !g_system_settings);
+    assert(send(page::Command::cancel)); // failed entry must not trap the guest page
+    std::cout<<"PASS actual host bridge, preview/keep/cancel/focus/load and persistence\n";
+}

@@ -406,7 +406,9 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         {L"PS2_SCALE", std::to_wstring(p.scale)}, {L"PS2_FULLSCREEN", std::to_wstring(p.fullscreen)},
         {L"TEMP", p.temp}, {L"TMP", p.temp},
         {L"PS2_PLAYER_SETTINGS", join(p.data,L"player-settings.ini")},
-        {L"PS2_PLAYER_MENU", diagnostics.frames.empty() && diagnostics.presses.empty() && diagnostics.snapshot.empty() ? L"1" : L"0"}};
+        // Original System owns the public PC settings entry. Disable only the
+        // legacy startup overlay/banner; the runtime's F1 debug menu stays available.
+        {L"PS2_PLAYER_MENU", L"0"}};
     if (p.renderer == L"pcsx2") {
         p.environment.insert({{L"PS2_GS_BACKEND", L"pcsx2"}, {L"PS2_PCSX2_GS_DLL", p.dll},
             {L"PS2_PCSX2_GS_RESOURCES", p.resources}, {L"PS2_PCSX2_GS_CACHE", p.cache},
@@ -425,6 +427,23 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             require(directory(locale), "bundled texture locale root must be a directory");
             require(!within(locale, p.data) && !within(p.data, locale), "texture locale and user-data must not overlap");
             p.environment[L"PS2_AT1_TEXTURE_LOCALE_ROOT"] = locale;
+        }
+    }
+    // Native headings are opt-in with the Russian locale, independently of the
+    // dialogue font. An older PLAYER without this optional catalog keeps sprites.
+    const bool labels_explicit = settings.count(L"native_labels_package") && !settings[L"native_labels_package"].empty();
+    require(!labels_explicit || (p.renderer == L"native" && p.language == L"ru-opening"),
+            "native_labels_package requires renderer=native and language=ru-opening");
+    if (p.renderer == L"native" && p.language == L"ru-opening") {
+        const W labels = join(root, labels_explicit ? settings[L"native_labels_package"] : L"localization/ru-opening/menu.at1labels");
+        no_reparse(labels);
+        const DWORD attributes = GetFileAttributesW(labels.c_str());
+        const DWORD error = attributes == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+        if (labels_explicit || attributes != INVALID_FILE_ATTRIBUTES ||
+            (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND)) {
+            require(file(labels), "native_labels_package must be an existing accessible file");
+            require(!within(labels, p.data), "native_labels_package must be outside user-data");
+            p.environment[L"PS2_AT1_NATIVE_LABELS"] = labels;
         }
     }
     bool text_enabled = settings.count(L"text_package") && !settings[L"text_package"].empty();
@@ -616,7 +635,8 @@ struct PlayerStore {
     }
 };
 const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
-    "No arguments: game window with its own PC menu and settings. --frontend: explicit legacy tools only.\n"
+    "No arguments: normal game; PC settings via original System menu. F1: runtime debug menu.\n"
+    "--frontend: explicit legacy tools only; no automatic legacy PC overlay.\n"
     "--non-interactive: direct nonmodal launch (any CLI invocation is direct unless --frontend).\n"
     "--game-data DIR : boot.elf + disc.at1pak (default autodetect EXE/game-data); or --iso PATH\n"
     "--textures PATH --user-data PATH --config PATH\n"
@@ -630,6 +650,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
     "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
+    "--native-labels-package FILE : optional editable heading catalog; native + ru-opening only; bundled menu.at1labels used when present\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
     "--snapshot PATH : new .ppm (native) or .bmp (pcsx2) inside user-data, existing parent; no overwrite\n"
     "--silent : dummy audio, requires --frames; pacing stays enabled\n"
@@ -648,7 +669,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
         {L"--textures", L"textures"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
-        {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"},
+        {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
         {L"--renderer", L"renderer"}, {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};
     for (size_t i = 1; i < args.size(); ++i) {
         W arg = args[i]; require(arg == L"--press" || seen.insert(arg).second, "duplicate argument: " + utf8(arg));

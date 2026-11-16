@@ -330,6 +330,14 @@ void release(bool only_one) {
 
 }
 
+bool native_ui_transfer_ready() {
+    return !g_held.masked && !g_held.mid_packet && !g_held.left && !g_held.flowing && g_held.data.empty();
+}
+bool native_ui_render_ready() {
+    for (int path = 1; path < 4; ++path) if (g_paths[path].active) return false;
+    return true;
+}
+
 void drop_held() {
     const bool masked = g_held.masked;
     g_held = Held{};

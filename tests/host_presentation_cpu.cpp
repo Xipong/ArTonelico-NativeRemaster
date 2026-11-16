@@ -127,6 +127,48 @@ void bounded_distribution_and_failure() {
     assert(s.ee == 10000 && s.presents == 7500 && s.failed == 2500);
 }
 
+void scheduled_ownership_and_deadlines() {
+    hp::LatestPicture picture;
+    std::vector<std::pair<std::uint64_t, bool>> acks;
+    const auto ack = [&](std::uint64_t frame, bool success) { acks.emplace_back(frame, success); };
+    assert(!picture.available());
+    picture.replace(701, ack);
+    assert(picture.available() && acks.empty());
+    picture.replace(702, ack); // newest exact-current upload supersedes unseen source
+    assert((acks == std::vector<std::pair<std::uint64_t, bool>>{{701, false}}));
+    picture.completed(true, ack);
+    picture.completed(true, ack); // timer repeat must not ACK a source again
+    picture.replace(702, ack); // duplicate delivery must not re-arm an old token
+    picture.completed(true, ack);
+    assert((acks == std::vector<std::pair<std::uint64_t, bool>>{{701, false}, {702, true}}));
+    picture.replace(703, ack);
+    picture.clear(ack); // shutdown/invalidated pixels retire the pending frame
+    assert(!picture.available() && acks.back() == std::make_pair(std::uint64_t(703), false));
+    picture.replace(0, ack); // anonymous legacy image never borrows an EE token
+    picture.completed(true, ack);
+    assert(picture.available() && acks.size() == 3);
+
+    for (int rate : {60, 120, 165, 200, 240}) {
+        hp::Boundary scheduler;
+        scheduler.configure(rate);
+        assert(scheduler.wait_timeout_ms(4, zero) == 0);
+        assert(scheduler.begin(zero));
+        assert(scheduler.work_budget_ms(8, zero) <= 8);
+        const auto deadline = zero + nanoseconds(std::int64_t(std::ceil(1e9 / rate)));
+        assert(scheduler.wait_timeout_ms(4, deadline - microseconds(900)) == 0);
+        assert(scheduler.work_budget_ms(8, deadline) == .25);
+        assert(scheduler.wait_timeout_ms(4, deadline) == 0);
+        assert(scheduler.begin(deadline));
+        assert(!scheduler.begin(deadline));
+        scheduler.configure(30); // live preview / rollback re-arms immediately
+        assert(scheduler.wait_timeout_ms(4, deadline) == 0 && scheduler.begin(deadline));
+        assert(scheduler.wait_timeout_ms(4, deadline + milliseconds(1)) == 4);
+        assert(scheduler.work_budget_ms(8, deadline + milliseconds(1)) == 8);
+        scheduler.configure(0);
+        assert(scheduler.wait_timeout_ms(4, deadline) == 0);
+    }
+}
+
 void persisted_live_rate_changes(const std::filesystem::path &directory) {
     host_settings::Session session;
     session.path = directory / "presentation-settings.ini";
@@ -150,6 +192,24 @@ void persisted_live_rate_changes(const std::filesystem::path &directory) {
         for (const auto &[key, value] : unrelated) assert(saved.at(key) == value);
         assert(boundary.snapshot().ee == 1 && boundary.snapshot().presents == 0);
     }
+    hp::LatestPicture retained;
+    const auto no_ack = [](std::uint64_t, bool) { assert(false); };
+    retained.replace(9001, no_ack);
+    session.current.fps = 60;
+    for (bool focused : {true, false}) {
+        session.edit(); session.draft.fps = 240;
+        assert(session.apply(100, setter) && applied == 240);
+        assert(boundary.begin(zero));
+        assert(session.tick(focused ? 15100 : 101, focused, setter));
+        assert(!session.preview && applied == 60);
+        assert(boundary.begin(zero)); // rollback changes only the schedule
+        assert(retained.available() && retained.frame() == 9001 && boundary.snapshot().ee == 1);
+    }
+    session.edit(); session.draft.fps = 200;
+    assert(session.apply(100, setter));
+    settings::save_video(session.path, settings::read_player(session.path), settings::Video{}); // concurrent writer
+    assert(!session.keep(setter) && !session.preview && applied == 60);
+    assert(retained.available() && retained.frame() == 9001);
 }
 
 int main(int argc, char **argv) {
@@ -157,6 +217,7 @@ int main(int argc, char **argv) {
     rates_and_clock_independence();
     phase_stall_and_live_change();
     bounded_distribution_and_failure();
+    scheduled_ownership_and_deadlines();
     persisted_live_rate_changes(std::filesystem::absolute(argv[1]));
     std::cout << "presentation presets, independent clocks, live settings, bounded median/p95/p99 and concurrency PASS\n";
 }

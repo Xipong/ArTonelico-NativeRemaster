@@ -6,7 +6,7 @@ import os,sys,json,hashlib,shutil,struct,subprocess,re
 from PIL import Image,ImageDraw
 WS=Path('/home/xipong/agent-work-main')
 P=Path(__file__).resolve().parents[1]
-R=WS/'builds/ArTonelicoNative/private/runtime-desktop-v2'
+R=P/'upstream/runtime'
 def win(p):return subprocess.check_output(['wslpath','-w',str(p.resolve())],text=True).strip()
 def run(args,**kwargs):
     result=subprocess.run(list(map(str,args)),capture_output=True,text=True,timeout=240,**kwargs)
@@ -35,8 +35,15 @@ def main():
     out=Path(os.environ['AGENT_OUT_DIR']);packets=out/'prompt-packets';packets.mkdir()
     receipt={'scope':'NO GAME SDL private desktop + real AOT slices, NOT actual GS/game acceptance','status':'started'}
     if options.presentation_only:receipt['scope']='NO GAME presentation boundary/parser and complete window syntax only; cursor/AOT not rerun'
-    files=[P/'native/at1_input_prompts.cpp',P/'native/at1_input_prompts.hpp',P/'native/at1_ui_text.cpp',P/'native/at1_ui_text.hpp',P/'tools/instrument_ui_text_units.py',R/'host/window.cpp',R/'host/at1_host_input.hpp',R/'host/at1_cursor.hpp',R/'host/presentation.hpp',P/'tests/host_presentation_win32.cpp',P/'tests/pc_input_prompts_win32.cpp',P/'tests/native_input_prompt_checks.hpp',Path(__file__)]
-    files += sorted((P/'assets/cursors').glob('*'))
+    files=[R/'host/window.cpp',R/'host/presentation.hpp',R/'host/desktop_input.hpp',R/'host/desktop_pointer.hpp',
+           R/'host/native_snapshot.hpp',R/'host/keymap.hpp',R/'host/keymap.cpp',R/'host/quickmenu.hpp',R/'host/stretch.hpp',
+           R/'runtime/include/ps2/system.hpp',R/'runtime/include/ps2/native_video.hpp',R/'runtime/include/ps2/native_pointer.hpp',
+           P/'tests/host_presentation_win32.cpp',P/'tests/desktop_input_win32.cpp',Path(__file__)]
+    if not options.presentation_only:
+        files += [P/'native/at1_input_prompts.cpp',P/'native/at1_input_prompts.hpp',P/'native/at1_ui_text.cpp',P/'native/at1_ui_text.hpp',
+                  P/'tools/instrument_ui_text_units.py',R/'host/at1_host_input.hpp',R/'host/at1_cursor.hpp',
+                  P/'tests/pc_input_prompts_win32.cpp',P/'tests/native_input_prompt_checks.hpp']
+        files += sorted((P/'assets/cursors').glob('*'))
     receipt['source_hashes']={str(p):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     try:
         sdk=WS/'toolchains/ps2-native-deps/windows-x64/sdl2';compiler=WS/'toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64/bin/clang++.exe'
@@ -54,8 +61,8 @@ def main():
         present=out/'host-presentation.exe'
         source=(R/'host/window.cpp').read_text()
         slices=[]
-        for name in ['refresh_title','draw_menu_sdl','menu_show_again','show_pixels','queued_ms','process_cpu_seconds','resident_mb','show_speed']:
-            match=re.search(r'^(?:void|double) '+name+r'\([^\n]*\) \{',source,re.M)
+        for name in ['refresh_title','draw_menu_sdl','menu_show_again','service_sdl_presentation','presentation_wait_timeout','show_pixels','queued_ms','process_cpu_seconds','resident_mb','show_speed']:
+            match=re.search(r'^(?:void|double|int) '+name+r'\([^\n]*\) \{',source,re.M)
             if not match:raise RuntimeError('missing exact window boundary function: '+name)
             start=match.start();opening=match.end()-1;depth=0
             # Ignore braces in comments/literals; preserve every source byte.

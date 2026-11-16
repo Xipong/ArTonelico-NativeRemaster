@@ -2,6 +2,17 @@
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
 #include <cstddef>
+#include <cstdlib>
+#include <cstdio>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#ifdef _WIN32
+#include "at1_font_raster.hpp"
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 namespace at1::system_menu {
 Prepared prepare(const Layout &layout, const Values &values) {
@@ -126,5 +137,448 @@ bool prepare(Cpu &c, const Binding &binding) {
     c.budget -= static_cast<std::int32_t>(binding.instruction_budget);
     c.pc = binding.continuation;
     return true;
+}
+}
+
+// The page owns only an extension of the original wrapper's guest stack. There
+// is no global template edit, guest heap reservation, host-rendered overlay, or
+// untracked pointer that survives a guest save-state restore.
+namespace ps2::at1_system_menu {
+namespace {
+constexpr std::uint32_t extra_bytes = 6144, magic = 0x31504353;
+constexpr std::uint32_t root_offset = 64, child_offset = root_offset + 49 * 48;
+constexpr std::uint32_t strings_offset = child_offset + 11 * 48, string_bytes = 128;
+constexpr unsigned line_glyphs = 30, glyph_pixels = 14;
+static_assert(strings_offset + 10 * string_bytes <= extra_bytes);
+static_assert(2 * line_glyphs + 1 <= string_bytes);
+// Printable host ASCII is an input protocol, NOT native display encoding.
+// All 95 mapped pairs are in the exact retail bank-0 FontList. Space/quotes/
+// hyphen use its original Japanese typography; other characters are fullwidth.
+// The actual 132fec classifier, 13153c lookup and 131440 bitmap-copy consumer
+// are exercised for every pair, with the optional translated provider disabled.
+constexpr std::array<std::uint16_t, 95> page_glyphs{{
+    0x8140, 0x8149, 0x8168, 0x8194, 0x8190, 0x8193, 0x8195, 0x8166,
+    0x8169, 0x816a, 0x8196, 0x817b, 0x8143, 0x815c, 0x8144, 0x815e,
+    0x824f, 0x8250, 0x8251, 0x8252, 0x8253, 0x8254, 0x8255, 0x8256,
+    0x8257, 0x8258, 0x8146, 0x8147, 0x8183, 0x8181, 0x8184, 0x8148,
+    0x8197, 0x8260, 0x8261, 0x8262, 0x8263, 0x8264, 0x8265, 0x8266,
+    0x8267, 0x8268, 0x8269, 0x826a, 0x826b, 0x826c, 0x826d, 0x826e,
+    0x826f, 0x8270, 0x8271, 0x8272, 0x8273, 0x8274, 0x8275, 0x8276,
+    0x8277, 0x8278, 0x8279, 0x816d, 0x815f, 0x816e, 0x814f, 0x8151,
+    0x814d, 0x8281, 0x8282, 0x8283, 0x8284, 0x8285, 0x8286, 0x8287,
+    0x8288, 0x8289, 0x828a, 0x828b, 0x828c, 0x828d, 0x828e, 0x828f,
+    0x8290, 0x8291, 0x8292, 0x8293, 0x8294, 0x8295, 0x8296, 0x8297,
+    0x8298, 0x8299, 0x829a, 0x816f, 0x8162, 0x8170, 0x8160,
+}};
+// Header: magic, owner, incoming SP, phase, epoch(u64), pending(u64), command.
+std::mutex host_mutex;
+HostView host_view;
+HostRequest request;
+std::uint64_t epoch = 1, sequence = 0, completed = 0;
+bool queued = false, taken = false, completion_ok = false;
+struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted; };
+HostState view() {
+    std::lock_guard lock(host_mutex);
+    return {host_view, epoch, completed, completion_ok};
+}
+std::uint64_t submit(Command command, int step) {
+    std::lock_guard lock(host_mutex);
+    if (queued || taken || !host_view.available) return 0;
+    request = {++sequence, command, step};
+    queued = true;
+    return request.id;
+}
+template<class T> void put(std::uint32_t address, T value) {
+    if constexpr (sizeof(T) == 1) st8(address, std::uint8_t(value));
+    else if constexpr (sizeof(T) == 2) st16(address, std::uint16_t(value));
+    else if constexpr (sizeof(T) == 4) st32(address, std::uint32_t(value));
+    else st64(address, std::uint64_t(value));
+}
+void copy(std::uint32_t address, const std::uint8_t *source, std::uint32_t size) {
+    for (std::uint32_t i = 0; i < size; ++i) put(address + i, source[i]);
+}
+std::uint32_t header(std::uint32_t owner, const PageBinding &b) {
+    if ((owner & 15u) || !span(owner, b.owner_bytes + extra_bytes)) return 0;
+    const auto h = owner + b.owner_bytes;
+    if (read<std::uint32_t>(h) != magic || read<std::uint32_t>(h + 4) != owner ||
+        read<std::uint32_t>(h + 8) != h + extra_bytes ||
+        read<std::uint64_t>(owner + b.wrapper_return_offset) != b.wrapper_caller) return 0;
+    return h;
+}
+void string(std::uint32_t h, unsigned index, const char *value) {
+    const auto address = h + strings_offset + index * string_bytes;
+    // Never let host bytes enter the native command grammar (CR/IM/CL/etc.).
+    // Emit complete supported ordinary pairs, including spaces/punctuation;
+    // bound by visible glyphs as well as byte capacity, never split a pair.
+    unsigned i = 0;
+    for (; i < line_glyphs && value[i]; ++i) {
+        const auto ch = static_cast<unsigned char>(value[i]);
+        const auto pair = page_glyphs[ch >= 32 && ch < 127 ? ch - 32 : '?' - 32];
+        put(address + 2 * i, std::uint8_t(pair >> 8));
+        put(address + 2 * i + 1, std::uint8_t(pair));
+    }
+    put(address + 2 * i, std::uint8_t(0));
+}
+void text_widget(std::uint32_t address, std::uint32_t h, unsigned index,
+                 std::uint16_t x, std::uint16_t y, const PageBinding &b) {
+    copy(address, b.text_widget.data(), 48);
+    put(address + 4, x); put(address + 6, y);
+    put(address + 8, std::uint16_t(0));
+    // Type-15 +20 is native glyph size (default18); +16 low byte is N.
+    // One spare column avoids the original final-NUL wrap at an exact N.
+    put(address + 16, std::uint32_t(line_glyphs + 1));
+    put(address + 20, std::uint32_t(glyph_pixels));
+    put(address + 24, h + strings_offset + index * string_bytes);
+    // PS2 textured color is modulation, with 128 neutral (255 overbright).
+    // The real type-15 consumer takes alpha from the original global fade.
+    put(address + 28, std::uint32_t(0x80808080));
+}
+void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
+    put(owner, h + root_offset);
+    put(owner + b.selected_offset, std::uint16_t(6));
+    put(h + 12, std::uint32_t(1));
+}
+void send(std::uint32_t h, Command command, int step) {
+    if (const auto id = submit(command, step)) {
+        put(h + 24, id); put(h + 32, std::uint32_t(command));
+    }
+}
+}
+
+void host_publish(const HostView &value) {
+    std::lock_guard lock(host_mutex);
+    host_view = value;
+    host_view.note.back() = 0;
+}
+bool host_take(HostRequest &value) {
+    std::lock_guard lock(host_mutex);
+    if (!queued) return false;
+    value = request; queued = false; taken = true; return true;
+}
+bool host_complete(const HostRequest &value, const HostView &snapshot, bool accepted) {
+    std::lock_guard lock(host_mutex);
+    if (!taken || value.id != request.id || value.command != request.command ||
+        value.step != request.step) return false;
+    completed = value.id; completion_ok = accepted; taken = false;
+    host_view = snapshot; host_view.note.back() = 0; return true;
+}
+void host_reset() {
+    std::lock_guard lock(host_mutex);
+    ++epoch; queued = taken = false; completed = 0; host_view = {};
+}
+
+void reserve_page(Cpu &c, const PageBinding &b) {
+    const auto sp = c.r[29].w[0];
+    const auto state = view();
+    if (!state.view.available || g_watch_on || c.r[29].d[0] != sp ||
+        c.r[31].d[0] != b.wrapper_caller || c.r[28].d[0] != b.global_pointer ||
+        sp < b.owner_bytes + extra_bytes || sp - b.owner_bytes - extra_bytes < b.stack_floor ||
+        (sp & 15u) ||
+        !span(sp - b.owner_bytes - extra_bytes, b.owner_bytes + extra_bytes)) return;
+    const auto h = sp - extra_bytes, owner = h - b.owner_bytes;
+    // Original prologue still allocates and initializes its own 1600 bytes.
+    put(h, magic); put(h + 4, owner); put(h + 8, sp); put(h + 12, std::uint32_t(0));
+    put(h + 16, state.epoch); put(h + 24, std::uint64_t(0));
+    c.r[29].sd[0] = static_cast<std::int32_t>(h);
+}
+
+void initialize_page(Cpu &c, const PageBinding &b) {
+    const auto owner = c.r[16].w[0], h = header(owner, b);
+    if (!h || c.r[16].d[0] != owner || c.r[29].d[0] + 16 != owner ||
+        c.r[31].d[0] != b.init_continuation ||
+        read<std::uint64_t>(c.r[29].w[0] + 8) != b.init_caller ||
+        c.r[28].d[0] != b.global_pointer || read<std::uint32_t>(owner) != b.widgets ||
+        read<std::uint16_t>(owner + b.rows_offset) != 6 ||
+        read<std::uint16_t>(owner + b.selected_offset) != 0 ||
+        !span(b.widgets, b.widget_bytes)) return;
+    copy(h + root_offset, PS2_RAM + b.widgets, b.widget_bytes);
+    text_widget(h + root_offset + b.widget_bytes, h, 9, 20, 232, b);
+    for (unsigned i = 0; i < 48; ++i) put(h + root_offset + b.widget_bytes + 48 + i, std::uint8_t(0));
+    // All child controls are real type-15 game text widgets, traversed by
+    // the existing null-terminated list; the original draw owns the background.
+    for (unsigned i = 0; i < 9; ++i)
+        text_widget(h + child_offset + i * 48, h, i, 12,
+                    std::uint16_t(i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28), b);
+    for (unsigned i = 0; i < 48; ++i) put(h + child_offset + 9 * 48 + i, std::uint8_t(0));
+    string(h, 0, "PC SETTINGS"); string(h, 8, ""); string(h, 9, "PC settings");
+    put(owner, h + root_offset);
+    put(owner + b.rows_offset, std::uint16_t(7));
+    // Real selector initializer already established its 1024-cell storage.
+    // Enable only the new cell; retain original cells, repeat state and flags.
+    put(owner + b.selector_offset + 6, std::uint8_t(3));
+    put(owner + b.flags_offset, std::uint16_t(read<std::uint16_t>(owner + b.flags_offset) | 512));
+    put(h + 12, std::uint32_t(1));
+}
+
+bool update_page(Cpu &c, const PageBinding &b) {
+    const auto owner = c.r[16].w[0], h = header(owner, b);
+    if (!h || c.r[16].d[0] != owner || c.r[29].d[0] + 32 != owner ||
+        c.r[31].d[0] != b.update_continuation || c.r[28].d[0] != b.global_pointer ||
+        read<std::uint64_t>(c.r[29].w[0] + 16) != b.update_caller ||
+        read<std::uint32_t>(h + 12) == 0) return false;
+    const auto selected = read<std::uint16_t>(owner + b.selected_offset);
+    const auto phase = read<std::uint32_t>(h + 12);
+    const auto state = view();
+    if (read<std::uint64_t>(h + 16) != state.epoch) {
+        // A host-reset invalidates the transaction, not the stack allocation.
+        put(h + 16, state.epoch); put(h + 24, std::uint64_t(0)); root(owner, h, b);
+        c.r[2].sd[0] = 0; return true;
+    }
+    if (phase == 1 && selected < 6) return false; // complete original handlers
+    if (selected >= 7) throw std::runtime_error("System page selector drift");
+    if (phase == 1) {
+        if (c.r[2].d[0] == 1 && state.view.available) {
+            send(h, Command::begin, 1);
+            if (read<std::uint64_t>(h + 24)) {
+                put(h + 12, std::uint32_t(2)); put(owner, h + child_offset);
+                put(owner + b.selected_offset, std::uint16_t(0));
+            }
+            c.r[2].sd[0] = 0;
+        }
+        return true; // root cancel result 2 still reaches original cleanup
+    }
+    if (phase != 2) throw std::runtime_error("System page lifetime drift");
+    const auto result = c.r[2].d[0]; c.r[2].sd[0] = 0;
+    if (const auto pending = read<std::uint64_t>(h + 24)) {
+        if (pending == state.completed) {
+            const auto command = Command(read<std::uint32_t>(h + 32));
+            put(h + 24, std::uint64_t(0));
+            if (command == Command::cancel && state.accepted) root(owner, h, b);
+        }
+        return true; // never replay the input that preceded an acknowledgement
+    }
+    if (!state.view.available) {
+        // Parent must restore preview before withdrawing availability/reset.
+        root(owner, h, b); return true;
+    }
+    if (result == 2 || (result == 1 && selected == 6)) send(h, Command::cancel, 1);
+    else if (result == 1 && selected == 5) send(h, Command::apply, 1);
+    else if (selected < 5) {
+        const auto buttons = read<std::uint32_t>(b.input + 8);
+        const int step = (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;
+        constexpr Command commands[]{Command::resolution, Command::fullscreen, Command::fps,
+                                     Command::cursor, Command::scale};
+        if (step) send(h, commands[selected], step);
+    }
+    return true;
+}
+
+bool prepare_page(Cpu &c, const Binding &original, const PageBinding &b) {
+    const auto owner = c.r[4].w[0], h = header(owner, b);
+    if (!h || c.r[4].d[0] != owner || c.r[29].d[0] + 32 != owner ||
+        c.r[31].d[0] != b.prepare_continuation || c.r[28].d[0] != b.global_pointer) return false;
+    const auto phase = read<std::uint32_t>(h + 12);
+    if (phase == 1 && read<std::uint32_t>(owner) == h + root_offset) {
+        auto clone = original; clone.widgets = h + root_offset;
+        return prepare(c, clone); // seventh row / small budget: original AOT
+    }
+    if (phase != 2 || read<std::uint32_t>(owner) != h + child_offset) return false;
+    // New child semantics: do not run the six-row values loop over text widgets.
+    // The checked generated handled branch returns immediately to the real draw.
+    c.pc = b.prepare_continuation;
+    c.budget -= static_cast<std::int32_t>(original.instruction_budget);
+    return true;
+}
+
+void decorate_page(Cpu &c, const PageBinding &b) {
+    const auto owner = c.r[17].w[0], h = header(owner, b);
+    if (!h || c.r[17].d[0] != owner || c.r[29].d[0] + 32 != owner ||
+        c.r[31].d[0] != b.prepare_continuation || c.r[28].d[0] != b.global_pointer) return;
+    const auto selected = read<std::uint16_t>(owner + b.selected_offset);
+    if (read<std::uint32_t>(h + 12) == 1) {
+        string(h, 9, selected == 6 ? "> PC settings" : "  PC settings"); return;
+    }
+    const auto state = view();
+    std::array<std::array<char, 128>, 7> rows{};
+    std::snprintf(rows[0].data(), 128, "Resolution: %d x %d", state.view.width, state.view.height);
+    std::snprintf(rows[1].data(), 128, "Fullscreen: %s", state.view.fullscreen ? "ON" : "OFF");
+    std::snprintf(rows[2].data(), 128, "Present FPS: %d", state.view.fps);
+    if (state.view.cursor) std::snprintf(rows[3].data(), 128, "Cursor: %d%%", state.view.cursor);
+    else std::snprintf(rows[3].data(), 128, "Cursor: Auto");
+    std::snprintf(rows[4].data(), 128, "Scale (restart): %d", state.view.scale);
+    std::snprintf(rows[5].data(), 128, "%s", state.view.preview ? "Keep changes" : "Apply / preview");
+    std::snprintf(rows[6].data(), 128, "Back / cancel");
+    for (unsigned i = 0; i < rows.size(); ++i) {
+        std::array<char, 128> line{};
+        std::snprintf(line.data(), line.size(), "%c %.124s", selected == i ? '>' : ' ', rows[i].data());
+        string(h, i + 1, line.data());
+    }
+    string(h, 8, read<std::uint64_t>(h + 24) ? "Waiting for host..." : state.view.note.data());
+}
+
+namespace {
+bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
+    const auto ascii = [](std::string_view s) { return std::u32string(s.begin(), s.end()); };
+    if (index == 0) { if (source != "PC SETTINGS") return false; out = U"Настройки ПК"; return true; }
+    if (index == 8) {
+        out = source == "Waiting for host..." ? U"Ожидание ответа..." : ascii(source);
+        return true;
+    }
+    if (source.size() < 2 || (source[0] != ' ' && source[0] != '>') || source[1] != ' ') return false;
+    const std::string_view body(source.data() + 2, source.size() - 2);
+    out = ascii(std::string_view(source.data(), 2));
+    const auto value = [&](std::string_view prefix, std::u32string_view ru) {
+        if (!body.starts_with(prefix)) return false;
+        out += ru; out += ascii(body.substr(prefix.size())); return true;
+    };
+    switch (index) {
+    case 1: return value("Resolution: ", U"Разрешение: ");
+    case 2:
+        if (body == "Fullscreen: ON") out += U"Полный экран: вкл.";
+        else if (body == "Fullscreen: OFF") out += U"Полный экран: выкл.";
+        else return false;
+        return true;
+    case 3: return value("Present FPS: ", U"Частота показа: ");
+    case 4:
+        if (body == "Cursor: Auto") { out += U"Курсор: авто"; return true; }
+        return value("Cursor: ", U"Курсор: ");
+    case 5: return value("Scale (restart): ", U"Масштаб (перезапуск): ");
+    case 6:
+        if (body == "Keep changes") out += U"Сохранить изменения";
+        else if (body == "Apply / preview") out += U"Применить / проверить";
+        else return false;
+        return true;
+    case 7:
+        if (body != "Back / cancel") return false;
+        out += U"Назад / отмена"; return true;
+    default: return false;
+    }
+}
+}
+
+bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
+#ifdef _WIN32
+    // One immutable owned atlas. No guest font-bank/cache allocation, optional
+    // RU package, system font substitution or bootstrap modification is needed.
+    struct Atlas {
+        bool ready = false;
+        std::array<at1::native_ui::Glyph, 161> glyphs{};
+        Atlas() {
+            std::wstring exe(32768, L'\0');
+            const auto n = GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size()));
+            if (!n || n >= exe.size()) return;
+            exe.resize(n);
+            at1_text::NativeFontConfig font;
+            font.file = std::filesystem::path(exe).parent_path() / "assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf";
+            font.face = "Rounded Mplus 1c Medium"; font.weight = 500;
+            font.em = 20; font.baseline = 19; font.proportional = true;
+            for (unsigned i = 0; i < glyphs.size(); ++i) {
+                const char32_t c = i < 95 ? 32 + i : i < 159 ? 0x410 + i - 95 : i == 159 ? U'Ё' : U'ё';
+                at1_text::NativeGlyphMetrics metrics;
+                std::string error;
+                if (!at1_text::font_backend::rasterize(c, font, glyphs[i].alpha4, error, &metrics, 1)) {
+                    std::fprintf(stderr, "[at1-native-ui] bundled glyph U+%04X refused: %s; original widgets retained\n", unsigned(c), error.c_str());
+                    return;
+                }
+                glyphs[i].advance = metrics.advance;
+            }
+            ready = true;
+        }
+    };
+    static const Atlas atlas;
+    const int index = scalar >= 32 && scalar < 127 ? int(scalar - 32) :
+        scalar >= 0x410 && scalar <= 0x44f ? int(95 + scalar - 0x410) :
+        scalar == U'Ё' ? 159 : scalar == U'ё' ? 160 : -1;
+    if (!atlas.ready || index < 0) return false;
+    out = atlas.glyphs[index]; return true;
+#else
+    (void)scalar; (void)out; return false;
+#endif
+}
+
+int draw_native_list(Cpu &c, const PageBinding &b) {
+    namespace ui = at1::native_ui;
+    const auto list = c.r[16].w[0], sp = c.r[29].w[0], context = c.r[19].w[0];
+    // At most one diagnostic per guard, only for our authenticated child.
+    // The normal accepted path does not do extra guest reads for diagnostics.
+    const auto refuse = [&](unsigned reason) {
+        static unsigned seen = 0;
+        static const bool trace = std::getenv("PS2_AT1_SOURCE_TRACE") != nullptr;
+        const auto trace_owner = list >= child_offset + b.owner_bytes ? list - child_offset - b.owner_bytes : 0;
+        const auto trace_h = trace_owner ? header(trace_owner, b) : 0;
+        // Our extra original DMA flush is a real call and clobbers a0. On a
+        // refused post-flush draw, restore the argument that 1163e4 originally
+        // received. The durable RA and original saved caller authenticate it.
+        if (trace_h && c.r[31].d[0] == b.native_list_resume &&
+            c.r[29].d[0] == sp && !(sp & 15u) && span(sp, 48) &&
+            read<std::uint64_t>(sp + 32) == b.native_list_caller)
+            c.r[4].d[0] = c.r[19].d[0];
+        if (!trace || (seen & (1u << reason))) return 0;
+        if (trace_h && read<std::uint32_t>(trace_h + 12) == 2 &&
+            read<std::uint32_t>(trace_owner) == list) {
+            seen |= 1u << reason;
+            std::fprintf(stderr, "[at1-native-ui] child refusal=%u available=%d watch=%d budget=%d gp=%llx list=%llx sp=%llx context=%llx xy=%lld,%lld ra=%llx",
+                reason, int(ui::available()), int(g_watch_on), int(c.budget),
+                (unsigned long long)c.r[28].d[0], (unsigned long long)c.r[16].d[0],
+                (unsigned long long)c.r[29].d[0], (unsigned long long)c.r[19].d[0],
+                (long long)c.r[18].sd[0], (long long)c.r[17].sd[0], (unsigned long long)c.r[31].d[0]);
+            if (span(context, 104)) std::fprintf(stderr, " buffers=%08x,%08x count=%u suppress=%d",
+                read<std::uint32_t>(context), read<std::uint32_t>(context + 4),
+                read<std::uint32_t>(context + 48), read<std::int32_t>(context + 100));
+            std::fprintf(stderr, "\n");
+        }
+        return 0;
+    };
+    if (!ui::available() || g_watch_on || c.budget < 0 || !b.native_list_resume || !b.native_list_caller ||
+        c.r[28].d[0] != b.global_pointer || c.r[16].d[0] != c.r[16].w[0]) return refuse(0);
+    // The context itself is ordinary RAM, but the retail 1068c0/1069d0
+    // producer selects packet buffers 70000000/70002000 from gp-32408.
+    // They are EE scratchpad, not MMIO or RAM aliases. Keep the real 10694c
+    // flush (including its SPR DMA source flag); never dereference them as RAM.
+    const auto packet_pointer = [](std::uint32_t address) {
+        return span(address, 0) ||
+            (address >= kScratchpadBase && address - kScratchpadBase < kScratchpadSize);
+    };
+    if (c.r[19].d[0] != context || (context & 15u) || !span(context, 104) ||
+        read<std::int32_t>(context + 100) < 0 || read<std::uint32_t>(context + 48) >= 512 ||
+        !packet_pointer(read<std::uint32_t>(context)) || !packet_pointer(read<std::uint32_t>(context + 4))) return refuse(1);
+    if (list < child_offset + b.owner_bytes || c.r[29].d[0] != sp || (sp & 15u) || !span(sp, 48) ||
+        read<std::uint64_t>(sp + 32) != b.native_list_caller) return refuse(2);
+    const auto owner = list - child_offset - b.owner_bytes, h = header(owner, b);
+    if (!h || read<std::uint32_t>(h + 12) != 2 || read<std::uint32_t>(owner) != list ||
+        read<std::uint64_t>(h + 16) != view().epoch || !span(b.fade, 1)) return refuse(3);
+    const auto fx = c.r[18].sd[0], fy = c.r[17].sd[0];
+    if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 ||
+        fx > (1728 + 1616) * 16 || fy > (1824 + 1780) * 16) return refuse(4);
+    ui::Canvas canvas{int(fx / 16 - 1728), int(fy / 16 - 1824), 432, 268, std::vector<std::uint32_t>(432 * 268)};
+    std::vector<ui::Quad> quads;
+    for (unsigned i = 0; i < 9; ++i) {
+        auto expected = b.text_widget;
+        const std::uint16_t x = 12, y = std::uint16_t(i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28);
+        ps2::store(expected.data() + 4, x); ps2::store(expected.data() + 6, y);
+        ps2::store(expected.data() + 8, std::uint16_t(0));
+        ps2::store(expected.data() + 16, std::uint32_t(line_glyphs + 1));
+        ps2::store(expected.data() + 20, std::uint32_t(glyph_pixels));
+        const auto source = h + strings_offset + i * string_bytes;
+        ps2::store(expected.data() + 24, source);
+        ps2::store(expected.data() + 28, std::uint32_t(0x80808080));
+        if (!std::equal(expected.begin(), expected.end(), PS2_RAM + list + i * 48)) return refuse(5);
+        std::string ascii;
+        unsigned j = 0;
+        for (; j < line_glyphs && read<std::uint8_t>(source + j * 2); ++j) {
+            const auto pair = std::uint16_t(read<std::uint8_t>(source + j * 2) * 256 + read<std::uint8_t>(source + j * 2 + 1));
+            const auto match = std::find(page_glyphs.begin(), page_glyphs.end(), pair);
+            if (match == page_glyphs.end()) return refuse(6);
+            ascii += char(32 + match - page_glyphs.begin());
+        }
+        if (read<std::uint8_t>(source + j * 2)) return refuse(7);
+        std::u32string text;
+        if (!pc_line(i, ascii, text) || !ui::line(text, x, y, ui::rasterizer.load(), quads)) return refuse(8);
+    }
+    if (read<std::uint32_t>(list + 9 * 48) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
+    if (!ui::paint(quads, read<std::uint8_t>(b.fade), canvas)) return refuse(10);
+    // Caller-saved RA is a durable continuation marker. The real list saved its
+    // original caller before this hook; no native pending pointer survives yield.
+    if (c.r[31].d[0] != b.native_list_resume) return 1;
+    const auto submit = ui::submitter.load();
+    return submit && submit(canvas) ? 2 : refuse(11);
+}
+
+void release_page(Cpu &c, const PageBinding &b) {
+    const auto h = c.r[29].w[0];
+    if (h < b.owner_bytes || !header(h - b.owner_bytes, b) ||
+        c.r[31].d[0] != b.wrapper_caller) return;
+    put(h, std::uint32_t(0));
+    c.r[29].sd[0] = static_cast<std::int32_t>(h + extra_bytes);
 }
 }

@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 MODES = ('text', 'fastboot', 'widescreen', 'dialogue_pointer', 'pointer',
-         'recipe_pointer', 'battle_pointer', 'ui_text', 'name_text', 'resource', 'audio')
+         'recipe_pointer', 'battle_pointer', 'ui_text', 'name_text', 'resource', 'audio', 'texture_label')
 
 
 def sha(path):
@@ -37,8 +37,12 @@ def composed():
                                 'sha256': aot['eerecomp_sha256']},
                  'elf_sha256': aot['elf_sha256'], 'bootstrap_entries': aot['bootstrap_entries']}
     else:
-        frozen = PRIVATE/'native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json'
-        elf = PRIVATE/'retail-files/SLPS_256.04'
+        frozen = PRIVATE/'native-windows/native-first-base-0f24fe2/build-receipt.json'
+        if not frozen.is_file():
+            frozen = PRIVATE/'native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json'
+        elf = ROOT/'game-data/boot.elf'
+        if not elf.is_file():
+            elf = PRIVATE/'retail-files/SLPS_256.04'
         if not frozen.is_file() or not elf.is_file():
             pytest.skip('verified portable AOT receipt or private translator/retail ELF unavailable')
         prior = json.loads(frozen.read_text())
@@ -48,31 +52,36 @@ def composed():
     assert sha(translator) == prior['translator']['sha256']
     assert sha(elf) == prior['elf_sha256']
     sys.path.insert(0, str(ROOT/'tools'))
+    build = importlib.import_module('build_windows')
+    seeds = build.bootstrap_entries(elf)
+    assert {name: hex(value) for name, value in seeds.items()} == prior['bootstrap_entries']
     modules = {mode: importlib.import_module('instrument_'+mode+'_units') for mode in MODES}
     stems = ('at1_text', 'at1_ui_text', 'at1_system_menu', 'at1_name_text', 'at1_input_prompts', 'at1_story_controls',
-             'at1_font', 'at1_fastboot', 'at1_widescreen', 'at1_pointer', 'at1_crafting_pointer',
+             'at1_texture_labels', 'at1_font', 'at1_fastboot', 'at1_widescreen', 'at1_pointer', 'at1_crafting_pointer',
              'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_battle_pointer', 'at1_native_')
     bound = [Path(module.__file__) for module in modules.values()] + [
         p for p in (ROOT/'native').glob('*') if p.name.startswith(stems)]
     before = {str(p.relative_to(ROOT)): sha(p) for p in bound if p.is_file()}
     obj = Path(tempfile.mkdtemp(prefix='composition-',dir=os.environ['AGENT_OBJ_DIR']))
     out = Path(os.environ['AGENT_OUT_DIR'])
-    report = {'scope': 'fresh raw translation + eleven production source transforms; no native/game/GPU',
+    report = {'scope': 'fresh raw translation + twelve production source transforms; no native/game/GPU',
               'translator': prior['translator'], 'elf_sha256': sha(elf), 'stages': [],
+              'bootstrap_entries': {name: hex(value) for name, value in seeds.items()},
               'source_before': before}
     stage = obj/'composition-raw'
     stage.mkdir()
     entries = stage/'bootstrap-entries.txt'
-    entries.write_text(''.join(f'{int(value, 16):x}\n' for value in prior['bootstrap_entries'].values()))
+    entries.write_text(''.join(f'{value:x}\n' for value in seeds.values()))
     command = [str(translator), str(elf), '--entries', str(entries), '--out', str(stage)]
     p = subprocess.run(command, capture_output=True, text=True, timeout=120)
     assert p.returncode == 0, p.stdout+p.stderr
-    report['translation'] = {'status': 'PASS', 'command': command}
+    report['translation'] = {'status': 'PASS', 'command': command,
+                             'stdout': p.stdout, 'stderr': p.stderr}
     receipts, stages = {}, {'raw': stage}
     try:
         for mode, module in modules.items():
             destination = obj/('composition-'+mode)
-            if mode in ('text', 'widescreen', 'ui_text', 'name_text', 'audio'):
+            if mode in ('text', 'widescreen', 'ui_text', 'name_text', 'audio', 'texture_label'):
                 receipt = module.instrument(stage, destination, elf, module.snapshot(stage, elf))
             else:
                 options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
@@ -93,9 +102,9 @@ def composed():
         (out/'instrumentation-composition.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
-def test_current_eleven_stage_pipeline_preserves_real_callbacks(composed):
+def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     modules, receipts, stages, report = composed
-    final = {p.name: p.read_text() for p in stages['audio'].glob('unit_*.cpp')}
+    final = {p.name: p.read_text() for p in stages['texture_label'].glob('unit_*.cpp')}
     text = modules['text']
     assert len(receipts['text']['hooks']) == 9
     assert len(set(receipts['text']['hooks'].values())) == 5
@@ -128,11 +137,18 @@ def test_current_eleven_stage_pipeline_preserves_real_callbacks(composed):
     assert set(receipts['ui_text']['module_sources']) == {
         'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp',
         'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
-        'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp'}
+        'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp'}
+    assert final['unit_0005.cpp'].count('L_001163E4:\n' + ui.native_list_insertion()) == 1
     system = receipts['ui_text']['system_widgets']
     assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
     assert final[system['unit']].count(
-        'L_002CD860:\n    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n') == 1
+        'L_002CD860:\n'
+        '    if (ps2::at1_system_menu::prepare_page(c, at1_system_menu_binding, at1_system_page_binding)) return;\n'
+        '    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n') == 1
+    for call in ui.page_insertions(ui.load_profile()).values():
+        assert final[system['unit']].count(call) == 1
+    assert final[system['unit']].count(
+        'ps2::at1_system_menu::release_page(c, at1_system_page_binding); ') == 1
     battle = modules['battle_pointer']
     for name, sites in battle.SITES.items():
         for pc, seam in sites:
@@ -147,6 +163,11 @@ def test_current_eleven_stage_pipeline_preserves_real_callbacks(composed):
     for pc, hook in receipts['audio']['hooks'].items():
         assert final[hook['file']].count(f'L_{pc}:\n    ps2::at1_native_music::observe(c, 0x{pc}u);\n') == 1
     assert len(receipts['audio']['hooks']) == 24
+    labels = modules['texture_label']
+    assert receipts['texture_label']['input']['files'] == {
+        p.name: sha(p) for p in stages['audio'].iterdir()}
+    assert final['unit_0005.cpp'].count('L_00116690:\n' + labels.CENTER_INSERTION) == 1
+    assert final['unit_0006.cpp'].count(labels.ENTRY + labels.INSERTION) == 1
     report['status'] = 'PASS'
 
 
@@ -169,3 +190,115 @@ def test_new_text_dialogue_inverse_keeps_complete_pins(composed):
         with pytest.raises(ValueError, match='drift'):
             recipe.desktop_original(name, bad)
     report['complete_pin_and_inverse_refusals'] = 'PASS'
+
+
+def test_page_full_pins_authenticate_composed_selector_without_dropping_hooks(composed):
+    modules, receipts, stages, report = composed
+    ui, battle = modules['ui_text'], modules['battle_pointer']
+    profile = ui.load_profile()
+    owners = {f"unit_{span['unit']}.cpp" for span in profile.menu_evidence['source_spans']
+              if span['name'] in ui.PAGE_BODY_NAMES}
+    name = 'unit_0007.cpp'
+    raw = (stages['raw']/name).read_text()
+    # Both optional paths are production inputs: text/UI alone, desktop before
+    # battle, and desktop+battle. The raw+battle path uses the same exact owner.
+    variants = {stage: (stages[stage]/name).read_text()
+                for stage in ('raw', 'text', 'pointer', 'recipe_pointer', 'battle_pointer')}
+    variants['raw_battle'] = battle.transform_unit(name, raw)
+    sources = {owner: (stages['raw']/owner).read_text() for owner in owners}
+    for stage, selector in variants.items():
+        ui.validate_page_aot(profile, {**sources, name: selector})
+        assert ui.page_selector_original(selector) == raw
+    for stage in ('pointer', 'battle_pointer', 'raw_battle'):
+        selector = variants[stage]
+        for bad in (selector+'// foreign edit outside all page spans\n',
+                    selector.replace('5584u', '5580u', 1),
+                    selector.replace('    c.budget -= 4;\n', '    foreign(c);\n    c.budget -= 4;\n', 1),
+                    selector.replace('#include ', '// removed include ', 1)):
+            with pytest.raises(ValueError, match='complete AOT body drift'):
+                ui.validate_page_aot(profile, {**sources, name: bad})
+    # UI only changes its three owning units. Authentication is a read-only view,
+    # not a rewrite that could silently erase pointer/battle callbacks.
+    before, after = receipts['ui_text']['input']['files'], receipts['ui_text']['files']
+    assert {owner for owner in before if before[owner] != after[owner]} == {
+        'unit_0005.cpp', 'unit_000C.cpp', 'unit_0073.cpp'}
+    assert (stages['ui_text']/name).read_text() == variants['battle_pointer']
+    report['page_full_pin_composition_and_foreign_edit_refusals'] = 'PASS'
+
+
+def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(composed):
+    modules, receipts, stages, report = composed
+    ui = modules['ui_text']
+    profile = ui.load_profile()
+    owners = {f"unit_{span['unit']}.cpp" for span in profile.menu_evidence['source_spans']
+              if span['name'] in ui.PAGE_BODY_NAMES}
+    sources = {owner: (stages['raw']/owner).read_text() for owner in owners}
+    name = 'unit_000C.cpp'
+    predecessor = (stages['fastboot']/name).read_text()
+    for stage in ('raw', 'text', 'fastboot', 'widescreen', 'recipe_pointer', 'battle_pointer'):
+        source = (stages[stage]/name).read_text()
+        ui.validate_page_aot(profile, {**sources, name: source})
+        if stage in ('widescreen', 'recipe_pointer', 'battle_pointer'):
+            assert ui.page_glyph_original(source) == predecessor
+    wide_source = (stages['battle_pointer']/name).read_text()
+    seam = 'text_xyz(c.r[14].d[0])'
+    assert seam in wide_source
+    text_pc = next(pc for pc, owner in receipts['text']['hooks'].items() if owner == name)
+    observer = f'ps2::at1_text::observe(c, 0x{text_pc}u)'
+    assert wide_source.count(observer) == 1
+    for bad in (
+            wide_source.replace(seam, 'text_xyz(c.r[15].d[0])', 1),
+            wide_source.replace(observer, observer.replace('observe', 'foreign'), 1),
+            wide_source + '// foreign predecessor edit outside glyph body\n',
+            wide_source.replace(modules['widescreen'].INCLUDE, '', 1)):
+        with pytest.raises(ValueError, match='System glyph'):
+            ui.page_glyph_original(bad)
+        with pytest.raises(ValueError, match='complete AOT body drift: glyph_packet'):
+            ui.validate_page_aot(profile, {**sources, name: bad})
+    # Authentication must leave both source XYZ rewrites in the emitted UI unit.
+    ui_source = (stages['ui_text']/name).read_text()
+    assert ui_source.count(seam) == wide_source.count(seam)
+    assert (stages['battle_pointer']/name).read_text() == wide_source
+    report['page_glyph_wide_predecessor_and_foreign_edit_refusals'] = 'PASS'
+
+
+def test_name_stage_authenticates_ui_list_and_complete_predecessor(composed, tmp_path):
+    modules, receipts, stages, report = composed
+    ui, names = modules['ui_text'], modules['name_text']
+    elf = Path(os.environ.get('AT1_ELF', ROOT/'game-data/boot.elf'))
+    source = tmp_path/'ui-name-input'
+    source.mkdir()
+    for name in ('units.hpp', 'unit_0005.cpp', 'unit_000C.cpp'):
+        (source/name).write_bytes((stages['ui_text']/name).read_bytes())
+    unit = source/'unit_0005.cpp'
+    original = unit.read_text()
+    binding = names.snapshot(source, elf)
+    destination = tmp_path/'name-output'
+    names.instrument(source, destination, elf, binding)
+    assert (destination/unit.name).read_bytes() == (stages['name_text']/unit.name).read_bytes()
+    assert unit.read_text() == original
+    resume = receipts['ui_text']['system_page']['binding']['native_list_resume']
+    field = f'.native_list_resume = {resume}u'
+    branch = 'if (native == 2) goto L_00116404;'
+    assert original.count(field) == original.count(branch) == 1
+    for index, bad in enumerate((
+            original.replace(field, f'.native_list_resume = {resume + 4}u', 1),
+            original.replace(branch, 'if (native == 2) goto L_00116408;', 1),
+            original + '// foreign complete predecessor edit\n',
+            original.removeprefix('#include "at1_system_menu.hpp"\n'))):
+        unit.write_text(bad)
+        try:
+            with pytest.raises(ValueError, match='unreviewed complete name consumer unit'):
+                names.snapshot(source, elf)
+            # Even a freshly forged inventory cannot bless a foreign UI body.
+            fresh = {**binding, 'files': names.inventory(source)}
+            refused = tmp_path/f'refused-name-{index}'
+            with pytest.raises(ValueError, match='unreviewed complete name consumer unit'):
+                names.instrument(source, refused, elf, fresh)
+            assert not refused.exists()
+        finally:
+            unit.write_text(original)
+    with pytest.raises(ValueError, match='name input already instrumented'):
+        names.snapshot(destination, elf)
+    assert names.snapshot(source, elf) == binding
+    report['name_ui_list_predecessor_and_tamper_refusals'] = 'PASS'

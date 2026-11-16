@@ -118,7 +118,7 @@ def main() -> int:
                'compile_flags': FLAGS, 'libraries': LIBRARIES, 'accepted_boot2': 'SLPS_256.04', 'accepted_elf_sha256': EXPECTED_ELF,
                'scope': 'launcher only; no runtime build/game launch/Proton test',
                'frontend': {'technology': 'native Win32 Unicode controls + GDI, no WebView',
-                            'entry': 'ordinary launch => in-window PC root/settings; --frontend explicitly retains legacy tools; diagnostics direct',
+                            'entry': 'ordinary launch => original game; System => PC settings; F1 debug menu; --frontend legacy tools; diagnostics direct',
                             'persistence': 'selected user-data/player-settings.ini; optional portable anchor/player-location.ini; atomic UTF-8 overlay; base INI unchanged',
                             'fps_limit': '0..2147483647 => PS2_PRESENT_FPS, default60; maximum output FPS, not new animation frames',
                             'cursor_scale': 'auto|100|150|200 => PS2_CURSOR_SCALE',
@@ -146,6 +146,11 @@ def main() -> int:
                                'font_profiles': ['mplus-rounded-medium', 'pt-serif-caption'],
                                'default_font_profile': 'mplus-rounded-medium', 'default_proportional': '1',
                                'source_members': ['SLPS_256.04', 'RPK.BIN']},
+               'native_labels': {'bundled_optional': 'localization/ru-opening/menu.at1labels',
+                                 'setting': 'native_labels_package', 'environment': 'PS2_AT1_NATIVE_LABELS',
+                                 'requires': 'renderer=native and language=ru-opening',
+                                 'absence': 'original sprite fallback; no implicit dialogue font adoption',
+                                 'validation': 'existing non-reparse file outside user-data; format/source/font validation in runtime'},
                'reparse_guard': 'checks all components below canonical drive/UNC share root; permits root mappings only',
                'runtime_dependency': 'Windows x64 OS DLLs only; no compiler/WSL/SDK needed by launcher'}
     receipt_path = out / 'launcher-build.json'

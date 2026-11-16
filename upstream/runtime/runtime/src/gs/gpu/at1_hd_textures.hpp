@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "at1_resource_identity.hpp"
 
 namespace at1::hd {
 struct Location { std::uint32_t word, shift, mask; };
@@ -27,6 +28,7 @@ const char *override_layer_name(OverrideLayer);
 struct OverrideSource {
     std::filesystem::path path;
     OverrideLayer layer = OverrideLayer::none;
+    std::string key{}; // normalized identity of this selected file
 };
 class OverrideResolver {
 public:
@@ -37,18 +39,28 @@ public:
     // Indexes names only; DDS data remains demand-loaded by Consumer.
     void configure(const std::string &user_hd, const std::string &localization = {},
                    const std::string &native_fixes = {});
-    const OverrideSource *resolve(const std::string &key) const;
+    const OverrideSource *resolve(const std::string &key, const std::string &source_key = {}) const;
+    bool source_keys() const { return source_keys_; }
     std::size_t indexed() const { return paths_.size(); }
     const Counts &counts() const { return counts_; }
 private:
     std::unordered_map<std::string,OverrideSource> paths_;
     Counts counts_;
+    bool source_keys_ = false;
 };
 struct Image {
     std::string key;
     std::uint32_t width = 0, height = 0, format = 0; // 1=BC1, 2=BC2, 3=BC3, unorm (not sRGB)
     std::vector<std::uint32_t> blocks; // exact compressed base level, little endian
     OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
+};
+// This proves exact uploaded image/latched-CLUT content equivalence inside the
+// selected package, NOT EE pointer lineage or uniqueness across the whole disc.
+struct SourceMatch {
+    enum class Status { unresolved, unique_package_content, ambiguous };
+    Status status = Status::unresolved;
+    const at1::resources::SourceAsset *asset = nullptr;
+    std::uint32_t picture = 0;
 };
 struct Stats {
     // dds_read_bytes counts bytes returned to header/base-level consumers,
@@ -74,6 +86,12 @@ public:
     void configure(const std::string &absolute_utf8_root, const std::string &locale_utf8_root = {},
                    const std::string &native_fixes_utf8_root = {});
     bool enabled() const { return enabled_; }
+    bool source_keys() const { return overrides_.source_keys(); }
+    bool tracking() const { return !memory_.empty(); }
+    // Render owner binds an immutable boot snapshot. Failure leaves GS intact.
+    void bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>);
+    // Pointer valid until bind_sources; never cached in a replacement Image.
+    SourceMatch source_match(const Request &);
     std::uint64_t generation() const { return generation_; }
     void reset(); // unknown VRAM/CLUT after state load; uploads re-establish validity
     void upload(const std::uint32_t *rec, std::span<const std::uint8_t> bytes);
@@ -82,6 +100,8 @@ public:
     void invalidate(std::uint64_t lo_byte, std::uint64_t hi_byte, std::uint32_t mask = ~0u);
     void local_copy(const std::uint32_t *from, const std::uint32_t *to);
     // Copies preserve only uploaded, fully known source pixels; unknown bits remain invalid.
+    // computed_key is the legacy GS key, possibly empty even on a source-named
+    // success. The selected file's stable key is returned in Image::key.
     std::shared_ptr<const Image> lookup(const Request &, std::string *computed_key = nullptr);
     void count_draw(std::uint64_t n) { stats_.draw += n; }
     void refuse() { ++stats_.reject; }
@@ -102,6 +122,7 @@ private:
     };
     struct Memo { std::string key; std::uint64_t revision = 0; };
     struct RequestHash { std::size_t operator()(const Request &) const noexcept; };
+    struct MatchMemo { std::uint64_t revision = 0; SourceMatch match; };
     struct SourceKey {
         std::uint64_t layout;
         std::uint32_t x, y, width, height;
@@ -130,6 +151,8 @@ private:
     OverrideResolver overrides_;
     std::unordered_map<std::string,Cached> cache_;
     std::unordered_map<Request,Memo,RequestHash> memo_;
+    std::shared_ptr<const at1::resources::SourceCatalog> source_catalog_;
+    std::unordered_map<Request,MatchMemo,RequestHash> matches_;
     // At most 2048 source descriptors, each with at most 512 physical pages.
     // Palette/TEXA/TCC/slot/file availability do not own source byte lifetime.
     std::unordered_map<SourceKey,SourceMemo,SourceHash> sources_;

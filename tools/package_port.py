@@ -45,11 +45,16 @@ TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text
 RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
                    'at1_input_prompts.hpp', 'at1_input_prompts.cpp')
-SYSTEM_NATIVE_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp')
+SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp')
+SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
 NAME_NATIVE_FILES = ('at1_name_text.hpp', 'at1_name_text.cpp')
+TEXTURE_LABEL_NATIVE_FILES = ('at1_texture_labels.hpp', 'at1_texture_labels.cpp')
+TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
+# Match the compiler/runtime: v2 adds a dense glyph atlas and trailing CRC.
+NATIVE_LABEL_BOUNDS = {b'AT1LBL1\0': (76, 64 << 10), b'AT1LBL2\0': (80, 16 << 20)}
 BATTLE_NATIVE_FILES = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 GAME_DATA_NATIVE_FILES = ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')
-SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_resource_manifest.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp')
+SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp')
 SLICE_TOOLS = ('tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
@@ -81,9 +86,9 @@ SYSTEM_DLLS = set(('advapi32 bcrypt bcryptprimitives combase comdlg32 d3d11 d3d1
                    'imm32 kernel32 msvcrt ntdll ole32 oleaut32 opengl32 rpcrt4 setupapi shell32 user32 userenv '
                    'version winmm ws2_32').split())
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
-                   '.json', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba'}
+                   '.json', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
 FORBIDDEN_SUFFIXES = {'.iso', '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
-                      '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1ui', '.at1pak', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
+                      '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1ui', '.at1labels', '.at1pak', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
 SHA = re.compile(r'[0-9a-f]{64}\Z')
 
 
@@ -408,6 +413,8 @@ def validate_ru_options(args) -> bool:
         fail('--ru-opening-package/--ru-ui-package are PLAYER-only, never SOURCE inputs')
     if any(present) and not all(present):
         fail('--ru-opening-package and --ru-ui-package must be supplied together')
+    if getattr(args, 'native_labels_package', None) is not None and not (args.player and all(present)):
+        fail('--native-labels-package is PLAYER-only and requires both RU packages')
     return all(present)
 
 
@@ -426,13 +433,34 @@ def ru_package(path: Path, magic: bytes, limit: int) -> Path:
     return path
 
 
+def check_native_labels_prefix(magic: bytes, size: int):
+    if magic not in NATIVE_LABEL_BOUNDS:
+        fail('native labels package magic mismatch')
+    minimum, maximum = NATIVE_LABEL_BOUNDS[magic]
+    if not minimum <= size <= maximum:
+        fail('native labels package size bound')
+
+
+def native_labels_package(path: Path) -> Path:
+    # Opaque compiler output, not a second recipe/font compiler in the exporter.
+    path = path.absolute()
+    if any(p.is_symlink() for p in (path, *path.parents)) or not path.is_file():
+        fail('native labels package must be a regular non-symlink file')
+    with path.open('rb') as stream:
+        check_native_labels_prefix(stream.read(8), path.stat().st_size)
+    return path
+
+
 def runtime_native_path(name: str) -> str:
     if name == 'at1_player_settings.hpp':
         return 'host/' + name
+    if name == 'at1_native_ui_bridge.hpp':
+        return 'runtime/src/gs/gpu/' + name
     return 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
 
 
-def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=False, system_hooks=False) -> dict:
+def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=False, system_hooks=False,
+                            texture_label_hooks=False) -> dict:
     # A settled legacy runtime without these modules remains exportable. Once
     # any RU module is staged (or RU payload requested), require the whole set.
     ru_runtime = ru_requested or any((args.runtime_source / runtime_native_path(n)).exists()
@@ -448,7 +476,13 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
     # The native original-menu consumer is independent of the legacy RU set.
     # Public project sources alone do not require an older runtime to stage it.
     cmake = args.runtime_source / 'CMakeLists.txt'
-    system_runtime = system_hooks or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text()) or any(
+    system_source = args.runtime_source / 'runtime/src/system.cpp'
+    labels_runtime = (texture_label_hooks or (cmake.is_file() and 'runtime/src/at1_texture_labels.cpp' in cmake.read_text())
+                      or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text()) or any(
+        runtime_native_path(n) in verified_source_files(runtime)
+        or (args.runtime_source / runtime_native_path(n)).exists()
+        or (args.runtime_source / runtime_native_path(n)).is_symlink() for n in TEXTURE_LABEL_NATIVE_FILES))
+    system_runtime = system_hooks or labels_runtime or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text()) or any(
         runtime_native_path(n) in verified_source_files(runtime)
         or (args.runtime_source / runtime_native_path(n)).exists()
         or (args.runtime_source / runtime_native_path(n)).is_symlink()
@@ -465,6 +499,7 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
                  or (args.runtime_source/runtime_native_path(n)).exists()
                  or (args.runtime_source/runtime_native_path(n)).is_symlink() for n in SLICE_NATIVE_FILES)
     names = (*TEXT_NATIVE_FILES, *(RU_NATIVE_FILES if ru_runtime else ()),
+             *(TEXTURE_LABEL_NATIVE_FILES if labels_runtime else ()),
              *(SYSTEM_NATIVE_FILES if system_runtime else ()),
              *(NAME_NATIVE_FILES if name_runtime else ()), *(BATTLE_NATIVE_FILES if battle_runtime else ()),
              *(GAME_DATA_NATIVE_FILES if game_data_runtime else ()), *(SLICE_NATIVE_FILES if slices else ()))
@@ -477,11 +512,15 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
         canonical = digest(contained(args.project, public))
         if canonical != digest(contained(args.runtime_source, staged)):
             fail('canonical native/runtime source mismatch: ' + name)
-        if (ru_runtime or name in (*SYSTEM_NATIVE_FILES, *NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES, *GAME_DATA_NATIVE_FILES, *SLICE_NATIVE_FILES)) and verified_source_files(runtime).get(staged) != canonical:
+        if (ru_runtime or name in (*SYSTEM_NATIVE_FILES, *TEXTURE_LABEL_NATIVE_FILES, *NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES, *GAME_DATA_NATIVE_FILES, *SLICE_NATIVE_FILES)) and verified_source_files(runtime).get(staged) != canonical:
             fail('canonical native source missing from runtime binding: ' + staged)
         result[public] = canonical
     if system_runtime and 'runtime/src/at1_system_menu.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
         fail('native System source absent from runtime CMake consumer')
+    if labels_runtime:
+        if 'runtime/src/at1_texture_labels.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
+            fail('native texture-label source absent from runtime CMake consumer')
+        build_helper().texture_label_source_files(args.project)
     if slices:
         build_helper().resource_profile(args.project).validate_manifest(args.project)
         cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
@@ -530,11 +569,11 @@ def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict)
     modules, staged = record.get('module_sources', {}), hooks.get('staged_module_sources', {})
     owned = ('system_widgets' in record
              or any((isinstance(modules, dict) and 'native/' + n in modules)
-                    or (isinstance(staged, dict) and runtime_native_path(n) in staged) for n in SYSTEM_NATIVE_FILES))
+                    or (isinstance(staged, dict) and runtime_native_path(n) in staged) for n in SYSTEM_UI_FILES))
     if not owned:
         return {}
     expected = {}
-    for name in SYSTEM_NATIVE_FILES:
+    for name in SYSTEM_UI_FILES:
         value = canonical.get('native/' + name)
         path = runtime_native_path(name)
         if not isinstance(value, str) or not SHA.fullmatch(value) or bound.get(path) != value:
@@ -544,7 +583,7 @@ def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict)
             or not isinstance(modules, dict) or not isinstance(staged, dict)
             or any(modules.get('native/' + n) != expected[runtime_native_path(n)]
                    or staged.get(runtime_native_path(n)) != expected[runtime_native_path(n)]
-                   for n in SYSTEM_NATIVE_FILES)):
+                   for n in SYSTEM_UI_FILES)):
         fail('System UI producer module inventory mismatch')
     return expected
 
@@ -595,12 +634,12 @@ def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str, g
         payload.file(root, name, prefix + '/' + name)
 
 
-def add_project_sources(payload: Payload, project: Path):
+def add_project_sources(payload: Payload, project: Path, *, exclude=()):
     roots = {'tools', 'tests', 'native', 'src', 'patches', 'config', 'docs', 'localization'}
     for path in sorted(project.rglob('*')):
         name = path.relative_to(project).as_posix()
         parts = path.relative_to(project).parts
-        if '__pycache__' in parts or any(x.startswith('.') for x in parts):
+        if name in exclude or '__pycache__' in parts or any(x.startswith('.') for x in parts):
             continue
         if path.is_symlink():
             if parts[0] in roots:
@@ -641,14 +680,15 @@ def add_notices(payload: Payload, args):
         if not header.startswith(b'/*') or end < 0 or b'BSD 2-Clause License' not in header[:end]:
             fail('missing xxHash BSD notice')
         payload.add('licenses/runtime/xxhash-LICENSE.txt', header[:end + 2] + b'\n')
-    # Every upstream GS license/copyright file, retaining relative identity.
-    names = git(args.gs_source, 'ls-tree', '-r', '--name-only', '-z', 'HEAD').decode().split('\0')
-    required = GS_ROOT + 'pcsx2/COPYING.GPLv3'
-    if required not in names:
-        fail('missing PCSX2 GPL source license')
-    for name in sorted(n for n in names if n and (n.startswith(GS_ROOT) or n == 'LICENSE')):
-        if any(word in Path(name).name.lower() for word in ('license', 'copying', 'copyright', 'notice')):
-            payload.file(args.gs_source, name, 'licenses/gs/' + name)
+    if not getattr(args, 'native_only', False):
+        # Every upstream GS license/copyright file, retaining relative identity.
+        names = git(args.gs_source, 'ls-tree', '-r', '--name-only', '-z', 'HEAD').decode().split('\0')
+        required = GS_ROOT + 'pcsx2/COPYING.GPLv3'
+        if required not in names:
+            fail('missing PCSX2 GPL source license')
+        for name in sorted(n for n in names if n and (n.startswith(GS_ROOT) or n == 'LICENSE')):
+            if any(word in Path(name).name.lower() for word in ('license', 'copying', 'copyright', 'notice')):
+                payload.file(args.gs_source, name, 'licenses/gs/' + name)
     if args.player:
         for name in ('LICENSE.TXT', 'x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt',
                      'x86_64-w64-mingw32/share/mingw32/COPYING.winpthreads.txt'):
@@ -684,10 +724,11 @@ def inventory_dependencies(payload: Payload, gs_source: Path) -> dict:
                     fail('unbundled runtime dependency: ' + name + ' -> ' + dep)
                 resolutions[kind + ':' + dep] = resolution
         result[name] = {**info, 'resolutions': resolutions}
-    result['dynamic_loads'] = {'gs/pcsx2gs.dll': 'explicit launcher path, GS resources bundled',
-                               'wgpu': 'statically linked; no wgpu_native.dll requirement',
+    result['dynamic_loads'] = {'wgpu': 'statically linked; no wgpu_native.dll requirement',
                                'live_compilers': 'EE/VU live compilation disabled by public launcher',
                                'limits': 'PE closure is not a GPU/audio/gameplay/Proton acceptance test'}
+    if 'gs/pcsx2gs.dll' in payload.files:
+        result['dynamic_loads']['gs/pcsx2gs.dll'] = 'explicit launcher path, GS resources bundled'
     return result
 
 
@@ -839,6 +880,14 @@ def add_texture_localization(payload,provenance,args,native,canonical):
 
 
 def prepare(args):
+    native_only = getattr(args, 'native_only', False)
+    if type(native_only) is not bool:
+        fail('native-only must be boolean')
+    if native_only:
+        if getattr(args, 'renderer', None) not in (None, 'native'):
+            fail('native-only conflicts with external renderer')
+        if any(getattr(args, key, None) is not None for key in ('gs_source', 'gs_binding', 'gs_build')):
+            fail('native-only does not accept external GS inputs')
     ru_requested = validate_ru_options(args)
     native_resources = getattr(args, 'native_resources', None)
     if native_resources is not None and not args.player:
@@ -851,12 +900,15 @@ def prepare(args):
         fail('--game-data is native PLAYER-only and conflicts with --iso')
     payload = Payload()
     runtime = source_identity(args.runtime_source, args.runtime_binding, args.project)
-    gs = source_identity(args.gs_source, args.gs_binding, args.project)
+    gs = {} if native_only else source_identity(args.gs_source, args.gs_binding, args.project)
+    gs_api = gs_receipt = None
+    gr, all_gs = {}, set()
     native_receipt = contained(args.runtime_build, 'build-receipt.json') if args.player else None
     native = load_json(native_receipt) if args.player else {}
     ui_modules = native.get('ui_text_hooks', {}).get('staged_module_sources', {})
     canonical_sources = validate_native_sources(args, runtime, ru_requested, 'name_text_hooks' in native,
-        isinstance(ui_modules, dict) and any(runtime_native_path(n) in ui_modules for n in SYSTEM_NATIVE_FILES))
+        isinstance(ui_modules, dict) and any(runtime_native_path(n) in ui_modules for n in SYSTEM_NATIVE_FILES),
+        'texture_label_hooks' in native)
     for stem in ('at1_widescreen', 'at1_fastboot', 'at1_pointer', 'at1_pointer_runtime',
                  'at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer'):
         paths = [('native/' + stem + ext, 'runtime/' + sub + '/' + stem + ext)
@@ -865,12 +917,15 @@ def prepare(args):
             for public, staged in paths:
                 if digest(contained(args.project, public)) != digest(contained(args.runtime_source, staged)):
                     fail('canonical native/runtime source mismatch: ' + public)
-    runtime_api = contained(args.runtime_source, 'runtime/src/gs/pcsx2gs_api.h')
-    gs_api = contained(args.gs_source, GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h')
-    if digest(runtime_api) != digest(gs_api):
-        fail('runtime/GS API header mismatch')
-    provenance = {'runtime_source': runtime, 'gs_source': gs, 'producer_receipts': {},
+    if not native_only:
+        runtime_api = contained(args.runtime_source, 'runtime/src/gs/pcsx2gs_api.h')
+        gs_api = contained(args.gs_source, GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h')
+        if digest(runtime_api) != digest(gs_api):
+            fail('runtime/GS API header mismatch')
+    provenance = {'runtime_source': runtime, 'producer_receipts': {},
                   'canonical_native_sources': canonical_sources}
+    if not native_only:
+        provenance['gs_source'] = gs
     if not args.player and (args.project/'tools/instrument_ui_text_units.py').exists():
         builder = build_helper()
         provenance['ui_source_profile'] = {
@@ -881,6 +936,8 @@ def prepare(args):
         provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
         selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
         provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*SLICE_TOOLS, *selected)}
+    if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES):
+        provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
     if any((args.project / name).exists() or (args.project / name).is_symlink() for name in FRONTEND_FILES):
         provenance['frontend_sources'] = {name: binding(contained(args.project, name)) for name in FRONTEND_FILES}
     cursor_files = CURSOR_FILES if 'host/at1_cursor.hpp' in verified_source_files(runtime) else ()
@@ -890,29 +947,36 @@ def prepare(args):
             for name in (*cursor_files, 'assets/cursors/at1-crystal.svg'):
                 payload.file(args.project, name)
             contained(args.project, 'tools/build_input_cursor.py')
-    for label, path in [('runtime_binding', args.runtime_binding), ('gs_binding', args.gs_binding)]:
+    source_bindings = [('runtime_binding', args.runtime_binding)]
+    if not native_only:
+        source_bindings.append(('gs_binding', args.gs_binding))
+    for label, path in source_bindings:
         provenance[label] = binding(path)
     validate_fonts(args.project, payload)
     validate_defaults(args.project)
     provenance['canonical_launcher_defaults'] = binding(contained(args.project, 'config/launcher-defaults.ini'))
     for name in READER_FILES:
-        if name == 'config/launcher-defaults.ini' and args.player and (args.iso is not None or args.textures is not None or getattr(args, 'renderer', None) is not None):
-            payload.add(name, player_defaults(args.project, args.iso, args.textures, getattr(args, 'renderer', None)))
+        if name == 'config/launcher-defaults.ini' and args.player and (native_only or args.iso is not None or args.textures is not None or getattr(args, 'renderer', None) is not None):
+            payload.add(name, player_defaults(args.project, args.iso, args.textures, 'native' if native_only else getattr(args, 'renderer', None)))
             provenance['personalized_ini_keys'] = [key for key in ('iso', 'textures') if getattr(args, key) is not None]
-            if args.textures is not None or getattr(args, 'renderer', None) is not None:
+            if native_only or args.textures is not None or getattr(args, 'renderer', None) is not None:
                 provenance['personalized_ini_keys'].append('renderer')
         else:
             payload.file(args.project, name)
     add_notices(payload, args)
     if args.player:
-        gs_receipt = contained(args.gs_build, 'build-receipt.json')
         launcher_receipt = contained(args.launcher_build, 'launcher-build.json')
-        gr, launcher = map(load_json, (gs_receipt, launcher_receipt))
+        launcher = load_json(launcher_receipt)
+        if not native_only:
+            gs_receipt = contained(args.gs_build, 'build-receipt.json')
+            gr = load_json(gs_receipt)
         if native.get('platform') != 'windows-x64' or native.get('runtime_revision') != runtime['revision'] or native.get('runtime_source') != runtime:
             fail('runtime receipt/source mismatch')
-        if (gr.get('source_revision') != gs['revision'] or gr.get('source_binding') != gs
-                or gr.get('crt_linkage') != 'static' or gr.get('api_header_sha256') != digest(gs_api)):
-            fail('GS receipt/source/static CRT/API mismatch')
+        if not native_only:
+            assert gs_api is not None
+            if (gr.get('source_revision') != gs['revision'] or gr.get('source_binding') != gs
+                    or gr.get('crt_linkage') != 'static' or gr.get('api_header_sha256') != digest(gs_api)):
+                fail('GS receipt/source/static CRT/API mismatch')
         elf_hash = native.get('elf_sha256', '')
         if (not isinstance(elf_hash, str) or not SHA.fullmatch(elf_hash)
                 or elf_hash != launcher.get('accepted_elf_sha256') or launcher.get('accepted_boot2') != 'SLPS_256.04'):
@@ -921,14 +985,21 @@ def prepare(args):
         receipt_payload(args.runtime_build, native, runtime_payload, runtime_payload)
         if cursor_files and native.get('cursor_assets') != provenance['cursor_assets']:
             fail('cursor producer/canonical asset binding mismatch')
-        all_gs = {'pcsx2gs.dll', *GS_RESOURCES}
-        resources = {p.relative_to(args.gs_build).as_posix() for p in (args.gs_build / 'resources').rglob('*') if p.is_file()}
-        if resources != {n for n in gr.get('payload', {}) if n.startswith('resources/')}:
-            fail('GS resource inventory drift')
-        all_gs |= resources
-        receipt_payload(args.gs_build, gr, all_gs, all_gs | {'pcsx2gs.pdb', 'pcsx2gs.map'})
+        if not native_only:
+            all_gs = {'pcsx2gs.dll', *GS_RESOURCES}
+            resources = {p.relative_to(args.gs_build).as_posix() for p in (args.gs_build / 'resources').rglob('*') if p.is_file()}
+            if resources != {n for n in gr.get('payload', {}) if n.startswith('resources/')}:
+                fail('GS resource inventory drift')
+            all_gs |= resources
+            receipt_payload(args.gs_build, gr, all_gs, all_gs | {'pcsx2gs.pdb', 'pcsx2gs.map'})
         # The driver digest records how the binary was built. Editing the build
         # helper later does not change the already-bound source or payload.
+        labels = build_helper().validate_texture_label_receipt(
+            Path(native.get('generated', '')), args.runtime_source, native, args.project)
+        if labels:
+            provenance['texture_label_hooks'] = labels
+            filename = build_helper().TEXTURE_LABEL_RECEIPT
+            payload.file(Path(native['generated']), filename, 'diagnostics/build/' + filename)
         if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
             spec = importlib.util.spec_from_file_location('_at1_export_builder', Path(__file__).with_name('build_windows.py'))
             builder = importlib.util.module_from_spec(spec)
@@ -1002,9 +1073,14 @@ def prepare(args):
         for name in (*RUNTIME_FILES, *cursor_files):
             payload.file(args.runtime_build, name)
         payload.file(args.launcher_build, 'ArTonelicoLauncher.exe')
-        for name in sorted(all_gs):
-            payload.file(args.gs_build, name, 'gs/' + name)
-        for label, path in [('runtime', native_receipt), ('gs', gs_receipt), ('launcher', launcher_receipt)]:
+        if not native_only:
+            for name in sorted(all_gs):
+                payload.file(args.gs_build, name, 'gs/' + name)
+        producers = [('runtime', native_receipt), ('launcher', launcher_receipt)]
+        if not native_only:
+            assert gs_receipt is not None
+            producers.append(('gs', gs_receipt))
+        for label, path in producers:
             provenance['producer_receipts'][label] = binding(path)
         provenance['accepted_elf_sha256'] = native['elf_sha256']
         add_texture_localization(payload,provenance,args,native,canonical_sources)
@@ -1030,22 +1106,32 @@ def prepare(args):
             for key, name, magic, limit in RU_PACKAGES:
                 payload.add(name, ru_package(getattr(args, key), magic, limit))
             provenance['ru_player_packages'] = {name: payload.inventory[name] for _, name, *_ in RU_PACKAGES}
+        if getattr(args, 'native_labels_package', None) is not None:
+            if not labels:
+                fail('native labels package requires texture_label_hooks producer')
+            path = native_labels_package(args.native_labels_package)
+            payload.add(TEXTURE_LABEL_PACKAGE, path)
+            provenance['native_labels_package'] = {
+                'format': 'at1-native-label-package-v1', 'file': payload.inventory[TEXTURE_LABEL_PACKAGE],
+                'producer': labels['source_files']['tools/build_native_labels.py']}
         dependencies = inventory_dependencies(payload, args.gs_source)
     else:
         if any('native/' + n in canonical_sources for n in NAME_NATIVE_FILES):
             for name in NAME_SOURCE_TOOLS:
                 contained(args.project, name)
-        add_project_sources(payload, args.project)
+        add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json'} if native_only else ())
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
-        add_source_tree(payload, args.gs_source, gs, 'upstream/gs', gs=True)
+        if not native_only:
+            add_source_tree(payload, args.gs_source, gs, 'upstream/gs', gs=True)
         # The docs provide a direct CMake recipe for these patched trees: no .git,
         # absolute build workspace or network source checkout is needed to compile.
         payload.add('SOURCE-BUILD.md', ('# Standalone source build\n\nSee docs/portable-package.md, section "Сборка из SOURCE".\n'
-                                       'Patched sources: upstream/runtime and upstream/gs.\n'
-                                       'No game C++, ELF, ISO, libps2game.a, .at1ru/.at1ui, source catalog or workbook is included.\n'
+                                       + ('Patched sources: upstream/runtime only; external GS is excluded.\n' if native_only else
+                                          'Patched sources: upstream/runtime and upstream/gs.\n') +
+                                       'No game C++, ELF, ISO, libps2game.a, .at1ru/.at1ui/.at1labels, source catalog or workbook is included.\n'
                                        'Game code can be regenerated from your exact ELF/ISO, or boot.elf in a matching imported PLAYER game-data directory.\n'
                                        'RU authoring requires your own disc and a separately supplied translation kit; see localization/RU_OPENING.md.\n').encode())
-        dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'MSVC + Windows SDK for GS', 'CMake', 'Ninja',
+        dependencies = {'compile_time_only': ['Clang/llvm-mingw', *([] if native_only else ['MSVC + Windows SDK for GS']), 'CMake', 'Ninja',
                                                'Python 3.10+', 'SDL2 2.32.10 devel', 'wgpu-native v29.0.1.1 static'],
                         'original_game': 'own exact retail ELF/ISO required to regenerate game code privately',
                         'reproducibility': 'source/input provenance; not a bit-for-bit reproducible binary claim'}
@@ -1059,16 +1145,103 @@ def prepare(args):
            if ru_requested else 'No Russian runtime packages are included in this archive.\n')
         + 'SOURCE excludes .at1ru/.at1ui packages, original source catalogs and generated game C++; RU authoring needs your own disc and a separate translation kit.\n'
         'Runtime: exoteric33/ps2-native-recomp; IPU attribution in licenses/runtime.\n'
-        'GS: w1284603830/PS2Recomp-Fixer standalone PCSX2 GS, GPLv3; full bundled upstream GS source is in the matching SOURCE archive.\n'
-        'PCSX2 and its vendored dependencies retain their individual license/copyright files in licenses/gs and upstream/gs (SOURCE).\n'
-        'Fonts: SIL OFL 1.1, original license/notices at assets/fonts and gs/resources/fonts.\n'
+        + ('External PCSX2 GS is not included; this is the native-only bundle.\n' if native_only else
+           'GS: w1284603830/PS2Recomp-Fixer standalone PCSX2 GS, GPLv3; full bundled upstream GS source is in the matching SOURCE archive.\n'
+           'PCSX2 and its vendored dependencies retain their individual license/copyright files in licenses/gs and upstream/gs (SOURCE).\n')
+        + 'Bundled dialogue fonts: SIL OFL 1.1, original license/notices at assets/fonts (and gs/resources/fonts when bundled).\n'
+        'A separately supplied native-label glyph atlas retains its own source-font attribution; it does not inherit the dialogue-font license.\n'
         'PLAYER additionally includes SDL2, LLVM/MinGW notices and wgpu licenses/dependency notices under licenses/.\n'
         'Windows system libraries and GPU drivers are OS prerequisites, not compiler/WSL dependencies.\n'
         'Distribute PLAYER together with its matching SOURCE archive; licenses do not grant rights to original game data.\n'
     ).encode())
     return payload, {'format': 'artonelico-port-package-v1', 'kind': 'player' if args.player else 'source',
+                     **({'native_only': True} if native_only else {}),
                      'provenance': provenance, 'dependencies': dependencies, 'files': dict(sorted(payload.inventory.items())),
                      'game_launched': False, 'deck_proton_tested': False}
+
+
+def verify_texture_labels(archive, manifest, names, required, previous=None):
+    """Read-only SOURCE/PLAYER contract, including self-consistently rehashed ZIPs."""
+    provenance = manifest['provenance']
+    canonical = provenance.get('canonical_native_sources', {})
+    bound = verified_source_files(provenance['runtime_source'])
+    builder = build_helper()
+    hooks = provenance.get('texture_label_hooks')
+    asset = provenance.get('native_labels_package')
+    member = 'diagnostics/build/' + builder.TEXTURE_LABEL_RECEIPT
+    cmake = 'upstream/runtime/CMakeLists.txt'
+    source_ref = manifest['kind'] == 'source' and (
+        (cmake in names and b'runtime/src/at1_texture_labels.cpp' in archive.read(cmake)) or
+        ('upstream/runtime/runtime/src/system.cpp' in names and
+         b'at1_texture_labels' in archive.read('upstream/runtime/runtime/src/system.cpp')))
+    active = source_ref or hooks is not None or asset is not None or member in names or TEXTURE_LABEL_PACKAGE in names or any(
+        'native/' + n in canonical or runtime_native_path(n) in bound or 'native/' + n in names
+        or 'upstream/runtime/' + runtime_native_path(n) in names for n in TEXTURE_LABEL_NATIVE_FILES)
+    if not active and 'texture_label_source_files' not in provenance:
+        return
+    sources = provenance.get('texture_label_source_files')
+    if not isinstance(sources, dict) or set(sources) != set(builder.TEXTURE_LABEL_TOOLS):
+        fail('texture-label source producer inventory missing')
+    for name, value in sources.items():
+        if (not isinstance(value, dict) or set(value) != {'size', 'sha256'} or type(value['size']) is not int
+                or value['size'] <= 0 or not isinstance(value['sha256'], str) or not SHA.fullmatch(value['sha256'])):
+            fail('texture-label source binding malformed: ' + name)
+    mappings = {**builder.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+    expected = {name: canonical.get(name) for name in mappings}
+    staged = {mirror: expected[name] for name, mirror in mappings.items()}
+    if any(not isinstance(v, str) or not SHA.fullmatch(v) for v in expected.values()) or any(
+            bound.get(mirror) != expected[name] for name, mirror in mappings.items()):
+        fail('texture-label canonical/runtime source inventory mismatch')
+    if manifest['kind'] == 'source':
+        required.update((*sources, *mappings, *('upstream/runtime/' + n for n in mappings.values())))
+        if cmake in names and b'runtime/src/at1_texture_labels.cpp' not in archive.read(cmake):
+            fail('texture-label SOURCE CMake consumer missing')
+        for name, value in sources.items():
+            if name in names and manifest['files'][name] != value:
+                fail('texture-label SOURCE tool/profile binding mismatch: ' + name)
+        for name, mirror in mappings.items():
+            for n in (name, 'upstream/runtime/' + mirror):
+                if n in names and manifest['files'][n]['sha256'] != expected[name]:
+                    fail('texture-label SOURCE canonical binding mismatch: ' + n)
+        if hooks is not None or asset is not None or member in names or TEXTURE_LABEL_PACKAGE in names:
+            fail('texture-label runtime payload/producer is PLAYER-only')
+        return
+    if hooks is not None or member in names:
+        if not {'name_text_hooks', 'ui_source_profile'} <= provenance.keys():
+            fail('texture-label archive requires name/UI producer provenance')
+        if (not isinstance(hooks, dict) or set(hooks) != {'script', 'receipt', 'source_files', 'staged_module_sources'}
+                or hooks.get('source_files') != sources
+                or hooks.get('script') != sources['tools/instrument_texture_label_units.py']
+                or hooks.get('staged_module_sources') != staged
+                or manifest['files'].get(member) != hooks.get('receipt')):
+            fail('texture-label archive producer inventory/binding mismatch')
+        required.add(member)
+        if member in names:
+            record = json.loads(archive.read(member))
+            profile_sha = sources[builder.TEXTURE_LABEL_PROFILE]['sha256']
+            inputs = record.get('input', {}).get('files')
+            outputs = record.get('files')
+            if (record.get('format') != 'at1-texture-label-unit-output-v1'
+                    or record.get('instrumenter_sha256') != hooks['script']['sha256']
+                    or record.get('module_sources') != expected or record.get('profile_sha256') != profile_sha
+                    or record.get('input', {}).get('profile_sha256') != profile_sha
+                    or record.get('input', {}).get('elf_sha256') != provenance.get('accepted_elf_sha256')
+                    or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp'}
+                    or not isinstance(inputs, dict) or not inputs or not isinstance(outputs, dict)
+                    or set(inputs) != set(outputs) or (previous is not None and inputs != previous)):
+                fail('texture-label archive transform/profile/chain mismatch')
+    if asset is not None or TEXTURE_LABEL_PACKAGE in names:
+        ru_names = {name for _, name, *_ in RU_PACKAGES}
+        if (not isinstance(asset, dict) or set(asset) != {'format', 'file', 'producer'}
+                or asset.get('format') != 'at1-native-label-package-v1' or hooks is None
+                or asset.get('file') != manifest['files'].get(TEXTURE_LABEL_PACKAGE)
+                or asset.get('producer') != sources['tools/build_native_labels.py'] or not ru_names <= names
+                or provenance.get('ru_player_packages') != {n: manifest['files'][n] for n in ru_names}):
+            fail('native labels package archive source/payload inventory mismatch')
+        required.add(TEXTURE_LABEL_PACKAGE)
+        if TEXTURE_LABEL_PACKAGE in names:
+            with archive.open(TEXTURE_LABEL_PACKAGE) as stream:
+                check_native_labels_prefix(stream.read(8), archive.getinfo(TEXTURE_LABEL_PACKAGE).file_size)
 
 
 def verify_archive(path: Path) -> dict:
@@ -1083,12 +1256,30 @@ def verify_archive(path: Path) -> dict:
         manifest = json.loads(archive.read('package-manifest.json'))
         if manifest.get('format') != 'artonelico-port-package-v1' or manifest.get('kind') not in {'player', 'source'}:
             fail('invalid package manifest')
+        native_only = manifest.get('native_only', False)
+        if type(native_only) is not bool:
+            fail('invalid native-only manifest flag')
+        if native_only:
+            if any(name.startswith(('gs/', 'upstream/gs/', 'licenses/gs/')) for name in names):
+                fail('native-only archive contains external GS payload')
+            provenance = manifest['provenance']
+            if ('gs_source' in provenance or 'gs_binding' in provenance or
+                    'gs' in provenance.get('producer_receipts', {})):
+                fail('native-only archive contains external GS provenance')
+            if manifest['kind'] == 'player':
+                try:
+                    cfg = configparser.ConfigParser(interpolation=None, strict=True)
+                    cfg.read_string(archive.read('config/launcher-defaults.ini').decode('utf-8-sig'))
+                    if cfg.get('launcher', 'renderer', fallback='') != 'native':
+                        fail('native-only PLAYER must explicitly select native renderer')
+                except (configparser.Error, UnicodeError, KeyError) as error:
+                    raise ValueError('invalid native-only PLAYER defaults') from error
         if set(manifest['files']) | {'package-manifest.json'} != names:
             fail('archive membership mismatch')
         # Complete vendored identities bind ordinary sources too, not only
         # the native modules with feature-specific gates below. Rewriting a
         # ZIP's member hashes must not detach it from the reviewed inventory.
-        for scope in ('runtime', 'gs'):
+        for scope in (('runtime',) if native_only else ('runtime', 'gs')):
             identity = manifest['provenance'][scope + '_source']
             sources = verified_source_files(identity)
             if manifest['kind'] != 'source' or identity.get('binding_format') != 'at1-source-tree-v1':
@@ -1208,9 +1399,10 @@ def verify_archive(path: Path) -> dict:
             if manifest['kind'] == 'source':
                 required.update(('assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'))
         if manifest['kind'] == 'player':
-            required |= {*RUNTIME_FILES, 'ArTonelicoLauncher.exe', 'gs/pcsx2gs.dll',
-                         *('gs/' + n for n in GS_RESOURCES), 'licenses/wgpu/LICENSE.MIT',
+            required |= {*RUNTIME_FILES, 'ArTonelicoLauncher.exe', 'licenses/wgpu/LICENSE.MIT',
                          'licenses/wgpu/LICENSE.APACHE', 'licenses/wgpu/NOTICE'}
+            if not native_only:
+                required |= {'gs/pcsx2gs.dll', *('gs/' + n for n in GS_RESOURCES)}
             ru_names = {name for _, name, *_ in RU_PACKAGES}
             ru_record = manifest['provenance'].get('ru_player_packages')
             if ru_record is not None and (not isinstance(ru_record, dict) or set(ru_record) != ru_names):
@@ -1240,8 +1432,9 @@ def verify_archive(path: Path) -> dict:
                                 or expected != bound.get(runtime_native_path(name))):
                             fail('archive ' + label + ' canonical/runtime source binding mismatch: ' + name)
         else:
-            required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt',
-                         'upstream/gs/' + GS_ROOT + 'pcsx2-gs/CMakeLists.txt'}
+            required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt'}
+            if not native_only:
+                required.add('upstream/gs/' + GS_ROOT + 'pcsx2-gs/CMakeLists.txt')
             if any(non_source_member(n) or (n.startswith('localization/') and Path(n).suffix != '.md') for n in names):
                 fail('non-source archive member')
             bound = verified_source_files(manifest['provenance']['runtime_source'])
@@ -1336,6 +1529,7 @@ def verify_archive(path: Path) -> dict:
                     if provenance.get('system_menu_hooks') != expected_system:
                         fail('System UI archive producer inventory mismatch')
         bound = verified_source_files(provenance['runtime_source'])
+        previous = None
         slices = ('native_slices' in provenance or 'native_slice_tools' in provenance or resource is not None or any(
             'native/'+n in canonical or 'native/'+n in names or runtime_native_path(n) in bound
             or 'upstream/runtime/'+runtime_native_path(n) in names for n in SLICE_NATIVE_FILES))
@@ -1432,6 +1626,7 @@ def verify_archive(path: Path) -> dict:
                             or (previous is not None and transform.get('input',{}).get('files')!=previous)):
                         fail('native slice archive transform receipt mismatch: '+mode)
                     previous = {**transform['files'],filename:manifest['files'][member]['sha256']}
+        verify_texture_labels(archive, manifest, names, required, previous)
         hd = 'native_hd' in provenance or HD_SAMPLING_SOURCE in canonical or any(
             public in canonical or public in names or staged in bound
             or 'upstream/runtime/' + staged in names for public, staged in HD_NATIVE_SOURCES.items()
@@ -1579,6 +1774,7 @@ def parser():
     mode.add_argument('--player', action='store_true', help='standalone Windows player ZIP')
     mode.add_argument('--source-only', action='store_true', help='public source ZIP, no game code/data')
     mode.add_argument('--verify', type=Path, metavar='ZIP', help='verify an existing ZIP without extracting or launching it')
+    p.add_argument('--native-only', action='store_true', help='omit external PCSX2 GS inputs/payload from PLAYER or SOURCE; native renderer remains required')
     p.add_argument('--project', type=Path, default=PROJECT)
     p.add_argument('--runtime-source', type=Path)
     p.add_argument('--gs-source', type=Path)
@@ -1598,6 +1794,8 @@ def parser():
     p.add_argument('--renderer', choices=['native', 'pcsx2'], help='PLAYER only: explicit archived renderer; use native with --textures for own WGPU HD')
     p.add_argument('--ru-opening-package', type=Path, help='PLAYER only: explicit AT1RU03 package; requires --ru-ui-package')
     p.add_argument('--ru-ui-package', type=Path, help='PLAYER only: explicit AT1UI01 package; requires --ru-opening-package')
+    p.add_argument('--native-labels-package', type=Path,
+                   help='optional compiled .at1labels, PLAYER with both RU packages and texture_label_hooks producer; no font file required')
     p.add_argument('--destination', type=Path, help='new ZIP outside all input directories; parent must exist')
     p.add_argument('--check', action='store_true', help='preflight all bindings/dependencies; no files written')
     return p
@@ -1611,17 +1809,24 @@ def main(argv=None) -> int:
             fail('--iso/--textures/--renderer/--game-data are PLAYER-only, never SOURCE customization')
         validate_ru_options(args)
         if args.verify:
+            if args.native_only:
+                fail('--native-only selects an export, not a verifier override')
             result = verify_archive(args.verify)
         else:
-            required = ['runtime_source', 'gs_source', 'destination']
+            required = ['runtime_source', 'destination']
+            if not args.native_only:
+                required.append('gs_source')
             if args.player:
-                required += ['runtime_build', 'gs_build', 'launcher_build', 'mingw_root', 'sdl_root', 'wgpu_notices']
+                required += ['runtime_build', 'launcher_build', 'mingw_root', 'sdl_root', 'wgpu_notices']
+                if not args.native_only:
+                    required.append('gs_build')
             for key in required:
                 if getattr(args, key) is None:
                     fail('required --' + key.replace('_', '-'))
             args.project = args.project.resolve(strict=True)
             args.runtime_binding = args.runtime_binding or args.project / 'config/runtime-text-binding.json'
-            args.gs_binding = args.gs_binding or args.project / 'config/gs-portable-source-binding.json'
+            if not args.native_only:
+                args.gs_binding = args.gs_binding or args.project / 'config/gs-portable-source-binding.json'
             for key in required:
                 if key != 'destination':
                     path = getattr(args, key)

@@ -163,11 +163,239 @@ def system_widget_prefix(binding):
     return '\n'.join(lines + ['};', '}', ''])
 
 
+
+PAGE_BODY_NAMES = frozenset((
+    'system_initializer', 'system_update', 'system_draw', 'system_wrapper',
+    'selector_initializer', 'selector_reset', 'selector_dimensions', 'selector_cells',
+    'selector_update', 'selector_runtime', 'widget_runtime', 'widget_attach', 'text_widget_constructor', 'text_widget_case',
+    'widget_list_draw', 'packet_flush', 'widget_pixel_wrapper', 'glyph_packet',
+))
+
+
+def system_page_binding(profile, image):
+    evidence = profile.menu_evidence
+    proof = evidence['system_menu']['pc_page']
+    spans = {s['name']: s for s in evidence['source_spans']}
+    if set(proof['bodies']) != PAGE_BODY_NAMES or not PAGE_BODY_NAMES <= spans.keys():
+        raise ValueError('System PC page complete consumer binding missing')
+    for name, pin in proof['bodies'].items():
+        s = spans[name]
+        raw = image.read(int(s['begin'], 16), int(s['end'], 16) - int(s['begin'], 16))
+        if sha(raw) != pin['source_sha256']:
+            raise ValueError('System PC page complete source body drift: ' + name)
+    info = inspect_system_menu(image, evidence)
+    widgets = system_widget_binding(profile, image)
+
+    def operand(name, index, opcode, rs, rt, signed=False):
+        word = image.u32(int(spans[name]['begin'], 16) + index * 4)
+        if (word >> 26, word >> 21 & 31, word >> 16 & 31) != (opcode, rs, rt):
+            raise ValueError('System PC page operand form drift: ' + name)
+        value = word & 0xffff
+        return value - 0x10000 if signed and value & 0x8000 else value
+
+    # Source instruction positions, not a second independent address table.
+    row_offset = operand('selector_dimensions', 5, 41, 15, 6)
+    flags_offset = operand('selector_reset', 0, 37, 4, 15)
+    init_begin = int(spans['system_initializer']['begin'], 16)
+    sites = {s['name']: int(s['address'], 16) for s in evidence['system_menu']['instruction_sites']}
+    row_template = evidence['widget_template']
+    text = image.read(int(row_template['address'], 16) + row_template['index'] * row_template['stride'], 48)
+    if sha(text) != proof['text_widget_sha256'] or struct.unpack_from('<H', text, 12)[0] != 15:
+        raise ValueError('System PC page original text widget drift')
+    if operand('glyph_packet', 36, 9, 0, 15) != 0x156:
+        raise ValueError('System native UI original glyph packet context drift')
+    input_address = (operand('system_update', 21, 15, 0, 15) << 16) + operand(
+        'system_update', 22, 9, 15, 14, True)
+    return {
+        'global_pointer': widgets['global_pointer'], 'owner_bytes': info['owner_stack_bytes'],
+        'stack_floor': (image.memory_end + 15) & ~15,
+        'wrapper_caller': sites['dispatch_call'] + 8,
+        'wrapper_return_offset': operand('system_wrapper', 4, 63, 29, 31),
+        'init_continuation': init_begin + 15 * 4, 'init_caller': sites['init_call'] + 8,
+        'update_continuation': sites['selector_update'] + 8,
+        'update_caller': sites['update_call'] + 8,
+        'prepare_continuation': widgets['continuation'],
+        'selector_offset': info['selector_offset'], 'selected_offset': info['selected_index_offset'],
+        'rows_offset': info['selector_offset'] + row_offset,
+        'flags_offset': info['selector_offset'] + flags_offset,
+        'input': input_address, 'widgets': widgets['widgets'], 'widget_bytes': widgets['widget_bytes'],
+        'native_list_resume': int(spans['widget_list_draw']['begin'], 16) + 13 * 4,
+        'native_list_caller': int(spans['widget_pixel_wrapper']['begin'], 16) + 7 * 4,
+        'fade': (operand('text_widget_constructor', 21, 15, 0, 15) << 16) +
+                operand('text_widget_constructor', 22, 36, 15, 15, True),
+        'text_widget': list(text),
+    }
+
+
+def system_page_prefix(binding):
+    lines = ['namespace {', 'constexpr ps2::at1_system_menu::PageBinding at1_system_page_binding{']
+    for name, value in binding.items():
+        rendered = '{{' + ', '.join(f'{x}u' for x in value) + '}}' if isinstance(value, list) else f'{value}u'
+        lines.append(f'    .{name} = {rendered},')
+    return '\n'.join(lines + ['};', '}', ''])
+
+
+def page_selector_original(source):
+    """Authenticate known upstream selector edits without changing output bytes.
+
+    Desktop pointer owns the confirm read, and battle optionally wraps that
+    same operand. Recover the complete pinned raw unit and replay the exact
+    producer; never strip arbitrary observer calls from a consumer body.
+    """
+    import instrument_battle_pointer_units as battle
+    import instrument_pointer_units as pointer
+    import instrument_recipe_pointer_units as recipe
+
+    name = 'unit_0007.cpp'
+
+    def original(text):
+        if sha(text.encode()) == recipe.UNIT_SHA256[name]:
+            return text
+        return recipe.desktop_original(name, text)
+
+    if not source.startswith(battle.INCLUDE):
+        return original(source)
+    operand = 'ld32((c.r[15].w[0] - 5584u))'
+    desktop = f'{pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, {operand})'
+    for read in (operand, desktop):
+        before = f'    set32(c.r[15], {read});\n'
+        wrapped = f'    set32(c.r[15], {battle.SESSION}::scoped_read(c, {read}));\n'
+        if source.count(wrapped) != 1:
+            continue
+        predecessor = source[len(battle.INCLUDE):].replace(wrapped, before, 1)
+        raw = original(predecessor)
+        if battle.transform_unit(name, predecessor) == source:
+            return raw
+    raise ValueError('pinned complete System page selector composition drift')
+
+
+def page_glyph_original(source):
+    """Recover the exact pinned pre-wide unit, preserving wide output untouched."""
+    import instrument_widescreen_units as wide
+
+    name = 'unit_000C.cpp'
+    if not source.startswith(wide.INCLUDE):
+        raise ValueError('System glyph predecessor is not the wide producer')
+    raw = source[len(wide.INCLUDE):]
+    for pc, unit, lo, hi, base, offset, expression in wide.VALUE_SITES:
+        if unit != '000C':
+            continue
+        start, end = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
+        if raw.count(start) != 1 or raw.count(end) != 1:
+            raise ValueError('System glyph wide boundaries drift')
+        a, b = raw.index(start), raw.index(end)
+        old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
+        new = old.replace('c.r[14].d[0]', wide.SESSION + '.' + expression)
+        if raw[a:b].count(new) != 1:
+            raise ValueError(f'System glyph wide XYZ seam drift {pc:08X}')
+        raw = raw[:a] + raw[a:b].replace(new, old, 1) + raw[b:]
+    for pc, src in wide.FALLBACK_SITES:
+        load = f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
+        store = '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n'
+        old = load + store
+        new = load + store.replace('c.r[15]);', f'{wide.SESSION}.text_fallback_xyz(c, c.r[15]));')
+        if raw.count(new) != 1:
+            raise ValueError(f'System glyph wide fallback seam drift {pc:08X}')
+        raw = raw.replace(new, old, 1)
+    if sha(raw.encode()) != wide.COMPOSITION_UNITS[name]:
+        raise ValueError('System glyph complete predecessor unit drift')
+    return raw
+
+
+def validate_page_aot(profile, sources):
+    # Native flush/resume uses existing direct AOT entries. A body pin alone
+    # does not authenticate the separate generated dispatch table.
+    for unit, pc, entry in (('0001', 0x10694c, 259), ('0005', 0x1163e4, 137)):
+        source = sources.get(f'unit_{unit}.cpp', '')
+        marker = f'case {entry}u: goto L_{pc:08X};'
+        table = re.search(r'const std::uint16_t entries_' + unit + r'\[4096\] = \{(.*?)\n\};', source, re.S)
+        values = [int(value) for value in re.findall(r'\d+', table.group(1))] if table else []
+        base = 0x100000 + int(unit, 16) * 0x4000
+        if source.count(marker) != 1 or len(values) != 4096 or values[(pc - base) // 4] != entry:
+            raise ValueError('System native UI flush/resume AOT dispatch drift')
+    spans = {s['name']: s for s in profile.menu_evidence['source_spans']}
+    originals = {}
+    for name, pin in profile.menu_evidence['system_menu']['pc_page']['bodies'].items():
+        s = spans[name]
+        unit = f"unit_{s['unit']}.cpp"
+        source = originals.get(unit, sources.get(unit, ''))
+        label, end = (f'L_{int(s[key], 16):08X}:\n' for key in ('begin', 'end'))
+        if source.count(label) != 1 or source.count(end) != 1:
+            raise ValueError('System PC page missing/duplicate AOT consumer: ' + name)
+        body = source[source.index(label):source.index(end)]
+        if sha(body.encode()) != pin['aot_sha256'] and unit in ('unit_0007.cpp', 'unit_000C.cpp') and unit not in originals:
+            try:
+                recover = page_selector_original if unit == 'unit_0007.cpp' else page_glyph_original
+                source = originals[unit] = recover(source)
+            except ValueError as error:
+                raise ValueError('System PC page complete AOT body drift: ' + name) from error
+            body = source[source.index(label):source.index(end)]
+        if sha(body.encode()) != pin['aot_sha256']:
+            raise ValueError('System PC page complete AOT body drift: ' + name)
+
+
+def page_insertions(profile):
+    spans = {s['name']: s for s in profile.menu_evidence['source_spans']}
+    sites = {s['name']: int(s['address'], 16) for s in profile.menu_evidence['system_menu']['instruction_sites']}
+    return {
+        int(spans['system_wrapper']['begin'], 16):
+            '    ps2::at1_system_menu::reserve_page(c, at1_system_page_binding);\n',
+        int(spans['system_initializer']['begin'], 16) + 15 * 4:
+            '    ps2::at1_system_menu::initialize_page(c, at1_system_page_binding);\n',
+        sites['selector_update'] + 8:
+            '    if (ps2::at1_system_menu::update_page(c, at1_system_page_binding)) goto L_002CD84C;\n',
+        int(spans['system_widget_values']['begin'], 16):
+            '    if (ps2::at1_system_menu::prepare_page(c, at1_system_menu_binding, at1_system_page_binding)) return;\n',
+        int(spans['system_draw']['begin'], 16) + 8 * 4:
+            '    ps2::at1_system_menu::decorate_page(c, at1_system_page_binding);\n',
+    }
+
+
+def instrument_page(source, profile):
+    for pc, call in page_insertions(profile).items():
+        label = f'L_{pc:08X}:\n'
+        if source.count(label) != 1:
+            raise ValueError('System PC page missing/duplicate insertion seam')
+        source = source.replace(label, label + call, 1)
+    # Keep the original restoration in place. Release the *additional* stack
+    # reservation afterwards, including initialized-page refusal and reset.
+    original = 'set32(c.r[29], c.r[29].w[0] + 1600u);  c.pc = t; return; }'
+    release = 'ps2::at1_system_menu::release_page(c, at1_system_page_binding); '
+    if source.count(original) != 1:
+        raise ValueError('System PC page wrapper restoration seam drift')
+    return source.replace(original, original.replace('c.pc = t;', release + 'c.pc = t;'), 1)
+
+
+def native_list_insertion():
+    # Existing real label is a resumable generated entry; keep the original
+    # saved caller and epilogue. No synthetic PC-only redirection or host overlay.
+    return '''    { const int native = ps2::at1_system_menu::draw_native_list(c, at1_system_page_binding);
+      if (native == 2) goto L_00116404;
+      if (native == 1) {
+        c.r[4].d[0] = c.r[19].d[0];
+        c.r[31].sd[0] = static_cast<std::int32_t>(0x001163E4u);
+        if (depth < kMaxDepth) unit_0001(c, 259u, depth + 1u);
+        else { c.pc = 0x0010694Cu; return; }
+        if (c.pc != 0x001163E4u) [[unlikely]] return;
+        goto L_001163E4;
+      }
+    }
+'''
+
+
+def instrument_native_list(source):
+    label = 'L_001163E4:\n'
+    if source.count(label) != 1:
+        raise ValueError('System native UI list seam drift')
+    return source.replace(label, label + native_list_insertion(), 1)
+
+
 def snapshot(folder, elf, *, profile=None):
     profile = active_profile(profile)
     data = Path(elf).read_bytes()
     image = profile.validate(data)
     system_widget_binding(profile, image)
+    system_page_binding(profile, image)
     return {'format': 'at1-ui-unit-input-v2', 'elf_sha256': sha(data),
             'profile_id': profile.name, 'profile_sha256': profile.profile_sha256,
             'files': inventory(folder)}
@@ -263,8 +491,14 @@ def instrument(folder, output, elf, binding, *, profile=None):
     if any('at1_system_menu::' in source or 'at1_system_menu.hpp' in source for source in sources.values()):
         raise ValueError('System widget input already instrumented')
     system_call = '    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n'
+    page_binding = system_page_binding(profile, profile.validate(Path(elf).read_bytes()))
+    validate_page_aot(profile, sources)
     transformed[system_unit] = (system_widget_prefix(system_binding) +
-        transformed[system_unit].decode().replace(label, label + system_call, 1)).encode()
+        system_page_prefix(page_binding) + instrument_page(
+            transformed[system_unit].decode().replace(label, label + system_call, 1), profile)).encode()
+    list_unit = 'unit_0005.cpp'
+    transformed[list_unit] = ('#include "at1_system_menu.hpp"\n' + system_page_prefix(page_binding) +
+        instrument_native_list(transformed[list_unit].decode())).encode()
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-ui-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
@@ -273,12 +507,14 @@ def instrument(folder, output, elf, binding, *, profile=None):
                                   'validator_sha256': sha((project/'tools/game_source_bindings.py').read_bytes())},
                'module_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_ui_text.cpp', 'native/at1_ui_text.hpp', 'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
-                                   'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp')},
+                                   'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp')},
                'system_widgets': {'unit': system_unit, 'entry': f'{begin:08X}',
                                   'source_sha256': system_proof['source_sha256'],
                                   'aot_sha256': system_proof['aot_sha256'],
                                   'binding': system_binding,
                                   'binding_sha256': sha(json.dumps(system_binding, sort_keys=True).encode())},
+               'system_page': {'binding': page_binding, 'bodies': profile.menu_evidence['system_menu']['pc_page']['bodies'],
+                               'binding_sha256': sha(json.dumps(page_binding, sort_keys=True).encode())},
                'hooks': {f'{pc:08X}': n for pc, n in sorted(targets.items()) if pc in hooks},
                'prompt_hooks': {f'{pc:08X}': n for pc, n in sorted(targets.items()) if pc in prompt_hooks},
                'delegated_metrics': [f'{pc:08X}' for pc in metrics],
