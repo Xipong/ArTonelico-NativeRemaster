@@ -1,0 +1,105 @@
+"""Actual original AOT vs native System widget preparation; no boot/GPU claim.
+
+AT1_SYSTEM_MENU_GENERATED points to raw/text AOT from this repository's translator.
+The full original body must match the exact retail profile, not a synthetic
+semantic reimplementation. No generated game code or extracted resources are
+added to the repository.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import instrument_ui_text_units as instrumenter
+
+
+class NativeSystemMenuTests(unittest.TestCase):
+    def test_actual_aot_differential_and_atomic_fallback(self):
+        elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
+        generated = os.environ.get('AT1_SYSTEM_MENU_GENERATED')
+        if not generated or not elf.is_file():
+            self.skipTest('exact ELF and AT1_SYSTEM_MENU_GENERATED required for real AOT differential')
+        profile = instrumenter.load_profile()
+        image = profile.validate(elf.read_bytes())
+        binding = instrumenter.system_widget_binding(profile, image)
+        source = (Path(generated) / 'unit_0073.cpp').read_text()
+        body = source[source.index('L_002CD860:\n'):source.index('L_002CDA3C:\n')]
+        proof = profile.menu_evidence['system_menu']['native_widget_prepare']
+        self.assertEqual(hashlib.sha256(body.encode()).hexdigest(), proof['aot_sha256'])
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory)
+            generated_header = (ROOT / 'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
+            set32 = re.search(r'^inline void set32\([^\n]+\n', generated_header, re.M).group()
+            (output / 'system_menu_actual_aot.hpp').write_text(
+                instrumenter.system_widget_prefix(binding) +
+                '\nnamespace ps2 {\n' + set32 + '}\n' +
+                '\nvoid actual_system_widgets(ps2::Cpu &c) {\nusing namespace ps2;\n' + body + '}\n')
+            executable = output / 'native-system-menu'
+            command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
+                       '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
+                       '-I' + str(output), '-I' + str(ROOT / 'native'),
+                       '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                       str(ROOT / 'tests/native_system_menu_test.cpp'),
+                       str(ROOT / 'native/at1_system_menu.cpp'), '-o', str(executable)]
+            if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1':
+                command[command.index('-O2')] = '-O1'
+                command += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+            build = subprocess.run(command, text=True, capture_output=True, timeout=90)
+            self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+            run = subprocess.run([str(executable), str(elf)], text=True, capture_output=True, timeout=120)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            report = json.loads(run.stdout)
+            self.assertEqual(report['cases'], 6 * 8 * 3 * 101 * 101 + 5)
+            self.assertEqual(report['minimum_budget_cases'], 5)
+            self.assertEqual(report['minimum_admitted_budget'], binding['instruction_budget'])
+            self.assertTrue(report['full_cpu_and_widgets_equal'])
+            self.assertFalse(report['game_launched'])
+            self.assertEqual(len(report['component_samples_ns']['aot']), 9)
+            self.assertEqual(len(report['component_samples_ns']['native']), 9)
+            if report_directory := os.environ.get('AGENT_OUT_DIR'):
+                def digest(path):
+                    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+                source_paths = [
+                    'native/at1_system_menu.hpp', 'native/at1_system_menu.cpp',
+                    'tests/native_system_menu_test.cpp', 'tests/test_native_system_menu.py',
+                    'tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py',
+                    *('upstream/runtime/runtime/include/ps2/' + name
+                      for name in ('cpu.hpp', 'memory.hpp', 'mmi.hpp', 'generated.hpp')),
+                ]
+                receipt = {
+                    'format': 'at1-system-menu-native-checks-v1', 'status': 'passed',
+                    'scope': 'CPU component differential; no game, GPU or visual acceptance',
+                    'elf_sha256': digest(elf),
+                    'profile': {'id': profile.name, 'sha256': profile.profile_sha256,
+                                'path': instrumenter.UI_PROFILE_PATH.relative_to(ROOT).as_posix()},
+                    'original_aot': {'unit_sha256': digest(Path(generated) / 'unit_0073.cpp'),
+                                     'body_sha256': proof['aot_sha256'],
+                                     'source_function_sha256': proof['source_sha256']},
+                    'sources': {name: digest(ROOT / name) for name in source_paths},
+                    'harness_sha256': digest(output / 'system_menu_actual_aot.hpp'),
+                    'binary_sha256': digest(executable),
+                    'compile_command': command,
+                    'run_command': [str(executable), str(elf)],
+                    'address_and_undefined_sanitizers': os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1',
+                    'leak_detection_disabled': 'detect_leaks=0' in os.environ.get('ASAN_OPTIONS', ''),
+                    'results': report,
+                }
+                destination = Path(report_directory) / 'native-system-menu-checks.json'
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_text(json.dumps(receipt, indent=2, sort_keys=True) + '\n')
+            print(json.dumps(report, sort_keys=True))
+
+
+if __name__ == '__main__':
+    unittest.main()

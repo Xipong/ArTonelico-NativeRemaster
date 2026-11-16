@@ -25,11 +25,23 @@ def sha(path):
 def composed():
     if not os.environ.get('AGENT_OBJ_DIR') or not os.environ.get('AGENT_OUT_DIR'):
         pytest.fail('run through agent-storage; owned output required')
-    frozen = PRIVATE/'native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json'
-    elf = PRIVATE/'retail-files/SLPS_256.04'
-    if not frozen.is_file() or not elf.is_file():
-        pytest.skip('private frozen translator receipt/retail ELF unavailable')
-    prior = json.loads(frozen.read_text())
+    portable = os.environ.get('AT1_AOT_RECEIPT')
+    if portable:
+        receipt_path = Path(portable)
+        aot = json.loads(receipt_path.read_text())
+        assert aot['status'] == 'passed', 'portable AOT generation was not validated'
+        elf = Path(os.environ.get('AT1_ELF', ROOT / 'game-data/boot.elf'))
+        for name, digest in aot['sources'].items():
+            assert sha(ROOT / name) == digest, 'translator input changed: ' + name
+        prior = {'translator': {'path': str(receipt_path.parent / 'eerecomp'),
+                                'sha256': aot['eerecomp_sha256']},
+                 'elf_sha256': aot['elf_sha256'], 'bootstrap_entries': aot['bootstrap_entries']}
+    else:
+        frozen = PRIVATE/'native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json'
+        elf = PRIVATE/'retail-files/SLPS_256.04'
+        if not frozen.is_file() or not elf.is_file():
+            pytest.skip('verified portable AOT receipt or private translator/retail ELF unavailable')
+        prior = json.loads(frozen.read_text())
     translator = Path(prior['translator']['path'])
     if not translator.is_file():
         pytest.skip('proven existing translator unavailable')
@@ -37,7 +49,7 @@ def composed():
     assert sha(elf) == prior['elf_sha256']
     sys.path.insert(0, str(ROOT/'tools'))
     modules = {mode: importlib.import_module('instrument_'+mode+'_units') for mode in MODES}
-    stems = ('at1_text', 'at1_ui_text', 'at1_name_text', 'at1_input_prompts', 'at1_story_controls',
+    stems = ('at1_text', 'at1_ui_text', 'at1_system_menu', 'at1_name_text', 'at1_input_prompts', 'at1_story_controls',
              'at1_font', 'at1_fastboot', 'at1_widescreen', 'at1_pointer', 'at1_crafting_pointer',
              'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_battle_pointer', 'at1_native_')
     bound = [Path(module.__file__) for module in modules.values()] + [
@@ -115,7 +127,12 @@ def test_current_eleven_stage_pipeline_preserves_real_callbacks(composed):
         assert final[owner].count(f'L_{pc}:\n    if (ps2::at1_input_prompts::observe(c, 0x{pc}u)) return;\n') == 1
     assert set(receipts['ui_text']['module_sources']) == {
         'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp',
-        'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp'}
+        'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
+        'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp'}
+    system = receipts['ui_text']['system_widgets']
+    assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
+    assert final[system['unit']].count(
+        'L_002CD860:\n    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n') == 1
     battle = modules['battle_pointer']
     for name, sites in battle.SITES.items():
         for pc, seam in sites:

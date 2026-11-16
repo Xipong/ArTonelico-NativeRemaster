@@ -73,6 +73,10 @@ RU_NATIVE_SOURCES = {
                  'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
                  'at1_input_prompts.hpp', 'at1_input_prompts.cpp')}
 
+SYSTEM_NATIVE_SOURCES = {
+    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
+    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp')}
+
 
 NAME_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
@@ -105,11 +109,13 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                             name_text_hooks: bool = False, battle_pointer_hooks: bool = False) -> dict:
-    """RU is optional for old runtimes, but partial/stale staged modules are not."""
+    """Optional native groups must be complete when staged or owned by a hook."""
     names = name_text_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                    for name in NAME_NATIVE_SOURCES.values())
     ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
                                       for name in RU_NATIVE_SOURCES.values())
+    system = ui_text_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
+                                  for name in SYSTEM_NATIVE_SOURCES.values())
     hd = any((runtime / name).exists() or (runtime / name).is_symlink()
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
     battle = battle_pointer_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
@@ -120,11 +126,12 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                    for name in ('host/at1_player_settings.hpp', 'host/settings.hpp'))
     slices = any((runtime / name).exists() or (runtime / name).is_symlink()
                  for name in SLICE_NATIVE_SOURCES.values())
-    if not ru and not hd and not battle and not game_data and not settings and not slices:
+    if not ru and not system and not hd and not battle and not game_data and not settings and not slices:
         return {}
     project = Path(__file__).resolve().parents[1]
     result = {}
     sources = {**({**TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES} if ru else {}),
+               **(SYSTEM_NATIVE_SOURCES if system else {}),
                **(NAME_NATIVE_SOURCES if names else {}), **(HD_NATIVE_SOURCES if hd else {}),
                **(BATTLE_NATIVE_SOURCES if battle else {}),
                **(GAME_DATA_NATIVE_SOURCES if game_data else {}),
@@ -138,6 +145,10 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
         result[public] = digest(canonical)
         if digest(path) != result[public]:
             raise ValueError('canonical native/runtime source mismatch: ' + staged)
+    if system:
+        cmake = runtime / 'CMakeLists.txt'
+        if not cmake.is_file() or 'runtime/src/at1_system_menu.cpp' not in cmake.read_text():
+            raise ValueError('native System source absent from runtime CMake consumer')
     if slices:
         resource_profile(project).validate_manifest(project)
         cmake = (runtime / 'CMakeLists.txt').read_text()
@@ -1015,8 +1026,8 @@ def main() -> int:
                 receipt[mode + '_hooks']['binding'] = {'path': str(generated / binding.name), **file_binding(binding)}
                 if mode in ('ui_text', 'name_text'):
                     transformed = json.loads((result / result_name).read_text())
-                    owners = ('at1_ui_text', 'at1_input_prompts') if mode == 'ui_text' else ('at1_name_text',)
-                    sources = RU_NATIVE_SOURCES if mode == 'ui_text' else NAME_NATIVE_SOURCES
+                    owners = ('at1_ui_text', 'at1_input_prompts', 'at1_system_menu') if mode == 'ui_text' else ('at1_name_text',)
+                    sources = {**RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES} if mode == 'ui_text' else NAME_NATIVE_SOURCES
                     expected = {'native/'+owner+ext: canonical_sources['native/'+owner+ext]
                                 for owner in owners for ext in ('.hpp', '.cpp')}
                     same_binding(transformed.get('module_sources', {}), expected,

@@ -203,6 +203,16 @@ def stage_name_sources(runtime):
     return {public: module.digest(ROOT / public) for public in module.NAME_NATIVE_SOURCES}
 
 
+def stage_system_sources(runtime):
+    for public, staged in module.SYSTEM_NATIVE_SOURCES.items():
+        target = runtime / staged
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / public, target)
+    cmake = runtime / 'CMakeLists.txt'
+    cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\nadd_library(system runtime/src/at1_system_menu.cpp)\n')
+    return {public: module.digest(ROOT / public) for public in module.SYSTEM_NATIVE_SOURCES}
+
+
 def bind_fixture_runtime(cache):
     subprocess.run(['git', '-C', str(cache['runtime']), 'add', '.'], check=True)
     subprocess.run(['git', '-C', str(cache['runtime']), '-c', 'user.name=Test fixture',
@@ -219,7 +229,44 @@ def test_ru_sources_optional_for_legacy_runtime_but_required_for_ui(fixture_repo
     expected = stage_ru_sources(fixture_repo)
     assert len(module.RU_NATIVE_SOURCES) == 10
     assert module.validate_native_sources(fixture_repo) == expected
+    with pytest.raises(ValueError, match='at1_system_menu'):
+        module.validate_native_sources(fixture_repo, ui_text_hooks=True)
+    expected.update(stage_system_sources(fixture_repo))
     assert module.validate_native_sources(fixture_repo, ui_text_hooks=True) == expected
+
+
+def test_system_native_sources_do_not_require_russian_text_modules(fixture_repo):
+    expected = stage_system_sources(fixture_repo)
+    assert set(module.SYSTEM_NATIVE_SOURCES) == {'native/at1_system_menu.hpp', 'native/at1_system_menu.cpp'}
+    assert not (module.SYSTEM_NATIVE_SOURCES.keys() & module.RU_NATIVE_SOURCES.keys())
+    assert module.validate_native_sources(fixture_repo) == expected
+
+
+@pytest.mark.parametrize('missing', [False, True])
+def test_system_native_sources_require_the_runtime_cmake_consumer(fixture_repo, missing):
+    stage_system_sources(fixture_repo)
+    cmake = fixture_repo / 'CMakeLists.txt'
+    if missing:
+        cmake.unlink()
+    else:
+        cmake.write_text('# complete pair exists but is not compiled\n')
+    with pytest.raises(ValueError, match='native System source absent from runtime CMake consumer'):
+        module.validate_native_sources(fixture_repo)
+
+
+@pytest.mark.parametrize('public', module.SYSTEM_NATIVE_SOURCES)
+@pytest.mark.parametrize('drift', ['missing', 'bytes', 'symlink'])
+def test_every_staged_system_mirror_is_required_without_ui_or_ru(fixture_repo, public, drift):
+    stage_system_sources(fixture_repo)
+    path = fixture_repo / module.SYSTEM_NATIVE_SOURCES[public]
+    if drift == 'bytes':
+        path.write_bytes(path.read_bytes() + b'// stale System module\n')
+    else:
+        path.unlink()
+        if drift == 'symlink':
+            path.symlink_to(ROOT / public)
+    with pytest.raises(ValueError, match='canonical native/runtime source'):
+        module.validate_native_sources(fixture_repo)
 
 
 @pytest.mark.parametrize('public', module.RU_NATIVE_SOURCES)
@@ -499,7 +546,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                                'name_text': 'at1-name-instrumentation.json'}.get(mode, 'at1-'+mode+'-instrumentation.json')
                 result = {'fixture_receipt': True}
                 if mode in ('ui_text', 'name_text'):
-                    owners = ('at1_ui_text','at1_input_prompts') if mode == 'ui_text' else ('at1_name_text',)
+                    owners = ('at1_ui_text','at1_input_prompts','at1_system_menu') if mode == 'ui_text' else ('at1_name_text',)
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
@@ -1172,17 +1219,32 @@ def fresh_raw_generated(private):
 
 def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=False, ru=False):
     private = Path(__import__('os').environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-    elf = private / 'retail-files/SLPS_256.04'
-    generated = private / 'generated/retail-2f0a3fe2-text-ascii'
-    if not elf.is_file() or not generated.is_dir():
-        pytest.skip('private exact-retail ELF/AOT unavailable')
-    # Actual pinned complete units, not arbitrary caller-authored hook snippets.
-    if raw:
-        generated = fresh_raw_generated(private)
+    if raw and os.environ.get('AT1_AOT_RECEIPT'):
+        # The portable runner generates the same production-seeded raw units.
+        # Authenticate its complete output and current sources before using it
+        # at the real transform boundary; Windows compilation remains a fixture.
+        receipt = json.loads(Path(os.environ['AT1_AOT_RECEIPT']).read_text())
+        elf = Path(os.environ['AT1_ELF'])
+        generated = Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])
+        assert receipt['status'] == 'passed'
+        assert module.digest(elf) == receipt['elf_sha256']
+        assert receipt['sources'] and all(module.digest(ROOT / name) == value
+                                          for name, value in receipt['sources'].items())
+        assert {p.name: module.digest(p) for p in generated.iterdir() if p.is_file()} == receipt['generated_sha256']
+        assert {name: hex(value) for name, value in module.bootstrap_entries(elf).items()} == receipt['bootstrap_entries']
+        module.ui_profile_validator().load_profile().validate(elf.read_bytes())
+    else:
+        elf = private / 'retail-files/SLPS_256.04'
+        generated = private / 'generated/retail-2f0a3fe2-text-ascii'
+        if not elf.is_file() or not generated.is_dir():
+            pytest.skip('private exact-retail ELF/AOT unavailable')
+        # Actual pinned complete units, not arbitrary caller-authored hook snippets.
+        if raw:
+            generated = fresh_raw_generated(private)
     names = ['unit_0007.cpp', 'unit_0022.cpp', 'unit_0023.cpp', 'unit_0025.cpp', 'unit_006F.cpp']
     if desktop:
         names += ['unit_000F.cpp', 'unit_0010.cpp', 'unit_0005.cpp', 'unit_0008.cpp', 'unit_000C.cpp',
-                  'unit_0013.cpp', 'unit_0028.cpp', 'unit_0090.cpp', 'unit_0074.cpp']
+                  'unit_0013.cpp', 'unit_0028.cpp', 'unit_0090.cpp', 'unit_0074.cpp', 'unit_0073.cpp']
     if recipe:
         names += ['unit_0084.cpp', 'unit_0085.cpp']
     for name in names:
@@ -1202,6 +1264,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
             path.write_text('// synthetic native execution boundary; CPU execution is tested separately\n')
     if ru:
         stage_ru_sources(cache['runtime'])
+        stage_system_sources(cache['runtime'])
     subprocess.run(['git', '-C', str(cache['runtime']), 'add', '.'], check=True)
     subprocess.run(['git', '-C', str(cache['runtime']), '-c', 'user.name=Test fixture',
                     '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'actual pointer ABI fixture'], check=True)
@@ -1397,7 +1460,8 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
     assert set(transformed['hooks']) == {'0013233C', '001324FC', '00132AF0', '00132C0C', '00132E34'}
     assert set(transformed['hooks'].values()) == {'unit_000C.cpp'}
     assert transformed['delegated_metrics'] == ['001321D4', '00132CD8']
-    assert hook['staged_module_sources'] == {module.RU_NATIVE_SOURCES[name]: value
+    ui_sources = {**module.RU_NATIVE_SOURCES, **module.SYSTEM_NATIVE_SOURCES}
+    assert hook['staged_module_sources'] == {ui_sources[name]: value
                                            for name, value in transformed['module_sources'].items()}
     assert receipt['canonical_native_sources'] == module.validate_native_sources(cache['runtime'], ui_text_hooks=True)
     # Exact inverse of ONLY the last UI stage recovers every preceding byte,
@@ -1408,8 +1472,18 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
     import re
     direct = re.sub(r'^    if \(ps2::at1_input_prompts::observe\(c, 0x[0-9A-F]+u(?:, ps2::at1_ui_text::prompt_source_identity\(c, 0x[0-9A-F]+u\))?\)\) return;\n','',direct,flags=re.M)
     assert direct.encode() == (stage/'unit_000C.cpp').read_bytes()
+    system = transformed['system_widgets']
+    assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_ui_text_units as ui_transform
+    prefix = ui_transform.system_widget_prefix(system['binding'])
+    system_source = (ui_final/system['unit']).read_text()
+    assert system_source.startswith(prefix)
+    system_inverse = system_source[len(prefix):].replace(
+        '    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n', '', 1)
+    assert system_inverse.encode() == (stage/system['unit']).read_bytes()
     for path in stage.iterdir():
-        if path.name != 'unit_000C.cpp':
+        if path.name not in ('unit_000C.cpp', system['unit']):
             assert (ui_final/path.name).read_bytes() == path.read_bytes()
     if with_names:
         name_hook = receipt['name_text_hooks']
@@ -1443,7 +1517,7 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
         expected = ['unit_000C.cpp', 'unit_0022.cpp']
     if with_names:
         expected = sorted(set(expected) | {'unit_0005.cpp'})
-    expected = sorted(set(expected) | {'unit_0010.cpp'}) # current text owner includes named dialogue
+    expected = sorted(set(expected) | {'unit_0010.cpp', 'unit_0073.cpp'}) # named dialogue and original System widgets
     patch = receipt['game_cache']
     assert patch['rebuilt_units'] == sorted(expected)
     assert patch['reused_units'] == sorted({p.name for p in cache['old'].glob('*.cpp')} - set(expected))
@@ -1455,16 +1529,18 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
                                       cache['compiler'], cache['compile'])
 
 
-@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_source'])
+@pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_source', 'staged_system'])
 def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypatch, artifact):
     cache = game_cache
     stage_ru_sources(cache['runtime'])
+    stage_system_sources(cache['runtime'])
     bind_fixture_runtime(cache)
     def tamper(build, generated):
         path = {'binding': generated/'ui_text-hooks-binding.json',
                 'receipt': generated/'at1-ui-instrumentation.json',
                 'raw_source': tmp_path/'obj/text-generated/unit.cpp',
-                'staged_source': cache['runtime']/'runtime/src/at1_ui_text.cpp'}[artifact]
+                'staged_source': cache['runtime']/'runtime/src/at1_ui_text.cpp',
+                'staged_system': cache['runtime']/'runtime/src/at1_system_menu.cpp'}[artifact]
         path.write_bytes(path.read_bytes()+b'\n')
     argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch, tamper_on_build=tamper)
     argv += ['--text-hooks', '--ui-text-hooks']
@@ -1474,10 +1550,12 @@ def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypat
     assert json.loads((out/'build-receipt.json').read_text())['status'] == 'failed'
 
 
-@pytest.mark.parametrize('mode', ['ui_text', 'name_text'])
-def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources(game_cache, tmp_path, monkeypatch, mode):
+@pytest.mark.parametrize('mode,owner', [('ui_text', 'at1_ui_text'), ('ui_text', 'at1_system_menu'),
+                                        ('name_text', 'at1_name_text')])
+def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources(game_cache, tmp_path, monkeypatch, mode, owner):
     cache = game_cache
     stage_ru_sources(cache['runtime'])
+    stage_system_sources(cache['runtime'])
     if mode == 'name_text':
         stage_name_sources(cache['runtime'])
     bind_fixture_runtime(cache)
@@ -1488,7 +1566,7 @@ def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources
         if len(command) > 2 and command[1].endswith('/instrument_'+mode+'_units.py') and command[2] == 'apply':
             path = Path(command[command.index('--output')+1])/('at1-ui-instrumentation.json' if mode=='ui_text' else 'at1-name-instrumentation.json')
             receipt = json.loads(path.read_text())
-            receipt['module_sources']['native/'+('at1_ui_text' if mode=='ui_text' else 'at1_name_text')+'.cpp'] = '0'*64
+            receipt['module_sources']['native/'+owner+'.cpp'] = '0'*64
             path.write_text(json.dumps(receipt))
         return result
     monkeypatch.setattr(module.subprocess, 'run', drift)
@@ -1553,7 +1631,7 @@ def test_name_hooks_require_ui_before_touching_inputs(tmp_path, monkeypatch, cap
 
 def test_name_sources_are_an_optional_complete_canonical_group(fixture_repo):
     expected = stage_ru_sources(fixture_repo)
-    assert module.validate_native_sources(fixture_repo, ui_text_hooks=True) == expected
+    assert module.validate_native_sources(fixture_repo) == expected
     with pytest.raises(ValueError, match='source missing'):
         module.validate_native_sources(fixture_repo, name_text_hooks=True)
     expected.update(stage_name_sources(fixture_repo))

@@ -164,9 +164,22 @@ def main() -> int:
         output.mkdir(parents=True, exist_ok=False)
     report['output'], report['compiler'] = str(output), compiler
     started = time.monotonic()
+    # Generate once before tests which compare native consumers and composed
+    # hooks with production-seeded AOT. Failed generation remains a failure;
+    # independent CPU suites can still provide their own results.
+    if args.aot:
+        try:
+            report['aot'] = generate_aot(output / 'aot', compiler, args.elf.resolve(strict=True))
+        except Exception as error:
+            report['aot'] = {'status': 'failed', 'error': str(error)}
+        print('aot: ' + report['aot']['status'], flush=True)
     for name, path in selected.items():
         directory = output / path.stem
         env = environment(directory, compiler)
+        if report.get('aot', {}).get('status') == 'passed':
+            env.update(AT1_ELF=str(args.elf.resolve()),
+                       AT1_AOT_RECEIPT=str(output / 'aot/receipt.json'),
+                       AT1_SYSTEM_MENU_GENERATED=str(output / 'aot/generated-raw'))
         command = [sys.executable, '-B', '-m', 'pytest', '-q', '-rs', str(path),
                    '--junitxml=' + str(directory / 'results.xml')]
         command.extend('--deselect=tests/' + node for node in DESELECTED if node.startswith(name + '::'))
@@ -184,11 +197,6 @@ def main() -> int:
         report['suites'].append(entry)
         print(f"{name}: {entry['status']} ({entry.get('tests', 0)} tests, {entry.get('skipped', 0)} skipped)", flush=True)
         (output / 'summary.json').write_text(json.dumps(report, indent=2) + '\n')
-    if args.aot:
-        try:
-            report['aot'] = generate_aot(output / 'aot', compiler, args.elf.resolve(strict=True))
-        except Exception as error:
-            report['aot'] = {'status': 'failed', 'error': str(error)}
     report['totals'] = {key: sum(s.get(key, 0) for s in report['suites'])
                         for key in ('tests', 'failures', 'errors', 'skipped')}
     report['totals']['passed'] = report['totals']['tests'] - sum(

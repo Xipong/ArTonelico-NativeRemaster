@@ -73,6 +73,15 @@ entry mappings must match the reviewed resource profile. The runner preserves
 these strict pins and records the resulting binding. This check prevents a
 successful but differently seeded AOT translation from being accepted.
 
+Generation finishes before the selected test suites start. Its successful
+receipt and raw directory are supplied only to this run's isolated environment,
+so `test_native_system_menu.py` compares the recovered function with the unchanged
+actual AOT body and `test_instrumentation_composition.py` executes the complete
+eleven-stage transform chain using the freshly built translator. Both verify
+the exact input/source bindings. Without `--aot`, unavailable generation inputs
+remain explicit skips. A failed translation fails the overall run while
+independent CPU checks continue.
+
 This checks real instruction analysis, source generation and the resource hook's
 source prerequisites. Compiling the full
 generated program, linking the runtime, executing the game, and comparing its

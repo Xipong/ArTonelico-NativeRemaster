@@ -62,6 +62,7 @@ else()
         runtime/src/at1_text_overlay.cpp
         runtime/src/at1_font_raster.cpp
         runtime/src/at1_ui_text.cpp
+        runtime/src/at1_system_menu.cpp
         runtime/src/at1_input_prompts.cpp
         runtime/src/at1_name_text.cpp
         runtime/src/at1_story_controls.cpp

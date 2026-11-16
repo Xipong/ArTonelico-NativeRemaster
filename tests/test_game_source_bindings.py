@@ -22,6 +22,34 @@ import game_source_bindings as bindings
 import inspect_game_menu as menu
 import instrument_ui_text_units as ui
 
+SYNTHETIC_SYSTEM_BODY = 'L_002CD860:\n    /* explicitly synthetic transform fixture, never an AOT oracle */\n'
+
+
+def widget_operand_fixture(write):
+    # Sparse opcode-form fixture for the production operand decoder. Unlisted
+    # instructions are zero; this is never executed or called retail evidence.
+    operands = [
+        (1, 15, 0, 15, 0xa8), (2, 9, 15, 8, -22616),
+        (4, 15, 0, 15, 0x89), (5, 9, 15, 3, 12096),
+        (6, 9, 0, 9, 48), (7, 15, 0, 15, 0x89), (8, 9, 15, 5, 12120),
+        (10, 9, 0, 10, 48), (13, 33, 4, 15, 1130), (20, 41, 15, 0, 8),
+        (49, 36, 8, 15, 0), (51, 9, 28, 14, -21760), (54, 43, 11, 15, 168),
+        (55, 36, 8, 15, 1), (57, 9, 28, 14, -21736), (60, 43, 11, 15, 504),
+        (61, 36, 8, 15, 2), (63, 9, 28, 14, -21728), (66, 43, 11, 15, 840),
+        (67, 9, 0, 15, 150), (68, 43, 11, 15, 1120), (69, 32, 8, 15, 4),
+        (70, 9, 0, 12, 250), (72, 9, 0, 13, 100), (77, 43, 11, 15, 1168),
+        (85, 37, 11, 15, 1156), (87, 9, 15, 15, -5), (88, 41, 11, 15, 1252),
+        (90, 43, 11, 15, 1312), (91, 9, 0, 15, 125), (92, 43, 11, 15, 1552),
+        (93, 32, 8, 15, 3), (100, 43, 11, 15, 1600), (108, 37, 11, 15, 1588),
+        (110, 9, 15, 15, -5), (111, 41, 11, 15, 1684), (113, 43, 11, 15, 1744),
+        (114, 32, 8, 15, 5), (115, 41, 11, 15, 2024),
+        (116, 32, 8, 15, 5), (118, 41, 11, 15, 2120),
+    ]
+    for index, opcode, rs, rt, value in operands:
+        write(0x2cd860 + index * 4, struct.pack('<I', opcode << 26 | rs << 21 | rt << 16 | value & 0xffff))
+    write(0x2cda3c, struct.pack('<I', 0x27bdffe0))
+    write(0x2cda54, struct.pack('<I', 3 << 26 | 0x2cd860 >> 2))
+
 
 def fixture():
     source = bindings.load_profile()
@@ -40,6 +68,7 @@ def fixture():
         write(hook.address, struct.pack('<I', hook.word))
     for site in source.menu_evidence['system_menu']['instruction_sites']:
         write(int(site['address'], 16), struct.pack('<I', int(site['word'], 16)))
+    widget_operand_fixture(write)
     write(0x100200, struct.pack('<4I', 0x100800, 4, 0x100810, 5))
     write(0x100800, b'Items\0')
     write(0x100810, b'System\0')
@@ -58,6 +87,9 @@ def fixture():
     write(0x892f58, struct.pack('<6I', 5, 12, 19, 28, 37, 45))
     for i in range(47):
         write(0x42cb70 + i * 48, struct.pack('<I', 0x104000))
+    evidence['system_menu']['native_widget_prepare'].update(
+        source_sha256=hashlib.sha256(data[0x2cd860-0xff000:0x2cda3c-0xff000]).hexdigest(),
+        aot_sha256=hashlib.sha256(SYNTHETIC_SYSTEM_BODY.encode()).hexdigest())
     profile = replace(source, name='synthetic-ui-fixture', elf_sha256=hashlib.sha256(data).hexdigest(),
                       profile_sha256='f' * 64, menu_evidence=evidence)
     return data, profile
@@ -221,6 +253,7 @@ class SourceBindingTests(unittest.TestCase):
                 source += f'    if (ps2::at1_text::observe(c, 0x{hook.address:08X}u)) return;\n'
             source += '    ' + hook.aot_first + '\n'
         (folder / 'unit_000C.cpp').write_text(source)
+        (folder / 'unit_0073.cpp').write_text(SYNTHETIC_SYSTEM_BODY + 'L_002CDA3C:\n')
         elf = self.path / 'synthetic.elf'
         elf.write_bytes(self.data)
         return folder, elf
@@ -245,6 +278,11 @@ class SourceBindingTests(unittest.TestCase):
                          '', inverse, flags=re.M)
         self.assertEqual(inverse, (folder / 'unit_000C.cpp').read_text())
         self.assertEqual((output / 'units.hpp').read_bytes(), (folder / 'units.hpp').read_bytes())
+        system = receipt['system_widgets']
+        original = (output / system['unit']).read_text().removeprefix(ui.system_widget_prefix(system['binding']))
+        original = original.replace('    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n', '', 1)
+        self.assertEqual(original, (folder / system['unit']).read_text())
+        self.assertEqual(system['entry'], '002CD860')
         bad = dict(snapshot, profile_sha256='0' * 64)
         with self.assertRaisesRegex(ValueError, 'binding drift'):
             ui.instrument(folder, self.path / 'bad-output', elf, bad, profile=self.profile)
@@ -275,6 +313,21 @@ class SourceBindingTests(unittest.TestCase):
         folder, elf = self.make_units()
         profile = replace(self.profile, hooks=self.profile.hooks[:-1])
         with self.assertRaisesRegex(ValueError, 'observer contract'):
+            ui.snapshot(folder, elf, profile=profile)
+
+    def test_system_complete_aot_and_source_body_drift_refused(self):
+        folder, elf = self.make_units()
+        system_unit = folder / 'unit_0073.cpp'
+        system_unit.write_text(system_unit.read_text().replace('never an AOT oracle', 'tampered'))
+        with self.assertRaisesRegex(ValueError, 'complete AOT body drift'):
+            ui.instrument(folder, self.path / 'out', elf, ui.snapshot(folder, elf, profile=self.profile),
+                          profile=self.profile)
+        self.assertFalse((self.path / 'out').exists())
+        data = bytearray(self.data)
+        data[0x2cd960 - 0xff000] ^= 1
+        profile = replace(self.profile, elf_sha256=hashlib.sha256(data).hexdigest())
+        elf.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, 'source body drift'):
             ui.snapshot(folder, elf, profile=profile)
 
 

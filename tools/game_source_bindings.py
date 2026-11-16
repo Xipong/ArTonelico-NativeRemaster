@@ -146,7 +146,17 @@ def parse_profile(raw: bytes):
         raise ValueError('widget template bounds')
     system = menu['system_menu']
     _keys(system, ('action_id', 'dispatch_table', 'row_dispatch_table', 'highlight_widgets',
-                   'instruction_sites'), 'System menu evidence')
+                   'instruction_sites', 'native_widget_prepare'), 'System menu evidence')
+    native = system['native_widget_prepare']
+    _keys(native, ('source_sha256', 'aot_sha256', 'global_pointer', 'instruction_budget'),
+          'System native widget preparation')
+    for key in ('source_sha256', 'aot_sha256'):
+        if not isinstance(native[key], str) or not re.fullmatch(r'[0-9a-f]{64}', native[key]):
+            raise ValueError('invalid System native source digest')
+    gp = _hex(native['global_pointer'], 'System global pointer')
+    if gp % 4 or gp >= limit:
+        raise ValueError('invalid System global pointer')
+    _integer(native['instruction_budget'], 1, 4096, 'System native instruction budget')
     _integer(system['action_id'], table['first_id'], table['first_id'] + count - 1, 'System action ID')
     for key in ('dispatch_table', 'row_dispatch_table'):
         address = _hex(system[key], key)

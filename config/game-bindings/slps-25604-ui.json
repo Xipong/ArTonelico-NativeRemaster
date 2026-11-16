@@ -298,7 +298,13 @@
           "address": "0x002cd460",
           "word": "0x25eda7a8"
         }
-      ]
+      ],
+      "native_widget_prepare": {
+        "source_sha256": "1f6778ae36a0f68efd853b3f39a39bce4e150dd1a85081430bce1439a3096254",
+        "aot_sha256": "bfa3b1d508403c6ac636943fbff114029c4da6e4d1adad26517942b91bc926e8",
+        "global_pointer": "0x00a7ea70",
+        "instruction_budget": 205
+      }
     }
   }
 }

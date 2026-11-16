@@ -104,7 +104,7 @@ def test_actual_builder_executes_both_last_without_global_include(game_cache,tmp
     _,_,stages,_=composed
     cache=game_cache; runtime=cache['runtime']
     shutil.copytree(R/'runtime/include',runtime/'runtime/include',dirs_exist_ok=True)
-    sources={**build.TEXT_NATIVE_SOURCES,**build.RU_NATIVE_SOURCES,**build.NAME_NATIVE_SOURCES,
+    sources={**build.TEXT_NATIVE_SOURCES,**build.RU_NATIVE_SOURCES,**build.SYSTEM_NATIVE_SOURCES,**build.NAME_NATIVE_SOURCES,
              **build.BATTLE_NATIVE_SOURCES,**build.DESKTOP_NATIVE_SOURCES,**build.SLICE_NATIVE_SOURCES,
              **build.GAME_DATA_NATIVE_SOURCES}
     for public,staged in sources.items():
