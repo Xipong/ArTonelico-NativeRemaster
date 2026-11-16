@@ -17,10 +17,8 @@ game_data = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(game_data)
 
 
-@pytest.fixture(scope='module')
-def executable(tmp_path_factory):
-    root = tmp_path_factory.mktemp('native-file-io')
-    binary = root / 'native-file-io'
+def build_fixture(root, source, additional_sources=()):
+    binary = root / source.removesuffix('.cpp')
     compiler = shlex.split(os.environ.get('CXX', 'g++'))
     if not compiler or not shutil.which(compiler[0]):
         pytest.fail('C++20 compiler unavailable')
@@ -29,11 +27,26 @@ def executable(tmp_path_factory):
     if os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
     command = [*compiler, *flags, '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
-               str(ROOT / 'tests/native_file_io_cpu.cpp'), str(RUNTIME / 'src/iop/io.cpp'),
+               str(ROOT / 'tests' / source), str(RUNTIME / 'src/iop/io.cpp'),
+               *map(str, additional_sources),
                str(RUNTIME / 'src/disc.cpp'), str(RUNTIME / 'src/at1_game_data_pak.cpp'), '-o', str(binary)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
     return binary
+
+
+@pytest.fixture(scope='module')
+def executable(tmp_path_factory):
+    return build_fixture(tmp_path_factory.mktemp('native-file-io'), 'native_file_io_cpu.cpp')
+
+
+@pytest.fixture(scope='module')
+def iopheap_executable(tmp_path_factory):
+    # The fixture includes the complete production sif.cpp translation unit and
+    # executes its method-3 body. libs.cpp supplies the real put_ram owner;
+    # linker GC removes uncalled scheduler/HLE functions, not a mocked copy.
+    return build_fixture(tmp_path_factory.mktemp('native-iopheap'), 'native_iopheap_cpu.cpp',
+                         [RUNTIME / 'src/iop/libs.cpp'])
 
 
 def record(name, sector, size, directory=False):
@@ -118,3 +131,34 @@ def test_native_post_open_truncation_is_not_zero_filled(executable, payload):
 def test_exact_bounds_short_reads_and_legacy_sector_fallback(executable, payload):
     image, _, expected = payload
     run(executable, 'exact', image, expected)
+
+
+@pytest.mark.parametrize('mode', ['iopheap-native', 'iopheap-legacy'])
+def test_iopheap_method_body_reads_and_publishes_mirrored_memory(iopheap_executable, payload, mode):
+    image, pack, expected = payload
+    run(iopheap_executable, mode, pack if mode == 'iopheap-native' else image, expected)
+
+
+def test_iopheap_crc_failure_publishes_only_completed_chunks_and_closes_fd(iopheap_executable, payload):
+    _, pack, expected = payload
+    raw = bytearray(pack.read_bytes())
+    offset, size, _ = struct.unpack_from('<QII', raw, 128 + 4 * 16)
+    assert size == game_data.BLOCK
+    raw[offset] ^= 1
+    pack.write_bytes(raw)
+    run(iopheap_executable, 'iopheap-crc', pack, expected)
+
+
+def test_iopheap_short_read_publishes_only_completed_chunks_and_closes_fd(iopheap_executable, payload):
+    _, pack, expected = payload
+    run(iopheap_executable, 'iopheap-truncated', pack, expected)
+
+
+def test_iopheap_publication_component_measurement(iopheap_executable, payload):
+    image, _, expected = payload
+    report = run(iopheap_executable, 'iopheap-copy', image, expected)
+    assert report['copy_bytes'] == 65536 and report['copies_per_sample'] == 1024
+    assert report['samples'] == 9
+    # CPU scheduling and sanitizers affect time; correctness never depends on
+    # a noisy speed threshold. This is a publication microbenchmark, not FPS.
+    assert report['old_median_ns'] > 0 and report['bulk_median_ns'] > 0

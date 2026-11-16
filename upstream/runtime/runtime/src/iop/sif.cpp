@@ -25,6 +25,7 @@
 namespace ps2::iop {
 // libs.cpp: a guest size that reaches past the end of memory is said there (rate-limited).
 void bad_span(const char *what, std::uint32_t address, std::uint64_t size, const char *outcome);
+void put_ram(const char *what, std::uint32_t dst, const void *data, std::size_t n);
 }
 
 namespace ps2::sif {
@@ -298,6 +299,27 @@ T ee_read(std::uint32_t a) {
     T v;
     std::memcpy(&v, ee_ptr(a), sizeof v);
     return v;
+}
+
+// sceSifLoadIopHeap publishes each completed read independently. Keep the
+// original 64 KiB staging boundary: a later read failure leaves earlier chunks
+// in guest memory, but never publishes bytes from the failing read.
+std::int32_t load_iop_heap_file(std::uint32_t args) {
+    std::uint32_t address = ee_read<std::uint32_t>(args);
+    const int fd = iop::io::open(ee_text(args + 4), 1);
+    if (fd < 0) return fd;
+    struct CloseFile {
+        int fd;
+        ~CloseFile() { iop::io::close(fd); }
+    } close_file{fd};
+    std::vector<std::uint8_t> buffer(64u << 10);
+    for (int got; (got = iop::io::read(fd, buffer.data(), static_cast<std::uint32_t>(buffer.size()))) > 0;
+         address += static_cast<std::uint32_t>(got)) {
+        // Reuse the existing RAM publication owner: memcpy for contiguous
+        // chunks, original mirrored semantics if the chunk crosses RAM's end.
+        iop::put_ram("IOPHEAP load", address, buffer.data(), static_cast<std::size_t>(got));
+    }
+    return 0;
 }
 
 void send(const void *packet, std::uint32_t size) {
@@ -1435,21 +1457,7 @@ void install_servers() {
         case 2: iop::kernel::free(ee_read<std::uint32_t>(args)); store<std::uint32_t>(g_ram + ret, 0); break;
         // sceSifLoadIopHeap: the IOP address, then the path of a file to read whole into it.
         // Sound drivers get their bank and sequence data this way.
-        case 3: {
-            std::uint32_t address = ee_read<std::uint32_t>(args);
-            const std::string path(reinterpret_cast<const char *>(g_ram + args + 4));
-            std::int32_t result = iop::io::open(path, 1);
-            if (result >= 0) {
-                const int fd = result;
-                std::vector<std::uint8_t> buffer(64u << 10);
-                for (int got; (got = iop::io::read(fd, buffer.data(), static_cast<std::uint32_t>(buffer.size()))) > 0; address += static_cast<std::uint32_t>(got))
-                    for (int i = 0; i < got; ++i) *iop::ram_ptr(address + static_cast<std::uint32_t>(i)) = buffer[static_cast<std::size_t>(i)];
-                iop::io::close(fd);
-                result = 0;
-            }
-            store<std::int32_t>(g_ram + ret, result);
-            break;
-        }
+        case 3: store<std::int32_t>(g_ram + ret, load_iop_heap_file(args)); break;
         // sceSifAllocSysMemory: size first, then the allocation type and address, which a
         // first-fit heap can ignore. Answering 0 here sends the game to wipe IOP memory from 0.
         case 4: store<std::uint32_t>(g_ram + ret, iop::kernel::alloc(ee_read<std::uint32_t>(args))); break;

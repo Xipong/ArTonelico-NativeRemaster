@@ -84,3 +84,48 @@ the same cases passed with AddressSanitizer and UndefinedBehaviorSanitizer.
 These counts describe the exercised host paths. Native packs still validate and
 cache 64 KiB blocks, so the requested-byte reduction is not a proportional
 reduction in physical storage reads.
+
+## IOPHEAP publication through the existing RAM owner
+
+The `sceSifLoadIopHeap` method-3 consumer in `iop/sif.cpp` now uses the existing
+`iop::put_ram` owner from `iop/libs.cpp` to publish successful file reads.
+Ordinary contiguous chunks use `memcpy`; chunks crossing the end of IOP RAM
+retain the original mirrored writes. The reader, 64 KiB staging buffer, file
+lookup rules, success/error results and per-chunk publication boundary remain
+the same. This removes the consumer's separate byte loop; it adds no new
+filesystem API, cache, package format or public transfer abstraction.
+
+The file descriptor closes on both success and an exception. A CRC or short-read
+failure after earlier successful chunks still leaves those chunks published;
+the failed read's staging bytes are never copied to RAM. This is not a whole-file
+transaction. The filename uses the existing 4096-byte bounded EE text reader,
+including EE RAM wrapping, instead of constructing an unbounded host C string
+from a guest pointer. Normal slash, case and ISO version-suffix handling stays
+with the existing `io::open` and disc index.
+
+`tests/native_iopheap_cpu.cpp` includes the full production `sif.cpp` translation
+unit and invokes the exact internal method body used by the registered server.
+It links production `libs.cpp`, `io.cpp`, `disc.cpp` and `at1_game_data_pak.cpp`;
+the fixture supplies memory arrays and the unused kernel tracing flag. Linker
+garbage collection drops unexecuted scheduling functions. The RPC queue,
+completion timing, SPU2 and game execution are outside this fixture.
+
+The same `test_native_file_io.py` command now also checks raw and native-pack
+transfers into contiguous, mirrored and uint32-wrapped destinations, EE filename
+wrapping, empty/missing files, descriptor exhaustion, and CRC/truncation failures
+after multiple completed chunks. The fixture compares the entire 2 MiB IOP RAM,
+including untouched regions, and checks descriptor reuse after failure.
+The expanded suite passes **10 cases / 29,558 C++ checks** in both the optimized
+host build and the AddressSanitizer + UndefinedBehaviorSanitizer build.
+
+A separate component measurement alternates the old exact publication loop and
+the production `put_ram` path for nine samples of 1024 copies of 65536 bytes.
+The observed optimized Linux run measured **25.853 us → 1.808 us median per
+contiguous copy**. Both copies produced identical bytes. The staging allocation
+and byte count do not change; this measures only the copy component, excluding
+file I/O, RPC scheduling, audio decoding and frames. The test deliberately has
+no speed threshold because host scheduling and sanitizers change these times.
+
+This is a completed file-consumer improvement within the IOP compatibility
+boundary, not native replacement of the game's sound driver or SPU2. Full game
+audio, save and timing acceptance still needs the retail environment above.
