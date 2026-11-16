@@ -54,6 +54,10 @@ int main(int argc,char**argv){try{
  check(argc==3 || argc==4);std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
  std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);std::string error;
  check(load_catalog(argv[2],at1_texture_label_binding,error));at1::native_ui::install(submit,nullptr);
+ const auto pc_font=at1::native_ui::pc_caption_rasterizer.load();check(pc_font!=nullptr);
+ for(unsigned i=0;i<161;++i){at1::native_ui::Glyph g;check(pc_font(scalar(i),g));check(g.advance>0 && g.advance<=24);}
+ at1::native_ui::Glyph untouched;untouched.advance=99;check(!pc_font(U'漢',untouched) && untouched.advance==99);
+
  const unsigned outer=0x1800000,ctx=0x1700000;
  put(0x56e288,0x3f800000u);put(0x56e28c,0x3f800000u);put(0xa7a778,0x3f80000080808080ull);put(0xa7a798,0x1234u);
  put(outer+2216,std::uint64_t(0x1163f4));put(outer+2256,std::uint64_t(0x11907c));put(0xade9a0,0x1000a000u);

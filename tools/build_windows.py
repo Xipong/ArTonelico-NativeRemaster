@@ -86,7 +86,7 @@ NAME_NATIVE_SOURCES = {
 TEXTURE_LABEL_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
     for name in ('at1_texture_labels.hpp', 'at1_texture_labels.cpp',
-                 'at1_battle_names.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp')}
+                 'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp')}
 TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',

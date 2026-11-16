@@ -16,10 +16,11 @@ def test_caption_opt_in():
     source = (ROOT / 'native/at1_texture_labels.cpp').read_text()
     start = source.index('bool draw_packet(Cpu &c, const Binding &b) {')
     end = source.index('    // Downstream', start)
-    prefix = source[start:end].replace('bool draw_packet(Cpu &c, const Binding &b)', 'bool admitted()')
+    prefix = source[start:end].replace('bool draw_packet(Cpu &c, const Binding &b)', 'bool admitted()').replace('prepare_catalog(b);', 'prepare_catalog();')
     code = '''#include <cstdlib>
 #include <string>
 constexpr bool scratch_packet_contract_verified=true;
+void prepare_catalog(){}
 namespace ee::live { bool has_loaded_libraries(){return std::getenv("TEST_LIVE")!=nullptr;} }
 namespace os { std::string env(const char*key){auto*p=std::getenv(key);return p?p:"";} }
 ''' + prefix + '\nreturn true;}\nint main(){return admitted()?1:0;}\n'
@@ -29,12 +30,14 @@ namespace os { std::string env(const char*key){auto*p=std::getenv(key);return p?
         subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror', str(p/'test.cpp'), '-o', str(p/'test')], check=True)
         for names in (None, '', '0', 'true', '1'):
             for commands in (None, '', '0', 'true', '1'):
-                for live in (False, True):
-                    env = dict(os.environ)
-                    for key in ('PS2_AT1_NATIVE_BATTLE_NAMES', 'PS2_AT1_NATIVE_BATTLE_COMMANDS', 'TEST_LIVE'):
-                        env.pop(key, None)
-                    if names is not None: env['PS2_AT1_NATIVE_BATTLE_NAMES'] = names
-                    if commands is not None: env['PS2_AT1_NATIVE_BATTLE_COMMANDS'] = commands
-                    if live: env['TEST_LIVE'] = '1'
-                    result = subprocess.run([str(p/'test')], env=env, timeout=10)
-                    assert result.returncode == int(not live and (names == '1' or commands == '1'))
+                for menu in (None, '', '0', 'true', '1'):
+                    for live in (False, True):
+                        env = dict(os.environ)
+                        for key in ('PS2_AT1_NATIVE_BATTLE_NAMES', 'PS2_AT1_NATIVE_BATTLE_COMMANDS', 'PS2_AT1_NATIVE_MENU_TITLES', 'TEST_LIVE'):
+                            env.pop(key, None)
+                        if names is not None: env['PS2_AT1_NATIVE_BATTLE_NAMES'] = names
+                        if commands is not None: env['PS2_AT1_NATIVE_BATTLE_COMMANDS'] = commands
+                        if menu is not None: env['PS2_AT1_NATIVE_MENU_TITLES'] = menu
+                        if live: env['TEST_LIVE'] = '1'
+                        result = subprocess.run([str(p/'test')], env=env, timeout=10)
+                        assert result.returncode == int(not live and (names == '1' or commands == '1' or menu == '1'))

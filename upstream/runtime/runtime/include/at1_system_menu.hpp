@@ -97,6 +97,8 @@ void release_page(Cpu &, const PageBinding &); // after original stack restorati
 // transform. 1 asks the AOT edge to flush the guest DMA buffer and resume this
 // same real label; 2 commits a native replacement; 0 keeps the original list.
 int draw_native_list(Cpu &, const PageBinding &);
-// Exact bundled GDI font, frozen into an owned atlas (false on other platforms).
+// Complete authenticated Rodin atlas when available; otherwise the bundled
+// Windows GDI family. Never substitute an individual missing character.
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);
 }
+

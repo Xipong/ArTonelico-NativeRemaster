@@ -460,6 +460,8 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
 }
 
 bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
+    if (const auto caption = at1::native_ui::pc_caption_rasterizer.load(std::memory_order_acquire))
+        return caption(scalar, out);
 #ifdef _WIN32
     // One immutable owned atlas. No guest font-bank/cache allocation, optional
     // RU package, system font substitution or bootstrap modification is needed.

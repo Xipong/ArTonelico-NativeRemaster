@@ -55,6 +55,12 @@ int main() {
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
     c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
+    // A complete authenticated family overrides the platform font as one
+    // provider, including a negative result (never mix per-glyph fallbacks).
+    ui::pc_caption_rasterizer.store(raster);
+    ui::Glyph preferred;
+    check(page::rasterize_pc_glyph(U'Я',preferred) && preferred.advance==12);
+    ui::pc_caption_rasterizer.store(nullptr);
     ui::install(submit, raster);
     check(page::draw_native_list(c, b) == 1 && submissions == 0); // real flush still required
     c.r[31].d[0] = b.native_list_resume;

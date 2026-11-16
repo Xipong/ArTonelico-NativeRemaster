@@ -67,6 +67,9 @@ using Submit = bool (*)(const Canvas &);
 // controlled font/render boundaries without substituting the layout consumer.
 inline std::atomic<Submit> submitter{nullptr};
 inline std::atomic<Raster> rasterizer{nullptr};
+// Optional immutable PC font published only by the authenticated caption
+// catalog loader. One complete ASCII/Russian family, never per-glyph fallback.
+inline std::atomic<Raster> pc_caption_rasterizer{nullptr};
 inline void install(Submit submit, Raster raster) {
     rasterizer.store(raster, std::memory_order_release);
     submitter.store(submit, std::memory_order_release);

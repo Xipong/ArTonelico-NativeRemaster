@@ -3,6 +3,7 @@
 #include "at1_texture_labels.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_names.hpp"
+#include "at1_rodin_pc_font.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
 #include <algorithm>
@@ -79,6 +80,22 @@ int glyph_index(char32_t c) {
     if (c == U'Ё') return 95;
     if (c >= U'А' && c <= U'я') return int(c - U'А') + 96;
     return c == U'ё' ? 160 : -1;
+}
+std::array<ui::Glyph,161> pc_font;
+bool pc_glyph(char32_t scalar, ui::Glyph &out) {
+    const int index=glyph_index(scalar);
+    if(index<0) return false;
+    out=pc_font[unsigned(index)]; return true;
+}
+void prepare_pc_font() {
+    const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==24;});
+    if(face==state.faces.end() || face->glyphs.size()!=161) return;
+    std::array<ui::Glyph,161> next;
+    for(unsigned i=0;i<161;++i)
+        if(!at1::rodin_pc_font::convert(face->glyphs[i],next[i])) return;
+    pc_font=std::move(next);
+    ui::pc_caption_rasterizer.store(pc_glyph,std::memory_order_release);
+    std::fprintf(stderr,"[at1-native-ui] PC font: authenticated Rodin catalog; complete ASCII/Russian atlas\n");
 }
 // This is the caption provider, not the System/GDI alpha4 callback. Font assets
 // are exact-size FreeType contours; no upsampling of a 24px bitmap tile.
@@ -448,6 +465,7 @@ bool load_catalog(const std::filesystem::path &path, const Binding &b, std::stri
         }
         require(at == bytes.size(), "trailing native label bytes");
         state.faces = std::move(faces); state.labels = std::move(labels); state.profile = b.profile_sha256; state.ready = true;
+        prepare_pc_font();
         stats.loaded = state.labels.size();
         stats.font_glyphs = state.faces.size()*161;
         stats.prepared = std::count_if(state.labels.begin(),state.labels.end(),[](const auto &l){return !l.prepared.rgba.empty();});
@@ -464,21 +482,25 @@ int draw(Cpu &, const Binding &, std::uint32_t) {
     // Historical high-level hooks remain inert, including old generated AOT.
     return 0;
 }
-static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
-                         const ui::TextureTail &tail, ui::Canvas *prepared = nullptr) {
-    if (seam != 0x118b58 && seam != 0x116690) return 0;
+static void prepare_catalog(const Binding &b) {
     if (!state.attempted) {
         const auto path = os::env("PS2_AT1_NATIVE_LABELS"); std::string error;
         if (!load_catalog(os::path(path), b, error))
             std::fprintf(stderr, "[at1-labels] %s; original sprites retained\n", error.c_str());
     }
+}
+static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
+                         const ui::TextureTail &tail, ui::Canvas *prepared = nullptr) {
+    if (seam != 0x118b58 && seam != 0x116690) return 0;
+    prepare_catalog(b);
     if (!same(b) || !ui::submitter.load() || (state.faces.empty() && !caption_font.raster) || g_watch_on || c.budget < 0) return 0;
     prepare_battle_captions();
     const auto widget = c.r[21].w[0], context = c.r[23].w[0], sp = c.r[29].w[0];
     const bool command=battle_command_source(widget,sp,seam);
     const bool name=battle_name_source(widget,sp,seam);
     const bool supplementary=command || name;
-    if (prepared && !supplementary) return 0; // this DMA slice certifies battle captions only
+    static const bool menu_titles=os::env("PS2_AT1_NATIVE_MENU_TITLES")=="1";
+    if (prepared && !supplementary && !menu_titles) return 0;
     const auto active_table=command ? 0x49de30u : name ? 0x49d970u : table;
     // The original 2224-byte 116588 frame is still alive; kind0 has decoded its
     // current animation/origin/tint. Saved RA belongs to the original list.
@@ -507,6 +529,7 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
         }
         source=&*original;
     }
+    if (prepared && !supplementary && row->layout!=1) return 0; // shared-title owner only
     if (row->layout) {
         // The ONLY widened route: exact shared title, its real list/wrapper/
         // owning parent frame, including the 11e3d4 update wrapper (32 bytes).
@@ -567,8 +590,12 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
 }
 bool draw_packet(Cpu &c, const Binding &b) {
     if (!scratch_packet_contract_verified || ee::live::has_loaded_libraries()) return false;
+    // The explicit authenticated package also owns the PC-page font. Load it
+    // before caption opt-in so System does not depend on entering a battle.
+    prepare_catalog(b);
     static const bool requested = os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1" ||
-                                  os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1";
+                                  os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1" ||
+                                  os::env("PS2_AT1_NATIVE_MENU_TITLES")=="1";
     if (!requested) return false;
     // Downstream of the actual 1147e8 resource owners, natural capacity flush
     // and complete 80-byte packet construction. No additional call or yield.

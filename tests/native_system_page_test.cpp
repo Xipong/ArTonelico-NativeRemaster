@@ -61,8 +61,11 @@ bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
     check(ps2::ld32(draw_context + 48) == 0 && native_flushes > 0,
           "native canvas overtook the original guest DMA submission");
     if (reject_native) return false;
-    check(std::any_of(canvas.rgba.begin(), canvas.rgba.end(), [](auto p) { return p >> 24; }),
-          "native canvas has no visible glyph geometry");
+    check(canvas.glyph_mode && canvas.rgba.empty() && canvas.glyph_opacity,
+          "native page no longer uses an owned glyph atlas");
+    check(std::any_of(canvas.glyphs.begin(), canvas.glyphs.end(), [](const auto &q) {
+        return std::any_of(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),[](auto p){return p!=0;});
+    }), "native canvas has no visible glyph geometry");
     ++native_canvases; return true;
 }
 std::set<int> rates;
@@ -439,3 +442,4 @@ int main(int argc, char **argv) {
                   << ",\"reserve_refusals\":5,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
+
