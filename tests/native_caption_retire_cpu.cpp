@@ -27,8 +27,9 @@ namespace external { bool selected(){return false;} }
 namespace gif { bool native_ui_render_ready(){return true;} bool native_packet_render_ready(){return true;} }
 namespace gpu {
 bool accepted=true;unsigned calls=0;State before{};
+std::vector<State> ordered_before;unsigned ordered_index=0;
 bool draw_native_ui(const State &s,const at1::native_ui::Canvas&){
-    ++calls;if(std::memcmp(&s,&before,sizeof s))throw std::runtime_error("retirement before GPU acceptance");return accepted;
+    ++calls;const auto &expected=ordered_before.empty()?before:ordered_before.at(ordered_index++);if(std::memcmp(&s,&expected,sizeof s))throw std::runtime_error("retirement before GPU acceptance");return accepted;
 }
 }
 #define PS2_GPU
@@ -72,13 +73,30 @@ int main(){try{
         check(at1::native_packets::stage(0,bytes80,c));check(at1::native_packets::seal(0,bytes80,message));
         reset();gpu::before=initial;gpu::before.q=1.0f;gpu::accepted=true;
         at1::native_ui::packet_consumer::consume.store(consume_native_packet);
-        ps2::gif::Path native_path;ps2::gif::NativeSink native_sink;native_sink.path=3;native_sink.native_token=message.token;native_sink.native_packet_start=message.packet.data();
+        ps2::gif::Path native_path;ps2::gif::NativeSink native_sink;native_sink.path=3;native_sink.native_batch=message.packet.data();native_sink.native_claims=std::span(message.claims).first(message.claim_count);
         ps2::gif::walk(native_path,message.packet.data(),5,native_sink);
         check(!native_path.active && native_path.loop==1 && native_path.reg==0);
         check(!std::memcmp(&g_state,&expected,sizeof(State)));
         check(std::equal(writes.begin(),writes.end(),g_writes));check(g_primitives==primitives&&g_setup_generation==gen);
         check(legacy_draws==0&&palette_reads==0);
-        at1::native_ui::Canvas stale;check(!at1::native_packets::take(message.token,std::span<const std::uint8_t,80>(message.packet.data(),80),stale));
+        at1::native_ui::Canvas stale;check(!at1::native_packets::take(message.claims[0].token,std::span<const std::uint8_t,80>(message.packet.data(),80),stale));
+        // Three true native retirements within one uninterrupted actual GIF
+        // walk, each seeing the original predecessor's full GS state.
+        std::array<std::uint8_t,240> batch{};
+        for(unsigned i=0;i<3;++i)std::copy(bytes80.begin(),bytes80.end(),batch.begin()+i*80);
+        reset();gpu::ordered_before.clear();gpu::ordered_index=0;ps2::gif::Path original_multi;ps2::gif::Sink original_sink;
+        for(unsigned i=0;i<3;++i){auto before=g_state;before.q=1.0f;gpu::ordered_before.push_back(before);
+            ps2::gif::walk(original_multi,batch.data()+i*80,5,original_sink);}
+        expected=g_state;std::copy_n(g_writes,128,writes.begin());primitives=g_primitives;gen=g_setup_generation;
+        check(legacy_draws==3);at1::native_packets::reset();
+        for(unsigned i=0;i<3;++i)check(at1::native_packets::stage(i*80,bytes80,c));
+        check(at1::native_packets::seal(0,batch,message));check(message.claim_count==3);
+        reset();ps2::gif::Path native_multi;native_sink.native_batch=message.packet.data();native_sink.native_claims=std::span(message.claims).first(message.claim_count);
+        ps2::gif::walk(native_multi,message.packet.data(),15,native_sink);
+        check(gpu::ordered_index==3);check(!std::memcmp(&g_state,&expected,sizeof(State)));
+        check(std::equal(writes.begin(),writes.end(),g_writes));check(g_primitives==primitives&&g_setup_generation==gen);check(legacy_draws==0&&palette_reads==0);
+        gpu::ordered_before.clear();
+
     }
     auto good=c;
     auto reject=[&](auto mutate){auto bad=good;mutate(bad);check(!at1::native_ui::valid(bad));};

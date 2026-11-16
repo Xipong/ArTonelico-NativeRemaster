@@ -161,13 +161,18 @@ void note(Odd &o, int path, std::uint32_t reg, char how, std::uint32_t address) 
 
 struct GsSink {
     int path;
-    std::uint64_t native_token = 0;
-    const std::uint8_t *native_packet_start = nullptr;
+    const std::uint8_t *native_batch = nullptr;
+    std::span<const at1::native_packets::Claim> native_claims{};
     bool native_packet(const std::uint8_t *data, std::uint32_t qwc) {
-        // PATH1/2 and external renderers never consume native caption commands.
-        if (path != 3 || qwc != 5 || !native_token || data != native_packet_start) return false;
+        // Only a sealed claim at this exact real tag boundary may draw. Claims
+        // cannot be stolen by identical packets elsewhere in the same batch.
+        if (path != 3 || qwc != 5 || !native_batch) return false;
         const auto consume = at1::native_ui::packet_consumer::consume.load();
-        return consume && consume(native_token, std::span<const std::uint8_t, 80>(data, 80));
+        if (!consume) return false;
+        for(const auto &claim:native_claims)
+            if(data==native_batch+claim.offset)
+                return consume(claim.token,std::span<const std::uint8_t,80>(data,80));
+        return false;
     }
     void tag(const Path &p, const Reg128 &q) {
         ++g_tags[path][p.flg];
@@ -411,7 +416,7 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
 // to the exact original bytes through the original transfer owner.
 void transfer_native(const at1::native_packets::Message &message) {
     if (!at1::native_packets::valid_message(message)) {
-        at1::native_packets::drop(message.token);
+        at1::native_packets::drop_message(message);
         if(message.qwc<=at1::native_packets::kBankBytes/16) transfer(3,message.packet.data(),message.qwc);
         return;
     }
@@ -422,7 +427,7 @@ void transfer_native(const at1::native_packets::Message &message) {
         return;
     }
     if (!native_ui_transfer_ready() || gs::external::selected()) {
-        at1::native_packets::drop(message.token);
+        at1::native_packets::drop_message(message);
         transfer(3, message.packet.data(), message.qwc);
         return;
     }
@@ -442,19 +447,19 @@ bool native_packet_render_ready() {
 }
 void render_native(const at1::native_packets::Message &message) {
     if (!at1::native_packets::valid_message(message)) {
-        at1::native_packets::drop(message.token);
+        at1::native_packets::drop_message(message);
         if(message.qwc<=at1::native_packets::kBankBytes/16) render(3,message.packet.data(),message.qwc);
         return;
     }
     if (gs::external::selected()) {
-        at1::native_packets::drop(message.token);
+        at1::native_packets::drop_message(message);
         render(3,message.packet.data(),message.qwc);
         return;
     }
-    GsSink sink{3,message.token,message.packet.data()+message.caption_offset};
+    GsSink sink{3,message.packet.data(),std::span(message.claims).first(message.claim_count)};
     walk(g_paths[3],message.packet.data(),message.qwc,sink);
     // Refusal, incomplete predecessor or malformed identity is also terminal.
-    at1::native_packets::drop(message.token);
+    at1::native_packets::drop_message(message);
 }
 
 // VU1's GIF reads a kicked packet round the data memory until a tag with EOP has had all its data, and the next XGKICK waits for

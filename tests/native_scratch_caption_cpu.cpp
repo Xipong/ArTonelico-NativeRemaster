@@ -48,7 +48,7 @@ bool submit(const at1::native_ui::Canvas &c){if(!at1::native_ui::valid(c))throw 
 template<class T>void put(unsigned p,T v){ps2::store(ps2::g_ram+p,v);}
 }
 int main(int argc,char**argv){try{
- using namespace ps2;using namespace at1_texture_labels;unsigned checks=0,cases=0,accepted=0;
+ using namespace ps2;using namespace at1_texture_labels;unsigned checks=0,cases=0,accepted=0,claims=0;
  auto check=[&](bool b){++checks;if(!b)throw std::runtime_error("scratch check "+std::to_string(checks)+" case "+std::to_string(cases));};
  std::vector<at1::native_ui::Canvas> captures;
  check(argc==3 || argc==4);std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
@@ -62,7 +62,7 @@ int main(int argc,char**argv){try{
  for(unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u}){
   const bool command=widget==0x4a39a8;const unsigned count=command?10:8;
   put(outer+2272,std::uint64_t(command?0x2ba510:0x2b8d70));put(outer+(command?2312:2296),std::uint64_t(command?0x1cf1d0:0x2b9264));
-  for(unsigned i=0;i<count;++i)for(unsigned bank=0;bank<2;++bank)for(unsigned mode=0;mode<8;++mode)for(unsigned batched=0;batched<2;++batched){
+  for(unsigned i=0;i<count;++i)for(unsigned bank=0;bank<2;++bank)for(unsigned mode=0;mode<8;++mode)for(unsigned batched=0;batched<3;++batched){
    ++cases;at1::native_packets::reset();ee::live::enabled=mode==7;const unsigned base=kScratchpadBase+bank*8192;
    put(widget+8,std::uint16_t(i));const unsigned sprite=ld32(widget)+20*i;const unsigned slot=0xadeae0+unsigned(ld16(sprite))*320;
    put(slot,std::int32_t(64));put(slot+16,std::uint16_t(0));put(slot+26,std::uint16_t(64));put(slot+32,0x123400ull);
@@ -74,12 +74,13 @@ int main(int argc,char**argv){try{
    c.r[6].d[0]=c.r[22].d[0]+std::int16_t(ld16(widget+4))*16;c.r[7].d[0]=c.r[30].d[0]+std::int16_t(ld16(widget+6))*16;
    // Prefix/suffix are actual retail producer calls, not fabricated GIF tags.
    // Only the middle invocation carries the native hook.
-   if(batched){auto prefix=c;caption_aot::run_original(prefix);}
    std::memcpy(before.data(),g_ram,kRamSize);std::memcpy(before_spr.data(),g_spr,kScratchpadSize);
+   if(batched){auto prefix=c;caption_aot::run_original(prefix);}
    auto original=c;caption_aot::run_original(original);if(batched){auto suffix=c;caption_aot::run_original(suffix);}
    std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(expected_spr.data(),g_spr,kScratchpadSize);
    std::memcpy(g_ram,before.data(),kRamSize);std::memcpy(g_spr,before_spr.data(),kScratchpadSize);scratch_revision::invalidate();
-   auto native=c;caption_aot::run_native(native);if(batched){auto suffix=c;caption_aot::run_original(suffix);}
+   if(batched){auto prefix=c;if(batched==2)caption_aot::run_native(prefix);else caption_aot::run_original(prefix);}
+   auto native=c;caption_aot::run_native(native);if(batched){auto suffix=c;if(batched==2)caption_aot::run_native(suffix);else caption_aot::run_original(suffix);}
    const auto selected=base+(batched?80:0);
    check(!std::memcmp(&original,&native,sizeof c));check(!std::memcmp(expected.data(),g_ram,kRamSize));check(!std::memcmp(expected_spr.data(),g_spr,kScratchpadSize));check(submits==0);
    if(mode==1)st8(selected+33,ld8(selected+33)); // identical-write ABA
@@ -87,17 +88,64 @@ int main(int argc,char**argv){try{
    if(mode==3)at1::native_packets::reset(); // save/load boundary
    if(mode==4)put(ctx+100,-1); // real skipped-flush branch
    if(mode==5)scratch_revision::invalidate(); // reset/reload
-   if(mode==6)st8(selected+79,ld8(selected+79)^1); // untouched NOP byte still invalidates
+   if(mode==6){st8(selected+79,ld8(selected+79)^1);expected_spr[selected-kScratchpadBase+79]^=1;} // untouched NOP byte still invalidates
    native.r[4].d[0]=ctx;native.r[31].d[0]=0x123456;const auto previous=gif::native_deliveries;
    caption_aot::unit_0001(native,259,0);
    check(ld32(ctx+64)==(bank^1));check(ld32(ctx)==kScratchpadBase+(bank^1)*8192);check(ld32(ctx+4)==ld32(ctx));check(ld32(ctx+48)==0);
-   check(gif::native_deliveries-previous==(mode==0?1u:0u));
-   if(mode==0){++accepted;check(gif::last_bytes.size()==(batched?240u:80u));check(!std::memcmp(gif::last_bytes.data(),expected_spr.data()+bank*8192,gif::last_bytes.size()));check(gif::last_message.caption_offset==(batched?80u:0u));at1::native_ui::Canvas canvas;
+   const unsigned expected_claims=mode==0?(batched==2?3:1):batched==2&&(mode==1||mode==6)?2:0;
+   check(gif::native_deliveries-previous==(expected_claims?1u:0u));
+   if(expected_claims){++accepted;claims+=expected_claims;check(gif::last_message.claim_count==expected_claims);
+    check(gif::last_bytes.size()==(batched?240u:80u));check(!std::memcmp(gif::last_bytes.data(),expected_spr.data()+bank*8192,gif::last_bytes.size()));
     st8(base+33,ld8(base+33)^1); // queued copy is independent of later guest reuse
-    check(at1::native_packets::take(gif::last_message.token,std::span<const std::uint8_t,80>(gif::last_message.packet.data()+gif::last_message.caption_offset,80),canvas));check(canvas.textured_state && at1::native_ui::valid(canvas));if(!batched)captures.push_back(canvas);check(!at1::native_packets::take(gif::last_message.token,std::span<const std::uint8_t,80>(gif::last_message.packet.data()+gif::last_message.caption_offset,80),canvas));}
-   check(!at1::native_packets::pending[0] && !at1::native_packets::pending[1]);
+    for(unsigned n=0;n<expected_claims;++n){
+     const auto &claim=gif::last_message.claims[n];
+     const unsigned offset=batched==2?(expected_claims==2?n*160:n*80):(batched?80:0);
+     check(claim.offset==offset);at1::native_ui::Canvas canvas;
+     const auto bytes=std::span<const std::uint8_t,80>(gif::last_message.packet.data()+claim.offset,80);
+     check(at1::native_packets::take(claim.token,bytes,canvas));check(canvas.textured_state && at1::native_ui::valid(canvas));
+     if(!batched)captures.push_back(canvas);
+     check(!at1::native_packets::take(claim.token,bytes,canvas));
+    }
+   }
+   for(const auto &bank_pending:at1::native_packets::pending)for(const auto &item:bank_pending)check(!item);
   }
  }
+ // All 26 source-bound name/command rows accumulated before one natural
+ // original flush owner call, not one flush per label. Resource helpers and
+ // packet production remain the actual retail bodies on both sides.
+ for(unsigned bank=0;bank<2;++bank){
+  ++cases;at1::native_packets::reset();ee::live::enabled=false;
+  const unsigned base=kScratchpadBase+bank*8192;
+  put(ctx,base);put(ctx+4,base);put(ctx+48,0u);put(ctx+64,bank);put(ctx+100,0);
+  std::memcpy(before.data(),g_ram,kRamSize);std::memcpy(before_spr.data(),g_spr,kScratchpadSize);
+  auto run_pass=[&](bool native){std::vector<Cpu> results;
+   for(unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u}){
+    const bool command=widget==0x4a39a8;
+    put(outer+2272,std::uint64_t(command?0x2ba510:0x2b8d70));put(outer+(command?2312:2296),std::uint64_t(command?0x1cf1d0:0x2b9264));
+    for(unsigned i=0;i<(command?10u:8u);++i){
+     put(widget+8,std::uint16_t(i));const unsigned sprite=ld32(widget)+20*i,slot=0xadeae0+unsigned(ld16(sprite))*320;
+     put(slot,std::int32_t(64));put(slot+16,std::uint16_t(0));put(slot+26,std::uint16_t(64));put(slot+32,0x123400ull);
+     put(outer-16,std::uint64_t(0x118b90));put(at1_texture_label_binding.global_pointer-17172,100u);
+     Cpu c{};c.budget=100000;c.r[28].d[0]=at1_texture_label_binding.global_pointer;
+     c.r[29].d[0]=outer-32;c.r[31].d[0]=0x114a70;c.r[21].d[0]=widget;c.r[23].d[0]=ctx;
+     c.r[22].d[0]=1828*16;c.r[30].d[0]=1924*16;c.r[4].d[0]=ctx;c.r[5].d[0]=sprite;
+     c.r[6].d[0]=c.r[22].d[0]+std::int16_t(ld16(widget+4))*16;c.r[7].d[0]=c.r[30].d[0]+std::int16_t(ld16(widget+6))*16;
+     if(native)caption_aot::run_native(c);else caption_aot::run_original(c);results.push_back(c);
+    }
+   }return results;
+  };
+  const auto original=run_pass(false);std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(expected_spr.data(),g_spr,kScratchpadSize);
+  std::memcpy(g_ram,before.data(),kRamSize);std::memcpy(g_spr,before_spr.data(),kScratchpadSize);scratch_revision::invalidate();
+  const auto native=run_pass(true);check(native.size()==26 && original.size()==26);
+  check(!std::memcmp(native.data(),original.data(),26*sizeof(Cpu)));check(!std::memcmp(expected.data(),g_ram,kRamSize));check(!std::memcmp(expected_spr.data(),g_spr,kScratchpadSize));
+  check(ld32(ctx+48)==130);Cpu flush=native.back();flush.r[4].d[0]=ctx;flush.r[31].d[0]=0x123456;
+  const auto previous=gif::native_deliveries;caption_aot::unit_0001(flush,259,0);
+  check(gif::native_deliveries==previous+1);check(gif::last_message.claim_count==26);check(gif::last_bytes.size()==2080);
+  check(!std::memcmp(gif::last_bytes.data(),expected_spr.data()+bank*8192,2080));
+  for(unsigned n=0;n<26;++n){const auto &claim=gif::last_message.claims[n];check(claim.offset==n*80);at1::native_ui::Canvas canvas;
+   check(at1::native_packets::take(claim.token,std::span<const std::uint8_t,80>(gif::last_message.packet.data()+claim.offset,80),canvas));check(at1::native_ui::valid(canvas));}
+  ++accepted;claims+=26;
+ }
  if(argc==4){std::ofstream out(argv[3],std::ios::binary);auto word=[&](unsigned v){out.write(reinterpret_cast<const char*>(&v),4);};word(unsigned(captures.size()));for(const auto&v:captures){word(v.x);word(v.y);word(v.width);word(v.height);word(v.raster_scale);for(auto p:v.rgba)word(p);}check(bool(out));}
- std::cout<<"PASS "<<checks<<" checks "<<cases<<" cases "<<accepted<<" native DMA sidecars; actual retail producer/flush and actual deliver; guest bytes unchanged\n";
+ std::cout<<"PASS "<<checks<<" checks "<<cases<<" cases "<<accepted<<" native DMA sidecars / "<<claims<<" claims; actual retail producer/flush and actual deliver; guest bytes unchanged\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -41,7 +41,7 @@ void packed_run(const std::uint8_t*,unsigned,std::uint64_t,unsigned,unsigned){th
 void image(const std::uint8_t*,unsigned){throw std::runtime_error("unexpected IMAGE");}
 };
 '''
-    gif_body += 'struct NativeSink:Sink { std::uint64_t native_token=0; const std::uint8_t *native_packet_start=nullptr;\n'+scope(gif,'bool native_packet(const std::uint8_t *data,')+'\n};\n'
+    gif_body += 'struct NativeSink:Sink { const std::uint8_t *native_batch=nullptr; std::span<const at1::native_packets::Claim> native_claims{};\n'+scope(gif,'bool native_packet(const std::uint8_t *data,')+'\n};\n'
     gif_body += 'template<typename Sink>\n' + scope(gif, 'void walk(Path &p,') + '\n'
     (obj / 'native_caption_gif.inc').write_text(gif_body)
     binary = obj / 'native-caption-retire'

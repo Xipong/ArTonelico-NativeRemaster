@@ -195,11 +195,31 @@ int main(){try{
  // either public transfer or direct render. It must also consume its token.
  for(unsigned mode=0;mode<3;++mode)for(unsigned badkind=0;badkind<3;++badkind)for(bool direct:{false,true}){
   fresh(mode);const auto p=packet(123);stage(0,p);Message message;check(at1::native_packets::seal(0,p,message));
-  message.caption_offset=badkind==0?1:badkind==1?80:0xffffffffu;
+  message.claims[0].offset=badkind==0?1:badkind==1?80:0xffffffffu;
   check(!at1::native_packets::valid_message(message));
   if(direct)ps2::gif::render_native(message);else ps2::gif::transfer_native(message);
   flush();check(ps2::gs::writes==expected(p));check(ps2::gs::native_draws==0);
-  at1::native_ui::Canvas c;check(!at1::native_packets::take(message.token,p,c));
+  at1::native_ui::Canvas c;check(!at1::native_packets::take(message.claims[0].token,p,c));
+ }
+ // Multi-claim batch: every caption may retire, in original order. Reverse
+ // staging cannot reorder GIF execution, and one stale claim cannot kill peers.
+ for(unsigned mode=0;mode<3;++mode)for(unsigned count:{3u,26u,64u})for(unsigned why=0;why<3;++why){
+  fresh(mode);auto p=packet(101);std::array<std::uint8_t,8192> bytes{};
+  const unsigned qwc=(count+2)*5;
+  for(unsigned i=0;i<count+2;++i)std::copy(p.begin(),p.end(),bytes.begin()+i*80);
+  std::memcpy(ps2::g_spr,bytes.data(),qwc*16);
+  for(unsigned i=count;i>0;--i)stage(i*80,p);
+  const unsigned stale=count/2+1;
+  if(why==1)ps2::scratch_revision::written(stale*80,1);
+  if(why==2)ps2::gs::reject_gpu=true;
+  ps2::dma_fixture::deliver(2,0x80000000,qwc);
+  if(mode==2)check(ps2::gs::queue::vu_messages.size()==1);
+  std::memset(ps2::g_spr,0,qwc*16);flush();
+  check(ps2::gs::native_draws==(why==2?0:count-(why==1)));
+  std::vector<std::size_t> positions;
+  if(why!=2)for(unsigned i=1;i<=count;++i)if(why!=1||i!=stale)positions.push_back(i*8);
+  check(ps2::gs::native_positions==positions);
+  const auto actual=ps2::gs::writes;fresh(mode);ps2::gif::transfer(3,bytes.data(),qwc);flush();check(ps2::gs::writes==actual);
  }
  // Masked PATH3 downgrades metadata, keeps original bytes in the existing Held.
  for(unsigned mode:{0u,1u,2u}){fresh(mode);auto p=packet(99);stage(0,p);ps2::gif::g_held.masked=true;

@@ -28,18 +28,18 @@ remains quarantined too. This is not the whole GPU/game port.
    advance generations, even when the written bytes are identical. Reset/load
    invalidates the epoch. Version exhaustion permanently refuses admission.
 3. Actual `dmac::deliver` seals a canonical bank DMA of 5–512 quadwords from
-   `80000000/80002000`. The selected packet must lie wholly within that batch.
-   The staged command is taken once, its revisions and eighty bytes checked,
+   `80000000/80002000`. Each selected packet must lie wholly within that batch.
+   Up to 64 staged commands are taken once, their revisions and eighty bytes checked,
    then the **entire original batch** is copied into one immutable owned message.
    Prefix/suffix bytes and their ordering are preserved; no extra flush or queue
    split is introduced.
 4. A new `kGifNative` host queue message carries the token **outside** the guest
    packet. Original bytes are unchanged. EE, VU and render queues copy the POD
-   message, including the selected packet offset; a bounded 64-entry registry
-   owns the canvases. Tokens never recycle. The 8,208-byte POD fits both queue
+   message, including sorted non-overlapping packet offsets; a bounded 64-entry registry
+   owns the canvases. Tokens never recycle. The 9,224-byte POD fits both queue
    rings and contains no borrowed pointers.
 5. The actual GIF walker consumes only a whole matching PATH3 packet **at the
-   selected offset**. An earlier identical tag cannot steal the token, and an
+   selected offsets**. An earlier identical tag cannot steal a token, and an
    offset inside predecessor payload is not a tag boundary. Original
    tag accounting and parser state remain GIF-owned. The real GPU consumer
    validates the existing target/blend/depth restrictions and retires the real
@@ -119,25 +119,41 @@ save with names only, commands only, and both enabled (flags are process-cached)
   difference, crash or stale text blocks recommendation; keep the flags unset
   while investigating. No automatic user-mode enablement is part of this gate.
 
-## Accumulated-batch slice and remaining limit
+## Multi-claim accumulated battle captions
 
-The source-bound producer oracle now executes original prefix → native-hooked
-middle → original suffix sprite producers, followed by the actual flush and DMA.
-All CPU/RAM/SPR effects match the original sequence: 832 cases, 104 selected
-native DMA sidecars, both banks and lifecycle refusal modes. This demonstrates
-actual producer compatibility with accumulated packets, not a whole game run.
-The transport oracle additionally covers an identical caption before/after the
-selected offset, 512-quadword batches, guest rewrites after copy, held/failed
-consumers, scanner state and complete byte-preserving fallback. The extended transport
-oracle passes 2,202 ASan/UBSan checks / 405 cases, including truncated PACKED,
-REGLIST and IMAGE suffixes followed by masking/continuation/release. The actual
-alternate-flush lifecycle oracle passes 48 ASan/UBSan cases with identical
-CPU/RAM/helper traces; its DMA helper and pending registry are controlled
-boundaries, separate from the actual-registry transport tests.
+Each bank retains up to 64 independently revision-bound caption preparations.
+A new preparation at the same offset replaces only that preparation; stale
+revisions are pruned. Seal takes all pending work once, validates each packet,
+sorts accepted claims by offset, and copies the complete original DMA batch.
+The GIF walker evaluates each claim at its actual tag boundary. One stale,
+refused or overwritten caption cannot discard the other valid captions.
 
-**There is still only one selected caption per bank/batch (latest staged wins).**
-This fixes the previous single-packet-only transport restriction; it does not
-claim all battle names are native in the same frame. Multi-claim support is the
-next step. Ordinary menu titles are still deliberately refused: their natural
-caller draws backgrounds and more widgets before the alternate flush. No menu
-activation is claimed from a synthetic title followed by a manually chosen flush.
+The global queue cap remains 64 canvases: under backpressure, excess claims use
+the untouched original draw rather than lose output. Token exhaustion similarly
+fails closed. No pending/queued host metadata is serialized into save states.
+
+Evidence:
+- Actual retail producer/flush/DMA oracle: 1,250 cases / 520 accepted claims,
+  including all 26 supported name/command source rows accumulated into one
+  130-quadword batch in each bank. CPU/RAM/SPR match the original sequence. The
+  caller state is source-bound fixture state, not an executed battle scene.
+- Transport: 3,156 ASan/UBSan checks / 459 cases, including 3/26/64 claims in one
+  indivisible queue message, reverse staging, isolated stale claims, same-byte
+  packets at other offsets, complete Held/scanner state, and truncated suffix
+  masking/continuation/release. Dropping original hold accounting fails the
+  negative control.
+- Actual GS consumer/retirement: 26,654 checks over 1,024 randomized states,
+  including three native replacements within one uninterrupted GIF walk. Each
+  GPU call sees the exact original predecessor state; final GS state/counters
+  match original rendering. GPU acceptance is controlled in this CPU oracle.
+- Registry: 781 ASan/UBSan checks, capacity, sorting, overlap, bounds, both banks,
+  ABA/pruning/replacement, isolated identity refusal, replay and token exhaustion.
+- Actual alternate flush: 48 ASan/UBSan cases with identical CPU/RAM/helper
+  traces; its DMA helper and pending registry are controlled boundaries,
+  separate from the actual-registry transport tests.
+
+This removes the former latest-only selection: **multiple battle names and
+commands can be native within one accumulated batch**. Runtime admission may
+still refuse incompatible GS state or resource bindings. Ordinary menu titles
+remain deliberately excluded pending their complete caller-through-flush
+integration. No actual game screenshot or Windows playthrough is claimed here.
