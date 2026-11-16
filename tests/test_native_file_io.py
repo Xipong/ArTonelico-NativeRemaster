@@ -46,7 +46,7 @@ def compile_fixture(tmp_path_factory, name, source, extra_sources):
     flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
              '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
     if os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
-        flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+        flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
     command = [*compiler, *flags, '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
                str(ROOT / 'tests' / source), *map(str, extra_sources),
                str(RUNTIME / 'src/disc.cpp'), str(RUNTIME / 'src/at1_game_data_pak.cpp'), '-o', str(binary)]

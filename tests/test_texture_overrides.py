@@ -28,7 +28,8 @@ class TextureOverrides(unittest.TestCase):
         cls.binary = cls.root/'texture-overrides'
         flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
-            flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+            flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                      '-fno-omit-frame-pointer', '-no-pie']
         command = [*compiler, *flags,
                    *['-I'+str(p) for p in (cls.root, ROOT/'native', ROOT/'src')],
                    str(ROOT/'tests/native_texture_overrides_test.cpp'),
@@ -69,7 +70,8 @@ class TextureOverrides(unittest.TestCase):
         binary = self.root/'dds-intake'
         flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
-            flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+            flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                      '-fno-omit-frame-pointer', '-no-pie']
         command = [*shlex.split(os.environ.get('CXX', 'g++')),
                    *flags,
                    *['-I'+str(p) for p in (self.root, ROOT/'native', ROOT/'src')],

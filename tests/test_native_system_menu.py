@@ -40,8 +40,10 @@ class NativeSystemMenuTests(unittest.TestCase):
             output = Path(directory)
             generated_header = (ROOT / 'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
             set32 = re.search(r'^inline void set32\([^\n]+\n', generated_header, re.M).group()
-            # The unchanged AOT loop has its own resumable entry. Model only
-            # the unit dispatch here; both functions execute the actual body.
+            # The unchanged AOT loop has its own resumable entry. Model unit
+            # dispatch here; the C++ harness supplies a controlled preempt
+            # callback. Both functions execute the actual body, but production
+            # event scheduling, budget refill and thread switching are not run.
             dispatch = ('using namespace ps2;\n'
                         'if ((c.pc & ~kUnwind) == 0x002CD898u) goto L_002CD898;\n')
             hooked_body = body.replace('L_002CD860:\n', 'L_002CD860:\n'
@@ -60,7 +62,8 @@ class NativeSystemMenuTests(unittest.TestCase):
                        str(ROOT / 'native/at1_system_menu.cpp'), '-o', str(executable)]
             if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1':
                 command[command.index('-O2')] = '-O1'
-                command += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+                command += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                            '-fno-omit-frame-pointer', '-no-pie']
             build = subprocess.run(command, text=True, capture_output=True, timeout=90)
             self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
             run = subprocess.run([str(executable), str(elf)], text=True, capture_output=True, timeout=120)
@@ -100,6 +103,7 @@ class NativeSystemMenuTests(unittest.TestCase):
                     'compile_command': command,
                     'run_command': [str(executable), str(elf)],
                     'address_and_undefined_sanitizers': os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1',
+                    'sanitizer_recovery_disabled': '-fno-sanitize-recover=all' in command,
                     'leak_detection_disabled': 'detect_leaks=0' in os.environ.get('ASAN_OPTIONS', ''),
                     'results': report,
                 }
