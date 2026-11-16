@@ -152,6 +152,19 @@ int write(int fd, const std::uint8_t *, std::uint32_t size) {
     return g_files.count(fd) ? static_cast<int>(size) : kBadFd;
 }
 
+std::optional<int> read_native(int fd, std::uint32_t size, const disc::ByteSink &sink) {
+    const auto it = g_files.find(fd);
+    if (it == g_files.end()) return kBadFd;
+    auto &f = it->second;
+    if (!size || f.position >= f.size) return 0;
+    if (f.in_memory) return std::nullopt;
+    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.size - f.position));
+    if (!disc::read_native_bytes(std::uint64_t{f.sector} * disc::kSector + f.position, bytes, sink))
+        return std::nullopt;
+    f.position += bytes;
+    return static_cast<int>(bytes);
+}
+
 int read_to_iop(int fd, std::uint32_t dst, std::uint32_t size) {
     const auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
