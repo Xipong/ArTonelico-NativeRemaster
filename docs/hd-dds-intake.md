@@ -51,15 +51,19 @@ malformed mip declarations, oversized sparse files, allocation pressure and
 retry. Its test allocator changes the actual opened file at base-vector
 allocation: base truncation, removal of a declared mip tail and append are all
 refused before eviction or publication. Resident images and accounting remain
-intact on those failures. There are no production mutation hooks.
+intact on those failures. The mutation cache holds an unpinned 16-byte resident
+and has exactly the candidate's 1 MiB budget: success would require eviction.
+Each failure preserves that resident's identity without another file read;
+an intact-file control proves that the same cache does evict it on success.
+There are no production mutation hooks.
 
 For a 1024-square BC3 fixture with mips, the complete file is 1,398,256 bytes,
 the retained payload is 1,048,576 bytes and this reader consumes 1,048,704 bytes.
 The fixture observes exactly one allocation at least as large as the base level.
-The initial admission suite, preserving the earlier streaming and allocation
-tests, passed **10 tests** in both normal and ASan/UBSan builds. The intake case
-executes 1,087 C++ checks. These are CPU consumer checks, without retail textures
-or GPU execution.
+The admission stage before the metadata change below passed **10 tests** in both normal and strict ASan/UBSan builds. The strengthened
+intake case executes **1,253** C++ checks; the combined semantic cases execute
+**8,567** checks. Both sanitizer compile paths use `-fno-sanitize-recover=all`.
+These are CPU consumer checks, without retail textures or GPU execution.
 
 ### Atomic metadata allocation
 
@@ -82,15 +86,17 @@ requires a successful same-key retry after every injected failure. Request
 memo construction and source-key hashing precede this admission boundary and
 are outside the scope of this failure sweep.
 
-The expanded suite passes **11 tests** in both normal and ASan/UBSan builds,
-with **10,214 C++ checks**
-across nine semantic modes plus the separate allocation regression. The new
-metadata mode executes 1,647 checks and injects 21 failures (11 in an empty
-cache and 10 with residents), each followed by a successful retry. The strengthened
-intake mode executes 1,253 checks: mutable/truncated files preserve an unpinned
-resident that the intact candidate must evict at the exact same budget. Both
-C++ builds enable `-fno-sanitize-recover=all`, making diagnostics fatal; no
-ASan/UBSan diagnostics were observed in the merged run.
+The expanded suite passes **11 tests** in both normal and strict ASan/UBSan
+builds. The independent merged run recorded **10,351 C++ checks**, including
+1,253 intake checks and 1,784 allocation checks. It injected 23 failures
+(12 with an empty cache and 11 with residents), each followed by a successful
+retry. The preserved parallel report records 10,214 checks and 21 allocation
+failures. The sweep discovers actual allocation points dynamically; these
+observed counts are not fixed required constants, and the cause of their
+difference was not separately isolated. Both builds enable
+`-fno-sanitize-recover=all`; no ASan/UBSan diagnostics occurred.
+See [the PR integration report](native-first-pr1-integration-2026-11-16.json)
+for the independent run and its source pins.
 
 The separate [cache-admission comparison](hd-cache-admission-benchmark.md)
 pins the already-streaming `4ff8af1` baseline and `a88201c` candidate. It records
@@ -107,7 +113,8 @@ was just written, so the OS file cache is warm. Prior VRAM-shadow and fixture
 setup allocations are excluded. The fixture validates every base word, the
 replacement key, successful load count and retained cache size after timing.
 
-Nine rounds alternate the baseline `17adcf2` and changed source, compiled with
+Nine rounds alternate the baseline `17adcf2` and the streaming source published
+as `4ff8af1`, compiled with
 the same GCC 14 C++20 `-O3 -DNDEBUG` settings. Requested C++ allocation storage
 is counted while lookup runs, including the overlap between live allocations.
 The counter excludes its own tracking headers, allocator overhead, stack,
@@ -159,9 +166,23 @@ AT1_HD_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 \
   python -m unittest discover -s tests -p test_texture_overrides.py -v
 ```
 
-The initial streaming validation at `4ff8af1` passed all **9 tests** under
-sanitizers, including **7,314** semantic fixture checks plus the allocation
-regression. AddressSanitizer and UndefinedBehaviorSanitizer
-were enabled; LeakSanitizer was disabled in this environment. These fixtures use
+The initial streaming run at `4ff8af1` completed **9 tests**, including **7,314** semantic
+fixture checks plus the allocation regression. That earlier sanitizer run
+allowed UBSan recovery; the strict 10-test follow-up above supersedes it.
+LeakSanitizer remains disabled in this environment. These fixtures use
 a synthetic linear locator. They do not establish retail texture correctness,
 hardware swizzle behavior, real GPU output or game regression acceptance.
+
+The existing integration suites also passed: `test_hd_quality.py` had **4 passed,
+1 skipped**, and `test_native_hd.py` had **8 passed, 1 skipped**. They exercised
+the independent Pillow/CPU/WGSL pixel comparison and the production GPU owner
+with its fake WGPU C API, including source formats, historical CLUT, bitplanes,
+arena planning, sampling, reset and unchanged no-pack paths. Both skips are the
+explicitly optional original HD-pack sample; no retail pack was supplied.
+
+The benchmark and initial integration counts describe the streaming revision,
+not a new measurement of the later admission change. A fresh production GPU-owner
+run after admission changes also returned **8 passed, 1 skipped**. Its wrapper
+detected a concurrent edit to an unused DDS test launcher; the preserved drift
+review confirms that every production DDS/GPU input stayed unchanged. No real
+GPU execution is claimed.

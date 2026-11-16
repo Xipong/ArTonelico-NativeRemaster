@@ -1,6 +1,42 @@
 # История изменений
 
-## Native-first: продолжение от `17adcf2`
+## 2026-11-16 — нативная подготовка System, DDS intake и IOPHEAP
+
+Продолжение с `17adcf2`, отдельными проверенными коммитами в `main`.
+
+- Штатный draw меню System в checked UI stage использует нативный расчёт
+  подсветки, option labels и volume meters существующих шести строк.
+  Layout извлекается из точного ELF; оригинальная AOT-функция остаётся fallback.
+  1 468 949 состояний совпали по widgets и полному CPU; проверены 15 атомарных
+  отказов. Пункт «Настройки ПК» и новая навигация пока не добавлены.
+- Общий decoder структуры System обслуживает inspector и instrumenter.
+  Native source/mirrors/CMake, module ownership и receipts проверяются в build,
+  SOURCE и PLAYER. Portable `--aot` генерирует настоящий источник до тестов,
+  обеспечивая differential и все одиннадцать стадий instrumentation.
+- HD DDS читаются сразу в базовые BC blocks итогового кэша. Удалён буфер полного
+  файла; неиспользуемый mip payload явно не читается. Полная форма/длина DDS,
+  приоритет локализации, VRAM/CLUT и fallback сохраняются. На BC3 4096² пик
+  C++ allocations во время lookup: 39 156 027 → 16 785 599 байт; median холодного
+  lookup при тёплом OS cache: 39.717 → 11.735 ms. Это не игровой FPS или RSS.
+- `sceSifLoadIopHeap` переиспользует существующий bulk RAM writer вместо отдельного
+  побайтового цикла, сохраняя 64-КиБ публикацию, mirrored RAM и uint32 wrap.
+  Исключение чтения теперь закрывает fd; guest filename читается bounded helper.
+  Median компонента копирования 64 KiB: 25.853 → 1.808 µs, без файлового I/O/RPC.
+- SOURCE сохраняет vendored LICENSE/COPYING/COPYRIGHT/NOTICE с текстовыми
+  суффиксами. Исправлена подтверждённая потеря `LICENSE.MIT` и
+  `LICENSE.BSD-3-Clause` у включённых WGPU headers; запреты игровых/private
+  файлов остаются. Actual SOURCE export/readback проверил 1 140 файлов.
+
+Полный portable `--aot` прогон на `d1ed8a1`: **890 passed, 62 skipped, 0 failures/errors**;
+63 модуля, 21 явно исключённый модуль и один исключённый тест. Новые runtime
+consumers затем перепроверены в строгом ASan/UBSan-режиме, описанном ниже. Подробные границы,
+измерения и текущая сводка находятся в [состоянии архитектуры](docs/native-first-status.md),
+[System](docs/native-system-menu.md), [DDS](docs/hd-dds-intake.md) и
+[IOPHEAP](docs/native-file-io.md). Полный Windows/игровой/GPU прогон требует
+полного game-data и поддерживаемого toolchain; новую PLAYER-сборку этот этап
+не объявляет выпущенной.
+
+### Совмещённое продолжение из параллельных коммитов
 
 - Native System differential дополнительно исполняет original AOT fallback при
   бюджетах 0/32/64, проверяет настоящий yield и resume на исходном label, затем
@@ -30,15 +66,41 @@
   пути. Все 11 преобразований и проверки build/export выполняются; настоящий
   исторический Windows cache остаётся отдельным явным prerequisite.
 
-- При объединении сохранены guards пустых byte spans в savestate, проверка
-  System source pair по CMake reference и усиленный DDS corruption test при
-  реальном вытеснении. Строгие ASan/UBSan builds завершаются при диагностике;
-  18 файловых, 11 HD и полный differential System проходят без диагностик.
+### Строгая проверка объединённого дерева
 
-- Финальный отчёт отделяет общий прогон (900 passed / 62 skipped) от повторной
-  проверки объединения. Обнаруженный пропуск System-файлов в export fixture
-  исправлен без ослабления guards; актуальные исходные hashes, пропуски и
-  журналы результатов описаны в `docs/native-first-io-cache-validation.json`.
+- Сохранены входящие изменения `main`, включая zero-size guards в state
+  reader/writer и требование System sources, на которые ссылается CMake,
+  даже при удалении обеих копий и перепривязке receipts.
+- DDS mutation regression теперь работает при cache budget ровно под candidate
+  и unpinned resident. Отказ сохраняет его identity и не читает DDS повторно;
+  контрольный успешный admission действительно вызывает eviction.
+- Все три sanitizer launcher используют `-fno-sanitize-recover=all`.
+  Строгий повтор выявил скрывавшийся recovery-режимом `memcpy(nullptr, ..., 0)`
+  при восстановлении пустого `File.memory`. Guards устраняют этот вызов,
+  не меняя serialized bytes. Старые exit-code-only результаты явно уточнены.
+- Объединённые проверки: 117 passed с новой генерацией AOT; затем 257 passed /
+  23 skipped для build/export bindings и 52 passed для state layout.
+  Строгие System/DDS/I/O suites: 1 / 10 / 18 тестов, без отказов и пропусков.
+  Это перекрывающиеся наборы, их нельзя суммировать как уникальные тесты.
+- Финальный SOURCE QA на `87a30e3`: 1 142 файла; membership/CRC/SHA и независимое
+  сравнение 1 006 исходных файлов прошли. Финальная документация появилась после
+  capture; новый PLAYER и игровая приёмка не объявляются.
+
+Подробные pins, успешные и исходно падавшие проверки, границы mocks и архивная
+проверка: [интеграционный отчёт](docs/native-first-integration-2026-11-16.json).
+Параллельный [отчёт IO/cache](docs/native-first-io-cache-validation.json)
+фиксирует отдельный полный прогон **900 passed / 62 skipped** и собственную
+проверку объединения. Он сохранён отдельно от полного прогона `d1ed8a1` выше.
+
+### Независимая проверка после PR #1
+
+На merged DDS повторно прошли 11 обычных и 11 строгих sanitizer tests;
+наблюдены 10 351 C++ checks и 23 injected allocation failures с успешным retry.
+Текущий portable native-slice fixture на `d24f31a` прошёл 9 tests с одним
+явным historical-cache skip. Первоначально два export cases выявили неполный
+System source closure; принят уже опубликованный upstream fix `1678e7d`,
+production guards сохранены. Подробности и исходные failed результаты:
+[отчёт PR #1](docs/native-first-pr1-integration-2026-11-16.json).
 
 ## Native-first: ресурсы, проверяемые исходники и presentation
 

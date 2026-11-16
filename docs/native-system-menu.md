@@ -90,7 +90,12 @@ actual compile/run commands and all nine alternating timing samples for both
 implementations. Without that variable the runner keeps its original temporary
 directory behavior and leaves no report file.
 
-The same complete case set also passed AddressSanitizer and UndefinedBehaviorSanitizer.
+The same complete case set, including all three yield/resume cases, also passed
+AddressSanitizer and UndefinedBehaviorSanitizer with
+`-fno-sanitize-recover=all`. Sanitizer diagnostics therefore fail the test
+instead of allowing a successful process exit after recovery. The new receipt
+records the strict compile command and `sanitizer_recovery_disabled: true`;
+earlier sanitizer receipts without that flag are separate evidence.
 The traced cloud executor required `ASAN_OPTIONS=detect_leaks=0` because
 LeakSanitizer cannot run under its ptrace supervisor; leak detection is not
 included in that result. Sanitizer timings are diagnostic overhead, not a

@@ -72,8 +72,9 @@ staging cost. It is not a game frame-time, physical-disk or GPU benchmark, and
 provides no claim about FPS. Full Windows/gameplay acceptance still requires
 the complete game data and supported runtime environment.
 
-The isolated Linux run completed all five cases, including 29,211 C++ checks;
-the same cases passed with AddressSanitizer and UndefinedBehaviorSanitizer.
+The initial isolated Linux run completed all five cases, including 29,211 C++
+checks. Its older sanitizer mode allowed UBSan recovery; the strict follow-up
+below supersedes that exit-status-only evidence.
 
 | Same 4096 requests of 17 bytes | Existing raw sector route | Native byte route |
 | --- | ---: | ---: |
@@ -115,8 +116,9 @@ transfers into contiguous, mirrored and uint32-wrapped destinations, EE filename
 wrapping, empty/missing files, descriptor exhaustion, and CRC/truncation failures
 after multiple completed chunks. The fixture compares the entire 2 MiB IOP RAM,
 including untouched regions, and checks descriptor reuse after failure.
-The expanded suite passes **10 cases / 29,558 C++ checks** in both the optimized
-host build and the AddressSanitizer + UndefinedBehaviorSanitizer build.
+The IOPHEAP-stage optimized host suite passed **10 cases / 29,558 C++ checks**.
+The earlier sanitizer invocation also exited successfully, but did not disable
+UBSan recovery. The final strict suite below covers these cases again.
 
 A separate component measurement alternates the old exact publication loop and
 the production `put_ram` path for nine samples of 1024 copies of 65536 bytes.
@@ -172,3 +174,27 @@ For the same synthetic **356,803-byte** file, the native whole-file request is
 Output bytes match. This measures logical host requests and staging size, not
 physical PAK I/O or a game load-time improvement. ISO9660/LBA lookup, guest ABI,
 IOP scheduling, state format and user saves remain with their existing owners.
+
+## Strict sanitizers and empty state spans
+
+A strict rerun of the combined suite exposed two existing failures while
+restoring the native/raw file-descriptor state. An empty `File.memory` vector
+called `state::Reader::bytes(nullptr, 0)`, whose `memcpy` argument violated its
+nonnull contract despite the zero length. The old UBSan recovery mode allowed
+the process to exit successfully, so an exit-code-only helper hid the diagnostic.
+
+The integrated `ecb328b` change makes both `state::Reader::bytes` and
+`state::Writer::bytes` return immediately for an empty span. Nonempty reads and
+writes, bounds checks and the serialized representation are unchanged. The
+existing file-state fixtures still produce the same **37 bytes**; the separate
+state-layout suite passes **52 tests**. No original game data or user save is
+rewritten.
+
+The file-I/O sanitizer build now uses `-fno-sanitize-recover=all`, so undefined
+behavior cannot be hidden by a successful exit after recovery. The final strict
+ASan/UBSan run passed **18 tests / 29,713 C++ checks**, with no failures, errors or
+skips. LeakSanitizer remains disabled because of the execution environment.
+The earlier failing log and the successful rerun are kept as separate evidence
+in [the integration report](native-first-integration-2026-11-16.json). Sanitizer
+copy timings are diagnostic overhead and do not replace the optimized component
+measurement above.

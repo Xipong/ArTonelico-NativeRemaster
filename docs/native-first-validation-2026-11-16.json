@@ -1,0 +1,1266 @@
+{
+  "format": "at1-native-first-incremental-validation-v1",
+  "date": "2026-11-16",
+  "base_commit": "17adcf210e9a3f7e9fc67a98b23ee87fd0575015",
+  "tested_code_commit": "d1ed8a198f303b1b4866b766e74980c27e8d245c",
+  "scope": "Portable source/build fixtures and executed production CPU components; no complete runtime, game, real GPU or Windows acceptance.",
+  "commits": [
+    {
+      "sha": "f074e85941386003c1b4e920954ac291c6f2fa45",
+      "message": "Share verified System menu decoding with native consumers"
+    },
+    {
+      "sha": "ecd25b2748a04386e5a02c228d2e2403a82e79fa",
+      "message": "Prepare original System widgets through a verified native consumer"
+    },
+    {
+      "sha": "de98d3e15496db68329f934849828f0126aedbbf",
+      "message": "Bind native System consumer into source and player exports"
+    },
+    {
+      "sha": "4ff8af10779d25d9a77b396cd7ac5160aca17b0e",
+      "message": "Stream DDS base levels directly into the native HD cache"
+    },
+    {
+      "sha": "a57e21ad245c7a9ad67882a3c1a449a3a3f77278",
+      "message": "Publish IOPHEAP file chunks through the existing bulk RAM writer"
+    },
+    {
+      "sha": "d1ed8a198f303b1b4866b766e74980c27e8d245c",
+      "message": "Retain vendored license notices in source exports"
+    }
+  ],
+  "tested_changed_source_sha256": {
+    "config/game-bindings/slps-25604-ui.json": "e95f009d1e2083e57ed3b6623ec0ced97a83e19c3fdb1e9886ed69ed64eff670",
+    "native/at1_hd_textures.cpp": "bb21e4e41fef99e0b199c25e748283119488ea2a6a79ea545152027a9549d3e0",
+    "native/at1_system_menu.cpp": "2f03ef7636f91bfc31a9fdd52f2b7cd3c6549231b044322dc9fbe301a9696e2f",
+    "native/at1_system_menu.hpp": "86f97b09807d4b445031ac8cb6f90bf648f5d618df398d0342434489cbc8c2d6",
+    "tests/native_hd_dds_intake_bench.cpp": "f115fdec81fc7f671320328c4e9024664fb2794022297e23eb92578df9f85b1c",
+    "tests/native_iopheap_cpu.cpp": "b7a2b4d43e70cb6a882baa5797eae87204572af2ebb18a54f1ed0348e7382101",
+    "tests/native_system_menu_test.cpp": "e02b8eb3b2c9301bf47dc30385788ebf4cc4adad5b1381be2572dc0149a2bc68",
+    "tests/native_texture_overrides_test.cpp": "be81c2f5fff90708771cbdb7361f4ca993b5bf089cb197445c4e5379b6ecbe4a",
+    "tests/run_portable.py": "0cee2a490e54b80f9b61210075c3a4bcfec3a37560d96abda56af77a7d12d5d5",
+    "tests/test_build_windows.py": "7d9edd006399aee4e45cd133a806f2e96a4669e7fb61e9b177d96da0b6212c03",
+    "tests/test_game_source_bindings.py": "999dcfb4cebe67d8544630175e3878a5f6b1c61361bb7a7971378d7d5108b3d4",
+    "tests/test_instrumentation_composition.py": "79a13ef5d411f2e614b64cb3137165f9c1676f3c99bda6af4c868e4343952e4d",
+    "tests/test_native_file_io.py": "54399e077b1f9d3773b6f70688bee1e8d7fa241cc6e14ae8357a06110aa55dab",
+    "tests/test_native_slice_pipeline.py": "4cb3e0d88af25c7d4fc42150ce977825caa9449cd2575d35496175c1c48bde9d",
+    "tests/test_native_system_menu.py": "39e7413257e6649dfd44e817e7028bd5ddab7a4ad181bf41cbfa4b01ec132959",
+    "tests/test_package_port.py": "d79466da513ccffa7eb54e5fff4037b3ad98cab41b1719d03373d665e6ec88eb",
+    "tests/test_texture_overrides.py": "aed0905290ed1514fb362b49ada4bd41e7adb68e8c27ef1b703ea64c974f77a1",
+    "tools/build_windows.py": "c6d0aec4a1d4d43a5ae8092d37df0ea833895719f8273de519c3ca067a2804e3",
+    "tools/game_source_bindings.py": "2b40553a3ab32d6e4a54fea5fddffbee7ba8919b850ba787c1f5dc5f1bef4658",
+    "tools/inspect_game_menu.py": "459bf0d7e2fffa72138e8fd99a45a85949daeb6b832cdf465c00b5bf3e826383",
+    "tools/instrument_ui_text_units.py": "e1e9d22f608c5a1f72dd7107e0de1037d317061fa1482312a93db50aa87f36a3",
+    "tools/package_port.py": "0e95401f4ae6babf9a003f9e5a53e7036cacbdd2a7b1bfc7e4e6d652344f03d5",
+    "upstream/runtime/CMakeLists.txt": "01e1671e98500ffe1062a3a99bd90c77caedbf2e30c197bd0955285c69474ff0",
+    "upstream/runtime/runtime/include/at1_system_menu.hpp": "86f97b09807d4b445031ac8cb6f90bf648f5d618df398d0342434489cbc8c2d6",
+    "upstream/runtime/runtime/src/at1_system_menu.cpp": "2f03ef7636f91bfc31a9fdd52f2b7cd3c6549231b044322dc9fbe301a9696e2f",
+    "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp": "bb21e4e41fef99e0b199c25e748283119488ea2a6a79ea545152027a9549d3e0",
+    "upstream/runtime/runtime/src/iop/sif.cpp": "25760cde944e729858bc6b309c9c1326b61876b25968b3234ee52726e78449ce"
+  },
+  "portable": {
+    "status": "passed",
+    "reproduction_command": "python3 -B tests/run_portable.py --compiler g++ --aot --output /tmp/at1-native-first-checks",
+    "totals": {
+      "tests": 952,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 62,
+      "passed": 890
+    },
+    "selected_modules": 63,
+    "excluded_suites": {
+      "test_external_gs.py": "Requires historical runtime Git revisions and external GS build fixtures.",
+      "test_game_data_real.py": "Standalone full imported-game payload check; disc.at1pak is not supplied here.",
+      "test_help_texture_native.py": "Requires prior Windows PLAYER receipt and retail HELP texture fixture.",
+      "test_inspect_art_trace.py": "Requires previously captured retail art trace outside the repository.",
+      "test_launcher_frontend.py": "Requires Windows compiler/process/desktop interop.",
+      "test_native_art_trace.py": "Requires historical capture/retail artifacts and Windows interop.",
+      "test_native_ee_load.py": "Historical runner hardcodes private runtime and Windows SDK paths.",
+      "test_native_external_dialogue.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_native_font_raster.py": "Historical runner hardcodes private runtime headers and Windows GDI toolchain.",
+      "test_native_input_prompts.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_native_mirrored_balloon.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_native_name_text.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_native_opening_payload.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_native_resources.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_native_ru_presentation.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_native_slice_pipeline.py": "Requires historical composed AOT/cache fixtures, including native ADX sources.",
+      "test_native_text_heap_query.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_native_text_overlay.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_native_ui_text.py": "Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.",
+      "test_port_launcher.py": "Requires Windows compiler/process/desktop interop.",
+      "test_texture_localization.py": "Requires Windows compiler/process/desktop interop."
+    },
+    "deselected_tests": {
+      "test_video_options.py::NativeContract::test_patch_embeds_the_exact_executed_helper_and_applies": "Requires historical Git revision 5d1ebbc and its SDL headers; remaining video tests execute."
+    },
+    "suites": [
+      {
+        "suite": "test_artonelico_resources.py",
+        "status": "passed",
+        "tests": 33,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "Set AT1_SOURCE_ROOT for read-only real corpus"
+        ]
+      },
+      {
+        "suite": "test_audio_cpu.py",
+        "status": "passed",
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 4,
+        "skip_reasons": [
+          "WINDOWS_CXX selects an existing Windows compiler and requires WSL interop",
+          "upstream numerical/virtual-clock suite is covered by both optimized native targets"
+        ]
+      },
+      {
+        "suite": "test_battle_build_bindings.py",
+        "status": "passed",
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_battle_desktop_pointer.py",
+        "status": "skipped",
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "private exact retail unavailable; NOT native/game PASS"
+        ]
+      },
+      {
+        "suite": "test_build_windows.py",
+        "status": "passed",
+        "tests": 190,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 15,
+        "skip_reasons": [
+          "private desktop-v9 generated fixture is not available",
+          "private exact-retail ELF is not available",
+          "private exact-retail ELF/AOT unavailable",
+          "requires existing WSL Windows SDK (never installs one)"
+        ]
+      },
+      {
+        "suite": "test_compare_frame_timing.py",
+        "status": "passed",
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_cursor_package.py",
+        "status": "passed",
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_desktop_pointer_coordinator.py",
+        "status": "skipped",
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "private exact-retail ELF/AOT unavailable"
+        ]
+      },
+      {
+        "suite": "test_fastboot_instrumentation.py",
+        "status": "passed",
+        "tests": 40,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "requires private retail ELF/AOT/headers; no game data downloads",
+          "requires private retail ELF/AOT; no game data downloads"
+        ]
+      },
+      {
+        "suite": "test_font_specimen.py",
+        "status": "passed",
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "WINDOWS_CXX not supplied; native lane not executed",
+          "private Japanese retail not available"
+        ]
+      },
+      {
+        "suite": "test_frontend_package.py",
+        "status": "passed",
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_game_data.py",
+        "status": "passed",
+        "tests": 37,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_game_data_build_bindings.py",
+        "status": "passed",
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_game_data_package.py",
+        "status": "passed",
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_game_source_bindings.py",
+        "status": "passed",
+        "tests": 16,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_gpu_page_cache.py",
+        "status": "passed",
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_gpu_pipeline_upload_coverage.py",
+        "status": "passed",
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_gpu_present_ack.py",
+        "status": "passed",
+        "tests": 4,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_gpu_upload_batch.py",
+        "status": "passed",
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_gs_date24.py",
+        "status": "passed",
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_hd_pack.py",
+        "status": "passed",
+        "tests": 14,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_hd_quality.py",
+        "status": "passed",
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "supplied pack sample is opt-in"
+        ]
+      },
+      {
+        "suite": "test_host_presentation.py",
+        "status": "passed",
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_inspect_readback_profile.py",
+        "status": "passed",
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_instrumentation_composition.py",
+        "status": "passed",
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_native_battle_pointer.py",
+        "status": "skipped",
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "private exact retail unavailable",
+          "private exact retail unavailable: NOT game/native PASS"
+        ]
+      },
+      {
+        "suite": "test_native_battle_target_pointer.py",
+        "status": "skipped",
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "private exact retail unavailable; NOT native/game PASS"
+        ]
+      },
+      {
+        "suite": "test_native_build_inputs.py",
+        "status": "passed",
+        "tests": 31,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_native_crafting_pointer.py",
+        "status": "passed",
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "private exact-retail ELF/AOT unavailable"
+        ]
+      },
+      {
+        "suite": "test_native_dialogue_pointer.py",
+        "status": "skipped",
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "private exact-retail ELF/AOT or existing C++20 compiler unavailable"
+        ]
+      },
+      {
+        "suite": "test_native_file_io.py",
+        "status": "passed",
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_native_hd.py",
+        "status": "passed",
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "set AT1_HD_READONLY_PACK for supplied pack read-only intake"
+        ]
+      },
+      {
+        "suite": "test_native_hd_sources.py",
+        "status": "passed",
+        "tests": 8,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_native_name_outline_gdi.py",
+        "status": "skipped",
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "WINDOWS_CXX selects the existing native Windows compiler"
+        ]
+      },
+      {
+        "suite": "test_native_pointer.py",
+        "status": "passed",
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "actual private host desktop_pointer.hpp unavailable",
+          "private exact-retail ELF/AOT unavailable"
+        ]
+      },
+      {
+        "suite": "test_native_recipe_pointer.py",
+        "status": "skipped",
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "private exact-retail ELF/AOT unavailable",
+          "private exact-retail ELF/AOT unavailable: no native/game PASS"
+        ]
+      },
+      {
+        "suite": "test_native_resource_manifest.py",
+        "status": "passed",
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_native_state_layout.py",
+        "status": "passed",
+        "tests": 52,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_native_story_controls.py",
+        "status": "passed",
+        "tests": 3,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "private retail fixtures unavailable"
+        ]
+      },
+      {
+        "suite": "test_native_system_menu.py",
+        "status": "passed",
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_native_text_bootstrap.py",
+        "status": "passed",
+        "tests": 19,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_package_port.py",
+        "status": "passed",
+        "tests": 86,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_pointer_instrumentation.py",
+        "status": "skipped",
+        "tests": 13,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 13,
+        "skip_reasons": [
+          "private exact-retail ELF/AOT unavailable"
+        ]
+      },
+      {
+        "suite": "test_prepare_input.py",
+        "status": "passed",
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_probe_native.py",
+        "status": "passed",
+        "tests": 25,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_probe_native_window.py",
+        "status": "passed",
+        "tests": 15,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_probe_portable.py",
+        "status": "passed",
+        "tests": 34,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_probe_resume.py",
+        "status": "passed",
+        "tests": 29,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_readback_profile.py",
+        "status": "passed",
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_recipe_desktop_pointer.py",
+        "status": "skipped",
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "private exact-retail ELF/AOT unavailable"
+        ]
+      },
+      {
+        "suite": "test_settings_package.py",
+        "status": "passed",
+        "tests": 5,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_shader_startup.py",
+        "status": "passed",
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_source_tree_binding.py",
+        "status": "passed",
+        "tests": 14,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_texture_authoring.py",
+        "status": "passed",
+        "tests": 6,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "set AT1_TEXTURE_AUTHORING_DELIVERY for private actual outputs"
+        ]
+      },
+      {
+        "suite": "test_texture_localization_package.py",
+        "status": "passed",
+        "tests": 24,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_texture_overrides.py",
+        "status": "passed",
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_translation_workbook.py",
+        "status": "passed",
+        "tests": 21,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_v15_profile_route_gate.py",
+        "status": "passed",
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_verify_ru_source_build.py",
+        "status": "passed",
+        "tests": 9,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_video_options.py",
+        "status": "passed",
+        "tests": 12,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "skip_reasons": []
+      },
+      {
+        "suite": "test_widescreen.py",
+        "status": "skipped",
+        "tests": 2,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "private exact-retail ELF/AOT not available"
+        ]
+      },
+      {
+        "suite": "test_widescreen_instrumentation.py",
+        "status": "passed",
+        "tests": 43,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 2,
+        "skip_reasons": [
+          "private retail input required",
+          "requires private exact-retail ELF/AOT; never downloads game data"
+        ]
+      },
+      {
+        "suite": "test_widescreen_named_balloon.py",
+        "status": "skipped",
+        "tests": 1,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "private exact retail ELF/AOT required; no game data downloaded"
+        ]
+      }
+    ],
+    "summary_sha256": "f1cb75a66f48e92f5772105ba9182d1880553338cd4266a5133a76624e1b2fd4",
+    "aot": {
+      "status": "passed",
+      "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+      "compiler_sha256": "6b3696e4dcb85e1c949c732a02befa50e3983ecf94ce7e8e58d9d503b954b79d",
+      "eerecomp_sha256": "9e869701814900290c99eccb2c1cb1b4e4cde2a7e417e9da131cc568aaa6a77c",
+      "generated_cpp_count": 178,
+      "bootstrap_entries": {
+        ".init": "0x3df560",
+        ".fini": "0x3df584"
+      }
+    },
+    "aot_receipt_sha256": "01dc7ab4d4e19c6a8c692f5b383c8c1c35901e4225a5a827945883bb0194af54",
+    "module_logs": {
+      "test_artonelico_resources.py": {
+        "pytest_log_sha256": "2791ba71bbba81461a158a3d9018aedf355824b2ef8db293bd520fbd4dee3ff7",
+        "junit_xml_sha256": "cffe93da01c226fd4540108ab52820bfa882c4183e3ffec321971fc3af8ac0a9"
+      },
+      "test_audio_cpu.py": {
+        "pytest_log_sha256": "75493d6cb383e63ed8ea8a7e3e1ab742407bbf7901d8339bcf14ec813c7a2a2f",
+        "junit_xml_sha256": "264f53a45e8dd5aada9cec72a69a5b9fb5690a0156848f89a68c1452ce9f01d8"
+      },
+      "test_battle_build_bindings.py": {
+        "pytest_log_sha256": "35a1d58c48b74e0e3e7b158b5545a9552f2371583edfef1ea0d022c59f5a0a1c",
+        "junit_xml_sha256": "5983dcb793ad808c2adc6cfccb168648515a7c3669b5d099e2400659cfb64c9f"
+      },
+      "test_battle_desktop_pointer.py": {
+        "pytest_log_sha256": "f8176e4e3b4ca6266af3305893a675cdd4c135e3d7e0057fdc1512ec89bf2f87",
+        "junit_xml_sha256": "1192f116c007ee65463dbec60cd3d3163a32451924b98d1a8b43698eeab4cec0"
+      },
+      "test_build_windows.py": {
+        "pytest_log_sha256": "3c084735f9dc38936d2e9d777ae3f33592ed0102d5926f6a241782d3c5785124",
+        "junit_xml_sha256": "a3b3b3a5527aa0d240bbeeb4914668e8dcc7ae4f56d58fbc478450c600bd8bd9"
+      },
+      "test_compare_frame_timing.py": {
+        "pytest_log_sha256": "c67e541fd068f1dc781192f208ee5378278d4121a29b58ff089a2b0504263f5c",
+        "junit_xml_sha256": "bf35f09d8eea774e5cd6ed6dc119c2eb1ed3d58ec66a2260c8022c8794e272d7"
+      },
+      "test_cursor_package.py": {
+        "pytest_log_sha256": "361078e8acf6ffcbb2b728467b3aaa337ade96605b7d4bc8996eeb66b19664a6",
+        "junit_xml_sha256": "d1eff48c54e97df9039479938ffb85aa94ec681e6ed815562817a4664d862ac6"
+      },
+      "test_desktop_pointer_coordinator.py": {
+        "pytest_log_sha256": "d76ddd4f734541e086d24426942b3d1e72c4624a598c7c81a52ecb3ffebe58b8",
+        "junit_xml_sha256": "b5f7eb4563e5b45c5c9605b2c30166341dd8a045b95f839093f0e0001c56da79"
+      },
+      "test_fastboot_instrumentation.py": {
+        "pytest_log_sha256": "a95d496e7c0ac6fb52b51ef477b6edc86ca0e89b07131125e20b25544d934a31",
+        "junit_xml_sha256": "850021ea75fd1451e0704ee1ede358e8bf78e24c3fc07e364843afbbccb0b286"
+      },
+      "test_font_specimen.py": {
+        "pytest_log_sha256": "0a81db822590475297fffef1eaa6a66fadba9fd0afbe7744dc19c342eda75c2a",
+        "junit_xml_sha256": "cf2d0cba1133f593c85a25520139e8a73925d5a3e3e78c370701a82fb6744f77"
+      },
+      "test_frontend_package.py": {
+        "pytest_log_sha256": "edb5eef74b67d319063d240e707f3956ba7de6e50dd453fb43db9253c8ca928c",
+        "junit_xml_sha256": "ab40af8b80cef3a3e49fada1716f0975491ce0a01425c2b6116cf1138e102918"
+      },
+      "test_game_data.py": {
+        "pytest_log_sha256": "11aae3081d165a4cde9af12bd651fb76deaea1395451e86daae36054b05299f7",
+        "junit_xml_sha256": "1a380033555cfe5a141f69fb6d7454b27a99e0b830deb5053dbdd8fd1978acf8"
+      },
+      "test_game_data_build_bindings.py": {
+        "pytest_log_sha256": "d1978c1eb0cd573d5cf5e8ee23d605b25cb10239a5f893264096c00592fc2bbf",
+        "junit_xml_sha256": "9bb51903c9775acd4f44e2f75fc23246a1aaca344f644a832464fb3111309475"
+      },
+      "test_game_data_package.py": {
+        "pytest_log_sha256": "c3ffcefe86772a4c9b12380bccfe16b1dbb968fa79e6cc0c7729b92c8acc43b5",
+        "junit_xml_sha256": "4c1f6d51994c5a43fda727a3d64013c5e5d5da63b8eededff9657d2aa57fa507"
+      },
+      "test_game_source_bindings.py": {
+        "pytest_log_sha256": "a5eb76923faafb579ea8d19ce2e2646e1c98550f5101ae2ec8c7fe9b5296e46c",
+        "junit_xml_sha256": "688f13d7c481b34d8a420b9160ba5ebefc783d2619fe88ba3885fea3e031d12a"
+      },
+      "test_gpu_page_cache.py": {
+        "pytest_log_sha256": "35db11778b604ac37e08b652531c4561c742481702da948663028a9364ede864",
+        "junit_xml_sha256": "c4e6f7c314a7f43f08903cc8cfb92b2a71c685e4f54cd123ee4fcf2028169115"
+      },
+      "test_gpu_pipeline_upload_coverage.py": {
+        "pytest_log_sha256": "3d46f4a22b19391e3e87da032d06756b51f6f74142b8c6c51dca25e3b6b8980c",
+        "junit_xml_sha256": "689b7e25ab5d3ac80fd6214689b039702eba6b7a6c0136ae132e182444997dd1"
+      },
+      "test_gpu_present_ack.py": {
+        "pytest_log_sha256": "1478a78026a7bd6cf8c9558ae8d924a6708a17698b4f07d9c8b7a2aa48a92eeb",
+        "junit_xml_sha256": "82c1f517769d4ad95b2443f457fbf390fe06093103194b4c04fe8b6c5b3f6136"
+      },
+      "test_gpu_upload_batch.py": {
+        "pytest_log_sha256": "3ba4a0c24c59bfc82027fd86ce44c11de81d321a0a9841131bee18d1d3bc7bd0",
+        "junit_xml_sha256": "65ed9b59c111d14420df6a6473e10e9d0b4014e5d22b297c5b85de2e3bd06f71"
+      },
+      "test_gs_date24.py": {
+        "pytest_log_sha256": "fbffba9982ec2a8943f51b2ebee0253a5209bea13966b9aa137436a876a28b5f",
+        "junit_xml_sha256": "541c7d11f3f0a7c83a5fe4c33277994f0eac4d158580bd39667b21828dfdcfbd"
+      },
+      "test_hd_pack.py": {
+        "pytest_log_sha256": "3c8d2a95ce4ec82f3d81421337b0635833d6f31a7943658cfaa924d1303651cd",
+        "junit_xml_sha256": "b6800bf3053a11ae7a01805f8e2c1eeafde495511e2ee2e896e9e25f834a9a5b"
+      },
+      "test_hd_quality.py": {
+        "pytest_log_sha256": "70416410c1fda6eeeda159b3374fb7cab47322ee83a174c5b5c459eb00e559b1",
+        "junit_xml_sha256": "909a2c0bd4b5e97a7947bafb95a6061951037ef372f6835003683821692e407f"
+      },
+      "test_host_presentation.py": {
+        "pytest_log_sha256": "e98f14ec4466d4e62d3ce3333521feb2f4805e76d3085d2ce806aa3241ad14f1",
+        "junit_xml_sha256": "41a33a47efdd98c9777829b2a26e635a5fc42c7ff6cf73fb2068238f01a0c790"
+      },
+      "test_inspect_readback_profile.py": {
+        "pytest_log_sha256": "bfb71ff885b655792c7c90000cbed5d04bcd9a434d347321bd152b7dda72f67e",
+        "junit_xml_sha256": "d9f062d66cf0a63dff96f8d90bbd7ea41a3db871ff622c9f8be01fa7e31b5b46"
+      },
+      "test_instrumentation_composition.py": {
+        "pytest_log_sha256": "2f3169754a74386bdb0a1eac847efa02b953b51a7b9a36b0c211d682715110bf",
+        "junit_xml_sha256": "387927e4807dc07da9eb46de8a20c6ad5d3eba72793a92ea5194623240f4bb63"
+      },
+      "test_native_battle_pointer.py": {
+        "pytest_log_sha256": "ec96f669e40d79ec70461a6907f9093149469f53bea02ffd7706a35c7a0cb0bd",
+        "junit_xml_sha256": "41b2bbe8ca84d5a1208811bc51c5ef5b05c2ee599456a310ae48e3312504fbce"
+      },
+      "test_native_battle_target_pointer.py": {
+        "pytest_log_sha256": "7801e6682fbda17dc73fdd447c0943226252341671f7bb980f7cfd0b9cd2de43",
+        "junit_xml_sha256": "39c26160668a7f6cb415bc3f1a7587cd2ff78624e979a4fb89c3c251b5284ec4"
+      },
+      "test_native_build_inputs.py": {
+        "pytest_log_sha256": "e13428059c24978a7f8b472a36756d85dfef590af060a2f3dcfb62c4ed4f6739",
+        "junit_xml_sha256": "74f45e9a6200cf76b0784781232f89ba9b8f53f491002d75bf07af579cf97da7"
+      },
+      "test_native_crafting_pointer.py": {
+        "pytest_log_sha256": "f488d070437876e9855ab3911eb7439ba5955d8c96cb465ed86000bfe96bd617",
+        "junit_xml_sha256": "a97531cca3c8ac965eee45b90342564923d7f405fd2cff6e8b0a2406ba526a95"
+      },
+      "test_native_dialogue_pointer.py": {
+        "pytest_log_sha256": "b726116fd213e89fa485751ea295aed944aff58abb4c70c427ecfaef0be2bbfc",
+        "junit_xml_sha256": "e6aea4a11b1d0cf843bfd78b5821d16111fc3a0b25196b86c5f6331d8a881f84"
+      },
+      "test_native_file_io.py": {
+        "pytest_log_sha256": "944810aa4d197ec1964cf5fd000d828671a56c3368b750606b51d61ab071e4cc",
+        "junit_xml_sha256": "e65ca5d2b7e8ebaa547459e3c48de09877064f59bf9d7a53f4d907f8d1b66d90"
+      },
+      "test_native_hd.py": {
+        "pytest_log_sha256": "ced17066e32c4af51fdd5a45585ce2bee81d6fb0792d023a934b388b4ad35fea",
+        "junit_xml_sha256": "5d9c3acdcea542dbc5493efebafb99e5239dc17e9c3bce8f3d191313ecb589b1"
+      },
+      "test_native_hd_sources.py": {
+        "pytest_log_sha256": "1b2656f5fc4bff75b8cd52aba0844fe99ec5f4f66ebf1c6f920dd4c165b9649e",
+        "junit_xml_sha256": "44fed5ad8afa96f8000165133d9a17033ec88a34537160c8f1dbe9a14099d9a9"
+      },
+      "test_native_name_outline_gdi.py": {
+        "pytest_log_sha256": "bf789e98114691bcab6eda05689272f0e4e04e9fd82c7c4647fb0532b9e24624",
+        "junit_xml_sha256": "a03ddd8098c2210bc11fcacb76b7c6a0224da9ced2508a6b81b01d72f51f6682"
+      },
+      "test_native_pointer.py": {
+        "pytest_log_sha256": "cf9f423560167eda12bd8f01e2ff15b1c5a13bb89af65f8498dd6eb2099e6617",
+        "junit_xml_sha256": "83515f13b61c3b27848e390e518e807f468b36c468267550741828902f22d819"
+      },
+      "test_native_recipe_pointer.py": {
+        "pytest_log_sha256": "d2a76ebb800e6bf910c53ff19efee5ce7059b73a33bb04330d102960939a52a2",
+        "junit_xml_sha256": "acb279d3e4c4722c3b7b5f0086039957b95f3403ce34e30787309dc205403b5c"
+      },
+      "test_native_resource_manifest.py": {
+        "pytest_log_sha256": "1482171ee6a059589aac298571123de5182043ceec7cf52e2820a49278e932d4",
+        "junit_xml_sha256": "db4f2320140c8322f7076f3a23300dea9439e612be10e2b55d53cf1fcc89805e"
+      },
+      "test_native_state_layout.py": {
+        "pytest_log_sha256": "910ce5e758166ad0ff15beb13249616e17c26d3ca327d3714cca1c81d279fd46",
+        "junit_xml_sha256": "2645538251937d53e587c072f2aba1e4c0f2cb7e77c73a73e284028ebfcb965b"
+      },
+      "test_native_story_controls.py": {
+        "pytest_log_sha256": "84ace20451501ddfba1eb8d045fc62ffe60e75b1016c66b545c4966620bf1ffc",
+        "junit_xml_sha256": "a9dce8cc0f21e01a56f0629f82e04292a9dcad1ed7a46a3d22408bc0aa0396c5"
+      },
+      "test_native_system_menu.py": {
+        "pytest_log_sha256": "6d6d703218b47837c02273c32476c4dcb4ac7ba6c38a791ef441f504fbb2dbca",
+        "junit_xml_sha256": "5367aa1312d5084d51dd39480cb5af6dde6b07a3991bfa65b97cdffdba2f2fc5"
+      },
+      "test_native_text_bootstrap.py": {
+        "pytest_log_sha256": "7e26580857929c5ff522ce3ad461d507cc282c9fbebb19119ff80dafadea0237",
+        "junit_xml_sha256": "c68235ce9af6c03e413c63323bb131ddb6a80a29b401333912413f3c9ca6c41c"
+      },
+      "test_package_port.py": {
+        "pytest_log_sha256": "678c65f6d9e8e5102748bb2c8e266ffed1cedb366e3ada4b655bbdfebfe3d7b8",
+        "junit_xml_sha256": "a3752d0440c44eb4070c931efdc67b2f290d10e32aa6265dcde8a30f820383c4"
+      },
+      "test_pointer_instrumentation.py": {
+        "pytest_log_sha256": "d3aad3ac7b9aee186cfe8652c80172a96e171b9d1d4fb7da4b3caaa53d870fa1",
+        "junit_xml_sha256": "b1a58badf3086e6874007614be39127bafc675459db1e8ad36635b8e0f3cec74"
+      },
+      "test_prepare_input.py": {
+        "pytest_log_sha256": "a837324a2f5c0d804ee26513e45c3e17425242b25aba8e53fe57a7379e8a79a5",
+        "junit_xml_sha256": "2ffee24179c12800814b9955be39c19e0b07ad58285b20a7cd0dbafd0fcbca34"
+      },
+      "test_probe_native.py": {
+        "pytest_log_sha256": "dca494ad5ea7a502fc4f1aaa6b1ec2ba688cab969d437edf46d0e3bc6e02cb18",
+        "junit_xml_sha256": "e571b3b9437d821a8ccb9d0fe685dd868aebc8e1046e7bf7888b04eedd13dfdf"
+      },
+      "test_probe_native_window.py": {
+        "pytest_log_sha256": "dc390fa1a4c10578eaf059c504611feb31824966f733dfb16714154481782f5e",
+        "junit_xml_sha256": "569c20b2dc6e37f1fa3a3f4dc0637ca8dbeb63000fb01d985208e2b7bef5586c"
+      },
+      "test_probe_portable.py": {
+        "pytest_log_sha256": "98d5e5c82f5d5dd6dfb17e2235b7eb1169279f397d407842f2316aebefc40e07",
+        "junit_xml_sha256": "c470d63e2e6480697ac8398f77715027fcb5eeb94c7aae8efa03a7d951680f18"
+      },
+      "test_probe_resume.py": {
+        "pytest_log_sha256": "656e4d9e92f5a9a958f2fb891407cb9e0dc9e77d783619b0c909a44c94f24580",
+        "junit_xml_sha256": "d32de41fb89d812bc095d1cb65bad81a2569840fe5b7c9babd16e3e5819a1fb4"
+      },
+      "test_readback_profile.py": {
+        "pytest_log_sha256": "5cd781b5bc37953c2df53a3f58c53d96b35ee9a015339929b1dc61705bcd932d",
+        "junit_xml_sha256": "d02d7a1113fc504d5a681a565c5aaf252efbf2df1185ae7f223b2ccb91dbc4e0"
+      },
+      "test_recipe_desktop_pointer.py": {
+        "pytest_log_sha256": "9d39e0a494a948ba73fbe5237bd3e512fcf612baa70473bdbbe47b45684f605f",
+        "junit_xml_sha256": "868a5edda8e8507bddfe659ea7c9f7822b98caa5b01e14009beaa69d0d2284ce"
+      },
+      "test_settings_package.py": {
+        "pytest_log_sha256": "d2d1b77d2c0032420e944ae0671e9a1c229bf4ee84282e3ceb6c75ab5ee176d4",
+        "junit_xml_sha256": "fecada21b66bc6f012727278455db1612798edbfe6e4964788607bafe08975c1"
+      },
+      "test_shader_startup.py": {
+        "pytest_log_sha256": "393c34b01cd61c6dd359d1316465090d2403c4999ba92cc033d26b702fa48531",
+        "junit_xml_sha256": "0e7daa8f8e65e51a5fba7af6e4b8162311d2ec6ad70cba449f16276532daf238"
+      },
+      "test_source_tree_binding.py": {
+        "pytest_log_sha256": "b5f99e6d07c0f56d7a6a036fea29a15a121ba256e36212af8ec880bf288ad5f4",
+        "junit_xml_sha256": "5938a8b45784e9ef11c067d1cd856d9e0992dc0ec96b23a1364b05067ab63a1f"
+      },
+      "test_texture_authoring.py": {
+        "pytest_log_sha256": "7bd748a28972714f73a0a2198b7dcba3ae80fcfd5f1cdd822e0ee3c93340f480",
+        "junit_xml_sha256": "dd3d23009304b62ea42561b389776cca31673aa7a981bb28ae4117c8ba5d1458"
+      },
+      "test_texture_localization_package.py": {
+        "pytest_log_sha256": "ea0a37753549d6684e55771cc5ac81d220231288a892ca5bdc97a39424b169e4",
+        "junit_xml_sha256": "87935e314a8b89e01336065a952d4c5d992cbdf64c193acb586d6d25e3a116d3"
+      },
+      "test_texture_overrides.py": {
+        "pytest_log_sha256": "f545eb80e9043114b68fbc470ddc5c9d0082e69616f3b8e5e2ea91f63526e0b8",
+        "junit_xml_sha256": "6947906a934d83917b0636b7e285d7213929442844b832298ca53a065acb5f67"
+      },
+      "test_translation_workbook.py": {
+        "pytest_log_sha256": "4771c3afc3e767d65641d44dd6c1ee0b9c9372c6d3b2d4b9677249bc35a6ef5e",
+        "junit_xml_sha256": "bfb427e7ec8bf71b2c758840e3a54d4028a59b9523970db47c0dd449535ad9c7"
+      },
+      "test_v15_profile_route_gate.py": {
+        "pytest_log_sha256": "78419627264031e09b8d27d312febff809c752c4503708de329ca11ad2b11318",
+        "junit_xml_sha256": "987f5ceccc3adfcf66c6ebe855bcb1ed5443a94c4bac3a8649da743c8f360913"
+      },
+      "test_verify_ru_source_build.py": {
+        "pytest_log_sha256": "630af651eebc6edae9c3ed021cb6b4a297b12d4f3dff00a1d066625103fac037",
+        "junit_xml_sha256": "120c6948cee9fb93d4b439a95f5f3a56699d380ad5e6e5b5491e520d458600b0"
+      },
+      "test_video_options.py": {
+        "pytest_log_sha256": "d2970d95454e29283f88767cb19f5aac3e2fa8fe082b0c00b522732c796976ab",
+        "junit_xml_sha256": "a1b020d4e84565c50a670aed37db20eba1bc7b2ab9fe4529b1b466cc01b2c15f"
+      },
+      "test_widescreen.py": {
+        "pytest_log_sha256": "8a294714d5982075cdd598cb6e95e29827959638b4bf1bad7e25a9c580aedbeb",
+        "junit_xml_sha256": "5036117b6c844095264ea9a1ecefcf7f598ec5ac7c7289c8da4d6e02cc81f1bb"
+      },
+      "test_widescreen_instrumentation.py": {
+        "pytest_log_sha256": "f1471b311dbf1866e422c3201172efef44b5b6527f9782c95915aa5206399820",
+        "junit_xml_sha256": "45a88201f927343f6eda369d75e3387dc9bac9539ecf5ce0de17613344ff68e2"
+      },
+      "test_widescreen_named_balloon.py": {
+        "pytest_log_sha256": "cab17a511463bc67e5dfea1f016d6f679ec248c44884e2259adfdb61ed62877a",
+        "junit_xml_sha256": "6d01027b46040e5886792f839ec574601008aafc2b1481771f0bcfcb5ce44f26"
+      }
+    }
+  },
+  "system_menu": {
+    "scope": "CPU component differential; no game, GPU or visual acceptance",
+    "status": "passed",
+    "original_aot": {
+      "body_sha256": "bfa3b1d508403c6ac636943fbff114029c4da6e4d1adad26517942b91bc926e8",
+      "source_function_sha256": "1f6778ae36a0f68efd853b3f39a39bce4e150dd1a85081430bce1439a3096254",
+      "unit_sha256": "04679c3553a307ad9f944d3476edbcb8d9eeca2ee2d32fc9ce280ad01e878cba"
+    },
+    "profile": {
+      "id": "slps-25604-jp-ui",
+      "path": "config/game-bindings/slps-25604-ui.json",
+      "sha256": "e95f009d1e2083e57ed3b6623ec0ced97a83e19c3fdb1e9886ed69ed64eff670"
+    },
+    "binary_sha256": "a981e9e87969041ecaee63936afe5c541c514b7357c96abb0d41ed5c56a39425",
+    "results": {
+      "calls_per_batch": 100000,
+      "cases": 1468949,
+      "checksum": 5308705800000,
+      "component_median_ns": {
+        "aot": 108.184,
+        "native": 84.8446
+      },
+      "component_samples_ns": {
+        "aot": [
+          110.449,
+          141.438,
+          108.184,
+          122.2,
+          96.4534,
+          138.546,
+          88.8176,
+          92.3604,
+          88.0703
+        ],
+        "native": [
+          113.969,
+          103.191,
+          82.3746,
+          84.8446,
+          75.798,
+          146.179,
+          78.1653,
+          74.3703,
+          94.329
+        ]
+      },
+      "full_cpu_and_widgets_equal": true,
+      "game_launched": false,
+      "minimum_admitted_budget": 205,
+      "minimum_budget_cases": 5,
+      "refusal_checks": 15,
+      "timing_batches": 9,
+      "timing_order": "alternating AOT-first/native-first, first batch AOT-first"
+    },
+    "performance_conclusion": "No stable menu or game performance improvement established; component samples are preserved, shared-host timings vary.",
+    "pc_settings_entry_installed": false,
+    "original_aot_fallback_retained": true,
+    "eleven_stage_composition": {
+      "status": "PASS",
+      "stages": [
+        {
+          "stage": "text",
+          "status": "PASS",
+          "receipt_sha256": "c9a1a85f682ff72b11e9cbac469d815377f02d0c7f0fa45a956a7300255a960f"
+        },
+        {
+          "stage": "fastboot",
+          "status": "PASS",
+          "receipt_sha256": "6290d3124bbdc6fb3c4fc07b8e92e0a05f5841a2771c36ec0f2b404f7038980c"
+        },
+        {
+          "stage": "widescreen",
+          "status": "PASS",
+          "receipt_sha256": "7d51edaae41fe00d95d154e3f2544f851fdb2acf2c8bd52d394841ce5757cc85"
+        },
+        {
+          "stage": "dialogue_pointer",
+          "status": "PASS",
+          "receipt_sha256": "ca224c991c683fbdc6661121f9382c631c2aee50fe2f8b166675265cd18d9ac3"
+        },
+        {
+          "stage": "pointer",
+          "status": "PASS",
+          "receipt_sha256": "9388f565f7f763d125aaec2fd0950eb5fef30c1afa4b2afcadac690f1936958a"
+        },
+        {
+          "stage": "recipe_pointer",
+          "status": "PASS",
+          "receipt_sha256": "89dbced8a540b3384085f3796e7701b67ce0d07491e779f63f20d53bbd4e33f7"
+        },
+        {
+          "stage": "battle_pointer",
+          "status": "PASS",
+          "receipt_sha256": "eaf7ef1c5116257e30ef693cd4834861b0f5f881134ac611bce979f13b7d06a5"
+        },
+        {
+          "stage": "ui_text",
+          "status": "PASS",
+          "receipt_sha256": "fc94f4c7db464af000510469ad48ea4ca03091eea3ef4ffaccb8c1da08392431"
+        },
+        {
+          "stage": "name_text",
+          "status": "PASS",
+          "receipt_sha256": "feea54254f1af465f73f0837014fde9e86a95e40e0bb480c3fc88a579a533bc0"
+        },
+        {
+          "stage": "resource",
+          "status": "PASS",
+          "receipt_sha256": "b745452018485cd9e1f0642b62553b8dbabb965c7a2db5bacf5b24e4b5bec98b"
+        },
+        {
+          "stage": "audio",
+          "status": "PASS",
+          "receipt_sha256": "b2f71796f87d5a40b0d0acf3a5f7136f0ca761591022581c5b15417c35869ae0"
+        }
+      ],
+      "source_unchanged": true
+    }
+  },
+  "sanitizers": {
+    "system_menu": {
+      "status": "exit_status_passed_recovery_enabled",
+      "address_and_undefined_sanitizers": true,
+      "leak_detection_disabled": true,
+      "cases": 1468949,
+      "refusals": 15,
+      "binary_sha256": "886b305e2a79fe5c0412ec35a6edb0969f2d0de6ae37abc2a88546a7965ce53b",
+      "receipt_sha256": "f24264e0821216740cf45877ec91a0ab8025caa7e88f9560b0f0865f2d7952fd",
+      "evidence_kind": "retained_harness_receipt_and_pytest_log",
+      "sanitizer_recovery_disabled": false,
+      "superseded_by": "native-first-integration-2026-11-16.json"
+    },
+    "dds": {
+      "status": "exit_status_passed_recovery_enabled",
+      "tests": 9,
+      "semantic_cpp_checks": 7314,
+      "allocation_regression": "passed",
+      "address_sanitizer": true,
+      "undefined_behavior_sanitizer": true,
+      "leak_sanitizer": false,
+      "command": "AT1_HD_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 python -m unittest discover -s tests -p test_texture_overrides.py -v",
+      "evidence_kind": "observed_tool_output",
+      "raw_output_file": null,
+      "sanitizer_recovery_disabled": false,
+      "superseded_by": "native-first-integration-2026-11-16.json"
+    },
+    "file_io_and_iopheap": {
+      "status": "exit_status_passed_recovery_enabled",
+      "tests": 10,
+      "cpp_checks": 29558,
+      "address_sanitizer": true,
+      "undefined_behavior_sanitizer": true,
+      "leak_sanitizer": false,
+      "command": "AT1_FILE_IO_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0 python -B -m pytest -q -s tests/test_native_file_io.py",
+      "evidence_kind": "observed_tool_output",
+      "raw_output_file": null,
+      "sanitizer_recovery_disabled": false,
+      "superseded_by": "native-first-integration-2026-11-16.json"
+    }
+  },
+  "component_measurements": {
+    "dds": {
+      "report": "docs/hd-dds-intake-benchmark.json",
+      "report_sha256": "516c7d5e32b051e7f6d046266ea173698d75242abc8e591af23628f8ffb1c4ae",
+      "scope": "Cold production Consumer lookup with warm OS cache, synthetic BC3 4096x4096 full mip chain; requested C++ allocation storage, not RSS."
+    },
+    "iopheap_publication": {
+      "scope": "Only contiguous 64 KiB RAM publication; excludes file IO, RPC scheduling, audio decode and game frames.",
+      "samples": 9,
+      "copies_per_sample": 1024,
+      "old_loop_median_microseconds": 25.853,
+      "bulk_median_microseconds": 1.808,
+      "evidence_kind": "observed_tool_output",
+      "raw_output_file": null,
+      "source_commit": "a57e21ad245c7a9ad67882a3c1a449a3a3f77278"
+    }
+  },
+  "source_export": {
+    "status": "passed",
+    "kind": "source",
+    "files": 1140,
+    "size": 14011688,
+    "sha256": "7768d590675c6f9205427f475253d3074149082003629be82b81a0a2a6ebeda6",
+    "membership_crc_sha256_verified": true,
+    "source_revision": "a57e21ad245c7a9ad67882a3c1a449a3a3f77278",
+    "note": "Captured at a57e21a plus the exact notice-retention fix later published as d1ed8a1; source bytes are verified individually below. Final documentation-only changes postdate this archive.",
+    "runtime_source_files": 311,
+    "gs_source_files": 378,
+    "exact_member_sha256": {
+      "native/at1_system_menu.cpp": "2f03ef7636f91bfc31a9fdd52f2b7cd3c6549231b044322dc9fbe301a9696e2f",
+      "native/at1_system_menu.hpp": "86f97b09807d4b445031ac8cb6f90bf648f5d618df398d0342434489cbc8c2d6",
+      "upstream/runtime/runtime/src/at1_system_menu.cpp": "2f03ef7636f91bfc31a9fdd52f2b7cd3c6549231b044322dc9fbe301a9696e2f",
+      "upstream/runtime/runtime/include/at1_system_menu.hpp": "86f97b09807d4b445031ac8cb6f90bf648f5d618df398d0342434489cbc8c2d6",
+      "native/at1_hd_textures.cpp": "bb21e4e41fef99e0b199c25e748283119488ea2a6a79ea545152027a9549d3e0",
+      "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp": "bb21e4e41fef99e0b199c25e748283119488ea2a6a79ea545152027a9549d3e0",
+      "upstream/runtime/runtime/src/iop/sif.cpp": "25760cde944e729858bc6b309c9c1326b61876b25968b3234ee52726e78449ce",
+      "tests/native_iopheap_cpu.cpp": "b7a2b4d43e70cb6a882baa5797eae87204572af2ebb18a54f1ed0348e7382101",
+      "tests/test_native_file_io.py": "54399e077b1f9d3773b6f70688bee1e8d7fa241cc6e14ae8357a06110aa55dab",
+      "tools/package_port.py": "0e95401f4ae6babf9a003f9e5a53e7036cacbdd2a7b1bfc7e4e6d652344f03d5",
+      "tests/test_package_port.py": "d79466da513ccffa7eb54e5fff4037b3ad98cab41b1719d03373d665e6ec88eb",
+      "tests/vendor/wgpu-native/LICENSE.MIT": "c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4",
+      "tests/vendor/wgpu-native/LICENSE.BSD-3-Clause": "17420d366df90c474bd70ad474694956cdb7fc64be70387a49a45458c4152d22",
+      "tests/vendor/wgpu-native/include/webgpu/wgpu.h": "7bd23656d394f620a804b1f174444ea17082b6d330a2fca0c0e6b1121ec4b284",
+      "tests/vendor/wgpu-native/include/webgpu/webgpu.h": "a483031c3fed05ea5dd1c74082a71676c46c5b2b820ccca10da515c033efc997"
+    },
+    "system_cmake_consumer": true,
+    "no_game_data": true,
+    "no_generated_game_units": true,
+    "commands": [
+      {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "-B",
+          "tools/source_tree_binding.py",
+          "snapshot",
+          "--root",
+          "/workspace/scratch/90a82021dd3c/ArTonelico-NativeRemaster/upstream/runtime",
+          "--output",
+          "/workspace/scratch/90a82021dd3c/source-export-current/runtime-source-after.json"
+        ],
+        "exit": 0
+      },
+      {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "-B",
+          "tools/source_tree_binding.py",
+          "snapshot",
+          "--root",
+          "/workspace/scratch/90a82021dd3c/ArTonelico-NativeRemaster/upstream/gs",
+          "--output",
+          "/workspace/scratch/90a82021dd3c/source-export-current/gs-source-after.json"
+        ],
+        "exit": 0
+      },
+      {
+        "argv": [
+          "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+          "-B",
+          "tools/package_port.py",
+          "--source-only",
+          "--project",
+          "/workspace/scratch/90a82021dd3c/ArTonelico-NativeRemaster",
+          "--runtime-source",
+          "/workspace/scratch/90a82021dd3c/ArTonelico-NativeRemaster/upstream/runtime",
+          "--gs-source",
+          "/workspace/scratch/90a82021dd3c/ArTonelico-NativeRemaster/upstream/gs",
+          "--runtime-binding",
+          "/workspace/scratch/90a82021dd3c/source-export-current/runtime-source-after.json",
+          "--gs-binding",
+          "/workspace/scratch/90a82021dd3c/source-export-current/gs-source-after.json",
+          "--destination",
+          "/workspace/scratch/90a82021dd3c/source-export-current/ArTonelico-SOURCE-after.zip"
+        ],
+        "exit": 0
+      }
+    ]
+  },
+  "remaining_acceptance": {
+    "complete_runtime_build": "Not performed: required Clang/VU and Windows/graphics SDK toolchain unavailable. The existing Clang requirement was not relaxed.",
+    "game_run": "Not performed: complete matching RPK/ISO/disc.at1pak unavailable.",
+    "visual_audio_saves": "No new JP/RU/HD/menu/battle/FMV/audio/save retail acceptance.",
+    "performance": "No comparable game FPS, median/p95/p99 frame time, CPU/GPU workload or process-memory measurement.",
+    "pc_menu": "The original six-row widget preparation is native; the PC settings entry/page and navigation remain unimplemented.",
+    "hardware_boundary": "GS, VU, IOP, SPU2, RPC scheduling, TIM2/CLUT upload and unverified consumers retain compatibility paths."
+  },
+  "evidence_correction": {
+    "scope": "Original sanitizer invocations permitted UBSan recovery. Exit 0 did not prove absence of UBSan diagnostics.",
+    "observed_followup_failure": "Strict bd16fc4 FILEIO native/legacy roundtrip tests fail in state::Reader::bytes on memcpy(nullptr, at_, 0) while restoring an empty File.memory vector.",
+    "fix_commit": "ecb328b7671e09da418c69d031ba4af0ff2f9d5b",
+    "fix": "Reader::bytes and Writer::bytes return immediately for zero-size spans; serialized bytes are unchanged.",
+    "strict_followup_report": "native-first-integration-2026-11-16.json",
+    "original_tests_and_measurements_preserved": true
+  }
+}

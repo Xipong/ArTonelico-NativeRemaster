@@ -2,13 +2,16 @@
 
 Эта итерация развивает существующий AOT-порт: делает подключение ресурсов,
 выбор текстур и сборочные зависимости проверяемыми и пригодными для расширения.
+Итерация 2026-11-16 поверх `17adcf2` добавила нативную подготовку штатных widgets
+System, прямое чтение DDS в итоговый кэш и bulk-публикацию файлов IOPHEAP.
+При объединении сохранены проверка DDS admission до чтения payload и общий
+bounded reader для IOP-модулей и SIF LOADFILE.
 Основная игровая логика остаётся в AOT; полноценный нативный сценовый рендерер
 и пункт «Настройки ПК» в штатном меню ещё не реализованы.
 
-Последнее продолжение от `17adcf2`, отдельные коммиты, измерения загрузчика
-и актуальные проверки описаны в [native-first-io-cache.md](native-first-io-cache.md).
-Ниже сохранены архитектурные контракты; результаты предыдущей контрольной точки
-отделены от новой приёмки.
+Параллельные изменения и их отдельный полный прогон сохранены в
+[native-first-io-cache.md](native-first-io-cache.md). Ниже результаты разных
+контрольных точек разделены по коммитам; их количества не складываются.
 
 ## Подсистемы и реальные потребители
 
@@ -16,11 +19,11 @@
 | --- | --- | --- | --- |
 | Ресурсы | Нативное чтение готового пакета девяти шрифтов через AOT loader | Профиль источника, генерируемый manifest, пакеты переменного состава, индекс имён и строгий reader | Реальный `Session::prepare/finish`; оригинальный allocator, время жизни и последующая обработка TIM2 сохранены |
 | Каталог ресурсов | Чтение ELF/RPK/FP/LZR | Обнаружение FP по проверенным ELF descriptors, устойчивый AssetId, исходные индексы и хеши в receipt | Producer и CLI используют общий каталог; связь исходного AssetId с GPU пока `unresolved` |
-| HD и локализованные текстуры | Точные ключи с учётом GS, DDS reader, кэш, русские замены | Общий resolver; прямое чтение base payload после проверки бюджета; атомарность cache admission при ошибках памяти | Рабочий `at1::hd::Consumer` в WGPU GS renderer; ключ учитывает прежнюю VRAM/CLUT модель |
-| UI | Русские text observers и host quickmenu | Нативный расчёт значений и подсветки шести оригинальных строк System, generated binding и полный AOT fallback | Реальный System draw вызывает подготовку widgets; update, navigation, GS и отсутствие PC-страницы сохранены |
+| HD и локализованные текстуры | Точные ключи с учётом GS, DDS reader, кэш, русские замены | Общий resolver и приоритеты; DDS blocks читаются сразу в итоговый кэш; budget и metadata admission проверяются до payload/eviction | Рабочий `at1::hd::Consumer` в WGPU GS renderer; прежние VRAM/CLUT, cache ownership и GS fallback |
+| UI | Русские text observers, host quickmenu и восстановленный System | В checked UI stage оригинальный System draw использует нативный расчёт подсветки и значений шести строк | Исходная AOT-функция остаётся fallback; навигация, изменение настроек и GS draw сохраняют владельцев; PC-пункт не установлен |
 | Presentation | Ограничитель host presentation и settings backend | Общие presets launcher/quickmenu; median/p95/p99 и ограниченное окно измерений | Ограничитель не ускоряет EE/SPU и не создаёт дополнительные кадры анимации |
-| Сборка и экспорт | AOT receipts, копии native sources в runtime, проверки кэша | Полные привязки дерева исходников, хеши manifest/profile/receipt, отказ от некорректного явно выбранного кэша | Проверяется фактическое дерево исходников и последовательность преобразований |
-| Файловая система | `AT1PAK01`, host reader и старый путь ISO | Точные byte reads; bounded whole-file reader для IOP modules/LOADFILE; IOPHEAP использует существующий bulk RAM writer | Сохранены логические LBA/ISO9660, guest ABI и IOP scheduling; отдельный runtime/cache не добавлен |
+| Сборка и экспорт | AOT receipts, копии native sources в runtime, проверки кэша | Полные source bindings, System producer/mirrors/CMake; SOURCE сохраняет лицензии vendored headers | Проверяются фактический состав исходников и последовательность преобразований; отсутствующие SDK не подменяются |
+| Файловая система | `AT1PAK01`, host reader и старый путь ISO | Точные байтовые чтения, общий reader модулей/LOADFILE; IOPHEAP использует bulk RAM writer и закрывает fd при исключениях | Сохранены LBA/ISO9660, IOP/RPC, 64-КиБ публикация по успешно завершённым chunks и mirrored RAM |
 | Звук и видео | Нативный ADX decoder, пассивная трассировка музыки и compatibility consumers | Новых замен audio/video в этой итерации нет | События музыки, SPU2/IOP, FMV и синхронизация требуют отдельной игровой приёмки |
 
 Ресурсный consumer уже заменял гостевые чтение и декомпрессию выбранных данных
@@ -86,12 +89,27 @@ AOT hook, оригинальное выделение в памяти игры �
 lookup повторяет загрузку. Пока освобождения нет, повторного файлового I/O нет.
 Перед вытеснением проверяется весь доступный объём: невозможная загрузка не очищает
 кэш частично. Ошибочные DDS и превышение фиксированного бюджета сохраняют
-отдельные отказы до reconfigure. Проверка бюджета и pinned owners теперь
-предшествует выделению и чтению base payload. Служебная запись кэша также
-выделяется до вытеснения: `bad_alloc` не оставляет потерянный resident или
-неверный `cachebytes`. `dds_read_bytes` различает запросы stream reader и
-измерения syscall/physical I/O. Подробности: [texture-overrides.md](texture-overrides.md),
-[hd-dds-intake.md](hd-dds-intake.md), [сравнение отказов](hd-cache-admission-benchmark.md).
+отдельные отказы до reconfigure. Подробности: [texture-overrides.md](texture-overrides.md).
+
+Файловый DDS consumer теперь проверяет заголовок и полный размер mip-chain через
+один открытый файл, читает только используемый базовый BC-уровень в `Image::blocks`
+и снова проверяет размер до публикации. Memory parser использует тот же validator.
+Усечённые mip tails и дополнительные байты по-прежнему отклоняются. Нативные BC
+sampling, GPU arena, ключи и CLUT не менялись. На синтетическом BC3 4096² пик
+запрошенной C++-памяти при lookup снизился **39 156 027 → 16 785 599 байт**;
+median холодного lookup при тёплом OS cache — **39.717 → 11.735 ms**.
+Это компонентный замер с девятью чередующимися запусками на общей машине,
+без вывода об игровом FPS, RSS или физическом дисковом I/O.
+Эти samples относятся к streaming-срезу `4ff8af1`. Следующее изменение проверяет
+fixed budget и pinned ownership до выделения/чтения payload; eviction выполняется
+только после успешного чтения и повторной проверки размера. Изменение файла
+не вытесняет resident даже при cache budget ровно под candidate. `dds_read_bytes`
+считает байты stream reads, а не физический I/O.
+Метаданные map выделяются внутри `bad_alloc`-границы до чтения, eviction и
+учёта памяти. При отказе удаляется незавершённая запись; residents сохраняются.
+Отдельный [benchmark отказа admission](hd-cache-admission-benchmark.md) содержит
+сравнение syscall reads и process peak RSS на закреплённых ревизиях.
+Методика и результаты: [hd-dds-intake.md](hd-dds-intake.md).
 
 ## Штатное меню и presentation
 
@@ -99,14 +117,19 @@ lookup повторяет загрузку. Пока освобождения н
 dispatch/update/highlight/draw/cleanup и шаблон widgets из 47 записей.
 `settings_entry_installed` остаётся **`false`**. Изменение числа строк selector
 само по себе не добавляет седьмой пункт: нужны согласованные widgets, update и lifetime.
-Профиль используется UI text hooks и нативной подготовкой оригинальных widgets.
-Чистый расчёт принимает обычные значения и layout, не обращается к CPU, GS
-или гостевой памяти и не содержит зашитых retail addresses;
-малый адаптер проверяет owner/caller/tables и воспроизводит итоговый CPU state,
-записи widgets и исходное списание instruction budget. Привязка генерируется из проверенного ELF.
-При недостаточном бюджете выполняется неизменённая AOT-функция с исходными
-yield/resume. Это реальный consumer штатного draw, но создание новой страницы,
-её управление и связь с settings backend остаются следующей задачей.
+При использовании checked UI stage оригинальный draw вызывает
+`ps2::at1_system_menu::prepare` вместо выполнения полной AOT-функции подготовки.
+Обычный `at1::system_menu::prepare` принимает
+значения и layout без CPU/GS/гостевых адресов; отдельная граница допускает
+проверенного владельца, восстанавливает регистры и списывает ровно 205 исходных
+инструкций. Layout извлекается из проверенного ELF; ELF и полные тела исходной
+и AOT-функции привязаны хешами. Низкий budget, memory watch, неизвестные владелец/таблицы/значения
+возвращают выполнение исходной функции без частичного изменения RAM или CPU.
+Проверены **1 468 949** состояний против настоящего AOT и 15 атомарных отказов.
+Три дополнительных случая проверяют yield/resume неизменённого AOT при budget
+0/32/64. Dispatch и callback scheduler в этом fixture моделируются; реальные
+события runtime, refill budget и переключение потоков в него не входят.
+Ускорение подготовки меню не установлено; отдельная PC-страница остаётся задачей.
 
 Существующий backend сохраняет применение, подтверждение, откат и запись INI.
 Launcher и debug quickmenu используют общие лимиты presentation:
@@ -122,20 +145,23 @@ EE/present/fail/cap сохранены. Эти интервалы не явля�
 без `--range` рассматривает всю запись вместо фиксированных номеров сцены.
 См. [native-system-menu.md](native-system-menu.md) и [presentation-timing.md](presentation-timing.md).
 
-## Файловые consumers и compatibility
+## Файловые consumers
 
-`iop::io::read` использует точные byte reads существующего native pack reader.
-Общий `disc::read_file(path, limit, out)` обслуживает загрузку IOP-модулей
-и SIF LOADFILE: проверяет extent/limit, читает заявленные байты и публикует
-целый buffer после успеха. CRC/short-read не передают неполные native данные
-в guest RAM. Существующие sector rounding, padding и различные соглашения
-ошибок legacy consumers сохранены.
+Общий `disc::read_file` обслуживает загрузчик IOP-модулей в `iop/cdvd.cpp` и
+SIF LOADFILE в `iop/sif.cpp`. Для native PAK читает точный размер файла в локальный
+буфер и передаёт его caller только после полного успеха. Legacy sector padding
+и различия обработки ошибок у двух consumers сохранены; прежний лимит каждого
+caller проверяется до выделения. Нового файлового индекса или кэша не добавлено.
 
-IOPHEAP публикует успешный chunk через имеющийся `put_ram`; contiguous и mirrored
-случаи сохраняют собственные контракты. Ни файловый индекс, ни кэш, ни формат
-пакета не дублируются. Эти consumers всё ещё вызываются из compatibility runtime:
-ISO9660/LBA lookup, RPC, guest ABI, scheduling и сохранения не заменены.
-Подробности и действующие CPU fixtures: [native-file-io.md](native-file-io.md).
+Реальный `sceSifLoadIopHeap` в `iop/sif.cpp` публикует каждый успешно прочитанный
+64-КиБ блок через существующий `iop::put_ram`: `memcpy` для непрерывной памяти,
+прежний mirrored путь на границе RAM. При CRC/short-read исключении предыдущие
+успешные chunks сохраняются, сбойный chunk не публикуется, fd закрывается.
+Имя файла читает существующий bounded EE reader. В отдельном сравнении
+компонента копирования median составил **25.853 → 1.808 µs на 64 KiB**;
+файловый I/O, RPC timing, декодирование аудио и кадры в замер не входят.
+IOPHEAP остаётся compatibility consumer звуковых банков/sequence-файлов;
+нового нативного звукового движка здесь нет. См. [native-file-io.md](native-file-io.md).
 
 ## Сборочные границы и устранённый хардкод
 
@@ -145,6 +171,10 @@ ISO9660/LBA lookup, RPC, guest ABI, scheduling и сохранения не за
   таблицы guard addresses и постоянного VA offset. Привязанные к версии C++ observers
   сохраняются: дополнительный JSON не является портом на другую ревизию игры.
 - Список presentation presets общий для двух действующих интерфейсов.
+- Нативный расчёт System не содержит retail VA или texture IDs: operand layout
+  генерируется из проверенного тела функции; версионные pins и аппаратный
+  instruction budget остаются в binding. Inspector и instrumenter используют
+  общий decoder вместо двух реализаций правил структуры меню.
 - Полный список зависимостей native/resources разделяют instrumenter, build и export.
   Канонические headers и копии в runtime проверяются вместе с выбранным receipt.
 - `tools/source_tree_binding.py` фиксирует полный состав выбранного дерева runtime/GS.
@@ -156,12 +186,11 @@ ISO9660/LBA lookup, RPC, guest ABI, scheduling и сохранения не за
 profiles/tools/headers и проверяет полный состав исходников. См.
 [source-bindings.md](source-bindings.md) и [portable-package.md](portable-package.md).
 
-## Предыдущая контрольная точка (до `17adcf2`)
+## Предыдущая приёмка resource/presentation этапа
 
-Следующая таблица и `native-first-validation.json` относятся к предыдущему
-срезу. Новые результаты и дополнительные ограничения приведены в
-[отчёте продолжения](native-first-io-cache.md); старые числа не складываются
-с новым прогоном как независимое покрытие.
+Следующая таблица сохраняет результаты предыдущего этапа; она не является
+сводкой новых System/DDS/IOPHEAP изменений. Новая воспроизводимая проверка
+описана отдельно ниже.
 
 | Проверка | Полученный результат | Область доказательства |
 | --- | --- | --- |
@@ -183,6 +212,97 @@ SOURCE export сохранён в [native-first-validation.json](native-first-va
 [portable-validation.md](portable-validation.md). В текущей среде отсутствуют
 полный RPK/ISO и подготовленное Windows/WGPU окружение для полного игрового
 прогона; успешные CPU tests и генерация AOT не заменяют такую приёмку.
+
+## Проверка итерации 2026-11-16
+
+Итоговая проверка исходников `d1ed8a1` прошла. Машиночитаемая
+[сводка](native-first-validation-2026-11-16.json) содержит все suites, причины
+исключений/пропусков, хеши изменённых исходников и журналов, AOT/source bindings,
+реальные component samples и readback SOURCE archive.
+
+| Проверка | Результат | Граница доказательства |
+| --- | --- | --- |
+| Общий portable runner с `--aot` | **890 passed, 62 skipped, 0 failures/errors** | 63 модуля: 52 с выполненными тестами, 11 полностью skipped; 21 дополнительный модуль и один тест исключены по явным prerequisites |
+| Production-seeded EE translator | Собран из исходников; 178 C++ файлов, `.init`/`.fini` seeds и resource source bindings проверены | Генерация настоящего AOT; полного runtime/Windows link нет |
+| Полная instrumentation composition | Все 11 стадий прошли, 2 теста без skips | Сохраняются настоящие text/UI/pointer/name/resource/audio hooks; новая System injection присутствует ровно один раз |
+| System differential | **1 468 949** совпадений, 15 атомарных отказов, 5 minimum-budget edge cases | Полный CPU и widgets против неизменённого actual AOT, включая instruction charge; нет новой PC-страницы или GPU capture |
+| DDS/HD | 9 override/intake tests; production GPU-owner CPU и независимый Pillow/CPU/WGSL набор пройдены | Поддерживаемые DDS, источник/CLUT, cache ownership, sampling и fallback; оригинальный HD-pack sample отсутствует |
+| FILEIO/IOPHEAP | 10 tests, 29 558 C++ checks | Native/raw читатели, полная IOP RAM, wrap, частичные ошибки и fd lifetime; RPC scheduler и воспроизведение звука не запускаются |
+| Первоначальные ASan/UBSan | Процессы завершились успешно, но UBSan recovery не был запрещён | Это не строгая чистая приёмка: последующий запуск обнаружил null empty-span в state reader. Исправление и строгие повторные проверки описаны ниже; исходные результаты не подменены |
+| Формат состояния | 52 проверки прошли | CPU state compatibility; не прохождение сохранённой игры |
+| SOURCE exporter | 86 tests; настоящий ZIP из **1 140 файлов** прошёл membership/CRC/SHA и независимый readback | 311 runtime +378 GS source files; System/DDS/IOPHEAP и реальные WGPU лицензии побайтно совпали; игровых данных и generated units в ZIP нет |
+
+SOURCE capture выполнен на `a57e21a` с точным исправлением notices, затем
+опубликованным как `d1ed8a1`; индивидуальные source hashes совпадают с прошедшим
+полную проверку деревом. Финальные изменения документации появились позднее
+этого временного QA-архива. Сам архив не является новым PLAYER-релизом.
+
+## Проверка после объединения параллельных изменений
+
+Входящие коммиты `main` сохранены и проверены отдельно. Полный результат
+**890 passed** выше относится к `d1ed8a1`; он не переименован в полный прогон
+более позднего дерева. [Интеграционный отчёт](native-first-integration-2026-11-16.json)
+связывает следующие результаты с изменёнными исходниками вплоть до `87a30e3`:
+
+| Проверка | Результат | Область |
+| --- | --- | --- |
+| AOT и пять затронутых portable suites | **117 passed, 0 skipped** | Новая генерация actual AOT, 11 стадий composition, System, DDS, FILEIO/LOADFILE/IOPHEAP и экспорт на production-коде `bd16fc4` |
+| Build/export после усиления CMake binding | **257 passed, 23 skipped** | 192 случая build suite, из них 23 недоступны по явным prerequisites; 88 package tests без пропусков |
+| State layout после empty-span guards | **52 passed** | Сохранение прежнего формата состояния; не проверка пользовательских saves в игре |
+| System, строгий ASan/UBSan | **1 тест; 1 468 949 состояний, 15 отказов, 3 yield/resume** | Полные CPU/widgets; dispatch и scheduler callback моделируются |
+| DDS, обычный и строгий ASan/UBSan | **10 tests / 8 567 C++ checks** в каждом | Включая 1 253 intake checks и необходимое eviction pressure при изменении файла |
+| I/O, строгий ASan/UBSan | **18 tests / 29 713 C++ checks** | Реальные file/module/LOADFILE/IOPHEAP functions, CRC/extent errors и file-state roundtrip |
+| Production GPU owner, CPU harness | **8 passed, 1 optional-pack skip** | Fake WGPU C API; production DDS/GPU inputs оставались неизменны, широкий fingerprint отдельно отметил изменение неиспользуемого test launcher |
+| SOURCE QA на `87a30e3` | **1 142 файла**, 1 006 исходников побайтно сверены | 311 runtime +378 GS files; membership/CRC/SHA, mirrors, notices, empty-span guards и strict flags подтверждены |
+
+Эти проверки перекрываются; их количества не складываются в число уникальных
+тестов. На этой контрольной точке private retail pipeline оставался вне portable selection;
+после PR #1 текущий pipeline проверяется на portable fixtures, как описано ниже. Финальная
+документация и этот интеграционный JSON появились после SOURCE capture;
+SHA-256 QA-архива — `e97fa2c35241bd9355d2aa4e6369d1da8d039bddc75b88cd43d01d2997291e72`.
+Он не является новым PLAYER-релизом.
+
+Строгий UBSan выявил реальную ранее скрывавшуюся ошибку: восстановление пустого
+`File.memory` вызывало `memcpy(nullptr, ..., 0)` в state reader. Входящий
+`ecb328b` добавил zero-size return в reader/writer без изменения serialized bytes.
+Три sanitizer launcher теперь запрещают recovery через
+`-fno-sanitize-recover=all`. Первоначальный failed run и успешные повторы
+разделены в отчёте; старые exit-code-only результаты больше не описываются как
+доказательство отсутствия UBSan diagnostics.
+
+## Дополнение после PR #1
+
+Merge `8136e3b` и последующий `1678e7d` сохранены. Дополнительная независимая
+проверка доведена до точного upstream `d24f31a` и описана в
+[отчёте PR #1](native-first-pr1-integration-2026-11-16.json).
+
+- DDS metadata admission: **11 passed** в обычном и строгом ASan/UBSan
+  запуске; **10 351 C++ checks**, включая 1 784 allocation checks и 23 отказа
+  с успешным повтором. Production DDS inputs в `d24f31a` совпадают с проверенным
+  `8136e3b`; позже изменён только поясняющий комментарий теста. Параллельный
+  отчёт сохранил 10 214 checks: sweep перебирает фактически наблюдаемые выделения,
+  эти числа не являются фиксированным требованием.
+- Portable native resource/audio pipeline на точном upstream fixture:
+  **9 passed, 1 historical-cache skip**, без failures/errors. Созданы 178 real
+  AOT `.cpp`; перед повтором сверены 76 source inputs, translator и ELF.
+  Выполняются реальные transforms, build driver и export checks; Windows
+  compilation/linking и PE payload остаются моделируемой границей fixture.
+- Первый запуск выявил **два отказа экспорта** из-за отсутствующих System-файлов
+  в fixture. Принят upstream fix `1678e7d`: общий SLICE+SYSTEM inventory,
+  настоящие runtime mirrors и проверка реального CMake. Exporter не ослаблялся.
+  Первоначальный failed run и успешные повторы сохранены раздельно.
+- Архив SOURCE на `87a30e3` не переименован в архив этой более поздней версии.
+  Его проверка предшествует PR #1; для поздних изменений выполнены перечисленные
+  CPU и build/export fixture проверки.
+
+Полная сборка runtime, запуск игры и визуальное/аудио сравнение не выполнены:
+недоступны требуемый Clang/VU и Windows/graphics toolchain, а также полный
+соответствующий RPK/ISO/`disc.at1pak`. Существующий Clang gate сохранён.
+Для игровых сцен нет новых измерений FPS, median/p95/p99 frame time, CPU/GPU load или RSS.
+Компонентный process RSS при отказе DDS admission описан отдельно и не является
+измерением памяти игры.
+JP/RU, HD, диалоги, бой, FMV, звук, saves и live settings требуют отдельной retail
+приёмки; успешные CPU fixtures не подменяют её.
 
 ## Следующие законченные срезы
 

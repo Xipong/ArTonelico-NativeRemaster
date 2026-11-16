@@ -1,0 +1,288 @@
+{
+  "format": "at1-native-first-pr1-integration-v1",
+  "date": "2026-11-16",
+  "tested_code_commit": "d24f31a488545e997f3351f79bea6c35c1b05a3c",
+  "scope": "Follow-up integration after PR #1 and the upstream source-fixture correction; actual production DDS CPU tests and source/build/export fixtures, without a Windows PLAYER, game or real GPU run.",
+  "earlier_report": "native-first-integration-2026-11-16.json",
+  "parallel_full_run_report": "native-first-io-cache-validation.json",
+  "counts_note": "Earlier full runs and these targeted repeats overlap. Their counts must not be added as unique coverage.",
+  "integrated_commits": [
+    {
+      "sha": "362e24864c4cbd86a63d0c4e072a6deb957221a2",
+      "message": "Keep HD cache admission atomic on metadata allocation failure"
+    },
+    {
+      "sha": "3c0007c95953f96951d908d63cd02a208ad761a5",
+      "message": "Record reproducible HD cache admission memory and read comparison"
+    },
+    {
+      "sha": "361c163a216f0e381e8b8c670c6e1a2ae6340243",
+      "message": "Run native slice build and export checks from portable source fixtures"
+    },
+    {
+      "sha": "eae94ae89c17971ca231f51c69a50050c9079015",
+      "message": "Clarify sparse DDS benchmark conditions and record repeat evidence"
+    },
+    {
+      "sha": "8136e3bb1062c46b834aed5c2dcbd2b2e3d92a99",
+      "message": "Merge pull request #1 from Xipong/native-first-io-cache\n\nMerge native-first IO cache changes"
+    },
+    {
+      "sha": "1678e7df28a2c23bef6e97d0a1fb496371d940c8",
+      "message": "Bind current System sources in portable export fixtures"
+    },
+    {
+      "sha": "d24f31a488545e997f3351f79bea6c35c1b05a3c",
+      "message": "Document native consumers, integration checks and measured cache admission"
+    }
+  ],
+  "dds_atomic_admission": {
+    "production_revision": "8136e3bb1062c46b834aed5c2dcbd2b2e3d92a99",
+    "normal": {
+      "status": "passed",
+      "passed": 11,
+      "skipped": 0,
+      "source_unchanged": true
+    },
+    "strict_sanitizers": {
+      "status": "passed",
+      "passed": 11,
+      "skipped": 0,
+      "source_unchanged": true
+    },
+    "sanitizer_flags": "-fsanitize=address,undefined -fno-sanitize-recover=all",
+    "leak_sanitizer": false,
+    "semantic_cpp_checks": 10351,
+    "fixture_cases": {
+      "precedence": 492,
+      "allocation": 1784,
+      "corrupt": 248,
+      "intake": 1253,
+      "descriptors": 831,
+      "validation": 187,
+      "palette": 2316,
+      "pressure": 415,
+      "dds-stream": 2825
+    },
+    "allocation_sweep": {
+      "empty_cache_failures_and_retries": 12,
+      "resident_cache_failures_and_retries": 11
+    },
+    "counts_scope": "The sweep discovers real allocation points dynamically. This run observed 10,351 checks and 23 failures/retries; the retained parallel run reports 10,214 and 21. The cause of the difference was not separately isolated; these are observed counts, not fixed success thresholds.",
+    "canonical_runtime_parity": true,
+    "tested_source_sha256": {
+      "native/at1_hd_textures.cpp": "37b092ffba1d7a799ad38d7b59ee57eff58737f4f43ec8407ec49f485a0f1dc4",
+      "native/at1_hd_textures.hpp": "7f4865aa1fb1f5f82d48664a24692fb0e07fad1ad3d1b5635f6afd71c5807042",
+      "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp": "37b092ffba1d7a799ad38d7b59ee57eff58737f4f43ec8407ec49f485a0f1dc4",
+      "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.hpp": "7f4865aa1fb1f5f82d48664a24692fb0e07fad1ad3d1b5635f6afd71c5807042",
+      "native/at1_hd_replacement_stream.hpp": "29e6436e6be216e2a3dc1fb862161d5f0ff43bfc3b5543b9f47cc183a6d1bb8e",
+      "native/at1_hd_xxhash.h": "17973c0dc49d9854ca26caa191f0e12f7a424b68858d9a78de3860d959d85e4b",
+      "src/pcsx2_replacement_key.hpp": "05ddd00eb01cf83559895fd0655e30974a8ec971f4ca122771ba3aede161ea22",
+      "tests/native_texture_overrides_test.cpp": "d7b9af362ab8f5d6e5b9dc373ebc3422e6dcf9016cad8150ea6cd28933cce807",
+      "tests/test_texture_overrides.py": "12a66d1d1091ec4bcffd2b2a0272af1b7b705d07a37b0b63aab099fc4335a3ec",
+      "tests/native_hd_dds_intake_bench.cpp": "f115fdec81fc7f671320328c4e9024664fb2794022297e23eb92578df9f85b1c",
+      "upstream/runtime/runtime/src/gs/gpu/gpu.cpp": "62c991a01ebb3ab0327e22ec3339305ed5bf8d0cc05daa293639d7bcb29942be",
+      "native/at1_hd_gpu.inc": "5114b2499acb638ff11b18442d703f1391e238938db317f035d58e6558a7024f",
+      "tests/test_native_hd.py": "f993a0802b3c0bb37a08f82e58170d8ab7f7938ee9423108c20c2573b3d6321e"
+    },
+    "later_comment_only_change": {
+      "path": "tests/native_texture_overrides_test.cpp",
+      "current_sha256": "486c638e93edad2a94240340bf8a2c6eb4b1c9057b98d8512a5a127b562bac8d",
+      "description": "Only the comment describing the excluded request memo/hash boundary changed after this DDS run; production inputs remain byte-identical."
+    },
+    "normal_evidence": {
+      "summary_sha256": "1b78b3b2bbe7dffd8070664ba83c96e61e27215498a8e4095d34843f689f85f0",
+      "pytest_log_sha256": "bfcc0b27eafaf9815a91e4271aecf5893c55913f6a9c948974e47bb63c52d5a9",
+      "junit_sha256": "1f0db30f4cf9adcc9644f9c97ddda15b60c5b9bfa3774f4004e0008c9b538913"
+    },
+    "strict_evidence": {
+      "summary_sha256": "dd18b152a7723d3c2ac8771c3d2adf2c6a3f8643b2594a8ad0ce0f73aca1e87f",
+      "pytest_log_sha256": "b1cdb438741688a0439fddffbe9a44833f41a3c6d30419e6454de2cb8360eca1",
+      "junit_sha256": "849b30f069d858a80710adc15fba85be6c574a8e4d3c74baadf61f198690d5ae"
+    }
+  },
+  "portable_slice_pipeline": {
+    "status": "passed",
+    "head_before": "d24f31a488545e997f3351f79bea6c35c1b05a3c",
+    "head_after": "d24f31a488545e997f3351f79bea6c35c1b05a3c",
+    "totals": {
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "skip_reasons": [
+        "historical retained-cache inputs unavailable: /home/xipong/agent-work-main/builds/ArTonelicoNative/private/native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json, /home/xipong/agent-work-main/builds/ArTonelicoNative/private/native-windows/retail-2f0a3fe2-native-remaster-v16i/build-cache/libps2game.a, /home/xipong/agent-work-main/builds/ArTonelicoNative/private/runtime-desktop-v2/runtime/include/ps2/generated.hpp, /home/xipong/agent-work-main/builds/ArTonelicoNative/private/retail-files/SLPS_256.04"
+      ],
+      "passed": 9
+    },
+    "scope": "Exact upstream current-source native slice fixture with real fresh composition through an unchanged verified translator. Windows compilation/linking and PE payloads are modeled; no working PLAYER or game/GPU execution. No SOURCE export or HD benchmark rerun.",
+    "command": [
+      "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python",
+      "-B",
+      "-m",
+      "pytest",
+      "-q",
+      "-rs",
+      "/workspace/scratch/90a82021dd3c/ArTonelico-NativeRemaster/tests/test_native_slice_pipeline.py",
+      "--junitxml=/workspace/scratch/90a82021dd3c/slice-final-upstream/test_native_slice_pipeline/results.xml"
+    ],
+    "source_sha256": {
+      "config/game-bindings/slps-25604-ui.json": "e95f009d1e2083e57ed3b6623ec0ced97a83e19c3fdb1e9886ed69ed64eff670",
+      "config/native-resource-profile.json": "dc8bf53371af05eb225eafc3642f1e7a44a785b428180dc40f8afcb005fc90f0",
+      "native/at1_native_resources.cpp": "f1f197098df2e90a7f1bcbe63aa96910decd398f157bb6f25949f0853d7ee0d0",
+      "native/at1_native_resources.hpp": "4ac493e9072ee56384738d5008eb0d5de20416011296ced30838f3d587f9b3c8",
+      "native/at1_resource_manifest.hpp": "9e67c345d76472cf932ad5a5760c6691ceb8945331ec3c662dfec161de68190b",
+      "tools/artonelico_resources.py": "1b12c6ef488b2d4e0eff0fba277d45f64505e32a1d3894e35fe66a69f71b307e",
+      "tools/asset_registry.py": "ee1e5510d9349a63c6e41596b3814353521acb4b72f5819bd85e6cd088f2b64a",
+      "tools/build_native_resources.py": "3501047aa238eb24d99a95657305cae12b9cdec44c74e54614459f76ade38a18",
+      "tools/build_windows.py": "289c1354a174cf7e18bee2c086c7546b974a65a48422d1b6e54001a2ed3c2b87",
+      "tools/game_source_bindings.py": "2b40553a3ab32d6e4a54fea5fddffbee7ba8919b850ba787c1f5dc5f1bef4658",
+      "tools/instrument_fastboot_units.py": "d490cc3948b76a2d313be5e63a1742c4d7bd56662a2d8ca741e247d5519fc013",
+      "tools/instrument_resource_units.py": "eb3513825356614bf6f7b41768e1f61cb1bbe7aab0c765a260523461d920fb61",
+      "tools/resource_profile.py": "6894105024caf3fe581845f26c02bcd1082874752043322eb5013f30e747c110",
+      "upstream/runtime/recomp/analysis.cpp": "b807315d62ea273ddb46d24d8cfef08a594a18a3b74c48c38501cfa6840f2958",
+      "upstream/runtime/recomp/analysis.hpp": "0c2cc96c2bb99b87d84fdf8e3dad43fde0f0a9a6b2c2fc959bd600b6464f2b60",
+      "upstream/runtime/recomp/codegen.cpp": "3eaa13d8031c5d9f8cf94f86c78b3eef431c6befcb8d89c4e79f988e98446abd",
+      "upstream/runtime/recomp/codegen.hpp": "e359f33bfe6ef5c48d3a93dca6596785a3087f4adac2461fab5794b6b3dfc5fb",
+      "upstream/runtime/recomp/eerecomp_gen.cpp": "108a8522d143bc1c743193b58d6462cc842f8dff7f9ddbf8c771d06711352ed3",
+      "upstream/runtime/recomp/eerecomp_gen.hpp": "6f29dc344242fbb673ba0a395918a0d0a51cdf67fd2828e610486ff7bf4c8d98",
+      "upstream/runtime/recomp/elf.cpp": "dbd46cbb562a77aaed9929b220444d7451a1e4b69a58864ff6630e6349744b4f",
+      "upstream/runtime/recomp/elf.hpp": "24c7e08bdfdc58d4cdebf42c12c7ac9b4d18a7213264d1817a063d044b10b742",
+      "upstream/runtime/recomp/main.cpp": "7c4eba1136e73ee0dd9e8b01f9b8807d5220c23a5033bee1c910335bb1b35798",
+      "upstream/runtime/recomp/r5900.cpp": "6c2c575ae0fec578effb50b50c23a693fcb5ec151706585a84c3e4d1087e95cb",
+      "upstream/runtime/recomp/r5900.hpp": "b0b9e7e62f34d81e8997222760ce545292caa2247961ea3c207677c33674755b",
+      "upstream/runtime/recomp/snr2.cpp": "b0369c6589fcb413f2ad07054cbadf8d35551b1f913aa9ac8f6784fce92b14b4",
+      "upstream/runtime/recomp/snr2.hpp": "ded796b4638dd6f4d4511676f3b6b8e48d5fb51068bc911aed851c997036335f",
+      "upstream/runtime/recomp/vurecomp_gen.hpp": "6b0bd72f7023d217596f568a15eddbba7f2eabe8e6ce0ee355b1e1b94ac0072c",
+      "upstream/runtime/recomp/xff2.hpp": "3b68f5543787ad2f583d47b45ad7d0a86c21c3b95286935465d229b6e59bd6df",
+      "upstream/runtime/runtime/include/at1_battle_pointer.hpp": "b037bba2989c9e67366b613ef12315b0d9ee60aee65cf5e8a26c8837a278aaa6",
+      "upstream/runtime/runtime/include/at1_crafting_pointer.hpp": "7b74f59d572854399fcebb0bb34a3703cb022d6cf6261a10404d53eb89031068",
+      "upstream/runtime/runtime/include/at1_desktop_pointer.hpp": "2b09b05a64bda5d718c0d90659c375aaccb489506457980d3512e4808dbdc534",
+      "upstream/runtime/runtime/include/at1_dialogue_pointer.hpp": "4f7de69f1cf4f3246c6bcbac9343b68f42ab3374838ca63572bca584b6388e4c",
+      "upstream/runtime/runtime/include/at1_fastboot.hpp": "dc23c61d72f2c43d516e24254c81b05a284bd5fa168d1d35cd04ef892f95ec67",
+      "upstream/runtime/runtime/include/at1_font_raster.hpp": "6710f7c1d84e823f47ac4ad45145c1cff9ca0ddc245a03ef49ff2f2361f00f39",
+      "upstream/runtime/runtime/include/at1_game_data_pak.hpp": "a7d5d8bd64f859eb27872bb5567f51d29be04565dbc207cf1f673d5a969ede42",
+      "upstream/runtime/runtime/include/at1_input_prompts.hpp": "cf8a3bf2d7fed3fac030daf35e645bd7aea3ec1fadc2c2e1606047d793c62de0",
+      "upstream/runtime/runtime/include/at1_name_text.hpp": "ed05cdada95ff62af07785e29c2edd5ccba68a26126b03ff85e90ff3e36e11a3",
+      "upstream/runtime/runtime/include/at1_native_music.hpp": "4ad71be5f083ced9d8da4bc4088a0c18b32a923d048622f2bbe8a768e14f81fa",
+      "upstream/runtime/runtime/include/at1_native_resources.hpp": "4ac493e9072ee56384738d5008eb0d5de20416011296ced30838f3d587f9b3c8",
+      "upstream/runtime/runtime/include/at1_pointer.hpp": "2b02f6425c65c12ab8b6b8edd90a82726c2eeb6743b71966c93b3377cf42fdf3",
+      "upstream/runtime/runtime/include/at1_pointer_runtime.hpp": "37db0c279ebe932aa3c4e73265e85a0f8b414a14d37e7421b38eab06bb952464",
+      "upstream/runtime/runtime/include/at1_recipe_pointer.hpp": "bd39b274204724048f966d6afe2682ed25b491754aaa8e0156376883eec83c1f",
+      "upstream/runtime/runtime/include/at1_resource_manifest.hpp": "9e67c345d76472cf932ad5a5760c6691ceb8945331ec3c662dfec161de68190b",
+      "upstream/runtime/runtime/include/at1_story_controls.hpp": "69650a54214a6adc368969f787c74b4877d921f26b9390c45841d220ec5cc71d",
+      "upstream/runtime/runtime/include/at1_system_menu.hpp": "86f97b09807d4b445031ac8cb6f90bf648f5d618df398d0342434489cbc8c2d6",
+      "upstream/runtime/runtime/include/at1_text_bootstrap.hpp": "5e357250ae2631bab3ead8e22a7db2f7bd4e95914812cc829dd03d6470ae5011",
+      "upstream/runtime/runtime/include/at1_text_heap.hpp": "f3899d75e5a756fcc387c0b7199c19523ef2b8c9de2c9eddcf55c39b72a4e311",
+      "upstream/runtime/runtime/include/at1_text_overlay.hpp": "f50dfaa3d61b8879424475860a74b9bc0b19376bff42ceb95ffdf7edde87a9ea",
+      "upstream/runtime/runtime/include/at1_text_source.hpp": "863797f9942fd9e55f67f9003cd4c3cbd2e3ffa9054745a1d0b844e15dd4e1fb",
+      "upstream/runtime/runtime/include/at1_ui_text.hpp": "d05c62d3cae379df7a6242b0935fab2f04ae539f1ca5765d972c778bff90d740",
+      "upstream/runtime/runtime/include/at1_widescreen.hpp": "37ae0d424c76a6c6cee04cc7dff3fbf6bdeb0074018da33a305133934010b2b5",
+      "upstream/runtime/runtime/include/ps2/battle_pointer_setter.hpp": "8bd103ad0bc1751ffd03920a035f7dee27494896ff01d7d5a97347d5b1c3c5c2",
+      "upstream/runtime/runtime/include/ps2/cpu.hpp": "98c526abab1051a79e15315c21ccf8b8aa30b1c4b371cd757ae583f8199e4492",
+      "upstream/runtime/runtime/include/ps2/crash.hpp": "2e6f559c91e29f4c838e33e40adea2c22e80c1e83eacbd7514eacf9a2abbfb57",
+      "upstream/runtime/runtime/include/ps2/disc.hpp": "09433a3ba2875829871a66b72915e76453632373f681896cf763e2850d80cc9a",
+      "upstream/runtime/runtime/include/ps2/ee_live.hpp": "d151c657d7a5441f537897f012ff7db5dd321732348612580620cee015828074",
+      "upstream/runtime/runtime/include/ps2/ee_live_abi.hpp": "45ada2ca71b0ff196da964d7daaa7f3c5a54def5a9116cb3fa71f8de489f55e8",
+      "upstream/runtime/runtime/include/ps2/external_gs.hpp": "436537283c8365cae710522ec0070d614702fd9351eea6e63f51d9d98e59f1d6",
+      "upstream/runtime/runtime/include/ps2/fpu.hpp": "44919f24bb607e424831919710d93ed908b0a3a366d36342b0da0bed6c007103",
+      "upstream/runtime/runtime/include/ps2/generated.hpp": "274e307316c9c8dba2b0e53c185a0b6959ee51e9e83468ca4e774a7625c5951d",
+      "upstream/runtime/runtime/include/ps2/hitch.hpp": "7195750de4c67afff8f4bbffa810e5e511883941cfbac5b84f64afa7e79b9e15",
+      "upstream/runtime/runtime/include/ps2/memory.hpp": "ba03fd3b4b83d3ad692ba52b335e204447172b5a58634206aecfa4777431472b",
+      "upstream/runtime/runtime/include/ps2/mmi.hpp": "5313a3a592c2439a723f05aa2615abf4f2ffda7b4a15be612678667a6e7a6c99",
+      "upstream/runtime/runtime/include/ps2/native_pointer.hpp": "58d7abaf72297df2254863a6325de80086ded52f465aa86364a465622a9dd01a",
+      "upstream/runtime/runtime/include/ps2/native_video.hpp": "a76eabdc6198a5ea719ef28847d3a39ba9c6f1f347926c981925e336886a3515",
+      "upstream/runtime/runtime/include/ps2/os.hpp": "da13620c6e79ae1b5c1f91678671e604d988aecfe3175a79d57cc3c1d01b0974",
+      "upstream/runtime/runtime/include/ps2/pace.hpp": "54c8e8397fe869cf90ba1e3f6503db4860011eb5f4c50cc421d77d2eab211719",
+      "upstream/runtime/runtime/include/ps2/recipe_pointer_setter.hpp": "68e0f6e236fc58a1461c2768e5db5fa7dd3a0f5e62e615f7f5ba9ffc0080f7a7",
+      "upstream/runtime/runtime/include/ps2/state.hpp": "61d72788ebba9186b07d91b3b4d0a88e238fcf29ff8d28d819a42e7d43016c67",
+      "upstream/runtime/runtime/include/ps2/state_request.hpp": "fb7c41d1c7e96bd247e679c7a27241d7ebb9294396f8134c9a7490a6fef0241c",
+      "upstream/runtime/runtime/include/ps2/system.hpp": "5f3e0d1fc535861bdb99e1659636527daade856150a6564d57bb6b4113e795c7",
+      "upstream/runtime/runtime/include/ps2/text_guest_heap.hpp": "3b729862630c8142c534399d575da506ccc06582a7495d74793ffbe12ff60688",
+      "upstream/runtime/runtime/include/ps2/video.hpp": "a4083b96862bb405d36dc9814bd7708fa2e6115ba75c2c47385a5d766f77c819",
+      "upstream/runtime/runtime/include/ps2/vu.hpp": "b585332451592efe15509134bae553b366a014b372d837ba91fd4445e52d244f",
+      "upstream/runtime/runtime/include/ps2/vu_live.hpp": "0a6d67977154622f8b9d9c1320a08d4a6a0eda9ca35e3a58abacbd6e278b65f5",
+      "upstream/runtime/runtime/include/ps2/vu_ops.hpp": "7ca9d7391a9fccdf33e4fb697a33341da2802474bb02863cad89389dd0e1bf40",
+      "tests/test_native_slice_pipeline.py": "cb1eb007bec36b561c7e597f2b1488b33c2383c482e499fa16e7c53be90a3b28",
+      "tests/test_instrumentation_composition.py": "79a13ef5d411f2e614b64cb3137165f9c1676f3c99bda6af4c868e4343952e4d",
+      "tests/run_portable.py": "89c3f842961ba6e6185d05b2a2d65045f5b22803aaae7c41ace24b55b0794e63",
+      "tests/test_build_windows.py": "081d15fef057acccfede7d516030e97b244f4b02a10048f116f63ef0e7725194",
+      "tests/test_package_port.py": "2380b5912a6146c1769b33e8479b34ecc80b94894dfb9bc6ee31bae30e2b3ac0",
+      "tools/package_port.py": "d6498b8c2a1c7f8f7ee112c09c906255d6d1d84e84a9910abac5f79962ff12cb",
+      "upstream/runtime/CMakeLists.txt": "01e1671e98500ffe1062a3a99bd90c77caedbf2e30c197bd0955285c69474ff0",
+      "game-data/fonts.at1res": "b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071",
+      "native/at1_system_menu.hpp": "86f97b09807d4b445031ac8cb6f90bf648f5d618df398d0342434489cbc8c2d6",
+      "native/at1_system_menu.cpp": "2f03ef7636f91bfc31a9fdd52f2b7cd3c6549231b044322dc9fbe301a9696e2f",
+      "upstream/runtime/runtime/src/at1_system_menu.cpp": "2f03ef7636f91bfc31a9fdd52f2b7cd3c6549231b044322dc9fbe301a9696e2f"
+    },
+    "source_unchanged": true,
+    "aot": {
+      "status": "passed",
+      "reused_existing_receipt": true,
+      "receipt": "/workspace/scratch/90a82021dd3c/slice-final-integration/aot/receipt.json",
+      "receipt_sha256": "cd0188331e51d35a7271aae54674aac101fc0a92c5c097df4f7572536812072d",
+      "translator": "/workspace/scratch/90a82021dd3c/slice-final-integration/aot/eerecomp",
+      "translator_sha256": "9e869701814900290c99eccb2c1cb1b4e4cde2a7e417e9da131cc568aaa6a77c",
+      "all_receipt_source_hashes_matched_before_and_after": true,
+      "source_inputs": 76,
+      "generated_cpp_count": 178
+    },
+    "fresh_aot_receipt_sha256": "cd0188331e51d35a7271aae54674aac101fc0a92c5c097df4f7572536812072d",
+    "evidence": {
+      "summary_sha256": "6aaf035da3059259bd437f6a987c0a144b9ebdf57fac22a26ee832a553952e97",
+      "pytest_log_sha256": "360a162c73e6d6771c3cbe65aac00d2e4cd3e485b6b1b21109468422da8ee18a",
+      "junit_sha256": "c0b0d5af1ffb16e8af4a347ab5b1d6118fed8a0ab39b2cd9d32835fd0ccfd108"
+    },
+    "failed_integration": {
+      "revision": "8136e3bb1062c46b834aed5c2dcbd2b2e3d92a99",
+      "totals": {
+        "tests": 10,
+        "failures": 2,
+        "errors": 0,
+        "skipped": 1,
+        "passed": 7
+      },
+      "diagnosis": "Two export fixtures omitted System canonical/runtime files referenced by the current CMake. The strict production exporter correctly rejected the incomplete inputs.",
+      "evidence": {
+        "summary_sha256": "528ed94c0f42d12f1f5449a32bd9b670a397967077c4a5f3ea2f9ff598372bfc",
+        "pytest_log_sha256": "289106fbe605da83452d8f2bd021a2d568753340c39bbcd09e39fd447e2bd68f",
+        "junit_sha256": "027089c3350a30a4406f6987d8dbe1c1873c250659f3a291558299c49ac7f46b"
+      }
+    },
+    "fix": {
+      "adopted_upstream_commit": "1678e7df28a2c23bef6e97d0a1fb496371d940c8",
+      "description": "Use existing SLICE+SYSTEM inventories for copying and source bindings, copy real runtime mirrors, assert actual CMake ownership. Exporter, production guards and runtime were not weakened.",
+      "local_equivalent_fix_not_published": true,
+      "local_fixed_totals": {
+        "tests": 10,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 1,
+        "skip_reasons": [
+          "historical retained-cache inputs unavailable: /home/xipong/agent-work-main/builds/ArTonelicoNative/private/native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json, /home/xipong/agent-work-main/builds/ArTonelicoNative/private/native-windows/retail-2f0a3fe2-native-remaster-v16i/build-cache/libps2game.a, /home/xipong/agent-work-main/builds/ArTonelicoNative/private/runtime-desktop-v2/runtime/include/ps2/generated.hpp, /home/xipong/agent-work-main/builds/ArTonelicoNative/private/retail-files/SLPS_256.04"
+        ],
+        "passed": 9
+      },
+      "local_fixed_evidence": {
+        "summary_sha256": "260bcc4af0ccf5d775ccfc5adc540e775fa72a8494d25b7add51f02a7aad7ab4",
+        "pytest_log_sha256": "78268cd28589c60bbf3aad68621fc7b93475d690141af80140ae3495d24b1749",
+        "junit_sha256": "1f673cd277f0312446c9d0a7913f54a38ef21a4fc3671119f6a8736dea6d4389"
+      }
+    }
+  },
+  "benchmark_review": {
+    "report": "hd-cache-admission-benchmark.json",
+    "methodology": "hd-cache-admission-benchmark.md",
+    "review_scope": "Read-only review of the actual driver/fixture and saved report. This follow-up did not rerun the benchmark.",
+    "report_sha256": "640437ea5e6f82f16bee0d7a02209fa1140b835b9ccd00f2dab6fcffc1c074b9",
+    "driver_sha256": "602b15201552142fab782b7eb5fc24b68a0aa3caa4bc6953aab7bcf279d7fe63",
+    "fixture_sha256": "03f390a137c7ab95384bb0fa3f923df6978e86cf4b6f6843d4c43c1afeec076f",
+    "measurement_scope": "Pinned 4ff8af1/a88201c, synthetic sparse BC3 DDS refusals, Linux read-syscall bytes and process peak RSS; no game FPS, GPU, physical disk I/O or current game-memory claim."
+  },
+  "source_export_scope": "The independently verified 1,142-file SOURCE QA archive remains pinned to 87a30e3. PR #1, 1678e7d and final documentation postdate that archive; it was not rebuilt or relabeled as a current PLAYER release.",
+  "remaining_acceptance": [
+    "Original System PC-settings entry/page/navigation and live backend integration remain unfinished.",
+    "Full runtime/PLAYER needs complete matching game data and the supported Clang/VU/graphics toolchain.",
+    "JP/RU, HD, menus, dialogue, battle, FMV, audio, real saves and gameplay timing need retail execution and visual/audio comparison."
+  ]
+}

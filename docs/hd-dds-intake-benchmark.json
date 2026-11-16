@@ -344,5 +344,27 @@
   "binary_sha256": {
     "baseline": "665daf4417321df96149f8b0fe77549f1b7587f0c6eaed460e4f642d3bba877c",
     "stream": "e8cb1473de8acd8ea08a7fd543c8b5813c76edb51b91a5f84e055ff84edc4b0f"
+  },
+  "validation": {
+    "texture_overrides": {
+      "passed": 9,
+      "semantic_fixture_checks": 7314,
+      "allocation_regression": true,
+      "address_sanitizer": true,
+      "undefined_behavior_sanitizer": true,
+      "leak_sanitizer": false
+    },
+    "hd_quality": {
+      "passed": 4,
+      "skipped": 1,
+      "reason": "supplied pack sample is opt-in"
+    },
+    "native_hd": {
+      "passed": 8,
+      "skipped": 1,
+      "reason": "set AT1_HD_READONLY_PACK for supplied pack read-only intake"
+    },
+    "real_gpu": false,
+    "game_run": false
   }
 }
