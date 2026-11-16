@@ -175,8 +175,10 @@ int read_to_iop(int fd, std::uint32_t dst, std::uint32_t size) {
         f.position += bytes;
         return static_cast<int>(bytes);
     }
-    std::vector<std::uint8_t> buffer(size);
-    const int n = read(fd, buffer.data(), size);
+    // The guest may request far more than remains in this file. Stage only
+    // bytes that can actually be read, including on ROM and raw-disc fallback.
+    std::vector<std::uint8_t> buffer(bytes);
+    const int n = read(fd, buffer.data(), bytes);
     if (n > 0) publish_read(dst, buffer.data(), static_cast<std::size_t>(n));
     return n;
 }
