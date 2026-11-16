@@ -397,8 +397,8 @@ void state(ps2::state::Stream &s) {
         s.pod(f.size);
         s.pod(f.position);
         const auto memory_size = s.count(0);
-        // Only ROMVER is currently memory-backed (14 bytes). Leave room for
-        // other small ROM files without allowing corrupt states to allocate GB.
+        // Only ROMVER is currently memory-backed (15 bytes, including '\n').
+        // Leave room for other small ROM files without allowing corrupt states to allocate GB.
         if (memory_size > 65536 || memory_size > f.size)
             throw std::runtime_error("invalid iopio memory size");
         f.memory.resize(memory_size);

@@ -11,7 +11,8 @@ Restore now parses into a temporary table and validates descriptors (3..63),
 duplicates, the 61-descriptor limit, positions, memory backing and boolean bytes
 before swapping it into service. Invalid/truncated sections throw without changing
 existing descriptors or their positions. Memory-backed state is capped at 64 KiB
-before allocation; the only currently supported ROM file, ROMVER, is 14 bytes.
+before allocation; the only currently supported ROM file, ROMVER, is 15 bytes,
+including its terminating `\n`.
 This limit must be deliberately revisited if larger ROM files are introduced.
 
 The existing serialization order and widths are unchanged. Valid ROM and disc
