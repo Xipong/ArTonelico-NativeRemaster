@@ -1,0 +1,67 @@
+# Local loop evidence capture (opt-in, no audio export)
+
+This read-only diagnostic records the real music loop state machine. It does
+**not** enable loop replacement, attach another player, change music timing,
+send network requests or record PCM/ADX bytes. Capture only runs when explicitly
+enabled. The disabled hook is an inline guard: no RAM snapshots, hashing,
+allocation or file I/O. Configuration and export run with EE execution stopped.
+
+## Windows procedure
+
+Use a build containing the v7 audio instrumentation (37 hooks). In PowerShell,
+from the folder containing the launcher:
+
+```powershell
+$env:AT1_NATIVE_MUSIC_LOOP_CAPTURE = '1'
+.\ArTonelicoLauncher.exe
+Remove-Item Env:AT1_NATIVE_MUSIC_LOOP_CAPTURE
+```
+
+1. Start a music cue normally, preferably from a cold launch. A track already
+   active inside a loaded state is not adopted by guessing its ownership.
+2. Let its intro and at least one complete repeat play. If possible, then switch
+   tracks or stop the cue through normal gameplay. Note which scene/track you
+   heard and whether there was an audible gap. Do not assume an album edit has
+   the same intro or loop coordinates as the original.
+3. Quit normally. Do not kill the process: the metadata is exported on shutdown.
+4. Find `diagnostics/native-music-loop.json` inside the selected user-data
+   directory (by default the launcher's `user-data` directory). The runner log
+   states whether export succeeded. This JSON is the evidence file to share;
+   no soundtrack, ISO, AFS, WAV or game binary is required.
+5. Move/rename the previous JSON before another capture. An existing file or
+   symlink is refused; final export uses exclusive creation and never overwrites.
+   A failed write may leave a partial diagnostic file, explicitly reported as an
+   export failure. Remove the environment variable to return to normal operation.
+
+The launcher preserves this `AT1_` environment variable. The diagnostic is
+independent of passive music tracing and of `--music-pack`. Current game loop
+tracks already use the original audio fallback; this feature does not admit new
+replacement formats or loop contracts.
+
+## Bounded contents and interpretation
+
+Only archive 0 music owners observed through actual StartAfs are admitted, with
+at most four simultaneous owners. The record contains guest object addresses,
+archive/member IDs, scalar counters/flags/format and loop coordinates, plus
+64-bit hashes of normalized predictor-history fields. It does not contain PCM,
+encoded music, header dumps, native process pointers or host file paths.
+
+There are 128 reserved control/header/boundary/discontinuity records and 128
+rolling recent PCM-completion/publication **metadata** records. Thus a long intro
+cannot evict its header or loop-boundary witnesses merely by decoding blocks.
+`observed`, `dropped` and `evicted_samples` are explicit; missing records are not
+filled in. Export is ordered by `sequence`. Reason codes and scalar field offsets
+are included in the JSON. Hashes are diagnostic comparisons, not audio quality
+measurements or assertions that two soundtracks match.
+
+Reset or attempted state load clears ownership and retains a timeline
+`discontinuity` record. A new StartAfs witness is then required. Stop, ownership
+drift and untracked source changes invalidate the owner. No arbitrary RAM scan
+or mid-track adoption is performed.
+
+Qualification must correlate header, intro transition, publication, predictor
+restore and loop-count increment. In particular, D136 is cumulative while T64
+resets at segment boundaries; a raw modulo would be wrong. The after-increment
+label can also be reached with looping disabled, so it is not proof of a wrap
+without the corresponding post-history-restore witness. This capture provides
+evidence for a future checked loop implementation, not a full playback claim.

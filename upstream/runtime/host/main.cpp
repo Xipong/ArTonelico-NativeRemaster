@@ -14,6 +14,7 @@
 #include "at1_native_resources.hpp"
 #include "at1_native_music.hpp"
 #include "iop/native_lossless_game.hpp"
+#include "music_capture_file.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_battle_pointer.hpp"
 
@@ -40,6 +41,7 @@ namespace ps2::at1_desktop_pointer {void finish_diagnostics();}
 #include <string>
 #include <stdexcept>
 #include <string_view>
+#include <sstream>
 #include <system_error>
 #include <vector>
 #include <atomic>
@@ -893,6 +895,35 @@ int main(int argc, char **argv) {
                 ps2::iop::native_music::disable_game_lossless();
                 std::fprintf(stderr, "[at1-music] lossless pack error, original fallback: %s\n", e.what());
             }
+        }
+        // Capture original loop state only. No PCM, network, or per-event disk I/O.
+        struct MusicLoopExit {
+            std::filesystem::path path;
+            ~MusicLoopExit() {
+                ps2::at1_native_music::disable_loop_capture();
+                if(path.empty())return;
+                try {
+                    std::ostringstream json;
+                    ps2::at1_native_music::write_loop_capture_json(json);
+                    if(!json)throw std::runtime_error("cannot serialize loop capture");
+                    ps2::host::write_music_capture_new(path,json.str());
+                    std::fprintf(stderr,"[at1-music] loop metadata capture written: %s\n",path.string().c_str());
+                } catch(const std::exception &e) {
+                    std::fprintf(stderr,"[at1-music] loop capture export failed: %s\n",e.what());
+                }
+            }
+        } music_loop;
+        if(ps2::os::env("AT1_NATIVE_MUSIC_LOOP_CAPTURE")=="1") {
+            const auto dir=data_dir/"diagnostics";
+            const auto path=dir/"native-music-loop.json";
+            if(std::filesystem::is_symlink(dir)||std::filesystem::exists(path)||std::filesystem::is_symlink(path)) {
+                std::fprintf(stderr,"[at1-music] loop capture path exists/unsafe; move previous capture first\n");
+                return 2;
+            }
+            std::filesystem::create_directories(dir);
+            if(!ps2::at1_native_music::configure_loop_capture(verified_loaded_elf_sha256,true))return 2;
+            music_loop.path=path;
+            std::fprintf(stderr,"[at1-music] bounded loop metadata capture enabled; quit normally to export\n");
         }
         // Diagnostic opt-in, fixed owned userdata destination, never PCM routing.
         // Configure/export execute on this EE owner, outside run(), including

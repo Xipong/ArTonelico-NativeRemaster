@@ -650,6 +650,7 @@ bool save_state(const std::string &path) {
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
     at1_native_music::invalidate_replacement_bindings(); // even a partial failed load invalidates source position
+    at1_native_music::invalidate_loop_capture_owners();
     try {
         state::Reader r(data, size);
         machine_state(r);
@@ -830,6 +831,7 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     boot_started = true;
     at1_native_resources::session().reset();
     at1_native_music::invalidate_replacement_bindings();
+    at1_native_music::invalidate_loop_capture_owners();
     init_watch();
     hw::reset();
     kernel::reset();

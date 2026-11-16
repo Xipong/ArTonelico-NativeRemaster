@@ -16,6 +16,7 @@ import struct
 from instrument_text_units import inventory
 
 ADX_PAIR_AOT_SHA256 = 'bfc80841ee279401972d3ef4e565da307d2326734c0098a56f6199a21d658271'
+LOOP_HOOKS = {3808580: ('unit_00A8.cpp', 3808632, '5968960d15df9fc92717943a03193265ba875e4676f3d737293d01112361ce20', '7a8bbfe2fd6efe79c410a37ac680deec212d2709712b686b1cd0d306431d940c', 3752853552), 3844480: ('unit_00AA.cpp', 3844524, '5c7af4c4cfaf4a348ac51d4abf365295df9506e4753506fc9d3b5df24fe19130', '3fd0fb50a3266e91049bf03575f56037c024b8e6719bdb2a082de16e8ceb2e35', 666763216), 3844616: ('unit_00AA.cpp', 3844664, '5a9d98e592fc0b69c090cdcf1c6dd0646b1168c190b4164a3dabae186467f9ee', '4ce4dc7896b75c07a0dd2b59998704cc9de8ab7a2afc01a8106d2f4cfbe47d15', 1006960699), 3844664: ('unit_00AA.cpp', 3844716, 'a4962df919037a785730482050e8b54741f7eddac06a30a4464b652c3516a90d', 'a0f177298c90aa6648d1adca1217163ada7632abb30c8aba4967b3804a9682d5', 666763184), 3845024: ('unit_00AA.cpp', 3845040, '0e2e0f4e7d7186da9d0c12e4e7fd25c003bbd514583dc42a26b8e8d2c9b5c5e6', '2d85c57a326fa2c8fd488867634bc67bb337743e6927e3fe3acebc4302a9b397', 2384592972), 3845040: ('unit_00AA.cpp', 3845072, 'ab58891f0daf00d5e04a957d2495c7bfd9799318fd13d80835cd68e0b41b602f', '721e18f70a09f1d4ff17fc1c98475031dfd156b7a719042787cd43030fa7aec8', 3752919064)}
 REPLACEMENT_HOOKS = {3806164: ('unit_00A8.cpp', 3806192, '0ea69d8eecefb19545453d18a11cb985d190a47d585e9b59f4f8db2df3dd7182', '8f2081a72a23f52e267e5aff0d2ed1b367fe0fd8a04b72f993b6c297dc55eef5', 604110849), 3806728: ('unit_00A8.cpp', 3806736, '7b5a7a72e05dcbc25124360d9bc0222b5ed77d2ca7fc06526885abea0fe79874', 'a4b898ff82ec1e33b5dc5c21a8a8c31bcdce2f5562186927f880b49db039c071', 202269460), 3774088: ('unit_00A6.cpp', 3774096, '1c099b83f78c02b095138095f0eab361bfa409212cc6963714c0ec86aa9f3b57', 'd77aa54f7a59f24b3dfb4f594c1d39ad747546d7c6aab661e425315519f1826c', 202269950)}
 
 ADX_PAIR_ELF_SHA256 = '09913dd07d2c09eba9d3925d1f73eae988c571874c920ae6fe6570e05d703e0f'
@@ -85,7 +86,7 @@ def snapshot(folder, elf):
         raise ValueError('mono ADX block instruction drift')
     if sha(data[0x3c0418-0xff000:0x3c0674-0xff000]) != STEREO_BLOCK_ELF_SHA256:
         raise ValueError('stereo ADX block instruction drift')
-    for pc, (_, end, _, digest, _) in REPLACEMENT_HOOKS.items():
+    for pc, (_, end, _, digest, _) in (REPLACEMENT_HOOKS | LOOP_HOOKS).items():
         if sha(data[pc-0xff000:end-0xff000]) != digest:
             raise ValueError('replacement hook ELF drift')
     # Source .data table: ordinal 0 really is STREAM, 1 is SSE; not display titles.
@@ -124,7 +125,7 @@ def instrument(folder, output, elf, binding):
     stereo_body = stereo_original.split(stereo_start,1)[1].split(stereo_end,1)[0]
     if sha(stereo_body.encode()) != STEREO_BLOCK_AOT_SHA256:
         raise ValueError('stereo ADX block generated source drift')
-    for pc, (unit, end, digest, _, _) in REPLACEMENT_HOOKS.items():
+    for pc, (unit, end, digest, _, _) in (REPLACEMENT_HOOKS | LOOP_HOOKS).items():
         text=files[unit].decode('utf-8')
         start_label,end_label=f'L_{pc:08X}:\n',f'L_{end:08X}:\n'
         if text.count(start_label)!=1 or text.count(end_label)!=1:
@@ -167,6 +168,18 @@ def instrument(folder, output, elf, binding):
         files[name]=text.encode()
         hooks[f'{pc:08X}']={'file':name,'name':'opt_in_replacement_witness','source_instruction':f'{word:08X}',
             'source_sha256':elf_digest,'generated_sha256':aot_digest}
+    # Read-only diagnostics are independently opt-in with an inline early branch.
+    for pc in (0x3AA378,0x3AA4A8,0x3AA3AC,0x3A7968,0x3A1608,0x399688,*LOOP_HOOKS):
+        label=f'L_{pc:08X}:\n'
+        for name,raw in list(files.items()):
+            if label.encode() not in raw: continue
+            text=raw.decode().replace(label,label+f'    if (ps2::at1_native_music::loop_capture_enabled) ps2::at1_native_music::loop_capture_observe(c, 0x{pc:08X}u);\n',1)
+            if '#include "at1_native_music.hpp"' not in text:text='#include "at1_native_music.hpp"\n'+text
+            files[name]=text.encode()
+            if pc in LOOP_HOOKS:
+                _,end,aot_digest,elf_digest,word=LOOP_HOOKS[pc]
+                hooks[f'{pc:08X}']={'file':name,'name':'opt_in_loop_capture','source_instruction':f'{word:08X}',
+                    'source_sha256':elf_digest,'generated_sha256':aot_digest}
     name = 'unit_00AF.cpp'
     text = files[name].decode('utf-8')
     start, end = 'L_003BFEB8:\n', 'L_003BFF68:\n'
@@ -228,7 +241,7 @@ def instrument(folder, output, elf, binding):
                         'source_sha256':STEREO_BLOCK_ELF_SHA256,
                         'generated_sha256':STEREO_BLOCK_AOT_SHA256}
     project = Path(__file__).resolve().parents[1]
-    result = {'format': 'at1-audio-native-block-v6', 'input': binding, 'hooks': hooks,
+    result = {'format': 'at1-audio-native-block-v7', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_native_music.hpp', 'native/at1_native_music.cpp')},

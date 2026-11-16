@@ -683,3 +683,112 @@ bool decode_adx_stereo_block(Cpu &c) {
     return true;
 }
 }
+
+namespace ps2::at1_native_music {
+namespace {
+struct LoopOwner {std::uint32_t h{},t{},d{},j{},archive{},member{};std::uint64_t generation{};bool pending{};};
+std::array<LoopOwner,4> loop_owners{};
+std::array<LoopCapture,256> loop_records{};
+LoopCaptureStats loop_stats{};
+std::uint64_t loop_generation{};
+std::size_t loop_sample_count{},loop_control_count{};
+bool loop_range(std::uint32_t p,std::uint32_t n){return p&&!(p&3)&&p<=kRamSize-n;}
+std::uint32_t loop_u32(std::uint32_t p){std::uint32_t v;std::memcpy(&v,PS2_RAM+p,4);return v;}
+std::uint16_t loop_u16(std::uint32_t p){std::uint16_t v;std::memcpy(&v,PS2_RAM+p,2);return v;}
+bool loop_chain(LoopOwner &o,bool initial=false){
+ if(!loop_range(o.h,200))return false;
+ auto t=loop_u32(o.h+4);if(!loop_range(t,168))return false;
+ auto d=loop_u32(t+4);if(!loop_range(d,260))return false;
+ auto j=loop_u32(d+8);if(!loop_range(j,60))return false;
+ const std::uint32_t p[]={o.h,t,d,j},n[]={200,168,260,60};
+ for(unsigned a=0;a<4;++a)for(unsigned b=a+1;b<4;++b)
+  if(p[a]<p[b]+n[b]&&p[b]<p[a]+n[a])return false;
+ if(!initial&&(o.t!=t||o.d!=d||o.j!=j))return false;
+ for(const auto &other:loop_owners)if(&other!=&o&&other.h&&(other.t==t||other.d==d||other.j==j))return false;
+ o.t=t;o.d=d;o.j=j;return true;
+}
+bool loop_sample(std::uint32_t pc){return pc==0x399688||pc==0x3a1d44;}
+void loop_push(LoopCapture e){e.sequence=++loop_stats.observed;
+ if(loop_sample(e.pc)){
+  if(loop_sample_count==128){
+   std::size_t oldest=loop_records.size();
+   for(std::size_t i=0;i<loop_stats.retained;++i)if(loop_sample(loop_records[i].pc)&&
+      (oldest==loop_records.size()||loop_records[i].sequence<loop_records[oldest].sequence))oldest=i;
+   loop_records[oldest]=e;++loop_stats.evicted;return;
+  }++loop_sample_count;
+ }else{if(loop_control_count==128){++loop_stats.dropped;return;}++loop_control_count;}
+ loop_records[loop_stats.retained++]=e;
+}
+std::uint64_t history_hash(const std::array<std::uint16_t,7>&v){
+ std::uint64_t hash=14695981039346656037ull;
+ for(auto x:v)for(unsigned b=0;b<2;++b){hash^=(x>>(8*b))&255;hash*=1099511628211ull;}
+ return hash;
+}
+}
+bool configure_loop_capture(std::string_view sha,bool enable){
+ loop_owners={};loop_records={};loop_stats={};loop_generation=0;loop_sample_count=loop_control_count=0;
+ loop_stats.enabled=enable&&sha==retail_sha256;loop_capture_enabled=loop_stats.enabled;return loop_stats.enabled;
+}
+void disable_loop_capture(){loop_capture_enabled=false;loop_stats.enabled=false;loop_owners={};}
+LoopCaptureStats loop_capture_stats(){return loop_stats;}
+std::span<const LoopCapture> loop_capture_events(){return {loop_records.data(),loop_stats.retained};}
+void invalidate_loop_capture_owners(){
+ loop_owners={};if(loop_stats.enabled){LoopCapture e{};e.reason=3;loop_push(e);}
+}
+void loop_capture_observe(const Cpu&c,std::uint32_t pc){
+ if(!loop_stats.enabled)return;
+ if(pc==0x3aa378){
+  const auto h=c.r[4].w[0];
+  // Music archive only: voice/SSE activity must not exhaust loop witnesses.
+  if(c.r[5].w[0]!=0){for(auto &o:loop_owners)if(o.h&&o.h==h){
+   LoopCapture e{};e.pc=pc;e.reason=2;e.h=o.h;e.generation=o.generation;e.archive=o.archive;e.member=o.member;loop_push(e);o={};
+  }return;}
+  LoopOwner *o=nullptr;
+  for(auto &x:loop_owners)if(x.h==h&&h)o=&x;
+  if(!o)for(auto &x:loop_owners)if(!x.h){o=&x;break;}
+  if(!o){LoopCapture e{};e.pc=pc;e.reason=4;loop_push(e);return;}
+  *o={h,0,0,0,c.r[5].w[0],c.r[6].w[0],++loop_generation,true};
+  if(!loop_chain(*o,true)){LoopCapture e{};e.pc=pc;e.h=h;e.reason=1;loop_push(e);*o={};}return;
+ }
+ if(pc==0x3a7968){for(auto &o:loop_owners)if(o.h&&o.h==c.r[4].w[0]){
+  if(o.pending&&c.r[31].w[0]==0x3aa408)return;
+  LoopCapture e{};e.pc=pc;e.h=o.h;e.generation=o.generation;e.reason=2;loop_push(e);o={};}return;}
+ if(pc==0x3aa4a8){for(auto &o:loop_owners)if(o.h==c.r[16].w[0]){
+  if(!loop_chain(o)||PS2_RAM[o.h+1]!=1||c.r[17].w[0]!=o.archive||c.r[18].w[0]!=o.member)o={};else o.pending=false;}return;}
+ if(pc==0x3aa3ac){for(auto &o:loop_owners)if(o.pending)o={};return;}
+ std::uint32_t h=0,t=0,d=0;
+ switch(pc){case 0x3a1608:t=c.r[19].w[0];break;case 0x399688:d=c.r[16].w[0];break;
+ case 0x3a1d44:t=c.r[18].w[0];break;case 0x3aa980:case 0x3aaa38:h=c.r[4].w[0];break;
+ case 0x3aaa08:h=c.r[18].w[0];break;case 0x3aaba0:case 0x3aabb0:h=c.r[17].w[0];break;default:return;}
+ for(auto &o:loop_owners){if(!o.h||o.pending||!((h&&h==o.h)||(t&&t==o.t)||(d&&d==o.d)))continue;
+  LoopCapture e{};e.pc=pc;e.h=o.h;e.t=o.t;e.d=o.d;e.j=o.j;e.generation=o.generation;e.archive=o.archive;e.member=o.member;
+  if(!loop_chain(o)||loop_u32(o.d+124)!=o.t){e.reason=1;loop_push(e);o={};return;}
+  const std::uint32_t ho[]={76,80,140,144,196},to[]={44,48,52,60,64,68,72,76},dd[]={24,32,40,44,48,52,72,76,104,112,136,140,144,148},jo[]={12,20,16,28,32,36};
+  e.h_values[0]=PS2_RAM[o.h+2];e.h_values[1]=PS2_RAM[o.h+108];
+  for(unsigned i=0;i<5;++i)e.h_values[i+2]=loop_u32(o.h+ho[i]);
+  for(unsigned i=0;i<8;++i)e.t_values[i]=loop_u32(o.t+to[i]);
+  for(unsigned i=0;i<14;++i)e.d_values[i]=loop_u32(o.d+dd[i]);
+  e.d_values[14]=loop_u16(o.d+36);e.d_values[15]=loop_u16(o.d+38);
+  e.d_values[16]=loop_u32(o.d+20);e.d_values[17]=loop_u32(o.d+16);e.d_values[18]=loop_u32(o.d+80);e.d_values[19]=loop_u32(o.d+84);e.d_values[20]=loop_u32(o.d+12);
+  for(unsigned i=0;i<6;++i)e.j_values[i]=loop_u32(o.j+jo[i]);
+  e.saved_history_hash=history_hash({loop_u16(o.d+166),loop_u16(o.d+168),loop_u16(o.d+170),loop_u16(o.d+172),loop_u16(o.d+174),loop_u16(o.d+176),loop_u16(o.d+178)});
+  e.current_history_hash=history_hash({loop_u16(o.j+52),loop_u16(o.j+54),loop_u16(o.j+56),loop_u16(o.j+40),loop_u16(o.j+44),loop_u16(o.j+42),loop_u16(o.j+46)});
+  loop_push(e);return;
+ }
+}
+void write_loop_capture_json(std::ostream&out){
+ out<<"{\"format\":\"at1-loop-capture-v1\",\"boot_elf_sha256\":\""<<retail_sha256<<"\",\"reason_codes\":{\"0\":\"snapshot\",\"1\":\"invalid_owner\",\"2\":\"stop\",\"3\":\"timeline_discontinuity\",\"4\":\"owner_capacity\"},\"field_offsets\":{\"h\":[2,108,76,80,140,144,196],\"t\":[44,48,52,60,64,68,72,76],\"d\":[24,32,40,44,48,52,72,76,104,112,136,140,144,148,36,38,20,16,80,84,12],\"j\":[12,20,16,28,32,36]},\"observed\":"<<loop_stats.observed<<",\"dropped\":"<<loop_stats.dropped<<",\"evicted_samples\":"<<loop_stats.evicted<<",\"records\":[";
+ std::array<std::size_t,256> order{};
+ for(std::size_t i=0;i<loop_stats.retained;++i)order[i]=i;
+ std::sort(order.begin(),order.begin()+loop_stats.retained,[](auto a,auto b){return loop_records[a].sequence<loop_records[b].sequence;});
+ bool first=true;for(std::size_t i=0;i<loop_stats.retained;++i){const auto&e=loop_records[order[i]];
+  if(!first)out<<',';
+  first=false;
+  out<<"{\"sequence\":"<<e.sequence<<",\"generation\":"<<e.generation<<",\"pc\":"<<e.pc<<",\"reason\":"<<e.reason<<",\"archive\":"<<e.archive<<",\"member\":"<<e.member<<",\"owners\":["<<e.h<<','<<e.t<<','<<e.d<<','<<e.j<<']';
+  auto array=[&](const char*name,const auto&values){out<<",\""<<name<<"\":[";bool f=true;for(auto v:values){if(!f)out<<',';f=false;out<<v;}out<<']';};
+  array("h",e.h_values);array("t",e.t_values);array("d",e.d_values);array("j",e.j_values);
+  out<<",\"saved_history_hash\":"<<e.saved_history_hash<<",\"current_history_hash\":"<<e.current_history_hash<<'}';
+ }out<<"]}\n";
+}
+
+}

@@ -70,6 +70,27 @@ void invalidate_replacement_bindings();
 ReplacementStats replacement_stats();
 // Separate from passive trace; no CPU/status/clock edits, only validated PCM commits.
 void replacement_observe(const Cpu &, std::uint32_t pc);
+// Independent read-only diagnostics. All configure/export calls require stopped EE.
+// Scalar array offsets are embedded in exported JSON. Physical record order
+// is not chronological after sample eviction; JSON export sorts by sequence.
+struct LoopCapture {
+ std::uint64_t sequence{},generation{},saved_history_hash{},current_history_hash{};
+ std::uint32_t pc{},reason{},archive{},member{},h{},t{},d{},j{};
+ std::array<std::uint32_t,7> h_values{};
+ std::array<std::uint32_t,8> t_values{};
+ std::array<std::uint32_t,21> d_values{};
+ std::array<std::uint32_t,6> j_values{};
+};
+inline bool loop_capture_enabled=false; // stopped-EE configuration only
+struct LoopCaptureStats {std::uint64_t observed{},dropped{},evicted{};std::size_t retained{};bool enabled{};};
+bool configure_loop_capture(std::string_view verified_boot_elf_sha256,bool enable);
+void disable_loop_capture(); // preserves records and loss counters
+LoopCaptureStats loop_capture_stats();
+std::span<const LoopCapture> loop_capture_events();
+// Drops owners, keeps records and adds explicit discontinuity (reason3).
+void invalidate_loop_capture_owners();
+void loop_capture_observe(const Cpu&,std::uint32_t pc);
+void write_loop_capture_json(std::ostream&);
 // Exact retail decoder pair; false means untouched generated fallback.
 bool decode_adx_pair(Cpu &);
 // Independent left/right sample pair; does not change transport ownership.

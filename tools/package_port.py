@@ -1585,7 +1585,7 @@ def verify_archive(path: Path) -> dict:
                 fail('native ADX decoder source inventory missing')
             if manifest['kind']=='source':
                 required.update((*SLICE_TOOLS, *selected, *('upstream/runtime/'+n for n in ADX_SOURCES),
-                                 'upstream/runtime/host/main.cpp','upstream/runtime/runtime/src/system.cpp'))
+                                 'upstream/runtime/host/main.cpp','upstream/runtime/host/music_capture_file.hpp','upstream/runtime/runtime/src/system.cpp'))
                 for name,b in tools.items():
                     if name in names and manifest['files'][name]!=b:
                         fail('native slice SOURCE tool binding mismatch: '+name)
@@ -1630,11 +1630,11 @@ def verify_archive(path: Path) -> dict:
                         fail('native slice archive producer binding mismatch: '+mode)
                     if member not in names: continue
                     transform = json.loads(archive.read(member))
-                    if (transform.get('format')!=('at1-resource-aot-output-v1' if mode=='resource' else 'at1-audio-native-block-v6')
+                    if (transform.get('format')!=('at1-resource-aot-output-v1' if mode=='resource' else 'at1-audio-native-block-v7')
                             or transform.get('instrumenter_sha256')!=hook['script']['sha256']
                             or transform.get('adapter_sources')!=adapters
                             or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')
-                            or len(transform.get('hooks',{}))!=(9 if mode=='resource' else 31)
+                            or len(transform.get('hooks',{}))!=(9 if mode=='resource' else 37)
                             or (previous is not None and transform.get('input',{}).get('files')!=previous)):
                         fail('native slice archive transform receipt mismatch: '+mode)
                     previous = {**transform['files'],filename:manifest['files'][member]['sha256']}
