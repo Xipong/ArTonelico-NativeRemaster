@@ -37,6 +37,36 @@ inline bool desktop_event(const SDL_Event &e) {
            e.type == SDL_MOUSEBUTTONUP || e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEWHEEL;
 }
 
+// Use the position attached to THIS event, never the later polled cursor.
+// SDL's renderer event filter may already have converted window coordinates to
+// logical rendering coordinates. Undo only that transformation before hit tests
+// against the fitted viewport / drawable-pixel menus.
+inline bool mouse_event_position(const SDL_Event &e, SDL_Window *window, int &x, int &y) {
+    if (!window || event_window(e) != SDL_GetWindowID(window)) return false;
+    if (e.type == SDL_MOUSEMOTION) { x=e.motion.x; y=e.motion.y; }
+    else if (e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP) { x=e.button.x; y=e.button.y; }
+#if SDL_VERSION_ATLEAST(2, 26, 0)
+    else if (e.type == SDL_MOUSEWHEEL) { x=e.wheel.mouseX; y=e.wheel.mouseY; }
+#endif
+    else return false;
+    if (auto *renderer=SDL_GetRenderer(window)) {
+        int w=0,h=0;SDL_RenderGetLogicalSize(renderer,&w,&h);
+        if (w>0 && h>0) {
+#if SDL_VERSION_ATLEAST(2, 0, 18)
+            SDL_RenderLogicalToWindow(renderer,float(x),float(y),&x,&y);
+#else
+            return false; // no guessed/polled coordinate fallback on old SDL
+#endif
+        }
+    }
+    return true;
+}
+inline int wheel_vertical(const SDL_MouseWheelEvent &e) {
+    // Saturated direction, not negation: even an INT_MIN synthetic value is safe.
+    const int direction=(e.y>0)-(e.y<0);
+    return e.direction==SDL_MOUSEWHEEL_FLIPPED ? -direction : direction;
+}
+
 // SDL/window-owner thread only. The game receives the snapshot through the
 // existing atomic pad setters; it never calls SDL or polls global Windows keys.
 class State {
@@ -94,8 +124,8 @@ public:
             const int input = mouse_input(e.button.button);
             if (!input) return;
             if (!game_allowed) { press(input, false); return; }
-            int nx = 0, ny = 0;
-            if (!viewport(e.button.x, e.button.y, widescreen, nx, ny)) { press(input, false); return; }
+            int x=0,y=0,nx=0,ny=0;
+            if (!mouse_event_position(e,window_,x,y) || !viewport(x,y,widescreen,nx,ny)) { press(input, false); return; }
             if (slots_[input].held) return; // duplicate DOWN is not another click
             if (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT) {
                 const auto result = pointer_bridge().click(frame, nx, ny, e.button.button == SDL_BUTTON_RIGHT);
@@ -110,12 +140,12 @@ public:
         } else if (e.type == SDL_MOUSEWHEEL && game_allowed && e.wheel.y) {
             int x = 0, y = 0, nx = 0, ny = 0;
 #if SDL_VERSION_ATLEAST(2, 26, 0)
-            x = e.wheel.mouseX; y = e.wheel.mouseY;
+            if (!mouse_event_position(e,window_,x,y)) return;
 #else
             SDL_GetMouseState(&x, &y); // local coordinates only, never global key/button state
 #endif
             if (!viewport(x, y, widescreen, nx, ny)) return;
-            const bool up = (e.wheel.y > 0) != (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED);
+            const bool up = wheel_vertical(e.wheel) > 0;
             tap(up ? keymap::kWheelUp : keymap::kWheelDown);
         }
     }
@@ -187,3 +217,4 @@ inline std::uint16_t buttons(const keymap::Config &config, const Snapshot &state
     return result;
 }
 } // namespace desktop_input
+

@@ -1340,10 +1340,10 @@ bool is_menu_key(SDL_Scancode k) {
     return k == SDL_SCANCODE_F1 || std::find(keys.begin(), keys.end(), static_cast<int>(k)) != keys.end();
 }
 
-// the pointer in window pixels (events can be in the SDL renderer's logical units; the mouse state is not)
-bool menu_pointer_select() {
+// Event-owned position in window pixels, including SDL logical-size conversion.
+bool menu_pointer_select(const SDL_Event &e) {
     int x = 0, y = 0, ww = 1, wh = 1, pw = 0, ph = 0;
-    SDL_GetMouseState(&x, &y);
+    if (!desktop_input::mouse_event_position(e,g_window,x,y)) return false;
     SDL_GetWindowSize(g_window, &ww, &wh);
     window_pixels(pw, ph);
     return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1));
@@ -1362,7 +1362,9 @@ bool menu_event(const SDL_Event &e) {
     }
     if (!g_menu.is_open()) {
         if(g_player_access&&g_note_text.empty()&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT) {
-            int x=0,y=0,ww=1,wh=1,pw=0,ph=0;SDL_GetMouseState(&x,&y);SDL_GetWindowSize(g_window,&ww,&wh);window_pixels(pw,ph);
+            int x=0,y=0,ww=1,wh=1,pw=0,ph=0;
+            if(!desktop_input::mouse_event_position(e,g_window,x,y))return false;
+            SDL_GetWindowSize(g_window,&ww,&wh);window_pixels(pw,ph);
             x=x*pw/std::max(ww,1);y=y*ph/std::max(wh,1);
             const auto &p=g_menu_picture;
             if(x>=p.x&&x<p.x+p.width&&y>=p.y&&y<p.y+p.height){open_menu("visible PC settings entry",true);return true;}
@@ -1455,15 +1457,15 @@ bool menu_event(const SDL_Event &e) {
         }
         return true;
     case SDL_MOUSEMOTION:
-        if ((e.motion.xrel || e.motion.yrel) && menu_pointer_select()) menu_paint();  // only a pointer that moved (not one that the window moved under)
+        if ((e.motion.xrel || e.motion.yrel) && menu_pointer_select(e)) menu_paint();  // only a pointer that moved (not one that the window moved under)
         return true;
     case SDL_MOUSEBUTTONDOWN:
-        if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select()) menu_command(g_menu.choose(), 1);
+        if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select(e)) menu_command(g_menu.choose(), 1);
         else if (e.button.button == SDL_BUTTON_RIGHT) back("the right mouse button");
         return true;
     case SDL_MOUSEBUTTONUP: return true;
     case SDL_MOUSEWHEEL:
-        if (e.wheel.y) move(e.wheel.y > 0 ? -1 : 1);
+        if (const int direction=desktop_input::wheel_vertical(e.wheel)) move(-direction);
         return true;
     default: return false;
     }
@@ -2571,6 +2573,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
 
 
