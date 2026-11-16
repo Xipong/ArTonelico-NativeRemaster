@@ -41,7 +41,7 @@ std::size_t calls=0, fail_at=0, failed_size=0;
 bool failed=false;
 void observe(std::size_t size) {
     // Only the real selected-key cache admission is under injection. Request
-    // memo/source hashing occurs before hit, and has a separate error boundary.
+    // memo/source hashing occurs before hit and is outside this failure sweep.
     if (!stats || stats->hit==previous_hits) return;
     if (++calls==fail_at) { failed=true;failed_size=size;throw std::bad_alloc{}; }
 }

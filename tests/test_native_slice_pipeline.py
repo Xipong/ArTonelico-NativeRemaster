@@ -128,12 +128,8 @@ def test_actual_builder_executes_both_last_without_global_include(game_cache,tmp
     for name in (*build.ADX_SOURCES,'CMakeLists.txt','runtime/src/kernel.cpp',
                  'runtime/src/disc.cpp','host/game_data_boot.hpp'):
         target=runtime/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(R/name,target)
-    # The retained private runtime predates the new System module. Extend only
-    # this owned fixture so its current UI hook has the same CMake consumer.
-    cmake = runtime/'CMakeLists.txt'
-    system_source = build.SYSTEM_NATIVE_SOURCES['native/at1_system_menu.cpp']
-    if system_source not in cmake.read_text():
-        cmake.write_text(cmake.read_text() + '\ntarget_sources(ps2runtime PRIVATE ' + system_source + ')\n')
+    # The checkout's real CMake file above must already own the System source.
+    assert build.SYSTEM_NATIVE_SOURCES['native/at1_system_menu.cpp'] in (runtime/'CMakeLists.txt').read_text()
     bw.bind_fixture_runtime(cache)
     # The fixture archive models only Windows compilation/linking. Its inputs
     # are the freshly translated retail tree, not a substitute historical build.
@@ -164,9 +160,12 @@ def export_fixture(composed):
     test=ep.ExportTests();test.setUp()
     try:
         port=ep.port
-        for n in port.SLICE_NATIVE_FILES:
+        # The checkout's CMake also owns System preparation; export its actual
+        # canonical/runtime pair instead of staging an incomplete source tree.
+        native_files=(*port.SLICE_NATIVE_FILES,*port.SYSTEM_NATIVE_FILES)
+        for n in native_files:
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
-            ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())
+            ep.put(test.runtime,port.runtime_native_path(n),(R/port.runtime_native_path(n)).read_bytes())
         for n in port.SLICE_TOOLS: ep.put(test.project,n,(ROOT/n).read_bytes())
         for n in (*port.ADX_SOURCES,'host/main.cpp','runtime/src/system.cpp'):
             ep.put(test.runtime,n,(R/n).read_bytes())
@@ -175,7 +174,7 @@ def export_fixture(composed):
         native=native_record(stages)
         test.native_receipt.update({k:native[k] for k in ('resource_hooks','audio_hooks','native_slices','generated','elf_sha256','resource_manifest')})
         test.native_receipt.setdefault('canonical_native_sources',{}).update({
-            'native/'+n:port.digest(test.project/('native/'+n)) for n in port.SLICE_NATIVE_FILES})
+            'native/'+n:port.digest(test.project/('native/'+n)) for n in native_files})
         test.native_receipt.update(runtime_source=test.runtime_identity,runtime_revision=test.runtime_identity['revision'])
         # Native slice metadata is reusable across fixture/runtime paths only
         # because all adapter/decoder bytes are exact, not path assertions.
