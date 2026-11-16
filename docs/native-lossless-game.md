@@ -93,3 +93,31 @@ full native transport takeover remain separate work. The native CRI whole-track
 streamer already tests source loops independently, but that does not qualify
 retail ADX loop mapping.
 
+
+## Check a pack without starting the game
+
+From the game folder in PowerShell:
+
+```powershell
+.\ArTonelico.exe --check-music-pack "music-pack\manifest.txt"
+```
+
+This standalone diagnostic does not need `disc.at1pak`, a loaded game, SDL or an
+audio device. The path is relative to the current shell directory (unlike the
+launcher's `--music-pack`, which resolves relative to the launcher EXE). It uses
+the actual runtime catalog/parser, including UTF-8 filenames, rather than a
+separate permissive validator. Invalid manifests report the failing line and a
+reason. Validation never replaces the running game's configured catalog/provider.
+
+The JSON lists archive/member IDs, frame count, rate/channels and optional loop
+points. `candidate` means only that the source fits the current nonloop hook's
+format constraints. The real game must still provide a matching fresh track
+identity/header and exact duration before any PCM is replaced. Looped sources
+report `loop_playback_not_qualified`; other archives and unsupported lengths are
+also explicitly marked. Do not remove a track's real loop metadata just to hide
+that warning.
+
+Exit codes: `0` valid catalog with at least one candidate, `2` invalid catalog,
+`3` valid catalog but no currently supported candidate. `game_binding_verified`,
+`pcm_fully_verified` and `playback_qualified` remain false. This bounded check
+probes the source; it does not decode every FLAC frame or prove audible playback.

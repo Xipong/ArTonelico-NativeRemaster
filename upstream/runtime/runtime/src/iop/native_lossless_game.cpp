@@ -1,6 +1,9 @@
 #include "native_lossless_game.hpp"
 #include "native_lossless_music.hpp"
 #include "at1_native_music.hpp"
+#include <ostream>
+#include <iomanip>
+#include <exception>
 
 namespace ps2::iop::native_music {
 namespace {
@@ -17,6 +20,31 @@ bool provide(void *,const at1_native_music::ReplacementRequest &request) {
         return !request.original_header.empty(); // pinned witness checks native header fields
     return catalog.replace(key,request.frame_offset,request.left,request.right);
 }
+}
+int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostream &out) {
+    LosslessMusicCatalog inspected;std::string error;
+    bool valid=false;
+    try{valid=inspected.load_manifest(manifest,&error);}catch(const std::exception&){error="source inspection failed";}
+    out<<"{\"format\":\"at1-music-pack-check-v1\",\"valid\":"<<(valid?"true":"false")
+       <<",\"game_binding_verified\":false,\"pcm_fully_verified\":false,\"playback_qualified\":false";
+    if(!valid){out<<",\"error\":"<<std::quoted(error)<<",\"tracks\":[]}\n";return 2;}
+    unsigned candidates=0;bool comma=false;out<<",\"tracks\":[";
+    for(const auto &entry:inspected.tracks()) {
+        const auto &d=entry.description;
+        const char *reason=entry.key.archive!=0?"not_music_archive":entry.key.member>0x7fffffffu?"member_outside_game_range":
+            d.loop?"loop_playback_not_qualified":(d.frame_count>0x7fffffffu||d.frame_count%32)?"unsupported_frame_count":"requires_matching_live_game_header";
+        const bool candidate=entry.key.archive==0&&entry.key.member<=0x7fffffffu&&!d.loop&&d.frame_count<=0x7fffffffu&&d.frame_count%32==0;
+        candidates+=candidate;
+        if(comma)out<<',';
+        comma=true;
+        out<<"{\"archive\":"<<entry.key.archive<<",\"member\":"<<entry.key.member<<",\"sample_rate\":"<<d.sample_rate
+           <<",\"channels\":"<<d.channels<<",\"frames\":"<<d.frame_count<<",\"candidate\":"<<(candidate?"true":"false")
+           <<",\"reason\":"<<std::quoted(reason)<<",\"loop\":";
+        if(d.loop)out<<"{\"begin\":"<<d.loop->begin<<",\"end\":"<<d.loop->end<<'}';else out<<"null";
+        out<<'}';
+    }
+    out<<"],\"candidate_tracks\":"<<candidates<<",\"active_readers_after_probe\":"<<inspected.active_reader_count()<<"}\n";
+    return candidates?0:3;
 }
 void disable_game_lossless() {
     at1_native_music::configure_replacement({},nullptr);

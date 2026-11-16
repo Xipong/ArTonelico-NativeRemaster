@@ -1,0 +1,35 @@
+from pathlib import Path
+import unittest,subprocess,tempfile,json,wave,struct
+ROOT=Path(__file__).resolve().parents[1]
+class PackCheck(unittest.TestCase):
+ def test_runtime_checker_ubsan(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   folder=Path(tmp);runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=folder/'check'
+   subprocess.run(['g++','-std=c++20','-O0','-Wall','-Wextra','-Werror','-fsanitize=undefined','-fno-sanitize-recover=all',
+    '-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(ROOT/'tests/native_music_pack_check_cpu.cpp'),
+    str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)],check=True)
+   filename='Музыка 音楽.wav'
+   with wave.open(str(folder/filename),'wb') as f:
+    f.setnchannels(2);f.setsampwidth(2);f.setframerate(48000);f.writeframes(struct.pack('<hh',1234,-1234)*64)
+   manifest=folder/'pack.txt'
+   def check(rows,code):
+    manifest.write_text('AT1_LOSSLESS_MUSIC_V1\n'+rows+'\n',encoding='utf8')
+    result=subprocess.run([str(exe),str(manifest)],text=True,capture_output=True)
+    self.assertEqual(result.returncode,code,result.stderr);report=json.loads(result.stdout)
+    for field in ['game_binding_verified','pcm_fully_verified','playback_qualified']:self.assertFalse(report[field])
+    return report
+   good=f'0 17 "{filename}" - -'
+   report=check(good,0);self.assertTrue(report['valid']);self.assertEqual(report['candidate_tracks'],1)
+   self.assertEqual(report['active_readers_after_probe'],0);self.assertEqual(report['tracks'][0]['frames'],64)
+   report=check(f'0 17 "{filename}" 0 64',3);self.assertEqual(report['tracks'][0]['reason'],'loop_playback_not_qualified')
+   report=check(f'1 17 "{filename}" - -',3);self.assertEqual(report['tracks'][0]['reason'],'not_music_archive')
+   report=check(good+'\n'+good,2);self.assertIn('line 3: duplicate',report['error'])
+   report=check('0 17 "missing.wav" - -',2);self.assertIn('line 2: source file is missing',report['error'])
+   report=check('0 17 "../escape.wav" - -',2);self.assertIn('traversal',report['error'])
+   report=check('0 17',2);self.assertIn('line 2:',report['error'])
+ def test_cli_before_disc_and_window(self):
+  text=(ROOT/'upstream/runtime/host/main.cpp').read_text();position=text.index('== "--check-music-pack"')
+  self.assertLess(position,text.index('const bool from_disc'))
+  self.assertIn('#include "ps2/native_lossless_game.hpp"',text)
+  self.assertNotIn('#include "iop/native_lossless_game.hpp"',text)
+if __name__=='__main__':unittest.main()

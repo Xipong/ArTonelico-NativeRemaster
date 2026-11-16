@@ -14,6 +14,7 @@
 #include "at1_native_resources.hpp"
 #include "at1_native_music.hpp"
 #include "ps2/native_lossless_game.hpp"
+#include <iostream>
 #include "music_capture_file.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_battle_pointer.hpp"
@@ -119,6 +120,7 @@ std::string disc_serial(const std::string &path) {
 
 int usage() {
     std::fprintf(stderr,
+                 "pack check: ArTonelico.exe --check-music-pack manifest.txt\n"
                  "usage: ps2run [elf] [--arg text]... [--frames n] [--ntsc] [--misses file]\n"
                  "              [--disc disc.at1pak|image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
@@ -617,6 +619,11 @@ int main(int argc, char **argv) {
         argv = utf8_argv.data();
     }
 #endif
+    // Pack diagnostics need no disc, translated game, SDL or audio device.
+    if (argc >= 2 && std::string_view(argv[1]) == "--check-music-pack") {
+        if (argc != 3) { std::fputs("usage: ArTonelico.exe --check-music-pack manifest.txt\n", stderr); return 2; }
+        return ps2::iop::native_music::inspect_game_lossless_pack(ps2::os::path(argv[2]), std::cout);
+    }
     if (argc < 2) return usage();
     const bool from_disc = argv[1][0] == '-';
     std::string program = from_disc ? std::string() : argv[1];
@@ -1079,3 +1086,4 @@ int main(int argc, char **argv) {
     }
     return emulate();
 }
+

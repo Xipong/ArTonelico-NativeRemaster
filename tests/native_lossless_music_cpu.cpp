@@ -25,6 +25,7 @@ int main(int argc,char** argv) {
     assert(c.add(key,p));assert(c.revision()==1);
     assert(!c.add(key,p));assert(c.revision()==1);
     const auto& view=c;
+    assert(view.tracks().size()==1&&view.tracks()[0].key.member==17);
     assert(!view.describe({7,18}));
     const auto meta=view.describe(key);assert(meta);
     assert(meta->sample_rate==48000&&meta->channels==2&&meta->frame_count==8&&!meta->loop);

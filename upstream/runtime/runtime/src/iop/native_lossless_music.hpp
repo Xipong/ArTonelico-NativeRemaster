@@ -1,10 +1,12 @@
 #pragma once
-// Lossless replacement source. No decoder/device/guest-state ownership.
+// Lossless PCM source. No transport/device/guest-state ownership.
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 namespace ps2::iop::native_music {
 struct TrackKey {
@@ -17,6 +19,7 @@ struct TrackDescription {
     std::uint64_t frame_count;
     std::optional<FrameLoop> loop;
 };
+struct TrackEntry {TrackKey key;TrackDescription description;};
 class LosslessMusicCatalog final {
 public:
     static constexpr std::size_t max_block_frames = 8192;
@@ -39,7 +42,8 @@ public:
     bool replace(TrackKey, std::uint64_t frame_offset,
                  std::span<std::int16_t> left, std::span<std::int16_t> right);
     // Transactional manifest load; relative files must remain under its directory.
-    bool load_manifest(const std::filesystem::path&);
+    bool load_manifest(const std::filesystem::path&, std::string *error=nullptr);
+    std::vector<TrackEntry> tracks() const; // metadata snapshots; no file I/O
     // Snapshot of validated metadata, without file I/O or a shared mutable cursor.
     // Registration and reads still require the same serialized owner. A later
     // file read can fail even when metadata exists; handle replacement failure.

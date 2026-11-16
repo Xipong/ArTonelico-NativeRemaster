@@ -109,3 +109,8 @@ checks detect ordinary edits; they are not cryptographic authentication. Keep pa
 files immutable during playback, including files already open in the cache.
 Reload the manifest explicitly after editing a pack. `describe()` stays I/O-free;
 `active_reader_count()` exposes the bounded cache size for diagnostics.
+
+Manifest paths are interpreted as UTF-8, including Russian/Japanese filenames on
+Windows. The optional `load_manifest(..., error)` output gives a line-numbered
+reason while preserving the prior catalog/revision on failure. `tracks()` returns
+I/O-free metadata snapshots for the runtime's `--check-music-pack` diagnostic.

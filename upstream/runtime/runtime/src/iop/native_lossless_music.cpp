@@ -118,6 +118,12 @@ std::optional<TrackDescription> LosslessMusicCatalog::describe(TrackKey track) c
     // manifest reload cannot invalidate a caller's metadata snapshot.
     return TrackDescription{48000,2,it->second.frames,it->second.loop};
 }
+std::vector<TrackEntry> LosslessMusicCatalog::tracks() const {
+    std::vector<TrackEntry> result;result.reserve(impl_->sources.size());
+    for(const auto &[identity,s]:impl_->sources)result.push_back({{std::uint32_t(identity>>32),std::uint32_t(identity)},
+        {48000,2,s.frames,s.loop}});
+    return result;
+}
 void LosslessMusicCatalog::clear() {
     if(revision_==std::numeric_limits<std::uint64_t>::max())
         throw std::overflow_error("lossless catalog revision exhausted");
@@ -172,18 +178,22 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     if(loop&&(loop->begin>=loop->end||loop->end>s.frames)) return false;
     s.loop=loop;if(!s.remember(path))return false;impl_->sources.emplace(key(track),std::move(s));++revision_;return true;
 }
-bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest) {
-    if(revision_==std::numeric_limits<std::uint64_t>::max()) return false;
+bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,std::string *error) {
+    if(error)error->clear();
+    std::size_t line_number=0;
+    const auto fail=[&](const char *why){if(error)*error="line "+std::to_string(line_number)+": "+why;return false;};
+    if(revision_==std::numeric_limits<std::uint64_t>::max())return fail("catalog revision exhausted");
     std::error_code ec;
     const auto bytes=std::filesystem::file_size(manifest,ec);
-    if(ec||bytes>1024*1024) return false;
+    if(ec||bytes>1024*1024)return fail("manifest inaccessible or larger than 1 MiB");
     auto root=std::filesystem::canonical(manifest,ec).parent_path();
-    if(ec) return false;
+    if(ec)return fail("manifest path cannot be resolved");
     std::ifstream input(manifest);
     std::string line;
-    if(!std::getline(input,line)) return false;
-    if(!line.empty()&&line.back()=='\r') line.pop_back();
-    if(line!="AT1_LOSSLESS_MUSIC_V1") return false;
+    if(!std::getline(input,line))return fail("manifest is empty or unreadable");
+    ++line_number;
+    if(!line.empty()&&line.back()=='\r')line.pop_back();
+    if(line!="AT1_LOSSLESS_MUSIC_V1")return fail("expected AT1_LOSSLESS_MUSIC_V1 header (UTF-8 without BOM)");
     LosslessMusicCatalog pending;
     std::size_t count=0;
     auto number=[](const std::string& text,auto& out) {
@@ -191,31 +201,35 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest) 
         return result.ec==std::errc{}&&result.ptr==text.data()+text.size();
     };
     while(std::getline(input,line)) {
-        if(!line.empty()&&line.back()=='\r') line.pop_back();
-        if(line.size()>4096||line.find('\0')!=std::string::npos) return false;
-        if(line.empty()||line[0]=='#') continue;
-        if(++count>4096) return false;
+        ++line_number;
+        if(!line.empty()&&line.back()=='\r')line.pop_back();
+        if(line.size()>4096||line.find('\0')!=std::string::npos)return fail("row exceeds 4096 bytes or contains NUL");
+        if(line.empty()||line[0]=='#')continue;
+        if(++count>4096)return fail("manifest exceeds 4096 tracks");
         std::istringstream fields(line);
         std::string a,m,name,begin,end,extra;
-        if(!(fields>>a>>m>>std::quoted(name)>>begin>>end)||(fields>>extra)) return false;
+        if(!(fields>>a>>m>>std::quoted(name)>>begin>>end)||(fields>>extra))return fail("expected archive member quoted-relative-path loop-begin loop-end");
         TrackKey track{};
-        if(!number(a,track.archive)||!number(m,track.member)||name.empty()) return false;
-        std::filesystem::path relative(name);
-        if(relative.is_absolute()||relative.has_root_name()) return false;
-        for(const auto& component:relative) if(component=="..") return false;
+        if(!number(a,track.archive)||!number(m,track.member)||name.empty())return fail("invalid unsigned 32-bit track identity or empty path");
+        std::filesystem::path relative;
+        try{relative=std::filesystem::path(std::u8string(name.begin(),name.end()));}catch(const std::exception&){return fail("source path is not valid UTF-8");}
+        if(relative.is_absolute()||relative.has_root_name())return fail("source path must be relative");
+        for(const auto& component:relative)if(component=="..")return fail("parent path traversal is forbidden");
         const auto resolved=std::filesystem::canonical(root/relative,ec);
-        if(ec) return false;
+        if(ec)return fail("source file is missing or inaccessible");
         auto rit=root.begin(),pit=resolved.begin();
-        for(;rit!=root.end();++rit,++pit) if(pit==resolved.end()||*pit!=*rit) return false;
+        for(;rit!=root.end();++rit,++pit)if(pit==resolved.end()||*pit!=*rit)return fail("source resolves outside pack directory");
         std::optional<FrameLoop> loop;
         if(begin!="-"||end!="-") {
             FrameLoop range{};
-            if(!number(begin,range.begin)||!number(end,range.end)) return false;
+            if(!number(begin,range.begin)||!number(end,range.end))return fail("loop points must both be unsigned frame numbers or both '-' ");
             loop=range;
         }
-        if(!pending.add(track,resolved,loop)) return false;
+        if(pending.describe(track))return fail("duplicate archive/member identity");
+        if(!pending.add(track,resolved,loop))return fail("invalid source or loop bounds; expected PCM16 stereo 48000-Hz WAV/FLAC");
     }
-    if(!input.eof()||!count) return false;
+    if(!input.eof())return fail("manifest read failed");
+    if(!count)return fail("manifest contains no tracks");
     impl_.swap(pending.impl_);++revision_;return true;
 }
 bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span<std::int16_t> left,std::span<std::int16_t> right) {
