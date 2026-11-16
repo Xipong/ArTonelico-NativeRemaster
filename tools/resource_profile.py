@@ -325,7 +325,8 @@ def adapter_sources(project):
     """Single build/instrument/export dependency inventory for the real loader."""
     project = Path(project)
     sources = validate_manifest(project)
-    for name in (*BUILD_INPUTS, 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp'):
+    for name in (*BUILD_INPUTS, 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
+                 'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp'):
         sources[name] = ar.digest((project / name).read_bytes())
     return sources
 

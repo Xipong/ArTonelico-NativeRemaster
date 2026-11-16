@@ -71,6 +71,7 @@ else()
         runtime/src/at1_widescreen.cpp
         runtime/src/at1_fastboot.cpp
         runtime/src/at1_native_resources.cpp
+        runtime/src/at1_native_lzr.cpp
         runtime/src/at1_native_music.cpp
         runtime/src/at1_pointer.cpp
         runtime/src/at1_pointer_runtime.cpp

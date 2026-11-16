@@ -24,6 +24,8 @@ RECEIPT = 'at1-resource-instrumentation.json'
 LOADER_SHA256 = LOADER['loader_sha256']
 ALLOCATOR_SHA256 = LOADER['allocator_sha256']
 WORDS = dict(LOADER['instruction_words'])
+LZR_DECODER_SHA256 = '0bb25edfa165f4460827b99883391244bf94a394a6e8f79e9c326615ed4ef100'
+LZR_WRAPPER_SHA256 = 'e602bbd1f1cda6c876d43c5353eb82c106ce127cf76623ad4ee7dc49fc612ea5'
 
 
 def block(text, lo, hi):
@@ -42,25 +44,33 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(b'at1_native_resources' in b for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr'))
+                              for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     text = files[OWNER].decode('utf-8')
     if (sha(block(text,LOADER['loader_start'],LOADER['loader_end']).encode())!=LOADER_SHA256 or
             sha(block(text,LOADER['allocator_start'],LOADER['allocator_end']).encode())!=ALLOCATOR_SHA256):
         raise ValueError('pinned original loader/allocator body drift')
+    if (sha(block(text,0x1037bc,0x1039c4).encode()) != LZR_DECODER_SHA256 or
+            sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
+        raise ValueError('pinned original LZR decoder/wrapper body drift')
     for pc, entry in ((LOADER['loader_start'],LOADER['loader_entry']),
                       (LOADER['allocator_start'],LOADER['allocator_entry']),
                       (LOADER['continuation'],LOADER['continuation_entry'])):
         # Actual entry numbers are part of the generated call/depth contract.
         if text.count(f'case {entry}u: goto L_{pc:08X};')!=1:
             raise ValueError('resource direct-entry mapping drift')
-    for pc in (LOADER['loader_start'],LOADER['continuation'],LOADER['epilogue']):
+    for pc, entry in ((0x1037bc,516), (0x1037f0,517), (0x1039c4,523), (0x103a4c,525), (0x103a80,526)):
+        if text.count(f'case {entry}u: goto L_{pc:08X};') != 1:
+            raise ValueError('LZR direct-entry mapping drift')
+    for pc in (LOADER['loader_start'],LOADER['continuation'],LOADER['epilogue'],0x1037f0,0x1039ac):
         label=f'L_{pc:08X}:\n'
         if sum(b.count(label.encode()) for n,b in files.items() if n.endswith('.cpp'))!=1:
             raise ValueError('duplicate resource label across units')
     return dict(format='at1-resource-aot-input-v1',elf_sha256=resources.ELF_SHA256,
         files={n:sha(b) for n,b in files.items()},loader_sha256=LOADER_SHA256,
         allocator_sha256=ALLOCATOR_SHA256,
+        lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
@@ -101,17 +111,20 @@ def instrument(folder, output, elf, binding=None):
     )
     text=text.replace(start,start+begin,1)
     text=text.replace(continuation,continuation+'    if (ps2::at1_native_resources::session().finish(c)) { goto '+epilogue+'; }\n',1)
+    text=text.replace('L_001037F0:\n','L_001037F0:\n'
+        '    if (ps2::at1_native_lzr::decode_tokens(c)) { goto L_001039AC; }\n',1)
     transformed=dict(files)
-    transformed[OWNER]=('#include "at1_native_resources.hpp"\n'+text).encode()
+    transformed[OWNER]=('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
         files={n:sha(b) for n,b in transformed.items()},
         hooks={f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
-               f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}"},
+               f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
+               '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary'},
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
-        scope='manifest-bound logical TIM2; original guest allocator, GS and raw .lzr fallthrough retained')
+        scope='manifest-bound logical TIM2 and general LZR tokens; original allocation, preemption, GS and raw .lzr ownership retained')
     if profiles.adapter_sources(project)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):
