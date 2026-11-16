@@ -474,16 +474,32 @@ void intake(const Path &root) {
     // Mutate after header validation, at the actual base vector allocation.
     // A short base, a missing mip tail and an appended byte all fail without
     // discarding a resident image, and preserve localized-layer fallback rules.
+    // The cache fits exactly the candidate: its unpinned 16-byte resident is a
+    // required eviction on success, not an image protected by unused capacity.
+    Consumer mutation(locate,base);
     for (const auto extent:{std::uintmax_t(128+base/2),std::uintmax_t(128+base),std::uintmax_t(large.size()+1)}) {
-        save(target,large);c.configure(f.hd.string(),f.ru.string());f.b.feed(c);
-        check(bool(c.lookup(f.b.request)),"mutation fixture did not retain existing image");f.a.feed(c);
+        save(target,large);mutation.configure(f.hd.string(),f.ru.string());f.b.feed(mutation);
+        const std::weak_ptr<const Image> resident=mutation.lookup(f.b.request);
+        check(!resident.expired() && resident.use_count()==1 && mutation.stats().cachebytes==16,
+              "mutation fixture must retain an unpinned eviction candidate");f.a.feed(mutation);
         {
             intake_probe::Scope measure(base);intake_probe::resize_path=&target;intake_probe::resize_to=extent;
-            check(!c.lookup(f.a.request) && intake_probe::mutated,"DDS mutation was not rejected at the real allocation boundary");
+            check(!mutation.lookup(f.a.request) && intake_probe::mutated,"DDS mutation was not rejected at the real allocation boundary");
         }
-        check(c.stats().bad_dds==1 && c.stats().load==1 && c.stats().cachebytes==16 && c.stats().evict==0,
+        check(!resident.expired() && resident.use_count()==1 && mutation.stats().bad_dds==1 &&
+              mutation.stats().load==1 && mutation.stats().cachebytes==16 && mutation.stats().evict==0,
               "failed mutable-file intake changed cache ownership/accounting");
+        f.b.feed(mutation);const auto reads=mutation.stats().dds_read_bytes;
+        check(mutation.lookup(f.b.request)==resident.lock() && mutation.stats().load==1 &&
+              mutation.stats().dds_read_bytes==reads,"failed intake lost the resident image or reloaded it from disk");
     }
+    // Control: the same cache and intact candidate really do require eviction.
+    save(target,large);mutation.configure(f.hd.string(),f.ru.string());f.b.feed(mutation);
+    const std::weak_ptr<const Image> resident=mutation.lookup(f.b.request);f.a.feed(mutation);
+    check(!resident.expired() && resident.use_count()==1,"successful-admission fixture retained a pin");
+    check(bool(mutation.lookup(f.a.request)) && resident.expired() && mutation.stats().evict==1 &&
+          mutation.stats().load==2 && mutation.stats().cachebytes==base && !mutation.stats().bad_dds,
+          "intact candidate did not evict the same unpinned resident at the exact budget");
     save(target,large);c.configure(f.hd.string(),f.ru.string());f.a.feed(c);
     {
         intake_probe::Scope measure(base);intake_probe::fail_payload=true;
