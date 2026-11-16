@@ -24,6 +24,10 @@ class BattleLauncher(unittest.TestCase):
 #include <cassert>
 #include <cwchar>
 #include <iostream>
+// Rename only this source-function fixture boundary, after all platform headers.
+// Do not redeclare or override imported WinAPI symbols on Windows.
+#define GetEnvironmentStringsW fixture_GetEnvironmentStringsW
+#define FreeEnvironmentStringsW fixture_FreeEnvironmentStringsW
 using W=std::wstring;using Settings=std::map<W,W>;
 void require(bool b,const std::string&s){if(!b)throw std::runtime_error(s);}
 std::string utf8(const W&s){return std::string(s.begin(),s.end());}
