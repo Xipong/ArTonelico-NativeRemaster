@@ -1,0 +1,87 @@
+// Actual native PC-page producer, with controlled admitted RAM/font/sink.
+// No generated AOT, GDI, game or GPU is exercised by this component fixture.
+#include "../native/at1_system_menu.cpp"
+#include <iostream>
+
+namespace ps2 {
+std::uint8_t g_ram[kRamSize] = {}, g_spr[kScratchpadSize] = {};
+bool g_watch_on = false;
+std::uint32_t g_watch_base = 0, g_watch_end = 0;
+void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("unexpected watch"); }
+void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected slow store"); }
+void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected slow store"); }
+void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected slow store"); }
+void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("unexpected slow store"); }
+}
+namespace {
+unsigned checks = 0, submissions = 0;
+bool accept = true;
+at1::native_ui::Canvas captured;
+void check(bool ok) { ++checks; if (!ok) throw std::runtime_error("PC density check " + std::to_string(checks)); }
+bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
+    glyph.advance = 12;
+    // Column 2 exists in the actual 24px glyph ABI but is skipped by the
+    // old floor(x*24/14) sampling. A 28px target must retain it.
+    if (scalar != U' ') for (unsigned y = 0; y < 24; ++y) glyph.alpha4[y * 12 + 1] = 15;
+    return true;
+}
+bool submit(const at1::native_ui::Canvas &canvas) {
+    ++submissions; captured = canvas; return accept;
+}
+}
+int main() {
+  try {
+    namespace page = ps2::at1_system_menu;
+    namespace ui = at1::native_ui;
+    constexpr unsigned owner = 0x10000, sp = 0x20000, context = 0x21000;
+    page::PageBinding b{};
+    b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
+    b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
+    b.native_list_resume = 0x7890; b.fade = 0x31000;
+    const unsigned h = owner + b.owner_bytes, list = h + page::child_offset;
+    page::write(h, page::magic); page::write(h + 4, owner);
+    page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);
+    page::write(h + 16, page::view().epoch);
+    page::write<std::uint64_t>(owner + b.wrapper_return_offset, b.wrapper_caller);
+    page::write(owner, list); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
+    page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
+    page::write<std::uint8_t>(b.fade, 128);
+    const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
+        "  Present FPS: 60", "  Cursor: Auto", "  Scale (restart): 4", "  Apply / preview", "  Back / cancel", ""};
+    for (unsigned i = 0; i < 9; ++i) {
+        page::text_widget(list + i * 48, h, i, 12, i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28, b);
+        page::string(h, i, lines[i]);
+    }
+    ps2::Cpu c{}; c.budget = 1000;
+    c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
+    c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
+    ui::install(submit, raster);
+    check(page::draw_native_list(c, b) == 1 && submissions == 0); // real flush still required
+    c.r[31].d[0] = b.native_list_resume;
+    check(page::draw_native_list(c, b) == 2 && submissions == 1);
+    check(ui::valid(captured) && captured.x == 179 && captured.y == 52);
+    check(captured.width == 432 && captured.height == 268 && captured.raster_scale == 2);
+    check(captured.rgba.size() == 864 * 536);
+    check(std::any_of(captured.rgba.begin(), captured.rgba.end(), [](auto p) { return p >> 24; }));
+    // No font enlargement, shifted origin or changed line spacing: every pixel
+    // stays in the original logical text rows and their 14px glyph box.
+    bool original_bounds = true;
+    for (unsigned y = 0; y < captured.height * 2; ++y) {
+        bool row = false;
+        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 14 + i * 28 : 6; row |= y >= start * 2 && y < (start + 14) * 2; }
+        for (unsigned x = 0; x < captured.width * 2; ++x)
+            if (captured.rgba[y * captured.width * 2 + x] >> 24) original_bounds &= row && x >= 24;
+    }
+    check(original_bounds);
+    std::vector<ui::Quad> q; check(ui::line(U"A", 12, 6, raster, q));
+    ui::Canvas old{179, 52, 432, 268, std::vector<std::uint32_t>(432 * 268)};
+    check(ui::paint(q, 128, old));
+    check(std::none_of(old.rgba.begin(), old.rgba.end(), [](auto p) { return p >> 24; }));
+    accept = false; c.r[4].d[0] = 0xbad;
+    check(page::draw_native_list(c, b) == 0 && c.r[4].d[0] == context);
+    page::write<std::uint8_t>(b.fade, 0); accept = true;
+    check(page::draw_native_list(c, b) == 2);
+    check(std::none_of(captured.rgba.begin(), captured.rgba.end(), [](auto p) { return p >> 24; }));
+    std::cout << "{\"checks\":" << checks << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"game_launched\":false}\n";
+  } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
+}

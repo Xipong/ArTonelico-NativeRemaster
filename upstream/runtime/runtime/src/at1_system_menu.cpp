@@ -540,7 +540,10 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const auto fx = c.r[18].sd[0], fy = c.r[17].sd[0];
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 ||
         fx > (1728 + 1616) * 16 || fy > (1824 + 1780) * 16) return refuse(4);
-    ui::Canvas canvas{int(fx / 16 - 1728), int(fy / 16 - 1824), 432, 268, std::vector<std::uint32_t>(432 * 268)};
+    // Keep the 14px logical layout, but sample the original 24px glyphs into
+    // a 28px raster before GPU scaling instead of discarding detail at 14px.
+    ui::Canvas canvas{int(fx / 16 - 1728), int(fy / 16 - 1824), 432, 268,
+                      std::vector<std::uint32_t>(432 * 268 * 4), 2};
     std::vector<ui::Quad> quads;
     for (unsigned i = 0; i < 9; ++i) {
         auto expected = b.text_widget;
@@ -582,3 +585,4 @@ void release_page(Cpu &c, const PageBinding &b) {
     c.r[29].sd[0] = static_cast<std::int32_t>(h + extra_bytes);
 }
 }
+
