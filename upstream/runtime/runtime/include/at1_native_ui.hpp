@@ -200,11 +200,18 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
 inline bool line(std::u32string_view text, int x, int y, Raster raster, std::vector<Quad> &out) {
     if (!raster || text.size() > 60 || x < 0 || x > 432 || y < 0 || y > 268 - 14) return false;
     std::vector<Quad> next;
+    // Keep the pen in 1/24 logical pixels. Rounding every 24px-font advance
+    // separately at 14px accumulates a half-pixel error per glyph and makes
+    // otherwise fitting PC labels drift into adjacent controls or refuse.
+    // Only each absolute quad origin is rounded; anchors and raster tiles stay
+    // unchanged. Retain the existing minimum one-pixel advance contract.
+    int pen = 0;
     for (auto scalar : text) {
         Glyph glyph;
-        if (!raster(scalar, glyph) || glyph.advance <= 0 || glyph.advance > 24 || x > 432 - 14) return false;
-        next.push_back({x, y, 14, glyph});
-        x += std::max(1, (glyph.advance * 14 + 12) / 24);
+        const int origin = x + (pen + 12) / 24;
+        if (!raster(scalar, glyph) || glyph.advance <= 0 || glyph.advance > 24 || origin > 432 - 14) return false;
+        next.push_back({origin, y, 14, glyph});
+        pen += std::max(24, glyph.advance * 14);
     }
     out.insert(out.end(), next.begin(), next.end());
     return true;
@@ -241,3 +248,4 @@ inline std::uint32_t blend(std::uint32_t source, std::uint32_t destination) {
     return out;
 }
 }
+
