@@ -72,6 +72,21 @@ constexpr int kErrorIllegalObject = -201;
 
 std::uint32_t arg(const Cpu &c, int i) { return i < 4 ? c.r[4 + i] : read32(c.r[29] + 16u + static_cast<std::uint32_t>(i - 4) * 4u); }
 
+void copy_ram_string(const char *what, std::uint32_t dst, std::uint32_t src) {
+    const auto length = native_memory::find({g_ram, kRamSize}, phys(src) & (kRamSize - 1), 4096, 0);
+    if (ram_fits(src, length) && ram_fits(dst, length + 1)) {
+        // The old temporary captured the source before any destination store.
+        // One memmove preserves that snapshot even for overlapping RAM aliases;
+        // the terminator is written afterwards, including at the 4096-byte cap.
+        std::memmove(ram_ptr(dst), ram_ptr(src), length);
+        ram_ptr(dst)[length] = 0;
+        return;
+    }
+    // Wrapped source/destination ranges need a snapshot across both pieces.
+    const std::string snapshot = ram_string(src, 4096);
+    put_ram(what, dst, snapshot.c_str(), snapshot.size() + 1);
+}
+
 void def(const char *library, std::uint32_t index, const char *name, std::function<void(Cpu &)> body) {
     register_hle(library, index, [library, name, body = std::move(body)](Cpu &c) {
         trace_hle(library, name, c);
@@ -1141,8 +1156,8 @@ void install_sysclib() {
         c.r[2] = static_cast<std::uint32_t>(s.size());
     });
     def("sysclib", 20, "strcat", [](Cpu &c) {
-        const std::string a = ram_string(arg(c, 0), 4096), b = ram_string(arg(c, 1), 4096);
-        put_ram("sysclib strcat", arg(c, 0) + static_cast<std::uint32_t>(a.size()), b.c_str(), b.size() + 1);
+        const auto length = native_memory::find({g_ram, kRamSize}, phys(arg(c, 0)) & (kRamSize - 1), 4096, 0);
+        copy_ram_string("sysclib strcat", arg(c, 0) + static_cast<std::uint32_t>(length), arg(c, 1));
         c.r[2] = arg(c, 0);
     });
     def("sysclib", 21, "strchr", [](Cpu &c) {
@@ -1159,8 +1174,7 @@ void install_sysclib() {
             phys(arg(c, 0)) & (kRamSize - 1), phys(arg(c, 1)) & (kRamSize - 1), 4096));
     });
     def("sysclib", 23, "strcpy", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 1), 4096);
-        put_ram("sysclib strcpy", arg(c, 0), s.c_str(), s.size() + 1);
+        copy_ram_string("sysclib strcpy", arg(c, 0), arg(c, 1));
         c.r[2] = arg(c, 0);
     });
     def("sysclib", 25, "index", [](Cpu &c) {
@@ -1183,11 +1197,24 @@ void install_sysclib() {
             std::min<std::uint32_t>(arg(c, 2), 4096)));
     });
     def("sysclib", 30, "strncpy", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 1), arg(c, 2));
+        const auto dst = arg(c, 0), src = arg(c, 1);
         std::uint32_t n = arg(c, 2);
-        if (n > kRamSize) { bad_span("sysclib strncpy", arg(c, 0), n, "cut to 2 MiB"); n = kRamSize; }
-        for (std::uint32_t i = 0; i < n; ++i) write8(arg(c, 0) + i, i < s.size() ? static_cast<std::uint8_t>(s[i]) : 0);
-        c.r[2] = arg(c, 0);
+        if (n > kRamSize) { bad_span("sysclib strncpy", dst, n, "cut to 2 MiB"); n = kRamSize; }
+        // Only the first n source bytes can reach the capped destination. RAM
+        // scans have no side effects, so a larger requested limit needs no read.
+        const auto length = native_memory::find({g_ram, kRamSize}, phys(src) & (kRamSize - 1), n, 0);
+        if (!g_watch_hi && std::uint64_t{phys(dst)} + n <= 0x00800000u &&
+            ram_fits(dst, n) && ram_fits(src, length)) {
+            std::memmove(ram_ptr(dst), ram_ptr(src), length);
+            std::memset(ram_ptr(dst) + length, 0, n - length);
+        } else {
+            // Keep watched/MMIO stores and wrapped overlap on the original
+            // snapshot route. Unlike strcpy, strncpy has always used write8.
+            const std::string snapshot = ram_string(src, n);
+            for (std::uint32_t i = 0; i < n; ++i)
+                write8(dst + i, i < snapshot.size() ? static_cast<std::uint8_t>(snapshot[i]) : 0);
+        }
+        c.r[2] = dst;
     });
     def("sysclib", 32, "strrchr", [](Cpu &c) {
         const std::string s = ram_string(arg(c, 0), 4096);

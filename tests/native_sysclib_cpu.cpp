@@ -10,7 +10,7 @@
 
 namespace {
 bool count_allocations = false;
-std::size_t allocations = 0, reads = 0;
+std::size_t allocations = 0, reads = 0, writes = 0, watched_writes = 0;
 unsigned checks = 0;
 std::array<std::uint8_t, 4096> external{};
 std::map<std::uint32_t, ps2::iop::HleFunction> handlers;
@@ -40,7 +40,13 @@ std::uint32_t read32(std::uint32_t address) {
     for (unsigned i = 0; i < 4; ++i) value |= std::uint32_t(read8(address + i)) << (i * 8);
     return value;
 }
-void write8(std::uint32_t address, std::uint8_t value) { *ram_ptr(address) = value; }
+void write8(std::uint32_t address, std::uint8_t value) {
+    ++writes;
+    const auto p = phys(address);
+    if (g_watch_hi && p >= g_watch_lo && p < g_watch_hi) ++watched_writes;
+    if (p < 0x00800000u) g_ram[p & (kRamSize - 1)] = value;
+    else external[p & 4095] = value;
+}
 void write32(std::uint32_t address, std::uint32_t value) {
     for (unsigned i = 0; i < 4; ++i) write8(address + i, static_cast<std::uint8_t>(value >> (i * 8)));
 }
@@ -70,7 +76,7 @@ std::uint32_t call(unsigned ordinal, std::uint32_t a, std::uint32_t b = 0, std::
     for (unsigned i = 0; i < 32; ++i) cpu.r[i] = 0xfedc0000u + i;
     cpu.r[4] = a; cpu.r[5] = b; cpu.r[6] = n;
     const auto before = cpu;
-    allocations = 0; reads = 0;
+    allocations = 0; reads = 0; writes = 0; watched_writes = 0;
     auto &handler = handlers.at(ordinal);
     count_allocations = true;
     handler(cpu);
@@ -78,6 +84,7 @@ std::uint32_t call(unsigned ordinal, std::uint32_t a, std::uint32_t b = 0, std::
     if (native) {
         check(allocations == 0, "native handler allocates no temporary string");
         check(reads == 0, "native handler does not dispatch hardware reads");
+        check(writes == 0, "native handler does not dispatch hardware writes");
     }
     const auto value = cpu.r[2]; cpu.r[2] = before.r[2];
     check(std::memcmp(&before, &cpu, sizeof cpu) == 0, "only ABI return register changes");
@@ -97,6 +104,82 @@ int reference_compare(std::uint32_t a, std::uint32_t b, std::uint32_t n, bool st
 }
 void put(std::uint32_t a, std::size_t size, std::uint8_t value) {
     for (std::size_t i = 0; i < size; ++i) iop::g_ram[(a + i) & mask] = value;
+}
+
+// Model the old handlers byte by byte from an immutable pre-call RAM image.
+// In particular overlap reads never observe any byte already written by the
+// operation, and strncpy alone dispatches non-RAM writes through the bus.
+void copy_case(unsigned ordinal, std::uint32_t dst, std::uint32_t src,
+               std::uint32_t count = 0, bool native = true) {
+    const std::vector<std::uint8_t> before(iop::g_ram, iop::g_ram + iop::kRamSize);
+    auto expected = before;
+    auto expected_external = external;
+    const auto length = [&](std::uint32_t address, std::size_t limit) {
+        std::size_t n = 0;
+        while (n < limit && before[(address + n) & mask]) ++n;
+        return n;
+    };
+    const auto output = ordinal == 20 ? dst + static_cast<std::uint32_t>(length(dst, 4096)) : dst;
+    const auto limit = ordinal == 30 ? std::min(count, iop::kRamSize) : 4096u;
+    const auto source_size = length(src, limit);
+    const auto size = ordinal == 30 ? limit : source_size + 1;
+    for (std::size_t i = 0; i < size; ++i) {
+        const auto value = i < source_size ? before[(src + i) & mask] : std::uint8_t{0};
+        const auto address = output + static_cast<std::uint32_t>(i);
+        if (ordinal == 30 && iop::phys(address) >= 0x00800000u)
+            expected_external[iop::phys(address) & 4095] = value;
+        else expected[address & mask] = value;
+    }
+    check(call(ordinal, dst, src, count, native) == dst, "copy handler preserves destination alias return");
+    check(std::memcmp(iop::g_ram, expected.data(), expected.size()) == 0, "copy preserves snapshot bytes and untouched RAM");
+    check(external == expected_external, "copy preserves non-RAM destination routing");
+}
+
+void string_copies(std::mt19937 &rng) {
+    for (unsigned trial = 0; trial < 100; ++trial) {
+        constexpr std::uint32_t src = 0x40000, dst = 0x60000;
+        for (auto ordinal : {20u, 23u, 30u}) {
+            put(src, 8193, 0xc5); put(src + rng() % 4500, 1, 0);
+            put(dst, 8193, 0x81); put(dst + rng() % 97, 1, 0);
+            copy_case(ordinal, dst | (trial % 2 ? 0xa0000000u : 0u),
+                      src | (trial % 3 ? 0x80000000u : 0u), rng() % 8193);
+        }
+    }
+    for (auto ordinal : {20u, 23u, 30u}) {
+        for (auto distance : {0, 1, -1, 31, -31, 128, -128}) {
+            constexpr std::uint32_t src = 0x40000;
+            put(src - 256, 10240, 0x88); put(src + 93, 1, 0);
+            copy_case(ordinal, 0x80000000u | (src + distance), 0xa0000000u | src, 137);
+        }
+        for (auto positions : {std::array<std::uint32_t, 2>{mask - 6, 0x60000},
+                               std::array<std::uint32_t, 2>{0x60000, mask - 6},
+                               std::array<std::uint32_t, 2>{mask - 3, mask - 8}}) {
+            const auto src = positions[0], dst = positions[1];
+            put(dst, 128, 0x33); put(dst + 17, 1, 0);
+            put(src, 128, 0xe9); put(src + 65, 1, 0);
+            copy_case(ordinal, 0xa0000000u | dst, 0x80000000u | src, 91, false);
+        }
+    }
+    put(0x40000, 5000, 0xe1); put(0x60000, 9000, 0xf2);
+    copy_case(23, 0x60000, 0x40000);  // cap appends a synthetic NUL at 4096
+    put(0x60000, 9000, 0xf2);
+    copy_case(20, 0x60000, 0x40000);  // both strings reach the old 4096 cap
+    put(0x1000, 32, 0xc7); put(0x1020, 1, 0);
+    copy_case(23, 0xbf802000u, 0xbf801000u);  // old RAM-only arbitrary aliases
+    copy_case(20, 0xbf802000u, 0xbf801000u);
+    copy_case(30, 0xbf802000u, 0xbf801000u, 73, false);
+    check(writes == 73, "strncpy MMIO fallback preserves byte stores");
+    copy_case(30, UINT32_MAX, UINT32_MAX, 0);
+    put(0x40000, 300, 0x93); put(0x40000 + 37, 1, 0);
+    iop::g_watch_lo = 0x60000; iop::g_watch_hi = 0x60000 + 100;
+    copy_case(30, 0xa0060000u, 0x40000, 100, false);
+    check(writes == 100 && watched_writes == 100, "strncpy retains watched byte stores and zero padding");
+    iop::g_watch_lo = iop::g_watch_hi = 0;
+    put(0, 37, 0xc2); put(37, 1, 0);
+    copy_case(30, 0x80000000u, 0xa0000000u, UINT32_MAX);
+    put(0x40000, 37, 0x92); put(0x40000 + 37, 1, 0);
+    copy_case(30, mask - 7, 0x40000, iop::kRamSize + 37, false);
+    check(writes == iop::kRamSize, "wrapped strncpy retains the 2 MiB write cap");
 }
 }
 
@@ -141,7 +224,8 @@ int main() {
         check(call(11, 0x1000, 0xbf801003u, 4, false) == 0xaa && reads == 2, "mixed RAM/MMIO memcmp dispatches both reads");
         put(mask - 1, 2, 0x55);
         check(call(10, 0x007ffffeu, 0x33, 4, false) == 0 && reads == 4, "read crossing ordinary RAM window stays in compatibility route");
-        std::cout << "{\"checks\":" << checks << ",\"allocations_per_native_call\":0,\"hardware_reads_per_native_call\":0}\n";
+        string_copies(rng);
+        std::cout << "{\"checks\":" << checks << ",\"allocations_per_native_call\":0,\"hardware_reads_per_native_call\":0,\"hardware_writes_per_native_call\":0}\n";
     } catch (const std::exception &error) {
         count_allocations = false;
         std::cerr << error.what() << '\n';

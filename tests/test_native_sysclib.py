@@ -22,4 +22,5 @@ def test_native_sysclib_handlers(tmp_path):
     assert run.returncode == 0, run.stdout + run.stderr
     result = json.loads(run.stdout)
     assert result['checks'] >= 12000
-    assert result['allocations_per_native_call'] == result['hardware_reads_per_native_call'] == 0
+    assert (result['allocations_per_native_call'] == result['hardware_reads_per_native_call']
+            == result['hardware_writes_per_native_call'] == 0)
