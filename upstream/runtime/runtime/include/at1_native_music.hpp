@@ -14,7 +14,17 @@ struct HandleSnapshot {
     std::array<std::uint8_t, 200> raw{}; // source CRI handle stride, no guessed DTO
     bool valid{};
 };
+// Owner-supplied scalar diagnostics, sampled only for retained events.
+// SoundPipe position is nominal input position, NOT the DAC's audible clock.
+struct ClockSnapshot {
+    std::uint64_t ee_ticks{}, video_frame{};
+    std::uint64_t accepted_frames{}, dropped_frames{}, played_frames{}, silence_frames{}, dry_events{};
+    std::uint64_t source_position_frames{};
+    bool timeline_valid{}, pipe_valid{};
+};
+using ClockProbe = ClockSnapshot (*)() noexcept;
 struct Event {
+    ClockSnapshot clock{};
     std::uint64_t ordinal{};
     std::uint32_t pc{}, cri_tick_raw{};
     std::int32_t budget{};
@@ -29,7 +39,7 @@ struct Stats { std::uint64_t observed{}, dropped{}; std::size_t retained{}; bool
 // assertion. Call configure/disable/read only while EE execution is stopped.
 // Fixed memory; poll-only coalescing/sampling and a control reserve. Explicit
 // loss counters; no disk/audio/device I/O. Controls are never coalesced/sampled.
-bool configure_trace(std::string_view verified_boot_elf_sha256);
+bool configure_trace(std::string_view verified_boot_elf_sha256, ClockProbe = nullptr);
 void disable_trace();
 Stats trace_stats();
 std::span<const Event> trace_events();
@@ -40,3 +50,4 @@ void write_trace_json(std::ostream &);
 // Direct label hooks are required: dispatcher-only interception misses AOT calls.
 void observe(const Cpu &, std::uint32_t pc);
 }
+

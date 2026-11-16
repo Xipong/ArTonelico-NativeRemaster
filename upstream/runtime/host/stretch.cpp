@@ -422,6 +422,15 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     stats_.consumed = stretcher_.position();
 }
 
+bool SoundPipe::try_stats(PipeStats &out) const {
+    std::unique_lock<std::mutex> lock(stats_mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    out = stats_;
+    out.pushed = stretcher_.head();
+    out.dropped = dropped_;
+    return true;
+}
+
 PipeStats SoundPipe::stats() const {
     std::lock_guard<std::mutex> lock(stats_mutex_);
     PipeStats copy = stats_;
@@ -431,3 +440,4 @@ PipeStats SoundPipe::stats() const {
 }
 
 }  // namespace ps2sound
+

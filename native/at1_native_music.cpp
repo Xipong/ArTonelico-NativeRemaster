@@ -9,6 +9,7 @@ namespace ps2::at1_native_music {
 namespace {
 std::array<Event, trace_capacity> events{};
 Stats stats{};
+ClockProbe clock_probe{};
 // Polls cannot consume the control reserve. Controls can reclaim even these
 // slots; after trace_capacity controls, further controls are explicitly lost.
 constexpr std::size_t poll_capacity = trace_capacity/4;
@@ -139,13 +140,14 @@ bool admit(bool poll) {
     return true;
 }
 }
-bool configure_trace(std::string_view sha) {
+bool configure_trace(std::string_view sha, ClockProbe probe) {
     stats = {}; loss = {}; poll_states = {};
     next_poll_state = retained_polls = 0;
     stats.enabled = sha == retail_sha256;
+    clock_probe = stats.enabled ? probe : nullptr;
     return stats.enabled;
 }
-void disable_trace() { stats.enabled = false; }
+void disable_trace() { stats.enabled = false; clock_probe = nullptr; }
 Stats trace_stats() { return stats; }
 std::span<const Event> trace_events() { return {events.data(), stats.retained}; }
 void write_trace_json(std::ostream &out) {
@@ -178,7 +180,17 @@ void write_trace_json(std::ostream &out) {
         if (comma) out.put(',');
         comma = true;
         out << "{\"ordinal\":"; number(e.ordinal); out << ",\"pc\":"; number(e.pc);
-        out << ",\"budget\":"; number(e.budget); out << ",\"cri_tick_raw\":"; number(e.cri_tick_raw);
+        out << ",\"clock\":{\"timeline_valid\":" << (e.clock.timeline_valid ? "true" : "false");
+        out << ",\"pipe_valid\":" << (e.clock.pipe_valid ? "true" : "false");
+        out << ",\"ee_ticks\":"; number(e.clock.ee_ticks);
+        out << ",\"video_frame\":"; number(e.clock.video_frame);
+        out << ",\"accepted_frames\":"; number(e.clock.accepted_frames);
+        out << ",\"dropped_frames\":"; number(e.clock.dropped_frames);
+        out << ",\"played_frames\":"; number(e.clock.played_frames);
+        out << ",\"silence_frames\":"; number(e.clock.silence_frames);
+        out << ",\"dry_events\":"; number(e.clock.dry_events);
+        out << ",\"source_position_frames\":"; number(e.clock.source_position_frames);
+        out << "},\"budget\":"; number(e.budget); out << ",\"cri_tick_raw\":"; number(e.cri_tick_raw);
         out << ",\"registers_u32\":[";
         for (unsigned i=0;i<32;++i) { if(i) out.put(','); number(e.registers[i]); }
         out << "],\"game_handles\":[";
@@ -198,6 +210,7 @@ void observe(const Cpu &c, std::uint32_t pc) {
     else poll_states = {}; // control boundary starts fresh poll baselines
     if (!admit(poll)) return;
     auto &e = events[stats.retained++]; e = {};
+    if (clock_probe) e.clock = clock_probe();
     e.ordinal = ordinal; e.pc = pc; e.budget = c.budget;
     for (unsigned r = 0; r < 32; ++r) e.registers[r] = c.r[r].w[0];
     word(0x8D4B00, e.cri_tick_raw); // source GetTime's guest ticker, NOT samples/wall time
@@ -215,3 +228,4 @@ void observe(const Cpu &c, std::uint32_t pc) {
     }
 }
 }
+

@@ -897,7 +897,16 @@ int main(int argc, char **argv) {
                 return 2;
             }
             std::filesystem::create_directories(dir);
-            if (!ps2::at1_native_music::configure_trace(verified_loaded_elf_sha256)) return 2;
+            if (!ps2::at1_native_music::configure_trace(verified_loaded_elf_sha256, +[]() noexcept {
+                ps2::at1_native_music::ClockSnapshot clock{};
+#ifdef PS2_WINDOW
+                clock = music_trace_pipe_clock();
+#endif
+                clock.timeline_valid = true;
+                clock.ee_ticks = ps2::now();
+                clock.video_frame = ps2::frame_count();
+                return clock;
+            })) return 2;
             music_trace.path = path;
         }
         ps2::at1_battle_pointer::set_hooks({
@@ -1016,3 +1025,4 @@ int main(int argc, char **argv) {
     }
     return emulate();
 }
+

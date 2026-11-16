@@ -14,6 +14,12 @@ namespace {
 using namespace ps2::at1_native_music;
 constexpr std::uint32_t h1=0x20000, h2=0x20100, ptr=0x120000;
 ps2::Cpu c{};
+std::uint64_t clock_calls{};
+ClockSnapshot probe() noexcept {
+    ++clock_calls;
+    return {clock_calls * 6144, clock_calls / 800, 1000 + clock_calls,
+            7, 800 + clock_calls, 9, 3, 700 + clock_calls, true, true};
+}
 std::vector<std::uint8_t> expected_ram;
 void require(bool b,const char *s) { if(!b) throw std::runtime_error(s); }
 void put(std::uint32_t at,std::uint32_t value) {
@@ -60,9 +66,9 @@ int main(int argc,char **argv) try {
     for(unsigned i=0;i<4;++i) put(0xC40720+i*4,i&1 ? h2 : h1);
     put(0x8D4B00,0xDEADBEEF); status(h1,0); status(h2,0);
     c.budget=-17; c.pc=0x123456;
-    require(!configure_trace("wrong ELF"),"wrong ELF accepted");
-    emit(0x3AA378); require(trace_stats().observed==0,"disabled observer ran");
-    require(configure_trace(retail_sha256),"retail binding refused");
+    require(!configure_trace("wrong ELF", probe),"wrong ELF accepted");
+    emit(0x3AA378); require(trace_stats().observed==0 && clock_calls==0,"disabled observer ran");
+    require(configure_trace(retail_sha256, probe),"retail binding refused");
     if(mode=="flood") {
         for(unsigned i=0;i<6000;++i) { c.budget=-int(i); put(0x8D4B00,i); stat(h1,0); }
         start(17); start(18);
@@ -105,9 +111,9 @@ int main(int argc,char **argv) try {
         emit(0xDEADBEEF);
     } else if(mode=="reset") {
         for(unsigned i=0;i<32;++i) stat(h1,3);
-        require(!configure_trace("wrong ELF"),"wrong ELF accepted after capture");
+        require(!configure_trace("wrong ELF", probe),"wrong ELF accepted after capture");
         require(trace_events().empty() && trace_stats().observed==0,"reset retained stale events");
-        require(configure_trace(retail_sha256),"retail reconfigure refused");
+        require(configure_trace(retail_sha256, probe),"retail reconfigure refused");
         stat(h1,3);
     } else if(mode=="disabled") {
         disable_trace(); emit(0x3AA378); emit(0x3A7A58);
@@ -118,7 +124,13 @@ int main(int argc,char **argv) try {
         c.r[4].w[0]=h1;
         for(unsigned i=0;i<2048;++i) emit(0x3AA378);
     } else throw std::runtime_error("unknown capture mode");
+    const auto calls = clock_calls;
     disable_trace(); const auto stats=trace_stats(); emit(0x3AA378);
+    require(clock_calls == calls, "disabled observer called clock provider");
+    if (mode == "flood") require(calls == trace_events().size(), "coalesced polls called clock provider");
+    if (mode == "disabled") require(calls == 0, "disabled clock provider ran");
+    if (mode == "reclaim") require(calls == 2560, "rejected events sampled clock");
+    if (mode == "max-json") require(calls == trace_capacity, "unbounded clock work");
     require(stats.observed==trace_stats().observed,"disabled trace counted an event");
     require(!std::memcmp(expected_ram.data(),ps2::g_ram,expected_ram.size()),"observe changed guest RAM");
     // The production serializer must ignore integer stream formatting.
@@ -127,3 +139,4 @@ int main(int argc,char **argv) try {
     std::cerr<<"CPU and full guest RAM invariance passed\n";
     return 0;
 } catch(const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; }
+

@@ -121,6 +121,9 @@ public:
     void render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t) = nullptr);
 
     PipeStats stats() const;
+    // Optional diagnostics on the producer thread only. Never wait for the
+    // device callback; failure leaves out unchanged. No PCM is copied.
+    bool try_stats(PipeStats &out) const;
     const PipeConfig &config() const { return config_; }
     // The sound the stretcher made (no silence added where it ran dry), and everything the speaker got (silence included).
     Tap device_tap, heard_tap;
@@ -164,3 +167,4 @@ private:
 };
 
 }  // namespace ps2sound
+

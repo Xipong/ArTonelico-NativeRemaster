@@ -53,6 +53,12 @@ def consume(mode, raw):
                        'clock_sample_every': 64, 'poll_state_capacity': 80}
     assert sum(e['pc'] in POLL_PCS for e in es) <= 512
     for e in es:
+        clock = e['clock']
+        assert clock['timeline_valid'] and clock['pipe_valid']
+        assert clock['ee_ticks'] % 6144 == 0
+        assert clock['accepted_frames'] - clock['played_frames'] == 200
+        assert clock['played_frames'] - clock['source_position_frames'] == 100
+        assert (clock['dropped_frames'], clock['silence_frames'], clock['dry_events']) == (7, 9, 3)
         assert len(e['registers_u32']) == 32 and len(e['game_handles']) == 4
         assert len(e['time_outputs']) == 2
         for h in e['game_handles'] + [e['argument_handle']]:
@@ -175,3 +181,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

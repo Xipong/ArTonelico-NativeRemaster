@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include "at1_native_music.hpp"
 #include "big_stack_thread.hpp"
 
 #include "ps2/system.hpp"
@@ -2119,6 +2120,24 @@ bool write_closing_native_snapshot() {
     return ok;
 }
 
+ps2::at1_native_music::ClockSnapshot music_trace_pipe_clock() noexcept {
+    ps2::at1_native_music::ClockSnapshot result{};
+    ps2sound::PipeStats pipe{};
+    if (!g_pipe || !g_pipe->try_stats(pipe)) return result;
+    // Keep JSON integer-only, finite and bounded. The diagnostic position can
+    // jump on flush/WSOLA; it must not be treated as a cue's consumed samples.
+    if (!std::isfinite(pipe.consumed) || pipe.consumed < 0.0 ||
+        pipe.consumed >= 18446744073709551616.0) return result;
+    result.pipe_valid = true;
+    result.accepted_frames = pipe.pushed;
+    result.dropped_frames = pipe.dropped;
+    result.played_frames = pipe.played;
+    result.silence_frames = pipe.silence;
+    result.dry_events = pipe.dry;
+    result.source_position_frames = static_cast<std::uint64_t>(pipe.consumed);
+    return result;
+}
+
 bool open_window(bool fullscreen) {
     int cursor_scale=0, present_fps=60;
     if (!at1_host_input::Cursor::parse_scale(std::getenv("PS2_CURSOR_SCALE"),cursor_scale)) {
@@ -2556,3 +2575,4 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
