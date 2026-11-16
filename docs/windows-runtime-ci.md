@@ -19,7 +19,9 @@ the source commit are recorded in `build-receipt.json`.
 wgpu license files and a conservative full Cargo.lock dependency notice superset
 are fetched from pinned upstream sources and checksum-verified registry archives.
 Missing workspace notices are recovered only from the exact upstream commit bound
-inside the verified crate archive; missing legal texts fail the artifact step.
+inside the verified crate archive, using the reviewed SHA256-pinned legal-file
+inventory in `tools/ci_wgpu_legal_pins.json`. No unauthenticated GitHub tree API
+or access token is needed. Unknown upstreams or missing legal texts fail closed.
 Runtime/IPU and LLVM/MinGW notices are included explicitly.
 
 This applies the documented source-bound pipeline:

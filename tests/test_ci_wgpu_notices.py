@@ -27,6 +27,22 @@ class Notices(unittest.TestCase):
     def test_checksum_mismatch_refused(self):
         with patch.object(ci.urllib.request,'urlopen',return_value=io.BytesIO(b'wrong')):
             with self.assertRaises(ValueError):ci.get('https://example.invalid','0'*64)
+    def test_recovery_has_no_github_api_or_token_dependency(self):
+        source=(ROOT/'tools/ci_wgpu_notices.py').read_text()
+        self.assertNotIn('api.github.com',source)
+        self.assertNotIn('GITHUB_TOKEN',source)
+        pins=ci.json.loads((ROOT/'tools/ci_wgpu_legal_pins.json').read_text())
+        self.assertEqual(len(pins),12)
+        for key,files in pins.items():
+            self.assertRegex(key,r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$')
+            for path,sha in files.items():
+                self.assertNotIn('..',ci.PurePosixPath(path).parts)
+                self.assertRegex(sha,r'^[0-9a-f]{64}$')
+    def test_unreviewed_recovery_refused(self):
+        data=archive({'demo-1.0.0/Cargo.toml':'[package]\nname="demo"\nrepository="https://github.com/example/demo"\n', 'demo-1.0.0/.cargo_vcs_info.json':'{"git":{"sha1":"'+'a'*40+'"}}'})
+        with patch.object(ci,'get',return_value=data):
+            with self.assertRaisesRegex(ValueError,'unreviewed upstream'):
+                ci.collect_package({'name':'demo','version':'1.0.0','source':'registry+https://github.com/rust-lang/crates.io-index','checksum':'f'*64})
     def test_archive_traversal_refused(self):
         with patch.object(ci,'get',return_value=archive({'../LICENSE':'bad'})):
             with self.assertRaises(ValueError):ci.collect_package({'name':'demo','version':'1.0.0','source':'registry+https://github.com/rust-lang/crates.io-index','checksum':'f'*64})

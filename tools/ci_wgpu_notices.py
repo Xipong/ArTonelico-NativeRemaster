@@ -45,16 +45,20 @@ def collect_package(p):
         if not re.fullmatch(r'https://github.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',repo) or not re.fullmatch('[0-9a-f]{40}',commit):
             raise ValueError('missing legal texts and unbound upstream: '+name)
         base=repo.removeprefix('https://github.com/')
-        with urllib.request.urlopen(f'https://api.github.com/repos/{base}/git/trees/{commit}?recursive=1',timeout=90) as response:tree=json.load(response)
-        if tree.get('truncated'):raise ValueError('truncated upstream legal tree')
+        # Curated recovery inventory was verified against exact Git tree/blob IDs.
+        # Raw, SHA256-pinned texts avoid unauthenticated GitHub API rate limits
+        # on shared Actions runner IPs; unknown upstreams fail closed.
+        pins=json.loads(Path(__file__).with_name('ci_wgpu_legal_pins.json').read_text())
+        entries=pins.get(f'{base}@{commit}')
+        cc0_exception=name=='hexf-parse' and version=='0.2.1' and metadata.get('license')=='CC0-1.0'
+        if entries is None and not cc0_exception:raise ValueError('unreviewed upstream legal recovery: '+name)
         parents=set(PurePosixPath(vcs.get('path_in_vcs','')).parents)|{PurePosixPath('.'),PurePosixPath(vcs.get('path_in_vcs',''))}
-        for entry in tree['tree']:
-            path=PurePosixPath(entry['path'])
-            if entry['type']!='blob' or path.parent not in parents or not any(t in path.name.lower() for t in ['license','licence','copying','copyright','notice']):continue
-            raw=urllib.request.urlopen(f'https://raw.githubusercontent.com/{base}/{commit}/{entry["path"]}',timeout=90).read(4*1024*1024+1)
+        for filename,sha in (entries or {}).items():
+            path=PurePosixPath(filename)
+            if path.is_absolute() or '..' in path.parts or path.parent not in parents:raise ValueError('invalid pinned legal path')
+            raw=get(f'https://raw.githubusercontent.com/{base}/{commit}/{filename}',sha)
             if not raw.strip() or len(raw)>4*1024*1024:raise ValueError('empty/oversized upstream legal blob')
-            if hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()!=entry['sha']:raise ValueError('upstream legal blob mismatch')
-            legal.append((f'{repo}/blob/{commit}/{entry["path"]}',raw.decode('utf-8')))
+            legal.append((f'{repo}/blob/{commit}/{filename}',raw.decode('utf-8')))
     if not legal and name=='hexf-parse' and version=='0.2.1' and metadata.get('license')=='CC0-1.0':
         # This exact crate/upstream declares CC0 in Cargo.toml but ships no
         # legalcode file. Preserve its bound author attribution and full CC0.
