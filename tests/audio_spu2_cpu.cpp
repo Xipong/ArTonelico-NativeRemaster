@@ -33,6 +33,7 @@ std::uint8_t g_ram[kRamSize + 16] = {};
 void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) { std::abort(); }
 }
 namespace ps2::iop::hw {
+void dma_progress(unsigned, std::uint32_t) {}
 void raise_interrupt(unsigned) { ++fixture::irqs; }
 }
 namespace ps2::iop::kernel {
@@ -109,19 +110,20 @@ int main() {
         std::memcpy(ps2::iop::g_ram + 0x10200 + i * 2, &r, 2);
     }
     reg(0x1b0, 1); spu::dma(0, 0x10000, 256, true, -1);
-    for (int i = 0; i < 8; ++i) fixture::advance();
-    bool exact = fixture::pcm.size() == 512;
+    for (int i = 0; i < 15; ++i) fixture::advance();
+    bool exact = fixture::pcm.size() == 960 && std::all_of(fixture::pcm.begin(), fixture::pcm.begin() + 448, [](auto s) { return s == 0; });
     for (unsigned i = 0; i < 256; ++i) for (unsigned ch = 0; ch < 2; ++ch) {
         const int input = (int(i) * 97 - 12000) * (ch ? -1 : 1);
         const int expected = ((input * 32767) >> 15) * 32766 >> 15;
-        exact = exact && fixture::pcm[i * 2 + ch] == expected;
+        exact = exact && fixture::pcm[(224 + i) * 2 + ch] == expected;
     }
     check(exact, "ADMA channels, frame count and safe-range fixed-point rounding remain exact");
     ps2::state::Writer state; spu::state(state);
     fixture::advance(); const auto after = fixture::pcm;
     ps2::state::Reader restore(state.out.data(), state.out.size()); spu::state(restore);
-    fixture::pcm.resize(512); fixture::advance();
+    fixture::pcm.resize(960); fixture::advance();
     check(fixture::pcm == after, "existing SPU2 state layout round-trips on the dry path");
     std::printf("spu2: %d/%d passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;
 }
+

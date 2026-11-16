@@ -39,7 +39,8 @@ namespace ps2::iop {
 std::uint8_t g_ram[kRamSize + 16] = {};
 void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) { std::abort(); }
 }
-namespace ps2::iop::hw { void raise_interrupt(unsigned) {} }
+namespace ps2::iop::hw {
+void dma_progress(unsigned, std::uint32_t) {} void raise_interrupt(unsigned) {} }
 namespace ps2::iop::kernel {
 std::uint64_t now() { return fixture::clock; }
 void register_job(std::uint32_t kind, JobHandler h) {
@@ -319,3 +320,4 @@ int main(int argc, char **argv) {
     std::printf("spu2-quality: %d/%d passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;
 }
+

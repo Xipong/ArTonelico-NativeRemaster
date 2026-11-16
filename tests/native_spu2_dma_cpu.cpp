@@ -17,6 +17,7 @@ std::uint8_t g_ram[kRamSize + 16]{};
 void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) {}
 }
 namespace ps2::iop::hw {
+void dma_progress(unsigned, std::uint32_t) {}
 void raise_interrupt(unsigned line) {
     const auto tsa = spu2::g_cores[fixture::watched_core].tsa;
     fixture::events.push_back({1000, 0xffffffffu, line, tsa, spu2::ram()[fixture::watched_word]});
@@ -87,3 +88,4 @@ int main() {
     std::printf("native SPU2 DMA contract: %u/%u passed\n", fixture::checks - fixture::failed, fixture::checks);
     return fixture::failed ? 1 : 0;
 }
+

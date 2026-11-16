@@ -33,6 +33,7 @@ std::uint8_t g_ram[kRamSize + 16] = {};
 void bad_span(const char *, std::uint32_t, std::uint64_t, const char *) {}
 }
 namespace ps2::iop::hw {
+void dma_progress(unsigned, std::uint32_t) {}
 void raise_interrupt(unsigned line) { fixture::event(fixture::clock, 0xffffffffu, line); }
 }
 namespace ps2::iop::kernel {
@@ -141,21 +142,21 @@ void public_consumer() {
     const auto clock = fixture::clock, next = fixture::next;
     const auto pcm_size = fixture::pcm.size();
     fixture::events.clear();
-    for (unsigned n = 0; n < 7; ++n) fixture::advance();
+    for (unsigned n = 0; n < 15; ++n) fixture::advance();
     const auto after = state();
     const auto pcm = fixture::pcm;
     const auto events = fixture::events;
     ps2::state::Reader reader(saved.data(), saved.size()); spu::state(reader);
     fixture::clock = clock; fixture::next = next; fixture::pcm.resize(pcm_size); fixture::events.clear();
-    for (unsigned n = 0; n < 7; ++n) fixture::advance();
+    for (unsigned n = 0; n < 15; ++n) fixture::advance();
     check(state() == after && fixture::pcm == pcm && fixture::events == events,
           "pending-transfer state restore reproduces PCM, state and DMA/tick schedule");
-    check(fixture::pcm.size() == 10 * 32 * 2 && fixture::next == 11 * 32 * 768,
+    check(fixture::pcm.size() == 18 * 32 * 2 && fixture::next == 19 * 32 * 768,
           "real production sink gets exactly 32 frames/tick on the 768-cycle clock");
     unsigned completed = 0;
     for (const auto &e : fixture::events)
-        if (e.kind == ps2::iop::kernel::kJobDmaDone && e.at == 8 * 32 * 768 + 32) ++completed;
-    check(completed == 2, "both DMA channels complete at unchanged consumed-ring boundary +32 cycles");
+        if (e.kind == ps2::iop::kernel::kJobDmaDone && e.at == 15 * 32 * 768 + 32) ++completed;
+    check(completed == 2, "both DMA channels complete at aligned half-ring boundary +32 cycles");
     reset();
     reg(0x1b0, 1); spu::dma(0, 0x10000, 768, true, 4);
     spu::dma_stop(0);
@@ -179,3 +180,4 @@ int main() {
     std::printf("ADMA input contract: %u/%u passed (%s)\n", fixture::checks - fixture::failures, fixture::checks, backend);
     return fixture::failures ? 1 : 0;
 }
+
