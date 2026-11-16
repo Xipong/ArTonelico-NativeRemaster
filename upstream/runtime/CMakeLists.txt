@@ -564,7 +564,8 @@ if(AT1_NATIVE_CRI_CONTROL)
         message(FATAL_ERROR "Native CRI qualification requires a fresh desktop runtime build")
     endif()
     add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/bozo_native_irx" "${CMAKE_CURRENT_BINARY_DIR}/native-irx-host")
-    target_sources(ps2runtime PRIVATE runtime/src/iop/native_cri_session.cpp)
+    target_sources(ps2runtime PRIVATE runtime/src/iop/native_cri_session.cpp
+        runtime/src/iop/native_cri_lossless.cpp runtime/src/iop/native_lossless_music.cpp)
     target_link_libraries(ps2runtime PRIVATE at1_native_irx_host)
 endif()
 

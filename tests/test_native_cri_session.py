@@ -6,6 +6,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
+import struct
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
@@ -32,10 +34,17 @@ class NativeCriSessionTest(unittest.TestCase):
             binary=Path(tmp)/'session'
             sources=[vendor/'runtime'/p for p in ['native/compiled_libraries.cpp','native/host_services.cpp',
                       'audio/libsd.cpp','audio/mixer.cpp','audio/port_stream.cpp']]
-            sources += [runtime/'native_cri_session.cpp',output/'cri_adxi_iop.cpp',ROOT/'tests/native_cri_session_cpu.cpp']
+            sources += [runtime/'native_cri_session.cpp',runtime/'native_cri_lossless.cpp',runtime/'native_lossless_music.cpp',output/'cri_adxi_iop.cpp',ROOT/'tests/native_cri_session_cpu.cpp']
             subprocess.run(['g++','-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all',
                 '-I',str(vendor/'include'),'-I',str(runtime),'-I',str(output),
                 *map(str,sources),'-o',str(binary)],check=True,timeout=180)
-            subprocess.run([str(binary),str(output/'cri_adxi.bin')],check=True,timeout=30)
+            wav=Path(tmp)/'replacement.wav'
+            with wave.open(str(wav),'wb') as stream:
+                stream.setnchannels(2);stream.setsampwidth(2);stream.setframerate(48000)
+                stream.writeframes(b''.join(struct.pack('<hh',12000 if i%64<32 else -12000,
+                                                    -12000 if i%64<32 else 12000) for i in range(2048)))
+            manifest=Path(tmp)/'replacement.txt'
+            manifest.write_text('AT1_LOSSLESS_MUSIC_V1\n0 17 "replacement.wav" - -\n')
+            subprocess.run([str(binary),str(output/'cri_adxi.bin'),str(manifest)],check=True,timeout=30)
 
 if __name__=='__main__':unittest.main()

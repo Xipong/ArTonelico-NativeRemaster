@@ -65,3 +65,34 @@ cancel-before-start-ack and reset with active native work. Retail IRX, images
 and generated source remain private fixtures. Waveform equality, stereo routing,
 continuous refill/wrap, pause behavior and real game music/DAC synchronization
 are not claimed by this qualification.
+
+## Stereo and explicit lossless file source
+
+`begin_stereo_pcm` feeds separate planar native queues from one interleaved
+PCM16/48k source cursor. Both queues are acquired and filled before stream start.
+The CRI constructor centers both inputs by default: the producer must submit
+actual command opcode 9 with pan -15/+15 before opcode 0. Without those commands,
+anti-phase content cancels. Tests now exercise anti-phase 2048/256-frame cues,
+left-only and right-only cues, cancellation, reopen and reset through the pinned
+native module. Exact ordered output has no channel crossfeed or shift. The native
+integer mixer changes +12000 to +11997, while -12000 remains -12000: this is not
+bit-perfect playback or a certified Dolby decoder.
+
+`begin_lossless_pcm(catalog, key, frame_offset, frames, status_ee)` connects the
+[lossless catalog](native-lossless-music-source.md) to that same actual consumer.
+It reads the complete block before native state mutation, interleaves unchanged
+L/R pairs and uses the existing owned queues, start/stop acknowledgements and
+clock. Missing ID, finite EOF or I/O failure returns false without native calls,
+allowing the caller's original PCM path. The actual-module test loads a synthetic
+manifest/WAV and compares all output samples, not just source unit tests.
+
+This is explicit opt-in, producer-thread, bounded 256..2048-frame submission,
+not automatic whole-track game replacement. It does not attach an audio device,
+register another SIF server, infer identity from a handle, advance a replacement
+clock, or overwrite the original game decoder. No game assets are shipped.
+The source accepts only PCM16 stereo48k; FLAC/24-bit/high-rate output, refill,
+EOF draining, production track binding and save-state integration remain open.
+
+In particular, StartAfs does not prove a zero decoder sample counter. Automatic
+mid-track replacement is disabled until fresh-start/loop position is established.
+The existing runtime remains the production fallback.

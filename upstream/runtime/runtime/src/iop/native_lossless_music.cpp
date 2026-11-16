@@ -1,0 +1,135 @@
+#include "native_lossless_music.hpp"
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <fstream>
+#include <charconv>
+#include <iomanip>
+#include <sstream>
+#include <string>
+#include <map>
+
+namespace ps2::iop::native_music {
+namespace {
+std::uint32_t le32(const unsigned char* p) { return p[0]|(std::uint32_t(p[1])<<8)|(std::uint32_t(p[2])<<16)|(std::uint32_t(p[3])<<24); }
+std::uint16_t le16(const unsigned char* p) { return p[0]|(std::uint16_t(p[1])<<8); }
+bool tag(const unsigned char* p,const char* s) { return p[0]==s[0]&&p[1]==s[1]&&p[2]==s[2]&&p[3]==s[3]; }
+std::uint64_t key(TrackKey k) { return (std::uint64_t(k.archive)<<32)|k.member; }
+struct Source {
+    std::ifstream file;
+    std::uint64_t data=0, frames=0;
+    std::optional<FrameLoop> loop;
+    bool read(std::uint64_t at,unsigned char* dst,std::size_t size) {
+        file.clear(); file.seekg(static_cast<std::streamoff>(at));
+        return bool(file.read(reinterpret_cast<char*>(dst),static_cast<std::streamsize>(size)));
+    }
+};
+}
+struct LosslessMusicCatalog::Impl { std::map<std::uint64_t,Source> sources; };
+LosslessMusicCatalog::LosslessMusicCatalog():impl_(std::make_unique<Impl>()) {}
+LosslessMusicCatalog::~LosslessMusicCatalog()=default;
+void LosslessMusicCatalog::clear() { impl_->sources.clear(); }
+bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,std::optional<FrameLoop> loop) {
+    if(impl_->sources.contains(key(track))) return false;
+    Source s; s.file.open(path,std::ios::binary|std::ios::ate);
+    if(!s.file) return false;
+    auto size=s.file.tellg(); if(size<12) return false;
+    std::array<unsigned char,16> b{};
+    if(!s.read(0,b.data(),12)||!tag(b.data(),"RIFF")||!tag(b.data()+8,"WAVE")) return false;
+    const std::uint64_t end=std::uint64_t(le32(b.data()+4))+8;
+    if(end<12||end>static_cast<std::uint64_t>(size)) return false;
+    bool fmt=false,data=false;
+    for(std::uint64_t pos=12;pos<end;) {
+        if(end-pos<8||!s.read(pos,b.data(),8)) return false;
+        const auto length=le32(b.data()+4);
+        const auto next=pos+8+std::uint64_t(length)+(length&1);
+        if(next>end) return false;
+        if(tag(b.data(),"fmt ")) {
+            if(fmt||length<16||!s.read(pos+8,b.data(),16)) return false;
+            if(le16(b.data())!=1||le16(b.data()+2)!=2||le32(b.data()+4)!=48000||
+               le32(b.data()+8)!=192000||le16(b.data()+12)!=4||le16(b.data()+14)!=16) return false;
+            fmt=true;
+        } else if(tag(b.data(),"data")) {
+            if(data||length==0||length%4) return false;
+            data=true;s.data=pos+8;s.frames=length/4;
+        }
+        pos=next;
+    }
+    if(!fmt||!data) return false;
+    if(loop&&(loop->begin>=loop->end||loop->end>s.frames)) return false;
+    s.loop=loop;impl_->sources.emplace(key(track),std::move(s));return true;
+}
+bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest) {
+    std::error_code ec;
+    const auto bytes=std::filesystem::file_size(manifest,ec);
+    if(ec||bytes>1024*1024) return false;
+    auto root=std::filesystem::canonical(manifest,ec).parent_path();
+    if(ec) return false;
+    std::ifstream input(manifest);
+    std::string line;
+    if(!std::getline(input,line)) return false;
+    if(!line.empty()&&line.back()=='\r') line.pop_back();
+    if(line!="AT1_LOSSLESS_MUSIC_V1") return false;
+    LosslessMusicCatalog pending;
+    std::size_t count=0;
+    auto number=[](const std::string& text,auto& out) {
+        const auto result=std::from_chars(text.data(),text.data()+text.size(),out);
+        return result.ec==std::errc{}&&result.ptr==text.data()+text.size();
+    };
+    while(std::getline(input,line)) {
+        if(!line.empty()&&line.back()=='\r') line.pop_back();
+        if(line.size()>4096||line.find('\0')!=std::string::npos) return false;
+        if(line.empty()||line[0]=='#') continue;
+        if(++count>4096) return false;
+        std::istringstream fields(line);
+        std::string a,m,name,begin,end,extra;
+        if(!(fields>>a>>m>>std::quoted(name)>>begin>>end)||(fields>>extra)) return false;
+        TrackKey track{};
+        if(!number(a,track.archive)||!number(m,track.member)||name.empty()) return false;
+        std::filesystem::path relative(name);
+        if(relative.is_absolute()||relative.has_root_name()) return false;
+        for(const auto& component:relative) if(component=="..") return false;
+        const auto resolved=std::filesystem::canonical(root/relative,ec);
+        if(ec) return false;
+        auto rit=root.begin(),pit=resolved.begin();
+        for(;rit!=root.end();++rit,++pit) if(pit==resolved.end()||*pit!=*rit) return false;
+        std::optional<FrameLoop> loop;
+        if(begin!="-"||end!="-") {
+            FrameLoop range{};
+            if(!number(begin,range.begin)||!number(end,range.end)) return false;
+            loop=range;
+        }
+        if(!pending.add(track,resolved,loop)) return false;
+    }
+    if(!input.eof()||!count) return false;
+    impl_.swap(pending.impl_);return true;
+}
+bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span<std::int16_t> left,std::span<std::int16_t> right) {
+    if(left.size()!=right.size()||left.empty()||left.size()>max_block_frames) return false;
+    // Reject any overlap, including partially overlapping planar destinations.
+    const auto l=reinterpret_cast<std::uintptr_t>(left.data()),r=reinterpret_cast<std::uintptr_t>(right.data());
+    const auto bytes=left.size_bytes();
+    if(l<r ? r-l<bytes : l-r<bytes) return false;
+    auto it=impl_->sources.find(key(track));if(it==impl_->sources.end()) return false;
+    auto& s=it->second;
+    if(!s.loop&&(offset>s.frames||left.size()>s.frames-offset)) return false;
+    std::array<unsigned char,max_block_frames*4> raw;
+    std::size_t done=0;
+    // Map once, then advance inside the bounded source domain: UINT64_MAX
+    // playback offsets cannot overflow when crossing a loop boundary.
+    auto frame=offset;
+    if(s.loop&&frame>=s.loop->end) frame=s.loop->begin+(frame-s.loop->begin)%(s.loop->end-s.loop->begin);
+    while(done<left.size()) {
+        const auto end=s.loop?s.loop->end:s.frames;
+        const auto count=static_cast<std::size_t>(std::min<std::uint64_t>(left.size()-done,end-frame));
+        if(!count||!s.read(s.data+frame*4,raw.data()+done*4,count*4)) return false;
+        done+=count;frame+=count;
+        if(s.loop&&frame==s.loop->end) frame=s.loop->begin;
+    }
+    for(std::size_t i=0;i<left.size();++i) {
+        left[i]=std::bit_cast<std::int16_t>(le16(raw.data()+i*4));
+        right[i]=std::bit_cast<std::int16_t>(le16(raw.data()+i*4+2));
+    }
+    return true;
+}
+}

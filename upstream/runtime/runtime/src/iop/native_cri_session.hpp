@@ -8,6 +8,8 @@
 #include <span>
 #include <utility>
 
+namespace ps2::iop::native_music { class LosslessMusicCatalog; struct TrackKey; }
+
 namespace ps2::iop::native_cri {
 class Session final : public std::enable_shared_from_this<Session> {
 public:
@@ -55,6 +57,19 @@ public:
     // status_ee is an exclusive aligned 2176-byte EE status lease until stop ack.
     // All Session operations and that RAM lease require one serialized owner.
     void begin_mono_pcm(std::span<const std::int16_t> samples, std::uint32_t status_ee);
+    // Interleaved L/R PCM16, 48 kHz. Independent queues and native hard L/R
+    // routing: no downmix or phase inversion. Native integer mixer gain remains
+    // (not bit-perfect output). Same bounded 256..2048 frame quanta.
+    void begin_stereo_pcm(std::span<const std::int16_t> interleaved, std::uint32_t status_ee);
+    // Explicit producer-thread, single-fill file source. False leaves the session
+    // unchanged (missing asset/EOF/I/O failure), so the caller may use original PCM.
+    // No automatic game track binding, frame clock inference or device takeover.
+    bool begin_lossless_pcm(native_music::LosslessMusicCatalog &, native_music::TrackKey,
+                            std::uint64_t frame_offset, std::uint32_t frames,
+                            std::uint32_t status_ee);
+    void request_stop_source();
+    SourceState source_state() const;
+    std::array<std::uint32_t,2> queued_source_bytes();
     void request_stop_mono();
     SourceState mono_state() const;
     std::uint32_t queued_mono_bytes();
@@ -65,6 +80,7 @@ public:
     void reset();
 private:
     std::uint64_t generation_ = 0;
+    void begin_pcm(std::span<const std::int16_t>,std::uint32_t status_ee,std::uint32_t channels);
     struct Impl;
     std::unique_ptr<Impl> impl_;
     bool control(std::uint32_t method,std::uint32_t args,std::uint32_t bytes,

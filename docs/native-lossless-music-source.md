@@ -1,0 +1,68 @@
+# Lossless music source boundary
+
+`ps2::iop::native_music::LosslessMusicCatalog` is a bounded file-backed producer,
+not an audio device, decoder replacement, or proof of full native playback.
+
+## Contract
+
+- Register explicit `(archive ordinal, member ordinal)` keys with `add`; never
+  infer music identity from an ADXT/IOP pointer, file basename, or encounter order.
+- Input: ordinary little-endian RIFF/WAVE, PCM16, two channels, 48000 Hz. Unknown
+  padded chunks are skipped. Duplicate format/data chunks, impossible lengths,
+  truncated data, invalid loops and other codecs/formats are rejected.
+- Loop points are source frame offsets `[begin,end)`. A playback offset starts
+  at frame zero, plays the intro, then wraps at end to begin. No crossfade,
+  interpolation, gain, independent-channel processing, or extra compression.
+- `replace(key, absolute_frame_offset, left, right)` stages a whole bounded block
+  before touching destinations. Missing tracks, EOF without a loop, overlapping
+  outputs, oversized blocks and file errors return false, leaving original
+  decoded PCM untouched. The maximum block is 8192 stereo frames.
+- A lifecycle consumer must validate the original channel count/sample rate,
+  own generation/reset/seek/playback position, and apply existing volume,
+  transitions and stop/pause behavior. Advance replacement position only when
+  the original block is actually consumed, not merely decoded or polled.
+- The catalog holds file handles and streams only the requested block. Use on a
+  serialized producer thread, never a real-time device callback. Registration
+  is a setup action. `clear` releases handles. Concurrent edits of music files
+  are unsupported; stop playback and reload the catalog to replace files.
+
+Keeping the left/right sample pair unchanged preserves the source's phase
+relationship. This is not a Dolby decoder/certification and does not manufacture
+surround channels. Lossless playback cannot restore detail already lost in the
+original compressed assets; higher-quality replacement tracks need better source
+recordings. A file named HD does not establish source quality.
+
+## Evidence and limits
+
+`python tests/test_native_lossless_music.py` compiles the implementation with
+C++20, warnings-as-errors and UBSan. Synthetic fixtures cover exact PCM values
+(including -32768/32767 and anti-phase pairs), seek/loop boundaries, maximal
+64-bit playback offsets, truncation at every file byte, unsupported format
+fields, malformed chunks, late I/O failure, missing IDs, duplicate registration,
+finite EOF and all-or-nothing fallback. No game/music assets are committed.
+
+FLAC, PCM24/float, sample-rate conversion, replacement
+pack UI, live device listening, save-state integration and whole-game validation
+are not provided by this source module. Integration evidence belongs to its real
+lifecycle consumer; a passing source unit test is not evidence of game playback.
+
+## Manifest
+
+`load_manifest(path)` atomically replaces the catalog only if every row validates.
+The format is deliberately dependency-free, with decimal IDs and frame positions:
+
+```text
+AT1_LOSSLESS_MUSIC_V1
+# archive member relative-file loop-begin loop-end
+7 17 "music/battle.wav" 48000 480000
+7 18 "music/victory.wav" - -
+```
+
+The example IDs/loop values are illustrative, not verified game mappings. Rows
+may be comments beginning `#` or empty; LF and CRLF are supported. Quote filenames
+with spaces. Both `-` tokens mean no loop. Files must exist beneath the manifest's
+directory after canonical/symlink resolution; absolute paths and parent traversal
+are rejected. Limits: 1 MiB manifest, 4096 entries, 4096 characters per row. Missing
+files, duplicate keys, incompatible WAVs and malformed rows reject the whole load,
+preserving the previously registered catalog. Input files must not be modified
+concurrently with loading/playback. Manifest parsing runs only at setup.

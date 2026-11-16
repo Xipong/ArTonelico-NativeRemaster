@@ -1,13 +1,18 @@
 #include "native_cri_session.hpp"
+#include "native_lossless_music.hpp"
 #include "cri_adxi_descriptor.hpp" // generated privately, never a repository fixture
 #include <cassert>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <vector>
+#include <algorithm>
+#include <cstdlib>
 
 int main(int argc,char**argv) {
-    assert(argc==2);
+    assert(argc==3);
+    ps2::iop::native_music::LosslessMusicCatalog catalog;
+    assert(catalog.load_manifest(argv[2]));
     std::ifstream file(argv[1],std::ios::binary);
     std::vector<uint8_t> image{std::istreambuf_iterator<char>(file),{}};
     assert(image.size()==0x16200);
@@ -127,8 +132,69 @@ int main(int argc,char**argv) {
         clock+=6144u*64u;session->take_pcm(pcm);
     }
     assert(session->mono_state()==Session::SourceState::Idle);
+    // Actual two-channel native path. Anti-phase must not collapse to mono.
+    auto stereo_case=[&](unsigned count,unsigned silent_channel) {
+        std::vector<int16_t> stereo(count*2);
+        for(unsigned frame=0;frame<count;++frame) {
+            const int16_t left=(frame%64<32)?12000:-12000;
+            stereo[frame*2]=silent_channel==1?0:left;
+            stereo[frame*2+1]=silent_channel==2?0:int16_t(-left);
+        }
+        session->stop_output(0);session->start_output(0); // isolate phase fixture from cancelled previous cue tail
+        session->take_pcm(pcm);
+        if(count==2048 && silent_channel==0) {
+            const auto callsBefore=session->native_calls();
+            assert(!session->begin_lossless_pcm(catalog,{0,999},0,2048,0x4000));
+            assert(!session->begin_lossless_pcm(catalog,{0,17},2048,2048,0x4000));
+            assert(session->native_calls()==callsBefore && session->source_state()==Session::SourceState::Idle);
+            assert(session->begin_lossless_pcm(catalog,{0,17},0,2048,0x4000));
+        } else session->begin_stereo_pcm(stereo,0x4000);
+        std::size_t nz_left=0,nz_right=0;int max_sum=0,max_amplitude=0;
+        std::int64_t cross=0,left_energy=0,right_energy=0;
+        std::vector<int16_t> audible;
+        for(unsigned step=0;step<128;++step) {
+            clock+=6144u*64u;const auto received=session->take_pcm(pcm);
+            for(std::size_t frame=0;frame<received;++frame) {
+                const int left=pcm[frame*2],right=pcm[frame*2+1];
+                nz_left+=left!=0;nz_right+=right!=0;
+                max_sum=std::max(max_sum,std::abs(left+right));
+                max_amplitude=std::max(max_amplitude,std::max(std::abs(left),std::abs(right)));
+                if(left||right){audible.push_back(left);audible.push_back(right);}
+                cross+=std::int64_t(left)*right;left_energy+=std::int64_t(left)*left;right_energy+=std::int64_t(right)*right;
+            }
+        }
+        const auto queued=session->queued_source_bytes();
+        assert(queued[0]==0 && queued[1]==0 && max_amplitude==12000);
+        assert(nz_left==(silent_channel==1?0:count));
+        assert(nz_right==(silent_channel==2?0:count));
+        assert(audible.size()==stereo.size());
+        // Actual pinned native integer mixer applies three positive-side LSBs
+        // of attenuation at this amplitude, but no crossfeed or time shift.
+        for(std::size_t sample=0;sample<stereo.size();++sample)
+            assert(audible[sample]==(stereo[sample]>0?11997:stereo[sample]));
+        if(silent_channel==1)assert(left_energy==0);
+        else if(silent_channel==2)assert(right_energy==0);
+        else assert(cross<0 && max_sum==3 && left_energy>0 && right_energy>0);
+        std::cout<<"stereo frames="<<count<<" silentChannel="<<silent_channel<<" nonzero="<<nz_left<<","<<nz_right
+                 <<" peak="<<max_amplitude<<" max(L+R)="<<max_sum<<"\n";
+        try{session->queued_mono_bytes();assert(false);}catch(const std::logic_error&){}
+        session->request_stop_source();
+        for(unsigned step=0;step<32 && session->source_state()!=Session::SourceState::Idle;++step) {
+            clock+=6144u*64u;session->take_pcm(pcm);
+        }
+        assert(session->source_state()==Session::SourceState::Idle);
+    };
+    std::vector<int16_t> malformed_stereo(513);
+    try{session->begin_stereo_pcm(malformed_stereo,0x4000);assert(false);}catch(const std::invalid_argument&){}
+    stereo_case(2048,0);stereo_case(256,0);stereo_case(256,2);stereo_case(256,1);
+    std::vector<int16_t> stereo_pending(512,12000);
+    session->begin_stereo_pcm(stereo_pending,0x4000);session->request_stop_source();
+    for(unsigned step=0;step<64 && session->source_state()!=Session::SourceState::Idle;++step) {
+        clock+=6144u*64u;session->take_pcm(pcm);
+    }
+    assert(session->source_state()==Session::SourceState::Idle);
     // Reset with an active source and pending command/audio completions.
-    session->begin_mono_pcm(tone,0x4000);
+    session->begin_stereo_pcm(stereo_pending,0x4000);
     clock+=6144u*512u;
     session->advance_outputs(); // crosses a half; reset owns any deferred completion
     session->reset();assert(!session->ready());

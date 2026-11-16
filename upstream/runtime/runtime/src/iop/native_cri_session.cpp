@@ -37,13 +37,14 @@ struct Session::Impl {
     struct OwnedTransport { std::uint32_t slot, ee, native, bytes, record; };
     std::map<std::uint64_t, OwnedTransport> transports;
     std::uint64_t nextTransport = 1;
-    std::uint32_t monoPool=0;
-    struct MonoSource {
+    std::uint32_t sourcePool=0;
+    struct PcmSource {
         SourceState state=SourceState::Idle;
-        std::uint32_t buffer=0,capacity=0,queue=0,stream=0,transportBuffer=0,transportRecord=0;
+        std::array<std::uint32_t,2> buffer{},queue{};
+        std::uint32_t channels=0,capacity=0,stream=0,transportBuffer=0,transportRecord=0;
         std::uint32_t statusEe=0,sequence=0,expectedAck=0;
         bool stopRequested=false;
-    } mono;
+    } source;
     static std::uint32_t word(const std::uint8_t *p) {
         return std::uint32_t(p[0])|(std::uint32_t(p[1])<<8)|(std::uint32_t(p[2])<<16)|(std::uint32_t(p[3])<<24);
     }
@@ -59,29 +60,43 @@ struct Session::Impl {
         return {word(local.data()),word(local.data()+4)};
     }
     void publish_source(bool stop) {
-        if(mono.sequence>0x7ffffffcu)throw std::runtime_error("native source sequence exhausted");
-        auto packet=host->allocatedBuffer(mono.transportBuffer,2176);
+        if(source.sequence>0x7ffffffcu)throw std::runtime_error("native source sequence exhausted");
+        auto packet=host->allocatedBuffer(source.transportBuffer,2176);
         std::fill(packet.begin(),packet.begin()+2112,0);
-        put(packet.data(),1);put(packet.data()+16,stop?1u:0u);put(packet.data()+20,mono.stream);
-        mono.expectedAck=mono.sequence+2;
-        put(packet.data()+2172,mono.sequence+1); // publish last, only at a host safe point
-        mono.state=stop?SourceState::AwaitingStop:SourceState::AwaitingStart;
+        // CRI +2a24 (slot-1 opcode 9) sets each source's independent pan.
+        // Constructors center both sources; merely supplying two queues folds
+        // anti-phase stereo to silence. Apply hard L/R before opcode 0 starts.
+        const unsigned setup=(!stop && source.channels==2)?2u:0u;
+        put(packet.data(),1+setup);
+        for(unsigned channel=0;channel<setup;++channel) {
+            auto *entry=packet.data()+16+16*channel;
+            put(entry,9);put(entry+4,source.stream);put(entry+8,channel);
+            put(entry+12,channel==0?std::uint32_t(-15):15u);
+        }
+        put(packet.data()+16+16*setup,stop?1u:0u);
+        put(packet.data()+20+16*setup,source.stream);
+        source.expectedAck=source.sequence+2;
+        put(packet.data()+2172,source.sequence+1); // publish last, only at a host safe point
+        source.state=stop?SourceState::AwaitingStop:SourceState::AwaitingStart;
     }
     void source_after_advance() {
-        if(mono.state!=SourceState::AwaitingStart && mono.state!=SourceState::AwaitingStop)return;
-        const auto ack=word(ram.data()+mono.statusEe+2172);
-        if(ack<mono.expectedAck)return;
-        if(ack!=mono.expectedAck)throw std::runtime_error("native source transport acknowledgement drift");
-        mono.sequence=ack;
-        if(mono.state==SourceState::AwaitingStart) {
-            mono.state=SourceState::Playing;
-            if(mono.stopRequested)publish_source(true);
+        if(source.state!=SourceState::AwaitingStart && source.state!=SourceState::AwaitingStop)return;
+        const auto ack=word(ram.data()+source.statusEe+2172);
+        if(ack<source.expectedAck)return;
+        if(ack!=source.expectedAck)throw std::runtime_error("native source transport acknowledgement drift");
+        source.sequence=ack;
+        if(source.state==SourceState::AwaitingStart) {
+            source.state=SourceState::Playing;
+            if(source.stopRequested)publish_source(true);
             return;
         }
-        source_rpc(0x409,{mono.stream});source_rpc(0x423,{mono.queue});source_rpc(3,{mono.transportRecord});
-        if(!host->freeBuffer(mono.buffer) || !host->freeBuffer(mono.transportBuffer))
-            throw std::runtime_error("native source storage ownership lost");
-        mono=MonoSource{};
+        source_rpc(0x409,{source.stream});
+        for(std::uint32_t channel=0;channel<source.channels;++channel)source_rpc(0x423,{source.queue[channel]});
+        source_rpc(3,{source.transportRecord});
+        for(std::uint32_t channel=0;channel<source.channels;++channel)
+            if(!host->freeBuffer(source.buffer[channel]))throw std::runtime_error("native source storage ownership lost");
+        if(!host->freeBuffer(source.transportBuffer))throw std::runtime_error("native transport storage ownership lost");
+        source=PcmSource{};
     }
 
     std::uint32_t rpc_words(std::uint32_t command, std::span<const std::uint32_t> words, bool reply) {
@@ -157,7 +172,7 @@ Session::Transport Session::open_transport(std::uint32_t slot,std::uint32_t ee_b
     const auto owner=weak_from_this();
     if(owner.expired())throw std::logic_error("native CRI transport requires shared session ownership");
     // Only callback-free slot15 is qualified. Slots0/1/2 have real command consumers.
-    if(impl_->mono.state!=SourceState::Idle)throw std::logic_error("native source owns the transport lease");
+    if(impl_->source.state!=SourceState::Idle)throw std::logic_error("native source owns the transport lease");
     if(slot!=15 || (ee_buffer&63u) || bytes<64 || (bytes&63u) || bytes>0x60000u)
         throw std::invalid_argument("invalid native CRI shared-buffer geometry");
     bozo::libs::Guest guest(impl_->ram.data(),static_cast<std::uint32_t>(impl_->ram.size()));
@@ -218,11 +233,11 @@ void Session::stop_output(std::uint32_t channel) {
 }
 void Session::shutdown_outputs() {
     if(!ready() || !impl_->outputs)throw std::logic_error("native CRI outputs are not initialized");
-    if(impl_->mono.state!=SourceState::Idle)throw std::logic_error("stop native source and await acknowledgement before shutdown");
+    if(impl_->source.state!=SourceState::Idle)throw std::logic_error("stop native source and await acknowledgement before shutdown");
     try {
         impl_->rpc_words(0x40d,{},false);impl_->outputs=false;
-        if(impl_->monoPool && !impl_->host->freeBuffer(impl_->monoPool))throw std::runtime_error("native source scratch ownership lost");
-        impl_->monoPool=0;
+        if(impl_->sourcePool && !impl_->host->freeBuffer(impl_->sourcePool))throw std::runtime_error("native source scratch ownership lost");
+        impl_->sourcePool=0;
     }
     catch(...) {impl_->failed=true;throw;}
 }
@@ -247,63 +262,85 @@ std::size_t Session::take_pcm(std::span<std::int16_t> stereo) {
         return mixer->take(stereo.data(),stereo.size()/2);
     } catch(...) {impl_->failed=true;throw;}
 }
-Session::SourceState Session::mono_state() const { return impl_->mono.state; }
+Session::SourceState Session::source_state() const { return impl_->source.state; }
+Session::SourceState Session::mono_state() const { return source_state(); }
 void Session::begin_mono_pcm(std::span<const std::int16_t> samples,std::uint32_t status_ee) {
-    if(!ready() || !impl_->outputs || impl_->mono.state!=SourceState::Idle || !impl_->transports.empty())
-        throw std::logic_error("native mono source requires initialized exclusive session");
-    // Qualified finite input: one bounded planar signed16 48k block, not ADX data.
-    if(samples.empty() || samples.size()>2048 || samples.size()%256 || (status_ee&63u))
-        throw std::invalid_argument("native mono source geometry");
+    begin_pcm(samples,status_ee,1);
+}
+void Session::begin_stereo_pcm(std::span<const std::int16_t> interleaved,std::uint32_t status_ee) {
+    begin_pcm(interleaved,status_ee,2);
+}
+void Session::begin_pcm(std::span<const std::int16_t> samples,std::uint32_t status_ee,std::uint32_t channels) {
+    if(!ready() || !impl_->outputs || impl_->source.state!=SourceState::Idle || !impl_->transports.empty())
+        throw std::logic_error("native PCM source requires initialized exclusive session");
+    if((channels!=1 && channels!=2) || samples.empty() || samples.size()%channels ||
+       samples.size()/channels>2048 || (samples.size()/channels)%256 || (status_ee&63u))
+        throw std::invalid_argument("native PCM source geometry");
     bozo::libs::Guest guest(impl_->ram.data(),static_cast<std::uint32_t>(impl_->ram.size()));
     guest.in(status_ee,2176);
-    auto &source=impl_->mono;
+    auto &source=impl_->source;
     try {
-        if(!impl_->monoPool)impl_->monoPool=impl_->host->allocateBuffer(1024);
-        source.capacity=static_cast<std::uint32_t>(samples.size()*2);
-        source.buffer=impl_->host->allocateBuffer(source.capacity);
+        // Retain two scratch slots for this output lifetime, including mono→stereo reuse.
+        if(!impl_->sourcePool)impl_->sourcePool=impl_->host->allocateBuffer(2048);
+        source.channels=channels;
+        const auto frames=samples.size()/channels;
+        source.capacity=static_cast<std::uint32_t>(frames*2);
+        for(std::uint32_t channel=0;channel<channels;++channel)
+            source.buffer[channel]=impl_->host->allocateBuffer(source.capacity);
         source.transportBuffer=impl_->host->allocateBuffer(2176);
-        if(!impl_->monoPool || !source.buffer || !source.transportBuffer ||
-           (impl_->monoPool&63u) || (source.buffer&63u) || (source.transportBuffer&31u))
-            throw std::runtime_error("native mono source storage unavailable");
+        if(!impl_->sourcePool || !source.transportBuffer || (impl_->sourcePool&63u) || (source.transportBuffer&31u))
+            throw std::runtime_error("native PCM source storage unavailable");
         source.statusEe=status_ee&0x1fffffffu;
-        impl_->source_rpc(0x40a,{1,impl_->monoPool,1024});
-        source.queue=impl_->source_rpc(0x420,{source.buffer,source.capacity,0},1)[0];
-        if(source.queue<0x112590u || source.queue>=0x114590u || (source.queue-0x112590u)%64)
-            throw std::runtime_error("native mono queue identity mismatch");
-        const auto chunk=impl_->source_rpc(0x426,{source.queue,0,source.capacity},2);
-        if(chunk[0]<source.buffer || chunk[1]!=source.capacity ||
-           std::uint64_t(chunk[0])+chunk[1]>std::uint64_t(source.buffer)+source.capacity)
-            throw std::runtime_error("native mono acquire outside owned source");
-        auto bytes=impl_->host->allocatedBuffer(chunk[0],chunk[1]);
-        for(std::size_t i=0;i<samples.size();++i) {
-            const auto value=static_cast<std::uint16_t>(samples[i]);
-            bytes[i*2]=std::uint8_t(value);bytes[i*2+1]=std::uint8_t(value>>8);
+        impl_->source_rpc(0x40a,{channels,impl_->sourcePool,channels*1024});
+        for(std::uint32_t channel=0;channel<channels;++channel) {
+            const auto buffer=source.buffer[channel];
+            if(!buffer || (buffer&63u))throw std::runtime_error("native PCM channel allocation unavailable");
+            const auto queue=impl_->source_rpc(0x420,{buffer,source.capacity,0},1)[0];
+            source.queue[channel]=queue;
+            if(queue<0x112590u || queue>=0x114590u || (queue-0x112590u)%64 ||
+               (channel && queue==source.queue[0]))throw std::runtime_error("native PCM queue identity mismatch");
+            const auto chunk=impl_->source_rpc(0x426,{queue,0,source.capacity},2);
+            if(chunk[0]<buffer || chunk[1]!=source.capacity ||
+               std::uint64_t(chunk[0])+chunk[1]>std::uint64_t(buffer)+source.capacity)
+                throw std::runtime_error("native PCM acquire outside owned channel");
+            auto bytes=impl_->host->allocatedBuffer(chunk[0],chunk[1]);
+            for(std::size_t frame=0;frame<frames;++frame) {
+                const auto value=static_cast<std::uint16_t>(samples[frame*channels+channel]);
+                bytes[frame*2]=std::uint8_t(value);bytes[frame*2+1]=std::uint8_t(value>>8);
+            }
+            impl_->source_rpc(0x428,{queue,1,chunk[0],chunk[1]});
         }
-        impl_->source_rpc(0x428,{source.queue,1,chunk[0],chunk[1]});
-        source.stream=impl_->source_rpc(0x408,{1,0,source.queue,0},1)[0];
+        source.stream=impl_->source_rpc(0x408,{channels,0,source.queue[0],source.queue[1]},1)[0];
         if(source.stream<0x10e770u || source.stream>=0x10e770u+16u*28u || (source.stream-0x10e770u)%28)
-            throw std::runtime_error("native mono stream identity mismatch");
+            throw std::runtime_error("native PCM stream identity mismatch");
         source.transportRecord=impl_->source_rpc(2,{1,status_ee,source.transportBuffer,2176},1)[0];
         if(source.transportRecord!=0x10e2d4u)throw std::runtime_error("native command transport refused");
-        // Caller explicitly leases this status block; remove stale acknowledgements.
         std::fill(impl_->ram.begin()+source.statusEe,impl_->ram.begin()+source.statusEe+2176,0);
         source.sequence=0;source.stopRequested=false;impl_->publish_source(false);
-    } catch(...) {impl_->failed=true;throw;} // reset retains/reclaims every partially admitted allocation
+    } catch(...) {impl_->failed=true;throw;}
 }
-void Session::request_stop_mono() {
-    if(!ready() || impl_->mono.state==SourceState::Idle)throw std::logic_error("native mono source is not active");
+void Session::request_stop_source() {
+    if(!ready() || impl_->source.state==SourceState::Idle)throw std::logic_error("native PCM source is not active");
     try {
-        impl_->mono.stopRequested=true;
-        if(impl_->mono.state==SourceState::Playing)impl_->publish_source(true);
+        impl_->source.stopRequested=true;
+        if(impl_->source.state==SourceState::Playing)impl_->publish_source(true);
+    } catch(...) {impl_->failed=true;throw;}
+}
+void Session::request_stop_mono() { request_stop_source(); }
+std::array<std::uint32_t,2> Session::queued_source_bytes() {
+    if(!ready() || impl_->source.state==SourceState::Idle)throw std::logic_error("native PCM source is not active");
+    try {
+        std::array<std::uint32_t,2> bytes{};
+        for(std::uint32_t channel=0;channel<impl_->source.channels;++channel) {
+            bytes[channel]=impl_->source_rpc(0x429,{impl_->source.queue[channel],1},1)[0];
+            if(bytes[channel]>impl_->source.capacity)throw std::runtime_error("native PCM queue size drift");
+        }
+        return bytes;
     } catch(...) {impl_->failed=true;throw;}
 }
 std::uint32_t Session::queued_mono_bytes() {
-    if(!ready() || impl_->mono.state==SourceState::Idle)throw std::logic_error("native mono source is not active");
-    try {
-        const auto bytes=impl_->source_rpc(0x429,{impl_->mono.queue,1},1)[0];
-        if(bytes>impl_->mono.capacity)throw std::runtime_error("native mono queue size drift");
-        return bytes;
-    } catch(...) {impl_->failed=true;throw;}
+    if(impl_->source.channels!=1)throw std::logic_error("mono byte query requires mono source");
+    return queued_source_bytes()[0];
 }
 void Session::reset() {
     auto replacement = std::make_unique<Impl>(impl_->ram,impl_->clock);

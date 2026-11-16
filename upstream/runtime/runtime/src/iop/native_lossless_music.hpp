@@ -1,0 +1,39 @@
+#pragma once
+// Lossless replacement source. No decoder/device/guest-state ownership.
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
+
+namespace ps2::iop::native_music {
+struct TrackKey {
+    std::uint32_t archive, member;
+};
+struct FrameLoop { std::uint64_t begin, end; }; // end-exclusive, source frames
+class LosslessMusicCatalog final {
+public:
+    static constexpr std::size_t max_block_frames = 8192;
+    LosslessMusicCatalog();
+    ~LosslessMusicCatalog();
+    LosslessMusicCatalog(const LosslessMusicCatalog&) = delete;
+    LosslessMusicCatalog& operator=(const LosslessMusicCatalog&) = delete;
+    // Explicit stable AFS identity, never a transient handle/address. PCM16 stereo
+    // 48 kHz RIFF/WAVE only. Reject duplicates, malformed/truncated files and loops.
+    // Open during setup, not on the device callback. No lossy transcoding/resampling.
+    bool add(TrackKey, const std::filesystem::path&, std::optional<FrameLoop> = {});
+    // Serialized producer-thread operation (file I/O, not real-time safe).
+    // Offset is an absolute playback frame supplied by the lifecycle owner; loops
+    // map deterministically, so seek/restart needs no hidden cursor reset.
+    // False leaves both outputs untouched, allowing original ADX PCM fallback.
+    // No gain, channel mixing or phase processing. Caller owns transitions/volume.
+    bool replace(TrackKey, std::uint64_t frame_offset,
+                 std::span<std::int16_t> left, std::span<std::int16_t> right);
+    // Transactional manifest load; relative files must remain under its directory.
+    bool load_manifest(const std::filesystem::path&);
+    void clear();
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+}
