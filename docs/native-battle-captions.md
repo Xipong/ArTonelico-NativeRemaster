@@ -12,6 +12,38 @@ Set either or both flags to exactly `1`:
 - `PS2_AT1_NATIVE_BATTLE_NAMES=1`: eight fixed names, original 64×18 slots.
 - `PS2_AT1_NATIVE_BATTLE_COMMANDS=1`: ten commands, original 91×23 slots.
 
+### Windows launcher
+
+This requires a newly rebuilt **runtime and launcher** containing this slice.
+An old PLAYER cannot enable it merely by copying the catalog or setting an
+inherited environment variable. The launcher intentionally removes inherited
+`PS2_*` variables; use the explicit launcher options instead.
+
+From the rebuilt portable folder in PowerShell, first inspect without launching:
+
+```powershell
+& .\ArTonelicoLauncher.exe --dry-run --renderer native --language ru-opening --native-battle-names 1 --native-battle-commands 1 --native-labels-package 'localization/ru-opening/menu.at1labels'
+```
+
+The JSON plan must contain `PS2_AT1_NATIVE_LABELS` and both requested battle flags
+with value `1`. Then cold-start the actual game:
+
+```powershell
+& .\ArTonelicoLauncher.exe --non-interactive --renderer native --language ru-opening --native-battle-names 1 --native-battle-commands 1 --native-labels-package 'localization/ru-opening/menu.at1labels'
+```
+
+Use `--native-battle-commands 0` to test only names. To disable both, supply `0`
+for both options. Base INI equivalents are `native_battle_names=1` and
+`native_battle_commands=1` in `[launcher]`. Explicit opt-ins require the native
+renderer, Russian mode and an accessible catalog. They do not alter saves.
+
+Required files are the complete newly rebuilt portable folder, existing legal
+game data (`game-data/boot.elf`, `disc.at1pak`, manifest and font resources), and
+the verified `localization/ru-opening/menu.at1labels` with its embedded Rodin
+faces. Native caption hooks must be included by the build. No separate Rodin OTF
+is needed. Source changes and CPU tests are **not** a distributed Windows build;
+no release or live battle verification is implied by these commands.
+
 Absent flags retain the original sprites. Existing catalogs, binding profile
 hashes, and menu-heading layouts remain compatible. No new font download or
 lookalike is used. Missing em24 Rodin faces or any preparation failure retain

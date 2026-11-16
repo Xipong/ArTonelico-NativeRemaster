@@ -32,7 +32,7 @@ using Settings = std::map<std::string, std::string>;
 inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 0};
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
 inline const std::set<std::string> player_keys{"iso","game_data","textures","profile","width","height","scale","fullscreen","language","fps_limit","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"iso","textures","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","no_limit"};
+inline const std::set<std::string> ini_keys{"iso","textures","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","no_limit"};
 inline std::string trim(const std::string &s) {
     const auto a=s.find_first_not_of(" \t\r\n"), b=s.find_last_not_of(" \t\r\n");
     return a==std::string::npos ? std::string{} : s.substr(a,b-a+1);
@@ -137,3 +137,4 @@ inline Settings save_video(const fs::path &path,const Settings &expected,const V
 }
 
 #endif // AT1_PLAYER_SETTINGS_HPP
+

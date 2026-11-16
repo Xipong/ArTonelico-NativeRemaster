@@ -446,6 +446,18 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             p.environment[L"PS2_AT1_NATIVE_LABELS"] = labels;
         }
     }
+    // Battle captions are independent explicit opt-ins. Inherited PS2_* never
+    // authorizes them; the sanitized child receives only this validated plan.
+    for (const auto &[key, env] : Settings{{L"native_battle_names", L"PS2_AT1_NATIVE_BATTLE_NAMES"},
+                                         {L"native_battle_commands", L"PS2_AT1_NATIVE_BATTLE_COMMANDS"}}) {
+        const bool enabled = settings.count(key) && number(settings[key], 0, 1, utf8(key).c_str()) != 0;
+        if (!enabled) continue;
+        require(p.renderer == L"native" && p.language == L"ru-opening",
+                utf8(key) + " requires renderer=native and language=ru-opening");
+        require(p.environment.count(L"PS2_AT1_NATIVE_LABELS") != 0,
+                utf8(key) + " requires an existing native caption catalog (menu.at1labels or --native-labels-package)");
+        p.environment[env] = L"1";
+    }
     bool text_enabled = settings.count(L"text_package") && !settings[L"text_package"].empty();
     if (!text_enabled) {
         for (auto key : {L"ui_text_package", L"text_source", L"text_mode", L"text_font_profile", L"text_proportional"})
@@ -651,6 +663,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
     "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
     "--native-labels-package FILE : optional editable heading catalog; native + ru-opening only; bundled menu.at1labels used when present\n"
+    "--native-battle-names 0|1 --native-battle-commands 0|1 : default 0; native + ru-opening + caption catalog required\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
     "--snapshot PATH : new .ppm (native) or .bmp (pcsx2) inside user-data, existing parent; no overwrite\n"
     "--silent : dummy audio, requires --frames; pacing stays enabled\n"
@@ -670,6 +683,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
+        {L"--native-battle-names", L"native_battle_names"}, {L"--native-battle-commands", L"native_battle_commands"},
         {L"--renderer", L"renderer"}, {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};
     for (size_t i = 1; i < args.size(); ++i) {
         W arg = args[i]; require(arg == L"--press" || seen.insert(arg).second, "duplicate argument: " + utf8(arg));
@@ -738,3 +752,4 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 }
 #endif
+

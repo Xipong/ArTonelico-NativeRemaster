@@ -186,6 +186,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER",
                     L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
                     L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
+                    L"PS2_AT1_NATIVE_BATTLE_NAMES", L"PS2_AT1_NATIVE_BATTLE_COMMANDS",
                     L"TEMP", L"TMP", L"SteamAppId", L"SDL_GAMECONTROLLERCONFIG"}) {
         if (!first) out += ','; first = false; out += port::json(port::W(key)) + ':' + port::json(env_value(key));
     }
@@ -928,6 +929,63 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         finally:
             bundled.unlink(missing_ok=True)
 
+    def test_native_battle_caption_cli_ini_prerequisites(self):
+        bundled = self.ru_ui.parent / 'menu.at1labels'
+        keys = ['PS2_AT1_NATIVE_BATTLE_NAMES', 'PS2_AT1_NATIVE_BATTLE_COMMANDS']
+        args = ['--dry-run', '--renderer', 'native', '--language', 'ru-opening']
+        self.assertFalse(bundled.exists())
+        for option in ['--native-battle-names', '--native-battle-commands']:
+            result, payload = self.call(*args, option, '1')
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn('requires an existing native caption catalog', payload['error'])
+        bundled.write_bytes(b'catalog validated by runtime, not launcher')
+        try:
+            result, payload = self.call(*args)
+            self.assertEqual(result.returncode, 0, payload)
+            for key in keys: self.assertNotIn(key, payload['environment'])
+            for i, option in enumerate(['--native-battle-names', '--native-battle-commands']):
+                result, payload = self.call(*args, option, '1')
+                self.assertEqual(result.returncode, 0, payload)
+                self.assertEqual(payload['environment'][keys[i]], '1')
+                self.assertNotIn(keys[1-i], payload['environment'])
+                for value in ['2', '-1', 'yes', '']:
+                    result, payload = self.call(*args, option, value)
+                    self.assertEqual(result.returncode, 2, payload)
+                for renderer, language in [('pcsx2', 'ru-opening'), ('native', 'japanese')]:
+                    result, payload = self.call('--dry-run', '--renderer', renderer, '--language', language, option, '1')
+                    self.assertEqual(result.returncode, 2, payload)
+                    self.assertIn('requires renderer=native and language=ru-opening', payload['error'])
+            config = self.root / 'battle-caption.ini'
+            config.write_text('[launcher]\nrenderer=native\nlanguage=ru-opening\nnative_battle_names=1\nnative_battle_commands=1\n', encoding='utf-8')
+            result, payload = self.call('--dry-run', '--config', builder.winpath(config))
+            self.assertEqual(result.returncode, 0, payload)
+            for key in keys: self.assertEqual(payload['environment'][key], '1')
+            result, payload = self.call('--dry-run', '--config', builder.winpath(config), '--native-battle-names', '0', '--native-battle-commands', '0')
+            self.assertEqual(result.returncode, 0, payload)
+            for key in keys: self.assertNotIn(key, payload['environment'])
+        finally:
+            bundled.unlink(missing_ok=True)
+
+    def test_native_battle_caption_actual_child_inherited_isolation(self):
+        bundled = self.ru_ui.parent / 'menu.at1labels'
+        keys = ['PS2_AT1_NATIVE_BATTLE_NAMES', 'PS2_AT1_NATIVE_BATTLE_COMMANDS']
+        env = self.winenv.copy()
+        for key in keys:
+            env[key] = '1'
+            env['WSLENV'] += ':' + key
+        bundled.write_bytes(b'catalog; fake child records environment')
+        try:
+            for mode in ['default', 'explicit', 'disabled']:
+                data = self.root / ('battle-caption-child-' + mode)
+                extra = [] if mode == 'default' else ['--native-battle-names', '1' if mode == 'explicit' else '0', '--native-battle-commands', '1' if mode == 'explicit' else '0']
+                result, payload = self.call('--renderer', 'native', '--language', 'ru-opening', '--user-data', builder.winpath(data), *extra, env=env)
+                self.assertEqual(result.returncode, 37, payload)
+                log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
+                observed = json.loads(log.read_text(encoding='utf-8'))['environment']
+                for key in keys: self.assertEqual(observed[key], '1' if mode == 'explicit' else '')
+        finally:
+            bundled.unlink(missing_ok=True)
+
     def test_optional_ui_package_and_iso_only_advanced_cli_ini(self):
         config = self.root / 'advanced-ui.ini'
         config.write_text('[launcher]\ntext_package=' + self.text_package.name + '\nui_text_package=' + self.ui_package.name +
@@ -1189,3 +1247,4 @@ if __name__ == '__main__':
     if os.environ.get('AGENT_OUT_DIR'):
         (Path(os.environ['AGENT_OUT_DIR']) / 'launcher-tests.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     sys.exit(not result.wasSuccessful())
+
