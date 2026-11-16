@@ -65,6 +65,10 @@ struct HostView {
     bool available = false, preview = false;
     int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
     bool fullscreen = false;
+    // Original game text owns its horizontal compensation in widescreen.
+    // Until the native atlas has the same affine transform, keep this child
+    // page on the original list consumer rather than shift only its anchor.
+    bool widescreen = false;
     // Host status protocol is printable ASCII. The page lowers it to verified
     // original fullwidth bank-0 glyph pairs; raw ASCII is native control syntax.
     // UTF-8/Russian needs an authenticated translated-font lifetime, not a cast.
@@ -101,4 +105,5 @@ int draw_native_list(Cpu &, const PageBinding &);
 // Windows GDI family. Never substitute an individual missing character.
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);
 }
+
 

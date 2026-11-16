@@ -552,6 +552,11 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const auto owner = list - child_offset - b.owner_bytes, h = header(owner, b);
     if (!h || read<std::uint32_t>(h + 12) != 2 || read<std::uint32_t>(owner) != list ||
         read<std::uint64_t>(h + 16) != view().epoch || !span(b.fade, 1)) return refuse(3);
+    // This is only our authenticated PC child. Original glyph packets receive
+    // at1_widescreen::text_xyz (80 + .75*x); the native atlas currently does not.
+    // Refuse before any flush/submission rather than mix shifted original
+    // widgets with untransformed native text. 4:3 and other native UI stay on.
+    if (view().view.widescreen) return refuse(12);
     const auto fx = c.r[18].sd[0], fy = c.r[17].sd[0];
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 ||
         fx > (1728 + 1616) * 16 || fy > (1824 + 1780) * 16) return refuse(4);
@@ -603,3 +608,4 @@ void release_page(Cpu &c, const PageBinding &b) {
     c.r[29].sd[0] = static_cast<std::int32_t>(h + extra_bytes);
 }
 }
+

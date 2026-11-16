@@ -954,6 +954,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
     result.available = g_window && !ps2::external_gs_selected() && !g_menu.is_open();
     result.preview = g_settings.preview;
+    result.widescreen = ps2::g_options.widescreen;
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
     result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;
@@ -2570,6 +2571,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
 
 
