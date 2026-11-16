@@ -106,7 +106,7 @@ HD_NATIVE_SOURCES = {
 HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
 SLICE_NATIVE_SOURCES = {
     'native/' + stem + ext: 'runtime/' + ('src/' if ext == '.cpp' else 'include/') + stem + ext
-    for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_strings', 'at1_native_music') for ext in ('.hpp', '.cpp')}
+    for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_strings', 'at1_native_memory', 'at1_native_music') for ext in ('.hpp', '.cpp')}
 SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}

@@ -24,6 +24,8 @@ def test_native_strlen_actual_aot_and_production_binding(tmp_path):
     original = (raw / hooks.STRINGS_OWNER).read_text()
     native = (output / hooks.STRINGS_OWNER).read_text()
     inverse = native.removeprefix('#include "at1_native_strings.hpp"\n')
+    inverse = inverse.removeprefix('#include "at1_native_memory.hpp"\n')
+    inverse = inverse.replace('    ps2::at1_native_memory::fill_blocks(c);\n', '')
     for pc, stride in hooks.STRLEN_LOOPS.items():
         guard = f'    ps2::at1_native_strings::skip_nonzero(c, {stride}u);\n'
         assert inverse.count(guard) == 1

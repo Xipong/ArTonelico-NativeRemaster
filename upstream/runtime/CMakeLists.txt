@@ -73,6 +73,7 @@ else()
         runtime/src/at1_native_resources.cpp
         runtime/src/at1_native_lzr.cpp
         runtime/src/at1_native_strings.cpp
+        runtime/src/at1_native_memory.cpp
         runtime/src/at1_native_music.cpp
         runtime/src/at1_pointer.cpp
         runtime/src/at1_pointer_runtime.cpp

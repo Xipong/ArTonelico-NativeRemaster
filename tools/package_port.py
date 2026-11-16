@@ -57,6 +57,7 @@ BATTLE_NATIVE_FILES = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 GAME_DATA_NATIVE_FILES = ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')
 SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp', 'at1_native_lzr.cpp',
                       'at1_native_strings.hpp', 'at1_native_strings.cpp',
+                      'at1_native_memory.hpp', 'at1_native_memory.cpp',
                       'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp')
 SLICE_TOOLS = ('tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
@@ -1596,7 +1597,7 @@ def verify_archive(path: Path) -> dict:
                         fail('native ADX SOURCE binding mismatch')
                 cmake = 'upstream/runtime/CMakeLists.txt'
                 if cmake in names and any(n.encode() not in archive.read(cmake) for n in
-                    ('runtime/src/at1_native_resources.cpp','runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp',
+                    ('runtime/src/at1_native_resources.cpp','runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp','runtime/src/at1_native_memory.cpp',
                      'runtime/src/at1_native_music.cpp','runtime/src/iop/native_adx.cpp')):
                     fail('native slice CMake consumer missing')
             else:
@@ -1615,7 +1616,7 @@ def verify_archive(path: Path) -> dict:
                     adapters = {'native/'+stem+ext: canonical['native/'+stem+ext] for ext in ('.hpp','.cpp')}
                     if mode=='resource':
                         adapters.update({'native/'+stem+ext: canonical['native/'+stem+ext]
-                                         for stem in ('at1_native_lzr', 'at1_native_strings')
+                                         for stem in ('at1_native_lzr', 'at1_native_strings', 'at1_native_memory')
                                          for ext in ('.hpp', '.cpp')})
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
                                          for name in (*resource_helper.BUILD_INPUTS,*selected)})
@@ -1629,7 +1630,7 @@ def verify_archive(path: Path) -> dict:
                             or transform.get('instrumenter_sha256')!=hook['script']['sha256']
                             or transform.get('adapter_sources')!=adapters
                             or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')
-                            or len(transform.get('hooks',{}))!=(6 if mode=='resource' else 24)
+                            or len(transform.get('hooks',{}))!=(7 if mode=='resource' else 24)
                             or (previous is not None and transform.get('input',{}).get('files')!=previous)):
                         fail('native slice archive transform receipt mismatch: '+mode)
                     previous = {**transform['files'],filename:manifest['files'][member]['sha256']}

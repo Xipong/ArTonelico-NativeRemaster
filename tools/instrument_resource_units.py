@@ -28,6 +28,8 @@ LZR_DECODER_SHA256 = '0bb25edfa165f4460827b99883391244bf94a394a6e8f79e9c326615ed
 STRINGS_OWNER = 'unit_00B5.cpp'
 STRLEN_AOT_SHA256 = '5ef2cf891b5f28b518012fd8e29562a154100ebc755ab287a6a22f5a0bbca138'
 STRLEN_ELF_SHA256 = '5caecea699c285ad369bb815bbfcaf3aab9fbc7fccd436b8c3fcaad270a7e97f'
+MEMSET_AOT_SHA256 = 'fd495876d2245a52552e073e941fdec700b585dcc605bcbaa265af979385081a'
+MEMSET_ELF_SHA256 = '09c7829fb0e061976495f53e07fa77cde5f74607c3657deb18319097cf4a51be'
 STRLEN_LOOPS = {0x3d70dc: 16, 0x3d7158: 8, 0x3d7178: 1}
 LZR_WRAPPER_SHA256 = 'e602bbd1f1cda6c876d43c5353eb82c106ce127cf76623ad4ee7dc49fc612ea5'
 
@@ -48,7 +50,7 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     text = files[OWNER].decode('utf-8')
@@ -66,7 +68,13 @@ def validate(files, elf):
     for caller in (0x101bb4,0x103134,0x103148):
         if image.u32(caller) != 0x0c0f5c19:
             raise ValueError('strlen caller binding drift')
-    for pc in STRLEN_LOOPS:
+    if (sha(block(strings,0x3d5b7c,0x3d5c40).encode()) != MEMSET_AOT_SHA256 or
+            sha(image.read(0x3d5b7c,0xc0)) != MEMSET_ELF_SHA256):
+        raise ValueError('pinned original memset body drift')
+    for caller in (0x13385c,0x133c30,0x13aba0):
+        if image.u32(caller) != 0x0c0f56df:
+            raise ValueError('memset UI caller binding drift')
+    for pc in (*STRLEN_LOOPS,0x3d5bb8):
         label=f'L_{pc:08X}:\n'.encode()
         if sum(data.count(label) for name,data in files.items() if name.endswith('.cpp')) != 1:
             raise ValueError('duplicate strlen label across units')
@@ -88,6 +96,7 @@ def validate(files, elf):
         allocator_sha256=ALLOCATOR_SHA256,
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
+        memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
@@ -136,7 +145,8 @@ def instrument(folder, output, elf, binding=None):
     for pc,stride in STRLEN_LOOPS.items():
         label=f'L_{pc:08X}:\n'
         strings=strings.replace(label,label+f'    ps2::at1_native_strings::skip_nonzero(c, {stride}u);\n',1)
-    transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n'+strings).encode()
+    strings=strings.replace('L_003D5BB8:\n','L_003D5BB8:\n    ps2::at1_native_memory::fill_blocks(c);\n',1)
+    transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -144,10 +154,11 @@ def instrument(folder, output, elf, binding=None):
         hooks={f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary',
+               '003D5BB8':'bounded native memset blocks; original terminal/preemption continuation',
                **{f'{pc:08X}':'bounded native strlen nonzero chunks; original terminal/preemption continuation' for pc in STRLEN_LOOPS}},
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
-        scope='manifest-bound logical TIM2, general LZR tokens and native strlen loops; original allocation, preemption, GS and raw .lzr ownership retained')
+        scope='manifest-bound logical TIM2, general LZR tokens and native strlen/memset loops; original allocation, preemption, GS and raw .lzr ownership retained')
     if profiles.adapter_sources(project)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):
