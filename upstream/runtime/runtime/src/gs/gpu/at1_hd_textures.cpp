@@ -453,8 +453,12 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
         cache_.erase(it); it=cache_.end();
     }
     if (it==cache_.end()) {
-        Cached c;
         try {
+            // Allocate the node/key/buckets before intake can evict residents
+            // or account a new image. Null Cached entries are already supported
+            // refusal states: can_fit and eviction ignore their absent payload.
+            it=cache_.try_emplace(m.key).first;
+            auto &c=it->second;
             std::ifstream f(file->path,std::ios::binary|std::ios::ate); require(bool(f),"cannot open DDS");
             const auto end=f.tellg();
             require(end>=0 && end<=std::streamoff(128u<<20),"DDS file exceeds bounded intake");
@@ -501,12 +505,14 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
             }
         } catch (const std::bad_alloc &) {
             // Resource pressure is not evidence that these bytes are corrupt.
+            // Do not leave a permanent refusal after transient metadata/payload
+            // allocation failure. All throwing allocations precede eviction.
+            if (it!=cache_.end()) cache_.erase(it);
             ++stats_.cache_pressure; ++stats_.reject; return {};
         } catch (const std::exception &e) {
             ++stats_.bad_dds; ++stats_.reject;
             if (stats_.bad_dds<=8) std::fprintf(stderr,"[native-hd] reject key=%s layer=%s: %s\n",m.key.c_str(),override_layer_name(file->layer),e.what());
         }
-        it=cache_.emplace(m.key,std::move(c)).first;
     }
     it->second.used=++clock_; return it->second.image;
 }

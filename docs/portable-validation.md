@@ -82,6 +82,26 @@ the exact input/source bindings. Without `--aot`, unavailable generation inputs
 remain explicit skips. A failed translation fails the overall run while
 independent CPU checks continue.
 
+`test_native_slice_pipeline.py` is also included. Its current-source checks use
+the checkout's runtime/native ADX sources, the fresh composed AOT tree and the
+checked `game-data/fonts.at1res`. They execute the actual build driver and
+source transforms, reject modified receipts/generated payloads, and verify
+SOURCE/PLAYER export failures. Windows compilation and linking are explicitly
+modeled at the fixture boundary; these tests do not produce a working PLAYER.
+The genuine historical retained-cache assertion remains a separate test that
+requires its original archive, runtime, ELF and compiler. Their absence is a
+reported skip rather than substitution with a fresh or fabricated cache.
+
+```sh
+python3 tests/run_portable.py --compiler g++ --aot \
+  --suite test_native_slice_pipeline.py --output /tmp/at1-native-slice-checks
+```
+
+The supplemental current-source run passed **9 tests**; the historical-cache
+test was the only skip. It used the same validated translator receipt as the
+broader portable run, but executed separately because that run's selection had
+already been captured before this module was enabled.
+
 This checks real instruction analysis, source generation and the resource hook's
 source prerequisites. Compiling the full
 generated program, linking the runtime, executing the game, and comparing its

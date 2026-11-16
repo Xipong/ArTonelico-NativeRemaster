@@ -1,0 +1,454 @@
+{
+  "format": "at1-hd-cache-admission-benchmark-v1",
+  "status": "passed",
+  "timestamp_utc": "2026-11-16T00:57:08.988419+00:00",
+  "scope": "CPU production Consumer; synthetic sparse 4096x4096 BC3 DDS, 13 mips; no game, GPU, FPS or timing measurements",
+  "measurement": {
+    "rss": "Linux wait4 ru_maxrss, KiB, whole process high-water including setup",
+    "reads": "/proc/self/io rchar delta around one lookup minus before-snapshot read; includes filebuf prefetch, not physical disk I/O",
+    "cache": "fresh Consumer intake; newly created sparse DDS; no explicit payload prewarm or OS-cache flush",
+    "paths": "commands and raw log paths are relative to the new output directory"
+  },
+  "host": {
+    "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+    "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+    "cpu_affinity": "inherited affinity; no explicit pinning",
+    "affinity_cpu_count": 9
+  },
+  "driver": {
+    "path": "tools/benchmark_hd_cache_admission.py",
+    "sha256": "602b15201552142fab782b7eb5fc24b68a0aa3caa4bc6953aab7bcf279d7fe63"
+  },
+  "fixture": {
+    "path": "tests/native_hd_cache_admission_bench.cpp",
+    "sha256": "03f390a137c7ab95384bb0fa3f923df6978e86cf4b6f6843d4c43c1afeec076f"
+  },
+  "repetitions": 3,
+  "order": "per mode and repetition: baseline/candidate on even zero-based rounds, candidate/baseline on odd rounds",
+  "versions": {
+    "baseline": {
+      "commit": "4ff8af10779d25d9a77b396cd7ac5160aca17b0e",
+      "requested_ref": "4ff8af10779d25d9a77b396cd7ac5160aca17b0e",
+      "source_sha256": {
+        "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp": "bb21e4e41fef99e0b199c25e748283119488ea2a6a79ea545152027a9549d3e0",
+        "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.hpp": "1560332e5acb98c83e617bee5c61a47a357cf69602b10b578d2dc18837e6a1f2",
+        "upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h": "17973c0dc49d9854ca26caa191f0e12f7a424b68858d9a78de3860d959d85e4b",
+        "upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp": "29e6436e6be216e2a3dc1fb862161d5f0ff43bfc3b5543b9f47cc183a6d1bb8e",
+        "upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp": "05ddd00eb01cf83559895fd0655e30974a8ec971f4ca122771ba3aede161ea22"
+      }
+    },
+    "candidate": {
+      "commit": "a88201c0d9898a28c857bdbd9ca8e1d8ac0ec693",
+      "requested_ref": "a88201c0d9898a28c857bdbd9ca8e1d8ac0ec693",
+      "source_sha256": {
+        "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.cpp": "c432122fc36a8d881906a02e57be653c77a4703dcb31dab805f07f5b3b2d78a1",
+        "upstream/runtime/runtime/src/gs/gpu/at1_hd_textures.hpp": "7f4865aa1fb1f5f82d48664a24692fb0e07fad1ad3d1b5635f6afd71c5807042",
+        "upstream/runtime/runtime/src/gs/gpu/at1_hd_xxhash.h": "17973c0dc49d9854ca26caa191f0e12f7a424b68858d9a78de3860d959d85e4b",
+        "upstream/runtime/runtime/src/gs/gpu/replacement_stream.hpp": "29e6436e6be216e2a3dc1fb862161d5f0ff43bfc3b5543b9f47cc183a6d1bb8e",
+        "upstream/runtime/runtime/src/gs/gpu/pcsx2_replacement_key.hpp": "05ddd00eb01cf83559895fd0655e30974a8ec971f4ca122771ba3aede161ea22"
+      }
+    }
+  },
+  "builds": [
+    {
+      "command": [
+        "/usr/bin/g++",
+        "-std=c++20",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Isources/baseline",
+        "fixture.cpp",
+        "sources/baseline/at1_hd_textures.cpp",
+        "-o",
+        "build/baseline"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 215500,
+      "stdout": "build/baseline.stdout",
+      "stderr": "build/baseline.stderr",
+      "version": "baseline"
+    },
+    {
+      "command": [
+        "/usr/bin/g++",
+        "-std=c++20",
+        "-O2",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-Isources/candidate",
+        "fixture.cpp",
+        "sources/candidate/at1_hd_textures.cpp",
+        "-o",
+        "build/candidate"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 215624,
+      "stdout": "build/candidate.stdout",
+      "stderr": "build/candidate.stderr",
+      "version": "candidate"
+    }
+  ],
+  "runs": [
+    {
+      "command": [
+        "./build/baseline",
+        "budget",
+        "runs/00-baseline-budget/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 34696,
+      "stdout": "runs/00-baseline-budget/process.stdout",
+      "stderr": "runs/00-baseline-budget/process.stderr",
+      "version": "baseline",
+      "mode": "budget",
+      "repetition": 1,
+      "metrics": {
+        "mode": "budget",
+        "payload_bytes": 0,
+        "cache_bytes": 0,
+        "bad_dds": 0,
+        "over_budget": 1,
+        "cache_pressure": 0,
+        "rchar_before": 6644,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 16792154,
+        "read_syscall_bytes": 16785407
+      }
+    },
+    {
+      "command": [
+        "./build/candidate",
+        "budget",
+        "runs/01-candidate-budget/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 18312,
+      "stdout": "runs/01-candidate-budget/process.stdout",
+      "stderr": "runs/01-candidate-budget/process.stderr",
+      "version": "candidate",
+      "mode": "budget",
+      "repetition": 1,
+      "metrics": {
+        "mode": "budget",
+        "payload_bytes": 0,
+        "cache_bytes": 0,
+        "bad_dds": 0,
+        "over_budget": 1,
+        "cache_pressure": 0,
+        "rchar_before": 6644,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 14938,
+        "read_syscall_bytes": 8191
+      }
+    },
+    {
+      "command": [
+        "./build/baseline",
+        "pinned",
+        "runs/02-baseline-pinned/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 34696,
+      "stdout": "runs/02-baseline-pinned/process.stdout",
+      "stderr": "runs/02-baseline-pinned/process.stderr",
+      "version": "baseline",
+      "mode": "pinned",
+      "repetition": 1,
+      "metrics": {
+        "mode": "pinned",
+        "payload_bytes": 0,
+        "cache_bytes": 16,
+        "bad_dds": 0,
+        "over_budget": 0,
+        "cache_pressure": 1,
+        "rchar_before": 6804,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 16792314,
+        "read_syscall_bytes": 16785407
+      }
+    },
+    {
+      "command": [
+        "./build/candidate",
+        "pinned",
+        "runs/03-candidate-pinned/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 18308,
+      "stdout": "runs/03-candidate-pinned/process.stdout",
+      "stderr": "runs/03-candidate-pinned/process.stderr",
+      "version": "candidate",
+      "mode": "pinned",
+      "repetition": 1,
+      "metrics": {
+        "mode": "pinned",
+        "payload_bytes": 0,
+        "cache_bytes": 16,
+        "bad_dds": 0,
+        "over_budget": 0,
+        "cache_pressure": 1,
+        "rchar_before": 6788,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 15082,
+        "read_syscall_bytes": 8191
+      }
+    },
+    {
+      "command": [
+        "./build/candidate",
+        "budget",
+        "runs/04-candidate-budget/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 18308,
+      "stdout": "runs/04-candidate-budget/process.stdout",
+      "stderr": "runs/04-candidate-budget/process.stderr",
+      "version": "candidate",
+      "mode": "budget",
+      "repetition": 2,
+      "metrics": {
+        "mode": "budget",
+        "payload_bytes": 0,
+        "cache_bytes": 0,
+        "bad_dds": 0,
+        "over_budget": 1,
+        "cache_pressure": 0,
+        "rchar_before": 6644,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 14938,
+        "read_syscall_bytes": 8191
+      }
+    },
+    {
+      "command": [
+        "./build/baseline",
+        "budget",
+        "runs/05-baseline-budget/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 34696,
+      "stdout": "runs/05-baseline-budget/process.stdout",
+      "stderr": "runs/05-baseline-budget/process.stderr",
+      "version": "baseline",
+      "mode": "budget",
+      "repetition": 2,
+      "metrics": {
+        "mode": "budget",
+        "payload_bytes": 0,
+        "cache_bytes": 0,
+        "bad_dds": 0,
+        "over_budget": 1,
+        "cache_pressure": 0,
+        "rchar_before": 6644,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 16792154,
+        "read_syscall_bytes": 16785407
+      }
+    },
+    {
+      "command": [
+        "./build/candidate",
+        "pinned",
+        "runs/06-candidate-pinned/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 18312,
+      "stdout": "runs/06-candidate-pinned/process.stdout",
+      "stderr": "runs/06-candidate-pinned/process.stderr",
+      "version": "candidate",
+      "mode": "pinned",
+      "repetition": 2,
+      "metrics": {
+        "mode": "pinned",
+        "payload_bytes": 0,
+        "cache_bytes": 16,
+        "bad_dds": 0,
+        "over_budget": 0,
+        "cache_pressure": 1,
+        "rchar_before": 6788,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 15082,
+        "read_syscall_bytes": 8191
+      }
+    },
+    {
+      "command": [
+        "./build/baseline",
+        "pinned",
+        "runs/07-baseline-pinned/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 34692,
+      "stdout": "runs/07-baseline-pinned/process.stdout",
+      "stderr": "runs/07-baseline-pinned/process.stderr",
+      "version": "baseline",
+      "mode": "pinned",
+      "repetition": 2,
+      "metrics": {
+        "mode": "pinned",
+        "payload_bytes": 0,
+        "cache_bytes": 16,
+        "bad_dds": 0,
+        "over_budget": 0,
+        "cache_pressure": 1,
+        "rchar_before": 6804,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 16792314,
+        "read_syscall_bytes": 16785407
+      }
+    },
+    {
+      "command": [
+        "./build/baseline",
+        "budget",
+        "runs/08-baseline-budget/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 34688,
+      "stdout": "runs/08-baseline-budget/process.stdout",
+      "stderr": "runs/08-baseline-budget/process.stderr",
+      "version": "baseline",
+      "mode": "budget",
+      "repetition": 3,
+      "metrics": {
+        "mode": "budget",
+        "payload_bytes": 0,
+        "cache_bytes": 0,
+        "bad_dds": 0,
+        "over_budget": 1,
+        "cache_pressure": 0,
+        "rchar_before": 6644,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 16792154,
+        "read_syscall_bytes": 16785407
+      }
+    },
+    {
+      "command": [
+        "./build/candidate",
+        "budget",
+        "runs/09-candidate-budget/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 18304,
+      "stdout": "runs/09-candidate-budget/process.stdout",
+      "stderr": "runs/09-candidate-budget/process.stderr",
+      "version": "candidate",
+      "mode": "budget",
+      "repetition": 3,
+      "metrics": {
+        "mode": "budget",
+        "payload_bytes": 0,
+        "cache_bytes": 0,
+        "bad_dds": 0,
+        "over_budget": 1,
+        "cache_pressure": 0,
+        "rchar_before": 6644,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 14938,
+        "read_syscall_bytes": 8191
+      }
+    },
+    {
+      "command": [
+        "./build/baseline",
+        "pinned",
+        "runs/10-baseline-pinned/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 34688,
+      "stdout": "runs/10-baseline-pinned/process.stdout",
+      "stderr": "runs/10-baseline-pinned/process.stderr",
+      "version": "baseline",
+      "mode": "pinned",
+      "repetition": 3,
+      "metrics": {
+        "mode": "pinned",
+        "payload_bytes": 0,
+        "cache_bytes": 16,
+        "bad_dds": 0,
+        "over_budget": 0,
+        "cache_pressure": 1,
+        "rchar_before": 6804,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 16792314,
+        "read_syscall_bytes": 16785407
+      }
+    },
+    {
+      "command": [
+        "./build/candidate",
+        "pinned",
+        "runs/11-candidate-pinned/data"
+      ],
+      "returncode": 0,
+      "max_rss_kib": 18312,
+      "stdout": "runs/11-candidate-pinned/process.stdout",
+      "stderr": "runs/11-candidate-pinned/process.stderr",
+      "version": "candidate",
+      "mode": "pinned",
+      "repetition": 3,
+      "metrics": {
+        "mode": "pinned",
+        "payload_bytes": 0,
+        "cache_bytes": 16,
+        "bad_dds": 0,
+        "over_budget": 0,
+        "cache_pressure": 1,
+        "rchar_before": 6788,
+        "snapshot_read_bytes": 103,
+        "rchar_after": 15082,
+        "read_syscall_bytes": 8191
+      }
+    }
+  ],
+  "summary": [
+    {
+      "version": "baseline",
+      "mode": "budget",
+      "read_syscall_bytes": [
+        16785407
+      ],
+      "max_rss_kib_range": [
+        34688,
+        34696
+      ]
+    },
+    {
+      "version": "baseline",
+      "mode": "pinned",
+      "read_syscall_bytes": [
+        16785407
+      ],
+      "max_rss_kib_range": [
+        34688,
+        34696
+      ]
+    },
+    {
+      "version": "candidate",
+      "mode": "budget",
+      "read_syscall_bytes": [
+        8191
+      ],
+      "max_rss_kib_range": [
+        18304,
+        18312
+      ]
+    },
+    {
+      "version": "candidate",
+      "mode": "pinned",
+      "read_syscall_bytes": [
+        8191
+      ],
+      "max_rss_kib_range": [
+        18308,
+        18312
+      ]
+    }
+  ]
+}
