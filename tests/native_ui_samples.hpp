@@ -58,3 +58,21 @@ inline at1::native_ui::Canvas glyph_grid(unsigned density, unsigned pattern) {
     return c;
 }
 }
+
+namespace native_ui_samples {
+// Independent unit-cell integration, not the shader's rectangle intersections.
+inline unsigned affine_sample(const Canvas &c, unsigned dx, unsigned dy, unsigned k, unsigned scale) {
+    const int d=int(c.raster_scale);
+    const int lx=int(dx*scale+k%scale)*4*d-(320+3*c.x)*d*int(scale);
+    const int ly=int(dy*scale+k/scale)*d;
+    unsigned sum=0;
+    for (int yy=0;yy<d;++yy) for(int xx=0;xx<4*d;++xx) {
+        const int nx=lx+xx, ny=ly+yy;
+        if(nx<0 || ny<0) continue;
+        const unsigned sx=unsigned(nx)/(3*scale), sy=unsigned(ny)/scale;
+        if(sx<c.width*d && sy<c.height*d) sum+=c.rgba[sy*c.width*d+sx]>>24;
+    }
+    const unsigned area=4*d*d, a=(sum+area/2)/area;
+    return a ? 0x00ffffffu | (a<<24) : 0;
+}
+}

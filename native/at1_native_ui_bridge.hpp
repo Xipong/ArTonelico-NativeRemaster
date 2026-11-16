@@ -31,13 +31,15 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     if (psm != PSMCT32 && psm != PSMCT24) return refuse("framebuffer-format");
     if (c.frame >> 32) return refuse("framebuffer-write-mask");
     if ((c.xyoffset & 0xffff) != 1728 * 16 || (c.xyoffset >> 32 & 0xffff) != 1824 * 16) return refuse("coordinate-origin");
+    const auto x = at1::native_ui::target_x(canvas);
+    const auto width = at1::native_ui::target_width(canvas);
     const auto bw = std::uint32_t(c.frame >> 16) & 63;
-    if (!bw || canvas.x + canvas.width > bw * 64) return refuse("framebuffer-pitch");
+    if (!bw || x + width > bw * 64) return refuse("framebuffer-pitch");
     Target next{(std::uint32_t(c.frame) & 511) * 32, bw,
         std::uint32_t(c.scissor) & 2047, std::uint32_t(c.scissor >> 32) & 2047,
         std::uint32_t(c.scissor >> 16) & 2047, std::uint32_t(c.scissor >> 48) & 2047, psm};
     // Non-wrapping, non-aliased CT32 pages only. No inference from TBP/name.
-    const auto last_page = (canvas.y + canvas.height - 1) / 32 * bw + (canvas.x + canvas.width - 1) / 64;
+    const auto last_page = (canvas.y + canvas.height - 1) / 32 * bw + (x + width - 1) / 64;
     if (next.left > next.right || next.top > next.bottom) return refuse("empty-scissor");
     if (std::uint64_t(next.bp) * 256 + (last_page + 1) * 8192 > kMemorySize) return refuse("framebuffer-wrap");
     for (auto pixel : canvas.rgba) if ((pixel >> 24) > 128) return refuse("opacity-domain");

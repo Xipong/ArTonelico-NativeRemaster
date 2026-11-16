@@ -65,13 +65,17 @@ int main() {
     auto host=page::view().view;host.widescreen=true;page::host_publish(host);
     const auto before_wide=c;
     const std::vector<std::uint8_t> widgets(ps2::g_ram+list,ps2::g_ram+list+10*48);
-    check(page::draw_native_list(c,b)==0 && submissions==0);
+    check(page::draw_native_list(c,b)==1 && submissions==0);
     check(!std::memcmp(&c,&before_wide,sizeof c));
     check(std::equal(widgets.begin(),widgets.end(),ps2::g_ram+list));
-    // Refusal after an already-issued original flush restores only its required
-    // a0 continuation argument; the untransformed atlas is never submitted.
     c.r[31].d[0]=b.native_list_resume;c.r[4].d[0]=0xbad;
-    check(page::draw_native_list(c,b)==0 && submissions==0 && c.r[4].d[0]==context);
+    accept=false;
+    check(page::draw_native_list(c,b)==0 && submissions==1 && c.r[4].d[0]==context);
+    accept=true;
+    check(page::draw_native_list(c,b)==2 && submissions==2);
+    check(captured.wide_pc && ui::target_x(captured)==214 && ui::target_width(captured)==325);
+    check(captured.x==179 && captured.width==432); // source anchors survive unchanged
+    submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
     check(page::draw_native_list(c, b) == 1 && submissions == 0); // real flush still required
     c.r[31].d[0] = b.native_list_resume;

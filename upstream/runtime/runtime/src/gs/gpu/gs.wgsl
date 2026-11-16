@@ -1721,9 +1721,8 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 // pixels. It preserves the same dense sampling/coverage rule at every GS scale.
 // Native 24px alpha4 atlas + bounded spatial quad list. Maximum coverage,
 // rather than last writer or repeated source-over, matches proportional tiles.
-fn native_ui_glyph_texel(pixel: u32, sub: vec2<u32>) -> u32 {
+fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
     let base = prm(6u);
-    let logical = vec2<u32>(pixel % prm(4u), pixel / prm(4u));
     let tile = 4u + ((logical.y / 16u) * data[base] + logical.x / 16u) * 2u;
     let refs = data[base + tile];
     let count = data[base + tile + 1u];
@@ -1742,6 +1741,40 @@ fn native_ui_glyph_texel(pixel: u32, sub: vec2<u32>) -> u32 {
     if (alpha == 0u) { return 0u; }
     return 0x00ffffffu | (alpha << 24u);
 }
+fn native_ui_glyph_texel(pixel: u32, sub: vec2<u32>) -> u32 {
+    return native_ui_glyph_at(vec2<u32>(pixel % prm(4u), pixel / prm(4u)), sub);
+}
+// Exact inverse coverage of the original dense glyph grid under x'=80+3*x/4.
+// One destination invocation owns one sample; no rounded per-glyph origins,
+// forward-splat collisions, or cross-sample writes. Preserve partial edge cells.
+fn native_ui_affine_source(pixel: u32, k: u32) -> u32 {
+    let d = i32(prm(12u));
+    let scale = i32(SCALE);
+    let sub = vec2<i32>(i32(k % SCALE), i32(k / SCALE));
+    let x = i32(prm(2u) + pixel % prm(4u));
+    let y = i32(pixel / prm(4u));
+    let lo = vec2<i32>((x*scale + sub.x)*4*d - (320+3*i32(prm(16u)))*d*scale,
+                      (y*scale + sub.y)*d);
+    let hi = lo + vec2<i32>(4*d, d);
+    let cell = vec2<i32>(3*scale, scale);
+    // Clip in source space only; destination scissor is applied separately.
+    let first = max(lo, vec2<i32>(0)) / cell;
+    let last = min((max(hi, vec2<i32>(0)) + cell - 1) / cell,
+                   vec2<i32>(i32(prm(15u))*d, i32(prm(5u))*d));
+    var alpha = 0u;
+    for (var sy=first.y; sy<last.y; sy+=1) {
+        let wy = max(0, min(hi.y,(sy+1)*cell.y)-max(lo.y,sy*cell.y));
+        for (var sx=first.x; sx<last.x; sx+=1) {
+            let wx = max(0, min(hi.x,(sx+1)*cell.x)-max(lo.x,sx*cell.x));
+            let dense = vec2<u32>(u32(sx),u32(sy));
+            let a = native_ui_glyph_at(dense/u32(d), dense%u32(d)) >> 24u;
+            alpha += a * u32(wx*wy);
+        }
+    }
+    let area = u32(4*d*d);
+    let a = (alpha + area/2u)/area;
+    return select(0u, 0x00ffffffu | (a<<24u), a != 0u);
+}
 fn native_ui_stream_pixel(record: u32) -> u32 {
     if (prm(13u) != 1u) { return record; }
     let density = prm(12u);
@@ -1758,6 +1791,7 @@ fn native_ui_texel(pixel: u32, p: vec2<u32>) -> u32 {
     return data[prm(6u) + (origin.y + p.y) * width * density + origin.x + p.x];
 }
 fn native_ui_source(pixel: u32, k: u32) -> u32 {
+    if (prm(13u) == 3u) { return native_ui_affine_source(pixel, k); }
     let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
     let sub = vec2<u32>(k % SCALE, k / SCALE);
     if (SCALE % density == 0u) {

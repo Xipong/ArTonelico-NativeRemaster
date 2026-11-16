@@ -26,6 +26,7 @@ def main():
     parser.add_argument('--backend', choices=('auto', 'vulkan', 'opengl'), default='auto')
     parser.add_argument('--red-control', action='store_true')
     fixtures = parser.add_mutually_exclusive_group()
+    fixtures.add_argument('--affine', action='store_true', help='source-bound wide PC atlas coverage and edge phases')
     fixtures.add_argument('--prompt-canvases', type=Path, help='30 production-hook canvas fixtures from native_prompt_canvas_cpu')
     fixtures.add_argument('--caption-canvases', type=Path, help='52 density-4 retail producer/DMA captions, pixel oracle relocated to (10,20)')
     args = parser.parse_args()
@@ -36,6 +37,8 @@ def main():
     report_path = obj.parent / 'native-ui-wgpu-linux.json'
     report = {'scope': 'complete production WGSL native_ui compute/readback; no game or font acceptance',
               'status': 'building', 'checks': []}
+    if args.affine:
+        report.update(scope='source-bound wide PC atlas production WGSL; independent lattice oracle; no live game acceptance')
     if args.caption_canvases:
         report.update(scope='complete production WGSL readback of 52 retail producer/DMA caption canvases; no gameplay or Windows acceptance',
                       fixture_rows=26, scratchpad_banks=2, fixture_density=4,
@@ -105,6 +108,8 @@ def main():
                 ('wrong_stream_index', '    let logical = native_ui_stream_pixel(pixel);',
                  '    let logical = pixel;', [4]),
             )
+            if args.affine:
+                mutations = (('wrong_affine_anchor', '320+3*i32(prm(16u))', '324+3*i32(prm(16u))', [2]),)
             for name, before, after, scales in mutations:
                 if baseline.count(before) != 1:
                     raise RuntimeError('nonunique negative-control boundary: ' + name)
@@ -114,6 +119,8 @@ def main():
         for label, path, scales, expected in targets:
             for scale in scales:
                 environment = dict(os.environ)
+                if args.affine: environment['AT1_AFFINE_UI']='1'
+                else: environment.pop('AT1_AFFINE_UI',None)
                 if args.prompt_canvases:
                     environment['AT1_PROMPT_CANVASES'] = str(args.prompt_canvases.resolve())
                 else:
@@ -130,7 +137,7 @@ def main():
                 report['inputs_unchanged'] = all(sha(Path(p)) == h for p, h in binding.items())
                 save()
                 print(label, scale, proc.returncode, output, flush=True)
-                cases = 416 if args.caption_canvases else 240 if args.prompt_canvases else 180
+                cases = 60 if args.affine else 416 if args.caption_canvases else 240 if args.prompt_canvases else 180
                 marker = f'PRODUCTION_WGSL_NATIVE_UI scale={scale} cases={cases} '
                 if proc.returncode != expected or marker not in output or 'api_errors=0' not in output:
                     raise RuntimeError('offscreen production shader gate failed')

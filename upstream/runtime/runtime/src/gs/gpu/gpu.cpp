@@ -185,6 +185,7 @@ WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
 bool g_native_ui_dense = false; // old explicit shader overrides may own only scale1 ABI
+bool g_native_ui_affine = false; // source-bound PC horizontal affine ABI
 bool g_native_ui_glyphs = false; // optional native glyph atlas ABI
 bool g_native_ui_stream = false; // optional compact logical-pixel transport ABI
 // The draw program with mipmap levels (HAS_MIP = true in gs.wgsl) takes as long to translate as all the others together on FXC, so it is built
@@ -3943,6 +3944,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     // No declared native UI entry means source-bound original list fallthrough.
     const bool has_native_ui = shader_text.empty() || shader_text.find("fn native_ui(") != std::string::npos;
     g_native_ui_dense = shader_text.empty() || shader_text.find("fn native_ui_source(") != std::string::npos;
+    g_native_ui_affine = shader_text.empty() || shader_text.find("fn native_ui_affine_source(") != std::string::npos;
     g_native_ui_glyphs = shader_text.empty() || shader_text.find("fn native_ui_glyph_texel(") != std::string::npos;
     g_native_ui_stream = shader_text.empty() || shader_text.find("fn native_ui_stream_pixel(") != std::string::npos;
     const bool hd_enabled = g_hd.enabled();
@@ -4051,6 +4053,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     if (!g_device || !g_pipelines[kNativeUi]) return refuse("native-ui-pipeline-unavailable");
     if (g_live) return refuse("experimental-hardware-lane");
     if (canvas.raster_scale != 1 && !g_native_ui_dense) return refuse("dense-ui-disabled");
+    if (canvas.wide_pc && !g_native_ui_affine) return refuse("affine-ui-disabled");
     if (canvas.glyph_mode && !g_native_ui_glyphs) return refuse("glyph-ui-disabled");
     if (!native_ui_bridge::admit(state, canvas, target, reason)) return false;
     at1::native_ui::PixelStream stream;
@@ -4071,20 +4074,22 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     // CT24's physical high byte. Never clear the previous framebuffer here.
     if (compact && !stream.count) return true;
     const auto &payload = canvas.glyph_mode ? glyph_words : compact ? stream.words : canvas.rgba;
-    const auto count = compact ? stream.count : canvas.width * canvas.height;
+    const auto x = at1::native_ui::target_x(canvas);
+    const auto width = at1::native_ui::target_width(canvas);
+    const auto count = compact ? stream.count : width * canvas.height;
     flush_all(); // retire preceding uploads/batch BEFORE our independent canvas
     const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size() * 4);
-    const auto param = push_params({target.bp, target.bw, std::uint32_t(canvas.x), std::uint32_t(canvas.y),
-        canvas.width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
-        canvas.raster_scale, canvas.glyph_mode ? 2u : std::uint32_t(compact), count});
+    const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
+        width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
+        canvas.raster_scale, canvas.wide_pc ? 3u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
-    const auto written = pages(target.bp, target.bw, target.psm, canvas.x, canvas.y,
-        canvas.x + int(canvas.width) - 1, canvas.y + int(canvas.height) - 1);
+    const auto written = pages(target.bp, target.bw, target.psm, x, canvas.y,
+        x + int(width) - 1, canvas.y + int(canvas.height) - 1);
     hd_written(written, target.psm);
     mark_rendered(written);
     if (g_dec_on) stamp_pages(written, true);
-    if (hwcache::g_on) hwcache::write_region(target.bp, target.bw, target.psm, canvas.x, canvas.y,
-        canvas.x + int(canvas.width) - 1, canvas.y + int(canvas.height) - 1, hwcache::kDraw);
+    if (hwcache::g_on) hwcache::write_region(target.bp, target.bw, target.psm, x, canvas.y,
+        x + int(width) - 1, canvas.y + int(canvas.height) - 1, hwcache::kDraw);
     return true;
 }
 

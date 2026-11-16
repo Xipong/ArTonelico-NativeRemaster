@@ -148,6 +148,7 @@ int main(int argc, char **argv) {
         }
         require(file.peek()==EOF,"canvas fixture trailing bytes");
     }
+    const bool affine = std::getenv("AT1_AFFINE_UI") != nullptr;
     unsigned bad = 0, n = 0;
     std::vector<unsigned> initial(words * samples), expected(words * samples);
     for (unsigned i = 0; i < initial.size(); ++i) initial[i] = 0xa537c819u ^ (i * 0x07132103u);
@@ -155,23 +156,27 @@ int main(int argc, char **argv) {
     for (unsigned pattern = 0; pattern < (prompt_canvases.empty()?5u:unsigned(prompt_canvases.size())); ++pattern) for (unsigned clipped : {0u, 1u})
     for (unsigned stream : {0u, 1u, 2u}) {
         if(!prompt_canvases.empty() && (density!=prompt_canvases[pattern].raster_scale || stream==2))continue;
+        if (affine && stream != 2) continue;
         auto c = !prompt_canvases.empty() ? prompt_canvases[pattern] : stream == 2 ? native_ui_samples::glyph_grid(density, pattern) : native_ui_samples::grid(density, pattern);
+        if (affine) { c.x=2+pattern%4; c.wide_pc=true; }
+        const auto target_x=at1::native_ui::target_x(c);
+        const auto target_width=at1::native_ui::target_width(c);
         std::vector<unsigned> glyph_words;
         if (stream == 2) {
             require(at1::native_ui::make_glyph_stream(c, glyph_words), "glyph stream refused");
             auto quads = c.glyphs;
             const auto opacity = c.glyph_opacity;
-            c.glyphs.clear(); c.glyph_mode=false;
+            c.glyphs.clear(); c.glyph_mode=false; c.wide_pc=false;
             c.rgba.resize(c.width*c.height*density*density);
             require(at1::native_ui::paint(quads,opacity,c), "dense glyph oracle refused");
         }
         unsigned prm[64]{};
-        prm[0] = 0; prm[1] = 2; prm[2] = c.x; prm[3] = c.y; prm[4] = c.width; prm[5] = c.height;
+        prm[0] = 0; prm[1] = 2; prm[2] = target_x; prm[3] = c.y; prm[4] = target_width; prm[5] = c.height;
         prm[6] = 7; // nonzero arena offset exercises dense indexing
-        prm[7] = c.x + clipped; prm[8] = c.x + c.width - 1;
+        prm[7] = target_x + clipped; prm[8] = target_x + target_width - 1;
         prm[9] = c.y; prm[10] = c.y + c.height - 1 - clipped; prm[11] = psm; prm[12] = density;
         std::vector<unsigned> data(prm[6], 0xdeadbeef);
-        prm[13] = stream; prm[14] = 0;
+        prm[13] = affine ? 3 : stream; prm[14] = 0; prm[15]=c.width; prm[16]=c.x;
         if (stream == 2) { data.insert(data.end(), glyph_words.begin(), glyph_words.end()); }
         else if (stream == 1) {
             // Construct transport independently of the production encoder so
@@ -190,13 +195,13 @@ int main(int argc, char **argv) {
         } else data.insert(data.end(), c.rgba.begin(), c.rgba.end());
         data.push_back(0xdeadbeef);
         expected = initial;
-        for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < c.width; ++x) {
-            const unsigned dx = c.x + x, dy = c.y + y;
+        for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < target_width; ++x) {
+            const unsigned dx = target_x + x, dy = c.y + y;
             if (dx < prm[7] || dx > prm[8] || dy < prm[9] || dy > prm[10]) continue;
             const auto word = address32(0, 2, dx, dy) / 4;
             require(word < words, "oracle framebuffer exceeds readback");
             for (unsigned k = 0; k < samples; ++k) {
-                const auto src = native_ui_samples::sample(c, y * c.width + x, k, scale);
+                const auto src = affine ? native_ui_samples::affine_sample(c, dx, y, k, scale) : native_ui_samples::sample(c, y * c.width + x, k, scale);
                 auto &dst = expected[word * samples + k];
                 const auto result = at1::native_ui::blend(src, dst);
                 dst = psm == PSMCT24 ? (dst & 0xff000000u) | (result & 0xffffffu) : result;
@@ -208,7 +213,7 @@ int main(int argc, char **argv) {
         auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
         auto pass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
         wgpuComputePassEncoderSetPipeline(pass, pipeline); wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
-        const auto count = stream == 1 ? prm[14] : c.width * c.height;
+        const auto count = stream == 1 ? prm[14] : target_width * c.height;
         // Exercise padded invocations even for a completely empty stream.
         wgpuComputePassEncoderDispatchWorkgroups(pass, std::max(1u, (count * samples + 63) / 64), 1, 1);
         wgpuComputePassEncoderEnd(pass);

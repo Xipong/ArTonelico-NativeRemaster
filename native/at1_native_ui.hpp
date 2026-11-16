@@ -61,6 +61,8 @@ struct Canvas {
     SpriteTail sprite_tail{};
     bool textured_state = false;
     TextureTail texture_tail{};
+    // Authenticated PC child only: source-bound x'=80+3*x/4.
+    bool wide_pc = false;
 };
 using Submit = bool (*)(const Canvas &);
 // Configure only at renderer startup, before EE execution. Tests can install
@@ -100,8 +102,13 @@ inline bool valid_texture_tail(const Canvas &c) {
         x1 <= (1728+2048)*16 && y1 <= (1824+2048)*16 &&
         (t.xyz0 >> 32) == (t.xyz1 >> 32);
 }
+inline int target_x(const Canvas &c) { return c.wide_pc ? (320 + 3*c.x)/4 : c.x; }
+inline unsigned target_width(const Canvas &c) {
+    return c.wide_pc ? unsigned((320 + 3*(c.x + int(c.width)) + 3)/4 - target_x(c)) : c.width;
+}
 inline bool valid(const Canvas &c) {
-    return valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
+    return (!c.wide_pc || (c.glyph_mode && !c.sprite_state && !c.textured_state)) &&
+        valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= 432 && c.height && c.height <= 268 &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         (c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
