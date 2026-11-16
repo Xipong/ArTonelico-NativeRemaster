@@ -459,6 +459,9 @@ bool install_font(ui::Raster raster, unsigned source_em) {
     caption_font = {raster, source_em}; return true;
 }
 int draw(Cpu &c, const Binding &b, std::uint32_t seam) {
+    // This gate precedes catalog loading, guest reads, native submission and
+    // return=1 (extra DMA flush). Explicit opt-ins cannot bypass it.
+    if (!draw_contract_verified) return 0;
     if (seam != 0x118b58 && seam != 0x116690) return 0;
     if (!state.attempted) {
         const auto path = os::env("PS2_AT1_NATIVE_LABELS"); std::string error;

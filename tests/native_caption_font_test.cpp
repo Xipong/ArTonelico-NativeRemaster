@@ -119,7 +119,7 @@ int main(int argc,char **argv) {
             std::cout<<"],";
         } else {
             run(19);
-            const bool enabled=mode=="enabled" || mode=="edited";
+            const bool enabled=ps2::at1_texture_labels::draw_contract_verified && (mode=="enabled" || mode=="edited");
             check(submitted==unsigned(enabled) && original==unsigned(!enabled),"provider/opt-in outcome");
             const auto prepared=ps2::at1_texture_labels::counters().prepared;
             if (enabled) {

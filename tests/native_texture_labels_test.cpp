@@ -94,7 +94,7 @@ int main(int argc, char **argv) {
         if (std::string(argv[2]) != "no-font")
             check(at1_texture_labels::install_font(font, 20), "explicit controlled caption font not installed");
         styled = std::string(argv[2]) == "styled";
-        const bool enabled = std::string(argv[2]) == "enabled" || styled;
+        const bool enabled = at1_texture_labels::draw_contract_verified && (std::string(argv[2]) == "enabled" || styled);
         run(19, 1);  // actual observed Help uses center kind1
         if (enabled) {
             check(submissions == 1 && original_sprites == 0, "native catalog has no actual kind1 consumer");

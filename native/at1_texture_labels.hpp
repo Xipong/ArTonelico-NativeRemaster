@@ -31,6 +31,10 @@ bool state_requires_cold_boot();
 // V1 glyph tiles are the shared 24px alpha4 contract; source_em is their actual em.
 // V2 owns its embedded dense ASCII/RU provider and does NOT need this callback.
 bool install_font(at1::native_ui::Raster, unsigned source_em);
+// Quarantined: the old high-level seam bypassed resource residency accounting
+// and textured GS poststate, and introduced a new flush/yield. Keep original
+// draw until a downstream, state-equivalent consumer replaces this contract.
+inline constexpr bool draw_contract_verified = false;
 // Real kind0 118b58 / kind1 116690 decoded-widget seams. 0=original,
 // 1=perform original 10694c flush and resume the SAME seam, 2=accepted canvas,
 // continue at original 118b90. Kind1 retains original half-width centering.

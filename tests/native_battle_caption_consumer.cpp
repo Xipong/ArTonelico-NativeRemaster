@@ -31,7 +31,7 @@ int main(int argc,char**argv){
  unsigned count=0;
  for(const auto widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u}){
   const bool command=widget==0x4a39a8;const unsigned n=command?10:8;
-  const bool enabled=mode=="enabled" || mode==(command?"commands":"names");
+  const bool enabled=draw_contract_verified && (mode=="enabled" || mode==(command?"commands":"names"));
   c.r[21].d[0]=widget;put(sp+2272,std::uint64_t(command?0x2ba510:0x2b8d70));put(sp+(command?2312:2296),std::uint64_t(command?0x1cf1d0:0x2b9264));
   for(unsigned i=0;i<n;++i){
    put(widget+8,std::uint16_t(i));c.r[31].d[0]=0;
@@ -54,5 +54,5 @@ int main(int argc,char**argv){
    c.budget=-1;assert(draw(c,binding,0x118b58)==0);c.budget=100000;
   }
  }
- assert(count==(mode=="enabled"?26u:mode=="commands"?10u:mode=="names"?16u:0u));std::cout<<"PASS production battle caption draw: "<<count<<" accepted rows, original fallback and no RAM writes\n";
+ assert(count==(draw_contract_verified ? (mode=="enabled"?26u:mode=="commands"?10u:mode=="names"?16u:0u) : 0u));std::cout<<"PASS production battle caption draw: "<<count<<" accepted rows, original fallback and no RAM writes\n";
 }
