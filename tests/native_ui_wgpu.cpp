@@ -1,6 +1,6 @@
 // Native console-only offscreen consumer of the COMPLETE production gs.wgsl.
 // No SDL, surface, window, game, audio or input. Verbatim gs.cpp swizzle/VRAM
-// leaf avoids pulling unrelated emulator symbols into the Windows executable.
+// leaf avoids pulling unrelated emulator symbols into the offscreen executable.
 #include "native_ui_memory.inc"
 #include "native_ui_samples.hpp"
 #include <webgpu/wgpu.h>
@@ -27,18 +27,23 @@ WGPUBuffer buffer(WGPUDevice d, std::uint64_t bytes, WGPUBufferUsage usage) {
 
 int main(int argc, char **argv) {
   try {
-    require(argc == 3, "usage: native-ui-wgpu <complete gs.wgsl> <scale 1..6>");
+    require(argc == 3 || argc == 4, "usage: native-ui-wgpu <complete gs.wgsl> <scale 1..6> [vulkan|opengl]");
     unsigned scale = std::stoul(argv[2]); require(scale >= 1 && scale <= 6, "scale must be 1..6");
+    const std::string backend = argc == 4 ? argv[3] : "vulkan";
+    require(backend == "vulkan" || backend == "opengl", "unknown backend");
+    const bool gl = backend == "opengl";
     std::ifstream input(argv[1], std::ios::binary);
     require(bool(input), "cannot read production shader");
     const std::string shader{std::istreambuf_iterator<char>(input), {}};
     require(!shader.empty(), "empty shader");
     WGPUInstanceExtras extras{}; extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
-    extras.backends = WGPUInstanceBackend_Vulkan; extras.flags = WGPUInstanceFlag_Validation;
+    extras.backends = gl ? WGPUInstanceBackend_GL : WGPUInstanceBackend_Vulkan;
+    extras.flags = WGPUInstanceFlag_Validation;
     WGPUInstanceDescriptor id = WGPU_INSTANCE_DESCRIPTOR_INIT; id.nextInChain = &extras.chain;
     auto instance = wgpuCreateInstance(&id); require(instance != nullptr, "instance failed");
     WGPURequestAdapterOptions options = WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
-    options.backendType = WGPUBackendType_Vulkan; options.powerPreference = WGPUPowerPreference_HighPerformance;
+    options.backendType = gl ? WGPUBackendType_OpenGL : WGPUBackendType_Vulkan;
+    options.powerPreference = WGPUPowerPreference_HighPerformance;
     AdapterReply ar;
     WGPURequestAdapterCallbackInfo acb = WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
     acb.mode = WGPUCallbackMode_AllowProcessEvents; acb.userdata1 = &ar;
@@ -48,7 +53,7 @@ int main(int argc, char **argv) {
     };
     wgpuInstanceRequestAdapter(instance, &options, acb);
     while (!ar.done) { wgpuInstanceProcessEvents(instance); std::this_thread::sleep_for(std::chrono::milliseconds(1)); }
-    require(ar.adapter != nullptr, "no Vulkan adapter");
+    require(ar.adapter != nullptr, "no requested offscreen adapter");
     WGPUAdapterInfo info = WGPU_ADAPTER_INFO_INIT; wgpuAdapterGetInfo(ar.adapter, &info);
     std::cout << "ADAPTER "; std::cout.write(info.device.data, info.device.length);
     std::cout << " backend=" << info.backendType << " description=";
@@ -123,7 +128,8 @@ int main(int argc, char **argv) {
     std::vector<unsigned> initial(words * samples), expected(words * samples);
     for (unsigned i = 0; i < initial.size(); ++i) initial[i] = 0xa537c819u ^ (i * 0x07132103u);
     for (unsigned density : {1u, 2u, 4u}) for (unsigned psm : {PSMCT32, PSMCT24})
-    for (unsigned pattern = 0; pattern < 5; ++pattern) for (unsigned clipped : {0u, 1u}) {
+    for (unsigned pattern = 0; pattern < 5; ++pattern) for (unsigned clipped : {0u, 1u})
+    for (unsigned stream : {0u, 1u}) {
         auto c = native_ui_samples::grid(density, pattern);
         unsigned prm[64]{};
         prm[0] = 0; prm[1] = 2; prm[2] = c.x; prm[3] = c.y; prm[4] = c.width; prm[5] = c.height;
@@ -131,7 +137,23 @@ int main(int argc, char **argv) {
         prm[7] = c.x + clipped; prm[8] = c.x + c.width - 1;
         prm[9] = c.y; prm[10] = c.y + c.height - 1 - clipped; prm[11] = psm; prm[12] = density;
         std::vector<unsigned> data(prm[6], 0xdeadbeef);
-        data.insert(data.end(), c.rgba.begin(), c.rgba.end()); data.push_back(0xdeadbeef);
+        prm[13] = stream; prm[14] = 0;
+        if (stream) {
+            // Construct transport independently of the production encoder so
+            // even cases where dense is smaller exercise shader stream math.
+            for (unsigned pixel = 0; pixel < c.width * c.height; ++pixel) {
+                std::vector<unsigned> block;
+                bool visible = false;
+                for (unsigned y = 0; y < density; ++y) for (unsigned x = 0; x < density; ++x) {
+                    const auto value = c.rgba[((pixel / c.width) * density + y) * c.width * density +
+                                              (pixel % c.width) * density + x];
+                    block.push_back(value); visible |= (value >> 24) != 0;
+                }
+                if (!visible) continue;
+                data.push_back(pixel); data.insert(data.end(), block.begin(), block.end()); ++prm[14];
+            }
+        } else data.insert(data.end(), c.rgba.begin(), c.rgba.end());
+        data.push_back(0xdeadbeef);
         expected = initial;
         for (unsigned y = 0; y < c.height; ++y) for (unsigned x = 0; x < c.width; ++x) {
             const unsigned dx = c.x + x, dy = c.y + y;
@@ -151,7 +173,9 @@ int main(int argc, char **argv) {
         auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
         auto pass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
         wgpuComputePassEncoderSetPipeline(pass, pipeline); wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
-        wgpuComputePassEncoderDispatchWorkgroups(pass, (c.width * c.height * samples + 63) / 64, 1, 1);
+        const auto count = stream ? prm[14] : c.width * c.height;
+        // Exercise padded invocations even for a completely empty stream.
+        wgpuComputePassEncoderDispatchWorkgroups(pass, std::max(1u, (count * samples + 63) / 64), 1, 1);
         wgpuComputePassEncoderEnd(pass);
         wgpuCommandEncoderCopyBufferToBuffer(encoder, buffers[0], 0, readback, 0, bytes);
         auto command = wgpuCommandEncoderFinish(encoder, nullptr); wgpuQueueSubmit(queue, 1, &command);
@@ -167,7 +191,7 @@ int main(int argc, char **argv) {
         auto mapped = wgpuBufferGetConstMappedRange(readback, 0, bytes); require(mapped, "null map");
         if (std::memcmp(mapped, expected.data(), bytes)) {
             ++bad;
-            if (bad <= 12) std::cout << "mismatch density=" << density << " psm=" << psm << " pattern=" << pattern << " clipped=" << clipped << '\n';
+            if (bad <= 12) std::cout << "mismatch density=" << density << " psm=" << psm << " pattern=" << pattern << " clipped=" << clipped << " stream=" << stream << '\n';
         }
         wgpuBufferUnmap(readback); wgpuCommandBufferRelease(command);
         wgpuComputePassEncoderRelease(pass); wgpuCommandEncoderRelease(encoder); ++n;
