@@ -1,0 +1,62 @@
+#pragma once
+// EE-owner-only provenance for native commands built in the 16 KiB scratchpad.
+// These counters are host-only, never serialized. Render must receive owned
+// command data at DMA copy time, not access this tracker or guest pointers.
+#include <array>
+#include <cstdint>
+#include <limits>
+
+namespace ps2::scratch_revision {
+inline constexpr unsigned size = 16u << 10;
+struct Snapshot {
+    unsigned offset = 0;
+    std::uint64_t epoch = 0;
+    std::array<std::uint64_t, 5> revisions{};
+};
+namespace detail {
+inline std::array<std::uint64_t, size / 16> revisions{};
+inline std::uint64_t epoch = 1;
+inline bool exhausted = false;
+}
+// Never recycle a version. Saturation permanently disables provenance instead
+// of risking an ABA match after wrap. Original guest stores remain unaffected.
+inline void invalidate() noexcept {
+    if (detail::epoch == std::numeric_limits<std::uint64_t>::max()) {
+        detail::exhausted = true;
+    } else {
+        ++detail::epoch;
+    }
+}
+inline void written(unsigned offset, unsigned bytes) noexcept {
+    if (!bytes || detail::exhausted) return;
+    if (offset >= size || bytes > size - offset) {
+        invalidate(); // invalid/wrapping ranges cannot retain any pending claim
+        return;
+    }
+    const unsigned first = offset / 16, last = (offset + bytes - 1) / 16;
+    for (unsigned q = first; q <= last; ++q) {
+        auto &revision = detail::revisions[q];
+        if (revision == std::numeric_limits<std::uint64_t>::max()) {
+            detail::exhausted = true;
+            invalidate();
+            return;
+        }
+        ++revision;
+    }
+}
+inline Snapshot snapshot80(unsigned offset) noexcept {
+    Snapshot result{};
+    if (detail::exhausted || (offset & 15u) || offset > size - 80) return result;
+    result.offset = offset;
+    result.epoch = detail::epoch;
+    for (unsigned q = 0; q < 5; ++q) result.revisions[q] = detail::revisions[offset / 16 + q];
+    return result;
+}
+inline bool matches(const Snapshot &snapshot) noexcept {
+    if (detail::exhausted || !snapshot.epoch || snapshot.epoch != detail::epoch ||
+        (snapshot.offset & 15u) || snapshot.offset > size - 80) return false;
+    for (unsigned q = 0; q < 5; ++q)
+        if (snapshot.revisions[q] != detail::revisions[snapshot.offset / 16 + q]) return false;
+    return true;
+}
+}

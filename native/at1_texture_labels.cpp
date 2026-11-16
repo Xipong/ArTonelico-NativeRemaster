@@ -1,3 +1,5 @@
+#include "at1_native_packets.hpp"
+#include "ps2/ee_live.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_commands.hpp"
 #include "at1_battle_names.hpp"
@@ -463,7 +465,7 @@ int draw(Cpu &, const Binding &, std::uint32_t) {
     return 0;
 }
 static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
-                         const ui::TextureTail &tail) {
+                         const ui::TextureTail &tail, ui::Canvas *prepared = nullptr) {
     if (seam != 0x118b58 && seam != 0x116690) return 0;
     if (!state.attempted) {
         const auto path = os::env("PS2_AT1_NATIVE_LABELS"); std::string error;
@@ -476,6 +478,7 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     const bool command=battle_command_source(widget,sp,seam);
     const bool name=battle_name_source(widget,sp,seam);
     const bool supplementary=command || name;
+    if (prepared && !supplementary) return 0; // this DMA slice certifies battle captions only
     const auto active_table=command ? 0x49de30u : name ? 0x49d970u : table;
     // The original 2224-byte 116588 frame is still alive; kind0 has decoded its
     // current animation/origin/tint. Saved RA belongs to the original list.
@@ -554,15 +557,19 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     canvas.texture_tail = tail;
     if (!ui::valid(canvas)) return 0;
     ++stats.matched;
-    // No host pending canvas: both sides of a real original DMA yield rebuild
-    // from live callee-saved values and source-bound immutable catalog.
+    // Canvas preparation retains no guest pointers. The scratchpad transport
+    // owns revision checks and discards pending preparation at yield/reset.
     if (c.r[31].d[0] != seam) return 0;
+    if (prepared) { *prepared=std::move(canvas); return 2; }
     const auto submit = ui::submitter.load();
     if (submit && submit(canvas)) { ++stats.submitted; return 2; }
     ++stats.refused; return 0;
 }
 bool draw_packet(Cpu &c, const Binding &b) {
-    if (!packet_contract_verified) return false;
+    if (!scratch_packet_contract_verified || ee::live::has_loaded_libraries()) return false;
+    static const bool requested = os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1" ||
+                                  os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1";
+    if (!requested) return false;
     // Downstream of the actual 1147e8 resource owners, natural capacity flush
     // and complete 80-byte packet construction. No additional call or yield.
     const auto sp=c.r[29].d[0],context=c.r[16].d[0],sprite=c.r[17].d[0];
@@ -572,30 +579,29 @@ bool draw_packet(Cpu &c, const Binding &b) {
        read<std::uint64_t>(unsigned(sp)+48)!=0x114a70 || read<std::uint64_t>(unsigned(sp)+80)!=0x118b90 ||
        read<std::uint32_t>(unsigned(context)+48)!=5)return false;
     const auto base=read<std::uint32_t>(unsigned(context)+4),end=read<std::uint32_t>(unsigned(context));
-    // Canonical RAM only for now. Scratchpad and pending prefixes retain the
-    // original packet, as do all unsupported textured GS states.
-    if(!span(base,80) || end!=base+80 || c.r[13].d[0]!=base ||
-       read<std::uint64_t>(base)!=0x8400000000008001ull ||
-       read<std::uint64_t>(base+8)!=0xf5353160ull || read<std::uint64_t>(base+16)!=0x156)return false;
+    // Only original scratchpad banks have complete write-generation tracking.
+    // Keep RAM, aliases, prefixes and all other packet owners on compatibility.
+    if((base!=kScratchpadBase && base!=kScratchpadBase+8192) || end!=base+80 || c.r[13].d[0]!=base)return false;
+    const auto *packet=PS2_SPR+(base-kScratchpadBase);
+    const auto word=[&](unsigned offset){return ps2::load<std::uint64_t>(packet+offset);};
+    if(word(0)!=0x8400000000008001ull || word(8)!=0xf5353160ull || word(16)!=0x156)return false;
     const auto widget=read<std::uint64_t>(unsigned(sp)+40);
     if(widget>kRamSize-48 || !span(unsigned(widget),48) ||
        read<std::uint16_t>(unsigned(widget)+10) || read<std::uint32_t>(unsigned(widget)+12)>1 ||
        read<std::int16_t>(unsigned(sprite)+16) || read<std::int16_t>(unsigned(sprite)+18))return false;
     const int index=read<std::int16_t>(unsigned(widget)+8);
     if(index<0 || std::uint64_t(read<std::uint32_t>(unsigned(widget)))+unsigned(index)*20!=sprite)return false;
-    ui::TextureTail tail{read<std::uint64_t>(base+24),read<std::uint64_t>(base+32),
-        read<std::uint64_t>(base+40),read<std::uint64_t>(base+56),
-        read<std::uint64_t>(base+48),read<std::uint64_t>(base+64)};
+    ui::TextureTail tail{word(24),word(32),word(40),word(56),word(48),word(64)};
     if((tail.tex0>>61) || tail.rgbaq!=read<std::uint64_t>(0xa7a778))return false;
     Cpu source=c;source.r[29].d[0]=sp+96;source.r[21].d[0]=widget;
     const unsigned seam=read<std::uint32_t>(unsigned(widget)+12) ? 0x116690 : 0x118b58;
     source.r[31].d[0]=seam;
-    if(draw_prepared(source,b,seam,tail)!=2)return false;
-    // The native renderer now owns exactly this last packet's pixels/state.
-    // Keep the packet bytes and all CPU/budget/resource side effects intact.
-    store(PS2_RAM+unsigned(context),base);
-    store(PS2_RAM+unsigned(context)+48,std::uint32_t(0));
-    return true;
+    ui::Canvas prepared;
+    if(draw_prepared(source,b,seam,tail,&prepared)!=2)return false;
+    at1::native_packets::stage(base-kScratchpadBase,std::span<const std::uint8_t,80>(packet,80),std::move(prepared));
+    // Preparation is NOT a draw. Original count/pointer/bank/DMA always run;
+    // only the actual immutable DMA message may later own these pixels.
+    return false;
 }
 Counters counters() { return stats; }
 }

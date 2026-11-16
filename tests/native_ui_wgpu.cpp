@@ -126,17 +126,27 @@ int main(int argc, char **argv) {
     auto group = wgpuDeviceCreateBindGroup(device, &bd);
     wgpuQueueWriteBuffer(queue, buffers[1], 0, tables.data(), tables.size() * 4);
     std::vector<at1::native_ui::Canvas> prompt_canvases;
-    if(const char *path=std::getenv("AT1_PROMPT_CANVASES")) {
+    const char *prompt_path=std::getenv("AT1_PROMPT_CANVASES");
+    const char *caption_path=std::getenv("AT1_CAPTION_CANVASES");
+    require(!(prompt_path && caption_path),"conflicting canvas fixture sources");
+    if(const char *path=caption_path ? caption_path : prompt_path) {
         std::ifstream file(path,std::ios::binary);
-        auto word=[&] { unsigned v=0;file.read(reinterpret_cast<char*>(&v),4);require(bool(file),"prompt fixture truncated");return v; };
-        const auto count=word(); require(count==30,"prompt fixture count");
+        auto word=[&] { unsigned v=0;file.read(reinterpret_cast<char*>(&v),4);require(bool(file),"canvas fixture truncated");return v; };
+        const auto count=word(); require(count==(caption_path?52u:30u),"canvas fixture count");
         for(unsigned i=0;i<count;++i){
             at1::native_ui::Canvas c; c.x=int(word());c.y=int(word());c.width=word();c.height=word();
-            require(c.width<=128&&c.height<=64,"prompt fixture bounds");
-            c.rgba.resize(c.width*c.height);for(auto &p:c.rgba)p=word();
-            require(at1::native_ui::valid(c),"prompt fixture invalid");prompt_canvases.push_back(std::move(c));
+            if(caption_path){
+                c.raster_scale=word();require(c.raster_scale==4,"caption fixture density");
+                // Only this offscreen pixel oracle relocates the captured UI:
+                // production guest coordinates are verified by the owner oracle.
+                // Preserve all 26 source rows across both scratchpad banks.
+                c.x=10;c.y=20;
+            }
+            require(c.width<=128&&c.height<=64,"canvas fixture bounds");
+            c.rgba.resize(c.width*c.height*c.raster_scale*c.raster_scale);for(auto &p:c.rgba)p=word();
+            require(at1::native_ui::valid(c),"canvas fixture invalid");prompt_canvases.push_back(std::move(c));
         }
-        require(file.peek()==EOF,"prompt fixture trailing bytes");
+        require(file.peek()==EOF,"canvas fixture trailing bytes");
     }
     unsigned bad = 0, n = 0;
     std::vector<unsigned> initial(words * samples), expected(words * samples);
@@ -144,7 +154,7 @@ int main(int argc, char **argv) {
     for (unsigned density : {1u, 2u, 4u}) for (unsigned psm : {PSMCT32, PSMCT24})
     for (unsigned pattern = 0; pattern < (prompt_canvases.empty()?5u:unsigned(prompt_canvases.size())); ++pattern) for (unsigned clipped : {0u, 1u})
     for (unsigned stream : {0u, 1u, 2u}) {
-        if(!prompt_canvases.empty() && (density!=1 || stream==2))continue;
+        if(!prompt_canvases.empty() && (density!=prompt_canvases[pattern].raster_scale || stream==2))continue;
         auto c = !prompt_canvases.empty() ? prompt_canvases[pattern] : stream == 2 ? native_ui_samples::glyph_grid(density, pattern) : native_ui_samples::grid(density, pattern);
         std::vector<unsigned> glyph_words;
         if (stream == 2) {

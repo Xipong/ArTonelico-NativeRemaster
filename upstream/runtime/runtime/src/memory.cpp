@@ -167,6 +167,8 @@ void write_slow(std::uint32_t a, T v) {
             const std::uint32_t base = t.address & (kRamSize - 1);
             if (base >= g_watch_base && base < g_watch_end) watch_hit(base, static_cast<std::uint32_t>(v), "store-slow");
         }
+        if (t.region == Region::Scratchpad)
+            scratch_revision::written(t.address & (kScratchpadSize - 1), sizeof v);
         std::memcpy(t.host, &v, sizeof v);
         if (t.region == Region::Vu && (t.address & 0x4000u) == 0) vu::code_changed((t.address >> 15) & 1u);
         return;
@@ -279,7 +281,11 @@ void slow_st128(std::uint32_t a, const Reg128 &v) {
         return;
     }
     const Target t = resolve(a);
-    if (t.host) std::memcpy(t.host, &v, 16);
+    if (t.host) {
+        if (t.region == Region::Scratchpad)
+            scratch_revision::written(t.address & (kScratchpadSize - 1), 16);
+        std::memcpy(t.host, &v, 16);
+    }
     else if (t.region == Region::Io) hw::write128(t.address, v);
     else unmapped("write128", a);
 }

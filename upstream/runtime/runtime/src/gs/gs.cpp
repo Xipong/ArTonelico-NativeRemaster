@@ -3,6 +3,7 @@
 #include "ps2/native_pointer.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
+#include "at1_native_packets.hpp"
 
 #include "gif.hpp"
 #include "external.hpp"
@@ -99,6 +100,19 @@ bool render_native_ui(const at1::native_ui::Canvas &canvas) {
             static_cast<unsigned long long>(g_state.prmodecont), int(gif::native_ui_render_ready()), int(external::selected()));
     }
     return accepted;
+}
+bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> packet) {
+    at1::native_ui::Canvas canvas;
+    if (!at1::native_packets::take(token,packet,canvas)) return false;
+#ifdef PS2_GPU
+    if (!canvas.textured_state || !native_sprite_ready() || external::selected() ||
+        !gif::native_packet_render_ready() || !gpu::draw_native_ui(g_state,canvas)) return false;
+    retire_native_texture(canvas);
+    if (!g_native_ui_accepted++) std::fprintf(stderr,"[at1-native-ui] scratch DMA caption consumed on GPU\n");
+    return true;
+#else
+    return false;
+#endif
 }
 bool submit_native_ui(const at1::native_ui::Canvas &canvas) {
     if (!at1::native_ui::valid(canvas)) return false;
@@ -643,7 +657,11 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     }
     if (wanted != gpu::Mode::off && !gpu_ready) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer at 1x\n");
     if (gpu_ready && wanted == gpu::Mode::primary)
-        at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
+        {
+            at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
+            at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
+            at1::native_ui::packet_consumer::consume.store(consume_native_packet);
+        }
 #else
     if (requested_scale > 1) {
         std::fprintf(stderr, "[video] internal supersampling requires a PS2_GPU build; set PS2_SCALE=1\n");
@@ -656,6 +674,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
 void init() { init_for_window(nullptr); }
 
 void render_reset() {
+    at1::native_packets::reset();
     if (external::selected()) {
         external::reset(true);
         gif::render_reset();
@@ -678,6 +697,7 @@ void render_reset() {
 // A reset through CSR clears the drawing environment, not just the vertex queue,
 // as PCSX2 does: Downhill Domination's movie player leaves SCANMSK set for it.
 void soft_reset() {
+    at1::native_packets::reset();
     if (external::selected()) { external::reset(false); gif::render_reset(); return; }
 #ifdef PS2_GPU
     gpu::reset_downloads(false);
@@ -1717,6 +1737,10 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         }
         switch (h.type) {
         case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
+        case queue::kGifNative: {
+            at1::native_packets::Message message; std::memcpy(&message,payload,sizeof message);
+            gif::render_native(message); break;
+        }
         case queue::kGifReset: gif::render_reset(); break;
         case queue::kReset: render_reset(); break;
         case queue::kSoftReset: soft_reset(); break;

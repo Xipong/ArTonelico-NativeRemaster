@@ -25,15 +25,21 @@ def main():
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--backend', choices=('auto', 'vulkan', 'opengl'), default='auto')
     parser.add_argument('--red-control', action='store_true')
-    parser.add_argument('--prompt-canvases', type=Path, help='30 production-hook canvas fixtures from native_prompt_canvas_cpu')
+    fixtures = parser.add_mutually_exclusive_group()
+    fixtures.add_argument('--prompt-canvases', type=Path, help='30 production-hook canvas fixtures from native_prompt_canvas_cpu')
+    fixtures.add_argument('--caption-canvases', type=Path, help='52 density-4 retail producer/DMA captions, pixel oracle relocated to (10,20)')
     args = parser.parse_args()
-    if args.prompt_canvases and args.red_control:
-        parser.error('prompt readback is separate from the full ABI negative controls')
+    if (args.prompt_canvases or args.caption_canvases) and args.red_control:
+        parser.error('captured canvas readback is separate from the full ABI negative controls')
     obj = args.work_dir.resolve() / 'obj'
     obj.mkdir(parents=True, exist_ok=True)
     report_path = obj.parent / 'native-ui-wgpu-linux.json'
     report = {'scope': 'complete production WGSL native_ui compute/readback; no game or font acceptance',
               'status': 'building', 'checks': []}
+    if args.caption_canvases:
+        report.update(scope='complete production WGSL readback of 52 retail producer/DMA caption canvases; no gameplay or Windows acceptance',
+                      fixture_rows=26, scratchpad_banks=2, fixture_density=4,
+                      test_only_position_normalization=[10, 20])
     save = lambda: report_path.write_text(json.dumps(report, indent=2) + '\n')
     save()
     try:
@@ -58,8 +64,8 @@ def main():
                    ROOT / 'tests/native_ui_wgpu.cpp', ROOT / 'tests/test_gpu_present_ack.py', Path(__file__),
                    resources / 'webgpu.h', resources / 'wgpu.h', library]
         sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
-        if args.prompt_canvases:
-            sources.append(args.prompt_canvases.resolve())
+        if args.prompt_canvases or args.caption_canvases:
+            sources.append((args.prompt_canvases or args.caption_canvases).resolve())
         binding = {str(p): sha(p) for p in sources}
         report['inputs'] = binding
         # Keep the production swizzle tables and address32 implementation, just
@@ -112,6 +118,10 @@ def main():
                     environment['AT1_PROMPT_CANVASES'] = str(args.prompt_canvases.resolve())
                 else:
                     environment.pop('AT1_PROMPT_CANVASES', None)
+                if args.caption_canvases:
+                    environment['AT1_CAPTION_CANVASES'] = str(args.caption_canvases.resolve())
+                else:
+                    environment.pop('AT1_CAPTION_CANVASES', None)
                 proc = subprocess.run([str(binary), str(path), str(scale), backend],
                                       text=True, capture_output=True, timeout=120, env=environment)
                 output = proc.stdout + proc.stderr
@@ -120,7 +130,7 @@ def main():
                 report['inputs_unchanged'] = all(sha(Path(p)) == h for p, h in binding.items())
                 save()
                 print(label, scale, proc.returncode, output, flush=True)
-                cases = 240 if args.prompt_canvases else 180
+                cases = 416 if args.caption_canvases else 240 if args.prompt_canvases else 180
                 marker = f'PRODUCTION_WGSL_NATIVE_UI scale={scale} cases={cases} '
                 if proc.returncode != expected or marker not in output or 'api_errors=0' not in output:
                     raise RuntimeError('offscreen production shader gate failed')

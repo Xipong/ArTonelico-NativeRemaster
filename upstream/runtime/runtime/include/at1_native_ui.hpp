@@ -12,6 +12,21 @@
 #include <vector>
 
 namespace at1::native_ui {
+// GIF-consumer callback. Host-side tokens are carried outside guest packets;
+// source-bound scratchpad ownership is implemented in at1_native_packets.hpp.
+// A successful callback owns raster + exact GS retirement; a refusal MUST NOT
+// mutate GS or GPU state. The GIF owner retains tag accounting and Path state.
+// Install only before EE/render startup; implementations must synchronize claims
+// and invalidation, which may arrive from either execution owner.
+namespace packet_consumer {
+using Consume = bool (*)(std::uint64_t, std::span<const std::uint8_t, 80>);
+using Invalidate = void (*)();
+inline std::atomic<Consume> consume{nullptr};
+inline std::atomic<Invalidate> invalidate_claims{nullptr};
+inline void invalidate() {
+    if (const auto fn = invalidate_claims.load()) fn();
+}
+}
 struct Glyph {
     std::array<std::uint8_t, 24 * 12> alpha4{}; // low nibble = left pixel
     int advance = 0;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include "at1_native_packets.hpp"
 
 namespace ps2::state {
 class Stream;
@@ -17,6 +18,9 @@ void transfer(int path, const std::uint8_t *data, std::uint32_t qwc);
 void end_runaway_kick(std::uint32_t address);
 void render(int path, const std::uint8_t *data, std::uint32_t qwc);
 void render_reset();
+void transfer_native(const at1::native_packets::Message &message);
+void render_native(const at1::native_packets::Message &message);
+bool native_packet_render_ready();
 // EE-side scanner reset for GS CSR.RESET; does not touch GIF mask/FIFO or queue ordering.
 void reset_scan();
 void scan_signals(int path, const std::uint8_t *data, std::uint32_t qwc);

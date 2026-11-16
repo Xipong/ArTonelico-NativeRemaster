@@ -28,7 +28,7 @@ def test_native_caption_gs_state_retirement():
         'void retire_native_texture(const at1::native_ui::Canvas &canvas) {'))
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     (obj / 'native_caption_retire.inc').write_text(body)
-    (obj / 'native_caption_render.inc').write_text(scope(source, 'bool render_native_ui(const at1::native_ui::Canvas &canvas) {'))
+    (obj / 'native_caption_render.inc').write_text(scope(source, 'bool render_native_ui(const at1::native_ui::Canvas &canvas) {')+'\n'+scope(source, 'bool consume_native_packet(std::uint64_t token,'))
     gif = (RUNTIME / 'src/gs/gif.cpp').read_text()
     gif_body = scope(gif, 'struct Path {') + ';\n'
     gif_body += 'std::uint64_t g_tags[4][4]{},g_last_tag[4][2]{}; int g_missing[4]{};\n'
@@ -41,6 +41,7 @@ void packed_run(const std::uint8_t*,unsigned,std::uint64_t,unsigned,unsigned){th
 void image(const std::uint8_t*,unsigned){throw std::runtime_error("unexpected IMAGE");}
 };
 '''
+    gif_body += 'struct NativeSink:Sink { std::uint64_t native_token=0;\n'+scope(gif,'bool native_packet(const std::uint8_t *data,')+'\n};\n'
     gif_body += 'template<typename Sink>\n' + scope(gif, 'void walk(Path &p,') + '\n'
     (obj / 'native_caption_gif.inc').write_text(gif_body)
     binary = obj / 'native-caption-retire'

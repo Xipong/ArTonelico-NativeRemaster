@@ -1,0 +1,98 @@
+// Actual retail sprite/resource bodies; native sink is a controlled boundary.
+#include "caption_impl.inc"
+#include "ps2/mmi.hpp"
+#include <iostream>
+#include <cstring>
+#include <stdexcept>
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};bool g_watch_on=false;
+unsigned g_watch_base=0,g_watch_end=0,polls=0;
+bool preempt(Cpu&){++polls;return false;}
+void watch_hit(unsigned,unsigned,const char*){}
+std::uint8_t slow_ld8(unsigned){throw std::runtime_error("slow byte read");}
+std::uint16_t slow_ld16(unsigned){throw std::runtime_error("slow half read");}
+std::uint32_t slow_ld32(unsigned);
+std::uint64_t slow_ld64(unsigned){throw std::runtime_error("slow wide read");}
+void slow_st16(unsigned,std::uint16_t){throw std::runtime_error("slow half store");}
+void slow_st32(unsigned,std::uint32_t);
+void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("slow wide store");}
+inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
+}
+namespace ps2::at1_widescreen {
+// Projection is a controlled boundary; both AOT bodies call the same owner.
+unsigned shift=0;struct Session { std::uint64_t panel_xyz(unsigned,std::uint64_t v){return v+shift;} };
+Session &session(){static Session s;return s;}
+}
+namespace ps2::ee::live { bool enabled=false;bool has_loaded_libraries(){return enabled;} }
+namespace ps2::gif {
+std::vector<std::uint8_t> last_bytes;unsigned deliveries=0,native_deliveries=0;
+at1::native_packets::Message last_message;
+void transfer(int,const std::uint8_t*d,unsigned n){++deliveries;last_bytes.assign(d,d+n*16);}
+void transfer_native(const at1::native_packets::Message&m){++native_deliveries;last_message=m;transfer(3,m.packet.data(),5);}
+}
+namespace ps2::vif { void transfer(int,const std::uint8_t*,unsigned){throw std::runtime_error("unexpected VIF");} }
+namespace ps2::dma_test {
+struct Channel{unsigned sadr=0;};Channel g_ch[10];
+const std::uint8_t*source(unsigned a){return a&0x80000000u?g_spr+(a&16383):g_ram+(a&(kRamSize-16));}
+#include "actual_dma.inc"
+}
+namespace ps2 {
+std::array<unsigned,16> io{};
+std::uint32_t slow_ld32(unsigned a){if(a<0x1000a000||a>=0x1000a040)throw std::runtime_error("unexpected IO read");return io[(a-0x1000a000)/4];}
+void slow_st32(unsigned a,unsigned v){if(a<0x1000a000||a>=0x1000a040)throw std::runtime_error("unexpected IO");io[(a-0x1000a000)/4]=v;if(a==0x1000a000 && (v&256))dma_test::deliver(2,io[4],io[8]);}
+}
+#include "caption_packet_aot.inc"
+namespace {
+unsigned submits=0;bool reject=false;at1::native_ui::Canvas last;
+bool submit(const at1::native_ui::Canvas &c){if(!at1::native_ui::valid(c))throw std::runtime_error("invalid canvas");++submits;last=c;return !reject;}
+template<class T>void put(unsigned p,T v){ps2::store(ps2::g_ram+p,v);}
+}
+int main(int argc,char**argv){try{
+ using namespace ps2;using namespace at1_texture_labels;unsigned checks=0,cases=0,accepted=0;
+ auto check=[&](bool b){++checks;if(!b)throw std::runtime_error("scratch check "+std::to_string(checks)+" case "+std::to_string(cases));};
+ std::vector<at1::native_ui::Canvas> captures;
+ check(argc==3 || argc==4);std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(f)),{});
+ std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);std::string error;
+ check(load_catalog(argv[2],at1_texture_label_binding,error));at1::native_ui::install(submit,nullptr);
+ const unsigned outer=0x1800000,ctx=0x1700000;
+ put(0x56e288,0x3f800000u);put(0x56e28c,0x3f800000u);put(0xa7a778,0x3f80000080808080ull);put(0xa7a798,0x1234u);
+ put(outer+2216,std::uint64_t(0x1163f4));put(outer+2256,std::uint64_t(0x11907c));put(0xade9a0,0x1000a000u);
+ std::vector<std::uint8_t> before(kRamSize),expected(kRamSize);
+ std::array<std::uint8_t,kScratchpadSize> before_spr{},expected_spr{};
+ for(unsigned widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u}){
+  const bool command=widget==0x4a39a8;const unsigned count=command?10:8;
+  put(outer+2272,std::uint64_t(command?0x2ba510:0x2b8d70));put(outer+(command?2312:2296),std::uint64_t(command?0x1cf1d0:0x2b9264));
+  for(unsigned i=0;i<count;++i)for(unsigned bank=0;bank<2;++bank)for(unsigned mode=0;mode<8;++mode){
+   ++cases;at1::native_packets::reset();ee::live::enabled=mode==7;const unsigned base=kScratchpadBase+bank*8192;
+   put(widget+8,std::uint16_t(i));const unsigned sprite=ld32(widget)+20*i;const unsigned slot=0xadeae0+unsigned(ld16(sprite))*320;
+   put(slot,std::int32_t(64));put(slot+16,std::uint16_t(0));put(slot+26,std::uint16_t(64));put(slot+32,0x123400ull);
+   put(ctx,base);put(ctx+4,base);put(ctx+48,0u);put(ctx+64,bank);put(ctx+100,0);
+   put(outer-16,std::uint64_t(0x118b90));put(at1_texture_label_binding.global_pointer-17172,100u);
+   Cpu c{};c.budget=100000;c.r[28].d[0]=at1_texture_label_binding.global_pointer;
+   c.r[29].d[0]=outer-32;c.r[31].d[0]=0x114a70;c.r[21].d[0]=widget;c.r[23].d[0]=ctx;
+   c.r[22].d[0]=1828*16;c.r[30].d[0]=1924*16;c.r[4].d[0]=ctx;c.r[5].d[0]=sprite;
+   c.r[6].d[0]=c.r[22].d[0]+std::int16_t(ld16(widget+4))*16;c.r[7].d[0]=c.r[30].d[0]+std::int16_t(ld16(widget+6))*16;
+   std::memcpy(before.data(),g_ram,kRamSize);std::memcpy(before_spr.data(),g_spr,kScratchpadSize);
+   auto original=c;caption_aot::run_original(original);std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(expected_spr.data(),g_spr,kScratchpadSize);
+   std::memcpy(g_ram,before.data(),kRamSize);std::memcpy(g_spr,before_spr.data(),kScratchpadSize);scratch_revision::invalidate();
+   auto native=c;caption_aot::run_native(native);
+   check(!std::memcmp(&original,&native,sizeof c));check(!std::memcmp(expected.data(),g_ram,kRamSize));check(!std::memcmp(expected_spr.data(),g_spr,kScratchpadSize));check(submits==0);
+   if(mode==1)st8(base+33,ld8(base+33)); // identical-write ABA
+   if(mode==2)at1::native_packets::discard_pending(); // preempt boundary
+   if(mode==3)at1::native_packets::reset(); // save/load boundary
+   if(mode==4)put(ctx+100,-1); // real skipped-flush branch
+   if(mode==5)scratch_revision::invalidate(); // reset/reload
+   if(mode==6)st8(base+79,ld8(base+79)^1); // untouched NOP byte still invalidates
+   native.r[4].d[0]=ctx;native.r[31].d[0]=0x123456;const auto previous=gif::native_deliveries;
+   caption_aot::unit_0001(native,259,0);
+   check(ld32(ctx+64)==(bank^1));check(ld32(ctx)==kScratchpadBase+(bank^1)*8192);check(ld32(ctx+4)==ld32(ctx));check(ld32(ctx+48)==0);
+   check(gif::native_deliveries-previous==(mode==0?1u:0u));
+   if(mode==0){++accepted;check(gif::last_bytes.size()==80);check(!std::memcmp(gif::last_bytes.data(),expected_spr.data()+bank*8192,80));at1::native_ui::Canvas canvas;
+    st8(base+33,ld8(base+33)^1); // queued copy is independent of later guest reuse
+    check(at1::native_packets::take(gif::last_message.token,gif::last_message.packet,canvas));check(canvas.textured_state && at1::native_ui::valid(canvas));captures.push_back(canvas);check(!at1::native_packets::take(gif::last_message.token,gif::last_message.packet,canvas));}
+   check(!at1::native_packets::pending[0] && !at1::native_packets::pending[1]);
+  }
+ }
+ if(argc==4){std::ofstream out(argv[3],std::ios::binary);auto word=[&](unsigned v){out.write(reinterpret_cast<const char*>(&v),4);};word(unsigned(captures.size()));for(const auto&v:captures){word(v.x);word(v.y);word(v.width);word(v.height);word(v.raster_scale);for(auto p:v.rgba)word(p);}check(bool(out));}
+ std::cout<<"PASS "<<checks<<" checks "<<cases<<" cases "<<accepted<<" native DMA sidecars; actual retail producer/flush and actual deliver; guest bytes unchanged\n";
+}catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

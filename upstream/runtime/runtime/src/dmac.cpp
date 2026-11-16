@@ -8,6 +8,8 @@
 #include "hw.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
+#include "ps2/ee_live.hpp"
+#include "at1_native_packets.hpp"
 #include "vif.hpp"
 #include "vu_micro.hpp"
 
@@ -78,7 +80,10 @@ const std::uint8_t *source(std::uint32_t address) {
 }
 
 std::uint8_t *target(std::uint32_t address) {
-    if (address & 0x80000000u) return g_spr + (address & (kScratchpadSize - 1));
+    if (address & 0x80000000u) {
+        scratch_revision::written(address & (kScratchpadSize - 1),16);
+        return g_spr + (address & (kScratchpadSize - 1));
+    }
     if (std::uint8_t *vu = vu_window(address, true)) [[unlikely]] return vu;
     return g_ram + (address & (kRamSize - 16));
 }
@@ -97,10 +102,20 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     switch (ch) {
     case 0: vif::transfer(0, data, qwc); break;
     case 1: vif::transfer(1, data, qwc); break;
-    case 2: gif::transfer(3, data, qwc); break;
+    case 2: {
+        at1::native_packets::Message message;
+        if (!ee::live::has_loaded_libraries() && qwc==5 && (address==0x80000000u || address==0x80002000u) &&
+            at1::native_packets::seal(address & 0x3fffu, std::span<const std::uint8_t,80>(data,80),message))
+            gif::transfer_native(message);
+        else { at1::native_packets::discard_pending(); gif::transfer(3, data, qwc); }
+        break;
+    }
     case 9:
-        for (std::uint32_t i = 0; i < qwc; ++i)
-            std::memcpy(g_spr + ((g_ch[9].sadr + i * 16) & (kScratchpadSize - 1)), data + i * 16, 16);
+        for (std::uint32_t i = 0; i < qwc; ++i) {
+            const auto offset=(g_ch[9].sadr+i*16)&(kScratchpadSize-1);
+            scratch_revision::written(offset,16);
+            std::memcpy(g_spr+offset,data+i*16,16);
+        }
         g_ch[9].sadr = (g_ch[9].sadr + qwc * 16) & (kScratchpadSize - 1);
         break;
     default:
@@ -286,6 +301,7 @@ void run_chain(int ch) {
         } else if (tte && ch == 9) {
             // toSPR with the tag transfer enabled copies the whole 16-byte tag into the scratchpad ahead of its data (the game
             // reads its list at SADR+16). The tag goes to the SPR address the transfer is at, which then moves on by one quadword.
+            scratch_revision::written(c.sadr & (kScratchpadSize - 1),16);
             std::memcpy(g_spr + (c.sadr & (kScratchpadSize - 1)), tagp, 16);
             c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
         }
@@ -463,6 +479,8 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 }
 
 void reset() {
+    scratch_revision::invalidate();
+    at1::native_packets::discard_pending();
     for (Channel &c : g_ch) c = Channel{};
     g_ctrl = g_pcr = g_sqwc = g_rbsr = g_rbor = g_stadr = g_enable = 0;
     g_start_pending = 0;

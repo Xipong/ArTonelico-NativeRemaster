@@ -23,6 +23,8 @@ void start(const std::string &program, const std::string &cache, const std::stri
 void start(std::span<const std::uint8_t> program, const std::string &cache, const std::string &game_dir);
 
 bool active();
+// Monotonic residency latch, independent of compiler readiness/failure.
+bool has_loaded_libraries();
 
 // The main processor reached pc where nothing is translated. True when code for pc was translated, compiled and loaded (the caller
 // looks again); false when that is not possible (nothing is changed; the reason is in the log).

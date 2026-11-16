@@ -1,0 +1,40 @@
+"""Actual DMA/GIF lifecycle bodies with owned-byte-copy queue and GPU boundary."""
+from pathlib import Path
+import os
+import subprocess
+import tempfile
+ROOT=Path(__file__).resolve().parents[1]
+RT=ROOT/'upstream/runtime/runtime'
+
+def test_native_packet_transport():
+    from test_gpu_present_ack import scope
+    gif=(RT/'src/gs/gif.cpp').read_text()
+    pieces=[scope(gif,'struct Path {')+';',
+        'Path g_paths[4],g_scan[4]; std::uint64_t g_tags[4][4]{},g_last_tag[4][2]{}; int g_missing[4]{},g_runaway[4]{};',
+        'constexpr int kEndPacket=0x100; unsigned g_stat=0; void note(int&,int,unsigned,char,unsigned){} bool exists(unsigned){return true;}',
+        'template<typename Sink>\n'+scope(gif,'void walk(Path &p,'),
+        scope(gif,'struct GsSink {')+';',scope(gif,'struct ExternalSink {')+';',
+        scope(gif,'void scan(Path &p,'),scope(gif,'struct Held {')+' g_held;',
+        scope(gif,'bool hold_here() {'),scope(gif,'void out(int path,'),
+        scope(gif,'std::uint32_t packet_length('),scope(gif,'void release(bool only_one)'),
+        scope(gif,'bool native_ui_transfer_ready() {'),scope(gif,'void drop_held() {'),scope(gif,'void reset_scan() {'),
+        scope(gif,'void reset() {'),scope(gif,'void render_reset() {'),scope(gif,'void render(int path,'),
+        scope(gif,'void transfer_native('),scope(gif,'bool native_packet_render_ready() {'),
+        scope(gif,'void render_native('),scope(gif,'void transfer(int path,')]
+    gs=(RT/'src/gs/gs.cpp').read_text()
+    source=(ROOT/'tests/native_packet_transport_cpu.cpp').read_text()
+    source=source.replace('/* ACTUAL_GIF */','\n'.join(pieces))
+    source=source.replace('/* ACTUAL_CONSUME */',scope(gs,'bool consume_native_packet('))
+    source=source.replace('/* ACTUAL_DMA */',scope((RT/'src/dmac.cpp').read_text(),'void deliver(int ch,'))
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp=Path(tmp);(tmp/'test.cpp').write_text(source)
+        p=subprocess.run(['g++','-std=c++20','-DPS2_GPU','-O1','-g','-Wall','-Wextra','-Werror',
+            '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',
+            '-I'+str(ROOT/'native'),'-I'+str(RT/'include'),str(tmp/'test.cpp'),'-o',str(tmp/'test')],
+            capture_output=True,text=True,timeout=90)
+        assert p.returncode==0,p.stdout+p.stderr
+        p=subprocess.run([str(tmp/'test')],capture_output=True,text=True,timeout=60,
+                         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
+        assert p.returncode==0,p.stdout+p.stderr
+        print(p.stdout)
+if __name__=='__main__':test_native_packet_transport()

@@ -86,7 +86,7 @@ NAME_NATIVE_SOURCES = {
 TEXTURE_LABEL_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
     for name in ('at1_texture_labels.hpp', 'at1_texture_labels.cpp',
-                 'at1_battle_names.hpp', 'at1_battle_commands.hpp')}
+                 'at1_battle_names.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp')}
 TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
@@ -414,7 +414,7 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
             or record.get('input', {}).get('profile_sha256') != sources[TEXTURE_LABEL_PROFILE]['sha256']
             or record.get('input', {}).get('elf_sha256') != native.get('elf_sha256')
             or native.get('elf_sha256') != profile.get('elf_sha256')
-            or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp'}):
+            or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A0C': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}):
         raise ValueError('texture-label producer format/profile/ELF/hooks drift')
     mappings = {**TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
     canonical = native.get('canonical_native_sources', {})
@@ -1159,6 +1159,8 @@ def main() -> int:
                                 for owner in owners for ext in ('.hpp', '.cpp')}
                     if mode in ('ui_text', 'texture_label'):
                         expected['native/at1_native_ui.hpp'] = canonical_sources['native/at1_native_ui.hpp']
+                    if mode == 'texture_label':
+                        expected.update({name: canonical_sources[name] for name in TEXTURE_LABEL_NATIVE_SOURCES})
                     if mode == 'ui_text':
                         expected['native/at1_text_layout.hpp'] = canonical_sources['native/at1_text_layout.hpp']
                     same_binding(transformed.get('module_sources', {}), expected,
@@ -1343,5 +1345,4 @@ def main() -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
-
 

@@ -145,6 +145,25 @@ def instrument_packet(source):
         raise ValueError('caption original packet body drift')
     return source.replace('L_00114A04:\n','L_00114A04:\n'+PACKET_INSERTION,1)
 
+LIFETIME_HASHES = {1075392: '6c7448e7e5a6727f009d2df2b70a54d28125825fe27cb7ea3bad0e64f0e1838f', 1075724: '0e570172c8f8db47394c32bf9d88f8fca2e16eaeb04285d2bc6c56fa38f1f2ed'}
+LIFETIME_HASHES[0x106b6c] = 'e35630aa404768c4971702582e706d3f874a589986bc98e0040e43dc7276f391'
+LIFETIME_HASHES[0x106320] = '7923e8d68db8698b49898f395863ef76f7d767c145f174f94911c131db510d0a'
+FLUSH_INSERTION = '    at1::native_packets::discard_pending();\n'
+def instrument_flush(source):
+    begin,end='L_0010694C:\n','L_00106A0C:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or FLUSH_INSERTION in source:
+        raise ValueError('caption flush owner missing/already instrumented')
+    body=source[source.index(begin):source.index(end)]
+    if sha(body.encode())!='05ed51bdc2c573ae2f01b4d99d0262984b61fde7269e15463cc82df4512761be':
+        raise ValueError('caption original flush owner drift')
+    for first,last in ((0x1068c0,0x10694c),(0x106a0c,0x106ac8),(0x106b6c,0x106bf4),(0x106320,0x106348)):
+        a,b=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
+        if source.count(a)!=1 or source.count(b)!=1 or sha(source[source.index(a):source.index(b)].encode())!=LIFETIME_HASHES[first]:
+            raise ValueError('caption reset/alternate flush owner drift')
+    for pc in (0x106320,0x1068c0,0x1069d0,0x106a0c,0x106b6c):
+        label=f'L_{pc:08X}:\n';source=source.replace(label,label+FLUSH_INSERTION,1)
+    return '#include "at1_native_packets.hpp"\n'+source
+
 def instrument(folder, output, elf, binding, binding_path=PROFILE):
     folder, output = Path(folder), Path(output)
     if output.exists() or output.is_symlink(): raise ValueError('refusing existing native label output')
@@ -163,11 +182,12 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     label = 'L_00116690:\n'
     if centered.count(label) != 1: raise ValueError('native centered label seam drift')
     files['unit_0005.cpp'] = (prefix(Path(elf).read_bytes(), p, digest) + instrument_packet(centered.replace(label, label + CENTER_INSERTION, 1))).encode()
+    files['unit_0001.cpp'] = instrument_flush(files['unit_0001.cpp'].decode()).encode()
     root = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-texture-label-unit-output-v1', 'input': current,
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
-        'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp')},
-        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
+        'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp','native/at1_native_packets.hpp','native/at1_battle_names.hpp','native/at1_battle_commands.hpp')},
+        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A0C': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': {n: sha(b) for n,b in files.items()}}
     output.parent.mkdir(parents=True, exist_ok=True); output.mkdir()
     try:

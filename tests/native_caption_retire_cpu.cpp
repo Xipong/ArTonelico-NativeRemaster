@@ -2,6 +2,7 @@
 // Raster callback records legacy draws; no actual framebuffer/GPU in this gate.
 #include "gs/gs.hpp"
 #include "at1_native_ui.hpp"
+#include "at1_native_packets.hpp"
 #include "gs/gpu/at1_native_ui_bridge.hpp"
 #include <array>
 #include <cstring>
@@ -23,7 +24,7 @@ namespace raster { void draw(const State &,const Vertex*,int){++legacy_draws;} }
 #include "native_caption_retire.inc"
 std::uint64_t g_native_ui_accepted=0,g_native_ui_refused=0;
 namespace external { bool selected(){return false;} }
-namespace gif { bool native_ui_render_ready(){return true;} }
+namespace gif { bool native_ui_render_ready(){return true;} bool native_packet_render_ready(){return true;} }
 namespace gpu {
 bool accepted=true;unsigned calls=0;State before{};
 bool draw_native_ui(const State &s,const at1::native_ui::Canvas&){
@@ -64,6 +65,20 @@ int main(){try{
         check(!std::memcmp(&g_state,&expected,sizeof(State)));
         check(std::equal(writes.begin(),writes.end(),g_writes));check(g_primitives==primitives&&g_setup_generation==gen);
         check(legacy_draws==0&&palette_reads==0);
+        // Actual DMA-side registry + actual GIF walker + actual GPU consumer
+        // and GS retirement, with controlled raster acceptance only.
+        at1::native_packets::reset();at1::native_packets::Message message;
+        auto bytes80=std::span<const std::uint8_t,80>(reinterpret_cast<const std::uint8_t*>(packet),80);
+        check(at1::native_packets::stage(0,bytes80,c));check(at1::native_packets::seal(0,bytes80,message));
+        reset();gpu::before=initial;gpu::before.q=1.0f;gpu::accepted=true;
+        at1::native_ui::packet_consumer::consume.store(consume_native_packet);
+        ps2::gif::Path native_path;ps2::gif::NativeSink native_sink;native_sink.path=3;native_sink.native_token=message.token;
+        ps2::gif::walk(native_path,message.packet.data(),5,native_sink);
+        check(!native_path.active && native_path.loop==1 && native_path.reg==0);
+        check(!std::memcmp(&g_state,&expected,sizeof(State)));
+        check(std::equal(writes.begin(),writes.end(),g_writes));check(g_primitives==primitives&&g_setup_generation==gen);
+        check(legacy_draws==0&&palette_reads==0);
+        at1::native_ui::Canvas stale;check(!at1::native_packets::take(message.token,message.packet,stale));
     }
     auto good=c;
     auto reject=[&](auto mutate){auto bad=good;mutate(bad);check(!at1::native_ui::valid(bad));};

@@ -7,6 +7,7 @@
 #include "../vu_micro.hpp"
 
 #include "ps2/state.hpp"
+#include "at1_native_ui.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -46,6 +47,21 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
             p.reg = 0;
             sink.tag(p, q);
             p.active = p.nloop != 0;
+            // Replacement belongs at the real GIF consumer, AFTER the game has
+            // performed packet accounting, DMA and packet-bank rotation. Never
+            // reconstruct or retain fragmented packets on the native side.
+            if constexpr (requires { sink.native_packet(data, qwc); }) {
+                if (q.d[0] == 0x8400000000008001ull && q.d[1] == 0xf5353160ull) {
+                    if (qwc - i < 5) {
+                        at1::native_ui::packet_consumer::invalidate();
+                    } else if (sink.native_packet(data + static_cast<std::size_t>(i) * 16, 5)) {
+                        p.active = false;
+                        p.loop = 1;
+                        p.reg = 0;
+                        i += 4;
+                    }
+                }
+            }
             continue;
         }
         switch (p.flg) {
@@ -145,6 +161,13 @@ void note(Odd &o, int path, std::uint32_t reg, char how, std::uint32_t address) 
 
 struct GsSink {
     int path;
+    std::uint64_t native_token = 0;
+    bool native_packet(const std::uint8_t *data, std::uint32_t qwc) {
+        // PATH1/2 and external renderers never consume native caption commands.
+        if (path != 3 || qwc != 5 || !native_token) return false;
+        const auto consume = at1::native_ui::packet_consumer::consume.load();
+        return consume && consume(native_token, std::span<const std::uint8_t, 80>(data, 80));
+    }
     void tag(const Path &p, const Reg128 &q) {
         ++g_tags[path][p.flg];
         g_last_tag[path][0] = q.d[0];
@@ -347,6 +370,7 @@ void drop_held() {
 void reset_scan() { for (Path &p : g_scan) p = Path{}; }
 
 void reset() {
+    at1::native_ui::packet_consumer::invalidate();
     g_stat = 0;
     if (gs::external::selected()) reset_scan();
     if (hold_here()) drop_held();
@@ -359,6 +383,7 @@ void reset() {
 }
 
 void render_reset() {
+    at1::native_ui::packet_consumer::invalidate();
     for (Path &p : g_paths) p = Path{};
     if (gs::external::selected()) gs::external::gif_soft_reset(7u);
 }
@@ -379,6 +404,41 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
     }
     GsSink sink{path};
     walk(g_paths[path], data, qwc, sink);
+}
+
+// The metadata message never enters Held: a masked/incomplete stream downgrades
+// to the exact original bytes through the original transfer owner.
+void transfer_native(const at1::native_packets::Message &message) {
+    if (!hold_here()) {
+        // Match out(): the EE owns signal/path scanning before the VU queue.
+        scan(g_scan[3], message.packet.data(), 5);
+        gs::queue::post(gs::queue::kGifNative, 3, 5, &message, sizeof message);
+        return;
+    }
+    if (!native_ui_transfer_ready() || gs::external::selected()) {
+        at1::native_packets::drop(message.token);
+        transfer(3, message.packet.data(), 5);
+        return;
+    }
+    if (!gs::queue::active()) { render_native(message); return; }
+    if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[3], message.packet.data(), 5);
+    gs::queue::post(gs::queue::kGifNative, 3, 5, &message, sizeof message);
+}
+bool native_packet_render_ready() {
+    const auto &p=g_paths[3];
+    return !g_paths[1].active && !g_paths[2].active && p.active &&
+        p.flg==1 && p.nloop==1 && p.nreg==8 && p.loop==0 && p.reg==0 && p.regs==0xf5353160ull;
+}
+void render_native(const at1::native_packets::Message &message) {
+    if (gs::external::selected()) {
+        at1::native_packets::drop(message.token);
+        render(3,message.packet.data(),5);
+        return;
+    }
+    GsSink sink{3,message.token};
+    walk(g_paths[3],message.packet.data(),5,sink);
+    // Refusal, incomplete predecessor or malformed identity is also terminal.
+    at1::native_packets::drop(message.token);
 }
 
 // VU1's GIF reads a kicked packet round the data memory until a tag with EOP has had all its data, and the next XGKICK waits for
@@ -490,6 +550,9 @@ void set_path3_masked(bool masked) {
 namespace ps2::gif {
 
 void state(ps2::state::Stream &s) {
+    // Host-side claims must never survive either side of a save/load boundary.
+    // This does not change the existing serialized state format.
+    at1::native_ui::packet_consumer::invalidate();
     s.tag("gif");
     s.pod(g_paths);
     s.pod(g_stat);

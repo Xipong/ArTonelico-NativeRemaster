@@ -49,7 +49,7 @@ SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.
 SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
 NAME_NATIVE_FILES = ('at1_name_text.hpp', 'at1_name_text.cpp')
 TEXTURE_LABEL_NATIVE_FILES = ('at1_texture_labels.hpp', 'at1_texture_labels.cpp',
-                 'at1_battle_names.hpp', 'at1_battle_commands.hpp')
+                 'at1_battle_names.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp')
 TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
 # Match the compiler/runtime: v2 adds a dense glyph atlas and trailing CRC.
 NATIVE_LABEL_BOUNDS = {b'AT1LBL1\0': (76, 64 << 10), b'AT1LBL2\0': (80, 16 << 20)}
@@ -1230,7 +1230,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
                     or record.get('module_sources') != expected or record.get('profile_sha256') != profile_sha
                     or record.get('input', {}).get('profile_sha256') != profile_sha
                     or record.get('input', {}).get('elf_sha256') != provenance.get('accepted_elf_sha256')
-                    or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp'}
+                    or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A0C': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}
                     or not isinstance(inputs, dict) or not inputs or not isinstance(outputs, dict)
                     or set(inputs) != set(outputs) or (previous is not None and inputs != previous)):
                 fail('texture-label archive transform/profile/chain mismatch')
@@ -1852,5 +1852,4 @@ def main(argv=None) -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
-
 

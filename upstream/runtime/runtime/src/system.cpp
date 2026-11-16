@@ -511,6 +511,7 @@ std::uint64_t scheduled_at(int event) {
 }
 
 bool preempt(Cpu &c) {
+    at1::native_packets::discard_pending();
     run_due_events();
     refill(c);
     return g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
@@ -559,6 +560,8 @@ void sync_vu_thread() {
 }
 
 void machine_state(state::Stream &s) {
+    scratch_revision::invalidate();
+    at1::native_packets::reset();
     if (native_labels_cold_boot())
         throw std::runtime_error("native labels require process cold boot; memory cards unchanged");
     if (s.loading()) {
@@ -700,6 +703,8 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
         std::fprintf(stderr, "[at1-labels] warm ELF reload refused before RAM mutation; start a new process\n");
         return false;
     }
+    scratch_revision::invalidate();
+    at1::native_packets::reset();
     at1_desktop_pointer::session().cancel(); // invalidate old native UI before any RAM replacement
     if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
         at1_fastboot::session().cancel();
@@ -1076,6 +1081,10 @@ void run_vu_thread() {
             case gs::queue::kVif1: vif::transfer_words(1, reinterpret_cast<const std::uint32_t *>(payload), h.arg0); break;
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
             case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
+            case gs::queue::kGifNative: {
+                at1::native_packets::Message message; std::memcpy(&message,payload,sizeof message);
+                gif::transfer_native(message); break;
+            }
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
             case gs::queue::kNativeUi:
                 // PATH3 can still be held behind VIF's mask although its EE
