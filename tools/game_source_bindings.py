@@ -193,6 +193,106 @@ def parse_profile(raw: bytes):
                          tuple(hooks), menu, hashlib.sha256(raw).hexdigest())
 
 
+def inspect_system_menu(image, evidence):
+    """Decode only the bound R5900 instruction forms, not an inferred menu API."""
+    system = evidence['system_menu']
+    sites = {site['name']: site for site in system['instruction_sites']}
+
+    def site(name):
+        if name not in sites:
+            raise ValueError('missing System instruction binding: ' + name)
+        return int(sites[name]['address'], 16), int(sites[name]['word'], 16)
+
+    def immediate(name, opcode, rs, rt, signed=False):
+        _, word = site(name)
+        if (word >> 26, word >> 21 & 31, word >> 16 & 31) != (opcode, rs, rt):
+            raise ValueError('unsupported System instruction form: ' + name)
+        value = word & 0xffff
+        return value - 0x10000 if signed and value & 0x8000 else value
+
+    def call(name):
+        pc, word = site(name)
+        if word >> 26 != 3:
+            raise ValueError('System call is not JAL: ' + name)
+        return ((pc + 4) & 0xf0000000) | ((word & 0x03ffffff) << 2)
+
+    table = evidence['label_table']
+    dispatch = image.u32(int(system['dispatch_table'], 16)
+                         + (system['action_id'] - table['first_id']) * 4)
+    if dispatch != site('dispatch_call')[0] or call('dispatch_call') != site('wrapper_frame')[0]:
+        raise ValueError('System action dispatch binding drift')
+    spans = {span['name']: span for span in evidence['source_spans']}
+    functions = {}
+    for name, span_name in (('init_call', 'system_initializer'), ('enter_call', 'system_enter'),
+                           ('update_call', 'system_update'), ('draw_call', 'system_draw'),
+                           ('leave_call', 'system_leave')):
+        target = call(name)
+        if span_name not in spans or target != int(spans[span_name]['begin'], 16):
+            raise ValueError('System function source span drift: ' + name)
+        functions[name.removesuffix('_call')] = f'0x{target:08x}'
+
+    row_count = immediate('selector_rows', 9, 0, 6)
+    if not 0 < row_count <= 256 or row_count != immediate('update_bounds', 11, 14, 15) \
+            or row_count != immediate('highlight_bounds', 10, 13, 15):
+        raise ValueError('System selector/update/highlight row bounds disagree')
+    stride = immediate('widget_draw_stride', 9, 16, 16)
+    if stride != 48 or stride != immediate('highlight_stride', 9, 0, 9):
+        raise ValueError('System widget strides disagree')
+    if site('widget_draw_terminator')[1] >> 16 != 0x11e0:
+        raise ValueError('System widget traversal lacks the bound null-descriptor exit')
+    template = (immediate('template_high', 15, 0, 5) << 16) \
+        + immediate('template_low', 9, 5, 5, signed=True)
+    widget_count = 0
+    for widget_count in range(257):
+        if image.u32(template + widget_count * stride) == 0:
+            break
+        if widget_count == 256:
+            raise ValueError('System widget template has no bounded terminator')
+        image.read(template + widget_count * stride, stride)
+    widget_bytes = image.read(template, (widget_count + 1) * stride)
+    update_begin = int(spans['system_update']['begin'], 16)
+    update_end = int(spans['system_update']['end'], 16)
+    cases = []
+    for i in range(row_count):
+        target = image.u32(int(system['row_dispatch_table'], 16) + i * 4)
+        selection = image.u32(int(system['highlight_widgets']['selection'], 16) + i * 4)
+        arrows = image.u32(int(system['highlight_widgets']['arrows'], 16) + i * 4)
+        if target % 4 or not update_begin <= target < update_end:
+            raise ValueError('System row dispatch leaves the bound update function')
+        if not 0 <= selection < widget_count or not 0 <= arrows < widget_count - 1:
+            raise ValueError('System highlight index exceeds the widget template')
+        cases.append({'row': i, 'update_case': f'0x{target:08x}',
+                      'selection_widget': selection, 'arrow_widgets': [arrows, arrows + 1]})
+    owner_frame = -immediate('wrapper_frame', 9, 29, 29, signed=True)
+    selector_offset = immediate('selector_base', 9, 16, 4)
+    index_offset = immediate('selected_index', 33, 16, 14)
+    if not 0 < selector_offset < index_offset < owner_frame:
+        raise ValueError('System selector does not fit its stack owner')
+    cancel_result = immediate('cancel_result', 9, 0, 18)
+    pc, branch = site('cancel_branch')
+    if branch >> 16 != 0x1052:
+        raise ValueError('System cancel branch no longer compares selector result')
+    displacement = branch & 0xffff
+    if displacement & 0x8000:
+        displacement -= 0x10000
+    if pc + 4 + displacement * 4 != site('leave_call')[0]:
+        raise ValueError('System cancel branch no longer reaches cleanup')
+    settings_base = (immediate('settings_base_high', 15, 0, 15) << 16) \
+        + immediate('settings_base_low', 9, 15, 13, signed=True)
+    return {'action_id': system['action_id'], 'dispatch': f'0x{dispatch:08x}',
+            'wrapper': f"0x{site('wrapper_frame')[0]:08x}", 'functions': functions,
+            'owner_stack_bytes': owner_frame, 'selector_offset': selector_offset,
+            'selected_index_offset': index_offset, 'columns': immediate('selector_columns', 9, 0, 5),
+            'rows': row_count, 'selector_initializer': f"0x{call('selector_init'):08x}",
+            'selector_update': f"0x{call('selector_update'):08x}",
+            'cancel_result': cancel_result, 'settings_base': f'0x{settings_base:08x}',
+            'widget_template': {'address': f'0x{template:08x}', 'stride': stride,
+                                'records_before_terminator': widget_count,
+                                'sha256_including_terminator': hashlib.sha256(widget_bytes).hexdigest(),
+                                'origin': [immediate('template_x', 9, 0, 6, signed=True),
+                                           immediate('template_y', 9, 0, 7, signed=True)]},
+            'row_bindings': cases}
+
 class ElfImage:
     """Read-only bounded ELF32/MIPS mapping. Never infer a file offset from a VA."""
 
