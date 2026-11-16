@@ -26,7 +26,8 @@ def test_native_adx_stereo_production_binding_and_cpu(tmp_path):
     native = (output / 'unit_00B0.cpp').read_text()
     line = '    if (ps2::at1_native_music::decode_adx_stereo_pair(c)) goto L_003C0658;\n'
     assert native.count(line) == 1
-    assert native.removeprefix('#include "at1_native_music.hpp"\n').replace(line, '') == original
+    restored=native.replace('    if (ps2::at1_native_music::decode_adx_stereo_block(c)) goto AT1_ADX_STEREO_BLOCK_DONE;\n','').replace('AT1_ADX_STEREO_BLOCK_DONE:\n','')
+    assert restored.removeprefix('#include "at1_native_music.hpp"\n').replace(line, '') == original
     for ext,folder in [('cpp','src'),('hpp','include')]:
         assert (ROOT/f'native/at1_native_music.{ext}').read_bytes() == (ROOT/f'upstream/runtime/runtime/{folder}/at1_native_music.{ext}').read_bytes()
     a, b = original.index('L_003C04E8:\n'), original.index('L_003C0658:\n')
@@ -36,7 +37,7 @@ def test_native_adx_stereo_production_binding_and_cpu(tmp_path):
     for name,body in [('original_pair',original[a:b]+'L_003C0658: return;\n'),
                       ('original_loop',original[a:end]),
                       ('native_loop',native[native.index('L_003C04E8:\n'):native.index('    set32(c.r[6], ld32((c.r[29].w[0] + 20u)));',native.index('L_003C0658:\n'))])]:
-        inc += 'namespace '+name+' {using namespace ps2;void run(Cpu &c){'+body.replace('ps2::at1_native_music::decode_adx_stereo_pair(c)','ps2::pair(c)')+'}}\n'
+        inc += 'namespace '+name+' {using namespace ps2;void run(Cpu &c){'+body.replace('ps2::at1_native_music::decode_adx_stereo_pair(c)','ps2::pair(c)').replace('AT1_ADX_STEREO_BLOCK_DONE:\n','')+'}}\n'
     (tmp_path/'native_adx_stereo_aot.inc').write_text(inc)
     binary = tmp_path/'pair'
     cmd = [*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label',

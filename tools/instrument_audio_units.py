@@ -24,6 +24,9 @@ STEREO_PAIR_ELF_SHA256 = '493dcbc8bf4c3ec8d17126edaa803594e244778943c0e4c15e14a8
 MONO_BLOCK_AOT_SHA256 = 'c0a528b43fc19df87bf50ca2c8bea10eb9809f1438cfbae74523f62ef2d49ce6'
 MONO_BLOCK_ELF_SHA256 = 'f6660438e26bb456f89d34c45679e5ff4ca0e0db7146b5cc60d69adae5c4b547'
 
+STEREO_BLOCK_AOT_SHA256 = '550ed47893fc51e1299f182a7e1ecbdd6eee7fe6272e96d64d61236aab25a673'
+STEREO_BLOCK_ELF_SHA256 = 'eae380a0a21f55f5e3e6269566d7ea928d612cc6e1dd31355ae60f7c5069c947'
+
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 HOOKS = {
     0x1482D0: (0x27BDFFE0, 'game_play'),
@@ -78,6 +81,8 @@ def snapshot(folder, elf):
         raise ValueError('stereo ADX pair instruction drift')
     if sha(data[0x3bfe58-0xff000:0x3bff7c-0xff000]) != MONO_BLOCK_ELF_SHA256:
         raise ValueError('mono ADX block instruction drift')
+    if sha(data[0x3c0418-0xff000:0x3c0674-0xff000]) != STEREO_BLOCK_ELF_SHA256:
+        raise ValueError('stereo ADX block instruction drift')
     # Source .data table: ordinal 0 really is STREAM, 1 is SSE; not display titles.
     if struct.unpack_from('<I', data, 0x591070-0xFF000)[0] != 0x98DD58:
         raise ValueError('source AFS table drift')
@@ -106,6 +111,14 @@ def instrument(folder, output, elf, binding):
     block_body = original.split(block_start,1)[1].split(block_end,1)[0]
     if sha(block_body.encode()) != MONO_BLOCK_AOT_SHA256:
         raise ValueError('mono ADX block generated source drift')
+    stereo_original = files['unit_00B0.cpp'].decode('utf-8')
+    stereo_start = 'L_003C0418:\n'
+    stereo_end = '    set32(c.r[6], ld32((c.r[29].w[0] + 20u)));\n'
+    if stereo_original.count(stereo_start) != 1:
+        raise ValueError('stereo ADX block label missing/duplicated')
+    stereo_body = stereo_original.split(stereo_start,1)[1].split(stereo_end,1)[0]
+    if sha(stereo_body.encode()) != STEREO_BLOCK_AOT_SHA256:
+        raise ValueError('stereo ADX block generated source drift')
     hooks = {}
     for pc, (word, name) in HOOKS.items():
         label = f'L_{pc:08X}:\n'
@@ -172,8 +185,22 @@ def instrument(folder, output, elf, binding):
     hooks['003C04E8'] = {'file': name, 'name': 'native_adx_stereo_pair',
                         'source_sha256': STEREO_PAIR_ELF_SHA256,
                         'generated_sha256': STEREO_PAIR_AOT_SHA256}
+    text = files['unit_00B0.cpp'].decode('utf-8')
+    tail = 'L_003C0658:\n'
+    if text.count(tail) != 1:
+        raise ValueError('stereo ADX tail missing/duplicated')
+    before, after = text.split(tail,1)
+    if stereo_end not in after:
+        raise ValueError('stereo ADX block continuation missing')
+    after = after.replace(stereo_end,'AT1_ADX_STEREO_BLOCK_DONE:\n'+stereo_end,1)
+    text = (before+tail+after).replace(stereo_start,stereo_start+
+        '    if (ps2::at1_native_music::decode_adx_stereo_block(c)) goto AT1_ADX_STEREO_BLOCK_DONE;\n',1)
+    files['unit_00B0.cpp'] = text.encode()
+    hooks['003C0418'] = {'file':'unit_00B0.cpp','name':'native_adx_stereo_block',
+                        'source_sha256':STEREO_BLOCK_ELF_SHA256,
+                        'generated_sha256':STEREO_BLOCK_AOT_SHA256}
     project = Path(__file__).resolve().parents[1]
-    result = {'format': 'at1-audio-native-block-v4', 'input': binding, 'hooks': hooks,
+    result = {'format': 'at1-audio-native-block-v5', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_native_music.hpp', 'native/at1_native_music.cpp')},

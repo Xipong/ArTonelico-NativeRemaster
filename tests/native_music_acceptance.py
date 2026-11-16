@@ -95,7 +95,7 @@ def instrumentation(out, evidence):
     binding=hooks.snapshot(G, ROOT/'SLPS_256.04')
     dest=out/'generated'
     receipt=hooks.instrument(G,dest,ROOT/'SLPS_256.04',binding)
-    assert len(receipt['hooks'])==27
+    assert len(receipt['hooks'])==28
     assert hooks.inventory(G)==binding['files']
     changed={n for n in binding['files'] if receipt['files'][n]!=binding['files'][n]}
     assert changed=={'unit_0012.cpp','unit_00A9.cpp','unit_00AA.cpp','unit_00AF.cpp','unit_00B0.cpp'}
@@ -105,6 +105,7 @@ def instrumentation(out, evidence):
         restored=restored.replace('    if (ps2::at1_native_music::decode_adx_pair(c)) goto L_003BFF68;\n','')
         restored=restored.replace('    if (ps2::at1_native_music::decode_adx_stereo_pair(c)) goto L_003C0658;\n','')
         restored=restored.replace('    if (ps2::at1_native_music::decode_adx_mono_block(c)) goto AT1_ADX_MONO_BLOCK_DONE;\n','').replace('AT1_ADX_MONO_BLOCK_DONE:\n','')
+        restored=restored.replace('    if (ps2::at1_native_music::decode_adx_stereo_block(c)) goto AT1_ADX_STEREO_BLOCK_DONE;\n','').replace('AT1_ADX_STEREO_BLOCK_DONE:\n','')
         restored=restored.replace('#include "at1_native_music.hpp"\n','',1)
         assert restored==before
     try:

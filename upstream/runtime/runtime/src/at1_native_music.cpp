@@ -479,4 +479,87 @@ bool decode_adx_mono_block(Cpu &c) {
     c.budget-=block.cycles;
     return true;
 }
+
+// One two-channel block, admitted only when all original inner backedges have
+// nonnegative budget. The original outer loop still owns the next block.
+bool decode_adx_stereo_block(Cpu &c) {
+    constexpr std::uint32_t code[]{0x95e30000u,0x2406ff00u,0x91e40001u,0x31a00u,0x8fa50014u,0x661824u,0x832025u,0x51040u,0x42400u,0x42c03u,0x30a38000u,0x14600099u,0x8fa40014u,0x8fa20070u,0x8fa60010u,0x94430000u,0xc00013u,0x8fa6000cu,0x41040u,0x70662000u,0xa31826u,0x30631fffu,0x2405ff00u,0x24770001u,0x8fa30070u,0x30867fffu,0xa4660000u,0x95e30012u,0x91e40013u,0x31a00u,0x651824u,0x832025u,0x42400u,0x42c03u,0x30a38000u,0x14600081u,0x8fa30010u,0x25ef0002u,0x8fa40070u,0x34168000u,0x600013u,0x8fa3000cu,0x3415ffffu,0x24187fffu,0x70661000u,0xa61826u,0x30631fffu,0x241e001eu,0x24740001u,0x30427fffu,0xa4820000u,0x0u,0x91e30000u,0x24a1018u,0x726d2018u,0x91e60012u,0x31e00u,0x1a0502du,0x32f03u,0x63600u,0xb72818u,0x36603u,0x822021u,0x3182000fu,0x61f03u,0x63603u,0x42303u,0x746018u,0x3c0300a7u,0x852821u,0x21080u,0x246336c8u,0x435821u,0xb61021u,0x28a38000u,0x2a2102bu,0x24a8818u,0x25ef0001u,0x305202au,0x38630000u,0x10400004u,0x30c9000fu,0x304280bu,0x24028000u,0x43280bu,0x2502018u,0x1c0802du,0x726e1018u,0xa0682du,0x26d1818u,0x2503818u,0x1a0502du,0x441021u,0x21303u,0x711821u,0x4c2821u,0x33303u,0xb61821u,0x28a28000u,0x2a3182bu,0x305202au,0x10600004u,0x384c0000u,0x304280bu,0x24028000u,0x4c280bu,0x8d6c0000u,0xa0702du,0x26e1018u,0x3c0500a7u,0x1972018u,0x24a536c8u,0x91880u,0xa72d0000u,0x651821u,0x1c0802du,0x471021u,0xa50e0000u,0xc42821u,0x8c660000u,0x26303u,0xb61021u,0x28a38000u,0x2a2102bu,0x27390002u,0x25080002u,0xd43018u,0x305202au,0x10400004u,0x38630000u,0x304280bu,0x24028000u,0x43280bu,0xa0682du,0x1862821u,0xb61021u,0x28a38000u,0x2a2102bu,0x305202au,0x10400004u,0x38630000u,0x304280bu,0x24028000u,0x43280bu,0xa0702du,0x27defffeu,0xa72d0000u,0x27390002u,0xa50e0000u,0x7c1ff9eu,0x25080002u};
+    constexpr std::int32_t table[]{0,1,2,3,4,5,6,7,-8,-7,-6,-5,-4,-3,-2,-1};
+    const auto input=c.r[15].d[0], left=c.r[25].d[0], right=c.r[8].d[0], stack=c.r[29].d[0];
+    const auto mutable_ram=[](std::uint64_t p,unsigned size) {
+        return p>=0x3e6d30 && p<=kRamSize-size && !(p&1) &&
+            !(p<0xa73708 && p+size>0xa736c8);
+    };
+    const auto overlaps=[](std::uint64_t a,unsigned an,std::uint64_t b,unsigned bn) {
+        return a<b+bn && b<a+an;
+    };
+    if (g_watch_on || c.budget<1636 || input>kRamSize-36 || (input&1) ||
+        stack>kRamSize-116 || (stack&3) ||
+        !mutable_ram(left,64) || !mutable_ram(right,64) ||
+        overlaps(input,36,left,64) || overlaps(input,36,right,64) ||
+        overlaps(left,64,right,64) ||
+        std::memcmp(PS2_RAM+0x3c0418,code,sizeof code) ||
+        std::memcmp(PS2_RAM+0xa736c8,table,sizeof table)) return false;
+    for(unsigned r:{10u,13u,14u,16u,18u,19u})
+        if(c.r[r].sd[0]<-32768 || c.r[r].sd[0]>32767) return false;
+    std::uint32_t seed_address;
+    std::int32_t multiplier,increment;
+    std::memcpy(&seed_address,PS2_RAM+stack+112,4);
+    std::memcpy(&multiplier,PS2_RAM+stack+12,4);
+    std::memcpy(&increment,PS2_RAM+stack+16,4);
+    if(!mutable_ram(seed_address,2) || overlaps(seed_address,2,input,36) ||
+        overlaps(seed_address,2,left,64) || overlaps(seed_address,2,right,64) ||
+        overlaps(seed_address,2,stack,116) ||
+        multiplier<-32768 || multiplier>32767 || increment<-32768 || increment>32767)
+        return false;
+    std::uint16_t seed;
+    std::memcpy(&seed,PS2_RAM+seed_address,2);
+    const auto lh=AdxBlockHeader::read(PS2_RAM+input,seed,std::int16_t(multiplier),std::int16_t(increment));
+    const auto rh=AdxBlockHeader::read(PS2_RAM+input+18,lh.next_seed,std::int16_t(multiplier),std::int16_t(increment));
+    if(lh.end || rh.end) return false;
+    const AdxCoefficients coefficients{std::int32_t(c.r[19].sd[0]),std::int32_t(c.r[18].sd[0])};
+    const auto l=decode_adx_block(PS2_RAM+input+2,lh.scale,coefficients,
+        {std::int32_t(c.r[13].sd[0]),std::int32_t(c.r[10].sd[0])});
+    const auto r=decode_adx_block(PS2_RAM+input+20,rh.scale,coefficients,
+        {std::int32_t(c.r[14].sd[0]),std::int32_t(c.r[16].sd[0])});
+    const unsigned left_low=PS2_RAM[input+17]&15, right_low=PS2_RAM[input+35]&15;
+    std::memcpy(PS2_RAM+seed_address,&rh.next_seed,2);
+    std::memcpy(PS2_RAM+left,l.pcm.data(),64);
+    std::memcpy(PS2_RAM+right,r.pcm.data(),64);
+    const auto &last=r.final_pair;
+    const auto signed32=[](std::uint32_t v){return std::bit_cast<std::int32_t>(v);};
+    const auto set=[&](unsigned reg,std::int32_t v){c.r[reg].sd[0]=v;};
+    const auto hilo=[&](unsigned pipe,std::int64_t product) {
+        const auto bits=std::uint64_t(product);
+        c.lo.sd[pipe]=signed32(std::uint32_t(bits));
+        c.hi.sd[pipe]=signed32(std::uint32_t(bits>>32));
+    };
+    hilo(0,std::int64_t(last.low_delta)*rh.scale);
+    hilo(1,std::int64_t(coefficients.newest)*last.old_newest);
+    set(2,last.second!=last.raw_second ? -32768 : 0);
+    c.r[3].d[0]=last.raw_second<-32768;
+    c.r[4].d[0]=last.raw_second>32767;
+    set(5,last.second);
+    set(6,last.low_delta*rh.scale);
+    set(7,coefficients.older*last.old_newest);
+    set(8,std::uint32_t(right)+64);
+    c.r[9].d[0]=right_low;
+    set(10,l.history.older);
+    set(11,0xa736c8+4*left_low);
+    set(12,last.raw_second-last.low_delta*rh.scale);
+    set(13,l.history.newest);
+    set(14,r.history.newest);
+    set(15,std::uint32_t(input)+18);
+    set(16,r.history.older);
+    set(17,coefficients.older*l.final_pair.old_newest);
+    set(20,rh.scale);
+    c.r[21].d[0]=65535;c.r[22].d[0]=32768;
+    set(23,lh.scale);set(24,32767);
+    set(25,std::uint32_t(left)+64);
+    set(30,-2);
+    // Mono typed blocks include 2*24 header cycles and 2*43 per pair;
+    // stereo source has 52 header cycles and 87 per two-channel pair.
+    c.budget-=l.cycles+r.cycles+20;
+    return true;
+}
 }

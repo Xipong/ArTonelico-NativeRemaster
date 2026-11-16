@@ -20,7 +20,7 @@ charge and modified source are rejected. Set `AT1_GENERATED` to an untouched
 generated directory and `AT1_ELF` to the matching retail ELF. Set
 `AT1_ADX_SANITIZE=1` for UBSan. No proprietary input belongs in the repository.
 
-The producer receipt is `at1-audio-native-block-v4` with 27 hooks. Build and
+The producer receipt is `at1-audio-native-block-v5` with 28 hooks. Build and
 package validators require that receipt, preventing a stale passive producer
 from masquerading as this integration.
 
@@ -55,7 +55,21 @@ source across 546 cases, including consecutive block history/seed handoff,
 header/seed boundaries, low budgets, terminal markers and transactional refusal.
 It also requires wrong-cycle and source-drift mutations to fail.
 
-These kernels do **not** replace stereo block framing, ADXT transport or
+The stereo block consumer at `0x003C0418` decodes both 18-byte channel blocks
+using the same typed decoder, independent prediction histories and sequential
+shared seed updates. It requires 1,636 cycles: 52 header cycles plus 16 stereo
+pairs at 87 base cycles and at most 12 clipping cycles each. It preserves the
+original outer block counter, source advance and history writeback. Aliased
+channels, input/output/seed overlap and seed overlap with stack parameters
+fall back; the latter matters because the original rereads the parameters
+between channel headers. A right-channel end marker also falls back so the
+original left-seed update is retained rather than incorrectly rolled back.
+
+`tests/test_native_adx_stereo_block.py` compares 549 actual-source cases,
+including legal output/stack aliasing, eight consecutive stereo blocks, shared-seed progression, independent
+channel history, header/seed boundaries, terminal markers and budget refusal.
+
+These kernels do **not** replace ADXT transport or
 SPU/output path. It does not establish audible quality, pause/stop/seek or
 save-load synchronization in the running game. Those still require full
 streaming assets and a live acceptance pass. It does not promise a measured
