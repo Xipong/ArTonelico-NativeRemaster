@@ -25,6 +25,10 @@ LOADER_SHA256 = LOADER['loader_sha256']
 ALLOCATOR_SHA256 = LOADER['allocator_sha256']
 WORDS = dict(LOADER['instruction_words'])
 LZR_DECODER_SHA256 = '0bb25edfa165f4460827b99883391244bf94a394a6e8f79e9c326615ed4ef100'
+STRINGS_OWNER = 'unit_00B5.cpp'
+STRLEN_AOT_SHA256 = '5ef2cf891b5f28b518012fd8e29562a154100ebc755ab287a6a22f5a0bbca138'
+STRLEN_ELF_SHA256 = '5caecea699c285ad369bb815bbfcaf3aab9fbc7fccd436b8c3fcaad270a7e97f'
+STRLEN_LOOPS = {0x3d70dc: 16, 0x3d7158: 8, 0x3d7178: 1}
 LZR_WRAPPER_SHA256 = 'e602bbd1f1cda6c876d43c5353eb82c106ce127cf76623ad4ee7dc49fc612ea5'
 
 
@@ -44,7 +48,7 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     text = files[OWNER].decode('utf-8')
@@ -54,6 +58,18 @@ def validate(files, elf):
     if (sha(block(text,0x1037bc,0x1039c4).encode()) != LZR_DECODER_SHA256 or
             sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
         raise ValueError('pinned original LZR decoder/wrapper body drift')
+    strings = files[STRINGS_OWNER].decode('utf-8')
+    if (sha(block(strings,0x3d7064,0x3d71a0).encode()) != STRLEN_AOT_SHA256 or
+            sha(image.read(0x3d7064,0x13c)) != STRLEN_ELF_SHA256):
+        raise ValueError('pinned original strlen body drift')
+    # Actual resource/path consumers, not an unused library wrapper.
+    for caller in (0x101bb4,0x103134,0x103148):
+        if image.u32(caller) != 0x0c0f5c19:
+            raise ValueError('strlen caller binding drift')
+    for pc in STRLEN_LOOPS:
+        label=f'L_{pc:08X}:\n'.encode()
+        if sum(data.count(label) for name,data in files.items() if name.endswith('.cpp')) != 1:
+            raise ValueError('duplicate strlen label across units')
     for pc, entry in ((LOADER['loader_start'],LOADER['loader_entry']),
                       (LOADER['allocator_start'],LOADER['allocator_entry']),
                       (LOADER['continuation'],LOADER['continuation_entry'])):
@@ -71,6 +87,7 @@ def validate(files, elf):
         files={n:sha(b) for n,b in files.items()},loader_sha256=LOADER_SHA256,
         allocator_sha256=ALLOCATOR_SHA256,
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
+        strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
@@ -115,16 +132,22 @@ def instrument(folder, output, elf, binding=None):
         '    if (ps2::at1_native_lzr::decode_tokens(c)) { goto L_001039AC; }\n',1)
     transformed=dict(files)
     transformed[OWNER]=('#include "at1_native_resources.hpp"\n#include "at1_native_lzr.hpp"\n'+text).encode()
+    strings=files[STRINGS_OWNER].decode('utf-8')
+    for pc,stride in STRLEN_LOOPS.items():
+        label=f'L_{pc:08X}:\n'
+        strings=strings.replace(label,label+f'    ps2::at1_native_strings::skip_nonzero(c, {stride}u);\n',1)
+    transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n'+strings).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
         files={n:sha(b) for n,b in transformed.items()},
         hooks={f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
-               '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary'},
+               '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary',
+               **{f'{pc:08X}':'bounded native strlen nonzero chunks; original terminal/preemption continuation' for pc in STRLEN_LOOPS}},
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
-        scope='manifest-bound logical TIM2 and general LZR tokens; original allocation, preemption, GS and raw .lzr ownership retained')
+        scope='manifest-bound logical TIM2, general LZR tokens and native strlen loops; original allocation, preemption, GS and raw .lzr ownership retained')
     if profiles.adapter_sources(project)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):

@@ -326,7 +326,8 @@ def adapter_sources(project):
     project = Path(project)
     sources = validate_manifest(project)
     for name in (*BUILD_INPUTS, 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
-                 'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp'):
+                 'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
+                 'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp'):
         sources[name] = ar.digest((project / name).read_bytes())
     return sources
 
