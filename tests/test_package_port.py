@@ -1015,7 +1015,7 @@ class ExportTests(unittest.TestCase):
                 'instrumenter_sha256': port.digest(self.project / 'tools/instrument_ui_text_units.py'),
                 'source_profile': profile,
                 'module_sources': {'native/' + name: port.digest(self.project / ('native/' + name)) for name in
-                                   ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp')},
+                                   ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp', 'at1_text_layout.hpp')},
                 'hooks': {pc: unit.name for pc in by_group('ui')},
                 'prompt_hooks': {pc: unit.name for pc in by_group('prompt')},
                 'delegated_metrics': by_group('metric'), 'delegated_copies': by_group('copy'), 'files': files}
@@ -1103,7 +1103,7 @@ class ExportTests(unittest.TestCase):
         with zipfile.ZipFile(self.destination) as archive:
             record = json.loads(archive.read('diagnostics/build/at1-ui-instrumentation.json'))
         self.assertEqual(set(record['module_sources']), {'native/' + n for n in (
-            'at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp',
+            'at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp', 'at1_input_prompts.hpp', 'at1_text_layout.hpp',
             *port.SYSTEM_UI_FILES)})
         bridge = 'native/at1_native_ui_bridge.hpp'
         self.assertIn(bridge, player['provenance']['canonical_native_sources'])

@@ -71,7 +71,7 @@ RU_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
     for name in ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                  'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-                 'at1_input_prompts.hpp', 'at1_input_prompts.cpp')}
+                 'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp')}
 
 SYSTEM_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
@@ -1158,6 +1158,8 @@ def main() -> int:
                                 for owner in owners for ext in ('.hpp', '.cpp')}
                     if mode in ('ui_text', 'texture_label'):
                         expected['native/at1_native_ui.hpp'] = canonical_sources['native/at1_native_ui.hpp']
+                    if mode == 'ui_text':
+                        expected['native/at1_text_layout.hpp'] = canonical_sources['native/at1_text_layout.hpp']
                     same_binding(transformed.get('module_sources', {}), expected,
                                  ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
                     receipt[mode+'_hooks']['staged_module_sources'] = {

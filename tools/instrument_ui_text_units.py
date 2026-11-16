@@ -29,6 +29,36 @@ DELEGATED_COPIES = PROFILE.group('copy')
 DELEGATED_METRICS = PROFILE.group('metric')
 
 
+# This is the final line-array reduction inside the original measurement owner.
+# Earlier controls, proportional metrics and wrap hooks still execute unchanged.
+LAYOUT_AOT_SHA = '7c79c621702b7ccef4d3dadbed1126bccdc5408d5c9f99276e3cc7bd59c6490e'
+LAYOUT_CALL = '    if (ps2::at1_text_layout::reduce(c)) goto L_00132E24;\n'
+LAYOUT_TAIL = ('    c.r[15].d[0] = ld8((c.r[29].w[0] + 28u));\n'
+               '    set32(c.r[15], c.r[15].w[0] + 1u);\n'
+               '    st16((c.r[16].w[0] + 48u), static_cast<std::uint16_t>(c.r[15].w[0]));\n'
+               '    st8((c.r[28].w[0] - 31408u), static_cast<std::uint8_t>(0u));\n'
+               '    c.budget -= 4;\n')
+
+
+def instrument_text_layout(source):
+    begin, end = 'L_00132D70:\n', 'L_00132E34:\n'
+    if (source.count(begin) != 1 or source.count(end) != 1 or
+            'at1_text_layout' in source or 'L_00132E24:' in source):
+        raise ValueError('missing/duplicate native text layout boundary')
+    body = source[source.index(begin):source.index(end)]
+    if sha(body.encode()) != LAYOUT_AOT_SHA or not body.endswith(LAYOUT_TAIL):
+        raise ValueError('native text layout complete AOT body drift')
+    replacement = body.replace(begin, begin + LAYOUT_CALL, 1)
+    replacement = replacement[:-len(LAYOUT_TAIL)] + 'L_00132E24:\n' + LAYOUT_TAIL
+    return '#include "at1_text_layout.hpp"\n' + source.replace(body, replacement, 1)
+
+
+def inverse_text_layout(source):
+    # Exact inverse for compatibility tests, not an admission bypass.
+    return (source.replace('#include "at1_text_layout.hpp"\n', '', 1)
+            .replace(LAYOUT_CALL, '', 1).replace('L_00132E24:\n', '', 1))
+
+
 def active_profile(profile=None):
     if profile is None:
         profile = load_profile()
@@ -475,6 +505,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
         if '#include "at1_ui_text.hpp"\n' not in text:
             text = '#include "at1_ui_text.hpp"\n'+text
         transformed[name] = text.encode('utf-8')
+    transformed['unit_000C.cpp'] = instrument_text_layout(transformed['unit_000C.cpp'].decode()).encode()
     # Actual original System draw consumer, independent of RU being enabled.
     system_binding = system_widget_binding(profile, profile.validate(Path(elf).read_bytes()))
     system_span = next(s for s in profile.menu_evidence['source_spans'] if s['name'] == 'system_widget_values')
@@ -507,7 +538,10 @@ def instrument(folder, output, elf, binding, *, profile=None):
                                   'validator_sha256': sha((project/'tools/game_source_bindings.py').read_bytes())},
                'module_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_ui_text.cpp', 'native/at1_ui_text.hpp', 'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
-                                   'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp')},
+                                   'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
+                                   'native/at1_text_layout.hpp')},
+               'text_layout': {'unit': 'unit_000C.cpp', 'entry': '00132D70',
+                               'continuation': '00132E24', 'aot_sha256': LAYOUT_AOT_SHA},
                'system_widgets': {'unit': system_unit, 'entry': f'{begin:08X}',
                                   'source_sha256': system_proof['source_sha256'],
                                   'aot_sha256': system_proof['aot_sha256'],
