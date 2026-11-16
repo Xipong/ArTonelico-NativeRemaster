@@ -51,9 +51,11 @@ struct Image {
     OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
 };
 struct Stats {
+    // dds_read_bytes counts bytes returned to header/base-level consumers,
+    // including partial failed reads; it is not an OS/physical disk I/O counter.
     std::uint64_t lookup = 0, hit = 0, load = 0, draw = 0, reject = 0,
                   incoherent = 0, unsupported = 0, bad_dds = 0, evict = 0,
-                  cache_pressure = 0, over_budget = 0;
+                  cache_pressure = 0, over_budget = 0, dds_read_bytes = 0;
     std::size_t cachebytes = 0;
 };
 std::string normalize_name(const std::string &name); // empty for unsupported/malformed base names

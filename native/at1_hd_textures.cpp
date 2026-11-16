@@ -114,34 +114,6 @@ DdsLayout dds_layout(std::span<const std::uint8_t> b,std::size_t file_bytes) {
     require(total==file_bytes && (!(flags&0x80000) || u32(b,20)==layout.bytes),"DDS payload size");
     return layout;
 }
-Image read_dds(const std::filesystem::path &path) {
-    // Size and data are taken from the same open file. No whole-file staging
-    // allocation or explicit read of mip payloads the base-level painter discards.
-    std::ifstream f(path,std::ios::binary|std::ios::ate); require(bool(f),"cannot open DDS");
-    const auto end=f.tellg();
-    require(end>=std::streampos(0) && end<=std::streampos(128u<<20),"DDS file exceeds bounded intake");
-    const auto size=static_cast<std::size_t>(end);
-    std::array<std::uint8_t,148> header{};
-    auto header_size=std::min<std::size_t>(size,128);
-    f.seekg(0);
-    require(bool(f.read(reinterpret_cast<char *>(header.data()),std::streamsize(header_size))),"cannot read DDS header");
-    if (header_size==128 && u32(header,84)==0x30315844) {
-        const auto extra=std::min<std::size_t>(size-128,20);
-        require(bool(f.read(reinterpret_cast<char *>(header.data()+128),std::streamsize(extra))),"cannot read DX10 DDS header");
-        header_size+=extra;
-    }
-    const auto layout=dds_layout(std::span<const std::uint8_t>(header).first(header_size),size);
-    Image im; im.width=layout.width; im.height=layout.height; im.format=layout.format;
-    im.blocks.resize(layout.bytes/4);
-    f.seekg(std::streamoff(layout.offset));
-    require(bool(f.read(reinterpret_cast<char *>(im.blocks.data()),std::streamsize(layout.bytes))),"cannot read DDS base level");
-    // An unread mip tail is still required to exist at its exact declared size.
-    // Check the same handle again; truncation or appended data cannot authorize
-    // a replacement merely because its base level was readable.
-    f.seekg(0,std::ios::end);
-    require(bool(f) && f.tellg()==end,"DDS size changed during read");
-    return im;
-}
 }
 Image parse_dds(std::span<const std::uint8_t> b) {
     const auto layout=dds_layout(b,b.size());
@@ -483,14 +455,40 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
     if (it==cache_.end()) {
         Cached c;
         try {
-            auto im=std::make_shared<Image>(read_dds(file->path)); im->key=m.key; im->source=*file;
-            const auto n=im->blocks.size()*4;
+            std::ifstream f(file->path,std::ios::binary|std::ios::ate); require(bool(f),"cannot open DDS");
+            const auto end=f.tellg();
+            require(end>=0 && end<=std::streamoff(128u<<20),"DDS file exceeds bounded intake");
+            const auto size=static_cast<std::size_t>(end);
+            require(size>=128,"invalid DDS header");
+            f.seekg(0);
+            const auto read_bytes=[&](void *destination,std::size_t n) {
+                f.read(static_cast<char *>(destination),std::streamsize(n));
+                stats_.dds_read_bytes+=static_cast<std::uint64_t>(f.gcount());
+                require(bool(f),"cannot read DDS");
+            };
+            std::array<std::uint8_t,148> header{};
+            read_bytes(header.data(),128);
+            const auto header_size=u32(header,84)==0x30315844?148u:128u;
+            if (header_size>128) read_bytes(header.data()+128,header_size-128);
+            const auto layout=dds_layout(std::span(header).first(header_size),size);
+            const auto n=layout.bytes;
             if (n>budget_) {
                 ++stats_.over_budget; ++stats_.reject;
                 if (stats_.over_budget<=8) std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",m.key.c_str(),n,budget_);
             } else if (!can_fit(n)) {
                 c.waiting_for_bytes=n; ++stats_.cache_pressure; ++stats_.reject;
             } else {
+                // Admit only after header/budget checks. Read straight into the
+                // retained base level: the renderer never consumes file mips,
+                // and a second whole-file allocation serves no consumer.
+                auto im=std::make_shared<Image>();
+                im->width=layout.width; im->height=layout.height; im->format=layout.format;
+                im->blocks.resize(n/4); im->key=m.key; im->source=*file;
+                read_bytes(im->blocks.data(),n);
+                // The initial extent came from this opened file, not a separate
+                // path stat. Detect truncation/growth of the discarded tail too.
+                f.seekg(0,std::ios::end);
+                require(bool(f) && f.tellg()==end,"DDS extent changed during read");
                 while (stats_.cachebytes>budget_-n) {
                     auto victim=cache_.end();
                     for (auto v=cache_.begin();v!=cache_.end();++v)
@@ -525,9 +523,9 @@ bool Consumer::can_fit(std::size_t bytes) const {
 void Consumer::report() const {
     if (!enabled_) return;
     const auto &s=stats_;
-    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu\n",
+    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu\n",
         (unsigned long long)s.lookup,(unsigned long long)s.hit,(unsigned long long)s.load,(unsigned long long)s.draw,(unsigned long long)s.reject,s.cachebytes,
         (unsigned long long)s.incoherent,(unsigned long long)s.unsupported,(unsigned long long)s.bad_dds,(unsigned long long)s.evict,
-        (unsigned long long)s.cache_pressure,(unsigned long long)s.over_budget);
+        (unsigned long long)s.cache_pressure,(unsigned long long)s.over_budget,(unsigned long long)s.dds_read_bytes);
 }
 } // namespace at1::hd

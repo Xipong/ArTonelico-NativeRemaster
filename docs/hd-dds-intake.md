@@ -30,6 +30,37 @@ ownership rules are unchanged. Neither another loader API nor a parallel cache
 was added. This improves a native host asset consumer; GS/VU rendering is not
 replaced and an original-resource AssetId is not inferred from a DDS key.
 
+## Cache admission before payload reads
+
+The follow-up to the streaming implementation checks the validated base-level
+size against the fixed cache budget and currently pinned images before creating
+an `Image` or allocating/reading its block vector. A known over-budget file is
+negatively cached as before. Temporary pressure remembers the required size;
+repeated lookups do no file I/O until existing owners release enough space.
+The successful path still allocates one retained base vector and uses the same
+layout validator, same-file extent check and GPU consumer.
+
+`Stats::dds_read_bytes`, also printed by `Consumer::report`, counts bytes
+returned by header/base-level stream reads, including partial failed reads.
+It does not count OS prefetch, physical storage traffic or GPU upload. A refused
+legacy-header candidate consumes 128 bytes through this reader; a DX10 header
+needs 148. No base-sized allocation occurs for fixed-budget or pinned refusal.
+
+The added production intake fixture verifies BC1/2/3 and legacy/DX10 payloads,
+malformed mip declarations, oversized sparse files, allocation pressure and
+retry. Its test allocator changes the actual opened file at base-vector
+allocation: base truncation, removal of a declared mip tail and append are all
+refused before eviction or publication. Resident images and accounting remain
+intact on those failures. There are no production mutation hooks.
+
+For a 1024-square BC3 fixture with mips, the complete file is 1,398,256 bytes,
+the retained payload is 1,048,576 bytes and this reader consumes 1,048,704 bytes.
+The fixture observes exactly one allocation at least as large as the base level.
+The combined suite, preserving the earlier streaming and allocation tests,
+passes **10 tests** in both normal and ASan/UBSan builds. The newly added intake
+case executes 1,087 C++ checks. These are CPU consumer checks, without retail
+textures or GPU execution.
+
 ## Measured allocation and intake scope
 
 `tests/native_hd_dds_intake_bench.cpp` compiles against the actual production

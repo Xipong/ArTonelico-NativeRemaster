@@ -86,6 +86,9 @@ class TextureOverrides(unittest.TestCase):
         self.assertLess(data['peak_live_bytes'], data['base_bytes'] + (64 << 10))
         print('DDS_INTAKE_ALLOCATION', json.dumps(data, sort_keys=True))
 
+    def test_dds_header_admission_base_only_intake_and_file_mutation(self):
+        self.run_case('intake')
+
     def test_runtime_mirrors_and_fixes_root_consumer(self):
         gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'
         for name in ('at1_hd_textures.hpp', 'at1_hd_textures.cpp'):

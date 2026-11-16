@@ -2,9 +2,48 @@
 // uploads use a linear locator; this is not evidence for GS/GPU/game rendering.
 #include "at1_hd_textures.hpp"
 #include <algorithm>
+#include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
+#include <new>
 #include <stdexcept>
+
+// Exercise the real allocation/read boundary without production test hooks.
+// In particular, resizing a fixture at its payload allocation proves that a
+// previously checked file extent cannot certify a truncated/mutated load.
+namespace intake_probe {
+bool active=false, mutated=false, fail_payload=false;
+std::size_t payload=0, largest=0, payload_allocations=0;
+const std::filesystem::path *resize_path=nullptr;
+std::uintmax_t resize_to=0;
+void observe(std::size_t size) {
+    if (!active) return;
+    largest=std::max(largest,size);
+    if (size>=payload) ++payload_allocations;
+    if (size!=payload) return;
+    if (resize_path) {
+        const auto *path=resize_path;resize_path=nullptr;
+        std::error_code error;std::filesystem::resize_file(*path,resize_to,error);
+        mutated=!error;
+    }
+    if (fail_payload) { fail_payload=false;throw std::bad_alloc{}; }
+}
+struct Scope {
+    explicit Scope(std::size_t bytes) { payload=bytes;largest=payload_allocations=0;mutated=false;active=true; }
+    ~Scope() { active=false;resize_path=nullptr;fail_payload=false; }
+};
+}
+void *operator new(std::size_t size) {
+    intake_probe::observe(size);
+    if (auto *p=std::malloc(size?size:1)) return p;
+    throw std::bad_alloc{};
+}
+void *operator new[](std::size_t size) { return ::operator new(size); }
+[[gnu::noinline]] void operator delete(void *p) noexcept { std::free(p); }
+void operator delete[](void *p) noexcept { ::operator delete(p); }
+void operator delete(void *p,std::size_t) noexcept { ::operator delete(p); }
+void operator delete[](void *p,std::size_t) noexcept { ::operator delete(p); }
 
 namespace {
 using namespace at1::hd;
@@ -43,6 +82,22 @@ Bytes dds_levels(unsigned width,unsigned height,unsigned format,unsigned mips,bo
     // Distinct words across the complete mip chain make either a wrong offset
     // or an accidental inclusion of lower-level blocks visible to the test.
     for (std::size_t i=header;i<total;i+=4) put(b,i,0x12340000u+unsigned((i-header)/4));
+    return b;
+}
+Bytes mip_dds(unsigned width,unsigned height,unsigned format=3,bool dx10=false) {
+    const auto levels=unsigned(std::bit_width(std::max(width,height))),stride=format==1?8u:16u;
+    const auto base=std::size_t((width+3)/4)*((height+3)/4)*stride;
+    const auto header=dx10?148u:128u;
+    std::size_t total=header;
+    for (unsigned i=0,w=width,h=height;i<levels;++i,w=std::max(1u,w/2),h=std::max(1u,h/2))
+        total+=std::size_t((w+3)/4)*((h+3)/4)*stride;
+    Bytes b(total);
+    put(b,0,0x20534444);put(b,4,124);put(b,8,0xa1007);
+    put(b,12,height);put(b,16,width);put(b,20,unsigned(base));put(b,28,levels);
+    put(b,76,32);put(b,80,4);put(b,108,0x401008);
+    put(b,84,dx10?0x30315844:format==1?0x31545844:format==2?0x33545844:0x35545844);
+    if (dx10) { put(b,128,format==1?71:format==2?74:77);put(b,132,3);put(b,140,1);put(b,144,1); }
+    for (std::size_t i=header;i<b.size();++i) b[i]=std::uint8_t(i*37+19);
     return b;
 }
 void save(const Path &p,const Bytes &bytes) {
@@ -341,6 +396,102 @@ void dds_stream(const Path &root) {
     std::filesystem::remove(path);
     check(!c.lookup(f.a.request) && c.stats().bad_dds==1,"missing configured DDS published an image");
 }
+void intake(const Path &root) {
+    Fixture f(root);Consumer c(locate);
+    const auto target=f.ru/(f.ka+".dds");
+    for (const bool dx10:{false,true}) for (unsigned format:{1u,2u,3u}) {
+        const auto bytes=mip_dds(17,9,format,dx10);const auto oracle=parse_dds(bytes);
+        save(target,bytes);c.configure(f.hd.string(),f.ru.string());f.a.feed(c);
+        const auto image=c.lookup(f.a.request);
+        check(image && image->width==17 && image->height==9 && image->format==format && image->blocks==oracle.blocks,
+              "file/base-only DDS reader changed retained compressed bytes");
+        check(image->source.layer==OverrideLayer::localization && c.stats().dds_read_bytes==(dx10?148:128)+image->blocks.size()*4,
+              "DDS intake read discarded mip payloads or lost selected layer");
+        const auto reads=c.stats().dds_read_bytes;
+        check(c.lookup(f.a.request)==image && c.stats().dds_read_bytes==reads,"resident image repeated DDS intake");
+    }
+    const auto large=mip_dds(1024,1024);constexpr std::size_t base=1024u*1024u;
+    save(target,large);c.configure(f.hd.string(),f.ru.string());f.a.feed(c);
+    std::shared_ptr<const Image> image;
+    {
+        intake_probe::Scope measure(base);image=c.lookup(f.a.request);
+        check(image && intake_probe::largest==base && intake_probe::payload_allocations==1,
+              "DDS intake allocated a second full file/base payload");
+    }
+    check(image->blocks==parse_dds(large).blocks && c.stats().dds_read_bytes==128+base,
+          "large mipmapped replacement changed compressed base or read its tail");
+    std::printf("DDS_INTAKE file_bytes=%zu retained_bytes=%zu consumed_bytes=%llu largest_allocation=%zu payload_allocations=%zu CPU_ONLY\n",
+                large.size(),base,(unsigned long long)c.stats().dds_read_bytes,intake_probe::largest,intake_probe::payload_allocations);
+    image.reset();
+    Consumer small(locate,base-1);small.configure(f.hd.string(),f.ru.string());f.a.feed(small);
+    {
+        intake_probe::Scope measure(base);
+        check(!small.lookup(f.a.request) && intake_probe::largest<base && intake_probe::payload_allocations==0,
+              "fixed-budget refusal allocated a discarded DDS payload");
+    }
+    check(small.stats().over_budget==1 && small.stats().bad_dds==0 && small.stats().dds_read_bytes==128,
+          "budget refusal read payload or classified valid DDS as corrupt");
+    check(!small.lookup(f.a.request) && small.stats().dds_read_bytes==128,"fixed-budget refusal repeated file intake");
+    Consumer pinned(locate,base);pinned.configure(f.hd.string(),f.ru.string());f.b.feed(pinned);
+    auto owner=pinned.lookup(f.b.request);check(bool(owner),"pin fixture did not load");
+    const auto resident_reads=pinned.stats().dds_read_bytes;f.a.feed(pinned);
+    {
+        intake_probe::Scope measure(base);
+        check(!pinned.lookup(f.a.request) && intake_probe::largest<base && intake_probe::payload_allocations==0,
+              "pin-pressure refusal allocated a discarded DDS payload");
+    }
+    check(pinned.stats().dds_read_bytes==resident_reads+128 && pinned.stats().cache_pressure==1 && pinned.stats().evict==0,
+          "pin refusal consumed payload or evicted an existing owner");
+    check(!pinned.lookup(f.a.request) && pinned.stats().dds_read_bytes==resident_reads+128,
+          "same pin pressure repeated header intake");
+    owner.reset();check(bool(pinned.lookup(f.a.request)) && pinned.stats().evict==1 && pinned.stats().load==2,
+                        "header-only refusal failed to recover after pin release");
+    check(pinned.stats().dds_read_bytes==resident_reads+256+base,"pin recovery did not reread and validate the selected file");
+
+    // The same validator must reject malformed complete extents before a budget
+    // decision, even when only the header is read and the base exceeds budget.
+    auto truncated=large;truncated.pop_back();
+    auto trailing=large;trailing.push_back(0);
+    auto no_caps=large;put(no_caps,108,0x1000);
+    auto no_flag=large;put(no_flag,8,0x81007);
+    auto bad_count=large;put(bad_count,28,12);
+    auto bad_linear=large;put(bad_linear,20,1);
+    auto bad_color=mip_dds(17,9,3,true);put(bad_color,128,78);
+    auto bad_array=mip_dds(17,9,3,true);put(bad_array,140,2);
+    auto short_dx10=mip_dds(17,9,3,true);short_dx10.resize(140);
+    for (const auto &bytes:{Bytes{1,2,3},truncated,trailing,no_caps,no_flag,bad_count,bad_linear,bad_color,bad_array,short_dx10}) {
+        bool rejected=false;try { (void)parse_dds(bytes); } catch (const std::exception &) { rejected=true; }
+        check(rejected,"pure DDS parser accepted malformed fixture");
+        save(target,bytes);small.configure(f.hd.string(),f.ru.string());f.a.feed(small);
+        check(!small.lookup(f.a.request) && small.stats().bad_dds==1 && small.stats().over_budget==0 && !small.stats().load,
+              "header-only file path accepted malformed DDS, downgraded layer or poisoned budget state");
+    }
+    save(target,large);std::filesystem::resize_file(target,(128u<<20)+1u);
+    small.configure(f.hd.string(),f.ru.string());f.a.feed(small);
+    check(!small.lookup(f.a.request) && small.stats().bad_dds==1 && !small.stats().dds_read_bytes,
+          "oversized file bypassed bounded intake before read");
+
+    // Mutate after header validation, at the actual base vector allocation.
+    // A short base, a missing mip tail and an appended byte all fail without
+    // discarding a resident image, and preserve localized-layer fallback rules.
+    for (const auto extent:{std::uintmax_t(128+base/2),std::uintmax_t(128+base),std::uintmax_t(large.size()+1)}) {
+        save(target,large);c.configure(f.hd.string(),f.ru.string());f.b.feed(c);
+        check(bool(c.lookup(f.b.request)),"mutation fixture did not retain existing image");f.a.feed(c);
+        {
+            intake_probe::Scope measure(base);intake_probe::resize_path=&target;intake_probe::resize_to=extent;
+            check(!c.lookup(f.a.request) && intake_probe::mutated,"DDS mutation was not rejected at the real allocation boundary");
+        }
+        check(c.stats().bad_dds==1 && c.stats().load==1 && c.stats().cachebytes==16 && c.stats().evict==0,
+              "failed mutable-file intake changed cache ownership/accounting");
+    }
+    save(target,large);c.configure(f.hd.string(),f.ru.string());f.a.feed(c);
+    {
+        intake_probe::Scope measure(base);intake_probe::fail_payload=true;
+        check(!c.lookup(f.a.request) && c.stats().cache_pressure==1 && !c.stats().bad_dds && !c.stats().cachebytes,
+              "payload allocation failure poisoned DDS classification or accounting");
+    }
+    check(bool(c.lookup(f.a.request)) && c.stats().load==1,"transient payload allocation failure permanently blacklisted DDS");
+}
 }
 int main(int argc,char **argv) {
     try {
@@ -353,6 +504,7 @@ int main(int argc,char **argv) {
         else if (mode=="validation") validation(root);
         else if (mode=="descriptors") descriptors(root);
         else if (mode=="dds-stream") dds_stream(root);
+        else if (mode=="intake") intake(root);
         else throw std::runtime_error("unknown test case");
         std::printf("TEXTURE_OVERRIDES PASS case=%s checks=%u real_gpu=NOT_RUN real_assets=NOT_RUN\n",mode.c_str(),checks);
         return 0;

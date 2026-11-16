@@ -2,6 +2,10 @@
 
 ## Native-first: продолжение от `17adcf2`
 
+- После потокового DDS intake проверка fixed budget и pinned cache перенесена
+  перед выделением и чтением base payload. Добавлен `dds_read_bytes` и реальные
+  проверки изменения файла во время выделения, отказа памяти и повторного
+  запроса; сохранены исходные mip/format и GPU-owner проверки.
 - Общий bounded whole-file reader обслуживает настоящий загрузчик IOP-модулей
   и SIF LOADFILE. Для `AT1PAK01` читает точные file bytes, сохраняя отдельные
   соглашения legacy consumers об ошибках и sector padding. Production CPU
