@@ -1244,7 +1244,13 @@ bool capture_event(const SDL_Event &e) {
         input = e.key.keysym.scancode;
         break;
     case SDL_MOUSEBUTTONDOWN: input = mouse_input(e.button.button); break;
-    case SDL_MOUSEWHEEL: input = e.wheel.y > 0 ? keymap::kWheelUp : e.wheel.y < 0 ? keymap::kWheelDown : 0; break;
+    case SDL_MOUSEWHEEL: {
+        // Record the same semantic direction the game will consume later.
+        // Raw y has the opposite meaning on SDL's flipped-scroll devices.
+        const int direction=desktop_input::wheel_vertical(e.wheel);
+        input=direction>0?keymap::kWheelUp:direction<0?keymap::kWheelDown:0;
+        break;
+    }
     case SDL_CONTROLLERBUTTONDOWN:
         g_menu.stop_capture();
         g_key_note = "Nothing changed.";
@@ -2573,6 +2579,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
 
 
