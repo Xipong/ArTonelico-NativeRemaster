@@ -2,6 +2,11 @@
 
 ## Native-first: продолжение от `17adcf2`
 
+- Общий bounded whole-file reader обслуживает настоящий загрузчик IOP-модулей
+  и SIF LOADFILE. Для `AT1PAK01` читает точные file bytes, сохраняя отдельные
+  соглашения legacy consumers об ошибках и sector padding. Production CPU
+  fixtures проверяют модульный reader, загрузку ELF/section и отказ до записи
+  guest RAM; объединённый набор с IOPHEAP — 18 успешных сценариев.
 - SOURCE export сохраняет исходные `LICENSE`, `LICENCE`, `COPYING` и `NOTICE`
   с суффиксами в project dependencies. Ранее фильтр расширений исключал лицензии
   vendored WebGPU headers, хотя сами headers попадали в архив. Проверка экспортирует

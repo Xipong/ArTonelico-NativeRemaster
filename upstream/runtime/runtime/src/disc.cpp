@@ -10,6 +10,7 @@
 #include <cctype>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <set>
 #include <string_view>
@@ -217,6 +218,39 @@ void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
                          static_cast<unsigned long long>(offset), ms);
     }
     if (got != size) throw std::runtime_error("[disc] short exact byte read");
+}
+
+bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint8_t> &out) {
+    out.clear();
+    const auto entry = find(path);
+    if (!g_reader || !entry || entry->directory) return false;
+    // Limits belong to the consumer (a small configuration, module or EE ELF),
+    // not to the image's unchecked file length. Check before allocating.
+    if (entry->size > limit) {
+        std::fprintf(stderr, "[disc] %s: %u bytes is too large to load whole (damaged image?)\n", path.c_str(), entry->size);
+        return false;
+    }
+    if (!entry->size) return true;
+    std::vector<std::uint8_t> data;
+    if (g_native_data) {
+        const auto offset = std::uint64_t{entry->sector} * kSector;
+        if (offset > g_size || entry->size > g_size - offset)
+            throw std::runtime_error("[disc] native file extent outside image");
+        data.resize(entry->size);
+        read_exact_bytes(offset, data.data(), data.size());
+        out = std::move(data);
+        return true;
+    }
+    // Keep the legacy short-read/zero-fill contract, including its boolean.
+    // Some callers discard a false result; the IOP module reader used the
+    // zero-filled file even then. Do not silently change either convention.
+    const auto count = (std::uint64_t{entry->size} + kSector - 1) / kSector;
+    if (count > std::numeric_limits<std::size_t>::max() / kSector) return false;
+    data.resize(static_cast<std::size_t>(count) * kSector);
+    const bool ok = read(entry->sector, static_cast<std::uint32_t>(count), data.data());
+    data.resize(entry->size);
+    out = std::move(data);
+    return ok;
 }
 
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {

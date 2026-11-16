@@ -111,18 +111,11 @@ void write_clock(std::uint32_t p) {
 }
 
 std::vector<std::uint8_t> read_disc_file(const std::string &path) {
-    const auto entry = disc::find(path);
-    if (!entry || entry->directory) return {};
-    // The size comes from the image: a damaged one can say almost 4 GiB, which would wrap the sector count below and then grow the
-    // vector to 4 GiB. What is read whole is a module or a small text file; the IOP has 2 MiB of memory.
+    // Whole modules and small text files keep their existing host allocation
+    // bound. Native data avoids sector staging; legacy zero padding stays.
     constexpr std::uint32_t kMaxFile = 64u << 20;
-    if (entry->size > kMaxFile) {
-        std::fprintf(stderr, "[disc] %s: %u bytes is too large to load whole (damaged image?)\n", path.c_str(), entry->size);
-        return {};
-    }
-    std::vector<std::uint8_t> data((entry->size + disc::kSector - 1) / disc::kSector * disc::kSector);
-    disc::read(entry->sector, static_cast<std::uint32_t>(data.size() / disc::kSector), data.data());
-    data.resize(entry->size);
+    std::vector<std::uint8_t> data;
+    disc::read_file(path, kMaxFile, data);
     return data;
 }
 

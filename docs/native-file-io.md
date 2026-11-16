@@ -129,3 +129,43 @@ no speed threshold because host scheduling and sanitizers change these times.
 This is a completed file-consumer improvement within the IOP compatibility
 boundary, not native replacement of the game's sound driver or SPU2. Full game
 audio, save and timing acceptance still needs the retail environment above.
+
+## Bounded whole-file reads for modules and LOADFILE
+
+`disc::read_file(path, limit, out)` now serves two additional production
+consumers: `kernel::read_disc_file` in `iop/cdvd.cpp` and SIF LOADFILE's
+`load_ee_elf` in `iop/sif.cpp`. Both retain their existing 64 MiB host allocation
+bound. The shared reader rejects missing files, directories and excessive sizes
+before allocating. Empty files complete without backing I/O.
+
+For `AT1PAK01`, the reader checks the file extent using 64-bit arithmetic, then
+reads exactly the declared file bytes. It publishes its local buffer only after
+the complete read succeeds. A CRC error, invalid extent or short container read
+leaves the caller's output empty. The original pack's 64 KiB block cache and CRC
+checks remain in use; there is no second index or cache.
+
+Legacy whole-file reads retain sector rounding and zero padding, including the
+callers' distinct treatment of a false return. The CDVD helper historically
+accepted the zero-filled buffer; LOADFILE discarded it. Partial nonzero legacy
+reads still reach the ELF validator and yield `KE_ILLEGAL_OBJECT` (-201), while
+an entirely failed read yields `KE_FILEERR` (-203). The new helper preserves
+those conventions instead of imposing native-container errors on raw discs.
+
+`tests/native_loadfile_cpu.cpp` invokes the production `load_ee_elf` body and
+ELF parser from `sif.cpp`, linked with the actual disc/pack readers. Only guest
+RAM and the diagnostic watch callback are fixtures. Tests load a complete ELF
+and a named section, verify untouched memory and reply fields, and confirm that
+native CRC/truncation failure publishes neither segment/section bytes nor reply.
+The existing file fixture also executes the real CDVD whole-file consumer.
+
+The combined file, module, LOADFILE and IOPHEAP suite passes **18 cases**. The
+13 file/module/LOADFILE cases also passed AddressSanitizer and
+UndefinedBehaviorSanitizer; these results do not imply runtime/game execution.
+The separate pack/export suite passes **37 cases** using workspace temporary
+storage with the producer's unchanged free-space reserve.
+
+For the same synthetic **356,803-byte** file, the native whole-file request is
+**356,803 bytes**, compared with **358,400 bytes** for the retained sector route.
+Output bytes match. This measures logical host requests and staging size, not
+physical PAK I/O or a game load-time improvement. ISO9660/LBA lookup, guest ABI,
+IOP scheduling, state format and user saves remain with their existing owners.

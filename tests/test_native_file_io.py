@@ -17,8 +17,29 @@ game_data = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(game_data)
 
 
-def build_fixture(root, source, additional_sources=()):
-    binary = root / source.removesuffix('.cpp')
+@pytest.fixture(scope='module')
+def executable(tmp_path_factory):
+    return compile_fixture(tmp_path_factory, 'native-file-io', 'native_file_io_cpu.cpp',
+                           [RUNTIME / 'src/iop/io.cpp', RUNTIME / 'src/iop/cdvd.cpp'])
+
+
+@pytest.fixture(scope='module')
+def loadfile_executable(tmp_path_factory):
+    return compile_fixture(tmp_path_factory, 'native-loadfile', 'native_loadfile_cpu.cpp', [])
+
+
+@pytest.fixture(scope='module')
+def iopheap_executable(tmp_path_factory):
+    # The fixture includes the complete production sif.cpp translation unit and
+    # executes its method-3 body. libs.cpp supplies the real put_ram owner;
+    # linker GC removes uncalled scheduler/HLE functions, not a mocked copy.
+    return compile_fixture(tmp_path_factory, 'native-iopheap', 'native_iopheap_cpu.cpp',
+                           [RUNTIME / 'src/iop/io.cpp', RUNTIME / 'src/iop/libs.cpp'])
+
+
+def compile_fixture(tmp_path_factory, name, source, extra_sources):
+    root = tmp_path_factory.mktemp(name)
+    binary = root / name
     compiler = shlex.split(os.environ.get('CXX', 'g++'))
     if not compiler or not shutil.which(compiler[0]):
         pytest.fail('C++20 compiler unavailable')
@@ -27,26 +48,11 @@ def build_fixture(root, source, additional_sources=()):
     if os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
     command = [*compiler, *flags, '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
-               str(ROOT / 'tests' / source), str(RUNTIME / 'src/iop/io.cpp'),
-               *map(str, additional_sources),
+               str(ROOT / 'tests' / source), *map(str, extra_sources),
                str(RUNTIME / 'src/disc.cpp'), str(RUNTIME / 'src/at1_game_data_pak.cpp'), '-o', str(binary)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
     return binary
-
-
-@pytest.fixture(scope='module')
-def executable(tmp_path_factory):
-    return build_fixture(tmp_path_factory.mktemp('native-file-io'), 'native_file_io_cpu.cpp')
-
-
-@pytest.fixture(scope='module')
-def iopheap_executable(tmp_path_factory):
-    # The fixture includes the complete production sif.cpp translation unit and
-    # executes its method-3 body. libs.cpp supplies the real put_ram owner;
-    # linker GC removes uncalled scheduler/HLE functions, not a mocked copy.
-    return build_fixture(tmp_path_factory.mktemp('native-iopheap'), 'native_iopheap_cpu.cpp',
-                         [RUNTIME / 'src/iop/libs.cpp'])
 
 
 def record(name, sector, size, directory=False):
@@ -80,7 +86,10 @@ def payload(tmp_path):
     root_record = record(b'\0', 20, game_data.SECTOR, True)
     pvd[156:156 + len(root_record)] = root_record
     directory = (root_record + record(b'\1', 20, game_data.SECTOR, True)
-                 + record('DATA.BIN;1', 31, length) + record('EMPTY.BIN;1', 31, 0))
+                 + record('DATA.BIN;1', 31, length) + record('EMPTY.BIN;1', 31, 0)
+                 + record('DIRECTORY', 20, game_data.SECTOR, True)
+                 + record('HUGE.BIN;1', 31, 0xffffffff)
+                 + record('OUTSIDE.BIN;1', 0xffffffff, 17))
     data[20 * game_data.SECTOR:20 * game_data.SECTOR + len(directory)] = directory
     image = root / 'source.iso'
     image.write_bytes(data)
@@ -113,6 +122,16 @@ def test_real_file_reads_and_existing_fd_state(executable, payload, mode):
     assert result['requested_bytes'] == 4096 * (17 if mode == 'native' else game_data.SECTOR)
 
 
+@pytest.mark.parametrize('mode', ['native', 'legacy'])
+def test_bounded_whole_files_and_actual_module_consumer(executable, payload, mode):
+    image, pack, expected = payload
+    result = run(executable, 'whole-' + mode, pack if mode == 'native' else image, expected)
+    length = expected.stat().st_size
+    assert result['file_bytes'] == length
+    assert result['requested_bytes'] == (length if mode == 'native' else
+                                         (length + game_data.SECTOR - 1) // game_data.SECTOR * game_data.SECTOR)
+
+
 def test_native_crc_failure_keeps_guest_publication_and_fd_position(executable, payload):
     _, pack, expected = payload
     raw = bytearray(pack.read_bytes())
@@ -131,6 +150,43 @@ def test_native_post_open_truncation_is_not_zero_filled(executable, payload):
 def test_exact_bounds_short_reads_and_legacy_sector_fallback(executable, payload):
     image, _, expected = payload
     run(executable, 'exact', image, expected)
+
+
+@pytest.fixture
+def loadfile_payload(payload):
+    image, pack, expected = payload
+    pack = pack.with_name('loadfile.at1pak')
+    elf = bytearray(expected.read_bytes())
+    elf[:512] = bytes(512)
+    elf[:7] = b'\x7fELF\x01\x01\x01'
+    struct.pack_into('<HHIIIIIHHHHHH', elf, 16, 2, 8, 1, 0x100010, 0x34, 0x80,
+                     0, 52, 32, 1, 40, 3, 2)
+    struct.pack_into('<IIIIIIII', elf, 0x34, 1, 512, 0x100000, 0, len(elf) - 512,
+                     len(elf) + 512, 0, 0)
+    names = b'\0.slice\0.names\0'
+    elf[256:256 + len(names)] = names
+    struct.pack_into('<IIIIIIIIII', elf, 0x80 + 40, 1, 1, 0, 0x200000, 768, 37, 0, 0, 0, 0)
+    struct.pack_into('<IIIIIIIIII', elf, 0x80 + 80, 8, 3, 0, 0, 256, len(names), 0, 0, 0, 0)
+    expected.write_bytes(elf)
+    data = bytearray(image.read_bytes())
+    data[31 * game_data.SECTOR:31 * game_data.SECTOR + len(elf)] = elf
+    image.write_bytes(data)
+    game_data.write_pak(image, pack)
+    return image, pack, expected
+
+
+@pytest.mark.parametrize('mode', ['native', 'legacy', 'crc', 'truncated', 'short', 'zero'])
+def test_actual_loadfile_elf_consumer(loadfile_executable, loadfile_payload, mode):
+    image, pack, expected = loadfile_payload
+    if mode == 'crc':
+        raw = bytearray(pack.read_bytes())
+        offset, size, _ = struct.unpack_from('<QII', raw, 128 + 4 * 16)
+        assert size == game_data.BLOCK
+        raw[offset] ^= 1
+        pack.write_bytes(raw)
+    result = run(loadfile_executable, 'load-' + mode,
+                 pack if mode in {'native', 'crc', 'truncated'} else image, expected)
+    assert result['checks'] >= 10
 
 
 @pytest.mark.parametrize('mode', ['iopheap-native', 'iopheap-legacy'])

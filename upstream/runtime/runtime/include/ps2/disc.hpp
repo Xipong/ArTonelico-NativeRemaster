@@ -32,6 +32,13 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out);
 // backing-container CRC error. A failed multi-block read may have filled part
 // of out; guest consumers must publish their staging buffer only on success.
 void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size);
+// Bounded whole-file load for existing module/LOADFILE consumers. Native data
+// reads exact file bytes and publishes out only on success; container errors
+// propagate with out empty. Legacy sources keep read()'s sector zero padding:
+// false can still leave a zero-filled file, so the caller retains its existing
+// decision whether to accept that buffer. Missing/directory/oversized entries
+// return false with out empty. Empty files succeed without backing I/O.
+bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint8_t> &out);
 bool ready(std::uint32_t sector, std::uint32_t count);
 std::optional<Entry> find(const std::string &path);  // layer 0's file system first, as cdvdman's sceCdSearchFile
 std::optional<Entry> find(const std::string &path, int layer);  // sceCdLayerSearchFile: layer 1's entry when it has one

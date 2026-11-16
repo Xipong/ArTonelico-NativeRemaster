@@ -1248,11 +1248,7 @@ bool load_ee_elf(std::uint32_t args, std::uint32_t ret, std::uint32_t ret_size) 
     std::string lower = path;
     for (char &ch : lower) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
     if (lower.rfind("cdrom", 0) == 0 && disc::is_open())
-        if (const auto entry = disc::find(path); entry && !entry->directory && entry->size <= (64u << 20)) {
-            file.resize((entry->size + disc::kSector - 1) / disc::kSector * disc::kSector);
-            if (!disc::read(entry->sector, static_cast<std::uint32_t>(file.size() / disc::kSector), file.data())) file.clear();
-            else file.resize(entry->size);
-        }
+        if (!disc::read_file(path, 64u << 20, file)) file.clear();
     if (file.empty()) return finish(kFileError, "cannot read the file");
 
     // Every read of the file's own headers is checked against its length, in 64 bits.

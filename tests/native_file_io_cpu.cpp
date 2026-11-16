@@ -21,6 +21,7 @@
 // io::open consults this kernel diagnostic flag. All executed file, disc,
 // serialization and container operations below are the production functions.
 namespace ps2::iop::kernel { bool g_trace_hle = false; }
+namespace ps2::iop::kernel { std::vector<std::uint8_t> read_disc_file(const std::string &path); }
 
 namespace {
 bool count_allocations = false;
@@ -130,6 +131,40 @@ void roundtrip(const char *image, const std::vector<std::uint8_t> &expected, boo
               << ",\"requested_bytes\":" << requested << ",\"state_bytes\":" << saved.out.size() << "}\n";
 }
 
+void whole_files(const char *image, const std::vector<std::uint8_t> &expected, bool native) {
+    open(image, native);
+    std::vector<std::uint8_t> out{0xa5};
+    const auto before = ps2::cost::g_disc_bytes;
+    check(disc::read_file(member, expected.size(), out) && out == expected, "whole-file bytes");
+    const auto requested = ps2::cost::g_disc_bytes - before;
+    const auto legacy_bytes = (expected.size() + disc::kSector - 1) / disc::kSector * disc::kSector;
+    check(requested == (native ? expected.size() : legacy_bytes), "whole-file native/legacy I/O accounting");
+    const auto module = ps2::iop::kernel::read_disc_file(member);
+    check(module == expected, "actual IOP module reader consumes same bytes");
+    const auto reads = ps2::cost::g_count[ps2::cost::kDisc];
+    for (const char *path : {"cdrom0:\\MISSING", "cdrom0:\\DIRECTORY", "cdrom0:\\HUGE.BIN;1"}) {
+        out.assign(3, 0xa5);
+        check(!disc::read_file(path, 64u << 20, out) && out.empty(), "reject invalid whole-file entry");
+        check(ps2::iop::kernel::read_disc_file(path).empty(), "module reader rejects invalid entry");
+    }
+    out.assign(3, 0xa5);
+    check(!disc::read_file(member, expected.size() - 1, out) && out.empty(), "caller bound before allocation");
+    out.assign(3, 0xa5);
+    check(disc::read_file("cdrom0:\\EMPTY.BIN;1", 0, out) && out.empty(), "empty file succeeds");
+    check(ps2::cost::g_count[ps2::cost::kDisc] == reads, "invalid and empty whole files do no I/O");
+    out.assign(3, 0xa5);
+    if (native) {
+        throws([&] { disc::read_file("cdrom0:\\OUTSIDE.BIN;1", 17, out); }, "native extent overflow rejected");
+        check(out.empty() && ps2::cost::g_count[ps2::cost::kDisc] == reads, "bad native extent never read/published");
+    } else {
+        check(!disc::read_file("cdrom0:\\OUTSIDE.BIN;1", 17, out), "legacy outside read returns false");
+        check(out.size() == 17 && std::all_of(out.begin(), out.end(), [](auto v) { return v == 0; }),
+              "legacy unsuccessful read keeps zero-filled buffer");
+    }
+    std::cout << "{\"case\":\"whole-" << (native ? "native" : "legacy") << "\",\"checks\":" << checks
+              << ",\"requested_bytes\":" << requested << ",\"file_bytes\":" << expected.size() << "}\n";
+}
+
 void failures(const char *image, const std::vector<std::uint8_t> &expected, bool truncate) {
     open(image, true);
     const int fd = io::open(member, 1);
@@ -150,6 +185,10 @@ void failures(const char *image, const std::vector<std::uint8_t> &expected, bool
         check(std::all_of(guest.begin(), guest.end(), [](auto v) { return v == 0xa5; }), "guest destination stays unchanged on error");
         check(io::seek(fd, 0, 1) == static_cast<std::int64_t>(at), "failed read preserves fd position");
     }
+    std::vector<std::uint8_t> file{0xa5};
+    throws([&] { disc::read_file(member, expected.size(), file); }, "whole native file propagates corruption");
+    check(file.empty(), "failed whole-file read publishes no partial bytes");
+    throws([&] { ps2::iop::kernel::read_disc_file(member); }, "module read propagates corruption");
     check(io::seek(fd, 0, 0) == 0, "seek after refused request");
     check(io::read(fd, staging.data(), 17) == 17 && std::equal(expected.begin(), expected.begin() + 17, staging.begin()), "unrelated valid block remains readable");
     std::cout << "{\"case\":\"" << (truncate ? "truncated" : "crc") << "\",\"checks\":" << checks << "}\n";
@@ -158,12 +197,14 @@ void failures(const char *image, const std::vector<std::uint8_t> &expected, bool
 void exact_api(const char *image) {
     auto data = bytes(image);
     bool short_read = false;
+    bool zero_read = false;
     unsigned calls = 0;
     check(disc::open("bounded memory fixture", data.size(), [&](std::uint64_t at, void *out, std::size_t n) {
         ++calls;
         if (at > data.size()) return std::size_t{0};
         n = std::min(n, data.size() - static_cast<std::size_t>(at));
         if (short_read) n = std::min(n, std::size_t{4});
+        if (zero_read) n = 0;
         std::memcpy(out, data.data() + at, n);
         return n;
     }), "open callback-backed disc");
@@ -187,6 +228,16 @@ void exact_api(const char *image) {
     out.fill(0xa5);
     check(io::read(fd, out.data(), 10) == 10, "legacy short read behavior retained");
     check(std::all_of(out.begin() + 4, out.begin() + 10, [](auto v) { return v == 0; }), "legacy sector zero padding retained");
+    const auto entry = *disc::find(member);
+    std::vector<std::uint8_t> file;
+    check(disc::read_file(member, entry.size, file) && file.size() == entry.size, "legacy short whole-file read succeeds");
+    check(std::equal(file.begin(), file.begin() + 4, data.begin() + std::uint64_t(entry.sector) * disc::kSector), "legacy whole-file partial prefix");
+    check(std::all_of(file.begin() + 4, file.end(), [](auto v) { return v == 0; }), "legacy whole-file partial tail stays padded");
+    check(ps2::iop::kernel::read_disc_file(member) == file, "module reader retains short-read buffer");
+    zero_read = true;
+    check(!disc::read_file(member, entry.size, file) && file.size() == entry.size, "legacy empty backing read reports false with buffer");
+    check(std::all_of(file.begin(), file.end(), [](auto v) { return v == 0; }), "legacy wholly missing bytes stay zero-filled");
+    check(ps2::iop::kernel::read_disc_file(member) == file, "module reader retains old false-result convention");
     check(!disc::open("invalid", 0, {}), "close disc with invalid open");
     throws([&] { disc::read_exact_bytes(0, out.data(), 1); }, "closed reader");
     std::cout << "{\"case\":\"exact\",\"checks\":" << checks << "}\n";
@@ -210,6 +261,7 @@ int main(int argc, char **argv) {
         const std::string mode = argv[1];
         const auto expected = bytes(argv[3]);
         if (mode == "native" || mode == "legacy") roundtrip(argv[2], expected, mode == "native");
+        else if (mode == "whole-native" || mode == "whole-legacy") whole_files(argv[2], expected, mode == "whole-native");
         else if (mode == "crc" || mode == "truncated") failures(argv[2], expected, mode == "truncated");
         else if (mode == "exact") exact_api(argv[2]);
         else check(false, "unknown case");
