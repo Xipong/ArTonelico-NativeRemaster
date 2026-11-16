@@ -1,23 +1,23 @@
 {
   "format": "at1-hd-cache-admission-benchmark-v1",
   "status": "passed",
-  "timestamp_utc": "2026-11-16T00:47:11.879427+00:00",
+  "timestamp_utc": "2026-11-16T00:57:08.988419+00:00",
   "scope": "CPU production Consumer; synthetic sparse 4096x4096 BC3 DDS, 13 mips; no game, GPU, FPS or timing measurements",
   "measurement": {
     "rss": "Linux wait4 ru_maxrss, KiB, whole process high-water including setup",
     "reads": "/proc/self/io rchar delta around one lookup minus before-snapshot read; includes filebuf prefetch, not physical disk I/O",
-    "cache": "fresh Consumer intake; fixture written in the same process; warm OS file cache",
+    "cache": "fresh Consumer intake; newly created sparse DDS; no explicit payload prewarm or OS-cache flush",
     "paths": "commands and raw log paths are relative to the new output directory"
   },
   "host": {
     "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
     "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
-    "cpu_affinity": "unconstrained shared environment",
+    "cpu_affinity": "inherited affinity; no explicit pinning",
     "affinity_cpu_count": 9
   },
   "driver": {
     "path": "tools/benchmark_hd_cache_admission.py",
-    "sha256": "3a78bb47ff32e5622fd86e06af07c5527fb0e5ed57beae0def8ab2dfedcc1be9"
+    "sha256": "602b15201552142fab782b7eb5fc24b68a0aa3caa4bc6953aab7bcf279d7fe63"
   },
   "fixture": {
     "path": "tests/native_hd_cache_admission_bench.cpp",
@@ -65,7 +65,7 @@
         "build/baseline"
       ],
       "returncode": 0,
-      "max_rss_kib": 216176,
+      "max_rss_kib": 215500,
       "stdout": "build/baseline.stdout",
       "stderr": "build/baseline.stderr",
       "version": "baseline"
@@ -85,7 +85,7 @@
         "build/candidate"
       ],
       "returncode": 0,
-      "max_rss_kib": 215656,
+      "max_rss_kib": 215624,
       "stdout": "build/candidate.stdout",
       "stderr": "build/candidate.stderr",
       "version": "candidate"
@@ -177,7 +177,7 @@
         "runs/03-candidate-pinned/data"
       ],
       "returncode": 0,
-      "max_rss_kib": 18312,
+      "max_rss_kib": 18308,
       "stdout": "runs/03-candidate-pinned/process.stdout",
       "stderr": "runs/03-candidate-pinned/process.stderr",
       "version": "candidate",
@@ -203,7 +203,7 @@
         "runs/04-candidate-budget/data"
       ],
       "returncode": 0,
-      "max_rss_kib": 18312,
+      "max_rss_kib": 18308,
       "stdout": "runs/04-candidate-budget/process.stdout",
       "stderr": "runs/04-candidate-budget/process.stderr",
       "version": "candidate",
@@ -281,7 +281,7 @@
         "runs/07-baseline-pinned/data"
       ],
       "returncode": 0,
-      "max_rss_kib": 34696,
+      "max_rss_kib": 34692,
       "stdout": "runs/07-baseline-pinned/process.stdout",
       "stderr": "runs/07-baseline-pinned/process.stderr",
       "version": "baseline",
@@ -307,7 +307,7 @@
         "runs/08-baseline-budget/data"
       ],
       "returncode": 0,
-      "max_rss_kib": 34696,
+      "max_rss_kib": 34688,
       "stdout": "runs/08-baseline-budget/process.stdout",
       "stderr": "runs/08-baseline-budget/process.stderr",
       "version": "baseline",
@@ -333,7 +333,7 @@
         "runs/09-candidate-budget/data"
       ],
       "returncode": 0,
-      "max_rss_kib": 18312,
+      "max_rss_kib": 18304,
       "stdout": "runs/09-candidate-budget/process.stdout",
       "stderr": "runs/09-candidate-budget/process.stderr",
       "version": "candidate",
@@ -359,7 +359,7 @@
         "runs/10-baseline-pinned/data"
       ],
       "returncode": 0,
-      "max_rss_kib": 34696,
+      "max_rss_kib": 34688,
       "stdout": "runs/10-baseline-pinned/process.stdout",
       "stderr": "runs/10-baseline-pinned/process.stderr",
       "version": "baseline",
@@ -413,7 +413,7 @@
         16785407
       ],
       "max_rss_kib_range": [
-        34696,
+        34688,
         34696
       ]
     },
@@ -424,7 +424,7 @@
         16785407
       ],
       "max_rss_kib_range": [
-        34696,
+        34688,
         34696
       ]
     },
@@ -435,7 +435,7 @@
         8191
       ],
       "max_rss_kib_range": [
-        18312,
+        18304,
         18312
       ]
     },
@@ -446,7 +446,7 @@
         8191
       ],
       "max_rss_kib_range": [
-        18312,
+        18308,
         18312
       ]
     }

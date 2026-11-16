@@ -17,18 +17,21 @@ admission of the larger image. Both must return the original-renderer fallback
 without reporting a corrupt DDS.
 
 Each version/mode runs in three fresh processes. Version order alternates
-between repetitions. The fixture creates its files immediately before lookup,
-so the OS file cache is warm. Both modes produced the same results in all
-three repetitions:
+between repetitions. The fixture creates sparse files immediately before
+lookup, writing the header and final byte; it does not explicitly prewarm the
+base payload. CPU affinity is inherited without explicit pinning. Both modes
+produced the same read counts in all three repetitions; RSS ranges are shown
+below:
 
 | Measurement for one refused lookup | Streaming baseline | Admission before payload |
 | --- | ---: | ---: |
 | Bytes returned by read syscalls around lookup | 16,785,407 | 8,191 |
-| Whole-process peak RSS | 34,696 KiB | 18,312 KiB |
+| Whole-process peak RSS, fixed budget | 34,688–34,696 KiB | 18,304–18,312 KiB |
+| Whole-process peak RSS, pinned image | 34,688–34,696 KiB | 18,308–18,312 KiB |
 | Published large-image payload | 0 bytes | 0 bytes |
 | Corrupt-DDS count | 0 | 0 |
 
-The 16 MiB difference in peak RSS corresponds to avoiding the refused base
+The approximately 16 MiB difference in peak RSS corresponds to avoiding the refused base
 vector in this fixture. RSS includes fixture setup and the VRAM shadow, and is
 a process high-water mark. It is not a measurement of resident game memory.
 
