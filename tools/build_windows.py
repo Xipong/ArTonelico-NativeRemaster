@@ -114,8 +114,10 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                                    for name in NAME_NATIVE_SOURCES.values())
     ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
                                       for name in RU_NATIVE_SOURCES.values())
-    system = ui_text_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                  for name in SYSTEM_NATIVE_SOURCES.values())
+    cmake = runtime / 'CMakeLists.txt'
+    system = (ui_text_hooks or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text())
+              or any((runtime / name).exists() or (runtime / name).is_symlink()
+                     for name in SYSTEM_NATIVE_SOURCES.values()))
     hd = any((runtime / name).exists() or (runtime / name).is_symlink()
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
     battle = battle_pointer_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()

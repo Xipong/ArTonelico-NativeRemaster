@@ -254,6 +254,21 @@ def test_system_native_sources_require_the_runtime_cmake_consumer(fixture_repo, 
         module.validate_native_sources(fixture_repo)
 
 
+@pytest.mark.parametrize('with_ru', [False, True])
+def test_system_cmake_reference_requires_both_absent_modules_even_in_clean_runtime(fixture_repo, with_ru):
+    stage_system_sources(fixture_repo)
+    if with_ru:
+        stage_ru_sources(fixture_repo)
+    for staged in module.SYSTEM_NATIVE_SOURCES.values():
+        (fixture_repo / staged).unlink()
+    subprocess.run(['git', '-C', str(fixture_repo), 'add', '.'], check=True)
+    subprocess.run(['git', '-C', str(fixture_repo), '-c', 'user.name=Test fixture',
+                    '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'unresolved System consumer'], check=True)
+    assert module.source_identity(fixture_repo, None)
+    with pytest.raises(ValueError, match='source missing or symlink: .*at1_system_menu'):
+        module.validate_native_sources(fixture_repo)
+
+
 @pytest.mark.parametrize('public', module.SYSTEM_NATIVE_SOURCES)
 @pytest.mark.parametrize('drift', ['missing', 'bytes', 'symlink'])
 def test_every_staged_system_mirror_is_required_without_ui_or_ru(fixture_repo, public, drift):

@@ -447,7 +447,8 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
         for n in NAME_NATIVE_FILES)
     # The native original-menu consumer is independent of the legacy RU set.
     # Public project sources alone do not require an older runtime to stage it.
-    system_runtime = system_hooks or any(
+    cmake = args.runtime_source / 'CMakeLists.txt'
+    system_runtime = system_hooks or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text()) or any(
         runtime_native_path(n) in verified_source_files(runtime)
         or (args.runtime_source / runtime_native_path(n)).exists()
         or (args.runtime_source / runtime_native_path(n)).is_symlink()
@@ -1247,10 +1248,11 @@ def verify_archive(path: Path) -> dict:
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             ru_runtime = any(runtime_native_path(n) in bound
                              or 'upstream/runtime/' + runtime_native_path(n) in names for n in RU_NATIVE_FILES)
-            system_runtime = any(runtime_native_path(n) in bound or 'native/' + n in canonical
-                                 or 'upstream/runtime/' + runtime_native_path(n) in names for n in SYSTEM_NATIVE_FILES)
             cmake = 'upstream/runtime/CMakeLists.txt'
-            if system_runtime and cmake in names and b'runtime/src/at1_system_menu.cpp' not in archive.read(cmake):
+            system_reference = cmake in names and b'runtime/src/at1_system_menu.cpp' in archive.read(cmake)
+            system_runtime = system_reference or any(runtime_native_path(n) in bound or 'native/' + n in canonical
+                                 or 'upstream/runtime/' + runtime_native_path(n) in names for n in SYSTEM_NATIVE_FILES)
+            if system_runtime and cmake in names and not system_reference:
                 fail('archive native System CMake consumer missing')
             name_runtime = 'name_text_hooks' in manifest['provenance'] or any(
                 runtime_native_path(n) in bound or 'native/' + n in canonical or 'native/' + n in names

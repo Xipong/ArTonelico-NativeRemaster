@@ -544,6 +544,7 @@ class ExportTests(unittest.TestCase):
             self.assertFalse(set(excluded) & set(archive.namelist()))
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
+
     def test_native_hd_source_export_includes_complete_mirrors_shader_and_xxhash_notice(self):
         self.hd_sources()
         self.assertEqual(port.HD_NATIVE_SOURCES, HD_SOURCES)
@@ -1029,6 +1030,7 @@ class ExportTests(unittest.TestCase):
                 for n in port.NAME_NATIVE_FILES}
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
 
+
     def system_sources(self, hooks=False):
         for name in port.SYSTEM_NATIVE_FILES:
             put(self.project, 'native/' + name, 'invented System source ' + name)
@@ -1133,11 +1135,25 @@ class ExportTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.refused('native System source absent from runtime CMake consumer', source=source)
 
+    def test_system_cmake_reference_requires_whole_absent_pair_after_rebinding(self):
+        self.system_sources()
+        for name in port.SYSTEM_NATIVE_FILES:
+            (self.runtime / port.runtime_native_path(name)).unlink()
+        self.rebind_runtime_receipt()
+        for remove_public in (False, True):
+            if remove_public:
+                for name in port.SYSTEM_NATIVE_FILES:
+                    (self.project / 'native' / name).unlink()
+            for source in (False, True):
+                with self.subTest(remove_public=remove_public, source=source):
+                    self.refused('missing regular input', source=source)
+
     def test_system_ui_receipt_requires_modules_even_when_staged_claims_are_removed(self):
         self.system_sources(hooks=True)
         for name in port.SYSTEM_NATIVE_FILES:
             (self.runtime / port.runtime_native_path(name)).unlink()
             self.native_receipt['ui_text_hooks']['staged_module_sources'].pop(port.runtime_native_path(name))
+        put(self.runtime, 'CMakeLists.txt', '# System staging and CMake reference both removed\n')
         self.rebind_runtime_receipt()
         self.refused('System UI canonical/runtime source binding mismatch')
 
@@ -1193,6 +1209,21 @@ class ExportTests(unittest.TestCase):
             lambda m: m['provenance']['runtime_source']['modified_files'].update(
                 {'CMakeLists.txt': hashlib.sha256(cmake).hexdigest()}))
         with self.assertRaisesRegex(ValueError, 'archive native System CMake consumer missing'):
+            port.verify_archive(replacement)
+
+    def test_system_source_archive_cmake_requires_pair_after_all_module_evidence_is_removed(self):
+        self.system_sources()
+        self.call(source=True)
+        removed = {}
+        for name in port.SYSTEM_NATIVE_FILES:
+            removed['native/' + name] = None
+            removed['upstream/runtime/' + port.runtime_native_path(name)] = None
+        def erase_module_evidence(manifest):
+            for name in port.SYSTEM_NATIVE_FILES:
+                manifest['provenance']['canonical_native_sources'].pop('native/' + name)
+                manifest['provenance']['runtime_source']['modified_files'].pop(port.runtime_native_path(name))
+        replacement = self.rewrite_archive(removed, erase_module_evidence)
+        with self.assertRaisesRegex(ValueError, 'required archive inventory missing: .*at1_system_menu'):
             port.verify_archive(replacement)
 
     def test_system_player_archive_requires_bound_ui_ownership(self):

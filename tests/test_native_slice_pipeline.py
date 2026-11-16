@@ -112,6 +112,12 @@ def test_actual_builder_executes_both_last_without_global_include(game_cache,tmp
     for name in (*build.ADX_SOURCES,'CMakeLists.txt','runtime/src/kernel.cpp',
                  'runtime/src/disc.cpp','host/game_data_boot.hpp'):
         target=runtime/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(R/name,target)
+    # The retained private runtime predates the new System module. Extend only
+    # this owned fixture so its current UI hook has the same CMake consumer.
+    cmake = runtime/'CMakeLists.txt'
+    system_source = build.SYSTEM_NATIVE_SOURCES['native/at1_system_menu.cpp']
+    if system_source not in cmake.read_text():
+        cmake.write_text(cmake.read_text() + '\ntarget_sources(ps2runtime PRIVATE ' + system_source + ')\n')
     bw.bind_fixture_runtime(cache)
     cache['old']=PRIVATE/'generated/retail-2f0a3fe2-native-remaster-v16i'
     cache['elf']=PRIVATE/'retail-files/SLPS_256.04'
