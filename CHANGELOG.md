@@ -25,6 +25,10 @@
   с суффиксами в project dependencies. Ранее фильтр расширений исключал лицензии
   vendored WebGPU headers, хотя сами headers попадали в архив. Проверка экспортирует
   и повторно читает настоящий SOURCE ZIP с независимыми fixtures.
+- Проверки native resource/audio pipeline включены в portable runner: текущий
+  runtime, свежий реальный AOT и комплектный resource blob заменяют приватные
+  пути. Все 11 преобразований и проверки build/export выполняются; настоящий
+  исторический Windows cache остаётся отдельным явным prerequisite.
 
 ## Native-first: ресурсы, проверяемые исходники и presentation
 

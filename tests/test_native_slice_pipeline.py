@@ -15,7 +15,7 @@ from test_build_windows import game_cache, fixture_repo
 from test_instrumentation_composition import composed, PRIVATE, ROOT
 import test_package_port as ep
 
-R = PRIVATE/'runtime-desktop-v2'
+R = ROOT/'upstream/runtime'
 build = bw.module
 
 
@@ -67,17 +67,10 @@ def test_atomic_canonical_slice_source_maps(fixture_repo,failure):
     with pytest.raises(ValueError,match='canonical|CMake|runtime source missing'):build.validate_native_sources(fixture_repo)
 
 
-def test_real_selected_receipts_and_strict_retained_cache(composed):
+def test_real_selected_receipts_and_strict_generated_tree(composed):
     _, _, stages, report = composed
     native = native_record(stages)
     assert native['native_slices']['format']=='at1-native-slices-v1'
-    prior = PRIVATE/'native-windows/retail-2f0a3fe2-native-remaster-v16i'
-    receipt = json.loads((prior/'build-receipt.json').read_text())
-    admitted = build.validate_game_cache(prior,R,PRIVATE/'retail-files/SLPS_256.04',stages['audio'],
-        Path(receipt['compiler']),receipt['game_compile'],allow_cpp_delta=True)
-    assert {'unit_0000.cpp','unit_0012.cpp','unit_00A9.cpp','unit_00AA.cpp'} <= set(admitted['rebuilt_units'])
-    assert admitted['reused_units']
-    report['real_retained_cache'] = {'rebuilt_units':admitted['rebuilt_units'], 'reused_count':len(admitted['reused_units'])}
     # Missing receipt, stale script/adapters and tampered selected payload fail
     # even when no compiler is invoked. Restore only our OWNED generated files.
     for mode,filename in build.SLICE_RECEIPTS.items():
@@ -100,6 +93,29 @@ def test_real_selected_receipts_and_strict_retained_cache(composed):
     report['selected_receipt_refusals']='PASS'
 
 
+def test_real_historical_retained_cache(composed):
+    # This assertion genuinely needs the frozen Windows archive and toolchain.
+    # Fresh generated sources must not impersonate that historical oracle.
+    _, _, stages, report = composed
+    prior = PRIVATE/'native-windows/retail-2f0a3fe2-native-remaster-v16i'
+    runtime = PRIVATE/'runtime-desktop-v2'
+    elf = PRIVATE/'retail-files/SLPS_256.04'
+    required = (prior/'build-receipt.json', prior/'build-cache/libps2game.a',
+                runtime/'runtime/include/ps2/generated.hpp', elf)
+    missing = [str(path) for path in required if not path.is_file()]
+    if missing:
+        pytest.skip('historical retained-cache inputs unavailable: ' + ', '.join(missing))
+    receipt = json.loads((prior/'build-receipt.json').read_text())
+    compiler = Path(receipt['compiler'])
+    if not compiler.is_file():
+        pytest.skip('historical retained-cache compiler unavailable: ' + str(compiler))
+    admitted = build.validate_game_cache(prior,runtime,elf,stages['audio'],
+        compiler,receipt['game_compile'],allow_cpp_delta=True)
+    assert {'unit_0000.cpp','unit_0012.cpp','unit_00A9.cpp','unit_00AA.cpp'} <= set(admitted['rebuilt_units'])
+    assert admitted['reused_units']
+    report['real_retained_cache'] = {'rebuilt_units':admitted['rebuilt_units'], 'reused_count':len(admitted['reused_units'])}
+
+
 def test_actual_builder_executes_both_last_without_global_include(game_cache,tmp_path,monkeypatch,composed):
     _,_,stages,_=composed
     cache=game_cache; runtime=cache['runtime']
@@ -113,8 +129,10 @@ def test_actual_builder_executes_both_last_without_global_include(game_cache,tmp
                  'runtime/src/disc.cpp','host/game_data_boot.hpp'):
         target=runtime/name;target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(R/name,target)
     bw.bind_fixture_runtime(cache)
-    cache['old']=PRIVATE/'generated/retail-2f0a3fe2-native-remaster-v16i'
-    cache['elf']=PRIVATE/'retail-files/SLPS_256.04'
+    # The fixture archive models only Windows compilation/linking. Its inputs
+    # are the freshly translated retail tree, not a substitute historical build.
+    cache['old']=stages['raw']
+    cache['elf']=Path(os.environ.get('AT1_ELF', ROOT/'game-data/boot.elf'))
     cache['compile']['units']={p.name:build.LEGACY_FLAGS.copy() for p in cache['old'].glob('*.cpp')}
     cache['receipt'].update(elf_sha256=build.digest(cache['elf']),generated=str(cache['old']),
         bootstrap_entries={k:hex(v) for k,v in build.bootstrap_entries(cache['elf']).items()},
@@ -149,7 +167,7 @@ def export_fixture(composed):
         ep.put(test.runtime,'CMakeLists.txt',(R/'CMakeLists.txt').read_bytes())
         test.runtime_identity=test.bind_source(test.runtime,'runtime-text-binding')
         native=native_record(stages)
-        test.native_receipt.update({k:native[k] for k in ('resource_hooks','audio_hooks','native_slices','generated','elf_sha256')})
+        test.native_receipt.update({k:native[k] for k in ('resource_hooks','audio_hooks','native_slices','generated','elf_sha256','resource_manifest')})
         test.native_receipt.setdefault('canonical_native_sources',{}).update({
             'native/'+n:port.digest(test.project/('native/'+n)) for n in port.SLICE_NATIVE_FILES})
         test.native_receipt.update(runtime_source=test.runtime_identity,runtime_revision=test.runtime_identity['revision'])
@@ -185,7 +203,7 @@ def test_source_payload_and_archive_mutants(export_fixture):
 def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
     test=export_fixture;port=ep.port
     args=export_args(test,True)
-    blob=Path('/home/xipong/agent-work-main/logs/agent-runs/at1-native-resource-slice-freeze-63b21e2c2baf4e7eb9977c5af7acee97/kept/out/native-resources/game-data')
+    blob=ROOT/'game-data'
     args.native_resources=blob
     payload,manifest=port.prepare(args)
     target=test.root/'player-native.zip';write_zip(target,payload,manifest)

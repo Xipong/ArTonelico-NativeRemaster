@@ -40,7 +40,6 @@ EXCLUDED = {
     'test_native_art_trace.py': 'Requires historical capture/retail artifacts and Windows interop.',
     'test_native_ee_load.py': 'Historical runner hardcodes private runtime and Windows SDK paths.',
     'test_native_font_raster.py': 'Historical runner hardcodes private runtime headers and Windows GDI toolchain.',
-    'test_native_slice_pipeline.py': 'Requires historical composed AOT/cache fixtures, including native ADX sources.',
 }
 DESELECTED = {
     'test_video_options.py::NativeContract::test_patch_embeds_the_exact_executed_helper_and_applies':
