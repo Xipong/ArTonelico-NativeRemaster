@@ -1161,10 +1161,29 @@ void install_sysclib() {
         c.r[2] = arg(c, 0);
     });
     def("sysclib", 21, "strchr", [](Cpu &c) {
-        for (std::uint32_t p = arg(c, 0);; ++p) {
+        const auto value = static_cast<std::uint8_t>(arg(c, 1));
+        for (std::uint32_t p = arg(c, 0);;) {
+            if (phys(p) < 0x00800000u) {
+                const auto offset = phys(p) & (kRamSize - 1);
+                // Bound lookahead so an early match/terminator does not scan
+                // the rest of a multi-megabyte RAM mirror in either memchr.
+                const auto count = std::min({256u, kRamSize - offset, 0x00800000u - phys(p)});
+                const auto end = native_memory::find({g_ram, kRamSize}, offset, count, 0);
+                const auto found = value ? native_memory::find({g_ram, kRamSize}, offset, end, value) : end;
+                if (found < end || (!value && end < count)) {
+                    c.r[2] = p + static_cast<std::uint32_t>(found);
+                    return;
+                }
+                if (end < count) { c.r[2] = 0; return; }
+                p += count;
+                continue;
+            }
+            // Unlike the other string searches, strchr is unbounded and uses
+            // bus reads outside ordinary RAM. Preserve their order/early stop.
             const std::uint8_t ch = read8(p);
-            if (ch == (arg(c, 1) & 0xFF)) { c.r[2] = p; return; }
+            if (ch == value) { c.r[2] = p; return; }
             if (!ch) { c.r[2] = 0; return; }
+            ++p;
         }
     });
     def("sysclib", 22, "strcmp", [](Cpu &c) {
@@ -1178,9 +1197,10 @@ void install_sysclib() {
         c.r[2] = arg(c, 0);
     });
     def("sysclib", 25, "index", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 0), 4096);
-        const auto pos = s.find(static_cast<char>(arg(c, 1)));
-        c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
+        const auto offset = phys(arg(c, 0)) & (kRamSize - 1);
+        const auto size = native_memory::find({g_ram, kRamSize}, offset, 4096, 0);
+        const auto pos = native_memory::find({g_ram, kRamSize}, offset, size, static_cast<std::uint8_t>(arg(c, 1)));
+        c.r[2] = pos == size ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
     });
     def("sysclib", 27, "strlen", [](Cpu &c) {
         c.r[2] = static_cast<std::uint32_t>(native_memory::find({g_ram, kRamSize},
@@ -1217,14 +1237,19 @@ void install_sysclib() {
         c.r[2] = dst;
     });
     def("sysclib", 32, "strrchr", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 0), 4096);
-        const auto pos = s.rfind(static_cast<char>(arg(c, 1)));
-        c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
+        const auto offset = phys(arg(c, 0)) & (kRamSize - 1);
+        const auto size = native_memory::find({g_ram, kRamSize}, offset, 4096, 0);
+        // The previous bounded std::string excluded its terminator: searching
+        // for NUL remains absent here (in contrast to this runtime's strchr).
+        const auto pos = native_memory::find_last({g_ram, kRamSize}, offset, size, static_cast<std::uint8_t>(arg(c, 1)));
+        c.r[2] = pos == size ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
     });
     def("sysclib", 34, "strstr", [](Cpu &c) {
-        const std::string s = ram_string(arg(c, 0), 4096), n = ram_string(arg(c, 1), 4096);
-        const auto pos = s.find(n);
-        c.r[2] = pos == std::string::npos ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
+        const auto haystack = phys(arg(c, 0)) & (kRamSize - 1), needle = phys(arg(c, 1)) & (kRamSize - 1);
+        const auto size = native_memory::find({g_ram, kRamSize}, haystack, 4096, 0);
+        const auto needle_size = native_memory::find({g_ram, kRamSize}, needle, 4096, 0);
+        const auto pos = native_memory::find_sequence({g_ram, kRamSize}, haystack, size, needle, needle_size);
+        c.r[2] = needle_size && pos == size ? 0u : arg(c, 0) + static_cast<std::uint32_t>(pos);
     });
     def("sysclib", 35, "strtok", [](Cpu &c) {
         std::uint32_t p = arg(c, 0) ? arg(c, 0) : g_strtok_next;

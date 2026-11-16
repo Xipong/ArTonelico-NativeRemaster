@@ -181,6 +181,99 @@ void string_copies(std::mt19937 &rng) {
     copy_case(30, mask - 7, 0x40000, iop::kRamSize + 37, false);
     check(writes == iop::kRamSize, "wrapped strncpy retains the 2 MiB write cap");
 }
+
+std::uint32_t reference_string_search(unsigned ordinal, std::uint32_t a, std::uint32_t b) {
+    const auto value = static_cast<std::uint8_t>(b);
+    if (ordinal == 21) {
+        for (std::uint32_t p = a;; ++p) {
+            const auto physical = iop::phys(p);
+            const auto ch = physical < 0x00800000u ? iop::g_ram[physical & mask] : external[physical & 4095];
+            if (ch == value) return p;
+            if (!ch) return 0;
+        }
+    }
+    std::uint32_t size = 0;
+    while (size < 4096 && byte(a, size)) ++size;
+    if (ordinal == 25 || ordinal == 32) {
+        std::uint32_t result = 0;
+        for (std::uint32_t i = 0; i < size; ++i) {
+            if (byte(a, i) == value) {
+                result = a + i;
+                if (ordinal == 25) return result;
+            }
+        }
+        return result;
+    }
+    std::uint32_t needle_size = 0;
+    while (needle_size < 4096 && byte(b, needle_size)) ++needle_size;
+    if (!needle_size) return a;
+    if (needle_size > size) return 0;
+    for (std::uint32_t i = 0; i <= size - needle_size; ++i) {
+        std::uint32_t j = 0;
+        while (j < needle_size && byte(a, i + j) == byte(b, j)) ++j;
+        if (j == needle_size) return a + i;
+    }
+    return 0;
+}
+
+void search_case(unsigned ordinal, std::uint32_t a, std::uint32_t b, bool native = true) {
+    const auto expected = reference_string_search(ordinal, a, b);
+    check(call(ordinal, a, b, 0, native) == expected, "string search matches old byte contract and virtual return");
+}
+
+void string_searches(std::mt19937 &rng) {
+    for (unsigned trial = 0; trial < 400; ++trial) {
+        const std::uint32_t a = (trial % 3 ? 0x50000 : mask - rng() % 31) | (trial % 2 ? 0xa0000000u : 0u);
+        const std::uint32_t b = (trial % 5 || trial % 3 == 0 ? 0x90000 : mask - 7) | 0x80000000u;
+        const auto size = 32 + rng() % 1024, needle_size = rng() % 33;
+        for (std::uint32_t i = 0; i < size; ++i) put(a + i, 1, static_cast<std::uint8_t>(1 + rng() % 255));
+        put(a + size, 1, 0);
+        const auto start = rng() % (size - needle_size + 1);
+        for (std::uint32_t i = 0; i < needle_size; ++i)
+            put(b + i, 1, trial % 2 ? byte(a, start + i) : static_cast<std::uint8_t>(1 + rng() % 255));
+        put(b + needle_size, 1, 0);
+        const auto value = trial % 3 ? std::uint32_t(byte(a, rng() % size)) : rng();
+        for (auto ordinal : {21u, 25u, 32u}) search_case(ordinal, a, value);
+        search_case(34, a, b);
+    }
+    constexpr std::uint32_t a = 0x50000, b = 0x90000;
+    for (auto size : {0u, 1u, 255u, 256u, 257u, 4095u, 4096u, 9001u}) {
+        put(a, 10000, 0x83); put(a + size, 1, 0);
+        if (size) put(a + size - 1, 1, 0xe9);
+        for (auto value : {0u, 256u, 0x83u, 0xe9u, 0xffffffe9u, 0x22u})
+            for (auto ordinal : {21u, 25u, 32u}) search_case(ordinal, 0xa0000000u | a, value);
+    }
+    put(a, 5000, 'a'); put(b, 5000, 'a');
+    search_case(34, a, b);  // both inputs truncate to 4096
+    put(b + 4095, 1, 'b');
+    search_case(34, a, b);  // late mismatch across the whole capped needle
+    put(b, 31, 'a'); put(b + 31, 1, 'b'); put(b + 32, 1, 0);
+    search_case(34, a, b);  // repeated prefix with no complete candidate
+    put(a + 4095, 1, 'b');
+    search_case(34, a, b);  // final legal candidate ends exactly at the cap
+    put(a + 4095, 1, 'a'); put(a + 4096, 1, 'b');
+    search_case(34, a, b);  // match beyond the cap is excluded
+    put(b, 1, 0); search_case(34, a, b);
+    put(a, 1, 0); search_case(34, 0xa0000000u | a, b);
+    put(0xffffffe0u, 96, 'r'); put(0x40, 1, 0);
+    put(b, 3, 'r'); put(b + 3, 1, 0);
+    for (auto ordinal : {25u, 32u}) search_case(ordinal, 0xffffffe0u, 'r');
+    search_case(34, 0xffffffe0u, b);
+    put(mask - 1, 2, 'a'); external.fill(0); external[0] = 'z';
+    search_case(21, 0x807ffffeu, 'z', false);
+    check(reads == 1, "strchr crosses the RAM bus boundary with one ordered external read");
+    put(mask, 1, 0);
+    search_case(21, 0x807ffffeu, 'z');
+    external.fill('q'); external[4095] = 'x';
+    put(0, 1, 'a'); put(1, 1, 'z'); put(2, 1, 0);
+    search_case(21, UINT32_MAX, 'z', false);
+    check(reads == 1, "strchr preserves a virtual wrap from external space back into RAM");
+    external.fill('a'); external[7] = 0; external[9] = 'z';
+    search_case(21, 0xbf801003u, 'z', false);
+    check(reads == 5, "strchr MMIO stops at NUL before a later match");
+    search_case(21, 0xbf801003u, 0, false);
+    check(reads == 5, "strchr MMIO includes the terminating NUL match");
+}
 }
 
 int main() {
@@ -225,6 +318,7 @@ int main() {
         put(mask - 1, 2, 0x55);
         check(call(10, 0x007ffffeu, 0x33, 4, false) == 0 && reads == 4, "read crossing ordinary RAM window stays in compatibility route");
         string_copies(rng);
+        string_searches(rng);
         std::cout << "{\"checks\":" << checks << ",\"allocations_per_native_call\":0,\"hardware_reads_per_native_call\":0,\"hardware_writes_per_native_call\":0}\n";
     } catch (const std::exception &error) {
         count_allocations = false;
