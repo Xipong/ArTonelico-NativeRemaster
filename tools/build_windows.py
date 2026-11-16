@@ -111,6 +111,7 @@ SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_capture.hpp'] = 'runtime/include/at1_scene_capture.hpp'
+SLICE_NATIVE_SOURCES['native/at1_scene_provenance.hpp'] = 'runtime/include/at1_scene_provenance.hpp'
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-native-block-v7'}
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}

@@ -57,7 +57,7 @@ BATTLE_NATIVE_FILES = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 GAME_DATA_NATIVE_FILES = ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')
 SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp', 'at1_native_lzr.cpp',
                       'at1_native_strings.hpp', 'at1_native_strings.cpp',
-                      'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp',
+                      'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_provenance.hpp',
                       'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp')
 SLICE_TOOLS = ('tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
@@ -1620,6 +1620,7 @@ def verify_archive(path: Path) -> dict:
                     if mode=='resource':
                         adapters['native/at1_scene_registry.hpp'] = canonical['native/at1_scene_registry.hpp']
                         adapters['native/at1_scene_capture.hpp'] = canonical['native/at1_scene_capture.hpp']
+                        adapters['native/at1_scene_provenance.hpp'] = canonical['native/at1_scene_provenance.hpp']
                         adapters.update({'native/'+stem+ext: canonical['native/'+stem+ext]
                                          for stem in ('at1_native_lzr', 'at1_native_strings', 'at1_native_memory')
                                          for ext in ('.hpp', '.cpp')})

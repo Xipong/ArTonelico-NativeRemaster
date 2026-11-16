@@ -67,6 +67,9 @@ def test_scene_capture_real_wrapper(tmp_path):
     report=tmp_path/'observation.json'
     subprocess.run([str(binary),str(elf),str(report)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
     sprite_report=json.loads(Path(str(report)+'.sprites').read_text())
+    assert sprite_report['dma_provenance']['sealed']==1
+    assert not sprite_report['dma_provenance']['gif_identity_proven']
+    assert sprite_report['dma_provenance']['receipts'][0]['offset']==256
     assert sprite_report['sprite_packet_count']==1 and not sprite_report['sprite_gpu_identity_proven']
     packet=sprite_report['sprite_packets'][0]
     assert len(packet['packet'])==224 and len(packet['transform'])==128

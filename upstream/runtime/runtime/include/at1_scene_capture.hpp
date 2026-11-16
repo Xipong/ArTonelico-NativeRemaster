@@ -3,6 +3,7 @@
 // complete scene coverage. Own every sampled byte; never expose guest pointers
 // as dereferenceable resources, change CPU/RAM, or replay a guest draw function.
 #include "ps2/memory.hpp"
+#include "at1_scene_provenance.hpp"
 #include <array>
 #include <atomic>
 #include <cstdio>
@@ -51,6 +52,7 @@ inline std::mutex report_mutex;
 inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     // Host startup/shutdown only: never reconfigure beneath a running EE.
     enabled.store(on);
+    at1_scene_provenance::configure(on);
     frame_number = number;
     active = have_retained = false;
     pending = {}; retained = {}; stats = {};sprite_pending={};
@@ -129,6 +131,7 @@ inline void sprite_end(const Cpu &c) {
     std::memcpy(out.local_vertices.data(),PS2_RAM+owner.stack+64,32);
     std::memcpy(out.projected_vertices.data(),PS2_RAM+owner.stack+128,32);
     std::memcpy(out.transform.data(),PS2_RAM+owner.context+208,64);
+    at1_scene_provenance::stage(out.scratch_offset,out.packet,{pending.transaction,pending.source_frame,slot,owner.actor,owner.component,owner.index});
 }
 inline void end(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed)||!active)return;
@@ -179,6 +182,7 @@ inline bool write_report(std::FILE *file) {
         }
         std::fputc(']',file);
     }
+    at1_scene_provenance::write_report(file);
     std::fputs("}\n",file);return !std::ferror(file);
 }
 }

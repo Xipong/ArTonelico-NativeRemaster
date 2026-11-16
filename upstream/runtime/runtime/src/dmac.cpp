@@ -10,6 +10,7 @@
 #include "ps2/system.hpp"
 #include "ps2/ee_live.hpp"
 #include "at1_native_packets.hpp"
+#include "at1_scene_provenance.hpp"
 #include "vif.hpp"
 #include "vu_micro.hpp"
 
@@ -103,6 +104,8 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     case 0: vif::transfer(0, data, qwc); break;
     case 1: vif::transfer(1, data, qwc); break;
     case 2: {
+        // Diagnostic read-only observer: never changes caption/raw GIF routing.
+        at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),ee::live::has_loaded_libraries());
         at1::native_packets::Message message;
         if (!ee::live::has_loaded_libraries() && qwc>=5 && qwc<=512 && (address==0x80000000u || address==0x80002000u) &&
             at1::native_packets::seal(address & 0x3fffu, std::span<const std::uint8_t>(data,std::size_t(qwc)*16),message))
@@ -480,6 +483,7 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 
 void reset() {
     scratch_revision::invalidate();
+    at1_scene_provenance::discard_pending();
     at1::native_packets::discard_pending();
     for (Channel &c : g_ch) c = Channel{};
     g_ctrl = g_pcr = g_sqwc = g_rbsr = g_rbor = g_stadr = g_enable = 0;
@@ -606,3 +610,4 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+

@@ -85,6 +85,9 @@ int main(int argc,char **argv){try{
   const auto packet=capture::pending.sprites[0];check(packet.actor_slot==0&&packet.actor_address==actor&&packet.component_index==3&&packet.component_address==component);
   check(packet.scratch_offset==bank*8192+256&&!std::memcmp(packet.packet.data(),spr.data()+packet.scratch_offset,112));
   check(!std::memcmp(packet.local_vertices.data(),g_ram+sp+64,32)&&!std::memcmp(packet.projected_vertices.data(),g_ram+sp+128,32));
+  const auto bank_start=bank*8192;const auto dma_bytes=packet.scratch_offset-bank_start+112;
+  ps2::at1_scene_provenance::observe_dma(0x80000000u+bank_start,std::span<const std::uint8_t>(g_spr+bank_start,dma_bytes),false);
+  check(ps2::at1_scene_provenance::receipt_count==1&&ps2::at1_scene_provenance::receipts[0].identity.component_index==3);
   std::memset(g_spr,0,kScratchpadSize);check(capture::pending.sprites[0].packet==packet.packet);
   if(bank==1&&mirror==3&&depth==1){
    outer.r[29].w[0]-=16;store(g_ram+outer.r[29].w[0]+8,0xdead0000u);capture::end(outer);
