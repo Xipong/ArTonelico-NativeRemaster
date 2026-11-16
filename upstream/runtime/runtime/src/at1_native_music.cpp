@@ -686,7 +686,95 @@ bool decode_adx_stereo_block(Cpu &c) {
 
 namespace ps2::at1_native_music {
 namespace {
-struct LoopOwner {std::uint32_t h{},t{},d{},j{},archive{},member{};std::uint64_t generation{};bool pending{};std::uint32_t boundary_budget{};};
+constexpr std::uint32_t lm_header=0x3a1608,lm_pre=0x399688,lm_post=0x3a1d44,
+ lm_intro=0x3aa980,lm_intro_done=0x3aaa08,lm_repeat=0x3aaa38,lm_restored=0x3aaba0,lm_wrapped=0x3aabb0;
+}
+LoopMapping LoopMapper::consume(const LoopCapture &e) {
+ const auto fail=[&](){phase=LoopMapPhase::Rejected;pending=false;return LoopMapping{};};
+ const auto &t=e.t_values;const auto &d=e.d_values;const auto &h=e.h_values;const auto &j=e.j_values;
+ if(phase==LoopMapPhase::Rejected)return {};
+ if(e.reason!=0&&e.reason!=5)return fail();
+ if(phase==LoopMapPhase::Empty){
+  if(e.pc!=lm_header || !e.generation || e.archive!=0 || !e.header_hash ||
+     (e.header_version!=3&&e.header_version!=4) || e.header_bytes<(e.header_version==3?48u:60u) ||
+     e.header_bytes>4096 || d[14]!=1 || d[20]!=0x12020403 ||
+     d[16]!=48000 || d[17]!=32 || d[18]!=2 || d[19]!=18 ||
+     !d[2] || d[2]>=d[4] || d[4]>d[0] || d[0]%32 || d[2]%32 || d[4]%32 ||
+     std::uint64_t(e.header_bytes)+std::uint64_t(d[2]/32)*36!=d[3] ||
+     std::uint64_t(e.header_bytes)+std::uint64_t(d[4]/32)*36!=d[5] ||
+     t[0] || t[2] || t[4] || d[11])return fail();
+  generation=e.generation;archive=e.archive;member=e.member;owners={e.h,e.t,e.d,e.j};
+  total=d[0];start=d[2];end=d[4];start_byte=d[3];end_byte=d[5];baseline=d[10];
+  phase=LoopMapPhase::Intro;return {};
+ }
+ if(e.generation!=generation || e.archive!=archive || e.member!=member ||
+    std::array<std::uint32_t,4>{e.h,e.t,e.d,e.j}!=owners ||
+    d[0]!=total || d[2]!=start || d[3]!=start_byte || d[4]!=end || d[5]!=end_byte ||
+    d[14]!=1 || d[20]!=0x12020403 || d[16]!=48000 || d[17]!=32 || d[18]!=2 || d[19]!=18)
+  return fail();
+ const auto counters=[&](){return std::uint64_t(baseline)+published<=0xffffffffu&&
+    d[10]==baseline+published&&t[0]==published;};
+ const auto reset_segment=[&](){return t[2]==start&&t[3]==end-start&&!t[4]&&t[5]==start_byte;};
+ const auto callback=[&](){return t[6]==lm_repeat&&t[7]==owners[0];};
+ if(e.pc==lm_pre){
+  const bool intro=phase==LoopMapPhase::Intro;
+  const auto limit=intro?start:end-start;
+  const std::uint64_t frames=std::uint64_t(j[2]/2)*32;
+  if((!intro&&phase!=LoopMapPhase::Body)||pending||!counters()||d[11]||
+     t[2]!=cursor||t[4]!=segment||t[3]!=limit||segment>=limit||
+     t[6]!=(intro?lm_intro:lm_repeat)||t[7]!=owners[0]||
+     j[0]!=3||j[1]!=2||!j[2]||(j[2]&1)||j[2]>j[3]||!frames||frames>8192||
+     frames>limit-segment||frames>d[9]||
+     std::uint64_t(baseline)+published+frames>0xffffffffu||
+     std::uint64_t(t[1])+std::uint64_t(j[2])*18>0xffffffffu||
+     std::uint64_t(t[5])+std::uint64_t(j[2])*18>0xffffffffu||
+     (!intro&&t[5]!=std::uint64_t(start_byte)+std::uint64_t(segment/32)*36))return fail();
+  pending=true;pending_frames=static_cast<std::uint32_t>(frames);pending_bytes=j[2]*18;
+  before_bytes=t[1];before_source_bytes=t[5];
+  return {true,cursor,pending_frames}; // shadow only; NOT permission to write PCM
+ }
+ if(e.pc==lm_post){
+  if(!pending||t[0]!=std::uint64_t(published)+pending_frames||
+     d[10]!=std::uint64_t(baseline)+published+pending_frames||d[11]||
+     t[2]!=std::uint64_t(cursor)+pending_frames||t[4]!=std::uint64_t(segment)+pending_frames||
+     t[1]!=std::uint64_t(before_bytes)+pending_bytes||t[5]!=std::uint64_t(before_source_bytes)+pending_bytes)
+   return fail();
+  published+=pending_frames;cursor+=pending_frames;segment+=pending_frames;
+  ++publication_pairs;pending=false;return {};
+ }
+ if(pending||!counters())return fail();
+ if(e.pc==lm_intro){
+  if(phase!=LoopMapPhase::Intro||cursor!=start||segment!=start||
+     t[2]!=start||t[3]!=start||t[4]!=start)return fail();
+  saved_history=e.current_history_hash;phase=LoopMapPhase::IntroTransition;return {};
+ }
+ if(e.pc==lm_intro_done){
+  if(phase!=LoopMapPhase::IntroTransition||!reset_segment()||
+     e.saved_history_hash!=saved_history||e.current_history_hash!=saved_history)return fail();
+  phase=LoopMapPhase::Body;segment=0;return {};
+ }
+ if(e.pc==lm_repeat){
+  if(phase!=LoopMapPhase::Body||cursor!=end||segment!=end-start||
+     t[2]!=end||t[3]!=end-start||t[4]!=end-start||t[5]!=end_byte||!callback()||
+     h[0]<1||h[0]>3||((h[0]==2||h[0]==3)&&!h[1])||
+     e.saved_history_hash!=saved_history||h[2]==0xffffffffu)return fail();
+  loop_count=h[2];phase=LoopMapPhase::RepeatTransition;return {};
+ }
+ if(e.pc==lm_restored){
+  if(phase!=LoopMapPhase::RepeatTransition||!reset_segment()||!callback()||h[2]!=loop_count||
+     e.saved_history_hash!=saved_history||e.current_history_hash!=saved_history)return fail();
+  phase=LoopMapPhase::Restored;return {};
+ }
+ if(e.pc==lm_wrapped){
+  if(phase!=LoopMapPhase::Restored||!reset_segment()||!callback()||h[2]!=loop_count+1||
+     e.saved_history_hash!=saved_history||e.current_history_hash!=saved_history)return fail();
+  phase=LoopMapPhase::Body;cursor=start;segment=0;++wraps;return {};
+ }
+ return fail();
+}
+
+namespace {
+struct LoopOwner {std::uint32_t h{},t{},d{},j{},archive{},member{};std::uint64_t generation{};bool pending{};std::uint32_t boundary_budget{};LoopMapper mapper{};};
 std::array<LoopOwner,4> loop_owners{};
 std::array<LoopCapture,256> loop_records{};
 LoopCaptureStats loop_stats{};
@@ -793,6 +881,8 @@ void loop_capture_observe(const Cpu&c,std::uint32_t pc){
   if(pc==0x3aa980||pc==0x3aaa38)loop_preserve_boundary_tail(o.generation);
   if(loop_sample(pc)&&o.boundary_budget){e.reason=5;--o.boundary_budget;}
   if(pc==0x3a1608||pc==0x3aaa08||pc==0x3aabb0)o.boundary_budget=4;
+  const auto mapped=o.mapper.consume(e);e.mapping_state=static_cast<std::uint32_t>(o.mapper.phase);
+  if(mapped.candidate){e.mapping_frame=mapped.source_frame;e.mapping_frames=mapped.frames;}
   loop_push(e);return;
  }
 }
@@ -807,6 +897,7 @@ void write_loop_capture_json(std::ostream&out){
   out<<"{\"sequence\":"<<e.sequence<<",\"generation\":"<<e.generation<<",\"pc\":"<<e.pc<<",\"reason\":"<<e.reason<<",\"archive\":"<<e.archive<<",\"member\":"<<e.member<<",\"owners\":["<<e.h<<','<<e.t<<','<<e.d<<','<<e.j<<']';
   auto array=[&](const char*name,const auto&values){out<<",\""<<name<<"\":[";bool f=true;for(auto v:values){if(!f)out<<',';f=false;out<<v;}out<<']';};
   array("h",e.h_values);array("t",e.t_values);array("d",e.d_values);array("j",e.j_values);
+  out<<",\"shadow_mapping\":{\"state\":"<<e.mapping_state<<",\"source_frame\":"<<e.mapping_frame<<",\"frames\":"<<e.mapping_frames<<",\"replacement_allowed\":false}";
   out<<",\"header\":{\"bytes\":"<<e.header_bytes<<",\"version\":"<<e.header_version<<",\"hash\":"<<e.header_hash<<"},\"saved_history_hash\":"<<e.saved_history_hash<<",\"current_history_hash\":"<<e.current_history_hash<<'}';
  }out<<"]}\n";
 }

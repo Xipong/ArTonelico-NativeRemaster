@@ -54,6 +54,12 @@ def validate(data):
         if not isinstance(header,dict): raise ValueError('header geometry')
         integer(header['bytes'],32);integer(header['version'],32);integer(header['hash'])
         if header['bytes']>4096: raise ValueError('header capacity')
+        shadow=row.get('shadow_mapping')
+        if shadow is not None:
+            if not isinstance(shadow,dict) or shadow.get('replacement_allowed') is not False: raise ValueError('invalid shadow mapping policy')
+            for key in ('state','source_frame','frames'): integer(shadow[key],32)
+            if shadow['state']>6 or shadow['frames']>8192 or shadow['frames']%32: raise ValueError('invalid shadow mapping geometry')
+
     return data
 
 def fields(row,group): return dict(zip(OFFSETS[group],row[group]))
@@ -71,6 +77,11 @@ def analyze(data):
         result={'epoch':epoch,'generation':generation,'status':'insufficient','wraps':0,
                 'publication_pairs':0,'issues':[]}
         reports.append(result)
+        shadows=[r['shadow_mapping'] for r in snapshots if 'shadow_mapping' in r]
+        result['shadow_mapping']={'present':bool(shadows),'candidate_blocks':sum(bool(s['frames']) for s in shadows),
+                                  'rejected':any(s['state']==6 for s in shadows),'replacement_allowed':False}
+        if result['shadow_mapping']['rejected']: result['issues'].append('runtime shadow mapper rejected this generation')
+
         if len(headers)!=1: result['issues'].append('exactly one retained header witness required');continue
         head=headers[0];result.update(archive=head['archive'],member=head['member'])
         if any((r['archive'],r['member'],r['owners'])!=(head['archive'],head['member'],head['owners']) for r in snapshots):

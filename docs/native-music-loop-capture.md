@@ -88,3 +88,26 @@ bytes. Metadata immediately around boundaries is promoted to the reserved pool
 A report with reserved-record losses, missing header metadata, a state-load
 boundary, sub-block endpoints or unpaired loop exits is not treated as complete.
 The exported `replacement_enabled` and `playback_qualified` fields remain false.
+
+## Runtime shadow mapper (not a replacement gate)
+
+While capture is enabled, each observed music owner also runs a bounded scalar
+`LoopMapper`. It emits `shadow_mapping` per snapshot: state, candidate original
+source frame and frame count. `replacement_allowed` is always false. State 6 is
+sticky rejection until a fresh owner/header generation. Reset/load/stop discard
+that owner's mapper; a new header alone cannot revive a rejected generation.
+
+The admitted diagnostic subset requires normal stereo 48-kHz ADX, 32-frame-aligned
+loop endpoints and matching encoded-byte coordinates. Pre-completion candidates
+use actual `T52`, never cumulative-counter modulo. Every candidate must be paired
+with exact original publication increments in `T44/T48/T52/T64/T68` and `D136`.
+Intro snapshot, repeat restoration and loop-count increment must occur in order;
+missing publication, foreign callback, seek/counter drift, ownership change,
+unsupported loop-off branch or counter wrap rejects the mapping. This deliberately
+rejects unqualified batching/cadences rather than guessing.
+
+The actual-AOT fixture now runs this mapper alongside the pinned original intro
+and repeat callbacks (54 configurations, three repeats), including mode-specific
+loop-off behavior. Separate tests cover 64 wraps and sticky reset/seek/identity/
+missing-publication failures. These are source-contract tests, not a live capture
+or an audio listening test. The original transport and looped PCM remain unchanged.

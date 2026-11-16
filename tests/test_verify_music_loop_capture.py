@@ -54,6 +54,12 @@ class VerifyLoop(unittest.TestCase):
     def test_discontinuity_forbids_stitching(self):
         data=fixture();data['records'][9]['reason']=3
         self.assertTrue(all(r['status']!='consistent_witness' for r in v.analyze(data)['tracks']))
+    def test_shadow_mapping_is_diagnostic_and_validated(self):
+        data=fixture();data['records'][0]['shadow_mapping']={'state':6,'source_frame':0,'frames':0,'replacement_allowed':False}
+        report=v.analyze(data)['tracks'][0]
+        self.assertEqual(report['status'],'insufficient');self.assertTrue(report['shadow_mapping']['rejected'])
+        data['records'][0]['shadow_mapping']['replacement_allowed']=True
+        with self.assertRaises(ValueError):v.analyze(data)
     def test_schema_bounds(self):
         for mutate in (lambda d:d.update(observed=-1),lambda d:d['records'][0].update(sequence=True),
                        lambda d:d.update(records=d['records']*20),lambda d:d['field_offsets']['h'].reverse()):
