@@ -80,7 +80,7 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
 def test_native_adx_pair_receipt_consumers():
     """Keep exporter and build receipt versions aligned with the producer."""
     import ast
-    version = 'at1-audio-native-pair-v2'
+    version = 'at1-audio-native-pair-v3'
     for name in ('instrument_audio_units.py', 'build_windows.py', 'package_port.py'):
         source = (ROOT/'tools'/name).read_text()
         values = {node.value for node in ast.walk(ast.parse(source))
@@ -88,4 +88,4 @@ def test_native_adx_pair_receipt_consumers():
         assert version in values
         assert 'at1-audio-passive-v1' not in values
     package = (ROOT/'tools/package_port.py').read_text()
-    assert "(9 if mode=='resource' else 25)" in package
+    assert "(9 if mode=='resource' else 26)" in package

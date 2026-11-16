@@ -51,4 +51,6 @@ void write_trace_json(std::ostream &);
 void observe(const Cpu &, std::uint32_t pc);
 // Exact retail decoder pair; false means untouched generated fallback.
 bool decode_adx_pair(Cpu &);
+// Independent left/right sample pair; does not change transport ownership.
+bool decode_adx_stereo_pair(Cpu &);
 }
