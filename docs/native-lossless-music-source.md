@@ -92,3 +92,20 @@ including the maximal 64-bit playback offset. It rejects malformed/truncated/
 CRC-corrupted input, 24-bit sources, mono and 44100-Hz sources, and checks failure
 does not mutate catalog revision. Tests generate fixtures locally; none are game
 assets. Live-game listening and Dolby certification remain unverified.
+
+## Bounded open-source cache
+
+Registration probes and closes each source instead of retaining a decoder/file
+handle per catalog row. Producer reads keep at most four active source readers,
+with least-recently-used eviction. A large manifest therefore does not retain
+hundreds of FLAC decoder buffers or file descriptors. Registration can temporarily
+hold one additional probe while the existing catalog remains intact.
+
+Reopening happens only on the serialized producer path, never the device audio
+callback. It checks the canonical path, file size and modification time captured
+at admission; FLAC rate/channel/depth/length metadata is checked again. A changed,
+missing or inaccessible evicted file yields unchanged-output fallback. These
+checks detect ordinary edits; they are not cryptographic authentication. Keep pack
+files immutable during playback, including files already open in the cache.
+Reload the manifest explicitly after editing a pack. `describe()` stays I/O-free;
+`active_reader_count()` exposes the bounded cache size for diagnostics.

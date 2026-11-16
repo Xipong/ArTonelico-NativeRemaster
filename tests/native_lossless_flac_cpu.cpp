@@ -37,5 +37,12 @@ int main(int argc,char** argv) {
         }
         assert(failed);
     }
+    LosslessMusicCatalog many;
+    for(unsigned i=0;i<64;++i){assert(many.add({9,i},root/(i%2?"source.flac":"source.wav")));assert(many.active_reader_count()==0);}
+    for(unsigned lap=0;lap<2;++lap)for(unsigned i=0;i<64;++i){
+        const unsigned at=(i*117+lap*31)%8000;
+        assert(many.replace({9,i},at,fl,fr)&&c.replace({1,1},at,wl,wr));assert(fl==wl&&fr==wr);assert(many.active_reader_count()<=4);
+    }
+    assert(many.active_reader_count()==4);many.clear();assert(many.active_reader_count()==0);
     assert(c.load_manifest(root/"music.txt"));assert(c.replace({1,2},17,fl,fr));
 }

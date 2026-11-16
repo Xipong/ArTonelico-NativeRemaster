@@ -20,13 +20,16 @@ struct TrackDescription {
 class LosslessMusicCatalog final {
 public:
     static constexpr std::size_t max_block_frames = 8192;
+    static constexpr std::size_t max_open_sources = 4;
+    std::size_t active_reader_count() const; // scalar diagnostic, no I/O
     LosslessMusicCatalog();
     ~LosslessMusicCatalog();
     LosslessMusicCatalog(const LosslessMusicCatalog&) = delete;
     LosslessMusicCatalog& operator=(const LosslessMusicCatalog&) = delete;
     // Explicit stable AFS identity, never a transient handle/address. PCM16 stereo
     // 48 kHz RIFF/WAVE or native FLAC only. Reject duplicates, malformed/truncated files and loops.
-    // Open during setup, not on the device callback. No lossy transcoding/resampling.
+    // Registration closes its probe; producer reads use at most four open sources.
+    // Never call from the device callback. No lossy transcoding/resampling.
     bool add(TrackKey, const std::filesystem::path&, std::optional<FrameLoop> = {});
     // Serialized producer-thread operation (file I/O, not real-time safe).
     // Offset is an absolute playback frame supplied by the lifecycle owner; loops

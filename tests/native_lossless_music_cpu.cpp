@@ -1,5 +1,6 @@
 #include "native_lossless_music.hpp"
 #include <array>
+#include <chrono>
 #include <cassert>
 #include <fstream>
 #include <limits>
@@ -77,6 +78,14 @@ int main(int argc,char** argv) {
         { std::ofstream f(nested/"music.txt");f<<"AT1_LOSSLESS_MUSIC_V1\n7 17 \"escape.wav\" - -\n"; }
         assert(!c.load_manifest(nested/"music.txt"));
     }
+    LosslessMusicCatalog many;
+    for(unsigned i=0;i<128;++i){assert(many.add({9,i},p));assert(many.active_reader_count()==0);}
+    for(unsigned lap=0;lap<2;++lap)for(unsigned i=0;i<128;++i){assert(many.replace({9,i},0,l,r));assert(l[0]==-32768&&r[0]==32767);assert(many.active_reader_count()<=4);}
+    assert(many.active_reader_count()==4);
+    // An evicted source replaced on disk must not silently rebind to new bytes.
+    std::filesystem::last_write_time(p,std::filesystem::last_write_time(p)+std::chrono::seconds(2));
+    l.fill(123);r.fill(-123);assert(!many.replace({9,0},0,l,r));assert(l[0]==123&&r[0]==-123);
+    many.clear();assert(many.active_reader_count()==0);
     // Late I/O failure must leave caller's already decoded fallback intact.
     std::filesystem::resize_file(p,0);l.fill(123);r.fill(-123);
     assert(!c.replace(key,0,l,r));for(int i=0;i<8;i++)assert(l[i]==123&&r[i]==-123);
