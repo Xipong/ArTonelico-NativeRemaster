@@ -13,7 +13,7 @@
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_music.hpp"
-#include "iop/native_lossless_game.hpp"
+#include "ps2/native_lossless_game.hpp"
 #include "music_capture_file.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_battle_pointer.hpp"

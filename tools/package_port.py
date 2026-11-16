@@ -64,7 +64,7 @@ SLICE_TOOLS = ('tools/instrument_resource_units.py', 'tools/instrument_audio_uni
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json')
-ADX_SOURCES = ('runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
+ADX_SOURCES = ('runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
                'runtime/src/iop/native_lossless_game.hpp', 'runtime/src/iop/native_lossless_game.cpp')
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
