@@ -9,6 +9,19 @@
 namespace at1::battle_names {
 // These are fixed texture captions, not arbitrary dialogue or user names.
 inline constexpr std::u32string_view names[]{U"Лайнер",U"Орика",U"Миша",U"Джек",U"Круше",U"Радольф",U"Аятанэ",U"Шурелия"};
+namespace detail {
+inline std::uint8_t sample(const std::vector<std::uint8_t> &body,int bw,int bh,int x,int y) {
+    const int x0=x*24,x1=x0+24,y0=y*24,y1=y0+24;
+    unsigned sum=0;
+    for(int sy=y0/13;sy<(y1+12)/13 && sy<bh;++sy)
+        for(int sx=x0/13;sx<(x1+12)/13 && sx<bw;++sx) {
+            const int wx=std::min(x1,(sx+1)*13)-std::max(x0,sx*13);
+            const int wy=std::min(y1,(sy+1)*13)-std::max(y0,sy*13);
+            sum+=unsigned(wx*wy)*body[std::size_t(sy)*bw+sx];
+        }
+    return std::uint8_t((sum+288)/576);
+}
+}
 // lookup must return an exact Rodin em24/4x glyph with y,width,height,alpha.
 // Caller owns font provenance and ELF/source guards. False means ORIGINAL draw.
 template<class Lookup>
@@ -32,20 +45,16 @@ bool render(unsigned index, Lookup lookup, native_ui::Canvas &out) {
     }
     // Uniform 13/24 resampling, never horizontal squeezing. Keep one logical
     // pixel outline after reduction so small battle captions remain legible.
-    const int sw=int(std::lround(bw*13./24)),sh=int(std::lround(bh*13./24));
+    // Integer footprint coordinates use 1/13 source-pixel units: every output
+    // sample covers exactly 24/13 pixels on both axes. Rounding canvas extents
+    // must not change the transform (bw/sw and bh/sh distort it independently).
+    const int sw=(bw*13+23)/24,sh=(bh*13+23)/24;
     const int w=sw+8,h=sh+8,cw=256,ch=72;
     if(w>cw-8 || h>ch-4) return false;
     std::vector<std::uint8_t> ink(std::size_t(w)*h);
-    // Area sampling preserves small counters and avoids ringing/alpha overshoot.
-    for(int y=0;y<sh;++y) for(int x=0;x<sw;++x) {
-        const double x0=double(x)*bw/sw,x1=double(x+1)*bw/sw,y0=double(y)*bh/sh,y1=double(y+1)*bh/sh;
-        double sum=0;
-        for(int sy=int(y0);sy<std::ceil(y1);++sy) for(int sx=int(x0);sx<std::ceil(x1);++sx) {
-            const double weight=(std::min(x1,double(sx+1))-std::max(x0,double(sx)))*(std::min(y1,double(sy+1))-std::max(y0,double(sy)));
-            if(sx<bw && sy<bh) sum+=weight*body[std::size_t(sy)*bw+sx];
-        }
-        ink[std::size_t(y+4)*w+x+4]=std::uint8_t(std::clamp(std::lround(sum/((x1-x0)*(y1-y0))),0l,255l));
-    }
+    // Ceil adds only transparent edge coverage, not a stretched final sample.
+    for(int y=0;y<sh;++y) for(int x=0;x<sw;++x)
+        ink[std::size_t(y+4)*w+x+4]=detail::sample(body,bw,bh,x,y);
     native_ui::Canvas canvas;canvas.width=64;canvas.height=18;canvas.raster_scale=4;
     canvas.rgba.assign(cw*ch,0);const int ox=(cw-w)/2,oy=(ch-h)/2;
     for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
