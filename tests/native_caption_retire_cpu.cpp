@@ -72,13 +72,13 @@ int main(){try{
         check(at1::native_packets::stage(0,bytes80,c));check(at1::native_packets::seal(0,bytes80,message));
         reset();gpu::before=initial;gpu::before.q=1.0f;gpu::accepted=true;
         at1::native_ui::packet_consumer::consume.store(consume_native_packet);
-        ps2::gif::Path native_path;ps2::gif::NativeSink native_sink;native_sink.path=3;native_sink.native_token=message.token;
+        ps2::gif::Path native_path;ps2::gif::NativeSink native_sink;native_sink.path=3;native_sink.native_token=message.token;native_sink.native_packet_start=message.packet.data();
         ps2::gif::walk(native_path,message.packet.data(),5,native_sink);
         check(!native_path.active && native_path.loop==1 && native_path.reg==0);
         check(!std::memcmp(&g_state,&expected,sizeof(State)));
         check(std::equal(writes.begin(),writes.end(),g_writes));check(g_primitives==primitives&&g_setup_generation==gen);
         check(legacy_draws==0&&palette_reads==0);
-        at1::native_ui::Canvas stale;check(!at1::native_packets::take(message.token,message.packet,stale));
+        at1::native_ui::Canvas stale;check(!at1::native_packets::take(message.token,std::span<const std::uint8_t,80>(message.packet.data(),80),stale));
     }
     auto good=c;
     auto reject=[&](auto mutate){auto bad=good;mutate(bad);check(!at1::native_ui::valid(bad));};

@@ -162,9 +162,10 @@ void note(Odd &o, int path, std::uint32_t reg, char how, std::uint32_t address) 
 struct GsSink {
     int path;
     std::uint64_t native_token = 0;
+    const std::uint8_t *native_packet_start = nullptr;
     bool native_packet(const std::uint8_t *data, std::uint32_t qwc) {
         // PATH1/2 and external renderers never consume native caption commands.
-        if (path != 3 || qwc != 5 || !native_token) return false;
+        if (path != 3 || qwc != 5 || !native_token || data != native_packet_start) return false;
         const auto consume = at1::native_ui::packet_consumer::consume.load();
         return consume && consume(native_token, std::span<const std::uint8_t, 80>(data, 80));
     }
@@ -409,20 +410,30 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
 // The metadata message never enters Held: a masked/incomplete stream downgrades
 // to the exact original bytes through the original transfer owner.
 void transfer_native(const at1::native_packets::Message &message) {
+    if (!at1::native_packets::valid_message(message)) {
+        at1::native_packets::drop(message.token);
+        if(message.qwc<=at1::native_packets::kBankBytes/16) transfer(3,message.packet.data(),message.qwc);
+        return;
+    }
     if (!hold_here()) {
         // Match out(): the EE owns signal/path scanning before the VU queue.
-        scan(g_scan[3], message.packet.data(), 5);
-        gs::queue::post(gs::queue::kGifNative, 3, 5, &message, sizeof message);
+        scan(g_scan[3], message.packet.data(), message.qwc);
+        gs::queue::post(gs::queue::kGifNative, 3, message.qwc, &message, sizeof message);
         return;
     }
     if (!native_ui_transfer_ready() || gs::external::selected()) {
         at1::native_packets::drop(message.token);
-        transfer(3, message.packet.data(), 5);
+        transfer(3, message.packet.data(), message.qwc);
         return;
     }
+    // Same PATH3 hold accounting as transfer(), on the actual hold owner only.
+    // A complete DMA batch can end inside its final GIF tag. Preserve that
+    // remainder so a later mask cannot overtake the packet continuation.
+    std::uint32_t done=0;
+    while(done<message.qwc) done+=packet_length(message.packet.data()+std::size_t(done)*16,message.qwc-done);
     if (!gs::queue::active()) { render_native(message); return; }
-    if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[3], message.packet.data(), 5);
-    gs::queue::post(gs::queue::kGifNative, 3, 5, &message, sizeof message);
+    if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[3], message.packet.data(), message.qwc);
+    gs::queue::post(gs::queue::kGifNative, 3, message.qwc, &message, sizeof message);
 }
 bool native_packet_render_ready() {
     const auto &p=g_paths[3];
@@ -430,13 +441,18 @@ bool native_packet_render_ready() {
         p.flg==1 && p.nloop==1 && p.nreg==8 && p.loop==0 && p.reg==0 && p.regs==0xf5353160ull;
 }
 void render_native(const at1::native_packets::Message &message) {
-    if (gs::external::selected()) {
+    if (!at1::native_packets::valid_message(message)) {
         at1::native_packets::drop(message.token);
-        render(3,message.packet.data(),5);
+        if(message.qwc<=at1::native_packets::kBankBytes/16) render(3,message.packet.data(),message.qwc);
         return;
     }
-    GsSink sink{3,message.token};
-    walk(g_paths[3],message.packet.data(),5,sink);
+    if (gs::external::selected()) {
+        at1::native_packets::drop(message.token);
+        render(3,message.packet.data(),message.qwc);
+        return;
+    }
+    GsSink sink{3,message.token,message.packet.data()+message.caption_offset};
+    walk(g_paths[3],message.packet.data(),message.qwc,sink);
     // Refusal, incomplete predecessor or malformed identity is also terminal.
     at1::native_packets::drop(message.token);
 }

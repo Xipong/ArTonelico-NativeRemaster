@@ -20,28 +20,43 @@ remains quarantined too. This is not the whole GPU/game port.
 1. The authenticated retail `114a04` hook prepares an owned caption canvas. It
    never clears the original context count/pointer and never mutates packet/NOP
    bytes. Admission is restricted to the two original scratchpad banks at
-   `70000000/70002000`, a single original 80-byte packet and the existing
+   `70000000/70002000`, an aligned original 80-byte packet within that bank and the existing
    source-bound label/caller/geometry/catalog guards. Canonical RAM stays on
    the original renderer.
 2. Five per-quadword scratchpad generations are captured. Fast/slow EE stores,
    DMA-to-SPR, DMA tag transfer, IPU target aliases and GS readback target aliases
    advance generations, even when the written bytes are identical. Reset/load
    invalidates the epoch. Version exhaustion permanently refuses admission.
-3. Actual `dmac::deliver` seals only a matching single-packet DMA from
-   `80000000/80002000`. The staged command is taken once, revisions and all
-   eighty bytes checked, and an immutable owned message is created.
+3. Actual `dmac::deliver` seals a canonical bank DMA of 5–512 quadwords from
+   `80000000/80002000`. The selected packet must lie wholly within that batch.
+   The staged command is taken once, its revisions and eighty bytes checked,
+   then the **entire original batch** is copied into one immutable owned message.
+   Prefix/suffix bytes and their ordering are preserved; no extra flush or queue
+   split is introduced.
 4. A new `kGifNative` host queue message carries the token **outside** the guest
    packet. Original bytes are unchanged. EE, VU and render queues copy the POD
-   message; a bounded 64-entry registry owns the canvases. Tokens never recycle.
-5. The actual GIF walker consumes only a whole matching PATH3 packet. Original
+   message, including the selected packet offset; a bounded 64-entry registry
+   owns the canvases. Tokens never recycle. The 8,208-byte POD fits both queue
+   rings and contains no borrowed pointers.
+5. The actual GIF walker consumes only a whole matching PATH3 packet **at the
+   selected offset**. An earlier identical tag cannot steal the token, and an
+   offset inside predecessor payload is not a tag boundary. Original
    tag accounting and parser state remain GIF-owned. The real GPU consumer
    validates the existing target/blend/depth restrictions and retires the real
    original GS register/vertex state only after successful native raster.
 
+The existing PATH3 hold owner runs the original `packet_length` accounting over
+all batch bytes before output, including an incomplete final tag. EE signal
+scanning, VU ownership, masked release and render parsing retain their original
+roles. A batch is not split into independently scheduled native/guest pieces.
+
 Unsupported sizes/addresses, modified or reused memory, missing claims, trace
 modes, external GS, incompatible GPU state, incomplete streams and masked/held
 PATH3 all execute the original packet. A failed claim is terminal. Metadata
-reset, skipped flush and alternative flush owners are source-pinned; preemption
+reset, skipped flush and alternative flush owners are source-pinned. The real
+alternate flush keeps pending work through DMA, then clears it at its shared
+post-delivery/skip join `106a90`; clearing at entry would prevent natural batches
+from ever reaching the consumer. Preemption
 invalidates pending commands. A sealed immutable message is independent of
 later guest writes. GS reset and save/load invalidate queued claims too.
 
@@ -103,3 +118,26 @@ save with names only, commands only, and both enabled (flags are process-cached)
 - Check frame pacing and compare non-caption scene pixels. Any ghosting, ordering
   difference, crash or stale text blocks recommendation; keep the flags unset
   while investigating. No automatic user-mode enablement is part of this gate.
+
+## Accumulated-batch slice and remaining limit
+
+The source-bound producer oracle now executes original prefix → native-hooked
+middle → original suffix sprite producers, followed by the actual flush and DMA.
+All CPU/RAM/SPR effects match the original sequence: 832 cases, 104 selected
+native DMA sidecars, both banks and lifecycle refusal modes. This demonstrates
+actual producer compatibility with accumulated packets, not a whole game run.
+The transport oracle additionally covers an identical caption before/after the
+selected offset, 512-quadword batches, guest rewrites after copy, held/failed
+consumers, scanner state and complete byte-preserving fallback. The extended transport
+oracle passes 2,202 ASan/UBSan checks / 405 cases, including truncated PACKED,
+REGLIST and IMAGE suffixes followed by masking/continuation/release. The actual
+alternate-flush lifecycle oracle passes 48 ASan/UBSan cases with identical
+CPU/RAM/helper traces; its DMA helper and pending registry are controlled
+boundaries, separate from the actual-registry transport tests.
+
+**There is still only one selected caption per bank/batch (latest staged wins).**
+This fixes the previous single-packet-only transport restriction; it does not
+claim all battle names are native in the same frame. Multi-claim support is the
+next step. Ordinary menu titles are still deliberately refused: their natural
+caller draws backgrounds and more widgets before the alternate flush. No menu
+activation is claimed from a synthetic title followed by a manually chosen flush.

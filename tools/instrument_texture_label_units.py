@@ -160,7 +160,10 @@ def instrument_flush(source):
         a,b=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
         if source.count(a)!=1 or source.count(b)!=1 or sha(source[source.index(a):source.index(b)].encode())!=LIFETIME_HASHES[first]:
             raise ValueError('caption reset/alternate flush owner drift')
-    for pc in (0x106320,0x1068c0,0x1069d0,0x106a0c,0x106b6c):
+    # 106a90 is the common original post-DMA / zero-count / skipped-flush
+    # join. Keep pending provenance alive through the actual alternate DMA;
+    # discard it before subsequent frame work even when no DMA was submitted.
+    for pc in (0x106320,0x1068c0,0x1069d0,0x106a90,0x106b6c):
         label=f'L_{pc:08X}:\n';source=source.replace(label,label+FLUSH_INSERTION,1)
     return '#include "at1_native_packets.hpp"\n'+source
 
@@ -187,7 +190,7 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     receipt = {'format': 'at1-texture-label-unit-output-v1', 'input': current,
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
         'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp','native/at1_native_packets.hpp','native/at1_battle_names.hpp','native/at1_battle_commands.hpp')},
-        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A0C': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
+        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': {n: sha(b) for n,b in files.items()}}
     output.parent.mkdir(parents=True, exist_ok=True); output.mkdir()
     try:

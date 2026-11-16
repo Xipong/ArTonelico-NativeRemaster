@@ -577,12 +577,16 @@ bool draw_packet(Cpu &c, const Binding &b) {
        context!=c.r[23].d[0] || context>kRamSize-104 || (context&15) || !span(unsigned(context),104) ||
        sprite>kRamSize-20 || !span(unsigned(sprite),20) ||
        read<std::uint64_t>(unsigned(sp)+48)!=0x114a70 || read<std::uint64_t>(unsigned(sp)+80)!=0x118b90 ||
-       read<std::uint32_t>(unsigned(context)+48)!=5)return false;
+       read<std::uint32_t>(unsigned(context)+48)<5 || read<std::uint32_t>(unsigned(context)+48)>512)return false;
     const auto base=read<std::uint32_t>(unsigned(context)+4),end=read<std::uint32_t>(unsigned(context));
     // Only original scratchpad banks have complete write-generation tracking.
-    // Keep RAM, aliases, prefixes and all other packet owners on compatibility.
-    if((base!=kScratchpadBase && base!=kScratchpadBase+8192) || end!=base+80 || c.r[13].d[0]!=base)return false;
-    const auto *packet=PS2_SPR+(base-kScratchpadBase);
+    // Keep RAM, aliases and other packet owners on compatibility. The selected
+    // packet is the final producer output within the current accumulated bank.
+    const auto used=read<std::uint32_t>(unsigned(context)+48);
+    if((base!=kScratchpadBase && base!=kScratchpadBase+8192) || end!=base+used*16 ||
+       c.r[13].d[0]!=end-80)return false;
+    const auto packet_offset=end-80-kScratchpadBase;
+    const auto *packet=PS2_SPR+packet_offset;
     const auto word=[&](unsigned offset){return ps2::load<std::uint64_t>(packet+offset);};
     if(word(0)!=0x8400000000008001ull || word(8)!=0xf5353160ull || word(16)!=0x156)return false;
     const auto widget=read<std::uint64_t>(unsigned(sp)+40);
@@ -598,7 +602,7 @@ bool draw_packet(Cpu &c, const Binding &b) {
     source.r[31].d[0]=seam;
     ui::Canvas prepared;
     if(draw_prepared(source,b,seam,tail,&prepared)!=2)return false;
-    at1::native_packets::stage(base-kScratchpadBase,std::span<const std::uint8_t,80>(packet,80),std::move(prepared));
+    at1::native_packets::stage(packet_offset,std::span<const std::uint8_t,80>(packet,80),std::move(prepared));
     // Preparation is NOT a draw. Original count/pointer/bank/DMA always run;
     // only the actual immutable DMA message may later own these pixels.
     return false;

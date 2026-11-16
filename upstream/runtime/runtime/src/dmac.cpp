@@ -104,8 +104,8 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     case 1: vif::transfer(1, data, qwc); break;
     case 2: {
         at1::native_packets::Message message;
-        if (!ee::live::has_loaded_libraries() && qwc==5 && (address==0x80000000u || address==0x80002000u) &&
-            at1::native_packets::seal(address & 0x3fffu, std::span<const std::uint8_t,80>(data,80),message))
+        if (!ee::live::has_loaded_libraries() && qwc>=5 && qwc<=512 && (address==0x80000000u || address==0x80002000u) &&
+            at1::native_packets::seal(address & 0x3fffu, std::span<const std::uint8_t>(data,std::size_t(qwc)*16),message))
             gif::transfer_native(message);
         else { at1::native_packets::discard_pending(); gif::transfer(3, data, qwc); }
         break;

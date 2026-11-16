@@ -17,6 +17,7 @@ namespace gs {
 struct State {float q=0;}g_state;
 unsigned native_draws=0,image_qwords=0;bool reject_gpu=false,trace=false;
 std::vector<std::pair<unsigned,std::uint64_t>> writes;
+std::vector<std::size_t> native_positions;
 void write(unsigned reg,std::uint64_t value){writes.emplace_back(reg,reg==15?0:value);}
 void write_packed(unsigned reg,const Reg128&q){write(reg,q.d[0]);}
 void write_packed_run(const std::uint8_t*,unsigned,std::uint64_t,unsigned,unsigned){throw std::runtime_error("PACKED run");}
@@ -39,7 +40,7 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
 }
 }
 bool native_sprite_ready(){return !trace;}
-namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c){if(reject_gpu||!at1::native_ui::valid(c))return false;++native_draws;return true;}}
+namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c){if(reject_gpu||!at1::native_ui::valid(c))return false;native_positions.push_back(writes.size());++native_draws;return true;}}
 void retire_native_texture(const at1::native_ui::Canvas&c){
  const auto&t=c.texture_tail;write(0,0x156);write(6,t.tex0);write(1,t.rgbaq);write(3,t.uv0);write(5,t.xyz0);write(3,t.uv1);write(5,t.xyz1);write(15,0);
 }
@@ -75,9 +76,13 @@ at1::native_ui::Canvas canvas(const std::array<std::uint8_t,80>&p){
 auto scan_state(const ps2::gif::Path &p){
  return std::tuple(p.active,p.nloop,p.loop,p.nreg,p.reg,p.flg,p.regs,p.eop,p.address_data);
 }
+auto held_state(){
+ const auto &h=ps2::gif::g_held;
+ return std::tuple(h.masked,h.mid_packet,h.flowing,h.left,h.eop,h.data);
+}
 void fresh(unsigned mode){
  ++cases;at1::native_packets::reset();ps2::scratch_revision::invalidate();
- ps2::gs::writes.clear();ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;ps2::gs::external::on=false;ps2::ee::live::loaded=false;
+ ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;ps2::gs::external::on=false;ps2::ee::live::loaded=false;
  ps2::gs::queue::on=mode!=0;ps2::gs::queue::vu_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
  ps2::gs::queue::vu_messages.clear();ps2::gs::queue::render_messages.clear();
  for(auto&p:ps2::gif::g_paths)p={};
@@ -110,6 +115,7 @@ int main(){try{
  at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
  for(unsigned mode=0;mode<3;++mode)for(unsigned offset:{0u,8192u})for(unsigned seed=0;seed<16;++seed){
   fresh(mode);auto p=packet(seed);stage(offset,p);ps2::dma_fixture::deliver(2,0x80000000|offset,5);
+  const auto native_held_before_pump=held_state();
   const auto native_scan_before_pump=scan_state(ps2::gif::g_scan[3]);
   if(mode==2){
    const auto &scan=ps2::gif::g_scan[3];
@@ -119,14 +125,81 @@ int main(){try{
   }
   // Rewrite source BEFORE queued consumers: they must use their owned original.
   ps2::scratch_revision::written(offset,80);std::memset(ps2::g_spr+offset,0xff,80);flush();
+  const auto native_held_after_pump=held_state();
   const auto native_scan_after_pump=scan_state(ps2::gif::g_scan[3]);
   check(ps2::gs::native_draws==1);check(ps2::gs::writes==expected(p));check(!ps2::gif::g_paths[3].active);check(ps2::gif::g_tags[3][1]==1);
   // The original transfer/out owners scan on EE before posting to VU. Match
   // every scanner field both before and after the consumer queues are pumped.
   fresh(mode);ps2::gif::transfer(3,p.data(),5);
+  check(held_state()==native_held_before_pump);
   check(scan_state(ps2::gif::g_scan[3])==native_scan_before_pump);
-  flush();check(scan_state(ps2::gif::g_scan[3])==native_scan_after_pump);
+  flush();check(held_state()==native_held_after_pump);check(scan_state(ps2::gif::g_scan[3])==native_scan_after_pump);
   check(ps2::gs::native_draws==0);check(ps2::gs::writes==expected(p));
+ }
+ // One selected identical packet INSIDE a batch. Earlier/later identical
+ // tags cannot steal its token; the original queue message remains indivisible.
+ for(unsigned mode=0;mode<3;++mode)for(unsigned bank:{0u,8192u})for(unsigned qwc:{15u,512u})for(unsigned why=0;why<6;++why){
+  fresh(mode);auto p=packet(42);std::array<std::uint8_t,8192> bytes{};
+  for(unsigned i=0;i<3;++i)std::copy(p.begin(),p.end(),bytes.begin()+i*80);
+  std::memcpy(ps2::g_spr+bank,bytes.data(),qwc*16);stage(bank+80,p);
+  if(why==1)ps2::scratch_revision::written(bank+81,1); // ABA
+  if(why==2)ps2::gs::reject_gpu=true;
+  if(why==3)ps2::gif::g_held.masked=true;
+  if(why==4)at1::native_packets::discard_pending();
+  if(why==5)ps2::ee::live::loaded=true;
+  ps2::dma_fixture::deliver(2,0x80000000|bank,qwc);
+  const auto scanned=scan_state(ps2::gif::g_scan[3]);
+  if(mode==2)check(ps2::gs::queue::vu_messages.size()==1);
+  ps2::scratch_revision::written(bank,qwc*16);std::memset(ps2::g_spr+bank,0xff,qwc*16);
+  drain(true);if(why==3){check(ps2::gif::g_held.data==std::vector<std::uint8_t>(bytes.begin(),bytes.begin()+qwc*16));ps2::gif::g_held.masked=false;ps2::gif::release(false);}flush();
+  check(ps2::gs::native_draws==(why==0?1u:0u));
+  if(why==0)check(ps2::gs::native_positions==std::vector<std::size_t>{8});
+  const auto actual=ps2::gs::writes;const auto final_path=scan_state(ps2::gif::g_paths[3]);
+  const auto final_scan=scan_state(ps2::gif::g_scan[3]);
+  fresh(mode);if(why==3)ps2::gif::g_held.masked=true;
+  ps2::gif::transfer(3,bytes.data(),qwc);check(scan_state(ps2::gif::g_scan[3])==scanned);
+  drain(true);if(why==3){ps2::gif::g_held.masked=false;ps2::gif::release(false);}flush();
+  check(ps2::gs::writes==actual);check(scan_state(ps2::gif::g_paths[3])==final_path);check(scan_state(ps2::gif::g_scan[3])==final_scan);
+ }
+ // A DMA suffix may end inside PACKED, REGLIST or IMAGE. Compare every
+ // Held field before/after queue pumps, then mask PATH3 during continuation:
+ // finish the in-flight tag, hold the following caption, and release later.
+ for(unsigned mode=0;mode<3;++mode)for(unsigned flg=0;flg<3;++flg){
+  const auto p=packet(75);std::array<std::uint8_t,112> bytes{};
+  std::copy(p.begin(),p.end(),bytes.begin());
+  ps2::store<std::uint64_t>(bytes.data()+80,3ull|0x8000ull|(std::uint64_t(flg)<<58)|(1ull<<60));
+  ps2::store<std::uint64_t>(bytes.data()+88,flg==0?14ull:3ull);
+  const unsigned remaining=flg==1?1:2;
+  std::vector<std::uint8_t> continuation(remaining*16+80);
+  std::copy(p.begin(),p.end(),continuation.begin()+remaining*16);
+  auto run=[&](bool native){
+   fresh(mode);std::vector<decltype(held_state())> history;
+   if(native){std::memcpy(ps2::g_spr,bytes.data(),bytes.size());stage(0,p);ps2::dma_fixture::deliver(2,0x80000000,7);}
+   else ps2::gif::transfer(3,bytes.data(),7);
+   history.push_back(held_state());flush();history.push_back(held_state());
+   check(ps2::gif::g_held.mid_packet && ps2::gif::g_held.left==remaining && ps2::gif::g_held.eop);
+   ps2::gif::g_held.masked=true;
+   ps2::gif::transfer(3,continuation.data(),unsigned(continuation.size()/16));
+   history.push_back(held_state());flush();history.push_back(held_state());
+   check(!ps2::gif::g_held.mid_packet && !ps2::gif::g_held.left);
+   check(ps2::gif::g_held.data==std::vector<std::uint8_t>(p.begin(),p.end()));
+   // release belongs to the VU owner when VU transport is enabled.
+   ps2::gs::queue::who=mode==2?ps2::gs::queue::Role::Vu:ps2::gs::queue::Role::Emulation;
+   ps2::gif::g_held.masked=false;ps2::gif::release(false);flush();history.push_back(held_state());
+   check(ps2::gs::native_draws==(native?1u:0u));
+   return std::tuple(history,ps2::gs::writes,ps2::gs::image_qwords,scan_state(ps2::gif::g_paths[3]),scan_state(ps2::gif::g_scan[3]));
+  };
+  const auto original=run(false);check(run(true)==original);
+ }
+ // Invalid caption metadata cannot discard a bounded original batch, through
+ // either public transfer or direct render. It must also consume its token.
+ for(unsigned mode=0;mode<3;++mode)for(unsigned badkind=0;badkind<3;++badkind)for(bool direct:{false,true}){
+  fresh(mode);const auto p=packet(123);stage(0,p);Message message;check(at1::native_packets::seal(0,p,message));
+  message.caption_offset=badkind==0?1:badkind==1?80:0xffffffffu;
+  check(!at1::native_packets::valid_message(message));
+  if(direct)ps2::gif::render_native(message);else ps2::gif::transfer_native(message);
+  flush();check(ps2::gs::writes==expected(p));check(ps2::gs::native_draws==0);
+  at1::native_ui::Canvas c;check(!at1::native_packets::take(message.token,p,c));
  }
  // Masked PATH3 downgrades metadata, keeps original bytes in the existing Held.
  for(unsigned mode:{0u,1u,2u}){fresh(mode);auto p=packet(99);stage(0,p);ps2::gif::g_held.masked=true;
@@ -156,8 +229,8 @@ int main(){try{
  }
  // Actual DMA unsupported batch is terminal even if byte-identical data is
  // subsequently sent as one supported packet without another producer stage.
- for(unsigned mode=0;mode<3;++mode){fresh(mode);auto p=packet();stage(0,p);std::memset(ps2::g_spr+80,0,16);
-  ps2::dma_fixture::deliver(2,0x80000000,6);flush();check(ps2::gs::native_draws==0);
+ for(unsigned mode=0;mode<3;++mode){fresh(mode);auto p=packet();stage(0,p);std::memset(ps2::g_spr+80,0,8192-64);
+  ps2::dma_fixture::deliver(2,0x80000000,513);flush();check(ps2::gs::native_draws==0);
   ps2::dma_fixture::deliver(2,0x80000000,5);flush();check(ps2::gs::native_draws==0);check(ps2::gs::writes.size()==16);
  }
  // Reset before consumption, token replay, corrupted identity and bounded slots.

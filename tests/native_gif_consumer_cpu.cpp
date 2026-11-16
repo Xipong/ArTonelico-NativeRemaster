@@ -22,7 +22,7 @@ struct Original {
     void packed_run(const std::uint8_t*,unsigned,std::uint64_t,unsigned,unsigned){throw std::runtime_error("unexpected run");}
     void image(const std::uint8_t*,unsigned n){result.images+=n;}
 };
-struct Native:Original { std::uint64_t native_token=1;/* ACTUAL_CLAIM */};
+struct Native:Original { std::uint64_t native_token=1; const std::uint8_t *native_packet_start=nullptr;/* ACTUAL_CLAIM */};
 Native* current=nullptr;
 unsigned accepted=0, attempts=0, invalidations=0;
 bool reject=false;
@@ -53,13 +53,14 @@ int main(){try{
         for(unsigned split=0;split<=15;++split)for(unsigned mode=0;mode<5;++mode){
             ++cases;const auto*data=reinterpret_cast<const std::uint8_t*>(stream.data());
             Original old;Native next;Path a{},b{};current=&next;
+            next.native_packet_start=data+80;
             next.path=mode==2?1:mode==3?2:3;reject=mode==1;
             consume.store(mode==4?nullptr : ::accept_packet);
             const auto previous=accepted;
             walk(a,data,split,old);walk(b,data,split,next);
             walk(a,data+split*16,15-split,old);walk(b,data+split*16,15-split,next);
             check(old.result==next.result);check(path_state(a)==path_state(b));
-            check(accepted-previous==(mode==0?(split%5?2u:3u):0u));
+            check(accepted-previous==(mode==0?((split<=5 || split>=10)?1u:0u):0u));
         }
     }
     // A syntactically similar tag is not an authenticated caption packet.
@@ -68,7 +69,7 @@ int main(){try{
         ++cases;auto words=stream;words[bit/64]^=1ull<<(bit%64);
         Original old;Native next;Path a{},b{};current=&next;
         const auto previous=attempts;auto*data=reinterpret_cast<const std::uint8_t*>(words.data());
-        walk(a,data,5,old);walk(b,data,5,next);
+        next.native_packet_start=data;walk(a,data,5,old);walk(b,data,5,next);
         check(old.result==next.result);check(path_state(a)==path_state(b));check(attempts==previous);
     }
     check(invalidations>0);consume.store(nullptr);invalidate_claims.store(nullptr);
