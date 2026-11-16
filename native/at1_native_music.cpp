@@ -360,4 +360,123 @@ bool decode_adx_stereo_pair(Cpu &c) {
     c.budget-=80+3*(int(clips(l1raw))+int(clips(r1raw))+int(clips(l2raw))+int(clips(r2raw)));
     return true;
 }
+
+namespace {
+struct AdxHistory { std::int32_t newest, older; };
+struct AdxCoefficients { std::int32_t newest, older; };
+struct AdxBlockHeader {
+    std::uint16_t scale, next_seed;
+    bool end;
+    static AdxBlockHeader read(const std::uint8_t *bytes, std::uint16_t seed,
+                              std::int16_t multiplier, std::int16_t increment) {
+        const unsigned header=(unsigned(bytes[0])<<8)|bytes[1];
+        const auto next=std::int32_t(seed)*multiplier+std::int32_t(increment);
+        return {std::uint16_t(((header^seed)&8191)+1),
+                std::uint16_t(std::uint32_t(next)&32767),bool(header&32768)};
+    }
+};
+struct AdxDecodedPair {
+    std::int32_t first, second, raw_first, raw_second;
+    std::int32_t old_newest, low_delta;
+};
+struct AdxDecodedBlock {
+    std::array<std::int16_t,32> pcm;
+    AdxHistory history;
+    AdxDecodedPair final_pair;
+    int cycles;
+};
+AdxDecodedBlock decode_adx_block(const std::uint8_t *payload, std::uint16_t scale,
+                                AdxCoefficients coefficients, AdxHistory history) {
+    const auto predict=[&](AdxHistory h) {
+        const auto wrapped=std::bit_cast<std::int32_t>(
+            std::uint32_t(coefficients.newest*h.newest)+
+            std::uint32_t(coefficients.older*h.older));
+        return std::int32_t(wrapped>=0 ? wrapped/4096 :
+            -((-std::int64_t(wrapped)+4095)/4096));
+    };
+    const auto delta=[](unsigned nibble){return int(nibble)-int(nibble>=8)*16;};
+    AdxDecodedBlock block{};
+    block.cycles=24; // source header, scale/seed setup
+    for(unsigned i=0;i<16;++i) {
+        const auto old_newest=history.newest;
+        const auto raw_first=predict(history)+delta(payload[i]>>4)*int(scale);
+        const auto first=std::clamp(raw_first,-32768,32767);
+        history={first,old_newest};
+        const auto low=delta(payload[i]&15);
+        const auto raw_second=predict(history)+low*int(scale);
+        const auto second=std::clamp(raw_second,-32768,32767);
+        history={second,first};
+        block.pcm[2*i]=std::int16_t(first);
+        block.pcm[2*i+1]=std::int16_t(second);
+        block.final_pair={first,second,raw_first,raw_second,old_newest,low};
+        block.cycles+=43+3*int(first!=raw_first)+3*int(second!=raw_second);
+    }
+    block.history=history;
+    return block;
+}
+}
+
+// Fast path for one complete mono block. A conservative cycle gate proves no
+// source backedge can preempt; all less certain state keeps the original loop.
+bool decode_adx_mono_block(Cpu &c) {
+    constexpr std::uint32_t code[]{0x91a40001u,0x31a00u,0x7e1824u,0x832025u,0x42400u,0x42403u,0x30838000u,0x14600048u,0x140102du,0x96420000u,0x25ad0002u,0x34098000u,0x3408ffffu,0x563818u,0x821026u,0x30421fffu,0x24197fffu,0x244f0001u,0x26eb36c8u,0xf51821u,0x2407001eu,0x30637fffu,0xa6430000u,0x0u,0x91a30000u,0x25ad0001u,0x20e1018u,0xa0702du,0x72252018u,0x31e00u,0x32f03u,0x31e03u,0xaf2818u,0x20ec018u,0x822021u,0x3062000fu,0x42303u,0x21080u,0x852021u,0x4b6021u,0x891021u,0x28838000u,0x102102bu,0x324282au,0x10400004u,0x38630000u,0x325200bu,0x24028000u,0x43200bu,0x80282du,0x8d830000u,0x2251018u,0xa4c50000u,0x6f2018u,0xa0702du,0x24c60002u,0x581021u,0x21303u,0x442021u,0x891821u,0x28828000u,0x103182bu,0x324282au,0x10600004u,0x384c0000u,0x325200bu,0x24028000u,0x4c200bu,0x80282du,0x24e7fffeu,0xa4c50000u,0x4e1ffd0u,0x24c60002u};
+    constexpr std::int32_t table[]{0,1,2,3,4,5,6,7,-8,-7,-6,-5,-4,-3,-2,-1};
+    const auto input=c.r[13].d[0], output=c.r[6].d[0], seed_address=c.r[18].d[0];
+    const auto mutable_ram=[](std::uint64_t p,unsigned size) {
+        return p>=0x3e6d30 && p<=kRamSize-size && !(p&1) &&
+            !(p<0xa73708 && p+size>0xa736c8);
+    };
+    const auto overlaps=[](std::uint64_t a,unsigned an,std::uint64_t b,unsigned bn) {
+        return a<b+bn && b<a+an;
+    };
+    if (g_watch_on || c.budget<808 || input>kRamSize-18 || (input&1) ||
+        !mutable_ram(output,64) || !mutable_ram(seed_address,2) ||
+        overlaps(input,18,output,64) || overlaps(input,18,seed_address,2) ||
+        overlaps(output,64,seed_address,2) ||
+        c.r[30].sd[0]!=-256 || c.r[23].d[0]!=0xa70000 ||
+        std::memcmp(PS2_RAM+0x3bfe58,code,sizeof code) ||
+        std::memcmp(PS2_RAM+0xa736c8,table,sizeof table)) return false;
+    for(unsigned r:{5u,14u,16u,17u,21u,22u})
+        if(c.r[r].sd[0]<-32768 || c.r[r].sd[0]>32767) return false;
+    std::uint16_t prefetched,seed;
+    std::memcpy(&prefetched,PS2_RAM+input,2);
+    if(c.r[3].d[0]!=prefetched) return false;
+    std::memcpy(&seed,PS2_RAM+seed_address,2);
+    const auto header=AdxBlockHeader::read(PS2_RAM+input,seed,
+        std::int16_t(c.r[22].sd[0]),std::int16_t(c.r[21].sd[0]));
+    if(header.end) return false;
+    const AdxCoefficients coefficients{std::int32_t(c.r[17].sd[0]),std::int32_t(c.r[16].sd[0])};
+    const auto block=decode_adx_block(PS2_RAM+input+2,header.scale,coefficients,
+        {std::int32_t(c.r[5].sd[0]),std::int32_t(c.r[14].sd[0])});
+    // All validation and computation complete before the first guest mutation.
+    std::memcpy(PS2_RAM+seed_address,&header.next_seed,2);
+    std::memcpy(PS2_RAM+output,block.pcm.data(),64);
+    const auto &last=block.final_pair;
+    const auto signed32=[](std::uint32_t v){return std::bit_cast<std::int32_t>(v);};
+    const auto set=[&](unsigned r,std::int32_t v){c.r[r].sd[0]=v;};
+    const auto hilo=[&](unsigned pipe,std::int64_t product) {
+        const auto bits=std::uint64_t(product);
+        c.lo.sd[pipe]=signed32(std::uint32_t(bits));
+        c.hi.sd[pipe]=signed32(std::uint32_t(bits>>32));
+    };
+    hilo(0,std::int64_t(last.low_delta)*header.scale);
+    hilo(1,std::int64_t(coefficients.newest)*last.old_newest);
+    const bool clipped=last.second!=last.raw_second;
+    set(2,clipped ? -32768 : 0);
+    c.r[3].d[0]=clipped;
+    set(4,last.second);
+    set(5,block.history.newest);
+    set(6,std::uint32_t(output)+64);
+    set(7,-2);
+    c.r[8].d[0]=65535;c.r[9].d[0]=32768;
+    set(11,0xa736c8);
+    c.r[12].d[0]=last.raw_second<-32768;
+    set(13,std::uint32_t(input)+18);
+    set(14,block.history.older);
+    set(15,header.scale);
+    set(24,coefficients.older*last.old_newest);
+    set(25,32767);
+    c.budget-=block.cycles;
+    return true;
+}
 }

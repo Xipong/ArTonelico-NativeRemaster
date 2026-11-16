@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Source-bound ADXT probes and native ADX sample-pair consumer. Never patches an input/generated release.
+"""Source-bound ADXT probes and native ADX block/pair consumers. Never patches an input/generated release.
 
 snapshot -> review binding -> apply to fresh OWNED output. ADXT probes remain
-passive. The exact decoder pair is replaced only after guarded validation;
+passive. Exact decoder blocks/pairs are replaced only after guarded validation;
 original block framing, queue, transport and scheduler remain the owner.
 """
 from __future__ import annotations
@@ -20,6 +20,9 @@ ADX_PAIR_ELF_SHA256 = '09913dd07d2c09eba9d3925d1f73eae988c571874c920ae6fe6570e05
 
 STEREO_PAIR_AOT_SHA256 = 'ca2d1ed962823d10c1adb22529afc38d8b240c8155de10a3a39c57cbd0b5f043'
 STEREO_PAIR_ELF_SHA256 = '493dcbc8bf4c3ec8d17126edaa803594e244778943c0e4c15e14a8a8db844c9d'
+
+MONO_BLOCK_AOT_SHA256 = 'c0a528b43fc19df87bf50ca2c8bea10eb9809f1438cfbae74523f62ef2d49ce6'
+MONO_BLOCK_ELF_SHA256 = 'f6660438e26bb456f89d34c45679e5ff4ca0e0db7146b5cc60d69adae5c4b547'
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 HOOKS = {
@@ -73,6 +76,8 @@ def snapshot(folder, elf):
         raise ValueError('ADX pair instruction drift')
     if sha(data[0x3c04e8-0xff000:0x3c0658-0xff000]) != STEREO_PAIR_ELF_SHA256:
         raise ValueError('stereo ADX pair instruction drift')
+    if sha(data[0x3bfe58-0xff000:0x3bff7c-0xff000]) != MONO_BLOCK_ELF_SHA256:
+        raise ValueError('mono ADX block instruction drift')
     # Source .data table: ordinal 0 really is STREAM, 1 is SSE; not display titles.
     if struct.unpack_from('<I', data, 0x591070-0xFF000)[0] != 0x98DD58:
         raise ValueError('source AFS table drift')
@@ -92,6 +97,15 @@ def instrument(folder, output, elf, binding):
         raise ValueError('input changed during copy')
     if any(b'at1_native_music' in b for b in files.values()):
         raise ValueError('already instrumented')
+    # Validate the whole block before inserting its nested pair hook.
+    original = files['unit_00AF.cpp'].decode('utf-8')
+    block_start = 'L_003BFE58:\n'
+    block_end = '    set32(c.r[10], c.r[10].w[0] + 1u);\n'
+    if original.count(block_start) != 1:
+        raise ValueError('mono ADX block label missing/duplicated')
+    block_body = original.split(block_start,1)[1].split(block_end,1)[0]
+    if sha(block_body.encode()) != MONO_BLOCK_AOT_SHA256:
+        raise ValueError('mono ADX block generated source drift')
     hooks = {}
     for pc, (word, name) in HOOKS.items():
         label = f'L_{pc:08X}:\n'
@@ -128,6 +142,20 @@ def instrument(folder, output, elf, binding):
     hooks['003BFEB8'] = {'file': name, 'name': 'native_adx_pair',
                         'source_sha256': ADX_PAIR_ELF_SHA256,
                         'generated_sha256': ADX_PAIR_AOT_SHA256}
+    text = files['unit_00AF.cpp'].decode('utf-8')
+    tail = 'L_003BFF68:\n'
+    if text.count(tail) != 1:
+        raise ValueError('mono ADX tail missing/duplicated')
+    before, after = text.split(tail,1)
+    if block_end not in after:
+        raise ValueError('mono ADX block continuation missing')
+    after = after.replace(block_end, 'AT1_ADX_MONO_BLOCK_DONE:\n'+block_end,1)
+    text = (before+tail+after).replace(block_start,block_start+
+        '    if (ps2::at1_native_music::decode_adx_mono_block(c)) goto AT1_ADX_MONO_BLOCK_DONE;\n',1)
+    files['unit_00AF.cpp'] = text.encode()
+    hooks['003BFE58'] = {'file':'unit_00AF.cpp','name':'native_adx_mono_block',
+                        'source_sha256':MONO_BLOCK_ELF_SHA256,
+                        'generated_sha256':MONO_BLOCK_AOT_SHA256}
     name = 'unit_00B0.cpp'
     text = files[name].decode('utf-8')
     start, end = 'L_003C04E8:\n', 'L_003C0658:\n'
@@ -145,7 +173,7 @@ def instrument(folder, output, elf, binding):
                         'source_sha256': STEREO_PAIR_ELF_SHA256,
                         'generated_sha256': STEREO_PAIR_AOT_SHA256}
     project = Path(__file__).resolve().parents[1]
-    result = {'format': 'at1-audio-native-pair-v3', 'input': binding, 'hooks': hooks,
+    result = {'format': 'at1-audio-native-block-v4', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_native_music.hpp', 'native/at1_native_music.cpp')},

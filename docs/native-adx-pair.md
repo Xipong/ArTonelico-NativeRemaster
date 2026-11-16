@@ -1,4 +1,4 @@
-# Native ADX mono and stereo sample pairs
+# Native ADX blocks and sample pairs
 
 The audio transform now replaces the retail mono decoder recurrence at
 `0x003BFEB8` through `0x003BFF68` with a guarded C++ kernel. This is a real
@@ -20,7 +20,7 @@ charge and modified source are rejected. Set `AT1_GENERATED` to an untouched
 generated directory and `AT1_ELF` to the matching retail ELF. Set
 `AT1_ADX_SANITIZE=1` for UBSan. No proprietary input belongs in the repository.
 
-The producer receipt is `at1-audio-native-pair-v3` with 26 hooks. Build and
+The producer receipt is `at1-audio-native-block-v4` with 27 hooks. Build and
 package validators require that receipt, preventing a stale passive producer
 from masquerading as this integration.
 
@@ -36,7 +36,26 @@ extremes, aliased output/input buffers, clipping, preemption, transactional
 fallback and a wrong-cycle mutation. It uses the same input environment
 variables and optional UBSan setting.
 
-These kernels do **not** replace full block framing, ADXT transport or
+The mono block consumer at `0x003BFE58` now uses typed header, coefficients,
+history and decoded-block values for the complete 18-byte / 32-sample block.
+It decodes the big-endian header, derives `scale=((header xor seed)&8191)+1`,
+advances `seed=(seed*multiplier+increment)&32767`, computes all 32 PCM samples
+and returns exact scratch registers, history, HI/LO and cycle cost.
+
+Admission requires at least 808 cycles: 24 header cycles plus 16 pairs at
+43 base cycles and at most 6 clipping cycles each. Consequently no original
+inner backedge could preempt. Lower budgets retain the original scheduler
+path (including the existing pair shortcut). End markers, aliases between
+input/output/seed, unsupported registers, watches and modified code/table
+fall back without mutations. The synthetic continuation is immediately before
+the untouched original outer block counter/backedge and history writeback.
+
+`tests/test_native_adx_block.py` compares the actual original and instrumented
+source across 546 cases, including consecutive block history/seed handoff,
+header/seed boundaries, low budgets, terminal markers and transactional refusal.
+It also requires wrong-cycle and source-drift mutations to fail.
+
+These kernels do **not** replace stereo block framing, ADXT transport or
 SPU/output path. It does not establish audible quality, pause/stop/seek or
 save-load synchronization in the running game. Those still require full
 streaming assets and a live acceptance pass. It does not promise a measured

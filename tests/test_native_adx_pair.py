@@ -26,7 +26,8 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
     native = (output / 'unit_00AF.cpp').read_text()
     line = '    if (ps2::at1_native_music::decode_adx_pair(c)) goto L_003BFF68;\n'
     assert native.count(line) == 1
-    assert native.removeprefix('#include "at1_native_music.hpp"\n').replace(line, '') == original
+    restored=native.replace('    if (ps2::at1_native_music::decode_adx_mono_block(c)) goto AT1_ADX_MONO_BLOCK_DONE;\n','').replace('AT1_ADX_MONO_BLOCK_DONE:\n','')
+    assert restored.removeprefix('#include "at1_native_music.hpp"\n').replace(line, '') == original
     for ext,folder in [('cpp','src'),('hpp','include')]:
         assert (ROOT/f'native/at1_native_music.{ext}').read_bytes() == (ROOT/f'upstream/runtime/runtime/{folder}/at1_native_music.{ext}').read_bytes()
     a, b = original.index('L_003BFEB8:\n'), original.index('L_003BFF68:\n')
@@ -36,7 +37,7 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
     for name,body in [('original_pair',original[a:b]+'L_003BFF68: return;\n'),
                       ('original_loop',original[a:end]),
                       ('native_loop',native[native.index('L_003BFEB8:\n'):native.index('    set32(c.r[10], c.r[10].w[0] + 1u);',native.index('L_003BFF68:\n'))])]:
-        inc += 'namespace '+name+' {using namespace ps2;void run(Cpu &c){'+body.replace('ps2::at1_native_music::decode_adx_pair(c)','ps2::pair(c)')+'}}\n'
+        inc += 'namespace '+name+' {using namespace ps2;void run(Cpu &c){'+body.replace('ps2::at1_native_music::decode_adx_pair(c)','ps2::pair(c)').replace('AT1_ADX_MONO_BLOCK_DONE:\n','')+'}}\n'
     (tmp_path/'native_adx_pair_aot.inc').write_text(inc)
     binary = tmp_path/'pair'
     cmd = [*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label',
@@ -80,7 +81,7 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
 def test_native_adx_pair_receipt_consumers():
     """Keep exporter and build receipt versions aligned with the producer."""
     import ast
-    version = 'at1-audio-native-pair-v3'
+    version = 'at1-audio-native-block-v4'
     for name in ('instrument_audio_units.py', 'build_windows.py', 'package_port.py'):
         source = (ROOT/'tools'/name).read_text()
         values = {node.value for node in ast.walk(ast.parse(source))
@@ -88,4 +89,4 @@ def test_native_adx_pair_receipt_consumers():
         assert version in values
         assert 'at1-audio-passive-v1' not in values
     package = (ROOT/'tools/package_port.py').read_text()
-    assert "(9 if mode=='resource' else 26)" in package
+    assert "(9 if mode=='resource' else 27)" in package

@@ -53,4 +53,6 @@ void observe(const Cpu &, std::uint32_t pc);
 bool decode_adx_pair(Cpu &);
 // Independent left/right sample pair; does not change transport ownership.
 bool decode_adx_stereo_pair(Cpu &);
+// Full mono block only when no original backedge can preempt.
+bool decode_adx_mono_block(Cpu &);
 }
