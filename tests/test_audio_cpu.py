@@ -34,7 +34,8 @@ def test_audio_cpu(platform, consumer):
     if consumer != 'spu2':
         bound += [R / 'host/stretch.hpp', R / 'tests/stretch_test.cpp']
     else:
-        bound += [R / 'runtime/src/iop/spu2.hpp', R / 'runtime/include/ps2/state.hpp']
+        bound += [R / 'runtime/src/iop/spu2.hpp', R / 'runtime/include/ps2/state.hpp',
+                  R / 'runtime/src/iop/native_adpcm.hpp', R / 'runtime/src/iop/native_pcm.hpp']
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}
     receipt = {'scope': 'synthetic CPU-only actual audio consumer; no game, SDL, audio device or GPU',
                'platform': platform, 'consumer': consumer, 'sources': hashes, 'commands': [], 'status': 'started'}

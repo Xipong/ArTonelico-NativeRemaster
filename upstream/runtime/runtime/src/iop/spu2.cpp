@@ -4,6 +4,7 @@
 #include "iop.hpp"
 #include "kernel.hpp"
 #include "native_adpcm.hpp"
+#include "native_pcm.hpp"
 #include "../load_stats.hpp"
 #include "ps2/os.hpp"
 
@@ -429,14 +430,16 @@ void feed_input(int core) {
             continue;
         }
         const std::uint32_t chunk = std::min<std::uint32_t>(t.bytes, 1024);
-        const std::uint32_t frames = std::max<std::uint32_t>(chunk / 4, 1);
+        const std::uint32_t frames = chunk / 4;
         const std::uint8_t *src = ram_ptr(t.madr);
         // A block that runs over the end of the IOP's memory (only a bad address does that): read round to the start, as the
         // mirrored memory would, instead of up to 1 KiB past the array (its padding is 16 bytes).
         std::uint8_t wrapped[1024];
         if ((phys(t.madr) & (iop::kRamSize - 1)) + chunk > iop::kRamSize) {
             bad_span("ADMA sound input", t.madr, chunk, "read round to the start");
-            for (std::uint32_t i = 0; i < chunk; ++i) wrapped[i] = *ram_ptr(t.madr + i);
+            const auto first = iop::kRamSize - (phys(t.madr) & (iop::kRamSize - 1));
+            std::memcpy(wrapped, src, first);
+            std::memcpy(wrapped + first, ram_ptr(0), chunk - first);
             src = wrapped;
         }
         static const char *const trace_pieces = std::getenv("PS2_TRACE_ADMA");  // "2": every piece the chip takes in, with the time (see dma())
@@ -451,15 +454,17 @@ void feed_input(int core) {
                 std::fclose(f);
             }
         }
-        for (std::uint32_t i = 0; i < frames; ++i) {
-            std::int16_t l, r;
-            std::memcpy(&l, src + i * 2, 2);
-            std::memcpy(&r, src + chunk / 2 + i * 2, 2);
-            const unsigned slot = (k.input_read + k.input_count + i) % kInputFrames;
-            k.input[slot][0] = l;
-            k.input[slot][1] = r;
-            g_ram[kInputBase[core] + slot] = static_cast<std::uint16_t>(l);
-            g_ram[kInputBase[core] + 0x200 + slot] = static_cast<std::uint16_t>(r);
+        for (unsigned copied = 0; copied < frames;) {
+            const unsigned slot = (k.input_read + k.input_count + copied) % kInputFrames;
+            const unsigned count = std::min<unsigned>(frames - copied, kInputFrames - slot);
+            const auto *left = src + copied * 2;
+            const auto *right = src + chunk / 2 + copied * 2;
+            audio::native_pcm::interleave(left, right, count, k.input + slot);
+            // Compatibility-visible planar rings receive the same owned span,
+            // before input_count or DMA completion makes it available to use.
+            std::memcpy(g_ram.data() + kInputBase[core] + slot, left, count * 2);
+            std::memcpy(g_ram.data() + kInputBase[core] + 0x200 + slot, right, count * 2);
+            copied += count;
         }
         k.input_count += frames;
         t.madr += chunk;

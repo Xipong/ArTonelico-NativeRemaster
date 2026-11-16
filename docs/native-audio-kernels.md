@@ -16,6 +16,13 @@ reading or writing IOP padding across the final byte. Transfer accounting uses
 completion retain their original ordering and guest-clock delays. An empty ADMA
 request completes in its FIFO without synthesizing a stereo frame.
 
+The active ADMA refill also consumes `native_pcm.hpp::interleave`: eight stereo
+frames at a time on SSE2, with an exact scalar tail/portable branch. The owner
+splits its destination ring into contiguous spans and publishes matching planar
+RAM spans with bulk copies. A wrapped IOP input uses two bounded copies. Counts
+and completion are published after the full refill, preserving pending DMA and
+the existing 48 kHz consumer clock. No queue or extra audio sink is introduced.
+
 ## Wet mixer state
 
 The previous reverb output used to interpolate 24 kHz wet samples into the
@@ -51,6 +58,8 @@ campaign save data.
   and empty ADMA checks; optimized GCC and ASan/UBSan pass. Leak checking was
   disabled because the executor runs under ptrace; address checks remained on.
 - Existing production ADMA input contract: 407 checks pass.
+- Native planar refill: 504 checks pass in SSE2, portable scalar and ASan/UBSan
+  builds, including odd frame counts, unaligned sources and both ring boundaries.
 - Wet state: 21 checks pass in optimized GCC and UBSan, including both active
   cores, cold restore, reset, both legacy formats and malformed trailers.
 - Existing production voice quality fixture: 44 checks pass, covering Gaussian
