@@ -77,8 +77,10 @@ public:
         for(unsigned i=0;i<8;++i)if(i!=2&&i!=3)
             wgpuCommandEncoderCopyBufferToBuffer(enc,initial_[i],0,work_[i],0,sizes_[i]);
         bool valid=true;
+        try {
         for(const auto &sub:subs){
             Owned owned;
+            owned.uploads.reserve(sub.cache_writes.size());
             owned.params=buffer(sub.params.empty()?kStride:sub.params.size()*4,WGPUBufferUsage_Uniform|WGPUBufferUsage_CopyDst);
             owned.data=buffer(sub.arena.empty()?16:sub.arena.size()*4,WGPUBufferUsage_Storage|WGPUBufferUsage_CopyDst);
             if(!owned.params||!owned.data){valid=false;break;}
@@ -103,6 +105,7 @@ public:
                 wgpuComputePassEncoderSetBindGroup(pass,0,owned.group,1,&offset);wgpuComputePassEncoderDispatchWorkgroups(pass,c.x,c.y,1);}
             wgpuComputePassEncoderEnd(pass);wgpuComputePassEncoderRelease(pass);
         }
+        } catch(...) {wgpuCommandEncoderRelease(enc);throw;}
         if(!valid){wgpuCommandEncoderRelease(enc);return false;}
         auto cmd=wgpuCommandEncoderFinish(enc,nullptr);wgpuCommandEncoderRelease(enc);
         if(!cmd)return false;

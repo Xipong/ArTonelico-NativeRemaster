@@ -1,7 +1,9 @@
 # Isolated GS command replay foundation
 
-Status: **test-only foundation, not working animation interpolation**. The game
-presentation and simulation are unchanged. No player-facing option is enabled.
+Status: **experimental diagnostic, not working animation interpolation**.
+Default game presentation and simulation are unchanged. No player-facing option
+is enabled. An opt-in one-frame verifier is connected to the production command
+capture boundary; it does not present its replay output.
 
 `runtime/src/gs/gpu/isolated_replay.hpp` reruns owned compute submissions against
 private copies of all six persistent GS shader resources: VRAM, swizzle tables,
@@ -33,12 +35,35 @@ production `gs.wgsl` native UI entry point against private VRAM and checks its
 pixel plus unchanged live VRAM. Tested on Mesa llvmpipe/OpenGL. The runner records
 source hashes, adapter output and pass/fail in `isolated-replay.json`.
 
+## Production diagnostic boundary
+
+For developers invoking the native runtime directly, set
+`PS2_GPU_REPLAY_VERIFY=120` to capture one source frame ending at the selected
+vblank. The normal launcher intentionally does not expose this as a game setting.
+The diagnostic pauses to read back and compare all six final private resources
+against the real frame's final state, then checks that the real resources stayed
+unchanged. `MATCH` means fixed-command resource parity for that captured frame,
+not new animation or complete camera semantics. `NOT VERIFIED` is not acceptance.
+
+It refuses simultaneous legacy benchmarking, non-primary renderer, HW/HD/profile
+side channels, more than 1024 submissions, 64 MiB command capture, a 512 MiB
+snapshot/work allocation budget, state loading, changed device/resource identity,
+scale, resource sizes or unsupported backend changes. CPU allocation failures
+retire the diagnostic. All fallback cases leave the original presentation path
+in charge. This diagnostic can stall and consume substantial memory; it is not a
+performance option. Capture/replay remains render-owner-only, with the normal
+asynchronous submit path disabled by the existing benchmark boundary.
+
+The full translation unit passes a Linux C++20 syntax check. Runtime integration
+has not been executed against a real game frame, so its first live result must be
+reviewed as new evidence rather than presumed parity.
+
 ## Not yet proven
 
 This is not full-game scene capture or higher-Hz motion. Current production
 benchmark code replays into shared resources and must not be repurposed for
-interpolated presentation. Connecting this helper needs fail-closed lifecycle,
-resource-version and side-channel guards, bounded capture and real-game parity.
+interpolated presentation. The isolated verifier adds bounded capture and fail-closed lifecycle guards,
+but still requires real-game parity evidence before use beyond diagnostics.
 The existing actor observer does not establish complete camera, background or
 slot-0 draw coverage, stable object generations, or interpolation semantics.
 Repeating these commands would redraw the same poses, not create animation.

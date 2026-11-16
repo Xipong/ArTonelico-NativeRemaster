@@ -1,3 +1,4 @@
+#include "isolated_replay.hpp"
 #include "gpu.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
@@ -251,6 +252,7 @@ struct BenchSubmit {
     std::vector<Command> commands;
     std::vector<std::uint32_t> params, arena;
     std::vector<BenchInfo> info;
+    std::vector<isolated_replay::CacheWrite> cache_writes; // verifier-only owned per-submit versions
 };
 struct Bench {
     bool configured = false, capturing = false, done = false;
@@ -259,6 +261,27 @@ struct Bench {
     WGPUBuffer vram_copy = nullptr;
 } g_bench;
 std::vector<BenchInfo> g_bench_info;
+// Optional fixed-frame verifier, never the live presentation path. Unlike the
+// legacy benchmark, it owns every shader resource and never restores live VRAM.
+bool g_replay_verify=false;
+std::unique_ptr<isolated_replay::Resources> g_replay;
+std::vector<isolated_replay::CacheWrite> g_replay_writes;
+std::uint64_t g_replay_capture_bytes=0;
+const char *g_replay_refusal=nullptr;
+std::array<WGPUBuffer,8> g_replay_sources{};
+WGPUDevice g_replay_device{};
+std::uint32_t g_replay_scale{};
+void replay_refuse(const char *why) {
+    if(!g_replay_refusal)g_replay_refusal=why;
+    g_replay_writes.clear();g_bench.subs.clear();
+}
+bool replay_reserve(std::uint64_t bytes) {
+    constexpr auto limit=64ull<<20;
+    if(g_replay_refusal)return false;
+    if(bytes>limit||g_replay_capture_bytes>limit-bytes){replay_refuse("capture-budget");return false;}
+    g_replay_capture_bytes+=bytes;return true;
+}
+
 std::uint64_t g_vblanks = 0;
 
 // PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
@@ -956,7 +979,13 @@ Range g_cache_dirty[2];
 // this submit's reads follow them, including the profile/capture/readback routes.
 void cache_flush_writes() {
     for (Range &r : g_cache_dirty) {
-        if (r.lo < r.hi) wt::write(g_queue, g_cache, r.lo, g_cache_copy.data() + r.lo / 4, r.hi - r.lo);
+        if (r.lo < r.hi) {
+            if(g_replay_verify && g_bench.capturing && replay_reserve(r.hi-r.lo)) {
+                try { g_replay_writes.push_back({r.lo,{g_cache_copy.begin()+r.lo/4,g_cache_copy.begin()+r.hi/4}}); }
+                catch(const std::bad_alloc&){replay_refuse("cache-capture-allocation");}
+            }
+            wt::write(g_queue, g_cache, r.lo, g_cache_copy.data() + r.lo / 4, r.hi - r.lo);
+        }
         r = Range{};
     }
 }
@@ -1651,7 +1680,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
 }
 
 void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries, std::uint32_t snapshot) {
-    if (g_bench.capturing) {
+    if (g_bench.capturing && !g_replay_verify) {
         const Batch &b = g_batch;
         BenchInfo info;
         info.index = g_commands.size();
@@ -2401,6 +2430,11 @@ void profile_submit(ReadbackCopy readback) {
 }
 
 void bench_capture() {
+    if(g_replay_verify && (g_bench.subs.size()>=1024 || !replay_reserve(
+       g_param_records.size()*kParamStride+(g_arena.size()+g_shapes.begin)*4+g_commands.size()*sizeof(Command)))) {
+        replay_refuse("capture-budget");g_bench_info.clear();return;
+    }
+    try {
     BenchSubmit &sub = g_bench.subs.emplace_back();
     sub.commands = g_commands;
     sub.params.resize(g_param_records.size() * (kParamStride / 4));
@@ -2408,7 +2442,12 @@ void bench_capture() {
     sub.arena.assign(g_arena.data(), g_arena.data() + g_arena.size());
     sub.arena.insert(sub.arena.end(), g_shapes.words.data(), g_shapes.words.data() + g_shapes.begin);  // as the chip gets them (place_shapes)
     sub.info = std::move(g_bench_info);
+    if(g_replay_verify)sub.cache_writes=std::move(g_replay_writes);
     g_bench_info.clear();
+    } catch(const std::bad_alloc&) {
+        if(!g_replay_verify)throw;
+        replay_refuse("capture-allocation");g_bench_info.clear();
+    }
 }
 
 // Browsers copy writes above about 1 MiB through a slower path, so large uploads go in pieces.
@@ -2734,6 +2773,21 @@ void wait_gpu() {
 }
 
 void bench_start() {
+    if(g_replay_verify) {
+        g_replay_refusal=nullptr;g_replay_capture_bytes=0;g_replay_writes.clear();g_bench.subs.clear();g_bench_info.clear();
+        if(g_mode!=Mode::primary||g_live||hw::enabled()||hwcache::g_on||g_hd.enabled()||g_profile_out) {
+            std::fprintf(stderr,"[gpu-replay] refused unsupported HW/HD/profile/backend; original presentation retained\n");g_bench.done=true;return;
+        }
+        try { g_replay=std::make_unique<isolated_replay::Resources>(); }
+        catch(const std::bad_alloc&){g_bench.done=true;std::fprintf(stderr,"[gpu-replay] refused allocation\n");return;}
+        const std::array<WGPUBuffer,8> sources{g_vram,g_tables,nullptr,nullptr,g_clut,g_scratch,g_cache,g_decoded};
+        if(!g_replay->begin(g_device,g_queue,g_layout,sources)) {
+            std::fprintf(stderr,"[gpu-replay] refused resource bounds/allocation; original presentation retained\n");g_replay.reset();g_bench.done=true;return;
+        }
+        g_replay_sources=sources;g_replay_device=g_device;g_replay_scale=g_scale;
+        g_bench.capturing=true;
+        std::fprintf(stderr,"[gpu-replay] capturing owned compute commands; no animation interpolation\n");return;
+    }
     const std::uint64_t bytes = static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale;
     g_bench.vram_copy = make_buffer(bytes, WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
@@ -2993,7 +3047,50 @@ void bench_card(const std::vector<std::uint32_t> &vram, std::vector<BenchBuffers
     hw::run(ctx, subs, reps, [] { wait_gpu(); }, shot);
 }
 
+void verify_isolated_replay_impl() {
+    g_bench.capturing=false;g_bench.done=true;
+    if(g_replay_refusal||!g_replay||!g_replay->ready()) {
+        std::fprintf(stderr,"[gpu-replay] refused %s; original presentation retained\n",g_replay_refusal?g_replay_refusal:"missing-initial-state");
+        g_replay.reset();g_bench.subs.clear();return;
+    }
+    wait_gpu();
+    const std::array<WGPUBuffer,8> live{g_vram,g_tables,nullptr,nullptr,g_clut,g_scratch,g_cache,g_decoded};
+    if(live!=g_replay_sources||g_device!=g_replay_device||g_scale!=g_replay_scale||
+       g_mode!=Mode::primary||g_live||hw::enabled()||hwcache::g_on||g_hd.enabled()||g_profile_out) {
+        std::fprintf(stderr,"[gpu-replay] refused resource lifecycle/backend change\n");return;
+    }
+    for(unsigned i=0;i<8;++i)if(i!=2&&i!=3)
+        if(!live[i]||wgpuBufferGetSize(live[i])!=g_replay->bytes(i)) {
+            std::fprintf(stderr,"[gpu-replay] refused resource size change\n");return;
+        }
+    std::array<std::vector<std::uint32_t>,8> expected;
+    bool ok=true;
+    for(unsigned i=0;i<8&&ok;++i)if(i!=2&&i!=3){
+        expected[i].resize(g_replay->bytes(i)/4);
+        ok=read_back(live[i],g_replay->bytes(i),expected[i].data());
+    }
+    const auto lookup=[](const Command &c){return pipeline_of(c);};
+    if(ok)ok=g_replay->run(g_bench.subs,lookup);
+    wait_gpu();
+    unsigned mismatched=0,mutated=0;
+    for(unsigned i=0;i<8&&ok;++i)if(i!=2&&i!=3){
+        std::vector<std::uint32_t> output(expected[i].size()),unchanged(expected[i].size());
+        ok=read_back(g_replay->working(i),g_replay->bytes(i),output.data())&&read_back(live[i],g_replay->bytes(i),unchanged.data());
+        if(output!=expected[i])mismatched|=1u<<i;
+        if(unchanged!=expected[i])mutated|=1u<<i;
+    }
+    std::fprintf(stderr,"[gpu-replay] fixed-command reraster %s; mismatch-bindings=0x%x live-mutated=0x%x; NOT animation interpolation\n",ok&&!mismatched&&!mutated?"MATCH":"NOT VERIFIED",mismatched,mutated);
+    g_replay.reset();g_replay_writes.clear();g_bench.subs.clear();
+}
+
+void verify_isolated_replay() {
+    try {verify_isolated_replay_impl();}
+    catch(const std::bad_alloc&) {std::fprintf(stderr,"[gpu-replay] refused allocation; original presentation retained\n");}
+    g_replay.reset();g_replay_writes.clear();g_bench.subs.clear();g_replay_sources={};g_replay_device=nullptr;
+}
+
 void bench_run() {
+    if(g_replay_verify){verify_isolated_replay();return;}
     g_bench.capturing = false;
     g_bench.done = true;
     if (g_bench.subs.empty()) {
@@ -3809,6 +3906,13 @@ bool init(Mode m, const SurfaceTarget *target) {
             g_bench.reps = std::clamp<unsigned long long>(reps, 1, 500);
         }
     }
+    if(const std::string spec=os::env("PS2_GPU_REPLAY_VERIFY");!spec.empty()) {
+        unsigned long long frame=0;bool valid=!g_bench.configured && spec.size()<=18;
+        for(char ch:spec){if(ch<'0'||ch>'9'){valid=false;break;}frame=frame*10+unsigned(ch-'0');}
+        if(!valid||frame<2)std::fprintf(stderr,"[gpu-replay] invalid/conflicting frame request; verifier disabled\n");
+        else {g_replay_verify=true;g_bench.configured=true;g_bench.vblank=frame;}
+    }
+    const auto replay_copy_source=g_replay_verify?WGPUBufferUsage_CopySrc:WGPUBufferUsage_None;
     int requested_scale = 1;
     if (!native_video::scale(std::getenv("PS2_SCALE"), requested_scale)) {
         std::fprintf(stderr, "[video] PS2_SCALE must be an integer in 1..%d\n", native_video::kMaxScale);
@@ -3842,12 +3946,12 @@ bool init(Mode m, const SurfaceTarget *target) {
     try { g_hd.configure(os::env("PS2_NATIVE_TEXTURES"), os::env("PS2_AT1_TEXTURE_LOCALE_ROOT"), os::env("PS2_AT1_TEXTURE_FIXES_ROOT")); }
     catch (const std::exception &e) { std::fprintf(stderr, "[native-hd] config error: %s\n", e.what()); std::exit(EXIT_FAILURE); }
     if (!os::env("PS2_EXACT_SELFTEST").empty()) exact_selftest();
-    g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+    g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | replay_copy_source);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
-    g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
-    g_decoded = make_buffer((static_cast<std::uint64_t>(kCachedWords) + kDecodedWords) * 4, WGPUBufferUsage_Storage);  // the kept textures, then this submit's pictures
+    g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | replay_copy_source);
+    g_decoded = make_buffer((static_cast<std::uint64_t>(kCachedWords) + kDecodedWords) * 4, WGPUBufferUsage_Storage | replay_copy_source);  // the kept textures, then this submit's pictures
     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
     if (const char *cache = std::getenv("PS2_DECODE_CACHE")) g_dec_on = std::atoi(cache) != 0, g_dec_small = std::atoi(cache) != 2;  // 0 off, 2 not for small batches
     g_dec_stat = !os::env("PS2_DECODE_CACHE_STAT").empty();
@@ -4706,6 +4810,7 @@ void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vec
 }
 
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
+    if(g_replay_verify&&g_bench.capturing)replay_refuse("state-load-during-capture");
     reset_downloads(true); // before direct queue writes; canceled maps cannot deliver/promote
     wait_idle();
     if (stat::g_on) stat::state_loaded();
@@ -5508,3 +5613,4 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
 }
 
 }
+
