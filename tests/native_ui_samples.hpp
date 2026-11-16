@@ -11,7 +11,7 @@ inline std::uint32_t sample(const Canvas &c, unsigned pixel, unsigned k, unsigne
     const auto texel = [&](unsigned x, unsigned y) {
         return c.rgba[(py * r + y) * c.width * r + px * r + x];
     };
-    if (scale >= r) return texel((sx * r + r / 2.0) / scale, (sy * r + r / 2.0) / scale);
+    if (scale % r == 0) return texel((sx * r + r / 2.0) / scale, (sy * r + r / 2.0) / scale);
     unsigned alpha = 0, rgb[3]{};
     for (unsigned y = 0; y < r; ++y) for (unsigned x = 0; x < r; ++x) {
         const auto p = texel((sx * r + x) / scale, (sy * r + y) / scale);

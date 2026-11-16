@@ -101,7 +101,7 @@ def main():
                 ('wrong_glyph_alpha', 'alpha = max(alpha,a);', 'alpha = 0u;', [2]),
                 ('wrong_source', '    let src = native_ui_source(pixel, k);',
                  '    let src = data[prm(6u) + pixel];', [4]),
-                ('nearest_reduction', 'if (SCALE >= density) {', 'if (true) {', [1, 3]),
+                ('nearest_fractional_scaling', 'if (SCALE % density == 0u) {', 'if (true) {', [1, 3, 5, 6]),
                 ('wrong_stream_index', '    let logical = native_ui_stream_pixel(pixel);',
                  '    let logical = pixel;', [4]),
             )

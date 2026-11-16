@@ -1760,13 +1760,15 @@ fn native_ui_texel(pixel: u32, p: vec2<u32>) -> u32 {
 fn native_ui_source(pixel: u32, k: u32) -> u32 {
     let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
     let sub = vec2<u32>(k % SCALE, k / SCALE);
-    if (SCALE >= density) {
-        // Exact at equal density; center sample for enlargement, no blur kernel.
+    if (SCALE % density == 0u) {
+        // Aligned integer enlargement is exact: no averaging needed.
         let p = (2u * sub + vec2<u32>(1u)) * density / (2u * SCALE);
         return native_ui_texel(pixel, p);
     }
     // Exact box coverage in integer units of 1/SCALE source texel. This also
-    // covers non-divisible 4 -> 3 reduction. At most 4x4 texels per sample.
+    // covers BOTH fractional reduction and enlargement (4 -> 3, 4 -> 5/6,
+    // 2 -> 3). Nearest enlargement gives unequal stem widths at these scales.
+    // At most 4x4 texels per sample; no neighboring logical pixel or blur halo.
     // Average premultiplied RGB, then return straight RGB to the /128 blend.
     let lo = sub * density;
     let hi = (sub + vec2<u32>(1u)) * density;
