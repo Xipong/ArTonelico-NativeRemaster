@@ -18,7 +18,7 @@ void publish_bindings(const std::array<Label, 2> &);
 void accepted_input(Device);
 Snapshot snapshot();
 Label label(const Snapshot &, unsigned im_id);
-struct Counters { std::uint64_t layouts{}, replacements{}, refused{}, flushes{}; };
+struct Counters { std::uint64_t layouts{}, replacements{}, refused{}, flushes{}, native_draws{}; };
 Counters counters();
 // EE owner. UI source_identity is supplied ONLY at begin; all other calls use 0.
 // Known source 00a368e0 is the actual help/settings bottom-row prompt. Native

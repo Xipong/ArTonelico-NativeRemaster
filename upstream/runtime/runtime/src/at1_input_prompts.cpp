@@ -1,4 +1,5 @@
 #include "at1_input_prompts.hpp"
+#include "at1_native_ui.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <mutex>
@@ -97,6 +98,36 @@ std::vector<Rect> rectangles(const Label &l) {
     for(int y=0;y<22;++y)for(int x=0;x<32;){if(!b[y][x]){++x;continue;}int start=x;while(x<32&&b[y][x])++x;result.push_back({start,y,x,y+1});}
     return result;
 }
+// The current untextured GS sprite path covers ceil(start)..ceil(end)-1
+// logical pixels at every upscale. Build those same disjoint white runs, not
+// a resampled 32x22 icon or a guessed host-screen overlay.
+bool native_canvas(std::span<const Rect> rects, int x, int y, int w, int h,
+                   unsigned alpha, unsigned depth, at1::native_ui::Canvas &out) {
+    constexpr int ox=1728*16, oy=1824*16;
+    // Zero-alpha original sprites still write CT32 alpha; the generic canvas
+    // treats them as no-ops. Keep the packet path for that case explicitly.
+    if (rects.empty() || rects.size()>352 || !alpha || alpha>128 || w<=0 || h<=0 || w>4096 || h>4096 || x<ox || y<oy) return false;
+    const auto ceil16=[](std::int64_t n){return (n+15)/16;};
+    const auto left=ceil16(std::int64_t(x)-ox),top=ceil16(std::int64_t(y)-oy);
+    const auto right=ceil16(std::int64_t(x)-ox+w),bottom=ceil16(std::int64_t(y)-oy+h);
+    if (right>2048 || bottom>2048 || right<=left || bottom<=top) return false;
+    at1::native_ui::Canvas canvas{int(left),int(top),unsigned(right-left),unsigned(bottom-top),
+        std::vector<std::uint32_t>((right-left)*(bottom-top))};
+    canvas.sprite_state=true;
+    const auto &last=rects.back();
+    canvas.sprite_tail={unsigned(x-ox+last.x0*w/32),unsigned(y-oy+last.y0*h/22),
+        unsigned(x-ox+last.x1*w/32),unsigned(y-oy+last.y1*h/22),depth,unsigned(rects.size()),alpha};
+    if (!at1::native_ui::valid(canvas)) return false;
+    for (const auto &q:rects) {
+        const auto x0=ceil16(std::int64_t(x)-ox+q.x0*w/32)-left;
+        const auto x1=ceil16(std::int64_t(x)-ox+q.x1*w/32)-left;
+        const auto y0=ceil16(std::int64_t(y)-oy+q.y0*h/22)-top;
+        const auto y1=ceil16(std::int64_t(y)-oy+q.y1*h/22)-top;
+        for(auto yy=y0;yy<y1;++yy) for(auto xx=x0;xx<x1;++xx)
+            canvas.rgba[std::size_t(yy)*canvas.width+xx]=0xffffffu|(alpha<<24);
+    }
+    out=std::move(canvas); return true;
+}
 bool binding(const Source &s) {
     return span(s.pointer,s.original.size()) && std::equal(s.original.begin(),s.original.end(),g_ram+s.pointer) &&
         ld32(s.producer)==s.high && ld32(s.producer+4)==0x0c0b1555 && ld32(s.producer+8)==s.low &&
@@ -170,11 +201,21 @@ bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
     if(c.r[23].w[0]!=(id?0x413458u:0x413430u)||!binding(*it->source))return false;
     auto legend=label(it->mode,id);if(!drawable(legend)){++stats.refused;return false;}
     auto rects=rectangles(legend);
-    // One native REGLIST GIF packet: PRE untextured ABE/FST sprite, then
-    // RGBAQ/XYZ2/XYZ2 per span. No texture/icon cache exists to go stale.
-    const auto qwords=1u+unsigned((rects.size()*3+1)/2),queue=c.r[22].w[0];
+    // One REGLIST packet with explicit PRIM/RGBAQ/XYZ2/XYZ2 per span.
+    // PRE is ignored for REGLIST; never inherit a previous textured primitive.
+    const auto qwords=1u+unsigned(rects.size()*2),queue=c.r[22].w[0];
     if(!span(queue,64)||!qwords||qwords>=512)return false;
     auto packet=ld32(queue),used=ld32(queue+48);
+    const int x=ld32(context+16),y=c.r[19].w[0],w=c.r[21].w[0],h=c.r[18].w[0];
+    if(w<=0||h<=0||w>4096||h>4096||!span(packet,qwords*16))return false;
+    const auto submit=at1::native_ui::submitter.load();
+    at1::native_ui::Canvas canvas;
+    bool direct=false;
+    // Do not add a new guest flush/yield boundary: the existing prompt scopes
+    // and overflow continuation are host-owned, not a new savestate protocol.
+    // Direct drawing is admitted only at an already-drained packet boundary.
+    if(submit && !used) try { direct=native_canvas(rects,x,y,w,h,unsigned(c.r[2].d[0]>>24)&255,ld32(0xa7a798),canvas); }
+    catch(const std::bad_alloc &) {} // no state changed; original packet remains available
     if(used+qwords>=512){
         // Use the game's REAL packet-flush owner, not an unbounded host buffer.
         // Preserve caller-saved registers across this extra native call. The
@@ -182,14 +223,16 @@ bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
         require(pending.size()<32,"native prompt pending flush capacity");
         pending.push_back({c,queue});c.r[4].w[0]=queue;c.r[31].w[0]=pc;c.pc=0x10694c;++stats.flushes;return true;
     }
-    const int x=ld32(context+16),y=c.r[19].w[0],w=c.r[21].w[0],h=c.r[18].w[0];
-    if(w<=0||h<=0||w>4096||h>4096||!span(packet,qwords*16))return false;
+    if(direct && submit(canvas)) {
+        ++stats.native_draws; ++stats.replacements;
+        c.pc=0x13342c;return true;
+    }
     auto xy=[&](int xx,int yy){return std::uint64_t(std::uint16_t(xx))|(std::uint64_t(std::uint16_t(yy))<<16)|(std::uint64_t(ld32(0xa7a798))<<32);};
     std::vector<std::uint64_t> words;
-    words.push_back(rects.size()|(1ull<<15)|(1ull<<46)|(0x146ull<<47)|(1ull<<58)|(3ull<<60));
-    words.push_back(0x551); // REGLIST RGBAQ, XYZ2, XYZ2
+    words.push_back(rects.size()|(1ull<<15)|(1ull<<58)|(4ull<<60));
+    words.push_back(0x5510); // REGLIST PRIM, RGBAQ, XYZ2, XYZ2
     const auto alpha=c.r[2].d[0]&0xff000000ull;
-    for(auto r:rects){words.push_back(alpha|0x00ffffffu);words.push_back(xy(x+r.x0*w/32,y+r.y0*h/22));words.push_back(xy(x+r.x1*w/32,y+r.y1*h/22));}
+    for(auto r:rects){words.push_back(0x146);words.push_back(alpha|0x00ffffffu);words.push_back(xy(x+r.x0*w/32,y+r.y0*h/22));words.push_back(xy(x+r.x1*w/32,y+r.y1*h/22));}
     if(words.size()%2)words.push_back(0);
     for(unsigned i=0;i<words.size();++i)st64(packet+8*i,words[i]);
     st32(queue,packet+qwords*16);st32(queue+48,used+qwords);++stats.replacements;

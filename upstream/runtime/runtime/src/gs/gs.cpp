@@ -79,13 +79,17 @@ struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     bool accepted = false;
 };
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
+bool native_sprite_ready();
+void retire_native_sprite(const at1::native_ui::Canvas &canvas);
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
+    if (canvas.sprite_state && !native_sprite_ready()) return false;
     bool accepted = false;
 #ifdef PS2_GPU
     accepted = !external::selected() && gif::native_ui_render_ready() && gpu::draw_native_ui(g_state, canvas);
 #endif
     if (accepted) {
-        if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] original PC list replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
+        if (canvas.sprite_state) retire_native_sprite(canvas);
+        if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] source-bound draw replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
     } else {
         if (!g_native_ui_refused++) std::fprintf(stderr, "[at1-native-ui] target refused; original glyph/widgets retained (frame=%llx xyoffset=%llx scissor=%llx scanmsk=%u prmodecont=%llu gif_ready=%d external=%d)\n",
             static_cast<unsigned long long>(g_state.ctx[0].frame), static_cast<unsigned long long>(g_state.ctx[0].xyoffset),
@@ -1130,6 +1134,32 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
     }
     default: write_packed_generic(reg, q); break;
     }
+}
+
+// The native renderer replaces pixels, not persistent GS register/vertex state.
+// Trace modes keep the original packet so register and primitive trace ordering
+// is never approximated. No allocation or guest callback occurs after commit.
+namespace {
+bool native_sprite_ready() { return !g_gsseq && !trace::g_any; }
+void retire_native_sprite(const at1::native_ui::Canvas &canvas) {
+    const auto &t=canvas.sprite_tail;
+    const auto xyz=[&](unsigned x,unsigned y) {
+        return std::uint64_t(x+1728*16) | (std::uint64_t(y+1824*16)<<16) | (std::uint64_t(t.depth)<<32);
+    };
+    g_state.q=1.0f; // actual GIF tag boundary, including REGLIST
+    write(0x00,0x146); // explicit PRIM owner resets the old vertex count
+    write(0x01,0xffffffu|(std::uint64_t(t.opacity)<<24));
+    write(0x0d,xyz(t.x0,t.y0)); // real vertex/kick owner, draw=false
+    write(0x0d,xyz(t.x1,t.y1));
+    // Account for the omitted repeated writes/draws, not the two XYZ3 used
+    // solely to retire state. The packet wrote PRIM once per span.
+    g_writes[0x00]+=t.spans-1;
+    g_setup_generation+=t.spans-1;
+    g_writes[0x0d]-=2;
+    g_writes[0x05]+=2*t.spans;
+    g_writes[0x01]+=t.spans-1;
+    g_primitives+=t.spans;
+}
 }
 
 void write_packed(std::uint32_t reg, const Reg128 &q) {

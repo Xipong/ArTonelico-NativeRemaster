@@ -18,6 +18,11 @@ struct Glyph {
 };
 using Raster = bool (*)(char32_t, Glyph &);
 struct Quad { int x{}, y{}, size = 14; Glyph glyph; };
+struct SpriteTail {
+    // Last source span in logical fixed16 coordinates, not a guest address or
+    // encoded GS register. The renderer owns compatibility state retirement.
+    unsigned x0{}, y0{}, x1{}, y1{}, depth{}, spans{}, opacity{};
+};
 struct Canvas {
     int x{}, y{};
     unsigned width{}, height{};
@@ -31,6 +36,10 @@ struct Canvas {
     std::vector<Quad> glyphs{};
     unsigned glyph_opacity = 128;
     bool glyph_mode = false;
+    // Source-bound untextured sprite consumers require matching inherited GS
+    // blend/depth state; standalone PC-page/caption consumers leave this false.
+    bool sprite_state = false;
+    SpriteTail sprite_tail{};
 };
 using Submit = bool (*)(const Canvas &);
 // Configure only at renderer startup, before EE execution. Tests can install
@@ -48,8 +57,14 @@ inline bool valid_glyphs(const Canvas &c) {
         if (q.size != 14 || q.x < 0 || q.y < 0 || q.x > int(c.width)-14 || q.y > int(c.height)-14) return false;
     return true;
 }
+inline bool valid_sprite_tail(const Canvas &c) {
+    if (!c.sprite_state) return true;
+    const auto &t=c.sprite_tail;
+    return !c.glyph_mode && t.spans && t.spans<=352 && t.opacity && t.opacity<=128 &&
+        t.x0<=t.x1 && t.y0<=t.y1 && t.x1<=2048*16 && t.y1<=2048*16;
+}
 inline bool valid(const Canvas &c) {
-    return (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
+    return valid_sprite_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= 432 && c.height && c.height <= 268 &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         (c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));

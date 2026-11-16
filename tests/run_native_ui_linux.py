@@ -25,7 +25,10 @@ def main():
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--backend', choices=('auto', 'vulkan', 'opengl'), default='auto')
     parser.add_argument('--red-control', action='store_true')
+    parser.add_argument('--prompt-canvases', type=Path, help='30 production-hook canvas fixtures from native_prompt_canvas_cpu')
     args = parser.parse_args()
+    if args.prompt_canvases and args.red_control:
+        parser.error('prompt readback is separate from the full ABI negative controls')
     obj = args.work_dir.resolve() / 'obj'
     obj.mkdir(parents=True, exist_ok=True)
     report_path = obj.parent / 'native-ui-wgpu-linux.json'
@@ -55,6 +58,8 @@ def main():
                    ROOT / 'tests/native_ui_wgpu.cpp', ROOT / 'tests/test_gpu_present_ack.py', Path(__file__),
                    resources / 'webgpu.h', resources / 'wgpu.h', library]
         sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
+        if args.prompt_canvases:
+            sources.append(args.prompt_canvases.resolve())
         binding = {str(p): sha(p) for p in sources}
         report['inputs'] = binding
         # Keep the production swizzle tables and address32 implementation, just
@@ -102,15 +107,21 @@ def main():
                 targets.append((name, path, scales, 1))
         for label, path, scales, expected in targets:
             for scale in scales:
+                environment = dict(os.environ)
+                if args.prompt_canvases:
+                    environment['AT1_PROMPT_CANVASES'] = str(args.prompt_canvases.resolve())
+                else:
+                    environment.pop('AT1_PROMPT_CANVASES', None)
                 proc = subprocess.run([str(binary), str(path), str(scale), backend],
-                                      text=True, capture_output=True, timeout=120)
+                                      text=True, capture_output=True, timeout=120, env=environment)
                 output = proc.stdout + proc.stderr
                 report['checks'].append({'label': label, 'scale': scale, 'exit': proc.returncode,
                                          'expected_exit': expected, 'output': output[-8000:]})
                 report['inputs_unchanged'] = all(sha(Path(p)) == h for p, h in binding.items())
                 save()
                 print(label, scale, proc.returncode, output, flush=True)
-                marker = f'PRODUCTION_WGSL_NATIVE_UI scale={scale} cases=180 '
+                cases = 240 if args.prompt_canvases else 180
+                marker = f'PRODUCTION_WGSL_NATIVE_UI scale={scale} cases={cases} '
                 if proc.returncode != expected or marker not in output or 'api_errors=0' not in output:
                     raise RuntimeError('offscreen production shader gate failed')
                 if expected == 0 and marker + 'mismatches=0' not in output:
