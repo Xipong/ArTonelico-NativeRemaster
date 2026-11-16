@@ -40,10 +40,17 @@ class NativeSystemMenuTests(unittest.TestCase):
             output = Path(directory)
             generated_header = (ROOT / 'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
             set32 = re.search(r'^inline void set32\([^\n]+\n', generated_header, re.M).group()
+            # The unchanged AOT loop has its own resumable entry. Model only
+            # the unit dispatch here; both functions execute the actual body.
+            dispatch = ('using namespace ps2;\n'
+                        'if ((c.pc & ~kUnwind) == 0x002CD898u) goto L_002CD898;\n')
+            hooked_body = body.replace('L_002CD860:\n', 'L_002CD860:\n'
+                '    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n', 1)
             (output / 'system_menu_actual_aot.hpp').write_text(
                 instrumenter.system_widget_prefix(binding) +
                 '\nnamespace ps2 {\n' + set32 + '}\n' +
-                '\nvoid actual_system_widgets(ps2::Cpu &c) {\nusing namespace ps2;\n' + body + '}\n')
+                '\nvoid actual_system_widgets(ps2::Cpu &c) {\n' + dispatch + body + '}\n' +
+                '\nvoid hooked_system_widgets(ps2::Cpu &c) {\n' + dispatch + hooked_body + '}\n')
             executable = output / 'native-system-menu'
             command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
                        '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
@@ -61,6 +68,7 @@ class NativeSystemMenuTests(unittest.TestCase):
             report = json.loads(run.stdout)
             self.assertEqual(report['cases'], 6 * 8 * 3 * 101 * 101 + 5)
             self.assertEqual(report['minimum_budget_cases'], 5)
+            self.assertEqual(report['preemption_and_resume_cases'], 3)
             self.assertEqual(report['minimum_admitted_budget'], binding['instruction_budget'])
             self.assertTrue(report['full_cpu_and_widgets_equal'])
             self.assertFalse(report['game_launched'])

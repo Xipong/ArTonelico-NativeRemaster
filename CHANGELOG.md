@@ -2,6 +2,9 @@
 
 ## Native-first: продолжение от `17adcf2`
 
+- Native System differential дополнительно исполняет original AOT fallback при
+  бюджетах 0/32/64, проверяет настоящий yield и resume на исходном label, затем
+  полное равенство CPU/widgets и возвращение к штатному caller.
 - После потокового DDS intake проверка fixed budget и pinned cache перенесена
   перед выделением и чтением base payload. Добавлен `dds_read_bytes` и реальные
   проверки изменения файла во время выделения, отказа памяти и повторного

@@ -17,8 +17,14 @@ namespace ps2 {
 std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
 bool g_watch_on = false;
 std::uint32_t g_watch_base{}, g_watch_end{};
+bool allow_preemption = false;
+unsigned preemptions = 0;
 void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("watch bypass"); }
-bool preempt(Cpu &) { throw std::runtime_error("unexpected reference preemption"); }
+bool preempt(Cpu &) {
+    if (!allow_preemption) throw std::runtime_error("unexpected reference preemption");
+    ++preemptions;
+    return true;
+}
 void breakpoint(Cpu &, std::uint32_t) { throw std::runtime_error("unexpected reference breakpoint"); }
 std::uint8_t slow_ld8(std::uint32_t) { throw std::runtime_error("MMIO ld8"); }
 std::uint16_t slow_ld16(std::uint32_t) { throw std::runtime_error("MMIO ld16"); }
@@ -38,6 +44,7 @@ Cpu initial{};
 std::uint64_t cases = 0;
 std::uint64_t refusals = 0;
 std::uint64_t minimum_budget_cases = 0;
+std::uint64_t preemption_and_resume_cases = 0;
 
 Cpu fresh() {
     Cpu c = initial;
@@ -97,6 +104,44 @@ void refusal(Cpu c, const char *name) {
     check(!std::memcmp(&before, &c, sizeof c), "refusal mutated CPU");
     check(std::equal(all_before.begin(), all_before.end(), g_ram), "refusal mutated RAM");
     ++refusals;
+}
+
+void preemption_and_resume(int budget) {
+    const auto &b = at1_system_menu_binding;
+    restore();
+    auto expected = fresh();
+    expected.budget = budget;
+    allow_preemption = true;
+    preemptions = 0;
+    actual_system_widgets(expected);
+    check(preemptions == 1, "reference did not yield at the original loop boundary");
+    check(expected.pc == (0x002cd898u | kUnwind), "reference yielded outside its loop");
+    std::vector<std::uint8_t> yielded(original_widgets.size());
+    std::memcpy(yielded.data(), g_ram + b.widgets - 32, yielded.size());
+    restore();
+    auto actual = fresh();
+    actual.budget = budget;
+    preemptions = 0;
+    hooked_system_widgets(actual);
+    check(preemptions == 1, "hook bypassed the original scheduling boundary");
+    check(!std::memcmp(&expected, &actual, sizeof actual), "yielded CPU differential mismatch");
+    check(std::equal(yielded.begin(), yielded.end(), g_ram + b.widgets - 32),
+          "yielded widget differential mismatch");
+
+    // The runtime resumes the original loop label, where no native hook is
+    // inserted. Continue both actual bodies from precisely their yielded state.
+    allow_preemption = false;
+    expected.budget = actual.budget = 10000;
+    actual_system_widgets(expected);
+    std::vector<std::uint8_t> finished(original_widgets.size());
+    std::memcpy(finished.data(), g_ram + b.widgets - 32, finished.size());
+    std::memcpy(g_ram + b.widgets - 32, yielded.data(), yielded.size());
+    hooked_system_widgets(actual);
+    check(!std::memcmp(&expected, &actual, sizeof actual), "resumed CPU differential mismatch");
+    check(std::equal(finished.begin(), finished.end(), g_ram + b.widgets - 32),
+          "resumed widget differential mismatch");
+    check(actual.pc == b.continuation, "resumed function did not return to original caller");
+    ++preemption_and_resume_cases;
 }
 }
 
@@ -166,6 +211,7 @@ int main(int argc, char **argv) {
         st32(b.choice_tables[0], 0); refusal(fresh(), "changed original label pointer admitted");
         st32(b.choice_tables[0], label);
         st32(owner, b.widgets + 48); refusal(fresh(), "unknown widget owner admitted"); st32(owner, b.widgets);
+        for (int budget : {0, 32, 64}) preemption_and_resume(budget);
 
         // Comparable component timing, not a game FPS or GPU measurement.
         std::vector<double> reference_times, native_times;
@@ -188,6 +234,7 @@ int main(int argc, char **argv) {
         std::sort(sorted_native.begin(), sorted_native.end());
         std::cout << "{\"cases\":" << cases << ",\"full_cpu_and_widgets_equal\":true,\"refusal_checks\":" << refusals << ','
                   << "\"minimum_budget_cases\":" << minimum_budget_cases << ",\"minimum_admitted_budget\":" << b.instruction_budget << ','
+                  << "\"preemption_and_resume_cases\":" << preemption_and_resume_cases << ','
                   << "\"game_launched\":false,\"component_median_ns\":{\"aot\":" << sorted_reference[4]
                   << ",\"native\":" << sorted_native[4] << "},\"component_samples_ns\":{\"aot\":[";
         for (std::size_t i = 0; i < reference_times.size(); ++i) std::cout << (i ? "," : "") << reference_times[i];
