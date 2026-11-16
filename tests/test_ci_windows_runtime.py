@@ -14,6 +14,12 @@ class WindowsRuntimeCI(unittest.TestCase):
             self.assertTrue(url.startswith('https://github.com/'))
             self.assertNotIn('/latest/',url)
             self.assertRegex(sha,r'^[a-f0-9]{64}$')
+    def test_official_sdl_cmake_filename(self):
+        # Verified against the SHA-pinned SDL2 2.32.10 MinGW ZIP, not guessed
+        # from CMake's other accepted package configuration naming convention.
+        source=(ROOT/'tools/ci_windows_runtime.py').read_text()
+        self.assertIn("sdl/'lib/cmake/SDL2/sdl2-config.cmake'",source)
+        self.assertNotIn("sdl/'lib/cmake/SDL2/SDL2Config.cmake'",source)
     def test_artifact_allowlist(self):
         with tempfile.TemporaryDirectory() as d:
             root=Path(d);(root/'ArTonelico.exe').write_bytes(b'MZ')

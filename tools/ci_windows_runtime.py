@@ -69,7 +69,7 @@ def main():
     llvm=work/'llvm/llvm-mingw-20260616-ucrt-x86_64';cc=llvm/'bin/clang++.exe'
     cmake=work/'cmake/cmake-3.31.8-windows-x86_64/bin/cmake.exe';ninja=work/'ninja/ninja.exe'
     sdl=work/'sdl/SDL2-2.32.10/x86_64-w64-mingw32';wgpu=work/'wgpu'
-    for required in [cc,cmake,ninja,sdl/'bin/SDL2.dll',sdl/'lib/cmake/SDL2/SDL2Config.cmake',wgpu/'lib/libwgpu_native.a']:
+    for required in [cc,cmake,ninja,sdl/'bin/SDL2.dll',sdl/'lib/cmake/SDL2/sdl2-config.cmake',wgpu/'lib/libwgpu_native.a']:
         if not required.is_file():raise ValueError('missing SDK input: '+str(required))
     os.environ['PATH']=str(cc.parent)+os.pathsep+os.environ['PATH']
     runtime=src/'upstream/runtime';build=work/'build'
