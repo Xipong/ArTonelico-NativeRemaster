@@ -1,6 +1,7 @@
 // Production resolver, DDS parser and Consumer ownership tests. Synthetic 4x4
 // uploads use a linear locator; this is not evidence for GS/GPU/game rendering.
 #include "at1_hd_textures.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <fstream>
 #include <stdexcept>
@@ -20,6 +21,28 @@ Bytes dds(std::uint32_t marker,unsigned side=4) {
     put(b,12,side); put(b,16,side); put(b,20,unsigned(b.size()-128));
     put(b,76,32); put(b,80,4); put(b,84,0x35545844); put(b,108,0x1000);
     for (std::size_t p=128;p<b.size();p+=16) { put(b,p,marker); put(b,p+8,0x07e0f800); }
+    return b;
+}
+Bytes dds_levels(unsigned width,unsigned height,unsigned format,unsigned mips,bool dx10) {
+    const auto header=dx10?148u:128u, stride=format==1?8u:16u;
+    auto total=std::size_t(header);
+    unsigned w=width,h=height;
+    for (unsigned i=0;i<std::max(1u,mips);++i) {
+        total+=std::size_t((w+3)/4)*((h+3)/4)*stride;
+        w=std::max(1u,w/2); h=std::max(1u,h/2);
+    }
+    Bytes b(total);
+    put(b,0,0x20534444); put(b,4,124); put(b,8,0x81007|(mips?0x20000:0));
+    put(b,12,height); put(b,16,width); put(b,20,((width+3)/4)*((height+3)/4)*stride);
+    put(b,28,mips); put(b,76,32); put(b,80,4);
+    put(b,84,dx10?0x30315844:format==1?0x31545844:format==2?0x33545844:0x35545844);
+    put(b,108,mips>1?0x401008:0x1000);
+    if (dx10) {
+        put(b,128,format==1?71:format==2?74:77); put(b,132,3); put(b,140,1);
+    }
+    // Distinct words across the complete mip chain make either a wrong offset
+    // or an accidental inclusion of lower-level blocks visible to the test.
+    for (std::size_t i=header;i<total;i+=4) put(b,i,0x12340000u+unsigned((i-header)/4));
     return b;
 }
 void save(const Path &p,const Bytes &bytes) {
@@ -258,6 +281,66 @@ void descriptors(const Path &root) {
     f.a.feed(c);r.slot=0;c.lookup(r);
     check(c.stats().unsupported==2051,"source revision failed to retire a cached refusal");
 }
+void dds_stream(const Path &root) {
+    Fixture f(root);Consumer c(locate);
+    const auto path=f.hd/(f.ka+".dds");
+    const auto file_image=[&](const Bytes &bytes) {
+        save(path,bytes); c.configure(f.hd.string()); f.a.feed(c);
+        return c.lookup(f.a.request);
+    };
+    for (const bool dx10:{false,true}) for (const unsigned format:{1u,2u,3u}) {
+        for (const auto dims:{std::array<unsigned,3>{1,1,1},
+                             std::array<unsigned,3>{7,5,0},
+                             std::array<unsigned,3>{7,5,3},
+                             std::array<unsigned,3>{31,17,5}}) {
+            const auto bytes=dds_levels(dims[0],dims[1],format,dims[2],dx10);
+            const auto oracle=parse_dds(bytes);const auto actual=file_image(bytes);
+            check(actual && actual->width==dims[0] && actual->height==dims[1] && actual->format==format,
+                  "streamed DDS changed base-level shape/format");
+            const auto words=((dims[0]+3)/4)*((dims[1]+3)/4)*(format==1?2u:4u);
+            check(actual->blocks.size()==words && actual->blocks==oracle.blocks,
+                  "streamed DDS did not preserve exactly the parsed base level");
+            for (std::size_t i=0;i<words;++i)
+                check(actual->blocks[i]==0x12340000u+i,"streamed DDS read the wrong payload offset/mip");
+            check(actual->key==f.ka && actual->source.path==path && c.stats().load==1 && !c.stats().bad_dds,
+                  "streamed DDS lost exact key/provenance or successful cache admission");
+        }
+    }
+    const auto rejected=[&](const Bytes &bytes) {
+        bool memory_refused=false;
+        try { (void)parse_dds(bytes); } catch (const std::exception &) { memory_refused=true; }
+        check(memory_refused,"malformed fixture was accepted by memory parser");
+        check(!file_image(bytes) && c.stats().bad_dds==1 && c.stats().cachebytes==0 && c.stats().load==0,
+              "malformed/truncated streamed DDS published an image");
+    };
+    rejected({}); rejected(Bytes(127));
+    for (const bool dx10:{false,true}) {
+        const auto valid=dds_levels(7,5,3,3,dx10);
+        for (const auto length:{std::size_t(128),dx10?std::size_t(147):std::size_t(129),
+                               valid.size()-1}) {
+            auto bad=valid;bad.resize(length);rejected(bad);
+        }
+        auto bad=valid;bad.push_back(0);rejected(bad);
+        bad=valid;put(bad,20,0xffffffffu);rejected(bad);
+        bad=valid;put(bad,28,31);rejected(bad);
+        bad=valid;put(bad,108,0x1000);rejected(bad);
+        bad=valid;put(bad,16,0xffffffffu);rejected(bad);
+        bad=valid;put(bad,112,0x200);rejected(bad);
+        if (dx10) {
+            bad=valid;put(bad,128,78);rejected(bad); // explicit sRGB
+            bad=valid;put(bad,140,2);rejected(bad);  // array
+            bad=valid;put(bad,144,2);rejected(bad);  // premultiplied
+        }
+    }
+    // Intake checks the selected path at lookup time, not stale configure-time
+    // metadata. Sparse oversize files must fail before any payload allocation.
+    save(path,dds(0x11));c.configure(f.hd.string());f.a.feed(c);
+    std::filesystem::resize_file(path,(128u<<20)+1u);
+    check(!c.lookup(f.a.request) && c.stats().bad_dds==1,"unbounded DDS intake accepted an oversize file");
+    save(path,dds(0x11));c.configure(f.hd.string());f.a.feed(c);
+    std::filesystem::remove(path);
+    check(!c.lookup(f.a.request) && c.stats().bad_dds==1,"missing configured DDS published an image");
+}
 }
 int main(int argc,char **argv) {
     try {
@@ -269,6 +352,7 @@ int main(int argc,char **argv) {
         else if (mode=="palette") palette(root);
         else if (mode=="validation") validation(root);
         else if (mode=="descriptors") descriptors(root);
+        else if (mode=="dds-stream") dds_stream(root);
         else throw std::runtime_error("unknown test case");
         std::printf("TEXTURE_OVERRIDES PASS case=%s checks=%u real_gpu=NOT_RUN real_assets=NOT_RUN\n",mode.c_str(),checks);
         return 0;

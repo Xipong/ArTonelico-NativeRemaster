@@ -1,0 +1,348 @@
+{
+  "format": "at1-hd-dds-intake-benchmark-v1",
+  "base_commit": "17adcf210e9a3f7e9fc67a98b23ee87fd0575015",
+  "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+  "flags": [
+    "-std=c++20",
+    "-O3",
+    "-DNDEBUG",
+    "-Wall",
+    "-Wextra",
+    "-Werror"
+  ],
+  "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+  "cpu_affinity": "unconstrained; shared environment",
+  "timestamp_utc": "2026-11-16T00:28:49.039115+00:00",
+  "scope": "Actual production Consumer lookup with synthetic 4096x4096 BC3 DDS and full mip chain; cold Consumer DDS cache, warm OS file cache; source/key/cache accounting checked; no GPU or game",
+  "allocation_scope": "Requested C++ new/new[] payload bytes allocated during lookup; excludes prior VRAM shadow/setup, allocator overhead, stack, RSS and GPU memory; benchmark tracking header excluded",
+  "rounds": 9,
+  "order": "alternating baseline/stream, stream/baseline",
+  "summary": {
+    "baseline": {
+      "median_ms": 39.71729,
+      "min_ms": 27.447993,
+      "max_ms": 132.181953,
+      "peak_live_bytes": [
+        39156027
+      ],
+      "allocated_bytes": [
+        39156750
+      ],
+      "largest_allocation": [
+        22369776
+      ],
+      "allocations": [
+        17
+      ]
+    },
+    "stream": {
+      "median_ms": 11.734872,
+      "min_ms": 10.407577,
+      "max_ms": 13.59387,
+      "peak_live_bytes": [
+        16785599
+      ],
+      "allocated_bytes": [
+        16786972
+      ],
+      "largest_allocation": [
+        16777216
+      ],
+      "allocations": [
+        16
+      ]
+    }
+  },
+  "rounds_data": [
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 35962230,
+      "allocations": 17,
+      "allocated_bytes": 39156750,
+      "peak_live_bytes": 39156027,
+      "largest_allocation": 22369776,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "baseline",
+      "repeat": 0
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 12084959,
+      "allocations": 16,
+      "allocated_bytes": 16786972,
+      "peak_live_bytes": 16785599,
+      "largest_allocation": 16777216,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "stream",
+      "repeat": 0
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 13551657,
+      "allocations": 16,
+      "allocated_bytes": 16786972,
+      "peak_live_bytes": 16785599,
+      "largest_allocation": 16777216,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "stream",
+      "repeat": 1
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 27447993,
+      "allocations": 17,
+      "allocated_bytes": 39156750,
+      "peak_live_bytes": 39156027,
+      "largest_allocation": 22369776,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "baseline",
+      "repeat": 1
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 43051550,
+      "allocations": 17,
+      "allocated_bytes": 39156750,
+      "peak_live_bytes": 39156027,
+      "largest_allocation": 22369776,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "baseline",
+      "repeat": 2
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 11359503,
+      "allocations": 16,
+      "allocated_bytes": 16786972,
+      "peak_live_bytes": 16785599,
+      "largest_allocation": 16777216,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "stream",
+      "repeat": 2
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 10407577,
+      "allocations": 16,
+      "allocated_bytes": 16786972,
+      "peak_live_bytes": 16785599,
+      "largest_allocation": 16777216,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "stream",
+      "repeat": 3
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 40239781,
+      "allocations": 17,
+      "allocated_bytes": 39156750,
+      "peak_live_bytes": 39156027,
+      "largest_allocation": 22369776,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "baseline",
+      "repeat": 3
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 39642670,
+      "allocations": 17,
+      "allocated_bytes": 39156750,
+      "peak_live_bytes": 39156027,
+      "largest_allocation": 22369776,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "baseline",
+      "repeat": 4
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 13593870,
+      "allocations": 16,
+      "allocated_bytes": 16786972,
+      "peak_live_bytes": 16785599,
+      "largest_allocation": 16777216,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "stream",
+      "repeat": 4
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 11734872,
+      "allocations": 16,
+      "allocated_bytes": 16786972,
+      "peak_live_bytes": 16785599,
+      "largest_allocation": 16777216,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "stream",
+      "repeat": 5
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 58529820,
+      "allocations": 17,
+      "allocated_bytes": 39156750,
+      "peak_live_bytes": 39156027,
+      "largest_allocation": 22369776,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "baseline",
+      "repeat": 5
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 39717290,
+      "allocations": 17,
+      "allocated_bytes": 39156750,
+      "peak_live_bytes": 39156027,
+      "largest_allocation": 22369776,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "baseline",
+      "repeat": 6
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 11982491,
+      "allocations": 16,
+      "allocated_bytes": 16786972,
+      "peak_live_bytes": 16785599,
+      "largest_allocation": 16777216,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "stream",
+      "repeat": 6
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 10689799,
+      "allocations": 16,
+      "allocated_bytes": 16786972,
+      "peak_live_bytes": 16785599,
+      "largest_allocation": 16777216,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "stream",
+      "repeat": 7
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 30604260,
+      "allocations": 17,
+      "allocated_bytes": 39156750,
+      "peak_live_bytes": 39156027,
+      "largest_allocation": 22369776,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "baseline",
+      "repeat": 7
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 132181953,
+      "allocations": 17,
+      "allocated_bytes": 39156750,
+      "peak_live_bytes": 39156027,
+      "largest_allocation": 22369776,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "baseline",
+      "repeat": 8
+    },
+    {
+      "side": 4096,
+      "mip_levels": 13,
+      "file_bytes": 22369776,
+      "base_bytes": 16777216,
+      "elapsed_ns": 11467690,
+      "allocations": 16,
+      "allocated_bytes": 16786972,
+      "peak_live_bytes": 16785599,
+      "largest_allocation": 16777216,
+      "checksum": 1289727137284096,
+      "key": "8d7eb8c3157af5e7-00000880",
+      "label": "stream",
+      "repeat": 8
+    }
+  ],
+  "fixture_sha256": "f115fdec81fc7f671320328c4e9024664fb2794022297e23eb92578df9f85b1c",
+  "source_sha256": {
+    "baseline": "fc76eeee9c6c3e4efd35d04eba7a63de89882b278e1cb1a1e06fc49102f856cf",
+    "stream": "bb21e4e41fef99e0b199c25e748283119488ea2a6a79ea545152027a9549d3e0"
+  },
+  "header_sha256": "1560332e5acb98c83e617bee5c61a47a357cf69602b10b578d2dc18837e6a1f2",
+  "shared_dependency_sha256": {
+    "native/at1_hd_xxhash.h": "17973c0dc49d9854ca26caa191f0e12f7a424b68858d9a78de3860d959d85e4b",
+    "native/at1_hd_replacement_stream.hpp": "29e6436e6be216e2a3dc1fb862161d5f0ff43bfc3b5543b9f47cc183a6d1bb8e",
+    "src/pcsx2_replacement_key.hpp": "05ddd00eb01cf83559895fd0655e30974a8ec971f4ca122771ba3aede161ea22"
+  },
+  "lookup_median_speedup": 3.384552468914872,
+  "io_measurement": {
+    "status": "not_measured",
+    "reason": "ptrace/strace is unavailable in the execution environment; no physical disk I/O count is claimed"
+  },
+  "binary_sha256": {
+    "baseline": "665daf4417321df96149f8b0fe77549f1b7587f0c6eaed460e4f642d3bba877c",
+    "stream": "e8cb1473de8acd8ea08a7fd543c8b5813c76edb51b91a5f84e055ff84edc4b0f"
+  }
+}

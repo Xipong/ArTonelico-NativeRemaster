@@ -4,6 +4,7 @@ Run: python -m unittest discover -s tests -p test_texture_overrides.py -v
 Set AT1_HD_SANITIZE=1 for AddressSanitizer + UndefinedBehaviorSanitizer.
 """
 from pathlib import Path
+import json
 import os
 import shlex
 import shutil
@@ -60,6 +61,30 @@ class TextureOverrides(unittest.TestCase):
 
     def test_exact_descriptor_keys_and_hot_entries_at_memo_capacity(self):
         self.run_case('descriptors')
+
+    def test_streamed_dds_preserves_base_payload_and_rejects_invalid_mip_extents(self):
+        self.run_case('dds-stream')
+
+    def test_cold_dds_intake_has_one_base_sized_allocation(self):
+        binary = self.root/'dds-intake'
+        flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror']
+        if os.environ.get('AT1_HD_SANITIZE') == '1':
+            flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-no-pie']
+        command = [*shlex.split(os.environ.get('CXX', 'g++')),
+                   *flags,
+                   *['-I'+str(p) for p in (self.root, ROOT/'native', ROOT/'src')],
+                   str(ROOT/'tests/native_hd_dds_intake_bench.cpp'),
+                   str(ROOT/'native/at1_hd_textures.cpp'), '-o', str(binary)]
+        compiled = subprocess.run(command, capture_output=True, text=True, timeout=180)
+        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+        result = subprocess.run([str(binary), str(self.root/'dds-intake-fixture'), '1024'],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertGreater(data['file_bytes'], data['base_bytes'])
+        self.assertEqual(data['largest_allocation'], data['base_bytes'])
+        self.assertLess(data['peak_live_bytes'], data['base_bytes'] + (64 << 10))
+        print('DDS_INTAKE_ALLOCATION', json.dumps(data, sort_keys=True))
 
     def test_runtime_mirrors_and_fixes_root_consumer(self):
         gpu = ROOT/'upstream/runtime/runtime/src/gs/gpu'

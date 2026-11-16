@@ -73,7 +73,14 @@ std::string normalize_name(const std::string &name) {
         return k.lookup_name();
     } catch (const std::exception &) { return {}; }
 }
-Image parse_dds(std::span<const std::uint8_t> b) {
+namespace {
+struct DdsLayout {
+    std::uint32_t width=0, height=0, format=0;
+    std::size_t offset=128, bytes=0;
+};
+// Both memory and file consumers admit the exact same envelope, including the
+// declared mip chain. Only the base level is consumed by the current renderer.
+DdsLayout dds_layout(std::span<const std::uint8_t> b,std::size_t file_bytes) {
     require(b.size()>=128 && u32(b,0)==0x20534444 && u32(b,4)==124 && u32(b,76)==32,"invalid DDS header");
     const auto flags=u32(b,8), h=u32(b,12), w=u32(b,16), mips=u32(b,28), caps=u32(b,108);
     require((flags&0x1007)==0x1007 && w && h && w<=8192 && h<=8192,"DDS dimensions/flags");
@@ -83,31 +90,64 @@ Image parse_dds(std::span<const std::uint8_t> b) {
     require((u32(b,80)&~1u)==4 && u32(b,24)<=1 && u32(b,112)==0 && (caps&0x1000),"DDS must be single 2D FOURCC");
     require(bool(flags&0x20000)==bool(mips) && mips<=unsigned(std::bit_width(std::max(w,h))),"DDS mip count");
     require(mips<=1 || (caps&0x400008)==0x400008,"DDS mip caps");
-    Image im; im.width=w; im.height=h;
-    std::size_t off=128;
+    DdsLayout layout; layout.width=w; layout.height=h;
     const auto fourcc=u32(b,84);
-    if (fourcc==0x31545844) im.format=1;
-    else if (fourcc==0x33545844) im.format=2;
-    else if (fourcc==0x35545844) im.format=3;
+    if (fourcc==0x31545844) layout.format=1;
+    else if (fourcc==0x33545844) layout.format=2;
+    else if (fourcc==0x35545844) layout.format=3;
     else if (fourcc==0x30315844) {
         require(b.size()>=148 && u32(b,132)==3 && u32(b,136)==0 && u32(b,140)==1 && u32(b,144)<=1,"unsupported DX10 shape/alpha");
         const auto fmt=u32(b,128);
         // Explicit sRGB/premultiplied/typeless input is not silently converted.
-        im.format=fmt==71 ? 1 : fmt==74 ? 2 : fmt==77 ? 3 : 0; off=148;
+        layout.format=fmt==71 ? 1 : fmt==74 ? 2 : fmt==77 ? 3 : 0; layout.offset=148;
     }
-    require(im.format!=0,"unsupported DDS compression/color space");
-    const auto stride=im.format==1 ? 8u : 16u;
-    std::size_t size=0, total=off;
+    require(layout.format!=0,"unsupported DDS compression/color space");
+    const auto stride=layout.format==1 ? 8u : 16u;
+    std::size_t total=layout.offset;
     std::uint32_t mw=w,mh=h;
     for (std::uint32_t i=0;i<std::max(1u,mips);++i) {
         const auto n=std::size_t((mw+3)/4)*((mh+3)/4)*stride;
-        if (!i) size=n;
+        if (!i) layout.bytes=n;
         require(i==0 || mw>1 || mh>1 || i+1==mips,"excess mip levels");
         total+=n; mw=std::max(1u,mw>>1); mh=std::max(1u,mh>>1);
     }
-    require(total==b.size() && (!(flags&0x80000) || u32(b,20)==size),"DDS payload size");
-    im.blocks.resize(size/4);
-    for (std::size_t i=0;i<im.blocks.size();++i) im.blocks[i]=u32(b,off+i*4);
+    require(total==file_bytes && (!(flags&0x80000) || u32(b,20)==layout.bytes),"DDS payload size");
+    return layout;
+}
+Image read_dds(const std::filesystem::path &path) {
+    // Size and data are taken from the same open file. No whole-file staging
+    // allocation or explicit read of mip payloads the base-level painter discards.
+    std::ifstream f(path,std::ios::binary|std::ios::ate); require(bool(f),"cannot open DDS");
+    const auto end=f.tellg();
+    require(end>=std::streampos(0) && end<=std::streampos(128u<<20),"DDS file exceeds bounded intake");
+    const auto size=static_cast<std::size_t>(end);
+    std::array<std::uint8_t,148> header{};
+    auto header_size=std::min<std::size_t>(size,128);
+    f.seekg(0);
+    require(bool(f.read(reinterpret_cast<char *>(header.data()),std::streamsize(header_size))),"cannot read DDS header");
+    if (header_size==128 && u32(header,84)==0x30315844) {
+        const auto extra=std::min<std::size_t>(size-128,20);
+        require(bool(f.read(reinterpret_cast<char *>(header.data()+128),std::streamsize(extra))),"cannot read DX10 DDS header");
+        header_size+=extra;
+    }
+    const auto layout=dds_layout(std::span<const std::uint8_t>(header).first(header_size),size);
+    Image im; im.width=layout.width; im.height=layout.height; im.format=layout.format;
+    im.blocks.resize(layout.bytes/4);
+    f.seekg(std::streamoff(layout.offset));
+    require(bool(f.read(reinterpret_cast<char *>(im.blocks.data()),std::streamsize(layout.bytes))),"cannot read DDS base level");
+    // An unread mip tail is still required to exist at its exact declared size.
+    // Check the same handle again; truncation or appended data cannot authorize
+    // a replacement merely because its base level was readable.
+    f.seekg(0,std::ios::end);
+    require(bool(f) && f.tellg()==end,"DDS size changed during read");
+    return im;
+}
+}
+Image parse_dds(std::span<const std::uint8_t> b) {
+    const auto layout=dds_layout(b,b.size());
+    Image im; im.width=layout.width; im.height=layout.height; im.format=layout.format;
+    im.blocks.resize(layout.bytes/4);
+    std::memcpy(im.blocks.data(),b.data()+layout.offset,layout.bytes);
     return im;
 }
 std::uint32_t decode_texel(const Image &im, std::uint32_t x, std::uint32_t y) {
@@ -443,12 +483,7 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
     if (it==cache_.end()) {
         Cached c;
         try {
-            const auto size=std::filesystem::file_size(file->path);
-            require(size<=128u<<20,"DDS file exceeds bounded intake");
-            std::ifstream f(file->path,std::ios::binary); require(bool(f),"cannot open DDS");
-            std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
-            require(bool(f.read(reinterpret_cast<char *>(bytes.data()),std::streamsize(bytes.size()))),"cannot read DDS");
-            auto im=std::make_shared<Image>(parse_dds(bytes)); im->key=m.key; im->source=*file;
+            auto im=std::make_shared<Image>(read_dds(file->path)); im->key=m.key; im->source=*file;
             const auto n=im->blocks.size()*4;
             if (n>budget_) {
                 ++stats_.over_budget; ++stats_.reject;
