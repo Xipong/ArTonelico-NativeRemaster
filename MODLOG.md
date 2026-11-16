@@ -1,5 +1,14 @@
 # Ar tonelico native PC port
 
+## Native LZR, file spans, audio kernels and sparse UI — 2026-11-16
+
+- General LZR now executes native batches at the actual retail AOT token seam, with exact virtual cycles, original allocator/free and resumable state. ASan/UBSan differential: 373 cases, 368 full Cpu/32 MiB RAM checkpoints, 28 unchanged-state refusals. CMake, Windows build, source replay and SOURCE/PLAYER inventories consume the same adapter pair.
+- Verified pinned PAK spans reach seven actual IOP/EE read consumers. Active SPU2 voices/DMA/ADMA consume independent ADPCM/PCM kernels; wet reverb history now resets and survives savestate. New `spu2g02` saves require the updated reader; old RAM-only/`spu2g01` inputs remain supported, memory-card saves unchanged.
+- Twelve sysclib byte/string services use bounded native RAM algorithms; 27,332 public-handler checks cover mirrors, aliases, caps, overlap and MMIO/watch fallback. Sparse native UI records preserve exact shader output: 720 real WebGPU readback cases, zero mismatches/API errors. Component traffic and CPU measurements are explicitly separate from gameplay FPS.
+- Targeted results on `a08397d`: 31 suites, 364 passed/8 explicit skips, zero remaining failures/errors. Fresh production-seeded AOT emits 178 C++ units; all 12 source transforms and selected build/export fixtures pass. Actual runtime SOURCE inventory covers 322 tracked files. Initial GCC14 atomic/publication and state-fixture issues were repaired without weakening gates.
+- Published code snapshot `a08397d38b9a5f91254735b3a8db0b1823068f0f`; parallel PC-page density/countdown changes preserved. No new Windows PLAYER or campaign run: the supplied 3.76 GB PAK exceeds the connector's 256 MiB download limit, and browser access requires authentication. [Full report](docs/native-port-kernels-2026-11-16.md) and [validation/commit manifest](docs/native-port-kernels-validation-2026-11-16.json).
+- Later parallel glyph-atlas and transactional IOP descriptor changes were separately checked at `9fb1062`: 7 UI pytest cases, 1,080 production WGSL cases, 19 IOP pytest cases and strict sanitized descriptor checks pass. Fixed the stale Windows runner case marker in `528d23f` and a ROMVER byte-count comment in `988a920`. Later external `cf7dc47`/`ffd12f4` were retained without claiming earlier receipts validate them.
+
 ## Rodin A native caption admission repair
 
 - Cold Help trace `at-caption-admission-589c28db73d3422bbadda06f5c2223e4` identified the missing `11e3d4` update-wrapper frame: saved return at decoder SP+2304 is `11e430`, not `2bfb88`. Actual AOT `2bfb44 →11e3d4 →11e444` proves the additional 32 bytes; final title return is SP+2336. Original sprite fallback remained intact.

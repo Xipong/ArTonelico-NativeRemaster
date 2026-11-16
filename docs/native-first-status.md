@@ -1,6 +1,29 @@
 # Native-first: состояние архитектуры
 
-## Текущая ветка `native-first-engine` от `0f24fe2`
+## Проверенный снимок `main`: native consumers, 2026-11-16
+
+Общий LZR-декодер подключён к реальному retail AOT, прямые проверенные PAK spans
+доходят до семи IOP/EE consumers, active SPU2 использует независимые ADPCM/PCM
+kernels, 12 sysclib handlers работают с bounded RAM, native UI передаётся
+компактными pixel records. Исправлены reset/savestate reverb и GCC14 atomics.
+В общем снимке сохранены parallel PC-page density2 и preview countdown.
+
+Последующий parallel glyph-atlas consumer и IOP descriptor restore отдельно
+проверены на `9fb1062`: 1 080 offscreen GPU cases, 7 UI pytest cases и 19 IOP
+pytest cases прошли. PC-page теперь передаёт glyph quads; sparse pixel records
+сохранены для растрового пути. Windows test marker синхронизирован с общим
+fixture в `528d23f`. Более поздние `cf7dc47`/`ffd12f4` сохранены в `main`, но не
+входили в эти законченные прогоны. Полные границы каждого снимка — в отчёте ниже.
+
+Проверенный code snapshot: `a08397d38b9a5f91254735b3a8db0b1823068f0f`.
+Целевые проверки: **364 passed, 8 explicit skips**, 373 LZR differential cases,
+720 настоящих offscreen WGSL cases. Новый Windows PLAYER и полный игровой прогон
+в этой итерации не выполнены; GS/VU/IOP/IPU/ADX и AOT campaign остаются частично
+compatibility. Подробности, измерения, savestate compatibility и оставшиеся
+границы — в [отчёте](native-port-kernels-2026-11-16.md) и
+[JSON-сводке](native-port-kernels-validation-2026-11-16.json).
+
+## Историческая ветка `native-first-engine` от `0f24fe2`
 
 Добавлены штатная седьмая строка System и PC child-page, общий host settings
 consumer, независимый SDL/WGPU presenter, source-ID → upload/CLUT → renderer

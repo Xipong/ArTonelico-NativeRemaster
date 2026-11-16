@@ -1,0 +1,1537 @@
+{
+  "format": "at1-native-port-kernels-validation-v1",
+  "date": "2026-11-16",
+  "base_revision": "e71102929a83dfc428ac807a19bc3647b00c4da6",
+  "code_revision": "a08397d38b9a5f91254735b3a8db0b1823068f0f",
+  "status": "passed_with_explicit_skips",
+  "scope": "Targeted production consumer, real retail-AOT differential, offscreen production WGSL and build/export fixture validation. No Windows PLAYER rebuild or full game execution.",
+  "totals": {
+    "tests": 372,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 8,
+    "passed": 364,
+    "suites": 31
+  },
+  "suites": [
+    {
+      "suite": "test_audio_cpu.py",
+      "status": "passed",
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 4,
+      "skip_reasons": [
+        "WINDOWS_CXX selects an existing Windows compiler and requires WSL interop",
+        "upstream numerical/virtual-clock suite is covered by both optimized native targets"
+      ],
+      "elapsed_seconds": 26.677,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_game_data.py",
+      "status": "passed",
+      "tests": 37,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 7.312,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_gpu_page_cache.py",
+      "status": "passed",
+      "tests": 7,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 85.867,
+      "source_run": "catalog_compatibility"
+    },
+    {
+      "suite": "test_gpu_pipeline_upload_coverage.py",
+      "status": "passed",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 72.944,
+      "source_run": "catalog_compatibility"
+    },
+    {
+      "suite": "test_gpu_present_ack.py",
+      "status": "passed",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 40.911,
+      "source_run": "integration_rechecks"
+    },
+    {
+      "suite": "test_gpu_upload_batch.py",
+      "status": "passed",
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 20.092,
+      "source_run": "integration_rechecks"
+    },
+    {
+      "suite": "test_instrumentation_composition.py",
+      "status": "passed",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 19.043,
+      "source_run": "final_aot_integration"
+    },
+    {
+      "suite": "test_iop_read_publication.py",
+      "status": "passed",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 5.493,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_audio_file.py",
+      "status": "passed",
+      "tests": 6,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "skip_reasons": [
+        "AT1_AUDIO_SOURCE_PAK selects a read-only retail PAK for the source audit"
+      ],
+      "elapsed_seconds": 15.854,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_build_inputs.py",
+      "status": "passed",
+      "tests": 38,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 47.397,
+      "source_run": "final_components"
+    },
+    {
+      "suite": "test_native_disc_transfer.py",
+      "status": "passed",
+      "tests": 25,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 11.939,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_file_io.py",
+      "status": "passed",
+      "tests": 18,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 39.41,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_fileio_spans.py",
+      "status": "passed",
+      "tests": 30,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 14.59,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_hd.py",
+      "status": "passed",
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "skip_reasons": [
+        "set AT1_HD_READONLY_PACK for supplied pack read-only intake"
+      ],
+      "elapsed_seconds": 109.054,
+      "source_run": "integration_rechecks"
+    },
+    {
+      "suite": "test_native_lzr.py",
+      "status": "passed",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 21.495,
+      "source_run": "final_aot_integration"
+    },
+    {
+      "suite": "test_native_pak_spans.py",
+      "status": "passed",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 3.098,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_resource_manifest.py",
+      "status": "passed",
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 6.318,
+      "source_run": "final_aot_integration"
+    },
+    {
+      "suite": "test_native_slice_pipeline.py",
+      "status": "passed",
+      "tests": 26,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "skip_reasons": [
+        "historical retained-cache inputs unavailable: /home/xipong/agent-work-main/builds/ArTonelicoNative/private/native-windows/retail-2f0a3fe2-native-remaster-v16i/build-receipt.json, /home/xipong/agent-work-main/builds/ArTonelicoNative/private/native-windows/retail-2f0a3fe2-native-remaster-v16i/build-cache/libps2game.a, /home/xipong/agent-work-main/builds/ArTonelicoNative/private/runtime-desktop-v2/runtime/include/ps2/generated.hpp, /home/xipong/agent-work-main/builds/ArTonelicoNative/private/retail-files/SLPS_256.04"
+      ],
+      "elapsed_seconds": 86.357,
+      "source_run": "final_aot_integration"
+    },
+    {
+      "suite": "test_native_spu2_decode.py",
+      "status": "passed",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 4.441,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_spu2_dma.py",
+      "status": "passed",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 4.797,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_spu2_input.py",
+      "status": "passed",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 5.271,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_spu2_pcm.py",
+      "status": "passed",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 4.548,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_spu2_reverb_state.py",
+      "status": "passed",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 5.395,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_native_state_layout.py",
+      "status": "passed",
+      "tests": 53,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 4.98,
+      "source_run": "ui_state_rechecks"
+    },
+    {
+      "suite": "test_native_sysclib.py",
+      "status": "passed",
+      "tests": 1,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 9.112,
+      "source_run": "final_components"
+    },
+    {
+      "suite": "test_native_texture_label_integration.py",
+      "status": "passed",
+      "tests": 38,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 62.664,
+      "source_run": "lzr_composition"
+    },
+    {
+      "suite": "test_native_ui.py",
+      "status": "passed",
+      "tests": 6,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 7.997,
+      "source_run": "ui_state_rechecks"
+    },
+    {
+      "suite": "test_pak_crc.py",
+      "status": "passed",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 1,
+      "skip_reasons": [
+        "existing native Windows compiler not available"
+      ],
+      "elapsed_seconds": 2.913,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_source_tree_binding.py",
+      "status": "passed",
+      "tests": 14,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 3.04,
+      "source_run": "initial_portable"
+    },
+    {
+      "suite": "test_system_settings_host.py",
+      "status": "passed",
+      "tests": 3,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 2.377,
+      "source_run": "final_components"
+    },
+    {
+      "suite": "test_verify_ru_source_build.py",
+      "status": "passed",
+      "tests": 9,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0,
+      "skip_reasons": [],
+      "elapsed_seconds": 0.577,
+      "source_run": "lzr_composition"
+    }
+  ],
+  "run_receipts": [
+    {
+      "id": "initial_portable",
+      "status": "failed",
+      "summary_sha256": "7acd0316d634dfb5b8175a8fc879c2cca4a920deb150f6b7938296dd7beeb4c1"
+    },
+    {
+      "id": "lzr_composition",
+      "status": "failed",
+      "summary_sha256": "1cfe503f5f4bedc43b20447aa03c2e9a3167b5fe75213670bc7366b31a3e15fc"
+    },
+    {
+      "id": "catalog_compatibility",
+      "status": "passed",
+      "summary_sha256": "7ebdafb01abc545690e1a15201b5d248ba5daffebbb4c79a6e7de17ef77d6524"
+    },
+    {
+      "id": "integration_rechecks",
+      "status": "passed",
+      "summary_sha256": "f629b0daf59399799fef45264e66dddc917c8b5b1fd11b9dda84e8b8d8ddba15"
+    },
+    {
+      "id": "ui_state_rechecks",
+      "status": "passed",
+      "summary_sha256": "7eb399ff8248983e8352ed00e424a132061045d19f4f306318f3a371d1b98d1d"
+    },
+    {
+      "id": "final_components",
+      "status": "passed",
+      "summary_sha256": "2e465ac35ab6dfb6e536efa7f5d88e10ba32f82d2bbac36e65cf45df08862869"
+    },
+    {
+      "id": "final_aot_integration",
+      "status": "passed",
+      "summary_sha256": "5b852a8af100fc691581c0321fc0df1b53acd913aaf11a65587de66a085cc452"
+    }
+  ],
+  "resolved_initial_failures": {
+    "shared_pointer_atomics": "GCC14 strict compilation rejected deprecated shared_ptr atomic free functions. Feature-selected C++20 atomic storage preserves older libc++ support; all affected suites passed again.",
+    "state_fixture": "The exact machine_state excerpt had gained a caption cold-boot helper absent from the fixture. The real helper is now included and tested before any state IO; all 53 cases passed.",
+    "explicit_aot_selection": "Portable runner intentionally clears inherited AT1 variables. A final --aot run regenerated and bound the current translator/adapter snapshot; LZR and composition checks then executed without fixture-availability skips."
+  },
+  "production_seeded_aot": {
+    "generated_cpp_count": 178,
+    "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+    "translator_sha256": "9e869701814900290c99eccb2c1cb1b4e4cde2a7e417e9da131cc568aaa6a77c",
+    "bound_source_count": 83,
+    "complete_transform_stages": 12
+  },
+  "source_inventory": {
+    "revision": "a08397d38b9a5f91254735b3a8db0b1823068f0f",
+    "runtime_source_files": 322,
+    "modified_files": 0,
+    "source_payload_files": 322,
+    "manifest_sha256": "163f05cd27c2afbf205b001a6c05d419e3f72be83fa05997d61970ffbd1f1cdf",
+    "required_native_headers_and_lzr_exported": true
+  },
+  "components": {
+    "native_lzr_sanitized": {
+      "cases": 373,
+      "guard_cases": 28,
+      "native_tokens": 22001,
+      "native_bytes": 642052,
+      "preemption_checkpoints": 368,
+      "full_cpu_and_ram_equal": true,
+      "original_allocator_and_free": true,
+      "game_launched": false
+    },
+    "native_sysclib_sanitized": {
+      "checks": 27332,
+      "allocations_per_native_call": 0,
+      "hardware_reads_per_native_call": 0,
+      "hardware_writes_per_native_call": 0
+    },
+    "native_audio": {
+      "adpcm_checks": 3080,
+      "bank_dma_checks": 86,
+      "pcm_checks": 504,
+      "wet_state_checks": 21,
+      "existing_adma_checks": 407,
+      "existing_voice_quality_checks": 44,
+      "scope": "Production CPU consumers; not a listening/campaign or game-FPS measurement"
+    },
+    "native_ui_gpu": {
+      "adapter": {
+        "vendor": "",
+        "architecture": "",
+        "device": "llvmpipe (LLVM 19.1.7, 256 bits)",
+        "description": "4.5 (Core Profile) Mesa 25.0.7-2+deb13u1",
+        "stackgroup_min_size": 4,
+        "stackgroup_max_size": 128,
+        "vendor_id": 65541,
+        "device_id": 0,
+        "adapter_type": "CPU",
+        "backend_type": "OpenGL"
+      },
+      "backend": "opengl",
+      "wgpu_version": "0.33.0",
+      "cases": [
+        {
+          "label": "production",
+          "scale": 1,
+          "cases": 120,
+          "mismatches": 0,
+          "api_errors": 0,
+          "expected_failure": false
+        },
+        {
+          "label": "production",
+          "scale": 2,
+          "cases": 120,
+          "mismatches": 0,
+          "api_errors": 0,
+          "expected_failure": false
+        },
+        {
+          "label": "production",
+          "scale": 3,
+          "cases": 120,
+          "mismatches": 0,
+          "api_errors": 0,
+          "expected_failure": false
+        },
+        {
+          "label": "production",
+          "scale": 4,
+          "cases": 120,
+          "mismatches": 0,
+          "api_errors": 0,
+          "expected_failure": false
+        },
+        {
+          "label": "production",
+          "scale": 5,
+          "cases": 120,
+          "mismatches": 0,
+          "api_errors": 0,
+          "expected_failure": false
+        },
+        {
+          "label": "production",
+          "scale": 6,
+          "cases": 120,
+          "mismatches": 0,
+          "api_errors": 0,
+          "expected_failure": false
+        },
+        {
+          "label": "wrong_source",
+          "scale": 4,
+          "cases": 120,
+          "mismatches": 80,
+          "api_errors": 0,
+          "expected_failure": true
+        },
+        {
+          "label": "nearest_reduction",
+          "scale": 1,
+          "cases": 120,
+          "mismatches": 64,
+          "api_errors": 0,
+          "expected_failure": true
+        },
+        {
+          "label": "nearest_reduction",
+          "scale": 3,
+          "cases": 120,
+          "mismatches": 32,
+          "api_errors": 0,
+          "expected_failure": true
+        },
+        {
+          "label": "wrong_stream_index",
+          "scale": 4,
+          "cases": 120,
+          "mismatches": 8,
+          "api_errors": 0,
+          "expected_failure": true
+        }
+      ],
+      "scope": "complete production WGSL native_ui compute/readback; no game or font acceptance"
+    },
+    "native_ui_cpu": {
+      "stream_oracle_checks": 367610,
+      "submission_owner_checks": 571,
+      "geometry_checks": 98
+    },
+    "native_ui_component_measurements": {
+      "cpu": "AMD EPYC 9V74 80-Core Processor",
+      "pillow": "13.0.0",
+      "freetype": "2.14.3",
+      "measurements": [
+        {
+          "width": 432,
+          "height": 268,
+          "density": 1,
+          "dense_bytes": 463104,
+          "stream_bytes": 26768,
+          "logical_pixels": 115776,
+          "active_pixels": 3346,
+          "encoder_median_us": 162.881,
+          "encoder_min_us": 147.607,
+          "encoder_max_us": 201.603,
+          "batches": 31,
+          "repetitions": 16,
+          "checksum": 5460672,
+          "workload": "system_page",
+          "input_sha256": "b7973cf6506b3ea6ea1b962040ebdeb5de15938ac10050708118a86c370f0b0a",
+          "payload_ratio": 0.057801271420674406,
+          "dispatch_ratio": 0.028900635710337203
+        },
+        {
+          "width": 154,
+          "height": 32,
+          "density": 1,
+          "dense_bytes": 19712,
+          "stream_bytes": 10976,
+          "logical_pixels": 4928,
+          "active_pixels": 1372,
+          "encoder_median_us": 10.0001,
+          "encoder_min_us": 9.33219,
+          "encoder_max_us": 20.3856,
+          "batches": 31,
+          "repetitions": 16,
+          "checksum": 2239104,
+          "workload": "caption_proxy",
+          "input_sha256": "00bfa4939d9969d02f831d0eeeb497152a25072dc91b0a44df554800c13235e1",
+          "payload_ratio": 0.5568181818181818,
+          "dispatch_ratio": 0.2784090909090909
+        },
+        {
+          "width": 432,
+          "height": 268,
+          "density": 1,
+          "dense_bytes": 463104,
+          "stream_bytes": 10976,
+          "logical_pixels": 115776,
+          "active_pixels": 1372,
+          "encoder_median_us": 149.052,
+          "encoder_min_us": 134.926,
+          "encoder_max_us": 498.75,
+          "batches": 31,
+          "repetitions": 16,
+          "checksum": 2239104,
+          "workload": "caption_proxy_padded",
+          "input_sha256": "4e5e822e0c67b6df94a1293f412dbee06e1602cd9af7a3848f40fd770f1eec9c",
+          "payload_ratio": 0.023700939745715865,
+          "dispatch_ratio": 0.011850469872857932
+        },
+        {
+          "width": 432,
+          "height": 268,
+          "density": 2,
+          "dense_bytes": 1852416,
+          "stream_bytes": 92220,
+          "logical_pixels": 115776,
+          "active_pixels": 4611,
+          "encoder_median_us": 419.844,
+          "encoder_min_us": 389.404,
+          "encoder_max_us": 657.455,
+          "batches": 31,
+          "repetitions": 16,
+          "checksum": 15050304,
+          "workload": "system_page",
+          "input_sha256": "b7973cf6506b3ea6ea1b962040ebdeb5de15938ac10050708118a86c370f0b0a",
+          "payload_ratio": 0.04978363391376451,
+          "dispatch_ratio": 0.039826907131011606
+        },
+        {
+          "width": 154,
+          "height": 32,
+          "density": 2,
+          "dense_bytes": 78848,
+          "stream_bytes": 27460,
+          "logical_pixels": 4928,
+          "active_pixels": 1373,
+          "encoder_median_us": 26.6444,
+          "encoder_min_us": 25.6693,
+          "encoder_max_us": 40.8471,
+          "batches": 31,
+          "repetitions": 16,
+          "checksum": 4481472,
+          "workload": "caption_proxy",
+          "input_sha256": "7a7bb699107686ec1d7570e1db5c0ad0b7a244aa3c90acd9955b20aad190d44e",
+          "payload_ratio": 0.3482650162337662,
+          "dispatch_ratio": 0.278612012987013
+        },
+        {
+          "width": 432,
+          "height": 268,
+          "density": 2,
+          "dense_bytes": 1852416,
+          "stream_bytes": 27460,
+          "logical_pixels": 115776,
+          "active_pixels": 1373,
+          "encoder_median_us": 382.732,
+          "encoder_min_us": 341.511,
+          "encoder_max_us": 532.476,
+          "batches": 31,
+          "repetitions": 16,
+          "checksum": 4481472,
+          "workload": "caption_proxy_padded",
+          "input_sha256": "6b7f5bce4a118d1f58f13690b6433cacd2ec17251186258dd5c0f3eb6de68fd0",
+          "payload_ratio": 0.01482388405196241,
+          "dispatch_ratio": 0.011859107241569928
+        },
+        {
+          "width": 432,
+          "height": 268,
+          "density": 4,
+          "dense_bytes": 7409664,
+          "stream_bytes": 365704,
+          "logical_pixels": 115776,
+          "active_pixels": 5378,
+          "encoder_median_us": 1348.44,
+          "encoder_min_us": 1274.16,
+          "encoder_max_us": 2419.44,
+          "batches": 31,
+          "repetitions": 16,
+          "checksum": 52661376,
+          "workload": "system_page",
+          "input_sha256": "b7973cf6506b3ea6ea1b962040ebdeb5de15938ac10050708118a86c370f0b0a",
+          "payload_ratio": 0.04935500449143173,
+          "dispatch_ratio": 0.04645176893311222
+        },
+        {
+          "width": 154,
+          "height": 32,
+          "density": 4,
+          "dense_bytes": 315392,
+          "stream_bytes": 95676,
+          "logical_pixels": 4928,
+          "active_pixels": 1407,
+          "encoder_median_us": 78.7622,
+          "encoder_min_us": 68.7541,
+          "encoder_max_us": 198.599,
+          "batches": 31,
+          "repetitions": 16,
+          "checksum": 13777344,
+          "workload": "caption_proxy",
+          "input_sha256": "a3c609ed29fb88538880dcba483ce6a70ca6d1c89ca116b418148d551c1585a5",
+          "payload_ratio": 0.30335582386363635,
+          "dispatch_ratio": 0.28551136363636365
+        },
+        {
+          "width": 432,
+          "height": 268,
+          "density": 4,
+          "dense_bytes": 7409664,
+          "stream_bytes": 95676,
+          "logical_pixels": 115776,
+          "active_pixels": 1407,
+          "encoder_median_us": 1328.28,
+          "encoder_min_us": 1162.49,
+          "encoder_max_us": 5559.54,
+          "batches": 31,
+          "repetitions": 16,
+          "checksum": 13777344,
+          "workload": "caption_proxy_padded",
+          "input_sha256": "bbcdf82b14dd2e788d97b2fe3149d3e565781d735fa0b08928d0a40ef4a99a82",
+          "payload_ratio": 0.012912326388888888,
+          "dispatch_ratio": 0.012152777777777778
+        }
+      ],
+      "current_system_density": 2,
+      "scope": "Font ABI fixture and production encoder only. Includes encoder allocation/build/free; excludes font/layout, upload, GPU and presentation. Caption inputs are font proxies."
+    },
+    "native_pak_spans": {
+      "request_bytes": 327680,
+      "largest_prior_allocation_bytes": 327680,
+      "largest_native_allocation_bytes": 65552,
+      "scope": "Largest individual allocation in a controlled read fixture; not total RAM or frame-rate reduction"
+    }
+  },
+  "sanitizer_note": "Address and undefined-behavior instrumentation enabled with recovery disabled. Leak detection disabled in the ptrace-based executor.",
+  "compatibility": {
+    "spu2_state_write_format": "spu2g02",
+    "spu2_read_formats": [
+      "RAM-only",
+      "spu2g01",
+      "spu2g02"
+    ],
+    "older_runtime_reads_new_state": false,
+    "campaign_memory_card_format_changed": false,
+    "remaining": [
+      "GS/VU/IOP/IPU compatibility and original game AOT",
+      "CRI ADX command/cue/loop/fade/status and consumed-clock integration",
+      "resource-oriented replacement of the full ISO9660/LBA transport",
+      "Windows combined PLAYER build, real-game visual/audio acceptance and campaign traversal"
+    ]
+  },
+  "full_game_validation": {
+    "performed": false,
+    "windows_player_built": false,
+    "game_archive_bytes": 3762854000,
+    "connector_file_limit_bytes": 268435456,
+    "blocker": "Connected provider contains disc.at1pak, but its download exceeds the connector limit; browser fallback requires user authentication. No full archive bytes were available to this run."
+  },
+  "published_commits": [
+    {
+      "sha": "43e39c1830379691253dc4fedd23a8aab7798e39",
+      "message": "fix: bound native UI geometry before signed arithmetic",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "5067df23aaf05579dd25a20036a295d1f0662c8d",
+      "message": "Decode active SPU2 sample banks through a native PCM codec",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "c0d1b61b312711a99771a548fde019d024df3398",
+      "message": "Publish SPU2 sample-bank DMA through bounded native RAM spans",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "f9f7fe2cd76c8e9506102a58f927f1745637c117",
+      "message": "Add verified pinned spans for native PAK transfers",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "755faf828ac3fb4dfb4dca51c790f35d34c4b1e2",
+      "message": "feat: encode transparent native UI canvases as pixel streams",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "eb8f77642a87ad716baabeca4f984a5314272708",
+      "message": "feat: render native UI pixel streams without transparent work",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "255b9c0d8ad0c3aa67921d4dab4ea31492287fad",
+      "message": "Preserve native wet mixer history across reset and savestates",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "8210724f098d860a6b148aac19bff67d0d27f3c8",
+      "message": "Publish native disc reads directly to admitted guest memory",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "ae42c82294fe435c613f88bf4678acfc0d6bc882",
+      "message": "test: verify native UI streams with portable GPU readback",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "888d00185f24709425d37c6d2079a876455b6951",
+      "message": "Feed ADMA with native planar PCM spans and vector interleaving",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "6b594f627a0fa7bbd466962dd8648e1ce3c516fb",
+      "message": "Use native verified spans in both FILEIO RPC layouts",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "c68fb0e66f48be1f451a29f2ee416ee067b72f41",
+      "message": "Document native transfer ownership and validation",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "1258ddb930a1eb3a81af2def79fd1abb4efa08e9",
+      "message": "docs: record native pixel-stream behavior and shader acceptance",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "4ca10eefc016f942c575ef0cb9db088c37d8605d",
+      "message": "perf: avoid rescanning transparent native UI source blocks",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "aa320f1ec5fe4f74b77e006f199729bc8d5c00db",
+      "message": "test: measure native UI stream size and CPU encoding cost",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "9bda4bf34ec4e478d9471668b36617afa95e299d",
+      "message": "docs: quantify native UI stream traffic and CPU tradeoffs",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "b2d275c8d459aa8aec7b57999c7e0442a8aa8cba",
+      "message": "Run IOP byte and string services on bounded native RAM spans",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "161391b659c008d9fd39a9a87b92da576667b8c5",
+      "message": "docs: describe consumed native IOP memory contracts",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "67ea043920fb254fc05ed472c80820c250c49f1b",
+      "message": "fix: use C++20 atomic catalog publication when supported",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "addd6b92c12350ba481788036bca3942d58111e2",
+      "message": "Improve native PC-page glyph raster density without changing logical layout",
+      "classification": "observed_parallel_main_change"
+    },
+    {
+      "sha": "d90cac3deae13d86803551d39cd75e2593065778",
+      "message": "test: retain caption cold-boot policy in native state fixtures",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "f90c6d4309d5e22ce6219701578592cc510360a0",
+      "message": "Copy sysclib strings through bounded native RAM spans",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "1a6cf0eeeee5ea9eb0db8475e2670d5c02ae318e",
+      "message": "Search sysclib strings directly in bounded native RAM spans",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "c457cca25d05dc0cca18e50be362498ddf17737f",
+      "message": "docs: identify current System canvas density in stream measurements",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "b5db16259e68caac6f488a437b0915a0369fcc78",
+      "message": "Document native sysclib copy and search contracts",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "87df3ee18f5137c4e5b1b3a3ad6f5f5a15e10c53",
+      "message": "Show bounded preview revert countdown in native PC settings",
+      "classification": "observed_parallel_main_change"
+    },
+    {
+      "sha": "af2d0c8035f41a66f623ea40000d4f1e6cd0dec6",
+      "message": "Decode live LZR resources natively within original EE slices",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "500845c9a0f351cb79ade3da5349b2a6d1488685",
+      "message": "Verify native LZR against original AOT at every suspension",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "a08397d38b9a5f91254735b3a8db0b1823068f0f",
+      "message": "Document recovered LZR ABI and native continuation guarantees",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "45e7c668d36860617a376a9140fae09994d338bd",
+      "message": "Render native PC-page glyph quads through GPU atlas with compatibility fallback",
+      "classification": "observed_parallel_main_change"
+    },
+    {
+      "sha": "9fb10625fde4bfa9f3a9fe778df6b517c3839012",
+      "message": "Restore IOP file descriptors transactionally with validated state bounds",
+      "classification": "observed_parallel_main_change"
+    },
+    {
+      "sha": "cf7dc47bdd0eb5ca4758a949baae0313d157cdae",
+      "message": "Bound ioman fallback read staging to available file bytes",
+      "classification": "observed_parallel_main_change"
+    },
+    {
+      "sha": "ffd12f4794d5cbc8b418f74b179b6a0eff18c579",
+      "message": "Trace retained ADXT commands against bounded native audio-pipe clocks",
+      "classification": "observed_parallel_main_change"
+    },
+    {
+      "sha": "528d23fa468b13011ad23ef22e8dbbcad94b267c",
+      "message": "fix: align Windows native UI gate with glyph atlas cases",
+      "classification": "published_in_this_iteration"
+    },
+    {
+      "sha": "988a92020c105926e67310b37b044bdfa0b76f2b",
+      "message": "docs: correct ROMVER byte count including trailing newline",
+      "classification": "published_in_this_iteration"
+    }
+  ],
+  "changed_code_sha256": {
+    "native/at1_game_data_pak.cpp": "342ef271c2170d695bc0ad0b38f6fae70476ca94a5cdb691591045a5898c1115",
+    "native/at1_game_data_pak.hpp": "85b299dfab66ab6c9ff15c885e343c2656ac420230c80a804bfaa51ac677e659",
+    "native/at1_native_lzr.cpp": "2478a4a0d041c9a5463909a7c6f298f2d603b1f3bb5db39a4be192d9a3d9ebd0",
+    "native/at1_native_lzr.hpp": "8847ed313bcc2385cc080d6fd9e305787ead58859623d94fd1913abb9f80c6f0",
+    "native/at1_native_ui.hpp": "ce24c1dcab2a04f5191bca9c60a24ffa60f52b3fd329d6893c5991051e30539e",
+    "native/at1_resource_identity.hpp": "3949c3425783530dbf2e9436d2c8164019500bfee56d1ef509db8ec7dff1b6d5",
+    "native/at1_system_menu.cpp": "0f996ded4752a11499d142d6f4b2ecd73d9b54afb334ebf32b433f361ff929c4",
+    "tests/audio_spu2_quality.cpp": "2ef2b6c5c4e00340fe21280d0d4ba1a43beb89d7abdcd64f5d1f7f2cd46cae6c",
+    "tests/benchmark_native_ui_stream.py": "26f3ab1e51be6320e50805f7a3a39ec86eda106d0ff0148357e0af0406b7467a",
+    "tests/iop_read_publication_cpu.cpp": "cdfd8205d659488f4beb66c221130d7ab31619ef448083711088276e7b8bd303",
+    "tests/native_disc_transfer_cpu.cpp": "13d55d9bf8ad29c181b2961c68dd292fa820c0984aef1a50e0cd2de7531b1c0d",
+    "tests/native_fileio_spans_cpu.cpp": "65d48e955dfe670b68fb421df3bb466af6e69c32106747b6aaa0303f2fdf1bb6",
+    "tests/native_lzr_fixture.cpp": "4ad05de022d39b34cb107cb8f137e95eeae1c64da4fc71b9e6d706527b3297f0",
+    "tests/native_pak_spans_cpu.cpp": "ac6342d1d4c8f900b4dfa2b0f97236868c6a1e3a47979e9c40bd4034947662fc",
+    "tests/native_pc_density_cpu.cpp": "d9efa226aa227acfd3bbf524167bf787dc452e9fcd66bdab8035904c1afcbc7a",
+    "tests/native_resources_fixture.cpp": "17d70a23b3a764a99a962101217e900f76ef4ef0f6878be5ec6a64a7fba14f6d",
+    "tests/native_spu2_decode_cpu.cpp": "19a4c9235bfe708a072d5613ed1661a3ad735d7835b6ad658a4a62bf7dfdf90b",
+    "tests/native_spu2_dma_cpu.cpp": "b1bacec2899acdf2de9f13e3306514e2abf1f38a8fdefcc2aafeb66a52e75608",
+    "tests/native_spu2_pcm_cpu.cpp": "b057abf57243993d4062429c245bac62b61aff315496b7a390c6d57973159932",
+    "tests/native_spu2_reverb_state_cpu.cpp": "7bb29c846ba44d5ef50c889775ac8ab34cf01f70172c6b7436f85eb591c48aa1",
+    "tests/native_state_layout_fixture.cpp": "228114da348cb8456d78f8362bdeb8ed35f33073c9baed1efa4544ecba5e5a7b",
+    "tests/native_sysclib_cpu.cpp": "463a5e8c4e4c36f545e68de35439275b9e979520fdab4ff86b390508444ee5c9",
+    "tests/native_ui_cpu.cpp": "689cefde7d360c6e0f6f855ca12ed97bb3bc2b0dc8b2887227c8130c99860cc3",
+    "tests/native_ui_stream_bench.cpp": "703b3c7d59f549de7d2379a96a6f2b1b0a8fd019c702b467f48763cdb3f96165",
+    "tests/native_ui_stream_cpu.cpp": "63e52aaa883ce1bf5f09f659c6477bd02144745a97565c75b114b8582aac45ec",
+    "tests/native_ui_submission_cpu.cpp": "b3fb56b0a1faf73e793474b3e68f4ca4d86b27967fa4e7d488d1ef680d474dd9",
+    "tests/native_ui_wgpu.cpp": "4a8f2bbc1043e958324238d054a0c55e33b94b7cac8a8d9fdda4bcc0967213ca",
+    "tests/run_native_ui_linux.py": "04522f37a94e7be481830f26803f47698db6fc9110a6a0892073a743ae2b459f",
+    "tests/run_native_ui_wgpu.py": "e3afda5e64429bef5248185a583fa7d9e90db3797716cccf37b9ef8c86b2a712",
+    "tests/run_portable.py": "67abba1e3769b23c22e01a75adb3953faf3b65e2ef9477990aeac9d41d278f49",
+    "tests/system_settings_host_cpu.cpp": "d8fce177e65510fd7ca3f42b566e3ffd037a49379c41c41d8017819a1e29a0fe",
+    "tests/test_audio_cpu.py": "96c1eed9c3c164099b97ef2e775640b7a55030177cb7f7dc5b0fcace81056d5d",
+    "tests/test_instrumentation_composition.py": "bdb8145353724bfcd3a50e892c40d396ded8bcfbb4f94e42f41cdcee9cb404d5",
+    "tests/test_native_disc_transfer.py": "032e0f242cc18c0779f9ca67781aafc9bca3dc55837821e9b76bd098dbb5026a",
+    "tests/test_native_fileio_spans.py": "94db2b7b973bd462e92f43a7e62e0f4b0d0d308f7ace0c5be1d25982d1574f72",
+    "tests/test_native_lzr.py": "745a3fc39c6f3990b7a6268c1315f47fc8b589ef2cca6807652f7a6d3b261cb8",
+    "tests/test_native_pak_spans.py": "9b0c95690c3ff8c7f6b56020317f231a07e1019b44e6d673d92e8a26768b428d",
+    "tests/test_native_resource_manifest.py": "945e7b9469980af2cb0626604c9b9fb553a1835db5d9dabe3d18ec60db5dcd60",
+    "tests/test_native_resources.py": "73077013e69b44e75db68181768eb992941e2f96051d4255330b2b87f51f31b4",
+    "tests/test_native_slice_pipeline.py": "7eed021b9d737b2e3a20a8c6ded5fbe337ccbe8c7679be1bdad7ba0b8cf8f6cf",
+    "tests/test_native_spu2_decode.py": "bb055a5a1629ac31636520651af4fc68748ee1d94adfdbc6ed5097f2ab3c87d7",
+    "tests/test_native_spu2_dma.py": "ceddd103febb966926bac27862369bbe7e8bd5f68e90b59efcb486be324ca791",
+    "tests/test_native_spu2_input.py": "d8e36020793a0b11e52503debb78158793cdd61af2c590677bc1d430bf9e2e6d",
+    "tests/test_native_spu2_pcm.py": "2f9beee7793d86f3365b49f88e3088ae92bf3576dc45432293b938e3243e401d",
+    "tests/test_native_spu2_reverb_state.py": "61c66afe28fee0f22fb6639e79e26701ee552bd24592bb91ae52bb8015ca8e46",
+    "tests/test_native_state_layout.py": "e82f886381757cfa18484661f8e174d0a5c7948c4cf5162f8785b465781e2222",
+    "tests/test_native_sysclib.py": "ae1b200449141c7c91be43c51b3909d2ba3430feb18c8e1f835c10b01b3bce5d",
+    "tests/test_native_texture_label_integration.py": "7924bd6187ca3539e6ba5cb50e253cf7b5632f4618ee275e2b37eb7ea1ff721e",
+    "tests/test_native_ui.py": "45719926d2139c64b96c40dc64c1d1c69a05139587f99bc74d6bdd708249035d",
+    "tests/test_system_settings_host.py": "d397fe84a82ad5e0689b8885b891caca0b404d13ac881f8a6d458762380baf7c",
+    "tests/test_verify_ru_source_build.py": "9f17ef395cca9f77ca53129df31b3ec644ae76635919e9f25752ac89380cfc0b",
+    "tools/build_windows.py": "518fe1951d5af95b75f164cd79abc12cd18563f224d1528b517d58c3fadcb9a6",
+    "tools/instrument_resource_units.py": "8aa2d5b266ef662e1f0a693b1faee9d5d84cddb8122756680c21a924c23f389c",
+    "tools/package_port.py": "8f07551c27b3fb576fd44623840392f596e389ffca6e3600723575916f70acf8",
+    "tools/resource_profile.py": "4e7a82a03019d47658acf7f1098df81c7cacd91c8174f56159d6c09c91bd02f8",
+    "tools/verify_ru_source_build.py": "955b6e8733bc81fc9734784ff86258d67d30f66241f6b4ec71aaaae1506d8d86",
+    "upstream/runtime/CMakeLists.txt": "f44d2f0839261bb0b05a0a2369205f59c55ec86474c307b5090e1d275d4f4878",
+    "upstream/runtime/host/window.cpp": "a27c6b4a6a71e71b17dc6624825025632b5290731ce4096d3fedcb829ec67894",
+    "upstream/runtime/runtime/include/at1_game_data_pak.hpp": "85b299dfab66ab6c9ff15c885e343c2656ac420230c80a804bfaa51ac677e659",
+    "upstream/runtime/runtime/include/at1_native_lzr.hpp": "8847ed313bcc2385cc080d6fd9e305787ead58859623d94fd1913abb9f80c6f0",
+    "upstream/runtime/runtime/include/at1_native_ui.hpp": "ce24c1dcab2a04f5191bca9c60a24ffa60f52b3fd329d6893c5991051e30539e",
+    "upstream/runtime/runtime/include/at1_resource_identity.hpp": "3949c3425783530dbf2e9436d2c8164019500bfee56d1ef509db8ec7dff1b6d5",
+    "upstream/runtime/runtime/include/ps2/disc.hpp": "f58bce728de76c426ebf0702d0041ddac8cabfef3cedd9782bdad3fcfc7baad3",
+    "upstream/runtime/runtime/src/at1_game_data_pak.cpp": "342ef271c2170d695bc0ad0b38f6fae70476ca94a5cdb691591045a5898c1115",
+    "upstream/runtime/runtime/src/at1_native_lzr.cpp": "2478a4a0d041c9a5463909a7c6f298f2d603b1f3bb5db39a4be192d9a3d9ebd0",
+    "upstream/runtime/runtime/src/at1_system_menu.cpp": "0f996ded4752a11499d142d6f4b2ecd73d9b54afb334ebf32b433f361ff929c4",
+    "upstream/runtime/runtime/src/disc.cpp": "1a42e32a2dea772830c016335ce8d22ee714f094c365a9aef1720d5bea4f5d99",
+    "upstream/runtime/runtime/src/gs/gpu/gpu.cpp": "83eb005b90cb803aaea46728c3579c816a7ff1c1a13a6bcd0f8aed9f67db334e",
+    "upstream/runtime/runtime/src/gs/gpu/gs.wgsl": "9a48421d362cad74356c022ac362d3ec45a26e881238240d44f732837437ca75",
+    "upstream/runtime/runtime/src/iop/cdvd.cpp": "e2d6483c05d28c20db1f8ab16e6274b57f106f71f5486dbf40c2ed5eb6eecea6",
+    "upstream/runtime/runtime/src/iop/cdvdfsv.cpp": "16aa89215c686721d452cb13e665eb4aeb3a701661f3daaaeb6e636a5a6ee1b3",
+    "upstream/runtime/runtime/src/iop/io.cpp": "8da79a4c0a75203d42df071316b7e5c168edbdb6b2d0cce3df9f1fd114a9f6c4",
+    "upstream/runtime/runtime/src/iop/io.hpp": "0eb00123e603034b126fa3e386f7fba12e5afb7e4a3393ae5bb46a0ceed5a797",
+    "upstream/runtime/runtime/src/iop/libs.cpp": "b7e9c4aab7c3051329439e91e0ef1a6af3c635b48e7801dfe3ad1cefeb77e7c5",
+    "upstream/runtime/runtime/src/iop/native_adpcm.hpp": "eb6439c0cef7176fab47fa75a9d24c9ba78690e1538a44b38a501fe356078d73",
+    "upstream/runtime/runtime/src/iop/native_memory.hpp": "ddb8ba19416e2a4475b883c5c39d79c60b33b23b4a14b3c15739c48f222511ed",
+    "upstream/runtime/runtime/src/iop/native_pcm.hpp": "6ccdd2d75ef829a4fa4fd7cdcc4168bde2916f9ddf57a433f4f4899507def0bd",
+    "upstream/runtime/runtime/src/iop/read_publication.hpp": "14ce0db209f33c9bf959a7f4791f373e1f88131939486de793c2e67d04c7d1a7",
+    "upstream/runtime/runtime/src/iop/sif.cpp": "6626562e5371120569b645bf958782dc2d8599745970e35aad4fadc5bff132a5",
+    "upstream/runtime/runtime/src/iop/spu2.cpp": "845b9090df87b79f55aae824c30f6ca4ec5185ad36eeeeb07f00cf3aaafae12c"
+  },
+  "followup_validation": {
+    "code_revision": "9fb10625fde4bfa9f3a9fe778df6b517c3839012",
+    "scope": "Separate focused review of observed concurrent main changes. Do not add these repeat/regression cases to primary totals. No Windows game execution.",
+    "render": {
+      "commit": "9fb10625fde4bfa9f3a9fe778df6b517c3839012",
+      "reviewed_commit": "45e7c668d36860617a376a9140fae09994d338bd",
+      "gpu_status": "passed",
+      "backend": "opengl",
+      "wgpu_version": "0.33.0",
+      "inputs_unchanged": true,
+      "gpu_checks": [
+        {
+          "label": "production",
+          "scale": 1,
+          "exit": 0,
+          "expected_exit": 0,
+          "reported_scale": 1,
+          "cases": 180,
+          "mismatches": 0,
+          "api_errors": 0
+        },
+        {
+          "label": "production",
+          "scale": 2,
+          "exit": 0,
+          "expected_exit": 0,
+          "reported_scale": 2,
+          "cases": 180,
+          "mismatches": 0,
+          "api_errors": 0
+        },
+        {
+          "label": "production",
+          "scale": 3,
+          "exit": 0,
+          "expected_exit": 0,
+          "reported_scale": 3,
+          "cases": 180,
+          "mismatches": 0,
+          "api_errors": 0
+        },
+        {
+          "label": "production",
+          "scale": 4,
+          "exit": 0,
+          "expected_exit": 0,
+          "reported_scale": 4,
+          "cases": 180,
+          "mismatches": 0,
+          "api_errors": 0
+        },
+        {
+          "label": "production",
+          "scale": 5,
+          "exit": 0,
+          "expected_exit": 0,
+          "reported_scale": 5,
+          "cases": 180,
+          "mismatches": 0,
+          "api_errors": 0
+        },
+        {
+          "label": "production",
+          "scale": 6,
+          "exit": 0,
+          "expected_exit": 0,
+          "reported_scale": 6,
+          "cases": 180,
+          "mismatches": 0,
+          "api_errors": 0
+        },
+        {
+          "label": "wrong_glyph_alpha",
+          "scale": 2,
+          "exit": 1,
+          "expected_exit": 1,
+          "reported_scale": 2,
+          "cases": 180,
+          "mismatches": 48,
+          "api_errors": 0
+        },
+        {
+          "label": "wrong_source",
+          "scale": 4,
+          "exit": 1,
+          "expected_exit": 1,
+          "reported_scale": 4,
+          "cases": 180,
+          "mismatches": 140,
+          "api_errors": 0
+        },
+        {
+          "label": "nearest_reduction",
+          "scale": 1,
+          "exit": 1,
+          "expected_exit": 1,
+          "reported_scale": 1,
+          "cases": 180,
+          "mismatches": 88,
+          "api_errors": 0
+        },
+        {
+          "label": "nearest_reduction",
+          "scale": 3,
+          "exit": 1,
+          "expected_exit": 1,
+          "reported_scale": 3,
+          "cases": 180,
+          "mismatches": 44,
+          "api_errors": 0
+        },
+        {
+          "label": "wrong_stream_index",
+          "scale": 4,
+          "exit": 1,
+          "expected_exit": 1,
+          "reported_scale": 4,
+          "cases": 180,
+          "mismatches": 8,
+          "api_errors": 0
+        }
+      ],
+      "cpu": {
+        "native-ui-atlas.json": {
+          "checks": 1209789,
+          "gpu_executed": false
+        },
+        "native-ui-gif.json": {
+          "checks": 13,
+          "game_launched": false
+        },
+        "native-ui-submission.json": {
+          "checks": 582,
+          "gpu_executed": false,
+          "source_slice_sha256": "1fd8ce19298dc396d6cb0dfc6488bbe53f10e88924a8be4308ce7c5f6d9018b2"
+        },
+        "native-ui-cpu.json": {
+          "checks": 98,
+          "game_launched": false
+        },
+        "native-pc-density.json": {
+          "checks": 13,
+          "atlas_bytes": 8148,
+          "glyph_count": 156,
+          "logical_width": 432,
+          "logical_height": 268,
+          "density": 2,
+          "game_launched": false
+        },
+        "native-ui-stream.json": {
+          "checks": 367610,
+          "gpu_executed": false
+        }
+      },
+      "review_findings": [
+        "Windows runner tests/run_native_ui_wgpu.py still expects cases=120; shared fixture now produces cases=180."
+      ],
+      "source_sha256": {
+        "native/at1_native_ui.hpp": "e75b522eea7d6df148fe82d8550b14ffa955c805ae69dfb147899d35ce5475d9",
+        "native/at1_system_menu.cpp": "c0e5cdaff54dd8634a123ab9e18693654117288a4dbaa01a43ff03452331ed37",
+        "upstream/runtime/runtime/src/gs/gpu/gpu.cpp": "826e505153fc670941d033cf6c29ee4e09cb43333f2576846992c104c7fa5123",
+        "upstream/runtime/runtime/src/gs/gpu/gs.wgsl": "6ba909a63e7428558b5b316a5d496e7c4ed6df0b0414b36cd6544fae99b6dea1",
+        "tests/native_ui_wgpu.cpp": "86862c27d6acf4e041f8d71e9acae7d5b9bc31b337708194e1af817d465847f4",
+        "tests/run_native_ui_linux.py": "7a0b0bdcbe551d0993bd7e32c87b70f23b337e733e8f44e1a23d6899ca88eddf",
+        "tests/run_native_ui_wgpu.py": "e3afda5e64429bef5248185a583fa7d9e90db3797716cccf37b9ef8c86b2a712"
+      },
+      "cpu_suite": {
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0,
+        "asan": true,
+        "ubsan": true,
+        "leak_detection": false
+      },
+      "followup_fix": {
+        "commit": "ae1bc4bd50cd0d91f35fd6306f1a11aa5f89acc8",
+        "path": "tests/run_native_ui_wgpu.py",
+        "change": "Expected cases120 to180, matching shared fixture and Linux gate",
+        "production_modified": false,
+        "windows_executed": false,
+        "contract_receipt": "/workspace/scratch/cb1b67b188c1/final-concurrent-render/windows-marker-contract.json"
+      },
+      "pytest": {
+        "tests": 7,
+        "failures": 0,
+        "errors": 0,
+        "skipped": 0
+      },
+      "finding_resolution": {
+        "commit": "528d23fa468b13011ad23ef22e8dbbcad94b267c",
+        "windows_execution_performed": false,
+        "marker_contract": {
+          "status": "passed",
+          "scope": "Windows marker contract against current shared fixture and existing equivalent Linux negative-control readbacks; Windows execution not performed",
+          "source_commit": "9fb10625fde4bfa9f3a9fe778df6b517c3839012",
+          "expected_cases": 180,
+          "matching_readbacks": [
+            {
+              "label": "production",
+              "scale": 1,
+              "exit": 0,
+              "marker_matches": true
+            },
+            {
+              "label": "production",
+              "scale": 2,
+              "exit": 0,
+              "marker_matches": true
+            },
+            {
+              "label": "production",
+              "scale": 3,
+              "exit": 0,
+              "marker_matches": true
+            },
+            {
+              "label": "production",
+              "scale": 4,
+              "exit": 0,
+              "marker_matches": true
+            },
+            {
+              "label": "production",
+              "scale": 5,
+              "exit": 0,
+              "marker_matches": true
+            },
+            {
+              "label": "production",
+              "scale": 6,
+              "exit": 0,
+              "marker_matches": true
+            },
+            {
+              "label": "wrong_source",
+              "scale": 4,
+              "exit": 1,
+              "marker_matches": true
+            },
+            {
+              "label": "nearest_reduction",
+              "scale": 1,
+              "exit": 1,
+              "marker_matches": true
+            },
+            {
+              "label": "nearest_reduction",
+              "scale": 3,
+              "exit": 1,
+              "marker_matches": true
+            }
+          ],
+          "inputs_sha256": {
+            "/workspace/scratch/cb1b67b188c1/render-work/tests/run_native_ui_wgpu.py": "d3c4360fc18462b9ea76f4355ba5ac68b65ced52a1fb5c3cfb771b54f94813fd",
+            "/workspace/scratch/cb1b67b188c1/integration/tests/run_native_ui_linux.py": "7a0b0bdcbe551d0993bd7e32c87b70f23b337e733e8f44e1a23d6899ca88eddf",
+            "/workspace/scratch/cb1b67b188c1/integration/tests/native_ui_wgpu.cpp": "86862c27d6acf4e041f8d71e9acae7d5b9bc31b337708194e1af817d465847f4",
+            "/workspace/scratch/cb1b67b188c1/integration/upstream/runtime/runtime/src/gs/gpu/gs.wgsl": "6ba909a63e7428558b5b316a5d496e7c4ed6df0b0414b36cd6544fae99b6dea1"
+          }
+        }
+      }
+    },
+    "iop_state_and_file_io": {
+      "format": "at1-concurrent-io-review-v1",
+      "commit": "9fb10625fde4bfa9f3a9fe778df6b517c3839012",
+      "scope": "Read-only review of transactional IOP descriptor restoration and compatibility with existing native pinned file reads; no game/GPU run",
+      "sources_before": {
+        "upstream/runtime/runtime/src/iop/io.cpp": "3788947265a6004b53029e76ba4d10f8ff9ac3546447de6abf450455129d56f3",
+        "upstream/runtime/runtime/src/iop/io.hpp": "0eb00123e603034b126fa3e386f7fba12e5afb7e4a3393ae5bb46a0ceed5a797",
+        "upstream/runtime/runtime/src/iop/read_publication.hpp": "14ce0db209f33c9bf959a7f4791f373e1f88131939486de793c2e67d04c7d1a7",
+        "upstream/runtime/runtime/src/iop/cdvd.cpp": "e2d6483c05d28c20db1f8ab16e6274b57f106f71f5486dbf40c2ed5eb6eecea6",
+        "upstream/runtime/runtime/src/iop/libs.cpp": "b7e9c4aab7c3051329439e91e0ef1a6af3c635b48e7801dfe3ad1cefeb77e7c5",
+        "upstream/runtime/runtime/src/iop/sif.cpp": "6626562e5371120569b645bf958782dc2d8599745970e35aad4fadc5bff132a5",
+        "upstream/runtime/runtime/src/disc.cpp": "1a42e32a2dea772830c016335ce8d22ee714f094c365a9aef1720d5bea4f5d99",
+        "upstream/runtime/runtime/include/ps2/disc.hpp": "f58bce728de76c426ebf0702d0041ddac8cabfef3cedd9782bdad3fcfc7baad3",
+        "upstream/runtime/runtime/include/ps2/state.hpp": "61d72788ebba9186b07d91b3b4d0a88e238fcf29ff8d28d819a42e7d43016c67",
+        "upstream/runtime/runtime/src/at1_game_data_pak.cpp": "342ef271c2170d695bc0ad0b38f6fae70476ca94a5cdb691591045a5898c1115",
+        "upstream/runtime/runtime/include/at1_game_data_pak.hpp": "85b299dfab66ab6c9ff15c885e343c2656ac420230c80a804bfaa51ac677e659",
+        "tests/test_iop_file_state.py": "efce443e44bbef0196d4d44adac75a839eccf4127f1c75a6d585bf0d16a259eb",
+        "tests/iop_file_state_cpu.cpp": "a48be6ac5f1dd8200e058e329956a5a5c0aa90959d8b2ba741bab00eac4cebd3",
+        "tests/test_native_file_io.py": "d7e09ca9621074bb53ceb1661d2bfad1d805bf90cfb1fcbdd4b206eb14ee46e1",
+        "tests/native_file_io_cpu.cpp": "3d3ffca7142428f5fe9d24e126c4507471b34a8858e2e30353324d830e726310",
+        "tests/native_loadfile_cpu.cpp": "2a5b17cab1e66b514ce84627fc89b6839de979ac23e0c19fe30152babee9460b",
+        "tests/native_iopheap_cpu.cpp": "b7a2b4d43e70cb6a882baa5797eae87204572af2ebb18a54f1ed0348e7382101",
+        "tools/build_game_data.py": "acc2173000b26f6a41f0355418545763ddc2679588c7f98fd2564d42a5146cac",
+        "docs/iop-file-state.md": "54b0cf17f130bd3374e744244d394a4a1f7de13f494c0f347a3e68fbfea65f88"
+      },
+      "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+      "python": "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+      "runs": [
+        {
+          "name": "normal",
+          "command": [
+            "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-s",
+            "-rs",
+            "tests/test_iop_file_state.py",
+            "tests/test_native_file_io.py",
+            "--basetemp=/workspace/scratch/cb1b67b188c1/final-concurrent-io/normal/tmp",
+            "--junitxml=/workspace/scratch/cb1b67b188c1/final-concurrent-io/normal/results.xml"
+          ],
+          "returncode": 0,
+          "seconds": 44.372,
+          "sanitized": false,
+          "leak_detection_disabled": false,
+          "no_sanitizer_recovery": false,
+          "results": {
+            "tests": 19,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 0
+          },
+          "log": "/workspace/scratch/cb1b67b188c1/final-concurrent-io/normal/pytest.log",
+          "xml": "/workspace/scratch/cb1b67b188c1/final-concurrent-io/normal/results.xml"
+        },
+        {
+          "name": "sanitized-file-state",
+          "command": [
+            "/opt/codex/runtimes/codex-primary-runtime/dependencies/python/bin/python3",
+            "-B",
+            "-m",
+            "pytest",
+            "-q",
+            "-s",
+            "-rs",
+            "tests/test_iop_file_state.py",
+            "--basetemp=/workspace/scratch/cb1b67b188c1/final-concurrent-io/sanitized-file-state/tmp",
+            "--junitxml=/workspace/scratch/cb1b67b188c1/final-concurrent-io/sanitized-file-state/results.xml"
+          ],
+          "returncode": 0,
+          "seconds": 5.934,
+          "sanitized": true,
+          "leak_detection_disabled": true,
+          "no_sanitizer_recovery": true,
+          "results": {
+            "tests": 1,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 0
+          },
+          "log": "/workspace/scratch/cb1b67b188c1/final-concurrent-io/sanitized-file-state/pytest.log",
+          "xml": "/workspace/scratch/cb1b67b188c1/final-concurrent-io/sanitized-file-state/results.xml"
+        }
+      ],
+      "sources_after": {
+        "upstream/runtime/runtime/src/iop/io.cpp": "3788947265a6004b53029e76ba4d10f8ff9ac3546447de6abf450455129d56f3",
+        "upstream/runtime/runtime/src/iop/io.hpp": "0eb00123e603034b126fa3e386f7fba12e5afb7e4a3393ae5bb46a0ceed5a797",
+        "upstream/runtime/runtime/src/iop/read_publication.hpp": "14ce0db209f33c9bf959a7f4791f373e1f88131939486de793c2e67d04c7d1a7",
+        "upstream/runtime/runtime/src/iop/cdvd.cpp": "e2d6483c05d28c20db1f8ab16e6274b57f106f71f5486dbf40c2ed5eb6eecea6",
+        "upstream/runtime/runtime/src/iop/libs.cpp": "b7e9c4aab7c3051329439e91e0ef1a6af3c635b48e7801dfe3ad1cefeb77e7c5",
+        "upstream/runtime/runtime/src/iop/sif.cpp": "6626562e5371120569b645bf958782dc2d8599745970e35aad4fadc5bff132a5",
+        "upstream/runtime/runtime/src/disc.cpp": "1a42e32a2dea772830c016335ce8d22ee714f094c365a9aef1720d5bea4f5d99",
+        "upstream/runtime/runtime/include/ps2/disc.hpp": "f58bce728de76c426ebf0702d0041ddac8cabfef3cedd9782bdad3fcfc7baad3",
+        "upstream/runtime/runtime/include/ps2/state.hpp": "61d72788ebba9186b07d91b3b4d0a88e238fcf29ff8d28d819a42e7d43016c67",
+        "upstream/runtime/runtime/src/at1_game_data_pak.cpp": "342ef271c2170d695bc0ad0b38f6fae70476ca94a5cdb691591045a5898c1115",
+        "upstream/runtime/runtime/include/at1_game_data_pak.hpp": "85b299dfab66ab6c9ff15c885e343c2656ac420230c80a804bfaa51ac677e659",
+        "tests/test_iop_file_state.py": "efce443e44bbef0196d4d44adac75a839eccf4127f1c75a6d585bf0d16a259eb",
+        "tests/iop_file_state_cpu.cpp": "a48be6ac5f1dd8200e058e329956a5a5c0aa90959d8b2ba741bab00eac4cebd3",
+        "tests/test_native_file_io.py": "d7e09ca9621074bb53ceb1661d2bfad1d805bf90cfb1fcbdd4b206eb14ee46e1",
+        "tests/native_file_io_cpu.cpp": "3d3ffca7142428f5fe9d24e126c4507471b34a8858e2e30353324d830e726310",
+        "tests/native_loadfile_cpu.cpp": "2a5b17cab1e66b514ce84627fc89b6839de979ac23e0c19fe30152babee9460b",
+        "tests/native_iopheap_cpu.cpp": "b7a2b4d43e70cb6a882baa5797eae87204572af2ebb18a54f1ed0348e7382101",
+        "tools/build_game_data.py": "acc2173000b26f6a41f0355418545763ddc2679588c7f98fd2564d42a5146cac",
+        "docs/iop-file-state.md": "54b0cf17f130bd3374e744244d394a4a1f7de13f494c0f347a3e68fbfea65f88"
+      },
+      "sources_unchanged": true,
+      "head_after": "9fb10625fde4bfa9f3a9fe778df6b517c3839012",
+      "status": "passed",
+      "cpp_results": {
+        "file_state_normal_checks": 248,
+        "file_state_sanitized_checks": 248,
+        "native_file_io_cases": [
+          {
+            "case": "native",
+            "checks": 14583,
+            "measured_reads": 4096,
+            "temporary_allocations": 0,
+            "requested_bytes": 69632,
+            "state_bytes": 37
+          },
+          {
+            "case": "legacy",
+            "checks": 14583,
+            "measured_reads": 4096,
+            "temporary_allocations": 4096,
+            "requested_bytes": 8388608,
+            "state_bytes": 37
+          },
+          {
+            "case": "whole-native",
+            "checks": 18,
+            "requested_bytes": 356803,
+            "file_bytes": 356803
+          },
+          {
+            "case": "whole-legacy",
+            "checks": 18,
+            "requested_bytes": 358400,
+            "file_bytes": 356803
+          },
+          {
+            "case": "crc",
+            "checks": 17
+          },
+          {
+            "case": "truncated",
+            "checks": 17
+          },
+          {
+            "case": "exact",
+            "checks": 24
+          },
+          {
+            "case": "load-native",
+            "checks": 30
+          },
+          {
+            "case": "load-legacy",
+            "checks": 30
+          },
+          {
+            "case": "load-crc",
+            "checks": 12
+          },
+          {
+            "case": "load-truncated",
+            "checks": 12
+          },
+          {
+            "case": "load-short",
+            "checks": 11
+          },
+          {
+            "case": "load-zero",
+            "checks": 11
+          },
+          {
+            "case": "iopheap-native",
+            "checks": 146
+          },
+          {
+            "case": "iopheap-legacy",
+            "checks": 146
+          },
+          {
+            "case": "iopheap-crc",
+            "checks": 17
+          },
+          {
+            "case": "iopheap-truncated",
+            "checks": 17
+          },
+          {
+            "case": "iopheap-copy",
+            "copy_bytes": 65536,
+            "copies_per_sample": 1024,
+            "samples": 9,
+            "old_median_ns": 23333.3,
+            "bulk_median_ns": 1280.53,
+            "checks": 21
+          }
+        ],
+        "native_file_io_checks_sum": 29713
+      },
+      "review": {
+        "status": "no_blocker_found",
+        "serialization_abi": "Writer branch, field order and widths unchanged; existing disc-FD fixture still serializes 37 bytes and resumes native/legacy reads correctly.",
+        "transactionality": "All loading reads and allocations target a local map; swap publishes only after every entry validates. Rejected/truncated state leaves live descriptors and positions unchanged.",
+        "bounds": "IDs 3..63 and count<=61 match allocate(); position<=size; memory backed size equals vector length; disc descriptors require empty vectors; bool byte validated before conversion.",
+        "pinned_io_compatibility": "No PAK/cache pins or ownership are serialized. Native span reads and fd position publication are unchanged; native CRC/truncation and LOADFILE/IOPHEAP regressions passed.",
+        "scope_limitations": [
+          "Section-level atomicity only; other save-state sections are outside this review.",
+          "Mounted-disc metadata is not revalidated by restore, as documented.",
+          "No game or GPU launched."
+        ],
+        "nonblocking_finding": "ROMVER literal contains a trailing newline and is 15 bytes. Parent authorized comment/docs-only correction in separate external-work checkout after acceptance."
+      },
+      "comment_only_correction": {
+        "local_commit": "f52c9fa7e0a85028a31473b44f41c12260a1eeac",
+        "checkout": "/workspace/scratch/cb1b67b188c1/external-work",
+        "files": [
+          "upstream/runtime/runtime/src/iop/io.cpp",
+          "docs/iop-file-state.md"
+        ],
+        "change": "Describe ROMVER as 15 bytes including its trailing newline. No executable behavior changed.",
+        "acceptance_commit_remains": "9fb10625fde4bfa9f3a9fe778df6b517c3839012"
+      }
+    },
+    "comment_only_correction": {
+      "commit": "988a92020c105926e67310b37b044bdfa0b76f2b",
+      "scope": "ROMVER is 15 bytes including newline; executable behavior unchanged"
+    }
+  },
+  "later_parallel_changes_outside_validation": [
+    {
+      "sha": "cf7dc47bdd0eb5ca4758a949baae0313d157cdae",
+      "message": "Bound ioman fallback read staging to available file bytes",
+      "scope": "Observed after final integration checks; retained, not claimed as validated in this iteration"
+    },
+    {
+      "sha": "ffd12f4794d5cbc8b418f74b179b6a0eff18c579",
+      "message": "Trace retained ADXT commands against bounded native audio-pipe clocks",
+      "scope": "Observed after final integration checks; retained, not claimed as validated in this iteration"
+    }
+  ],
+  "report_note": "The report commit itself is not included in this pre-publication commit list. Primary results and source inventory remain pinned to a08397d; dedicated follow-up receipts are pinned to 9fb1062."
+}
