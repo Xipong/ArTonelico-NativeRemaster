@@ -34,6 +34,36 @@ STRLEN_LOOPS = {0x3d70dc: 16, 0x3d7158: 8, 0x3d7178: 1}
 LZR_WRAPPER_SHA256 = 'e602bbd1f1cda6c876d43c5353eb82c106ce127cf76623ad4ee7dc49fc612ea5'
 
 
+SCENE_OWNER = 'unit_002B.cpp'
+SCENE_QUERIES = {
+    0x1af104: (0x1af14c, 8, 143, '96700262c0c2434c9278f0c9a0a5796098485e27d1430323a4bf36861489e34c',
+               'bdb84bc0fbb878bcfa45dbabf160aeb515ad5b007d3cafd1f47f3d2096cf63ec'),
+    0x1af14c: (0x1af194, 186, 145, 'e4f3c67ca2b40e8822f018e9f7395999556eae9e4c137f0c12535a672bab8fff',
+               'c891d21e9f34d4854d28b8db2b4ec1d6f65aeb83e5c571e9c60594974b119caf'),
+}
+
+
+def instrument_scene_registry(source):
+    if 'at1_scene_registry' in source:
+        raise ValueError('already native scene registry instrumented')
+    for pc, (end, key, entry, digest, _) in SCENE_QUERIES.items():
+        if (sha(block(source, pc, end).encode()) != digest or
+                source.count(f'case {entry}u: goto L_{pc:08X};') != 1):
+            raise ValueError('native scene registry complete AOT/entry drift')
+    for pc, (_, key, _, _, _) in SCENE_QUERIES.items():
+        label = f'L_{pc:08X}:\n'
+        source = source.replace(label, label +
+            f'    if (ps2::at1_scene_registry::query(c, {key}u)) return;\n', 1)
+    return '#include "at1_scene_registry.hpp"\n' + source
+
+
+def inverse_scene_registry(source):
+    source = source.removeprefix('#include "at1_scene_registry.hpp"\n')
+    for _, key, _, _, _ in SCENE_QUERIES.values():
+        source = source.replace(f'    if (ps2::at1_scene_registry::query(c, {key}u)) return;\n', '', 1)
+    return source
+
+
 def block(text, lo, hi):
     a, b = f'L_{lo:08X}:\n', f'L_{hi:08X}:\n'
     if text.count(a)!=1 or text.count(b)!=1:
@@ -50,7 +80,7 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_scene_registry'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     text = files[OWNER].decode('utf-8')
@@ -60,6 +90,18 @@ def validate(files, elf):
     if (sha(block(text,0x1037bc,0x1039c4).encode()) != LZR_DECODER_SHA256 or
             sha(block(text,0x1039c4,0x103ac4).encode()) != LZR_WRAPPER_SHA256):
         raise ValueError('pinned original LZR decoder/wrapper body drift')
+    scene = files[SCENE_OWNER].decode('utf-8')
+    instrument_scene_registry(scene)  # Exact complete bodies and entry dispatch.
+    for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
+        if sha(image.read(pc, end-pc)) != elf_hash:
+            raise ValueError('native scene registry ELF body drift')
+        label = f'L_{pc:08X}:\n'.encode()
+        if sum(data.count(label) for name, data in files.items() if name.endswith('.cpp')) != 1:
+            raise ValueError('duplicate native scene registry label')
+    # Dialogue actor-position and script secondary-key consumers remain real JALs.
+    for caller, word in ((0x13e610, 0x0c06bc41), (0x13f048, 0x0c06bc41), (0x1935a0, 0x0c06bc53)):
+        if image.u32(caller) != word:
+            raise ValueError('native scene registry caller drift')
     strings = files[STRINGS_OWNER].decode('utf-8')
     if (sha(block(strings,0x3d7064,0x3d71a0).encode()) != STRLEN_AOT_SHA256 or
             sha(image.read(0x3d7064,0x13c)) != STRLEN_ELF_SHA256):
@@ -97,6 +139,7 @@ def validate(files, elf):
         lzr_decoder_sha256=LZR_DECODER_SHA256,lzr_wrapper_sha256=LZR_WRAPPER_SHA256,
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
+        scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
@@ -147,6 +190,7 @@ def instrument(folder, output, elf, binding=None):
         strings=strings.replace(label,label+f'    ps2::at1_native_strings::skip_nonzero(c, {stride}u);\n',1)
     strings=strings.replace('L_003D5BB8:\n','L_003D5BB8:\n    ps2::at1_native_memory::fill_blocks(c);\n',1)
     transformed[STRINGS_OWNER]=('#include "at1_native_strings.hpp"\n#include "at1_native_memory.hpp"\n'+strings).encode()
+    transformed[SCENE_OWNER]=instrument_scene_registry(files[SCENE_OWNER].decode()).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -154,11 +198,12 @@ def instrument(folder, output, elf, binding=None):
         hooks={f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary',
+               **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '003D5BB8':'bounded native memset blocks; original terminal/preemption continuation',
                **{f'{pc:08X}':'bounded native strlen nonzero chunks; original terminal/preemption continuation' for pc in STRLEN_LOOPS}},
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
-        scope='manifest-bound logical TIM2, general LZR tokens and native strlen/memset loops; original allocation, preemption, GS and raw .lzr ownership retained')
+        scope='manifest-bound logical TIM2, general LZR tokens, live scene actor queries and native strlen/memset loops; original allocation, preemption, GS and raw .lzr ownership retained')
     if profiles.adapter_sources(project)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):

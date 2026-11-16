@@ -328,7 +328,8 @@ def adapter_sources(project):
     for name in (*BUILD_INPUTS, 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
                  'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
                  'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
-                 'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp'):
+                 'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
+                 'native/at1_scene_registry.hpp'):
         sources[name] = ar.digest((project / name).read_bytes())
     return sources
 

@@ -64,7 +64,8 @@ def native_record(stages, labels=False, runtime=R):
 @pytest.mark.parametrize('member', ['native/at1_native_music.hpp', 'native/at1_resource_identity.hpp',
                                     'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp',
                                     'native/at1_native_strings.cpp', 'native/at1_native_strings.hpp',
-                                    'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp'])
+                                    'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
+                                    'native/at1_scene_registry.hpp'])
 def test_atomic_canonical_slice_source_maps(fixture_repo,failure,member):
     for public,staged in build.SLICE_NATIVE_SOURCES.items():
         path=fixture_repo/staged;path.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/public,path)
