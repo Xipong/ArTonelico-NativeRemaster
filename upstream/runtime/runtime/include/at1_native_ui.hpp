@@ -1,6 +1,6 @@
 #pragma once
-// Native PC-page assets and geometry. No guest addresses or GS register words
-// cross this contract. The renderer may refuse BEFORE committing any work.
+// Owned native UI assets and geometry, with optional source-bound compatibility
+// retirement words (never guest pointers). Refuse BEFORE committing any work.
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -23,6 +23,10 @@ struct SpriteTail {
     // encoded GS register. The renderer owns compatibility state retirement.
     unsigned x0{}, y0{}, x1{}, y1{}, depth{}, spans{}, opacity{};
 };
+struct TextureTail {
+    // Exact source REGLIST payload, owned values, no guest addresses.
+    std::uint64_t tex0{}, rgbaq{}, uv0{}, uv1{}, xyz0{}, xyz1{};
+};
 struct Canvas {
     int x{}, y{};
     unsigned width{}, height{};
@@ -37,9 +41,11 @@ struct Canvas {
     unsigned glyph_opacity = 128;
     bool glyph_mode = false;
     // Source-bound untextured sprite consumers require matching inherited GS
-    // blend/depth state; standalone PC-page/caption consumers leave this false.
+    // blend/depth state; standalone PC-page consumers leave this false.
     bool sprite_state = false;
     SpriteTail sprite_tail{};
+    bool textured_state = false;
+    TextureTail texture_tail{};
 };
 using Submit = bool (*)(const Canvas &);
 // Configure only at renderer startup, before EE execution. Tests can install
@@ -63,8 +69,21 @@ inline bool valid_sprite_tail(const Canvas &c) {
     return !c.glyph_mode && t.spans && t.spans<=352 && t.opacity && t.opacity<=128 &&
         t.x0<=t.x1 && t.y0<=t.y1 && t.x1<=2048*16 && t.y1<=2048*16;
 }
+inline bool valid_texture_tail(const Canvas &c) {
+    if (!c.textured_state) return true;
+    const auto &t = c.texture_tail;
+    const auto alpha = unsigned(t.rgbaq >> 24) & 255u;
+    constexpr std::uint64_t uv_mask = 0x3fff3fffull;
+    const unsigned x0 = unsigned(t.xyz0) & 65535u, y0 = unsigned(t.xyz0 >> 16) & 65535u;
+    const unsigned x1 = unsigned(t.xyz1) & 65535u, y1 = unsigned(t.xyz1 >> 16) & 65535u;
+    return !c.sprite_state && !c.glyph_mode && !(t.tex0 >> 61) && alpha && alpha <= 128 &&
+        !(t.uv0 & ~uv_mask) && !(t.uv1 & ~uv_mask) &&
+        x0 >= 1728*16 && y0 >= 1824*16 && x0 < x1 && y0 < y1 &&
+        x1 <= (1728+2048)*16 && y1 <= (1824+2048)*16 &&
+        (t.xyz0 >> 32) == (t.xyz1 >> 32);
+}
 inline bool valid(const Canvas &c) {
-    return valid_sprite_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
+    return valid_sprite_tail(c) && valid_texture_tail(c) && (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= 432 && c.height && c.height <= 268 &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
         (c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));

@@ -1,6 +1,7 @@
-# Caption consumer temporarily fail-closed
+# Historical high-level caption consumer fail-closed
 
-The published high-level native menu/battle caption interception is disabled.
+The historical high-level native menu/battle caption interception remains disabled.
+A separate certified downstream route is described in [native-caption-packet-consumer.md](native-caption-packet-consumer.md).
 Explicit `PS2_AT1_NATIVE_LABELS`, `PS2_AT1_NATIVE_BATTLE_COMMANDS` and
 `PS2_AT1_NATIVE_BATTLE_NAMES` cannot override this gate. The original game draw
 runs instead. Catalog/font generation and native PC Settings/keycaps are not

@@ -95,7 +95,7 @@ class NativeLabelTests(unittest.TestCase):
             write_consumers(out / 'aot',out,elf,p,digest)
             for unit, insertion, marker in [('0005',hook.CENTER_INSERTION,'L_00116690:\n'),('0006',hook.INSERTION,hook.ENTRY)]:
                 recovered = (out / 'aot' / f'unit_{unit}.cpp').read_text().removeprefix(hook.prefix(elf.read_bytes(),p,digest))
-                self.assertEqual(recovered.replace(marker + insertion, marker, 1), (folder / f'unit_{unit}.cpp').read_text())
+                self.assertEqual(recovered.replace(hook.PACKET_INSERTION, '').replace(marker + insertion, marker, 1), (folder / f'unit_{unit}.cpp').read_text())
             self.assertEqual(hook.inventory(folder), before['files'])
             binary = out / 'labels-test'
             cmd = [*shlex.split(os.environ.get('CXX','g++')),'-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-attributes',

@@ -413,7 +413,7 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
             or record.get('input', {}).get('profile_sha256') != sources[TEXTURE_LABEL_PROFILE]['sha256']
             or record.get('input', {}).get('elf_sha256') != native.get('elf_sha256')
             or native.get('elf_sha256') != profile.get('elf_sha256')
-            or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp'}):
+            or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp'}):
         raise ValueError('texture-label producer format/profile/ELF/hooks drift')
     mappings = {**TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
     canonical = native.get('canonical_native_sources', {})

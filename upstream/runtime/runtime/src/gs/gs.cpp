@@ -81,14 +81,16 @@ struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
 bool native_sprite_ready();
 void retire_native_sprite(const at1::native_ui::Canvas &canvas);
+void retire_native_texture(const at1::native_ui::Canvas &canvas);
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
-    if (canvas.sprite_state && !native_sprite_ready()) return false;
+    if ((canvas.sprite_state || canvas.textured_state) && !native_sprite_ready()) return false;
     bool accepted = false;
 #ifdef PS2_GPU
     accepted = !external::selected() && gif::native_ui_render_ready() && gpu::draw_native_ui(g_state, canvas);
 #endif
     if (accepted) {
         if (canvas.sprite_state) retire_native_sprite(canvas);
+        if (canvas.textured_state) retire_native_texture(canvas);
         if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] source-bound draw replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
     } else {
         if (!g_native_ui_refused++) std::fprintf(stderr, "[at1-native-ui] target refused; original glyph/widgets retained (frame=%llx xyoffset=%llx scissor=%llx scanmsk=%u prmodecont=%llu gif_ready=%d external=%d)\n",
@@ -1159,6 +1161,21 @@ void retire_native_sprite(const at1::native_ui::Canvas &canvas) {
     g_writes[0x05]+=2*t.spans;
     g_writes[0x01]+=t.spans-1;
     g_primitives+=t.spans;
+}
+void retire_native_texture(const at1::native_ui::Canvas &canvas) {
+    const auto &t = canvas.texture_tail;
+    g_state.q = 1.0f; // original REGLIST tag boundary
+    write(0x00, 0x156);
+    write(0x06, t.tex0); // admission requires CLD=0: no palette read after draw
+    write(0x01, t.rgbaq);
+    write(0x03, t.uv0);
+    write(0x0d, t.xyz0);
+    write(0x03, t.uv1);
+    write(0x0d, t.xyz1);
+    write(0x0f, 0); // actual eighth REGLIST descriptor; counts as setup write
+    g_writes[0x0d] -= 2;
+    g_writes[0x05] += 2;
+    ++g_primitives;
 }
 }
 

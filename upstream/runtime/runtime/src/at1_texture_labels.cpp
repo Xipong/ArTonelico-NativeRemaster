@@ -458,10 +458,12 @@ bool install_font(ui::Raster raster, unsigned source_em) {
     if (state.attempted || caption_font.raster || !raster || source_em < 8 || source_em > 32) return false;
     caption_font = {raster, source_em}; return true;
 }
-int draw(Cpu &c, const Binding &b, std::uint32_t seam) {
-    // This gate precedes catalog loading, guest reads, native submission and
-    // return=1 (extra DMA flush). Explicit opt-ins cannot bypass it.
-    if (!draw_contract_verified) return 0;
+int draw(Cpu &, const Binding &, std::uint32_t) {
+    // Historical high-level hooks remain inert, including old generated AOT.
+    return 0;
+}
+static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
+                         const ui::TextureTail &tail) {
     if (seam != 0x118b58 && seam != 0x116690) return 0;
     if (!state.attempted) {
         const auto path = os::env("PS2_AT1_NATIVE_LABELS"); std::string error;
@@ -523,6 +525,17 @@ int draw(Cpu &c, const Binding &b, std::uint32_t seam) {
     const auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) - (seam == 0x116690 ? (row->layout ? row->width : ps2::load<std::int16_t>(source->bytes.data()+10)) / 2 : 0)) * 16;
     const auto fy = c.r[30].sd[0] + std::int64_t(read<std::int16_t>(widget + 6)) * 16;
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return 0;
+    // The native caption geometry is certified only when the existing wide
+    // projection left this sprite unchanged. Never silently undo panel_xyz.
+    const auto original_width=read<std::int16_t>(sprite+10);
+    const auto original_height=read<std::int16_t>(sprite+12);
+    const auto packet_x=c.r[22].sd[0]+(std::int64_t(read<std::int16_t>(widget+4))-
+        (seam==0x116690 ? original_width/2 : 0))*16;
+    const auto packet_y=c.r[30].sd[0]+std::int64_t(read<std::int16_t>(widget+6))*16;
+    if(original_width<=0 || original_height<=0 || packet_x<0 || packet_y<0 ||
+       (tail.xyz0&0xffff)!=std::uint64_t(packet_x) || ((tail.xyz0>>16)&0xffff)!=std::uint64_t(packet_y) ||
+       (tail.xyz1&0xffff)!=std::uint64_t(packet_x+original_width*16) ||
+       ((tail.xyz1>>16)&0xffff)!=std::uint64_t(packet_y+original_height*16))return 0;
     const auto rgba = read<std::uint32_t>(0xa7a778);
     if ((rgba >> 24) > 128) return 0;
     ui::Canvas canvas; canvas.x = int(fx / 16 - 1728); canvas.y = int(fy / 16 - 1824);
@@ -537,14 +550,51 @@ int draw(Cpu &c, const Binding &b, std::uint32_t seam) {
             tinted |= std::min(255u, (pixel >> s & 255) * (rgba >> s & 255) / 128) << s;
         pixel = tinted;
     }
+    canvas.textured_state = true;
+    canvas.texture_tail = tail;
     if (!ui::valid(canvas)) return 0;
     ++stats.matched;
     // No host pending canvas: both sides of a real original DMA yield rebuild
     // from live callee-saved values and source-bound immutable catalog.
-    if (c.r[31].d[0] != seam) return 1;
+    if (c.r[31].d[0] != seam) return 0;
     const auto submit = ui::submitter.load();
     if (submit && submit(canvas)) { ++stats.submitted; return 2; }
     ++stats.refused; return 0;
+}
+bool draw_packet(Cpu &c, const Binding &b) {
+    // Downstream of the actual 1147e8 resource owners, natural capacity flush
+    // and complete 80-byte packet construction. No additional call or yield.
+    const auto sp=c.r[29].d[0],context=c.r[16].d[0],sprite=c.r[17].d[0];
+    if(g_watch_on || c.budget<0 || sp>kRamSize-2440 || (sp&15) || !span(unsigned(sp),2440) ||
+       context!=c.r[23].d[0] || context>kRamSize-104 || (context&15) || !span(unsigned(context),104) ||
+       sprite>kRamSize-20 || !span(unsigned(sprite),20) ||
+       read<std::uint64_t>(unsigned(sp)+48)!=0x114a70 || read<std::uint64_t>(unsigned(sp)+80)!=0x118b90 ||
+       read<std::uint32_t>(unsigned(context)+48)!=5)return false;
+    const auto base=read<std::uint32_t>(unsigned(context)+4),end=read<std::uint32_t>(unsigned(context));
+    // Canonical RAM only for now. Scratchpad and pending prefixes retain the
+    // original packet, as do all unsupported textured GS states.
+    if(!span(base,80) || end!=base+80 || c.r[13].d[0]!=base ||
+       read<std::uint64_t>(base)!=0x8400000000008001ull ||
+       read<std::uint64_t>(base+8)!=0xf5353160ull || read<std::uint64_t>(base+16)!=0x156)return false;
+    const auto widget=read<std::uint64_t>(unsigned(sp)+40);
+    if(widget>kRamSize-48 || !span(unsigned(widget),48) ||
+       read<std::uint16_t>(unsigned(widget)+10) || read<std::uint32_t>(unsigned(widget)+12)>1 ||
+       read<std::int16_t>(unsigned(sprite)+16) || read<std::int16_t>(unsigned(sprite)+18))return false;
+    const int index=read<std::int16_t>(unsigned(widget)+8);
+    if(index<0 || std::uint64_t(read<std::uint32_t>(unsigned(widget)))+unsigned(index)*20!=sprite)return false;
+    ui::TextureTail tail{read<std::uint64_t>(base+24),read<std::uint64_t>(base+32),
+        read<std::uint64_t>(base+40),read<std::uint64_t>(base+56),
+        read<std::uint64_t>(base+48),read<std::uint64_t>(base+64)};
+    if((tail.tex0>>61) || tail.rgbaq!=read<std::uint64_t>(0xa7a778))return false;
+    Cpu source=c;source.r[29].d[0]=sp+96;source.r[21].d[0]=widget;
+    const unsigned seam=read<std::uint32_t>(unsigned(widget)+12) ? 0x116690 : 0x118b58;
+    source.r[31].d[0]=seam;
+    if(draw_prepared(source,b,seam,tail)!=2)return false;
+    // The native renderer now owns exactly this last packet's pixels/state.
+    // Keep the packet bytes and all CPU/budget/resource side effects intact.
+    store(PS2_RAM+unsigned(context),base);
+    store(PS2_RAM+unsigned(context)+48,std::uint32_t(0));
+    return true;
 }
 Counters counters() { return stats; }
 }

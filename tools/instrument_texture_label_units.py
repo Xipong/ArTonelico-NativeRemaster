@@ -15,7 +15,8 @@ import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
 from instrument_text_units import inventory
 
-UNIT = 'unit_0006.cpp'
+PACKET_INSERTION = '    ps2::at1_texture_labels::draw_packet(c, at1_texture_label_binding);\n'
+UNIT = 'unit_0006.cpp' 
 ENTRY, CONTINUATION = 'L_00118B58:\n', 'L_00118B90:\n'
 INSERTION = '''    { const int native = ps2::at1_texture_labels::draw(c, at1_texture_label_binding, 0x00118B58u);
       if (native == 2) goto L_00118B90;
@@ -135,6 +136,15 @@ def prefix(elf, p, digest):
     lines += ['};', 'constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}']
     return '\n'.join(lines) + '\n'
 
+def instrument_packet(source):
+    begin, end = 'L_001147E8:\n', 'L_00114A28:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or PACKET_INSERTION in source:
+        raise ValueError('caption packet consumer missing/already instrumented')
+    body=source[source.index(begin):source.index(end)]
+    if sha(body.encode())!='1df2930d27dea03904d84656ae2de88a3a51adc32f9f6ccece6c31406ef61e4d':
+        raise ValueError('caption original packet body drift')
+    return source.replace('L_00114A04:\n','L_00114A04:\n'+PACKET_INSERTION,1)
+
 def instrument(folder, output, elf, binding, binding_path=PROFILE):
     folder, output = Path(folder), Path(output)
     if output.exists() or output.is_symlink(): raise ValueError('refusing existing native label output')
@@ -152,12 +162,12 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     centered = files['unit_0005.cpp'].decode()
     label = 'L_00116690:\n'
     if centered.count(label) != 1: raise ValueError('native centered label seam drift')
-    files['unit_0005.cpp'] = (prefix(Path(elf).read_bytes(), p, digest) + centered.replace(label, label + CENTER_INSERTION, 1)).encode()
+    files['unit_0005.cpp'] = (prefix(Path(elf).read_bytes(), p, digest) + instrument_packet(centered.replace(label, label + CENTER_INSERTION, 1))).encode()
     root = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-texture-label-unit-output-v1', 'input': current,
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
         'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp')},
-        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
+        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': {n: sha(b) for n,b in files.items()}}
     output.parent.mkdir(parents=True, exist_ok=True); output.mkdir()
     try:

@@ -40,6 +40,9 @@ inline constexpr bool draw_contract_verified = false;
 // continue at original 118b90. Kind1 retains original half-width centering.
 // Uses only callee-saved original frame values; no pending host/guest draw.
 int draw(Cpu &, const Binding &, std::uint32_t seam);
+// Called only after original 1147e8 has completed resource preparation and
+// packet construction. False leaves the original packet completely intact.
+bool draw_packet(Cpu &, const Binding &);
 struct Counters { std::uint64_t loaded{}, matched{}, submitted{}, refused{}, layout_refused{}, font_glyphs{}, prepared{}; };
 Counters counters();
 }

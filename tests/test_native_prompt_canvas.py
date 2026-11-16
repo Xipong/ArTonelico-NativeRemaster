@@ -48,7 +48,8 @@ def test_native_prompt_gs_state_retirement():
     body = '\n'.join(scope(source, signature) for signature in (
         'static inline void kick(', 'static inline void vertex('))
     body += '\n' + write + '\n' + '\n'.join(scope(source, signature) for signature in (
-        'bool native_sprite_ready() {', 'void retire_native_sprite(const at1::native_ui::Canvas &canvas) {'))
+        'bool native_sprite_ready() {', 'void retire_native_sprite(const at1::native_ui::Canvas &canvas) {',
+        'void retire_native_texture(const at1::native_ui::Canvas &canvas) {'))
     obj = Path(os.environ['AGENT_OBJ_DIR'])
     (obj / 'native_prompt_retire.inc').write_text(body)
     (obj / 'native_prompt_render.inc').write_text(scope(source, 'bool render_native_ui(const at1::native_ui::Canvas &canvas) {'))

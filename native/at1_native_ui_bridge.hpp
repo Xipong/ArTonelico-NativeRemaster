@@ -15,9 +15,10 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     // Original 131c2c packet explicitly writes PRIM=0x156 (CTXT=0), pinned
     // by the UI producer. Never select a target from the previous draw's PRIM.
     const auto &c = state.ctx[0];
-    if (canvas.sprite_state && ((c.alpha & 255u) != 0x44u || state.pabe || c.fba ||
+    if ((canvas.sprite_state || canvas.textured_state) && ((c.alpha & 255u) != 0x44u || state.pabe || c.fba ||
         (c.test & 0x4001u) || !(c.zbuf & (1ull << 32)) ||
         ((c.test & (1u << 16)) && ((c.test >> 17) & 3u) != 1u))) return false;
+    if (canvas.textured_state && c.tex0 != canvas.texture_tail.tex0) return false;
     const auto psm = std::uint32_t(c.frame >> 24) & 63;
     if ((psm != PSMCT32 && psm != PSMCT24) || (c.frame >> 32) ||
         (c.xyoffset & 0xffff) != 1728 * 16 || (c.xyoffset >> 32 & 0xffff) != 1824 * 16) return false;
