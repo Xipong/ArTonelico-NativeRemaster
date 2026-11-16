@@ -1,0 +1,292 @@
+// Original production AOT, controlled interrupts/preempt only. No game or GPU.
+#include "at1_native_lzr.hpp"
+#include "ps2/memory.hpp"
+#include "ps2/mmi.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <fstream>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace ps2;
+static void require(bool ok, const std::string &what) { if (!ok) throw std::runtime_error(what); }
+struct Calls { unsigned allocations{}, frees{}, preempts{}, watches{}; };
+static Calls calls;
+static std::uint64_t native_tokens{}, native_bytes{}, checkpoints{}, cases{}, guard_cases{};
+static std::string context;
+namespace ps2 {
+Cpu g_cpu{};
+std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
+bool g_watch_on = false;
+std::uint32_t g_watch_base{}, g_watch_end{};
+void watch_hit(std::uint32_t, std::uint32_t, const char *) { ++calls.watches; }
+#define SLOW(T,N) T slow_ld##N(std::uint32_t){throw std::runtime_error("slow read");} \
+    void slow_st##N(std::uint32_t,T){throw std::runtime_error("slow write");}
+SLOW(std::uint8_t,8) SLOW(std::uint16_t,16) SLOW(std::uint32_t,32) SLOW(std::uint64_t,64)
+void slow_ld128(std::uint32_t,Reg128&){throw std::runtime_error("slow128");}
+void slow_st128(std::uint32_t,const Reg128&){throw std::runtime_error("slow128");}
+std::uint32_t mfc0(Cpu &c, unsigned reg, unsigned) { return c.cop0[reg]; }
+void set_interrupts(Cpu &c, bool enabled) {
+    if (enabled) c.cop0[12] |= 0x10000; else c.cop0[12] &= ~0x10000;
+}
+bool preempt(Cpu &) { ++calls.preempts; return true; }
+}
+static void witness(unsigned pc) {
+    if (pc == 0x100388) ++calls.allocations;
+    if (pc == 0x1003c0) ++calls.frees;
+}
+static bool observe_native_tokens(Cpu &c) {
+    const auto before = c.r[7].w[0], output = c.r[11].w[0];
+    const auto done = at1_native_lzr::decode_tokens(c);
+    native_tokens += c.r[7].w[0] - before;
+    native_bytes += c.r[11].w[0] - output;
+    return done;
+}
+#include "native_lzr_actual_aot.hpp"
+
+constexpr unsigned kSource = 0x1100000, kSize = 0x1200000, kDestination = 0x1400000;
+constexpr unsigned kFrame = 0x17fffc0, kReturn = 0xface000;
+static std::vector<std::uint8_t> baseline(kRamSize), before_ram(kRamSize), expected_ram(kRamSize);
+struct Stream {
+    std::vector<std::uint8_t> modes, payload, expected;
+    void literal(std::uint8_t value) { modes.push_back(0); payload.push_back(value); expected.push_back(value); }
+    void run(unsigned count, unsigned seed = 0x31) {
+        require(count <= 255, "literal run count"); modes.push_back(1); payload.push_back(count);
+        for (unsigned i = 0; i < count; ++i) { const auto value = std::uint8_t(seed + i); payload.push_back(value); expected.push_back(value); }
+    }
+    void fill(unsigned count, std::uint8_t value = 0x87) {
+        require(count <= 255, "fill count"); modes.push_back(2); payload.push_back(count); payload.push_back(value);
+        expected.insert(expected.end(), count, value);
+    }
+    void reference(unsigned distance, unsigned count) {
+        require(distance && distance <= expected.size() && distance <= 4095 && count <= 15, "reference input");
+        modes.push_back(3); payload.push_back(distance >> 4); payload.push_back((distance << 4) | count);
+        for (unsigned i = 0; i < count; ++i) expected.push_back(expected[expected.size() - distance]);
+    }
+    std::vector<std::uint8_t> encode() const {
+        std::vector<std::uint8_t> bytes(16 + (modes.size() + 3) / 4);
+        std::memcpy(bytes.data(), "LZR\0", 4);
+        const unsigned fields[] = {unsigned(modes.size() * 2), unsigned(payload.size()), unsigned(expected.size())};
+        for (unsigned f = 0; f < 3; ++f)
+            for (unsigned b = 0; b < 4; ++b) bytes[4 + f * 4 + b] = fields[f] >> (8 * b);
+        for (unsigned i = 0; i < modes.size(); ++i) bytes[16 + i / 4] |= modes[i] << (6 - 2 * (i & 3));
+        bytes.insert(bytes.end(), payload.begin(), payload.end()); return bytes;
+    }
+};
+static Cpu initial(const Stream &stream, int budget) {
+    std::copy(baseline.begin(), baseline.end(), g_ram);
+    const auto encoded = stream.encode(); std::copy(encoded.begin(), encoded.end(), g_ram + kSource);
+    Cpu c{};
+    for (unsigned i = 0; i < 32; ++i) {
+        c.r[i].d[0] = 0x1234000000000000ull + i; c.r[i].d[1] = 0xabcd000000000000ull + i;
+    }
+    c.r[0] = {}; c.r[4].d[0] = kSource; c.r[5].d[0] = kSize;
+    c.r[28].d[0] = 0xa7ea70; c.r[29].d[0] = kFrame + 64;
+    c.r[31].d[0] = kReturn; c.cop0[12] = 0x70010c01;
+    c.pc = 0x1039c4; c.budget = budget;
+    st32(kSize, 0xdeadbeef); return c;
+}
+static Cpu leaf(const Stream &stream, int budget, bool token_boundary = false) {
+    auto c = initial(stream, budget);
+    c.pc = 0x1037bc; c.r[4].d[0] = kFrame; c.r[29].d[0] = kFrame;
+    c.r[31].d[0] = 0x103a80; c.r[16].d[0] = kSource;
+    c.r[17].d[0] = kSize; c.r[18].d[0] = stream.expected.size();
+    const auto payload = kSource + 16 + (stream.modes.size() + 3) / 4;
+    st32(kFrame, kDestination); st32(kFrame + 4, 0xdeadbeef);
+    st32(kFrame + 8, kSource + 16); st32(kFrame + 12, stream.modes.size() * 2);
+    st32(kFrame + 16, payload); st32(kFrame + 20, stream.payload.size());
+    if (token_boundary) {
+        c.pc = 0x1037f0; c.r[29].d[0] -= 16; st64(kFrame - 16, c.r[31].d[0]);
+        c.r[7].d[0] = 0; c.r[8].d[0] = kSource + 16; c.r[9].d[0] = 192;
+        c.r[10].d[0] = payload; c.r[11].d[0] = kDestination;
+        c.r[14].d[0] = 0; c.r[15].d[0] = g_ram[kSource + 16];
+    }
+    return c;
+}
+static void equal_cpu(const Cpu &expected, const Cpu &actual) {
+    if (!std::memcmp(&expected, &actual, sizeof actual)) return;
+    std::string why = context + " CPU pc=" + std::to_string(actual.pc) + " budget expected=" +
+        std::to_string(expected.budget) + " actual=" + std::to_string(actual.budget);
+    for (unsigned i = 0; i < 32; ++i) if (std::memcmp(&expected.r[i], &actual.r[i], sizeof(Reg128)))
+        why += " r" + std::to_string(i) + "=" + std::to_string(expected.r[i].d[0]) + "/" + std::to_string(actual.r[i].d[0]);
+    throw std::runtime_error(why);
+}
+static Calls paired(Cpu &c, unsigned stop = kReturn, unsigned depth = 0) {
+    Calls total;
+    for (unsigned turn = 0;; ++turn) {
+        require(turn < 20000, context + " continuation loop");
+        std::copy_n(g_ram, kRamSize, before_ram.begin());
+        Cpu expected = c; calls = {};
+        original::dispatch(expected, turn ? 0 : depth);
+        const auto original_calls = calls;
+        std::copy_n(g_ram, kRamSize, expected_ram.begin());
+        std::copy(before_ram.begin(), before_ram.end(), g_ram); calls = {};
+        native::dispatch(c, turn ? 0 : depth);
+        equal_cpu(expected, c);
+        if (std::memcmp(g_ram, expected_ram.data(), kRamSize)) {
+            const auto where = std::mismatch(expected_ram.begin(), expected_ram.end(), g_ram).first - expected_ram.begin();
+            throw std::runtime_error(context + " full RAM mismatch " + std::to_string(where));
+        }
+        require(!std::memcmp(&calls, &original_calls, sizeof calls), context + " boundary calls changed");
+        total.allocations += calls.allocations; total.frees += calls.frees;
+        total.preempts += calls.preempts; total.watches += calls.watches;
+        checkpoints += calls.preempts;
+        if (c.pc == stop) break;
+        c.pc &= ~kUnwind;
+        if (c.budget < 0) c.budget = 20000;
+    }
+    return total;
+}
+static void compare_leaf(const Stream &stream, int budget) {
+    auto c = leaf(stream, budget); paired(c, 0x103a80);
+    require(ld32(kFrame + 4) == stream.expected.size(), context + " leaf output size");
+    require(stream.expected.empty() || !std::memcmp(g_ram + kDestination, stream.expected.data(), stream.expected.size()), context + " independent output");
+    ++cases;
+}
+static void compare_wrapper(const Stream &stream, int budget, unsigned depth) {
+    auto c = initial(stream, budget); const auto before = c;
+    const auto load = paired(c, kReturn, depth);
+    require(load.allocations == 1 && !load.frees, "original allocator count");
+    require(c.r[2].w[0] == 0xe00010 && ld32(kSize) == stream.expected.size(), "original allocation/out-size");
+    require(stream.expected.empty() || !std::memcmp(g_ram + c.r[2].w[0], stream.expected.data(), stream.expected.size()), "wrapper independent output");
+    for (unsigned i : {16u,17u,18u,29u,31u})
+        require(!std::memcmp(&before.r[i], &c.r[i], sizeof(Reg128)), "wrapper callee-save128");
+    c.r[4].d[0] = c.r[2].d[0]; c.r[31].d[0] = kReturn; c.pc = 0x1003c0;
+    const auto release = paired(c);
+    require(release.frees == 1 && !release.allocations, "original free count");
+    require(ld32(0x8fb808) == 0xe00008 && ld32(0xe0000c) == 0x100001, "original free restored heap");
+    ++cases;
+}
+static void guards() {
+    Stream stream; stream.run(10); stream.reference(1, 4);
+    for (unsigned test = 0; test < 28; ++test) {
+        auto c = leaf(stream, 100000, true);
+        const auto update_header = [&](unsigned field, unsigned value) {
+            st32(kSource + field, value);
+            if (field == 4) st32(kFrame + 12, value);
+            if (field == 8) st32(kFrame + 20, value);
+            if (field == 12) c.r[18].d[0] = value;
+        };
+        switch (test) {
+        case 0: g_watch_on = true; break;
+        case 1: c.r[31].d[0] = 0x103a84; break;
+        case 2: ++c.r[29].d[0]; break;
+        case 3: c.r[29].d[0] = kRamSize - 16; break;
+        case 4: g_ram[kSource] = 'X'; break;
+        case 5: update_header(4, 3); break;
+        case 6: update_header(4, 0xfffffff0); break;
+        case 7: update_header(12, kRamSize); break;
+        case 8: update_header(8, 0xffffffff); break;
+        case 9: st32(kFrame + 8, kSource + 17); break;
+        case 10: c.r[10].d[0] = kSource; break;
+        case 11: --c.r[11].d[0]; break;
+        case 12: c.r[9].d[0] = 48; break;
+        case 13: c.r[15].d[0] ^= 1; break;
+        case 14: c.budget = -1; break;
+        case 15: c.budget = 1; break;
+        case 16: st32(kFrame, kSource); c.r[11].d[0] = kSource; break;
+        case 17: st32(kFrame, kFrame); c.r[11].d[0] = kFrame; break;
+        case 18: c.r[17].d[0] = kDestination; break;
+        case 19: st32(0x1037f0, 0); break;
+        case 20: update_header(4, 0); break;
+        case 21: c.r[7].d[0] = stream.modes.size(); break;
+        case 22: c.r[4].d[0] |= 1ull << 32; break;
+        case 23: g_ram[c.r[10].w[0] + 11] = 255; break;
+        case 24: update_header(8, stream.payload.size() - 1); break;
+        case 25: update_header(12, stream.expected.size() - 1); break;
+        case 26: update_header(8, stream.payload.size() + 1); break;
+        case 27: update_header(12, stream.expected.size() + 1); break;
+        }
+        const auto before = c; std::copy_n(g_ram, kRamSize, before_ram.begin());
+        require(!at1_native_lzr::decode_tokens(c), "guard accepted " + std::to_string(test));
+        equal_cpu(before, c);
+        require(!std::memcmp(before_ram.data(), g_ram, kRamSize), "guard partially published " + std::to_string(test));
+        g_watch_on = false; ++guard_cases;
+    }
+}
+int main(int argc, char **argv) { try {
+    require(argc == 2, "ELF argument");
+    std::ifstream file(argv[1], std::ios::binary | std::ios::ate);
+    require(bool(file) && file.tellg() == 9974324, "ELF size");
+    file.seekg(0x1000); file.read(reinterpret_cast<char*>(g_ram + 0x100000), 9938616);
+    require(bool(file), "ELF read");
+    for (unsigned i = 0; i < 128; ++i) {
+        const auto p = 0x8fb800 + i * 8; st32(p + 8, p); st32(p + 12, p);
+    }
+    st32(0x8fb7f8, 0x8fb7f0); st32(0x8fb804, 0); st32(0x8fb808, 0xe00008);
+    st32(0xe0000c, 0x100001); st64(0x8fbc08, 0xfffffff0ull);
+    st32(0x8fbc58, 0); st32(0x8fbc5c, 0);
+    std::copy_n(g_ram, kRamSize, baseline.begin());
+    // Literal-only streams must leave the original unrelated r12/r13 values
+    // intact, including their noncanonical low halves and poisoned high lanes.
+    for (unsigned length : {1u, 2u, 3u, 4u, 5u, 15u, 16u, 17u, 256u, 1025u}) {
+        Stream literals;
+        for (unsigned i = 0; i < length; ++i) literals.literal(i);
+        context = "literal-only=" + std::to_string(length);
+        compare_leaf(literals, 1000000); compare_leaf(literals, 28);
+    }
+    for (unsigned phase = 0; phase < 4; ++phase) for (unsigned mode = 0; mode < 4; ++mode)
+        for (unsigned count : {0u, 1u, 2u, 15u, 255u}) {
+            if ((!mode && count != 1) || (mode == 3 && count > 15)) continue;
+            for (bool suffix : {false, true}) {
+                Stream stream; stream.run(64);
+                while ((stream.modes.size() & 3) != phase) stream.literal(0x51);
+                if (!mode) stream.literal(0xd3);
+                if (mode == 1) stream.run(count);
+                if (mode == 2) stream.fill(count);
+                if (mode == 3) stream.reference(count & 1 ? 1 : 17, count);
+                if (suffix) stream.literal(0xe9);
+                context = "mode=" + std::to_string(mode) + " phase=" + std::to_string(phase) + " count=" + std::to_string(count);
+                compare_leaf(stream, 1000000);
+                if (suffix && (count == 255 || (mode == 3 && count == 15)))
+                    for (int budget : {-1, 0, 12, 13, 28, 29, 30, 255, 512, 1023, 2047, 2048, 2049})
+                        compare_leaf(stream, budget);
+            }
+        }
+    std::mt19937 random(0x25604);
+    for (unsigned sample = 0; sample < 48; ++sample) {
+        Stream stream; stream.run(64);
+        for (unsigned token = 0; token < 100; ++token) {
+            switch (random() % 4) {
+            case 0: stream.literal(random()); break;
+            case 1: stream.run(random() % 256, random()); break;
+            case 2: stream.fill(random() % 256, random()); break;
+            case 3: stream.reference(1 + random() % std::min<std::size_t>(4095, stream.expected.size()), random() % 16); break;
+            }
+        }
+        context = "random=" + std::to_string(sample); compare_leaf(stream, sample * 43);
+        if (sample < 4) for (unsigned depth : {0u, kMaxDepth}) for (int budget : {0, 20000})
+            compare_wrapper(stream, budget, depth);
+    }
+    Stream large;
+    for (unsigned i = 0; i < 6000; ++i) large.fill(16, i);
+    context = "large batches"; compare_leaf(large, 10000000); compare_wrapper(large, 20000, kMaxDepth);
+    Stream distance;
+    for (unsigned i = 0; i < 17; ++i) distance.run(255, i);
+    for (unsigned i = 0; i < 4; ++i) distance.reference(4095, 15);
+    context = "maximum distance"; compare_wrapper(distance, 20000, 0);
+    Stream empty; context = "empty"; compare_leaf(empty, 0);
+    // Valid streams may consist entirely of zero-count runs. The real guest
+    // allocator still owns the zero-size allocation and its eventual free.
+    for (unsigned phase = 0; phase < 4; ++phase) {
+        Stream zero;
+        for (unsigned i = 0; i <= phase; ++i) { zero.run(0); zero.fill(0); }
+        context = "zero-output=" + std::to_string(phase);
+        compare_leaf(zero, 1000000); compare_wrapper(zero, 20000, kMaxDepth);
+    }
+    Stream watched; watched.run(255); watched.fill(255); watched.reference(1, 15);
+    g_watch_on = true; g_watch_base = kDestination; g_watch_end = kDestination + watched.expected.size();
+    const auto tokens_before_watch = native_tokens;
+    context = "watched original fallback"; compare_leaf(watched, 20000);
+    require(native_tokens == tokens_before_watch, "watched native access"); g_watch_on = false;
+    context = "transactional guards"; guards();
+    std::cout << "{\"cases\":" << cases << ",\"guard_cases\":" << guard_cases
+              << ",\"native_tokens\":" << native_tokens << ",\"native_bytes\":" << native_bytes
+              << ",\"preemption_checkpoints\":" << checkpoints
+              << ",\"full_cpu_and_ram_equal\":true,\"original_allocator_and_free\":true,\"game_launched\":false}\n";
+    return 0;
+} catch (const std::exception &error) { std::cerr << error.what() << '\n'; return 1; } }

@@ -160,6 +160,9 @@ def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     report['actual_text_ui_prompt_battle_name_callbacks'] = 'PASS'
     assert final['unit_0000.cpp'].count('session().prepare(c)') == 1
     assert final['unit_0000.cpp'].count('session().finish(c)') == 1
+    assert final['unit_0000.cpp'].count('L_001037F0:\n'
+        '    if (ps2::at1_native_lzr::decode_tokens(c)) { goto L_001039AC; }\n') == 1
+    assert set(receipts['resource']['hooks']) == {'00102298', '0010243C', '001037F0'}
     for pc, hook in receipts['audio']['hooks'].items():
         assert final[hook['file']].count(f'L_{pc}:\n    ps2::at1_native_music::observe(c, 0x{pc}u);\n') == 1
     assert len(receipts['audio']['hooks']) == 24
