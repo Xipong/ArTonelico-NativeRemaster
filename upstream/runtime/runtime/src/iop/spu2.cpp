@@ -101,6 +101,7 @@ std::vector<std::uint16_t> g_ram(kRamWords);
 Core g_cores[2];
 bool g_block_end[2][24][2];
 std::int16_t g_history[2][24][3] = {}; // last three samples of the preceding decoded block
+std::int32_t g_reverb_history[2][2] = {}; // previous 24 kHz wet output, interpolated at 48 kHz
 
 std::int16_t *history(const Voice &v) {
     const int c = &v >= g_cores[1].voices ? 1 : 0;
@@ -628,7 +629,6 @@ void tick() {
     std::int16_t out[kBatch * 2];
     std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
-    static std::int32_t last_echo[2][2] = {};
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
@@ -648,7 +648,7 @@ void tick() {
         }
         render_inputs(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
         if (route.reverb) {
-            run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], last_echo[c]);
+            run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], g_reverb_history[c]);
             for (unsigned n = 0; n < kBatch; ++n) {
                 rings[c][6][n] = clamp16(wet[c][n][0]);
                 rings[c][7][n] = clamp16(wet[c][n][1]);
@@ -916,6 +916,7 @@ void reset() {
     for (Core &k : g_cores) k = Core{};
     std::memset(g_block_end, 0, sizeof g_block_end);
     std::memset(g_history, 0, sizeof g_history);
+    std::memset(g_reverb_history, 0, sizeof g_reverb_history);
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
     g_next_tick = 0;
     g_reverb_off = os::env("PS2_SPU2_REVERB") == "0";
@@ -1045,24 +1046,27 @@ namespace ps2::iop::spu2 {
 void state(ps2::state::Stream &s) {
     s.tag("spu2");
     // Preserve the old counted RAM-vector framing and every following POD.
-    // The vector now has an explicit versioned, non-addressable trailer:
-    //   1<<20 RAM u16s, 8-byte "spu2g01" tag, 2*24*3 history s16s.
-    // This is 148 extra words (296 bytes), NOT a changed Voice layout or guest
-    // RAM allocation. Old readers skip it as part of the counted vector; new
-    // readers accept legacy RAM-only states and reject unknown/truncated tails.
-    // A legacy state has no preceding-block history: use a deterministic zero
-    // prefix for at most the first three decoded samples, never stale live data.
+    // Counted non-addressable trailer: g01 carried Gaussian history; g02 also
+    // carries the four preceding reverb outputs used for 24 -> 48 kHz mixing.
+    // The old tick-local static survived reset and could not resume a wet save
+    // sample-exactly. Keep this host DSP state with its actual owner instead.
+    // Voice/Core POD, addressable RAM and every following section are unchanged.
+    // Legacy missing histories start at zero, never stale playback data. The
+    // strict g01 reader cannot read g02 saves; both older formats load here.
     constexpr std::uint32_t history_words = 4 + sizeof g_history / sizeof(std::uint16_t);
-    const std::uint32_t words = s.count(kRamWords + history_words);
-    if (words != kRamWords && words != kRamWords + history_words)
+    constexpr std::uint32_t mixer_words = history_words + sizeof g_reverb_history / sizeof(std::uint16_t);
+    const std::uint32_t words = s.count(kRamWords + mixer_words);
+    if (words != kRamWords && words != kRamWords + history_words && words != kRamWords + mixer_words)
         throw std::runtime_error("unsupported SPU2 RAM/history state size");
     s.bytes(g_ram.data(), kRamWords * sizeof(std::uint16_t));
     if (words != kRamWords) {
-        s.tag("spu2g01");
+        s.tag(words == kRamWords + history_words ? "spu2g01" : "spu2g02");
         s.pod(g_history);
     } else {
         std::memset(g_history, 0, sizeof g_history);
     }
+    if (words == kRamWords + mixer_words) s.pod(g_reverb_history);
+    else if (s.loading()) std::memset(g_reverb_history, 0, sizeof g_reverb_history);
     for (Core &k : g_cores) {
         s.pod(k.voices);
         if (s.loading())

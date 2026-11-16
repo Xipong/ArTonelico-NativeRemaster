@@ -207,11 +207,15 @@ void legacy(const char *path) {
     reset(); load(old); const auto upgraded = save();
     constexpr std::size_t ram_end = 8 + 4 + (1 << 20) * 2;
     std::uint32_t words = 0; std::memcpy(&words, upgraded.data() + 8, 4);
+    std::uint32_t old_words = 0;
+    if (old.size() >= 12) std::memcpy(&old_words, old.data() + 8, 4);
+    const auto old_extra = old_words >= (1u << 20) ? (old_words - (1u << 20)) * 2u : 0u;
     const auto extra = (words - (1 << 20)) * 2;
-    fixture::check(words == (1 << 20) + 148 && upgraded.size() == old.size() + 296,
-                   "explicit spu2g01 vector trailer is exactly 296 bytes; Voice POD and following sections unchanged");
-    const bool same_tail = old.size() >= ram_end && upgraded.size() >= ram_end + extra &&
-        std::equal(old.begin() + ram_end, old.end(), upgraded.begin() + ram_end + extra, upgraded.end());
+    fixture::check((old_words == (1u << 20) || old_words == (1u << 20) + 148) &&
+                   words == (1 << 20) + 156 && upgraded.size() + old_extra == old.size() + 312,
+                   "explicit spu2g02 vector trailer is exactly 312 bytes; Voice POD and following sections unchanged");
+    const bool same_tail = old.size() >= ram_end + old_extra && upgraded.size() >= ram_end + extra &&
+        std::equal(old.begin() + ram_end + old_extra, old.end(), upgraded.begin() + ram_end + extra, upgraded.end());
     fixture::check(same_tail, "real pre-change state loads with byte-identical Voice/core/POD tail and next section");
     fixture::advance(4);
     const auto source = decoded(bank(), 600);
@@ -224,7 +228,7 @@ void legacy(const char *path) {
     const auto checkpoint = save(); fixture::pcm.clear(); fixture::advance(4); const auto expected = fixture::pcm;
     reset(); load(checkpoint); fixture::pcm.clear(); fixture::advance(4);
     fixture::check(expected == fixture::pcm, "upgraded legacy state resumes sample-exactly");
-    if (extra == 296) {
+    if (extra == 312) {
         auto corrupt = upgraded; corrupt[ram_end] ^= 1;
         bool rejected = false;
         try { load(corrupt); } catch (const std::runtime_error &) { rejected = true; }
