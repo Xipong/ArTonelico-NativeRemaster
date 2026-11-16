@@ -419,6 +419,14 @@ void feed_input(int core) {
     Core &k = g_cores[core];
     while (!k.transfers.empty() && k.input_count + 256 <= kInputFrames) {
         Transfer &t = k.transfers.front();
+        if (!t.bytes) {
+            // Empty DMA is still a FIFO completion, not a fabricated frame
+            // loaded from the first two bytes of an unowned source buffer.
+            const int channel = t.channel;
+            k.transfers.pop_front();
+            if (channel >= 0) kernel::schedule(kernel::now() + 32, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+            continue;
+        }
         const std::uint32_t chunk = std::min<std::uint32_t>(t.bytes, 1024);
         const std::uint32_t frames = std::max<std::uint32_t>(chunk / 4, 1);
         const std::uint8_t *src = ram_ptr(t.madr);
@@ -965,15 +973,27 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
         feed_input(core);
         return;
     }
-    const std::uint32_t halfwords = words * 2;
-    if (to_spu) check_irq(k.tsa, halfwords);
-    for (std::uint32_t i = 0; i < halfwords; ++i) {
-        std::uint16_t *spu = &g_ram[(k.tsa + i) & kRamMask];
-        std::uint8_t *iop = ram_ptr(madr + i * 2);
-        if (to_spu) std::memcpy(spu, iop, 2);
-        else std::memcpy(iop, spu, 2);
+    const std::uint64_t halfwords = std::uint64_t(words) * 2;
+    if (to_spu) check_irq(k.tsa, static_cast<std::uint32_t>(std::min<std::uint64_t>(halfwords, kRamWords)));
+    // Sample-bank DMA is a transfer between two owned RAM spans. Publish whole
+    // contiguous pieces natively, splitting at BOTH mirror boundaries instead
+    // of resolving a hardware address for each halfword. Byte-granular splits
+    // also handle an odd IOP address at the final byte without reading padding.
+    std::uint64_t remaining = halfwords * 2;
+    std::uint32_t spu_offset = (k.tsa & kRamMask) * 2;
+    std::uint32_t iop_offset = phys(madr) & (iop::kRamSize - 1);
+    auto *const bank = reinterpret_cast<std::uint8_t *>(g_ram.data());
+    while (remaining) {
+        const auto count = static_cast<std::uint32_t>(std::min({remaining,
+            std::uint64_t(kRamWords * 2 - spu_offset), std::uint64_t(iop::kRamSize - iop_offset)}));
+        auto *const iop = ram_ptr(iop_offset);
+        if (to_spu) std::memcpy(bank + spu_offset, iop, count);
+        else std::memcpy(iop, bank + spu_offset, count);
+        remaining -= count;
+        spu_offset = (spu_offset + count) & (kRamWords * 2 - 1);
+        iop_offset = (iop_offset + count) & (iop::kRamSize - 1);
     }
-    k.tsa = (k.tsa + halfwords) & kRamMask;
+    k.tsa = static_cast<std::uint32_t>(k.tsa + halfwords) & kRamMask;
     if (channel >= 0) kernel::schedule(kernel::now() + 64 + words / 4, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
 }
 
