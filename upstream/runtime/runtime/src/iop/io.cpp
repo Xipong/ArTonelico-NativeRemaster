@@ -152,6 +152,22 @@ int write(int fd, const std::uint8_t *, std::uint32_t size) {
     return g_files.count(fd) ? static_cast<int>(size) : kBadFd;
 }
 
+int read_to_iop(int fd, std::uint32_t dst, std::uint32_t size) {
+    const auto it = g_files.find(fd);
+    if (it == g_files.end()) return kBadFd;
+    auto &f = it->second;
+    if (!size || f.position >= f.size) return 0;
+    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.size - f.position));
+    if (!f.in_memory && read_native_to_iop(std::uint64_t{f.sector} * disc::kSector + f.position, dst, bytes)) {
+        f.position += bytes;
+        return static_cast<int>(bytes);
+    }
+    std::vector<std::uint8_t> buffer(size);
+    const int n = read(fd, buffer.data(), size);
+    if (n > 0) publish_read(dst, buffer.data(), static_cast<std::size_t>(n));
+    return n;
+}
+
 std::int64_t seek(int fd, std::int64_t offset, int whence) {
     auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
@@ -233,10 +249,7 @@ void install_io() {
         // More than the IOP's whole memory cannot land anywhere: cut, so a bad size does not ask the host for up to 4 GiB.
         std::uint32_t size = arg(c, 2);
         if (size > kRamSize) { bad_span("ioman read", arg(c, 1), size, "cut to 2 MiB"); size = kRamSize; }
-        std::vector<std::uint8_t> buffer(size);
-        const int n = io::read(static_cast<int>(arg(c, 0)), buffer.data(), size);
-        if (n > 0) publish_read(arg(c, 1), buffer.data(), static_cast<std::size_t>(n));
-        c.r[2] = static_cast<std::uint32_t>(n);
+        c.r[2] = static_cast<std::uint32_t>(io::read_to_iop(static_cast<int>(arg(c, 0)), arg(c, 1), size));
     });
     def("ioman", 7, "write", [](Cpu &c) {
         if (arg(c, 0) == 1 || arg(c, 0) == 2) std::fprintf(stderr, "[iop-tty] %s", ram_string(arg(c, 1), arg(c, 2)).c_str());
