@@ -122,7 +122,7 @@ std::shared_ptr<const Pak::Block> Pak::load_block(std::uint64_t block) {
     c = cache_.begin() + next_;
     // A prepared transfer owns an immutable snapshot. Ordinary reads reuse the
     // four buffers; only a still-pinned slot needs another bounded block.
-    if (!c->data || !c->data.unique()) c->data = std::make_shared<Block>();
+    if (!c->data || c->data.use_count() != 1) c->data = std::make_shared<Block>();
     next_ = (next_ + 1) % cache_blocks;
     c->block = UINT64_MAX;
     exact(e.offset, c->data->bytes.data(), e.size);
