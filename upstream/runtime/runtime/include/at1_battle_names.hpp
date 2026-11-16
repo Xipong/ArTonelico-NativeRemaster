@@ -28,12 +28,16 @@ template<class Lookup>
 bool render(unsigned index, Lookup lookup, native_ui::Canvas &out) {
     if(index>=8) return false;
     int bw=0,top=4096,bottom=-4096;
-    for(auto c:names[index]) {
+    // One vertical font envelope for the complete battle-name family.
+    // Per-word ink centering moves the same baseline when a name contains
+    // descenders/accents. Retain original glyph bearings and a shared baseline.
+    for(auto text:names) for(auto c:text) {
         const auto *g=lookup(c);
         if(!g || !g->width || !g->height || g->width>384 || g->height>384 ||
            g->alpha.size()!=std::size_t(g->width)*g->height || g->y < -384 || g->y>384) return false;
-        bw+=int(g->width)+4; top=std::min(top,g->y);bottom=std::max(bottom,g->y+int(g->height));
+        top=std::min(top,g->y);bottom=std::max(bottom,g->y+int(g->height));
     }
+    for(auto c:names[index]) bw+=int(lookup(c)->width)+4;
     bw-=4;const int bh=bottom-top;
     if(bw<=0 || bw>2048 || bh<=0 || bh>768) return false;
     std::vector<std::uint8_t> body(std::size_t(bw)*bh);int pen=0;
