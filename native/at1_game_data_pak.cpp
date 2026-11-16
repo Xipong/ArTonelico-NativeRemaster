@@ -112,6 +112,25 @@ bool Pak::open(const std::filesystem::path &path, std::string &why) {
     }
 }
 
+std::shared_ptr<const Pak::Block> Pak::load_block(std::uint64_t block) {
+    auto c = std::find_if(cache_.begin(), cache_.end(), [block](const Cache &c) { return c.block == block; });
+    if (c != cache_.end()) {
+        ++stats_.cache_hits;
+        return c->data;
+    }
+    const auto &e = index_[static_cast<std::size_t>(block)];
+    c = cache_.begin() + next_;
+    // A prepared transfer owns an immutable snapshot. Ordinary reads reuse the
+    // four buffers; only a still-pinned slot needs another bounded block.
+    if (!c->data || !c->data.unique()) c->data = std::make_shared<Block>();
+    next_ = (next_ + 1) % cache_blocks;
+    c->block = UINT64_MAX;
+    exact(e.offset, c->data->bytes.data(), e.size);
+    if (crc32(c->data->bytes.data(), e.size) != e.crc) fail("block CRC mismatch");
+    c->block = block;
+    return c->data;
+}
+
 std::size_t Pak::read(std::uint64_t offset, void *out, std::size_t size) {
     std::lock_guard lock(mutex_);
     if (!file_.is_open() || offset > logical_ || size > logical_ - offset || (size && !out))
@@ -126,22 +145,57 @@ std::size_t Pak::read(std::uint64_t offset, void *out, std::size_t size) {
         if (!e.size) {
             std::memset(dst, 0, n);
         } else {
-            auto c = std::find_if(cache_.begin(), cache_.end(), [block](const Cache &c) { return c.block == block; });
-            if (c == cache_.end()) {
-                c = cache_.begin() + next_;
-                next_ = (next_ + 1) % cache_blocks;
-                c->block = UINT64_MAX; // a failed read must never create a valid cache entry
-                exact(e.offset, c->bytes.data(), e.size);
-                if (crc32(c->bytes.data(), e.size) != e.crc) fail("block CRC mismatch");
-                c->block = block;
-            } else {
-                ++stats_.cache_hits;
-            }
-            std::memcpy(dst, c->bytes.data() + within, n);
+            const auto data = load_block(block);
+            std::memcpy(dst, data->bytes.data() + within, n);
         }
         dst += n;
         offset += n;
         size -= n;
+    }
+    return requested;
+}
+
+std::size_t Pak::read_spans(std::uint64_t offset, std::size_t size, const Sink &sink) {
+    struct Span {
+        std::shared_ptr<const Block> data;
+        std::size_t within = 0, size = 0;
+    };
+    // The common short transfer needs no plan allocation. Larger requests pin
+    // at most one block per covered extent, bounded by the admitted request.
+    std::array<Span, cache_blocks> local{};
+    std::vector<Span> larger;
+    Span *spans = local.data();
+    std::size_t used = 0;
+    const auto requested = size;
+    {
+        std::lock_guard lock(mutex_);
+        if (!file_.is_open() || offset > logical_ || size > logical_ - offset || (size && !sink))
+            fail("span read outside logical disc, closed reader or missing sink");
+        const auto count = static_cast<std::size_t>((std::uint64_t(size) + offset % block_bytes + block_bytes - 1) / block_bytes);
+        if (count > local.size()) {
+            larger.resize(count);
+            spans = larger.data();
+        }
+        while (size) {
+            const auto block = offset / block_bytes;
+            const auto within = static_cast<std::size_t>(offset % block_bytes);
+            const auto n = std::min(size, block_bytes - within);
+            auto &span = spans[used++];
+            span.within = within;
+            span.size = n;
+            if (index_[static_cast<std::size_t>(block)].size) span.data = load_block(block);
+            offset += n;
+            size -= n;
+        }
+    }
+    // No caller-visible bytes exist until every block and allocation succeeded.
+    // Release the reader mutex before invoking code that can re-enter the reader.
+    static constexpr std::array<std::uint8_t, block_bytes> zero{};
+    std::size_t delivered = 0;
+    for (std::size_t i = 0; i < used; ++i) {
+        const auto &span = spans[i];
+        sink(delivered, span.data ? span.data->bytes.data() + span.within : zero.data(), span.size);
+        delivered += span.size;
     }
     return requested;
 }
