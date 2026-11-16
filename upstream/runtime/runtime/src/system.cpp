@@ -16,6 +16,7 @@
 #include "ps2/disc.hpp"
 #include "ps2/ee_live.hpp"
 #include "kernel.hpp"
+#include "dispatch_cache.hpp"
 #include "load_stats.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
@@ -595,6 +596,11 @@ void machine_state(state::Stream &s) {
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
     at1_native_resources::session().state(s);
     s.tag("ee");
+    // A hot load replaces instruction RAM without the guest executing a cache
+    // syscall. Cached window matches can otherwise point at the future image
+    // when its entry word is unchanged. Discard matches before any EE mutation,
+    // including a later partial-read failure; keep compiled modules available.
+    if (s.loading()) invalidate_window_instances();
     s.pod(g_cpu);
     s.bytes(g_ram, kRamSize);
     s.bytes(g_spr, kScratchpadSize);
@@ -1492,3 +1498,4 @@ void test_here(const char *where) {
 
 
 }
+

@@ -1,0 +1,113 @@
+// Fixture boundaries only. EE kernel, INTC/DMAC registers, context save/restore,
+// interrupt-enable entrypoints, module matching and native dispatcher are production sources.
+// Only dynamic compilation and unrelated peripherals are stubbed. The test
+// supplies two real native UnitFn functions; production dispatch selects them.
+#include "ps2/system.hpp"
+#include "ps2/memory.hpp"
+#include "iop/sif.hpp"
+#include <cstdlib>
+namespace ps2 {
+alignas(64) std::uint8_t g_ram[kRamSize]{};
+alignas(64) std::uint8_t g_spr[16384]{};
+bool g_watch_on = false;
+std::uint32_t g_watch_base = 0, g_watch_end = 0;
+void watch_hit(std::uint32_t, unsigned, const char*) { std::abort(); }
+std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
+std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
+void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
+void slow_st32(std::uint32_t, std::uint32_t) { std::abort(); }
+
+namespace gs {
+void reset() {}
+std::uint64_t read_privileged(std::uint32_t) { std::abort(); }
+void write_privileged(std::uint32_t, std::uint64_t) { std::abort(); }
+}
+namespace gif { void reset() {} }
+namespace vif { void reset() {} }
+namespace vu { void reset() {} }
+namespace dmac { void reset() {} }
+namespace ipu { void reset() {} }
+namespace sif {
+std::int32_t dma_stat(std::uint32_t) { std::abort(); }
+std::uint32_t set_dma(std::uint32_t, std::uint32_t) { std::abort(); }
+void packet_processed() { std::abort(); }
+std::uint32_t get_reg(std::uint32_t) { std::abort(); }
+void set_reg(std::uint32_t, std::uint32_t) { std::abort(); }
+}
+}
+
+namespace ps2::ee::live { bool translate_missing(std::uint32_t) { std::abort(); } }
+
+// Unrelated optional native subsystems/device state are disabled in this
+// synthetic machine; real EE RAM/CPU, kernel and hardware sections are kept.
+#include "at1_native_resources.hpp"
+#include "at1_desktop_pointer.hpp"
+#include "desktop_pointer.hpp"
+#include "at1_fastboot.hpp"
+#include "at1_widescreen.hpp"
+#include "ps2/state.hpp"
+#include "gs/queue.hpp"
+#include "gs/gs.hpp"
+#include "ipu/ipu.hpp"
+#include "iop/sio2.hpp"
+namespace ps2::at1_native_resources {
+Session& session(){static Session s;return s;}
+void Session::state(ps2::state::Stream& s){s.tag("fixture-resource");}
+}
+namespace ps2::at1_desktop_pointer {
+Coordinator::Coordinator(desktop_input::PointerBridge& t,at1_pointer::Runtime& c,at1_dialogue_pointer::Bridge& d):transport_(t),choice_(c),dialogue_(d){}
+Coordinator& session(){static desktop_input::PointerBridge t;static at1_pointer::Runtime c(t);static at1_dialogue_pointer::Bridge d;static Coordinator s(t,c,d);return s;}
+void Coordinator::cancel(){}
+}
+namespace ps2::at1_fastboot {
+SkipOpening& session() noexcept {static SkipOpening s;return s;}
+void SkipOpening::cancel() noexcept {}
+}
+namespace ps2::at1_widescreen {Patch& session() noexcept {static Patch s;return s;}}
+namespace ps2::at1_text {bool state_requires_cold_boot(){return false;}}
+namespace ps2::at1_texture_labels {bool state_requires_cold_boot(){return false;}}
+namespace ps2::gs::external {bool selected(){return false;}}
+namespace ps2::gs::queue {
+bool vu_active(){return false;}
+Ring& vu(){std::abort();}
+void Ring::post(Type,std::uint32_t,std::uint32_t,const void*,std::uint32_t){std::abort();}
+void wait(std::atomic<std::uint32_t>&,std::uint32_t){std::abort();}
+}
+namespace ps2::dmac {void state(ps2::state::Stream&) {}}
+namespace ps2::vif {void state(ps2::state::Stream&) {}}
+namespace ps2::vu {void state(ps2::state::Stream&) {}}
+namespace ps2::ipu {void state(ps2::state::Stream&) {}}
+namespace ps2::gs {void state(ps2::state::Stream&) {}}
+namespace ps2::gif {void state(ps2::state::Stream&) {}}
+namespace ps2::iop {void state(ps2::state::Stream&) {}}
+namespace ps2::sif {void state(ps2::state::Stream&) {}}
+namespace ps2 {
+void slow_st64(std::uint32_t,std::uint64_t){std::abort();}
+void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
+namespace gs {
+void vblank(bool){std::abort();}
+void raise_finish(){std::abort();}
+bool display(std::vector<std::uint32_t>&,unsigned&,unsigned&){std::abort();}
+void flush_and_wait(){std::abort();}
+std::uint64_t primitives_drawn(){std::abort();}
+}
+namespace ipu {void decode_event(){std::abort();}}
+namespace ee::live {void frame_tick(){std::abort();}}
+namespace iop {
+void vblank(bool){std::abort();}
+namespace sio2 {
+void set_buttons(int,std::uint16_t){std::abort();}
+void set_axis(int,int,std::uint8_t){std::abort();}
+void set_pressure(int,int,std::uint8_t){std::abort();}
+void set_connected(int,bool){std::abort();}
+void flush_cards(){std::abort();}
+}
+}
+}
+
+namespace ps2::at1_pointer {Runtime::Runtime(desktop_input::PointerBridge& t):transport_(t){}}
+namespace ps2::at1_dialogue_pointer {Bridge::Bridge(std::string_view){}}
+namespace ps2::at1_crafting_pointer {Bridge::Bridge(std::string_view){}}
+namespace ps2::at1_pointer {Bridge::Bridge(std::string_view){}}
+namespace ps2::at1_recipe_pointer {Bridge::Bridge(std::string_view){}}
+namespace ps2::at1_battle_pointer {Bridge::Bridge(std::string_view){}}
