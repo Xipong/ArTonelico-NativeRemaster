@@ -41,3 +41,20 @@ inline Canvas grid(unsigned density, unsigned pattern) {
     return c;
 }
 }
+
+namespace native_ui_samples {
+
+// Independent dense paint remains the oracle for the GPU command transport.
+inline at1::native_ui::Canvas glyph_grid(unsigned density, unsigned pattern) {
+    namespace ui = at1::native_ui;
+    ui::Canvas c{62,30,28,28,{},density}; c.glyph_mode=true;
+    c.glyph_opacity = pattern == 0 ? 0 : pattern == 1 ? 1 : pattern == 2 ? 64 : 128;
+    for (unsigned i=0;i<4;++i) {
+        ui::Quad q; q.x = i==1 ? 14 : i==2 ? 7 : 0; q.y = i==3 ? 14 : i==2 ? 7 : 0;
+        for (unsigned j=0;j<288;++j) q.glyph.alpha4[j] = pattern==4 ? 0xff : std::uint8_t((j*37+i*19)^0xa5);
+        if (i==3) q.glyph = c.glyphs[0].glyph; // shared atlas tile
+        c.glyphs.push_back(q);
+    }
+    return c;
+}
+}

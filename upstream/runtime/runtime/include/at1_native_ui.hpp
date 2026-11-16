@@ -26,6 +26,11 @@ struct Canvas {
     std::vector<std::uint32_t> rgba;
     // Geometry remains logical source pixels. Append to preserve old aggregates.
     unsigned raster_scale = 1;
+    // Optional native glyph commands. No full-page CPU raster is allocated.
+    // Dense caption producers keep the original ABI and leave these empty.
+    std::vector<Quad> glyphs{};
+    unsigned glyph_opacity = 128;
+    bool glyph_mode = false;
 };
 using Submit = bool (*)(const Canvas &);
 // Configure only at renderer startup, before EE execution. Tests can install
@@ -37,11 +42,17 @@ inline void install(Submit submit, Raster raster) {
     submitter.store(submit, std::memory_order_release);
 }
 inline bool available() { return submitter.load() && rasterizer.load(); }
+inline bool valid_glyphs(const Canvas &c) {
+    if (!c.rgba.empty() || c.glyph_opacity > 128 || c.glyphs.size() > 540) return false;
+    for (const auto &q : c.glyphs)
+        if (q.size != 14 || q.x < 0 || q.y < 0 || q.x > int(c.width)-14 || q.y > int(c.height)-14) return false;
+    return true;
+}
 inline bool valid(const Canvas &c) {
     return (c.raster_scale == 1 || c.raster_scale == 2 || c.raster_scale == 4) &&
         c.width && c.width <= 432 && c.height && c.height <= 268 &&
         c.x >= 0 && c.y >= 0 && c.x <= 2048 - int(c.width) && c.y <= 2048 - int(c.height) &&
-        c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale;
+        (c.glyph_mode ? valid_glyphs(c) : (c.glyphs.empty() && c.rgba.size() == std::size_t(c.width) * c.height * c.raster_scale * c.raster_scale));
 }
 // Native draw stream: each fixed-size record owns a logical pixel index followed
 // by all density*density source texels for that pixel, in local row-major order.
@@ -55,7 +66,7 @@ struct PixelStream {
 // preserves out and selects the ordinary dense path; allocation failure also
 // leaves out untouched and is handled before renderer publication by the caller.
 inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
-    if (!valid(c)) return false;
+    if (!valid(c) || c.glyph_mode) return false;
     const auto density = c.raster_scale, stride = c.width * density;
     const auto record_words = 1u + density * density;
     // Bounded scratch occupancy avoids a second scan of the dense RGBA image.
@@ -96,6 +107,42 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
     out = std::move(next);
     return true;
 }
+// Owned glyph-atlas transport. Header: tile columns, quad offset, atlas offset,
+// opacity. Each 16x16 logical tile has {reference offset,count}; each quad is
+// {x,y,glyph index}; one deduplicated 24x24 alpha4 glyph occupies 72 words.
+// Offsets are relative words, never producer pointers. Build before publication.
+inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) {
+    if (!c.glyph_mode || !valid(c)) return false;
+    const unsigned columns = (c.width + 15)/16, rows = (c.height + 15)/16;
+    std::vector<std::array<std::uint8_t, 288>> atlas;
+    std::vector<unsigned> indices;
+    for (const auto &q : c.glyphs) {
+        auto it = std::find(atlas.begin(), atlas.end(), q.glyph.alpha4);
+        indices.push_back(unsigned(it-atlas.begin()));
+        if (it == atlas.end()) atlas.push_back(q.glyph.alpha4);
+    }
+    std::vector<std::uint32_t> next(4 + columns*rows*2);
+    next[0] = columns; next[3] = c.glyph_opacity;
+    for (unsigned ty=0;ty<rows;++ty) for (unsigned tx=0;tx<columns;++tx) {
+        const auto slot = 4 + (ty*columns+tx)*2;
+        next[slot] = unsigned(next.size());
+        for (unsigned i=0;i<c.glyphs.size();++i) {
+            const auto &q = c.glyphs[i];
+            if (unsigned(q.x) < (tx+1)*16 && unsigned(q.x+14) > tx*16 &&
+                unsigned(q.y) < (ty+1)*16 && unsigned(q.y+14) > ty*16) {
+                next.push_back(i); ++next[slot+1];
+            }
+        }
+    }
+    next[1] = unsigned(next.size());
+    for (unsigned i=0;i<c.glyphs.size();++i) {
+        next.push_back(unsigned(c.glyphs[i].x)); next.push_back(unsigned(c.glyphs[i].y)); next.push_back(indices[i]);
+    }
+    next[2] = unsigned(next.size());
+    for (const auto &g : atlas) for (unsigned i=0;i<288;i+=4)
+        next.push_back(unsigned(g[i]) | (unsigned(g[i+1])<<8) | (unsigned(g[i+2])<<16) | (unsigned(g[i+3])<<24));
+    out = std::move(next); return true;
+}
 // All glyphs/metrics and bounds are checked before publication. Never silently
 // clip a missing glyph or overflowing label into a successful native page.
 inline bool line(std::u32string_view text, int x, int y, Raster raster, std::vector<Quad> &out) {
@@ -111,7 +158,7 @@ inline bool line(std::u32string_view text, int x, int y, Raster raster, std::vec
     return true;
 }
 inline bool paint(std::span<const Quad> quads, unsigned opacity, Canvas &out) {
-    if (!valid(out) || opacity > 128 || quads.size() > 540) return false;
+    if (!valid(out) || out.glyph_mode || opacity > 128 || quads.size() > 540) return false;
     for (const auto &q : quads)
         if (q.size != 14 || q.x < 0 || q.y < 0 || q.x > int(out.width) - q.size || q.y > int(out.height) - q.size) return false;
     std::fill(out.rgba.begin(), out.rgba.end(), 0);

@@ -13,7 +13,7 @@ namespace ps2::gs::gpu {
 #include "native_ui_submit_types.inc"
 Mode g_mode = Mode::primary;
 bool g_device = true, g_live = false, g_dec_on = true, g_native_ui_dense = true;
-bool g_native_ui_stream = true;
+bool g_native_ui_stream = true, g_native_ui_glyphs = true;
 std::array<bool, kPipelines> g_pipelines;
 unsigned g_scale = 1;
 std::vector<std::string> events;
@@ -136,6 +136,22 @@ int main() {
         check(g_param_records.back()[13] == 0 && g_param_records.back()[14] == 9);
         check(g_arena.size() == words + 10 && g_commands.size() == commands + 1);
         check(std::equal(c.rgba.begin(), c.rgba.end(), g_arena.data() + words));
+        // Actual owner accepts atlas commands, owns payload and refuses old
+        // shader overrides before touching arena/queue/cache state.
+        c = native_ui_samples::glyph_grid(2,3);
+        const auto glyph_old = g_arena.size(), glyph_commands = g_commands.size();
+        events.clear(); g_native_ui_glyphs=false;
+        check(!draw_native_ui(state,c));
+        check(events.empty() && g_arena.size()==glyph_old && g_commands.size()==glyph_commands);
+        g_native_ui_glyphs=true;
+        std::vector<unsigned> packed; check(at1::native_ui::make_glyph_stream(c,packed));
+        check(draw_native_ui(state,c));
+        check(g_param_records.back()[13]==2 && g_param_records.back()[14]==28*28);
+        check(std::equal(packed.begin(),packed.end(),g_arena.data()+glyph_old));
+        c.glyphs.clear(); check(std::equal(packed.begin(),packed.end(),g_arena.data()+glyph_old));
+        c.glyph_opacity=0; events.clear(); check(draw_native_ui(state,c)); check(events.empty());
+        c = native_ui_samples::glyph_grid(2,3); c.glyphs[0].x=-1;
+        events.clear(); check(!draw_native_ui(state,c)); check(events.empty());
         std::cout << "{\"checks\":" << checks << ",\"gpu_executed\":false}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

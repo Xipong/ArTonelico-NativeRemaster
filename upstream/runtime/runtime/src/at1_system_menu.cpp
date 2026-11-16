@@ -553,10 +553,10 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const auto fx = c.r[18].sd[0], fy = c.r[17].sd[0];
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 ||
         fx > (1728 + 1616) * 16 || fy > (1824 + 1780) * 16) return refuse(4);
-    // Keep the 14px logical layout, but sample the original 24px glyphs into
-    // a 28px raster before GPU scaling instead of discarding detail at 14px.
+    // Keep the 14px logical layout and density2 sampling; the native GPU
+    // consumes original 24px glyph tiles, without a full-page CPU raster.
     ui::Canvas canvas{int(fx / 16 - 1728), int(fy / 16 - 1824), 432, 268,
-                      std::vector<std::uint32_t>(432 * 268 * 4), 2};
+                      {}, 2};
     std::vector<ui::Quad> quads;
     for (unsigned i = 0; i < 9; ++i) {
         auto expected = b.text_widget;
@@ -582,7 +582,10 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         if (!pc_line(i, ascii, text) || !ui::line(text, x, y, ui::rasterizer.load(), quads)) return refuse(8);
     }
     if (read<std::uint32_t>(list + 9 * 48) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
-    if (!ui::paint(quads, read<std::uint8_t>(b.fade), canvas)) return refuse(10);
+    canvas.glyphs = std::move(quads);
+    canvas.glyph_opacity = read<std::uint8_t>(b.fade);
+    canvas.glyph_mode = true;
+    if (!ui::valid(canvas)) return refuse(10);
     // Caller-saved RA is a durable continuation marker. The real list saved its
     // original caller before this hook; no native pending pointer survives yield.
     if (c.r[31].d[0] != b.native_list_resume) return 1;

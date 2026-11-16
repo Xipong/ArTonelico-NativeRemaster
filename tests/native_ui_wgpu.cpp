@@ -111,7 +111,7 @@ int main(int argc, char **argv) {
     const unsigned samples = scale * scale, words = 32768 / 4;
     const std::uint64_t bytes = std::uint64_t(words) * samples * 4;
     // The full shader ABI is kept, even for storage unused by this entrypoint.
-    std::uint64_t sizes[] = {bytes, tables.size() * 4, 256, 1024 * 4, 512 * 4, 4, 4, 4};
+    std::uint64_t sizes[] = {bytes, tables.size() * 4, 256, 65536 * 4, 512 * 4, 4, 4, 4};
     WGPUBuffer buffers[8]; WGPUBindGroupEntry bindings[8];
     for (unsigned i = 0; i < 8; ++i) {
         buffers[i] = buffer(device, sizes[i], (i == 2 ? WGPUBufferUsage_Uniform : WGPUBufferUsage_Storage) |
@@ -129,8 +129,17 @@ int main(int argc, char **argv) {
     for (unsigned i = 0; i < initial.size(); ++i) initial[i] = 0xa537c819u ^ (i * 0x07132103u);
     for (unsigned density : {1u, 2u, 4u}) for (unsigned psm : {PSMCT32, PSMCT24})
     for (unsigned pattern = 0; pattern < 5; ++pattern) for (unsigned clipped : {0u, 1u})
-    for (unsigned stream : {0u, 1u}) {
-        auto c = native_ui_samples::grid(density, pattern);
+    for (unsigned stream : {0u, 1u, 2u}) {
+        auto c = stream == 2 ? native_ui_samples::glyph_grid(density, pattern) : native_ui_samples::grid(density, pattern);
+        std::vector<unsigned> glyph_words;
+        if (stream == 2) {
+            require(at1::native_ui::make_glyph_stream(c, glyph_words), "glyph stream refused");
+            auto quads = c.glyphs;
+            const auto opacity = c.glyph_opacity;
+            c.glyphs.clear(); c.glyph_mode=false;
+            c.rgba.resize(c.width*c.height*density*density);
+            require(at1::native_ui::paint(quads,opacity,c), "dense glyph oracle refused");
+        }
         unsigned prm[64]{};
         prm[0] = 0; prm[1] = 2; prm[2] = c.x; prm[3] = c.y; prm[4] = c.width; prm[5] = c.height;
         prm[6] = 7; // nonzero arena offset exercises dense indexing
@@ -138,7 +147,8 @@ int main(int argc, char **argv) {
         prm[9] = c.y; prm[10] = c.y + c.height - 1 - clipped; prm[11] = psm; prm[12] = density;
         std::vector<unsigned> data(prm[6], 0xdeadbeef);
         prm[13] = stream; prm[14] = 0;
-        if (stream) {
+        if (stream == 2) { data.insert(data.end(), glyph_words.begin(), glyph_words.end()); }
+        else if (stream == 1) {
             // Construct transport independently of the production encoder so
             // even cases where dense is smaller exercise shader stream math.
             for (unsigned pixel = 0; pixel < c.width * c.height; ++pixel) {
@@ -173,7 +183,7 @@ int main(int argc, char **argv) {
         auto encoder = wgpuDeviceCreateCommandEncoder(device, nullptr);
         auto pass = wgpuCommandEncoderBeginComputePass(encoder, nullptr);
         wgpuComputePassEncoderSetPipeline(pass, pipeline); wgpuComputePassEncoderSetBindGroup(pass, 0, group, 0, nullptr);
-        const auto count = stream ? prm[14] : c.width * c.height;
+        const auto count = stream == 1 ? prm[14] : c.width * c.height;
         // Exercise padded invocations even for a completely empty stream.
         wgpuComputePassEncoderDispatchWorkgroups(pass, std::max(1u, (count * samples + 63) / 64), 1, 1);
         wgpuComputePassEncoderEnd(pass);

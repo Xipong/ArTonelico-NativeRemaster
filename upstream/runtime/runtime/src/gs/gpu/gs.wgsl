@@ -1719,14 +1719,38 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 // Dense row-major source; geometry and scissor remain in logical GS pixels.
 // The compact transport owns complete source blocks for nontransparent logical
 // pixels. It preserves the same dense sampling/coverage rule at every GS scale.
+// Native 24px alpha4 atlas + bounded spatial quad list. Maximum coverage,
+// rather than last writer or repeated source-over, matches proportional tiles.
+fn native_ui_glyph_texel(pixel: u32, sub: vec2<u32>) -> u32 {
+    let base = prm(6u);
+    let logical = vec2<u32>(pixel % prm(4u), pixel / prm(4u));
+    let tile = 4u + ((logical.y / 16u) * data[base] + logical.x / 16u) * 2u;
+    let refs = data[base + tile];
+    let count = data[base + tile + 1u];
+    let density = prm(12u);
+    var alpha = 0u;
+    for (var i=0u; i<count; i+=1u) {
+        let q = base + data[base+1u] + data[base+refs+i] * 3u;
+        let origin = vec2<u32>(data[q], data[q+1u]);
+        if (any(logical < origin) || any(logical >= origin + vec2<u32>(14u))) { continue; }
+        let src = ((logical-origin)*density + sub) * 24u / (14u*density);
+        let nibble = src.y*24u + src.x;
+        let packed = data[base + data[base+2u] + data[q+2u]*72u + nibble/8u];
+        let a = ((packed >> ((nibble%8u)*4u)) & 15u) * data[base+3u] / 15u;
+        alpha = max(alpha,a);
+    }
+    if (alpha == 0u) { return 0u; }
+    return 0x00ffffffu | (alpha << 24u);
+}
 fn native_ui_stream_pixel(record: u32) -> u32 {
-    if (prm(13u) == 0u) { return record; }
+    if (prm(13u) != 1u) { return record; }
     let density = prm(12u);
     return data[prm(6u) + record * (1u + density * density)];
 }
 fn native_ui_texel(pixel: u32, p: vec2<u32>) -> u32 {
     let density = prm(12u);
-    if (prm(13u) != 0u) {
+    if (prm(13u) == 2u) { return native_ui_glyph_texel(pixel, p); }
+    if (prm(13u) == 1u) {
         return data[prm(6u) + pixel * (1u + density * density) + 1u + p.y * density + p.x];
     }
     let width = prm(4u);
@@ -1771,7 +1795,7 @@ fn native_ui_source(pixel: u32, k: u32) -> u32 {
 fn native_ui(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
     let width = prm(4u);
-    let count = select(width * prm(5u), prm(14u), prm(13u) != 0u);
+    let count = select(width * prm(5u), prm(14u), prm(13u) == 1u);
     if (i >= count * SCALE * SCALE) { return; }
     let pixel = i / (SCALE * SCALE);
     let k = i % (SCALE * SCALE);

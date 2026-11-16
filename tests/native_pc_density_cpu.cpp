@@ -61,7 +61,16 @@ int main() {
     check(page::draw_native_list(c, b) == 2 && submissions == 1);
     check(ui::valid(captured) && captured.x == 179 && captured.y == 52);
     check(captured.width == 432 && captured.height == 268 && captured.raster_scale == 2);
-    check(captured.rgba.size() == 864 * 536);
+    check(captured.glyph_mode && captured.rgba.empty() && !captured.glyphs.empty());
+    std::vector<unsigned> atlas_words;
+    if (!ui::make_glyph_stream(captured,atlas_words)) throw std::runtime_error("atlas producer");
+    const auto glyph_count = captured.glyphs.size();
+    auto rasterize_capture = [&] {
+        auto q = captured.glyphs; auto opacity = captured.glyph_opacity;
+        captured.glyph_mode=false; captured.glyphs.clear(); captured.rgba.resize(864*536);
+        if (!ui::paint(q,opacity,captured)) throw std::runtime_error("glyph oracle");
+    };
+    rasterize_capture();
     check(std::any_of(captured.rgba.begin(), captured.rgba.end(), [](auto p) { return p >> 24; }));
     // No font enlargement, shifted origin or changed line spacing: every pixel
     // stays in the original logical text rows and their 14px glyph box.
@@ -81,7 +90,8 @@ int main() {
     check(page::draw_native_list(c, b) == 0 && c.r[4].d[0] == context);
     page::write<std::uint8_t>(b.fade, 0); accept = true;
     check(page::draw_native_list(c, b) == 2);
+    rasterize_capture();
     check(std::none_of(captured.rgba.begin(), captured.rgba.end(), [](auto p) { return p >> 24; }));
-    std::cout << "{\"checks\":" << checks << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"game_launched\":false}\n";
+    std::cout << "{\"checks\":" << checks << ",\"atlas_bytes\":" << atlas_words.size()*4 << ",\"glyph_count\":" << glyph_count << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"game_launched\":false}\n";
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

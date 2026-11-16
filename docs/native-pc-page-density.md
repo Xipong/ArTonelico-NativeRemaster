@@ -1,5 +1,10 @@
 # Native PC-page glyph density
 
+Update: the [GPU glyph-atlas consumer](native-ui-glyph-atlas.md) now carries
+quads instead of allocating this dense raster on the CPU. The sampling, logical
+layout and limits below are preserved; the dense storage cost describes the
+previous producer and the independent test oracle.
+
 The existing `System → PC settings` native producer now creates a density2
 canvas: logical **432 × 268**, raster **864 × 536**. Its origin, row positions,
 14px logical glyph size, selector and input handling are unchanged.

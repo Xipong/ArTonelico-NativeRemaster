@@ -87,6 +87,7 @@ def main():
         if args.red_control:
             baseline = shader.read_text()
             mutations = (
+                ('wrong_glyph_alpha', 'alpha = max(alpha,a);', 'alpha = 0u;', [2]),
                 ('wrong_source', '    let src = native_ui_source(pixel, k);',
                  '    let src = data[prm(6u) + pixel];', [4]),
                 ('nearest_reduction', 'if (SCALE >= density) {', 'if (true) {', [1, 3]),
@@ -109,7 +110,7 @@ def main():
                 report['inputs_unchanged'] = all(sha(Path(p)) == h for p, h in binding.items())
                 save()
                 print(label, scale, proc.returncode, output, flush=True)
-                marker = f'PRODUCTION_WGSL_NATIVE_UI scale={scale} cases=120 '
+                marker = f'PRODUCTION_WGSL_NATIVE_UI scale={scale} cases=180 '
                 if proc.returncode != expected or marker not in output or 'api_errors=0' not in output:
                     raise RuntimeError('offscreen production shader gate failed')
                 if expected == 0 and marker + 'mismatches=0' not in output:
