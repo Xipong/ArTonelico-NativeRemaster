@@ -3,6 +3,7 @@
 #include "hw.hpp"
 #include "iop.hpp"
 #include "kernel.hpp"
+#include "native_adpcm.hpp"
 #include "../load_stats.hpp"
 #include "ps2/os.hpp"
 
@@ -188,20 +189,16 @@ void check_irq(std::uint32_t address, std::uint32_t words) {
 }
 
 void decode_block(Voice &v, std::int16_t *out) {
-    static const int kFilter[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
     const std::uint32_t at = v.next & kRamMask;
-    const std::uint16_t header = g_ram[at];
-    const int shift = header & 0xF, filter = std::min((header >> 4) & 0xF, 4);
-    const unsigned flags = header >> 8;
-    for (int i = 0; i < 28; ++i) {
-        const std::uint16_t word = g_ram[(at + 1 + i / 4) & kRamMask];
-        std::int32_t sample = static_cast<std::int16_t>(((word >> ((i & 3) * 4)) & 0xF) << 12) >> shift;
-        sample += (v.s1 * kFilter[filter][0] + v.s2 * kFilter[filter][1] + 32) >> 6;
-        sample = std::clamp(sample, -32768, 32767);
-        v.s2 = v.s1;
-        v.s1 = sample;
-        out[i] = static_cast<std::int16_t>(sample);
-    }
+    // Publish one complete compressed block to the native codec. The codec
+    // sees PCM/predictors only; all guest loop, address and interrupt ownership
+    // stays here. Snapshotting also makes a wrapped block a bounded host span.
+    audio::native_adpcm::Block block;
+    for (unsigned i = 0; i < block.size(); ++i) block[i] = g_ram[(at + i) & kRamMask];
+    audio::native_adpcm::History predictor{v.s1, v.s2};
+    audio::native_adpcm::decode(block, predictor, std::span<std::int16_t, audio::native_adpcm::block_samples>(out, 28));
+    v.s1 = predictor.recent; v.s2 = predictor.older;
+    const unsigned flags = block[0] >> 8;
     v.block[out == v.buffer ? 0 : 1] = at;
     block_end(v)[out == v.buffer ? 0 : 1] = (flags & 1u) != 0;
     if ((flags & 4u) && !v.lsax_written) v.lsax = at;
