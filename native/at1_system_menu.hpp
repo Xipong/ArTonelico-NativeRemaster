@@ -58,11 +58,11 @@ bool prepare(Cpu &, const Binding &);
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer
+    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output
 };
 inline constexpr bool navigation_command(Command c) {return c==Command::advanced||c==Command::basic||c==Command::audio;}
 inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=false) {
-    if(audio)return {Command::audio_mode,Command::background_audio,Command::audio_buffer,Command::advanced,Command::basic};
+    if(audio)return {Command::audio_mode,Command::background_audio,Command::audio_buffer,Command::audio_output,Command::basic};
     return advanced?std::array{Command::cursor,Command::scale,Command::present_mode,Command::frame_latency,Command::basic}
                    :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::advanced,Command::audio};
 }
@@ -75,6 +75,8 @@ struct HostView {
     int present_mode = 0, frame_latency = 0;
     int audio_mode = -1; // 0 adaptive, 1 direct, -1 unknown
     int audio_background = -1, audio_buffer = 1024;
+    bool audio_output_default=true;
+    std::array<char,31> audio_output_name{}; // printable ASCII preview, exact UTF-8 stays host-owned
     // Original game text owns its horizontal compensation in widescreen.
     // Native glyph pages use that same affine transform and exact coverage.
     bool widescreen = false;

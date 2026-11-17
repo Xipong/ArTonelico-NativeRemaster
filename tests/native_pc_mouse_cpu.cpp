@@ -126,9 +126,9 @@ int main() {
     host.audio=true;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    const char* audio[]{"  Audio: Direct","  Background: Mute","  Buffer (restart): 512","  More settings","  Basic settings"};
+    const char* audio[]{"  Audio: Direct","  Background: Mute","  Buffer (restart): 512","  Output (restart): Named","  Basic settings"};
     for(unsigned i=0;i<5;++i)page::string(h,i+1,audio[i]);
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{0,page::Command::audio_mode},{1,page::Command::background_audio},{2,page::Command::audio_buffer}}}){
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::audio_mode},{1,page::Command::background_audio},{2,page::Command::audio_buffer},{3,page::Command::audio_output}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }
@@ -136,7 +136,7 @@ int main() {
         draw();seal();const auto &r=page::pointer_shown.bounds[row];
         const int x=int(std::int64_t(r[0]+r[2])*65536/(8*640)),y=int(std::int64_t(r[1]+r[3])*65536/(8*448));
         check(transport.wheel(ps2::pc_frame,x,y,step).owned);update();
-        const bool changed=page::host_take(request);check(changed==(row<3));
+        const bool changed=page::host_take(request);check(changed==(row<4));
         if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
     }
     draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::basic);

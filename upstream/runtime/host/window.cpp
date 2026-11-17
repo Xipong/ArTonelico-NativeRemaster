@@ -996,6 +996,15 @@ ps2::at1_system_menu::HostView system_settings_view() {
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
     result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
+    result.audio_output_default=video.audio_device.empty();
+    // The original text widget is ASCII-only: display a safe preview, never use
+    // it as identity. Unicode names remain exact in the host settings snapshot.
+    if(video.audio_device.size()>30||!std::all_of(video.audio_device.begin(),video.audio_device.end(),[](unsigned char c){return c>=32&&c<127;}))
+        std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"Full name: launcher frontend");
+    else for(std::size_t i=0;i+1<result.audio_output_name.size()&&i<video.audio_device.size();++i){
+        const auto ch=static_cast<unsigned char>(video.audio_device[i]);
+        result.audio_output_name[i]=ch>=32&&ch<127?char(ch):'?';
+    }
     result.present_mode=std::max(0,video.present_mode);result.frame_latency=std::max(0,video.frame_latency);
     // Keep the auto-revert deadline visible inside the original 30-glyph page,
     // not only in the debug overlay. Preserve errors (especially failed revert).
@@ -1024,6 +1033,7 @@ void request_quick(ps2::QuickKey key) {
     if (key == ps2::QuickKey::load && !reset_system_settings()) return;
     ps2::quick_request(key);
 }
+bool select_audio_output(host_settings::Video&,int,std::string&);
 void service_system_settings() {
     namespace page = ps2::at1_system_menu;
     page::HostRequest request;
@@ -1042,11 +1052,11 @@ void service_system_settings() {
             case page::Command::cancel: action=quickmenu::Command::cancel; break;
             case page::Command::advanced:case page::Command::basic:
             case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
-            case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:break;
+            case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
             }
             const bool page_request=page::navigation_command(request.command);
             const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
-            const bool audio_field=request.command==page::Command::audio_mode||request.command==page::Command::background_audio||request.command==page::Command::audio_buffer;
+            const bool audio_field=request.command==page::Command::audio_mode||request.command==page::Command::background_audio||request.command==page::Command::audio_buffer||request.command==page::Command::audio_output;
             if((page_request||advanced_field||audio_field)&&g_system_settings) {
                 if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else if(page_request) {
@@ -1066,7 +1076,8 @@ void service_system_settings() {
                         g_settings.draft.audio_background=host_settings::cycle(g_settings.draft.audio_background,request.step,{0,1});
                     else if(request.command==page::Command::audio_buffer)
                         g_settings.draft.audio_buffer=host_settings::cycle(g_settings.draft.audio_buffer,request.step,at1_player_settings::audio_buffers);
-                    accepted=true;g_settings.note.clear();
+                    if(request.command==page::Command::audio_output)accepted=select_audio_output(g_settings.draft,request.step,g_settings.note);
+                    else {accepted=true;g_settings.note.clear();}
                 }
             } else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(action, request.step);
@@ -2209,6 +2220,7 @@ void audio_device_event(const SDL_AudioDeviceEvent&e) {
     else if(e.type==SDL_AUDIODEVICEADDED)g_audio.added(e.iscapture!=0,SDL_GetTicks64());
 }
 
+
 void write_audio_dumps() {
     static std::vector<std::int16_t> chunk;
     if (g_pipe->device_tap.on) {
@@ -2221,6 +2233,28 @@ void write_audio_dumps() {
         g_pipe->heard_tap.take(chunk);
         g_heard.write(chunk.data(), chunk.size() / 2);
     }
+}
+
+// SDL owner only, UI editing never opens/closes output or changes startup routing.
+// Keep missing selected names until the user explicitly moves to another choice.
+bool select_audio_output(host_settings::Video& video,int step,std::string& note) {
+    std::vector<std::string> names;
+    const bool listed=AudioOutputOps::enumerate(names);
+    std::vector<std::string> choices{std::string()};
+    if(listed)for(const auto& name:names)
+        if(name.size()<=30 && std::all_of(name.begin(),name.end(),[](unsigned char c){return c>=32&&c<127;})
+           && std::count(names.begin(),names.end(),name)==1)choices.push_back(name);
+    std::sort(choices.begin()+1,choices.end());
+    auto found=std::find(choices.begin(),choices.end(),video.audio_device);
+    std::size_t index=0;
+    if(found!=choices.end()) {
+        index=std::size_t(found-choices.begin());
+        if(step<0)index=index?index-1:choices.size()-1;
+        else index=(index+1)%choices.size();
+    }
+    video.audio_device=choices[index];video.audio_device_known=true;
+    note=listed?"":"Names unavailable: default only";
+    return true;
 }
 
 // once per video frame (from pace): the dump files, and a line when the sound had to stop for lack of sound
@@ -2349,6 +2383,8 @@ bool open_window(bool fullscreen) {
     g_settings.current.width=video.width;g_settings.current.height=video.height;g_settings.current.fullscreen=fullscreen;
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
     g_settings.current.audio_mode=ps2::os::env("PS2_AUDIO_STRETCH")=="0"?1:0;
+    g_settings.current.audio_device=ps2::os::env("PS2_AUDIO_DEVICE");
+    try{at1_player_settings::valid_audio_device(g_settings.current.audio_device);g_settings.current.audio_device_known=true;}catch(...){g_settings.current.audio_device_known=false;}
     g_settings.current.audio_background=ps2::os::env("PS2_AUDIO_BACKGROUND")=="mute"?1:0;
     g_settings.current.audio_buffer=1024;
     for(const int frames:at1_player_settings::audio_buffers)

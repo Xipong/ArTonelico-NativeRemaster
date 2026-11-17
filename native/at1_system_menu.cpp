@@ -515,7 +515,7 @@ void decorate_page(Cpu &c, const PageBinding &b) {
         std::snprintf(rows[0].data(),128,"Audio: %s",state.view.audio_mode==0?"Adaptive":state.view.audio_mode==1?"Direct":"Unknown");
         std::snprintf(rows[1].data(),128,"Background: %s",state.view.audio_background==1?"Mute":"Play");
         std::snprintf(rows[2].data(),128,"Buffer (restart): %d",state.view.audio_buffer);
-        std::snprintf(rows[3].data(),128,"More settings");
+        std::snprintf(rows[3].data(),128,"Output (restart): %s",state.view.audio_output_default?"Default":"Named");
         std::snprintf(rows[4].data(),128,"Basic settings");
     }
     std::snprintf(rows[5].data(), 128, "%s", state.view.recovery ? "Retry restore" : state.view.preview ? "Keep changes" : "Apply / preview");
@@ -530,6 +530,7 @@ void decorate_page(Cpu &c, const PageBinding &b) {
         if(selected==0)note=state.view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
         else if(selected==1)note=state.view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
         else if(selected==2)note="Buffer: smaller may underrun";
+        else if(selected==3)note=state.view.audio_output_default?"System default on next launch":state.view.audio_output_name.data();
     }
     string(h, 8, read<std::uint64_t>(h + 24) ? "Waiting for host..." : note);
 }
@@ -567,6 +568,8 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
         if (!body.starts_with(prefix)) return false;
         out += ru; out += ascii(body.substr(prefix.size())); return true;
     };
+    if(body=="Output (restart): Default"){out+=U"Выход (рестарт): системный";return true;}
+    if(body=="Output (restart): Named"){out+=U"Выход (рестарт): выбранный";return true;}
     if(body=="Audio settings"){out+=U"Настройки звука";return true;}
     if(body=="Background: Mute"){out+=U"В фоне: без звука";return true;}
     if(body=="Background: Play"){out+=U"В фоне: со звуком";return true;}

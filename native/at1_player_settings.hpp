@@ -192,6 +192,8 @@ struct Video {
     bool fullscreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
     int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
+    bool audio_device_known=false; // unknown snapshots preserve the saved exact name
+    std::string audio_device; // requested next-start output, never a live callback handle
     int audio_background=-1,audio_buffer=-1; // unknown, else play/mute and requested frames
 };
 inline Settings video_patch(const Video &v) {
@@ -202,6 +204,7 @@ inline Settings video_patch(const Video &v) {
     require(v.audio_background>=-1&&v.audio_background<=1,"invalid background audio");
     require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
     Settings patch{{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"scale",std::to_string(v.scale)}};
+    if(v.audio_device_known){valid_audio_device(v.audio_device);patch["audio_device"]=v.audio_device;}
     if(v.audio_background>=0)patch["background_audio"]=v.audio_background?"mute":"play";
     if(v.audio_buffer>=0)patch["audio_buffer"]=std::to_string(v.audio_buffer);
     if(v.audio_mode>=0)patch["audio_mode"]=v.audio_mode?"direct":"adaptive";

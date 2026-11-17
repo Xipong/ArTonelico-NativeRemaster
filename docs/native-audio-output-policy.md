@@ -195,3 +195,23 @@ For safety, an inventory containing any malformed or INI-unrepresentable device
 name is rejected as a whole, including an unrelated device with surrounding
 ASCII spaces or a name beyond the limit. Named selection then stays silent;
 explicit system-default selection remains available.
+
+### Original System output choice (restart)
+
+Original System → PC settings → Audio settings now offers **Output (restart)**
+in the previous duplicate More settings slot. Basic settings still returns to
+video settings, from which More settings is available. Left/right or wheel cycles
+system default and unique SDL names that fit the original ASCII-only 30-glyph
+widget. The selected name is shown in the help line. Names over 30 bytes or with
+non-ASCII characters remain selectable in the Unicode launcher frontend; the
+original page honestly shows `Full name: launcher frontend` for those saved values.
+Opening or changing unrelated settings never replaces that exact saved identity.
+
+No device opens, closes or changes during editing, preview, Keep or Cancel. Keep
+saves the next-start request; Cancel/timeout/focus-loss restores the prior draft.
+The startup device remains frozen, including on hotplug recovery, until restart.
+A missing/custom selection moves to explicit Default only when the user adjusts
+the output row. An unavailable inventory offers Default only, with an explanatory
+message. Duplicate names are never offered; unique names are sorted for predictable
+cycling. A device disappearing after selection remains a named request on disk
+and therefore follows the silent, no-default-redirect recovery policy next launch.
