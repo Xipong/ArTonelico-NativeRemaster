@@ -130,6 +130,7 @@ bool Patch::replace_2d_six_words(Cpu &c) {
 bool Patch::begin_frame(std::uint64_t id) noexcept {
     active_frame_ = frame_ui_ = frame_movies_ = 0;
     begin_party_capture(0);
+    begin_shop_capture(0);
     begin_list_capture();
     begin_category_capture();
     if (!enabled_ || !id || id <= last_frame_) return false;
@@ -456,13 +457,26 @@ std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
                 if(expected>0&&expected<=kRamSize-20&&sprite==expected)return text_xyz(xyz);
             }
         }
+        unsigned shop_d=0,shop_owner=0;
         const auto highlight=[&](unsigned bytes,unsigned desc,unsigned ra) {
             if(!stack_fits(sp,bytes+2432)||ld32(sp+ra)!=0x11715c)return false;
             const auto d=ld32(sp+desc);
-            return shop_descriptor(sp+bytes,d,11)&&ld32(d)==0x411570 &&
-                sprite>=0x411570&&sprite<0x411570+10*20&&(sprite-0x411570)%20==0;
+            if(!shop_descriptor(sp+bytes,d,11)||ld32(d)!=0x411570 ||
+                sprite<0x411570||sprite>=0x411570+10*20||(sprite-0x411570)%20)return false;
+            shop_d=d;shop_owner=ld32(sp+bytes+2232)-2224;return true;
         };
-        if(highlight(320,280,312)||highlight(336,296,328)||highlight(224,184,216))return text_xyz(xyz);
+        if(highlight(320,280,312)||highlight(336,296,328)||highlight(224,184,216)) {
+            const auto result=text_xyz(xyz);
+            if(shop_owner_ && sprite<0x411570+9*20){
+                if(shop_epoch_!=active_frame_ || shop_owner!=shop_owner_ ||
+                   (shop_recording_&&shop_recording_!=shop_d))shop_failed_=true;
+                shop_recording_=shop_d;
+                auto &pair=shop_endpoints_[(sprite-0x411570)/20];
+                pair.first=pair.second;pair.second=std::uint32_t(result);
+                pair.count=std::min(pair.count+1,3u);
+            }
+            return result;
+        }
     }
     // Type14 nine-patch caps/fills and the preceding shadow use distinct
     // original frames. All endpoints retain the dynamic card descriptor.
@@ -535,6 +549,39 @@ std::uint64_t Patch::party_bar_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
         ld32(sp+200)!=0x124458 || ld32(sp+240)!=0x118f84 ||
         !target_card_descriptor(sp+256,ld32(sp+168),42)) return xyz;
     return text_xyz(xyz);
+}
+
+void Patch::begin_shop_capture(std::uint32_t owner) noexcept {
+    shop_endpoints_={};shop_owner_=owner;shop_epoch_=active_frame_;
+    shop_recording_=shop_rows_=0;shop_failed_=false;
+    if(!compose_ui()||!owner||!stack_fits(owner,73584)){shop_owner_=0;shop_failed_=true;}
+}
+bool Patch::consume_shop_row(std::uint32_t descriptor,std::uint32_t x,std::uint32_t y,
+                             std::uint32_t width,std::uint32_t height) noexcept {
+    const auto pairs=shop_endpoints_;shop_endpoints_={};
+    const auto recording=shop_recording_;shop_recording_=0;
+    auto fail=[&]{shop_failed_=true;return false;};
+    constexpr unsigned first=0x429510+72*48,atlas=0x411570;
+    if(!compose_ui()||shop_failed_||!shop_owner_||shop_epoch_!=active_frame_ ||
+       recording!=descriptor||descriptor<first||descriptor>=first+5*48||(descriptor-first)%48 ||
+       width!=271*16||height!=44*16||x>65535-width||y>65535-height)return fail();
+    const auto bit=1u<<((descriptor-first)/48);if(shop_rows_&bit)return fail();
+    const unsigned left=ld16(atlas+10)*16,right=ld16(atlas+50)*16;
+    const unsigned top=ld16(atlas+12)*16,bottom=ld16(atlas+132)*16;
+    if(!left||!right||!top||!bottom||left+right>=width||top+bottom>=height)return fail();
+    const unsigned xs[]{x,x+left,x+width-right,x+width},ys[]{y,y+top,y+height-bottom,y+height};
+    for(unsigned part=0;part<9;++part){
+        const auto a=(std::uint64_t(ys[part/3])<<16)|xs[part%3];
+        const auto b=(std::uint64_t(ys[part/3+1])<<16)|xs[part%3+1];
+        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(centered_xyz(a))||
+           pairs[part].second!=std::uint32_t(centered_xyz(b)))return fail();
+    }
+    shop_rows_|=bit;return true;
+}
+bool Patch::consume_shop_draw(std::uint32_t owner,unsigned selected_row) noexcept {
+    const bool complete=compose_ui()&&!shop_failed_&&shop_owner_==owner&&shop_owner_&&
+        shop_epoch_==active_frame_&&selected_row<5&&shop_rows_==(1u<<selected_row)&&!shop_recording_;
+    begin_shop_capture(0);return complete;
 }
 
 void Patch::begin_party_capture(std::uint32_t grid) noexcept {

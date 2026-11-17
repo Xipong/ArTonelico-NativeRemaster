@@ -72,6 +72,11 @@ public:
     void begin_list_capture() noexcept;
     bool consume_list_row(std::uint32_t atlas, std::uint32_t x,
                           std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept;
+    // Shop selected highlight: actual nine-patch endpoint witness, not a hitmap.
+    void begin_shop_capture(std::uint32_t owner) noexcept;
+    bool consume_shop_row(std::uint32_t descriptor,std::uint32_t x,std::uint32_t y,
+                          std::uint32_t width,std::uint32_t height) noexcept;
+    bool consume_shop_draw(std::uint32_t owner,unsigned selected_row) noexcept;
     // Exact type14 emitted frame proof, sealed only after the complete card draw.
     void begin_party_capture(std::uint32_t grid) noexcept;
     bool consume_party_frame(std::uint32_t card,std::uint32_t x,std::uint32_t y,
@@ -95,6 +100,10 @@ public:
 
 private:
     struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
+    std::array<EndpointPair,9> shop_endpoints_{};
+    std::uint32_t shop_owner_{},shop_recording_{},shop_rows_{};
+    std::uint64_t shop_epoch_{};
+    bool shop_failed_{};
     std::array<EndpointPair,10> party_endpoints_{};
     std::uint32_t party_grid_{},party_recording_{},party_frames_{},party_sealed_{};
     bool party_failed_{};
