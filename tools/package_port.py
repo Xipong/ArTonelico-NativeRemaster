@@ -546,6 +546,7 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
             if digest(contained(args.runtime_source, name)) != verified_source_files(runtime).get(name):
                 fail('native game-data consumer absent from runtime binding: ' + name)
         contained(args.project, 'tools/build_game_data.py')
+        contained(args.project, 'tools/at1_pak.py')
     bound_files = verified_source_files(runtime)
     hd = any(name in bound_files or (args.runtime_source / name).exists()
              or (args.runtime_source / name).is_symlink()
@@ -744,6 +745,7 @@ def inventory_dependencies(payload: Payload, gs_source: Path) -> dict:
 def validate_game_data_dir(root: Path, project: Path) -> dict:
     """Delegate format admission to the exact importer included in this source."""
     script = contained(project, 'tools/build_game_data.py')
+    contained(project, 'tools/at1_pak.py')
     name = '_at1_package_game_data_validator'
     spec = importlib.util.spec_from_file_location(name, script)
     if spec is None or spec.loader is None:
@@ -759,6 +761,25 @@ def validate_game_data_dir(root: Path, project: Path) -> dict:
             sys.modules.pop(name, None)
         else:
             sys.modules[name] = previous
+
+
+def game_data_source_tools(builder_bytes):
+    # Older source bundles contain a self-contained importer. The new importer
+    # declares its sibling through this literal exact-path loader. This is
+    # dependency closure, not authentication; source inventory hashes above
+    # remain responsible for binding all bundled code to its reviewed source.
+    return ('tools/build_game_data.py', 'tools/at1_pak.py') if b'at1_pak.py' in builder_bytes else ('tools/build_game_data.py',)
+
+
+def validate_game_data_producers(record):
+    # v1 archives predate the shared reader; new v2 receipts bind both files.
+    keys = ('producer_script', 'producer_reader') if record.get('format') == 'at1-native-game-data-v2' else ('producer_script',)
+    for key in keys:
+        producer = record.get(key)
+        if (not isinstance(producer, dict) or set(producer) != {'size', 'sha256'}
+                or type(producer['size']) is not int or producer['size'] <= 0
+                or not isinstance(producer['sha256'], str) or not SHA.fullmatch(producer['sha256'])):
+            fail('game-data archive producer binding missing: ' + key)
 
 
 def add_game_data(payload: Payload, provenance: dict, root: Path, project: Path, elf_sha256: str):
@@ -789,9 +810,10 @@ def add_game_data(payload: Payload, provenance: dict, root: Path, project: Path,
         if payload.inventory[target] != sources[name]:
             fail('game-data payload changed after producer validation: ' + name)
     provenance['game_data'] = {
-        'format': 'at1-native-game-data-v1', 'logical_bytes': logical,
+        'format': 'at1-native-game-data-v2', 'logical_bytes': logical,
         'files': {'game-data/' + name: sources[name] for name in GAME_DATA_FILES},
         'producer_script': binding(contained(project, 'tools/build_game_data.py')),
+        'producer_reader': binding(contained(project, 'tools/at1_pak.py')),
     }
 
 
@@ -1320,7 +1342,7 @@ def verify_archive(path: Path) -> dict:
         if game_record is not None or data_names:
             expected_names = {'game-data/' + n for n in GAME_DATA_FILES}
             if (manifest['kind'] != 'player' or not isinstance(game_record, dict)
-                    or game_record.get('format') != 'at1-native-game-data-v1'
+                    or game_record.get('format') not in {'at1-native-game-data-v1', 'at1-native-game-data-v2'}
                     or type(game_record.get('logical_bytes')) is not int
                     or game_record['logical_bytes'] <= 0 or game_record['logical_bytes'] % 2048
                     or data_names != expected_names or set(game_record.get('files', {})) != expected_names):
@@ -1330,11 +1352,7 @@ def verify_archive(path: Path) -> dict:
                     fail('game-data archive source binding mismatch: ' + name)
             if game_record['files']['game-data/boot.elf']['sha256'] != manifest['provenance'].get('accepted_elf_sha256'):
                 fail('game-data archive boot ELF/runtime mismatch')
-            producer = game_record.get('producer_script')
-            if (not isinstance(producer, dict) or set(producer) != {'size', 'sha256'}
-                    or type(producer['size']) is not int or producer['size'] <= 0
-                    or not isinstance(producer['sha256'], str) or not SHA.fullmatch(producer['sha256'])):
-                fail('game-data archive producer binding missing')
+            validate_game_data_producers(game_record)
             with archive.open('game-data/disc.at1pak') as stream:
                 if stream.read(8) != b'AT1PAK01':
                     fail('game-data archive disc magic mismatch')
@@ -1468,7 +1486,10 @@ def verify_archive(path: Path) -> dict:
             game_data_runtime = any(runtime_native_path(n) in bound or 'native/' + n in canonical
                                     or 'upstream/runtime/' + runtime_native_path(n) in names for n in GAME_DATA_NATIVE_FILES)
             if game_data_runtime:
-                required.update(('tools/build_game_data.py', 'upstream/runtime/host/game_data_boot.hpp',
+                builder_path = 'tools/build_game_data.py'
+                builder_bytes = archive.read(builder_path) if builder_path in names else b''
+                required.update(game_data_source_tools(builder_bytes))
+                required.update(('upstream/runtime/host/game_data_boot.hpp',
                                  'upstream/runtime/runtime/src/disc.cpp', 'upstream/runtime/runtime/include/ps2/disc.hpp'))
             for name in (*TEXT_NATIVE_FILES, *(RU_NATIVE_FILES if ru_runtime else ()),
                          *(SYSTEM_NATIVE_FILES if system_runtime else ()),
@@ -1862,6 +1883,7 @@ def main(argv=None) -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
 
 
 
