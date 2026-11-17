@@ -111,6 +111,8 @@ SLICE_NATIVE_SOURCES = {
     'native/' + stem + ext: 'runtime/' + ('src/' if ext == '.cpp' else 'include/') + stem + ext
     for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_strings', 'at1_native_memory', 'at1_native_music') for ext in ('.hpp', '.cpp')}
 SLICE_NATIVE_SOURCES['native/at1_audio_contract.hpp'] = 'runtime/include/at1_audio_contract.hpp'
+SLICE_NATIVE_SOURCES['native/at1_audio_guest_read.inc'] = 'runtime/include/at1_audio_guest_read.inc'
+SLICE_NATIVE_SOURCES['native/at1_audio_trace.inc'] = 'runtime/include/at1_audio_trace.inc'
 SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
@@ -342,7 +344,8 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
         adapters = {'native/'+SLICE_STEMS[mode]+ext: canonical.get('native/'+SLICE_STEMS[mode]+ext)
                     for ext in ('.hpp', '.cpp')}
         if mode=='audio':
-            adapters['native/at1_audio_contract.hpp'] = canonical.get('native/at1_audio_contract.hpp')
+            for name in ('at1_audio_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc'):
+                adapters['native/'+name] = canonical.get('native/'+name)
         if mode=='resource':
             adapters = resource_profile(project).adapter_sources(project)
         if record.get('adapter_sources') != adapters or None in adapters.values():

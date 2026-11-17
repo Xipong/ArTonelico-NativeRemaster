@@ -50,7 +50,8 @@ def stages_for(runtime):
     slices = [Path(runtime)/'runtime'/sub/(stem+ext)
               for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_music')
               for sub,ext in (('include','.hpp'),('src','.cpp'))]
-    slices.append(Path(runtime)/'runtime/include/at1_audio_contract.hpp')
+    slices.extend(Path(runtime)/'runtime/include'/name for name in
+                  ('at1_audio_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc'))
     if any(p.exists() or p.is_symlink() for p in slices):
         if not all(p.is_file() and not p.is_symlink() for p in slices):
             raise ValueError('partial or symlink native slices in SOURCE')
