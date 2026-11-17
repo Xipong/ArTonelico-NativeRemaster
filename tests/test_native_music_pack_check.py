@@ -21,6 +21,11 @@ class PackCheck(unittest.TestCase):
    good=f'0 17 "{filename}" - -'
    report=check(good,0);self.assertTrue(report['valid']);self.assertEqual(report['candidate_tracks'],1)
    self.assertEqual(report['active_readers_after_probe'],0);self.assertEqual(report['tracks'][0]['frames'],64)
+   self.assertEqual(report['tracks'][0]['source_bits'],16);self.assertEqual(report['tracks'][0]['mixer_bits'],16);self.assertFalse(report['tracks'][0]['precision_conversion'])
+   with wave.open(str(folder/'source24.wav'),'wb') as f:
+    f.setnchannels(2);f.setsampwidth(3);f.setframerate(48000);f.writeframes(bytes.fromhex('7f000081ffff')*64)
+   report=check('0 17 "source24.wav" - -',0)
+   self.assertEqual(report['tracks'][0]['source_bits'],24);self.assertEqual(report['tracks'][0]['mixer_bits'],16);self.assertTrue(report['tracks'][0]['precision_conversion'])
    report=check(f'0 17 "{filename}" 0 64',3);self.assertEqual(report['tracks'][0]['reason'],'unsupported_loop_geometry')
    report=check(f'1 17 "{filename}" - -',3);self.assertEqual(report['tracks'][0]['reason'],'not_music_archive')
    report=check(good+'\n'+good,2);self.assertIn('line 3: duplicate',report['error'])

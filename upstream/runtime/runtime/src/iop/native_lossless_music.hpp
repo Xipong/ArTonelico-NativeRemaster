@@ -1,5 +1,6 @@
 #pragma once
-// Lossless PCM source. No transport/device/guest-state ownership.
+// Native PCM source: PCM16 exact, PCM24 rounded into existing PCM16 mixer.
+// No transport/device/guest-state ownership.
 #include <cstdint>
 #include <filesystem>
 #include <memory>
@@ -19,6 +20,7 @@ struct TrackDescription {
     std::uint16_t channels;
     std::uint64_t frame_count; // logical window length, not physical album length
     std::optional<FrameLoop> loop;
+    std::uint16_t source_bits=16; // mixer delivery remains PCM16; source24 is rounded
 };
 struct TrackEntry {TrackKey key;TrackDescription description;};
 class LosslessMusicCatalog final {
@@ -30,7 +32,7 @@ public:
     ~LosslessMusicCatalog();
     LosslessMusicCatalog(const LosslessMusicCatalog&) = delete;
     LosslessMusicCatalog& operator=(const LosslessMusicCatalog&) = delete;
-    // Explicit stable AFS identity, never a transient handle/address. PCM16 stereo
+    // Explicit stable AFS identity, never a transient handle/address. PCM16/24 stereo
     // 48 kHz RIFF/WAVE or native FLAC only. Reject duplicates and invalid bounds.
     // Optional window maps logical frame zero to a physical source frame. Loop
     // coordinates are relative to this window; no samples are padded or resampled.

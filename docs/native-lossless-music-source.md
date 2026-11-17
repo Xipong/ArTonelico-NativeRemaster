@@ -7,7 +7,8 @@ not an audio device, decoder replacement, or proof of full native playback.
 
 - Register explicit `(archive ordinal, member ordinal)` keys with `add`; never
   infer music identity from an ADXT/IOP pointer, file basename, or encounter order.
-- Input: ordinary little-endian RIFF/WAVE or native FLAC, PCM16, two channels, 48000 Hz. Unknown
+- Input: ordinary little-endian RIFF/WAVE or native FLAC, PCM16 or PCM24, two channels, 48000 Hz. The existing game mixer
+  still receives PCM16; PCM24 sources use the explicit conversion described below. Unknown
   padded chunks are skipped. Duplicate format/data chunks, impossible lengths,
   truncated data, invalid loops and other codecs/formats are rejected.
 - Loop points are source frame offsets `[begin,end)`. A playback offset starts
@@ -148,8 +149,8 @@ original decoded PCM, and an invalid V2 load preserves the previous catalog.
 A matching duration alone does not align an album arrangement with the game.
 Choose the offset from a verified source/cue comparison; unrelated edits or tempo
 changes require other treatment. The existing pack checker reports the selected
-logical frame count, not the full physical album length. Current source format
-remains PCM16 stereo/48 kHz; high-bit-depth/high-rate device output is not claimed.
+logical frame count, not the full physical album length. Source format is PCM16/24 stereo/48 kHz; high-bit-depth/high-rate device output
+is not claimed.
 
 Tests exercise a nonzero window through original AOT completion for WAV and FLAC,
 including ring wraps and a partial final block, with all non-PCM guest state equal
@@ -183,3 +184,32 @@ FLAC decoder cursor, exact stereo samples, range limits, eviction and release.
 Existing WAV/FLAC parity, corrupted-frame fallback, source-window/loop and deep
 preflight tests remain the acceptance boundary. No measured live-game speedup or
 elimination of storage stalls is claimed.
+
+
+## 24-bit pack sources, existing 16-bit mixer
+
+HD packs may now use ordinary packed PCM24 RIFF/WAV, exact PCM24
+WAVE_FORMAT_EXTENSIBLE FL/FR, and native FLAC24 at stereo 48 kHz. This removes the
+need to preconvert those files manually. Float WAV, 24-valid-in-32-bit containers,
+other sample rates and channel layouts remain rejected rather than reinterpreted.
+
+The native reader converts source24 to the existing PCM16 game mixer using
+round-to-nearest, ties-to-even, with saturation only when rounding positive full
+scale beyond 32767. Widened integer arithmetic avoids signed-shift and minimum
+integer overflow. Both channels use the same stateless rule and frame position;
+there is no crossfeed, resampling, per-channel noise, dither, normalization or new
+playback clock. Quantization discards eight source bits: this is **not lossless
+24-bit playback or a 24-bit device path**. PCM16 input remains sample-exact.
+
+The checker reports `source_bits`, `mixer_bits:16` and `precision_conversion` for
+each track, including deep preflight. Full decode verification does not establish
+lossless end-to-end output, correct game binding, loop qualification or subjective
+quality. Existing experimental game-loop replacement remains default off.
+
+WAV/FLAC24 share the bounded source-window, cache and transactional original-PCM
+fallback. Tests cover signed extrema, even/odd half-way rounding, opposite/identical
+channels, packed/extensible/data-before-format WAV, FLAC cache/seek, window/loops,
+truncation and unchanged caller PCM. Pinned original AOT completion tests admit
+nonzero low bits from WAV/FLAC24 album windows, match expected converted PCM and
+all original non-PCM state through partial tails and ring wraps. These component
+proofs are not live Windows/game listening qualification.

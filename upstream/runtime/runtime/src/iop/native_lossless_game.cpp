@@ -45,6 +45,7 @@ int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostrea
         if(comma)out<<',';
         comma=true;
         out<<"{\"archive\":"<<entry.key.archive<<",\"member\":"<<entry.key.member<<",\"sample_rate\":"<<d.sample_rate
+           <<",\"source_bits\":"<<d.source_bits<<",\"mixer_bits\":16,\"precision_conversion\":"<<(d.source_bits==24?"true":"false")
            <<",\"channels\":"<<d.channels<<",\"frames\":"<<d.frame_count<<",\"candidate\":"<<(candidate?"true":"false")
            <<",\"reason\":"<<std::quoted(reason)<<",\"loop\":";
         if(d.loop)out<<"{\"begin\":"<<d.loop->begin<<",\"end\":"<<d.loop->end<<'}';else out<<"null";

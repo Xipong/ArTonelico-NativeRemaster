@@ -31,7 +31,7 @@ class LosslessMusicTest(unittest.TestCase):
                 subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(folder/'source.wav'),
                     '-c:a','flac','-frame_size','1024',*extra,str(target)],check=True,timeout=30)
             encode(folder/'source.flac')
-            encode(rejected/'24bit.flac','-sample_fmt','s32','-bits_per_raw_sample','24')
+            encode(folder/'24bit.flac','-sample_fmt','s32','-bits_per_raw_sample','24')
             encode(rejected/'mono.flac','-ac','1')
             encode(rejected/'44100.flac','-ar','44100')
             data=(folder/'source.flac').read_bytes()

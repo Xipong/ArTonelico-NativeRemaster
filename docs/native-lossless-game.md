@@ -9,7 +9,7 @@ predictor history, scheduling, gain, pause, stop and transport continue running.
 
 Create an `AT1_LOSSLESS_MUSIC_V1` manifest as described in
 [native-lossless-music-source.md](native-lossless-music-source.md), with explicit
-archive/member IDs and relative WAV or FLAC files (PCM16, stereo, 48000 Hz). Copy/edit
+archive/member IDs and relative WAV or FLAC files (PCM16/24, stereo, 48000 Hz; source24 is rounded to the existing PCM16 mixer). Copy/edit
 [the example](../config/music-pack.example.txt); its member ID and filename are
 illustrative, not a verified game track mapping. Keep the pack in its own folder,
 separate from user-data.
@@ -219,13 +219,16 @@ claim a measured live-game latency improvement.
 
 ### WAV editor export compatibility
 
-The native source accepts both ordinary PCM WAV and the exact PCM16 stereo/48 kHz
+The native source accepts both ordinary PCM WAV and the exact PCM16/24 stereo/48 kHz
 subset of [WAVEFORMATEXTENSIBLE](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible).
-Extensible sources must declare 16 valid bits in a 16-bit container, the integer
+Extensible sources must declare 16 valid bits in a 16-bit container or 24 valid
+bits in a packed 24-bit container, the integer
 PCM subtype GUID and explicit front-left/front-right mask `0x3`. Unknown channel
 assignment, float data, padded precision, surround and other rates are rejected,
 not converted. Valid extended headers do not require repacking the audio data.
-Source windows and stereo phase retain the same sample-for-sample behavior.
+PCM16 remains sample-exact. PCM24 uses deterministic nearest-even conversion to
+the existing 16-bit mixer, not a 24-bit device path. Source windows and shared
+stereo frame positions are unchanged; see [precision conversion](native-lossless-music-source.md#24-bit-pack-sources-existing-16-bit-mixer).
 
 ### Intro compressed-cursor guard
 
