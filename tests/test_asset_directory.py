@@ -168,3 +168,60 @@ class WorkspaceTests(unittest.TestCase):
         self.assertTrue(swapped)
         self.assertEqual(snapshot.get(row['asset_id']),self.original[100:612])
         self.assertEqual(snapshot.get(manifest['assets'][1]['asset_id']),self.original[1124:1636])
+    def test_selection_is_pure_lazy_and_yields_values(self):
+        manifest=self.export();source=copy.deepcopy(self.document)
+        source['assets'][1]['kind']='container'
+        with patch.object(m,'bounded_at',side_effect=AssertionError('selection performed IO')):
+            selection=m.validated_selection(manifest,source)
+            self.assertEqual(next(selection),(manifest['assets'][0]['asset_id'],manifest['assets'][0]['file']))
+            with self.assertRaisesRegex(ValueError,'^unknown/unsupported source asset$'):next(selection)
+        first=next(m.validated_selection(manifest,self.document))
+        self.assertIsInstance(first,tuple)
+        self.assertTrue(all(isinstance(x,str) for x in first))
+
+    def test_first_file_error_precedes_second_source_error(self):
+        manifest=self.export();source=copy.deepcopy(self.document)
+        source['assets'][1]['kind']='container'
+        (self.work/manifest['assets'][0]['file']).write_bytes(b'')
+        calls=[];read=m.bounded_at
+        def observed(root,path,limit):
+            calls.append(path);return read(root,path,limit)
+        with patch.object(m,'bounded_at',side_effect=observed):
+            with self.assertRaisesRegex(ValueError,'^empty replacement refused$'):
+                m.DirectorySnapshot(self.work,source)
+        self.assertEqual(calls,['workspace.json',manifest['assets'][0]['file']])
+
+    def test_missing_first_then_second_validation_no_second_io(self):
+        manifest=self.export();source=copy.deepcopy(self.document)
+        source['assets'][1]['kind']='container'
+        (self.work/manifest['assets'][0]['file']).unlink()
+        calls=[];read=m.bounded_at
+        def observed(root,path,limit):
+            calls.append(path);return read(root,path,limit)
+        with patch.object(m,'bounded_at',side_effect=observed):
+            with self.assertRaisesRegex(ValueError,'^unknown/unsupported source asset$'):
+                m.DirectorySnapshot(self.work,source)
+        self.assertEqual(calls,['workspace.json',manifest['assets'][0]['file']])
+
+    def test_all_row_schema_checks_precede_any_payload_io(self):
+        manifest=self.export();manifest['assets'][1]['decoded_size']=0
+        (self.work/'workspace.json').write_text(json.dumps(manifest))
+        calls=[];read=m.bounded_at
+        def observed(root,path,limit):
+            calls.append(path);return read(root,path,limit)
+        with patch.object(m,'bounded_at',side_effect=observed):
+            with self.assertRaisesRegex(ValueError,'^invalid integer/bounds$'):
+                m.DirectorySnapshot(self.work,self.document)
+        self.assertEqual(calls,['workspace.json'])
+    def test_validation_body_exact_published_ast(self):
+        import ast
+        tree=ast.parse(Path(m.__file__).read_text())
+        fn=next(x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=='validated_selection')
+        body=fn.body[1:]  # New API docstring is not a validation operation.
+        self.assertIsInstance(body[-1],ast.For)
+        self.assertIsInstance(body[-1].body[-1].value,ast.Yield)
+        body[-1].body=body[-1].body[:-1]  # Only the new tuple handoff is omitted.
+        value=ast.dump(ast.Module(body=body,type_ignores=[]),include_attributes=False)
+        # Published 3be66c8c _load validations before each file read, excluding
+        # only the separate payload/digest counters. Original order is retained.
+        self.assertEqual(digest(value.encode()),'ba2f2dd88f6e2b4be71c0db91f7765603095477b6b8dc436e1d1f58b6ef24355')

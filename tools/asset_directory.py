@@ -279,6 +279,44 @@ def export(source, catalog_path, destination, asset_ids):
         # replaced a directory entry. No foreign/partially edited data is deleted.
 
 
+def validated_selection(manifest, source_catalog):
+    """Lazily validate source identities; yield immutable (asset_id, filename).
+
+    No IO or payload ownership. Iteration order is intentional: callers retain
+    the original validation/read/error interleaving. Inputs must not be mutated
+    concurrently during iteration. Success establishes source binding, not the
+    validity or immutability of any edited replacement bytes.
+    """
+    if not isinstance(manifest, dict) or set(manifest) != {'format','source_size','source_sha256','source_binding','assets'} or manifest['format'] != FORMAT:
+        raise ValueError('invalid directory manifest')
+    size = integer(manifest['source_size'],1,MAX_SOURCE)
+    validate_rows(manifest['assets'],size)
+    if (not isinstance(source_catalog,dict) or source_catalog.get('format')!='at1-asset-registry-v1'
+            or source_catalog.get('schema_version')!=1
+            or manifest['source_binding']!=source_catalog.get('source_binding')
+            or manifest['source_sha256']!=source_catalog['source_binding'].get('rpk_sha256')):
+        raise ValueError('directory/source catalog binding mismatch')
+    known={}
+    for row in source_catalog.get('assets',[]):
+        key=row['asset_id']
+        if key in known: raise ValueError('ambiguous source catalog')
+        known[key]=row
+    for row in manifest['assets']:
+        original=known.get(row['asset_id'])
+        if not original or original.get('kind')=='container' or original.get('decoded',{}).get('codec') not in {'identity','LZR'}:
+            raise ValueError('unknown/unsupported source asset')
+        info=original['source'];decoded=original['decoded']
+        name=original['archive_path'] or original['original_path']
+        logical=name[:-4] if decoded['codec']=='LZR' else name
+        expected=dict(asset_id=original['asset_id'],container_path=original['container_path'],
+                      name=original['archive_path'] or original['original_path'],offset=info['byte_offset'],
+                      size=info['size'],original_sha256=info['sha256'],codec=decoded['codec'],
+                      decoded_size=decoded['size'],decoded_sha256=decoded['sha256'],
+                      file='/'.join(['assets', *original['container_path'][1:], logical]))
+        if row!=expected: raise ValueError('directory asset differs from source catalog')
+        yield row['asset_id'], row['file']
+
+
 class DirectorySnapshot:
     """Immutable tooling provider, not a self-authorizing gameplay mod loader.
 
@@ -294,42 +332,16 @@ class DirectorySnapshot:
 
     def _load(self,root,source_catalog):
         manifest=json.loads(bounded_at(root,'workspace.json',8<<20),object_pairs_hook=unique_object)
-        if not isinstance(manifest, dict) or set(manifest) != {'format','source_size','source_sha256','source_binding','assets'} or manifest['format'] != FORMAT:
-            raise ValueError('invalid directory manifest')
-        size = integer(manifest['source_size'],1,MAX_SOURCE)
-        validate_rows(manifest['assets'],size)
-        if (not isinstance(source_catalog,dict) or source_catalog.get('format')!='at1-asset-registry-v1'
-                or source_catalog.get('schema_version')!=1
-                or manifest['source_binding']!=source_catalog.get('source_binding')
-                or manifest['source_sha256']!=source_catalog['source_binding'].get('rpk_sha256')):
-            raise ValueError('directory/source catalog binding mismatch')
-        known={}
-        for row in source_catalog.get('assets',[]):
-            key=row['asset_id']
-            if key in known: raise ValueError('ambiguous source catalog')
-            known[key]=row
         payloads={};digests={};total=0
-        for row in manifest['assets']:
-            original=known.get(row['asset_id'])
-            if not original or original.get('kind')=='container' or original.get('decoded',{}).get('codec') not in {'identity','LZR'}:
-                raise ValueError('unknown/unsupported source asset')
-            info=original['source'];decoded=original['decoded']
-            name=original['archive_path'] or original['original_path']
-            logical=name[:-4] if decoded['codec']=='LZR' else name
-            expected=dict(asset_id=original['asset_id'],container_path=original['container_path'],
-                          name=original['archive_path'] or original['original_path'],offset=info['byte_offset'],
-                          size=info['size'],original_sha256=info['sha256'],codec=decoded['codec'],
-                          decoded_size=decoded['size'],decoded_sha256=decoded['sha256'],
-                          file='/'.join(['assets', *original['container_path'][1:], logical]))
-            if row!=expected: raise ValueError('directory asset differs from source catalog')
+        for asset_id, filename in validated_selection(manifest,source_catalog):
             # A symlink is an error, including broken ones; never turn it into a
             # silent miss. Regular absent files intentionally retain originals.
-            try: data=bounded_at(root,row['file'],MAX_ASSET)
+            try: data=bounded_at(root,filename,MAX_ASSET)
             except FileNotFoundError: continue
             if not data: raise ValueError('empty replacement refused')
             total+=len(data)
             if total>MAX_SNAPSHOT: raise ValueError('directory snapshot budget exceeded')
-            payloads[row['asset_id']]=data;digests[row['asset_id']]=hashlib.sha256(data).hexdigest()
+            payloads[asset_id]=data;digests[asset_id]=hashlib.sha256(data).hexdigest()
         self._payloads=MappingProxyType(payloads)
         self.digests=MappingProxyType(digests)
 

@@ -79,3 +79,15 @@ Private checks also imported one original EVD and one LZR-compressed TIM2, check
 the decoded catalog hashes and parsed the original EVD. These are importer checks,
 not a game or rendering run. No original asset, decoded image, catalog payload,
 ELF, disc or private validation directory belongs in the public commit.
+
+## Validation versus byte ownership
+
+`validated_selection(manifest, source_catalog)` is a pure lazy iterator yielding
+immutable `(asset_id, filename)` pairs. It owns no file handles, reads no bytes and
+never treats successful source validation as proof of edited format semantics.
+Inputs must remain unchanged while it is iterated. Whole-selection schema/path/
+extent checks precede the first yield. Per-row catalog checks occur immediately
+before that row is read, preserving the previous validation/IO/error order.
+`DirectorySnapshot` alone owns the directory capability and resulting byte copies;
+missing files still miss, other IO failures still fail, and completed snapshots
+still perform no IO on `get`. No streaming or gameplay backend is added here.
