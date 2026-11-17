@@ -150,11 +150,16 @@ public:
         return fresh(frame) && surface_.generation == generation && surface_.kind == SurfaceKind::dialogue &&
                (cancel ? surface_.can_cancel : surface_.can_advance);
     }
-    bool take(std::uint64_t frame, std::uint64_t generation, PointerCommand &out) {
+    bool take(std::uint64_t frame, std::uint64_t generation, PointerCommand &out, bool scroll_only = false) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!fresh(frame) || generation != surface_.generation) { size_ = 0; return false; }
         while (size_) {
             const auto command = commands_[0];
+            // An earlier source hook may consume wheel only. Preserve a valid
+            // click/cancel at the head for its established original handler.
+            if (scroll_only && command.generation == generation && command.frame <= frame &&
+                frame - command.frame <= 2 && command.action != PointerAction::increment &&
+                command.action != PointerAction::decrement) return false;
             for (unsigned i = 1; i < size_; ++i) commands_[i - 1] = commands_[i];
             --size_;
             if (command.generation != generation || command.frame > frame || frame - command.frame > 2) continue;

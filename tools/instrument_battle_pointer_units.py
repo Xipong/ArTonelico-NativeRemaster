@@ -42,12 +42,12 @@ SITES = {
                       (0x1d15c8, 'target_return'), (0x1d149c, 'target_ready')],
     'unit_006E.cpp': [(0x2ba528, 'draw_begin'), (0x2ba8b8, 'draw_end'),
                       (0x2ba288, 'icon_enter'), (0x2ba510, 'label_drawn'),
-                      (0x2b9df4, 'before_selector')],
+                      (0x2b9df4, 'before_selector'), (0x2b9da8, 'before_ring_navigation')],
 }
 WORDS = {0x12d134: 0xdfb00010, 0x1d04c8: 0x27bdffa0, 0x1d0698: 0xdfb00010,
          0x1d07f0: 0x0260102d, 0x2ba288: 0x27bdfd80, 0x2ba510: 0xdfb00000,
          0x2b9df4: 0x0c047a0c, 0x11e870: 0x8defea30, 0x2baa74: 0x27bdfff0}
-WORDS.update({
+WORDS.update({0x2b9da8:0xde0f0430,0x2b9dc0:0x8defea28,0x2b9ddc:0x8defea28,0x11edf4:0x8deeea30,0x11ee34:0x8deeea30,
     0x1ced54: 0x27bdff40,
     0x1cf648: 0xdfb00070,
     0x1d149c: 0xdfb00000,
@@ -138,6 +138,14 @@ def transform_unit(name, text):
             body=text[lo:hi]
             if body.count(operand)!=1:raise ValueError('exact target navigation operand drift')
             text=text[:lo]+body.replace(operand,f'{SESSION}::scoped_navigation_read(c, {operand}, {down})')+text[hi:]
+    if name in ('unit_006E.cpp','unit_0007.cpp'):
+        sites = [(0x2b9da8,0x2b9ddc,0x2b9dc0),(0x2b9ddc,0x2b9df0,0x2b9ddc)] if name=='unit_006E.cpp' else [(0x11ede4,0x11ee1c,0x11edf4),(0x11ee34,0x11ee5c,0x11ee34)]
+        operand='ld32((c.r[15].w[0] - '+('5592' if name=='unit_006E.cpp' else '5584')+'u))'
+        for start,end,pc in sites:
+            lo,hi=text.index(f'L_{start:08X}:\n'),text.index(f'L_{end:08X}:\n')
+            body=text[lo:hi]
+            if body.count(operand)!=1:raise ValueError('ring navigation operand drift')
+            text=text[:lo]+body.replace(operand,f'{SESSION}::scoped_ring_read(c, {operand}, 0x{pc:x}u)')+text[hi:]
     return INCLUDE + text
 
 

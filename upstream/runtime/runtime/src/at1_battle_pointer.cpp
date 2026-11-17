@@ -304,6 +304,47 @@ bool Bridge::wheel_input(const Snapshot&s,Binding live,Ram r,Update u,Environmen
     if((direction!=-1&&direction!=1)||s.count<2){cancel();return false;}
     pending_target_=direction<0?-3:-4;return true;
 }
+namespace {
+bool ring_navigation_state(Ram r,const Snapshot&s,const Snapshot&current) {
+    const auto w=s.binding.owner+ring_offset;
+    // Original ring constructor uses horizontal edge and held-repeat modes. Refuse alternate
+    // selector modes and an in-progress repeat counter rather than guessing.
+    return s.binding.stage==Stage::command && s.count>=2 && list_equal(s,current) &&
+        s.selected==current.selected && s.phase==current.phase &&
+        s.origin_x==current.origin_x && s.origin_y==current.origin_y &&
+        r[w+1076]==0 && (u16(r,w+1076)&0x6000)==0x6000 &&
+        (u16(r,w+1078)&0x30)==0 &&
+        u32(r,w+1480)==0x3dfa35d9u && u32(r,0xa79390)==0x3dfa35d9u;
+}
+}
+bool Bridge::ring_wheel_input(Event e,const Snapshot&s,Binding live,Ram r,Update u,Environment env,int direction) {
+    cancel();Snapshot current{};
+    if((direction!=-1&&direction!=1)||!supported_||!fresh(s,env)||
+       e.frame!=s.frame||e.viewport_revision!=s.viewport.revision||!hit(s,e)||
+       !state(r,live,current)||!ring_navigation_state(r,s,current)||
+       u.pc!=0x2b9da8 || u.ring!=live.owner+ring_offset || (u.stack&15)||
+       !range(r,u.stack,32)||u32(r,u.stack+16)!=0x1d0704 ||
+       u32(r,0xadea28)||u32(r,0xadea30))return false;
+    pending_=s;pending_valid_=true;pending_target_=direction<0?-3:-4;update_stack_=u.stack;return true;
+}
+std::uint32_t Bridge::ring_navigation_read(Ram r,Binding live,Read d,Environment env,std::uint32_t original) {
+    if(!pending_valid_||!wheel_pending()||pending_.binding.stage!=Stage::command)return original;
+    if(original||u32(r,0xadea28)||u32(r,0xadea30)){cancel();return original;}
+    Snapshot current{};const auto stack=update_stack_,w=live.owner+ring_offset;
+    const bool held=d.pc==0x2b9dc0||d.pc==0x2b9ddc;
+    const bool selector=d.pc==0x11edf4||d.pc==0x11ee34;
+    if(!supported_||!fresh(pending_,env)||!state(r,live,current)||
+       !ring_navigation_state(r,pending_,current)||!range(r,stack,32)||
+       u32(r,stack+16)!=0x1d0704||
+       (held ? (d.selector!=w||d.stack!=stack||d.return_pc!=0x1d0704) :
+          (!selector||d.selector!=w+40||std::uint64_t(d.stack)+16!=stack||d.return_pc!=0x2b9dfc))) {
+        cancel();return original;
+    }
+    const bool left=pending_target_==-3;
+    if(d.pc!=(held?(left?0x2b9dc0u:0x2b9ddcu):(left?0x11ee34u:0x11edf4u)))return original;
+    if(selector)cancel();
+    return left?0x80u:0x20u;
+}
 std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env, std::uint32_t original) {
     if (!pending_valid_) return original;
     // Native input wins even when its confirm read would return before cancel.
@@ -328,6 +369,7 @@ std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env,
         u32(r,stack+16)!=0x1d0704))) return original;
     return navigation?(ordinal==-3?0x10u:0x40u):(cancelling?0x4000u:0x2000u);
 }
+std::uint32_t scoped_ring_read(Cpu&c,std::uint32_t original,std::uint32_t pc){return hooks.ring_navigation?hooks.ring_navigation(c,original,pc):original;}
 void set_hooks(Hooks h) { hooks=h; }
 bool focus_target(Cpu &c, std::uint32_t continuation, std::uint32_t target, int id) {
     return hooks.target_focus && hooks.target_focus(c,continuation,target,id);

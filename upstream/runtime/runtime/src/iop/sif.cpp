@@ -4,6 +4,7 @@
 #include "iop.hpp"
 #include "io.hpp"
 #include "kernel.hpp"
+#include "at1_bulk_write_epoch.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
@@ -496,6 +497,7 @@ void other_data(const std::uint8_t *packet) {
     std::memcpy(&dst, packet + 36, 4);
     std::memcpy(&size, packet + 40, 4);
     size = fit_copy("SIF other data", dst, src, size);
+    const at1_bulk_write_epoch::Write mutation(size != 0);
     std::memcpy(g_ram + (dst & (kRamSize - 1)), iop::ram_ptr(src), size);
     watch_span(dst, size, "sif:other_data");
     Rend r = make_rend(*reinterpret_cast<const Header *>(packet), record, paddr, rpc, receive, 0x8000000Cu);

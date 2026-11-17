@@ -49,6 +49,7 @@ public:
  void retire(Registers c)noexcept {if(active()){ledger_.retire(c.a0);if(c.a0==token_.object)reject();}}
  void freed(Registers c)noexcept {if(active()){ledger_.freed(c.a0);if(token_.generation)reject();}}
  void shop_retire(Registers c)noexcept {if(active()&&c.a0==owner_)clear();}
+ std::optional<model_resource::Extent> constructing()const noexcept {if(!enabled_||!initializing_||!token_.generation||!source_matches())return {};return ledger_.constructing(token_,epoch_);}
  std::optional<model_resource::Extent> lookup(std::uint32_t object)const noexcept {if(!enabled_||!complete_||!source_matches())return {};return ledger_.lookup(object,epoch_,ram_);}
 private:
 
@@ -104,3 +105,4 @@ AT1_MODEL_OBSERVER(freed)
 AT1_MODEL_OBSERVER(shop_retire)
 #undef AT1_MODEL_OBSERVER
 }
+

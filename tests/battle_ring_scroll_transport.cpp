@@ -1,0 +1,19 @@
+#include "desktop_pointer.hpp"
+#include <cassert>
+int main(){
+ desktop_input::PointerBridge p;
+ p.publish_environment({true,true,false,false,7});
+ p.publish({desktop_input::SurfaceKind::menu,11,100,true,true,true});
+ desktop_input::PointerCommand c{};
+ assert(p.click(100,100,100,false).owned);
+ assert(p.wheel(100,100,100,1).owned);
+ assert(!p.take(100,11,c,true)); // cannot steal the existing click
+ assert(p.take(100,11,c)&&c.action==desktop_input::PointerAction::activate);
+ assert(p.take(100,11,c,true)&&c.action==desktop_input::PointerAction::increment);
+ assert(!p.take(100,11,c,true));
+ p.click(100,100,100,true);assert(!p.take(100,11,c,true));
+ assert(p.take(100,11,c)&&c.action==desktop_input::PointerAction::cancel);
+ p.wheel(100,100,100,-1);assert(!p.take(103,11,c,true));
+ p.publish({desktop_input::SurfaceKind::menu,12,103,true,true,true});
+ assert(!p.take(103,12,c));
+}
