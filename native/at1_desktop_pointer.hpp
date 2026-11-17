@@ -132,7 +132,6 @@ private:
     using ExtraChild=::at1::source_ui::ExtraChild;
     KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,ExtraChild child=ExtraChild::none) const;
     KeyboardMenuBinding music_binding(std::span<const std::uint8_t>,bool require_map=true) const;
-    bool music_map_matches(std::span<const std::uint8_t>) const;
     void music_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
     ReyvateilBinding reyvateil_binding(std::span<const std::uint8_t>) const;
     void reyvateil_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);

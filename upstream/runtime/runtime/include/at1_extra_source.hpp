@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_title_source.hpp"
+#include "at1_source_media.hpp"
 namespace at1::source_ui {
 enum class ExtraChild { none, cards, music, movie, gallery, grathnode, reyvateil };
 struct ExtraSourceContext {
@@ -38,5 +39,44 @@ inline std::optional<ExtraSourceObservation> observe_extra_source(std::span<cons
     if((cards_child&&row!=0)||(music_child&&row!=6)||(movie_child&&row!=5)||(gallery_child&&row!=4)||(grathnode_child&&row!=3)||(reyvateil_child&&row!=1))return std::nullopt;
     // Parent availability belongs to the immutable presentation identity.
     return ExtraSourceObservation{o,f.scope,u32(ram,context.title.object+2408)};
+}
+
+struct MusicSourceContext {
+    std::uint32_t object{},entry{};
+    bool ready{},mapped{};
+    std::uint64_t parent_scope{};
+    unsigned framework_depth{};
+    ExtraSourceObservation parent{};
+    TitleFrameworkWitness framework{};
+};
+// Authenticates source shape against a previously captured immutable row map.
+// It neither changes lifecycle state nor grants a generation or input lease.
+// require_map=false is the existing constructor/reinitialization observation.
+inline std::optional<ExtraSourceObservation> observe_music_source(
+        std::span<const std::uint8_t> ram,const MusicSourceContext &context,
+        const MusicRows &rows,bool require_map=true) {
+    using title_detail::range;using title_detail::u32;using title_detail::u16;
+    const auto o=context.object;const auto &parent=context.parent;
+    const auto rows_match=[&] {
+        const auto observed=observe_music_rows(ram,o);
+        return observed && *observed==rows;
+    };
+    if(!context.ready||!o||!parent.object||parent.scope!=context.parent_scope||context.framework_depth!=3||
+       !range(ram,o,4768)||std::uint64_t(o)+4768!=context.entry||std::uint64_t(context.entry)+64!=parent.object||
+       u32(ram,context.entry+8)!=0x13cd18||u32(ram,o+4752)!=0x2d435c)return {};
+    const auto &f=context.framework;
+    if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d6c4c||f.initial_stage!=0||u32(ram,o-16)!=0x2d6c4c||
+       u16(ram,o)!=0||u32(ram,o+8)!=o||u32(ram,o+28)!=1||u32(ram,o+1032)!=1)return {};
+    constexpr std::uint32_t cb[]={0x2d68e0,0x2d6978,0,0x2d699c};
+    for(unsigned i=0;i<4;++i)if(u32(ram,o+12+4*i)!=cb[i])return {};
+    if(u32(ram,o+32)!=0x2d6a04||u32(ram,o+432)!=0x2d6b54)return {};
+    if(require_map) {
+        if(!context.mapped||u16(ram,o+2)!=0||!rows_match())return {};
+        const auto g=o+1040,w=g+58;
+        if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=rows.count||u16(ram,w+1024)!=rows.count||u16(ram,w+1026)!=1||
+           u16(ram,w+1028)!=0||u16(ram,w+1030)>=rows.count||u16(ram,g+1088)>=rows.count||
+           (u16(ram,w+1036)&0x700)!=0x700)return {};
+    }
+    return ExtraSourceObservation{o,f.scope,parent.phase};
 }
 }
