@@ -20,14 +20,9 @@ struct Receipt {
  std::uint64_t draw_sequence{}; // observed call sequence, NEVER a simulation tick
 };
 inline at1::hse_actor_session::Session<Receipt> session;
-// Transitional source-bridge names; all storage belongs to the native session.
-inline auto& ledger=session.ledger;
 inline const std::uint8_t* ram=nullptr;
 inline std::size_t ram_bytes{};
 inline bool enabled=false;
-inline auto& have_receipt=session.have_receipt;
-inline auto& draw_sequence=session.draw_sequence;
-inline auto& retained=session.retained;
 struct Reset {Ticket ticket{};std::uint32_t sp{};std::uint64_t ra{};};
 inline Reset reset;
 struct Draw {std::uint32_t owner{},sp{};std::uint64_t ra{};Ticket actor{};Inputs inputs{};bool admitted{};};

@@ -24,7 +24,7 @@ def test_hse_dma_hooks(tmp_path):
     s=once(s,'dma_bytes.insert(dma_bytes.end(),ram.begin()+at,ram.begin()+at+n);', '''const unsigned address=at;const auto*data=ram.data()+at;const std::size_t bytes=n;struct{unsigned chcr;}g_ch[3]{};const char*denied=std::getenv("AT1_PRIVATE_HSE_DENY");g_ch[2].chcr=denied&&denied[0]=='c'?261:257;
  '''+observer[0]+'''
  dma_bytes.insert(dma_bytes.end(),ram.begin()+at,ram.begin()+at+n);''')
-    s=once(s,'assert(at1_hse_owner_hooks::take(receipt)==hook_on);', '''if(hook_on){assert(at1_hse_owner_hooks::have_receipt);receipt=at1_hse_owner_hooks::retained;}
+    s=once(s,'assert(at1_hse_owner_hooks::take(receipt)==hook_on);', '''if(hook_on){assert(at1_hse_owner_hooks::session.peek(receipt));}
   else assert(!at1_hse_owner_hooks::take(receipt));''')
     s=once(s,'assert(!at1_hse_owner_hooks::take(receipt));}', '''at1::hse_provisional_ranges::Batch early;early.count=55;assert(!at1_hse_dma_hooks::take(early)&&early.count==55);}''')
     marker='gen::unit_0001(c,259,0);assert(c.pc==saved_ra);'

@@ -17,6 +17,8 @@ template<class Receipt,std::size_t Capacity=64> struct Session {
  void retire(std::uint32_t address)noexcept{ledger.retire(address);}
  Ticket current(std::uint32_t address)const noexcept{return ledger.current(address);}
  bool owns(Ticket ticket)const noexcept{return ledger.owns(ticket);}
+ std::uint64_t completed_sequence()const noexcept{return draw_sequence;}
+ bool has_receipt()const noexcept{return have_receipt;}
  bool can_publish()const noexcept{return draw_sequence!=std::numeric_limits<std::uint64_t>::max();}
  bool publish(Receipt value)noexcept{
   if(!can_publish())return false;

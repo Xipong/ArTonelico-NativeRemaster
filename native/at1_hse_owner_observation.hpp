@@ -9,7 +9,7 @@ struct Draw {
  std::uint64_t completed_sequence{};bool admitted{};
 };
 inline bool enabled()noexcept{return owner::enabled;}
-inline Draw draw()noexcept{return {owner::draw.actor,owner::draw.owner,owner::draw_sequence,owner::draw.admitted};}
+inline Draw draw()noexcept{return {owner::draw.actor,owner::draw.owner,owner::session.completed_sequence(),owner::draw.admitted};}
 inline bool owns(owner::Ticket ticket)noexcept{return owner::session.owns(ticket);}
 inline owner::Ticket current(std::uint32_t address)noexcept{return owner::session.current(address);}
 inline bool receipt(owner::Receipt&out)noexcept{

@@ -29,9 +29,11 @@ int main(){Session a,b;auto ta=a.ledger.begin_reset(16);assert(a.ledger.complete
 #include "at1_hse_owner_hooks.hpp"
 #include <cassert>
 int main(){namespace o=ps2::at1_hse_owner_hooks;
-assert(&o::ledger==&o::session.ledger);assert(&o::retained==&o::session.retained);
-assert(&o::draw_sequence==&o::session.draw_sequence);assert(&o::have_receipt==&o::session.have_receipt);
-assert(!o::enabled&&!o::have_receipt);}
+auto* singleton=&o::session;
+assert(!o::enabled&&!o::session.has_receipt()&&o::session.completed_sequence()==0);
+auto ticket=o::session.begin_reset(16);assert(o::session.complete_reset(ticket));
+assert(&o::session==singleton&&o::session.owns(ticket));
+o::invalidate();assert(&o::session==singleton&&!o::session.owns(ticket));}
 ''')
     subprocess.run(['g++','-std=c++20','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe)],check=True)
@@ -41,3 +43,6 @@ def test_inventory():
     assert (ROOT/'tools/build_windows.py').read_text().count("SLICE_NATIVE_SOURCES['native/"+name+"'] = 'runtime/include/"+name+"'")==1
     assert (ROOT/'tools/resource_profile.py').read_text().count("'native/"+name+"'")==1
     assert (ROOT/'tools/package_port.py').read_text().count("'"+name+"'")==2
+    source=(ROOT/'native/at1_hse_owner_hooks.hpp').read_text()
+    for field in ('ledger','retained','have_receipt','draw_sequence'):
+        assert 'inline auto& '+field+'=' not in source

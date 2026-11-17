@@ -31,10 +31,10 @@ def test_hse_owner_hooks(tmp_path):
     source=hooks.replace_once(source,marker,marker+'''
  assert(!at1_hse_owner_hooks::take(receipt));
  if(hook_on){
-  const auto old=at1_hse_owner_hooks::ledger.current(object);assert(old.epoch);
+  const auto old=at1_hse_owner_hooks::session.current(object);assert(old.epoch);
   // Incomplete reset cannot authenticate the previous object's same address.
-  set32(c.r[4],object);at1_hse_owner_hooks::reset_begin(c);assert(!at1_hse_owner_hooks::ledger.owns(old));
-  set32(c.r[31],0x1234);at1_hse_owner_hooks::reset_complete(c);assert(!at1_hse_owner_hooks::ledger.current(object).epoch);
+  set32(c.r[4],object);at1_hse_owner_hooks::reset_begin(c);assert(!at1_hse_owner_hooks::session.owns(old));
+  set32(c.r[31],0x1234);at1_hse_owner_hooks::reset_complete(c);assert(!at1_hse_owner_hooks::session.current(object).epoch);
   // Reentrant or unclosed wrapper scopes cannot misattribute an inner receipt.
   owner_reset();set32(c.r[4],owner);set32(c.r[29],0x1f00000);at1_hse_owner_hooks::draw_begin(c);at1_hse_owner_hooks::draw_begin(c);
   assert(!at1_hse_owner_hooks::enabled&&!at1_hse_owner_hooks::take(receipt));
