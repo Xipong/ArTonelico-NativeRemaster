@@ -1266,7 +1266,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
             generated = fresh_raw_generated(private)
     names = ['unit_0007.cpp', 'unit_0022.cpp', 'unit_0023.cpp', 'unit_0025.cpp', 'unit_006F.cpp']
     if desktop:
-        names += ['unit_0001.cpp', 'unit_0006.cpp', 'unit_000F.cpp', 'unit_0010.cpp', 'unit_0005.cpp', 'unit_0008.cpp', 'unit_000C.cpp',
+        names += ['unit_0001.cpp', 'unit_0003.cpp', 'unit_00B5.cpp', 'unit_0006.cpp', 'unit_000F.cpp', 'unit_0010.cpp', 'unit_0005.cpp', 'unit_0008.cpp', 'unit_000C.cpp',
                   'unit_0013.cpp', 'unit_0028.cpp', 'unit_0090.cpp', 'unit_0074.cpp', 'unit_0073.cpp']
     if recipe:
         names += ['unit_0084.cpp', 'unit_0085.cpp']
@@ -1378,7 +1378,7 @@ def test_unified_desktop_builder_actual_chain_and_ten_bound_sources(game_cache, 
     receipt=json.loads((destination/'build-receipt.json').read_text())
     assert list(k for k in receipt if k.endswith('_hooks')) == [
         *(['text_hooks','fastboot_hooks','widescreen_hooks'] if prefix else []),
-        'dialogue_pointer_hooks','pointer_hooks']
+        'dialogue_pointer_hooks','pointer_hooks','menu_keyboard_hooks']
     final=Path(receipt['generated'])
     transformed=json.loads((final/'pointer-hooks-receipt.json').read_text())
     assert transformed['desktop_modal'] is True
@@ -1413,7 +1413,10 @@ def test_recipe_builder_actual_full_pipeline_and_bound_native_setter(game_cache,
     assert transformed['desktop_modal'] is True and transformed['default_inert'] is False
     assert transformed['original_setter_adapter_required'] is False
     assert Path(hooks['raw_generated']).name == 'pointer-generated'
-    assert (final/'unit_0007.cpp').read_bytes() == (Path(hooks['raw_generated'])/'unit_0007.cpp').read_bytes()
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_recipe_pointer_units as recipe_transform
+    assert recipe_transform.desktop_selector_original((final/'unit_0007.cpp').read_text()) == recipe_transform.desktop_original(
+        'unit_0007.cpp', (Path(hooks['raw_generated'])/'unit_0007.cpp').read_text())
     assert 'session().recipe_observe' in (final/'unit_0084.cpp').read_text()
     assert set(hooks['staged_adapter_sources']) == set(module.DESKTOP_NATIVE_SOURCES.values())
     assert hooks['setter_sources'] == {name: module.file_binding(cache['runtime']/name) for name in
@@ -1477,12 +1480,12 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
                  '--widescreen-hooks', '--fastboot-hooks']
     assert module.main() == 0
     receipt = json.loads((destination/'build-receipt.json').read_text())
-    modes = ['text', *(['fastboot', 'widescreen', 'dialogue_pointer', 'pointer', 'recipe_pointer'] if full else []), 'ui_text', *(['name_text'] if with_names else [])]
+    modes = ['text', *(['fastboot', 'widescreen', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard'] if full else []), 'ui_text', *(['name_text'] if with_names else [])]
     assert [key for key in receipt if key.endswith('_hooks')] == [mode+'_hooks' for mode in modes]
     hook = receipt['ui_text_hooks']
     stage, final = Path(hook['raw_generated']), Path(receipt['generated'])
     ui_final = Path(receipt['name_text_hooks']['raw_generated']) if with_names else final
-    assert stage.name == ('recipe_pointer-generated' if full else 'text-generated')
+    assert stage.name == ('menu_keyboard-generated' if full else 'text-generated')
     assert final != stage and not (stage/'ui_text-hooks-binding.json').exists()
     transformed = json.loads(Path(hook['receipt']['path']).read_text())
     assert transformed['format'] == 'at1-ui-unit-output-v1'

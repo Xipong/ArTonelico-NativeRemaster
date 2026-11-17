@@ -32,7 +32,11 @@ def test_exact_desktop_chain(tmp_path,with_recipe):
     read=f'{pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u)))'
     wrapped=f'{battle.SESSION}::scoped_read(c, {read})'
     assert composed.count(wrapped)==1
-    assert composed.removeprefix(battle.INCLUDE).replace(wrapped,read,1)==selector
+    assert battle.selector_predecessor(composed)==selector
+    assert ui.page_selector_original(composed)==(PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0007.cpp').read_text()
+    for old,new in (('0x11edf4u','0x11edf0u'),('0x11ee34u','0x11ee30u')):
+        with pytest.raises(ValueError,match='drift'):
+            ui.page_selector_original(composed.replace(old,new,1))
     for name in ('native/at1_shop_pointer.hpp','native/at1_shop_pointer.cpp'):
         assert result['adapter_sources'][name]==menu.sha((ROOT/name).read_bytes())
     for bad in (selector+'// foreign complete-unit edit\n',
