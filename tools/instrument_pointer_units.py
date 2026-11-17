@@ -7,6 +7,7 @@ No original inputs, runtime, global pad or result/VM instructions are rewritten.
 from __future__ import annotations
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -61,7 +62,21 @@ MENU_LABELS = {
 MENU_WORDS = {0x2bec78:0x27bdffa0, 0x2bec40:0x27bdfff0,0x2bf4ec:0x340caf30, 0x2bf064:0x27bdffe0, 0x2bf544:0x5600000a,
               0x2bf5b0:0x240f0001, 0x2bf5dc:0x0040802d, 0x2bf6ac:0x0c042162,
               0x2bf6cc:0x019d6821}
-from input_source_profiles import EVD_SOURCES, DESKTOP_SOURCES
+def _input_source_profiles():
+    # This producer historically supports spec_from_file_location without adding
+    # its directory to sys.path. Load the adjacent manifest, not a global module.
+    script = Path(__file__).with_name('input_source_profiles.py')
+    if not script.is_file() or script.is_symlink():
+        raise ValueError('input source profile helper missing/symlink')
+    spec = importlib.util.spec_from_file_location('_at1_pointer_source_profiles', script)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+_INPUT_SOURCE_PROFILES = _input_source_profiles()
+EVD_SOURCES = _INPUT_SOURCE_PROFILES.EVD_SOURCES
+DESKTOP_SOURCES = _INPUT_SOURCE_PROFILES.DESKTOP_SOURCES
 
 
 def sha(data):

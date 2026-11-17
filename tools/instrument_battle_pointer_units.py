@@ -8,13 +8,27 @@ No ELF/runtime/source input edits, no private generated code in public sources.
 from __future__ import annotations
 import argparse
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
 import shutil
 import struct
 from instrument_fastboot_units import plain_path, read_inputs
-from input_source_profiles import BATTLE_MODULE
+def _input_source_profiles():
+    # Do not add a new search-path dependency beyond the existing fastboot
+    # import contract. Load the adjacent manifest, not a global module.
+    script = Path(__file__).with_name('input_source_profiles.py')
+    if not script.is_file() or script.is_symlink():
+        raise ValueError('input source profile helper missing/symlink')
+    spec = importlib.util.spec_from_file_location('_at1_battle_pointer_source_profiles', script)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+_INPUT_SOURCE_PROFILES = _input_source_profiles()
+BATTLE_MODULE = _INPUT_SOURCE_PROFILES.BATTLE_MODULE
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {

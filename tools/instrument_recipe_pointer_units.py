@@ -10,13 +10,28 @@ coordinator plus its checked kernel setter. Parent owns staging/build/runtime.
 from __future__ import annotations
 import argparse
 import hashlib
+import importlib.util
 import json
 import re
 from pathlib import Path
 import shutil
 import struct
 from instrument_fastboot_units import plain_path, read_inputs
-from input_source_profiles import RECIPE_MODULE, RECIPE_DESKTOP_SOURCES
+def _input_source_profiles():
+    # Do not add a new search-path dependency beyond the existing fastboot
+    # import contract. Load the adjacent manifest, not a global module.
+    script = Path(__file__).with_name('input_source_profiles.py')
+    if not script.is_file() or script.is_symlink():
+        raise ValueError('input source profile helper missing/symlink')
+    spec = importlib.util.spec_from_file_location('_at1_recipe_pointer_source_profiles', script)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+_INPUT_SOURCE_PROFILES = _input_source_profiles()
+RECIPE_MODULE = _INPUT_SOURCE_PROFILES.RECIPE_MODULE
+RECIPE_DESKTOP_SOURCES = _INPUT_SOURCE_PROFILES.RECIPE_DESKTOP_SOURCES
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {

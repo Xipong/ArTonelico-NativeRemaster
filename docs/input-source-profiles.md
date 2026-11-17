@@ -19,7 +19,7 @@ consumer's map cannot mutate the shared tuples. The manifest has no device,
 source-lifetime, action, geometry, compatibility or runtime policy. It is not a
 translation-unit list and does not grant input to another screen.
 
-The driver loads its sibling helper by file path, so absolute-path imports do not
+The driver and the pointer, recipe and battle producers load their sibling helper by file path, so absolute-path imports do not
 require modifying `sys.path`. Missing or symlinked helpers fail explicitly. SOURCE
 exports include the helper and reject an archive missing it when archived
 consumer code actually imports or loads it. Historical self-contained scripts
@@ -36,3 +36,9 @@ full Windows build or live gameplay are involved. SOURCE removal and post-hash
 byte corruption are refused. The full direct/indirect input test-runner inventory
 was checked before this first migration; those translation-unit lists remain
 unchanged for a later, separately verified step.
+
+The pointer producer previously had no module-search-path dependency when loaded
+with `spec_from_file_location`. Its initial manifest import accidentally broke
+that existing standalone path. Explicit sibling loaders restore this path and avoid adding the same manifest dependency to recipe/battle consumers with preloaded fastboot modules, without
+changing `sys.path`, public source tuples, or adapter behavior. Recipe and battle
+producers retain their pre-existing fastboot/tool import requirements.
