@@ -129,3 +129,21 @@ while retaining original selector/repeat semantics and gamepad behavior.
 The CPU fixture checks 120 consecutive source-owner renewals without a pointer
 surface, explicit host revoke, fresh-ACK re-admission and coordinator cancellation.
 These are source/CPU checks, not physical Steam Deck or live Windows validation.
+
+
+## Visible original System arrows
+
+The selected original System row's visible left/right arrows are now clickable.
+Left uses the real type-0 sprite packet; right uses the original flipped-sprite
+wrapper and its final packet, not a guessed mirror of the left hitbox. The exact
+widget/descriptor witnesses, selected row, visibility, source context, final
+packet alpha and render ACK must agree. Hidden arrows are never advertised.
+A visibility/source change after ACK invalidates the queued click; restoring it
+does not replay stale input. Actions still use the existing one-shot original
+left/right handler seam, preserving clamp, wrap and feedback behavior.
+
+`tests/test_system_arrows.py` executes the original AOT sprite/wrapper and all six
+original action handlers. It compares 72 mouse-arrow cases against actual pad
+input in 4:3 and widescreen, plus missing/transparent packets, changed visibility,
+stale source and non-replay. The targeted test passes ASan/UBSan; it is not a live
+Windows, Steam Deck or game-screen test. Volume-bar dragging is still separate.

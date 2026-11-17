@@ -91,6 +91,9 @@ struct PageBinding {
     std::array<std::uint32_t,6> root_label_indices{};
     std::array<std::uint8_t,288> root_label_widgets{};
     std::array<std::uint8_t,120> root_label_sprites{};
+    std::array<std::uint32_t,12> root_arrow_indices{};
+    std::array<std::uint8_t,576> root_arrow_widgets{};
+    std::array<std::uint8_t,240> root_arrow_sprites{};
 };
 // EE-owned immutable native PC glyph-row geometry. Only the common render
 // ACK coordinator may promote a collected image to an interactive surface.
@@ -105,7 +108,7 @@ struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
     bool wide{}, root{};
-    std::array<RootTarget,6> original{};
+    std::array<RootTarget,18> original{};
     std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
     std::array<std::array<std::uint8_t,61>,7> text{};
 };
@@ -127,6 +130,7 @@ void release_page(Cpu &, const PageBinding &); // after original stack restorati
 // same real label; 2 commits a native replacement; 0 keeps the original list.
 int draw_native_list(Cpu &, const PageBinding &);
 void observe_root_sprite(Cpu &, const PageBinding &);
+void observe_root_arrow(Cpu &, const PageBinding &);
 // Complete authenticated Rodin atlas when available; otherwise the bundled
 // Windows GDI family. Never substitute an individual missing character.
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);

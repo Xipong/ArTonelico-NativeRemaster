@@ -198,6 +198,7 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertEqual(original_list.count(ui.native_list_insertion()), 1)
             original_list = original_list.replace(ui.native_list_insertion(), '', 1)
             original_list = original_list.replace(ui.root_sprite_insertion(), '', 1)
+            original_list = original_list.replace(ui.root_arrow_insertion(), '', 1)
             self.assertEqual(original_list, (folder / 'unit_0005.cpp').read_text())
 
 

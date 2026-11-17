@@ -584,15 +584,27 @@ bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
 }
 
 namespace {
+std::uint32_t root_index(const PageBinding &b,unsigned slot) {
+    return slot<6?b.root_label_indices[slot]:b.root_arrow_indices[slot-6];
+}
 bool root_source(std::uint32_t h,const PageBinding &b,unsigned slot,RootTarget &target) {
-    if(slot>=6 || b.root_label_indices[slot]>=b.widget_bytes/48)return false;
-    const auto address=h+root_offset+b.root_label_indices[slot]*48;
-    const auto *expected=b.root_label_widgets.data()+slot*48;
-    if(!std::equal(expected,expected+48,PS2_RAM+address))return false;
+    if(slot>=18 || root_index(b,slot)>=b.widget_bytes/48)return false;
+    const auto address=h+root_offset+root_index(b,slot)*48;
+    const auto *expected=slot<6?b.root_label_widgets.data()+slot*48:b.root_arrow_widgets.data()+(slot-6)*48;
+    const auto *descriptor=slot<6?b.root_label_sprites.data()+slot*20:b.root_arrow_sprites.data()+(slot-6)*20;
+    auto widget=std::array<std::uint8_t,48>{};std::copy_n(expected,48,widget.begin());
+    // Original preparation toggles arrow visibility. Only the selected row's
+    // actually visible arrows may be admitted, never its hidden neighbours.
+    if(slot>=6){
+        if(read<std::uint16_t>(h-b.owner_bytes+b.selected_offset)!=(slot-6)/2)return false;
+        widget[8]=widget[9]=0;
+    }
+    if(!std::equal(widget.begin(),widget.end(),PS2_RAM+address))return false;
     const auto sprite=read<std::uint32_t>(address);
+    const unsigned type=slot>=6 && (slot-6)%2?3:0;
     if(!sprite || !span(sprite,20) || read<std::uint16_t>(address+8)!=0 ||
-       read<std::uint16_t>(address+10)!=0 || read<std::uint16_t>(address+12)!=0 ||
-       !std::equal(b.root_label_sprites.begin()+slot*20,b.root_label_sprites.begin()+(slot+1)*20,PS2_RAM+sprite))return false;
+       read<std::uint16_t>(address+10)!=0 || read<std::uint16_t>(address+12)!=type ||
+       !std::equal(descriptor,descriptor+20,PS2_RAM+sprite))return false;
     std::copy_n(PS2_RAM+address,48,target.source.begin());
     std::copy_n(PS2_RAM+sprite,20,target.source.begin()+48);return true;
 }
@@ -612,24 +624,16 @@ void root_list_step(Cpu &c,const PageBinding &b) {
     if(!p.owner || p.frame!=ps2::frame_count()+1 || c.r[29].d[0]!=root_draw.stack ||
        c.r[19].d[0]!=root_draw.context || c.r[28].d[0]!=b.global_pointer ||
        header(p.owner,b)!=p.header || read<std::uint32_t>(p.owner)!=p.header+root_offset)return;
-    for(unsigned i=0;i<6;++i)if(list==p.header+root_offset+b.root_label_indices[i]*48) {
+    for(unsigned i=0;i<18;++i)if(list==p.header+root_offset+root_index(b,i)*48) {
         RootTarget target;if(!root_source(p.header,b,i,target))return;
         root_draw.snapshot.original[i]=target;root_draw.widget=list;root_draw.slot=int(i);return;
     }
 }
 }
-void observe_root_sprite(Cpu &c,const PageBinding &b) {
-    const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
-    if(slot<0 || slot>=6 || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
-       c.r[29].d[0]+2320!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
-       c.r[28].d[0]!=b.global_pointer || header(p.owner,b)!=p.header ||
-       read<std::uint32_t>(p.header+12)!=1 || read<std::uint32_t>(p.owner)!=p.header+root_offset ||
-       !span(root_draw.context,104) || read<std::int32_t>(root_draw.context+100)<0)return;
-    RootTarget target;if(!root_source(p.header,b,unsigned(slot),target))return;
-    const auto sprite=read<std::uint32_t>(root_draw.widget);
-    if(c.r[17].d[0]!=sprite || !read<std::uint16_t>(sprite+10) || !read<std::uint16_t>(sprite+12))return;
-    const auto packet=c.r[13].w[0];const std::uint8_t *bytes=nullptr;
-    if(c.r[13].d[0]!=packet || read<std::uint32_t>(root_draw.context)!=packet+80)return;
+namespace {
+void capture_root_packet(const PageBinding &,unsigned slot,std::uint32_t packet,RootTarget target) {
+    const std::uint8_t *bytes=nullptr;
+    if(read<std::uint32_t>(root_draw.context)!=packet+80)return;
     if(span(packet,80))bytes=PS2_RAM+packet;
     else if(packet>=kScratchpadBase && packet-kScratchpadBase<=kScratchpadSize-80)bytes=g_spr+packet-kScratchpadBase;
     if(!bytes)return;
@@ -645,6 +649,32 @@ void observe_root_sprite(Cpu &c,const PageBinding &b) {
     if(x0<0 || y0<0 || x1<=x0 || y1<=y0 || x1>640*16 || y1>448*16)return;
     target.shown=true;target.bounds16={x0,y0,x1,y1};target.tex0=word(24);
     root_draw.snapshot.original[unsigned(slot)]=target;root_draw.slot=-1;
+}
+}
+void observe_root_sprite(Cpu &c,const PageBinding &b) {
+    const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
+    if(slot<0 || slot>=18 || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
+       c.r[29].d[0]+2320!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
+       c.r[28].d[0]!=b.global_pointer || header(p.owner,b)!=p.header ||
+       read<std::uint32_t>(p.header+12)!=1 || read<std::uint32_t>(p.owner)!=p.header+root_offset ||
+       !span(root_draw.context,104) || read<std::int32_t>(root_draw.context+100)<0)return;
+    RootTarget target;if(!root_source(p.header,b,unsigned(slot),target))return;
+    const auto sprite=read<std::uint32_t>(root_draw.widget);
+    if(c.r[17].d[0]!=sprite || !read<std::uint16_t>(sprite+10) || !read<std::uint16_t>(sprite+12))return;
+    if(c.r[13].d[0]!=c.r[13].w[0])return;
+    capture_root_packet(b,unsigned(slot),c.r[13].w[0],target);
+}
+void observe_root_arrow(Cpu &c,const PageBinding &b) {
+    const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
+    if(slot<6 || slot>=18 || !(slot&1) || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
+       c.r[29].d[0]+2256!=root_draw.stack || c.r[28].d[0]!=b.global_pointer ||
+       header(p.owner,b)!=p.header || read<std::uint32_t>(p.header+12)!=1 ||
+       read<std::uint32_t>(p.owner)!=p.header+root_offset || !span(root_draw.context,104) ||
+       read<std::int32_t>(root_draw.context+100)<0 || c.r[31].d[0]!=0x1147c8 ||
+       !span(c.r[29].w[0],32) || read<std::uint64_t>(c.r[29].w[0]+16)!=0x1167ec)return;
+    RootTarget target;if(!root_source(p.header,b,unsigned(slot),target))return;
+    if(c.r[16].d[0]!=read<std::uint32_t>(root_draw.widget) || c.r[13].d[0]!=c.r[13].w[0])return;
+    capture_root_packet(b,unsigned(slot),c.r[13].w[0],target);
 }
 
 int draw_native_list(Cpu &c, const PageBinding &b) {
@@ -807,7 +837,7 @@ bool pointer_matches(const PointerSnapshot &p) {
         !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
     for(unsigned i=0;i<(p.root?1u:7u);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
         PS2_RAM+p.header+strings_offset+(p.root?9:i+1)*string_bytes))return false;
-    if(p.root)for(unsigned i=0;i<6;++i)if(p.original[i].shown) {
+    if(p.root)for(unsigned i=0;i<18;++i)if(p.original[i].shown) {
         RootTarget now;if(!root_source(p.header,pointer_binding,i,now) || now.source!=p.original[i].source)return false;
     }
     return true;
@@ -834,13 +864,13 @@ bool pointer_take(unsigned &row,bool &cancel,int *step) {
                 row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
             }
         }
-        if(p.root)for(unsigned i=0;i<6;++i)if(p.original[i].shown) {
+        if(p.root)for(unsigned i=0;i<18;++i)if(p.original[i].shown) {
             const auto &r=p.original[i].bounds16;
             const auto x=std::int64_t(cmd.x)*640*16,y=std::int64_t(cmd.y)*448*16;
             if(x>=std::int64_t(r[0])*65536 && x<std::int64_t(r[2])*65536 &&
                y>=std::int64_t(r[1])*65536 && y<std::int64_t(r[3])*65536) {
-                row=i+1;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:
-                    cmd.action==desktop_input::PointerAction::increment?1:0;
+                row=(i<6?i:(i-6)/2)+1;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:
+                    cmd.action==desktop_input::PointerAction::increment?1:i<6?0:(i%2?1:-1);
                 pointer_revoke();bridge.clear();return true;
             }
         }

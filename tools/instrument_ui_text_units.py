@@ -261,6 +261,11 @@ def system_page_binding(profile, image):
                                           for i in (0,7,14,21,30,39))),
         'root_label_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+i*48),20)
                                           for i in (0,7,14,21,30,39))),
+        'root_arrow_indices': [i+d for i in widgets['layout']['arrows'] for d in (0,1)],
+        'root_arrow_widgets': list(b''.join(image.read(widgets['widgets']+(i+d)*48,48)
+                                          for i in widgets['layout']['arrows'] for d in (0,1))),
+        'root_arrow_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+(i+d)*48),20)
+                                          for i in widgets['layout']['arrows'] for d in (0,1))),
     }
 
 
@@ -445,6 +450,10 @@ def root_sprite_insertion():
     return '    ps2::at1_system_menu::observe_root_sprite(c, at1_system_page_binding);\n'
 
 
+def root_arrow_insertion():
+    return '    ps2::at1_system_menu::observe_root_arrow(c, at1_system_page_binding);\n'
+
+
 def instrument_native_list(source):
     label = 'L_001163E4:\n'
     if source.count(label) != 1:
@@ -465,6 +474,10 @@ def instrument_native_list(source):
     if sha(body.encode())!='a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912':
         raise ValueError('System original sprite packet consumer drift')
     source=source.replace('L_00114A04:\n','L_00114A04:\n'+root_sprite_insertion(),1)
+    begin,end='L_00114788:\n','L_001147E8:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='146cabf79bb5e904eaf25f6ee28d7de8ff1bb3ec61d93f8f07c6a3e9f859ad1e':
+        raise ValueError('System flipped-arrow wrapper drift')
+    source=source.replace('L_001147C8:\n','L_001147C8:\n'+root_arrow_insertion(),1)
     return source.replace(label, label + native_list_insertion(), 1)
 
 
