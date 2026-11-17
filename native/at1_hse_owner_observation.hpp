@@ -10,10 +10,9 @@ struct Draw {
 };
 inline bool enabled()noexcept{return owner::enabled;}
 inline Draw draw()noexcept{return {owner::draw.actor,owner::draw.owner,owner::draw_sequence,owner::draw.admitted};}
-inline bool owns(owner::Ticket ticket)noexcept{return owner::ledger.owns(ticket);}
-inline owner::Ticket current(std::uint32_t address)noexcept{return owner::ledger.current(address);}
+inline bool owns(owner::Ticket ticket)noexcept{return owner::session.owns(ticket);}
+inline owner::Ticket current(std::uint32_t address)noexcept{return owner::session.current(address);}
 inline bool receipt(owner::Receipt&out)noexcept{
- if(!owner::have_receipt)return false;
- out=owner::retained;return true; // Non-consuming; owner::take remains consuming.
+ return owner::session.peek(out); // Non-consuming; owner::take remains consuming.
 }
 }
