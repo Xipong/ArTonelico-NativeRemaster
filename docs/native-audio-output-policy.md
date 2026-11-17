@@ -60,3 +60,29 @@ flush/restart and unilateral impulses with no crossfeed. It verifies tempo stays
 one and no frames are stretched. Separate tests exercise the actual launcher plan
 fragment, default/explicit modes, invalid values, INI parsing and header mirrors.
 These deterministic tests are not physical-device or live-game qualification.
+
+## Output removal and reconnection
+
+The window owner now handles SDL2 output-device removal and retries the default
+output without restarting the game. A matching removed device is closed before
+another is opened. Microphone events and unrelated device IDs are ignored; adding
+an output does not steal an already working device. Missing output keeps the game
+clock-paced, with bounded retry intervals rather than a queue-dependent wait.
+Shutdown disables retries even when no device is connected.
+
+[SDL2 close waits for the callback to finish](https://wiki.libsdl.org/SDL2/SDL_CloseAudioDevice).
+No audio lock is held while closing. Newly opened devices are kept paused until
+the existing SoundPipe has an atomic output-discontinuity request pending, then
+resumed. The first callback discards old queued sound and old adaptive fade/tempo
+history; an interrupted host notification tone is canceled too. Original game
+transport, decoder state and source counters are not rewound or restarted. This
+intentionally drops unheard sound instead of replaying an old scene after replug.
+The callback format remains PCM16 stereo/48 kHz for both Direct and Adaptive.
+
+Tests cover missing output/backoff, capture/unrelated events, duplicate removal,
+SDL ID reuse and shutdown. A real SDL2 **dummy** device executes the production
+open/close/resume adapter and notification mixer across simulated remove/add
+notifications, in Direct and Adaptive modes. Actual callback quiescence, first
+silence, stale-tone cancellation and resumed sound are checked alongside the real
+SoundPipe. This is not a physical USB/Bluetooth replug or Windows backend test,
+and no claim is made that a new OS default always produces a removal notification.

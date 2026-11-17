@@ -1,6 +1,7 @@
 #include "window.hpp"
 #include "at1_native_music.hpp"
 #include "big_stack_thread.hpp"
+#include "audio_output_device.hpp"
 
 #include "ps2/system.hpp"
 
@@ -90,7 +91,9 @@ SDL_MetalView g_metal_view = nullptr;
 #endif
 SDL_Renderer *g_renderer = nullptr;
 SDL_Texture *g_texture = nullptr;
-SDL_AudioDeviceID g_audio = 0;
+ps2sound::OutputDeviceRecovery g_audio;
+void recover_audio_device();
+void audio_device_event(const SDL_AudioDeviceEvent&);
 ps2sound::SoundPipe *g_pipe = nullptr;  // the game's sound: pushed by the emulation thread, played (and stretched) by the device thread, host/stretch.hpp
 // the keyboard drives the first controller port along with the first game controller, a second one is player 2
 SDL_GameController *g_pads[2] = {};
@@ -1629,12 +1632,14 @@ void poll() {
             g_mouse_sum_y += e.motion.yrel;
         }
 
+        if (e.type == SDL_AUDIODEVICEADDED || e.type == SDL_AUDIODEVICEREMOVED) audio_device_event(e.adevice);
         if (e.type == SDL_CONTROLLERDEVICEADDED) open_pad(e.cdevice.which);
         if (e.type == SDL_CONTROLLERDEVICEREMOVED) close_pad(e.cdevice.which);
         if (e.type == SDL_JOYDEVICEADDED && !SDL_IsGameController(e.jdevice.which))
             std::fprintf(stderr, "[pad] %s is not used: SDL knows no button layout for it (docs/sound-pad.md: gamecontrollerdb.txt)\n",
                          or_unknown(SDL_JoystickNameForIndex(e.jdevice.which)));
     }
+    if(!ps2::halted())recover_audio_device(); // after draining events; never from the device callback
     window_stage("reading the controllers");
     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
     poll_port(0);
@@ -1742,7 +1747,7 @@ void wait_until(std::uint64_t target) {
 void pace() {
     if (no_limit()) return;
     static bool stuck = false;  // the device took no sound for a second; the clock paces the game until it takes some again
-    if (g_audio && !audio_paced() && !stuck) {
+    if (g_audio.id() && !audio_paced() && !stuck) {
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
         const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
@@ -1752,7 +1757,7 @@ void pace() {
         wait_until(g_simulation_clock.deadline(now, period));
         // a device that takes far less than the game makes (or none at all) must still hold the game: the old wait, as a ceiling
         const double hold = audio_seconds();
-        while (g_pipe->queued_ms() > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
+        while (g_audio.id() && g_pipe->queued_ms() > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
@@ -1762,12 +1767,12 @@ void pace() {
         }
         return;
     }
-    if (g_audio && !(stuck && g_pipe->full())) {
+    if (g_audio.id() && !(stuck && g_pipe->full())) {
         // The audio device clock paces emulation: wait while more than ~80 ms of sound is waiting. The pipe times the game between
         // the frames (how much it slows down decides how much the sound is stretched) and does not count this wait as slowness.
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
-        while (g_pipe->full() && audio_seconds() - started < 1.0) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
+        while (g_audio.id() && g_pipe->full() && audio_seconds() - started < 1.0) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
@@ -2020,7 +2025,9 @@ void mix_beep(std::int16_t *samples, std::size_t frames) {
     static std::size_t count = 0, index = 0;
     static int left = 0, total = 0;
     static double phase = 0.0;
-    if (const int kind = g_beep_request.exchange(0)) {
+    const int kind = g_beep_request.exchange(0);
+    if (kind < 0) { seq = nullptr; count = index = 0; left = total = 0; phase = 0.0; }
+    else if (kind > 0) {
         seq = kind == 1 ? kBeepSaved : kind == 2 ? kBeepLoaded : kind == 3 ? kBeepReport : kBeepTrouble;
         count = kind == 1 ? std::size(kBeepSaved) : kind == 2 ? std::size(kBeepLoaded) : kind == 3 ? std::size(kBeepReport) : std::size(kBeepTrouble);
         index = 0;
@@ -2066,6 +2073,43 @@ void audio_callback(void *, Uint8 *stream, int length) {
     g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);
 }
 
+
+// All operations below run on the window/emulation owner. SDL_CloseAudioDevice
+// joins an in-flight callback; no SDL audio lock is held while closing it.
+struct AudioOutputOps {
+    bool missing_reported=false;
+    std::uint32_t open() {
+        SDL_AudioSpec want{},have{};want.freq=48000;want.format=AUDIO_S16SYS;
+        want.channels=2;want.samples=1024;want.callback=audio_callback;
+        const auto id=SDL_OpenAudioDevice(nullptr,0,&want,&have,0);
+        if(!id) {
+            if(!missing_reported)std::fprintf(stderr,"[audio] output unavailable, game stays clock-paced; retrying default device: %s\n",SDL_GetError());
+            missing_reported=true;return 0;
+        }
+        if(have.freq!=want.freq||have.format!=want.format||have.channels!=want.channels) {
+            SDL_CloseAudioDevice(id);
+            if(!missing_reported)std::fprintf(stderr,"[audio] refused incompatible callback format; original game continues silently\n");
+            missing_reported=true;return 0;
+        }
+        missing_reported=false;
+        SDL_AudioSpec device{};char *name=nullptr;
+        if(SDL_GetDefaultAudioInfo(&name,&device,0)==0)
+            std::fprintf(stderr,"[audio] default output %s (%s): %d Hz, %d channels; callback PCM16 stereo 48000 Hz\n",or_unknown(name),or_unknown(SDL_GetCurrentAudioDriver()),device.freq,device.channels);
+        else std::fprintf(stderr,"[audio] default output connected (%s); callback PCM16 stereo 48000 Hz\n",or_unknown(SDL_GetCurrentAudioDriver()));
+        SDL_free(name);
+        return id; // SDL opens paused, so g_pipe is not being consumed yet
+    }
+    void close(std::uint32_t id) {SDL_CloseAudioDevice(id);}
+    void flush() {if(g_pipe)g_pipe->device_discontinuity();g_beep_request.store(-1);}
+    void resume(std::uint32_t id) {SDL_PauseAudioDevice(id,0);}
+};
+AudioOutputOps g_audio_ops;
+void recover_audio_device() {if(g_pipe)g_audio.poll(SDL_GetTicks64(),g_audio_ops);}
+void audio_device_event(const SDL_AudioDeviceEvent&e) {
+    if(e.type==SDL_AUDIODEVICEREMOVED)g_audio.removed(e.which,e.iscapture!=0,SDL_GetTicks64(),g_audio_ops);
+    else if(e.type==SDL_AUDIODEVICEADDED)g_audio.added(e.iscapture!=0,SDL_GetTicks64());
+}
+
 void write_audio_dumps() {
     static std::vector<std::int16_t> chunk;
     if (g_pipe->device_tap.on) {
@@ -2097,9 +2141,8 @@ void note_audio() {
 
 // at the end of a window run: how much sound the game made, how it was played, and how much silence there was
 void finish_audio() {
-    if (g_audio && g_pipe) {
-        SDL_CloseAudioDevice(g_audio);  // the device thread stops here
-        g_audio = 0;
+    g_audio.stop(g_audio_ops); // callback finishes before dumps/statistics close
+    if (g_pipe) {
         write_audio_dumps();
         const ps2sound::PipeStats s = g_pipe->stats();
         const double wall = s.first >= 0.0 ? s.last - s.first : 0.0;
@@ -2290,45 +2333,28 @@ bool open_window(bool fullscreen) {
     }
 #endif
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
-    SDL_AudioSpec want{}, have{};
-    want.freq = 48000;
-    want.format = AUDIO_S16SYS;
-    want.channels = 2;
-    want.samples = 1024;
-    // PS2_AUDIO_STRETCH=0 plays the sound as it comes (silence where it runs short); PS2_AUDIO_STRETCH_MAX=<ratio> changes the limit
+    // The pipe/sink stay alive while a device is absent. A recovered callback
+    // atomically flushes stale queued audio, never replaying an old scene.
     static ps2sound::PipeConfig config;
     const std::string stretch = ps2::os::env("PS2_AUDIO_STRETCH"), stretch_max = ps2::os::env("PS2_AUDIO_STRETCH_MAX");
     config.stretch = stretch != "0";
     if (const double limit = std::atof(stretch_max.c_str()); limit >= 1.5 && limit <= 20.0) config.max_ratio = limit;
     static ps2sound::SoundPipe pipe(config);
     g_pipe = &pipe;
-    want.callback = audio_callback;
-    g_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-    if (g_audio) {
-        // SDL converts the 48000 Hz stereo queue to whatever the device itself runs at
-        SDL_AudioSpec device{};
-        char *name = nullptr;
-        if (SDL_GetDefaultAudioInfo(&name, &device, 0) == 0)
-            std::fprintf(stderr, "[audio] sound device %s (%s): %d Hz, %d channels; the game's sound is 48000 Hz stereo\n", name ? name : "?",
-                         SDL_GetCurrentAudioDriver(), device.freq, device.channels);
-        SDL_free(name);
-        const std::string dump = ps2::os::env("PS2_AUDIO_DUMP");
-        if (!dump.empty() && g_dump.open(dump)) {
-            g_pipe->device_tap.on = true;
-            std::fprintf(stderr, "[audio] writing the sound that goes to the device to %s\n", dump.c_str());
-        }
-        const std::string heard = ps2::os::env("PS2_AUDIO_HEARD");
-        if (!heard.empty() && g_heard.open(heard)) {
-            g_pipe->heard_tap.on = true;
-            std::fprintf(stderr, "[audio] writing what the speaker plays (silence included) to %s\n", heard.c_str());
-        }
-        std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
-                                                          : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
-        SDL_PauseAudioDevice(g_audio, 0);
-        ps2::set_audio_sink(queue_audio);
-    } else {
-        std::fprintf(stderr, "[audio] no sound device: %s\n", SDL_GetError());
+    const std::string dump = ps2::os::env("PS2_AUDIO_DUMP");
+    if (!dump.empty() && g_dump.open(dump)) {
+        g_pipe->device_tap.on = true;
+        std::fprintf(stderr, "[audio] writing the sound that goes to the device to %s\n", dump.c_str());
     }
+    const std::string heard = ps2::os::env("PS2_AUDIO_HEARD");
+    if (!heard.empty() && g_heard.open(heard)) {
+        g_pipe->heard_tap.on = true;
+        std::fprintf(stderr, "[audio] writing what the speaker plays (silence included) to %s\n", heard.c_str());
+    }
+    std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
+                                                      : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
+    ps2::set_audio_sink(queue_audio);
+    g_audio.start(SDL_GetTicks64(),g_audio_ops);
     for (int i = 0; i < SDL_NumJoysticks(); ++i)
         if (SDL_IsGameController(i)) open_pad(i);
     g_cursor.update(g_window); // keyboard-only startup creates no mouse intent

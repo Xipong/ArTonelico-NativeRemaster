@@ -336,6 +336,13 @@ void SoundPipe::fade(std::int16_t *lr, std::size_t frames, bool in) {
 
 void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t)) {
     device_block_ms_.store(frames * 1000.0 / kRate, std::memory_order_relaxed);
+    if (device_reset_.exchange(false, std::memory_order_relaxed)) {
+        flush_.store(true, std::memory_order_relaxed);
+        level_ms_=-1.0;last_render_=-1.0;starved_=true;
+        prev_complete_=false;last_live_=false;last_[0]=last_[1]=0;
+        fade_in_=config_.stretch&&playing_;
+        tempo_.store(1.0,std::memory_order_relaxed);
+    }
     if (flush_.exchange(false, std::memory_order_relaxed)) {
         stretcher_.flush();
         if (config_.stretch && playing_) {

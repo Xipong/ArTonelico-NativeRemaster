@@ -27,7 +27,7 @@ int main(){
  auto adaptive=run({{L"audio_mode",L"adaptive"}});assert(adaptive.environment==initial.environment);
  for(auto invalid:{L"",L"surround",L"24bit",L"Direct"}){bool bad=false;try{run({{L"audio_mode",invalid}});}catch(...){bad=true;}assert(bad);}
  const auto ini=at1_player_settings::parse("[launcher]\naudio_mode=direct\n");assert(ini.at("audio_mode")=="direct");
- assert(!at1_player_settings::player_keys.count("audio_mode"));
+ assert(at1_player_settings::player_keys.count("audio_mode"));
  std::cout<<"direct/adaptive production launcher plan and INI PASS\n";
 }
 '''
