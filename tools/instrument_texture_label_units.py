@@ -85,13 +85,37 @@ def validate_complete_consumers(sources, elf):
         raise ValueError('label complete original type0 consumer drift')
 
 
+def packet_validation_body(source):
+    """Recover the pinned legacy packet without rewriting emitted UI/wide hooks."""
+    begin, end = 'L_001147E8:\n', 'L_00114A28:\n'
+    body = source[source.index(begin):source.index(end)]
+    if sha(body.encode()) == '1df2930d27dea03904d84656ae2de88a3a51adc32f9f6ccece6c31406ef61e4d':
+        return body
+    import instrument_ui_text_units as ui
+    import instrument_widescreen_units as wide
+    predecessor = ui.native_list_original(source)  # Exact four-hook inverse/replay.
+    body = predecessor[predecessor.index(begin):predecessor.index(end)]
+    for _, unit, lo, hi, base, offset, expression in wide.VALUE_SITES:
+        if (unit, lo, hi) != ('0005', 0x1147e8, 0x114a28):
+            continue
+        store = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
+        legacy = store.replace('c.r[14].d[0]', wide.SESSION + '.panel_xyz(c.r[17].w[0], c.r[14].d[0])')
+        current = store.replace('c.r[14].d[0]', wide.SESSION + '.' + expression)
+        variants = (legacy, current, current.replace('.party_panel_xyz(', '.category_panel_xyz('))
+        if sum(body.count(v) for v in variants) != 1:
+            raise ValueError('caption exact wide packet producer drift')
+        for variant in variants:
+            body = body.replace(variant, legacy, 1)
+    return body
+
+
 def validate_aot(sources, p):
     if any('at1_texture_labels::draw' in sources[n] for n in (UNIT, 'unit_0005.cpp')): raise ValueError('native labels already instrumented')
     for s in p['aot_spans']:
         text = sources[f"unit_{s['unit']}.cpp"]
         begin, end = (f"L_{int(s[k], 16):08X}:\n" for k in ('begin', 'end'))
         if text.count(begin) != 1 or text.count(end) != 1: raise ValueError('missing label AOT span')
-        body = text[text.index(begin):text.index(end)]
+        body = packet_validation_body(text) if s['name'] == 'sprite_packet' else text[text.index(begin):text.index(end)]
         if sha(body.encode()) != s['sha256']: raise ValueError('native label complete AOT consumer drift: ' + s['name'])
     dispatch_guard(sources['unit_0001.cpp'], '0001', 0x10694c, 259)
     dispatch_guard(sources[UNIT], '0006', 0x118b58, 43)
@@ -141,7 +165,7 @@ def instrument_packet(source):
     begin, end = 'L_001147E8:\n', 'L_00114A28:\n'
     if source.count(begin)!=1 or source.count(end)!=1 or PACKET_INSERTION in source:
         raise ValueError('caption packet consumer missing/already instrumented')
-    body=source[source.index(begin):source.index(end)]
+    body=packet_validation_body(source)
     if sha(body.encode())!='1df2930d27dea03904d84656ae2de88a3a51adc32f9f6ccece6c31406ef61e4d':
         raise ValueError('caption original packet body drift')
     return source.replace('L_00114A04:\n','L_00114A04:\n'+PACKET_INSERTION,1)

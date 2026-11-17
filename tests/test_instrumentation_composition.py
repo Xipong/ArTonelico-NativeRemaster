@@ -190,6 +190,22 @@ def test_resource_sprite_capture_authenticates_complete_battle_predecessor(compo
             resource.instrument_sprite_capture(bad, name)
 
 
+def test_label_packet_preserves_current_ui_and_wide_producers(composed):
+    modules, _, stages, _ = composed
+    labels, ui = modules['texture_label'], modules['ui_text']
+    name = 'unit_0005.cpp'
+    source = (stages['audio']/name).read_text()
+    transformed = labels.instrument_packet(source)
+    assert transformed.replace(labels.PACKET_INSERTION, '', 1) == source
+    assert transformed.count(ui.root_sprite_insertion()) == 1
+    assert labels.sha(labels.packet_validation_body(source).encode()) == '1df2930d27dea03904d84656ae2de88a3a51adc32f9f6ccece6c31406ef61e4d'
+    for bad in (source.replace(ui.root_sprite_insertion(), '', 1),
+                source.replace('.party_panel_xyz(c, c.r[17]', '.party_panel_xyz(c, c.r[16]', 1)):
+        assert bad != source
+        with pytest.raises(ValueError, match='drift'):
+            labels.instrument_packet(bad)
+
+
 def test_new_text_dialogue_inverse_keeps_complete_pins(composed):
     modules, _, stages, report = composed
     dialogue, recipe = modules['dialogue_pointer'], modules['recipe_pointer']
