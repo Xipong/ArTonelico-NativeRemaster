@@ -9,6 +9,11 @@ the unlock list, compact indices and actual UI cell records together.
 music and sound IDs. The original always-available first row and the unlocked
 rows preserve their exact ordering; all three media IDs participate in identity.
 
+`observe_gallery_rows` provides ordinals, label addresses, image resource IDs,
+types and source tail words. Always-available type-1 entries and unlocked
+entries share the original compact ordering; signed-invalid resource IDs are
+refused. The coordinator obtains its selected image ID from these native rows.
+
 The desktop coordinator captures the returned values at the real initializer
 hook and compares later observations with that snapshot. The normal
 framework/lifetime/render-acknowledgement checks still own input admission.

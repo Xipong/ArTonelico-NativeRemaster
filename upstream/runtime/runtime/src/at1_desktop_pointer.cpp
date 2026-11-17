@@ -388,7 +388,7 @@ Coordinator::KeyboardMenuBinding Coordinator::music_binding(std::span<const std:
     for(unsigned i=0;i<4;++i)if(u32(ram,o+12+4*i)!=cb[i])return {};
     if(u32(ram,o+32)!=0x2d6a04||u32(ram,o+432)!=0x2d6b54)return {};
     if(require_map) {
-        if(!music_mapped_||u16(ram,o+2)!=0||!music_map(ram,true))return {};
+        if(!music_mapped_||u16(ram,o+2)!=0||!music_map_matches(ram))return {};
         const auto g=o+1040,w=g+58;
         if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=music_rows_.count||u16(ram,w+1024)!=music_rows_.count||u16(ram,w+1026)!=1||
            u16(ram,w+1028)!=0||u16(ram,w+1030)>=music_rows_.count||u16(ram,g+1088)>=music_rows_.count||
@@ -396,9 +396,9 @@ Coordinator::KeyboardMenuBinding Coordinator::music_binding(std::span<const std:
     }
     return {o,music_generation_,f.scope,parent.phase};
 }
-bool Coordinator::music_map(std::span<const std::uint8_t> ram,bool verify) const {
+bool Coordinator::music_map_matches(std::span<const std::uint8_t> ram) const {
     const auto observed=::at1::source_ui::observe_music_rows(ram,music_object_);
-    return observed && (!verify || *observed==music_rows_);
+    return observed && *observed==music_rows_;
 }
 void Coordinator::music_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
@@ -606,30 +606,20 @@ Coordinator::GalleryBinding Coordinator::gallery_binding(std::span<const std::ui
     if(u32(ram,o+32)!=0x2d73e0||u32(ram,o+432)!=0x2d7424)return {};
     GalleryBinding result{{o,gallery_generation_,f.scope,parent.phase}};
     if(require_map) {
-        if(!gallery_mapped_||u16(ram,o+2)!=0||!gallery_map(ram,true))return {};
+        if(!gallery_mapped_||u16(ram,o+2)!=0||!gallery_map_matches(ram))return {};
         const auto g=o+1040,selected=u32(ram,o+4016);
-        if(selected>=gallery_count_||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=gallery_count_||
+        if(selected>=gallery_rows_.count||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=gallery_rows_.count||
            u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328)return {};
-        const auto id=gallery_resources_[selected];
+        const auto id=gallery_rows_.entries[selected].resource;
         if(id>32767||!range(ram,0xc3ee20,12)||u32(ram,0xc3ee20)!=id||u32(ram,0xc3ee24)!=id
            ||!u32(ram,0xc3ee28)||u32(ram,0xc3ee28)>128)return {};
         result.selected=selected;result.resource=id;result.overlay_hidden=(u32(ram,0xadea28)&32768)!=0;
     }
     return result;
 }
-bool Coordinator::gallery_map(std::span<const std::uint8_t> ram,bool verify) const {
-    const auto o=gallery_object_;if(!o||!range(ram,o,4160)||!range(ram,0xc3f823,60)||!range(ram,0x896b70,60*12))return false;
-    const auto count=u32(ram,o+4140);if(!count||count>60||(verify&&count!=gallery_count_))return false;
-    unsigned row=0;
-    for(unsigned i=0;i<60;++i)if(u16(ram,0x896b76+12*i)==1||ram[0xc3f823+i]) {
-        if(row>=count||u16(ram,o+4020+2*row)!=i||u16(ram,o+3328+8*row)!=0||u16(ram,o+3330+8*row)!=3)return false;
-        const auto label=u32(ram,0x896b70+12*i),resource=u16(ram,0x896b74+12*i);
-        if(!range(ram,label,1)||resource>32767||u32(ram,o+3332+8*row)!=label)return false;
-        if(verify&&(gallery_indices_[row]!=i||gallery_labels_[row]!=label||gallery_resources_[row]!=resource||
-           gallery_types_[row]!=u16(ram,0x896b76+12*i)||gallery_tails_[row]!=u32(ram,0x896b78+12*i)))return false;
-        ++row;
-    }
-    return row==count;
+bool Coordinator::gallery_map_matches(std::span<const std::uint8_t> ram) const {
+    const auto observed=::at1::source_ui::observe_gallery_rows(ram,gallery_object_);
+    return observed && *observed==gallery_rows_;
 }
 void Coordinator::gallery_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
@@ -650,13 +640,9 @@ void Coordinator::gallery_observe(Cpu &c,std::uint32_t pc,std::span<const std::u
         if(b.source.object&&c.r[16].w[0]==b.source.object+3916&&std::uint64_t(sp)+64==b.source.object&&
            (u32(ram,sp+8)==0x13cca4||u32(ram,sp+8)==0x13ccdc)) {
             gallery_mapped_=false;revoke();
-            if(gallery_map(ram,false)&&serial(gallery_generation_)) {
-                gallery_count_=u32(ram,gallery_object_+4140);
-                for(unsigned row=0;row<gallery_count_;++row) {
-                    const auto i=u16(ram,gallery_object_+4020+2*row);
-                    gallery_indices_[row]=i;gallery_labels_[row]=u32(ram,0x896b70+12*i);gallery_resources_[row]=u16(ram,0x896b74+12*i);
-                    gallery_types_[row]=u16(ram,0x896b76+12*i);gallery_tails_[row]=u32(ram,0x896b78+12*i);
-                }
+            const auto observed=::at1::source_ui::observe_gallery_rows(ram,gallery_object_);
+            if(observed&&serial(gallery_generation_)) {
+                gallery_rows_=*observed;
                 gallery_mapped_=true;
             }
         }
@@ -705,7 +691,7 @@ Coordinator::KeyboardMenuBinding Coordinator::movie_binding(std::span<const std:
     for(unsigned i=0;i<4;++i)if(u32(ram,o+12+4*i)!=cb[i])return {};
     if(u32(ram,o+32)!=0x2d6dc4||u32(ram,o+432)!=0x2d6f10)return {};
     if(require_map) {
-        if(movie_session_.child_pending()||!movie_mapped_||u16(ram,o+2)!=0||!movie_map(ram,true))return {};
+        if(movie_session_.child_pending()||!movie_mapped_||u16(ram,o+2)!=0||!movie_map_matches(ram))return {};
         const auto g=o+1040,w=g+58;
         if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=movie_rows_.count||u16(ram,w+1024)!=movie_rows_.count||u16(ram,w+1026)!=1||
            u16(ram,w+1028)!=0||u16(ram,w+1030)>=movie_rows_.count||u16(ram,g+1088)>=movie_rows_.count||
@@ -713,9 +699,9 @@ Coordinator::KeyboardMenuBinding Coordinator::movie_binding(std::span<const std:
     }
     return {o,movie_generation_,f.scope,parent.phase};
 }
-bool Coordinator::movie_map(std::span<const std::uint8_t> ram,bool verify) const {
+bool Coordinator::movie_map_matches(std::span<const std::uint8_t> ram) const {
     const auto observed=::at1::source_ui::observe_movie_rows(ram,movie_session_.object());
-    return observed && (!verify || *observed==movie_rows_);
+    return observed && *observed==movie_rows_;
 }
 void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];

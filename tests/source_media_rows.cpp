@@ -75,5 +75,34 @@ int main() {
     movie_fixture();assert(!media::observe_movie_rows({},object));
     assert(!media::observe_movie_rows(ram,0));assert(!media::observe_movie_rows(ram,UINT32_MAX-8));
     assert(!media::observe_movie_rows(std::span<const std::uint8_t>(ram.data(),0xc3f887+22),object));
-    std::cout << "native media rows PASS: Music/Movie ordering, identities, compact maps and malformed sources\n";
+    auto gallery_fixture=[&] {
+        std::fill(ram.begin(),ram.end(),0);
+        w32(object+4140,2);ram[0xc3f823+59]=1;w16(0x896b76,1);
+        unsigned row=0;
+        for(unsigned i:{0u,59u}) {
+            w16(object+4020+2*row,i);w16(object+3330+8*row,3);
+            w32(object+3332+8*row,0x30000+i);w32(0x896b70+12*i,0x30000+i);
+            w16(0x896b74+12*i,800+i);w32(0x896b78+12*i,900+i);++row;
+        }
+    };
+    gallery_fixture();const auto gallery=media::observe_gallery_rows(ram,object);assert(gallery&&gallery->count==2);
+    assert((gallery->entries[0]==media::GalleryRow{0,0x30000,800,1,900})); // type 1 is always available
+    assert((gallery->entries[1]==media::GalleryRow{59,0x3003b,859,0,959}));
+    gallery_fixture();w16(0x896b74+12*59,1234);auto resources=media::observe_gallery_rows(ram,object);
+    assert(resources&&resources!=gallery&&resources->entries[1].resource==1234);
+    gallery_fixture();w16(0x896b76+12*59,2);auto types=media::observe_gallery_rows(ram,object);
+    assert(types&&types!=gallery&&types->entries[1].type==2);
+    gallery_fixture();w32(0x896b78+12*59,1234);auto tails=media::observe_gallery_rows(ram,object);
+    assert(tails&&tails!=gallery&&tails->entries[1].tail==1234);
+    gallery_fixture();w16(0x896b74+12*59,32768);assert(!media::observe_gallery_rows(ram,object));
+    gallery_fixture();w16(0x896b76,0);assert(!media::observe_gallery_rows(ram,object));
+    gallery_fixture();ram[0xc3f823+59]=0;assert(!media::observe_gallery_rows(ram,object));
+    gallery_fixture();w16(object+4020,1);assert(!media::observe_gallery_rows(ram,object));
+    gallery_fixture();w16(object+3330,2);assert(!media::observe_gallery_rows(ram,object));
+    gallery_fixture();w32(0x896b70,0);assert(!media::observe_gallery_rows(ram,object));
+    gallery_fixture();w32(object+4140,61);assert(!media::observe_gallery_rows(ram,object));
+    gallery_fixture();assert(!media::observe_gallery_rows({},object));
+    assert(!media::observe_gallery_rows(ram,0));assert(!media::observe_gallery_rows(ram,UINT32_MAX-8));
+    assert(!media::observe_gallery_rows(std::span<const std::uint8_t>(ram.data(),0xc3f823+59),object));
+    std::cout << "native media rows PASS: Music/Movie/Gallery ordering, identities, compact maps and malformed sources\n";
 }

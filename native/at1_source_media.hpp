@@ -28,6 +28,14 @@ struct MovieRow {
     bool operator==(const MovieRow &) const = default;
 };
 using MovieRows = MediaRows<MovieRow,23>;
+struct GalleryRow {
+    std::uint16_t ordinal{};
+    std::uint32_t label{},resource{};
+    std::uint16_t type{};
+    std::uint32_t tail{};
+    bool operator==(const GalleryRow &) const = default;
+};
+using GalleryRows = MediaRows<GalleryRow,60>;
 
 inline std::optional<MusicRows> observe_music_rows(std::span<const std::uint8_t> ram,
                                                   std::uint32_t object) {
@@ -63,6 +71,26 @@ inline std::optional<MovieRows> observe_movie_rows(std::span<const std::uint8_t>
         if(!memory.range(label,1)||memory.u32(object+3332+8*row)!=label)return {};
         result.entries[row++]={static_cast<std::uint16_t>(i),label,memory.u32(0x896a04+16*i),
             memory.u32(0x896a08+16*i),memory.u32(0x896a0c+16*i)};
+    }
+    if(row!=count)return {};
+    return result;
+}
+
+inline std::optional<GalleryRows> observe_gallery_rows(std::span<const std::uint8_t> ram,
+                                                      std::uint32_t object) {
+    const SourceRamView memory(ram);
+    if(!memory.range(object,4160)||!memory.range(0xc3f823,60)||!memory.range(0x896b70,60*12))return {};
+    const auto count=memory.u32(object+4140);
+    if(!count||count>60)return {};
+    GalleryRows result;result.count=count;
+    unsigned row=0;
+    for(unsigned i=0;i<60;++i)if(memory.u16(0x896b76+12*i)==1||ram[0xc3f823+i]) {
+        if(row>=count||memory.u16(object+4020+2*row)!=i||memory.u16(object+3328+8*row)!=0||
+           memory.u16(object+3330+8*row)!=3)return {};
+        const auto label=memory.u32(0x896b70+12*i),resource=memory.u16(0x896b74+12*i);
+        if(!memory.range(label,1)||resource>32767||memory.u32(object+3332+8*row)!=label)return {};
+        result.entries[row++]={static_cast<std::uint16_t>(i),label,resource,
+            static_cast<std::uint16_t>(memory.u16(0x896b76+12*i)),memory.u32(0x896b78+12*i)};
     }
     if(row!=count)return {};
     return result;
