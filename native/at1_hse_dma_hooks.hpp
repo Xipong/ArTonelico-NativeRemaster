@@ -17,8 +17,7 @@ inline void cancel_if_tracking(const Cpu&)noexcept{if(active)cancel();}
 inline bool valid()noexcept{
  if(!owner::enabled){cancel();return false;}
  if(!owner::valid()||!active||!owner::ledger.owns(identity.actor)){cancel();return false;}
- constexpr unsigned spans[][3]={{0x126328,0xbf0,0x63ab8137},{0x10694c,0xc0,0xdd1e9500}};
- for(const auto&s:spans){if(!owner::range(s[0],s[1])){cancel();return false;}std::uint32_t h=2166136261u;for(unsigned i=0;i<s[1];++i)h=(h^owner::ram[s[0]+i])*16777619u;if(h!=s[2]){cancel();return false;}}
+ if(!at1::hse_source_signatures::matches(owner::memory(),at1::hse_source_signatures::dma_spans)){cancel();return false;}
  return true;
 }
 inline void begin_after_admit(const Cpu&)noexcept{

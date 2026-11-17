@@ -4,6 +4,7 @@
 // take() returns values, never a reference into RAM or mutable retained storage.
 #include "at1_hse_owner_epoch.hpp"
 #include "at1_hse_owner_layout.hpp"
+#include "at1_hse_source_signatures.hpp"
 #include "at1_hse_register_bridge.hpp"
 #include <array>
 #include <cstring>
@@ -30,9 +31,8 @@ inline at1::hse_owner_layout::MemoryView memory()noexcept{return {ram,ram_bytes}
 inline bool range(std::uint32_t address,std::size_t bytes)noexcept{return memory().contains(address,bytes);}
 template<class T> inline T read(std::uint32_t address)noexcept{return memory().read<T>(address);}
 inline bool source_matches()noexcept{
- constexpr unsigned spans[][3]={{0x125c00,0x138,0x08bd8e27},{0x1db6e8,0x118,0x337f1081}};
- for(const auto&s:spans){if(!range(s[0],s[1]))return false;std::uint32_t hash=2166136261u;for(unsigned i=0;i<s[1];++i)hash=(hash^ram[s[0]+i])*16777619u;if(hash!=s[2])return false;}
- return true; // bounded live drift check; build requires complete SHA bindings
+ return at1::hse_source_signatures::matches(memory(),at1::hse_source_signatures::owner_spans);
+ // Bounded live drift check; build requires complete SHA bindings.
 }
 inline void invalidate()noexcept{enabled=false;ledger.clear();reset={};draw={};have_receipt=false;}
 inline bool valid()noexcept{if(!enabled)return false;if(!source_matches()){invalidate();return false;}return true;}
