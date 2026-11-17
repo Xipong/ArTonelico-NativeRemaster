@@ -2777,15 +2777,18 @@ bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t 
     return mapped != nullptr;
 }
 
-void wait_gpu() {
+bool wait_gpu() {
     post::drain();
-    bool done = false;
+    struct Result { bool done=false,success=false; } result;
     WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
-    cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void *flag, void *) { *static_cast<bool *>(flag) = true; };
-    cb.userdata1 = &done;
+    cb.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView, void *flag, void *) {
+        auto &r=*static_cast<Result *>(flag);r.success=status==WGPUQueueWorkDoneStatus_Success;r.done=true;
+    };
+    cb.userdata1 = &result;
     wgpuQueueOnSubmittedWorkDone(g_queue, cb);
-    wait_until(done);
+    wait_until(result.done);
+    return result.success;
 }
 
 void bench_start() {
@@ -3069,7 +3072,15 @@ void verify_isolated_replay_impl() {
         std::fprintf(stderr,"[gpu-replay] refused %s; original presentation retained\n",g_replay_refusal?g_replay_refusal:"missing-initial-state");
         g_replay.reset();g_bench.subs.clear();return;
     }
-    wait_gpu();
+    if(!wait_gpu()) {
+        std::fprintf(stderr,"[gpu-replay] refused failed original queue completion; original presentation retained\n");return;
+    }
+    // post::drain inside wait_gpu orders worker submission before this fence.
+    // Only captured submissions are marked; success is not pixel correctness.
+    for(auto &sub:g_bench.subs) {
+        at1_scene_provenance::gpu_completed(sub.scene_submission);
+        at1_scene_provenance::gpu_snapshot(sub.scene_submission,sub.scene);
+    }
     const std::array<WGPUBuffer,8> live{g_vram,g_tables,nullptr,nullptr,g_clut,g_scratch,g_cache,g_decoded};
     if(live!=g_replay_sources||g_device!=g_replay_device||g_scale!=g_replay_scale||
        g_mode!=Mode::primary||g_live||hw::enabled()||hwcache::g_on||g_hd.enabled()||g_profile_out) {
@@ -3087,7 +3098,7 @@ void verify_isolated_replay_impl() {
     }
     const auto lookup=[](const Command &c){return pipeline_of(c);};
     if(ok)ok=g_replay->run(g_bench.subs,lookup);
-    wait_gpu();
+    if(ok)ok=wait_gpu();
     unsigned mismatched=0,mutated=0;
     for(unsigned i=0;i<8&&ok;++i)if(i!=2&&i!=3){
         std::vector<std::uint32_t> output(expected[i].size()),unchanged(expected[i].size());

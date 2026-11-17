@@ -44,6 +44,14 @@ int main(int argc,char **argv){
  // Unbound, wrong submission and source retirement cannot invent a match.
  {p::Scope scope(&first,1);p::active.observed=1;p::gpu_shape(90,0,1);}capture(91);capture(90);assert(p::gpu_receipt_count==2);
  {p::Scope scope(&first,1);p::active.observed=1;p::gpu_shape(92,0,1);}p::gpu_batch(92,0,2,0,0);p::next_serial=100;p::invalidate();capture(92);assert(p::gpu_receipt_count==2);
+ // Wrong submission cannot confer completion; stale sources remain unproven.
+ p::gpu_completed(1234);assert(!p::gpu_receipts[0].queue_completed);
+ p::gpu_completed(9);assert(!p::gpu_receipts[0].queue_completed);
+ p::minimum_serial.store(1); // controlled fresh epoch for this fixture only
+ p::gpu_completed(0);assert(!p::gpu_receipts[0].queue_completed);
+ p::gpu_completed(9);assert(p::gpu_receipts[0].queue_completed&&p::gpu_receipts[1].queue_completed);
+ assert(!replay_mapping[0].queue_completed); // previous owned snapshot immutable
+ p::gpu_snapshot(9,replay_mapping);assert(replay_mapping[0].queue_completed);
  auto *report=std::fopen(argv[1],"wb");assert(report);std::fputs("{\"format\":1",report);p::write_report(report);std::fputs("}",report);assert(!std::fclose(report));
  std::cout<<"PASS immutable source-to-final raster command mapping, relocation/setup bounds, prior-batch flush, take-once, ambiguity and epoch refusal; NOT GPU completion/interpolation\n";
 }

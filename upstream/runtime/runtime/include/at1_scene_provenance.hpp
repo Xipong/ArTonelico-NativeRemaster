@@ -68,7 +68,7 @@ template<class Vertex> inline void primitive(unsigned prim,const Vertex *v,unsig
 // commit and final arena relocation, not whichever actor happens to be drawing
 // when an older batch flushes. No guest/shader state is changed.
 struct GpuPending {Identity identity{};std::uint64_t serial{};unsigned offset{},shape{},batch{},count{},command{},param{};bool bound{},rejected{};};
-struct GpuReceipt {GpuPending source{};std::uint64_t submission{};std::array<std::uint32_t,28> shape{};std::array<std::uint32_t,40> setup{};std::array<std::uint32_t,64> params{};unsigned groups_x{},groups_y{};};
+struct GpuReceipt {GpuPending source{};std::uint64_t submission{};std::array<std::uint32_t,28> shape{};std::array<std::uint32_t,40> setup{};std::array<std::uint32_t,64> params{};unsigned groups_x{},groups_y{};bool queue_completed{};};
 inline thread_local std::array<GpuPending,kReceipts> gpu_pending;
 inline thread_local unsigned gpu_pending_count{};
 inline thread_local std::uint64_t gpu_owner{};
@@ -114,6 +114,16 @@ inline void gpu_capture(std::uint64_t owner,const Commands &commands,const Param
 template<class Output> inline void gpu_snapshot(std::uint64_t owner,Output &out) {
     out.clear();std::lock_guard lock(render_mutex);
     for(unsigned i=0;i<gpu_receipt_count;++i)if(gpu_receipts[i].submission==owner&&gpu_receipts[i].source.serial>=minimum_serial.load())out.push_back(gpu_receipts[i]);
+}
+// Called only after the real queue's successful work-done callback, following
+// post-worker drain. Exact submission, not a global watermark: unmatched or
+// retired source epochs can never inherit a later successful completion.
+inline void gpu_completed(std::uint64_t owner) {
+    if(!owner)return;
+    std::lock_guard lock(render_mutex);
+    for(unsigned i=0;i<gpu_receipt_count;++i){auto &r=gpu_receipts[i];
+        if(r.submission==owner&&r.source.serial>=minimum_serial.load())r.queue_completed=true;
+    }
 }
 inline void discard_pending() noexcept {
     for(auto &bank:pending)for(auto &p:bank){if(p.active)++stats.discarded;p.active=false;}
@@ -205,7 +215,7 @@ inline void write_report(std::FILE *file) {
         std::fputs("]}",file);
     }std::fprintf(file,"],\"primitive_overflow\":%s,\"gpu_command_overflow\":%s,\"gpu_commands\":[",primitive_overflow?"true":"false",gpu_overflow?"true":"false");
     for(unsigned i=0;i<gpu_receipt_count;++i){const auto &g=gpu_receipts[i];const auto &p=g.source;
-        std::fprintf(file,"%s{\"serial\":%llu,\"offset\":%u,\"submission\":%llu,\"command\":%u,\"param\":%u,\"shape_word\":%u,\"actor_slot\":%u,\"source_frame\":%llu,\"queue_completion_proven\":false,\"groups\":[%u,%u],\"shape\":[",i?",":"",(unsigned long long)p.serial,p.offset,(unsigned long long)g.submission,p.command,p.param,p.shape,p.identity.actor_slot,(unsigned long long)p.identity.source_frame,g.groups_x,g.groups_y);
+        std::fprintf(file,"%s{\"serial\":%llu,\"offset\":%u,\"submission\":%llu,\"command\":%u,\"param\":%u,\"shape_word\":%u,\"actor_slot\":%u,\"source_frame\":%llu,\"queue_completion_proven\":%s,\"groups\":[%u,%u],\"shape\":[",i?",":"",(unsigned long long)p.serial,p.offset,(unsigned long long)g.submission,p.command,p.param,p.shape,p.identity.actor_slot,(unsigned long long)p.identity.source_frame,g.queue_completed?"true":"false",g.groups_x,g.groups_y);
         for(unsigned j=0;j<28;++j)std::fprintf(file,"%s%u",j?",":"",g.shape[j]);
         std::fputs("],\"setup\":[",file);for(unsigned j=0;j<40;++j)std::fprintf(file,"%s%u",j?",":"",g.setup[j]);
         std::fputs("],\"params\":[",file);for(unsigned j=0;j<64;++j)std::fprintf(file,"%s%u",j?",":"",g.params[j]);std::fputs("]}",file);

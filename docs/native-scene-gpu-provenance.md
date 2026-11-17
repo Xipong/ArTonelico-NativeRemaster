@@ -45,3 +45,22 @@ Real interpolation still needs consecutive owned frames with proven allocation
 generations, complete camera/origin and background/slot0 coverage, stable resource
 lifetimes and visibility/order policy. Matching equal pointers or coordinates is
 not sufficient. Safe fallback remains original simulation cadence and raster.
+
+## Queue completion gate
+
+The opt-in isolated replay verifier now requires **Success**, not merely callback
+arrival, from WebGPU's work-done callback before using the original endpoint.
+The post worker is drained before registering that callback. Only the exact
+captured submission IDs are marked `queue_completion_proven`; retired source
+serials remain unmarked, and replay-owned receipt copies are refreshed by value.
+A failed original completion refuses replay. Failed replay completion prevents
+`MATCH`, even if later map/readback would otherwise succeed. Ordinary rendering
+and simulation do not acquire a new wait; the existing diagnostic wait is used.
+
+This means queue work finished, not that every command was valid, the image was
+presented, or the scene is safe to interpolate. Allocation generation, complete
+camera/background/slot-zero coverage and transform-to-raster reconstruction are
+still missing. No intermediate gameplay frame is enabled. The targeted test
+executes the production wait function with controlled callback statuses, checks
+worker-drain/fence order, and verifies exact-submission and epoch refusal. This
+is not a retail GPU or display acceptance test.
