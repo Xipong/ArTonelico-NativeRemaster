@@ -32,7 +32,8 @@ void SDL_SetWindowSize(Window *w,int x,int y) {
 void SDL_GetWindowSize(Window *w,int *x,int *y){*x=w->width;*y=w->height;}
 const char *SDL_GetError(){return "display transition rejected";}
 struct Cursor {int scale=0;void set_scale(int v){scale=v;}void update(Window*){++cursor_updates;}} g_cursor;
-struct Pipe { int requests=0; bool adaptive=true; void request_adaptive(bool v){++requests;adaptive=v;} } pipe_state;
+struct Desktop {bool focus=false;bool focused()const{return focus;}} g_desktop;
+struct Pipe { int mute_requests=0;bool muted=false;void request_muted(bool v){++mute_requests;muted=v;} int requests=0; bool adaptive=true; void request_adaptive(bool v){++requests;adaptive=v;} } pipe_state;
 Pipe *g_pipe=&pipe_state;
 /*SETTER*/
 int main(int argc,char **argv){
@@ -40,12 +41,12 @@ int main(int argc,char **argv){
     g_live_video.width=1280;g_live_video.height=720;g_live_video.fps=60;
     host_presentation::boundary.configure(60);
     const auto now=host_presentation::Clock::now();assert(host_presentation::boundary.begin(now));
-    auto target=g_live_video;target.width=1920;target.height=1080;target.fps=144;target.cursor=150;target.audio_mode=1;
+    auto target=g_live_video;target.width=1920;target.height=1080;target.fps=144;target.cursor=150;target.audio_mode=1;target.audio_background=1;
     std::string error;
     reject_size=1;
     assert(!set_player_video(target,error));
     assert(window.width==1280&&window.height==720&&!window.fullscreen);
-    assert(g_live_video.fps==60&&g_cursor.scale==0&&cursor_updates==0&&pipe_state.requests==0);
+    assert(g_live_video.fps==60&&g_cursor.scale==0&&cursor_updates==0&&pipe_state.requests==0&&pipe_state.mute_requests==0);
     assert(!host_presentation::boundary.ready(now)); // failed change did not rearm cap
     error.clear();target.fullscreen=true;reject_fullscreen=1;
     assert(!set_player_video(target,error)); // resize succeeded, entering fullscreen failed
@@ -53,7 +54,7 @@ int main(int argc,char **argv){
     assert(g_live_video.width==1280&&cursor_updates==0);
     error.clear();assert(set_player_video(target,error));
     assert(window.fullscreen&&g_live_video.fps==144&&g_cursor.scale==150);
-    assert(pipe_state.requests==1&&!pipe_state.adaptive);
+    assert(pipe_state.requests==1&&!pipe_state.adaptive&&pipe_state.mute_requests==1&&pipe_state.muted);
     auto before=g_live_video;
     target.width=2560;target.height=1440;reject_size=1;error.clear();
     assert(!set_player_video(target,error)); // fullscreen exit succeeded, resize clamped
@@ -63,7 +64,7 @@ int main(int argc,char **argv){
     target=before;target.fullscreen=false;target.fps=30;target.cursor=200;target.audio_mode=0;
     reject_fullscreen=1;error.clear();assert(!set_player_video(target,error));
     assert(window.fullscreen&&g_live_video.fps==144&&g_cursor.scale==150&&cursor_updates==1);
-    assert(pipe_state.requests==1&&!pipe_state.adaptive);
+    assert(pipe_state.requests==1&&!pipe_state.adaptive&&pipe_state.mute_requests==1&&pipe_state.muted);
     // Apply and both restoration attempts are clamped. Keep cannot save
     // this candidate; a later Cancel must inspect real SDL dimensions.
     window.fullscreen=false;window.width=1280;window.height=720;

@@ -106,6 +106,9 @@ public:
     // discards stale queued/fade samples at the next callback, never game state.
     void request_adaptive(bool enabled) { adaptive_requested_.store(enabled, std::memory_order_relaxed); }
     bool adaptive_requested() const { return adaptive_requested_.load(std::memory_order_relaxed); }
+    // Output-only focus gate: the callback keeps consuming source PCM/clock.
+    void request_muted(bool muted) { muted_requested_.store(muted, std::memory_order_relaxed); }
+    bool muted_requested() const { return muted_requested_.load(std::memory_order_relaxed); }
     // Callback only: the mode of this render block, stable even if host requests change.
     bool rendering_adaptive() const { return adaptive_active_; }
 
@@ -150,6 +153,9 @@ private:
     PipeConfig config_; // immutable startup tuning
     std::atomic<bool> adaptive_requested_;
     bool adaptive_active_; // callback only
+    std::atomic<bool> muted_requested_{false};
+    static constexpr int focus_ramp_frames=240; // 5 ms at the source/device callback rate
+    int output_gain_=focus_ramp_frames; // callback only, shared gain for the stereo pair
     Stretcher stretcher_;
     std::atomic<bool> flush_{false}, device_reset_{false};
     std::atomic<double> position_{0.0}, tempo_{1.0}, last_push_{-1.0};

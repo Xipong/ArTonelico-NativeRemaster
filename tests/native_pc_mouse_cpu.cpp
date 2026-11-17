@@ -59,7 +59,7 @@ int main() {
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
     const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
-        "  Present FPS: 60", "  More settings", "  Audio: Adaptive", "  Apply / preview", "  Back / cancel", ""};
+        "  Present FPS: 60", "  More settings", "  Audio settings", "  Apply / preview", "  Back / cancel", ""};
     for (unsigned i = 0; i < 9; ++i) {
         page::text_widget(list + i * 48, h, i, 12, i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28, b);
         page::string(h, i, lines[i]);
@@ -100,7 +100,7 @@ int main() {
     check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==1);
     update();page::HostRequest duplicate;check(!page::host_take(duplicate));
     check(page::host_complete(request,host,true));update();
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::fullscreen},{3,page::Command::advanced},{4,page::Command::audio_mode}}}){
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::fullscreen},{3,page::Command::advanced},{4,page::Command::audio}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }
@@ -121,6 +121,28 @@ int main() {
     host.advanced=false;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     for(unsigned i=0;i<9;++i)page::string(h,i,lines[i]);
+    // Audio is a third semantic view, with its own stale-surface/keyboard lease.
+    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::audio);
+    host.audio=true;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
+    check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+    const char* audio[]{"  Audio: Direct","  Background: Mute","  Buffer (restart): 512","  More settings","  Basic settings"};
+    for(unsigned i=0;i<5;++i)page::string(h,i+1,audio[i]);
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{0,page::Command::audio_mode},{1,page::Command::background_audio},{2,page::Command::audio_buffer}}}){
+        draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
+        check(page::host_complete(request,host,true));update();
+    }
+    for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
+        draw();seal();const auto &r=page::pointer_shown.bounds[row];
+        const int x=int(std::int64_t(r[0]+r[2])*65536/(8*640)),y=int(std::int64_t(r[1]+r[3])*65536/(8*448));
+        check(transport.wheel(ps2::pc_frame,x,y,step).owned);update();
+        const bool changed=page::host_take(request);check(changed==(row<3));
+        if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
+    }
+    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::basic);
+    host.audio=false;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
+    for(unsigned i=0;i<9;++i)page::string(h,i,lines[i]);
     // Real Apply and Back follow the same native host transaction, not raw pad RAM.
     draw();seal();click(5);update();check(page::host_take(request)&&request.command==page::Command::apply);
     check(page::host_complete(request,host,true));update();
@@ -131,7 +153,7 @@ int main() {
         const int y=int(std::int64_t(r[1]+r[3])*65536/(8*448));
         check(transport.wheel(ps2::pc_frame,x,y,step).owned);
         check(transport.wheel(ps2::pc_frame,x,y,step).owned); // queue duplicate, consume one
-        update();const bool changed=page::host_take(request);check(changed==(row<5&&row!=3));
+        update();const bool changed=page::host_take(request);check(changed==(row<3));
         if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
         update();check(!page::host_take(request));
     }

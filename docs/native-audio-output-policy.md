@@ -89,7 +89,7 @@ and no claim is made that a new OS default always produces a removal notificatio
 
 ## Change audio mode in the original System page
 
-Open **System → PC settings → Audio**, choose Adaptive or Direct, then Apply /
+Open **System → PC settings → Audio settings → Audio**, choose Adaptive or Direct, then Apply /
 preview and Keep changes. Scale remains under More settings. The selected audio
 row explains the tradeoff: Adaptive smooths game slowdowns using time stretching;
 Direct leaves the PCM sample sequence unchanged but can produce gaps on underrun.
@@ -115,3 +115,42 @@ timeout/focus rollback, save conflict and preservation of the music-pack path.
 The existing source-bound System lifecycle/selector tests and presented-PC mouse
 consumer exercise the new row mapping. This is not a Windows/live gameplay or
 physical-device listening qualification.
+
+
+## Audio settings view: background policy and requested buffer
+
+The original System page now has a dedicated **Audio settings** view: Audio mode,
+Background, Buffer (restart), More settings and Basic settings, plus the existing
+Apply/Keep/Cancel transaction. Its three-view pointer/keyboard identity is explicit:
+changing views revokes stale row clicks and navigation leases. Page navigation is
+confirm/click only, not mouse-wheel editing. Short EN/RU explanations distinguish
+Adaptive/Direct, background policy and the small-buffer underrun tradeoff.
+
+**Background: Play** is the unchanged default. **Mute** fades only final output
+samples down/up over 240 source-rate frames (5 ms), with the same gain for both
+channels. The pipe keeps consuming source PCM, advancing its position and applying
+normal pacing while unfocused; focus return does not replay music accumulated in
+an abandoned queue. This output-only ramp also applies in Direct mode; outside
+explicit muting/unmuting Direct retains its existing sample-exact behavior. Source
+capture stays before the gate; the heard-output tap captures the gated output.
+The setting does not request game pause, restart music or change original clocks.
+
+**Buffer (restart)** selects requested SDL callback frames: 256, 512, 1024 or 2048.
+Default remains 1024. It is frozen at startup and retained across device replug;
+changing/saving the row does not reopen the running device. A smaller request can
+increase underrun risk and is not a promise of actual device or end-to-end latency.
+The callback format remains PCM16 stereo 48 kHz; device/OS conversion is unchanged.
+
+Both values persist through the same canonical settings transaction and survive
+unrelated graphics/music-pack edits. Cancel/focus-loss/timeout and failed-save
+rollback retain their existing recovery rules; a failed window restoration stays
+in Retry restore instead of falsely committing the pending audio choice.
+Equivalent launcher options are `--background-audio play|mute` and
+`--audio-buffer 256|512|1024|2048`, or INI `background_audio` / `audio_buffer`.
+Older snapshots with unknown fields preserve saved keys rather than resetting them.
+
+Targeted evidence includes real SDL dummy callbacks at all four requested sizes,
+Direct/Adaptive background gate/focus return, close/reopen and stale-PCM rejection;
+actual host-route/settings save/cancel/recovery tests; and the original source-bound
+System lifecycle plus presented-PC third-view mouse/wheel/lease tests. No physical
+Windows focus/replug, subjective listening or live-game acceptance is claimed.

@@ -30,10 +30,11 @@ using Settings = std::map<std::string, std::string>;
 // Shared suggestions for every settings UI. Custom nonnegative rates remain
 // valid; 0 removes only the presentation cap, never the game/audio limiter.
 inline const std::vector<std::string> presentation_modes{"auto","fifo","mailbox","immediate","relaxed"};
+inline const std::vector<int> audio_buffers{256,512,1024,2048};
 inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 0};
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","profile","width","height","scale","fullscreen","language","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
+inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","background_audio","audio_buffer","profile","width","height","scale","fullscreen","language","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","background_audio","audio_buffer","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
 // Shared by the Unicode native frontend and portable settings tests. An
 // untouched field preserves absence (including inherited environment packs).
 // Work on the dialog candidate; Save owns persistence and Cancel never calls it.
@@ -43,6 +44,19 @@ inline void apply_audio_selection(std::map<std::basic_string<Char>,std::basic_st
     const auto text=[](const char* p){std::basic_string<Char> out;while(*p)out.push_back(static_cast<Char>(*p++));return out;};
     if(pack_changed)values[text("music_pack")]=pack_path;
     values[text("audio_mode")]=text(direct?"direct":"adaptive");
+}
+// Native output policy; buffer is requested at the next device startup, not a
+// guarantee of hardware latency. Existing source/game clocks are independent.
+template<class Char>
+inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environment(
+    const std::map<std::basic_string<Char>,std::basic_string<Char>>& values) {
+    using Text=std::basic_string<Char>;
+    const auto text=[](const char*p){Text out;while(*p)out.push_back(Char(*p++));return out;};
+    const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
+    const auto background=read("background_audio","play"),buffer=read("audio_buffer","1024");
+    require(background==text("play")||background==text("mute"),"background_audio must be play or mute");
+    require(buffer==text("256")||buffer==text("512")||buffer==text("1024")||buffer==text("2048"),"audio_buffer must be 256, 512, 1024 or 2048 frames");
+    return {{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer}};
 }
 // Canonical advanced presentation configuration, shared by native launcher/GUI.
 // Auto adds no override: the backend keeps its supported-mode/default policy.
@@ -154,13 +168,18 @@ struct Video {
     bool fullscreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
     int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
+    int audio_background=-1,audio_buffer=-1; // unknown, else play/mute and requested frames
 };
 inline Settings video_patch(const Video &v) {
     require(v.width>0&&v.height>0&&v.fps>=0&&v.scale>=1&&v.scale<=6,"invalid video setting");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
     require(v.present_mode>=-1&&v.present_mode<int(presentation_modes.size())&&v.frame_latency>=-1&&v.frame_latency<=8,"invalid presentation setting");
     require(v.audio_mode>=-1&&v.audio_mode<=1,"invalid audio mode");
+    require(v.audio_background>=-1&&v.audio_background<=1,"invalid background audio");
+    require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
     Settings patch{{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"scale",std::to_string(v.scale)}};
+    if(v.audio_background>=0)patch["background_audio"]=v.audio_background?"mute":"play";
+    if(v.audio_buffer>=0)patch["audio_buffer"]=std::to_string(v.audio_buffer);
     if(v.audio_mode>=0)patch["audio_mode"]=v.audio_mode?"direct":"adaptive";
     if(v.present_mode>=0)patch["present_mode"]=presentation_modes[std::size_t(v.present_mode)];
     if(v.frame_latency>=0)patch["frame_latency"]=std::to_string(v.frame_latency);

@@ -17,12 +17,17 @@ class DirectOutput(unittest.TestCase):
 #include <iostream>
 using W=std::wstring;using Settings=std::map<W,W>;
 void require(bool yes,const std::string& why){if(!yes)throw std::runtime_error(why);}
-struct Plan{Settings environment;};
+struct Plan{Settings environment;W renderer=L"native";};
 Plan run(Settings settings){Plan p;
 '''+fragment+r'''
 return p;}
 int main(){
  auto initial=run({});assert(initial.environment.at(L"PS2_AUDIO_STRETCH")==L"1"&&initial.environment.at(L"PS2_NO_BEEP")==L"0");
+ assert(initial.environment.at(L"PS2_AUDIO_BACKGROUND")==L"play"&&initial.environment.at(L"PS2_AUDIO_BUFFER")==L"1024");
+ auto background=run({{L"background_audio",L"mute"},{L"audio_buffer",L"512"}});
+ assert(background.environment.at(L"PS2_AUDIO_BACKGROUND")==L"mute"&&background.environment.at(L"PS2_AUDIO_BUFFER")==L"512");
+ for(auto invalid:{L"0",L"4096",L"512x"}){bool bad=false;try{run({{L"audio_buffer",invalid}});}catch(...){bad=true;}assert(bad);}
+ bool bad_background=false;try{run({{L"background_audio",L"pause"}});}catch(...){bad_background=true;}assert(bad_background);
  auto direct=run({{L"audio_mode",L"direct"}});assert(direct.environment.at(L"PS2_AUDIO_STRETCH")==L"0"&&direct.environment.at(L"PS2_NO_BEEP")==L"1");
  auto adaptive=run({{L"audio_mode",L"adaptive"}});assert(adaptive.environment==initial.environment);
  for(auto invalid:{L"",L"surround",L"24bit",L"Direct"}){bool bad=false;try{run({{L"audio_mode",invalid}});}catch(...){bad=true;}assert(bad);}

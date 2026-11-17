@@ -58,20 +58,23 @@ bool prepare(Cpu &, const Binding &);
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode
+    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer
 };
-inline constexpr std::array<Command,5> row_commands(bool advanced) {
+inline constexpr bool navigation_command(Command c) {return c==Command::advanced||c==Command::basic||c==Command::audio;}
+inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=false) {
+    if(audio)return {Command::audio_mode,Command::background_audio,Command::audio_buffer,Command::advanced,Command::basic};
     return advanced?std::array{Command::cursor,Command::scale,Command::present_mode,Command::frame_latency,Command::basic}
-                   :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::advanced,Command::audio_mode};
+                   :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::advanced,Command::audio};
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 struct HostView {
     bool available = false, preview = false, recovery = false;
     int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
     bool fullscreen = false;
-    bool advanced = false;
+    bool advanced = false, audio = false;
     int present_mode = 0, frame_latency = 0;
     int audio_mode = -1; // 0 adaptive, 1 direct, -1 unknown
+    int audio_background = -1, audio_buffer = 1024;
     // Original game text owns its horizontal compensation in widescreen.
     // Native glyph pages use that same affine transform and exact coverage.
     bool widescreen = false;
@@ -119,7 +122,7 @@ struct RootTarget {
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    bool wide{}, root{}, advanced{};
+    bool wide{}, root{}, advanced{}, audio{};
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
     std::array<std::array<std::uint8_t,61>,7> text{};
