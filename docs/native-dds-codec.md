@@ -27,6 +27,15 @@ Pillow differential compares actual parser/CPU decode and the production WGSL
 arithmetic for BC formats. Consumer intake/budget tests separately cover cache
 ownership and publication; a standalone decoder does not grant a texture lease.
 
+Native callers can build `View` directly, so texel indexing does not rely on the
+parser's 8192-pixel dimension limit. Width rounding and row offsets use widened
+arithmetic before checking the supplied words. This fixes an existing CPU path
+where an extreme borrowed-view width or row could wrap to the first BC block,
+or wrap the end check before an out-of-bounds read. The regression uses tiny
+spans with extreme geometry, partial edge blocks, and truncated alpha/color
+blocks; it fails with the old arithmetic and passes under ASan/UBSan. Valid DDS
+pixels and the production shader contract are unchanged.
+
 ## Bounded file intake
 
 `native/at1_dds_file.hpp` supplies `at1::dds::File`. Opening it validates an extent

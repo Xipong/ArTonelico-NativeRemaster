@@ -90,14 +90,18 @@ struct View {
 inline std::uint32_t decode_texel(const View &im, std::uint32_t x, std::uint32_t y) {
     detail::require(x<im.width && y<im.height && im.format>=1 && im.format<=5,"DDS texel bounds");
     if (im.format>=4) {
-        const auto at=std::size_t(y)*im.width+x;
-        detail::require(at<im.blocks.size(),"DDS pixel bounds");
-        const auto v=im.blocks[at];
+        const auto offset=std::uint64_t(y)*im.width+x;
+        detail::require(offset<im.blocks.size(),"DDS pixel bounds");
+        const auto v=im.blocks[static_cast<std::size_t>(offset)];
         return im.format==4 ? v : (v&0xff00ff00u)|((v&255u)<<16)|((v>>16)&255u);
     }
     const auto words=im.format==1 ? 2u : 4u, p=(y&3u)*4+(x&3u);
-    const auto at=((y/4)*((im.width+3)/4)+x/4)*words, c=at+(im.format==1?0u:2u);
-    detail::require(at+words<=im.blocks.size(),"DDS block bounds");
+    // Native callers may construct a View without inspect()'s DDS dimension
+    // cap. Widen before rounding/multiplication and only narrow after admission.
+    const auto row_blocks=(std::uint64_t(im.width)+3)/4;
+    const auto offset=(std::uint64_t(y/4)*row_blocks+x/4)*words;
+    detail::require(offset<=im.blocks.size() && words<=im.blocks.size()-offset,"DDS block bounds");
+    const auto at=static_cast<std::size_t>(offset), c=at+(im.format==1?0u:2u);
     const auto a=im.blocks[c]&65535, b=im.blocks[c]>>16, n=(im.blocks[c+1]>>(p*2))&3u;
     const auto ca=detail::rgb565(a), cb=detail::rgb565(b);
     std::uint32_t rgb=n==0?ca:n==1?cb:0, alpha=255;
