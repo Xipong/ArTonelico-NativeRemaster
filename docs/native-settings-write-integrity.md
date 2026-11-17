@@ -19,3 +19,10 @@ write/flush/close/rename failures, original byte preservation and temporary
 file cleanup under ASan/UBSan. Windows close-result handling is source-reviewed,
 not a Windows filesystem acceptance test. This does not add a cross-process
 lock or promise directory durability after sudden power loss.
+
+Saving an opened player-settings transaction rechecks its expected values after
+flushing/closing the temporary file, immediately before replacement. A settings
+edit observed during that flush now refuses Keep, preserves the external file
+and restores the live preview through the existing rollback owner. The focused
+ASan/UBSan regression injects that edit at the real writer's POSIX fsync boundary.
+As with keys.ini, the final check/replace interval is not a cross-process CAS.

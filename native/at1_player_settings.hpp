@@ -170,7 +170,10 @@ inline std::string serialize(const Settings &values) {
     for(const auto &[key,value]:values){require(ini_keys.count(key)&&key.find_first_of("\r\n=")==std::string::npos&&value.find_first_of("\r\n\0",0,3)==std::string::npos&&value==trim(value),"invalid persisted setting");valid_utf8(value);bytes+=key+'='+value+"\r\n";}
     require(bytes.size()<=65536,"INI exceeds 64 KiB");return bytes;
 }
-inline void atomic_ini(const fs::path &path,const Settings &values) {
+// When saving an opened player transaction, recheck its snapshot after flushing
+// the temporary file too. This refuses edits observed before replace; it is not
+// a cross-process filesystem CAS against an uncooperative simultaneous writer.
+inline void atomic_ini(const fs::path &path,const Settings &values,const Settings *expected=nullptr) {
     no_reparse(path);require(!fs::is_directory(path),"settings destination is a directory");
     fs::create_directories(path.parent_path());no_reparse(path);
     const auto bytes=serialize(values);
@@ -180,7 +183,7 @@ inline void atomic_ini(const fs::path &path,const Settings &values) {
     HANDLE out=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     require(out!=INVALID_HANDLE_VALUE,"cannot create atomic settings file");
     DWORD done=0;const bool written=WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr)&&done==bytes.size()&&FlushFileBuffers(out);const bool closed=CloseHandle(out)!=0;
-    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
+    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
 #else
     auto temporary=path;temporary+=".new-"+std::to_string(getpid());no_reparse(temporary);
     int fd=::open(temporary.c_str(),O_CREAT|O_EXCL|O_WRONLY,0600);require(fd>=0,"cannot create atomic settings file");
@@ -195,7 +198,7 @@ inline void atomic_ini(const fs::path &path,const Settings &values) {
     // Do not retry close: on Linux an interrupted/failed close may already
     // have released the descriptor. A reported failure must prevent commit.
     const bool closed=::close(fd)==0;
-    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);fs::rename(temporary,path);}catch(...){std::error_code ignored;fs::remove(temporary,ignored);throw;}
+    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");fs::rename(temporary,path);}catch(...){std::error_code ignored;fs::remove(temporary,ignored);throw;}
 #endif
 }
 struct Video {
@@ -227,7 +230,7 @@ inline Settings video_patch(const Video &v) {
 inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v) {
     auto next=read_player(path);require(next==expected,"player settings changed externally; reopen the menu");
     for(const auto &[k,value]:video_patch(v))next[k]=value;
-    atomic_ini(path,next);return next;
+    atomic_ini(path,next,&expected);return next;
 }
 }
 

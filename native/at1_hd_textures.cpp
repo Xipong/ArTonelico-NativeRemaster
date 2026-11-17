@@ -99,26 +99,36 @@ DdsLayout dds_layout(std::span<const std::uint8_t> b,std::size_t file_bytes) {
     // Legacy writers may add DDPF_ALPHAPIXELS to DDPF_FOURCC. It is an
     // alpha-presence hint, not a different encoding or premultiplication mode;
     // the BC payload still supplies the exact (raw GS) alpha. Reject other flags.
-    require((u32(b,80)&~1u)==4 && u32(b,24)<=1 && u32(b,112)==0 && (caps&0x1000),"DDS must be single 2D FOURCC");
+    require(u32(b,24)<=1 && u32(b,112)==0 && (caps&0x1000),"DDS must be single 2D");
+    const bool compressed_flags=(u32(b,80)&~1u)==4;
     require(bool(flags&0x20000)==bool(mips) && mips<=unsigned(std::bit_width(std::max(w,h))),"DDS mip count");
     require(mips<=1 || (caps&0x400008)==0x400008,"DDS mip caps");
     DdsLayout layout; layout.width=w; layout.height=h;
     const auto fourcc=u32(b,84);
-    if (fourcc==0x31545844) layout.format=1;
-    else if (fourcc==0x33545844) layout.format=2;
-    else if (fourcc==0x35545844) layout.format=3;
-    else if (fourcc==0x30315844) {
+    if (compressed_flags && fourcc==0x31545844) layout.format=1;
+    else if (compressed_flags && fourcc==0x33545844) layout.format=2;
+    else if (compressed_flags && fourcc==0x35545844) layout.format=3;
+    else if (compressed_flags && fourcc==0x30315844) {
         require(b.size()>=148 && u32(b,132)==3 && u32(b,136)==0 && u32(b,140)==1 && u32(b,144)<=1,"unsupported DX10 shape/alpha");
         const auto fmt=u32(b,128);
         // Explicit sRGB/premultiplied/typeless input is not silently converted.
-        layout.format=fmt==71 ? 1 : fmt==74 ? 2 : fmt==77 ? 3 : 0; layout.offset=148;
+        layout.format=fmt==71 ? 1 : fmt==74 ? 2 : fmt==77 ? 3 : fmt==28 ? 4 : fmt==87 ? 5 : 0; layout.offset=148;
+    }
+    else if (u32(b,80)==0x41 && fourcc==0 && u32(b,88)==32 &&
+             u32(b,96)==0xff00 && u32(b,104)==0xff000000) {
+        if (u32(b,92)==0xff && u32(b,100)==0xff0000) layout.format=4;
+        else if (u32(b,92)==0xff0000 && u32(b,100)==0xff) layout.format=5;
     }
     require(layout.format!=0,"unsupported DDS compression/color space");
+    const bool raw=layout.format>=4;
+    // Only tightly packed, explicit 32-bit RGBA/BGRA UNORM. Do not guess row
+    // padding, implicit alpha, typeless or sRGB interpretation.
+    require(!raw || ((flags&8) && !(flags&0x80000) && u32(b,20)==w*4),"DDS raw row pitch");
     const auto stride=layout.format==1 ? 8u : 16u;
     std::size_t total=layout.offset;
     std::uint32_t mw=w,mh=h;
     for (std::uint32_t i=0;i<std::max(1u,mips);++i) {
-        const auto n=std::size_t((mw+3)/4)*((mh+3)/4)*stride;
+        const auto n=raw ? std::size_t(mw)*mh*4 : std::size_t((mw+3)/4)*((mh+3)/4)*stride;
         if (!i) layout.bytes=n;
         require(i==0 || mw>1 || mh>1 || i+1==mips,"excess mip levels");
         total+=n; mw=std::max(1u,mw>>1); mh=std::max(1u,mh>>1);
@@ -135,7 +145,13 @@ Image parse_dds(std::span<const std::uint8_t> b) {
     return im;
 }
 std::uint32_t decode_texel(const Image &im, std::uint32_t x, std::uint32_t y) {
-    require(x<im.width && y<im.height && im.format>=1 && im.format<=3,"DDS texel bounds");
+    require(x<im.width && y<im.height && im.format>=1 && im.format<=5,"DDS texel bounds");
+    if (im.format>=4) {
+        const auto at=std::size_t(y)*im.width+x;
+        require(at<im.blocks.size(),"DDS pixel bounds");
+        const auto v=im.blocks[at];
+        return im.format==4 ? v : (v&0xff00ff00u)|((v&255u)<<16)|((v>>16)&255u);
+    }
     const auto words=im.format==1 ? 2u : 4u, p=(y&3u)*4+(x&3u);
     const auto at=((y/4)*((im.width+3)/4)+x/4)*words, c=at+(im.format==1?0u:2u);
     require(at+words<=im.blocks.size(),"DDS block bounds");
@@ -557,7 +573,7 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
                     stats_.cachebytes-=victim->second.image->blocks.size()*4; cache_.erase(victim); ++stats_.evict;
                 }
                 stats_.cachebytes+=n; c.image=std::move(im); ++stats_.load;
-                if (stats_.load<=16) std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u BC%u layer=%s\n",cache_key.c_str(),c.image->width,c.image->height,c.image->format,override_layer_name(c.image->source.layer));
+                if (stats_.load<=16) std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u format=%s layer=%s\n",cache_key.c_str(),c.image->width,c.image->height,(c.image->format==1 ? "BC1" : c.image->format==2 ? "BC2" : c.image->format==3 ? "BC3" : c.image->format==4 ? "RGBA8" : "BGRA8"),override_layer_name(c.image->source.layer));
             }
         } catch (const std::bad_alloc &) {
             // Resource pressure is not evidence that these bytes are corrupt.

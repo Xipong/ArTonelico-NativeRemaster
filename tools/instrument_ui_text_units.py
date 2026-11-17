@@ -310,7 +310,7 @@ def page_selector_original(source):
     def original(text):
         if sha(text.encode()) == recipe.UNIT_SHA256[name]:
             return text
-        return recipe.desktop_original(name, text)
+        return recipe.desktop_selector_original(text)
 
     if not source.startswith(battle.INCLUDE):
         return original(source)

@@ -730,6 +730,9 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
         return false;
     }
     if (data.size() < 52 || std::memcmp(data.data(), "\x7f" "ELF", 4) != 0) return false;
+    // Like a state load, this replaces instruction RAM without FlushCache.
+    // Drop matches before the first write, including on a later partial failure.
+    invalidate_window_instances();
     const auto u32 = [&](std::size_t o) { std::uint32_t v; std::memcpy(&v, data.data() + o, 4); return v; };
     const auto u16 = [&](std::size_t o) { std::uint16_t v; std::memcpy(&v, data.data() + o, 2); return v; };
     entry = u32(24);

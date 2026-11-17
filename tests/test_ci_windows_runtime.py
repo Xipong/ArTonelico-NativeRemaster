@@ -8,6 +8,15 @@ ROOT=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('ci_windows_runtime',ROOT/'tools/ci_windows_runtime.py')
 ci=importlib.util.module_from_spec(spec);spec.loader.exec_module(ci)
 class WindowsRuntimeCI(unittest.TestCase):
+    def test_checked_out_native_sources_match_build_inventory(self):
+        # Exercise the real build preflight, not two copies of an invented fixture.
+        # A runtime-only edit or newly mapped header must remain buildable from Git.
+        spec=importlib.util.spec_from_file_location('ci_native_source_preflight',ROOT/'tools/build_windows.py')
+        assert spec is not None and spec.loader is not None
+        builder=importlib.util.module_from_spec(spec);spec.loader.exec_module(builder)
+        builder.validate_native_sources(ROOT/'upstream/runtime',ui_text_hooks=True,
+            name_text_hooks=True,battle_pointer_hooks=True,texture_label_hooks=True)
+
     def test_dependencies(self):
         self.assertEqual(len(ci.DEPS),5)
         for url,sha in ci.DEPS.values():

@@ -90,7 +90,7 @@ def authenticate(name, text):
         # No caller-supplied hash or unverified receipt can bless changed bytes.
         import instrument_recipe_pointer_units as recipe
         try:
-            recipe.desktop_original(name, text)
+            recipe.desktop_selector_original(text)
             return
         except ValueError:
             # Standalone exact recipe transform also owns this same operand.

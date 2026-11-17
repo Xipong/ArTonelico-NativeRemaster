@@ -1288,6 +1288,13 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
     if ru:
         stage_ru_sources(cache['runtime'])
         stage_system_sources(cache['runtime'])
+        # This fixture fingerprints real AOT/native headers but deliberately
+        # stubs Windows compilation. The reducer's newly included EE APIs are
+        # execution boundaries, tested by the native text-layout fixture.
+        for name in ('ps2/memory.hpp', 'ps2/mmi.hpp'):
+            target = cache['runtime'] / 'runtime/include' / name
+            if not target.exists():
+                target.write_text('// synthetic EE execution API boundary\n')
     subprocess.run(['git', '-C', str(cache['runtime']), 'add', '.'], check=True)
     subprocess.run(['git', '-C', str(cache['runtime']), '-c', 'user.name=Test fixture',
                     '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'actual pointer ABI fixture'], check=True)

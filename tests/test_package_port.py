@@ -524,6 +524,30 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures', 'renderer'])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
+    def test_source_retains_optional_native_irx_dependency(self):
+        # CMake's AT1_NATIVE_CRI_CONTROL and exported qualification tools refer
+        # to this project-level subtree, not a sibling checkout or runtime vendor.
+        expected = {
+            'third_party/bozo_native_irx/CMakeLists.txt': b'# qualification library\n',
+            'third_party/bozo_native_irx/runtime/audio/mixer.cpp': b'// native mixer\n',
+            'third_party/bozo_native_irx/include/bozo/native/compiled_irx.h': b'#pragma once\n',
+            'third_party/bozo_native_irx/recompile.py': b'# native IRX compiler\n',
+            'third_party/bozo_native_irx/LICENSE': b'invented MIT license\n',
+        }
+        for name, data in expected.items():
+            put(self.project, name, data)
+        excluded = ('third_party/bozo_native_irx/generated/unit_0000.cpp',
+                    'third_party/bozo_native_irx/cache.irx',
+                    'third_party/bozo_native_irx/module.elf')
+        for name in excluded:
+            put(self.project, name, b'not source distribution input')
+        self.call(source=True)
+        with zipfile.ZipFile(self.destination) as archive:
+            for name, data in expected.items():
+                self.assertEqual(archive.read(name), data)
+            self.assertFalse(set(excluded) & set(archive.namelist()))
+        self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
+
     def test_source_retains_vendored_license_and_notice_files(self):
         # The real pinned WGPU headers have LICENSE.MIT and LICENSE.BSD-3-Clause.
         # Their legal texts must survive SOURCE export with non-source suffixes.

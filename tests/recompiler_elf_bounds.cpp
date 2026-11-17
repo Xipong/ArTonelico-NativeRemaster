@@ -71,6 +71,26 @@ int main(int argc, char** argv) {
         try { (void)recomp::Image::load(elf); } catch (const std::runtime_error&) { rejected = true; }
         check(rejected, "malformed segment offset/filesize/memory extent rejected before host copy");
     }
+    // PT_LOAD bounds are not sufficient: symbol names used by analysis are
+    // untrusted file offsets too, and std::string must not scan past .strtab.
+    for (int variant = 0; variant < 5; ++variant) {
+        std::vector<std::uint8_t> elf(256);
+        std::memcpy(elf.data(), "\177ELF\1\1\1", 7);
+        put(elf, 32, 64u);put(elf, 46, std::uint16_t{40});put(elf, 48, std::uint16_t{2});
+        put(elf, 64 + 4, 2u);put(elf, 64 + 16, 160u);put(elf, 64 + 20, 16u);put(elf, 64 + 24, 1u);
+        put(elf, 104 + 4, 3u);put(elf, 104 + 16, 192u);put(elf, 104 + 20, 4u);
+        put(elf, 160, variant == 1 ? 4u : 1u);put(elf, 164, 0x100000u);elf[172]=2;
+        std::memcpy(elf.data()+192,"\0fn\0",4);
+        if(variant==2)elf[195]='x'; // NUL exists later in the file, but not in .strtab.
+        if(variant==3)put(elf,64+16,248u); // truncated symbol record
+        if(variant==4)put(elf,104+20,0xfffffff0u); // string extent wraps 32 bits
+        bool rejected=false;
+        try {
+            const auto image=recomp::Image::load(elf);
+            if(!variant)check(image.symbols().at(0x100000u)=="fn","valid bounded function symbol retained");
+        } catch(const std::runtime_error&) {rejected=true;}
+        check(rejected==(variant!=0),"symbol record/name/string extent checked before host access");
+    }
     std::printf("recompiler ELF bounds: %d failed\n", failed);
     return failed ? 1 : 0;
 }

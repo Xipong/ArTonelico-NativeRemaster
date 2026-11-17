@@ -7,6 +7,8 @@ and leaves the original intact. Defaults are used only when the destination is
 absent, not when an existing file cannot be read. Startup and focus-return
 reload use the same checked reader and atomic default creation. A failed load
 keeps the current in-memory bindings and does not advance the reload timestamp.
+POSIX writes retry at most 16 consecutive interruptions, as the player-settings
+writer does; a persistent signal storm fails the save instead of hanging the UI.
 
 The existing text editor still preserves comments and unrelated settings. A
 content/existence snapshot is compared before creating the temporary file and

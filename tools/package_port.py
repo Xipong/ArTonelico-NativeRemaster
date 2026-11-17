@@ -644,7 +644,7 @@ def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str, g
 
 
 def add_project_sources(payload: Payload, project: Path, *, exclude=()):
-    roots = {'tools', 'tests', 'native', 'src', 'patches', 'config', 'docs', 'localization'}
+    roots = {'tools', 'tests', 'native', 'src', 'patches', 'config', 'docs', 'localization', 'third_party'}
     for path in sorted(project.rglob('*')):
         name = path.relative_to(project).as_posix()
         parts = path.relative_to(project).parts

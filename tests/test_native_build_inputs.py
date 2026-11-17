@@ -100,11 +100,12 @@ def source_export(tmp_path, monkeypatch):
         for name in port.ADX_SOURCES:
             ep.put(test.runtime, name, (ROOT / 'upstream/runtime' / name).read_bytes())
         ep.put(test.runtime, 'host/main.cpp', '// invented source inventory fixture\n')
+        ep.put(test.runtime, 'host/music_capture_file.hpp', (ROOT / 'upstream/runtime/host/music_capture_file.hpp').read_bytes())
         ep.put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/inventory_probe.cpp', '// ordinary committed source\n')
         ep.put(test.runtime, 'CMakeLists.txt', '\n'.join(
             ['# invented source inventory fixture'] + [port.runtime_native_path(n)
-             for n in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES) if n.endswith('.cpp')] + ['runtime/src/iop/native_adx.cpp']) + '\n')
+             for n in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES) if n.endswith('.cpp')] + [n for n in port.ADX_SOURCES if n.endswith('.cpp')]) + '\n')
         git(test.project, 'init', '-q')
         git(test.project, 'config', 'user.name', 'Build input test')
         git(test.project, 'config', 'user.email', 'build-inputs@example.invalid')

@@ -1928,8 +1928,11 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
     }
     if(pc!=0x2c20cc)return;
     if(u32(ram,pc)!=0x27bdffe0){cancel();return;}
+    if(u32(ram,0xadea30)||u32(ram,0xadea28)) {
+        item_target_pending_=-1;transport_.clear();return;
+    }
     if(item_target_pending_!=-1){if(frame_<item_target_presented_.frame||frame_-item_target_presented_.frame>2)revoke();return;}
-    if(!item_target_presented_valid_||frame_<item_target_presented_.frame||frame_-item_target_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
+    if(!item_target_presented_valid_||frame_<item_target_presented_.frame||frame_-item_target_presented_.frame>2)return;
     desktop_input::PointerCommand command{};
     if(!transport_.take(frame_,menu_surface_,command))return;
     if(command.action==desktop_input::PointerAction::cancel){
@@ -2053,8 +2056,11 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         }
         if(pc!=0x2bec40)return;
         if(u32(ram,pc)!=0x27bdfff0){cancel();return;}
+        if(u32(ram,0xadea30)||u32(ram,0xadea28)) {
+            shop_confirm_pending_=-1;transport_.clear();return;
+        }
         if(shop_confirm_pending_!=-1){if(frame_<shop_confirm_presented_.frame||frame_-shop_confirm_presented_.frame>2)revoke();return;}
-        if(!shop_confirm_presented_valid_||frame_<shop_confirm_presented_.frame||frame_-shop_confirm_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
+        if(!shop_confirm_presented_valid_||frame_<shop_confirm_presented_.frame||frame_-shop_confirm_presented_.frame>2)return;
         desktop_input::PointerCommand command{};
         if(!transport_.take(frame_,menu_surface_,command))return;
         if(command.action==desktop_input::PointerAction::cancel){
@@ -2083,8 +2089,11 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         }
         if(pc!=0x2bec40)return;
         if(u32(ram,pc)!=0x27bdfff0){cancel();return;}
+        if(u32(ram,0xadea30)||u32(ram,0xadea28)) {
+            item_confirm_pending_=-1;transport_.clear();return;
+        }
         if(item_confirm_pending_!=-1){if(frame_<item_confirm_presented_.frame||frame_-item_confirm_presented_.frame>2)revoke();return;}
-        if(!item_confirm_presented_valid_||frame_<item_confirm_presented_.frame||frame_-item_confirm_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
+        if(!item_confirm_presented_valid_||frame_<item_confirm_presented_.frame||frame_-item_confirm_presented_.frame>2)return;
         desktop_input::PointerCommand command{};
         if(!transport_.take(frame_,menu_surface_,command))return;
         if(command.action==desktop_input::PointerAction::cancel){
@@ -2292,6 +2301,14 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
         if (!choice_presented_valid_ || c.r[4].w[0]!=choice_presented_.menu+28 ||
             consumed_choice_==binding.generation) return original;
         if (!(binding==choice_presented_.binding)) { revoke(); return original; }
+        // Preserve the native edge/held navigation before touching focus. A
+        // queued pointer command must not replace Cancel or replay afterwards.
+        if (original || u32(ram,0xadea30) || u32(ram,0xadea28)) {
+            choice_bridge_.cancel();
+            desktop_input::PointerCommand discarded{};
+            for(unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,discarded);++n) {}
+            return original;
+        }
         if (frame_<choice_presented_.frame || frame_-choice_presented_.frame>2) {
             choice_bridge_.cancel();choice_presented_valid_=false;transport_.clear();return original;
         }

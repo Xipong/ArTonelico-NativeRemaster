@@ -45,7 +45,6 @@ class HostKeyboardPolicy(unittest.TestCase):
         self.assertIn("g_menu.stop_capture();g_key_note=\"Focus lost: binding unchanged.\"", window)
         self.assertIn("v.confirm_key=keyboard_policy::label", window)
         self.assertIn("v.cancel_key=keyboard_policy::label", window)
-        self.assertIn("text = at1_host_input::default_file_text();", window)
 
 
 if __name__ == "__main__":

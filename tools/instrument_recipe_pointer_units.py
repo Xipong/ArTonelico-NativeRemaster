@@ -103,6 +103,38 @@ def desktop_original(name, current):
     return raw
 
 
+def desktop_selector_original(current):
+    """Authenticate pointer-only or complete desktop Recipe selector output.
+
+    The latter also owns cancel/numeric reads and quantity lifetime hooks. Undo
+    only those exact insertions, pin the complete predecessor, then replay the
+    producer byte-for-byte; missing/extra/modified hooks are never accepted.
+    """
+    name = 'unit_0007.cpp'
+    try:
+        return desktop_original(name, current)
+    except ValueError:
+        pass
+    predecessor = current
+    for pc in QUANTITY_SITES[name]:
+        call = f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+        anchor = f'L_{pc:08X}:\n'+call
+        if predecessor.count(anchor) != 1:
+            raise ValueError('exact desktop Recipe selector hook drift')
+        predecessor = predecessor.replace(anchor, f'L_{pc:08X}:\n', 1)
+    for method, ram, expressions in (
+            ('selector_cancel_pressed', 'std::span<std::uint8_t>', ('ld32((c.r[15].w[0] - 5584u))',)),
+            ('shop_quantity_pressed', 'std::span<const std::uint8_t>',
+             ('ld32((c.r[15].w[0] - 5584u))', 'ld32((c.r[14].w[0] + 8u))'))):
+        for expression in expressions:
+            wrapped = f'ps2::at1_desktop_pointer::session().{method}(c, {ram}(ps2::PS2_RAM, ps2::kRamSize), {expression})'
+            predecessor = predecessor.replace(wrapped, expression)
+    raw = desktop_original(name, predecessor)
+    if transform_unit(name, predecessor, desktop_modal=True) != current:
+        raise ValueError('complete desktop Recipe selector replay drift')
+    return raw
+
+
 def transform_unit(name, text, *, desktop_modal=False):
     pins=UNIT_SHA256 | (TARGET_UNIT_SHA256 if desktop_modal else {})
     original = desktop_original(name, text) if desktop_modal and name in pins else text
