@@ -15,7 +15,7 @@ class ReaderModule(unittest.TestCase):
   self.assertNotIn('LosslessMusicCatalog::',fragment)
   with tempfile.TemporaryDirectory() as folder:
    folder=Path(folder);(folder/'vendor').mkdir()
-   for name in ('native_lossless_music.hpp','native_lossless_music.cpp','native_lossless_reader.inc','native_lossless_manifest.inc','vendor/dr_flac.h'):
+   for name in ('native_music_source.hpp','native_lossless_music.hpp','native_lossless_music.cpp','native_lossless_reader.inc','native_lossless_manifest.inc','vendor/dr_flac.h'):
     shutil.copyfile(runtime/name,folder/name)
    (folder/'expanded.cpp').write_text(expanded)
    symbols=[]

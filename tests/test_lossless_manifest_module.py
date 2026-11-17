@@ -26,7 +26,7 @@ class ManifestModule(unittest.TestCase):
   runtime=ROOT/'upstream/runtime/runtime/src/iop'
   with tempfile.TemporaryDirectory() as td:
    td=Path(td);(td/'vendor').mkdir()
-   for name in ('native_lossless_music.cpp','native_lossless_music.hpp','native_lossless_reader.inc','native_lossless_manifest.inc','vendor/dr_flac.h'):
+   for name in ('native_music_source.hpp','native_lossless_music.cpp','native_lossless_music.hpp','native_lossless_reader.inc','native_lossless_manifest.inc','vendor/dr_flac.h'):
     shutil.copyfile(runtime/name,td/name)
    command=['g++','-std=c++20','-fsyntax-only',str(td/'native_lossless_music.cpp')]
    subprocess.run(command,check=True)

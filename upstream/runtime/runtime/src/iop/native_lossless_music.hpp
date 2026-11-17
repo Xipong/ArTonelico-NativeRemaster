@@ -1,7 +1,7 @@
 #pragma once
 // Native PCM source: PCM16 exact, PCM24 rounded into existing PCM16 mixer.
 // No transport/device/guest-state ownership.
-#include <cstdint>
+#include "native_music_source.hpp"
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -10,26 +10,15 @@
 #include <vector>
 
 namespace ps2::iop::native_music {
-struct TrackKey {
-    std::uint32_t archive, member;
-};
-struct FrameLoop { std::uint64_t begin, end; }; // end-exclusive, source frames
 struct SourceWindow { std::uint64_t begin, end; }; // end-exclusive physical source frames
-struct TrackDescription {
-    std::uint32_t sample_rate;
-    std::uint16_t channels;
-    std::uint64_t frame_count; // logical window length, not physical album length
-    std::optional<FrameLoop> loop;
-    std::uint16_t source_bits=16; // mixer delivery remains PCM16; source24 is rounded
-};
 struct TrackEntry {TrackKey key;TrackDescription description;};
-class LosslessMusicCatalog final {
+class LosslessMusicCatalog final : public PcmSource {
 public:
-    static constexpr std::size_t max_block_frames = 8192;
+    static constexpr std::size_t max_block_frames = PcmSource::max_block_frames;
     static constexpr std::size_t max_open_sources = 4;
     std::size_t active_reader_count() const; // scalar diagnostic, no I/O
     LosslessMusicCatalog();
-    ~LosslessMusicCatalog();
+    ~LosslessMusicCatalog() override;
     LosslessMusicCatalog(const LosslessMusicCatalog&) = delete;
     LosslessMusicCatalog& operator=(const LosslessMusicCatalog&) = delete;
     // Explicit stable AFS identity, never a transient handle/address. PCM16/24 stereo
@@ -46,7 +35,7 @@ public:
     // False leaves both outputs untouched, allowing original ADX PCM fallback.
     // No gain, channel mixing or phase processing. Caller owns transitions/volume.
     bool replace(TrackKey, std::uint64_t frame_offset,
-                 std::span<std::int16_t> left, std::span<std::int16_t> right);
+                 std::span<std::int16_t> left, std::span<std::int16_t> right) override;
     // Explicit offline preflight, not a device callback or a playback guarantee.
     // Reads the selected source window once, WITHOUT looping (including its tail).
     // Bounded memory; closes this reader on success/failure. Revision unchanged.
@@ -58,9 +47,9 @@ public:
     // Snapshot of validated metadata, without file I/O or a shared mutable cursor.
     // Registration and reads still require the same serialized owner. A later
     // file read can fail even when metadata exists; handle replacement failure.
-    std::optional<TrackDescription> describe(TrackKey) const;
+    std::optional<TrackDescription> describe(TrackKey) const override;
     // Changes on every successful mutation, including clear of an empty catalog.
-    std::uint64_t revision() const noexcept { return revision_; }
+    std::uint64_t revision() const noexcept override { return revision_; }
     void clear();
 private:
     std::uint64_t revision_ = 0;

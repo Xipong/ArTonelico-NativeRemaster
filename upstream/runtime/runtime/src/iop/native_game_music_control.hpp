@@ -23,7 +23,7 @@ public:
     Result apply(std::uint32_t game_handle,std::uint64_t game_epoch,Control control) {
         if(!bound_ || game_handle!=handle_ || game_epoch!=epoch_)return Result::NotMatched;
         const auto id=stream_.source_identity();
-        if(!id || id->token!=identity_.token || id->catalog_revision!=identity_.catalog_revision ||
+        if(!id || id->token!=identity_.token || id->source_revision!=identity_.source_revision ||
            id->key.archive!=identity_.key.archive || id->key.member!=identity_.key.member) {
             detach();return Result::LostSource;
         }

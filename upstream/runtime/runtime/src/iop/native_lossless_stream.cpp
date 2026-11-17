@@ -4,10 +4,10 @@
 #include <stdexcept>
 
 namespace ps2::iop::native_music {
-LosslessStream::LosslessStream(native_cri::Session &session,LosslessMusicCatalog &catalog)
-    : session_(session),catalog_(catalog) {}
+LosslessStream::LosslessStream(native_cri::Session &session,PcmSource &source)
+    : session_(session),source_(source) {}
 bool LosslessStream::read(std::uint32_t valid,std::uint32_t padded) {
-    if(!valid || !catalog_.replace(key_,cursor_,std::span(left_).first(valid),std::span(right_).first(valid)))return false;
+    if(!valid || !source_.replace(key_,cursor_,std::span(left_).first(valid),std::span(right_).first(valid)))return false;
     for(std::uint32_t i=0;i<valid;++i){pcm_[i*2]=left_[i];pcm_[i*2+1]=right_[i];}
     std::fill(pcm_.begin()+valid*2,pcm_.begin()+padded*2,0);
     return true;
@@ -23,9 +23,9 @@ bool LosslessStream::owns_source() {
 bool LosslessStream::begin(TrackKey key,std::uint32_t status_ee) {
     if(state_==State::Streaming || state_==State::Draining || state_==State::Stopping)
         throw std::logic_error("lossless stream still owns a source");
-    const auto metadata=catalog_.describe(key);
-    if(!metadata || metadata->sample_rate!=48000 || metadata->channels!=2 || !metadata->frame_count)return false;
-    key_=key;cursor_=0;paused_=false;catalog_revision_=catalog_.revision();total_=metadata->frame_count;looping_=metadata->loop.has_value();
+    const auto metadata=source_.describe(key);
+    if(!metadata || !valid_stereo_source(*metadata))return false;
+    key_=key;cursor_=0;paused_=false;source_revision_=source_.revision();total_=metadata->frame_count;looping_=metadata->loop.has_value();
     const auto frames=looping_?2048u:static_cast<std::uint32_t>(std::min<std::uint64_t>(2048,total_));
     if(!read(frames,2048))return false;
     session_.begin_stereo_pcm(pcm_,status_ee);
@@ -35,13 +35,13 @@ bool LosslessStream::begin(TrackKey key,std::uint32_t status_ee) {
 }
 std::optional<LosslessStream::Identity> LosslessStream::source_identity() const {
     if((state_!=State::Streaming && state_!=State::Draining) ||
-       !session_.source_lease_active(token_) || catalog_.revision()!=catalog_revision_)return {};
-    return Identity{key_,token_,catalog_revision_};
+       !session_.source_lease_active(token_) || source_.revision()!=source_revision_)return {};
+    return Identity{key_,token_,source_revision_};
 }
 bool LosslessStream::controls_available() {
     if(state_!=State::Streaming && state_!=State::Draining)return false;
     if(!owns_source())return false;
-    if(catalog_.revision()!=catalog_revision_) {
+    if(source_.revision()!=source_revision_) {
         session_.request_stop_source();state_=State::Failed;return false;
     }
     return true;
@@ -66,7 +66,7 @@ void LosslessStream::pump() {
     }
     if(state_!=State::Streaming && state_!=State::Draining)return;
     if(!owns_source())return;
-    if(catalog_.revision()!=catalog_revision_) {
+    if(source_.revision()!=source_revision_) {
         session_.request_stop_source();state_=State::Failed;return;
     }
     if(paused_)return; // no file I/O or cursor movement while the source is gated

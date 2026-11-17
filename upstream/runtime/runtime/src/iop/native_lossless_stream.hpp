@@ -1,15 +1,15 @@
 #pragma once
 #include "native_cri_session.hpp"
-#include "native_lossless_music.hpp"
+#include "native_music_source.hpp"
 #include <array>
 
 namespace ps2::iop::native_music {
 // Serialized producer owner. Does not own an audio device, guest clock or SIF.
-// Session and catalog must outlive this object and must not be edited concurrently.
+// Session and source must outlive this object and must not be edited concurrently.
 class LosslessStream final {
 public:
     enum class State { Idle, Streaming, Draining, Stopping, Complete, Failed, LostLease };
-    LosslessStream(native_cri::Session &, LosslessMusicCatalog &);
+    LosslessStream(native_cri::Session &, PcmSource &);
     LosslessStream(const LosslessStream &) = delete;
     LosslessStream &operator=(const LosslessStream &) = delete;
     // Start at explicit track frame0. Missing/invalid source returns false before
@@ -28,15 +28,15 @@ public:
     void stop();
     State state() const { return state_; }
     std::uint64_t submitted_frames() const { return cursor_; }
-    struct Identity { TrackKey key; std::uint64_t token,catalog_revision; };
+    struct Identity { TrackKey key; std::uint64_t token,source_revision; };
     // Read-only snapshot of this active producer, not proof of guest SIF ownership.
     std::optional<Identity> source_identity() const;
 private:
     native_cri::Session &session_;
-    LosslessMusicCatalog &catalog_;
+    PcmSource &source_;
     State state_=State::Idle;
     TrackKey key_{};
-    std::uint64_t token_=0,cursor_=0,total_=0,catalog_revision_=0;
+    std::uint64_t token_=0,cursor_=0,total_=0,source_revision_=0;
     bool looping_=false,paused_=false;
     std::array<std::int16_t,2048> left_{},right_{};
     std::array<std::int16_t,4096> pcm_{};
