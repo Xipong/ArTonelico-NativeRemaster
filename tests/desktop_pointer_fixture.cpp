@@ -1,3 +1,5 @@
+void extra_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void extra_selector_call(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002D3DB0(ps2::Cpu&);
 void equipment_hook_002D3E54(ps2::Cpu&);
 void equipment_hook_002D3E60(ps2::Cpu&);
@@ -678,6 +680,24 @@ int main(int argc,char **argv){try{
    }
   }
   ps2::st32(0xadea28,0);ps2::st32(0xadea30,0);ps2::st8(0xa70000+29196,0);ps2::st8(0xc40000-1769,0);
+ }
+ // Original Extra menu initializer and selector only; never dispatch any child.
+ {constexpr unsigned O=0x1700000,P=O+1452,W=P+28,SP=O-512;
+  for(unsigned selected=0;selected<7;++selected)for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
+   std::fill(ram.begin()+O,ram.begin()+O+2608,0);
+   c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=SP;c.r[31].w[0]=0x765432;extra_initialize(c,0,0);
+   check(c.pc==0x765432&&c.r[29].w[0]==SP,"Extra native initializer stack");
+   check(ps2::ld32(P)==0x895e30&&ps2::ld32(P+12)==7&&ps2::ld32(P+16)==1&&ps2::ld32(P+24)==O+2532,"Extra native popup layout");
+   check(ps2::ld16(W+1024)==7&&ps2::ld16(W+1026)==1,"Extra seven vertical rows");
+   for(unsigned i=0;i<7;++i){check(ps2::ld16(O+2532+8*i)==3&&ps2::ld16(O+2534+8*i)==3,"Extra enabled cell");check(ps2::ld32(O+2536+8*i)==ps2::ld32(0xa39948+4*i),"Extra original label mapping");}
+   check(ps2::ld32(P+4)==34&&ps2::ld32(P+8)==50,"Extra native popup position");
+   ps2::st16(W+1030,selected);ps2::st32(P+1076,0x3f800000);ps2::st32(0xadea28,button);ps2::st32(0xadea30,button);
+   c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=SP;extra_selector_call(c,0,0);
+   const auto expected=button==0x10?(selected+6)%7:button==0x40?(selected+1)%7:selected;
+   check(c.pc==0x2d42b4&&ps2::ld16(W+1030)==expected,"Extra original selector movement");
+   check(c.r[2].w[0]==(button==0?5u:button==0x2000?1u:button==0x4000?2u:4u),"Extra original selector result");
+  }
+  ps2::st32(0xadea28,0);ps2::st32(0xadea30,0);
  }
  // Source-bound title lifetime and complete draw, independent of pointer aspect.
  for(bool wide:{false,true}) {

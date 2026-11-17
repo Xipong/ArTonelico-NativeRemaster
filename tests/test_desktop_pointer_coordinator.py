@@ -244,6 +244,16 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+=wrap('title_stage_initialize',part(title.decode(),0x2d3a00,0x2d3a48))
     source+=wrap('title_choices_initialize',part(title.decode(),0x2d3a48,0x2d3bec))
     source+=wrap('title_selector_call',part(title.decode(),0x2d3c04,0x2d3c0c))
+    extra=(GENERATED/'unit_0075.cpp').read_bytes()
+    assert hashlib.sha256(extra).hexdigest()=='864668269284fe1ff103b2bfacbf6dcb7b8511442f4fd1400062add87e5547a6'
+    source=source.replace('void unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){',
+        'void extra_popup_init(Cpu&,std::uint32_t,std::uint32_t);void extra_popup_bind(Cpu&,std::uint32_t,std::uint32_t);void extra_popup_position(Cpu&,std::uint32_t,std::uint32_t);void popup_activate(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==265){extra_popup_init(c,0,d);return;}if(e==268){popup_activate(c,0,d);return;}if(e==270){extra_popup_bind(c,0,d);return;}if(e==273){extra_popup_position(c,0,d);return;}')
+    source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void popup_initialize(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==127){popup_initialize(c,0,d);return;}')
+    source=source.replace('void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){','void extra_fade_init(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==157){extra_fade_init(c,0,d);return;}')
+    source+=wrap('extra_fade_init',part(orig,0x13d268,0x13d27c))
+    for name,lo,hi in [('extra_popup_init',0x2beb0c,0x2beb6c),('extra_popup_bind',0x2bebb8,0x2bec34),('extra_popup_position',0x2bec34,0x2bec40)]:source+=wrap(name,part((GENERATED/'unit_006F.cpp').read_text(),lo,hi))
+    source+=wrap('extra_initialize',part(extra.decode(),0x2d41c8,0x2d429c))
+    source+=wrap('extra_selector_call',part(extra.decode(),0x2d429c,0x2d42b4))
     source+=wrap('save_overwrite_popup',part((GENERATED/'unit_0082.cpp').read_text(),0x309934,0x309984))
     source+=wrap('install_confirmation_call',part((out/'unit_0084.cpp').read_text(),0x3120bc,0x3120cc))
     source+=wrap('install_recipe_list',part((GENERATED/'unit_0086.cpp').read_text(),0x31add8,0x31adf4))
