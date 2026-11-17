@@ -118,6 +118,7 @@ SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_
 SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_capture.hpp'] = 'runtime/include/at1_scene_capture.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_epoch.hpp'] = 'runtime/include/at1_hse_owner_epoch.hpp'
+SLICE_NATIVE_SOURCES['native/at1_hse_owner_layout.hpp'] = 'runtime/include/at1_hse_owner_layout.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_hooks.hpp'] = 'runtime/include/at1_hse_owner_hooks.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_provisional_ranges.hpp'] = 'runtime/include/at1_hse_provisional_ranges.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_dma_hooks.hpp'] = 'runtime/include/at1_hse_dma_hooks.hpp'
