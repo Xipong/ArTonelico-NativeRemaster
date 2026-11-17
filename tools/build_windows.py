@@ -412,9 +412,23 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
     return {'format': 'at1-native-slices-v1', **result}
 
 
+def texture_label_tools(resource_bytes: bytes) -> tuple:
+    """Bind the exact dependency closure, retaining legacy standalone sources."""
+    extra = ('tools/at1_lzr.py',) if b"Path(__file__).with_name('at1_lzr.py')" in resource_bytes else ()
+    return (*TEXTURE_LABEL_TOOLS, *extra)
+
+
 def texture_label_source_files(project: Path) -> dict:
     result = {}
     for name in TEXTURE_LABEL_TOOLS:
+        path = project / name
+        if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
+            raise ValueError('texture-label source missing/symlink: ' + name)
+        result[name] = file_binding(path)
+    # The resource module above was validated/bound before inspecting its closure.
+    for name in texture_label_tools((project / 'tools/artonelico_resources.py').read_bytes()):
+        if name in result:
+            continue
         path = project / name
         if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
             raise ValueError('texture-label source missing/symlink: ' + name)

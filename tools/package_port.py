@@ -69,9 +69,14 @@ SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json')
-def slice_source_tools(registry_bytes):
-    """Dependency closure for current and legacy byte-bound registry sources."""
-    return (*SLICE_TOOLS, 'tools/at1_tim2.py') if b'from at1_tim2 import inspect_tim2' in registry_bytes else SLICE_TOOLS
+def resource_codec_tools(resource_bytes):
+    return ('tools/at1_lzr.py',) if b"Path(__file__).with_name('at1_lzr.py')" in resource_bytes else ()
+
+
+def slice_source_tools(registry_bytes, resource_bytes=b''):
+    """Dependency closure for current and legacy byte-bound source modules."""
+    tim2 = ('tools/at1_tim2.py',) if b'from at1_tim2 import inspect_tim2' in registry_bytes else ()
+    return (*SLICE_TOOLS, *tim2, *resource_codec_tools(resource_bytes))
 
 
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
@@ -544,7 +549,7 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
             path = contained(args.runtime_source, name)
             if digest(path)!=verified_source_files(runtime).get(name) or (name.endswith('.cpp') and name not in cmake):
                 fail('native slice runtime binding/CMake consumer missing: '+name)
-        for name in slice_source_tools(contained(args.project, 'tools/asset_registry.py').read_bytes()):
+        for name in slice_source_tools(contained(args.project, 'tools/asset_registry.py').read_bytes(), contained(args.project, 'tools/artonelico_resources.py').read_bytes()):
             contained(args.project, name)
     if game_data_runtime:
         if 'runtime/src/at1_game_data_pak.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
@@ -993,7 +998,7 @@ def prepare(args):
     if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
         provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
         selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
-        provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*slice_source_tools(contained(args.project, 'tools/asset_registry.py').read_bytes()), *selected)}
+        provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*slice_source_tools(contained(args.project, 'tools/asset_registry.py').read_bytes(), contained(args.project, 'tools/artonelico_resources.py').read_bytes()), *selected)}
     if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES):
         provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
     if any((args.project / name).exists() or (args.project / name).is_symlink() for name in FRONTEND_FILES):
@@ -1238,7 +1243,12 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
     if not active and 'texture_label_source_files' not in provenance:
         return
     sources = provenance.get('texture_label_source_files')
-    if not isinstance(sources, dict) or set(sources) != set(builder.TEXTURE_LABEL_TOOLS):
+    expected_tools = builder.TEXTURE_LABEL_TOOLS
+    if isinstance(sources, dict) and 'tools/at1_lzr.py' in sources:
+        expected_tools = (*expected_tools, 'tools/at1_lzr.py')
+    if manifest['kind'] == 'source' and 'tools/artonelico_resources.py' in names:
+        expected_tools = builder.texture_label_tools(archive.read('tools/artonelico_resources.py'))
+    if not isinstance(sources, dict) or set(sources) != set(expected_tools):
         fail('texture-label source producer inventory missing')
     for name, value in sources.items():
         if (not isinstance(value, dict) or set(value) != {'size', 'sha256'} or type(value['size']) is not int
@@ -1510,6 +1520,8 @@ def verify_archive(path: Path) -> dict:
                 or 'upstream/runtime/' + runtime_native_path(n) in names for n in NAME_NATIVE_FILES)
             if name_runtime:
                 required.update(NAME_SOURCE_TOOLS)
+            if 'tools/artonelico_resources.py' in names:
+                required.update(resource_codec_tools(archive.read('tools/artonelico_resources.py')))
             battle_runtime = any(runtime_native_path(n) in bound or 'native/' + n in canonical
                                  or 'upstream/runtime/' + runtime_native_path(n) in names for n in BATTLE_NATIVE_FILES)
             if battle_runtime:
@@ -1620,10 +1632,10 @@ def verify_archive(path: Path) -> dict:
             # Old player receipts contain the standalone registry; no Python runs in
             # a player bundle. Source bundles can and must bind their exact closure.
             tool_inventory = SLICE_TOOLS
-            if isinstance(tools,dict) and 'tools/at1_tim2.py' in tools:
-                tool_inventory = (*SLICE_TOOLS, 'tools/at1_tim2.py')
+            if isinstance(tools,dict):
+                tool_inventory = (*SLICE_TOOLS, *(n for n in ('tools/at1_tim2.py', 'tools/at1_lzr.py') if n in tools))
             if manifest['kind']=='source' and 'tools/asset_registry.py' in names:
-                tool_inventory = slice_source_tools(archive.read('tools/asset_registry.py'))
+                tool_inventory = slice_source_tools(archive.read('tools/asset_registry.py'), archive.read('tools/artonelico_resources.py') if 'tools/artonelico_resources.py' in names else b'')
             if not isinstance(tools,dict) or set(tools)!=set((*tool_inventory,*selected)):
                 fail('native slice tool inventory missing')
             for name, b in tools.items():
