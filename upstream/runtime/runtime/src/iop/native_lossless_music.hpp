@@ -45,6 +45,11 @@ public:
     // No gain, channel mixing or phase processing. Caller owns transitions/volume.
     bool replace(TrackKey, std::uint64_t frame_offset,
                  std::span<std::int16_t> left, std::span<std::int16_t> right);
+    // Explicit offline preflight, not a device callback or a playback guarantee.
+    // Reads the selected source window once, WITHOUT looping (including its tail).
+    // Bounded memory; closes this reader on success/failure. Revision unchanged.
+    // frames_verified is the successfully decoded prefix, not an exact fault index.
+    bool verify_pcm(TrackKey, std::uint64_t *frames_verified=nullptr);
     // Transactional manifest load; relative files must remain under its directory.
     bool load_manifest(const std::filesystem::path&, std::string *error=nullptr);
     std::vector<TrackEntry> tracks() const; // metadata snapshots; no file I/O

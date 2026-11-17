@@ -23,16 +23,21 @@ bool provide(void *,const at1_native_music::ReplacementRequest &request) {
     return catalog.replace(key,request.frame_offset,request.left,request.right);
 }
 }
-int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostream &out) {
+int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostream &out,bool deep_pcm) {
     LosslessMusicCatalog inspected;std::string error;
     bool valid=false;
     try{valid=inspected.load_manifest(manifest,&error);}catch(const std::exception&){error="source inspection failed";}
     out<<"{\"format\":\"at1-music-pack-check-v1\",\"valid\":"<<(valid?"true":"false")
-       <<",\"game_binding_verified\":false,\"pcm_fully_verified\":false,\"playback_qualified\":false";
-    if(!valid){out<<",\"error\":"<<std::quoted(error)<<",\"tracks\":[]}\n";return 2;}
-    unsigned candidates=0;bool comma=false;out<<",\"tracks\":[";
+       <<",\"game_binding_verified\":false,\"playback_qualified\":false,\"deep_pcm_requested\":"<<(deep_pcm?"true":"false");
+    if(!valid){out<<",\"pcm_fully_verified\":false,\"error\":"<<std::quoted(error)<<",\"tracks\":[]}\n";return 2;}
+    unsigned candidates=0;bool comma=false,all_pcm=deep_pcm;out<<",\"tracks\":[";
     for(const auto &entry:inspected.tracks()) {
         const auto &d=entry.description;
+        std::uint64_t verified_frames=0;bool pcm_ok=false;
+        if(deep_pcm) {
+            try{pcm_ok=inspected.verify_pcm(entry.key,&verified_frames);}catch(const std::exception&){pcm_ok=false;}
+            all_pcm=all_pcm&&pcm_ok;
+        }
         const char *reason=entry.key.archive!=0?"not_music_archive":entry.key.member>0x7fffffffu?"member_outside_game_range":
             d.loop?(d.loop->begin&&!(d.loop->begin%32)&&!(d.loop->end%32)&&!(d.frame_count%32)?"loop_requires_explicit_opt_in":"unsupported_loop_geometry"):(d.frame_count>0x7fffffffu)?"unsupported_frame_count":"requires_matching_live_game_header";
         const bool candidate=entry.key.archive==0&&entry.key.member<=0x7fffffffu&&!d.loop&&d.frame_count<=0x7fffffffu;
@@ -43,9 +48,11 @@ int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostrea
            <<",\"channels\":"<<d.channels<<",\"frames\":"<<d.frame_count<<",\"candidate\":"<<(candidate?"true":"false")
            <<",\"reason\":"<<std::quoted(reason)<<",\"loop\":";
         if(d.loop)out<<"{\"begin\":"<<d.loop->begin<<",\"end\":"<<d.loop->end<<'}';else out<<"null";
+        if(deep_pcm)out<<",\"pcm_verified\":"<<(pcm_ok?"true":"false")<<",\"verified_prefix_frames\":"<<verified_frames;
         out<<'}';
     }
-    out<<"],\"candidate_tracks\":"<<candidates<<",\"active_readers_after_probe\":"<<inspected.active_reader_count()<<"}\n";
+    out<<"],\"pcm_fully_verified\":"<<(all_pcm?"true":"false")<<",\"candidate_tracks\":"<<candidates<<",\"active_readers_after_probe\":"<<inspected.active_reader_count()<<"}\n";
+    if(deep_pcm&&!all_pcm)return 4;
     return candidates?0:3;
 }
 void disable_game_lossless() {

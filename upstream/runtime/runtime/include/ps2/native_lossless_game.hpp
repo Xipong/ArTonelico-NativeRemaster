@@ -9,7 +9,8 @@ bool configure_game_lossless(std::string_view verified_boot_sha256,const std::fi
 void disable_game_lossless();
 // Independent read-only catalog check, no game/device/provider state changes.
 // 0: valid with candidate tracks; 2: invalid; 3: valid but no supported candidates.
-// Reports metadata/probe validity only, never playback/identity qualification.
-int inspect_game_lossless_pack(const std::filesystem::path&, std::ostream&);
+// deep_pcm reads every selected source frame; returns 4 on decode failure.
+// Neither mode proves playback/game identity; no provider state changes.
+int inspect_game_lossless_pack(const std::filesystem::path&, std::ostream&, bool deep_pcm=false);
 }
 

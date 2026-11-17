@@ -270,6 +270,23 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
     if(!count)return fail("manifest contains no tracks");
     impl_.swap(pending.impl_);++revision_;return true;
 }
+bool LosslessMusicCatalog::verify_pcm(TrackKey track,std::uint64_t *verified) {
+    if(verified)*verified=0;
+    auto it=impl_->sources.find(key(track));if(it==impl_->sources.end())return false;
+    auto &s=it->second;
+    s.close(); // recheck file identity/size/time even if previously active
+    struct Close {Source &source;~Close(){source.close();}} close{s};
+    if(!impl_->activate(s))return false;
+    std::array<unsigned char,max_block_frames*4> raw;
+    std::array<drflac_int16,max_block_frames*2> decoded;
+    for(std::uint64_t offset=0;offset<s.playback_frames;) {
+        const auto count=static_cast<std::size_t>(std::min<std::uint64_t>(max_block_frames,s.playback_frames-offset));
+        const auto at=s.source_begin+offset;
+        if(s.flac ? !s.read_flac(at,decoded.data(),count) : !s.read(s.data+at*4,raw.data(),count*4))return false;
+        offset+=count;if(verified)*verified=offset;
+    }
+    return true;
+}
 bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span<std::int16_t> left,std::span<std::int16_t> right) {
     if(left.size()!=right.size()||left.empty()||left.size()>max_block_frames) return false;
     // Reject any overlap, including partially overlapping planar destinations.

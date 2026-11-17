@@ -241,3 +241,33 @@ continues through four repeats and compares full CPU/non-PCM RAM against the
 same original execution. Already published replacement PCM is not rolled back:
 a late rejection can have an audible seam, but subsequent jobs stay original.
 This does not qualify live gapless playback or arbitrary seeking.
+
+### Full pack PCM preflight (opt-in)
+
+Before installing a pack, run:
+
+```powershell
+.\ArTonelico.exe --check-music-pack-deep "music-pack\manifest.txt"
+```
+
+Unlike the fast metadata/first-frame check, this decodes **every frame of each
+selected source window once**, using the same native WAV/FLAC reader as playback.
+It does not follow loops forever or skip source data after a loop's end. Memory is
+bounded to decoder state plus fixed 8192-frame chunks; time and disk reads scale
+with the pack. No disc, game startup, device or provider reconfiguration is needed.
+The ordinary `--check-music-pack` remains fast and unchanged by default.
+
+JSON `valid` still means manifest/probe validity. `deep_pcm_requested` identifies
+the mode; `pcm_fully_verified` is true only if all selected source frames decode.
+Each track reports `pcm_verified` and `verified_prefix_frames`, a successfully
+read prefix rounded down to the last complete check chunk, not an exact corrupt
+sample offset. Exit 4 means a PCM read/decode failed; 2 means invalid manifest;
+0 means valid with ordinary candidate tracks; 3 means no ordinary candidates.
+A successful loop-only pack can therefore report PCM verified and still exit 3.
+
+This catches late FLAC truncation/CRC failures before gameplay, but is not a
+content checksum, a permanent guarantee against later file changes, an audible
+quality assessment, or proof of correct album alignment. `game_binding_verified`
+and `playback_qualified` remain false. Existing exact header binding, original
+fallback and the default-off experimental loop switch are unchanged. Only the
+selected V2 window is scanned; unused material outside it is not qualified.
