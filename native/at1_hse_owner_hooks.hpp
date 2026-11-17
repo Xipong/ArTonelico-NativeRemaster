@@ -6,10 +6,12 @@
 #include "at1_hse_owner_layout.hpp"
 #include "at1_hse_source_signatures.hpp"
 #include "at1_hse_register_bridge.hpp"
+#include "at1_hse_source_calls.hpp"
 #include <array>
 #include <cstring>
 namespace ps2::at1_hse_owner_hooks {
 namespace registers=at1_hse_register_bridge;
+namespace calls=at1::hse_source_calls;
 using Ticket=at1::hse_owner_epoch::Ticket;
 using OwnerLayout=at1::hse_owner_layout::Layout;
 struct Receipt {
@@ -51,13 +53,13 @@ inline void reset_begin(const Cpu&c)noexcept{
  if(!valid())return;
  if(reset.ticket.address){invalidate();return;}
  reset={};draw={};session.discard_receipt();
- const auto source=registers::reset(c);const auto address=source.actor;if(!address||(address&15)||!range(address,OwnerLayout::actor_reset_bytes))return;
+ const auto source=registers::reset(c);const auto address=source.actor;if(!calls::reset_entry(memory(),source))return;
  reset={session.begin_reset(address),source.stack_pointer,source.return_address};
 }
 inline void reset_complete(const Cpu&c)noexcept{
  if(!valid())return;
  const auto pending=reset;reset={};const auto source=registers::reset(c);
- if(pending.ticket.address==source.actor&&pending.sp==source.stack_pointer&&pending.ra==source.return_address)session.complete_reset(pending.ticket);
+ if(calls::reset_return(source,pending.ticket.address,pending.sp,pending.ra))session.complete_reset(pending.ticket);
  else if(pending.ticket.address)session.retire(pending.ticket.address);
 }
 inline void draw_begin(const Cpu&c)noexcept{
@@ -65,19 +67,19 @@ inline void draw_begin(const Cpu&c)noexcept{
  if(draw.owner||reset.ticket.address){invalidate();return;}
  draw={};session.discard_receipt();
  const auto source=registers::owner_entry(c);const auto owner=source.owner,sp=source.stack_pointer;
- if(!owner||(owner&15)||!range(owner,OwnerLayout::owner_bytes)||sp<32||(sp&15)||!range(sp-32,32))return;
+ if(!calls::draw_entry(memory(),source))return;
  draw={owner,sp,source.return_address,session.current(owner+OwnerLayout::actor_offset),{},false};
 }
 inline void draw_admit(const Cpu&c)noexcept{
  if(!valid())return;
  const auto source=registers::owner_phase(c);
- if(!draw.owner||draw.admitted||source.owner!=draw.owner||source.stack_pointer!=draw.sp-32||!session.owns(draw.actor)||!inputs(draw.owner,draw.inputs)){draw={};return;}
+ if(!draw.owner||draw.admitted||!calls::draw_phase(source,draw.owner,draw.sp)||!session.owns(draw.actor)||!inputs(draw.owner,draw.inputs)){draw={};return;}
  draw.admitted=true;
 }
 inline void draw_complete(const Cpu&c)noexcept{
  if(!valid())return;
  session.discard_receipt();const auto pending=draw;draw={};Inputs current;const auto source=registers::owner_phase(c);
- if(!pending.admitted||source.owner!=pending.owner||source.stack_pointer!=pending.sp-32||source.return_site!=0x1db7f0||read<std::uint64_t>(pending.sp-8)!=pending.ra||!session.owns(pending.actor)||!inputs(pending.owner,current)||current!=pending.inputs)return;
+ if(!pending.admitted||!calls::draw_return(memory(),source,pending.owner,pending.sp,pending.ra)||!session.owns(pending.actor)||!inputs(pending.owner,current)||current!=pending.inputs)return;
  if(!session.can_publish()){invalidate();return;}
  session.publish({pending.actor,pending.owner,current,at1::hse_owner_layout::read_output(memory(),pending.owner),0});
 }

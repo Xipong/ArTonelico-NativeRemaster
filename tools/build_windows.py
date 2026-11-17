@@ -139,6 +139,7 @@ SLICE_NATIVE_SOURCES['native/at1_hse_owner_layout.hpp'] = 'runtime/include/at1_h
 SLICE_NATIVE_SOURCES['native/at1_hse_source_signatures.hpp'] = 'runtime/include/at1_hse_source_signatures.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_hook_contexts.hpp'] = 'runtime/include/at1_hse_hook_contexts.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_register_bridge.hpp'] = 'runtime/include/at1_hse_register_bridge.hpp'
+SLICE_NATIVE_SOURCES['native/at1_hse_source_calls.hpp'] = 'runtime/include/at1_hse_source_calls.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_hooks.hpp'] = 'runtime/include/at1_hse_owner_hooks.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_observation.hpp'] = 'runtime/include/at1_hse_owner_observation.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_provisional_ranges.hpp'] = 'runtime/include/at1_hse_provisional_ranges.hpp'
