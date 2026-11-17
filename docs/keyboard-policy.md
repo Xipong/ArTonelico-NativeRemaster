@@ -1,0 +1,28 @@
+# Shared PC keyboard semantics
+
+The PC menu now reads the same active key assignments as gameplay: Circle is
+confirm in this Japanese game, Cross is cancel; D-pad and left-stick directions
+navigate. Assignments are live, and PC-menu hints are generated from them rather
+than promising fixed WASD/Enter keys after rebinding. Gamepad handling is unchanged.
+
+Escape remains a PC-menu-only emergency back/capture-cancel key. Unassigned
+arrows and Enter/Keypad Enter remain navigation/confirm fallbacks so mouse-only
+maps can still be edited. If such a fallback is assigned to another action, that
+assignment wins and the fallback is disabled. Conflicting hand-edited semantic
+bindings do nothing instead of selecting an arbitrary action. Reserved host keys
+remain reserved. Holding a navigation key repeats; holding confirm/cancel does
+not repeatedly activate or dismiss pages. Gameplay keeps its existing held-state
+and game-owned repeat timing, not host OS repeat events.
+
+A focus loss aborts key capture without changing its binding, clears/suppresses
+held game input and disarms host hotkeys. Queued keydowns from an unfocused or
+foreign window cannot save, load, change look or toggle fullscreen. If keys.ini
+vanishes during an edit, its reconstructed base is the current Ar tonelico PC
+profile, not the legacy upstream controller layout.
+
+Qualification: production SDL/keymap policy tests cover reassignment, persistence,
+conflicts, fallback, key labels, repeat, focus, window ownership and reserved keys;
+Clang 19 syntax checks cover the host window and menu. These are headless checks,
+not a live playthrough of every original game menu. Original-game hints still use
+the existing source-bound prompt adapter; this change does not enable unverified
+prompt hooks or replace unknown game actions with guessed semantics.

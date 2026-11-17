@@ -49,6 +49,7 @@ struct Values {
     };
     std::vector<KeyRow> key_rows;
     std::string key_note;
+    std::string confirm_key="Enter",cancel_key="Esc",navigation_keys="Arrows";
 };
 
 // The panel: straight (not premultiplied) RGBA, one std::uint32_t per pixel with red in the low byte, placed at x, y in window pixels.
@@ -103,3 +104,4 @@ private:
 };
 
 }  // namespace quickmenu
+

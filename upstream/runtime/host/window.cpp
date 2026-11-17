@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 33152)
+Total output lines: 2597
+
 #include "window.hpp"
 #include "at1_native_music.hpp"
 #include "big_stack_thread.hpp"
@@ -46,6 +49,7 @@
 #include <vector>
 
 #include "keymap.hpp"
+#include "keyboard_policy.hpp"
 #include "desktop_input.hpp"
 #include "at1_host_input.hpp"
 #include "at1_cursor.hpp"
@@ -838,7 +842,7 @@ void rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
         while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
         std::fclose(f);
     } else {
-        text = keymap::default_file_text();
+        text = at1_host_input::default_file_text();
     }
     text = change(text);
     if (std::FILE *out = ps2::os::open(g_keys_path, "wb")) {
@@ -1043,6 +1047,12 @@ void menu_paint(bool show_again = true) {
     window_pixels(w, h);
     if (g_menu.is_open()) {
         quickmenu::Values v;
+        v.confirm_key=keyboard_policy::label(g_keys,keyboard_policy::Command::confirm);
+        v.cancel_key=keyboard_policy::label(g_keys,keyboard_policy::Command::cancel);
+        v.navigation_keys=keyboard_policy::label(g_keys,keyboard_policy::Command::up)+"/"+
+            keyboard_policy::label(g_keys,keyboard_policy::Command::down)+"/"+
+            keyboard_policy::label(g_keys,keyboard_policy::Command::left)+"/"+
+            keyboard_policy::label(g_keys,keyboard_policy::Command::right);
         v.video=g_settings.draft;v.preview=g_settings.preview;v.preview_seconds=g_settings.remaining(SDL_GetTicks());
         v.settings_note=g_settings.note;v.persistent=!g_settings.path.empty();
 
@@ -1319,108 +1329,21 @@ void menu_command(quickmenu::Command c, int step) {
         at1_host_input::restore(g_keys, changed);
         write_key_lines(changed);
         g_key_note = changed.empty() ? "These are the default keys already." : "The default keys are back.";
-        std::fprintf(stderr, "[menu] the default keys are back (%zu button%s changed)\n", changed.size(), changed.size() == 1 ? "" : "s");
-        break;
-    }
-    case Command::keys:
-        // the menu stays open behind the card (the game keeps holding); the card's own buttons close it when they save or load
-        show_key_card("Keys in the quick menu");
-        break;
-    case Command::quit:
-        std::fprintf(stderr, "[menu] Quit the game: the memory card is written, the game ends\n");
-        ps2::flush_memory_card();  // right away, as when the window is closed
-        ps2::halt("quit from the quick menu");
-        close_menu("Quit the game");  // a game that waits for the menu must go on to see the halt
-        return;
-    }
-    menu_paint();
-}
-
-bool is_help_key(SDL_Scancode k) {
-    const std::vector<int> &keys = g_keys.inputs[keymap::Help];
-    return std::find(keys.begin(), keys.end(), static_cast<int>(k)) != keys.end();
-}
-
-bool is_menu_key(SDL_Scancode k) {
-    const std::vector<int> &keys = g_keys.inputs[keymap::Menu];
-    return k == SDL_SCANCODE_F1 || std::find(keys.begin(), keys.end(), static_cast<int>(k)) != keys.end();
-}
-
-// Event-owned position in window pixels, including SDL logical-size conversion.
-bool menu_pointer_select(const SDL_Event &e) {
-    int x = 0, y = 0, ww = 1, wh = 1, pw = 0, ph = 0;
-    if (!desktop_input::mouse_event_position(e,g_window,x,y)) return false;
-    SDL_GetWindowSize(g_window, &ww, &wh);
-    window_pixels(pw, ph);
-    return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1));
-}
-
-// Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
-bool menu_event(const SDL_Event &e) {
-    using quickmenu::Command;
-    if(desktop_input::desktop_event(e) && !g_desktop.owns(e))return false;
-    const bool input=e.type==SDL_KEYDOWN||e.type==SDL_KEYUP||e.type==SDL_MOUSEMOTION||e.type==SDL_MOUSEBUTTONDOWN||e.type==SDL_MOUSEBUTTONUP||e.type==SDL_MOUSEWHEEL||e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION;
-    if(input&&!g_desktop.focused())return g_menu.is_open();
-    if(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION) {
-        const auto id=e.type==SDL_CONTROLLERAXISMOTION?e.caxis.which:e.cbutton.which;
-        const bool owned=(g_pads[0]&&SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0]))==id);
-        if(!owned)return g_menu.is_open();
-    }
-    if (!g_menu.is_open()) {
-        if(g_player_access&&g_note_text.empty()&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT) {
-            int x=0,y=0,ww=1,wh=1,pw=0,ph=0;
-            if(!desktop_input::mouse_event_position(e,g_window,x,y))return false;
-            SDL_GetWindowSize(g_window,&ww,&wh);window_pixels(pw,ph);
-            x=x*pw/std::max(ww,1);y=y*ph/std::max(wh,1);
-            const auto &p=g_menu_picture;
-            if(x>=p.x&&x<p.x+p.width&&y>=p.y&&y<p.y+p.height){open_menu("visible PC settings entry",true);return true;}
-        }
-        if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
-            open_menu((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode)).c_str());
-            return true;
-        }
-        if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-            SDL_GameController *pad = SDL_GameControllerFromInstanceID(e.cbutton.which);
-            const int b = e.cbutton.button;
-            const bool both = pad && ((b == SDL_CONTROLLER_BUTTON_START && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK)) ||
-                                      (b == SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START)));
-            if (b == SDL_CONTROLLER_BUTTON_GUIDE || both) {
-                open_menu(b == SDL_CONTROLLER_BUTTON_GUIDE ? "the controller's Guide button" : "Select + Start on the controller");
-                return true;
-            }
-        }
-        return false;
-    }
-    const auto side = [](int step) { menu_command(g_menu.side(), step); };
-    const auto move = [](int step) {
-        g_menu.move(step);
-        menu_paint();
-    };
-    // Esc, Circle, the right mouse button: one page back on the keys page, else the menu closes
-    const auto back = [](const char *why) {
-        if(g_menu.on_settings_page()&&!g_settings.cancel(set_player_video)){menu_paint();return;}
-        if (g_menu.back()) menu_paint();
-        else close_menu(why);
-    };
-    if (g_menu.capturing()) return capture_event(e);
-    switch (e.type) {
-    case SDL_KEYDOWN: {
-        const SDL_Scancode k = e.key.keysym.scancode;
-        if (!e.key.repeat && is_menu_key(k)) {
+        std::fprintf(stderr, "[menu] the default keys are back (%zu button%s changed)\n", changed.size()…1152 tokens truncated…at && is_menu_key(k)) {
             close_menu("its key");
             return true;
         }
-        switch (k) {
-        case SDL_SCANCODE_UP: case SDL_SCANCODE_W: move(-1); break;
-        case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: move(1); break;
-        case SDL_SCANCODE_LEFT: case SDL_SCANCODE_A: side(-1); break;
-        case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_D: side(1); break;
-        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE:
-            if (!e.key.repeat) menu_command(g_menu.choose(), 1);
-            break;
-        case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE:
-            if (!e.key.repeat) back(k == SDL_SCANCODE_ESCAPE ? "Esc" : "Backspace");
-            break;
+        using K=keyboard_policy::Command;
+        switch(keyboard_policy::command(g_keys,k,e.key.repeat!=0)) {
+        case K::up:move(-1);return true;
+        case K::down:move(1);return true;
+        case K::left:side(-1);return true;
+        case K::right:side(1);return true;
+        case K::confirm:menu_command(g_menu.choose(),1);return true;
+        case K::cancel:back("bound keyboard cancel");return true;
+        case K::none:break;
+        }
+        switch(k) {
         // the program's keys keep working; those that need the game running close the menu first
         case SDL_SCANCODE_F2: if (!e.key.repeat) menu_command(Command::look, 1); break;
         case SDL_SCANCODE_F5: if (!e.key.repeat) menu_command(Command::save, 1); break;
@@ -1555,6 +1478,7 @@ void poll() {
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
                 g_desktop.suppress();g_block_input[0]=g_block_input[1]=true;
+                if(g_menu.capturing()){g_menu.stop_capture();g_key_note="Focus lost: binding unchanged.";menu_paint();}
             }
         }
         if (e.type == SDL_QUIT) {
@@ -1575,10 +1499,10 @@ void poll() {
             SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
         g_input_activity.event(e, g_keys, g_desktop.sample(ps2::frames_run()), pad_id, pad_family,
             !g_menu.is_open() && !g_block_input[0] && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))), before_desktop_event);
-        if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat) toggle_fullscreen();
+        if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused()) && e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();
         // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,
         // host/keymap.cpp); a help key of the player's own shows the key card at once
-        if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+        if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused())) {
             if (is_help_key(e.key.keysym.scancode))
                 show_key_card((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode) + " went down").c_str());
             if (e.key.keysym.scancode == SDL_SCANCODE_F2) cycle_look();
@@ -2579,6 +2503,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
 
 

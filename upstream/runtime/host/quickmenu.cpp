@@ -203,7 +203,7 @@ std::string entry_text(int i, const Values &v, bool quit_armed) {
     case Command::fullscreen: return std::string("Full screen: ") + (v.fullscreen ? "on" : "off");
     case Command::keys: return "Show keys";
     case Command::change_keys: return "Change keys";
-    case Command::quit: return quit_armed ? "Really quit?  Enter / Cross again" : "Quit the game";
+    case Command::quit: return quit_armed ? "Really quit?  " + v.confirm_key + " / pad confirm again" : "Quit the game";
     default: return "";
     }
 }
@@ -323,7 +323,7 @@ bool Menu::select_at(int x, int y) {
 }
 
 void Menu::draw_keys(int window_width, int window_height, const Values &values, Picture &out) {
-    static const std::string kTitleText = "Change keys - the game waits", kHint = "Enter / click: change a key     Esc / Circle: back",
+    const std::string kTitleText = "Change keys - the game waits", kHint = values.confirm_key + " / click: change     " + values.cancel_key + " / Esc: back",
                              kFixed = "Not usable: F1 F2 F5 F8 F9 F11 (the program's)", kCapture = "Press a key or mouse button... (Esc: cancel)";
     key_rows_ = static_cast<int>(values.key_rows.size());
     fit();
@@ -375,7 +375,7 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
     }
     y += 3 * s;
     footer_y_ = out.y + y;
-    line(n, defaults_armed_ ? "Really put back the default keys?  Enter / Cross again" : "Put back the default keys", "");
+    line(n, defaults_armed_ ? "Really put back default keys?  " + values.confirm_key + " again" : "Put back the default keys", "");
     line(n + 1, "Back", "");
     y += 5 * s;
     c.fill(pad * s, y, inner_w, std::max(1, s / 2), kFrame);
@@ -408,13 +408,13 @@ void Menu::draw_player(int window_width,int window_height,const Values &v,Pictur
         foot={ui("Полный экран = размер рабочего стола, не смена режима.","Fullscreen uses desktop size, not a display mode switch."),
               ui("FPS вывода не меняет скорость игры (~60 Hz).","Output cap does not change game speed (~60 Hz)."),
               ui("Язык и HD: только холодный запуск; здесь без изменения.","Language / HD: cold boot only; unchanged here."),
-              v.preview?ui("Enter: сохранить. Esc / потеря фокуса: откат.","Enter: keep. Esc / focus loss: revert."):
-                        ui("Стрелки: выбор; Enter: проверить; Esc: отмена.","Arrows: select; Enter: preview; Esc: cancel."),
+              v.preview?v.confirm_key+ui(": сохранить. Esc / потеря фокуса: откат.",": keep. Esc / focus loss: revert."):
+                        v.navigation_keys+ui(": выбор; ",": select; ")+v.confirm_key+ui(": проверить; Esc: отмена.",": preview; Esc: cancel."),
               v.persistent?ui("Сохранение: user-data/player-settings.ini","Store: user-data/player-settings.ini"):
                            ui("Нет передачи настроек от штатного запуска.","No validated settings handoff from launcher.")};
         if(!v.settings_note.empty())foot.push_back(v.settings_note);
     }
-    foot.push_back(ui("Enter / Cross: OK    Esc / Circle: назад","Enter / Cross: OK    Esc / Circle: back"));
+    foot.push_back(v.confirm_key+": OK    "+v.cancel_key+ui(" / Esc: назад"," / Esc: back"));
     int width=ui_width(title);
     for(const auto &line:rows)width=std::max(width,ui_width(line));
     for(const auto &line:foot)width=std::max(width,ui_width(line));
@@ -441,7 +441,7 @@ void Menu::draw(int window_width, int window_height, const Values &values, Pictu
         draw_keys(window_width, window_height, values, out);
         return;
     }
-    static const std::string kTitleText = "Quick menu - the game waits", kHint = "Enter / Cross: OK     F1 / Esc / Circle: back";
+    const std::string kTitleText = "Quick menu - the game waits", kHint = values.confirm_key+": OK    F1 / Esc / "+values.cancel_key+": back";
     std::string lines[kEntries];
     std::size_t chars = std::max(kTitleText.size(), kHint.size());
     for (int i = 0; i < kEntries; ++i) {
@@ -506,3 +506,4 @@ void Menu::draw_note(int window_width, int window_height, const std::string &tex
 }
 
 }  // namespace quickmenu
+
