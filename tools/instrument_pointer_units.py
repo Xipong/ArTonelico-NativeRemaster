@@ -61,18 +61,7 @@ MENU_LABELS = {
 MENU_WORDS = {0x2bec78:0x27bdffa0, 0x2bec40:0x27bdfff0,0x2bf4ec:0x340caf30, 0x2bf064:0x27bdffe0, 0x2bf544:0x5600000a,
               0x2bf5b0:0x240f0001, 0x2bf5dc:0x0040802d, 0x2bf6ac:0x0c042162,
               0x2bf6cc:0x019d6821}
-EVD_SOURCES = ('native/at1_pointer.hpp', 'native/at1_pointer.cpp',
-               'native/at1_pointer_runtime.hpp', 'native/at1_pointer_runtime.cpp')
-DESKTOP_SOURCES = EVD_SOURCES + tuple('native/'+n+ext for n in
-    ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target') for ext in ('.hpp','.cpp')) + ('native/at1_presentation_exchange.hpp','native/at1_presented_history.hpp')
-
-DESKTOP_SOURCES += ('native/at1_source_ui.hpp', 'native/at1_ui_owner.hpp', 'native/at1_source_menu_registry.hpp')
-DESKTOP_SOURCES += ('native/at1_bounded_jsonl_sink.hpp',)
-DESKTOP_SOURCES += ('native/at1_source_title_session.hpp',)
-DESKTOP_SOURCES += ('native/at1_title_source.hpp',)
-DESKTOP_SOURCES += ('native/at1_interaction_environment.hpp',)
-DESKTOP_SOURCES += ('native/at1_draw_evidence_buffer.hpp',)
-
+from input_source_profiles import EVD_SOURCES, DESKTOP_SOURCES
 
 
 def sha(data):

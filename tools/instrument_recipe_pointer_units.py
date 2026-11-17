@@ -16,6 +16,7 @@ from pathlib import Path
 import shutil
 import struct
 from instrument_fastboot_units import plain_path, read_inputs
+from input_source_profiles import RECIPE_MODULE, RECIPE_DESKTOP_SOURCES
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
@@ -173,13 +174,11 @@ def instrument(folder, output, elf, *, desktop_modal=False):
     project = Path(__file__).resolve().parents[1]
     adapter_sources = {}
     if desktop_modal:
-        from instrument_pointer_units import DESKTOP_SOURCES
-        adapter_sources = {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES +
-                           ('native/at1_recipe_pointer.hpp', 'native/at1_recipe_pointer.cpp', 'native/at1_items_pointer.hpp', 'native/at1_items_pointer.cpp', 'native/at1_items_target.hpp', 'native/at1_items_target.cpp', 'native/at1_shop_pointer.hpp', 'native/at1_shop_pointer.cpp')}
+        adapter_sources = {n: sha((project/n).read_bytes()) for n in RECIPE_DESKTOP_SOURCES}
     receipt = {'format': 'at1-recipe-pointer-output-v1', 'elf': binding,
                'input': {n: sha(b) for n, b in files.items()},
                'output': {n: sha(b) for n, b in transformed.items()},
-               'module': {n: sha((project/'native'/n).read_bytes()) for n in ('at1_recipe_pointer.hpp', 'at1_recipe_pointer.cpp')},
+               'module': {n: sha((project/'native'/n).read_bytes()) for n in RECIPE_MODULE},
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'default_inert': not desktop_modal, 'desktop_modal': desktop_modal,
                'original_setter_adapter_required': not desktop_modal,

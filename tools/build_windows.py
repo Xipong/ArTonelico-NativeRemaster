@@ -50,36 +50,21 @@ def apply_api_transform(script: Path, source: Path, destination: Path, elf: Path
     return result
 
 
-POINTER_NATIVE_SOURCES = {
-    'native/at1_pointer.hpp': 'runtime/include/at1_pointer.hpp',
-    'native/at1_pointer.cpp': 'runtime/src/at1_pointer.cpp',
-    'native/at1_pointer_runtime.hpp': 'runtime/include/at1_pointer_runtime.hpp',
-    'native/at1_pointer_runtime.cpp': 'runtime/src/at1_pointer_runtime.cpp',
-}
+def input_source_profiles():
+    # This driver is also imported by absolute path with no tools sys.path entry.
+    script = Path(__file__).with_name('input_source_profiles.py')
+    if not script.is_file() or script.is_symlink():
+        raise ValueError('input source profile helper missing/symlink')
+    spec = importlib.util.spec_from_file_location('_at1_input_source_profiles', script)
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
 
 
-DESKTOP_NATIVE_SOURCES = {**POINTER_NATIVE_SOURCES,
-    'native/at1_presentation_exchange.hpp': 'runtime/include/at1_presentation_exchange.hpp',
-    'native/at1_presented_history.hpp': 'runtime/include/at1_presented_history.hpp', **{
-    'native/'+name+ext: 'runtime/'+('include/' if ext=='.hpp' else 'src/')+name+ext
-    for name in ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target')
-    for ext in ('.hpp', '.cpp')}}
-
-DESKTOP_NATIVE_SOURCES['native/at1_source_ui.hpp'] = 'runtime/include/at1_source_ui.hpp'
-DESKTOP_NATIVE_SOURCES['native/at1_ui_owner.hpp'] = 'runtime/include/at1_ui_owner.hpp'
-DESKTOP_NATIVE_SOURCES['native/at1_source_menu_registry.hpp'] = 'runtime/include/at1_source_menu_registry.hpp'
-DESKTOP_NATIVE_SOURCES['native/at1_bounded_jsonl_sink.hpp'] = 'runtime/include/at1_bounded_jsonl_sink.hpp'
-DESKTOP_NATIVE_SOURCES['native/at1_source_title_session.hpp'] = 'runtime/include/at1_source_title_session.hpp'
-DESKTOP_NATIVE_SOURCES['native/at1_title_source.hpp'] = 'runtime/include/at1_title_source.hpp'
-DESKTOP_NATIVE_SOURCES['native/at1_interaction_environment.hpp'] = 'runtime/include/at1_interaction_environment.hpp'
-DESKTOP_NATIVE_SOURCES['native/at1_draw_evidence_buffer.hpp'] = 'runtime/include/at1_draw_evidence_buffer.hpp'
-
-
-# Recipe's desktop producer also binds the Shop source adapter. Keep this
-# profile explicit: do not broaden EVD, desktop-pointer or keyboard receipts.
-RECIPE_DESKTOP_NATIVE_SOURCES = {**DESKTOP_NATIVE_SOURCES, **{
-    'native/at1_shop_pointer'+ext: 'runtime/'+('include/' if ext=='.hpp' else 'src/')+'at1_shop_pointer'+ext
-    for ext in ('.hpp', '.cpp')}}
+_INPUT_SOURCE_PROFILES = input_source_profiles()
+POINTER_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('evd')
+DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('desktop')
+RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_desktop')
 
 
 TEXT_NATIVE_SOURCES = {
@@ -111,9 +96,8 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
                        'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                        'tools/extract_texture_localization.py', TEXTURE_LABEL_PROFILE)
 
-BATTLE_NATIVE_SOURCES = {
-    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')}
+BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
+
 
 HD_NATIVE_SOURCES = {
     **{'native/' + name: 'runtime/src/gs/gpu/' + name for name in

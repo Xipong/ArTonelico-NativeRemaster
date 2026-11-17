@@ -14,6 +14,7 @@ import re
 import shutil
 import struct
 from instrument_fastboot_units import plain_path, read_inputs
+from input_source_profiles import BATTLE_MODULE
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
@@ -164,7 +165,7 @@ def instrument(folder, output, elf):
     receipt = {'format': 'at1-battle-pointer-output-v1', 'elf': binding,
                'input': {n: sha(b) for n,b in files.items()},
                'output': {n: sha(b) for n,b in transformed.items()},
-               'module': {n: sha((project/'native'/n).read_bytes()) for n in ('at1_battle_pointer.hpp','at1_battle_pointer.cpp')},
+               'module': {n: sha((project/'native'/n).read_bytes()) for n in BATTLE_MODULE},
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'default_inert': True, 'native_setter_required': '002BAA74(W, ordinal)',
                'native_target_setter_required': '001E268C(T, targetID)',

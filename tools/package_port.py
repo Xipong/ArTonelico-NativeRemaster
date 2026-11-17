@@ -10,6 +10,7 @@ private inputs are explicit CLI arguments, never inferred from sibling projects.
 from __future__ import annotations
 
 import argparse
+import ast
 import configparser
 import hashlib
 import importlib.util
@@ -769,6 +770,26 @@ def validate_game_data_dir(root: Path, project: Path) -> dict:
             sys.modules[name] = previous
 
 
+def input_profile_dependency(source_bytes):
+    # Known current import/load shapes, not arbitrary Python dependency analysis.
+    # Historical self-contained consumers retain their original SOURCE closure.
+    # Archived byte hashes are verified separately; this is not authentication.
+    try:
+        tree = ast.parse(source_bytes)
+    except (SyntaxError, ValueError):
+        return False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == 'input_source_profiles':
+            return True
+        if isinstance(node, ast.Import) and any(a.name == 'input_source_profiles' for a in node.names):
+            return True
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == 'with_name' and len(node.args) == 1
+                and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'input_source_profiles.py'):
+            return True
+    return False
+
+
 def game_data_source_tools(builder_bytes):
     # Older source bundles contain a self-contained importer. The new importer
     # declares its sibling through this literal exact-path loader. This is
@@ -1466,6 +1487,10 @@ def verify_archive(path: Path) -> dict:
                             fail('archive ' + label + ' canonical/runtime source binding mismatch: ' + name)
         else:
             required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt'}
+            consumers = ('tools/build_windows.py', 'tools/instrument_pointer_units.py',
+                         'tools/instrument_recipe_pointer_units.py', 'tools/instrument_battle_pointer_units.py')
+            if any(input_profile_dependency(archive.read(n)) for n in consumers if n in names):
+                required.add('tools/input_source_profiles.py')
             if not native_only:
                 required.add('upstream/gs/' + GS_ROOT + 'pcsx2-gs/CMakeLists.txt')
             if any(non_source_member(n) or (n.startswith('localization/') and Path(n).suffix != '.md') for n in names):
