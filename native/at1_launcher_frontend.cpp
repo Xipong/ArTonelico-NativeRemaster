@@ -19,9 +19,10 @@ enum Id { play_id = 100, settings_id, exit_id, main_status,
     profile_id = 200, width_id, height_id, scale_id, fullscreen_id, language_id,
     fps_id, cursor_id, speed_id, source_id, source_path_id, source_browse_id,
     data_id, data_browse_id, textures_id, textures_browse_id, settings_status,
-    music_id, music_browse_id, music_original_id, audio_mode_id,
+    music_id, music_browse_id, music_original_id, audio_mode_id, present_mode_id, frame_latency_id,
     save_id = IDOK, cancel_id = IDCANCEL };
 const std::vector<W> profiles{L"desktop-fhd", L"desktop-qhd", L"desktop-4k", L"steam-deck", L"custom"};
+const std::vector<W> present_modes{L"auto",L"fifo",L"mailbox",L"immediate",L"relaxed"};
 const std::vector<W> cursors{L"auto", L"100", L"150", L"200"};
 const std::vector<W> presentation_labels = [] {
     std::vector<W> labels;
@@ -57,7 +58,7 @@ struct App {
     void scroll_settings(int target) {
         if (!settings) return;
         RECT r{}; GetClientRect(settings, &r);
-        int extent = px(998), limit = std::max(0, extent - int(r.bottom));
+        int extent = px(1142), limit = std::max(0, extent - int(r.bottom));
         target = std::clamp(target, 0, limit);
         int delta = scroll_y - target; scroll_y = target;
         if (delta) ScrollWindowEx(settings, 0, delta, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
@@ -173,8 +174,15 @@ struct App {
         label(settings, L"Вывод звука", 278, 770, 160);
         combo(settings, {L"Adaptive · коррекция темпа", L"Direct · без host time-stretch"}, audio_mode_id, 440, 764, 372);
         label(settings, L"Direct сохраняет эффекты игры; это не Hi-Res/Dolby bypass.\nПрименяется при следующем запуске. Экспериментальные loops здесь не включаются.", 28, 815, 784, 48);
-        control(settings, L"STATIC", L"Изменения применяются только после «Сохранить». Отмена ничего не записывает.", SS_LEFT, settings_status, 28, 876, 784, 50);
-        button(settings, L"&Сохранить", save_id, 472, 936, 164, true); button(settings, L"&Отмена", cancel_id, 650, 936, 162);
+        label(settings, L"Подача кадров · native GPU", 28, 876, 474);
+        combo(settings, {L"Авто · режим backend", L"VSync · FIFO", L"Mailbox · если поддерживается", L"Immediate · возможно tearing", L"Relaxed FIFO · если поддерживается"}, present_mode_id, 28, 912, 474);
+        label(settings, L"Очередь кадров", 528, 881, 284);
+        combo(settings, {L"Авто",L"1",L"2",L"3",L"4",L"5",L"6",L"7",L"8"}, frame_latency_id, 528, 912, 284);
+        label(settings, L"При следующем запуске. Неподдерживаемый режим использует fallback backend.\nЭто не гарантия задержки, VRR или новых кадров анимации.", 28, 958, 784, 48);
+        control(settings, L"STATIC", L"Изменения применяются только после «Сохранить». Отмена ничего не записывает.", SS_LEFT, settings_status, 28, 1020, 784, 50);
+        button(settings, L"&Сохранить", save_id, 472, 1080, 164, true); button(settings, L"&Отмена", cancel_id, 650, 1080, 162);
+        choose(settings, present_mode_id, index_of(present_modes,value(s,L"present_mode",L"auto")));
+        choose(settings, frame_latency_id, index_of({L"0",L"1",L"2",L"3",L"4",L"5",L"6",L"7",L"8"},value(s,L"frame_latency",L"0")));
         choose(settings, audio_mode_id, value(s, L"audio_mode", L"adaptive") == L"direct");
         choose(settings, profile_id, index_of(profiles, value(s, L"profile", L"desktop-fhd")));
         choose(settings, scale_id, index_of({L"1",L"2",L"3",L"4",L"5",L"6"}, value(s, L"scale", L"4"), 3));
@@ -183,7 +191,7 @@ struct App {
         set(settings, fps_id, value(s, L"fps_limit", L"60"));
         const W iso = value(s, L"iso"), game = value(s, L"game_data");
         choose(settings, source_id, !game.empty() ? 1 : !iso.empty() ? 2 : 0); set(settings, source_path_id, !game.empty() ? game : iso);
-        source_mode(); populating = false; size(settings, 840, 998);
+        source_mode(); populating = false; size(settings, 840, 1142);
     }
     void source_mode() {
         bool automatic = selected(settings, source_id) == 0;
@@ -202,6 +210,9 @@ struct App {
         next[L"fullscreen"] = selected(settings, fullscreen_id) == 1 ? L"1" : L"0";
         next[L"language"] = selected(settings, language_id) == 1 ? L"ru-opening" : L"japanese";
         next[L"fps_limit"] = text(settings, fps_id);
+        const int present=selected(settings,present_mode_id),latency=selected(settings,frame_latency_id);
+        if(present<0||present>=int(present_modes.size())||latency<0||latency>8)throw std::runtime_error("select presentation mode and frame queue");
+        next[L"present_mode"]=present_modes[size_t(present)];next[L"frame_latency"]=std::to_wstring(latency);
         next[L"no_limit"] = selected(settings, speed_id) == 1 ? L"1" : L"0";
         int cursor = selected(settings, cursor_id); if (cursor < 0 || cursor >= int(cursors.size())) throw std::runtime_error("select cursor scale");
         next[L"cursor_scale"] = cursors[size_t(cursor)];
@@ -237,7 +248,7 @@ struct App {
     void open_settings() {
         if (settings || busy) return;
         settings = CreateWindowExW(WS_EX_CONTROLPARENT, settings_class, L"Ar tonelico — настройки игрока", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VSCROLL,
-            CW_USEDEFAULT, CW_USEDEFAULT, 840, 998, main, nullptr, GetModuleHandleW(nullptr), this);
+            CW_USEDEFAULT, CW_USEDEFAULT, 840, 1142, main, nullptr, GetModuleHandleW(nullptr), this);
         if (!settings) throw std::runtime_error("cannot open settings window");
         EnableWindow(main, FALSE); ShowWindow(settings, SW_SHOWNORMAL); SetFocus(GetDlgItem(settings, profile_id));
     }
@@ -367,3 +378,4 @@ DWORD frontend(Settings initial, const FrontendServices &services) {
     return 0;
 }
 }
+

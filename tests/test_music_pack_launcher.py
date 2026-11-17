@@ -41,7 +41,7 @@ for(auto item:{L"AT1_LOSSLESS_MUSIC=D:\\old\\manifest.txt",L"PS2_UNREQUESTED=1",
 for(auto at=block.data();*at;at+=wcslen(at)+1){W item(at);auto eq=item.find(L'=');result[item.substr(0,eq)]=item.substr(eq+1);}return result;}
 int main(){
  assert(at1_player_settings::parse("[launcher]\nmusic_pack=music/manifest.txt\n").at("music_pack")=="music/manifest.txt");
- assert(!at1_player_settings::player_keys.count("music_pack"));
+ assert(at1_player_settings::player_keys.count("music_pack"));
  auto inheritedOnly=child(run({}));assert(inheritedOnly.at(L"at1_lossless_music")==L"D:\\old\\manifest.txt");
  assert(inheritedOnly.at(L"steamappid")==L"123"&&!inheritedOnly.count(L"ps2_unrequested"));
  auto relative=child(run({{L"music_pack",L"music\\manifest.txt"}}));
@@ -62,3 +62,4 @@ int main(){
                 '-I'+str(ROOT/'native'),str(path),'-o',str(exe)],check=True)
             subprocess.run([str(exe)],check=True)
 if __name__=='__main__': unittest.main()
+

@@ -31,8 +31,8 @@ using Settings = std::map<std::string, std::string>;
 // valid; 0 removes only the presentation cap, never the game/audio limiter.
 inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 0};
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","profile","width","height","scale","fullscreen","language","fps_limit","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","no_limit"};
+inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","profile","width","height","scale","fullscreen","language","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
 // Shared by the Unicode native frontend and portable settings tests. An
 // untouched field preserves absence (including inherited environment packs).
 // Work on the dialog candidate; Save owns persistence and Cancel never calls it.
@@ -42,6 +42,25 @@ inline void apply_audio_selection(std::map<std::basic_string<Char>,std::basic_st
     const auto text=[](const char* p){std::basic_string<Char> out;while(*p)out.push_back(static_cast<Char>(*p++));return out;};
     if(pack_changed)values[text("music_pack")]=pack_path;
     values[text("audio_mode")]=text(direct?"direct":"adaptive");
+}
+// Canonical advanced presentation configuration, shared by native launcher/GUI.
+// Auto adds no override: the backend keeps its supported-mode/default policy.
+template<class Char>
+inline std::map<std::basic_string<Char>,std::basic_string<Char>> presentation_environment(
+    const std::map<std::basic_string<Char>,std::basic_string<Char>>& values,
+    const std::basic_string<Char>& renderer) {
+    using Text=std::basic_string<Char>;
+    const auto text=[](const char*p){Text out;while(*p)out.push_back(Char(*p++));return out;};
+    const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
+    const auto mode=read("present_mode","auto"),latency=read("frame_latency","0");
+    require(mode==text("auto")||mode==text("fifo")||mode==text("mailbox")||mode==text("immediate")||mode==text("relaxed"),
+            "present_mode must be auto, fifo, mailbox, immediate or relaxed");
+    require(latency.size()==1&&latency[0]>=Char('0')&&latency[0]<=Char('8'),"frame_latency must be 0..8 (0 = auto)");
+    require(renderer==text("native")||(mode==text("auto")&&latency==text("0")),"presentation mode/latency require renderer=native");
+    std::map<Text,Text> environment;
+    if(mode!=text("auto"))environment[text("PS2_PRESENT_MODE")]=mode;
+    if(latency!=text("0"))environment[text("PS2_FRAME_LATENCY")]=latency;
+    return environment;
 }
 inline std::string trim(const std::string &s) {
     const auto a=s.find_first_not_of(" \t\r\n"), b=s.find_last_not_of(" \t\r\n");
@@ -147,4 +166,5 @@ inline Settings save_video(const fs::path &path,const Settings &expected,const V
 }
 
 #endif // AT1_PLAYER_SETTINGS_HPP
+
 

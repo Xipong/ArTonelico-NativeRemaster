@@ -424,6 +424,8 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     require(audio_mode==L"adaptive"||audio_mode==L"direct", "audio_mode must be adaptive or direct");
     p.environment[L"PS2_AUDIO_STRETCH"]=audio_mode==L"direct"?L"0":L"1";
     p.environment[L"PS2_NO_BEEP"]=audio_mode==L"direct"?L"1":L"0";
+    const auto presentation=at1_player_settings::presentation_environment(settings,p.renderer);
+    p.environment.insert(presentation.begin(),presentation.end());
     // Explicit pack overrides inherited environment. Empty INI value disables it.
     // The runtime owns manifest/WAV validation; this plan only protects paths.
     if (settings.count(L"music_pack")) {
@@ -695,6 +697,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
     "--widescreen 0|1 (source-bound projection core, experimental) --skip-opening 0|1 (title opening only)\n"
     "--width 1..2147483647 --height 1..2147483647 --scale 1..6 (custom only) --fullscreen 0|1\n"
+    "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
     "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
@@ -715,7 +718,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     Settings cli; Diagnostics diagnostics; bool validate = false, dry = false, show_help = false, no_hd = false;
     W root = executable_dir(), config;
     std::set<W> seen;
-    const Settings keys{{L"--iso", L"iso"}, {L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"},
+    const Settings keys{{L"--iso", L"iso"}, {L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
@@ -790,5 +793,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 }
 #endif
+
 
 
