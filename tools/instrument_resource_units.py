@@ -17,6 +17,7 @@ import build_native_resources as resources
 import resource_profile as profiles
 import instrument_hse_owner_units as hse_owner
 import instrument_hse_dma_units as hse_dma
+import instrument_model_resource_units as model_resource
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
 PROFILE = profiles.load_profile()
@@ -145,7 +146,7 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks', b'at1_hse_dma_hooks'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks', b'at1_hse_dma_hooks', b'at1_model_resource_hooks'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     text = files[OWNER].decode('utf-8')
@@ -177,6 +178,14 @@ def validate(files, elf):
         for pc in (lo,hi):
             if sum(data.count(f'L_{pc:08X}:\n'.encode()) for name,data in files.items() if name.endswith('.cpp'))!=1:
                 raise ValueError('duplicate HSE DMA source label')
+    for owner, spans in model_resource.SPANS.items():
+        model_resource.validate(files[owner].decode(), owner)
+        for lo, hi, _, digest in spans:
+            if sha(image.read(lo, hi-lo)) != digest:
+                raise ValueError('model lifecycle complete ELF drift')
+        for pc in model_resource.SITES[owner]:
+            if sum(data.count(f'L_{pc:08X}:\n'.encode()) for name,data in files.items() if name.endswith('.cpp')) != 1:
+                raise ValueError('duplicate model lifecycle label')
     scene = files[SCENE_OWNER].decode('utf-8')
     instrument_scene_registry(scene)  # Exact complete bodies and entry dispatch.
     for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
@@ -288,11 +297,13 @@ def instrument(folder, output, elf, binding=None):
         transformed[owner]=hse_owner.instrument(transformed[owner].decode(),owner).encode()
     for owner in hse_dma.OWNERS:
         transformed[owner]=hse_dma.instrument(transformed[owner].decode(),owner).encode()
+    for owner in model_resource.SPANS:
+        transformed[owner]=model_resource.instrument(transformed[owner].decode(),owner).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
         files={n:sha(b) for n,b in transformed.items()},
-        hooks={'0010694C':'dormant source-kind PATH3 normal DMA scope, no route change',
+        hooks={**{f'{pc:08X}':'dormant model lifetime '+call+'; no DMA/render/input admission' for rows in model_resource.SITES.values() for pc,call in rows.items()}, '0010694C':'dormant source-kind PATH3 normal DMA scope, no route change',
                '00126790':'bounded provisional simple-sprite append range',
                '00125C00':'dormant HSE reset epoch invalidation/completion, no scene admission',
                '001DB6E8':'dormant bounded HSE wrapper scope, no live presentation',
@@ -346,5 +357,6 @@ def main():
 
 if __name__=='__main__':
     main()
+
 
 

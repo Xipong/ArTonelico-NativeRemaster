@@ -115,6 +115,10 @@ SLICE_NATIVE_SOURCES['native/at1_hse_owner_epoch.hpp'] = 'runtime/include/at1_hs
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_hooks.hpp'] = 'runtime/include/at1_hse_owner_hooks.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_provisional_ranges.hpp'] = 'runtime/include/at1_hse_provisional_ranges.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_dma_hooks.hpp'] = 'runtime/include/at1_hse_dma_hooks.hpp'
+SLICE_NATIVE_SOURCES['native/at1_model_resource.hpp'] = 'runtime/include/at1_model_resource.hpp'
+SLICE_NATIVE_SOURCES['native/at1_model_sha256.hpp'] = 'runtime/include/at1_model_sha256.hpp'
+SLICE_NATIVE_SOURCES['native/at1_model_resource_hooks.hpp'] = 'runtime/include/at1_model_resource_hooks.hpp'
+
 SLICE_NATIVE_SOURCES['native/at1_scene_provenance.hpp'] = 'runtime/include/at1_scene_provenance.hpp'
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-native-block-v8'}
@@ -1354,6 +1358,7 @@ def main() -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
 
 
 
