@@ -241,10 +241,12 @@ private:
     std::uint64_t reyvateil_generation_{},reyvateil_detail_scope_{},reyvateil_parent_scope_{},reyvateil_collected_frame_{},reyvateil_draw_frame_{};
     bool reyvateil_ready_{},reyvateil_image_entered_{},reyvateil_image_complete_{};
     ReyvateilBinding reyvateil_navigation_{},reyvateil_collected_{},reyvateil_draw_{};
-    std::uint32_t grathnode_object_{},grathnode_entry_stack_{},grathnode_draw_stack_{};
-    std::uint64_t grathnode_generation_{},grathnode_parent_scope_{},grathnode_collected_frame_{},grathnode_draw_frame_{};
+    struct SourceDrawFrame {std::uint32_t stack{};std::uint64_t token{};};
+    std::uint32_t grathnode_object_{},grathnode_entry_stack_{};
+    std::uint64_t grathnode_generation_{},grathnode_parent_scope_{};
     bool grathnode_ready_{};
-    GrathnodeBinding grathnode_navigation_{},grathnode_collected_{},grathnode_draw_{};
+    GrathnodeBinding grathnode_navigation_{};
+    ::at1::input::DrawEvidenceBuffer<GrathnodeBinding,SourceDrawFrame> grathnode_evidence_{};
     std::uint32_t gallery_object_{},gallery_entry_stack_{},gallery_draw_stack_{},gallery_draw_context_{},gallery_count_{};
     std::uint64_t gallery_generation_{},gallery_parent_scope_{},gallery_collected_frame_{},gallery_draw_frame_{};
     bool gallery_ready_{},gallery_mapped_{},gallery_image_entered_{},gallery_image_complete_{},gallery_overlay_complete_{};
