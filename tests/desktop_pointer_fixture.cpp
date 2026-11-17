@@ -1,3 +1,10 @@
+void equipment_hook_002D3DB0(ps2::Cpu&);
+void equipment_hook_002D3E54(ps2::Cpu&);
+void equipment_hook_002D3E60(ps2::Cpu&);
+void equipment_hook_002D3C18(ps2::Cpu&);
+void equipment_hook_002D3D9C(ps2::Cpu&);
+void equipment_hook_002D3504(ps2::Cpu&);
+void equipment_hook_002D358C(ps2::Cpu&);
 void title_stage_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void title_choices_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void title_selector_call(ps2::Cpu&,std::uint32_t,std::uint32_t);
@@ -671,6 +678,43 @@ int main(int argc,char **argv){try{
    }
   }
   ps2::st32(0xadea28,0);ps2::st32(0xadea30,0);ps2::st8(0xa70000+29196,0);ps2::st8(0xc40000-1769,0);
+ }
+ // Source-bound title lifetime and complete draw, independent of pointer aspect.
+ for(bool wide:{false,true}) {
+  transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();
+  constexpr unsigned TO=0x1700000,ENTRY=TO+2464,W=TO+1348,UPDATE=TO-80;
+  std::fill(ram.begin()+TO-256,ram.begin()+TO+2464,0);
+  auto enter=[&](unsigned caller){c={};c.r[29].w[0]=ENTRY;c.r[31].w[0]=caller;equipment_hook_002D3DB0(c);};
+  enter(0x765432);flush();check(co.owner()!=Owner::title,"title accepted unrelated caller");enter(0x14377c);
+  constexpr unsigned callbacks[]={0x2d333c,0x2d3448,0,0x2d3504},ini[]={0x2d379c,0x2d3834,0x2d3940,0x2d3a00},update[]={0x2d37f4,0x2d3868,0x2d395c,0x2d3bec};
+  ps2::st32(TO+8,TO);ps2::st32(TO+28,4);ps2::st32(TO+2448,0x14377c);
+  for(unsigned i=0;i<4;++i){ps2::st32(TO+12+i*4,callbacks[i]);ps2::st32(TO+32+i*4,ini[i]);ps2::st32(TO+432+i*4,update[i]);}
+  c.r[29].w[0]=TO;equipment_hook_002D3E54(c);
+  c.r[4].w[0]=TO;c.r[5].w[0]=0;c.r[29].w[0]=TO;c.r[31].w[0]=0x2d3e60;equipment_hook_0013CC38(c);
+  ps2::st32(TO-16,0x2d3e60);ps2::st16(TO,3);ps2::st16(TO+2,3);ps2::st32(TO+1032,1);
+  ps2::st8(0xa7720c,1);ps2::st8(0xc3f917,1);
+  c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;popup_initialize(c,0,0);
+  c.r[4].w[0]=TO;title_stage_initialize(c,0,0);c.r[4].w[0]=TO;title_choices_initialize(c,0,0);flush();
+  check(co.owner()==Owner::title&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title acquired keys without ACK");
+  auto begin=[&](){c={};c.r[4].w[0]=0xade9c0;c.r[5].w[0]=TO;c.r[29].w[0]=TO-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D3504(c);};
+  auto end=[&](){c.r[16].w[0]=TO;c.r[29].w[0]=TO-80;ps2::st32(TO-64,0x13cd50);equipment_hook_002D358C(c);};
+  auto submit=[&](){auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
+  auto present=[&](){begin();end();submit();};
+  begin();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title partial draw accepted");
+  present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"title invented pointer");
+  for(unsigned offset:{0u,8u,24u,28u,432u,1032u,2372u,2374u,2384u,2392u,2408u,2448u}) {
+   const auto old=ps2::ld32(TO+offset);ps2::st32(TO+offset,old^(offset==2384?256u:1u));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title source drift kept lease");ps2::st32(TO+offset,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title repaired fields reused ACK");present();
+  }
+  ps2::st32(TO+2416,1800);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title timeout retained lease");ps2::st32(TO+2416,0);present();
+  ps2::st8(0xc3f917,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title availability drift retained lease");
+  c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title changed map reused ACK");present();
+  // Selecting a child revokes before dispatch, including children without a framework.
+  c={};c.r[16].w[0]=TO;c.r[17].w[0]=1;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3C18(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title child inherited keys");
+  begin();end();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title child obtained parent draw");
+  c.r[16].w[0]=TO;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3D9C(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title child return reused ACK");present();
+  c.r[4].w[0]=0x1600000;c.r[5].w[0]=0;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title nested framework inherited keys");c.r[16].w[0]=0x1600000;c.r[29].w[0]=TO-1072;equipment_hook_0013CD68(c);present();
+  transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title focus return inherited ACK");present();
+  c.r[16].w[0]=TO;c.r[29].w[0]=TO-48;equipment_hook_0013CD68(c);c.r[29].w[0]=TO;equipment_hook_002D3E60(c);flush();check(co.owner()!=Owner::title,"title wrapper lifetime leaked");
  }
  // Title Load uses a distinct source origin, not an in-game main-menu bypass.
  for(bool wide:{false,true}){

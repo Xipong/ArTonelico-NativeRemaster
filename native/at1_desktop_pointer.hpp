@@ -11,7 +11,7 @@
 #include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target, help, install };
+enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target, help, install, title };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -80,10 +80,12 @@ private:
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
         at1_system_menu::PointerSnapshot pc{};
-        KeyboardMenuBinding equipment{}, save{};
+        KeyboardMenuBinding equipment{}, save{}, title{};
     };
     KeyboardMenuBinding keyboard_menu_binding(std::span<const std::uint8_t>) const;
     std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
+    KeyboardMenuBinding title_binding(std::span<const std::uint8_t>) const;
+    void title_observe(Cpu &, std::uint32_t, std::span<const std::uint8_t>);
     KeyboardMenuBinding save_binding(std::span<const std::uint8_t>) const;
     void save_observe(Cpu &, std::uint32_t, std::span<const std::uint8_t>);
     bool clock_ok(std::uint64_t frame) const;
@@ -148,6 +150,10 @@ private:
     bool save_ready_{};
     std::uint16_t save_mode_{};
     KeyboardMenuBinding save_navigation_{}, save_collected_{}, save_draw_{};
+    std::uint32_t title_object_{}, title_entry_stack_{}, title_draw_stack_{};
+    std::uint64_t title_generation_{}, title_collected_frame_{};
+    bool title_ready_{}, title_action_pending_{};
+    KeyboardMenuBinding title_navigation_{}, title_collected_{}, title_draw_{};
     std::uint16_t shop_id_{};
     Owner keyboard_menu_owner_{Owner::none}; // mutually exclusive native stack allocation
     std::uint64_t equipment_generation_{}, framework_serial_{}, equipment_collected_frame_{}, equipment_draw_scope_{};
