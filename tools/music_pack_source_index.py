@@ -81,14 +81,20 @@ def source_index(path):
         return {'format':'at1-music-source-index-v1','boot_verified':True,'accessed_blocks_crc_verified':True,'whole_disc_hash_recomputed':False,'live_playback_qualified':False,'music_hall_catalog':catalog,'tracks':rows}
     finally:reader.close()
 
-def template(index,member,name):
+def template(index,member,name,source_begin=None):
     if not isinstance(name,str) or not name or len(name.encode('utf-8'))>2048 or any(ord(c)<32 for c in name) or '\\' in name or ':' in name or PurePosixPath(name).is_absolute() or '..' in PurePosixPath(name).parts or PurePosixPath(name).suffix.lower() not in ('.wav','.flac'):raise ValueError('file must be a relative WAV/FLAC path inside the pack; no parent traversal')
     tracks={r['member']:r for r in index['tracks']}
     if member not in tracks:raise ValueError('unknown member')
     r=tracks[member]
     if not r['loop_geometry_supported']:raise ValueError('this source loop is not supported by the experimental source-bound loop path')
     loop=r['loop'];points=f"{loop['begin']} {loop['end']}" if loop else '- -'
-    return f"AT1_LOSSLESS_MUSIC_V1\n# Stereo 48000 Hz; exactly {r['frames']} frames, including any post-loop tail.\n# PCM16 or PCM24 converted to mixer16. Loops remain default off.\n0 {member} {json.dumps(name,ensure_ascii=False)} {points}\n"
+    version=1;window='';note=''
+    if source_begin is not None:
+        if type(source_begin) is not int or not 0<=source_begin<=(1<<64)-1-r['frames']:raise ValueError('source begin must be an unsigned frame offset with a representable full source window')
+        version=2;window=f" {source_begin} {source_begin+r['frames']}"
+        note=f"# Physical file window [{source_begin}, {source_begin+r['frames']}); loop points below stay relative to that window.\n"
+    return f"AT1_LOSSLESS_MUSIC_V{version}\n# Stereo 48000 Hz; exactly {r['frames']} logical frames, including any post-loop tail.\n# PCM16 or PCM24 converted to mixer16. Loops remain default off.\n{note}0 {member} {json.dumps(name,ensure_ascii=False)} {points}{window}\n"
+
 
 def check_report(index,report):
     if not isinstance(report,dict) or report.get('format')!='at1-music-pack-check-v1' or report.get('valid') is not True or not isinstance(report.get('tracks'),list) or not report['tracks'] or len(report['tracks'])>4096:raise ValueError('expected valid native --check-music-pack JSON report with tracks')
@@ -110,15 +116,17 @@ def check_report(index,report):
 
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--disc',required=True,type=Path);p.add_argument('--check',type=Path,help='JSON emitted by native --check-music-pack[-deep]');p.add_argument('--member',type=int);p.add_argument('--hall-entry',type=int,help='1-based original Music Hall catalog entry, NOT the visible unlocked row');p.add_argument('--file',help='relative pack WAV/FLAC name for one-row manifest template')
+    p.add_argument('--source-begin',type=int,help='explicit physical PCM frame offset in the HD file; creates a V2 window of exact original length')
     a=p.parse_args(argv)
     try:
         if a.member is not None and a.hall_entry is not None:raise ValueError('choose --member or --hall-entry, not both')
         selected=a.member is not None or a.hall_entry is not None
         if selected!=(a.file is not None) or a.check and selected:raise ValueError('use --member/--hall-entry and --file together, or --check')
+        if a.source_begin is not None and not selected:raise ValueError('--source-begin requires --member/--hall-entry and --file')
         index=source_index(a.disc)
         if selected:
             member=hall_member(index,a.hall_entry) if a.hall_entry is not None else a.member
-            sys.stdout.write(template(index,member,a.file));return 0
+            sys.stdout.write(template(index,member,a.file,a.source_begin));return 0
         if a.check:
             with a.check.open('rb') as f:data=f.read((1<<20)+1)
             if len(data)>1<<20:raise ValueError('report exceeds 1 MiB')
