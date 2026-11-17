@@ -55,6 +55,10 @@ public:
     // Exact style-0 body/fill, name-frame/image and ordinary-tail resources;
     // no global sprite/portrait heuristic. See the bounded consumer coverage.
     std::uint64_t panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    // Dynamic generic-list icons and alternate numeric font use exact saved
+    // caller/template witnesses, never a global shared-atlas classification.
+    std::uint64_t panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 
     // Only cache-miss rectangle called by native text 1320a4 -> 13288c.
@@ -76,3 +80,4 @@ private:
 // One instance shared by host startup and direct generated-label hooks.
 Patch &session() noexcept;
 } // namespace ps2::at1_widescreen
+

@@ -72,15 +72,16 @@ def validate_complete_consumers(sources, elf):
     insertion = 'L_001163E4:\n' + ui.native_list_insertion()
     if not original.startswith(page_prefix) or original.count(insertion) != 1:
         raise ValueError('label complete UI predecessor drift; regenerate from CURRENT UI producer')
-    predecessor = original[len(page_prefix):].replace(insertion,'L_001163E4:\n',1)
-    if sha(predecessor.encode()) not in names.REVIEWED_UNITS or page_prefix + ui.instrument_native_list(predecessor) != original:
+    predecessor = ui.native_list_original(original[len(page_prefix):])
+    if not names.reviewed_predecessor(predecessor) or page_prefix + ui.instrument_native_list(predecessor) != original:
         raise ValueError('label complete UI/name predecessor drift')
     rebuilt = prefix + original.replace('L_00116588:\n','L_00116588:\n'+first,1).replace('L_00117640:\n','L_00117640:\n'+next_pass,1)
     if rebuilt != source:
         raise ValueError('label canonical name round-trip drift')
     # This unit is pristine in the canonical preceding text/UI/name/wide/audio
     # producers. Pin the complete original dispatch, body and all other cases.
-    if sha(sources['unit_0006.cpp'].encode()) != '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934':
+    import instrument_widescreen_units as wide
+    if sha(wide.composition_original('unit_0006.cpp',sources['unit_0006.cpp']).encode()) != '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934':
         raise ValueError('label complete original type0 consumer drift')
 
 
@@ -214,3 +215,4 @@ def main():
         if n.output is None: a.error('apply requires --output')
         print(json.dumps({'hooks': instrument(n.input, n.output, n.elf, load(n.binding), n.profile)['hooks']}))
 if __name__ == '__main__': main()
+

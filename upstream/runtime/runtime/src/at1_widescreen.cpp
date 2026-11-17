@@ -70,6 +70,8 @@ constexpr Witness witnesses[] = {
     {0xa77b70,0x3f800000},{0xa77b74,0x44800000},{0xa77b78,0xc3a00000},{0xa77b7c,0xc4800000},
     {0xa78814,0x44800000},{0xa78818,0xc4800000},
     {0x1149ac,0xfdae0030},{0x114a00,0xfdae0040},
+    {0x115c58,0xfd6e0030},{0x115c8c,0xfd6e0040},
+    {0x11a110,0xfe6e0048},{0x11a1b0,0xfe710058},
     {0x114e98,0xfd8e0030},{0x114f14,0xfd8e0040},
     {0x120c90,0xfdf10048},{0x120c98,0xfdf00058},
     {0x131e28,0xfd8e0048},{0x131ed8,0xfd8e0058},
@@ -179,6 +181,62 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
     return centered_xyz(xyz);
 }
 
+namespace {
+// Descriptor records, not texture IDs: shared atlases also serve other UI.
+bool list_descriptor(std::uint32_t record, unsigned type) noexcept {
+    for (unsigned mode : {3u,4u}) {
+        const auto base=mode==3?0x4207b0u:0x41f070u;
+        const auto stride=mode==3?4u:5u;
+        for (unsigned row=0;row<10;++row) {
+            const auto first=base+(type==0?8u:7u)*48+row*stride*48;
+            if (record!=first && !(type==20 && mode==4 && record==first+96)) continue;
+            return ld16(record+12)==type;
+        }
+    }
+    return false;
+}
+bool stack_fits(std::uint32_t sp, unsigned bytes) noexcept {
+    return sp && !(sp&15) && sp<=kRamSize-bytes;
+}
+}
+
+std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t xyz) noexcept {
+    // 118b58 (type 0) -> 114a28 (32-byte wrapper) -> 1147e8 (64).
+    // The wrapper leaves s5/r21 intact; its saved value is the descriptor.
+    const auto records=[sprite](std::uint32_t a,std::uint32_t b) {
+        return sprite>=a && sprite<=b && (sprite-a)%20==0;
+    };
+    // Only the new source-bound packet wrappers admit these families. Old
+    // generated units keep their former behavior rather than a half-upgrade.
+    const bool decoration=records(0x411020,0x4110d4) ||
+        records(0x411480,0x4114a8) || records(0x4114d0,0x4114f8) ||
+        records(0x411520,0x411548) || records(0x411890,0x4118b8) ||
+        records(0x4118e0,0x411908) || sprite==0x41207c;
+    if (decoration) return text_xyz(xyz);
+    const auto sp=c.r[29].w[0];
+    if (compose_ui() && stack_fits(sp,96) && ld32(sp+48)==0x114a70 &&
+        ld32(sp+80)==0x118b90) {
+        const auto descriptor=ld32(sp+40);
+        if (list_descriptor(descriptor,0)) {
+            const auto index=static_cast<std::int16_t>(ld16(descriptor+8));
+            const auto expected=std::int64_t(ld32(descriptor))+std::int64_t(index)*20;
+            if (expected>0 && expected<=kRamSize-20 && sprite==expected) return text_xyz(xyz);
+        }
+    }
+    return panel_xyz(sprite,xyz); // unchanged source-bound decoration families
+}
+
+std::uint64_t Patch::list_number_xyz(const Cpu &c, std::uint64_t xyz) noexcept {
+    // Type 20 sets alignment=1: 118240 -> 11b958 -> 11a870 (right
+    // alignment, saves and replaces r21) -> 119a54 -> 119a94. Recover the
+    // descriptor from 11a870's saved r21, not the leaf's string-valued r21.
+    const auto sp=c.r[29].w[0];
+    if (!compose_ui() || !stack_fits(sp,4352) || ld32(sp+4216)!=0x119a88 ||
+        ld32(sp+4224)!=0x11a8f4 || ld32(sp+4296)!=0x11ba08 ||
+        ld32(sp+4336)!=0x118248 || !list_descriptor(ld32(sp+4280),20)) return xyz;
+    return text_xyz(xyz);
+}
+
 std::uint64_t Patch::text_xyz(std::uint64_t xyz) noexcept {
     if (!compose_ui()) return xyz;
     ++frame_ui_;
@@ -203,3 +261,4 @@ void Patch::movie_packet() noexcept {
 
 Patch &session() noexcept { static Patch instance; return instance; }
 } // namespace ps2::at1_widescreen
+

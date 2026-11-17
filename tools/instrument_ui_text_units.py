@@ -487,6 +487,21 @@ def root_arrow_insertion():
     return '    ps2::at1_system_menu::observe_root_arrow(c, at1_system_page_binding);\n'
 
 
+def native_list_original(source):
+    """Undo exact current observer insertions, then require byte-identical replay."""
+    raw=source
+    for label,insertion in (('L_00114A04:',root_sprite_insertion()),
+                            ('L_001147C8:',root_arrow_insertion()),
+                            ('L_00114F18:',root_meter_insertion()),
+                            ('L_001163E4:',native_list_insertion())):
+        wrapped=label+'\n'+insertion
+        if raw.count(wrapped)!=1: raise ValueError('native-list inverse seam drift')
+        raw=raw.replace(wrapped,label+'\n',1)
+    if instrument_native_list(raw)!=source:
+        raise ValueError('native-list complete replay drift')
+    return raw
+
+
 def instrument_native_list(source):
     label = 'L_001163E4:\n'
     if source.count(label) != 1:
@@ -502,8 +517,9 @@ def instrument_native_list(source):
         for offset in (48,64):
             old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
             wrapped=old.replace('c.r[14].d[0]', 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
-            if body.count(wrapped)!=1:raise ValueError('System sprite wide producer drift')
-            body=body.replace(wrapped,old,1)
+            scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
+            if body.count(wrapped)+body.count(scoped)!=1:raise ValueError('System sprite wide producer drift')
+            body=body.replace(wrapped,old,1).replace(scoped,old,1)
     if sha(body.encode())!='a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912':
         raise ValueError('System original sprite packet consumer drift')
     source=source.replace('L_00114A04:\n','L_00114A04:\n'+root_sprite_insertion(),1)
@@ -512,7 +528,17 @@ def instrument_native_list(source):
         raise ValueError('System flipped-arrow wrapper drift')
     source=source.replace('L_001147C8:\n','L_001147C8:\n'+root_arrow_insertion(),1)
     begin,end='L_00114CCC:\n','L_00114F44:\n'
-    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='c9506452bc1bac44adba7670c0fb5cf22f60257d5a4c3f755a2cc0e07ac0ebb6':
+    if source.count(begin)!=1 or source.count(end)!=1:
+        raise ValueError('System meter scaled-packet boundary drift')
+    body=source[source.index(begin):source.index(end)]
+    if 'ps2::at1_widescreen::session().panel_xyz' in body:
+        for offset in (48,64):
+            old=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
+            wrapped=old.replace('c.r[14].d[0]', 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
+            scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
+            if body.count(wrapped)+body.count(scoped)!=1:raise ValueError('System meter wide producer drift')
+            body=body.replace(wrapped,old,1).replace(scoped,old,1)
+    if sha(body.encode())!='c9506452bc1bac44adba7670c0fb5cf22f60257d5a4c3f755a2cc0e07ac0ebb6':
         raise ValueError('System meter scaled-packet producer drift')
     source=source.replace('L_00114F18:\n','L_00114F18:\n'+root_meter_insertion(),1)
     return source.replace(label, label + native_list_insertion(), 1)
