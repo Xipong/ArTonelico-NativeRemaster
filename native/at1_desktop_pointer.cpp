@@ -1238,7 +1238,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 if (!serial(menu_surface_)) return;
             }
             recipe_presented_=s.recipe; recipe_presented_valid_=s.viewport_matches && (!widescreen_ || s.list_packet_proven);
-            if (recipe_presented_valid_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            if (recipe_presented_valid_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,(s.recipe.selector_flags&0x400)!=0});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             recipe_navigation_=s.recipe.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -1561,6 +1561,18 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         }
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
+            if(command.action==desktop_input::PointerAction::cancel) {
+                // Exact source getter continuation and original 48-byte stage frame.
+                if(c.r[17].w[0]!=b.owner+0x28000 || c.r[28].w[0]!=0xa7ea70 ||
+                   (c.r[31].w[0]!=0x313154&&c.r[31].w[0]!=0x3132e4) || (sp&15) ||
+                   sp<0xd27c90 || !range(ram,sp-32,80) ||
+                   (sp-32<b.owner+0x2f630&&b.owner<sp+48) || u32(ram,sp+40)!=0x13cd18 ||
+                   c.r[15].sd[0]!=recipe_presented_.selected)continue;
+                if(recipe_.cancel_input({at1_pointer::EventKind::cancel,0,0,recipe_presented_.frame,viewport_},recipe_presented_,b,ram,{0x3132e8,b.owner})) {
+                    recipe_pending_=true;recipe_update_sp_=sp;transport_.clear();return;
+                }
+                continue;
+            }
             if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
                 command.y<0 || command.y>=65536) { recipe_.cancel(); continue; }
             at1_pointer::Event e{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),recipe_presented_.frame,viewport_};
@@ -1880,7 +1892,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu&c,std::span<std::uint8_t> ram,st
 std::uint32_t Coordinator::selector_cancel_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,true);}
 std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original,bool cancelling) {
     frame_boundary(ram);
-    if(cancelling&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
+    if(cancelling&&owner_!=Owner::recipe&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
     if(owner_==Owner::shop) {
         const bool cancel_pending=shop_confirm_pending_==-2||(shop_pending_&&shop_.cancel_pending());
         // Native input wins even if its confirm branch returns before the cancel read.
@@ -1961,12 +1973,15 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     }
     if (owner_==Owner::recipe) {
         if (!recipe_pending_) return original;
+        // Native confirm may return before the separate cancel read.
+        if(original || u32(ram,0xadea30) || u32(ram,0xadea28)){revoke();return original;}
+        if(cancelling!=recipe_.cancel_pending())return original;
         recipe_pending_=false;
         const auto b=recipe_.binding();
         if (original || u32(ram,0xadea30) || u32(ram,0xadea28) || !recipe_presented_valid_ ||
             frame_<recipe_presented_.frame || frame_-recipe_presented_.frame>2 ||
             c.r[19].w[0]!=b.owner || std::uint64_t(c.r[29].w[0])+64!=recipe_update_sp_) { revoke(); return original; }
-        const auto operand=recipe_.pressed_read(ram,b,{0x11e870,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
+        const auto operand=recipe_.pressed_read(ram,b,{cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
         if (operand!=original) {
             consumed_recipe_=b.generation;
             at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
