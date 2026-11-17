@@ -94,6 +94,7 @@ public:
     void set_focus(bool focused) {
         if (focused_ == focused) return;
         focused_ = focused;
+        keyboard_navigation().revoke();
         slots_ = {};
         pointer_bridge().clear();
         if (!focused_) {
@@ -103,6 +104,7 @@ public:
         }
     }
     void suppress() {
+        keyboard_navigation().revoke();
         for (auto &s : slots_) { s.blocked = s.held; s.pulse = s.presented = false; }
         pointer_bridge().clear();
     }
@@ -219,5 +221,6 @@ inline std::uint16_t buttons(const keymap::Config &config, const Snapshot &state
     return result;
 }
 } // namespace desktop_input
+
 
 

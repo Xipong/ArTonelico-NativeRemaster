@@ -63,6 +63,37 @@ int main() {
  auto reloaded=at1_host_input::defaults();errors.clear();keymap::parse(saved,reloaded,errors);
  assert(errors.empty());assert(reloaded.inputs[keymap::Square]==live.inputs[keymap::Square]);
  assert(reloaded.inputs[keymap::Triangle]==custom.inputs[keymap::Triangle]);
+ // Authenticated source lease survives pointer-only redraws, never focus,
+ // stale/future clocks, viewport changes, external renderer or explicit revoke.
+ desktop_input::KeyboardNavigation navigation;
+ desktop_input::HostEnvironment env{true,true,false,false,7};
+ assert(!navigation.active(100,env));navigation.publish(100,7);
+ assert(navigation.active(100,env)&&navigation.active(102,env));
+ assert(!navigation.active(99,env)&&!navigation.active(103,env));
+ auto changed_env=env;changed_env.focused=false;assert(!navigation.active(100,changed_env));
+ changed_env=env;changed_env.external=true;assert(!navigation.active(100,changed_env));
+ changed_env=env;changed_env.viewport_revision=8;assert(!navigation.active(100,changed_env));
+ navigation.publish(102,7);assert(navigation.active(104,env));
+ navigation.revoke();assert(!navigation.active(104,env));
+ auto &transport=desktop_input::pointer_bridge();auto &lease=desktop_input::keyboard_navigation();
+ transport.publish_environment(env);lease.publish(100,7);transport.clear();
+ assert(lease.active(100,env)); // pointer redraw cannot oscillate a held D-pad
+ auto lost=env;lost.focused=false;transport.publish_environment(lost);
+ transport.publish_environment(env);assert(!lease.active(100,env));
+ lease.publish(100,7);desktop_input::State state_owner;state_owner.suppress();
+ assert(!lease.active(100,env));
+ auto controls=at1_host_input::defaults();desktop_input::Snapshot held;
+ held.set(SDL_SCANCODE_W);
+ assert(!(desktop_input::buttons(controls,held)&(1u<<4))); // gameplay remains stick
+ assert(at1_host_input::menu_keyboard_buttons(controls,held)&(1u<<4));
+ for(int frame=0;frame<120;++frame)assert(at1_host_input::menu_keyboard_buttons(controls,held)&(1u<<4));
+ held.set(SDL_SCANCODE_DOWN);assert(!(at1_host_input::menu_keyboard_buttons(controls,held)&((1u<<4)|(1u<<6))));
+ held={};assert(keymap::assign_input(controls,keymap::LeftUp,SDL_SCANCODE_U,changed,message));
+ held.set(SDL_SCANCODE_W);assert(!(at1_host_input::menu_keyboard_buttons(controls,held)&(1u<<4)));
+ held={};held.set(SDL_SCANCODE_U);held.set(SDL_SCANCODE_RETURN);
+ const auto menu_mask=at1_host_input::menu_keyboard_buttons(controls,held);
+ assert((menu_mask&((1u<<4)|(1u<<13)))==((1u<<4)|(1u<<13)));
+ assert(at1_host_input::pad_mask(SDL_CONTROLLER_BUTTON_A)==(1u<<13));
  SDL_Event e{};e.type=SDL_KEYDOWN;e.key.windowID=7;
  assert(keyboard_policy::host_keydown(e,7,true));
  assert(!keyboard_policy::host_keydown(e,7,false));

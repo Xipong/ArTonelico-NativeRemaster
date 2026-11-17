@@ -36,3 +36,19 @@ match stock and reverting the remaining gameplay keys at the next launch.
 Already-custom profiles still write only changed actions, so unrelated external
 file edits are preserved. Tests reload both old stock profiles after a single
 Square reassignment and compare every gameplay binding with the live profile.
+
+## Authenticated original-menu navigation seam
+
+The host has a separate `KeyboardNavigation` lease, initially disabled. A verified
+native System owner can admit it only after render acknowledgement and renew it
+while the same owner/header/phase/epoch remains live. Ordinary pointer redraws
+must not revoke it: that would turn a held direction into spurious release/press
+edges. Focus loss, suppression, renderer/viewport changes and source-owner exit
+revoke it; stale/future frame stamps cannot authorize routing.
+
+While admitted, the real D-pad and left-stick bindings feed the original menu's
+D-pad input with opposite directions cancelled. Keyboard left-stick motion is
+suppressed only for that admitted menu. Outside it, gameplay mappings are
+unchanged, and physical controller mapping is untouched. No OS repeat pulses,
+guessed selector writes or global WASD-to-D-pad conversion are introduced.
+This host seam alone enables nothing until a verified native producer publishes.

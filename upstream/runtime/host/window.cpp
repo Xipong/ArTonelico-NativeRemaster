@@ -729,13 +729,14 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     const auto any = [&](int action) {
         return desktop_input::action_down(g_keys, state, action);
     };
-    pressed |= desktop_input::buttons(g_keys, state);
+    const bool native_menu=desktop_input::keyboard_navigation().active(ps2::frames_run(),desktop_input::pointer_bridge().environment());
+    pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(g_keys,state) : desktop_input::buttons(g_keys, state);
     // two opposite keys together cancel each other
     const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
     const int ldy = (any(keymap::LeftDown) ? 1 : 0) - (any(keymap::LeftUp) ? 1 : 0);
     const int rdx = (any(keymap::RightRight) ? 1 : 0) - (any(keymap::RightLeft) ? 1 : 0);
     const int rdy = (any(keymap::RightDown) ? 1 : 0) - (any(keymap::RightUp) ? 1 : 0);
-    push_stick(ldx, ldy, lx, ly);
+    if(!native_menu)push_stick(ldx, ldy, lx, ly);
     push_stick(rdx, rdy, rx, ry);
     if (ldx || ldy) {
         g_last_dx = ldx;

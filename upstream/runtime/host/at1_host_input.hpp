@@ -138,6 +138,18 @@ private:
     std::uint32_t since_{}, tap_at_{};
     bool down_{}, combo_{}, tapping_{};
 };
+// Only called under the authenticated, render-acknowledged menu lease. Keep
+// held inputs and original game repeat timing; do not inject OS repeat pulses.
+inline std::uint16_t menu_keyboard_buttons(const keymap::Config &config,const desktop_input::Snapshot &state) {
+    const auto down=[&](int action){return desktop_input::action_down(config,state,action);};
+    auto buttons=desktop_input::buttons(config,state);
+    buttons&=~std::uint16_t((1u<<4)|(1u<<5)|(1u<<6)|(1u<<7));
+    const int x=int(down(keymap::DpadRight)||down(keymap::LeftRight))-int(down(keymap::DpadLeft)||down(keymap::LeftLeft));
+    const int y=int(down(keymap::DpadDown)||down(keymap::LeftDown))-int(down(keymap::DpadUp)||down(keymap::LeftUp));
+    if(x)buttons|=1u<<(x>0?5:7);
+    if(y)buttons|=1u<<(y>0?6:4);
+    return buttons;
+}
 inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
                     std::uint8_t rx, std::uint8_t ry) {
     // Same ~8000 raw-axis neutral band as prompt hysteresis, not exact

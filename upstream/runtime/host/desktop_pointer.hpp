@@ -28,6 +28,27 @@ struct HostEnvironment {
     std::uint64_t viewport_revision{};
 };
 
+// Separate from click-surface generations: selection changes must not turn a
+// held navigation key into synthetic release/press edges. Only the verified EE
+// System owner may admit/renew this lease after its first successful render ACK.
+class KeyboardNavigation {
+public:
+    void publish(std::uint64_t frame,std::uint64_t viewport) {
+        std::lock_guard lock(mutex_);frame_=frame;viewport_=viewport;admitted_=true;
+    }
+    void revoke() { std::lock_guard lock(mutex_);admitted_=false; }
+    bool active(std::uint64_t frame,const HostEnvironment &environment) {
+        std::lock_guard lock(mutex_);
+        return admitted_ && environment.published && environment.focused && !environment.external &&
+            environment.viewport_revision==viewport_ && frame>=frame_ && frame-frame_<=2;
+    }
+private:
+    std::mutex mutex_;
+    std::uint64_t frame_{},viewport_{};
+    bool admitted_{};
+};
+inline KeyboardNavigation &keyboard_navigation() { static KeyboardNavigation owner;return owner; }
+
 // Native UI owner publishes its verified live context each EE frame. For menus
 // take normalized click commands and perform source-grounded native hit testing
 // there; no guessed cursor index, automatic D-pad sequence, or craft mutation.
@@ -35,6 +56,9 @@ class PointerBridge {
 public:
     void publish_environment(const HostEnvironment &environment) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if(!environment.published || !environment.focused || environment.external ||
+           environment.viewport_revision!=environment_.viewport_revision)
+            keyboard_navigation().revoke();
         environment_ = environment;
     }
     HostEnvironment environment() {
@@ -109,4 +133,5 @@ private:
 };
 inline PointerBridge &pointer_bridge() { static PointerBridge bridge; return bridge; }
 } // namespace desktop_input
+
 
