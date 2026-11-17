@@ -60,3 +60,48 @@ Until those contracts are proven, the existing PCM16 nonloop provider and origin
 fallback stay enabled as before. The narrow native Session gain control advances
 real transport functionality without pretending that the high-precision boundary
 or game takeover has been solved.
+
+## Correlating an original track with observed clocks
+
+The existing passive trace summary now groups successful StartAfs calls by a
+capture-local generation and archive/member identity. It requires the matching
+original saved arguments and handle status 1 at `3AA4A8`; an entry hook alone is
+not success. The nested original Stop at return address `3AA408` is distinguished
+from an independent stop. Reusing a handle starts a new generation rather than
+joining two tracks. The output does not include raw handle bytes or addresses.
+
+For each generation the summary associates pause/volume/loop-flag commands with
+original GetTime returns and scalar host clock snapshots. It reports lost
+controls, missing clocks, invalid time denominators, original-time rewinds,
+host-clock discontinuities and host drops/underruns. This correlation is only an
+observation; `playback_synchronized` and `replacement_allowed` stay **false**, even
+when no issue is found. Header/loop geometry must still come from the separate
+loop witness; a capture-local generation is not a saved-game identity.
+
+The pinned original time path explains why this restriction matters:
+
+- `3A7C90` obtains published samples from `T+44`, subtracts an estimated native
+  queue occupancy (`3B8D60`) and EE PCM queue occupancy (`3A8EA0`), with handle
+  baseline corrections at +164/+168. These are not output-device timestamps.
+- `3A7E28` can use the guest ticker at `8D4B00` and saved values +156/+160 to smooth
+  time. A pause freezes that estimate; correction against the queue-based result
+  remains part of the original routine.
+- `GetNumSmpl` reaches `398D08` through the decoder owner. It is the source's
+  declared sample count, not a per-track count of samples heard at the DAC.
+- SoundPipe's nominal consumed position can jump under flush/WSOLA. It is a
+  combined output clock, not an isolated music bus clock.
+
+For a local capture, move any previous `diagnostics/native-music-trace.json`
+out of the selected user-data directory first, then run in PowerShell:
+
+```powershell
+$env:AT1_NATIVE_MUSIC_TRACE="1"
+.\ArTonelicoLauncher.exe
+Remove-Item Env:AT1_NATIVE_MUSIC_TRACE
+python tools\summarize_music_trace.py "path\to\user-data\diagnostics\native-music-trace.json"
+```
+
+Use a short start/pause/resume/volume/stop sequence and exit normally. Existing
+capture limits and explicit loss counters still apply; this does not silently
+turn on capture in ordinary launches. Do not infer successful playback from
+synthetic summary tests or from a clean metadata-only trace.
