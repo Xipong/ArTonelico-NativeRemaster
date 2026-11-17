@@ -80,6 +80,8 @@ private:
         bool shop_valid{};
         at1_shop_pointer::QuantitySnapshot quantity{};
         bool quantity_valid{};
+        at1_shop_pointer::ConfirmationSnapshot shop_confirmation{};
+        bool shop_confirmation_valid{};
         at1_items_categories::Snapshot item_tabs{};
         at1_items_confirmation::Snapshot item_confirm{};
         at1_items_target::Snapshot item_target{};
@@ -90,6 +92,7 @@ private:
         at1_system_menu::PointerSnapshot pc{};
         KeyboardMenuBinding equipment{}, save{}, title{}, extra{};
     };
+    at1_shop_pointer::Binding shop_confirmation_binding(std::span<const std::uint8_t>) const;
     at1_shop_pointer::Binding shop_quantity_binding(std::span<const std::uint8_t>) const;
     at1_shop_pointer::Binding shop_binding(std::span<const std::uint8_t>) const;
     KeyboardMenuBinding keyboard_menu_binding(std::span<const std::uint8_t>) const;
@@ -128,6 +131,10 @@ private:
     bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
     struct ItemDeferred { int action{},x{},y{}; bool valid{}; };
     ItemDeferred items_deferred_{};
+    at1_shop_pointer::ConfirmationBridge shop_confirm_{""};
+    at1_shop_pointer::ConfirmationSnapshot shop_confirm_collected_{},shop_confirm_presented_{};
+    bool shop_confirm_collected_valid_{},shop_confirm_presented_valid_{};
+    int shop_confirm_pending_{-1};
     at1_shop_pointer::QuantityBridge quantity_{""};
     at1_shop_pointer::QuantitySnapshot quantity_collected_{},quantity_presented_{},quantity_pending_{};
     bool quantity_collected_valid_{},quantity_presented_valid_{};

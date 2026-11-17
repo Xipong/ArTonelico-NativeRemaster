@@ -233,3 +233,67 @@ unsigned QuantityBridge::direction(Ram r,const QuantitySnapshot&p,double x,doubl
  return hit(p.decrement)?0x80:hit(p.increment)?0x20:0;
 }
 }
+
+namespace ps2::at1_shop_pointer {
+namespace {
+bool confirmation_state(Ram r,Binding b,ConfirmationSnapshot&s){
+ if(!b.active||!b.generation||!b.scope||!b.stack||(b.stack&15)||!b.owner||(b.owner&15)||
+    b.owner>0x2000000-73584||!fits(r,b.owner,73584)||(b.phase!=7&&b.phase!=14)||!fits(r,0x417c30,240))return false;
+ const auto o=b.owner,v=o+1048,sel=v+28;
+ if(s16(r,o+73360+80)<1||s16(r,o+73360+80)>99)return false;
+ if(u16(r,o)!=b.phase||u16(r,o+2)!=b.phase||(u32(r,o+4)&1)||u32(r,o+8)!=o||
+    u16(r,o+1038)!=b.shop_id||u32(r,o+28)!=17||u32(r,o+24)!=0x2dbba8||
+    u32(r,o+432+b.phase*4)!=(b.phase==7?0x2dc770u:0x2dd124u))return false;
+ const int selected=s16(r,sel+1030);
+ if(selected<0||selected>1||s16(r,sel+1024)!=2||s16(r,sel+1026)!=1||s16(r,sel+1028)||!(u16(r,sel+1036)&0x100)||
+    u32(r,v)!=0x417c30||u32(r,v+12)!=2||u32(r,v+16)!=1||u32(r,v+20)!=0||u32(r,v+24)!=o+2128||
+    r[v+1070]!=128||u32(r,v+1076)!=0x3f800000||s16(r,o+2208)!=2)return false;
+ constexpr unsigned a=0x417c90;
+ if(u32(r,a)!=0x412220||s16(r,a+4)||s16(r,a+6)||s16(r,a+8)||u16(r,a+12)!=25||u32(r,a+16)!=190||u32(r,a+20)!=23)return false;
+ s.binding=b;s.selected=selected;s.selector_flags=u16(r,sel+1036);s.selector_status=u16(r,sel+1038)&0xfff3;s.layout={u32(r,v+4),u32(r,v+8)};
+ s.item={u16(r,o+1044),u16(r,o+3312),u16(r,o+70750)};
+ if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||u16(r,o+63376+2*s.item[1])!=s.item[0])return false;
+ for(unsigned i=0;i<2;++i){s.enabled[i]=r[sel+i];s.results[i]=u16(r,o+2192+2*i);if((s.enabled[i]&~3)||s.results[i]>1)return false;}
+ if(s.results[0]==s.results[1])return false;
+ std::copy_n(r.begin()+o+2128,16,s.labels.begin());std::copy_n(r.begin()+o+73360,88,s.quantity.begin());
+ return true;
+}
+bool confirmation_identity(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){
+ return a.binding==b.binding&&a.selected==b.selected&&a.selector_flags==b.selector_flags&&a.selector_status==b.selector_status&&a.enabled==b.enabled&&a.results==b.results&&a.quantity==b.quantity&&a.labels==b.labels&&a.item==b.item&&a.layout==b.layout;
+}
+}
+bool confirmation_matches(Ram r,const ConfirmationSnapshot&p,int selected){ConfirmationSnapshot s{},e=p;e.selected=selected;return confirmation_state(r,p.binding,s)&&confirmation_identity(e,s);}
+bool same_confirmation(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){
+ if(!confirmation_identity(a,b)||!same_view(a.viewport,b.viewport))return false;
+ for(unsigned i=0;i<2;++i){auto&x=a.rows[i];auto&y=b.rows[i];if(x.left!=y.left||x.right!=y.right||x.top!=y.top||x.bottom!=y.bottom)return false;}return true;
+}
+void ConfirmationBridge::cancel(){drawing_=failed_=false;seen_.fill(false);staged_={};}
+bool ConfirmationBridge::begin(Ram r,Binding b,std::uint64_t frame,Viewport view,unsigned object,unsigned caller){
+ cancel();if(!supported_||!frame||!viewport(view)||object!=b.owner+1048||caller!=0x2dbd1c||!confirmation_state(r,b,staged_))return false;
+ staged_.frame=frame;staged_.viewport=view;drawing_=true;return true;
+}
+bool ConfirmationBridge::row(Ram r,unsigned sp,unsigned descriptor){
+ if(!drawing_||failed_)return false;auto fail=[&]{failed_=true;return false;};
+ if(descriptor!=0x417c90||!fits(r,sp,2480)||!confirmation_matches(r,staged_,staged_.selected)||
+    u32(r,sp+2216)!=0x1163f4||u32(r,sp+2256)!=0x11907c||u32(r,sp+2272)!=0x2bedf4||
+    u32(r,sp+2376)!=0x2dbd1c||u32(r,sp+2224)!=staged_.binding.owner+1048)return fail();
+ const unsigned i=u32(r,sp+2232);if(i>1||seen_[i])return fail();
+ const auto p=sp+1696;
+ if(u32(r,p+24)!=0x412220||u32(r,p+8)!=190*16||(u32(r,p+28)&7)!=5||s16(r,p+20))return fail();
+ const int x=int(u32(r,p)),y=int(u32(r,p+4)),left=x/16-1728,top=y/16-1824;
+ if((x&15)||(y&15)||left!=int(staged_.layout[0])||left<0||top<0||left+190>640||top+23>448)return fail();
+ staged_.rows[i]={left,top,left+190,top+23};seen_[i]=true;return true;
+}
+bool ConfirmationBridge::finish(Ram r,unsigned sp,unsigned object,ConfirmationSnapshot&out){
+ out={};const bool was=drawing_;drawing_=false;
+ if(!was||failed_||!seen_[0]||!seen_[1]||object!=staged_.binding.owner+1048||!fits(r,sp,96)||u32(r,sp+88)!=0x2dbd1c||
+    !confirmation_matches(r,staged_,staged_.selected)||staged_.rows[0].bottom>staged_.rows[1].top)return false;
+ out=staged_;return true;
+}
+int ConfirmationBridge::hit(Ram r,const ConfirmationSnapshot&p,double x,double y,std::uint64_t revision)const{
+ if(!supported_||revision!=p.viewport.revision||!viewport(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!confirmation_matches(r,p,p.selected))return -1;
+ x=(x-p.viewport.left)*640/p.viewport.width;y=(y-p.viewport.top)*448/p.viewport.height;
+ int hit=-1;for(int i=0;i<2;++i){auto a=p.rows[i];if(x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom){if(hit>=0)return -1;hit=i;}}
+ return hit>=0&&(p.enabled[hit]&1)?hit:-1;
+}
+}

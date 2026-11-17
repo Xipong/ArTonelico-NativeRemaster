@@ -24,4 +24,6 @@ bool scroll_items_pointer_focus(Cpu &,std::uint32_t continuation,
 // Only moves the five-row selector. No currency or inventory writes.
 bool set_shop_pointer_focus(Cpu &,std::uint32_t continuation,std::uint32_t owner,
                             std::uint32_t framework_stack,int ordinal,int item_id,bool scrolling);
+// Moves only original Shop Yes/No selector; does not accept a transaction.
+bool select_shop_confirmation(Cpu &,std::uint32_t owner,std::uint32_t framework_stack,int choice);
 }

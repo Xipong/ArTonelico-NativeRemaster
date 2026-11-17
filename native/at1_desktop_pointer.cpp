@@ -207,6 +207,7 @@ bool Coordinator::bind_cold_boot(std::string_view hash) {
     item_target_=at1_items_target::Bridge(enabled_ ? hash : std::string_view{});
     item_confirm_=at1_items_confirmation::Bridge(enabled_ ? hash : std::string_view{});
     item_tabs_=at1_items_categories::Bridge(enabled_ ? hash : std::string_view{});
+    shop_confirm_=at1_shop_pointer::ConfirmationBridge(enabled_ ? hash : std::string_view{});
     quantity_=at1_shop_pointer::QuantityBridge(enabled_ ? hash : std::string_view{});
     shop_=at1_shop_pointer::Bridge(enabled_ ? hash : std::string_view{});
     items_=at1_items_pointer::Bridge(enabled_ ? hash : std::string_view{});
@@ -232,6 +233,7 @@ void Coordinator::revoke() {
     item_confirm_.cancel();item_confirm_collected_valid_=item_confirm_presented_valid_=false;item_confirm_pending_=-1;
     category_packet_proven_=false;item_tabs_.cancel(); item_tabs_collected_valid_=item_tabs_presented_valid_=false;items_deferred_={};
     items_packet_proven_=recipe_packet_proven_=false;
+    shop_confirm_.cancel();shop_confirm_collected_valid_=shop_confirm_presented_valid_=false;shop_confirm_pending_=-1;
     quantity_.cancel();quantity_collected_valid_=quantity_presented_valid_=false;quantity_operand_=quantity_stack_=0;
     shop_.cancel();shop_collected_valid_=shop_presented_valid_=shop_pending_=false;
     items_.cancel(); items_collected_valid_=items_presented_valid_=items_pending_=false;
@@ -276,6 +278,12 @@ bool Coordinator::clock_ok(std::uint64_t f) const {
 }
 at1_crafting_pointer::Binding Coordinator::main_menu_binding() const noexcept {
     return menu_depth_ ? menus_[menu_depth_-1].binding : at1_crafting_pointer::Binding{};
+}
+at1_shop_pointer::Binding Coordinator::shop_confirmation_binding(std::span<const std::uint8_t> ram) const {
+    if(owner_!=Owner::shop || framework_depth_<2 || widescreen_)return {};
+    const auto b=keyboard_menu_binding(ram);
+    if(!b.object || (b.phase!=7 && b.phase!=14))return {};
+    return {b.object,framework_[framework_depth_-1].stack,b.phase,shop_id_,b.generation,b.scope,true};
 }
 at1_shop_pointer::Binding Coordinator::shop_quantity_binding(std::span<const std::uint8_t> ram) const {
     if(owner_!=Owner::shop || framework_depth_<2 || widescreen_)return {};
@@ -752,7 +760,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         frame_=frame;
     }
     if (start_collection && collection_token_!=frame+1) {
-        collection_token_=frame+1; quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
+        collection_token_=frame+1; shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
         dialogue_.begin_frame(collection_token_);
         save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;
     }
@@ -849,7 +857,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         }
     }
     handoff(next);
-    auto shop=shop_binding(ram);if(!shop.active)shop=shop_quantity_binding(ram);
+    auto shop=shop_binding(ram);if(!shop.active)shop=shop_quantity_binding(ram);if(!shop.active)shop=shop_confirmation_binding(ram);
     if(shop!=shop_identity_) {revoke();serial(epoch_);shop_identity_=shop;}
     shop_.bind(shop);
     if(next==Owner::title_extra && extra_navigation_.generation) {
@@ -964,6 +972,11 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         } else if (native_menu_spec(owner_)!=nullptr) {
             if (!(s.equipment==keyboard_menu_binding(ram))) continue;
             if(owner_==Owner::shop) {
+                const bool confirmation=s.shop_confirmation_valid && !widescreen_ && s.viewport_matches && s.shop_confirmation.binding==shop_confirmation_binding(ram) && at1_shop_pointer::confirmation_matches(ram,s.shop_confirmation,s.shop_confirmation.selected);
+                if(confirmation!=shop_confirm_presented_valid_ || (confirmation&&!at1_shop_pointer::same_confirmation(shop_confirm_presented_,s.shop_confirmation))){
+                    transport_.clear();shop_confirm_pending_=-1;if(!serial(menu_surface_))return;
+                }
+                shop_confirm_presented_=s.shop_confirmation;shop_confirm_presented_valid_=confirmation;
                 const bool quantity=s.quantity_valid && !widescreen_ && s.viewport_matches && s.quantity.binding==shop_quantity_binding(ram) && at1_shop_pointer::quantity_matches(ram,s.quantity);
                 if(quantity!=quantity_presented_valid_ || (quantity&&!at1_shop_pointer::same_quantity(quantity_presented_,s.quantity))) {
                     transport_.clear();quantity_operand_=0;if(!serial(menu_surface_))return;
@@ -974,7 +987,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                     transport_.clear();shop_.cancel();shop_pending_=false;if(!serial(menu_surface_))return;
                 }
                 shop_presented_=s.shop;shop_presented_valid_=pointer;
-                if(pointer||quantity)transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false,true});
+                if(pointer||quantity||confirmation)transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false,true});
                 else transport_.clear();
             } else transport_.clear(); // other source-owned native menus remain keyboard-only
             equipment_navigation_=s.equipment;
@@ -1294,6 +1307,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
     }
     frame_boundary(ram);
     if(owner_==Owner::shop) {
+        if(seam==Seam::row_rendered && c.r[21].w[0]==0x417c90)shop_confirm_.row(ram,c.r[29].w[0],c.r[21].w[0]);
         const auto b=shop_binding(ram);const auto g=b.owner+2224,sp=c.r[29].w[0];
         if(!b.active)return;
         if(seam==Seam::list_begin && c.r[5].w[0]==g) {
@@ -1524,6 +1538,27 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         items_.lifetime(pc,sp);
     }
     frame_boundary(ram);
+    if(owner_==Owner::shop){
+        const auto b=shop_confirmation_binding(ram);if(!b.active)return;
+        if(pc==0x2bec78){
+            if(u32(ram,pc)!=0x27bdffa0){cancel();return;}
+            shop_confirm_collected_valid_=false;
+            shop_confirm_.begin(ram,b,collection_token_,{0,0,65536,65536,viewport_},c.r[5].w[0],c.r[31].w[0]);return;
+        }
+        if(pc==0x2bee10){
+            if(u32(ram,pc)!=0xdfb00010){cancel();return;}
+            shop_confirm_collected_valid_=shop_confirm_.finish(ram,sp,c.r[16].w[0],shop_confirm_collected_);return;
+        }
+        if(pc!=0x2bec40)return;
+        if(u32(ram,pc)!=0x27bdfff0){cancel();return;}
+        if(shop_confirm_pending_>=0||!shop_confirm_presented_valid_||frame_<shop_confirm_presented_.frame||frame_-shop_confirm_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
+        desktop_input::PointerCommand command{};
+        if(!transport_.take(frame_,menu_surface_,command)||command.action!=desktop_input::PointerAction::activate)return;
+        const int target=shop_confirm_.hit(ram,shop_confirm_presented_,command.x,command.y,viewport_);
+        if(target<0)return;
+        if(!kernel::select_shop_confirmation(c,b.owner,b.stack,target)){revoke();return;}
+        shop_confirm_pending_=target;return;
+    }
     if(owner_==Owner::items_confirmation) {
         const auto b=items_.binding();
         if(pc==0x2bec78) {
@@ -1617,6 +1652,17 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
 std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original) {
     frame_boundary(ram);
     if(owner_==Owner::shop) {
+        if(shop_confirm_pending_>=0){
+            const auto b=shop_confirmation_binding(ram);const auto sp=c.r[29].w[0];
+            if(original||u32(ram,0xadea30)||u32(ram,0xadea28)){revoke();return original;}
+            const int target=shop_confirm_pending_;shop_confirm_pending_=-1;
+            const bool valid=b.active && b==shop_confirm_presented_.binding && shop_confirm_presented_valid_ &&
+                c.r[4].w[0]==b.owner+1076 && c.r[31].w[0]==0x2bec6c && std::uint64_t(sp)+96==b.stack && range(ram,sp,64) &&
+                u32(ram,sp+16)==(b.phase==7?0x2dc788u:0x2dd13cu) && u32(ram,sp+40)==0x13cd18 &&
+                frame_>=shop_confirm_presented_.frame && frame_-shop_confirm_presented_.frame<=2 &&
+                at1_shop_pointer::confirmation_matches(ram,shop_confirm_presented_,target);
+            revoke();return valid?original|0x2000u:original;
+        }
         if(!shop_pending_)return original;
         if(original||u32(ram,0xadea30)||u32(ram,0xadea28)){revoke();return original;}
         const auto b=shop_binding(ram);
@@ -1789,6 +1835,8 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
             if(s.shop_valid)s.shop=shop_collected_;
             s.quantity_valid=owner_==Owner::shop && quantity_collected_valid_ && quantity_collected_.frame==frame && quantity_collected_.binding==shop_quantity_binding(ram);
             if(s.quantity_valid)s.quantity=quantity_collected_;
+            s.shop_confirmation_valid=owner_==Owner::shop && shop_confirm_collected_valid_ && shop_confirm_collected_.frame==frame && shop_confirm_collected_.binding==shop_confirmation_binding(ram);
+            if(s.shop_confirmation_valid)s.shop_confirmation=shop_confirm_collected_;
         }
     } else if (owner_==Owner::main_menu) {
         s.valid=collected_valid_ && collected_.frame==frame && consumed_menu_!=collected_.binding.generation;
@@ -1819,7 +1867,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     else if (owner_==Owner::dialogue) {
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) { s.valid=true; s.dialogue=*draw; }
     }
-    quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
+    shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
     save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     bool full=false;

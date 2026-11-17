@@ -834,6 +834,49 @@ bool select_items_confirmation(Cpu &c,std::uint32_t owner,int choice) {
     } catch(...) {halt("AT1 confirmation selector failed; cold restart required");throw;}
 }
 
+bool select_shop_confirmation(Cpu &c,std::uint32_t owner,std::uint32_t framework_stack,int choice) {
+    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
+    auto *t=current();
+    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
+       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
+       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
+    const auto sp=c.r[29].w[0], object=owner+1048, selector=object+28;
+    const auto phase=ram(owner,73584)?ld16(owner):0u;
+    const unsigned continuation=phase==7?0x2dc788u:phase==14?0x2dd13cu:0u;
+    if(!continuation||!owner||(owner&15)||!ram(owner,73584)||choice<0||choice>1||
+       c.r[16].w[0]!=owner||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
+       c.r[31].w[0]!=continuation||std::uint64_t(sp)+64!=framework_stack||(sp&15)||sp<0xd27c90||!ram(sp,64)||
+       ld32(sp+8)!=0x13cd18||
+       (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+64>std::uint64_t(t->stack)+t->stack_size))||
+       ld32(0x2bec40)!=0x27bdfff0||!has_code(0x11efbc))return false;
+    if(ld16(owner+2)!=phase||(ld32(owner+4)&1)||ld32(owner+8)!=owner||
+       ld32(owner+20)!=0x2dbba0||ld32(owner+24)!=0x2dbba8||ld32(owner+28)!=17||
+       ld32(owner+432+phase*4)!=(phase==7?0x2dc770u:0x2dd124u)||
+       ld32(object)!=0x417c30||ld32(object+12)!=2||ld8(object+1070)!=128||ld32(object+1076)!=0x3f800000)return false;
+    const int selected=static_cast<std::int16_t>(ld16(selector+1030));
+    if(selected<0||selected>1||ld16(selector+1024)!=2||ld16(selector+1026)!=1||ld16(selector+1028)!=0||
+       !(ld16(selector+1036)&0x100)||!(ld8(selector+choice)&1))return false;
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
+    if(hash!=0x08db822836cdaa01ull)return false;
+    if(choice==selected)return true;
+    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
+    g_recipe_call=true;
+    try {
+        c.r[4].sd[0]=selector;c.r[5].sd[0]=0;c.r[6].sd[0]=choice-selected;c.r[7].sd[0]=0;
+        c.r[31].sd[0]=continuation;c.pc=0x11efbc;
+        dispatch(c,0,0);
+        if(halted()||c.pc!=continuation||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>192||
+           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
+           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1030)!=choice||ld16(selector+1028)!=0) {
+            halt("AT1 Shop confirmation selector partial execution; cold restart required");
+            throw std::runtime_error("AT1 checked Shop confirmation selector invariant failed");
+        }
+        const auto budget=c.budget;c=saved;c.budget=budget;
+        g_recipe_call=false;return true;
+    } catch(...) {halt("AT1 Shop confirmation selector failed; cold restart required");throw;}
+}
+
 bool select_items_target(Cpu &c,std::uint32_t owner,std::uint32_t parent,int choice) {
     auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
     auto *t=current();

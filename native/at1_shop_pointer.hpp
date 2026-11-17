@@ -69,3 +69,30 @@ private:
  bool supported_{},drawing_{},seen_{},failed_{};QuantitySnapshot staged_{};
 };
 }
+
+namespace ps2::at1_shop_pointer {
+struct ConfirmationSnapshot {
+ Binding binding{};Viewport viewport{};std::uint64_t frame{};
+ int selected{};std::uint16_t selector_flags{},selector_status{};
+ std::array<std::uint8_t,2> enabled{};
+ std::array<std::uint16_t,2> results{};
+ std::array<std::uint8_t,88> quantity{};
+ std::array<std::uint8_t,16> labels{};
+ std::array<std::uint32_t,3> item{};
+ std::array<std::uint32_t,2> layout{};
+ std::array<Rect,2> rows{};
+};
+bool confirmation_matches(std::span<const std::uint8_t>,const ConfirmationSnapshot&,int selected);
+bool same_confirmation(const ConfirmationSnapshot&,const ConfirmationSnapshot&);
+class ConfirmationBridge {
+public:
+ explicit ConfirmationBridge(std::string_view hash={}):supported_(hash==retail_sha256){}
+ void cancel();
+ bool begin(std::span<const std::uint8_t>,Binding,std::uint64_t,Viewport,unsigned object,unsigned caller);
+ bool row(std::span<const std::uint8_t>,unsigned stack,unsigned descriptor);
+ bool finish(std::span<const std::uint8_t>,unsigned stack,unsigned object,ConfirmationSnapshot&);
+ int hit(std::span<const std::uint8_t>,const ConfirmationSnapshot&,double x,double y,std::uint64_t revision) const;
+private:
+ bool supported_{},drawing_{},failed_{};std::array<bool,2> seen_{};ConfirmationSnapshot staged_{};
+};
+}
