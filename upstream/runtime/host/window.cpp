@@ -128,6 +128,9 @@ void window_stage(const char *name) {
 keymap::Config g_keys = at1_host_input::defaults();
 desktop_input::State g_desktop;
 std::string g_keys_path;
+keymap_file::Snapshot g_keys_disk;
+bool g_keys_disk_known=false,g_keys_reload_needed=false;
+std::string g_keys_save_error;
 std::filesystem::file_time_type g_keys_time{};
 int g_mouse_sum_x = 0, g_mouse_sum_y = 0;  // mouse counts since the last sample (only while the mouse pushes a stick)
 Uint32 g_mouse_sample = 0;
@@ -529,13 +532,16 @@ void load_keys() {
     bool have = false;
     try {
         const auto path=std::filesystem::absolute(std::filesystem::path(std::u8string(g_keys_path.begin(),g_keys_path.end())));
-        const auto snapshot=keymap_file::read(path);
+        auto snapshot=keymap_file::read(path);
         have=snapshot.exists;
         if(have)text=snapshot.bytes;
         else {
-            keymap_file::commit(path,snapshot,at1_host_input::default_file_text());
+            const auto defaults=at1_host_input::default_file_text();
+            keymap_file::commit(path,snapshot,defaults);
+            snapshot={true,defaults};
             std::fprintf(stderr,"[keys] created %s with the default keys\n",g_keys_path.c_str());
         }
+        g_keys_disk=std::move(snapshot);g_keys_disk_known=true;g_keys_reload_needed=false;
     } catch(const std::exception &error) {
         // In particular, focus return must not replace working bindings after
         // a partial/failed read or overwrite an unreadable file with defaults.
@@ -567,7 +573,7 @@ void reload_keys_if_changed() {
     if (g_keys_path.empty()) return;
     std::error_code error;
     const auto t = std::filesystem::last_write_time(ps2::os::path(g_keys_path), error);
-    if (error || t != g_keys_time) load_keys();  // missing: written again with the defaults
+    if (error || t != g_keys_time || g_keys_reload_needed) load_keys();  // missing: written again with the defaults
 }
 
 #ifdef _WIN32
@@ -841,13 +847,22 @@ void poll_port(int port) {
 
 // keys.ini with some lines changed (`change` maps the file's text to the new text, e.g. with keymap::with_look), the other lines as they are
 bool rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what) {
-    if (g_keys_path.empty()) return false;
+    g_keys_save_error.clear();
+    if (g_keys_path.empty()){g_keys_save_error="No keys.ini path.";return false;}
     try {
-        keymap_file::rewrite(std::filesystem::absolute(std::filesystem::path(std::u8string(g_keys_path.begin(),g_keys_path.end()))),
-                             at1_host_input::default_file_text(),change);
+        keymap_file::require(g_keys_disk_known,"reload keys.ini before saving");
+        const auto path=std::filesystem::absolute(std::filesystem::path(std::u8string(g_keys_path.begin(),g_keys_path.end())));
+        const auto bytes=change(g_keys_disk.exists?g_keys_disk.bytes:at1_host_input::default_file_text());
+        keymap_file::commit(path,g_keys_disk,bytes);
+        g_keys_disk={true,bytes};
         remember_keys_time();
         return true;
     } catch(const std::exception &error) {
+        g_keys_save_error=error.what();
+        if(g_keys_save_error.find("changed externally")!=std::string::npos){
+            g_keys_reload_needed=true;
+            g_keys_save_error="keys.ini changed; reopen PC menu to reload";
+        }
         std::fprintf(stderr,"[keys] cannot save %s (%s): %s; changes are session-only\n",
                      g_keys_path.c_str(),what,error.what());
         return false;
@@ -1376,6 +1391,14 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::fullscreen: toggle_fullscreen(); break;
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
+    case Command::key_save: {
+        std::vector<int> actions;
+        const int count=g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount;
+        for(int action=0;action<count;++action)actions.push_back(action);
+        if(write_key_lines(actions))g_key_note="Displayed bindings saved.";
+        else g_key_note="Not saved: "+g_keys_save_error+". Session only.";
+        break;
+    }
     case Command::key_defaults: {
         std::vector<int> changed;
         at1_host_input::restore(g_keys, changed,g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount);

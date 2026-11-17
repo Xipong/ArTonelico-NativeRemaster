@@ -28,3 +28,18 @@ macro, Help, and Menu bindings are preserved, including their file lines.
 The developer editor retains its prior 26-binding restore behavior. Ordinary
 binding assignment keeps the existing conflict/swap semantics; this change
 does not delete or reinterpret custom mappings at startup.
+
+## Explicit save / retry
+
+Controls also offers Save displayed bindings between Defaults and Back. This
+retries persistence without rebinding a key or resetting defaults, and saves
+only the displayed action scope (24 public / 26 developer). Success and failure
+are shown in the controls panel; this action does not change in-memory bindings.
+The existing automatic save on assignment remains.
+
+The host keeps the disk snapshot from its last successful load/save. A file
+changed, removed, or created externally since that snapshot blocks persistence
+instead of overwriting the external edit. A session without a readable baseline
+must load it first. On an external-edit conflict, the panel tells the player to
+reopen the PC menu; the next reload is forced even if the external edit preserved
+the file timestamp. Reopening reloads disk bindings, replacing session-only edits.

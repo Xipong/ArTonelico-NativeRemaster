@@ -231,7 +231,7 @@ bool configure_font(GlyphProvider provider) {
     g_glyphs=std::move(next);g_russian=true;return true;
 }
 int Menu::count() const {
-    return page_ == Page::keys ? key_rows_ + 2 : page_==Page::root ? int(std::size(kRoot)) : page_==Page::settings ? 7 : kEntries;
+    return page_ == Page::keys ? key_rows_ + 3 : page_==Page::root ? int(std::size(kRoot)) : page_==Page::settings ? 7 : kEntries;
 }
 void Menu::leave_settings() { if(page_==Page::settings){page_=settings_parent_;selected_=1;quit_armed_=false;} }
 
@@ -287,6 +287,7 @@ Command Menu::choose() {
             defaults_armed_ = false;
             return Command::key_defaults;
         }
+        if(selected_==key_rows_+1)return Command::key_save;
         back();
         return Command::none;
     }
@@ -320,7 +321,7 @@ bool Menu::select_at(int x, int y) {
         if (capturing_ || entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_) return false;
         int now = -1;
         if (y >= rows_y_ && y < rows_y_ + keys_shown_ * entry_h_) now = top_ + (y - rows_y_) / entry_h_;
-        else if (y >= footer_y_ && y < footer_y_ + 2 * entry_h_) now = key_rows_ + (y - footer_y_) / entry_h_;
+        else if (y >= footer_y_ && y < footer_y_ + 3 * entry_h_) now = key_rows_ + (y - footer_y_) / entry_h_;
         if (now < 0) return false;
         if (now != selected_) defaults_armed_ = false;
         selected_ = now;
@@ -342,7 +343,7 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
     keys_shown_ = shown;
     const int pad = 8, bar_h = 12, bar_pad = 5, label_chars = 18, keys_chars = 30;
     const int units_w = 2 * pad + 2 * bar_pad + kKeysPageChars * 6;
-    const int units_h = pad + 8 + 12 + shown * bar_h + 3 + 2 * bar_h + 11 + 12 + 12 + 8 + pad;
+    const int units_h = pad + 8 + 12 + shown * bar_h + 3 + 3 * bar_h + 11 + 12 + 12 + 8 + pad;
     const int s = std::clamp(std::min(window_height * 4 / 5 / units_h, window_width * 23 / 25 / units_w), 1, 6);
     out.width = units_w * s;
     out.height = units_h * s;
@@ -387,7 +388,8 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
     y += 3 * s;
     footer_y_ = out.y + y;
     line(n, defaults_armed_ ? "Really put back default keys?  " + values.confirm_key + " again" : "Put back the default keys", "");
-    line(n + 1, "Back", "");
+    line(n + 1, "Save displayed bindings", "");
+    line(n + 2, "Back", "");
     y += 5 * s;
     c.fill(pad * s, y, inner_w, std::max(1, s / 2), kFrame);
     y += 6 * s;

@@ -24,3 +24,11 @@ write/flush/rename failure injection; actual read/open failure and injected mid-
 missing-file defaults; nonregular destination refusal; and the extracted host
 save/feedback path. The Windows API branch is source-reviewed, not run here.
 These tests do not claim power-loss durability or multi-process locking.
+
+The host's expected snapshot now survives between load and edit, so an external
+change made before Save is detected too. The explicit Save displayed bindings
+button retries a failed save without a mapping change. Unknown baselines,
+external deletion, and missing-to-new transitions refuse saving. Detected stale
+content forces a reload on the next PC-menu open/focus-return even if its mtime
+is unchanged. A successful load or save advances the baseline; an I/O failure
+does not.

@@ -29,6 +29,7 @@ int main(){
     menu.stop_capture();menu.move(3);
     assert(menu.choose()==Command::none); // Defaults still asks twice.
     assert(menu.choose()==Command::key_defaults);
+    menu.move(1);assert(menu.choose()==Command::key_save&&menu.on_keys_page());
     menu.move(1);assert(menu.choose()==Command::none&&menu.on_root_page());
     assert(!menu.capturing());
     assert(menu.choose()==Command::change_keys); // highlight returns to Controls
