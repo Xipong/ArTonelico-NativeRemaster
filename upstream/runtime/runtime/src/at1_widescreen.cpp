@@ -341,6 +341,25 @@ bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
 }
 
 namespace {
+// Mode5 Shop preview UI. Its separate object renderer already uses the
+// shared widescreen camera; only descriptor icons/numbers need this admission.
+bool shop_preview_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
+    constexpr unsigned base=0x41d8d0;
+    if(!stack_fits(sp,2336)||d<base||d>=base+19*48||(d-base)%48 ||
+       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x31dce0)return false;
+    const auto preview=ld32(sp+2232),owner=ld32(sp+2272);
+    if(!stack_fits(owner,73584)||preview!=owner+70768 || ld32(owner+8)!=owner ||
+       ld32(owner+24)!=0x2dbba8 || (ld16(owner)!=3 && ld16(owner)!=10) ||
+       ld16(owner+2)!=ld16(owner) || ld32(sp+2296)!=(ld16(owner)==3?0x2dbc28u:0x2dbc4cu) ||
+       ld16(preview+106)!=5 || ld32(preview+2576)!=base || !ld8(preview+40))return false;
+    constexpr unsigned types[]={14,5,5,5,5,0,20,20,0,15,5,5,15,0,0,0,0,0,0};
+    constexpr unsigned resources[]={0x411020,0x41207c,0x41207c,0x41207c,0x41207c,
+        0x411e70,0x40ce90,0x40ce90,0x411e48,0xc265b0,0x41207c,0x41207c,
+        0xc265b0,0x4138e4,0x4138f8,0x41390c,0x413920,0x413934,0x413808};
+    for(unsigned i=0;i<19;++i)
+        if(ld32(base+i*48+12)!=types[i] || ld32(base+i*48)!=resources[i])return false;
+    return !ld32(base+19*48) && ld32(base+16)==196 && ld32(base+20)==174 && ld32(d+12)==type;
+}
 // Shop footer is a full-width strip: its background stays full width, while
 // its text and numeric contents use the same centred UI coordinate space.
 bool shop_footer_descriptor(std::uint32_t sp,std::uint32_t d) noexcept {
@@ -431,7 +450,7 @@ std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
     if(compose_ui()) {
         if(stack_fits(sp,2528) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118b90) {
             const auto d=ld32(sp+40);
-            if(shop_descriptor(sp+96,d,0)) {
+            if(shop_descriptor(sp+96,d,0) || shop_preview_descriptor(sp+96,d,0)) {
                 const auto expected=std::int64_t(ld32(d))+
                     std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
                 if(expected>0&&expected<=kRamSize-20&&sprite==expected)return text_xyz(xyz);
@@ -491,7 +510,8 @@ std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
     if(compose_ui() && stack_fits(sp,4352+2432) && ld32(sp+4216)==0x119a88 &&
        ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08 &&
        ld32(sp+4336)==0x118248 && (shop_descriptor(sp+4352,ld32(sp+4280),20) ||
-        shop_footer_descriptor(sp+4352,ld32(sp+4280))))return text_xyz(xyz);
+        shop_footer_descriptor(sp+4352,ld32(sp+4280)) ||
+        shop_preview_descriptor(sp+4352,ld32(sp+4280),20)))return text_xyz(xyz);
     // Both right-aligned type20 and centred type21 retain the descriptor in
     // their 64-byte alignment wrapper's saved r21, not the string-valued r21
     // in the 4224-byte leaf. This does not admit other users of the font atlas.
