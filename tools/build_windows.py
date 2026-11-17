@@ -58,10 +58,13 @@ POINTER_NATIVE_SOURCES = {
 }
 
 
-DESKTOP_NATIVE_SOURCES = {**POINTER_NATIVE_SOURCES, **{
+DESKTOP_NATIVE_SOURCES = {**POINTER_NATIVE_SOURCES,
+    'native/at1_presentation_exchange.hpp': 'runtime/include/at1_presentation_exchange.hpp', **{
     'native/'+name+ext: 'runtime/'+('include/' if ext=='.hpp' else 'src/')+name+ext
     for name in ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target', 'at1_shop_pointer')
     for ext in ('.hpp', '.cpp')}}
+
+DESKTOP_NATIVE_SOURCES['native/at1_source_ui.hpp'] = 'runtime/include/at1_source_ui.hpp'
 
 
 TEXT_NATIVE_SOURCES = {
@@ -107,11 +110,15 @@ HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
 SLICE_NATIVE_SOURCES = {
     'native/' + stem + ext: 'runtime/' + ('src/' if ext == '.cpp' else 'include/') + stem + ext
     for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_strings', 'at1_native_memory', 'at1_native_music') for ext in ('.hpp', '.cpp')}
+SLICE_NATIVE_SOURCES['native/at1_audio_contract.hpp'] = 'runtime/include/at1_audio_contract.hpp'
+SLICE_NATIVE_SOURCES['native/at1_audio_guest_read.inc'] = 'runtime/include/at1_audio_guest_read.inc'
+SLICE_NATIVE_SOURCES['native/at1_audio_trace.inc'] = 'runtime/include/at1_audio_trace.inc'
 SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_capture.hpp'] = 'runtime/include/at1_scene_capture.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_epoch.hpp'] = 'runtime/include/at1_hse_owner_epoch.hpp'
+SLICE_NATIVE_SOURCES['native/at1_hse_owner_layout.hpp'] = 'runtime/include/at1_hse_owner_layout.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_hooks.hpp'] = 'runtime/include/at1_hse_owner_hooks.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_provisional_ranges.hpp'] = 'runtime/include/at1_hse_provisional_ranges.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_dma_hooks.hpp'] = 'runtime/include/at1_hse_dma_hooks.hpp'
@@ -337,6 +344,9 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
             raise ValueError('native slice receipt format/ELF/instrumenter drift: '+mode)
         adapters = {'native/'+SLICE_STEMS[mode]+ext: canonical.get('native/'+SLICE_STEMS[mode]+ext)
                     for ext in ('.hpp', '.cpp')}
+        if mode=='audio':
+            for name in ('at1_audio_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc'):
+                adapters['native/'+name] = canonical.get('native/'+name)
         if mode=='resource':
             adapters = resource_profile(project).adapter_sources(project)
         if record.get('adapter_sources') != adapters or None in adapters.values():

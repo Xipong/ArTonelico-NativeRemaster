@@ -1,4 +1,5 @@
 #include "at1_desktop_pointer.hpp"
+#include "at1_source_ui.hpp"
 #include "at1_widescreen.hpp"
 #include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
@@ -245,8 +246,7 @@ void Coordinator::revoke() {
     battle_acked_={}; battle_ack_slot_=0;
     choice_bridge_.cancel(); choice_collected_valid_=choice_presented_valid_=false;
     collected_={}; presented_={};
-    std::lock_guard lock(mutex_);
-    submitted_={};
+    presentation_.clear_pending();
     grathnode_navigation_={};grathnode_draw_={};
     reyvateil_navigation_={};reyvateil_draw_={};reyvateil_image_entered_=reyvateil_image_complete_=false;
     gallery_navigation_={};gallery_draw_={};gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
@@ -413,14 +413,13 @@ Coordinator::KeyboardMenuBinding Coordinator::title_binding(std::span<const std:
     if(!range(ram,0xa7720c,1)||!range(ram,0xc3f917,1))return {};
     const bool load=static_cast<std::int8_t>(ram[0xa7720c])>0, extra=(ram[0xc3f917]&1)!=0;
     const unsigned count=2+unsigned(load)+unsigned(extra),w=o+1348;
-    if(u32(ram,o+2408)!=count || u16(ram,w+1024)!=count || u16(ram,w+1026)!=1 ||
-       u16(ram,w+1028)!=0 || u16(ram,w+1030)>=count || (u16(ram,w+1036)&0x700)!=0x300)return {};
+    const auto selection=at1_source_ui::observe_selector(ram,w,{count,1,0x700,0x300,true,true});
+    if(u32(ram,o+2408)!=count || !selection)return {};
     unsigned row=0;
     if(u32(ram,o+2392+4*row++)!=0)return {};
     if(load && u32(ram,o+2392+4*row++)!=1)return {};
     if(extra && u32(ram,o+2392+4*row++)!=2)return {};
     if(u32(ram,o+2392+4*row)!=3)return {};
-    for(unsigned i=0;i<count;++i)if((ram[w+i]&3)!=3)return {};
     // Dynamic availability is immutable for an acknowledged presentation.
     return {o,title_generation_,f.scope,3u|(unsigned(load)<<8)|(unsigned(extra)<<9)};
 }
@@ -473,17 +472,16 @@ std::uint64_t Coordinator::extra_parent_scope(std::span<const std::uint8_t> ram,
     if(!range(ram,0xa7720c,1)||!range(ram,0xc3f917,1)||!(ram[0xc3f917]&1))return 0;
     const bool load=static_cast<std::int8_t>(ram[0xa7720c])>0;
     const unsigned count=3+unsigned(load),w=o+1348;
-    if(u32(ram,o+2408)!=count || u16(ram,w+1024)!=count || u16(ram,w+1026)!=1 ||
-       u16(ram,w+1028)!=0 || u16(ram,w+1030)!=1+unsigned(load) || (u16(ram,w+1036)&0x700)!=0x300)return 0;
+    const auto selection=at1_source_ui::observe_selector(ram,w,{count,1,0x700,0x300,true,true});
+    if(u32(ram,o+2408)!=count || !selection || selection->row!=1+unsigned(load))return 0;
     unsigned row=0;if(u32(ram,o+2392+4*row++)!=0)return 0;
     if(load&&u32(ram,o+2392+4*row++)!=1)return 0;
     if(u32(ram,o+2392+4*row++)!=2 || u32(ram,o+2392+4*row)!=3)return 0;
-    for(unsigned i=0;i<count;++i)if((ram[w+i]&3)!=3)return 0;
     return f.scope;
 }
 Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std::uint8_t> ram,ExtraChild child) const {
     const bool cards_child=child==ExtraChild::cards,music_child=child==ExtraChild::music,movie_child=child==ExtraChild::movie,gallery_child=child==ExtraChild::gallery,grathnode_child=child==ExtraChild::grathnode,reyvateil_child=child==ExtraChild::reyvateil,has_child=child!=ExtraChild::none;
-    const auto o=extra_object_,p=o+1452,w=p+28;
+    const auto o=extra_object_,p=o+1452;
     if(!extra_ready_||(has_child?!extra_pending_:extra_pending_)||!o||
        (has_child?(framework_depth_<2||framework_depth_>(reyvateil_child?5u:cards_child?4u:3u)):framework_depth_!=2)||!range(ram,o,2608)||
        std::uint64_t(o)+2608!=extra_entry_stack_||extra_parent_scope(ram,extra_entry_stack_)!=extra_parent_scope_||!extra_parent_scope_)return {};
@@ -492,11 +490,12 @@ Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std:
        u16(ram,o)!=0||u16(ram,o+2)!=0||u32(ram,o+8)!=o||u32(ram,o+28)!=1||u32(ram,o+1032)!=1)return {};
     constexpr std::uint32_t cb[]={0x2d40d4,0x2d4144,0,0x2d4168};
     for(unsigned i=0;i<4;++i)if(u32(ram,o+12+i*4)!=cb[i])return {};
-    if(u32(ram,o+32)!=0x2d41c8||u32(ram,o+432)!=0x2d429c||u32(ram,p)!=0x895e30||
-       u32(ram,p+12)!=7||u32(ram,p+16)!=1||u32(ram,p+24)!=o+2532||u16(ram,w+1024)!=7||u16(ram,w+1026)!=1||
-       u16(ram,w+1028)!=0||u16(ram,w+1030)>=7||(cards_child&&u16(ram,w+1030)!=0)||(music_child&&u16(ram,w+1030)!=6)||(movie_child&&u16(ram,w+1030)!=5)||(gallery_child&&u16(ram,w+1030)!=4)||(grathnode_child&&u16(ram,w+1030)!=3)||(reyvateil_child&&u16(ram,w+1030)!=1)||(u16(ram,w+1036)&0x700)!=0x700)return {};
+    if(u32(ram,o+32)!=0x2d41c8||u32(ram,o+432)!=0x2d429c)return {};
     constexpr std::uint32_t labels[]={0xa398d0,0xa398e8,0xa39900,0xa39918,0xa39928,0xa39938,0xa79690};
-    for(unsigned i=0;i<7;++i)if(u16(ram,o+2532+i*8)!=3||u16(ram,o+2534+i*8)!=3||u32(ram,o+2536+i*8)!=labels[i])return {};
+    const auto popup=at1_source_ui::observe_popup(ram,p,{0x895e30,o+2532,{7,1},std::nullopt,labels});
+    if(!popup)return {};
+    const auto row=popup->selection.row;
+    if((cards_child&&row!=0)||(music_child&&row!=6)||(movie_child&&row!=5)||(gallery_child&&row!=4)||(grathnode_child&&row!=3)||(reyvateil_child&&row!=1))return {};
     // Parent availability belongs to the immutable presentation identity.
     return {o,extra_generation_,f.scope,u32(ram,title_object_+2408)};
 }
@@ -597,28 +596,25 @@ Coordinator::ReyvateilBinding Coordinator::reyvateil_binding(std::span<const std
     constexpr std::uint32_t stages[]={0x2d4c8c,0x2d4f18,0x2d5110,0x2d5280,0x2d55bc,0x2d56bc};
     constexpr std::uint32_t updates[]={0x2d4dec,0x2d4fe8,0x2d51dc,0x2d5490,0x2d5668,0x2d58a8};
     for(unsigned i=0;i<6;++i)if(u32(ram,o+32+4*i)!=stages[i]||u32(ram,o+432+4*i)!=updates[i])return {};
-    const auto p=o+1452,w=p+28,selected=u16(ram,w+1030),level=u32(ram,o+7136);
+    constexpr std::uint32_t actors[]={1,2,7},labels[]={0x9b1cb0,0x9b1cb8,0x9b1d00};
+    const auto p=o+1452,level=u32(ram,o+7136);
+    const auto root_popup=at1_source_ui::observe_popup(ram,p,{0x417c30,o+3612,{3,1,0x700,0x700,true,true},0,labels});
+    if(!root_popup)return {};
+    const std::uint32_t selected=root_popup->selection.row;
     if(ram[p+1070]!=(child?0:128)||ram[p+1071]!=128||ram[p+1072]!=0||u32(ram,p+1076)!=0x3f800000)return {};
     // The original updater maps ordinals to fixed actor IDs, unlike its compacting initializer.
     // Admit only the full, source-proven three-row layout; never reinterpret sparse rows.
-    if(u32(ram,p)!=0x417c30||u32(ram,p+12)!=3||u32(ram,p+16)!=1||u32(ram,p+20)!=0||u32(ram,p+24)!=o+3612||
-       u16(ram,w+1024)!=3||u16(ram,w+1026)!=1||u16(ram,w+1028)!=0||selected>=3||
-       (u16(ram,w+1036)&0x700)!=0x700||u32(ram,o+7076)!=selected||level>(selected==2?5u:10u))return {};
-    constexpr unsigned actors[]={1,2,7},labels[]={0x9b1cb0,0x9b1cb8,0x9b1d00};
-    for(unsigned i=0;i<3;++i) {
-        const auto label=labels[i];
-        if(u32(ram,0x6f2028+4*actors[i])!=label)return {};
-        if(!range(ram,label,1)||(ram[w+i]&3)!=3||u16(ram,o+3612+8*i)!=3||u16(ram,o+3614+8*i)!=3||u32(ram,o+3616+8*i)!=label)return {};
-    }
+    if(u32(ram,o+7076)!=selected||level>(selected==2?5u:10u))return {};
+    for(unsigned i=0;i<3;++i)if(u32(ram,0x6f2028+4*actors[i])!=labels[i]||!range(ram,labels[i],1))return {};
     unsigned option=0;
     if(child) {
-        const auto q=o+2532,v=q+28;option=u16(ram,v+1030);
-        if(u32(ram,q)!=0x417c30||u32(ram,q+12)!=3||u32(ram,q+16)!=1||u32(ram,q+20)!=0||u32(ram,q+24)!=o+3636||
-           u16(ram,v+1024)!=3||u16(ram,v+1026)!=1||u16(ram,v+1028)!=0||option>=3||(u16(ram,v+1036)&0x700)!=0x700||
-           ram[q+1070]!=(detail?0:128)||ram[q+1071]!=128||ram[q+1072]!=0||ram[q+1073]!=128||ram[q+1074]!=0||u32(ram,q+1076)!=0x3f800000)return {};
-        constexpr unsigned options[]={0xa3ad20,0xa3ad30,0xa3ad40};
-        for(unsigned i=0;i<3;++i)if(u32(ram,0xa3ad50+4*i)!=options[i]||(ram[v+i]&3)!=3||
-           u16(ram,o+3636+8*i)!=3||u16(ram,o+3638+8*i)!=3||u32(ram,o+3640+8*i)!=options[i])return {};
+        constexpr std::uint32_t options[]={0xa3ad20,0xa3ad30,0xa3ad40};
+        const auto q=o+2532;
+        const auto popup=at1_source_ui::observe_popup(ram,q,{0x417c30,o+3636,{3,1,0x700,0x700,true,true},0,options});
+        if(!popup)return {};
+        option=popup->selection.row;
+        if(ram[q+1070]!=(detail?0:128)||ram[q+1071]!=128||ram[q+1072]!=0||ram[q+1073]!=128||ram[q+1074]!=0||u32(ram,q+1076)!=0x3f800000)return {};
+        for(unsigned i=0;i<3;++i)if(u32(ram,0xa3ad50+4*i)!=options[i])return {};
     }
     if(detail&&(option!=0||level!=0||u32(ram,o+4372)!=actors[selected]))return {};
     const auto resource=302+selected;
@@ -1381,12 +1377,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     } else dialogue_.set_context({});
 }
 void Coordinator::flush(std::span<const std::uint8_t> ram) {
-    std::array<Submitted,3> ready{};
-    {
-        std::lock_guard lock(mutex_);
-        unsigned n=0;
-        for (auto &s:submitted_) if (s.acknowledged) { ready[n++]=s; s={}; }
-    }
+    auto ready=presentation_.drain_acknowledged();
     std::sort(ready.begin(),ready.end(),[](const auto &a,const auto &b){return a.frame<b.frame;});
     for (const auto &s:ready) {
         if (!s.frame || s.epoch!=epoch_ || s.owner!=owner_) continue;
@@ -2541,22 +2532,10 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
     save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;movie_collected_={};movie_collected_frame_=0;gallery_collected_={};gallery_collected_frame_=0;grathnode_collected_={};grathnode_collected_frame_=0;reyvateil_collected_={};reyvateil_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
-    bool full=false;
-    {
-        std::lock_guard lock(mutex_);
-        auto free=std::find_if(submitted_.begin(),submitted_.end(),[](const auto &x){return !x.frame;});
-        full=free==submitted_.end();
-        if (!full) *free=s;
-    }
-    if (full) revoke(); // bounded refusal, never latest-draw fallback
+    if (!presentation_.submit(s)) revoke(); // bounded refusal, never latest-draw fallback
 }
 bool Coordinator::on_frame_presented(std::uint64_t frame, bool success) {
-    std::lock_guard lock(mutex_);
-    if (frame<=last_ack_) return false;
-    for (auto &s:submitted_) if (s.frame==frame) {
-        s.acknowledged=true; s.success=success; last_ack_=frame; return true;
-    }
-    return false; // retired/unsubmitted ACK cannot clear the next owner
+    return presentation_.acknowledge(frame,success); // retired/unsubmitted ACK cannot clear the next owner
 }
 Coordinator &session() {
     static Coordinator coordinator(desktop_input::pointer_bridge(),at1_pointer::session(),at1_dialogue_pointer::session());

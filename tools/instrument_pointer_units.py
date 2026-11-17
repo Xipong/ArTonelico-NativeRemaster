@@ -64,7 +64,9 @@ MENU_WORDS = {0x2bec78:0x27bdffa0, 0x2bec40:0x27bdfff0,0x2bf4ec:0x340caf30, 0x2b
 EVD_SOURCES = ('native/at1_pointer.hpp', 'native/at1_pointer.cpp',
                'native/at1_pointer_runtime.hpp', 'native/at1_pointer_runtime.cpp')
 DESKTOP_SOURCES = EVD_SOURCES + tuple('native/'+n+ext for n in
-    ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer') for ext in ('.hpp','.cpp'))
+    ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer') for ext in ('.hpp','.cpp')) + ('native/at1_presentation_exchange.hpp',)
+
+DESKTOP_SOURCES += ('native/at1_source_ui.hpp',)
 
 
 

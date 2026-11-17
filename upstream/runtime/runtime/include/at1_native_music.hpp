@@ -5,9 +5,9 @@
 #include <span>
 #include <string_view>
 #include "ps2/cpu.hpp"
+#include "at1_audio_contract.hpp"
 
 namespace ps2::at1_native_music {
-inline constexpr std::string_view retail_sha256 = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
 inline constexpr std::size_t trace_capacity = 2048;
 struct HandleSnapshot {
     std::uint32_t address{};
@@ -52,28 +52,6 @@ void write_trace_json(std::ostream &);
 // Always passive: never edits CPU, guest RAM, budget, PC, status or audio.
 // Direct label hooks are required: dispatcher-only interception misses AOT calls.
 void observe(const Cpu &, std::uint32_t pc);
-// Opt-in, stopped-EE configuration. Header admission must validate the original
-// archive/member key and exact original rate/frame count against the catalog.
-// A stored original-header hash is optional extra content-drift protection.
-// PCM is staged, never guest memory.
-enum class ReplacementPhase { Header, Pcm };
-struct ReplacementRequest {
-    ReplacementPhase phase{};
-    std::uint32_t archive{}, member{}, sample_rate{}, total_frames{};
-    std::uint64_t frame_offset{};
-    std::span<const std::uint8_t> original_header;
-    std::span<std::int16_t> left, right;
-    std::uint32_t loop_begin{}, loop_end{}; // both zero for finite source
-};
-// Synchronous single-EE-thread provider; must not reenter/configure/invalidate.
-using ReplacementProvider = bool (*)(void *, const ReplacementRequest &);
-struct ReplacementStats { std::uint64_t headers{}, blocks{}, frames{}, rejected{}; bool enabled{}; };
-bool configure_replacement(std::string_view verified_boot_elf_sha256, ReplacementProvider, void *context=nullptr);
-// Required on reset/load, owner teardown, or timeline discontinuity. Keeps provider.
-void invalidate_replacement_bindings();
-ReplacementStats replacement_stats();
-// Separate from passive trace; no CPU/status/clock edits, only validated PCM commits.
-void replacement_observe(const Cpu &, std::uint32_t pc);
 // Independent read-only diagnostics. All configure/export calls require stopped EE.
 // Scalar array offsets are embedded in exported JSON. Physical record order
 // is not chronological after sample eviction; JSON export sorts by sequence.

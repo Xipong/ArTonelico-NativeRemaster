@@ -10,6 +10,7 @@
 #include "at1_items_target.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_system_menu.hpp"
+#include "at1_presentation_exchange.hpp"
 
 namespace ps2::at1_desktop_pointer {
 enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target, help, install, title, title_extra, music_hall, movie_theater, gallery, grathnode, reyvateil };
@@ -272,9 +273,7 @@ private:
     unsigned menu_depth_{};
     at1_crafting_pointer::Snapshot collected_{}, presented_{};
     bool collected_valid_{}, presented_valid_{};
-    std::mutex mutex_;
-    std::array<Submitted, 3> submitted_{};
-    std::uint64_t last_ack_{};
+    at1_input::PresentationExchange<Submitted,3> presentation_;
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
