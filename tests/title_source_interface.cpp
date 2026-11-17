@@ -13,7 +13,7 @@ static std::uint32_t u32(std::span<const std::uint8_t> r,std::uint32_t a){if(!ra
 static unsigned u16(std::span<const std::uint8_t> r,std::uint32_t a){return range(r,a,2)?r[a]|(unsigned(r[a+1])<<8):0xffffu;}
 struct LegacyBinding {std::uint32_t object{};std::uint64_t generation{},scope{};std::uint32_t phase{};};
 struct Legacy {
-    src::SourceTitleSession title_session_;
+    src::SourceModalSession title_session_;
     unsigned menu_depth_{},framework_depth_{};
     std::uint64_t title_generation_{17};
     std::array<src::TitleFrameworkWitness,1> framework_{};

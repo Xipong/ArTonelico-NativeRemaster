@@ -1,10 +1,11 @@
 #include "at1_source_title_session.hpp"
 #include <cassert>
+#include <array>
 #include <iostream>
 #include <limits>
 struct Legacy {std::uint32_t object{},entry{};bool ready{},pending{};};
 static unsigned checks;
-static void walk(at1::source_ui::SourceTitleSession now,Legacy old,unsigned depth){
+static void walk(at1::source_ui::SourceModalSession now,Legacy old,unsigned depth){
     assert(now.object()==old.object&&now.entry()==old.entry&&now.ready()==old.ready&&now.child_pending()==old.pending);++checks;
     if(!depth)return;
     for(unsigned event=0;event<9;++event){
@@ -23,4 +24,11 @@ static void walk(at1::source_ui::SourceTitleSession now,Legacy old,unsigned dept
         walk(n,o,depth-1);
     }
 }
-int main(){walk({}, {},6);assert(checks==597871);std::cout<<"title session equivalence PASS: "<<checks<<" state observations\n";}
+int main(){walk({}, {},6);assert(checks==597871);
+    std::array<at1::source_ui::SourceModalSession,3> sessions;
+    for(unsigned i=0;i<3;++i){sessions[i].begin(100+i,200+i);sessions[i].mark_ready(true);sessions[i].suspend_child();}
+    auto closed=sessions;closed[1].reset();assert(!closed[1].object()&&!closed[1].entry()&&!closed[1].ready()&&!closed[1].child_pending());
+    for(unsigned i:{0u,2u})assert(closed[i].object()==sessions[i].object()&&closed[i].entry()==sessions[i].entry()&&closed[i].ready()&&closed[i].child_pending());
+    auto ended=sessions;ended[0].end();assert(!ended[0].object()&&!ended[0].ready()&&ended[0].child_pending());
+    assert(ended[1].object()==101&&ended[2].object()==102);
+std::cout<<"title session equivalence PASS: "<<checks<<" state observations\n";}

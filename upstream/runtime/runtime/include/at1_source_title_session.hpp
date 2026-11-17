@@ -4,7 +4,7 @@
 namespace at1::source_ui {
 // Source-adapter lifecycle metadata only. This is not an input lease or proof.
 // The caller retains all source, generation, overflow, draw and presentation gates.
-class SourceTitleSession {
+class SourceModalSession {
     std::uint32_t object_{}, entry_{};
     bool ready_{}, child_pending_{};
 public:

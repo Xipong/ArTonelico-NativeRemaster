@@ -1,6 +1,6 @@
 # Title source-session lifecycle component
 
-`at1::source_ui::SourceTitleSession` encapsulates the title adapter's object/entry identity and ready/child-pending state. It exposes named lifecycle operations instead of unrelated mutable coordinator fields. It is a source-adapter component, not a native input permission or guest-compatible UI API.
+`at1::source_ui::SourceModalSession` encapsulates the title adapter's object/entry identity and ready/child-pending state. It exposes named lifecycle operations instead of unrelated mutable coordinator fields. It is a source-adapter component, not a native input permission or guest-compatible UI API.
 
 The interface separates entry reset, identity assignment, initializer readiness, child suspension/return, and final exit. `begin` deliberately preserves readiness/pending flags, matching the old assignments; the validated entry caller resets them first. `end` deliberately leaves child-pending true while clearing identity and readiness. `reset` clears all four fields. Operations do not infer source validity or create a presentation lease.
 

@@ -222,13 +222,12 @@ private:
     std::uint16_t save_mode_{};
     KeyboardMenuBinding save_navigation_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint8_t> save_evidence_{};
-    ::at1::source_ui::SourceTitleSession title_session_{};
+    ::at1::source_ui::SourceModalSession title_session_{};
     std::uint64_t title_generation_{};
     KeyboardMenuBinding title_navigation_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> title_evidence_{};
-    std::uint32_t extra_object_{}, extra_entry_stack_{};
+    ::at1::source_ui::SourceModalSession extra_session_{};
     std::uint64_t extra_generation_{}, extra_parent_scope_{}, cards_extra_scope_{};
-    bool extra_ready_{}, extra_pending_{};
     KeyboardMenuBinding extra_navigation_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> extra_evidence_{};
     std::uint32_t music_object_{},music_entry_stack_{},music_count_{};
@@ -252,9 +251,10 @@ private:
     std::array<std::uint16_t,60> gallery_indices_{};
     std::array<std::uint32_t,60> gallery_labels_{},gallery_resources_{},gallery_types_{},gallery_tails_{};
     GalleryBinding gallery_navigation_{},gallery_collected_{},gallery_draw_{};
-    std::uint32_t movie_object_{},movie_entry_stack_{},movie_count_{};
+    ::at1::source_ui::SourceModalSession movie_session_{};
+    std::uint32_t movie_count_{};
     std::uint64_t movie_generation_{},movie_parent_scope_{};
-    bool movie_ready_{},movie_mapped_{},movie_pending_{};
+    bool movie_mapped_{};
     std::array<std::uint16_t,23> movie_indices_{};
     std::array<std::uint32_t,23> movie_labels_{},movie_tracks_{},movie_music_{},movie_sounds_{};
     KeyboardMenuBinding movie_navigation_{};
