@@ -8,7 +8,7 @@ class TraceModules(unittest.TestCase):
     def test_exact_extraction(self):
         native=ROOT/'native'
         source=(native/'at1_native_music.cpp').read_text()
-        for name in ('at1_audio_replacement.inc','at1_audio_loop.inc'):
+        for name in ('at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'):
             marker='#include \"'+name+'\"\n'
             self.assertEqual(source.count(marker),1)
             # The replacement include has a separator newline already present in its body.
@@ -33,7 +33,7 @@ class TraceModules(unittest.TestCase):
         self.assertNotIn('ReplacementBinding',trace)
         self.assertNotIn('LoopOwner',trace)
         self.assertNotIn('decode_adx_',trace)
-        # Existing differential mutation anchors remain in the public source TU.
+        # Differential mutation targets remain in the expanded single source TU.
         for marker in ('c.budget-=38+','c.budget-=80+','block.cycles=24;',
                        'c.budget-=l.cycles+r.cycles+20;','&rh.next_seed,2'):
             self.assertIn(marker,source)

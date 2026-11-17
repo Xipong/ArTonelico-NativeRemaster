@@ -12,7 +12,8 @@ ISO writer, player, thread, or SIF owner in these modules.
 | `at1_audio_trace.inc` | Passive bounded capture and export | Trace events, counters, sampling, clock probe |
 | `at1_audio_replacement.inc` | Exact source lifecycle, provider admission, staged PCM commit/fallback | Provider/context, four bindings, staging buffers, replacement counters |
 | `at1_audio_loop.inc` | Source-sequence mapper and independent bounded diagnostics | Per-instance mapper fields; separate diagnostic owners/records/counters |
-| `at1_native_music.cpp` | Single compiled composition and existing ADX accelerators | Original decoder logic; no new shared queue owner |
+| `at1_audio_adx.inc` | Guarded existing pair/block accelerators | Original decoder logic, no persistent queue owner |
+| `at1_native_music.cpp` | Single compiled composition | No new shared owner |
 
 The loop mapper operates on supplied snapshots and its own instance. Replacement
 bindings own their mapper instances; diagnostic owners own different instances.
@@ -27,8 +28,9 @@ are not compiled separately and are not intended as consumer-facing headers.
 
 Both extractions are byte-preserving. The migration test expands the fragments
 and reconstructs the entire original adapter hash, including the prior trace
-extraction. ADX negative-test mutation anchors remain in the original cpp. The
-existing transactional replacement, loop mapper, passive capture and diagnostic
+extraction. ADX negative tests expand the reviewed fragments and require exactly
+one changed target; their separate RED controls remain mandatory. The existing
+transactional replacement, loop mapper, passive capture and diagnostic
 checks still run without a game build. No live playback qualification is implied.
 
 Both fragments are tracked in canonical/runtime mirrors, staged source inventory,

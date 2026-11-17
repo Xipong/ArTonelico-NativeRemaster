@@ -11,10 +11,11 @@ translation unit preserves the existing static state and initialization model.
 The trace module owns only its events, sampling state, counters and clock probe;
 it does not contain replacement bindings, loop owners, or decoder functions.
 
-Replacement, ADX acceleration and loop handling remain unchanged in the adapter.
-All hook addresses, call sites and order are unchanged. Existing ADX differential
-tests mutate cycle/history expressions in the original cpp; those anchors remain
-there. A later decoder split must migrate these negative tests explicitly.
+Replacement, ADX acceleration and loop handling retain their behavior in private
+modules composed by the same adapter. Hook addresses, call sites and order are
+unchanged. ADX differential tests explicitly expand the reviewed fragments before
+mutating one cycle/history target; missing or duplicate targets are rejected.
+See `native-audio-adx-module.md` for the migrated independent RED controls.
 
 The migration regression reconstructs the entire approved pre-refactor cpp
 byte-for-byte from the moved code. Existing portable trace tests exercise nine

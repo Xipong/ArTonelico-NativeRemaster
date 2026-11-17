@@ -115,6 +115,7 @@ SLICE_NATIVE_SOURCES['native/at1_audio_guest_read.inc'] = 'runtime/include/at1_a
 SLICE_NATIVE_SOURCES['native/at1_audio_trace.inc'] = 'runtime/include/at1_audio_trace.inc'
 SLICE_NATIVE_SOURCES['native/at1_audio_replacement.inc'] = 'runtime/include/at1_audio_replacement.inc'
 SLICE_NATIVE_SOURCES['native/at1_audio_loop.inc'] = 'runtime/include/at1_audio_loop.inc'
+SLICE_NATIVE_SOURCES['native/at1_audio_adx.inc'] = 'runtime/include/at1_audio_adx.inc'
 SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_provider.hpp'] = 'runtime/include/at1_resource_provider.hpp'
@@ -362,7 +363,7 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
                     for ext in ('.hpp', '.cpp')}
         if mode=='audio':
             for name in ('at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
-                         'at1_audio_replacement.inc','at1_audio_loop.inc'):
+                         'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'):
                 adapters['native/'+name] = canonical.get('native/'+name)
         if mode=='resource':
             adapters = resource_profile(project).adapter_sources(project)

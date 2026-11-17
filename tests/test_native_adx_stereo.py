@@ -9,6 +9,8 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_audio_units as hooks
+sys.path.insert(0,str(ROOT/'tests'))
+from audio_adapter_source import adapter_source, mutate_adapter
 
 
 def test_native_adx_stereo_production_binding_and_cpu(tmp_path):
@@ -54,7 +56,7 @@ def test_native_adx_stereo_production_binding_and_cpu(tmp_path):
     assert result['cases']==2587 and result['native_pairs']>2587 and result['preemptions']>0
     # A wrong cycle charge MUST be caught by the entire-CPU differential.
     mutant = tmp_path/'wrong-cost.cpp'
-    mutant.write_text((ROOT/'native/at1_native_music.cpp').read_text().replace('c.budget-=80+','c.budget-=79+'))
+    mutant.write_text(mutate_adapter(ROOT,'c.budget-=80+','c.budget-=79+'))
     wrong = [str(mutant) if x==str(ROOT/'native/at1_native_music.cpp') else str(tmp_path/'wrong') if x==str(binary) else x for x in cmd]
     built = subprocess.run(wrong,capture_output=True,text=True,timeout=90)
     assert built.returncode == 0,built.stdout+built.stderr

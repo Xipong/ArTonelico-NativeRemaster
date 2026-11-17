@@ -246,7 +246,7 @@ def instrument(folder, output, elf, binding):
               'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_native_music.hpp', 'native/at1_native_music.cpp', 'native/at1_audio_contract.hpp', 'native/at1_audio_trace.hpp',
                                    'native/at1_audio_guest_read.inc', 'native/at1_audio_trace.inc',
-                                   'native/at1_audio_replacement.inc', 'native/at1_audio_loop.inc')},
+                                   'native/at1_audio_replacement.inc', 'native/at1_audio_loop.inc', 'native/at1_audio_adx.inc')},
               'files': {n: sha(b) for n, b in files.items()}}
     output.parent.mkdir(parents=True, exist_ok=True)
     output.mkdir()
