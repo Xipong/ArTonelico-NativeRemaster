@@ -216,6 +216,13 @@ void release(Thread &t, std::int64_t result) {
 
 std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::uint32_t a1, std::uint32_t a2, std::uint32_t gp,
                         std::uint32_t a3 = 0) {
+    // ThreadContext intentionally contains guest registers, not the host
+    // relocation base. A nested module callback must not change its caller's.
+    struct RestoreBase {
+        Cpu &cpu;
+        std::uint32_t saved;
+        ~RestoreBase() { cpu.base = saved; }
+    } restore_base{c, c.base};
     ThreadContext saved;
     save_context(c, saved);
     const bool nested = g_in_handler;
