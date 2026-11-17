@@ -1,4 +1,4 @@
-#include "at1_native_music.hpp"
+#include "at1_audio_loop_contract.hpp"
 #include "ps2/memory.hpp"
 #include <cassert>
 #include <algorithm>

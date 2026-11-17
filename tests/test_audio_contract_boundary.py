@@ -91,7 +91,7 @@ int main() {
         binding=lambda p:{'size':Path(p).stat().st_size,'sha256':digest(p)}
         def same_binding(actual,expected,message):
             if actual!=expected: raise ValueError(message)
-        names=('at1_native_music.hpp','at1_native_music.cpp','at1_audio_contract.hpp','at1_audio_trace.hpp',
+        names=('at1_native_music.hpp','at1_native_music.cpp','at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                'at1_audio_guest_read.inc','at1_audio_trace.inc','at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc')
         mapping={'native/'+n:'runtime/'+('src/' if n.endswith('.cpp') else 'include/')+n for n in names}
         scope={'Path':Path,'json':json,'digest':digest,'file_binding':binding,

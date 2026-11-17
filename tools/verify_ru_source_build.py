@@ -51,7 +51,7 @@ def stages_for(runtime):
               for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_music')
               for sub,ext in (('include','.hpp'),('src','.cpp'))]
     slices.extend(Path(runtime)/'runtime/include'/name for name in
-                  ('at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
+                  ('at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
                          'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'))
     if any(p.exists() or p.is_symlink() for p in slices):
         if not all(p.is_file() and not p.is_symlink() for p in slices):
