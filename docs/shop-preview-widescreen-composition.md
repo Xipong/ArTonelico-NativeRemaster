@@ -15,14 +15,25 @@ covered, rather than moving only an icon or numeric field.
 
 ## Separate object rendering, no double transform
 
-The preview also owns four608-byte objects at P+112. `32036c` places their XYZ
-from the UI position; `320434` applies their original scale animation and calls
-`1505e8→14fe1c`. The object pipeline selects the camera through
-`12c888→12c8b8→342450`, which already receives the existing wide projection
-hook. Its horizontal matrix scale is multiplied by0.75 around GS centre2048,
-equivalent to UI logical centre320 (`x'=80+0.75*x`). Applying the UI transform
-again to these objects would double-correct them. This change leaves their
-position, animation, geometry, camera, clipping and raster pipeline untouched.
+The preview owns four608-byte Grathnode objects at P+112. Their original
+constructor table (`8bc048`) supplies resource names, group4 and **type1**.
+`32036c` places their XYZ from the UI position; `320434` applies the original
+scale animation and calls `1505e8→14fe1c`.
+
+Important scope correction: the `14fe1c→12c888→12c8b8→342450` camera call
+belongs to the **type5** branch, not the initialized type1 Grathnodes. Their
+constructor does initialize the same shared camera through
+`3202dc→12b128→12c8b8→342450`, but the type1 per-draw continuation proceeds
+through `1500b8/1511f0`. Its final active matrix, geometry and clipping have not
+yet been certified by the isolated camera test. Do not infer full preview
+render or occlusion proof from that numerical result.
+
+The tested shared camera's horizontal matrix scale is multiplied by0.75
+around GS centre2048, equivalent to UI logical centre320
+(`x'=80+0.75*x`). This is a matrix property, not proof that every type1 draw uses
+that matrix. The checkpoint leaves object position, animation, geometry,
+camera, clipping and raster pipeline untouched. No additional transform is
+applied to those objects while their exact path remains under investigation.
 
 ## Checks and limits
 
@@ -33,11 +44,12 @@ position, animation, geometry, camera, clipping and raster pipeline untouched.
 - `test_shop_preview_numbers.py`: both original type20 descriptor producers,
   values0,1,12,99,1234; alignment and complete glyph packets; source scope and
   schema/sentinel negatives.
-- `test_shop_preview_projection.py`: original camera setup, identity and VU
+- `test_shop_preview_projection.py`: shared camera setup, identity and VU
   matrix multiplication, with the production wide hook. Twelve representative
   camera configurations preserve15 of16 matrix words and change only horizontal
   scale; sample projected coordinates satisfy the same centre affine. Inputs
-  are controlled, not captured live gameplay camera state.
+  are controlled, not captured live gameplay camera state. This fixture does
+  not execute the type1 object activation or draw continuation.
 
 These are source-backed isolated CPU checks, not a full Shop frame replay,
 live screenshot, independent HD framebuffer, or a GPU/Deck performance result.

@@ -342,8 +342,8 @@ bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
 }
 
 namespace {
-// Mode5 Shop preview UI. Its separate object renderer already uses the
-// shared widescreen camera; only descriptor icons/numbers need this admission.
+// Mode5 Shop preview UI only. The separate type1 object renderer is unchanged;
+// its per-draw projection and clipping require their own source proof.
 bool shop_preview_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
     constexpr unsigned base=0x41d8d0;
     if(!stack_fits(sp,2336)||d<base||d>=base+19*48||(d-base)%48 ||
