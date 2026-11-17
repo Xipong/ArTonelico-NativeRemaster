@@ -13,21 +13,34 @@ public:
     std::filesystem::path path;
     at1_player_settings::Settings expected;
     std::string note;
-    bool preview=false;
+    bool preview=false,recovery=false;
     std::uint32_t deadline=0;
     void edit() { draft=current;note.clear();if(!path.empty())expected=at1_player_settings::read_player(path); }
     bool cancel(const Setter &set) {
-        if(preview){std::string error;if(!set(current,error)){note="REVERT FAILED: "+error;return false;}}
-        preview=false;draft=current;return true;
+        if(preview){std::string error;if(!set(current,error)){recovery=true;note="REVERT FAILED: "+error;return false;}}
+        preview=false;recovery=false;draft=current;return true;
     }
     bool apply(std::uint32_t now,const Setter &set) {
         if(path.empty()){note="Start with ArTonelicoLauncher to save settings.";return false;}
         if(preview)return keep(set);
         try{(void)at1_player_settings::video_patch(draft);}catch(const std::exception &e){note=e.what();return false;}
-        std::string error;if(!set(draft,error)){note="Apply failed: "+error;return false;}
+        std::string error;if(!set(draft,error)){
+            // A partially applied host transition can also fail its rollback.
+            // Verify restoration explicitly before releasing this transaction.
+            std::string restore_error;
+            if(!set(current,restore_error)){
+                preview=true;recovery=true;deadline=now;
+                note="REVERT FAILED: "+restore_error+"; Apply failed: "+error;
+            } else {recovery=false;note="Apply failed: "+error;}
+            return false;
+        }
         preview=true;deadline=now+15000;note="Preview: keep changes or cancel within 15 seconds.";return true;
     }
     bool keep(const Setter &set) {
+        if(recovery){
+            if(cancel(set))note="Previous settings restored; edit again.";
+            return false; // Never persist an unverified target after failed Apply.
+        }
         try{expected=at1_player_settings::save_video(path,expected,draft);}
         catch(const std::exception &e){
             const std::string error=e.what();

@@ -511,7 +511,7 @@ void decorate_page(Cpu &c, const PageBinding &b) {
         else std::snprintf(rows[3].data(),128,"Queue (restart): Auto");
         std::snprintf(rows[4].data(),128,"Basic settings");
     }
-    std::snprintf(rows[5].data(), 128, "%s", state.view.preview ? "Keep changes" : "Apply / preview");
+    std::snprintf(rows[5].data(), 128, "%s", state.view.recovery ? "Retry restore" : state.view.preview ? "Keep changes" : "Apply / preview");
     std::snprintf(rows[6].data(), 128, "Back / cancel");
     for (unsigned i = 0; i < rows.size(); ++i) {
         std::array<char, 128> line{};
@@ -575,7 +575,8 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
         return value("Cursor: ", U"Курсор: ");
     case 5: return value("Scale (restart): ", U"Масштаб (перезапуск): ");
     case 6:
-        if (body == "Keep changes") out += U"Сохранить изменения";
+        if (body == "Retry restore") out += U"Повторить восстановление";
+        else if (body == "Keep changes") out += U"Сохранить изменения";
         else if (body == "Apply / preview") out += U"Применить / проверить";
         else return false;
         return true;
@@ -980,6 +981,3 @@ void pointer_revoke(){pointer_shown={};pointer_surface=0;}
 void navigation_revoke(){navigation_reset();}
 
 }
-
-
-

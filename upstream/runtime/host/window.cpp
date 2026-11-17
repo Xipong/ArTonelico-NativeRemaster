@@ -885,7 +885,10 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     const auto before=g_live_video;
     const auto set_window=[&](const host_settings::Video &v) {
         const bool full=(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;
-        const bool resize=v.width!=g_live_video.width||v.height!=g_live_video.height;
+        int observed_w=0,observed_h=0;
+        if(!full)SDL_GetWindowSize(g_window,&observed_w,&observed_h);
+        const bool resize=v.width!=g_live_video.width||v.height!=g_live_video.height||
+            (!full&&(observed_w!=v.width||observed_h!=v.height));
         if(full && (resize||!v.fullscreen))if(SDL_SetWindowFullscreen(g_window,0)!=0)return false;
         if(resize || (full&&!v.fullscreen)) {
             SDL_SetWindowSize(g_window,v.width,v.height);
@@ -936,7 +939,7 @@ bool edit_player_setting(quickmenu::Command command, int step) {
             return true;
         }
         if (g_settings.preview) {
-            g_settings.note = "Keep or cancel the preview before editing.";
+            if(!g_settings.recovery)g_settings.note = "Keep or cancel the preview before editing.";
             return false;
         }
         if (command == Command::resolution) {
@@ -972,6 +975,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
     result.available = g_window && !ps2::external_gs_selected() && !g_menu.is_open();
     result.preview = g_settings.preview;
+    result.recovery = g_settings.recovery;
     result.advanced = g_system_settings && g_system_advanced;
     result.widescreen = ps2::g_options.widescreen;
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
@@ -1027,14 +1031,14 @@ void service_system_settings() {
             const bool advanced_request=request.command==page::Command::advanced||request.command==page::Command::basic||
                 request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
             if(request.command==page::Command::audio_mode&&g_system_settings) {
-                if(g_settings.preview)g_settings.note="Keep or cancel the preview before editing.";
+                if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else if(g_system_advanced)g_settings.note="Open Basic settings first.";
                 else {
                     g_settings.draft.audio_mode=host_settings::cycle(g_settings.draft.audio_mode,request.step,{0,1});
                     g_settings.note.clear();accepted=true;
                 }
             } else if(advanced_request&&g_system_settings) {
-                if(g_settings.preview)g_settings.note="Keep or cancel the preview before editing.";
+                if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else {
                     if(request.command==page::Command::advanced)g_system_advanced=true;
                     else if(request.command==page::Command::basic)g_system_advanced=false;

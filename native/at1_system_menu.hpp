@@ -66,7 +66,7 @@ inline constexpr std::array<Command,5> row_commands(bool advanced) {
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 struct HostView {
-    bool available = false, preview = false;
+    bool available = false, preview = false, recovery = false;
     int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
     bool fullscreen = false;
     bool advanced = false;
@@ -149,7 +149,3 @@ std::uint32_t mouse_level(Cpu &,const PageBinding &,std::uint32_t,unsigned);
 // Windows GDI family. Never substitute an individual missing character.
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);
 }
-
-
-
-
