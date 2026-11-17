@@ -38,7 +38,7 @@ inline void append_begin(const Cpu&c)noexcept{
 inline void append_complete(const Cpu&c)noexcept{
  if(!active||!valid())return;
  const auto at=append_address;const auto source=registers::append(c);
- if(!at||source.stack_pointer!=append_sp||source.actor!=identity.actor.address||owner::read<std::uint32_t>(0xae0000-5696)!=at+112||!pending.append(at,{owner::ram+at,112})){cancel();return;}
+ if(!at||source.stack_pointer!=append_sp||source.actor!=identity.actor.address||owner::read<std::uint32_t>(0xae0000-5696)!=at+112||!pending.append(at,{owner::memory().data+at,112})){cancel();return;}
  append_address=append_sp=0;
 }
 inline void reject_rotated(const Cpu&)noexcept{if(active)cancel();}

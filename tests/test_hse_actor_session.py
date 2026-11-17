@@ -33,7 +33,7 @@ static_assert(sizeof(decltype(o::session))==sizeof(LegacyStorage));
 static_assert(alignof(decltype(o::session))==alignof(LegacyStorage));
 static_assert(std::is_standard_layout_v<decltype(o::session)>);
 auto* singleton=&o::session;
-assert(!o::enabled&&!o::session.has_receipt()&&o::session.completed_sequence()==0);
+assert(!o::is_enabled()&&!o::session.has_receipt()&&o::session.completed_sequence()==0);
 auto ticket=o::session.begin_reset(16);assert(o::session.complete_reset(ticket));
 assert(&o::session==singleton&&o::session.owns(ticket));
 o::invalidate();assert(&o::session==singleton&&!o::session.owns(ticket));}

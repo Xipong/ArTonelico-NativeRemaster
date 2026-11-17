@@ -1,5 +1,9 @@
 # Source adapter state and the native observation session
 
+Historical extraction checkpoint: its transitional SourceState and mutable aliases
+are now replaced by the private [SourceAdapter](hse-source-adapter.md). The
+following describes the intermediate step, not the current writable API.
+
 The existing source adapter now groups its borrowed RAM pointer/extent, enable
 state and unfinished Reset/Draw records in `SourceState`. Its single inline
 instance remains separate from the owned generation and copied receipt storage

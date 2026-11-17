@@ -39,7 +39,7 @@ int main(){at1::hse_actor_session::Session<Receipt> s;Legacy old;std::array<at1:
 
 def test_source_order():
     source=(ROOT/'native/at1_hse_owner_hooks.hpp').read_text()
-    assert 'enabled=false;session.clear_ownership();reset={};draw={};session.discard_receipt();' in source
-    body=source.split('inline void draw_complete',1)[1].split('inline void draw_abort',1)[0]
-    assert body.index('if(!session.can_publish())')<body.index('read_output(')
+    assert 'enabled_=false;session_.clear_ownership();reset_={};draw_={};session_.discard_receipt();' in source
+    body=source.split('void draw_complete',1)[1].split('void draw_abort',1)[0]
+    assert body.index('if(!session_.can_publish())')<body.index('read_output(')
     assert '++draw_sequence' not in source

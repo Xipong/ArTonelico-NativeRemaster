@@ -37,10 +37,10 @@ def test_hse_owner_hooks(tmp_path):
   set32(c.r[31],0x1234);at1_hse_owner_hooks::reset_complete(c);assert(!at1_hse_owner_hooks::session.current(object).epoch);
   // Reentrant or unclosed wrapper scopes cannot misattribute an inner receipt.
   owner_reset();set32(c.r[4],owner);set32(c.r[29],0x1f00000);at1_hse_owner_hooks::draw_begin(c);at1_hse_owner_hooks::draw_begin(c);
-  assert(!at1_hse_owner_hooks::enabled&&!at1_hse_owner_hooks::take(receipt));
+  assert(!at1_hse_owner_hooks::is_enabled()&&!at1_hse_owner_hooks::take(receipt));
   assert(at1_hse_owner_hooks::configure(ram.data(),ram.size(),true));owner_reset();
   // Live source drift disables and clears scopes, even if code is later restored.
-  ram[0x125c00]^=1;assert(!at1_hse_owner_hooks::take(receipt)&&!at1_hse_owner_hooks::enabled);ram[0x125c00]^=1;
+  ram[0x125c00]^=1;assert(!at1_hse_owner_hooks::take(receipt)&&!at1_hse_owner_hooks::is_enabled());ram[0x125c00]^=1;
   assert(!at1_hse_owner_hooks::take(receipt));
  }
  std::cout<<"actual source hooks: mode="<<hook_on<<" source bytes and state preserved PASS\\n";

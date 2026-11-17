@@ -9,14 +9,15 @@ namespace o=ps2::at1_hse_owner_hooks;
 namespace v=ps2::at1_hse_owner_observation;
 int main(){
  assert(!v::enabled());auto t=o::session.begin_reset(0x1000);assert(o::session.complete_reset(t));
- o::draw={0xff0,0x2000,0x1234,t,{},true};for(unsigned i=0;i<7;++i)assert(o::session.publish({t,0xff0,{},{{1,2,3}},0}));o::session.discard_receipt();
- auto d=v::draw();assert(d.actor==t&&d.owner_address==0xff0&&d.completed_sequence==7&&d.admitted);
+ for(unsigned i=0;i<7;++i)assert(o::session.publish({t,0xff0,{},{{1,2,3}},0}));o::session.discard_receipt();
+ auto d=v::draw();assert(!d.actor.epoch&&!d.owner_address&&d.completed_sequence==7&&!d.admitted);
+ d.actor=t;d.owner_address=0xff0;d.admitted=true;assert(!v::draw().admitted&&!v::draw().actor.epoch);
  assert(v::owns(t)&&v::current(0x1000)==t);
  o::Receipt result;result.owner_address=123;assert(!v::receipt(result)&&result.owner_address==123);
  assert(o::session.publish({t,0xff0,{},{{1,2,3}},0}));
  assert(v::receipt(result)&&o::session.has_receipt()&&result.draw_sequence==8);
  o::Receipt again;assert(v::receipt(again)&&again.actor==result.actor);
- o::draw={};o::session.discard_receipt();o::session.retire(0x1000);
+ o::session.discard_receipt();o::session.retire(0x1000);
  assert(d.admitted&&d.actor==t&&result.output_xyz[1]==2);assert(!v::owns(t));
  // The copied ticket survives as data, not as a lifetime pin or authorization.
  assert(!v::current(0x1000).epoch);o::session.discard_receipt();
