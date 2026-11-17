@@ -68,6 +68,7 @@ DESKTOP_NATIVE_SOURCES = {**POINTER_NATIVE_SOURCES,
 DESKTOP_NATIVE_SOURCES['native/at1_source_ui.hpp'] = 'runtime/include/at1_source_ui.hpp'
 DESKTOP_NATIVE_SOURCES['native/at1_ui_owner.hpp'] = 'runtime/include/at1_ui_owner.hpp'
 DESKTOP_NATIVE_SOURCES['native/at1_source_menu_registry.hpp'] = 'runtime/include/at1_source_menu_registry.hpp'
+DESKTOP_NATIVE_SOURCES['native/at1_bounded_jsonl_sink.hpp'] = 'runtime/include/at1_bounded_jsonl_sink.hpp'
 
 
 TEXT_NATIVE_SOURCES = {

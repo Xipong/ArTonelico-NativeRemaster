@@ -67,6 +67,7 @@ DESKTOP_SOURCES = EVD_SOURCES + tuple('native/'+n+ext for n in
     ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target') for ext in ('.hpp','.cpp')) + ('native/at1_presentation_exchange.hpp','native/at1_presented_history.hpp')
 
 DESKTOP_SOURCES += ('native/at1_source_ui.hpp', 'native/at1_ui_owner.hpp', 'native/at1_source_menu_registry.hpp')
+DESKTOP_SOURCES += ('native/at1_bounded_jsonl_sink.hpp',)
 
 
 
