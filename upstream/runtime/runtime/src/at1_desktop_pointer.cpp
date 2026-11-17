@@ -485,7 +485,7 @@ Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std:
     const bool cards_child=child==ExtraChild::cards,music_child=child==ExtraChild::music,movie_child=child==ExtraChild::movie,gallery_child=child==ExtraChild::gallery,grathnode_child=child==ExtraChild::grathnode,reyvateil_child=child==ExtraChild::reyvateil,has_child=child!=ExtraChild::none;
     const auto o=extra_object_,p=o+1452,w=p+28;
     if(!extra_ready_||(has_child?!extra_pending_:extra_pending_)||!o||
-       (has_child?(framework_depth_<2||framework_depth_>(cards_child?4u:3u)):framework_depth_!=2)||!range(ram,o,2608)||
+       (has_child?(framework_depth_<2||framework_depth_>((cards_child||reyvateil_child)?4u:3u)):framework_depth_!=2)||!range(ram,o,2608)||
        std::uint64_t(o)+2608!=extra_entry_stack_||extra_parent_scope(ram,extra_entry_stack_)!=extra_parent_scope_||!extra_parent_scope_)return {};
     const auto &f=framework_[1];
     if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d43f4||f.initial_stage!=0||u32(ram,o+2592)!=0x2d3d0c||u32(ram,o-16)!=0x2d43f4||
@@ -575,20 +575,25 @@ void Coordinator::music_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
     }
 }
 Coordinator::ReyvateilBinding Coordinator::reyvateil_binding(std::span<const std::uint8_t> ram) const {
-    const auto o=reyvateil_object_;const auto parent=extra_binding(ram,ExtraChild::reyvateil);
-    if(!reyvateil_ready_||!o||!parent.object||parent.scope!=reyvateil_parent_scope_||framework_depth_!=3||
+    const auto o=reyvateil_object_;const bool child=framework_depth_==4;const unsigned phase=child?1u:0u;const auto parent=extra_binding(ram,ExtraChild::reyvateil);
+    if(!reyvateil_ready_||!o||!parent.object||parent.scope!=reyvateil_parent_scope_||(framework_depth_!=3&&!child)||
        !range(ram,o,7168)||std::uint64_t(o)+7168!=reyvateil_entry_stack_||std::uint64_t(reyvateil_entry_stack_)+64!=parent.object||
        u32(ram,reyvateil_entry_stack_+8)!=0x13cd18||u32(ram,o+7152)!=0x2d430c)return {};
     const auto &f=framework_[2];
     if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d5a6c||f.initial_stage!=0||u32(ram,o-16)!=0x2d5a6c||
-       u16(ram,o)!=0||u16(ram,o+2)!=0||u32(ram,o+8)!=o||u32(ram,o+28)!=6||u32(ram,o+1032)!=1)return {};
+       u16(ram,o)!=phase||u16(ram,o+2)!=phase||u32(ram,o+8)!=o||u32(ram,o+28)!=6||u32(ram,o+1032)!=(child?2u:1u))return {};
+    if(child) {
+        const auto &nested=framework_[3];
+        if(nested.object!=o||std::uint64_t(nested.stack)+80!=o||nested.caller!=0x2d4ee0||nested.initial_stage!=1||!nested.scope||
+           u32(ram,o-56)!=0x13cd18||u32(ram,o-96)!=0x2d4ee0||u16(ram,o+834)!=0)return {};
+    }
     constexpr std::uint32_t cb[]={0x2d47e8,0x2d4920,0,0x2d4928};
     for(unsigned i=0;i<4;++i)if(u32(ram,o+12+4*i)!=cb[i])return {};
     constexpr std::uint32_t stages[]={0x2d4c8c,0x2d4f18,0x2d5110,0x2d5280,0x2d55bc,0x2d56bc};
     constexpr std::uint32_t updates[]={0x2d4dec,0x2d4fe8,0x2d51dc,0x2d5490,0x2d5668,0x2d58a8};
     for(unsigned i=0;i<6;++i)if(u32(ram,o+32+4*i)!=stages[i]||u32(ram,o+432+4*i)!=updates[i])return {};
     const auto p=o+1452,w=p+28,selected=u16(ram,w+1030),level=u32(ram,o+7136);
-    if(ram[p+1070]!=128||ram[p+1071]!=128||ram[p+1072]!=0||u32(ram,p+1076)!=0x3f800000)return {};
+    if(ram[p+1070]!=(child?0:128)||ram[p+1071]!=128||ram[p+1072]!=0||u32(ram,p+1076)!=0x3f800000)return {};
     // The original updater maps ordinals to fixed actor IDs, unlike its compacting initializer.
     // Admit only the full, source-proven three-row layout; never reinterpret sparse rows.
     if(u32(ram,p)!=0x417c30||u32(ram,p+12)!=3||u32(ram,p+16)!=1||u32(ram,p+20)!=0||u32(ram,p+24)!=o+3612||
@@ -600,9 +605,19 @@ Coordinator::ReyvateilBinding Coordinator::reyvateil_binding(std::span<const std
         if(u32(ram,0x6f2028+4*actors[i])!=label)return {};
         if(!range(ram,label,1)||(ram[w+i]&3)!=3||u16(ram,o+3612+8*i)!=3||u16(ram,o+3614+8*i)!=3||u32(ram,o+3616+8*i)!=label)return {};
     }
+    unsigned option=0;
+    if(child) {
+        const auto q=o+2532,v=q+28;option=u16(ram,v+1030);
+        if(u32(ram,q)!=0x417c30||u32(ram,q+12)!=3||u32(ram,q+16)!=1||u32(ram,q+20)!=0||u32(ram,q+24)!=o+3636||
+           u16(ram,v+1024)!=3||u16(ram,v+1026)!=1||u16(ram,v+1028)!=0||option>=3||(u16(ram,v+1036)&0x700)!=0x700||
+           ram[q+1070]!=128||ram[q+1071]!=128||ram[q+1072]!=0||ram[q+1073]!=128||ram[q+1074]!=0||u32(ram,q+1076)!=0x3f800000)return {};
+        constexpr unsigned options[]={0xa3ad20,0xa3ad30,0xa3ad40};
+        for(unsigned i=0;i<3;++i)if(u32(ram,0xa3ad50+4*i)!=options[i]||(ram[v+i]&3)!=3||
+           u16(ram,o+3636+8*i)!=3||u16(ram,o+3638+8*i)!=3||u32(ram,o+3640+8*i)!=options[i])return {};
+    }
     const auto resource=302+selected;
     if(u32(ram,0xc3ee20)!=resource||u32(ram,0xc3ee24)!=resource||!u32(ram,0xc3ee28)||u32(ram,0xc3ee28)>128)return {};
-    return {{o,reyvateil_generation_,f.scope,parent.phase},selected,level,resource,u32(ram,o+3616),u32(ram,o+3624),u32(ram,o+3632)};
+    return {{o,reyvateil_generation_,child?framework_[3].scope:f.scope,parent.phase},selected,level,resource,u32(ram,o+3616),u32(ram,o+3624),u32(ram,o+3632),phase,option};
 }
 void Coordinator::reyvateil_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
@@ -619,11 +634,13 @@ void Coordinator::reyvateil_observe(Cpu &c,std::uint32_t pc,std::span<const std:
     } else if(pc==0x2d5a74) {
         if(sp==reyvateil_object_){reyvateil_object_=reyvateil_entry_stack_=0;reyvateil_parent_scope_=0;reyvateil_ready_=false;revoke();}
     }
+    // Original update has hidden the option popup before any child dispatch.
+    if(pc==0x2d5044)revoke();
     frame_boundary(ram);
     if(pc==0x2d4928) {
         reyvateil_draw_={};reyvateil_image_entered_=reyvateil_image_complete_=false;
         const auto b=reyvateil_binding(ram);
-        if(owner_==Owner::reyvateil&&b.source.object&&c.r[5].w[0]==b.source.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==b.source.object) {
+        if(owner_==Owner::reyvateil&&b.source.object&&c.r[5].w[0]==b.source.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+(b.phase?128u:48u)==b.source.object) {
             reyvateil_draw_=b;reyvateil_draw_frame_=collection_token_;reyvateil_draw_stack_=sp;reyvateil_draw_context_=c.r[4].w[0];
         }
     } else if(pc==0x1345e8) {
@@ -982,7 +999,7 @@ void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::ui
 }
 void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
     if(!enabled_)return;
-    constexpr std::uint32_t sites[][2]={{0x2d5984,0x27bde400},{0x2d5a60,0x3a0202d},{0x2d5a74,0xdfbf1bf0},{0x2d4928,0x27bdffc0},{0x2d4b60,0xdfb00010},{0x2d685c,0x27bd92f0},{0x2d68c0,0x3a0202d},{0x2d68d4,0xdfbf6d00},{0x2d663c,0x27bdffe0},{0x2d66a0,0xdfb00000},{0x2d75f4,0x27bdefc0},{0x2d7658,0x8faf102c},{0x2d7674,0xdfbf1030},{0x2d7414,0xdfb00000},{0x2d7340,0x27bdffe0},{0x2d73cc,0xdfb00000},{0x2d73d0,0xdfb10008},{0x1345e8,0x27bdffb0},{0x1348a4,0xdfb10008},{0x2d7034,0x27bdf060},{0x2d7098,0x3a0202d},{0x2d70ac,0xdfbf0f90},{0x2d6f00,0xdfb00000},{0x2d6d64,0x27bdffe0},{0x2d6db0,0xdfb00000},{0x2d6f30,0x240f0002},{0x2d7018,0x1c0102d},{0x2d6bdc,0x27bded60},{0x2d6c40,0x3a0202d},{0x2d6c54,0xdfbf1290},{0x2d6b44,0xdfb00000},{0x2d699c,0x27bdffe0},{0x2d69f0,0xdfb00000},{0x2d3db0,0x27bdf660},{0x2d3e54,0x3a0202d},{0x2d3e60,0xc04f36e},{0x2d3c18,0x240f0001},{0x2d3d9c,0xdfb00000},{0x2d3504,0x27bdffe0},{0x2d358c,0x8e0f0970},{0x310588,0x3c0c0001},{0x3105ec,0x3c0f0001},
+    constexpr std::uint32_t sites[][2]={{0x2d5984,0x27bde400},{0x2d5a60,0x3a0202d},{0x2d5a74,0xdfbf1bf0},{0x2d4928,0x27bdffc0},{0x2d4b60,0xdfb00010},{0x2d5044,0x862e0e06},{0x2d685c,0x27bd92f0},{0x2d68c0,0x3a0202d},{0x2d68d4,0xdfbf6d00},{0x2d663c,0x27bdffe0},{0x2d66a0,0xdfb00000},{0x2d75f4,0x27bdefc0},{0x2d7658,0x8faf102c},{0x2d7674,0xdfbf1030},{0x2d7414,0xdfb00000},{0x2d7340,0x27bdffe0},{0x2d73cc,0xdfb00000},{0x2d73d0,0xdfb10008},{0x1345e8,0x27bdffb0},{0x1348a4,0xdfb10008},{0x2d7034,0x27bdf060},{0x2d7098,0x3a0202d},{0x2d70ac,0xdfbf0f90},{0x2d6f00,0xdfb00000},{0x2d6d64,0x27bdffe0},{0x2d6db0,0xdfb00000},{0x2d6f30,0x240f0002},{0x2d7018,0x1c0102d},{0x2d6bdc,0x27bded60},{0x2d6c40,0x3a0202d},{0x2d6c54,0xdfbf1290},{0x2d6b44,0xdfb00000},{0x2d699c,0x27bdffe0},{0x2d69f0,0xdfb00000},{0x2d3db0,0x27bdf660},{0x2d3e54,0x3a0202d},{0x2d3e60,0xc04f36e},{0x2d3c18,0x240f0001},{0x2d3d9c,0xdfb00000},{0x2d3504,0x27bdffe0},{0x2d358c,0x8e0f0970},{0x310588,0x3c0c0001},{0x3105ec,0x3c0f0001},
         {0x310604,0x3c0c0001},{0x13cc38,0x27bdffd0},{0x13cd68,0x25efffff},
         {0x30dafc,0x27bdffe0},{0x30dc90,0xdfb00000},
         {0x2c3d34,0x3c0c0001},{0x2c3d98,0x03a0202d},{0x2c3e24,0x3c0c0001},
@@ -998,7 +1015,7 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
         {0x2dbba8,0x27bdffe0},{0x2dbd68,0xdfb10008},{0x2d438c,0x27bdf5d0},{0x2d43e8,0x3a0202d},{0x2d43fc,0xdfbf0a20},{0x2d42b4,0x240f0002},{0x2d4378,0x1c0102d},{0x2d4168,0x27bdffe0},{0x2d41b4,0xdfb00000}};
     const auto site=std::find_if(std::begin(sites),std::end(sites),[&](const auto &s){return s[0]==pc;});
     if(site==std::end(sites) || u32(ram,pc)!=(*site)[1]){cancel();return;}
-    if(pc==0x2d5984||pc==0x2d5a60||pc==0x2d5a74||pc==0x2d4928||pc==0x2d4b60){reyvateil_observe(c,pc,ram);return;}
+    if(pc==0x2d5984||pc==0x2d5a60||pc==0x2d5a74||pc==0x2d4928||pc==0x2d4b60||pc==0x2d5044){reyvateil_observe(c,pc,ram);return;}
     if((pc==0x1345e8||pc==0x1348a4)&&owner_==Owner::reyvateil){reyvateil_observe(c,pc,ram);return;}
     if(pc==0x2d685c||pc==0x2d68c0||pc==0x2d68d4||pc==0x2d663c||pc==0x2d66a0){grathnode_observe(c,pc,ram);return;}
     if(pc==0x2d75f4||pc==0x2d7658||pc==0x2d7674||pc==0x2d7414||pc==0x2d7340||pc==0x2d73cc||pc==0x2d73d0||pc==0x1345e8||pc==0x1348a4){gallery_observe(c,pc,ram);return;}

@@ -27,6 +27,7 @@ CONTRACT = {
         ('body_drawn', 0x128728, 0x25ce0001),
         ('before_target_selector', 0x1e2704, 0x27bdfff0),
         ('actor_reset', 0x1d5104, 0x27bdfff0),
+        ('before_ring_navigation', 0x2b9da8, 0xde0f0430),
     ],
     'recipe': [
         ('allocation_ready', 0x317488, 0x0c0c5caf),

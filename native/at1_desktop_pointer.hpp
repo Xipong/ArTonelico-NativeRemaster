@@ -73,7 +73,7 @@ private:
     };
     struct ReyvateilBinding {
         KeyboardMenuBinding source{};
-        std::uint32_t selected{},level{},resource{},label0{},label1{},label2{};
+        std::uint32_t selected{},level{},resource{},label0{},label1{},label2{},phase{},option{};
         bool operator==(const ReyvateilBinding &) const = default;
     };
     struct GrathnodeBinding {
