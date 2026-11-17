@@ -9,6 +9,8 @@ def test_transitions(tmp_path):
 struct Receipt{at1::hse_owner_epoch::Ticket actor{};std::uint64_t draw_sequence{};unsigned payload{};friend bool operator==(const Receipt&,const Receipt&)=default;};
 struct Legacy{at1::hse_owner_epoch::Ledger<> ledger;Receipt retained{};std::uint64_t sequence{};bool have{};
  bool take(Receipt&out){if(!have)return false;have=false;if(!ledger.owns(retained.actor))return false;out=retained;return true;}};
+template<class T> concept MutableFields=requires(T&t){t.ledger_;t.retained_;t.sequence_;t.available_;};
+static_assert(!MutableFields<at1::hse_actor_session::Session<Receipt>>);
 int main(){at1::hse_actor_session::Session<Receipt> s;Legacy old;std::array<at1::hse_owner_epoch::Ticket,4> tickets{};unsigned seed=17;
  for(unsigned n=0;n<10000;++n){seed=1664525u*seed+1013904223u;unsigned slot=(seed>>16)%4,address=16*(slot+1);switch(seed%9){
  case 0:{auto a=s.begin_reset(address),b=old.ledger.begin_reset(address);assert(a==b);tickets[slot]=a;break;}
@@ -21,10 +23,15 @@ int main(){at1::hse_actor_session::Session<Receipt> s;Legacy old;std::array<at1:
  case 7:{Receipt a{{123,456},99,55},b=a;assert(s.take(a)==old.take(b)&&a==b);break;}
  case 8:s.invalidate();old.ledger.clear();old.have=false;break;
  }
- assert(s.have_receipt==old.have&&s.retained==old.retained&&s.draw_sequence==old.sequence);
+ const auto state=s.observe();assert(state.available==old.have&&state.retained==old.retained&&state.completed_sequence==old.sequence);
  for(unsigned i=0;i<4;++i){assert(s.current(16*(i+1))==old.ledger.current(16*(i+1)));assert(s.owns(tickets[i])==old.ledger.owns(tickets[i]));}
  }
- s.draw_sequence=UINT64_MAX;s.have_receipt=true;auto previous=s.retained;assert(!s.can_publish());assert(!s.publish({{},0,999}));assert(s.retained==previous&&s.have_receipt&&s.draw_sequence==UINT64_MAX);
+ auto snapshot=s.observe();snapshot.retained.payload^=123;
+ assert(snapshot.retained!=s.observe().retained); // value copy, no writable reference
+ std::uint64_t full=UINT64_MAX;assert(!at1::hse_actor_session::detail::advance(full)&&full==UINT64_MAX);
+ std::uint8_t small=0;for(unsigned i=1;i<=255;++i){assert(at1::hse_actor_session::detail::advance(small)&&small==i);}assert(!at1::hse_actor_session::detail::advance(small)&&small==255);
+ static_assert(sizeof(decltype(s))==sizeof(Legacy));static_assert(alignof(decltype(s))==alignof(Legacy));
+ static_assert(std::is_standard_layout_v<decltype(s)>);
 }
 ''');exe=tmp_path/'test'
     subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),str(cpp),'-o',str(exe)],check=True)

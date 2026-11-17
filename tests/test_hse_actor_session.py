@@ -5,21 +5,20 @@ def test_sessions(tmp_path):
     cpp=tmp_path/'test.cpp';cpp.write_text(r'''
 #include "at1_hse_actor_session.hpp"
 #include <cassert>
-struct Receipt{at1::hse_owner_epoch::Ticket actor{};unsigned value{};};
+struct Receipt{at1::hse_owner_epoch::Ticket actor{};unsigned value{};std::uint64_t draw_sequence{};};
 using Session=at1::hse_actor_session::Session<Receipt>;
-int main(){Session a,b;auto ta=a.ledger.begin_reset(16);assert(a.ledger.complete_reset(ta));
- auto tb=b.ledger.begin_reset(16);assert(b.ledger.complete_reset(tb));
- a.retained={ta,7};a.have_receipt=true;a.draw_sequence=8;
- b.retained={tb,9};b.have_receipt=true;b.draw_sequence=10;
- Receipt out{{123,456},55};assert(a.take(out)&&out.value==7&&!a.have_receipt);
- out.value=55;assert(!a.take(out)&&out.value==55);assert(b.have_receipt&&b.draw_sequence==10);
- // Reused address and interrupted reset must not revive an old receipt.
- a.have_receipt=true;auto replacement=a.ledger.begin_reset(16);assert(!a.take(out)&&out.value==55&&!a.have_receipt);
- assert(a.ledger.complete_reset(replacement));assert(!a.ledger.owns(ta));
- a.retained={replacement,11};a.have_receipt=true;a.invalidate();
- assert(!a.take(out)&&out.value==55&&a.draw_sequence==8);
- auto newer=a.ledger.begin_reset(16);assert(newer.epoch>replacement.epoch);
- assert(b.ledger.owns(tb)&&b.take(out)&&out.value==9);
+int main(){Session a,b;auto ta=a.begin_reset(16);assert(a.complete_reset(ta));
+ auto tb=b.begin_reset(16);assert(b.complete_reset(tb));
+ for(unsigned i=0;i<8;++i)assert(a.publish({ta,7,0}));
+ for(unsigned i=0;i<10;++i)assert(b.publish({tb,9,0}));
+ Receipt out{{123,456},55,0};assert(a.take(out)&&out.value==7&&!a.has_receipt());
+ out.value=55;assert(!a.take(out)&&out.value==55);assert(b.has_receipt()&&b.completed_sequence()==10);
+ assert(a.publish({ta,7,0}));auto replacement=a.begin_reset(16);assert(!a.take(out)&&out.value==55&&!a.has_receipt());
+ assert(a.complete_reset(replacement));assert(!a.owns(ta));
+ assert(a.publish({replacement,11,0}));const auto sequence=a.completed_sequence();a.invalidate();
+ assert(!a.take(out)&&out.value==55&&a.completed_sequence()==sequence);
+ auto newer=a.begin_reset(16);assert(newer.epoch>replacement.epoch);
+ assert(b.owns(tb)&&b.take(out)&&out.value==9);
  // Source adapter still has one singleton instance, checked by actual fixture.
 }
 ''');exe=tmp_path/'test'
@@ -29,6 +28,10 @@ int main(){Session a,b;auto ta=a.ledger.begin_reset(16);assert(a.ledger.complete
 #include "at1_hse_owner_hooks.hpp"
 #include <cassert>
 int main(){namespace o=ps2::at1_hse_owner_hooks;
+struct LegacyStorage{at1::hse_owner_epoch::Ledger<> ledger;o::Receipt retained{};std::uint64_t sequence{};bool available{};};
+static_assert(sizeof(decltype(o::session))==sizeof(LegacyStorage));
+static_assert(alignof(decltype(o::session))==alignof(LegacyStorage));
+static_assert(std::is_standard_layout_v<decltype(o::session)>);
 auto* singleton=&o::session;
 assert(!o::enabled&&!o::session.has_receipt()&&o::session.completed_sequence()==0);
 auto ticket=o::session.begin_reset(16);assert(o::session.complete_reset(ticket));
