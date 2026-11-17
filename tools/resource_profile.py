@@ -23,7 +23,7 @@ BUILD_INPUTS = (
     'native/at1_resource_manifest.hpp', 'tools/build_native_resources.py',
     'native/at1_resource_identity.hpp',
     'tools/artonelico_resources.py', 'tools/asset_registry.py',
-    'tools/resource_profile.py', 'tools/game_source_bindings.py',
+    'tools/resource_profile.py', 'tools/game_source_bindings.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_model_resource_units.py',
     'config/native-resource-profile.json',
 )
 
@@ -325,7 +325,14 @@ def adapter_sources(project):
     """Single build/instrument/export dependency inventory for the real loader."""
     project = Path(project)
     sources = validate_manifest(project)
-    for name in (*BUILD_INPUTS, 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp'):
+    for name in (*BUILD_INPUTS, 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
+                 'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
+                 'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
+                 'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',
+                 'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_scene_provenance.hpp',
+                 'native/at1_hse_owner_epoch.hpp', 'native/at1_hse_owner_hooks.hpp',
+                 'native/at1_hse_provisional_ranges.hpp', 'native/at1_hse_dma_hooks.hpp',
+                 'native/at1_model_resource.hpp', 'native/at1_model_sha256.hpp', 'native/at1_model_resource_hooks.hpp'):
         sources[name] = ar.digest((project / name).read_bytes())
     return sources
 
@@ -359,3 +366,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+

@@ -7,7 +7,7 @@
 
 namespace ps2::gs::queue {
 
-enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi };
+enum Type : std::uint32_t { kWrap, kGif, kGifReset, kReset, kSoftReset, kVblank, kPresent, kDownload, kVif1, kVif1Write, kVuReset, kState, kVuFence, kDownloadAsync, kPath3Idle, kNativeUi, kGifNative, kGifScene, kModelOwnership };
 
 enum class Role { Emulation, Vu, Render };
 
@@ -81,3 +81,4 @@ void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen);
 void notify(std::atomic<std::uint32_t> &value);
 
 }
+

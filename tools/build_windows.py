@@ -60,7 +60,7 @@ POINTER_NATIVE_SOURCES = {
 
 DESKTOP_NATIVE_SOURCES = {**POINTER_NATIVE_SOURCES, **{
     'native/'+name+ext: 'runtime/'+('include/' if ext=='.hpp' else 'src/')+name+ext
-    for name in ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer')
+    for name in ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target')
     for ext in ('.hpp', '.cpp')}}
 
 
@@ -71,7 +71,7 @@ RU_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
     for name in ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                  'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-                 'at1_input_prompts.hpp', 'at1_input_prompts.cpp')}
+                 'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp')}
 
 SYSTEM_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
@@ -85,7 +85,8 @@ NAME_NATIVE_SOURCES = {
 
 TEXTURE_LABEL_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_texture_labels.hpp', 'at1_texture_labels.cpp')}
+    for name in ('at1_texture_labels.hpp', 'at1_texture_labels.cpp',
+                 'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp')}
 TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
@@ -105,13 +106,26 @@ HD_NATIVE_SOURCES = {
 HD_SAMPLING_SOURCE = 'native/at1_hd_sampling.wgsl'
 SLICE_NATIVE_SOURCES = {
     'native/' + stem + ext: 'runtime/' + ('src/' if ext == '.cpp' else 'include/') + stem + ext
-    for stem in ('at1_native_resources', 'at1_native_music') for ext in ('.hpp', '.cpp')}
+    for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_strings', 'at1_native_memory', 'at1_native_music') for ext in ('.hpp', '.cpp')}
 SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
+SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
+SLICE_NATIVE_SOURCES['native/at1_scene_capture.hpp'] = 'runtime/include/at1_scene_capture.hpp'
+SLICE_NATIVE_SOURCES['native/at1_hse_owner_epoch.hpp'] = 'runtime/include/at1_hse_owner_epoch.hpp'
+SLICE_NATIVE_SOURCES['native/at1_hse_owner_hooks.hpp'] = 'runtime/include/at1_hse_owner_hooks.hpp'
+SLICE_NATIVE_SOURCES['native/at1_hse_provisional_ranges.hpp'] = 'runtime/include/at1_hse_provisional_ranges.hpp'
+SLICE_NATIVE_SOURCES['native/at1_hse_dma_hooks.hpp'] = 'runtime/include/at1_hse_dma_hooks.hpp'
+SLICE_NATIVE_SOURCES['native/at1_model_resource.hpp'] = 'runtime/include/at1_model_resource.hpp'
+SLICE_NATIVE_SOURCES['native/at1_model_sha256.hpp'] = 'runtime/include/at1_model_sha256.hpp'
+SLICE_NATIVE_SOURCES['native/at1_model_resource_hooks.hpp'] = 'runtime/include/at1_model_resource_hooks.hpp'
+
+SLICE_NATIVE_SOURCES['native/at1_scene_provenance.hpp'] = 'runtime/include/at1_scene_provenance.hpp'
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
-SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-passive-v1'}
+SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-native-block-v8'}
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
-ADX_SOURCES = ('runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp')
+ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
+               'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
+               'runtime/src/iop/native_lossless_game.hpp', 'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
     for name in ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')}
@@ -293,7 +307,7 @@ def validate_ui_profile_receipt(generated: Path, native: dict, project: Path | N
 def validate_slice_receipts(generated: Path, runtime: Path, native: dict, project: Path | None = None) -> dict:
     """Authenticate the selected tree, not a sidecar from an earlier stage.
 
-    Resource then passive audio precede the optional LAST texture-label stage.
+    Resource then native-pair audio precede the optional LAST texture-label stage.
     Each input authenticates the preceding output including its receipt.
     This is also the exporter gate; no compiler/game execution is involved.
     """
@@ -412,7 +426,7 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
             or record.get('input', {}).get('profile_sha256') != sources[TEXTURE_LABEL_PROFILE]['sha256']
             or record.get('input', {}).get('elf_sha256') != native.get('elf_sha256')
             or native.get('elf_sha256') != profile.get('elf_sha256')
-            or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp'}):
+            or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}):
         raise ValueError('texture-label producer format/profile/ELF/hooks drift')
     mappings = {**TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
     canonical = native.get('canonical_native_sources', {})
@@ -1057,6 +1071,7 @@ def main() -> int:
             ('dialogue_pointer', args.dialogue_pointer_hooks, 'dialogue-pointer-hooks-receipt.json'),
             ('pointer', args.pointer_hooks, 'pointer-hooks-receipt.json'),
             ('recipe_pointer', args.recipe_pointer_hooks, 'recipe-pointer-hooks-receipt.json'),
+            ('menu_keyboard', args.pointer_hooks and args.dialogue_pointer_hooks, 'at1-menu-keyboard-instrumentation.json'),
             ('battle_pointer', args.battle_pointer_hooks, 'at1-battle-pointer-instrumentation.json'),
             ('ui_text', args.ui_text_hooks, 'at1-ui-instrumentation.json'),
             ('name_text', args.name_text_hooks, 'at1-name-instrumentation.json'),
@@ -1112,17 +1127,17 @@ def main() -> int:
             # transform in place or mutate a stage after the next snapshot.
             result = generated if index == len(transforms) - 1 else Path(os.environ['AGENT_OBJ_DIR']) / (mode + '-generated')
             raw_inputs = game_inputs(stage, runtime)
-            if mode in ('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer', 'battle_pointer'):
+            if mode in ('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'):
                 # This helper owns its exact source/ELF binding and fresh-output
                 # checks. Preserve its returned receipt without guessing a CLI.
                 options = {'desktop_modal': True} if (mode=='pointer' and args.dialogue_pointer_hooks) or mode=='recipe_pointer' else {}
                 transformed = apply_api_transform(script, stage, result, elf, **options)
-                if mode in ('pointer', 'recipe_pointer'):
+                if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
                     receipt[mode + '_hooks']['staged_adapter_sources'] = validate_pointer_sources(runtime, transformed)
                 if mode == 'recipe_pointer':
                     receipt['recipe_pointer_hooks']['setter_sources'] = {
                         name: file_binding(runtime / name) for name in
-                        ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp')}
+                        ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp')}
                 if mode == 'battle_pointer':
                     expected = {Path(name).name: canonical_sources[name] for name in BATTLE_NATIVE_SOURCES}
                     same_binding(transformed.get('module', {}), expected, 'battle module source binding')
@@ -1131,7 +1146,7 @@ def main() -> int:
                     receipt['battle_pointer_hooks']['setter_sources'] = {
                         name: file_binding(runtime / name) for name in
                         ('runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp')}
-                if mode == 'battle_pointer':
+                if mode in ('battle_pointer', 'menu_keyboard'):
                     if json.loads((result / result_name).read_text()) != transformed:
                         raise ValueError('battle instrumenter receipt/return mismatch')
                 else:
@@ -1157,6 +1172,10 @@ def main() -> int:
                                 for owner in owners for ext in ('.hpp', '.cpp')}
                     if mode in ('ui_text', 'texture_label'):
                         expected['native/at1_native_ui.hpp'] = canonical_sources['native/at1_native_ui.hpp']
+                    if mode == 'texture_label':
+                        expected.update({name: canonical_sources[name] for name in TEXTURE_LABEL_NATIVE_SOURCES})
+                    if mode == 'ui_text':
+                        expected['native/at1_text_layout.hpp'] = canonical_sources['native/at1_text_layout.hpp']
                     same_binding(transformed.get('module_sources', {}), expected,
                                  ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
                     receipt[mode+'_hooks']['staged_module_sources'] = {
@@ -1339,3 +1358,13 @@ def main() -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
+
+
+
+
+
+
+
+
+

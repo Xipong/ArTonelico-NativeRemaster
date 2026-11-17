@@ -252,7 +252,7 @@ void Tap::take(std::vector<std::int16_t> &out) {
     data_.clear();
 }
 
-SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), marks_(512), pace_limit_ms_(config.pace_ms) {}
+SoundPipe::SoundPipe(const PipeConfig &config) : config_(config), adaptive_requested_(config.stretch), adaptive_active_(config.stretch), marks_(512), pace_limit_ms_(config.pace_ms) {}
 
 // ---- emulation thread
 
@@ -335,10 +335,21 @@ void SoundPipe::fade(std::int16_t *lr, std::size_t frames, bool in) {
 }
 
 void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t)) {
+    const bool muted=muted_requested();
+    const bool adaptive=adaptive_requested();
+    const bool mode_changed=adaptive!=adaptive_active_;
+    adaptive_active_=adaptive;
     device_block_ms_.store(frames * 1000.0 / kRate, std::memory_order_relaxed);
+    if (device_reset_.exchange(false, std::memory_order_relaxed) || mode_changed) {
+        flush_.store(true, std::memory_order_relaxed);
+        level_ms_=-1.0;last_render_=-1.0;starved_=true;
+        prev_complete_=false;last_live_=false;last_[0]=last_[1]=0;
+        fade_in_=adaptive_active_&&playing_;
+        tempo_.store(1.0,std::memory_order_relaxed);
+    }
     if (flush_.exchange(false, std::memory_order_relaxed)) {
         stretcher_.flush();
-        if (config_.stretch && playing_) {
+        if (adaptive_active_ && playing_) {
             starved_ = true;
             fade_in_ = true;
         }
@@ -351,7 +362,7 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     std::size_t made = 0;
     double tempo = 1.0;
     bool capped = false;
-    if (!config_.stretch) {
+    if (!adaptive_active_) {
         made = stretcher_.pull(out, frames, 1.0);
     } else {
         if (starved_ && waiting_ms >= config_.restart_ms) {
@@ -384,7 +395,7 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
         fade_in_ = false;
     }
     if (made < frames) std::memset(out + made * 2, 0, (frames - made) * 4);
-    if (config_.stretch) {
+    if (adaptive_active_) {
         if (made == 0 && last_live_) {  // the sound just stopped (it ran dry or was cleared): let the last sample die away instead of a step to zero
             for (std::size_t i = 0; i < std::min(frames, kFade); ++i)
                 for (int ch = 0; ch < 2; ++ch) out[i * 2 + ch] = static_cast<std::int16_t>(std::lrintf(static_cast<float>(last_[ch]) * (1.0f - (static_cast<float>(i) + 1.0f) / kFade)));
@@ -406,6 +417,17 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     }
     if (overlay) overlay(out, frames);
     if (made > 0) device_tap.add(out, made);
+    // Gate only the final device samples. Source position, timing, queue drain
+    // and diagnostics continue normally while the window is in the background.
+    // Integer gain is exact at unity/zero and identical for both channels.
+    if(muted||output_gain_!=focus_ramp_frames)for(std::size_t i=0;i<frames;++i) {
+        if(muted&&output_gain_>0)--output_gain_;
+        else if(!muted&&output_gain_<focus_ramp_frames)++output_gain_;
+        for(unsigned ch=0;ch<2;++ch) {
+            const int v=out[i*2+ch]*output_gain_;
+            out[i*2+ch]=static_cast<std::int16_t>((v+(v>=0?focus_ramp_frames/2:-focus_ramp_frames/2))/focus_ramp_frames);
+        }
+    }
     if (playing_) heard_tap.add(out, frames);
 
     tempo_.store(tempo, std::memory_order_relaxed);
@@ -422,6 +444,15 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     stats_.consumed = stretcher_.position();
 }
 
+bool SoundPipe::try_stats(PipeStats &out) const {
+    std::unique_lock<std::mutex> lock(stats_mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    out = stats_;
+    out.pushed = stretcher_.head();
+    out.dropped = dropped_;
+    return true;
+}
+
 PipeStats SoundPipe::stats() const {
     std::lock_guard<std::mutex> lock(stats_mutex_);
     PipeStats copy = stats_;
@@ -431,3 +462,4 @@ PipeStats SoundPipe::stats() const {
 }
 
 }  // namespace ps2sound
+

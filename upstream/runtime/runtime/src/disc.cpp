@@ -20,6 +20,7 @@ namespace ps2::disc {
 namespace {
 
 bool g_native_data = false;
+std::shared_ptr<at1::data::Pak> g_native_pak;
 Reader g_reader;
 Probe g_probe;
 std::uint64_t g_size = 0;
@@ -119,6 +120,7 @@ bool open(const std::string &path) {
     g_reader = {};
     g_probe = {};
     g_native_data = false;
+    g_native_pak.reset();
     g_index.clear();
     g_index1.clear();
     g_size = 0;
@@ -139,6 +141,7 @@ bool open(const std::string &path) {
         try {
             const bool ok = open(path, pak->logical_bytes(), [pak](std::uint64_t at, void *out, std::size_t n) { return pak->read(at, out, n); });
             g_native_data = ok;
+            if (ok) g_native_pak = std::move(pak);
             return ok;
         } catch (const std::exception &error) {
             std::fprintf(stderr, "[disc] native index read failed: %s\n", error.what());
@@ -174,6 +177,7 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
     g_index1.clear();
     g_indexed = false;
     g_native_data = false;
+    g_native_pak.reset();
     g_walking_layer1 = false;
     std::uint8_t pvd[kSector]{};
     if (size < 17 * kSector || !read(16, 1, pvd) || std::memcmp(pvd, "\x01" "CD001\x01", 7)) {
@@ -218,6 +222,24 @@ void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
                          static_cast<unsigned long long>(offset), ms);
     }
     if (got != size) throw std::runtime_error("[disc] short exact byte read");
+}
+
+bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink) {
+    // Keep the mounted source alive even if a sink replaces the disc. Pak pins
+    // every verified block before the first callback, including across eviction.
+    const auto pak = g_native_pak;
+    if (!pak) return false;
+    const cost::Timer time_it(cost::kDisc);
+    if (cost::g_on) cost::g_disc_bytes += size;
+    const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
+    pak->read_spans(offset, size, sink);
+    if (hitch::on()) {
+        const double ms = hitch::ms_since(started);
+        if (ms > hitch::threshold_ms() / 3)
+            std::fprintf(stderr, "[hitch] native transfer of %zu bytes at offset %llu took %.1f ms\n", size,
+                         static_cast<unsigned long long>(offset), ms);
+    }
+    return true;
 }
 
 bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint8_t> &out) {

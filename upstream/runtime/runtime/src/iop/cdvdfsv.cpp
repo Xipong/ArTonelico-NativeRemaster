@@ -72,11 +72,18 @@ std::uint32_t stream_full() {
 std::uint64_t delay(std::uint32_t sectors) { return usec_to_cycles(400) + static_cast<std::uint64_t>(sectors) * usec_to_cycles(200); }
 
 void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
-    std::vector<std::uint8_t> data(static_cast<std::size_t>(count) * disc::kSector);
-    disc::read(sector, count, data.data());
     const std::uint32_t at = dst & (ps2::kRamSize - 1);
-    std::memcpy(ps2::g_ram + at, data.data(), std::min<std::size_t>(data.size(), ps2::kRamSize - at));
-    ps2::watch_span(at, static_cast<std::uint32_t>(std::min<std::size_t>(data.size(), ps2::kRamSize - at)), "cdvd:read");
+    const auto bytes = static_cast<std::size_t>(count) * disc::kSector;
+    const auto admitted = std::min<std::size_t>(bytes, ps2::kRamSize - at);
+    if (!disc::read_native_bytes(std::uint64_t{sector} * disc::kSector, bytes,
+            [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
+                if (offset < admitted) std::memcpy(ps2::g_ram + at + offset, data, std::min(n, admitted - offset));
+            })) {
+        std::vector<std::uint8_t> data(bytes);
+        disc::read(sector, count, data.data());
+        if (admitted) std::memcpy(ps2::g_ram + at, data.data(), admitted);
+    }
+    ps2::watch_span(at, static_cast<std::uint32_t>(admitted), "cdvd:read");
 }
 
 }
@@ -101,9 +108,7 @@ void install_cdvdfsv() {
             schedule(now() + usec_to_cycles(1000), j);
             return;
         }
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(j.b) * disc::kSector);
-        disc::read(j.a, j.b, data.data());
-        publish_read(j.c, data.data(), data.size());
+        read_disc_to_iop(j.a, j.b, j.c);
         sif::complete_call(0x80000595u);
     });
     sif::register_hle_server(0x80000592u, [](std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t ret, std::uint32_t ret_size) {

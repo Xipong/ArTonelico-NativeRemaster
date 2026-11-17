@@ -69,7 +69,7 @@ class SourceVerificationGuards(unittest.TestCase):
 
     def test_native_slices_are_atomic_and_last_after_names(self):
         paths=[self.root/'runtime'/sub/(stem+ext)
-               for stem in ('at1_native_resources','at1_native_music','at1_name_text')
+               for stem in ('at1_native_resources','at1_native_lzr','at1_native_music','at1_name_text')
                for sub,ext in (('include','.hpp'),('src','.cpp'))]
         paths[0].parent.mkdir(parents=True)
         paths[0].write_text('// header')

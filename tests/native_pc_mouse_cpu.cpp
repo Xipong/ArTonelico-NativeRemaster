@@ -1,0 +1,284 @@
+// Actual native PC-page producer, with controlled admitted RAM/font/sink.
+// No generated AOT, GDI, game or GPU is exercised by this component fixture.
+#include "../native/at1_system_menu.cpp"
+#include <iostream>
+#include "../native/at1_desktop_pointer.cpp"
+#include <thread>
+#include <source_location>
+#ifdef AT1_PC_WHEEL_SDL
+#include "desktop_input.hpp"
+#endif
+
+namespace ps2 {
+std::uint64_t pc_frame=10;
+std::uint64_t frame_count(){return pc_frame;}
+std::uint64_t frames_run(){return pc_frame;}
+std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow load");}
+std::uint32_t slow_ld32(std::uint32_t){throw std::runtime_error("slow load");}
+std::uint8_t g_ram[kRamSize] = {}, g_spr[kScratchpadSize] = {};
+bool g_watch_on = false;
+std::uint32_t g_watch_base = 0, g_watch_end = 0;
+void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("unexpected watch"); }
+void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected slow store"); }
+void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected slow store"); }
+void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected slow store"); }
+void slow_st64(std::uint32_t, std::uint64_t) { throw std::runtime_error("unexpected slow store"); }
+}
+namespace {
+unsigned checks = 0, submissions = 0;
+bool accept = true;
+at1::native_ui::Canvas captured;
+void check(bool ok, const std::source_location where=std::source_location::current()) { ++checks; if (!ok) throw std::runtime_error("PC mouse check " + std::to_string(checks)+" line "+std::to_string(where.line())); }
+bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
+    glyph.advance = 12;
+    // Column 2 exists in the actual 24px glyph ABI but is skipped by the
+    // old floor(x*24/14) sampling. A 28px target must retain it.
+    if (scalar != U' ') for (unsigned y = 0; y < 24; ++y) glyph.alpha4[y * 12 + 1] = 15;
+    return true;
+}
+bool submit(const at1::native_ui::Canvas &canvas) {
+    ++submissions; captured = canvas; return accept;
+}
+}
+int main() {
+  try {
+    namespace page = ps2::at1_system_menu;
+    namespace ui = at1::native_ui;
+    constexpr unsigned owner = 0x10000, sp = 0x20000, context = 0x21000;
+    page::PageBinding b{};
+    b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
+    b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
+    b.native_list_resume = 0x7890; b.fade = 0x31000;
+    b.selected_offset=1100;b.input=0x32000;b.update_caller=0xabcd;b.update_continuation=0xdef0;
+    const unsigned h = owner + b.owner_bytes, list = h + page::child_offset;
+    page::write(h, page::magic); page::write(h + 4, owner);
+    page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);
+    page::write(h + 16, page::view().epoch);
+    page::write<std::uint64_t>(h+40,b.wrapper_caller); // admitted in-game origin
+    page::write<std::uint64_t>(owner + b.wrapper_return_offset, b.wrapper_caller);
+    page::write(owner, list); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
+    page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
+    page::write<std::uint8_t>(b.fade, 128);
+    const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
+        "  Present FPS: 60", "  More settings", "  Audio settings", "  Apply / preview", "  Back / cancel", ""};
+    for (unsigned i = 0; i < 9; ++i) {
+        page::text_widget(list + i * 48, h, i, 12, i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28, b);
+        page::string(h, i, lines[i]);
+    }
+    ps2::Cpu c{}; c.budget = 1000;
+    c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
+    c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
+    page::HostView host;host.available=true;page::host_publish(host);
+    auto &transport=desktop_input::pointer_bridge();
+    transport.publish_environment({true,true,false,false,1});
+    auto &co=ps2::at1_desktop_pointer::session();
+    check(co.bind_cold_boot("2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"));
+    co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    ui::install(submit,raster);c.r[31].d[0]=b.native_list_resume;
+    auto draw=[&]{check(page::draw_native_list(c,b)==2);};
+    auto seal=[&](bool success=true){
+        ++ps2::pc_frame;
+        co.on_frame_submitted(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize),ps2::pc_frame);
+        bool ack=false;std::thread render([&]{ack=co.on_frame_presented(ps2::pc_frame,success);});render.join();check(ack);
+        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    };
+    auto click=[&](unsigned row,bool right=false){
+        const auto &r=page::pointer_shown.bounds[row];
+        const int x=int((std::int64_t(r[0]+r[2])*65536)/(2*4*640));
+        const int y=int((std::int64_t(r[1]+r[3])*65536)/(2*4*448));
+        const auto result=transport.click(ps2::pc_frame,x,y,right);check(result.owned&&!result.buttons);
+    };
+    auto update=[&]{
+        ps2::Cpu u{};u.r[16].w[0]=owner;u.r[29].w[0]=owner-32;u.r[31].w[0]=b.update_continuation;u.r[28].w[0]=b.global_pointer;
+        page::write<std::uint64_t>(owner-16,b.update_caller);
+        check(page::update_page(u,b));check(u.r[2].d[0]==0);
+    };
+    draw();check(!transport.click(10,20000,20000,false).owned); // draw is not presentation
+    seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
+    ps2::at1_input_prompts::accepted_input(ps2::at1_input_prompts::Device::playstation);
+    click(0);click(0);update();page::HostRequest request;
+    check(ps2::at1_input_prompts::snapshot().device==ps2::at1_input_prompts::Device::keyboard_mouse);
+    check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==1);
+    update();page::HostRequest duplicate;check(!page::host_take(duplicate));
+    check(page::host_complete(request,host,true));update();
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::fullscreen},{3,page::Command::advanced},{4,page::Command::audio}}}){
+        draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
+        check(page::host_complete(request,host,true));update();
+    }
+    // A semantic view change invalidates the old shown surface, even before
+    // another draw; the pending reply cannot replay its preceding mouse click.
+    draw();seal();click(3);update();check(page::host_take(request)&&request.command==page::Command::advanced);
+    host.advanced=true;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();
+    check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
+    check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+    const char* advanced[]{"  Cursor: Auto","  Scale (restart): 4","  Mode (restart): Auto","  Queue (restart): Auto","  Basic settings"};
+    for(unsigned i=0;i<5;++i)page::string(h,i+1,advanced[i]);
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::cursor},{1,page::Command::scale},{2,page::Command::present_mode},{3,page::Command::frame_latency}}}){
+        draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
+        check(page::host_complete(request,host,true));update();
+    }
+    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::basic);
+    host.advanced=false;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
+    for(unsigned i=0;i<9;++i)page::string(h,i,lines[i]);
+    // Audio is a third semantic view, with its own stale-surface/keyboard lease.
+    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::audio);
+    host.audio=true;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
+    check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+    const char* audio[]{"  Audio: Direct","  Background: Mute","  Buffer (restart): 512","  Output (restart): Named","  Basic settings"};
+    for(unsigned i=0;i<5;++i)page::string(h,i+1,audio[i]);
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::audio_mode},{1,page::Command::background_audio},{2,page::Command::audio_buffer},{3,page::Command::audio_output}}}){
+        draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
+        check(page::host_complete(request,host,true));update();
+    }
+    for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
+        draw();seal();const auto &r=page::pointer_shown.bounds[row];
+        const int x=int(std::int64_t(r[0]+r[2])*65536/(8*640)),y=int(std::int64_t(r[1]+r[3])*65536/(8*448));
+        check(transport.wheel(ps2::pc_frame,x,y,step).owned);update();
+        const bool changed=page::host_take(request);check(changed==(row<4));
+        if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
+    }
+    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::basic);
+    host.audio=false;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
+    for(unsigned i=0;i<9;++i)page::string(h,i,lines[i]);
+    // Real Apply and Back follow the same native host transaction, not raw pad RAM.
+    draw();seal();click(5);update();check(page::host_take(request)&&request.command==page::Command::apply);
+    check(page::host_complete(request,host,true));update();
+    // Wheel steps use the same displayed settings row, never Apply or Back.
+    for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
+        draw();seal();const auto &r=page::pointer_shown.bounds[row];
+        const int x=int(std::int64_t(r[0]+r[2])*65536/(8*640));
+        const int y=int(std::int64_t(r[1]+r[3])*65536/(8*448));
+        check(transport.wheel(ps2::pc_frame,x,y,step).owned);
+        check(transport.wheel(ps2::pc_frame,x,y,step).owned); // queue duplicate, consume one
+        update();const bool changed=page::host_take(request);check(changed==(row<3));
+        if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
+        update();check(!page::host_take(request));
+    }
+#ifdef AT1_PC_WHEEL_SDL
+    SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");check(SDL_Init(SDL_INIT_VIDEO)==0);
+    auto *window=SDL_CreateWindow("PC wheel test, no game",0,0,1280,896,0);check(window!=nullptr);
+    desktop_input::State state;state.bind(window);state.set_focus(true);
+    for(auto convention:{SDL_MOUSEWHEEL_NORMAL,SDL_MOUSEWHEEL_FLIPPED})for(int sign:{-1,1}){
+        state.publish_environment(false,false,true);
+        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+        draw();seal();const auto &r=page::pointer_shown.bounds[0];
+        SDL_Event e{};e.type=SDL_MOUSEWHEEL;e.wheel.windowID=SDL_GetWindowID(window);
+        e.wheel.mouseX=(r[0]+r[2])/4;e.wheel.mouseY=(r[1]+r[3])/4;
+        e.wheel.y=sign;e.wheel.direction=convention;
+        state.handle(e,true,false,ps2::pc_frame);state.handle(e,true,false,ps2::pc_frame);
+        const auto sample=state.sample(ps2::pc_frame);
+        check(!sample.test(keymap::kWheelUp) && !sample.test(keymap::kWheelDown));
+        update();check(page::host_take(request)&&request.command==page::Command::resolution);
+        check(request.step==(convention==SDL_MOUSEWHEEL_FLIPPED?-sign:sign));
+        check(page::host_complete(request,host,true));update();update();check(!page::host_take(request));
+    }
+    // No native owner: existing user wheel bindings remain intact.
+    transport.clear();SDL_Event fallback{};fallback.type=SDL_MOUSEWHEEL;
+    fallback.wheel.windowID=SDL_GetWindowID(window);fallback.wheel.mouseX=500;fallback.wheel.mouseY=300;
+    fallback.wheel.y=1;state.handle(fallback,true,false,ps2::pc_frame);
+    check(state.sample(ps2::pc_frame).test(keymap::kWheelUp));
+    SDL_DestroyWindow(window);SDL_Quit();
+#endif
+    // Refused or unacknowledged images never become clickable.
+    draw();seal(false);check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
+    draw();seal();
+    page::string(h,1,"> Resolution: 800 x 600");click(0);update();check(!page::host_take(request));
+    page::string(h,1,lines[1]);
+    // Changed viewport revokes the acknowledged hit surface before accepting a click.
+    transport.publish_environment({true,true,false,false,2});co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
+    draw();seal();
+    // Refused snapshots never replay after the invalid condition goes away.
+    for(unsigned fault=0;fault<4;++fault){
+        draw();seal();click(0);
+        if(fault==0)page::write<std::uint8_t>(b.fade,127);
+        if(fault==1)page::write<std::uint64_t>(h+24,9999);
+        if(fault==2)transport.publish_environment({true,false,false,false,2});
+        if(fault==3){c.r[18].sd[0]+=16;draw();c.r[18].sd[0]-=16;}
+        update();check(!page::host_take(request));
+        page::write<std::uint8_t>(b.fade,128);page::write<std::uint64_t>(h+24,0);
+        transport.publish_environment({true,true,false,false,2});
+        update();check(!page::host_take(request));
+    }
+    // Accepted draw failure goes to original widgets, never a clickable new image.
+    accept=false;check(page::draw_native_list(c,b)==0);accept=true;seal();
+    check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
+    // Actual wide glyph endpoints stay quarter-pixel exact; no rounded canvas box.
+    host.widescreen=true;page::host_publish(host);transport.publish_environment({true,true,false,true,3});
+    co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    draw();seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
+    check(page::pointer_shown.bounds[0][0]==320+3*(179+12));
+    const auto bounds=page::pointer_shown.bounds[2];
+    const int midy=int(std::int64_t(bounds[1]+bounds[3])*65536/(8*448));
+    for(int edge:{bounds[0]-4,bounds[2]+4}){
+        transport.click(ps2::pc_frame,int(std::int64_t(edge)*65536/(4*640)),midy,false);
+        update();check(!page::host_take(request));
+    }
+    click(2);update();check(page::host_take(request)&&request.command==page::Command::fps);
+    check(page::host_complete(request,host,true));update();
+    // Header/note and between-row pixels cannot invent a command.
+    draw();seal();transport.click(ps2::pc_frame,30000,9000,false);update();check(!page::host_take(request));
+    click(6,true);update();check(page::host_take(request)&&request.command==page::Command::cancel);
+    check(page::host_complete(request,host,true));update();
+    check(page::read<std::uint32_t>(h+12)==1 && !page::pointer_live());
+    co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
+    // The original list reaches the final appended label after rendering all
+    // original rows. Only that suffix is replaced; the sentinel ends the list.
+    b.widget_bytes=47*48;
+    const unsigned rootlabel=h+page::root_offset+b.widget_bytes;
+    page::text_widget(rootlabel,h,9,20,232,b);
+    page::write<std::uint32_t>(rootlabel+48,0);
+    page::string(h,9,"  PC settings");
+    c.r[16].d[0]=rootlabel;
+    for(bool wide:{false,true}){
+        host.widescreen=wide;page::host_publish(host);
+        transport.publish_environment({true,true,false,wide,wide?5u:4u});
+        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+        page::write(owner,h+page::root_offset);page::write(h+12,1u);
+        page::write<std::uint16_t>(owner+b.selected_offset,2);
+        c.r[31].d[0]=b.native_list_caller;
+        const auto before=submissions;
+        check(page::draw_native_list(c,b)==1 && submissions==before); // real flush required
+        c.r[31].d[0]=b.native_list_resume;draw();seal();
+        check(page::pointer_shown.root && captured.glyphs.size()==14);
+        check(page::pointer_shown.bounds[0][0]==(wide?320+3*(179+20):4*(179+20)));
+        // Root right-click is deliberately not advertised as Back.
+        const auto &r=page::pointer_shown.bounds[0];
+        const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(8*640)),
+            int(std::int64_t(r[1]+r[3])*65536/(8*448)),true);
+        check(right.owned && !right.buttons);
+        unsigned refused_row=99;bool refused_cancel=false;
+        check(!page::pointer_take(refused_row,refused_cancel));
+        // Original keyboard/controller selection wins, preserving its handler.
+        click(0);
+        ps2::Cpu original{};original.r[16].w[0]=owner;original.r[29].w[0]=owner-32;
+        original.r[31].w[0]=b.update_continuation;original.r[28].w[0]=b.global_pointer;
+        original.r[2].d[0]=1;page::write<std::uint64_t>(owner-16,b.update_caller);
+        check(!page::update_page(original,b) && original.r[2].d[0]==1);
+        check(page::read<std::uint16_t>(owner+b.selected_offset)==2 && !page::host_take(request));
+        draw();seal();
+        // Changing the root label after ACK cannot replay a click later.
+        click(0);page::string(h,9,"> PC settings");
+        check(!page::pointer_take(refused_row,refused_cancel));
+        page::string(h,9,"  PC settings");
+        check(!page::pointer_take(refused_row,refused_cancel));
+        draw();seal();
+        // A non-null suffix must preserve the complete original list.
+        page::write<std::uint32_t>(rootlabel+48,15);
+        check(page::draw_native_list(c,b)==0);
+        page::write<std::uint32_t>(rootlabel+48,0);
+        seal();check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
+        draw();seal();
+        click(0);update();check(page::host_take(request)&&request.command==page::Command::begin);
+        check(page::read<std::uint32_t>(h+12)==2 && page::read<std::uint32_t>(owner)==h+page::child_offset);
+        check(page::host_complete(request,host,true));update();
+        page::root(owner,h,b);co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    }
+    std::cout<<"PASS PC mouse production draw -> submit -> render ACK -> row hit -> native update -> host command; checks="<<checks<<"; NO game launch\n";
+  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}
+}

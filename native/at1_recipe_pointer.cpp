@@ -185,12 +185,39 @@ Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     } else if (e.kind!=EventKind::move) return refuse();
     return a;
 }
+Action Bridge::scroll(Event e,int direction,const Snapshot &p,Binding live,Ram ram,Update c) {
+    cancel();
+    if(direction!=-1 && direction!=1)return {};
+    e.kind=EventKind::move;
+    if(handle(e,p,live,ram,c).kind!=ActionKind::focus)return {};
+    Snapshot now{};if(!state(ram,live,now))return {};
+    const int ordinal=now.selected+direction;
+    if(ordinal<0 || ordinal>=now.count || !(now.flags[ordinal]&1))return {};
+    return {ActionKind::focus,ordinal,now.ids[ordinal],0x142f00,live.owner+2416};
+}
+bool Bridge::cancel_input(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
+    cancel();Snapshot now{};
+    if(!supported_ || e.kind!=EventKind::cancel || live!=live_ || p.binding!=live || !live.active ||
+       c.pc!=0x3132e8 || c.owner!=live.owner || !p.frame || e.frame!=p.frame ||
+       !viewport(p.viewport) || e.viewport_revision!=p.viewport.revision ||
+       !state(ram,live,now) || !same_state(p,now) || now.selected!=p.selected || !(now.selector_flags&0x400))return false;
+    pending_=p;pending_row_=-2;return true;
+}
 std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t original) {
     const int row=pending_row_;pending_row_=-1;
-    if (row<0 || live!=live_ || pending_.binding!=live || !live.active || read.pc!=0x11e870 ||
+    const bool cancelling=row==-2;
+    if ((row<0&&!cancelling) || live!=live_ || pending_.binding!=live || !live.active ||
+        read.pc!=(cancelling?0x11e900u:0x11e870u) ||
         read.selector!=live.owner+2474 || read.return_pc!=0x1422b0 || !fits(ram,read.stack,64) ||
         u32(ram,read.stack+32)!=0x31ade8 || u32(ram,read.stack+48)!=0x313424) return original;
-    Snapshot now{};const auto &r=pending_.rows[row];
+    Snapshot now{};
+    if(cancelling) {
+        if(original || !fits(ram,read.stack,108) || u32(ram,read.stack+104)!=0x13cd18 ||
+           !state(ram,live,now) || !same_state(pending_,now) || now.selected!=pending_.selected ||
+           s16(ram,live.owner+0x28000+28810)!=pending_.ids[pending_.selected] || !(now.selector_flags&0x400))return original;
+        return 0x4000;
+    }
+    const auto &r=pending_.rows[row];
     if (!state(ram,live,now) || !same_state(pending_,now) || now.selected!=r.ordinal ||
         s16(ram,live.owner+0x28000+28810)!=r.recipe_id || !(now.flags[r.ordinal]&2) ||
         !(now.selector_flags&0x200)) return original;
@@ -200,3 +227,4 @@ void set_hooks(Hooks h) { installed=h; }
 void notify(Cpu &c,Seam s) { if (installed.observe) installed.observe(c,s); }
 std::uint32_t scoped_read(Cpu &c,std::uint32_t w) { return installed.pressed?installed.pressed(c,w):w; }
 } // namespace ps2::at1_recipe_pointer
+

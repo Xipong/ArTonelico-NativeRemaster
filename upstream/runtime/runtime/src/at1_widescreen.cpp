@@ -69,7 +69,10 @@ constexpr Witness witnesses[] = {
     {0x1a24fc,0xc62000e8},{0x1a2500,0x46010002},
     {0xa77b70,0x3f800000},{0xa77b74,0x44800000},{0xa77b78,0xc3a00000},{0xa77b7c,0xc4800000},
     {0xa78814,0x44800000},{0xa78818,0xc4800000},
+    {0x10f784,0xfdae0008},{0x10f7bc,0xfdae0008},
     {0x1149ac,0xfdae0030},{0x114a00,0xfdae0040},
+    {0x115c58,0xfd6e0030},{0x115c8c,0xfd6e0040},
+    {0x11a110,0xfe6e0048},{0x11a1b0,0xfe710058},
     {0x114e98,0xfd8e0030},{0x114f14,0xfd8e0040},
     {0x120c90,0xfdf10048},{0x120c98,0xfdf00058},
     {0x131e28,0xfd8e0048},{0x131ed8,0xfd8e0058},
@@ -126,6 +129,10 @@ bool Patch::replace_2d_six_words(Cpu &c) {
 
 bool Patch::begin_frame(std::uint64_t id) noexcept {
     active_frame_ = frame_ui_ = frame_movies_ = 0;
+    begin_party_capture(0);
+    begin_shop_capture(0);
+    begin_list_capture();
+    begin_category_capture();
     if (!enabled_ || !id || id <= last_frame_) return false;
     last_frame_ = active_frame_ = id;
     return true;
@@ -160,6 +167,9 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
     // 119060 -> 1163b0 -> 116588 selects these resources BEFORE the existing
     // final-XYZ seams. Type 25's 123bd8 uses both unscaled caps and scaled fill;
     // admit the actual records, not just each descriptor's first sprite.
+    // Main-menu template 417c30 also uses type 25: three cap/fill/cap
+    // groups must follow its type-15 text (13233c -> 131c2c). Restrict to
+    // these nine records; adjacent atlas entries are intentionally excluded.
     // This is NOT a texture-ID, screen-position or global GS-sprite heuristic.
     const auto records = [sprite](std::uint32_t first, std::uint32_t last) {
         return sprite >= first && sprite <= last && (sprite-first)%20 == 0;
@@ -167,10 +177,502 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
     const bool selected = records(0x410dd0, 0x410e84) || // nine-patch + fill
                           records(0x410d80, 0x410da8) || // name-frame caps/fill
                           records(0x40ff80, 0x410c50) || // native name images
-                          records(0x410d2c, 0x410d54);   // ordinary tails
+                          records(0x410d2c, 0x410d54) || // ordinary tails
+                          records(0x412220, 0x412248) || // menu third layer
+                          records(0x412270, 0x412298) || // menu normal caps/fill
+                          records(0x4122c0, 0x4122e8);   // menu selected caps/fill
     if (!selected || !compose_ui()) return xyz;
     ++frame_ui_;
     return centered_xyz(xyz);
+}
+
+namespace {
+// Descriptor records, not texture IDs: shared atlases also serve other UI.
+bool list_descriptor(std::uint32_t record, unsigned type) noexcept {
+    for (unsigned mode : {3u,4u}) {
+        const auto base=mode==3?0x4207b0u:0x41f070u;
+        const auto stride=mode==3?4u:5u;
+        for (unsigned row=0;row<10;++row) {
+            const auto first=base+(type==0?8u:7u)*48+row*stride*48;
+            if (record!=first && !(type==20 && mode==4 && record==first+96)) continue;
+            return ld16(record+12)==type;
+        }
+    }
+    return false;
+}
+bool stack_fits(std::uint32_t sp, unsigned bytes) noexcept {
+    return sp && !(sp&15) && sp<=kRamSize-bytes;
+}
+}
+
+std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t xyz) noexcept {
+    // 118b58 (type 0) -> 114a28 (32-byte wrapper) -> 1147e8 (64).
+    // The wrapper leaves s5/r21 intact; its saved value is the descriptor.
+    const auto records=[sprite](std::uint32_t a,std::uint32_t b) {
+        return sprite>=a && sprite<=b && (sprite-a)%20==0;
+    };
+    // Only the new source-bound packet wrappers admit these families. Old
+    // generated units keep their former behavior rather than a half-upgrade.
+    const bool decoration=records(0x411020,0x4110d4) ||
+        records(0x411480,0x4114a8) || records(0x4114d0,0x4114f8) ||
+        records(0x411520,0x411548) || records(0x411890,0x4118b8) ||
+        records(0x4118e0,0x411908) || sprite==0x41207c;
+    if (decoration) {
+        const auto result=text_xyz(xyz);
+        if (compose_ui()) {
+            for (unsigned style=0;style<3;++style) {
+                const auto base=0x411480u+style*80;
+                if (sprite<base || sprite>base+40 || (sprite-base)%20) continue;
+                auto &pair=list_endpoints_[style*3+(sprite-base)/20];
+                pair.first=pair.second;pair.second=std::uint32_t(result);
+                pair.count=std::min(pair.count+1,2u);
+            }
+        }
+        return result;
+    }
+    const auto sp=c.r[29].w[0];
+    if (compose_ui() && stack_fits(sp,96) && ld32(sp+48)==0x114a70 &&
+        ld32(sp+80)==0x118b90) {
+        const auto descriptor=ld32(sp+40);
+        if (list_descriptor(descriptor,0)) {
+            const auto index=static_cast<std::int16_t>(ld16(descriptor+8));
+            const auto expected=std::int64_t(ld32(descriptor))+std::int64_t(index)*20;
+            if (expected>0 && expected<=kRamSize-20 && sprite==expected) return text_xyz(xyz);
+        }
+    }
+    return panel_xyz(sprite,xyz); // unchanged source-bound decoration families
+}
+
+namespace {
+bool category_descriptor(std::uint32_t descriptor, unsigned type) noexcept {
+    if (descriptor<0x421260 || descriptor>=0x421260+35*48 ||
+        (descriptor-0x421260)%48 || ld16(descriptor+12)!=type) return false;
+    const auto i=(descriptor-0x421260)/48;
+    if (type==0) return i<20 ? i%5==2 || i%5==4 :
+        i<32 ? (i-20)%3<2 : i<34;
+    if (type==11) return i<20 && i%5<2;
+    if (type==25) return i<20 ? i%5==3 : i<32 && (i-20)%3==2;
+    return type==3 && i==34;
+}
+bool category_arrow_call(const Cpu &c) noexcept {
+    const auto sp=c.r[29].w[0];
+    // 1167e4 -> 114788(32) -> 114764(16) -> 113e98(128).
+    return stack_fits(sp,176) && ld32(sp+88)==0x11477c &&
+        ld32(sp+128)==0x1147c8 && ld32(sp+160)==0x1167ec &&
+        ld32(sp+56)==0x4218c0 && category_descriptor(0x4218c0,3) &&
+        ld32(0x4218c0)==0x412454 && ld16(0x4218c8)==0;
+}
+}
+
+std::uint64_t Patch::category_panel_xyz(const Cpu &c, std::uint32_t sprite,
+                                      std::uint64_t xyz) noexcept {
+    const auto sp=c.r[29].w[0];
+    if (compose_ui()) {
+        if (stack_fits(sp,96) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118b90) {
+            const auto d=ld32(sp+40);
+            if (category_descriptor(d,0)) {
+                const auto expected=std::int64_t(ld32(d))+std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
+                if (expected>0 && expected<=kRamSize-20 && sprite==expected) return text_xyz(xyz);
+            }
+        }
+        // Type25's saved descriptor survives the strip's 80-byte frame and
+        // 64-byte cap or 80-byte fill leaf. Type11 adds a 32-byte wrapper;
+        // its nine-patch frame is 224 bytes;
+        // tiled packets are written directly in that frame (no leaf).
+        const auto family=[&](unsigned bytes,unsigned desc,unsigned ra,unsigned caller,unsigned type,unsigned count) {
+            if (!stack_fits(sp,bytes) || ld32(sp+ra)!=caller) return false;
+            const auto d=ld32(sp+desc);
+            if (!category_descriptor(d,type)) return false;
+            const auto base=ld32(d);
+            return sprite>=base && sprite-base<count*20 && (sprite-base)%20==0;
+        };
+        if (family(144,104,136,0x117e68,25,3) ||
+            family(160,120,152,0x117e68,25,3)) {
+            const auto result=text_xyz(xyz);
+            if (sprite>=0x413318 && sprite<=0x413340 && (sprite-0x413318)%20==0) {
+                auto &pair=category_endpoints_[(sprite-0x413318)/20];
+                pair.first=pair.second;pair.second=std::uint32_t(result);
+                pair.count=std::min(pair.count+1,3u);
+            }
+            return result;
+        }
+        if (family(320,280,312,0x11715c,11,10) ||
+            family(336,296,328,0x11715c,11,10) ||
+            family(224,184,216,0x11715c,11,10)) return text_xyz(xyz);
+    }
+    return panel_xyz(c,sprite,xyz);
+}
+
+std::uint64_t Patch::category_arrow_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
+    return compose_ui() && category_arrow_call(c) ? text_xyz(xyz) : xyz;
+}
+void Patch::category_arrow_quad(const Cpu &c) noexcept {
+    const auto packet=c.r[18].w[0];
+    if (!compose_ui() || !category_arrow_call(c) || !packet ||
+        (packet&15) || packet>kRamSize-176) return;
+    // Four separate XYZ lanes, never UV or Y/Z. Transform only packed X's
+    // low16 bits, preserving upper bits exactly as the existing XYZ path.
+    for (unsigned offset:{64u,96u,128u,160u})
+        st32(packet+offset,std::uint32_t(text_xyz(ld32(packet+offset))));
+}
+
+void Patch::begin_category_capture() noexcept { category_endpoints_={}; }
+
+bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
+                                 std::uint32_t width) noexcept {
+    const auto captured=category_endpoints_;
+    begin_category_capture();
+    constexpr std::uint32_t atlas=0x413318,height=46*16;
+    if (!compose_ui() || (width!=42*16 && width!=14*16) ||
+        x>65535-width || y>65535-height) return false;
+    const auto left=std::uint32_t(ld16(atlas+10))*16;
+    const auto right=std::uint32_t(ld16(atlas+50))*16;
+    if (!left || !right || left+right>=width ||
+        std::uint32_t(ld16(atlas+12))*16!=height ||
+        std::uint32_t(ld16(atlas+32))*16!=height ||
+        std::uint32_t(ld16(atlas+52))*16!=height) return false;
+    const std::uint32_t starts[]{x,x+left,x+width-right};
+    const std::uint32_t ends[]{x+left,x+width-right,x+width};
+    for (unsigned part=0;part<3;++part) {
+        const auto &pair=captured[part];
+        if (pair.count!=2 || pair.first!=std::uint32_t(centered_xyz((std::uint64_t(y)<<16)|starts[part])) ||
+            pair.second!=std::uint32_t(centered_xyz((std::uint64_t(y+height)<<16)|ends[part]))) return false;
+    }
+    return true;
+}
+
+namespace {
+// Mode5 Shop preview UI only. The separate type1 object renderer is unchanged;
+// its per-draw projection and clipping require their own source proof.
+bool shop_preview_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
+    constexpr unsigned base=0x41d8d0;
+    if(!stack_fits(sp,2336)||d<base||d>=base+19*48||(d-base)%48 ||
+       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x31dce0)return false;
+    const auto preview=ld32(sp+2232),owner=ld32(sp+2272);
+    if(!stack_fits(owner,73584)||preview!=owner+70768 || ld32(owner+8)!=owner ||
+       ld32(owner+24)!=0x2dbba8 || (ld16(owner)!=3 && ld16(owner)!=10) ||
+       ld16(owner+2)!=ld16(owner) || ld32(sp+2296)!=(ld16(owner)==3?0x2dbc28u:0x2dbc4cu) ||
+       ld16(preview+106)!=5 || ld32(preview+2576)!=base || !ld8(preview+40))return false;
+    constexpr unsigned types[]={14,5,5,5,5,0,20,20,0,15,5,5,15,0,0,0,0,0,0};
+    constexpr unsigned resources[]={0x411020,0x41207c,0x41207c,0x41207c,0x41207c,
+        0x411e70,0x40ce90,0x40ce90,0x411e48,0xc265b0,0x41207c,0x41207c,
+        0xc265b0,0x4138e4,0x4138f8,0x41390c,0x413920,0x413934,0x413808};
+    for(unsigned i=0;i<19;++i)
+        if(ld32(base+i*48+12)!=types[i] || ld32(base+i*48)!=resources[i])return false;
+    return !ld32(base+19*48) && ld32(base+16)==196 && ld32(base+20)==174 && ld32(d+12)==type;
+}
+// Shop footer is a full-width strip: its background stays full width, while
+// its text and numeric contents use the same centred UI coordinate space.
+bool shop_footer_descriptor(std::uint32_t sp,std::uint32_t d) noexcept {
+    constexpr unsigned base=0x418500;
+    if(!stack_fits(sp,2496)||d<base+3*48||d>=base+7*48||(d-base)%48 ||
+       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c)return false;
+    // Original119060 frame16; optional13d02c animation frame64.
+    unsigned render=sp+2288;
+    const auto caller=ld32(sp+2272);
+    if(caller==0x13d0d0) {
+        if(ld32(render+48)!=0x11e4c4)return false;
+        render+=64;
+    } else if(caller!=0x11e4e8)return false;
+    if(ld32(render+16)!=0x11e430 || ld32(render+48)!=0x2c5678 ||
+       ld32(render+80)!=0x2dbc6c)return false;
+    const auto footer=ld32(render+32), owner=ld32(render+64);
+    if(!stack_fits(owner,73584)||footer!=owner+73448 || ld32(owner+8)!=owner ||
+       ld32(owner+24)!=0x2dbba8 || (ld16(owner)!=3 && ld16(owner)!=10) ||
+       ld16(owner+2)!=ld16(owner) || ld32(footer)!=base ||
+       ld32(footer+96)!=(caller==0x13d0d0?0u:1u) ||
+       (ld32(footer+100)!=1 && !ld32(footer+104)))return false;
+    constexpr unsigned types[]={5,15,15,20,20,20,20};
+    for(unsigned i=0;i<7;++i)if(ld32(base+i*48+12)!=types[i])return false;
+    return !ld32(base+7*48) && ld32(base)==0x4120a4 &&
+           ld32(base+16)==640 && ld32(base+20)==44 &&
+           ld32(d)==((d-base)/48==4?0x40cf94u:0x40ce90u);
+}
+// The complete Shop mode-5 list, not an atlas-wide exception. Source
+// 142338 draws its prefix/rows through116420, but highlight tail through1163b0.
+bool shop_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
+    constexpr unsigned base=0x429510;
+    if(!stack_fits(sp,2432)||d<base||d>=base+77*48||(d-base)%48)return false;
+    const bool tail=ld32(sp+2216)==0x1163f4;
+    const auto list_return=ld32(sp+(tail?2256:2280));
+    const auto frame=sp+2224+(tail?48:64);
+    if((tail && list_return!=0x1425fc) ||
+       (!tail && (ld32(sp+2216)!=0x116480 ||
+                  (list_return!=0x1425c8 && list_return!=0x142658 && list_return!=0x1426b8))) ||
+       ld32(frame+64)!=0x14278c || ld32(frame+96)!=0x2e62e4)return false;
+    const auto index=(d-base)/48;
+    if((tail && index<71) || (!tail && ((list_return==0x1425c8 && index>=6) ||
+       (list_return!=0x1425c8 && (index<6 || index>=71)))))return false;
+    const auto g=ld32(sp+2232);
+    if(g<0x100000+2224 || (g&15) || g>kRamSize-(73584-2224))return false;
+    const auto owner=g-2224; const auto phase=ld16(owner);
+    if((phase!=3 && phase!=10) || ld16(owner+2)!=phase || ld32(owner+8)!=owner ||
+       ld32(owner+24)!=0x2dbba8 || ld32(frame+112)!=(phase==3?0x2dbc14u:0x2dbc58u) ||
+       ld32(g)!=base || ld32(g+12)!=5 || ld32(g+16)!=6 || ld32(g+20)!=13 ||
+       ld32(g+28)!=13 || ld32(g+32)!=5 || ld32(g+40)!=4 || ld32(g+44)!=72)return false;
+    constexpr unsigned prefix[]{14,5,0,0,26,5};
+    constexpr unsigned row[]{5,0,0,0,15,15,20,15,20,20,15,0,5};
+    for(unsigned i=0;i<77;++i){
+        const auto expected=i<6?prefix[i]:i<71?row[(i-6)%13]:i==71?5u:11u;
+        if(ld16(base+i*48+12)!=expected)return false;
+    }
+    if(ld32(base+77*48)!=0 || ld32(base)!=0x411020 ||
+       ld32(base+16)!=289 || ld32(base+20)!=310 || ld16(d+12)!=type)return false;
+    return true;
+}
+// The card is copied into a live grid; static atlas IDs cannot identify its
+// owner. Recover it from the original list wrapper, then authenticate the
+// entire bounded Items-target call chain. Mode 5 has an extra animated overlay
+// and deliberately does not qualify for this complete mode-0 composition.
+bool target_card_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
+    if (!stack_fits(sp,2560) || ld32(sp+2216)!=0x1163f4 ||
+        ld32(sp+2256)!=0x2c09b8 || ld32(sp+2464)!=0x2c18f4 ||
+        ld32(sp+2520)!=0x2c22d4 || ld32(sp+2544)!=0x327d34) return false;
+    const auto card=ld32(sp+2232);
+    if (!card || (card&15) || card>kRamSize-5360 || !ld8(card+13) ||
+        ld16(card+104)!=0 || static_cast<std::int16_t>(ld16(card+112))<0 ||
+        d<card+212 || d>=card+212+14*48 || (d-card-212)%48) return false;
+    static constexpr unsigned types[]{14,0,15,0,21,0,0,42,20,0,20,0,20,0};
+    // Refuse the whole new composition if the copied list no longer has the
+    // complete reviewed set, rather than upgrade only whichever rows still fit.
+    for (unsigned i=0;i<14;++i)
+        if (ld16(card+212+i*48+12)!=types[i]) return false;
+    if (ld32(card+212+14*48)!=0) return false;
+    const auto index=(d-card-212)/48;
+    return types[index]==type && ld16(d+12)==type &&
+        ld32(card+212)==0x411020 && ld16(card+224)==14 &&
+        ld32(card+228)==192 && ld32(card+232)==94;
+}
+}
+
+std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
+                                   std::uint64_t xyz) noexcept {
+    const auto sp=c.r[29].w[0];
+    if(compose_ui()) {
+        if(stack_fits(sp,2528) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118b90) {
+            const auto d=ld32(sp+40);
+            if(shop_descriptor(sp+96,d,0) || shop_preview_descriptor(sp+96,d,0)) {
+                const auto expected=std::int64_t(ld32(d))+
+                    std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
+                if(expected>0&&expected<=kRamSize-20&&sprite==expected)return text_xyz(xyz);
+            }
+        }
+        unsigned shop_d=0,shop_owner=0;
+        const auto highlight=[&](unsigned bytes,unsigned desc,unsigned ra) {
+            if(!stack_fits(sp,bytes+2432)||ld32(sp+ra)!=0x11715c)return false;
+            const auto d=ld32(sp+desc);
+            if(!shop_descriptor(sp+bytes,d,11)||ld32(d)!=0x411570 ||
+                sprite<0x411570||sprite>=0x411570+10*20||(sprite-0x411570)%20)return false;
+            shop_d=d;shop_owner=ld32(sp+bytes+2232)-2224;return true;
+        };
+        if(highlight(320,280,312)||highlight(336,296,328)||highlight(224,184,216)) {
+            const auto result=text_xyz(xyz);
+            if(shop_owner_ && sprite<0x411570+9*20){
+                if(shop_epoch_!=active_frame_ || shop_owner!=shop_owner_ ||
+                   (shop_recording_&&shop_recording_!=shop_d))shop_failed_=true;
+                shop_recording_=shop_d;
+                auto &pair=shop_endpoints_[(sprite-0x411570)/20];
+                pair.first=pair.second;pair.second=std::uint32_t(result);
+                pair.count=std::min(pair.count+1,3u);
+            }
+            return result;
+        }
+    }
+    // Type14 nine-patch caps/fills and the preceding shadow use distinct
+    // original frames. All endpoints retain the dynamic card descriptor.
+    unsigned descriptor=0,frame_sp=0;
+    const auto family=[&](unsigned bytes,unsigned desc,unsigned ra,unsigned caller){
+        if(!stack_fits(sp,bytes)||ld32(sp+ra)!=caller)return false;
+        const auto d=ld32(sp+desc);
+        if(!target_card_descriptor(sp+bytes,d,14))return false;
+        descriptor=d;frame_sp=sp+bytes;return true;
+    };
+    if(compose_ui() && (family(320,280,312,0x11715c)||
+        family(336,296,328,0x11715c)||family(224,184,216,0x11715c)||
+        (stack_fits(sp,112)&&ld32(sp+64)==0x115928&&
+         family(112,40,96,0x117140)))) {
+        const auto card=ld32(frame_sp+2232);
+        const auto result=category_panel_xyz(c,sprite,xyz);
+        if(sprite>=0x411020&&sprite<=0x411020+9*20&&(sprite-0x411020)%20==0&&
+           descriptor==card+212&&party_grid_&&card>=party_grid_+16&&
+           (card-party_grid_-16)%5360==0&&(card-party_grid_-16)/5360<8){
+            if(party_recording_&&party_recording_!=card)party_failed_=true;
+            party_recording_=card;
+            auto &pair=party_endpoints_[(sprite-0x411020)/20];
+            pair.first=pair.second;pair.second=std::uint32_t(result);
+            pair.count=std::min(pair.count+1,3u);
+        }
+        return result;
+    }
+    // Type 0 -> 114a28(32) -> 1147e8(64). Preserve all older families and
+    // avoid double transforming the original frame/name decoration atlases.
+    if (compose_ui() && stack_fits(sp,2656) && ld32(sp+48)==0x114a70 &&
+        ld32(sp+80)==0x118b90) {
+        const auto d=ld32(sp+40);
+        if (target_card_descriptor(sp+96,d,0)) {
+            const auto expected=std::int64_t(ld32(d))+
+                std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
+            if (expected>0 && expected<=kRamSize-20 && sprite==expected)
+                return text_xyz(xyz);
+        }
+    }
+    return category_panel_xyz(c,sprite,xyz);
+}
+
+std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
+    const auto sp=c.r[29].w[0];
+    if(compose_ui() && stack_fits(sp,4352+2432) && ld32(sp+4216)==0x119a88 &&
+       ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08 &&
+       ld32(sp+4336)==0x118248 && (shop_descriptor(sp+4352,ld32(sp+4280),20) ||
+        shop_footer_descriptor(sp+4352,ld32(sp+4280)) ||
+        shop_preview_descriptor(sp+4352,ld32(sp+4280),20)))return text_xyz(xyz);
+    // Both right-aligned type20 and centred type21 retain the descriptor in
+    // their 64-byte alignment wrapper's saved r21, not the string-valued r21
+    // in the 4224-byte leaf. This does not admit other users of the font atlas.
+    if (compose_ui() && stack_fits(sp,6912) && ld32(sp+4216)==0x119a88 &&
+        ld32(sp+4336)==0x118248) {
+        const auto d=ld32(sp+4280);
+        const bool right=ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08;
+        const bool center=ld32(sp+4224)==0x11a848 && ld32(sp+4296)==0x11ba30;
+        if ((right && target_card_descriptor(sp+4352,d,20)) ||
+            (center && target_card_descriptor(sp+4352,d,21))) return text_xyz(xyz);
+    }
+    return list_number_xyz(c,xyz);
+}
+
+std::uint64_t Patch::party_bar_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
+    const auto sp=c.r[29].w[0];
+    // Full original mode-0 type42 ->124430(32)->124484(176)->10f6a4(48).
+    // Both foreground and background strips are covered; only final X changes.
+    if (!compose_ui() || !stack_fits(sp,2816) ||
+        (ld32(sp+32)!=0x1246d8 && ld32(sp+32)!=0x12487c) ||
+        ld32(sp+200)!=0x124458 || ld32(sp+240)!=0x118f84 ||
+        !target_card_descriptor(sp+256,ld32(sp+168),42)) return xyz;
+    return text_xyz(xyz);
+}
+
+void Patch::begin_shop_capture(std::uint32_t owner) noexcept {
+    shop_endpoints_={};shop_owner_=owner;shop_epoch_=active_frame_;
+    shop_recording_=shop_rows_=0;shop_failed_=false;
+    if(!compose_ui()||!owner||!stack_fits(owner,73584)){shop_owner_=0;shop_failed_=true;}
+}
+bool Patch::consume_shop_row(std::uint32_t descriptor,std::uint32_t x,std::uint32_t y,
+                             std::uint32_t width,std::uint32_t height) noexcept {
+    const auto pairs=shop_endpoints_;shop_endpoints_={};
+    const auto recording=shop_recording_;shop_recording_=0;
+    auto fail=[&]{shop_failed_=true;return false;};
+    constexpr unsigned first=0x429510+72*48,atlas=0x411570;
+    if(!compose_ui()||shop_failed_||!shop_owner_||shop_epoch_!=active_frame_ ||
+       recording!=descriptor||descriptor<first||descriptor>=first+5*48||(descriptor-first)%48 ||
+       width!=271*16||height!=44*16||x>65535-width||y>65535-height)return fail();
+    const auto bit=1u<<((descriptor-first)/48);if(shop_rows_&bit)return fail();
+    const unsigned left=ld16(atlas+10)*16,right=ld16(atlas+50)*16;
+    const unsigned top=ld16(atlas+12)*16,bottom=ld16(atlas+132)*16;
+    if(!left||!right||!top||!bottom||left+right>=width||top+bottom>=height)return fail();
+    const unsigned xs[]{x,x+left,x+width-right,x+width},ys[]{y,y+top,y+height-bottom,y+height};
+    for(unsigned part=0;part<9;++part){
+        const auto a=(std::uint64_t(ys[part/3])<<16)|xs[part%3];
+        const auto b=(std::uint64_t(ys[part/3+1])<<16)|xs[part%3+1];
+        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(centered_xyz(a))||
+           pairs[part].second!=std::uint32_t(centered_xyz(b)))return fail();
+    }
+    shop_rows_|=bit;return true;
+}
+bool Patch::consume_shop_draw(std::uint32_t owner,unsigned selected_row) noexcept {
+    const bool complete=compose_ui()&&!shop_failed_&&shop_owner_==owner&&shop_owner_&&
+        shop_epoch_==active_frame_&&selected_row<5&&shop_rows_==(1u<<selected_row)&&!shop_recording_;
+    begin_shop_capture(0);return complete;
+}
+
+void Patch::begin_party_capture(std::uint32_t grid) noexcept {
+    party_endpoints_={};party_grid_=grid;party_recording_=party_frames_=party_sealed_=0;party_failed_=false;
+    if(!grid||(grid&15)||grid>kRamSize-53056){party_grid_=0;party_failed_=true;}
+}
+bool Patch::consume_party_frame(std::uint32_t card,std::uint32_t x,std::uint32_t y,
+                                std::uint32_t width,std::uint32_t height) noexcept {
+    const auto pairs=party_endpoints_;party_endpoints_={};
+    const auto recording=party_recording_;party_recording_=0;
+    auto fail=[&]{party_failed_=true;return false;};
+    if(!compose_ui()||party_failed_||!party_grid_||recording!=card||card<party_grid_+16||
+       (card-party_grid_-16)%5360||(card-party_grid_-16)/5360>=8||
+       width!=192*16||height!=94*16||x>65535-width||y>65535-height)return fail();
+    const unsigned index=(card-party_grid_-16)/5360,bit=1u<<index;
+    if(party_frames_&bit)return fail();
+    constexpr unsigned atlas=0x411020;
+    const unsigned left=ld16(atlas+10)*16,right=ld16(atlas+50)*16;
+    const unsigned top=ld16(atlas+12)*16,bottom=ld16(atlas+132)*16;
+    const int shadowx=static_cast<std::int16_t>(ld16(atlas+196))*16,shadowy=static_cast<std::int16_t>(ld16(atlas+198))*16;
+    if(!left||!right||!top||!bottom||left+right>=width||top+bottom>=height||
+       std::int64_t(x)-shadowx<0||std::int64_t(y)-shadowy<0||
+       std::int64_t(x)+width+shadowx>65535||std::int64_t(y)+height+shadowy>65535||
+       std::int64_t(width)+2*shadowx<=0||std::int64_t(height)+2*shadowy<=0)return fail();
+    const unsigned xs[]{x,x+left,x+width-right,x+width},ys[]{y,y+top,y+height-bottom,y+height};
+    for(unsigned part=0;part<10;++part){
+        if(part==4){if(pairs[part].count)return fail();continue;} // original type14 suppresses centre
+        unsigned x0,y0,x1,y1;
+        if(part==9){x0=std::int64_t(x)-shadowx;y0=std::int64_t(y)-shadowy;x1=std::int64_t(x)+width+shadowx;y1=std::int64_t(y)+height+shadowy;}
+        else {x0=xs[part%3];x1=xs[part%3+1];y0=ys[part/3];y1=ys[part/3+1];}
+        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(centered_xyz((std::uint64_t(y0)<<16)|x0))||
+           pairs[part].second!=std::uint32_t(centered_xyz((std::uint64_t(y1)<<16)|x1)))return fail();
+    }
+    party_frames_|=bit;return true;
+}
+bool Patch::seal_party_card(const Cpu&c) noexcept {
+    const auto sp=c.r[29].w[0],card=c.r[17].w[0];
+    auto fail=[&]{party_failed_=true;return false;};
+    if(!compose_ui()||party_failed_||!party_grid_||!stack_fits(sp,280)||
+       ld32(sp+192)!=0x2c18f4||ld32(sp+248)!=0x2c22d4||ld32(sp+272)!=0x327d34||
+       card<party_grid_+16||(card-party_grid_-16)%5360||(card-party_grid_-16)/5360>=8)return fail();
+    static constexpr unsigned types[]{14,0,15,0,21,0,0,42,20,0,20,0,20,0};
+    if(!ld8(card+13)||ld16(card+104)||static_cast<std::int16_t>(ld16(card+112))<0||
+       ld32(card+212)!=0x411020||ld32(card+228)!=192||ld32(card+232)!=94||ld32(card+212+14*48))return fail();
+    for(unsigned i=0;i<14;++i)if(ld16(card+212+i*48+12)!=types[i])return fail();
+    const auto bit=1u<<((card-party_grid_-16)/5360);
+    if(!(party_frames_&bit)||(party_sealed_&bit)||party_recording_)return fail();
+    party_sealed_|=bit;return true;
+}
+bool Patch::consume_party_grid(std::uint32_t grid,std::uint32_t visible_mask) noexcept {
+    const bool result=compose_ui()&&!party_failed_&&grid==party_grid_&&visible_mask&&
+        !(visible_mask&~255u)&&party_frames_==visible_mask&&party_sealed_==visible_mask&&!party_recording_;
+    begin_party_capture(0);return result;
+}
+
+void Patch::begin_list_capture() noexcept { list_endpoints_={}; }
+
+bool Patch::consume_list_row(std::uint32_t atlas, std::uint32_t x,
+                            std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept {
+    const auto captured=list_endpoints_;
+    begin_list_capture(); // a duplicate/partial draw cannot reuse stale endpoints
+    if (!compose_ui() || atlas<0x411480 || atlas>0x411520 ||
+        (atlas-0x411480)%80 || x>65535 || y>65535 ||
+        !width || !height || width>65535-x || height>65535-y) return false;
+    const auto left=std::uint32_t(ld16(atlas+10))*16;
+    const auto right=std::uint32_t(ld16(atlas+50))*16;
+    if (!left || !right || left+right>=width ||
+        std::uint32_t(ld16(atlas+12))*16!=height ||
+        std::uint32_t(ld16(atlas+32))*16!=height ||
+        std::uint32_t(ld16(atlas+52))*16!=height) return false;
+    const std::uint32_t starts[]{x,x+left,x+width-right};
+    const std::uint32_t ends[]{x+left,x+width-right,x+width};
+    const auto style=(atlas-0x411480)/80;
+    for (unsigned part=0;part<3;++part) {
+        const auto &pair=captured[style*3+part];
+        const auto first=std::uint32_t(centered_xyz((std::uint64_t(y)<<16)|starts[part]));
+        const auto second=std::uint32_t(centered_xyz((std::uint64_t(y+height)<<16)|ends[part]));
+        if (pair.count!=2 || pair.first!=first || pair.second!=second) return false;
+    }
+    return true;
+}
+
+std::uint64_t Patch::list_number_xyz(const Cpu &c, std::uint64_t xyz) noexcept {
+    // Type 20 sets alignment=1: 118240 -> 11b958 -> 11a870 (right
+    // alignment, saves and replaces r21) -> 119a54 -> 119a94. Recover the
+    // descriptor from 11a870's saved r21, not the leaf's string-valued r21.
+    const auto sp=c.r[29].w[0];
+    if (!compose_ui() || !stack_fits(sp,4352) || ld32(sp+4216)!=0x119a88 ||
+        ld32(sp+4224)!=0x11a8f4 || ld32(sp+4296)!=0x11ba08 ||
+        ld32(sp+4336)!=0x118248 || !list_descriptor(ld32(sp+4280),20)) return xyz;
+    return text_xyz(xyz);
 }
 
 std::uint64_t Patch::text_xyz(std::uint64_t xyz) noexcept {
@@ -197,3 +699,6 @@ void Patch::movie_packet() noexcept {
 
 Patch &session() noexcept { static Patch instance; return instance; }
 } // namespace ps2::at1_widescreen
+
+
+

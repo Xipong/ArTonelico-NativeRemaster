@@ -44,23 +44,32 @@ READER_FILES = ('README-launcher.md', 'docs/steam-deck.md', 'docs/portable-packa
 TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp', 'at1_text_overlay.hpp')
 RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
-                   'at1_input_prompts.hpp', 'at1_input_prompts.cpp')
+                   'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp')
 SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp')
 SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
 NAME_NATIVE_FILES = ('at1_name_text.hpp', 'at1_name_text.cpp')
-TEXTURE_LABEL_NATIVE_FILES = ('at1_texture_labels.hpp', 'at1_texture_labels.cpp')
+TEXTURE_LABEL_NATIVE_FILES = ('at1_texture_labels.hpp', 'at1_texture_labels.cpp',
+                 'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp')
 TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
 # Match the compiler/runtime: v2 adds a dense glyph atlas and trailing CRC.
 NATIVE_LABEL_BOUNDS = {b'AT1LBL1\0': (76, 64 << 10), b'AT1LBL2\0': (80, 16 << 20)}
 BATTLE_NATIVE_FILES = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 GAME_DATA_NATIVE_FILES = ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')
-SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp')
-SLICE_TOOLS = ('tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
+SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp', 'at1_native_lzr.cpp',
+                      'at1_native_strings.hpp', 'at1_native_strings.cpp',
+                      'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_provenance.hpp',
+                      'at1_hse_owner_epoch.hpp', 'at1_hse_owner_hooks.hpp',
+                      'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
+                      'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
+                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp')
+SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
                'config/native-resource-profile.json')
-ADX_SOURCES = ('runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp')
+ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
+               'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
+               'runtime/src/iop/native_lossless_game.hpp', 'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 RESOURCE_ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 RESOURCE_BLOB = {'size': 159008, 'sha256': 'b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071'}
@@ -1036,7 +1045,7 @@ def prepare(args):
             for name, source in setters.items():
                 check_binding(contained(args.runtime_source, name), source, 'battle pointer setter')
             provenance['battle_pointer_hooks'] = {'staged_module_sources': expected, 'setter_sources': setters}
-        for mode in ('text', 'ui_text', 'widescreen', 'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer'):
+        for mode in ('text', 'ui_text', 'widescreen', 'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'):
             if mode + '_hooks' in native:
                 validate_project_binding(args.project, native[mode + '_hooks']['script'], 'tools/instrument_' + mode + '_units.py')
         if 'ui_text_hooks' in native:
@@ -1226,7 +1235,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
                     or record.get('module_sources') != expected or record.get('profile_sha256') != profile_sha
                     or record.get('input', {}).get('profile_sha256') != profile_sha
                     or record.get('input', {}).get('elf_sha256') != provenance.get('accepted_elf_sha256')
-                    or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp'}
+                    or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}
                     or not isinstance(inputs, dict) or not inputs or not isinstance(outputs, dict)
                     or set(inputs) != set(outputs) or (previous is not None and inputs != previous)):
                 fail('texture-label archive transform/profile/chain mismatch')
@@ -1579,7 +1588,7 @@ def verify_archive(path: Path) -> dict:
                 fail('native ADX decoder source inventory missing')
             if manifest['kind']=='source':
                 required.update((*SLICE_TOOLS, *selected, *('upstream/runtime/'+n for n in ADX_SOURCES),
-                                 'upstream/runtime/host/main.cpp','upstream/runtime/runtime/src/system.cpp'))
+                                 'upstream/runtime/host/main.cpp','upstream/runtime/host/music_capture_file.hpp','upstream/runtime/runtime/src/system.cpp'))
                 for name,b in tools.items():
                     if name in names and manifest['files'][name]!=b:
                         fail('native slice SOURCE tool binding mismatch: '+name)
@@ -1593,7 +1602,9 @@ def verify_archive(path: Path) -> dict:
                         fail('native ADX SOURCE binding mismatch')
                 cmake = 'upstream/runtime/CMakeLists.txt'
                 if cmake in names and any(n.encode() not in archive.read(cmake) for n in
-                    ('runtime/src/at1_native_resources.cpp','runtime/src/at1_native_music.cpp','runtime/src/iop/native_adx.cpp')):
+                    ('runtime/src/at1_native_resources.cpp','runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp','runtime/src/at1_native_memory.cpp',
+                     'runtime/src/at1_native_music.cpp','runtime/src/iop/native_adx.cpp',
+                     'runtime/src/iop/native_lossless_music.cpp','runtime/src/iop/native_lossless_game.cpp')):
                     fail('native slice CMake consumer missing')
             else:
                 record = provenance.get('native_slices')
@@ -1610,6 +1621,14 @@ def verify_archive(path: Path) -> dict:
                     stem = 'at1_native_resources' if mode=='resource' else 'at1_native_music'
                     adapters = {'native/'+stem+ext: canonical['native/'+stem+ext] for ext in ('.hpp','.cpp')}
                     if mode=='resource':
+                        adapters['native/at1_scene_registry.hpp'] = canonical['native/at1_scene_registry.hpp']
+                        adapters['native/at1_scene_capture.hpp'] = canonical['native/at1_scene_capture.hpp']
+                        adapters['native/at1_scene_provenance.hpp'] = canonical['native/at1_scene_provenance.hpp']
+                        for name in ('at1_hse_owner_epoch.hpp','at1_hse_owner_hooks.hpp','at1_hse_provisional_ranges.hpp','at1_hse_dma_hooks.hpp','at1_model_resource.hpp','at1_model_sha256.hpp','at1_model_resource_hooks.hpp'):
+                            adapters['native/'+name]=canonical['native/'+name]
+                        adapters.update({'native/'+stem+ext: canonical['native/'+stem+ext]
+                                         for stem in ('at1_native_lzr', 'at1_native_strings', 'at1_native_memory')
+                                         for ext in ('.hpp', '.cpp')})
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
                                          for name in (*resource_helper.BUILD_INPUTS,*selected)})
                     if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
@@ -1618,11 +1637,11 @@ def verify_archive(path: Path) -> dict:
                         fail('native slice archive producer binding mismatch: '+mode)
                     if member not in names: continue
                     transform = json.loads(archive.read(member))
-                    if (transform.get('format')!=('at1-resource-aot-output-v1' if mode=='resource' else 'at1-audio-passive-v1')
+                    if (transform.get('format')!=('at1-resource-aot-output-v1' if mode=='resource' else 'at1-audio-native-block-v8')
                             or transform.get('instrumenter_sha256')!=hook['script']['sha256']
                             or transform.get('adapter_sources')!=adapters
                             or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')
-                            or len(transform.get('hooks',{}))!=(2 if mode=='resource' else 24)
+                            or len(transform.get('hooks',{}))!=(13 if mode=='resource' else 37)
                             or (previous is not None and transform.get('input',{}).get('files')!=previous)):
                         fail('native slice archive transform receipt mismatch: '+mode)
                     previous = {**transform['files'],filename:manifest['files'][member]['sha256']}
@@ -1843,3 +1862,9 @@ def main(argv=None) -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
+
+
+
+
+

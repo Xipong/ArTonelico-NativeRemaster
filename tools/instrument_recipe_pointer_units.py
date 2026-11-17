@@ -19,12 +19,18 @@ from instrument_fastboot_units import plain_path, read_inputs
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
+    'unit_0071.cpp': 'e44718855b43b5f703abe928de40c7d11d95526c46ced1ff2f830dcaa1a5e3c5',
     'unit_0005.cpp': '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
     'unit_0007.cpp': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6',
     'unit_0010.cpp': '1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7',
     'unit_0084.cpp': '827ad183af5e7ec78077bc62fc42d122dca4fae7f8ec827048f793c88b0b179f',
     'unit_0085.cpp': '296a749dd7d8e14e7b67bffdc9100b0cc7bfc04b20e971cb442f32ab9c22ce22',
 }
+TARGET_UNIT_SHA256 = {'unit_0082.cpp': '0204c88621c6a6d7f6f464e7a82b821192a8304673200cc226dcaeab99af8b13', 'unit_0077.cpp': 'd70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288', 'unit_0070.cpp': '5b0757d83695d3e2e153e7cba4c7d0f91f3e67c9a3c9aa90ceec57112c8725ba', 'unit_008A.cpp': '63b457cd709320491467f222e4b1a3130e812852436750a6e15ec3606f480b0d'}
+QUANTITY_SITES = {'unit_0007.cpp': (0x11f7e4,0x11fa74), 'unit_0082.cpp': (0x30944c,0x309578)}
+SHOP_SITES = {'unit_0077.cpp': (0x2dc1f0,0x2dcc9c)}
+TARGET_SITES = {"unit_0070.cpp": (0x2c20cc, 0x2c22a4, 0x2c22d4, 0x2c1014), "unit_008A.cpp": (0x3285d8, 0x328628), "unit_0005.cpp": (0x11715c,)}
+TARGET_WORDS = {0x11e900:0x8defea30,0x11e904:0x31ef4000,0x30944c:0x27bdffe0,0x309578:0x0c044e2d,0x11f7e4:0x27bdfff0,0x11fa74:0xdfbf0008,0x2dc1f0:0x27bdfff0,0x2dcc9c:0x27bdfff0,0x2c1014:0x0c044e2d,0x2c20cc:0x27bdffe0,0x2c22a4:0x27bdffe0,0x2c22d4:0xdfb00000,0x3285d8:0x00108400,0x328628:0x340cd6c0,0x11715c:0x100007a1}
 SITES = {
     'unit_0005.cpp': [(0x117e68, 'row_rendered')],
     'unit_0010.cpp': [(0x142338, 'list_begin'), (0x142704, 'list_rendered')],
@@ -46,7 +52,7 @@ def elf_binding(path):
     data = plain_path(path).read_bytes()
     if len(data) != 9974324 or sha(data) != ELF_SHA256:
         raise ValueError('unsupported actual ELF SHA-256/size')
-    for pc, word in WORDS.items():
+    for pc, word in (WORDS | TARGET_WORDS).items():
         if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
             raise ValueError(f'original instruction drift {pc:08x}')
     return {'sha256': sha(data), 'size': len(data)}
@@ -60,7 +66,8 @@ def desktop_original(name, current):
         import instrument_widescreen_units as wide
         raw = current
         if raw.startswith(wide.INCLUDE):
-            raw = raw[len(wide.INCLUDE):]
+            raw = wide.category_arrow_stage(raw[len(wide.INCLUDE):], inverse=True)
+            raw = raw.replace(".category_panel_xyz(", ".party_panel_xyz(")
             for pc, unit, lo, hi, base, offset, expression in wide.VALUE_SITES:
                 if unit != '0005':
                     continue
@@ -91,14 +98,15 @@ def desktop_original(name, current):
         raw = dialogue.original_unit(name, raw)
     else:
         raw = expected = current
-    if sha(raw.encode()) != UNIT_SHA256[name] or expected != current:
+    if sha(raw.encode()) != (UNIT_SHA256 | TARGET_UNIT_SHA256)[name] or expected != current:
         raise ValueError('pinned complete desktop AOT unit drift: '+name)
     return raw
 
 
 def transform_unit(name, text, *, desktop_modal=False):
-    original = desktop_original(name, text) if desktop_modal and name in UNIT_SHA256 else text
-    if name not in UNIT_SHA256 or sha(original.encode()) != UNIT_SHA256[name]:
+    pins=UNIT_SHA256 | (TARGET_UNIT_SHA256 if desktop_modal else {})
+    original = desktop_original(name, text) if desktop_modal and name in pins else text
+    if name not in pins or sha(original.encode()) != pins[name]:
         raise ValueError('pinned AOT unit drift: '+name)
     for pc, seam in SITES.get(name, []):
         anchor = f'L_{pc:08X}:\n'
@@ -106,6 +114,38 @@ def transform_unit(name, text, *, desktop_modal=False):
             raise ValueError('exact native seam drift')
         call = (f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n' if desktop_modal else f'    ps2::at1_recipe_pointer::notify(c, ps2::at1_recipe_pointer::Seam::{seam});\n')
         text = text.replace(anchor, anchor + call, 1)
+    if name == 'unit_0071.cpp' and desktop_modal:
+        for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0):
+            anchor = f'L_{pc:08X}:\n'
+            if text.count(anchor) != 1:
+                raise ValueError('exact Items native seam drift')
+            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n', 1)
+    if desktop_modal:
+        for pc in QUANTITY_SITES.get(name, ()):
+            anchor=f'L_{pc:08X}:\n'
+            if text.count(anchor)!=1:raise ValueError('exact Shop quantity seam drift')
+            text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n',1)
+        if name=='unit_0007.cpp':
+            a,b=text.index('L_0011E8F0:\n'),text.index('L_0011E934:\n')
+            body=text[a:b];old='ld32((c.r[15].w[0] - 5584u))'
+            if body.count(old)!=1:raise ValueError('exact Shop selector cancel read drift')
+            body=body.replace(old,'ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, std::span<std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), '+old+')')
+            text=text[:a]+body+text[b:]
+            a,b=text.index('L_0011F7E4:\n'),text.index('L_0011FA80:\n')
+            body=text[a:b]
+            for expr,count in [('ld32((c.r[15].w[0] - 5584u))',2),('ld32((c.r[14].w[0] + 8u))',4)]:
+                if body.count(expr)!=count:raise ValueError('exact numeric pressed operand drift')
+                body=body.replace(expr,'ps2::at1_desktop_pointer::session().shop_quantity_pressed(c, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), '+expr+')')
+            text=text[:a]+body+text[b:]
+        for pc in SHOP_SITES.get(name, ()):
+            anchor=f'L_{pc:08X}:\n'
+            if text.count(anchor)!=1:raise ValueError('exact Shop source seam drift')
+            text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n',1)
+        for pc in TARGET_SITES.get(name, ()):
+            anchor = f'L_{pc:08X}:\n'
+            if text.count(anchor) != 1:
+                raise ValueError('exact Items target source seam drift')
+            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n', 1)
     if name == 'unit_0007.cpp' and not desktop_modal:
         start, end = text.index('L_0011E830:'), text.index('L_0011E8C0:')
         body = text[start:end]
@@ -128,14 +168,14 @@ def instrument(folder, output, elf, *, desktop_modal=False):
         raise ValueError('already recipe-instrumented')
     binding = elf_binding(elf)
     transformed = dict(files)
-    for name in UNIT_SHA256:
+    for name in (UNIT_SHA256 | (TARGET_UNIT_SHA256 if desktop_modal else {})):
         transformed[name] = transform_unit(name, files[name].decode(), desktop_modal=desktop_modal).encode()
     project = Path(__file__).resolve().parents[1]
     adapter_sources = {}
     if desktop_modal:
         from instrument_pointer_units import DESKTOP_SOURCES
         adapter_sources = {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES +
-                           ('native/at1_recipe_pointer.hpp', 'native/at1_recipe_pointer.cpp')}
+                           ('native/at1_recipe_pointer.hpp', 'native/at1_recipe_pointer.cpp', 'native/at1_items_pointer.hpp', 'native/at1_items_pointer.cpp', 'native/at1_items_target.hpp', 'native/at1_items_target.cpp', 'native/at1_shop_pointer.hpp', 'native/at1_shop_pointer.cpp')}
     receipt = {'format': 'at1-recipe-pointer-output-v1', 'elf': binding,
                'input': {n: sha(b) for n, b in files.items()},
                'output': {n: sha(b) for n, b in transformed.items()},
@@ -145,7 +185,7 @@ def instrument(folder, output, elf, *, desktop_modal=False):
                'original_setter_adapter_required': not desktop_modal,
                'runtime_setter_header': 'ps2/recipe_pointer_setter.hpp',
                'adapter_sources': adapter_sources,
-               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870']}
+               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)] if desktop_modal else []) + ([f'PRE {pc:08X} shop' for rows in SHOP_SITES.values() for pc in rows] if desktop_modal else []) + ([f'PRE {pc:08X} shop_quantity' for rows in QUANTITY_SITES.values() for pc in rows]+['READ original numeric pressed operands x6'] if desktop_modal else []) + ([f'PRE {pc:08X} items_target' for rows in TARGET_SITES.values() for pc in rows] if desktop_modal else [])}
     if files != read_inputs(folder):
         raise ValueError('generated input changed during copy')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -172,3 +212,9 @@ if __name__ == '__main__':
     args = parser.parse_args()
     receipt = instrument(args.input, args.output, args.elf, desktop_modal=args.desktop_modal)
     print(json.dumps({'hooks': receipt['hooks'], 'files': len(receipt['output']), 'default_inert': receipt['default_inert']}))
+
+
+
+
+
+

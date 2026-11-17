@@ -277,7 +277,7 @@ class UITests(unittest.TestCase):
         # pointer/widescreen/etc stage must be composed after UI, not overwritten.
         original=(GENERATED/'unit_000C.cpp').read_bytes()
         transformed=(staged/'unit_000C.cpp').read_text()
-        inverse=transformed.replace('#include "at1_ui_text.hpp"\n','',1)
+        inverse=ins.inverse_text_layout(transformed).replace('#include "at1_ui_text.hpp"\n','',1)
         for pc in ins.HOOKS:
             inverse=inverse.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
         inverse=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', inverse, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)
@@ -285,7 +285,7 @@ class UITests(unittest.TestCase):
         v9=PRIVATE/'generated/retail-2f0a3fe2-desktop-v9'
         staged9=self.out/'staged-v9'
         receipt9=ins.instrument(v9,staged9,ELF,ins.snapshot(v9,ELF))
-        current=(staged9/'unit_000C.cpp').read_text().replace('#include "at1_ui_text.hpp"\n','',1)
+        current=ins.inverse_text_layout((staged9/'unit_000C.cpp').read_text()).replace('#include "at1_ui_text.hpp"\n','',1)
         for pc in ins.HOOKS:
             current=current.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc:08X}u)) return;\n','',1)
         current=re.sub(r'^    if \(ps2::at1_input_prompts::observe[^\n]*\n', '', current, flags=re.M).replace('#include "at1_input_prompts.hpp"\n','',1)

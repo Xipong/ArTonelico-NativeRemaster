@@ -177,6 +177,7 @@ def main() -> int:
         env = environment(directory, compiler)
         if report.get('aot', {}).get('status') == 'passed':
             env.update(AT1_ELF=str(args.elf.resolve()),
+                       AT1_GENERATED=str(output / 'aot/generated-raw'),
                        AT1_AOT_RECEIPT=str(output / 'aot/receipt.json'),
                        AT1_SYSTEM_MENU_GENERATED=str(output / 'aot/generated-raw'))
         command = [sys.executable, '-B', '-m', 'pytest', '-q', '-rs', str(path),

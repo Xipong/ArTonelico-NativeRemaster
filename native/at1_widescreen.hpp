@@ -2,6 +2,7 @@
 
 #include "ps2/cpu.hpp"
 #include <cstdint>
+#include <array>
 #include <span>
 #include <string>
 
@@ -55,6 +56,37 @@ public:
     // Exact style-0 body/fill, name-frame/image and ordinary-tail resources;
     // no global sprite/portrait heuristic. See the bounded consumer coverage.
     std::uint64_t panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    // Dynamic generic-list icons and alternate numeric font use exact saved
+    // caller/template witnesses, never a global shared-atlas classification.
+    std::uint64_t panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    // Complete category producer version. Old generated wrappers remain unchanged.
+    std::uint64_t category_panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    std::uint64_t category_arrow_xyz(const Cpu &, std::uint64_t xyz) noexcept;
+    void category_arrow_quad(const Cpu &) noexcept;
+    // Actual category highlight endpoints, consumed once by each source row.
+    void begin_category_capture() noexcept;
+    bool consume_category_row(std::uint32_t x, std::uint32_t y,
+                              std::uint32_t width) noexcept;
+    // EE-only, bounded draw witness. Start at a proven list draw, consume once
+    // after its source row renderer returns. Unknown/old producer stays closed.
+    void begin_list_capture() noexcept;
+    bool consume_list_row(std::uint32_t atlas, std::uint32_t x,
+                          std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept;
+    // Shop selected highlight: actual nine-patch endpoint witness, not a hitmap.
+    void begin_shop_capture(std::uint32_t owner) noexcept;
+    bool consume_shop_row(std::uint32_t descriptor,std::uint32_t x,std::uint32_t y,
+                          std::uint32_t width,std::uint32_t height) noexcept;
+    bool consume_shop_draw(std::uint32_t owner,unsigned selected_row) noexcept;
+    // Exact type14 emitted frame proof, sealed only after the complete card draw.
+    void begin_party_capture(std::uint32_t grid) noexcept;
+    bool consume_party_frame(std::uint32_t card,std::uint32_t x,std::uint32_t y,
+                             std::uint32_t width,std::uint32_t height) noexcept;
+    bool seal_party_card(const Cpu&) noexcept;
+    bool consume_party_grid(std::uint32_t grid,std::uint32_t visible_mask) noexcept;
+    std::uint64_t party_panel_xyz(const Cpu&, std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
+    std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
+    std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 
     // Only cache-miss rectangle called by native text 1320a4 -> 13288c.
@@ -67,6 +99,16 @@ public:
     void movie_packet() noexcept;
 
 private:
+    struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
+    std::array<EndpointPair,9> shop_endpoints_{};
+    std::uint32_t shop_owner_{},shop_recording_{},shop_rows_{};
+    std::uint64_t shop_epoch_{};
+    bool shop_failed_{};
+    std::array<EndpointPair,10> party_endpoints_{};
+    std::uint32_t party_grid_{},party_recording_{},party_frames_{},party_sealed_{};
+    bool party_failed_{};
+    std::array<EndpointPair,9> list_endpoints_{};
+    std::array<EndpointPair,3> category_endpoints_{};
     bool enabled_{};
     std::uint64_t hits_3d_{}, hits_2d_{};
     std::uint64_t last_frame_{}, active_frame_{}, frame_ui_{}, frame_movies_{};
@@ -76,3 +118,6 @@ private:
 // One instance shared by host startup and direct generated-label hooks.
 Patch &session() noexcept;
 } // namespace ps2::at1_widescreen
+
+
+

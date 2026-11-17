@@ -198,3 +198,85 @@ The earlier failing log and the successful rerun are kept as separate evidence
 in [the integration report](native-first-integration-2026-11-16.json). Sanitizer
 copy timings are diagnostic overhead and do not replace the optimized component
 measurement above.
+
+## Verified native transfers without whole-request staging
+
+The next native slice connects the existing `AT1PAK01` cache directly to seven
+executed guest-memory consumers. `Pak::read_spans` validates and pins every
+nonzero block in a request before invoking the first publication callback.
+`disc::read_native_bytes` exposes that transaction through the current mounted
+reader; no second container format, file index, decoder, or background worker is
+introduced.
+
+| Production consumer | Native publication | Retained compatibility owner |
+| --- | --- | --- |
+| `ioman` file read | Verified spans into ordinary IOP RAM | fd limits, position, return code |
+| `cdvdman` asynchronous read | Same direct IOP publication | existing job, ready probe, delay, callback/wakeup |
+| `cdvdman` stream read | Same direct IOP publication | original stream admission and position |
+| `cdvdfsv` read to IOP | Same direct IOP publication | existing RPC job and completion |
+| `cdvdfsv` read to EE | Verified spans clipped to admitted EE bytes | full sector validation and one watch notification |
+| FILEIO synchronous layout | Verified file spans into EE | existing packet classification and synchronous reply |
+| FILEIO asynchronous layout | Same direct EE publication | acknowledgment, reply header/body and completion packet |
+
+Each consumer previously copied cache blocks into a request-sized vector, then
+copied that vector into guest RAM. The admitted native paths now copy the
+verified cache data directly to its final destination. The whole request is
+still verified first: a CRC error, post-open truncation, or allocation failure
+while preparing its blocks publishes no payload. File and stream positions,
+completion events and callbacks are not advanced by such source failures.
+The asynchronous FILEIO protocol retains its existing pre-read acknowledgment;
+that word is not a completed file reply.
+
+The cache still has four 64 KiB FIFO slots. An ordinary read reuses their
+storage; a transfer pins immutable shared owners until publication finishes.
+Evicting a pinned slot allocates a replacement block instead of overwriting
+bytes that a pending callback will use. Common transfers covering at most four
+blocks keep their span plan on the stack. Source validation and plan allocation
+finish under the reader lock, then callbacks run unlocked. Cache eviction and
+even reopening the reader from a callback cannot invalidate an in-flight
+snapshot. Callback-thrown exceptions do not have a rollback guarantee.
+
+This is not unbounded streaming into guest memory: retained block bytes remain
+proportional to the admitted request, with the original 2 MiB IOP or remaining
+32 MiB EE limits supplied by the callers. The change removes the additional
+contiguous request buffer and one payload copy, not the need to retain validated
+bytes until the transaction is ready. Raw and callback-backed disc sources keep
+their previous sector/staging route. IOP watches, scratchpad, MMIO and requests
+leaving the physical RAM window retain their original staged byte-dispatch path.
+The file-descriptor state representation remains unchanged.
+
+The FILEIO dispatcher is now a named production function used by its registered
+server and the CPU fixture. Packet layouts, legacy packets under the modern
+protocol, result codes and reply ordering use that same implementation. The
+destination is captured before payload publication, including when a caller
+places its request packet inside its destination; the data watch consequently
+reports the actual destination instead of re-reading an overwritten address.
+
+### Reproduction and measured scope
+
+```sh
+python3 -m pytest -q tests/test_native_pak_spans.py \
+  tests/test_native_disc_transfer.py tests/test_native_fileio_spans.py
+AT1_FILE_IO_SANITIZE=1 ASAN_OPTIONS=detect_leaks=0:halt_on_error=1 \
+  UBSAN_OPTIONS=halt_on_error=1 python3 -m pytest -q \
+  tests/test_native_pak_spans.py tests/test_native_disc_transfer.py \
+  tests/test_native_fileio_spans.py
+```
+
+The three new suites cover **58 cases**: pinned snapshots and 11 injected
+allocation refusals, five production ioman/CDVD consumers, and both FILEIO
+layouts plus old packets under the asynchronous protocol. They compare complete
+guest memory, failure/retry progress, notification/reply order, mirrored IOP
+destinations, partial EE tails, EOF/empty/bad descriptors and in-memory ROM
+fallback. The same cases passed strict ASan/UBSan builds; LeakSanitizer was
+disabled. Existing publication, native-file and PAK/bootstrap suites also passed
+their **1 + 18 + 37 cases**. These are component results collected in separate
+runs, not an end-to-end game run.
+
+For the same synthetic 327,680-byte request, the largest allocation inside each
+admitted native consumer was **65,552 bytes**, versus **327,680 bytes** for the
+retained legacy path on the tested GCC/libstdc++ host. A warmed small span read
+required zero allocations. These are allocation observations, not peak process
+memory, physical disk traffic, startup-time or FPS measurements. ISO9660/LBA,
+IOP scheduling, guest ABIs and the original game logic are still compatibility
+boundaries; this work does not claim removal of the complete IOP subsystem.

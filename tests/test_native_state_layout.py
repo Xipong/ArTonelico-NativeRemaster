@@ -1,7 +1,7 @@
 """CPU-only real writer/diagnostic contract, not whole-machine/native-load QA.
 
-The exact machine_state body, Stream, Cpu and Session compile unchanged. Later
-subsystem serializers and cold-boot policy are controlled no-op boundaries.
+The exact machine_state/caption policy, Stream, Cpu and Session compile unchanged.
+Later subsystem serializers and other cold-boot policies are no-op boundaries.
 Big temporary states/executables are removed by agent-storage; retain only JSON.
 """
 import hashlib
@@ -52,7 +52,8 @@ def production(tmp_path_factory):
     body = re.search(r'^void machine_state\(state::Stream &s\) \{.*?^\}', source, re.M | re.S)[0]
     constants = '\n'.join(re.findall(r'^constexpr .* kState(?:Magic|Version).*;', source, re.M))
     assert 'kStateVersion = 12;' in constants
-    extracted = constants + '\n' + body + '\n'
+    cold_boot = re.search(r'^bool native_labels_cold_boot\(\) \{.*?^\}', source, re.M | re.S)[0]
+    extracted = constants + '\n' + cold_boot + '\n' + body + '\n'
     (root / 'production_machine_state.inc').write_text(extracted)
     exe = root / 'state-fixture'
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
@@ -222,3 +223,8 @@ def test_active_prefix_inspection_is_not_verified_package_load(production):
     assert result.resource_active and not result.metadata()['resource_package_verified']
     assert run([production[1], 'prefix', BLOB, path]).strip() == 'accepted'
     assert run([production[1], 'prefix-missing', BLOB, path]).strip() == 'refused'
+
+
+def test_native_caption_cold_boot_policy_precedes_state_io(production):
+    result = json.loads(run([production[1], 'cold-boot-policy', BLOB, production[0]]))
+    assert result == {'refused_before_io': 6, 'inactive_writer_accepted': True}

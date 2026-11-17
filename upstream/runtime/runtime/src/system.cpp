@@ -1,3 +1,4 @@
+#include "at1_model_transport.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "vif.hpp"
@@ -16,6 +17,7 @@
 #include "ps2/disc.hpp"
 #include "ps2/ee_live.hpp"
 #include "kernel.hpp"
+#include "dispatch_cache.hpp"
 #include "load_stats.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/memory.hpp"
@@ -30,6 +32,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
+#include "at1_native_music.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "ps2/native_pointer.hpp"
 
@@ -70,9 +73,9 @@ namespace ps2 {
 Cpu g_cpu;
 Options g_options;
 
-void native_pointer_submitted(std::uint64_t frame) {
+void native_pointer_submitted(std::uint64_t frame, bool viewport_matches) {
     auto &pointer = at1_desktop_pointer::session();
-    pointer.on_frame_submitted({g_ram, kRamSize}, frame);
+    pointer.on_frame_submitted({g_ram, kRamSize}, frame, viewport_matches);
     pointer.frame_boundary({g_ram, kRamSize});
 }
 void native_pointer_presented(std::uint64_t frame, bool success) {
@@ -511,6 +514,7 @@ std::uint64_t scheduled_at(int event) {
 }
 
 bool preempt(Cpu &c) {
+    at1::native_packets::discard_pending();
     run_due_events();
     refill(c);
     return g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
@@ -559,6 +563,9 @@ void sync_vu_thread() {
 }
 
 void machine_state(state::Stream &s) {
+    scratch_revision::invalidate();
+    at1_scene_provenance::invalidate();
+    at1::native_packets::reset();
     if (native_labels_cold_boot())
         throw std::runtime_error("native labels require process cold boot; memory cards unchanged");
     if (s.loading()) {
@@ -592,6 +599,11 @@ void machine_state(state::Stream &s) {
     // restoring CPU, RAM and kernel threads. All quick/replay/file paths use this.
     at1_native_resources::session().state(s);
     s.tag("ee");
+    // A hot load replaces instruction RAM without the guest executing a cache
+    // syscall. Cached window matches can otherwise point at the future image
+    // when its entry word is unchanged. Discard matches before any EE mutation,
+    // including a later partial-read failure; keep compiled modules available.
+    if (s.loading()) invalidate_window_instances();
     s.pod(g_cpu);
     s.bytes(g_ram, kRamSize);
     s.bytes(g_spr, kScratchpadSize);
@@ -639,6 +651,8 @@ bool save_state(const std::string &path) {
 }
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
+    at1_native_music::invalidate_replacement_bindings(); // even a partial failed load invalidates source position
+    at1_native_music::invalidate_loop_capture_owners();
     try {
         state::Reader r(data, size);
         machine_state(r);
@@ -700,6 +714,9 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
         std::fprintf(stderr, "[at1-labels] warm ELF reload refused before RAM mutation; start a new process\n");
         return false;
     }
+    scratch_revision::invalidate();
+    at1_scene_provenance::invalidate();
+    at1::native_packets::reset();
     at1_desktop_pointer::session().cancel(); // invalidate old native UI before any RAM replacement
     if (at1_fastboot::session().phase() != at1_fastboot::Phase::disabled)
         at1_fastboot::session().cancel();
@@ -816,6 +833,8 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
         throw std::runtime_error("native text warm boot refused before machine reset; start a new process");
     boot_started = true;
     at1_native_resources::session().reset();
+    at1_native_music::invalidate_replacement_bindings();
+    at1_native_music::invalidate_loop_capture_owners();
     init_watch();
     hw::reset();
     kernel::reset();
@@ -1054,6 +1073,7 @@ double vu_thread_idle_ms() { return g_vu_idle_ms.load(); }
 std::uint64_t vu1_interpreted_calls() { return vu::interpreted_calls(); }
 
 void run_vu_thread() {
+    bool model_ownership_active=false;
     gs::queue::role() = gs::queue::Role::Vu;
     gs::queue::Ring &in = gs::queue::vu();
     crash::enter_thread(crash::Thread::VectorUnit);
@@ -1073,9 +1093,27 @@ void run_vu_thread() {
         if (batch) out.hold();
         while (in.peek(h, payload)) {
             switch (h.type) {
+            case gs::queue::kModelOwnership: {
+                at1::model_transport::Marker m{};
+                if(h.bytes==sizeof m) std::memcpy(&m,payload,sizeof m);
+                // End follows kPath3Idle, so deferred MSCAL has already run.
+                // A masked/held PATH3 remainder cannot produce a clean receipt.
+                if(m.kind==at1::model_transport::Kind::end && !gif::native_ui_transfer_ready()) m.kind=at1::model_transport::Kind::cancel;
+                model_ownership_active=m.kind==at1::model_transport::Kind::begin && at1::model_transport::valid_scope(m.scope);
+                out.post(gs::queue::kModelOwnership,0,0,&m,sizeof m);
+                break;
+            }
             case gs::queue::kVif1: vif::transfer_words(1, reinterpret_cast<const std::uint32_t *>(payload), h.arg0); break;
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
             case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
+            case gs::queue::kGifScene: {
+                if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::transfer_scene(m);}
+                break;
+            }
+            case gs::queue::kGifNative: {
+                at1::native_packets::Message message; std::memcpy(&message,payload,sizeof message);
+                gif::transfer_native(message); break;
+            }
             case gs::queue::kPath3Idle: gif::vif1_idle(); break;
             case gs::queue::kNativeUi:
                 // PATH3 can still be held behind VIF's mask although its EE
@@ -1083,13 +1121,18 @@ void run_vu_thread() {
                 out.post(gs::queue::kNativeUi, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
                 break;
             case gs::queue::kGifReset:
+                model_ownership_active=false;
                 gif::drop_held();
                 gs::queue::render().post(gs::queue::kGifReset, h.arg0, h.arg1, payload, h.bytes);
                 break;
-            case gs::queue::kVuReset:
+            case gs::queue::kVuReset: {
+                const at1::model_transport::Marker invalid{};
+                if(model_ownership_active) out.post(gs::queue::kModelOwnership,0,0,&invalid,sizeof invalid);
+                model_ownership_active=false;
                 vif::reset_vu_side();
                 vu::reset();
                 break;
+            }
             case gs::queue::kVuFence:
                 out.flush(); // Publish every prior output BEFORE acknowledging the fence.
                 g_vu_fence.fetch_add(1);
@@ -1483,3 +1526,4 @@ void test_here(const char *where) {
 
 
 }
+

@@ -13,6 +13,10 @@
 #include "at1_fastboot.hpp"
 #include "at1_native_resources.hpp"
 #include "at1_native_music.hpp"
+#include "ps2/native_lossless_game.hpp"
+#include "ps2/audio_clock.hpp"
+#include <iostream>
+#include "music_capture_file.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "at1_battle_pointer.hpp"
 
@@ -39,6 +43,7 @@ namespace ps2::at1_desktop_pointer {void finish_diagnostics();}
 #include <string>
 #include <stdexcept>
 #include <string_view>
+#include <sstream>
 #include <system_error>
 #include <vector>
 #include <atomic>
@@ -116,6 +121,8 @@ std::string disc_serial(const std::string &path) {
 
 int usage() {
     std::fprintf(stderr,
+                 "audio outputs: ArTonelico.exe --list-audio-devices\n"
+                 "pack check: ArTonelico.exe --check-music-pack[-deep] manifest.txt\n"
                  "usage: ps2run [elf] [--arg text]... [--frames n] [--ntsc] [--misses file]\n"
                  "              [--disc disc.at1pak|image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
@@ -614,6 +621,19 @@ int main(int argc, char **argv) {
         argv = utf8_argv.data();
     }
 #endif
+    if (argc >= 2 && std::string_view(argv[1]) == "--list-audio-devices") {
+        if(argc!=2){std::fputs("usage: ArTonelico.exe --list-audio-devices\n",stderr);return 2;}
+#ifdef PS2_WINDOW
+        return list_audio_outputs(std::cout);
+#else
+        std::fputs("audio output inventory requires the window/audio build\n",stderr);return 2;
+#endif
+    }
+    // Pack diagnostics need no disc, translated game, SDL or audio device.
+    if (argc >= 2 && (std::string_view(argv[1]) == "--check-music-pack" || std::string_view(argv[1]) == "--check-music-pack-deep")) {
+        if (argc != 3) { std::fputs("usage: ArTonelico.exe --check-music-pack[-deep] manifest.txt\n", stderr); return 2; }
+        return ps2::iop::native_music::inspect_game_lossless_pack(ps2::os::path(argv[2]), std::cout, std::string_view(argv[1]) == "--check-music-pack-deep");
+    }
     if (argc < 2) return usage();
     const bool from_disc = argv[1][0] == '-';
     std::string program = from_disc ? std::string() : argv[1];
@@ -871,6 +891,58 @@ int main(int argc, char **argv) {
             : program_file.parent_path() / "game-data" / "fonts.at1res";
         if (!ps2::at1_native_resources::session().configure(resource_path, verified_loaded_elf_sha256, text_error))
             std::fprintf(stderr, "[at1-resource] original fallback: %s\n", text_error.c_str());
+        // Explicit replacement pack, not a second audio player. Original decoder,
+        // queue/gain/pause/clock remain authoritative; unsupported tracks fall back.
+        struct LosslessExit {
+            ~LosslessExit() {
+                const auto stats=ps2::at1_native_music::replacement_stats();
+                if(stats.enabled)std::fprintf(stderr, "[at1-music] replacement accepted headers=%llu blocks=%llu frames=%llu rejected=%llu\n",
+                    static_cast<unsigned long long>(stats.headers),static_cast<unsigned long long>(stats.blocks),
+                    static_cast<unsigned long long>(stats.frames),static_cast<unsigned long long>(stats.rejected));
+                ps2::iop::native_music::disable_game_lossless();
+            }
+        } lossless_exit;
+        if (const auto manifest = ps2::os::env("AT1_LOSSLESS_MUSIC"); !manifest.empty()) {
+            try {
+                const bool enabled = ps2::iop::native_music::configure_game_lossless(
+                    verified_loaded_elf_sha256, ps2::os::path(manifest), ps2::os::env("AT1_LOSSLESS_GAME_LOOPS")=="1");
+                std::fprintf(stderr, "[at1-music] lossless pack %s; stereo48k exact-length tracks; source-bound loops %s (not live-qualified)\n",
+                    enabled ? "configured (per-track admission required)" : "rejected, original fallback",
+                    ps2::os::env("AT1_LOSSLESS_GAME_LOOPS")=="1"?"explicitly enabled":"disabled");
+            } catch (const std::exception &e) {
+                ps2::iop::native_music::disable_game_lossless();
+                std::fprintf(stderr, "[at1-music] lossless pack error, original fallback: %s\n", e.what());
+            }
+        }
+        // Capture original loop state only. No PCM, network, or per-event disk I/O.
+        struct MusicLoopExit {
+            std::filesystem::path path;
+            ~MusicLoopExit() {
+                ps2::at1_native_music::disable_loop_capture();
+                if(path.empty())return;
+                try {
+                    std::ostringstream json;
+                    ps2::at1_native_music::write_loop_capture_json(json);
+                    if(!json)throw std::runtime_error("cannot serialize loop capture");
+                    ps2::host::write_music_capture_new(path,json.str());
+                    std::fprintf(stderr,"[at1-music] loop metadata capture written: %s\n",path.string().c_str());
+                } catch(const std::exception &e) {
+                    std::fprintf(stderr,"[at1-music] loop capture export failed: %s\n",e.what());
+                }
+            }
+        } music_loop;
+        if(ps2::os::env("AT1_NATIVE_MUSIC_LOOP_CAPTURE")=="1") {
+            const auto dir=data_dir/"diagnostics";
+            const auto path=dir/"native-music-loop.json";
+            if(std::filesystem::is_symlink(dir)||std::filesystem::exists(path)||std::filesystem::is_symlink(path)) {
+                std::fprintf(stderr,"[at1-music] loop capture path exists/unsafe; move previous capture first\n");
+                return 2;
+            }
+            std::filesystem::create_directories(dir);
+            if(!ps2::at1_native_music::configure_loop_capture(verified_loaded_elf_sha256,true))return 2;
+            music_loop.path=path;
+            std::fprintf(stderr,"[at1-music] bounded loop metadata capture enabled; quit normally to export\n");
+        }
         // Diagnostic opt-in, fixed owned userdata destination, never PCM routing.
         // Configure/export execute on this EE owner, outside run(), including
         // --load/replay and exception exits. No producer-time I/O.
@@ -897,7 +969,23 @@ int main(int argc, char **argv) {
                 return 2;
             }
             std::filesystem::create_directories(dir);
-            if (!ps2::at1_native_music::configure_trace(verified_loaded_elf_sha256)) return 2;
+            if (!ps2::at1_native_music::configure_trace(verified_loaded_elf_sha256, +[]() noexcept {
+                ps2::at1_native_music::ClockSnapshot clock{};
+#ifdef PS2_WINDOW
+                clock = music_trace_pipe_clock();
+#endif
+                const auto adma=ps2::audio_clock::snapshot();
+                clock.adma_valid=adma.valid;clock.adma_epoch=adma.epoch;
+                clock.adma_iop_cycles=adma.iop_cycles;
+                clock.spu_output_frames=adma.output_frames;clock.spu_sink_frames=adma.sink_frames;
+                clock.adma_accepted=adma.accepted;clock.adma_consumed=adma.consumed;clock.adma_queued=adma.queued;
+                clock.adma_padding=adma.padding;clock.adma_discarded=adma.discarded;
+                clock.timeline_valid = true;
+                clock.ee_ticks = ps2::now();
+                clock.video_frame = ps2::frame_count();
+                return clock;
+            })) return 2;
+            ps2::audio_clock::configure(true);
             music_trace.path = path;
         }
         ps2::at1_battle_pointer::set_hooks({
@@ -907,7 +995,13 @@ int main(int argc, char **argv) {
             [](ps2::Cpu &c, std::uint32_t original) {
                 return ps2::at1_desktop_pointer::session().selector_pressed(c, {ps2::g_ram, ps2::kRamSize}, original);
             },
-            ps2::kernel::set_battle_target_pointer_focus
+            ps2::kernel::set_battle_target_pointer_focus,
+            [](ps2::Cpu &c, std::uint32_t original) {
+                return ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, {ps2::g_ram, ps2::kRamSize}, original);
+            },
+            [](ps2::Cpu &c,std::uint32_t original,bool down){
+                return ps2::at1_desktop_pointer::session().battle_navigation_pressed(c,{ps2::g_ram,ps2::kRamSize},original,down);
+            }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");
         const bool opening_cold = load_path.empty() && ps2::g_options.replay_path.empty();
@@ -1016,3 +1110,5 @@ int main(int argc, char **argv) {
     }
     return emulate();
 }
+
+

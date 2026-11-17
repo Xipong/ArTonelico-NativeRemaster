@@ -17,6 +17,7 @@ def test_native_spu2_input():
     output = Path(os.environ['AGENT_OUT_DIR']) / 'spu2-input.json'
     source = P / 'tests/native_spu2_input_cpu.cpp'
     bound = [source, Path(__file__).resolve(), R / 'runtime/src/iop/spu2.cpp',
+             R / 'runtime/src/iop/native_adpcm.hpp', R / 'runtime/src/iop/native_pcm.hpp',
              R / 'runtime/src/iop/spu2.hpp', R / 'runtime/src/iop/kernel.hpp',
              R / 'runtime/src/iop/iop.hpp', R / 'runtime/include/ps2/state.hpp']
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in bound}

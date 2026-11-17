@@ -197,10 +197,33 @@ fn smooth_at(p: vec2<f32>) -> vec3<f32> {
 
 // A picture bigger than the window (an upscaled one in a smaller window): the looks above enlarge, and reading a few source pixels
 // per screen pixel skips the rest, which put jagged steps along thin edges such as text. Here every screen pixel is the average of
-// the source area it covers (2 to 6 smooth reads each way), the clean reduction that upscaling is for; it needs no edge smoothing.
+// the source area it covers. Ordinary reductions integrate exact sample coverage;
+// extreme/mixed-axis reductions retain 2 to 6 smooth reads each way below.
 fn reduced_scene(uv: vec2<f32>) -> vec3<f32> {
     let size = vec2<f32>(f32(blit.width), f32(blit.height));
     let footprint = size / vec2<f32>(f32(blit.out_width), f32(blit.out_height));
+    // Resolve actual high-resolution raster samples, not a second bilinear
+    // reconstruction. In UHD, X is often already 1:1 while only Y shrinks;
+    // smoothing X here erased native detail even with a full-width target.
+    // Bound work for pathological tiny windows, retaining the old bounded
+    // reconstruction below for >8:1 reduction or a mixed enlargement axis.
+    if (all(footprint >= vec2<f32>(1.0)) && all(footprint <= vec2<f32>(8.0))) {
+        let out_size = vec2<f32>(f32(blit.out_width), f32(blit.out_height));
+        let pixel = clamp(floor(uv * out_size), vec2<f32>(0.0), out_size - 1.0);
+        let lo = pixel * size / out_size;
+        let hi = (pixel + 1.0) * size / out_size;
+        let first = vec2<i32>(floor(lo));
+        let last = vec2<i32>(ceil(hi));
+        var sum = vec3<f32>(0.0);
+        for (var y = first.y; y < last.y; y += 1) {
+            let wy = min(hi.y, f32(y + 1)) - max(lo.y, f32(y));
+            for (var x = first.x; x < last.x; x += 1) {
+                let wx = min(hi.x, f32(x + 1)) - max(lo.x, f32(x));
+                sum += scene_texel(x, y) * (wx * wy);
+            }
+        }
+        return sum / ((hi.x - lo.x) * (hi.y - lo.y));
+    }
     let n = vec2<i32>(clamp(ceil(footprint) + 1.0, vec2<f32>(2.0), vec2<f32>(6.0)));
     let centre = uv * size - 0.5;
     var sum = vec3<f32>(0.0);
@@ -227,3 +250,4 @@ fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     if ((blit.options & 1u) != 0u) { c = edge_aa(in.uv, c); }
     return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }
+

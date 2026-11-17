@@ -15,7 +15,8 @@ import struct
 from build_native_labels import PROFILE, profile, elf_reader, load
 from instrument_text_units import inventory
 
-UNIT = 'unit_0006.cpp'
+PACKET_INSERTION = '    ps2::at1_texture_labels::draw_packet(c, at1_texture_label_binding);\n'
+UNIT = 'unit_0006.cpp' 
 ENTRY, CONTINUATION = 'L_00118B58:\n', 'L_00118B90:\n'
 INSERTION = '''    { const int native = ps2::at1_texture_labels::draw(c, at1_texture_label_binding, 0x00118B58u);
       if (native == 2) goto L_00118B90;
@@ -71,15 +72,16 @@ def validate_complete_consumers(sources, elf):
     insertion = 'L_001163E4:\n' + ui.native_list_insertion()
     if not original.startswith(page_prefix) or original.count(insertion) != 1:
         raise ValueError('label complete UI predecessor drift; regenerate from CURRENT UI producer')
-    predecessor = original[len(page_prefix):].replace(insertion,'L_001163E4:\n',1)
-    if sha(predecessor.encode()) not in names.REVIEWED_UNITS or page_prefix + ui.instrument_native_list(predecessor) != original:
+    predecessor = ui.native_list_original(original[len(page_prefix):])
+    if not names.reviewed_predecessor(predecessor) or page_prefix + ui.instrument_native_list(predecessor) != original:
         raise ValueError('label complete UI/name predecessor drift')
     rebuilt = prefix + original.replace('L_00116588:\n','L_00116588:\n'+first,1).replace('L_00117640:\n','L_00117640:\n'+next_pass,1)
     if rebuilt != source:
         raise ValueError('label canonical name round-trip drift')
     # This unit is pristine in the canonical preceding text/UI/name/wide/audio
     # producers. Pin the complete original dispatch, body and all other cases.
-    if sha(sources['unit_0006.cpp'].encode()) != '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934':
+    import instrument_widescreen_units as wide
+    if sha(wide.composition_original('unit_0006.cpp',sources['unit_0006.cpp']).encode()) != '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934':
         raise ValueError('label complete original type0 consumer drift')
 
 
@@ -135,6 +137,37 @@ def prefix(elf, p, digest):
     lines += ['};', 'constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}']
     return '\n'.join(lines) + '\n'
 
+def instrument_packet(source):
+    begin, end = 'L_001147E8:\n', 'L_00114A28:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or PACKET_INSERTION in source:
+        raise ValueError('caption packet consumer missing/already instrumented')
+    body=source[source.index(begin):source.index(end)]
+    if sha(body.encode())!='1df2930d27dea03904d84656ae2de88a3a51adc32f9f6ccece6c31406ef61e4d':
+        raise ValueError('caption original packet body drift')
+    return source.replace('L_00114A04:\n','L_00114A04:\n'+PACKET_INSERTION,1)
+
+LIFETIME_HASHES = {1075392: '6c7448e7e5a6727f009d2df2b70a54d28125825fe27cb7ea3bad0e64f0e1838f', 1075724: '0e570172c8f8db47394c32bf9d88f8fca2e16eaeb04285d2bc6c56fa38f1f2ed'}
+LIFETIME_HASHES[0x106b6c] = 'e35630aa404768c4971702582e706d3f874a589986bc98e0040e43dc7276f391'
+LIFETIME_HASHES[0x106320] = '7923e8d68db8698b49898f395863ef76f7d767c145f174f94911c131db510d0a'
+FLUSH_INSERTION = '    at1::native_packets::discard_pending();\n'
+def instrument_flush(source):
+    begin,end='L_0010694C:\n','L_00106A0C:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or FLUSH_INSERTION in source:
+        raise ValueError('caption flush owner missing/already instrumented')
+    body=source[source.index(begin):source.index(end)]
+    if sha(body.encode())!='05ed51bdc2c573ae2f01b4d99d0262984b61fde7269e15463cc82df4512761be':
+        raise ValueError('caption original flush owner drift')
+    for first,last in ((0x1068c0,0x10694c),(0x106a0c,0x106ac8),(0x106b6c,0x106bf4),(0x106320,0x106348)):
+        a,b=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
+        if source.count(a)!=1 or source.count(b)!=1 or sha(source[source.index(a):source.index(b)].encode())!=LIFETIME_HASHES[first]:
+            raise ValueError('caption reset/alternate flush owner drift')
+    # 106a90 is the common original post-DMA / zero-count / skipped-flush
+    # join. Keep pending provenance alive through the actual alternate DMA;
+    # discard it before subsequent frame work even when no DMA was submitted.
+    for pc in (0x106320,0x1068c0,0x1069d0,0x106a90,0x106b6c):
+        label=f'L_{pc:08X}:\n';source=source.replace(label,label+FLUSH_INSERTION,1)
+    return '#include "at1_native_packets.hpp"\n'+source
+
 def instrument(folder, output, elf, binding, binding_path=PROFILE):
     folder, output = Path(folder), Path(output)
     if output.exists() or output.is_symlink(): raise ValueError('refusing existing native label output')
@@ -152,12 +185,13 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     centered = files['unit_0005.cpp'].decode()
     label = 'L_00116690:\n'
     if centered.count(label) != 1: raise ValueError('native centered label seam drift')
-    files['unit_0005.cpp'] = (prefix(Path(elf).read_bytes(), p, digest) + centered.replace(label, label + CENTER_INSERTION, 1)).encode()
+    files['unit_0005.cpp'] = (prefix(Path(elf).read_bytes(), p, digest) + instrument_packet(centered.replace(label, label + CENTER_INSERTION, 1))).encode()
+    files['unit_0001.cpp'] = instrument_flush(files['unit_0001.cpp'].decode()).encode()
     root = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-texture-label-unit-output-v1', 'input': current,
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
-        'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp')},
-        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
+        'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp','native/at1_native_packets.hpp','native/at1_battle_names.hpp','native/at1_battle_commands.hpp')},
+        'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],
         'files': {n: sha(b) for n,b in files.items()}}
     output.parent.mkdir(parents=True, exist_ok=True); output.mkdir()
     try:
@@ -181,3 +215,4 @@ def main():
         if n.output is None: a.error('apply requires --output')
         print(json.dumps({'hooks': instrument(n.input, n.output, n.elf, load(n.binding), n.profile)['hooks']}))
 if __name__ == '__main__': main()
+

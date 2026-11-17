@@ -313,7 +313,8 @@ class NativeResourceManifest(unittest.TestCase):
 
     def test_selected_receipt_and_generated_header_are_one_build_input(self):
         project = self.out / 'selected-project'
-        for name in (*profile.BUILD_INPUTS, 'native/at1_native_resources.cpp', 'native/at1_native_resources.hpp'):
+        for name in (*profile.BUILD_INPUTS, 'native/at1_native_resources.cpp', 'native/at1_native_resources.hpp',
+                     'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp'):
             target = project / name;target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)
         self.assertEqual(profile.selected_package(project), self.profile['default_package'])

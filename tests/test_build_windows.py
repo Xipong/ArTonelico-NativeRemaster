@@ -227,7 +227,7 @@ def test_ru_sources_optional_for_legacy_runtime_but_required_for_ui(fixture_repo
     with pytest.raises(ValueError, match='source missing'):
         module.validate_native_sources(fixture_repo, ui_text_hooks=True)
     expected = stage_ru_sources(fixture_repo)
-    assert len(module.RU_NATIVE_SOURCES) == 10
+    assert len(module.RU_NATIVE_SOURCES) == 11
     assert module.validate_native_sources(fixture_repo) == expected
     with pytest.raises(ValueError, match='at1_system_menu'):
         module.validate_native_sources(fixture_repo, ui_text_hooks=True)
@@ -572,6 +572,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
                         result['module_sources']['native/at1_native_ui.hpp'] = module.digest(ROOT/'native/at1_native_ui.hpp')
+                        result['module_sources']['native/at1_text_layout.hpp'] = module.digest(ROOT/'native/at1_text_layout.hpp')
                         result['source_profile'] = module.ui_source_profile(ROOT)
                         result['input'] = {'profile_id': result['source_profile']['id'],
                                            'profile_sha256': result['source_profile']['sha256']}
@@ -1487,13 +1488,15 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
                                            for name, value in transformed['module_sources'].items()}
     assert receipt['canonical_native_sources'] == module.validate_native_sources(cache['runtime'], ui_text_hooks=True)
     assert set(transformed['module_sources']) == {
-        'native/at1_ui_text.hpp', 'native/at1_ui_text.cpp',
+        'native/at1_ui_text.hpp', 'native/at1_ui_text.cpp', 'native/at1_text_layout.hpp',
         'native/at1_input_prompts.hpp', 'native/at1_input_prompts.cpp',
         'native/at1_system_menu.hpp', 'native/at1_system_menu.cpp', 'native/at1_native_ui.hpp',
     }
     # Exact inverse of ONLY the last UI stage recovers every preceding byte,
     # including widescreen's inlined metric/packet statements and all sidecars.
-    direct = (ui_final/'unit_000C.cpp').read_text().removeprefix('#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n')
+    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
+    import instrument_ui_text_units as ui_transform
+    direct = ui_transform.inverse_text_layout((ui_final/'unit_000C.cpp').read_text()).removeprefix('#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n')
     for pc in transformed['hooks']:
         direct = direct.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc}u)) return;\n', '', 1)
     import re

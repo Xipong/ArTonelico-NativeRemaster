@@ -8,6 +8,13 @@
 #include "hw.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
+#include "ps2/ee_live.hpp"
+#include "at1_native_packets.hpp"
+#include "at1_scene_provenance.hpp"
+#include "at1_model_transport.hpp"
+#include "at1_hse_dma_hooks.hpp"
+#include "gs/queue.hpp"
+#include <optional>
 #include "vif.hpp"
 #include "vu_micro.hpp"
 
@@ -78,10 +85,16 @@ const std::uint8_t *source(std::uint32_t address) {
 }
 
 std::uint8_t *target(std::uint32_t address) {
-    if (address & 0x80000000u) return g_spr + (address & (kScratchpadSize - 1));
+    if (address & 0x80000000u) {
+        scratch_revision::written(address & (kScratchpadSize - 1),16);
+        return g_spr + (address & (kScratchpadSize - 1));
+    }
     if (std::uint8_t *vu = vu_window(address, true)) [[unlikely]] return vu;
+    scene_registry_revision::written(address & (kRamSize - 16),16);
     return g_ram + (address & (kRamSize - 16));
 }
+
+void model_marker(std::optional<at1::model_transport::Marker> m);
 
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
@@ -96,11 +109,33 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     }
     switch (ch) {
     case 0: vif::transfer(0, data, qwc); break;
-    case 1: vif::transfer(1, data, qwc); break;
-    case 2: gif::transfer(3, data, qwc); break;
+    case 1:
+        if(at1::model_transport::sender.running()) model_marker(at1::model_transport::sender.payload(address,{data,bytes}));
+        vif::transfer(1, data, qwc); break;
+    case 2: {
+        // Observe only value-owned ranges in the pinned HSE flush scope. This
+        // does not change the ordinary GIF route or confer scene permission.
+        if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,ee::live::has_loaded_libraries());
+        std::optional<at1_scene_provenance::Message> scene;
+        if(at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
+            scene.emplace();
+            if(!at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),ee::live::has_loaded_libraries(),&*scene))scene.reset();
+        }
+        at1::native_packets::Message message;
+        if (!ee::live::has_loaded_libraries() && qwc>=5 && qwc<=512 && (address==0x80000000u || address==0x80002000u) &&
+            at1::native_packets::seal(address & 0x3fffu, std::span<const std::uint8_t>(data,std::size_t(qwc)*16),message))
+            gif::transfer_native(message);
+        else { at1::native_packets::discard_pending();
+            if(scene)gif::transfer_scene(*scene);else gif::transfer(3, data, qwc);
+        }
+        break;
+    }
     case 9:
-        for (std::uint32_t i = 0; i < qwc; ++i)
-            std::memcpy(g_spr + ((g_ch[9].sadr + i * 16) & (kScratchpadSize - 1)), data + i * 16, 16);
+        for (std::uint32_t i = 0; i < qwc; ++i) {
+            const auto offset=(g_ch[9].sadr+i*16)&(kScratchpadSize-1);
+            scratch_revision::written(offset,16);
+            std::memcpy(g_spr+offset,data+i*16,16);
+        }
         g_ch[9].sadr = (g_ch[9].sadr + qwc * 16) & (kScratchpadSize - 1);
         break;
     default:
@@ -126,6 +161,11 @@ void pause(int ch, bool end) {
     g_ch[ch].pause_end = end;
 }
 
+void model_marker(std::optional<at1::model_transport::Marker> m) {
+    if(m && m->kind==at1::model_transport::Kind::end && !gs::queue::vu_active() && !gif::native_ui_transfer_ready()) m->kind=at1::model_transport::Kind::cancel;
+    if (m && gs::queue::active()) gs::queue::post(gs::queue::kModelOwnership,0,0,&*m,sizeof *m);
+}
+
 void run_chain(int ch);
 
 void finish(int ch) {
@@ -133,7 +173,10 @@ void finish(int ch) {
     static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
     if (trace && ch <= 4) std::fprintf(stderr, "[dma] ch%d done chcr 0x%08X tadr 0x%08X madr 0x%08X\n", ch, c.chcr, c.tadr, c.madr);
     c.chcr &= ~0x100u;
-    if (ch == 1) gif::vif1_idle();
+    if (ch == 1) {
+        gif::vif1_idle(); // Worker flushes deferred MSCAL before the following end.
+        if(at1::model_transport::sender.pending()) model_marker(at1::model_transport::sender.finish());
+    }
     hw::dmac_raise(static_cast<unsigned>(ch));
     if (ch == 8 && g_mfifo_waiting && (g_ch[1].chcr & 0x100u) && !g_ch[1].paused) {
         g_mfifo_waiting = false;
@@ -268,6 +311,11 @@ void run_chain(int ch) {
             return;
         }
         const std::uint8_t *tagp = source(c.tadr);
+        if (ch==1 && at1::model_transport::sender.running()) {
+            at1::model_transport::Tag owned{}; owned.address=c.tadr;
+            std::memcpy(owned.words.data(),tagp,16);
+            model_marker(at1::model_transport::sender.tag(owned));
+        }
         std::uint64_t tag;
         std::memcpy(&tag, tagp, 8);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
@@ -286,6 +334,7 @@ void run_chain(int ch) {
         } else if (tte && ch == 9) {
             // toSPR with the tag transfer enabled copies the whole 16-byte tag into the scratchpad ahead of its data (the game
             // reads its list at SADR+16). The tag goes to the SPR address the transfer is at, which then moves on by one quadword.
+            scratch_revision::written(c.sadr & (kScratchpadSize - 1),16);
             std::memcpy(g_spr + (c.sadr & (kScratchpadSize - 1)), tagp, 16);
             c.sadr = (c.sadr + 16) & (kScratchpadSize - 1);
         }
@@ -354,6 +403,10 @@ void run_chain(int ch) {
 
 void start(int ch) {
     Channel &c = g_ch[ch];
+    if(ch==1 && at1::model_transport::sender.pending()) {
+        if(!gs::queue::active() || c.qwc) model_marker(at1::model_transport::sender.cancel());
+        else model_marker(at1::model_transport::sender.start(c.tadr,c.chcr,mfifo_vif1()));
+    }
     c.paused = false;
     c.tag_end = c.qwc && chain_ends_after_current(c);
     ++g_starts[ch];
@@ -449,6 +502,7 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
         if (!(c.chcr & 0x100u) || !c.qwc) break;
         const std::size_t n = std::min<std::size_t>(count - done, c.qwc);
         if (!g_watch_on && static_cast<std::uint64_t>(c.madr) + n * 16 <= kRamSize) {
+            scene_registry_revision::written(c.madr & (kRamSize - 16),unsigned(n * 16));
             std::memcpy(g_ram + (c.madr & (kRamSize - 16)), qwords + done * 16, n * 16);
             c.madr += static_cast<std::uint32_t>(n * 16);
             c.qwc -= static_cast<std::uint32_t>(n);
@@ -463,6 +517,10 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 }
 
 void reset() {
+    model_marker(at1::model_transport::sender.cancel());
+    scratch_revision::invalidate();
+    at1_scene_provenance::invalidate();
+    at1::native_packets::discard_pending();
     for (Channel &c : g_ch) c = Channel{};
     g_ctrl = g_pcr = g_sqwc = g_rbsr = g_rbor = g_stadr = g_enable = 0;
     g_start_pending = 0;
@@ -544,6 +602,7 @@ void write(std::uint32_t a, std::uint32_t v) {
             const bool was = c.chcr & 0x100u;
             c.chcr = v;
             if (!(v & 0x100u)) {
+                if(ch==1) model_marker(at1::model_transport::sender.cancel());
                 c.paused = false;
                 g_start_pending &= ~(1u << ch);
                 if (ch == 1) g_mfifo_waiting = false;
@@ -582,9 +641,11 @@ void state(ps2::state::Stream &s) {
     s.pod(g_stadr);
     s.pod(g_enable);
     if (s.loading()) {
+        model_marker(at1::model_transport::sender.cancel());
         const Channel &v = g_ch[1];
         g_mfifo_waiting = mfifo_vif1() && (v.chcr & 0x100u) && !v.paused && !v.qwc && ring(v.tadr) == ring(g_ch[8].madr);
     }
 }
 
 }
+

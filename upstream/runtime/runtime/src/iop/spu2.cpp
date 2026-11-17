@@ -3,10 +3,13 @@
 #include "hw.hpp"
 #include "iop.hpp"
 #include "kernel.hpp"
+#include "native_adpcm.hpp"
+#include "native_pcm.hpp"
 #include "../load_stats.hpp"
 #include "ps2/os.hpp"
 
 #include "ps2/state.hpp"
+#include "ps2/audio_clock.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -100,6 +103,7 @@ std::vector<std::uint16_t> g_ram(kRamWords);
 Core g_cores[2];
 bool g_block_end[2][24][2];
 std::int16_t g_history[2][24][3] = {}; // last three samples of the preceding decoded block
+std::int32_t g_reverb_history[2][2] = {}; // previous 24 kHz wet output, interpolated at 48 kHz
 
 std::int16_t *history(const Voice &v) {
     const int c = &v >= g_cores[1].voices ? 1 : 0;
@@ -188,20 +192,16 @@ void check_irq(std::uint32_t address, std::uint32_t words) {
 }
 
 void decode_block(Voice &v, std::int16_t *out) {
-    static const int kFilter[5][2] = {{0, 0}, {60, 0}, {115, -52}, {98, -55}, {122, -60}};
     const std::uint32_t at = v.next & kRamMask;
-    const std::uint16_t header = g_ram[at];
-    const int shift = header & 0xF, filter = std::min((header >> 4) & 0xF, 4);
-    const unsigned flags = header >> 8;
-    for (int i = 0; i < 28; ++i) {
-        const std::uint16_t word = g_ram[(at + 1 + i / 4) & kRamMask];
-        std::int32_t sample = static_cast<std::int16_t>(((word >> ((i & 3) * 4)) & 0xF) << 12) >> shift;
-        sample += (v.s1 * kFilter[filter][0] + v.s2 * kFilter[filter][1] + 32) >> 6;
-        sample = std::clamp(sample, -32768, 32767);
-        v.s2 = v.s1;
-        v.s1 = sample;
-        out[i] = static_cast<std::int16_t>(sample);
-    }
+    // Publish one complete compressed block to the native codec. The codec
+    // sees PCM/predictors only; all guest loop, address and interrupt ownership
+    // stays here. Snapshotting also makes a wrapped block a bounded host span.
+    audio::native_adpcm::Block block;
+    for (unsigned i = 0; i < block.size(); ++i) block[i] = g_ram[(at + i) & kRamMask];
+    audio::native_adpcm::History predictor{v.s1, v.s2};
+    audio::native_adpcm::decode(block, predictor, std::span<std::int16_t, audio::native_adpcm::block_samples>(out, 28));
+    v.s1 = predictor.recent; v.s2 = predictor.older;
+    const unsigned flags = block[0] >> 8;
     v.block[out == v.buffer ? 0 : 1] = at;
     block_end(v)[out == v.buffer ? 0 : 1] = (flags & 1u) != 0;
     if ((flags & 4u) && !v.lsax_written) v.lsax = at;
@@ -375,7 +375,36 @@ std::int32_t gaussian_sample(const Voice &v, const std::int16_t *previous, std::
            ((kGaussian[phase] * sample(index)) >> 15);
 }
 
-void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2], std::int16_t *raw) {
+// Adapted from exoteric33/ps2-native-recomp 82b8f2f8 (MIT; see upstream/runtime/LICENSE).
+// The noise generator, one per core, as the public PlayStation hardware documentation (nocash's psx-spx, "SPU Noise Generator")
+// describes the first PlayStation's: a 16-bit shift register that takes in one new bit (the inverted parity of bits 15, 12, 11 and 10)
+// each time a timer runs out; the timer counts down by 4..7 each sample and is reloaded with 0x20000 >> shift. The rate comes from the
+// core's attribute register, bits 8-9 (the step) and 10-13 (the shift). A voice whose bit is set in NON (0x184/0x186) plays the
+// register's value instead of its sound data (the data still runs on, for its loop and end flags), through its envelope and volumes.
+// GTA Vice City's sound driver times the chip at start-up by watching a quiet noise voice change the core's output ring (issue 100).
+// Its state lives in two unused words of the core's register array (0x3D0, 0x3D2/0x3D4), so a saved state needs nothing new.
+constexpr std::uint32_t kNoiseLevel = 0x3D0, kNoiseTimer = 0x3D2;
+void run_noise(Core &k, std::int16_t *out) {
+    const unsigned clock = (k.attr >> 8) & 0x3Fu, step = 4 + (clock & 3u), reload = 0x20000u >> (clock >> 2);
+    std::uint16_t level = k.regs[kNoiseLevel >> 1];
+    std::int32_t timer = static_cast<std::int32_t>(static_cast<std::uint32_t>(k.regs[kNoiseTimer >> 1]) | static_cast<std::uint32_t>(k.regs[(kNoiseTimer + 2) >> 1]) << 16);
+    if (timer > static_cast<std::int32_t>(reload)) timer = static_cast<std::int32_t>(reload);  // the rate was just made faster
+    for (unsigned n = 0; n < kBatch; ++n) {
+        timer -= static_cast<std::int32_t>(step);
+        if (timer < 0) {
+            const unsigned parity = ((level >> 15) ^ (level >> 12) ^ (level >> 11) ^ (level >> 10) ^ 1u) & 1u;
+            level = static_cast<std::uint16_t>(level << 1 | parity);
+            timer += static_cast<std::int32_t>(reload);
+            if (timer < 0) timer += static_cast<std::int32_t>(reload);
+        }
+        out[n] = static_cast<std::int16_t>(level);
+    }
+    k.regs[kNoiseLevel >> 1] = level;
+    k.regs[kNoiseTimer >> 1] = static_cast<std::uint16_t>(timer);
+    k.regs[(kNoiseTimer + 2) >> 1] = static_cast<std::uint16_t>(static_cast<std::uint32_t>(timer) >> 16);
+}
+
+void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (*dry)[2], std::int32_t (*wet)[2], std::int16_t *raw, const std::int16_t *noise) {
     if (v.key_on) key_on(v);
     std::int16_t *const previous = history(v);
     const std::uint32_t bit = 1u << voice;
@@ -385,7 +414,7 @@ void render_voice(Voice &v, unsigned voice, const Routing &route, std::int32_t (
     std::uint32_t position = v.position;
     for (unsigned n = 0; n < kBatch; ++n) {
         if (v.phase == kOff) break;
-        const std::int32_t sample = gaussian_sample(v, previous, position);
+        const std::int32_t sample = noise ? noise[n] : gaussian_sample(v, previous, position);
         position += step;
         while ((position >> 12) >= 28) {
             position -= 28u << 12;
@@ -422,15 +451,25 @@ void feed_input(int core) {
     Core &k = g_cores[core];
     while (!k.transfers.empty() && k.input_count + 256 <= kInputFrames) {
         Transfer &t = k.transfers.front();
+        if (!t.bytes) {
+            // Empty DMA is still a FIFO completion, not a fabricated frame
+            // loaded from the first two bytes of an unowned source buffer.
+            const int channel = t.channel;
+            k.transfers.pop_front();
+            if (channel >= 0) kernel::schedule(kernel::now() + 32, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
+            continue;
+        }
         const std::uint32_t chunk = std::min<std::uint32_t>(t.bytes, 1024);
-        const std::uint32_t frames = std::max<std::uint32_t>(chunk / 4, 1);
+        const std::uint32_t frames = chunk / 4;
         const std::uint8_t *src = ram_ptr(t.madr);
         // A block that runs over the end of the IOP's memory (only a bad address does that): read round to the start, as the
         // mirrored memory would, instead of up to 1 KiB past the array (its padding is 16 bytes).
         std::uint8_t wrapped[1024];
         if ((phys(t.madr) & (iop::kRamSize - 1)) + chunk > iop::kRamSize) {
             bad_span("ADMA sound input", t.madr, chunk, "read round to the start");
-            for (std::uint32_t i = 0; i < chunk; ++i) wrapped[i] = *ram_ptr(t.madr + i);
+            const auto first = iop::kRamSize - (phys(t.madr) & (iop::kRamSize - 1));
+            std::memcpy(wrapped, src, first);
+            std::memcpy(wrapped + first, ram_ptr(0), chunk - first);
             src = wrapped;
         }
         static const char *const trace_pieces = std::getenv("PS2_TRACE_ADMA");  // "2": every piece the chip takes in, with the time (see dma())
@@ -445,19 +484,27 @@ void feed_input(int core) {
                 std::fclose(f);
             }
         }
-        for (std::uint32_t i = 0; i < frames; ++i) {
-            std::int16_t l, r;
-            std::memcpy(&l, src + i * 2, 2);
-            std::memcpy(&r, src + chunk / 2 + i * 2, 2);
-            const unsigned slot = (k.input_read + k.input_count + i) % kInputFrames;
-            k.input[slot][0] = l;
-            k.input[slot][1] = r;
-            g_ram[kInputBase[core] + slot] = static_cast<std::uint16_t>(l);
-            g_ram[kInputBase[core] + 0x200 + slot] = static_cast<std::uint16_t>(r);
+        for (unsigned copied = 0; copied < frames;) {
+            const unsigned slot = (k.input_read + k.input_count + copied) % kInputFrames;
+            const unsigned count = std::min<unsigned>(frames - copied, kInputFrames - slot);
+            const auto *left = src + copied * 2;
+            const auto *right = src + chunk / 2 + copied * 2;
+            audio::native_pcm::interleave(left, right, count, k.input + slot);
+            // Compatibility-visible planar rings receive the same owned span,
+            // before input_count or DMA completion makes it available to use.
+            std::memcpy(g_ram.data() + kInputBase[core] + slot, left, count * 2);
+            std::memcpy(g_ram.data() + kInputBase[core] + 0x200 + slot, right, count * 2);
+            copied += count;
         }
         k.input_count += frames;
+        audio_clock::accepted(core,frames,k.input_count,kernel::now());
         t.madr += chunk;
         t.bytes -= chunk;
+        // The channel's address register moves on with each piece the chip takes in, as on the console, where the chip asks for the
+        // next piece each time 256 samples of its input buffer have played. Drivers read it to see how far a looping stream has got
+        // (libsd's BlockTransStatus); GTA Vice City's sound driver times the chip with it at start-up (issue 100). Only the
+        // newest transfer shows there: an older one still queued ahead of it is not what the register holds.
+        if (t.channel >= 0 && k.transfers.size() == 1) hw::dma_progress(static_cast<unsigned>(t.channel), t.madr);
         if (!t.bytes) {
             const int channel = t.channel;
             k.transfers.pop_front();
@@ -620,14 +667,18 @@ void write_rings(int core, const std::int16_t (*rings)[kBatch]) {
 
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
+    const bool capture_audio=audio_clock::enabled();
+    const auto input_before=capture_audio?std::array<std::uint64_t,2>{g_cores[0].input_count,g_cores[1].input_count}:std::array<std::uint64_t,2>{};
     std::int16_t out[kBatch * 2];
     std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
-    static std::int32_t last_echo[2][2] = {};
     static const bool count = std::getenv("PS2_SPU2_COUNT") != nullptr;
     static std::uint64_t ticks = 0, active = 0, phases[5] = {};
     for (int c = 0; c < 2; ++c) {
         const Routing route = routing(g_cores[c]);
+        std::int16_t noise[kBatch];
+        run_noise(g_cores[c], noise);
+        const std::uint32_t non = g_cores[c].regs[0x184 >> 1] | static_cast<std::uint32_t>(g_cores[c].regs[0x186 >> 1] & 0xFFu) << 16;
         for (int i = 0; i < 24; ++i) {
             Voice &v = g_cores[c].voices[i];
             if (!v.key_on && v.phase == kOff) continue;
@@ -635,7 +686,8 @@ void tick() {
                 ++active;
                 ++phases[v.phase];
             }
-            render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr);
+            render_voice(v, static_cast<unsigned>(i), route, sum[c], wet[c], i == 1 ? rings[c][2] : i == 3 ? rings[c][3] : nullptr,
+                         (non >> i) & 1u ? noise : nullptr);
         }
         for (unsigned n = 0; n < kBatch; ++n) {
             rings[c][4][n] = clamp16(sum[c][n][0]);
@@ -643,7 +695,7 @@ void tick() {
         }
         render_inputs(c, route, sum[c], wet[c], c ? nullptr : rings[0][0], c ? nullptr : rings[0][1]);
         if (route.reverb) {
-            run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], last_echo[c]);
+            run_reverb(g_cores[c], g_next_tick / (2 * kCyclesPerSample), wet[c], echo[c], g_reverb_history[c]);
             for (unsigned n = 0; n < kBatch; ++n) {
                 rings[c][6][n] = clamp16(wet[c][n][0]);
                 rings[c][7][n] = clamp16(wet[c][n][1]);
@@ -676,6 +728,9 @@ void tick() {
     g_chip_wav.write(out, kBatch);
     g_out_wav.write(out, kBatch);
     if (g_sink) g_sink(out, kBatch);
+    if(capture_audio)audio_clock::output(g_next_tick,kBatch,
+        {input_before[0]-g_cores[0].input_count,input_before[1]-g_cores[1].input_count},
+        {g_cores[0].input_count,g_cores[1].input_count},bool(g_sink));
     feed_input(0);
     feed_input(1);
     g_next_tick += kBatch * kCyclesPerSample;
@@ -855,7 +910,7 @@ void write_core(int core, std::uint32_t off, std::uint32_t value) {
         break;
     case 0x1B0:
         k.admas = static_cast<std::uint16_t>(value);
-        if (!value) k.input_count = k.input_read = 0;
+        if (!value) {k.input_count = k.input_read = 0;audio_clock::rebase(core,0,kernel::now());}
         break;
     case 0x340:
         for (int i = 0; i < 16; ++i) k.voices[i].end = false;
@@ -906,11 +961,13 @@ void write_global(std::uint32_t off, std::uint32_t value) {
 }
 
 void reset() {
+    audio_clock::discontinuity();
     kernel::register_job(kernel::kJobSpuTick, [](const kernel::Job &) { tick(); });
     std::fill(g_ram.begin(), g_ram.end(), 0);
     for (Core &k : g_cores) k = Core{};
     std::memset(g_block_end, 0, sizeof g_block_end);
     std::memset(g_history, 0, sizeof g_history);
+    std::memset(g_reverb_history, 0, sizeof g_reverb_history);
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
     g_next_tick = 0;
     g_reverb_off = os::env("PS2_SPU2_REVERB") == "0";
@@ -957,6 +1014,25 @@ void write(std::uint32_t a, std::uint32_t v, unsigned size) {
     } else write_global(off, v);
 }
 
+namespace {
+
+// A stream starts into an empty input buffer (the first block, or the first after the game turned ADMA off, which empties it). On the
+// console the input buffer is a ring of 512 samples that the chip reads at the same position as it writes its output rings, and it asks
+// for the next piece each time it has played half of it, so a piece only ever goes into the half that is not playing. The first piece
+// therefore plays from the next half boundary on, and every later one comes in exactly as a half ends, in step with the output rings.
+// Here the buffer is a queue: start it at the ring position the next batch plays, with silence up to that boundary. A driver that times
+// the chip with the stream (GTA Vice City's sound driver at start-up, issue 100) sees the pieces come at the moments it expects.
+static_assert(kInputFrames == kRingWords, "the input buffer runs in step with the output rings");
+void align_input(Core &k) {
+    const auto pos = static_cast<unsigned>(g_next_tick / (kBatch * kCyclesPerSample) % (kRingWords / kBatch) * kBatch);
+    const unsigned silence = kInputFrames / 2 - pos % (kInputFrames / 2);
+    k.input_read = pos;
+    for (unsigned i = 0; i < silence; ++i) k.input[(pos + i) % kInputFrames][0] = k.input[(pos + i) % kInputFrames][1] = 0;
+    k.input_count = silence;
+}
+
+}
+
 void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int channel) {
     keep_ticking();
     Core &k = g_cores[core];
@@ -964,19 +1040,32 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
         static const bool trace_adma = std::getenv("PS2_TRACE_ADMA") != nullptr;  // porting work: when each ADMA block starts, and the blocks
         if (trace_adma) std::fprintf(stderr, "[adma] core %d dma of %u bytes from 0x%06X at %.4f s, %u frames already waiting, %zu transfers queued\n", core, words * 4, madr,
                                                         g_first_tick ? static_cast<double>(kernel::now() - g_first_tick) / 36864000.0 : 0.0, k.input_count, k.transfers.size());
+        if (words && !k.input_count && k.transfers.empty()) {align_input(k);audio_clock::rebase(core,k.input_count,kernel::now());}
         k.transfers.push_back(Transfer{madr, words * 4, channel});
         feed_input(core);
         return;
     }
-    const std::uint32_t halfwords = words * 2;
-    if (to_spu) check_irq(k.tsa, halfwords);
-    for (std::uint32_t i = 0; i < halfwords; ++i) {
-        std::uint16_t *spu = &g_ram[(k.tsa + i) & kRamMask];
-        std::uint8_t *iop = ram_ptr(madr + i * 2);
-        if (to_spu) std::memcpy(spu, iop, 2);
-        else std::memcpy(iop, spu, 2);
+    const std::uint64_t halfwords = std::uint64_t(words) * 2;
+    if (to_spu) check_irq(k.tsa, static_cast<std::uint32_t>(std::min<std::uint64_t>(halfwords, kRamWords)));
+    // Sample-bank DMA is a transfer between two owned RAM spans. Publish whole
+    // contiguous pieces natively, splitting at BOTH mirror boundaries instead
+    // of resolving a hardware address for each halfword. Byte-granular splits
+    // also handle an odd IOP address at the final byte without reading padding.
+    std::uint64_t remaining = halfwords * 2;
+    std::uint32_t spu_offset = (k.tsa & kRamMask) * 2;
+    std::uint32_t iop_offset = phys(madr) & (iop::kRamSize - 1);
+    auto *const bank = reinterpret_cast<std::uint8_t *>(g_ram.data());
+    while (remaining) {
+        const auto count = static_cast<std::uint32_t>(std::min({remaining,
+            std::uint64_t(kRamWords * 2 - spu_offset), std::uint64_t(iop::kRamSize - iop_offset)}));
+        auto *const iop = ram_ptr(iop_offset);
+        if (to_spu) std::memcpy(bank + spu_offset, iop, count);
+        else std::memcpy(iop, bank + spu_offset, count);
+        remaining -= count;
+        spu_offset = (spu_offset + count) & (kRamWords * 2 - 1);
+        iop_offset = (iop_offset + count) & (iop::kRamSize - 1);
     }
-    k.tsa = (k.tsa + halfwords) & kRamMask;
+    k.tsa = static_cast<std::uint32_t>(k.tsa + halfwords) & kRamMask;
     if (channel >= 0) kernel::schedule(kernel::now() + 64 + words / 4, kernel::Job{kernel::kJobDmaDone, static_cast<std::uint32_t>(channel)});
 }
 
@@ -1026,26 +1115,30 @@ void dump_audio(const char *) {
 namespace ps2::iop::spu2 {
 
 void state(ps2::state::Stream &s) {
+    if(s.loading())audio_clock::discontinuity(true);
     s.tag("spu2");
     // Preserve the old counted RAM-vector framing and every following POD.
-    // The vector now has an explicit versioned, non-addressable trailer:
-    //   1<<20 RAM u16s, 8-byte "spu2g01" tag, 2*24*3 history s16s.
-    // This is 148 extra words (296 bytes), NOT a changed Voice layout or guest
-    // RAM allocation. Old readers skip it as part of the counted vector; new
-    // readers accept legacy RAM-only states and reject unknown/truncated tails.
-    // A legacy state has no preceding-block history: use a deterministic zero
-    // prefix for at most the first three decoded samples, never stale live data.
+    // Counted non-addressable trailer: g01 carried Gaussian history; g02 also
+    // carries the four preceding reverb outputs used for 24 -> 48 kHz mixing.
+    // The old tick-local static survived reset and could not resume a wet save
+    // sample-exactly. Keep this host DSP state with its actual owner instead.
+    // Voice/Core POD, addressable RAM and every following section are unchanged.
+    // Legacy missing histories start at zero, never stale playback data. The
+    // strict g01 reader cannot read g02 saves; both older formats load here.
     constexpr std::uint32_t history_words = 4 + sizeof g_history / sizeof(std::uint16_t);
-    const std::uint32_t words = s.count(kRamWords + history_words);
-    if (words != kRamWords && words != kRamWords + history_words)
+    constexpr std::uint32_t mixer_words = history_words + sizeof g_reverb_history / sizeof(std::uint16_t);
+    const std::uint32_t words = s.count(kRamWords + mixer_words);
+    if (words != kRamWords && words != kRamWords + history_words && words != kRamWords + mixer_words)
         throw std::runtime_error("unsupported SPU2 RAM/history state size");
     s.bytes(g_ram.data(), kRamWords * sizeof(std::uint16_t));
     if (words != kRamWords) {
-        s.tag("spu2g01");
+        s.tag(words == kRamWords + history_words ? "spu2g01" : "spu2g02");
         s.pod(g_history);
     } else {
         std::memset(g_history, 0, sizeof g_history);
     }
+    if (words == kRamWords + mixer_words) s.pod(g_reverb_history);
+    else if (s.loading()) std::memset(g_reverb_history, 0, sizeof g_reverb_history);
     for (Core &k : g_cores) {
         s.pod(k.voices);
         if (s.loading())
@@ -1078,3 +1171,5 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
+

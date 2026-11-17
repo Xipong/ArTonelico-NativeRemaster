@@ -144,9 +144,7 @@ void install_cdvd() {
             schedule(now() + usec_to_cycles(1000), j);
             return;
         }
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(j.b) * disc::kSector);
-        disc::read(j.a, j.b, data.data());
-        publish_read(j.c, data.data(), data.size());
+        read_disc_to_iop(j.a, j.b, j.c);
         finish_read();
     });
     register_hle_library("cdvdman", 0x0101);
@@ -276,9 +274,7 @@ void install_cdvd() {
         if (trace_cd()) std::fprintf(stderr, "[cd] StRead %u sectors from %u to 0x%08X mode %u\n", sectors, g_st.position, dst, arg(c, 2));
         if (error) write32(error, 0);
         if (!g_st.active || sectors == 0 || (dst & 0x1FFFFFFFu) >= kRamSize) { c.r[2] = 0; return; }
-        std::vector<std::uint8_t> data(static_cast<std::size_t>(sectors) * disc::kSector);
-        disc::read(g_st.position, sectors, data.data());
-        publish_read(dst, data.data(), data.size());
+        read_disc_to_iop(g_st.position, sectors, dst);
         g_st.position += sectors;
         c.r[2] = sectors;
     });

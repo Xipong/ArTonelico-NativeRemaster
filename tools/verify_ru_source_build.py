@@ -48,7 +48,7 @@ def stages_for(runtime):
             raise ValueError('partial or symlink name module in SOURCE')
         stages.append('name_text')
     slices = [Path(runtime)/'runtime'/sub/(stem+ext)
-              for stem in ('at1_native_resources', 'at1_native_music')
+              for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_music')
               for sub,ext in (('include','.hpp'),('src','.cpp'))]
     if any(p.exists() or p.is_symlink() for p in slices):
         if not all(p.is_file() and not p.is_symlink() for p in slices):

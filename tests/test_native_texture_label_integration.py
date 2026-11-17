@@ -61,7 +61,7 @@ def test_texture_label_flag_requires_real_predecessor_before_io(monkeypatch, cap
 
 
 def test_replay_adds_only_complete_label_pair_last(tmp_path):
-    for stem in ('at1_name_text', 'at1_native_resources', 'at1_native_music', 'at1_texture_labels'):
+    for stem in ('at1_name_text', 'at1_native_resources', 'at1_native_lzr', 'at1_native_music', 'at1_texture_labels'):
         for folder, ext in (('include', '.hpp'), ('src', '.cpp')):
             ep.put(tmp_path, 'runtime/'+folder+'/'+stem+ext, '// fixture\n')
     assert replay.stages_for(tmp_path)[-4:] == ('name_text', 'resource', 'audio', 'texture_label')

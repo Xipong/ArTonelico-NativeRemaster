@@ -1,0 +1,6 @@
+AT1_LOSSLESS_MUSIC_V1
+# Copy into your separate music-pack folder and replace this illustrative ID/path.
+# IDs and source timing must match your original game track; 123 is NOT verified.
+# Game provider currently admits only archive 0, nonloop PCM16 stereo48k,
+# exact original frame count divisible by 32. Use - - for no loop.
+0 123 "music/cue.wav" - -

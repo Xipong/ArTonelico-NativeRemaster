@@ -7,6 +7,7 @@ namespace ps2::ee::live {
 void start(const std::string &, const std::string &, const std::string &) {}
 void start(std::span<const std::uint8_t>, const std::string &, const std::string &) {}
 bool active() { return false; }
+bool has_loaded_libraries() { return false; }
 bool translate_missing(std::uint32_t) { return false; }
 void frame_tick() {}
 }  // namespace ps2::ee::live
@@ -52,6 +53,8 @@ namespace fs = std::filesystem;
 namespace ps2::ee::live {
 
 namespace {
+
+bool g_ever_loaded_library = false; // monotonic: compiler availability is not code residency
 
 // Bump when recomp/codegen.cpp or recomp/analysis.cpp change what they write for the same code in a way the headers do not show: an
 // old library would otherwise still be loaded (the cache also drops libraries of another runner version by the stamp).
@@ -204,6 +207,7 @@ bool load_library(const fs::path &path, std::size_t &modules, int rank) {
     std::vector<ps2::SoftChecks> soft(n);
     if (soft_of)
         for (std::uint32_t k = 0; k < n; ++k) soft[k].words = soft_of(k, &soft[k].count);
+    g_ever_loaded_library = true;
     ps2::add_modules_ranked(table, n, rank, soft.data());
     modules += n;
     ++g->libraries;
@@ -1007,6 +1011,7 @@ void start(std::span<const std::uint8_t> program, const std::string &cache, cons
 }
 
 bool active() { return g && g->ready; }
+bool has_loaded_libraries() { return g_ever_loaded_library; }
 
 constexpr std::uint32_t kLoadedCap = 0x400000;   // the longest run of memory taken as a loaded program (loaded_run) or as the image of a segment
 

@@ -40,6 +40,7 @@ struct Snapshot {
     Rect native_bounds{};
     int count{}, selected{};
     std::uint8_t craft_guard{};
+    std::uint16_t selector_flags{};
     std::array<Item, 8> items{};   // builder mode0 max8, mode1 max6, mode2 max5
 };
 struct Action {
@@ -56,6 +57,8 @@ public:
                  DrawCapture draw, Viewport viewport, Snapshot &out) const;
     Action handle(Event event, const Snapshot &presented, Binding live,
                   std::span<std::uint8_t> ram, SelectorCall call);
+    bool cancel_input(Event event, const Snapshot &presented, Binding live,
+                      std::span<const std::uint8_t> ram, SelectorCall call) const;
     void cancel(); // drops pointer arm only; original native cancel/cleanup untouched
 private:
     bool enabled_{};

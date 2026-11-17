@@ -1,0 +1,45 @@
+"""Pure preparation checks plus optional real production draw with retail inputs.
+
+No game/GPU acceptance is implied. User-owned assets are never committed.
+Run: python -m unittest discover -s tests -p test_native_battle_captions.py
+"""
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import subprocess
+import tempfile
+import unittest
+ROOT = Path(__file__).resolve().parents[1]
+
+class BattleCaptions(unittest.TestCase):
+    def build(self, name, binary, runtime=False):
+        command=shlex.split(os.environ.get('CXX','c++'))+['-std=c++20','-O1','-g','-Wall','-Wextra','-Werror',
+            '-I'+str(ROOT/'native')]
+        if runtime: command+=['-I'+str(ROOT/'upstream/runtime/runtime/include')]
+        if os.environ.get('AT1_SANITIZE')=='1':
+            command+=['-fsanitize=address,undefined','-fno-sanitize-recover=all']
+        command+=[str(ROOT/'tests'/name),'-o',str(binary)]
+        subprocess.run(command,check=True,capture_output=True,text=True,timeout=120)
+
+    def test_preparation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name in ('native_battle_names_tests.cpp','native_battle_commands_tests.cpp'):
+                binary=Path(tmp)/name.removesuffix('.cpp')
+                self.build(name,binary)
+                subprocess.run([str(binary)],check=True,timeout=60)
+
+    def test_production_draw(self):
+        elf=os.environ.get('AT1_ELF');catalog=os.environ.get('AT1_LABEL_CATALOG')
+        if not elf or not catalog: self.skipTest('AT1_ELF + AT1_LABEL_CATALOG required for retail consumer fixture')
+        self.assertEqual(hashlib.sha256(Path(elf).read_bytes()).hexdigest(),'2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15')
+        self.assertEqual(hashlib.sha256(Path(catalog).read_bytes()).hexdigest(),'1b725ef76ea9856e6f3287dceb01d8b4f5259a30bed60e53a539bd1b06f23e22')
+        with tempfile.TemporaryDirectory() as tmp:
+            binary=Path(tmp)/'battle-consumer';self.build('native_battle_caption_consumer.cpp',binary,True)
+            for mode in ("disabled","commands","names","enabled"):
+                env=dict(os.environ)
+                for flag in ('PS2_AT1_NATIVE_BATTLE_NAMES','PS2_AT1_NATIVE_BATTLE_COMMANDS'):
+                    env[flag]='1' if mode=='enabled' or mode==('commands' if flag.endswith('COMMANDS') else 'names') else '0'
+                subprocess.run([str(binary),elf,catalog,mode],env=env,check=True,timeout=90)
+
+if __name__=='__main__':unittest.main()

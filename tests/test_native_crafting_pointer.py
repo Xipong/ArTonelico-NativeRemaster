@@ -164,6 +164,15 @@ int main() {try {
  }
  fixture(2,true,false);s=capture(b);
  check(s.items[0].action_id==14&&s.items[0].rect.top==50,"filtered native ID14 moves to row0");
+ // Cancel has its own validation API and never changes focus/arms a click.
+ fixture();s=capture(b);auto before_cancel=ram;
+ check(b.cancel_input(event(EventKind::cancel),s,binding,ram,call),"source cancel admitted");
+ check(ram==before_cancel,"cancel changed RAM");
+ w16(N+1064,0x300);check(!b.cancel_input(event(EventKind::cancel),s,binding,ram,call),"cancel permission removed");
+ fixture();s=capture(b);w16(N+1058,1);check(!b.cancel_input(event(EventKind::cancel),s,binding,ram,call),"cancel stale focus");
+ fixture();s=capture(b);auto bad=call;bad.return_pc+=4;check(!b.cancel_input(event(EventKind::cancel),s,binding,ram,bad),"cancel wrong caller");
+ auto generation=binding;generation.generation++;check(!b.cancel_input(event(EventKind::cancel),s,generation,ram,call),"cancel reused owner");
+ auto revision=event(EventKind::cancel);revision.viewport_revision++;check(!b.cancel_input(revision,s,binding,ram,call),"cancel stale viewport");
 #ifdef AT1_NATIVE
  fixture();s=capture(b);b.cancel();b.handle(event(EventKind::primary_down),s,binding,ram,call);
  a=b.handle(event(EventKind::primary_up),s,binding,ram,call);
@@ -332,3 +341,4 @@ void unit_0025(Cpu &c,std::uint32_t entry,std::uint32_t) {
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+

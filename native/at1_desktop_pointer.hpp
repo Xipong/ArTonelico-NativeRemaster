@@ -3,10 +3,16 @@
 #include "at1_crafting_pointer.hpp"
 #include "at1_dialogue_pointer.hpp"
 #include "at1_recipe_pointer.hpp"
+#include "at1_items_pointer.hpp"
+#include "at1_shop_pointer.hpp"
+#include "at1_items_categories.hpp"
+#include "at1_items_confirmation.hpp"
+#include "at1_items_target.hpp"
 #include "at1_battle_pointer.hpp"
+#include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, recipe, battle };
+enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target, help, install, title, title_extra, music_hall, movie_theater, gallery, grathnode, reyvateil };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -17,7 +23,8 @@ public:
     void cancel(); // BEFORE state-load/reset/replay/ELF replacement; no rebind
     // EE only. Parent must supply focus/external/wide policy and a nonzero
     // fitted-viewport revision, changed on resize/DPI/crop/transform. Wide is
-    // deliberately unsupported until the renderer owner proves the inverse.
+    // accepted for authenticated PC glyph rows and main-menu cap/fill/text
+    // geometry only; other game pointer surfaces retain their refusal.
     void set_environment(bool focused, bool external, bool widescreen,
                          std::uint64_t viewport_revision);
     // Clock contract: system::vblank does ++g_frames BEFORE on_vblank. During
@@ -28,11 +35,19 @@ public:
     void frame_boundary(std::span<const std::uint8_t> ram);
     void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
+    void items_target_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    void shop_quantity_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    std::uint32_t shop_quantity_pressed(Cpu &, std::span<const std::uint8_t> ram, std::uint32_t original);
+    void shop_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    void items_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     void recipe_observe(Cpu &, at1_recipe_pointer::Seam, std::span<const std::uint8_t> ram);
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
     void battle_observe(Cpu &, at1_battle_pointer::Seam, std::span<const std::uint8_t> ram);
     at1_battle_pointer::Binding battle_binding() const noexcept { return battle_identity_; }
+    void menu_keyboard_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
+    std::uint32_t selector_cancel_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
+    std::uint32_t battle_navigation_pressed(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool down);
     void before_draw(Cpu &, std::span<const std::uint8_t> ram);
     void after_draw(Cpu &, std::span<const std::uint8_t> ram);
     bool native_lifetime(std::span<const std::uint8_t> ram, std::uint32_t pc, std::uint32_t slot = 0);
@@ -40,23 +55,91 @@ public:
     // EE immediately BEFORE GS kPresent post, using that job's exact frame ID.
     // Do NOT call the old choice Runtime submit/present/set_modal_owner path:
     // it now supplies native lifetimes only; this is the single ACK mailbox.
-    void on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame);
+    void on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame,
+                            bool viewport_matches = true);
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success);
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
+    std::uint32_t selector_operand(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool,std::uint32_t navigation_pc=0);
     struct MenuFrame { std::uint32_t stack{}; at1_crafting_pointer::Binding binding{}; };
+    struct KeyboardMenuBinding {
+        std::uint32_t object{};
+        std::uint64_t generation{}, scope{};
+        std::uint32_t phase{};
+        bool operator==(const KeyboardMenuBinding &) const = default;
+    };
+    struct ReyvateilBinding {
+        KeyboardMenuBinding source{};
+        std::uint32_t selected{},level{},resource{},label0{},label1{},label2{};
+        bool operator==(const ReyvateilBinding &) const = default;
+    };
+    struct GrathnodeBinding {
+        KeyboardMenuBinding source{};
+        std::uint32_t category{},count{},selected{},item{};
+        bool operator==(const GrathnodeBinding &) const = default;
+    };
+    struct GalleryBinding {
+        KeyboardMenuBinding source{};
+        std::uint32_t selected{}, resource{};
+        bool overlay_hidden{};
+        bool operator==(const GalleryBinding &) const = default;
+    };
+    struct FrameworkFrame { std::uint32_t object{}, stack{}; std::uint64_t scope{}; std::uint32_t caller{}, initial_stage{}; };
     struct Submitted {
         std::uint64_t frame{}, epoch{};
         Owner owner{};
-        bool valid{}, acknowledged{}, success{};
+        bool valid{}, acknowledged{}, success{}, viewport_matches{true}, list_packet_proven{};
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};
         at1_dialogue_pointer::Snapshot dialogue{};
+        at1_items_pointer::Snapshot items{};
+        at1_shop_pointer::Snapshot shop{};
+        bool shop_valid{};
+        at1_shop_pointer::QuantitySnapshot quantity{};
+        bool quantity_valid{};
+        at1_shop_pointer::ConfirmationSnapshot shop_confirmation{};
+        bool shop_confirmation_valid{};
+        at1_items_categories::Snapshot item_tabs{};
+        at1_items_confirmation::Snapshot item_confirm{};
+        at1_items_target::Snapshot item_target{};
+        bool target_packet_proven{};
+        bool items_empty_valid{}, items_list_valid{},items_tabs_valid{},category_packet_proven{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
+        at1_system_menu::PointerSnapshot pc{};
+        GalleryBinding gallery{};
+        GrathnodeBinding grathnode{};
+        ReyvateilBinding reyvateil{};
+        KeyboardMenuBinding equipment{}, save{}, title{}, extra{}, music{}, movie{};
     };
+    at1_shop_pointer::Binding shop_confirmation_binding(std::span<const std::uint8_t>) const;
+    at1_shop_pointer::Binding shop_quantity_binding(std::span<const std::uint8_t>) const;
+    at1_shop_pointer::Binding shop_binding(std::span<const std::uint8_t>) const;
+    KeyboardMenuBinding keyboard_menu_binding(std::span<const std::uint8_t>) const;
+    std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
+    KeyboardMenuBinding title_binding(std::span<const std::uint8_t>) const;
+    std::uint64_t extra_parent_scope(std::span<const std::uint8_t>,std::uint32_t) const;
+    enum class ExtraChild { none, cards, music, movie, gallery, grathnode, reyvateil };
+    KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,ExtraChild child=ExtraChild::none) const;
+    KeyboardMenuBinding music_binding(std::span<const std::uint8_t>,bool require_map=true) const;
+    bool music_map(std::span<const std::uint8_t>,bool verify) const;
+    void music_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    ReyvateilBinding reyvateil_binding(std::span<const std::uint8_t>) const;
+    void reyvateil_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    GrathnodeBinding grathnode_binding(std::span<const std::uint8_t>) const;
+    void grathnode_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    GalleryBinding gallery_binding(std::span<const std::uint8_t>,bool require_map=true) const;
+    bool gallery_map(std::span<const std::uint8_t>,bool verify) const;
+    void gallery_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    KeyboardMenuBinding movie_binding(std::span<const std::uint8_t>,bool require_map=true) const;
+    bool movie_map(std::span<const std::uint8_t>,bool verify) const;
+    void movie_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    void extra_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    void title_observe(Cpu &, std::uint32_t, std::span<const std::uint8_t>);
+    KeyboardMenuBinding save_binding(std::span<const std::uint8_t>) const;
+    void save_observe(Cpu &, std::uint32_t, std::span<const std::uint8_t>);
     bool clock_ok(std::uint64_t frame) const;
     void refresh(std::span<const std::uint8_t> ram, bool start_collection = true);
     void handoff(Owner next);
@@ -69,6 +152,40 @@ private:
     at1_dialogue_pointer::Bridge &dialogue_;
     at1_crafting_pointer::Bridge menu_{""};
     at1_pointer::Bridge choice_bridge_{""};
+    at1_items_target::Bridge item_target_{""};
+    at1_items_target::Snapshot item_target_collected_{},item_target_presented_{};
+    bool item_target_collected_valid_{},item_target_presented_valid_{};
+    int item_target_pending_{-1};
+    bool target_packet_proven_{};
+    at1_items_confirmation::Bridge item_confirm_{""};
+    at1_items_confirmation::Snapshot item_confirm_collected_{},item_confirm_presented_{};
+    bool item_confirm_collected_valid_{},item_confirm_presented_valid_{};
+    int item_confirm_pending_{-1};
+    bool category_packet_proven_{};
+    at1_items_categories::Bridge item_tabs_{""};
+    at1_items_categories::Snapshot item_tabs_collected_{},item_tabs_presented_{};
+    bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
+    struct ItemDeferred { int action{},x{},y{}; bool valid{}; };
+    ItemDeferred items_deferred_{};
+    at1_shop_pointer::ConfirmationBridge shop_confirm_{""};
+    at1_shop_pointer::ConfirmationSnapshot shop_confirm_collected_{},shop_confirm_presented_{};
+    bool shop_confirm_collected_valid_{},shop_confirm_presented_valid_{};
+    int shop_confirm_pending_{-1};
+    at1_shop_pointer::QuantityBridge quantity_{""};
+    at1_shop_pointer::QuantitySnapshot quantity_collected_{},quantity_presented_{},quantity_pending_{};
+    bool quantity_collected_valid_{},quantity_presented_valid_{};
+    std::uint32_t quantity_operand_{},quantity_stack_{};
+    at1_shop_pointer::Bridge shop_{""};
+    at1_shop_pointer::Snapshot shop_collected_{},shop_presented_{};
+    at1_shop_pointer::Binding shop_identity_{};
+    bool shop_collected_valid_{},shop_presented_valid_{},shop_pending_{};
+    std::uint64_t shop_pending_frame_{};
+    at1_items_pointer::Bridge items_{""};
+    at1_items_pointer::Snapshot items_collected_{}, items_presented_{};
+    at1_items_pointer::Binding items_identity_{}, items_navigation_{};
+    bool items_packet_proven_{}, recipe_packet_proven_{};
+    bool items_collected_valid_{}, items_presented_valid_{}, items_pending_{};
+    std::uint64_t items_pending_frame_{};
     at1_recipe_pointer::Bridge recipe_{""};
     at1_recipe_pointer::Snapshot recipe_collected_{}, recipe_presented_{};
     at1_recipe_pointer::Binding recipe_identity_{};
@@ -85,9 +202,64 @@ private:
     bool battle_collected_valid_{}, battle_presented_valid_{}, battle_pending_{};
     std::uint64_t battle_serial_{}, consumed_battle_{};
     std::uint32_t battle_setup_sp_{}, battle_setup_owner_{}, battle_turn_{};
-    bool attempted_{}, enabled_{}, available_{};
+    bool attempted_{}, enabled_{}, available_{}, widescreen_{};
+    std::uint64_t pc_presented_generation_{};
+    at1_pointer::Binding choice_navigation_{};
+    at1_recipe_pointer::Binding recipe_navigation_{};
+    at1_battle_pointer::Binding battle_navigation_{};
+    at1_crafting_pointer::Binding main_navigation_{}; // admitted lifetime, not highlight geometry
+    std::uint32_t equipment_object_{}, equipment_entry_stack_{};
+    bool equipment_ready_{};
+    std::uint32_t save_object_{}, save_global_{}, save_entry_stack_{}, save_loop_stack_{}, save_caller_{};
+    std::uint64_t save_generation_{}, save_collected_frame_{}, save_title_scope_{};
+    bool save_ready_{};
+    std::uint16_t save_mode_{};
+    KeyboardMenuBinding save_navigation_{}, save_collected_{}, save_draw_{};
+    std::uint32_t title_object_{}, title_entry_stack_{}, title_draw_stack_{};
+    std::uint64_t title_generation_{}, title_collected_frame_{};
+    bool title_ready_{}, title_action_pending_{};
+    KeyboardMenuBinding title_navigation_{}, title_collected_{}, title_draw_{};
+    std::uint32_t extra_object_{}, extra_entry_stack_{}, extra_draw_stack_{};
+    std::uint64_t extra_generation_{}, extra_parent_scope_{}, extra_collected_frame_{}, cards_extra_scope_{};
+    bool extra_ready_{}, extra_pending_{};
+    KeyboardMenuBinding extra_navigation_{}, extra_collected_{}, extra_draw_{};
+    std::uint32_t music_object_{},music_entry_stack_{},music_draw_stack_{},music_count_{};
+    std::uint64_t music_generation_{},music_parent_scope_{},music_collected_frame_{};
+    bool music_ready_{},music_mapped_{};
+    std::array<std::uint16_t,99> music_indices_{};
+    std::array<std::uint32_t,99> music_labels_{},music_tracks_{};
+    KeyboardMenuBinding music_navigation_{},music_collected_{},music_draw_{};
+    std::uint32_t reyvateil_object_{},reyvateil_entry_stack_{},reyvateil_draw_stack_{},reyvateil_draw_context_{};
+    std::uint64_t reyvateil_generation_{},reyvateil_parent_scope_{},reyvateil_collected_frame_{},reyvateil_draw_frame_{};
+    bool reyvateil_ready_{},reyvateil_image_entered_{},reyvateil_image_complete_{};
+    ReyvateilBinding reyvateil_navigation_{},reyvateil_collected_{},reyvateil_draw_{};
+    std::uint32_t grathnode_object_{},grathnode_entry_stack_{},grathnode_draw_stack_{};
+    std::uint64_t grathnode_generation_{},grathnode_parent_scope_{},grathnode_collected_frame_{},grathnode_draw_frame_{};
+    bool grathnode_ready_{};
+    GrathnodeBinding grathnode_navigation_{},grathnode_collected_{},grathnode_draw_{};
+    std::uint32_t gallery_object_{},gallery_entry_stack_{},gallery_draw_stack_{},gallery_draw_context_{},gallery_count_{};
+    std::uint64_t gallery_generation_{},gallery_parent_scope_{},gallery_collected_frame_{},gallery_draw_frame_{};
+    bool gallery_ready_{},gallery_mapped_{},gallery_image_entered_{},gallery_image_complete_{},gallery_overlay_complete_{};
+    std::array<std::uint16_t,60> gallery_indices_{};
+    std::array<std::uint32_t,60> gallery_labels_{},gallery_resources_{},gallery_types_{},gallery_tails_{};
+    GalleryBinding gallery_navigation_{},gallery_collected_{},gallery_draw_{};
+    std::uint32_t movie_object_{},movie_entry_stack_{},movie_draw_stack_{},movie_count_{};
+    std::uint64_t movie_generation_{},movie_parent_scope_{},movie_collected_frame_{};
+    bool movie_ready_{},movie_mapped_{},movie_pending_{};
+    std::array<std::uint16_t,23> movie_indices_{};
+    std::array<std::uint32_t,23> movie_labels_{},movie_tracks_{},movie_music_{},movie_sounds_{};
+    KeyboardMenuBinding movie_navigation_{},movie_collected_{},movie_draw_{};
+    std::uint16_t shop_id_{};
+    Owner keyboard_menu_owner_{Owner::none}; // mutually exclusive native stack allocation
+    std::uint64_t equipment_generation_{}, framework_serial_{}, equipment_collected_frame_{}, equipment_draw_scope_{};
+    std::uint32_t equipment_draw_stack_{};
+    KeyboardMenuBinding equipment_navigation_{}, equipment_collected_{}, equipment_draw_binding_{};
+    std::array<FrameworkFrame,16> framework_{};
+    unsigned framework_depth_{};
     Owner owner_{};
     std::uint64_t viewport_{}, epoch_{}, frame_{}, last_submitted_{}, menu_serial_{};
+    bool main_cancel_pending_{};
+    at1_crafting_pointer::Snapshot main_cancel_image_{};
     std::uint64_t menu_surface_{}, consumed_menu_{}, consumed_choice_{}, collection_token_{};
     at1_pointer::Snapshot choice_collected_{}, choice_presented_{};
     bool choice_collected_valid_{}, choice_presented_valid_{};
@@ -105,3 +277,13 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+
+
+
+
+
+
+
+
+
+

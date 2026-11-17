@@ -1,6 +1,9 @@
 #include "at1_system_menu.hpp"
 #include "ps2/cpu.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/system.hpp"
+#include "desktop_pointer.hpp"
+#include "at1_input_prompts.hpp"
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
@@ -176,6 +179,18 @@ HostView host_view;
 HostRequest request;
 std::uint64_t epoch = 1, sequence = 0, completed = 0;
 bool queued = false, taken = false, completion_ok = false;
+PointerSnapshot pointer_draw{}, pointer_shown{};
+PageBinding pointer_binding{};
+std::uint64_t pointer_serial{}, pointer_surface{};
+bool pointer_pending_draw=false;
+struct NavigationOwner {std::uint32_t owner{},header{},phase{};std::uint64_t epoch{},viewport{};bool wide{},advanced{},audio{};} navigation_owner;
+void navigation_reset(){navigation_owner={};desktop_input::keyboard_navigation().revoke();}
+void navigation_renew(std::uint32_t,std::uint32_t,const PageBinding &,bool admit=false);
+struct RootDraw {PointerSnapshot snapshot{};std::uint32_t context{},stack{},widget{};int slot=-1;} root_draw;
+struct MouseAdjustment { std::uint32_t owner{},header{},row{},mask{};std::uint64_t epoch{},frame{},viewport{};bool wide{}; int level=-1; RootTarget source{}; } mouse_adjustment,level_adjustment;
+void pointer_reset() { navigation_reset();root_draw={};mouse_adjustment={};level_adjustment={};pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
+bool pointer_take(unsigned &, bool &, int * = nullptr,int * = nullptr);
+bool root_source(std::uint32_t,const PageBinding &,unsigned,RootTarget &);
 struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted; };
 HostState view() {
     std::lock_guard lock(host_mutex);
@@ -197,12 +212,34 @@ template<class T> void put(std::uint32_t address, T value) {
 void copy(std::uint32_t address, const std::uint8_t *source, std::uint32_t size) {
     for (std::uint32_t i = 0; i < size; ++i) put(address + i, source[i]);
 }
+bool title_options_origin(std::uint32_t sp,const PageBinding &b) {
+    if(b.title_wrapper_caller!=0x2d3d4c || b.owner_bytes!=1600 || (sp&15) || !span(sp,80+2464))return false;
+    const auto o=sp+80;
+    constexpr std::uint32_t source[][2]={{0x2d3db0,0x27bdf660},{0x2d3e58,0xc04f30e},{0x2d3d44,0xc0b36a9},{0x2cdaa4,0x27bdf9c0}};
+    for(const auto &pair:source)if(read<std::uint32_t>(pair[0])!=pair[1])return false;
+    if(read<std::uint64_t>(sp+16)!=0x13cd18 || read<std::uint64_t>(o-16)!=0x2d3e60 ||
+       read<std::uint64_t>(o+2448)!=0x14377c || read<std::uint16_t>(o)!=3 || read<std::uint16_t>(o+2)!=3 ||
+       read<std::uint32_t>(o+8)!=o || read<std::uint32_t>(o+28)!=4 || read<std::uint32_t>(o+1032)!=1)return false;
+    constexpr std::uint32_t callbacks[]={0x2d333c,0x2d3448,0,0x2d3504};
+    constexpr std::uint32_t init[]={0x2d379c,0x2d3834,0x2d3940,0x2d3a00},update[]={0x2d37f4,0x2d3868,0x2d395c,0x2d3bec};
+    for(unsigned i=0;i<4;++i)if(read<std::uint32_t>(o+12+4*i)!=callbacks[i] ||
+        read<std::uint32_t>(o+32+4*i)!=init[i] || read<std::uint32_t>(o+432+4*i)!=update[i])return false;
+    const auto count=read<std::uint32_t>(o+2408),selected=unsigned(read<std::uint16_t>(o+2378));
+    if(count<2 || count>4 || selected!=count-1 || read<std::uint32_t>(o+2392)!=0 ||
+       read<std::uint32_t>(o+2392+selected*4)!=3 || read<std::uint16_t>(o+2372)!=count || read<std::uint16_t>(o+2374)!=1 || (read<std::uint16_t>(o+2384)&0x700)!=0x300)return false;
+    for(unsigned i=0;i<count;++i)if((read<std::uint8_t>(o+1348+i)&3)!=3)return false;
+    unsigned last=0;
+    for(unsigned i=1;i<selected;++i){const auto action=read<std::uint32_t>(o+2392+i*4);if(action<=last||action>2)return false;last=action;}
+    return true;
+}
 std::uint32_t header(std::uint32_t owner, const PageBinding &b) {
     if ((owner & 15u) || !span(owner, b.owner_bytes + extra_bytes)) return 0;
     const auto h = owner + b.owner_bytes;
     if (read<std::uint32_t>(h) != magic || read<std::uint32_t>(h + 4) != owner ||
         read<std::uint32_t>(h + 8) != h + extra_bytes ||
-        read<std::uint64_t>(owner + b.wrapper_return_offset) != b.wrapper_caller) return 0;
+        read<std::uint64_t>(owner + b.wrapper_return_offset) != read<std::uint64_t>(h+40)) return 0;
+    const auto caller=read<std::uint64_t>(h+40);
+    if(caller!=b.wrapper_caller && (caller!=b.title_wrapper_caller || !title_options_origin(h+extra_bytes,b)))return 0;
     return h;
 }
 void string(std::uint32_t h, unsigned index, const char *value) {
@@ -234,6 +271,7 @@ void text_widget(std::uint32_t address, std::uint32_t h, unsigned index,
     put(address + 28, std::uint32_t(0x80808080));
 }
 void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
+    pointer_reset();
     put(owner, h + root_offset);
     put(owner + b.selected_offset, std::uint16_t(6));
     put(h + 12, std::uint32_t(1));
@@ -263,6 +301,7 @@ bool host_complete(const HostRequest &value, const HostView &snapshot, bool acce
     host_view = snapshot; host_view.note.back() = 0; return true;
 }
 void host_reset() {
+    desktop_input::keyboard_navigation().revoke();
     std::lock_guard lock(host_mutex);
     ++epoch; queued = taken = false; completed = 0; host_view = {};
 }
@@ -271,7 +310,7 @@ void reserve_page(Cpu &c, const PageBinding &b) {
     const auto sp = c.r[29].w[0];
     const auto state = view();
     if (!state.view.available || g_watch_on || c.r[29].d[0] != sp ||
-        c.r[31].d[0] != b.wrapper_caller || c.r[28].d[0] != b.global_pointer ||
+        (c.r[31].d[0] != b.wrapper_caller && (c.r[31].d[0]!=b.title_wrapper_caller || !title_options_origin(sp,b))) || c.r[28].d[0] != b.global_pointer ||
         sp < b.owner_bytes + extra_bytes || sp - b.owner_bytes - extra_bytes < b.stack_floor ||
         (sp & 15u) ||
         !span(sp - b.owner_bytes - extra_bytes, b.owner_bytes + extra_bytes)) return;
@@ -279,6 +318,7 @@ void reserve_page(Cpu &c, const PageBinding &b) {
     // Original prologue still allocates and initializes its own 1600 bytes.
     put(h, magic); put(h + 4, owner); put(h + 8, sp); put(h + 12, std::uint32_t(0));
     put(h + 16, state.epoch); put(h + 24, std::uint64_t(0));
+    put(h+40,c.r[31].d[0]); // immutable admitted wrapper origin, rechecked by every page operation
     c.r[29].sd[0] = static_cast<std::int32_t>(h);
 }
 
@@ -310,19 +350,89 @@ void initialize_page(Cpu &c, const PageBinding &b) {
     put(h + 12, std::uint32_t(1));
 }
 
+namespace {
+void navigation_renew(std::uint32_t owner,std::uint32_t h,const PageBinding &b,bool admit) {
+    const auto n=navigation_owner;const auto state=view();const auto env=desktop_input::pointer_bridge().environment();
+    if(!n.owner)return;
+    if((!admit && !desktop_input::keyboard_navigation().active(ps2::frame_count(),env)) ||
+       n.owner!=owner || n.header!=h || !h || header(owner,b)!=h ||
+       state.epoch!=n.epoch || !state.view.available || state.view.widescreen!=n.wide ||
+       (n.phase==2&&(state.view.advanced!=n.advanced||state.view.audio!=n.audio)) ||
+       read<std::uint32_t>(h+12)!=n.phase || read<std::uint32_t>(owner)!=h+(n.phase==1?root_offset:child_offset) ||
+       read<std::uint64_t>(h+24) || ps2::frame_count()!=ps2::frames_run() || g_watch_on ||
+       !env.published || !env.focused || env.external || env.viewport_revision!=n.viewport || env.widescreen!=n.wide) {
+        navigation_reset();return;
+    }
+    desktop_input::keyboard_navigation().publish(ps2::frame_count(),n.viewport);
+}
+}
+
+std::uint32_t mouse_pressed(Cpu &c,const PageBinding &b,std::uint32_t original,std::uint32_t tested_mask) {
+    const auto p=mouse_adjustment;
+    const auto env=desktop_input::pointer_bridge().environment();
+    if(!p.mask)return original;
+    if(original || g_watch_on || !env.published || !env.focused || env.external ||
+       env.viewport_revision!=p.viewport || env.widescreen!=p.wide ||
+       (tested_mask!=32 && tested_mask!=128) ||
+       c.r[16].d[0]!=p.owner || c.r[29].d[0]+32!=p.owner ||
+       c.r[28].d[0]!=b.global_pointer || c.r[14].d[0]!=b.input ||
+       read<std::uint64_t>(p.owner-16)!=b.update_caller ||
+       header(p.owner,b)!=p.header || read<std::uint32_t>(p.header+12)!=1 ||
+       read<std::uint32_t>(p.owner)!=p.header+root_offset ||
+       read<std::uint16_t>(p.owner+b.selected_offset)!=p.row ||
+       view().epoch!=p.epoch || ps2::frame_count()<p.frame || ps2::frame_count()-p.frame>2) {
+        mouse_adjustment={};return original;
+    }
+    if(tested_mask!=p.mask)return original;
+    if(p.level>=0)level_adjustment=p;
+    mouse_adjustment={};return original|p.mask;
+}
+
+std::uint32_t mouse_level(Cpu &c,const PageBinding &b,std::uint32_t original,unsigned setting) {
+    const auto p=level_adjustment;level_adjustment={};
+    if(p.level<0)return original;
+    const auto env=desktop_input::pointer_bridge().environment();RootTarget now;
+    if(p.level>100 || p.row<3 || p.row>4 || setting!=(p.row==3?4u:3u) ||
+       g_watch_on || !env.published || !env.focused || env.external || env.viewport_revision!=p.viewport ||
+       env.widescreen!=p.wide || c.r[13].d[0]!=b.settings || c.r[16].d[0]!=p.owner ||
+       c.r[29].d[0]+32!=p.owner || c.r[28].d[0]!=b.global_pointer ||
+       read<std::uint64_t>(p.owner-16)!=b.update_caller || header(p.owner,b)!=p.header ||
+       read<std::uint32_t>(p.header+12)!=1 || read<std::uint32_t>(p.owner)!=p.header+root_offset ||
+       read<std::uint16_t>(p.owner+b.selected_offset)!=p.row || view().epoch!=p.epoch ||
+       ps2::frame_count()<p.frame || ps2::frame_count()-p.frame>2 ||
+       !root_source(p.header,b,18+p.row-3,now) || now.source!=p.source.source)return c.r[15].w[0];
+    return unsigned(p.level); // original store, clamp and feedback remain in AOT
+}
+
 bool update_page(Cpu &c, const PageBinding &b) {
+    mouse_adjustment={};level_adjustment={};
     const auto owner = c.r[16].w[0], h = header(owner, b);
     if (!h || c.r[16].d[0] != owner || c.r[29].d[0] + 32 != owner ||
         c.r[31].d[0] != b.update_continuation || c.r[28].d[0] != b.global_pointer ||
         read<std::uint64_t>(c.r[29].w[0] + 16) != b.update_caller ||
         read<std::uint32_t>(h + 12) == 0) return false;
-    const auto selected = read<std::uint16_t>(owner + b.selected_offset);
+    auto selected = read<std::uint16_t>(owner + b.selected_offset);
     const auto phase = read<std::uint32_t>(h + 12);
+    navigation_renew(owner,h,b);
     const auto state = view();
     if (read<std::uint64_t>(h + 16) != state.epoch) {
         // A host-reset invalidates the transaction, not the stack allocation.
         put(h + 16, state.epoch); put(h + 24, std::uint64_t(0)); root(owner, h, b);
         c.r[2].sd[0] = 0; return true;
+    }
+    if (phase == 1 && pointer_shown.owner==owner && pointer_shown.header==h) {
+        unsigned row=0;bool cancel=false;int step=0,level=-1;
+        if(c.r[2].d[0] || read<std::uint32_t>(b.input+8) || read<std::uint16_t>(b.input+26) || read<std::uint16_t>(b.input+30)) {
+            pointer_revoke();desktop_input::pointer_bridge().clear();
+        } else if(pointer_take(row,cancel,&step,&level) && !cancel) {
+            selected=row?std::uint16_t(row-1):6;put(owner+b.selected_offset,selected);
+            if(!row)c.r[2].sd[0]=1;
+            else if(step)mouse_adjustment={owner,h,selected,step<0?128u:32u,state.epoch,ps2::frame_count(),pointer_draw.viewport,pointer_draw.wide};
+            if(level>=0 && selected>=3 && selected<=4) {
+                mouse_adjustment.level=level;mouse_adjustment.source=pointer_draw.original[18+selected-3];
+            }
+            at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+        }
     }
     if (phase == 1 && selected < 6) return false; // complete original handlers
     if (selected >= 7) throw std::runtime_error("System page selector drift");
@@ -330,6 +440,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
         if (c.r[2].d[0] == 1 && state.view.available) {
             send(h, Command::begin, 1);
             if (read<std::uint64_t>(h + 24)) {
+                pointer_reset();
                 put(h + 12, std::uint32_t(2)); put(owner, h + child_offset);
                 put(owner + b.selected_offset, std::uint16_t(0));
             }
@@ -338,12 +449,17 @@ bool update_page(Cpu &c, const PageBinding &b) {
         return true; // root cancel result 2 still reaches original cleanup
     }
     if (phase != 2) throw std::runtime_error("System page lifetime drift");
-    const auto result = c.r[2].d[0]; c.r[2].sd[0] = 0;
+    auto result = c.r[2].d[0]; c.r[2].sd[0] = 0;
     if (const auto pending = read<std::uint64_t>(h + 24)) {
+        if(pointer_shown.owner==owner) {pointer_revoke();desktop_input::pointer_bridge().clear();}
         if (pending == state.completed) {
             const auto command = Command(read<std::uint32_t>(h + 32));
             put(h + 24, std::uint64_t(0));
             if (command == Command::cancel && state.accepted) root(owner, h, b);
+            else if (state.accepted&&navigation_command(command)) {
+                put(owner+b.selected_offset,std::uint16_t(0));
+                pointer_reset();desktop_input::pointer_bridge().clear();
+            }
         }
         return true; // never replay the input that preceded an acknowledgement
     }
@@ -351,15 +467,26 @@ bool update_page(Cpu &c, const PageBinding &b) {
         // Parent must restore preview before withdrawing availability/reset.
         root(owner, h, b); return true;
     }
+    bool mouse=false, cancel=false;unsigned row=0;int mouse_step=1;
+    const bool pointer_owner=pointer_shown.owner==owner && pointer_shown.header==h;
+    if (pointer_owner && (result || read<std::uint32_t>(b.input+8))) {
+        pointer_revoke();desktop_input::pointer_bridge().clear();
+    }
+    if (pointer_owner && !result && !read<std::uint32_t>(b.input+8) && pointer_take(row,cancel,&mouse_step)) {
+        mouse=true;result=cancel?2:1;
+        if (!cancel) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
+    }
     if (result == 2 || (result == 1 && selected == 6)) send(h, Command::cancel, 1);
     else if (result == 1 && selected == 5) send(h, Command::apply, 1);
     else if (selected < 5) {
         const auto buttons = read<std::uint32_t>(b.input + 8);
-        const int step = (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;
-        constexpr Command commands[]{Command::resolution, Command::fullscreen, Command::fps,
-                                     Command::cursor, Command::scale};
-        if (step) send(h, commands[selected], step);
+        const int step = mouse ? mouse_step : (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;
+        const auto commands=row_commands(state.view.advanced,state.view.audio);
+        const auto command=commands[selected];
+        if (step && (!navigation_command(command)||result==1)) send(h, command, step);
     }
+    if (mouse && read<std::uint64_t>(h+24))
+        at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
     return true;
 }
 
@@ -368,6 +495,7 @@ bool prepare_page(Cpu &c, const Binding &original, const PageBinding &b) {
     if (!h || c.r[4].d[0] != owner || c.r[29].d[0] + 32 != owner ||
         c.r[31].d[0] != b.prepare_continuation || c.r[28].d[0] != b.global_pointer) return false;
     const auto phase = read<std::uint32_t>(h + 12);
+    navigation_renew(owner,h,b);
     if (phase == 1 && read<std::uint32_t>(owner) == h + root_offset) {
         auto clone = original; clone.widgets = h + root_offset;
         return prepare(c, clone); // seventh row / small budget: original AOT
@@ -393,17 +521,41 @@ void decorate_page(Cpu &c, const PageBinding &b) {
     std::snprintf(rows[0].data(), 128, "Resolution: %d x %d", state.view.width, state.view.height);
     std::snprintf(rows[1].data(), 128, "Fullscreen: %s", state.view.fullscreen ? "ON" : "OFF");
     std::snprintf(rows[2].data(), 128, "Present FPS: %d", state.view.fps);
-    if (state.view.cursor) std::snprintf(rows[3].data(), 128, "Cursor: %d%%", state.view.cursor);
-    else std::snprintf(rows[3].data(), 128, "Cursor: Auto");
-    std::snprintf(rows[4].data(), 128, "Scale (restart): %d", state.view.scale);
-    std::snprintf(rows[5].data(), 128, "%s", state.view.preview ? "Keep changes" : "Apply / preview");
+    std::snprintf(rows[3].data(), 128, "More settings");
+    std::snprintf(rows[4].data(), 128, "Audio settings");
+    if(state.view.advanced) {
+        if(state.view.cursor)std::snprintf(rows[0].data(),128,"Cursor: %d%%",state.view.cursor);
+        else std::snprintf(rows[0].data(),128,"Cursor: Auto");
+        std::snprintf(rows[1].data(),128,"Scale (restart): %d",state.view.scale);
+        constexpr const char* modes[]{"Auto","FIFO","Mailbox","Immediate","Relaxed"};
+        const auto mode=state.view.present_mode;
+        std::snprintf(rows[2].data(),128,"Mode (restart): %s",mode>=0&&mode<5?modes[mode]:"INVALID");
+        if(state.view.frame_latency)std::snprintf(rows[3].data(),128,"Queue (restart): %d",state.view.frame_latency);
+        else std::snprintf(rows[3].data(),128,"Queue (restart): Auto");
+        std::snprintf(rows[4].data(),128,"Basic settings");
+    }
+    if(state.view.audio) {
+        std::snprintf(rows[0].data(),128,"Audio: %s",state.view.audio_mode==0?"Adaptive":state.view.audio_mode==1?"Direct":"Unknown");
+        std::snprintf(rows[1].data(),128,"Background: %s",state.view.audio_background==1?"Mute":"Play");
+        std::snprintf(rows[2].data(),128,"Buffer (restart): %d",state.view.audio_buffer);
+        std::snprintf(rows[3].data(),128,"Output (restart): %s",state.view.audio_output_default?"Default":"Named");
+        std::snprintf(rows[4].data(),128,"Basic settings");
+    }
+    std::snprintf(rows[5].data(), 128, "%s", state.view.recovery ? "Retry restore" : state.view.preview ? "Keep changes" : "Apply / preview");
     std::snprintf(rows[6].data(), 128, "Back / cancel");
     for (unsigned i = 0; i < rows.size(); ++i) {
         std::array<char, 128> line{};
         std::snprintf(line.data(), line.size(), "%c %.124s", selected == i ? '>' : ' ', rows[i].data());
         string(h, i + 1, line.data());
     }
-    string(h, 8, read<std::uint64_t>(h + 24) ? "Waiting for host..." : state.view.note.data());
+    const char *note=state.view.note.data();
+    if(!*note&&state.view.audio) {
+        if(selected==0)note=state.view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
+        else if(selected==1)note=state.view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
+        else if(selected==2)note="Buffer: smaller may underrun";
+        else if(selected==3)note=state.view.audio_output_default?"System default on next launch":state.view.audio_output_name.data();
+    }
+    string(h, 8, read<std::uint64_t>(h + 24) ? "Waiting for host..." : note);
 }
 
 namespace {
@@ -411,7 +563,25 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
     const auto ascii = [](std::string_view s) { return std::u32string(s.begin(), s.end()); };
     if (index == 0) { if (source != "PC SETTINGS") return false; out = U"Настройки ПК"; return true; }
     if (index == 8) {
-        out = source == "Waiting for host..." ? U"Ожидание ответа..." : ascii(source);
+        if(source=="Mute: source keeps running")out=U"Без звука, игра не на паузе";
+        else if(source=="Play: sound while unfocused")out=U"Звук и в фоновом режиме";
+        else if(source=="Buffer: smaller may underrun")out=U"Меньше буфер: риск прерываний";
+        else if(source=="Direct: no stretch, may gap")out=U"Без растяжения, возможны паузы";
+        else if(source=="Adaptive: smooth slowdowns")out=U"Сглаживание замедлений";
+        else if (source == "Waiting for host...") out = U"Ожидание ответа...";
+        else if (source.starts_with("Revert in ") && source.ends_with(" s: keep / cancel")) {
+            const auto seconds = std::string_view(source).substr(10, source.size() - 27);
+            // Only the bounded host countdown protocol is translated. Do not
+            // reinterpret unrelated error text as a successful preview.
+            unsigned value = 0;
+            if (seconds.empty() || seconds.size() > 2) return false;
+            for (const char ch : seconds) {
+                if (ch < '0' || ch > '9') return false;
+                value = value * 10 + unsigned(ch - '0');
+            }
+            if (value > 15) return false;
+            out = U"До отмены: " + ascii(seconds) + U" с. Сохранить?";
+        } else out = ascii(source);
         return true;
     }
     if (source.size() < 2 || (source[0] != ' ' && source[0] != '>') || source[1] != ' ') return false;
@@ -421,6 +591,20 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
         if (!body.starts_with(prefix)) return false;
         out += ru; out += ascii(body.substr(prefix.size())); return true;
     };
+    if(body=="Output (restart): Default"){out+=U"Выход (рестарт): системный";return true;}
+    if(body=="Output (restart): Named"){out+=U"Выход (рестарт): выбранный";return true;}
+    if(body=="Audio settings"){out+=U"Настройки звука";return true;}
+    if(body=="Background: Mute"){out+=U"В фоне: без звука";return true;}
+    if(body=="Background: Play"){out+=U"В фоне: со звуком";return true;}
+    if(value("Buffer (restart): ",U"Буфер (перезапуск): "))return true;
+    if(body=="Audio: Adaptive"){out+=U"Звук: адаптивный";return true;}
+    if(body=="Audio: Direct"){out+=U"Звук: прямой";return true;}
+    if(body=="Audio: Unknown"){out+=U"Звук: неизвестно";return true;}
+    if(body=="More settings"){out+=U"Дополнительные настройки";return true;}
+    if(body=="Basic settings"){out+=U"Основные настройки";return true;}
+    if(body=="Cursor: Auto"){out+=U"Курсор: авто";return true;}
+    if(value("Cursor: ",U"Курсор: ")||value("Scale (restart): ",U"Масштаб (перезапуск): ")||
+       value("Mode (restart): ",U"Вывод (рестарт): ")||value("Queue (restart): ",U"Очередь (перезапуск): "))return true;
     switch (index) {
     case 1: return value("Resolution: ", U"Разрешение: ");
     case 2:
@@ -434,10 +618,14 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
         return value("Cursor: ", U"Курсор: ");
     case 5: return value("Scale (restart): ", U"Масштаб (перезапуск): ");
     case 6:
-        if (body == "Keep changes") out += U"Сохранить изменения";
+        if (body == "Retry restore") out += U"Повторить восстановление";
+        else if (body == "Keep changes") out += U"Сохранить изменения";
         else if (body == "Apply / preview") out += U"Применить / проверить";
         else return false;
         return true;
+    case 9:
+        if(body != "PC settings") return false;
+        out += U"Настройки ПК"; return true;
     case 7:
         if (body != "Back / cancel") return false;
         out += U"Назад / отмена"; return true;
@@ -447,6 +635,8 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
 }
 
 bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
+    if (const auto caption = at1::native_ui::pc_caption_rasterizer.load(std::memory_order_acquire))
+        return caption(scalar, out);
 #ifdef _WIN32
     // One immutable owned atlas. No guest font-bank/cache allocation, optional
     // RU package, system font substitution or bootstrap modification is needed.
@@ -486,16 +676,149 @@ bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
 #endif
 }
 
+namespace {
+std::uint32_t root_index(const PageBinding &b,unsigned slot) {
+    return slot<6?b.root_label_indices[slot]:slot<18?b.root_arrow_indices[slot-6]:b.root_meter_indices[slot-18];
+}
+bool root_source(std::uint32_t h,const PageBinding &b,unsigned slot,RootTarget &target) {
+    if(slot>=20 || root_index(b,slot)>=b.widget_bytes/48)return false;
+    const auto address=h+root_offset+root_index(b,slot)*48;
+    const auto *expected=slot<6?b.root_label_widgets.data()+slot*48:slot<18?b.root_arrow_widgets.data()+(slot-6)*48:b.root_meter_widgets.data()+(slot-18)*48;
+    const auto *descriptor=slot<6?b.root_label_sprites.data()+slot*20:slot<18?b.root_arrow_sprites.data()+(slot-6)*20:b.root_meter_sprites.data()+(slot-18)*180;
+    auto widget=std::array<std::uint8_t,48>{};std::copy_n(expected,48,widget.begin());
+    // Original preparation toggles arrow visibility. Only the selected row's
+    // actually visible arrows may be admitted, never its hidden neighbours.
+    if(slot>=6 && slot<18){
+        if(read<std::uint16_t>(h-b.owner_bytes+b.selected_offset)!=(slot-6)/2)return false;
+        widget[8]=widget[9]=0;
+    }
+    if(!std::equal(widget.begin(),widget.end(),PS2_RAM+address))return false;
+    const auto sprite=read<std::uint32_t>(address);
+    const unsigned type=slot>=18?11:slot>=6 && (slot-6)%2?3:0;
+    const unsigned descriptor_bytes=slot>=18?180:20;
+    if(!sprite || !span(sprite,descriptor_bytes) || read<std::uint16_t>(address+8)!=0 ||
+       read<std::uint16_t>(address+10)!=0 || read<std::uint16_t>(address+12)!=type ||
+       !std::equal(descriptor,descriptor+descriptor_bytes,PS2_RAM+sprite))return false;
+    std::copy_n(PS2_RAM+address,48,target.source.begin());
+    std::copy_n(PS2_RAM+sprite,descriptor_bytes,target.source.begin()+48);return true;
+}
+void root_list_step(Cpu &c,const PageBinding &b) {
+    const auto list=c.r[16].w[0],offset=root_offset+b.owner_bytes;
+    if(c.r[16].d[0]!=list)return;
+    const auto owner=list>=offset?list-offset:0,h=owner?header(owner,b):0;
+    if(h && read<std::uint32_t>(h+12)==1 && read<std::uint32_t>(owner)==list) {
+        root_draw={};root_draw.snapshot.owner=owner;root_draw.snapshot.header=h;
+        root_draw.snapshot.frame=ps2::frame_count()+1;root_draw.snapshot.epoch=view().epoch;
+        const auto env=desktop_input::pointer_bridge().environment();
+        root_draw.snapshot.viewport=env.viewport_revision;root_draw.snapshot.wide=env.widescreen;
+        root_draw.context=c.r[19].w[0];root_draw.stack=c.r[29].w[0];
+    }
+    root_draw.slot=-1;
+    const auto &p=root_draw.snapshot;
+    if(!p.owner || p.frame!=ps2::frame_count()+1 || c.r[29].d[0]!=root_draw.stack ||
+       c.r[19].d[0]!=root_draw.context || c.r[28].d[0]!=b.global_pointer ||
+       header(p.owner,b)!=p.header || read<std::uint32_t>(p.owner)!=p.header+root_offset)return;
+    for(unsigned i=0;i<20;++i)if(list==p.header+root_offset+root_index(b,i)*48) {
+        RootTarget target;if(!root_source(p.header,b,i,target))return;
+        root_draw.snapshot.original[i]=target;root_draw.widget=list;root_draw.slot=int(i);return;
+    }
+}
+}
+namespace {
+void capture_root_packet(const PageBinding &,unsigned slot,std::uint32_t packet,RootTarget target) {
+    const std::uint8_t *bytes=nullptr;
+    if(read<std::uint32_t>(root_draw.context)!=packet+80)return;
+    if(span(packet,80))bytes=PS2_RAM+packet;
+    else if(packet>=kScratchpadBase && packet-kScratchpadBase<=kScratchpadSize-80)bytes=g_spr+packet-kScratchpadBase;
+    if(!bytes)return;
+    const auto word=[&](unsigned off){return ps2::load<std::uint64_t>(bytes+off);};
+    // Exact original sprite packet, not cached widget dimensions or a guessed
+    // selection rectangle. Alpha must be fully visible. Packet output carries
+    // any actual source widescreen compensation before we collect geometry.
+    if(word(0)!=0x8400000000008001ull || word(8)!=0xf5353160ull || word(16)!=342 ||
+       ((word(32)>>24)&255)!=128 || !word(24))return;
+    const auto a=word(48),z=word(64);
+    const int x0=int(a&65535)-1728*16,y0=int((a>>16)&65535)-1824*16;
+    const int x1=int(z&65535)-1728*16,y1=int((z>>16)&65535)-1824*16;
+    if(x0<0 || y0<0 || x1<=x0 || y1<=y0 || x1>640*16 || y1>448*16)return;
+    target.shown=true;target.bounds16={x0,y0,x1,y1};target.tex0=word(24);
+    root_draw.snapshot.original[unsigned(slot)]=target;root_draw.slot=-1;
+}
+}
+void observe_root_sprite(Cpu &c,const PageBinding &b) {
+    const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
+    if(slot<0 || slot>=18 || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
+       c.r[29].d[0]+2320!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
+       c.r[28].d[0]!=b.global_pointer || header(p.owner,b)!=p.header ||
+       read<std::uint32_t>(p.header+12)!=1 || read<std::uint32_t>(p.owner)!=p.header+root_offset ||
+       !span(root_draw.context,104) || read<std::int32_t>(root_draw.context+100)<0)return;
+    RootTarget target;if(!root_source(p.header,b,unsigned(slot),target))return;
+    const auto sprite=read<std::uint32_t>(root_draw.widget);
+    if(c.r[17].d[0]!=sprite || !read<std::uint16_t>(sprite+10) || !read<std::uint16_t>(sprite+12))return;
+    if(c.r[13].d[0]!=c.r[13].w[0])return;
+    capture_root_packet(b,unsigned(slot),c.r[13].w[0],target);
+}
+void observe_root_arrow(Cpu &c,const PageBinding &b) {
+    const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
+    if(slot<6 || slot>=18 || !(slot&1) || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
+       c.r[29].d[0]+2256!=root_draw.stack || c.r[28].d[0]!=b.global_pointer ||
+       header(p.owner,b)!=p.header || read<std::uint32_t>(p.header+12)!=1 ||
+       read<std::uint32_t>(p.owner)!=p.header+root_offset || !span(root_draw.context,104) ||
+       read<std::int32_t>(root_draw.context+100)<0 || c.r[31].d[0]!=0x1147c8 ||
+       !span(c.r[29].w[0],32) || read<std::uint64_t>(c.r[29].w[0]+16)!=0x1167ec)return;
+    RootTarget target;if(!root_source(p.header,b,unsigned(slot),target))return;
+    if(c.r[16].d[0]!=read<std::uint32_t>(root_draw.widget) || c.r[13].d[0]!=c.r[13].w[0])return;
+    capture_root_packet(b,unsigned(slot),c.r[13].w[0],target);
+}
+
+void observe_root_meter(Cpu &c,const PageBinding &b) {
+    const auto slot=root_draw.slot;const auto &p=root_draw.snapshot;
+    // Only the central emitted packet from the actual nine-slice background.
+    // The other eight slices, arbitrary scaled sprites and fill widths are not
+    // a whole-volume range. Authenticate the full source descriptor family.
+    if(slot<18 || slot>=20 || !p.owner || p.frame!=ps2::frame_count()+1 || g_watch_on ||
+       c.r[29].d[0]+2560!=root_draw.stack || c.r[16].d[0]!=root_draw.context ||
+       c.r[28].d[0]!=b.global_pointer || header(p.owner,b)!=p.header ||
+       read<std::uint32_t>(p.header+12)!=1 || read<std::uint32_t>(p.owner)!=p.header+root_offset ||
+       !span(c.r[29].w[0],336) || read<std::uint64_t>(c.r[29].w[0]+96)!=0x120d88 ||
+       read<std::uint64_t>(c.r[29].w[0]+328)!=0x11715c ||
+       !span(root_draw.context,104) || read<std::int32_t>(root_draw.context+100)<0)return;
+    RootTarget target;if(!root_source(p.header,b,unsigned(slot),target))return;
+    if(c.r[17].d[0]!=read<std::uint32_t>(root_draw.widget)+80 || c.r[12].d[0]!=c.r[12].w[0])return;
+    capture_root_packet(b,unsigned(slot),c.r[12].w[0],target);
+    auto &out=root_draw.snapshot.original[slot];if(!out.shown)return;
+    const auto *layout=b.root_meter_layout.data()+4*(slot-18);
+    // Admit only the fully open source size; animated scale is intentionally
+    // non-interactive. The source-derived fill interval lies inside this packet.
+    const auto &r=out.bounds16;
+    if(!layout[0] || !layout[1] || !layout[3] || layout[2]+layout[3]>layout[0] ||
+       r[2]-r[0]!=int(layout[0]*16) || r[3]-r[1]!=int(layout[1]*16)) {out={};return;}
+    out.bounds16[0]+=int(layout[2]*16);
+    out.bounds16[2]=out.bounds16[0]+int(layout[3]*16);
+}
+
 int draw_native_list(Cpu &c, const PageBinding &b) {
+    root_list_step(c,b);
     namespace ui = at1::native_ui;
     const auto list = c.r[16].w[0], sp = c.r[29].w[0], context = c.r[19].w[0];
+    // This hook is reached for each original 48-byte list element. The root
+    // suffix is admitted ONLY at its appended final text widget; all preceding
+    // game widgets have run normally. Return2 may skip to the list epilogue
+    // only because the exact next element is checked as the null sentinel.
+    const auto root_delta=root_offset+b.widget_bytes+b.owner_bytes;
+    const auto root_owner=list>=root_delta?list-root_delta:0;
+    const auto root_h=root_owner?header(root_owner,b):0;
+    const bool is_root=root_h && read<std::uint32_t>(root_h+12)==1 &&
+        read<std::uint32_t>(root_owner)==root_h+root_offset;
+    const auto list_offset=is_root?root_offset+b.widget_bytes:child_offset;
     // At most one diagnostic per guard, only for our authenticated child.
     // The normal accepted path does not do extra guest reads for diagnostics.
     const auto refuse = [&](unsigned reason) {
         static unsigned seen = 0;
         static const bool trace = std::getenv("PS2_AT1_SOURCE_TRACE") != nullptr;
-        const auto trace_owner = list >= child_offset + b.owner_bytes ? list - child_offset - b.owner_bytes : 0;
+        const auto trace_owner = list >= list_offset + b.owner_bytes ? list - list_offset - b.owner_bytes : 0;
         const auto trace_h = trace_owner ? header(trace_owner, b) : 0;
+        if(trace_h && pointer_draw.owner==trace_owner) pointer_pending_draw=false;
         // Our extra original DMA flush is a real call and clobbers a0. On a
         // refused post-flush draw, restore the argument that 1163e4 originally
         // received. The durable RA and original saved caller authenticate it.
@@ -532,19 +855,32 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     if (c.r[19].d[0] != context || (context & 15u) || !span(context, 104) ||
         read<std::int32_t>(context + 100) < 0 || read<std::uint32_t>(context + 48) >= 512 ||
         !packet_pointer(read<std::uint32_t>(context)) || !packet_pointer(read<std::uint32_t>(context + 4))) return refuse(1);
-    if (list < child_offset + b.owner_bytes || c.r[29].d[0] != sp || (sp & 15u) || !span(sp, 48) ||
+    if (list < list_offset + b.owner_bytes || c.r[29].d[0] != sp || (sp & 15u) || !span(sp, 48) ||
         read<std::uint64_t>(sp + 32) != b.native_list_caller) return refuse(2);
-    const auto owner = list - child_offset - b.owner_bytes, h = header(owner, b);
-    if (!h || read<std::uint32_t>(h + 12) != 2 || read<std::uint32_t>(owner) != list ||
+    const auto owner = list - list_offset - b.owner_bytes, h = header(owner, b);
+    if (!h || read<std::uint32_t>(h + 12) != (is_root?1u:2u) || read<std::uint32_t>(owner) != (is_root?h+root_offset:list) ||
         read<std::uint64_t>(h + 16) != view().epoch || !span(b.fade, 1)) return refuse(3);
     const auto fx = c.r[18].sd[0], fy = c.r[17].sd[0];
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 ||
         fx > (1728 + 1616) * 16 || fy > (1824 + 1780) * 16) return refuse(4);
-    ui::Canvas canvas{int(fx / 16 - 1728), int(fy / 16 - 1824), 432, 268, std::vector<std::uint32_t>(432 * 268)};
+    // Keep the 14px logical layout and density2 sampling; the native GPU
+    // consumes original 24px glyph tiles, without a full-page CPU raster.
+    ui::Canvas canvas{int(fx / 16 - 1728), int(fy / 16 - 1824), 432, 268,
+                      {}, 2};
     std::vector<ui::Quad> quads;
-    for (unsigned i = 0; i < 9; ++i) {
+    PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
+    const auto capture_view=view();
+    pointer.epoch=capture_view.epoch;pointer.wide=capture_view.view.widescreen;pointer.advanced=!is_root&&capture_view.view.advanced;pointer.audio=!is_root&&capture_view.view.audio;
+    pointer.frame=ps2::frame_count()+1;
+    pointer.viewport=desktop_input::pointer_bridge().environment().viewport_revision;
+    if(is_root && root_draw.snapshot.owner==owner && root_draw.snapshot.header==h &&
+       root_draw.snapshot.frame==pointer.frame && root_draw.snapshot.epoch==pointer.epoch &&
+       root_draw.snapshot.viewport==pointer.viewport && root_draw.snapshot.wide==pointer.wide &&
+       root_draw.context==context && root_draw.stack==sp)pointer.original=root_draw.snapshot.original;
+    for (unsigned slot = 0; slot < (is_root?1u:9u); ++slot) {
+        const unsigned i=is_root?9:slot;
         auto expected = b.text_widget;
-        const std::uint16_t x = 12, y = std::uint16_t(i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28);
+        const std::uint16_t x = is_root?20:12, y = std::uint16_t(is_root?232:i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28);
         ps2::store(expected.data() + 4, x); ps2::store(expected.data() + 6, y);
         ps2::store(expected.data() + 8, std::uint16_t(0));
         ps2::store(expected.data() + 16, std::uint32_t(line_glyphs + 1));
@@ -552,7 +888,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const auto source = h + strings_offset + i * string_bytes;
         ps2::store(expected.data() + 24, source);
         ps2::store(expected.data() + 28, std::uint32_t(0x80808080));
-        if (!std::equal(expected.begin(), expected.end(), PS2_RAM + list + i * 48)) return refuse(5);
+        if (!std::equal(expected.begin(), expected.end(), PS2_RAM + list + slot * 48)) return refuse(5);
         std::string ascii;
         unsigned j = 0;
         for (; j < line_glyphs && read<std::uint8_t>(source + j * 2); ++j) {
@@ -563,22 +899,128 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         }
         if (read<std::uint8_t>(source + j * 2)) return refuse(7);
         std::u32string text;
+        const auto first=quads.size();
         if (!pc_line(i, ascii, text) || !ui::line(text, x, y, ui::rasterizer.load(), quads)) return refuse(8);
+        if (is_root || (i>=1 && i<=7)) {
+            if (quads.size()==first) return refuse(8);
+            auto &box=pointer.bounds[is_root?0:i-1];
+            const int left=canvas.x+quads[first].x,right=canvas.x+quads.back().x+quads.back().size;
+            box={pointer.wide?320+3*left:4*left,4*(canvas.y+y),
+                 pointer.wide?320+3*right:4*right,4*(canvas.y+y+14)};
+            std::copy_n(PS2_RAM+source,61,pointer.text[is_root?0:i-1].begin());
+        }
     }
-    if (read<std::uint32_t>(list + 9 * 48) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
-    if (!ui::paint(quads, read<std::uint8_t>(b.fade), canvas)) return refuse(10);
+    if (read<std::uint32_t>(list + (is_root?1:9) * 48) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
+    canvas.glyphs = std::move(quads);
+    canvas.glyph_opacity = read<std::uint8_t>(b.fade);
+    canvas.glyph_mode = true;
+    if(ui::high_glyphs(canvas)) canvas.raster_scale=4;
+    // Same source-bound mapping as the original child glyph packets; the GPU
+    // integrates fractional coverage rather than rounding individual letters.
+    canvas.wide_pc = view().view.widescreen;
+    if (!ui::valid(canvas)) return refuse(10);
     // Caller-saved RA is a durable continuation marker. The real list saved its
     // original caller before this hook; no native pending pointer survives yield.
     if (c.r[31].d[0] != b.native_list_resume) return 1;
     const auto submit = ui::submitter.load();
-    return submit && submit(canvas) ? 2 : refuse(11);
+    if (!submit || !submit(canvas)) { pointer_pending_draw=false;return refuse(11); }
+    const bool same=pointer_draw.advanced==pointer.advanced && pointer_draw.audio==pointer.audio && pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
+        pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide &&
+        pointer_draw.bounds==pointer.bounds && pointer_draw.text==pointer.text && pointer_draw.original==pointer.original;
+    if (!same) {
+        if (pointer_serial==UINT64_MAX) { pointer_reset();return 2; }
+        ++pointer_serial;
+    }
+    pointer.generation=pointer_serial;pointer_draw=pointer;pointer_binding=b;
+    pointer_pending_draw=canvas.glyph_opacity==128;
+    return 2;
 }
 
 void release_page(Cpu &c, const PageBinding &b) {
     const auto h = c.r[29].w[0];
     if (h < b.owner_bytes || !header(h - b.owner_bytes, b) ||
-        c.r[31].d[0] != b.wrapper_caller) return;
+        c.r[31].d[0] != read<std::uint64_t>(h+40)) return;
+    pointer_reset();
     put(h, std::uint32_t(0));
     c.r[29].sd[0] = static_cast<std::int32_t>(h + extra_bytes);
 }
+bool pointer_live() {
+    const auto &p=pointer_draw;const auto state=view();
+    return p.generation && state.view.available && state.epoch==p.epoch &&
+        state.view.widescreen==p.wide && (p.root||(state.view.advanced==p.advanced&&state.view.audio==p.audio)) && header(p.owner,pointer_binding)==p.header &&
+        read<std::uint32_t>(p.header+12)==(p.root?1u:2u) &&
+        read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset);
+}
+namespace {
+bool pointer_matches(const PointerSnapshot &p) {
+    if (g_watch_on || !pointer_live() || p.generation!=pointer_draw.generation ||
+        p.viewport!=pointer_draw.viewport || read<std::uint64_t>(p.header+24) ||
+        !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
+    for(unsigned i=0;i<(p.root?1u:7u);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
+        PS2_RAM+p.header+strings_offset+(p.root?9:i+1)*string_bytes))return false;
+    if(p.root)for(unsigned i=0;i<20;++i)if(p.original[i].shown) {
+        RootTarget now;if(!root_source(p.header,pointer_binding,i,now) || now.source!=p.original[i].source)return false;
+    }
+    return true;
+}
+bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
+    auto &bridge=desktop_input::pointer_bridge();const auto env=bridge.environment();
+    const auto frame=ps2::frame_count();const auto p=pointer_shown;
+    if (!pointer_surface) return false;
+    if (frame!=ps2::frames_run() || !pointer_matches(p) || !env.focused || env.external ||
+        env.widescreen!=p.wide || env.viewport_revision!=p.viewport || frame<p.frame || frame-p.frame>2) {
+        pointer_revoke();bridge.clear();return false; // never replay a refused click later
+    }
+    desktop_input::PointerCommand cmd;
+    while(bridge.take(frame,pointer_surface,cmd)) {
+        if(cmd.action==desktop_input::PointerAction::position) {
+            if(!p.root || !level || !cmd.gesture || cmd.target<4 || cmd.target>5)continue;
+            const auto &target=p.original[18+cmd.target-4];if(!target.shown)continue;
+            const auto &r=target.bounds16;
+            const auto x=std::int64_t(cmd.x)*640*16-std::int64_t(r[0])*65536;
+            const auto extent=std::int64_t(r[2]-r[0])*65536;
+            if(extent<=0)continue;
+            *level=int(std::clamp((x*100+extent/2)/extent,std::int64_t(0),std::int64_t(100)));
+            row=cmd.target;cancel=false;if(step)*step=1;
+            pointer_revoke();return true;
+        }
+        if(cmd.action==desktop_input::PointerAction::cancel){if(p.root)continue;cancel=true;pointer_revoke();bridge.clear();return true;}
+        // Compare fixed-point intervals directly. The viewport was normalized by
+        // State; quarter pixels preserve exact 80+3*x/4 wide glyph endpoints.
+        for(unsigned i=0;i<(p.root?1u:7u);++i){const auto &r=p.bounds[i];
+            const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
+            if(adjustment && (p.root || i>=5 || navigation_command(row_commands(p.advanced,p.audio)[i])))continue; // never scroll Apply/Back/page navigation
+            const std::int64_t x=std::int64_t(cmd.x)*640*4,y=std::int64_t(cmd.y)*448*4;
+            if(x>=std::int64_t(r[0])*65536 && x<std::int64_t(r[2])*65536 &&
+               y>=std::int64_t(r[1])*65536 && y<std::int64_t(r[3])*65536){
+                row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
+            }
+        }
+        if(p.root)for(unsigned i=0;i<18;++i)if(p.original[i].shown) {
+            const auto &r=p.original[i].bounds16;
+            const auto x=std::int64_t(cmd.x)*640*16,y=std::int64_t(cmd.y)*448*16;
+            if(x>=std::int64_t(r[0])*65536 && x<std::int64_t(r[2])*65536 &&
+               y>=std::int64_t(r[1])*65536 && y<std::int64_t(r[3])*65536) {
+                row=(i<6?i:(i-6)/2)+1;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:
+                    cmd.action==desktop_input::PointerAction::increment?1:i<6?0:(i%2?1:-1);
+                pointer_revoke();bridge.clear();return true;
+            }
+        }
+    }
+    return false;
+}
+}
+bool pointer_collect(std::uint64_t frame,std::uint64_t viewport,PointerSnapshot &out) {
+    const bool valid=pointer_pending_draw && pointer_draw.frame==frame && pointer_draw.viewport==viewport && pointer_matches(pointer_draw);
+    pointer_pending_draw=false;if(valid)out=pointer_draw;return valid;
+}
+bool pointer_present(const PointerSnapshot &p,std::uint64_t surface) {
+    if(!surface || !pointer_matches(p))return false;
+    pointer_shown=p;pointer_surface=surface;
+    navigation_owner={p.owner,p.header,p.root?1u:2u,p.epoch,p.viewport,p.wide,p.advanced,p.audio};
+    navigation_renew(p.owner,p.header,pointer_binding,true);return true;
+}
+void pointer_revoke(){pointer_shown={};pointer_surface=0;}
+void navigation_revoke(){navigation_reset();}
+
 }

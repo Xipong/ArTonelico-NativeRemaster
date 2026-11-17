@@ -35,6 +35,14 @@ rather than an attempt at a second allocation. Existing state-v12 pending frames
 retain the package digest; a different package cannot resume them. Legacy states
 disable native interception until the next cold reset.
 
+The same production instrumentation also binds the original general LZR
+decoder. Its token loop now uses bounded host copies/fills while preserving the
+original allocator, registers, exact instruction budget and preemption
+continuations. This path handles compressed resources beyond the selected
+predecoded package; raw `.lzr` requests still retain their original borrowed
+compressed-byte ownership. See [native-lzr.md](native-lzr.md) for the recovered
+ABI, transactional batch admission and actual-AOT differential checks.
+
 Native here means the already established resource read/decompression consumer
 works from host-owned decoded data. This change generalizes that live consumer.
 TIM2 interpretation, VRAM/CLUT transfers and rendering still use the compatibility

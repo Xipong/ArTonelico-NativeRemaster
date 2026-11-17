@@ -296,7 +296,7 @@ uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
 }
 int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s, uint64_t(lo), uint64_t(hi), name)); }
 struct Diagnostics {
-    W frames, snapshot;
+    W frames, snapshot, scene_capture;
     std::vector<W> presses;
     bool silent = false;
     bool no_limit = false;
@@ -319,7 +319,7 @@ void validate_press(const W &s) {
     }
 }
 struct Plan {
-    W root, iso, game_data, boot_elf, data, textures, runner, dll, resources, cache, temp, card, logs, profile, command, snapshot;
+    W root, iso, game_data, boot_elf, data, textures, runner, dll, resources, cache, temp, card, logs, profile, command, snapshot, scene_capture;
     std::vector<W> args;
     Settings environment;
     W renderer = L"native", language = L"japanese";
@@ -336,6 +336,15 @@ void snapshot_target(const Plan &p) {
     require(fs::path(p.snapshot).extension() == extension && directory(fs::path(p.snapshot).parent_path().wstring()), "--snapshot requires " + utf8(extension) + " extension and an existing parent directory");
     auto attr = GetFileAttributesW(p.snapshot.c_str());
     require(attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --snapshot target");
+}
+void scene_capture_target(const Plan &p) {
+    if(p.scene_capture.empty())return;
+    require(p.renderer==L"native", "--scene-capture requires native renderer");
+    require(p.scene_capture!=p.data && within(p.scene_capture,p.data), "--scene-capture must be inside user-data");
+    no_reparse(p.scene_capture);
+    require(fs::path(p.scene_capture).extension()==L".json" && directory(fs::path(p.scene_capture).parent_path().wstring()), "--scene-capture requires .json and an existing parent directory");
+    const auto attr=GetFileAttributesW(p.scene_capture.c_str());
+    require(attr==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --scene-capture target");
 }
 Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     Plan p; p.root = root; p.profile = settings.count(L"profile") ? settings[L"profile"] : L"desktop-fhd";
@@ -409,6 +418,29 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         // Original System owns the public PC settings entry. Disable only the
         // legacy startup overlay/banner; the runtime's F1 debug menu stays available.
         {L"PS2_PLAYER_MENU", L"0"}};
+    // Audio output policy: fixed PCM16/stereo48k pipeline, no codec/engine swap.
+    // Direct preserves accepted host sample pairs and disables only host notices.
+    const W audio_mode=settings.count(L"audio_mode")?settings[L"audio_mode"]:L"adaptive";
+    require(audio_mode==L"adaptive"||audio_mode==L"direct", "audio_mode must be adaptive or direct");
+    p.environment[L"PS2_AUDIO_STRETCH"]=audio_mode==L"direct"?L"0":L"1";
+    p.environment[L"PS2_NO_BEEP"]=audio_mode==L"direct"?L"1":L"0";
+    for(const auto &[key,value]:at1_player_settings::audio_environment(settings))p.environment[key]=value;
+    const auto presentation=at1_player_settings::presentation_environment(settings,p.renderer);
+    p.environment.insert(presentation.begin(),presentation.end());
+    // Explicit pack overrides inherited environment. Empty INI value disables it.
+    // The runtime owns manifest/WAV validation; this plan only protects paths.
+    if (settings.count(L"music_pack")) {
+        p.environment[L"AT1_LOSSLESS_MUSIC"] = L"";
+        if (!settings[L"music_pack"].empty()) {
+            const W manifest = join(root, settings[L"music_pack"]);
+            no_reparse(manifest);
+            require(file(manifest), "music_pack must be an existing accessible manifest file");
+            const W pack_dir = fs::path(manifest).parent_path().wstring();
+            require(!within(pack_dir, p.data) && !within(p.data, pack_dir),
+                    "music_pack directory and user-data must not overlap");
+            p.environment[L"AT1_LOSSLESS_MUSIC"] = manifest;
+        }
+    }
     if (p.renderer == L"pcsx2") {
         p.environment.insert({{L"PS2_GS_BACKEND", L"pcsx2"}, {L"PS2_PCSX2_GS_DLL", p.dll},
             {L"PS2_PCSX2_GS_RESOURCES", p.resources}, {L"PS2_PCSX2_GS_CACHE", p.cache},
@@ -445,6 +477,18 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             require(!within(labels, p.data), "native_labels_package must be outside user-data");
             p.environment[L"PS2_AT1_NATIVE_LABELS"] = labels;
         }
+    }
+    // Battle captions are independent explicit opt-ins. Inherited PS2_* never
+    // authorizes them; the sanitized child receives only this validated plan.
+    for (const auto &[key, env] : Settings{{L"native_battle_names", L"PS2_AT1_NATIVE_BATTLE_NAMES"},
+                                         {L"native_battle_commands", L"PS2_AT1_NATIVE_BATTLE_COMMANDS"}}) {
+        const bool enabled = settings.count(key) && number(settings[key], 0, 1, utf8(key).c_str()) != 0;
+        if (!enabled) continue;
+        require(p.renderer == L"native" && p.language == L"ru-opening",
+                utf8(key) + " requires renderer=native and language=ru-opening");
+        require(p.environment.count(L"PS2_AT1_NATIVE_LABELS") != 0,
+                utf8(key) + " requires an existing native caption catalog (menu.at1labels or --native-labels-package)");
+        p.environment[env] = L"1";
     }
     bool text_enabled = settings.count(L"text_package") && !settings[L"text_package"].empty();
     if (!text_enabled) {
@@ -493,6 +537,10 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     if (!diagnostics.snapshot.empty()) {
         p.snapshot = join(root, diagnostics.snapshot); snapshot_target(p);
         p.environment[p.renderer == L"native" ? L"PS2_NATIVE_SNAPSHOT" : L"PS2_PCSX2_GS_SNAPSHOT"] = p.snapshot;
+    }
+    if(!diagnostics.scene_capture.empty()) {
+        p.scene_capture=join(root,diagnostics.scene_capture);scene_capture_target(p);
+        p.environment[L"PS2_SCENE_CAPTURE"]=p.scene_capture;
     }
     if (diagnostics.silent) p.environment[L"SDL_AUDIODRIVER"] = L"dummy";
     for (const auto &arg : p.args) { if (!p.command.empty()) p.command += L' '; p.command += quote(arg); }
@@ -554,6 +602,7 @@ void mkdir_owned(const W &path) {
     require(!ec && directory(path), "cannot create user-data directory: " + utf8(path));
 }
 DWORD launch(const Plan &p) {
+    scene_capture_target(p);
     snapshot_target(p); // Recheck no-overwrite before any user-data mutation.
     for (auto &path : {p.data, p.cache, p.logs, p.temp}) mkdir_owned(path);
     // Exclusivity prevents two launcher instances from using the same memory card.
@@ -640,6 +689,11 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--non-interactive: direct nonmodal launch (any CLI invocation is direct unless --frontend).\n"
     "--game-data DIR : boot.elf + disc.at1pak (default autodetect EXE/game-data); or --iso PATH\n"
     "--textures PATH --user-data PATH --config PATH\n"
+    "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
+    "--background-audio play|mute : default play; mute only final output while unfocused\n"
+    "--audio-buffer 256|512|1024|2048 : requested output frames on next launch; default 1024\n"
+    "--audio-mode adaptive|direct : default adaptive; direct disables host time-stretch and notice tones, not game effects\n"
+    "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
     "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
     "--profile desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
     "--renderer native|pcsx2 (default native; native HD uses the own WGPU renderer)\n"
@@ -647,11 +701,14 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
     "--widescreen 0|1 (source-bound projection core, experimental) --skip-opening 0|1 (title opening only)\n"
     "--width 1..2147483647 --height 1..2147483647 --scale 1..6 (custom only) --fullscreen 0|1\n"
+    "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
     "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
     "--native-labels-package FILE : optional editable heading catalog; native + ru-opening only; bundled menu.at1labels used when present\n"
+    "--native-battle-names 0|1 --native-battle-commands 0|1 : default 0; native + ru-opening + caption catalog required\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
+    "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
     "--snapshot PATH : new .ppm (native) or .bmp (pcsx2) inside user-data, existing parent; no overwrite\n"
     "--silent : dummy audio, requires --frames; pacing stays enabled\n"
     "--validate : source ISO/BOOT2/ELF SHA256 only; no windows, writes or game\n"
@@ -665,11 +722,12 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     Settings cli; Diagnostics diagnostics; bool validate = false, dry = false, show_help = false, no_hd = false;
     W root = executable_dir(), config;
     std::set<W> seen;
-    const Settings keys{{L"--iso", L"iso"}, {L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"},
-        {L"--textures", L"textures"}, {L"--profile", L"profile"},
+    const Settings keys{{L"--iso", L"iso"}, {L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
+        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
+        {L"--native-battle-names", L"native_battle_names"}, {L"--native-battle-commands", L"native_battle_commands"},
         {L"--renderer", L"renderer"}, {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};
     for (size_t i = 1; i < args.size(); ++i) {
         W arg = args[i]; require(arg == L"--press" || seen.insert(arg).second, "duplicate argument: " + utf8(arg));
@@ -680,11 +738,12 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
-        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot") {
+        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
             else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
+            else if(arg==L"--scene-capture") { require(!value.empty(), "invalid --scene-capture path"); diagnostics.scene_capture=value; }
             else { require(!value.empty(), "invalid --snapshot path"); diagnostics.snapshot = value; }
         }
         else {
@@ -696,7 +755,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     }
     require(!(dry && validate), "choose either --validate or --dry-run");
     require(!cli.count(L"iso") || !cli.count(L"game_data"), "choose --iso or --game-data, not both");
-    require(!force_frontend || (!dry && !validate && !seen.count(L"--non-interactive") && diagnostics.frames.empty() && diagnostics.snapshot.empty() && diagnostics.presses.empty() && !diagnostics.silent), "--frontend conflicts with headless/diagnostic options");
+    require(!force_frontend || (!dry && !validate && !seen.count(L"--non-interactive") && diagnostics.frames.empty() && diagnostics.snapshot.empty() && diagnostics.scene_capture.empty() && diagnostics.presses.empty() && !diagnostics.silent), "--frontend conflicts with headless/diagnostic options");
     require(!no_hd || !cli.count(L"textures"), "--no-hd conflicts with --textures");
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
     if (show_help) { output(help); return 0; }
@@ -738,3 +797,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     }
 }
 #endif
+
+
+

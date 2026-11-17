@@ -1,5 +1,8 @@
 #include "window.hpp"
+#include <ostream>
+#include "at1_native_music.hpp"
 #include "big_stack_thread.hpp"
+#include "audio_output_device.hpp"
 
 #include "ps2/system.hpp"
 
@@ -45,13 +48,17 @@
 #include <vector>
 
 #include "keymap.hpp"
+#include "keyboard_policy.hpp"
 #include "desktop_input.hpp"
 #include "at1_host_input.hpp"
 #include "at1_cursor.hpp"
 #include "presentation.hpp"
+#include "simulation_clock.hpp"
+#include "at1_scene_capture.hpp"
 #include "ps2/native_pointer.hpp"
 #include "native_snapshot.hpp"
 #include "quickmenu.hpp"
+#include "keymap_file.hpp"
 #include "settings.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_font_raster.hpp"
@@ -77,6 +84,7 @@ enum Button : std::uint16_t {
 };
 
 at1_host_input::Activity g_input_activity;
+at1_host_input::SelectGate g_select_gate[2];
 at1_host_input::Cursor g_cursor;
 
 SDL_Window *g_window = nullptr;
@@ -85,14 +93,16 @@ SDL_MetalView g_metal_view = nullptr;
 #endif
 SDL_Renderer *g_renderer = nullptr;
 SDL_Texture *g_texture = nullptr;
-SDL_AudioDeviceID g_audio = 0;
+ps2sound::OutputDeviceRecovery g_audio;
+void recover_audio_device();
+void audio_device_event(const SDL_AudioDeviceEvent&);
 ps2sound::SoundPipe *g_pipe = nullptr;  // the game's sound: pushed by the emulation thread, played (and stretched) by the device thread, host/stretch.hpp
 // the keyboard drives the first controller port along with the first game controller, a second one is player 2
 SDL_GameController *g_pads[2] = {};
 // PS2_PAD_LOG=1 prints every change of what the two controller ports send to the game, and every rumble request
 bool g_pad_log = false;
 std::uint32_t g_tex_w = 0, g_tex_h = 0;
-std::uint64_t g_last = 0;
+host_simulation::Clock g_simulation_clock;
 std::vector<std::uint32_t> g_pixels;
 bool g_gpu_present = false;
 // Native threaded backends ingest source pictures independently of presentation.
@@ -118,6 +128,9 @@ void window_stage(const char *name) {
 keymap::Config g_keys = at1_host_input::defaults();
 desktop_input::State g_desktop;
 std::string g_keys_path;
+keymap_file::Snapshot g_keys_disk;
+bool g_keys_disk_known=false,g_keys_reload_needed=false;
+std::string g_keys_save_error;
 std::filesystem::file_time_type g_keys_time{};
 int g_mouse_sum_x = 0, g_mouse_sum_y = 0;  // mouse counts since the last sample (only while the mouse pushes a stick)
 Uint32 g_mouse_sample = 0;
@@ -320,6 +333,7 @@ void close_pad(SDL_JoystickID id) {
         std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
         SDL_GameControllerClose(pad);
         pad = nullptr;
+        g_select_gate[port].reset();
         if (port == 0) g_input_activity.disconnected();
     }
 }
@@ -511,24 +525,31 @@ void remember_keys_time() {
     if (!error) g_keys_time = t;
 }
 
-// Reads keys.ini; writes it with the defaults when it is missing. A line that cannot be read is logged and ignored.
+// Reads keys.ini completely; atomically creates defaults only when absent.
+// I/O failure preserves current bindings. Invalid parsed lines are still logged.
 void load_keys() {
     std::string text;
     bool have = false;
-    if (std::FILE *f = ps2::os::open(g_keys_path, "rb")) {
-        char buffer[4096];
-        std::size_t n;
-        while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
-        std::fclose(f);
-        have = true;
-    } else if (std::FILE *out = ps2::os::open(g_keys_path, "w")) {
-        const std::string defaults = at1_host_input::default_file_text();
-        std::fwrite(defaults.data(), 1, defaults.size(), out);
-        std::fclose(out);
-        std::fprintf(stderr, "[keys] wrote %s with the default keys\n", g_keys_path.c_str());
-    } else {
-        std::fprintf(stderr, "[keys] cannot write %s: the default keys are used and cannot be changed\n", g_keys_path.c_str());
+    try {
+        const auto path=std::filesystem::absolute(std::filesystem::path(std::u8string(g_keys_path.begin(),g_keys_path.end())));
+        auto snapshot=keymap_file::read(path);
+        have=snapshot.exists;
+        if(have)text=snapshot.bytes;
+        else {
+            const auto defaults=at1_host_input::default_file_text();
+            keymap_file::commit(path,snapshot,defaults);
+            snapshot={true,defaults};
+            std::fprintf(stderr,"[keys] created %s with the default keys\n",g_keys_path.c_str());
+        }
+        g_keys_disk=std::move(snapshot);g_keys_disk_known=true;g_keys_reload_needed=false;
+    } catch(const std::exception &error) {
+        // In particular, focus return must not replace working bindings after
+        // a partial/failed read or overwrite an unreadable file with defaults.
+        g_key_note="Keys reload failed; current bindings kept.";
+        std::fprintf(stderr,"[keys] cannot load/create %s: %s; current bindings kept\n",g_keys_path.c_str(),error.what());
+        return;
     }
+    if(g_key_note=="Keys reload failed; current bindings kept.")g_key_note.clear();
     keymap::Config config = at1_host_input::defaults();
     std::vector<std::string> problems;
     if (have) keymap::parse(text, config, problems);
@@ -552,7 +573,7 @@ void reload_keys_if_changed() {
     if (g_keys_path.empty()) return;
     std::error_code error;
     const auto t = std::filesystem::last_write_time(ps2::os::path(g_keys_path), error);
-    if (error || t != g_keys_time) load_keys();  // missing: written again with the defaults
+    if (error || t != g_keys_time || g_keys_reload_needed) load_keys();  // missing: written again with the defaults
 }
 
 #ifdef _WIN32
@@ -723,13 +744,14 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     const auto any = [&](int action) {
         return desktop_input::action_down(g_keys, state, action);
     };
-    pressed |= desktop_input::buttons(g_keys, state);
+    const bool native_menu=desktop_input::keyboard_navigation().active(ps2::frames_run(),desktop_input::pointer_bridge().environment());
+    pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(g_keys,state) : desktop_input::buttons(g_keys, state);
     // two opposite keys together cancel each other
     const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
     const int ldy = (any(keymap::LeftDown) ? 1 : 0) - (any(keymap::LeftUp) ? 1 : 0);
     const int rdx = (any(keymap::RightRight) ? 1 : 0) - (any(keymap::RightLeft) ? 1 : 0);
     const int rdy = (any(keymap::RightDown) ? 1 : 0) - (any(keymap::RightUp) ? 1 : 0);
-    push_stick(ldx, ldy, lx, ly);
+    if(!native_menu)push_stick(ldx, ldy, lx, ly);
     push_stick(rdx, rdy, rx, ry);
     if (ldx || ldy) {
         g_last_dx = ldx;
@@ -768,25 +790,12 @@ void poll_port(int port) {
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.
-        static Uint32 select_since[2] = {}, select_tap_until[2] = {};
-        static bool select_combo[2] = {};
         const bool sel = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK), st = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START);
-        const Uint32 now = SDL_GetTicks();
-        bool select_to_game = false;
-        if (sel) {
-            if (!select_since[port]) select_since[port] = now ? now : 1;
-            if (st) select_combo[port] = true;
-            select_to_game = !select_combo[port] && now - select_since[port] >= 300;
-        } else {
-            if (select_since[port] && !select_combo[port]) select_tap_until[port] = now + 80;
-            select_since[port] = 0;
-            select_combo[port] = false;
-        }
-        const bool select_delivered = select_to_game || static_cast<Sint32>(select_tap_until[port] - now) > 0;
+        const bool select_delivered = g_select_gate[port].poll(sel, st, SDL_GetTicks());
         if (select_delivered) pressed |= kSelect;
         if (port == 0) g_input_activity.select_delivered(select_delivered,
             at1_host_input::family(SDL_GameControllerGetType(pad), SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)),
-            !g_menu.is_open() && !g_block_input[0]);
+            !g_menu.is_open() && !g_block_input[0] && (g_desktop.focused() || !g_script.empty()));
         if (sel && st) pressed &= ~kStart;
         const auto trigger = [&](SDL_GameControllerAxis a, std::uint16_t bit, std::uint8_t &pressure) {
             const int v = SDL_GameControllerGetAxis(pad, a);
@@ -801,9 +810,11 @@ void poll_port(int port) {
         if (rx == 0x80) rx = axis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
         if (ry == 0x80) ry = axis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
     }
-    if (g_menu.is_open()) g_block_input[port] = true;
+    // Real devices do not control the game behind another application. The
+    // explicit scripted-controller test retains its documented background mode.
+    if (g_menu.is_open() || (!g_desktop.focused() && g_script.empty())) g_block_input[port] = true;
     if (g_block_input[port]) {
-        if (!pressed) g_block_input[port] = false;  // all let go: from the next pass on the game gets this port again
+        if (at1_host_input::neutral(pressed, lx, ly, rx, ry)) g_block_input[port] = false; // sticks must be released too
         pressed = 0;
         lx = ly = rx = ry = 0x80;
         l2 = r2 = 0xFF;
@@ -835,24 +846,26 @@ void poll_port(int port) {
 }
 
 // keys.ini with some lines changed (`change` maps the file's text to the new text, e.g. with keymap::with_look), the other lines as they are
-void rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what) {
-    if (g_keys_path.empty()) return;
-    std::string text;
-    if (std::FILE *f = ps2::os::open(g_keys_path, "rb")) {
-        char buffer[4096];
-        std::size_t n;
-        while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
-        std::fclose(f);
-    } else {
-        text = keymap::default_file_text();
-    }
-    text = change(text);
-    if (std::FILE *out = ps2::os::open(g_keys_path, "wb")) {
-        std::fwrite(text.data(), 1, text.size(), out);
-        std::fclose(out);
+bool rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what) {
+    g_keys_save_error.clear();
+    if (g_keys_path.empty()){g_keys_save_error="No keys.ini path.";return false;}
+    try {
+        keymap_file::require(g_keys_disk_known,"reload keys.ini before saving");
+        const auto path=std::filesystem::absolute(std::filesystem::path(std::u8string(g_keys_path.begin(),g_keys_path.end())));
+        const auto bytes=change(g_keys_disk.exists?g_keys_disk.bytes:at1_host_input::default_file_text());
+        keymap_file::commit(path,g_keys_disk,bytes);
+        g_keys_disk={true,bytes};
         remember_keys_time();
-    } else {
-        std::fprintf(stderr, "[keys] cannot write %s: the %s is kept until the game closes\n", g_keys_path.c_str(), what);
+        return true;
+    } catch(const std::exception &error) {
+        g_keys_save_error=error.what();
+        if(g_keys_save_error.find("changed externally")!=std::string::npos){
+            g_keys_reload_needed=true;
+            g_keys_save_error="keys.ini changed; reopen PC menu to reload";
+        }
+        std::fprintf(stderr,"[keys] cannot save %s (%s): %s; changes are session-only\n",
+                     g_keys_path.c_str(),what,error.what());
+        return false;
     }
 }
 
@@ -886,7 +899,10 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     const auto before=g_live_video;
     const auto set_window=[&](const host_settings::Video &v) {
         const bool full=(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;
-        const bool resize=v.width!=g_live_video.width||v.height!=g_live_video.height;
+        int observed_w=0,observed_h=0;
+        if(!full)SDL_GetWindowSize(g_window,&observed_w,&observed_h);
+        const bool resize=v.width!=g_live_video.width||v.height!=g_live_video.height||
+            (!full&&(observed_w!=v.width||observed_h!=v.height));
         if(full && (resize||!v.fullscreen))if(SDL_SetWindowFullscreen(g_window,0)!=0)return false;
         if(resize || (full&&!v.fullscreen)) {
             SDL_SetWindowSize(g_window,v.width,v.height);
@@ -908,6 +924,10 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     }
     host_presentation::boundary.configure(target.fps);
     g_cursor.set_scale(target.cursor);g_cursor.update(g_window);
+    // Only request callback-owned changes after the fallible window operation.
+    // Preview cancellation/timeout uses this same setter and restores audio too.
+    if(g_pipe&&target.audio_mode>=0)g_pipe->request_adaptive(target.audio_mode==0);
+    if(g_pipe&&target.audio_background>=0)g_pipe->request_muted(target.audio_background==1&&!g_desktop.focused());
     g_live_video=target;
     std::fprintf(stderr,"[settings] host window %dx%d fullscreen=%d present_cap=%d cursor=%d; EE/audio speed unchanged\n",
         target.width,target.height,int(target.fullscreen),target.fps,target.cursor);
@@ -934,17 +954,27 @@ bool edit_player_setting(quickmenu::Command command, int step) {
             return true;
         }
         if (g_settings.preview) {
-            g_settings.note = "Keep or cancel the preview before editing.";
+            if(!g_settings.recovery)g_settings.note = "Keep or cancel the preview before editing.";
             return false;
         }
         if (command == Command::resolution) {
-            const std::vector<std::pair<int,int>> sizes{{960,720},{1280,720},{1280,800},{1600,900},{1920,1080},{2560,1440},{3840,2160}};
+            SDL_DisplayMode mode{};
+            const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
+            const bool detected=display>=0&&SDL_GetDesktopDisplayMode(display,&mode)==0;
+            const auto sizes=host_settings::sizes_for_display(detected?std::pair{mode.w,mode.h}:std::pair{0,0},
+                                                            {g_settings.draft.width,g_settings.draft.height});
             const auto it = std::find(sizes.begin(), sizes.end(), std::pair{g_settings.draft.width,g_settings.draft.height});
             const int n = int(sizes.size()), index = it == sizes.end() ? (step < 0 ? 0 : n-1) : int(it-sizes.begin());
             const auto next = sizes[(index + (step < 0 ? -1 : 1) + n) % n];
             g_settings.draft.width = next.first; g_settings.draft.height = next.second;
         } else if (command == Command::fullscreen) g_settings.draft.fullscreen = !g_settings.draft.fullscreen;
-        else if (command == Command::fps) g_settings.draft.fps = host_settings::cycle(g_settings.draft.fps,step,at1_player_settings::presentation_rates);
+        else if (command == Command::fps) {
+            SDL_DisplayMode mode{};
+            const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
+            const int hz=display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0?mode.refresh_rate:0;
+            const auto rates=host_presentation::rates_for_display(at1_player_settings::presentation_rates,hz,g_settings.draft.fps);
+            g_settings.draft.fps=host_settings::cycle(g_settings.draft.fps,step,rates);
+        }
         else if (command == Command::cursor) g_settings.draft.cursor = host_settings::cycle(g_settings.draft.cursor, step, {0,100,150,200});
         else if (command == Command::scale) {
             if (g_settings.path.empty()) { g_settings.note = "Internal scale needs the canonical launcher handoff."; return false; }
@@ -955,14 +985,35 @@ bool edit_player_setting(quickmenu::Command command, int step) {
     } catch (const std::exception &e) { g_settings.note = e.what(); return false; }
 }
 
-bool g_system_settings = false;
+bool g_system_settings = false, g_system_advanced = false, g_system_audio = false;
 ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
     result.available = g_window && !ps2::external_gs_selected() && !g_menu.is_open();
     result.preview = g_settings.preview;
+    result.recovery = g_settings.recovery;
+    result.advanced = g_system_settings && g_system_advanced;result.audio=g_system_settings&&g_system_audio;
+    result.widescreen = ps2::g_options.widescreen;
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
-    result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;
+    result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
+    result.audio_output_default=video.audio_device.empty();
+    // The original text widget is ASCII-only: display a safe preview, never use
+    // it as identity. Unicode names remain exact in the host settings snapshot.
+    if(video.audio_device.size()>30||!std::all_of(video.audio_device.begin(),video.audio_device.end(),[](unsigned char c){return c>=32&&c<127;}))
+        std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"Full name: launcher frontend");
+    else for(std::size_t i=0;i+1<result.audio_output_name.size()&&i<video.audio_device.size();++i){
+        const auto ch=static_cast<unsigned char>(video.audio_device[i]);
+        result.audio_output_name[i]=ch>=32&&ch<127?char(ch):'?';
+    }
+    result.present_mode=std::max(0,video.present_mode);result.frame_latency=std::max(0,video.frame_latency);
+    // Keep the auto-revert deadline visible inside the original 30-glyph page,
+    // not only in the debug overlay. Preserve errors (especially failed revert).
+    if (g_settings.preview && (g_settings.note == "Preview: keep changes or cancel within 15 seconds." ||
+                               g_settings.note == "Keep or cancel the preview before editing.")) {
+        std::snprintf(result.note.data(), result.note.size(), "Revert in %d s: keep / cancel",
+                      g_settings.remaining(SDL_GetTicks()));
+        return result;
+    }
     // The recovered guest text widget accepts ASCII. Do not feed UTF-8 error
     // paths through its CP932 decoder or falsely imply Cyrillic glyph support.
     for (std::size_t i=0; i+1<result.note.size() && i<g_settings.note.size(); ++i) {
@@ -973,7 +1024,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
 }
 bool reset_system_settings() {
     if (g_system_settings && !g_settings.cancel(set_player_video)) return false;
-    g_system_settings = false;
+    g_system_settings = false;g_system_advanced=false;g_system_audio=false;
     ps2::at1_system_menu::host_reset();
     return true;
 }
@@ -982,6 +1033,7 @@ void request_quick(ps2::QuickKey key) {
     if (key == ps2::QuickKey::load && !reset_system_settings()) return;
     ps2::quick_request(key);
 }
+bool select_audio_output(host_settings::Video&,int,std::string&);
 void service_system_settings() {
     namespace page = ps2::at1_system_menu;
     page::HostRequest request;
@@ -998,11 +1050,39 @@ void service_system_settings() {
             case page::Command::scale: action=quickmenu::Command::scale; break;
             case page::Command::apply: action=quickmenu::Command::apply; break;
             case page::Command::cancel: action=quickmenu::Command::cancel; break;
+            case page::Command::advanced:case page::Command::basic:
+            case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
+            case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
             }
-            if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
+            const bool page_request=page::navigation_command(request.command);
+            const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
+            const bool audio_field=request.command==page::Command::audio_mode||request.command==page::Command::background_audio||request.command==page::Command::audio_buffer||request.command==page::Command::audio_output;
+            if((page_request||advanced_field||audio_field)&&g_system_settings) {
+                if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
+                else if(page_request) {
+                    g_system_advanced=request.command==page::Command::advanced;
+                    g_system_audio=request.command==page::Command::audio;
+                    accepted=true;g_settings.note.clear();
+                } else if(advanced_field&&!g_system_advanced)g_settings.note="Open More settings first.";
+                else if(audio_field&&!g_system_audio)g_settings.note="Open Audio settings first.";
+                else {
+                    if(request.command==page::Command::present_mode)
+                        g_settings.draft.present_mode=host_settings::cycle(std::max(0,g_settings.draft.present_mode),request.step,{0,1,2,3,4});
+                    else if(request.command==page::Command::frame_latency)
+                        g_settings.draft.frame_latency=host_settings::cycle(std::max(0,g_settings.draft.frame_latency),request.step,{0,1,2,3,4,5,6,7,8});
+                    else if(request.command==page::Command::audio_mode)
+                        g_settings.draft.audio_mode=host_settings::cycle(g_settings.draft.audio_mode,request.step,{0,1});
+                    else if(request.command==page::Command::background_audio)
+                        g_settings.draft.audio_background=host_settings::cycle(g_settings.draft.audio_background,request.step,{0,1});
+                    else if(request.command==page::Command::audio_buffer)
+                        g_settings.draft.audio_buffer=host_settings::cycle(g_settings.draft.audio_buffer,request.step,at1_player_settings::audio_buffers);
+                    if(request.command==page::Command::audio_output)accepted=select_audio_output(g_settings.draft,request.step,g_settings.note);
+                    else {accepted=true;g_settings.note.clear();}
+                }
+            } else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(action, request.step);
-                if (request.command==page::Command::begin) g_system_settings=accepted;
-                if (request.command==page::Command::cancel && accepted) g_system_settings=false;
+                if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;}
+                if (request.command==page::Command::cancel && accepted) {g_system_settings=false;g_system_advanced=false;g_system_audio=false;}
             }
         }
         page::host_complete(request, system_settings_view(), accepted);
@@ -1013,8 +1093,15 @@ void service_system_settings() {
 }
 
 void toggle_fullscreen() {
+    if (!g_window) return;
     if (g_system_settings && !reset_system_settings()) return;
-    auto target=g_live_video;target.fullscreen=!(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN);
+    if (g_settings.preview && !g_settings.cancel(set_player_video)) return;
+    const bool fullscreen=(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;
+    int width=0,height=0;
+    if(!fullscreen)SDL_GetWindowSize(g_window,&width,&height);
+    g_live_video=host_settings::windowed_restore(g_live_video,fullscreen,width,height);
+    g_settings.current.width=g_live_video.width;g_settings.current.height=g_live_video.height;
+    auto target=g_live_video;target.fullscreen=!fullscreen;
     std::string error;
     if(set_player_video(target,error))g_settings.current.fullscreen=target.fullscreen;
     else std::fprintf(stderr,"[video] fullscreen change failed: %s\n",error.c_str());
@@ -1040,7 +1127,13 @@ void menu_paint(bool show_again = true) {
     window_pixels(w, h);
     if (g_menu.is_open()) {
         quickmenu::Values v;
-        v.video=g_settings.draft;v.preview=g_settings.preview;v.preview_seconds=g_settings.remaining(SDL_GetTicks());
+        v.confirm_key=keyboard_policy::label(g_keys,keyboard_policy::Command::confirm);
+        v.cancel_key=keyboard_policy::label(g_keys,keyboard_policy::Command::cancel);
+        v.navigation_keys=keyboard_policy::label(g_keys,keyboard_policy::Command::up)+"/"+
+            keyboard_policy::label(g_keys,keyboard_policy::Command::down)+"/"+
+            keyboard_policy::label(g_keys,keyboard_policy::Command::left)+"/"+
+            keyboard_policy::label(g_keys,keyboard_policy::Command::right);
+        v.video=g_settings.draft;v.preview=g_settings.preview;v.recovery=g_settings.recovery;v.preview_seconds=g_settings.remaining(SDL_GetTicks());
         v.settings_note=g_settings.note;v.persistent=!g_settings.path.empty();
 
         v.look = keymap::look_name(g_look);
@@ -1052,7 +1145,7 @@ void menu_paint(bool show_again = true) {
         v.sharp_locked = g_sharp_locked;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
         if (g_menu.on_keys_page()) {
-            for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
+            for (int a = 0, count=g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount; a < count; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
             v.key_note = g_key_note;
         }
         g_menu.draw(w, h, v, g_menu_picture);
@@ -1168,7 +1261,7 @@ void open_menu(const char *why, bool root=false) {
     g_key_note.clear();
     g_menu.open(root);
     g_desktop.suppress();
-    g_menu.set_key_rows(keymap::kChangeableCount);
+    g_menu.set_key_rows(root?at1_host_input::public_action_count:keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
     SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
@@ -1202,13 +1295,11 @@ void set_notice(const std::string &text) {
 }
 
 // the lines of keys.ini for these buttons, written with the keys now in force (comments and every other line stay as they are)
-void write_key_lines(const std::vector<int> &actions) {
-    if (actions.empty()) return;
-    rewrite_keys_file(
+bool write_key_lines(const std::vector<int> &actions) {
+    if (actions.empty()) return true;
+    return rewrite_keys_file(
         [&](const std::string &text) {
-            std::string out = text;
-            for (int a : actions) out = keymap::with_inputs(out, a, g_keys.inputs[a]);
-            return out;
+            return at1_host_input::edited_file_text(text, g_keys, actions);
         },
         "new keys");
 }
@@ -1241,7 +1332,13 @@ bool capture_event(const SDL_Event &e) {
         input = e.key.keysym.scancode;
         break;
     case SDL_MOUSEBUTTONDOWN: input = mouse_input(e.button.button); break;
-    case SDL_MOUSEWHEEL: input = e.wheel.y > 0 ? keymap::kWheelUp : e.wheel.y < 0 ? keymap::kWheelDown : 0; break;
+    case SDL_MOUSEWHEEL: {
+        // Record the same semantic direction the game will consume later.
+        // Raw y has the opposite meaning on SDL's flipped-scroll devices.
+        const int direction=desktop_input::wheel_vertical(e.wheel);
+        input=direction>0?keymap::kWheelUp:direction<0?keymap::kWheelDown:0;
+        break;
+    }
     case SDL_CONTROLLERBUTTONDOWN:
         g_menu.stop_capture();
         g_key_note = "Nothing changed.";
@@ -1259,7 +1356,7 @@ bool capture_event(const SDL_Event &e) {
     } else {
         g_menu.stop_capture();
         g_key_note = message;
-        write_key_lines(changed);
+        if(!write_key_lines(changed))g_key_note="Not saved: session only. "+g_key_note;
         std::fprintf(stderr, "[menu] keys: %s\n", message.c_str());
     }
     menu_paint();
@@ -1305,11 +1402,20 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::fullscreen: toggle_fullscreen(); break;
     case Command::change_keys: g_key_note.clear(); break;  // (the menu has switched to its keys page)
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
+    case Command::key_save: {
+        std::vector<int> actions;
+        const int count=g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount;
+        for(int action=0;action<count;++action)actions.push_back(action);
+        if(write_key_lines(actions))g_key_note="Displayed bindings saved.";
+        else g_key_note="Not saved: "+g_keys_save_error+". Session only.";
+        break;
+    }
     case Command::key_defaults: {
         std::vector<int> changed;
-        at1_host_input::restore(g_keys, changed);
-        write_key_lines(changed);
+        at1_host_input::restore(g_keys, changed,g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount);
+        const bool saved=write_key_lines(changed);
         g_key_note = changed.empty() ? "These are the default keys already." : "The default keys are back.";
+        if(!saved)g_key_note="Not saved: session only. "+g_key_note;
         std::fprintf(stderr, "[menu] the default keys are back (%zu button%s changed)\n", changed.size(), changed.size() == 1 ? "" : "s");
         break;
     }
@@ -1337,10 +1443,10 @@ bool is_menu_key(SDL_Scancode k) {
     return k == SDL_SCANCODE_F1 || std::find(keys.begin(), keys.end(), static_cast<int>(k)) != keys.end();
 }
 
-// the pointer in window pixels (events can be in the SDL renderer's logical units; the mouse state is not)
-bool menu_pointer_select() {
+// Event-owned position in window pixels, including SDL logical-size conversion.
+bool menu_pointer_select(const SDL_Event &e) {
     int x = 0, y = 0, ww = 1, wh = 1, pw = 0, ph = 0;
-    SDL_GetMouseState(&x, &y);
+    if (!desktop_input::mouse_event_position(e,g_window,x,y)) return false;
     SDL_GetWindowSize(g_window, &ww, &wh);
     window_pixels(pw, ph);
     return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1));
@@ -1359,7 +1465,9 @@ bool menu_event(const SDL_Event &e) {
     }
     if (!g_menu.is_open()) {
         if(g_player_access&&g_note_text.empty()&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT) {
-            int x=0,y=0,ww=1,wh=1,pw=0,ph=0;SDL_GetMouseState(&x,&y);SDL_GetWindowSize(g_window,&ww,&wh);window_pixels(pw,ph);
+            int x=0,y=0,ww=1,wh=1,pw=0,ph=0;
+            if(!desktop_input::mouse_event_position(e,g_window,x,y))return false;
+            SDL_GetWindowSize(g_window,&ww,&wh);window_pixels(pw,ph);
             x=x*pw/std::max(ww,1);y=y*ph/std::max(wh,1);
             const auto &p=g_menu_picture;
             if(x>=p.x&&x<p.x+p.width&&y>=p.y&&y<p.y+p.height){open_menu("visible PC settings entry",true);return true;}
@@ -1399,17 +1507,17 @@ bool menu_event(const SDL_Event &e) {
             close_menu("its key");
             return true;
         }
-        switch (k) {
-        case SDL_SCANCODE_UP: case SDL_SCANCODE_W: move(-1); break;
-        case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: move(1); break;
-        case SDL_SCANCODE_LEFT: case SDL_SCANCODE_A: side(-1); break;
-        case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_D: side(1); break;
-        case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE:
-            if (!e.key.repeat) menu_command(g_menu.choose(), 1);
-            break;
-        case SDL_SCANCODE_ESCAPE: case SDL_SCANCODE_BACKSPACE:
-            if (!e.key.repeat) back(k == SDL_SCANCODE_ESCAPE ? "Esc" : "Backspace");
-            break;
+        using K=keyboard_policy::Command;
+        switch(keyboard_policy::command(g_keys,k,e.key.repeat!=0)) {
+        case K::up:move(-1);return true;
+        case K::down:move(1);return true;
+        case K::left:side(-1);return true;
+        case K::right:side(1);return true;
+        case K::confirm:menu_command(g_menu.choose(),1);return true;
+        case K::cancel:back("bound keyboard cancel");return true;
+        case K::none:break;
+        }
+        switch(k) {
         // the program's keys keep working; those that need the game running close the menu first
         case SDL_SCANCODE_F2: if (!e.key.repeat) menu_command(Command::look, 1); break;
         case SDL_SCANCODE_F5: if (!e.key.repeat) menu_command(Command::save, 1); break;
@@ -1452,15 +1560,15 @@ bool menu_event(const SDL_Event &e) {
         }
         return true;
     case SDL_MOUSEMOTION:
-        if ((e.motion.xrel || e.motion.yrel) && menu_pointer_select()) menu_paint();  // only a pointer that moved (not one that the window moved under)
+        if ((e.motion.xrel || e.motion.yrel) && menu_pointer_select(e)) menu_paint();  // only a pointer that moved (not one that the window moved under)
         return true;
     case SDL_MOUSEBUTTONDOWN:
-        if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select()) menu_command(g_menu.choose(), 1);
+        if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select(e)) menu_command(g_menu.choose(), 1);
         else if (e.button.button == SDL_BUTTON_RIGHT) back("the right mouse button");
         return true;
     case SDL_MOUSEBUTTONUP: return true;
     case SDL_MOUSEWHEEL:
-        if (e.wheel.y) move(e.wheel.y > 0 ? -1 : 1);
+        if (const int direction=desktop_input::wheel_vertical(e.wheel)) move(-direction);
         return true;
     default: return false;
     }
@@ -1530,7 +1638,7 @@ void poll() {
     const int remaining=g_settings.remaining(SDL_GetTicks());
     if(g_menu.is_open()&&(reverted||remaining!=g_preview_seconds)){g_preview_seconds=remaining;menu_paint();}
 
-    g_desktop.publish_environment(ps2::external_gs_selected(), ps2::g_options.widescreen, !g_menu.is_open());
+    g_desktop.publish_environment(ps2::external_gs_selected(), ps2::g_options.widescreen, !g_menu.is_open() && !g_block_input[0]);
     if (!g_script.empty()) play_pad_script();
     ps2::quick_watchdog();
     take_key_card_answer();
@@ -1544,6 +1652,7 @@ void poll() {
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
                 g_desktop.suppress();g_block_input[0]=g_block_input[1]=true;
+                if(g_menu.capturing()){g_menu.stop_capture();g_key_note="Focus lost: binding unchanged.";menu_paint();}
             }
         }
         if (e.type == SDL_QUIT) {
@@ -1558,16 +1667,16 @@ void poll() {
             continue;
         }
         const auto before_desktop_event = g_desktop.sample(ps2::frames_run());
-        g_desktop.handle(e, !g_menu.is_open(), ps2::g_options.widescreen, ps2::frames_run());
+        g_desktop.handle(e, !g_menu.is_open() && !g_block_input[0], ps2::g_options.widescreen, ps2::frames_run());
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
             SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
         g_input_activity.event(e, g_keys, g_desktop.sample(ps2::frames_run()), pad_id, pad_family,
-            !g_menu.is_open() && !g_block_input[0] && (!desktop_input::desktop_event(e) || g_desktop.focused()), before_desktop_event);
-        if (e.type == SDL_KEYDOWN && e.key.keysym.scancode == SDL_SCANCODE_F11 && !e.key.repeat) toggle_fullscreen();
+            !g_menu.is_open() && !g_block_input[0] && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))), before_desktop_event);
+        if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused()) && e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();
         // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,
         // host/keymap.cpp); a help key of the player's own shows the key card at once
-        if (e.type == SDL_KEYDOWN && !e.key.repeat) {
+        if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused())) {
             if (is_help_key(e.key.keysym.scancode))
                 show_key_card((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode) + " went down").c_str());
             if (e.key.keysym.scancode == SDL_SCANCODE_F2) cycle_look();
@@ -1594,12 +1703,15 @@ void poll() {
             g_mouse_sum_y += e.motion.yrel;
         }
 
+        if (e.type == SDL_AUDIODEVICEADDED || e.type == SDL_AUDIODEVICEREMOVED) audio_device_event(e.adevice);
         if (e.type == SDL_CONTROLLERDEVICEADDED) open_pad(e.cdevice.which);
         if (e.type == SDL_CONTROLLERDEVICEREMOVED) close_pad(e.cdevice.which);
         if (e.type == SDL_JOYDEVICEADDED && !SDL_IsGameController(e.jdevice.which))
             std::fprintf(stderr, "[pad] %s is not used: SDL knows no button layout for it (docs/sound-pad.md: gamecontrollerdb.txt)\n",
                          or_unknown(SDL_JoystickNameForIndex(e.jdevice.which)));
     }
+    if(g_pipe)g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
+    if(!ps2::halted())recover_audio_device(); // after draining events; never from the device callback
     window_stage("reading the controllers");
     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
     poll_port(0);
@@ -1707,23 +1819,17 @@ void wait_until(std::uint64_t target) {
 void pace() {
     if (no_limit()) return;
     static bool stuck = false;  // the device took no sound for a second; the clock paces the game until it takes some again
-    if (g_audio && !audio_paced() && !stuck) {
+    if (g_audio.id() && !audio_paced() && !stuck) {
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
         const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
         const double steer = std::clamp((g_pipe->queued_ms() - kSteerMs) / kSteerMs * 0.02, -0.01, 0.01);
         const auto period = static_cast<std::uint64_t>(frequency / (ps2::g_options.pal ? 50.0 : 60.0) * (1.0 + steer));
         const std::uint64_t now = SDL_GetPerformanceCounter();
-        // more than two frames behind (a load, a hold): start counting again from now rather than rushing to catch up
-        if (g_last && now < g_last + 2 * period) {
-            g_last += period;
-            wait_until(g_last);
-        } else {
-            g_last = now;
-        }
+        wait_until(g_simulation_clock.deadline(now, period));
         // a device that takes far less than the game makes (or none at all) must still hold the game: the old wait, as a ceiling
         const double hold = audio_seconds();
-        while (g_pipe->queued_ms() > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
+        while (g_audio.id() && g_pipe->queued_ms() > 3.0 * kSteerMs && audio_seconds() - hold < 1.0) SDL_Delay(1);
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
@@ -1733,12 +1839,12 @@ void pace() {
         }
         return;
     }
-    if (g_audio && !(stuck && g_pipe->full())) {
+    if (g_audio.id() && !(stuck && g_pipe->full())) {
         // The audio device clock paces emulation: wait while more than ~80 ms of sound is waiting. The pipe times the game between
         // the frames (how much it slows down decides how much the sound is stretched) and does not count this wait as slowness.
         g_pipe->frame(audio_seconds());
         const double started = audio_seconds();
-        while (g_pipe->full() && audio_seconds() - started < 1.0) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
+        while (g_audio.id() && g_pipe->full() && audio_seconds() - started < 1.0) SDL_Delay(1);  // at most a second: a stopped device must not hold the game
         const double waited = audio_seconds() - started;
         g_pipe->note_wait(waited);
         note_audio();
@@ -1749,12 +1855,10 @@ void pace() {
     const std::uint64_t frequency = SDL_GetPerformanceFrequency();
     const std::uint64_t period = frequency / (ps2::g_options.pal ? 50 : 60);
     const std::uint64_t now = SDL_GetPerformanceCounter();
-    if (g_last && now - g_last < period) {
-        SDL_Delay(static_cast<Uint32>((period - (now - g_last)) * 1000 / frequency));
-        g_last += period;
-    } else {
-        g_last = now;
-    }
+    // Use the same exact deadline wait without an audio device. SDL_Delay's
+    // integer-ms floor previously returned early, left g_last in the future,
+    // then unsigned now-g_last reset the phase on the next fast frame.
+    wait_until(g_simulation_clock.deadline(now, period));
 }
 
 double process_cpu_seconds() {
@@ -1896,7 +2000,7 @@ void on_vblank() {
             SDL_Delay(10);
         }
         if (g_pipe) g_pipe->note_wait(audio_seconds() - since);  // the wait is no slowness of the game: no stretched sound after it
-        g_last = 0;
+        g_simulation_clock.reset();
     }
 }
 
@@ -1906,7 +2010,7 @@ void hold_for_menu() {
     const double since = audio_seconds();
     while (g_menu_hold.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     if (g_pipe) g_pipe->note_wait(audio_seconds() - since);  // the wait is no slowness of the game: no stretched sound after it
-    g_last = 0;
+    g_simulation_clock.reset();
 }
 
 // PS2_AUDIO_DUMP=<file.wav>: the sound exactly as the stretcher hands it to the sound device (no silence where it ran short),
@@ -1993,7 +2097,14 @@ void mix_beep(std::int16_t *samples, std::size_t frames) {
     static std::size_t count = 0, index = 0;
     static int left = 0, total = 0;
     static double phase = 0.0;
-    if (const int kind = g_beep_request.exchange(0)) {
+    const int kind = g_beep_request.exchange(0);
+    // The callback's applied mode is stable for this whole block. Drop old host
+    // notifications while direct; never modify original game sound effects.
+    if(g_pipe&&!g_pipe->rendering_adaptive()) {
+        seq=nullptr;count=index=0;left=total=0;phase=0.0;g_beep_running=false;return;
+    }
+    if (kind < 0) { seq = nullptr; count = index = 0; left = total = 0; phase = 0.0; }
+    else if (kind > 0) {
         seq = kind == 1 ? kBeepSaved : kind == 2 ? kBeepLoaded : kind == 3 ? kBeepReport : kBeepTrouble;
         count = kind == 1 ? std::size(kBeepSaved) : kind == 2 ? std::size(kBeepLoaded) : kind == 3 ? std::size(kBeepReport) : std::size(kBeepTrouble);
         index = 0;
@@ -2039,6 +2150,77 @@ void audio_callback(void *, Uint8 *stream, int length) {
     g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);
 }
 
+
+// All operations below run on the window/emulation owner. SDL_CloseAudioDevice
+// joins an in-flight callback; no SDL audio lock is held while closing it.
+struct AudioOutputOps {
+    bool missing_reported=false;
+    std::string requested_name; // owned UTF-8; window owner only, never callback
+    static bool enumerate(std::vector<std::string>& names) {
+        names.clear();const int count=SDL_GetNumAudioDevices(0);
+        if(count<0||count>4096)return false;
+        for(int i=0;i<count;++i) {
+            const char* value=SDL_GetAudioDeviceName(i,0);if(!value)return false;
+            std::string copy(value); // SDL owns/invalidate its returned pointer
+            try{at1_player_settings::valid_audio_device(copy);}catch(...){return false;}
+            if(copy.empty())return false;names.push_back(std::move(copy));
+        }
+        return true;
+    }
+    std::uint16_t buffer_frames=1024; // frozen startup request; hotplug keeps it
+    std::uint32_t open() {
+        SDL_AudioSpec want{},have{};want.freq=48000;want.format=AUDIO_S16SYS;
+        want.channels=2;want.samples=buffer_frames;want.callback=audio_callback;
+        if(!requested_name.empty()) {
+            std::vector<std::string> names;
+            bool valid=true;try{at1_player_settings::valid_audio_device(requested_name);}catch(...){valid=false;}
+            const bool listed=valid&&enumerate(names);
+            const auto matches=std::count(names.begin(),names.end(),requested_name);
+            if(!listed||matches!=1) {
+                if(!missing_reported)std::fprintf(stderr,"[audio] selected output is invalid, unavailable or ambiguous; staying silent, not switching to default\n");
+                missing_reported=true;return 0;
+            }
+        }
+        const auto id=SDL_OpenAudioDevice(requested_name.empty()?nullptr:requested_name.c_str(),0,&want,&have,0);
+        if(!id) {
+            if(!missing_reported)std::fprintf(stderr,"[audio] output unavailable, game stays clock-paced; retrying configured output: %s\n",SDL_GetError());
+            missing_reported=true;return 0;
+        }
+        if(!requested_name.empty()) {
+            std::vector<std::string> names;
+            if(!enumerate(names)||std::count(names.begin(),names.end(),requested_name)!=1) {
+                SDL_CloseAudioDevice(id); // still paused: no callback/source consumed
+                if(!missing_reported)std::fprintf(stderr,"[audio] selected output changed during open; staying silent and retrying\n");
+                missing_reported=true;return 0;
+            }
+        }
+        if(have.freq!=want.freq||have.format!=want.format||have.channels!=want.channels) {
+            SDL_CloseAudioDevice(id);
+            if(!missing_reported)std::fprintf(stderr,"[audio] refused incompatible callback format; original game continues silently\n");
+            missing_reported=true;return 0;
+        }
+        missing_reported=false;
+        SDL_AudioSpec device{};char *name=nullptr;
+        if(!requested_name.empty())
+            std::fprintf(stderr,"[audio] selected output %s (%s); callback PCM16 stereo 48000 Hz, %u requested frames\n",requested_name.c_str(),or_unknown(SDL_GetCurrentAudioDriver()),unsigned(buffer_frames));
+        else if(SDL_GetDefaultAudioInfo(&name,&device,0)==0)
+            std::fprintf(stderr,"[audio] default output %s (%s): %d Hz, %d channels; callback PCM16 stereo 48000 Hz\n",or_unknown(name),or_unknown(SDL_GetCurrentAudioDriver()),device.freq,device.channels);
+        else std::fprintf(stderr,"[audio] default output connected (%s); callback PCM16 stereo 48000 Hz\n",or_unknown(SDL_GetCurrentAudioDriver()));
+        SDL_free(name);
+        return id; // SDL opens paused, so g_pipe is not being consumed yet
+    }
+    void close(std::uint32_t id) {SDL_CloseAudioDevice(id);}
+    void flush() {if(g_pipe)g_pipe->device_discontinuity();g_beep_request.store(-1);}
+    void resume(std::uint32_t id) {SDL_PauseAudioDevice(id,0);}
+};
+AudioOutputOps g_audio_ops;
+void recover_audio_device() {if(g_pipe)g_audio.poll(SDL_GetTicks64(),g_audio_ops);}
+void audio_device_event(const SDL_AudioDeviceEvent&e) {
+    if(e.type==SDL_AUDIODEVICEREMOVED)g_audio.removed(e.which,e.iscapture!=0,SDL_GetTicks64(),g_audio_ops);
+    else if(e.type==SDL_AUDIODEVICEADDED)g_audio.added(e.iscapture!=0,SDL_GetTicks64());
+}
+
+
 void write_audio_dumps() {
     static std::vector<std::int16_t> chunk;
     if (g_pipe->device_tap.on) {
@@ -2053,6 +2235,28 @@ void write_audio_dumps() {
     }
 }
 
+// SDL owner only, UI editing never opens/closes output or changes startup routing.
+// Keep missing selected names until the user explicitly moves to another choice.
+bool select_audio_output(host_settings::Video& video,int step,std::string& note) {
+    std::vector<std::string> names;
+    const bool listed=AudioOutputOps::enumerate(names);
+    std::vector<std::string> choices{std::string()};
+    if(listed)for(const auto& name:names)
+        if(name.size()<=30 && std::all_of(name.begin(),name.end(),[](unsigned char c){return c>=32&&c<127;})
+           && std::count(names.begin(),names.end(),name)==1)choices.push_back(name);
+    std::sort(choices.begin()+1,choices.end());
+    auto found=std::find(choices.begin(),choices.end(),video.audio_device);
+    std::size_t index=0;
+    if(found!=choices.end()) {
+        index=std::size_t(found-choices.begin());
+        if(step<0)index=index?index-1:choices.size()-1;
+        else index=(index+1)%choices.size();
+    }
+    video.audio_device=choices[index];video.audio_device_known=true;
+    note=listed?"":"Names unavailable: default only";
+    return true;
+}
+
 // once per video frame (from pace): the dump files, and a line when the sound had to stop for lack of sound
 void note_audio() {
     static std::uint64_t seen = 0, last_report = 0;
@@ -2062,7 +2266,7 @@ void note_audio() {
     const std::uint64_t now = SDL_GetPerformanceCounter();
     if (dry > seen && (!last_report || now - last_report > 5 * SDL_GetPerformanceFrequency())) {
         std::fprintf(stderr, "[audio] the sound ran dry at frame %llu (%llu times so far): the game runs slower than real time%s\n", static_cast<unsigned long long>(ps2::frames_run()),
-                     static_cast<unsigned long long>(dry), g_pipe->config().stretch ? " than the sound can be stretched to" : "");
+                     static_cast<unsigned long long>(dry), g_pipe->adaptive_requested() ? " than the sound can be stretched to" : "");
         last_report = now;
     }
     seen = dry;
@@ -2070,16 +2274,15 @@ void note_audio() {
 
 // at the end of a window run: how much sound the game made, how it was played, and how much silence there was
 void finish_audio() {
-    if (g_audio && g_pipe) {
-        SDL_CloseAudioDevice(g_audio);  // the device thread stops here
-        g_audio = 0;
+    g_audio.stop(g_audio_ops); // callback finishes before dumps/statistics close
+    if (g_pipe) {
         write_audio_dumps();
         const ps2sound::PipeStats s = g_pipe->stats();
         const double wall = s.first >= 0.0 ? s.last - s.first : 0.0;
         std::fprintf(stderr, "[audio] the device got %.2f s of sound in %.2f s; the queue ran dry %llu times (about %.2f s of silence in between), %llu samples dropped\n",
                      static_cast<double>(s.pushed) / 48000.0, wall, static_cast<unsigned long long>(s.dry), static_cast<double>(s.silence) / 48000.0,
                      static_cast<unsigned long long>(s.dropped));
-        if (g_pipe->config().stretch)
+        if (g_pipe->adaptive_requested())
             std::fprintf(stderr, "[audio] stretching: %.2f s of game sound played as %.2f s, %.2f s of that stretched (slowest tempo x%.2f; %.2f s at the limit of x%.1f, where it runs dry like without stretching)\n",
                          s.consumed / 48000.0, static_cast<double>(s.played) / 48000.0, static_cast<double>(s.stretched) / 48000.0, 1.0 / s.slowest,
                          static_cast<double>(s.at_cap) / 48000.0, g_pipe->config().max_ratio);
@@ -2095,6 +2298,34 @@ void finish_audio() {
 
 void poll_input() { poll(); }
 
+// Standalone startup-only inventory. No game, device open, microphone or provider
+// configuration; preserve an already-initialized audio subsystem for test callers.
+int list_audio_outputs(std::ostream& out) {
+    const auto json=[&](const char* value) {
+        out<<'"';
+        for(const unsigned char ch:std::string(value?value:"")) {
+            if(ch=='"'||ch=='\\')out<<'\\'<<char(ch);
+            else if(ch<32) {constexpr char hex[]="0123456789abcdef";out<<"\\u00"<<hex[ch>>4]<<hex[ch&15];}
+            else out<<char(ch);
+        }
+        out<<'"';
+    };
+    const bool initialized=SDL_WasInit(SDL_INIT_AUDIO)!=0;
+    if(!initialized&&SDL_InitSubSystem(SDL_INIT_AUDIO)!=0) {
+        out<<"{\"format\":\"at1-audio-outputs-v1\",\"error\":";json(SDL_GetError());out<<"}\n";return 1;
+    }
+    std::vector<std::string> names;const bool listed=AudioOutputOps::enumerate(names);
+    out<<"{\"format\":\"at1-audio-outputs-v1\",\"default_request\":\"\",\"enumeration_available\":"<<(listed?"true":"false")<<",\"devices\":[";
+    bool comma=false;if(listed)for(const auto& name:names) {
+        if(comma)out<<',';comma=true;out<<"{\"name\":";json(name.c_str());
+        out<<",\"unique\":"<<(std::count(names.begin(),names.end(),name)==1?"true":"false")<<'}';
+    }
+    out<<"]}\n";
+    if(!initialized)SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    return 0;
+}
+
+
 // Diagnostic only: native CPU/GPU readback on the SDL/render owner. A failed
 // adapter/path is visible and never replaced with stale/zero-filled pixels.
 bool write_closing_native_snapshot() {
@@ -2109,6 +2340,24 @@ bool write_closing_native_snapshot() {
     if (ok) std::fprintf(stderr, "[native-snapshot] wrote P6 %ux%u from native display_frame: %s\n", width, height, target.c_str());
     else std::fprintf(stderr, "[native-snapshot] ERROR: %s; target=%s\n", error.c_str(), target.c_str());
     return ok;
+}
+
+ps2::at1_native_music::ClockSnapshot music_trace_pipe_clock() noexcept {
+    ps2::at1_native_music::ClockSnapshot result{};
+    ps2sound::PipeStats pipe{};
+    if (!g_pipe || !g_pipe->try_stats(pipe)) return result;
+    // Keep JSON integer-only, finite and bounded. The diagnostic position can
+    // jump on flush/WSOLA; it must not be treated as a cue's consumed samples.
+    if (!std::isfinite(pipe.consumed) || pipe.consumed < 0.0 ||
+        pipe.consumed >= 18446744073709551616.0) return result;
+    result.pipe_valid = true;
+    result.accepted_frames = pipe.pushed;
+    result.dropped_frames = pipe.dropped;
+    result.played_frames = pipe.played;
+    result.silence_frames = pipe.silence;
+    result.dry_events = pipe.dry;
+    result.source_position_frames = static_cast<std::uint64_t>(pipe.consumed);
+    return result;
 }
 
 bool open_window(bool fullscreen) {
@@ -2133,6 +2382,19 @@ bool open_window(bool fullscreen) {
     fullscreen = video.fullscreen;
     g_settings.current.width=video.width;g_settings.current.height=video.height;g_settings.current.fullscreen=fullscreen;
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
+    g_settings.current.audio_mode=ps2::os::env("PS2_AUDIO_STRETCH")=="0"?1:0;
+    g_settings.current.audio_device=ps2::os::env("PS2_AUDIO_DEVICE");
+    try{at1_player_settings::valid_audio_device(g_settings.current.audio_device);g_settings.current.audio_device_known=true;}catch(...){g_settings.current.audio_device_known=false;}
+    g_settings.current.audio_background=ps2::os::env("PS2_AUDIO_BACKGROUND")=="mute"?1:0;
+    g_settings.current.audio_buffer=1024;
+    for(const int frames:at1_player_settings::audio_buffers)
+        if(ps2::os::env("PS2_AUDIO_BUFFER")==std::to_string(frames))g_settings.current.audio_buffer=frames;
+    const auto mode=ps2::os::env("PS2_PRESENT_MODE");
+    const auto found_mode=std::find(at1_player_settings::presentation_modes.begin(),at1_player_settings::presentation_modes.end(),mode);
+    g_settings.current.present_mode=found_mode==at1_player_settings::presentation_modes.end()?0:int(found_mode-at1_player_settings::presentation_modes.begin());
+    int latency=0;
+    if(const char* value=std::getenv("PS2_FRAME_LATENCY"))if(!host_presentation::parse_limit(value,latency)||latency>8)latency=0;
+    g_settings.current.frame_latency=latency;
     try {
         const auto handoff=ps2::os::env("PS2_PLAYER_SETTINGS");
         if(!handoff.empty()) {
@@ -2245,45 +2507,31 @@ bool open_window(bool fullscreen) {
     }
 #endif
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
-    SDL_AudioSpec want{}, have{};
-    want.freq = 48000;
-    want.format = AUDIO_S16SYS;
-    want.channels = 2;
-    want.samples = 1024;
-    // PS2_AUDIO_STRETCH=0 plays the sound as it comes (silence where it runs short); PS2_AUDIO_STRETCH_MAX=<ratio> changes the limit
+    // The pipe/sink stay alive while a device is absent. A recovered callback
+    // atomically flushes stale queued audio, never replaying an old scene.
     static ps2sound::PipeConfig config;
     const std::string stretch = ps2::os::env("PS2_AUDIO_STRETCH"), stretch_max = ps2::os::env("PS2_AUDIO_STRETCH_MAX");
     config.stretch = stretch != "0";
     if (const double limit = std::atof(stretch_max.c_str()); limit >= 1.5 && limit <= 20.0) config.max_ratio = limit;
     static ps2sound::SoundPipe pipe(config);
     g_pipe = &pipe;
-    want.callback = audio_callback;
-    g_audio = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-    if (g_audio) {
-        // SDL converts the 48000 Hz stereo queue to whatever the device itself runs at
-        SDL_AudioSpec device{};
-        char *name = nullptr;
-        if (SDL_GetDefaultAudioInfo(&name, &device, 0) == 0)
-            std::fprintf(stderr, "[audio] sound device %s (%s): %d Hz, %d channels; the game's sound is 48000 Hz stereo\n", name ? name : "?",
-                         SDL_GetCurrentAudioDriver(), device.freq, device.channels);
-        SDL_free(name);
-        const std::string dump = ps2::os::env("PS2_AUDIO_DUMP");
-        if (!dump.empty() && g_dump.open(dump)) {
-            g_pipe->device_tap.on = true;
-            std::fprintf(stderr, "[audio] writing the sound that goes to the device to %s\n", dump.c_str());
-        }
-        const std::string heard = ps2::os::env("PS2_AUDIO_HEARD");
-        if (!heard.empty() && g_heard.open(heard)) {
-            g_pipe->heard_tap.on = true;
-            std::fprintf(stderr, "[audio] writing what the speaker plays (silence included) to %s\n", heard.c_str());
-        }
-        std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
-                                                          : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
-        SDL_PauseAudioDevice(g_audio, 0);
-        ps2::set_audio_sink(queue_audio);
-    } else {
-        std::fprintf(stderr, "[audio] no sound device: %s\n", SDL_GetError());
+    const std::string dump = ps2::os::env("PS2_AUDIO_DUMP");
+    if (!dump.empty() && g_dump.open(dump)) {
+        g_pipe->device_tap.on = true;
+        std::fprintf(stderr, "[audio] writing the sound that goes to the device to %s\n", dump.c_str());
     }
+    const std::string heard = ps2::os::env("PS2_AUDIO_HEARD");
+    if (!heard.empty() && g_heard.open(heard)) {
+        g_pipe->heard_tap.on = true;
+        std::fprintf(stderr, "[audio] writing what the speaker plays (silence included) to %s\n", heard.c_str());
+    }
+    std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
+                                                      : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
+    ps2::set_audio_sink(queue_audio);
+    g_audio_ops.buffer_frames=static_cast<std::uint16_t>(g_settings.current.audio_buffer);
+    g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");
+    g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
+    g_audio.start(SDL_GetTicks64(),g_audio_ops);
     for (int i = 0; i < SDL_NumJoysticks(); ++i)
         if (SDL_IsGameController(i)) open_pad(i);
     g_cursor.update(g_window); // keyboard-only startup creates no mouse intent
@@ -2400,6 +2648,15 @@ void watchdog() {
 #endif
 
 static void report_presentation_statistics() {
+    // Explicit opt-in diagnostic, written once after EE completion. It contains
+    // owned scene metadata, not textures, music or an interpolated-frame claim.
+    const auto scene_path=ps2::os::env("PS2_SCENE_CAPTURE");
+    if(!scene_path.empty()) {
+        auto *file=ps2::os::open(scene_path,"wx"); // never replace an existing file
+        bool ok=file && ps2::at1_scene_capture::write_report(file);
+        if(file && std::fclose(file))ok=false;
+        std::fprintf(stderr,"[scene-capture] %s; original raster fallback, interpolation disabled\n",ok?"observation saved":"cannot save new observation file");
+    }
     const auto s = host_presentation::boundary.snapshot();
     std::fprintf(stderr, "[window-stats] ee=%llu presents=%llu failed=%llu capped=%llu intervals=%llu interval_total_ms=%.3f p95_ms=%.3f max_ms=%.3f median_ms=%.3f p99_ms=%.3f recent_intervals=%zu\n",
                  static_cast<unsigned long long>(s.ee), static_cast<unsigned long long>(s.presents),
@@ -2409,6 +2666,7 @@ static void report_presentation_statistics() {
 }
 
 int run_window(const std::function<int()> &emulate) {
+    ps2::at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run);
     const bool want_native_snapshot = !ps2::os::env("PS2_NATIVE_SNAPSHOT").empty();
     g_gpu_present = attach_gpu();
     // Forced SDL, missing WMInfo and unsupported targets still initialize GS.

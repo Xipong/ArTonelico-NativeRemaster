@@ -1,4 +1,5 @@
 #include "kernel.hpp"
+#include "dispatch_cache.hpp"
 
 #include "hw.hpp"
 #include "load_stats.hpp"
@@ -9,9 +10,12 @@
 
 #include "ps2/state.hpp"
 #include "ps2/pace.hpp"
+#include "ipu/ipu.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/text_guest_heap.hpp"
 #include "ps2/recipe_pointer_setter.hpp"
+#include "ps2/items_category_setter.hpp"
+#include "ps2/items_confirmation_setter.hpp"
 #include "ps2/battle_pointer_setter.hpp"
 #include <chrono>
 #include <thread>
@@ -123,6 +127,7 @@ pace::Hold g_pace;
 pace::Count g_pace_count;
 std::uint64_t g_pace_until = 0;
 int g_pace_thread = 0;
+std::uint64_t g_pace_decoded = 0;  // the decoder's commands at the last refresh
 int g_pace_held = 0;  // threads in kWaitPace (a hint for on_vblank_start, counted again there)
 
 template <typename Map>
@@ -525,8 +530,8 @@ bool allocate_text_blob(Cpu &c, std::uint32_t continuation, std::uint32_t bytes,
     }
 }
 
-bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
-                              std::uint32_t owner, int ordinal, int recipe_id) {
+static bool recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
+                              std::uint32_t owner, int ordinal, int recipe_id, bool scrolling) {
     auto ram = [](std::uint32_t a, std::uint32_t n) {
         return a >= 0x100000 && a <= kRamSize && n <= kRamSize-a;
     };
@@ -551,7 +556,8 @@ bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
     const int selected=static_cast<std::int16_t>(ld16(g+1088));
     const int mode=static_cast<std::int16_t>(ld16(l+4));
     if ((mode!=3 && mode!=4) || count<1 || count>566 || ordinal<0 || ordinal>=count ||
-        scroll<0 || scroll>std::max(0,count-10) || ordinal<scroll || ordinal>=std::min(count,scroll+10) ||
+        scroll<0 || scroll>std::max(0,count-10) || (!scrolling && (ordinal<scroll || ordinal>=std::min(count,scroll+10))) ||
+        (scrolling && ordinal!=selected-1 && ordinal!=selected+1) ||
         selected<scroll || selected>=std::min(count,scroll+10) || c.r[15].sd[0]!=selected ||
         ld32(g+12)!=10 || ld32(g+24)!=unsigned(count) || ld16(g+1082)!=count ||
         ld16(g+1084)!=1 || ld16(g+1086)!=0 || ld16(g+1090)!=std::min(count,10) ||
@@ -564,6 +570,7 @@ bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
     };
     if (fingerprint(0x142f00,0x84)!=0x23744eb3295ad997ull ||
         fingerprint(0x11f31c,0xb4)!=0x5b50e20197d1ea9cull) return false;
+    const int next_scroll=ordinal<scroll ? ordinal : (ordinal>=scroll+std::min(count,10) ? ordinal-std::min(count,10)+1 : scroll);
     const Cpu saved=c;
     const int identity=g_current, wait_id=t->wait_id;
     g_recipe_call=true;
@@ -582,8 +589,8 @@ bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
             saved.budget-c.budget>192 || g_current!=identity || current()!=t ||
             t->status!=kRun || t->wait!=kWaitNone || t->wait_id!=wait_id ||
             c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
-            ld16(g+1088)!=ordinal || ld16(g+1092)!=scroll || ld32(g+2144)!=unsigned(scroll)) fatal();
-        for (int i=0;i<10;++i) if (ld8(g+48+i)!=(i==ordinal-scroll?0:255)) fatal();
+            ld16(g+1088)!=ordinal || ld16(g+1092)!=next_scroll || ld32(g+2144)!=unsigned(next_scroll)) fatal();
+        for (int i=0;i<10;++i) if (ld8(g+48+i)!=(i==ordinal-next_scroll?0:255)) fatal();
         const auto budget=c.budget;
         c=saved; c.budget=budget; c.r[15].sd[0]=ordinal;
         g_recipe_call=false;
@@ -593,6 +600,334 @@ bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
         halt("AT1 checked recipe setter failed; cold restart required");
         throw;
     }
+}
+bool set_recipe_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
+    return recipe_pointer_focus(c,pc,owner,ordinal,id,false);
+}
+bool scroll_recipe_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
+    return recipe_pointer_focus(c,pc,owner,ordinal,id,true);
+}
+
+static bool items_pointer_focus(Cpu &c, std::uint32_t continuation,
+                              std::uint32_t owner, int ordinal, int item_id, bool scrolling) {
+    auto ram = [](std::uint32_t a, std::uint32_t n) {
+        return a >= 0x100000 && a <= kRamSize && n <= kRamSize-a;
+    };
+    Thread *t=current();
+    if (&c!=&g_cpu || std::this_thread::get_id()!=g_ee_thread || !t ||
+        t->status!=kRun || t->wait!=kWaitNone || g_recipe_call || g_battle_call || g_text_call ||
+        g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
+        halted() || must_unwind() || (c.cop0[12]&7)!=1 || c.budget<192) return false;
+    // Settled Items category branch only: original category getter in RA,
+    // owner in s1, category object in s0, framework callback stack intact.
+    const auto sp=c.r[29].w[0], g=owner+2704u, l=owner+2688u;
+    if (continuation!=0x2c4ca8 || !owner || (owner&15) || !ram(owner,29472) ||
+        c.r[17].w[0]!=owner || c.r[16].w[0]!=owner+1524 || c.r[28].w[0]!=0xa7ea70 ||
+        (c.r[31].w[0]!=0x2c4ad0 || std::uint64_t(sp)+96!=owner ||
+         ld32(sp+32)!=0x13cd18 || ld32(sp+80)!=0x2c54b0) ||
+        (sp&15) || sp<0xd27c90 || !ram(sp-32,80) ||
+        (sp-32<owner+29472 && owner<sp+48) ||
+        (t->stack_size && (sp-32<t->stack || std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size)) ||
+        ld32(continuation)!=0x000f7840 || ld32(0x142f00)!=0x27bdffe0 ||
+        ld32(0x11f31c)!=0x948d0404 || !has_code(0x142f00) || !has_code(0x11f31c)) return false;
+    if(ld16(owner)!=0 || ld16(owner+2)!=0 || ld32(owner+1032)!=1 || ld32(owner+8)!=owner ||
+       ld32(owner+20)!=0x2c48ec || ld32(owner+24)!=0x2c492c || ld32(owner+432)!=0x2c4aa4 ||
+       ld32(owner+29432)>7 || ld16(owner+2556)!=ld32(owner+29432))return false;
+    const int count=static_cast<std::int16_t>(ld16(l+21550));
+    const int scroll=static_cast<std::int16_t>(ld16(g+1092));
+    const int selected=static_cast<std::int16_t>(ld16(g+1088));
+    const int mode=static_cast<std::int16_t>(ld16(l+4));
+    if ((mode!=3 && mode!=4) || count<1 || count>566 || ordinal<0 || ordinal>=count ||
+        scroll<0 || scroll>std::max(0,count-10) || (!scrolling && (ordinal<scroll || ordinal>=std::min(count,scroll+10))) ||
+        (scrolling && ordinal!=selected-1 && ordinal!=selected+1) ||
+        selected<scroll || selected>=std::min(count,scroll+10) || c.r[15].sd[0]!=selected ||
+        ld32(g+12)!=10 || ld32(g+24)!=unsigned(count) || ld16(g+1082)!=count ||
+        ld16(g+1084)!=1 || ld16(g+1086)!=0 || ld16(g+1090)!=std::min(count,10) ||
+        ld32(g+2144)!=unsigned(scroll) || !(ld16(g+1094)&0x100) ||
+        item_id<0 || item_id>=566 || ld16(l+20416+ordinal*2)!=item_id || !(ld8(g+58+ordinal)&1)) return false;
+    auto fingerprint=[](unsigned a,unsigned n) {
+        std::uint64_t h=14695981039346656037ull;
+        for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
+        return h;
+    };
+    if (fingerprint(0x142f00,0x84)!=0x23744eb3295ad997ull ||
+        fingerprint(0x11f31c,0xb4)!=0x5b50e20197d1ea9cull) return false;
+    const int next_scroll=ordinal<scroll ? ordinal : (ordinal>=scroll+std::min(count,10) ? ordinal-std::min(count,10)+1 : scroll);
+    const Cpu saved=c;
+    const int identity=g_current, wait_id=t->wait_id;
+    g_recipe_call=true;
+    auto fatal=[&]() -> void {
+        halt("AT1 Items setter partial execution; cold restart required");
+        throw std::runtime_error("AT1 checked Items setter invariant failed");
+    };
+    try {
+        c.r[4].sd[0]=g; c.r[5].sd[0]=ordinal;
+        c.r[31].sd[0]=continuation; c.pc=0x142f00;
+        // This two-function, ten-row call graph has no syscall/IO and no other
+        // dependency. Reserve > its worst path: normal generated preempt stays
+        // untouched, and the caller's time/budget is charged, never replenished.
+        dispatch(c,0,0);
+        if (halted() || c.pc!=continuation || c.budget<0 || c.budget>=saved.budget ||
+            saved.budget-c.budget>192 || g_current!=identity || current()!=t ||
+            t->status!=kRun || t->wait!=kWaitNone || t->wait_id!=wait_id ||
+            c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
+            ld16(g+1088)!=ordinal || ld16(g+1092)!=next_scroll || ld32(g+2144)!=unsigned(next_scroll)) fatal();
+        for (int i=0;i<10;++i) if (ld8(g+48+i)!=(i==ordinal-next_scroll?0:255)) fatal();
+        const auto budget=c.budget;
+        c=saved; c.budget=budget; c.r[15].sd[0]=ordinal;
+        g_recipe_call=false;
+        return true;
+    } catch (...) {
+        // The original setter may already have written RAM: no pretend rollback.
+        halt("AT1 checked Items setter failed; cold restart required");
+        throw;
+    }
+}
+
+bool set_items_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
+    return items_pointer_focus(c,pc,owner,ordinal,id,false);
+}
+bool scroll_items_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
+    return items_pointer_focus(c,pc,owner,ordinal,id,true);
+}
+
+bool set_shop_pointer_focus(Cpu &c, std::uint32_t continuation,
+                              std::uint32_t owner, std::uint32_t framework_stack, int ordinal, int item_id, bool scrolling) {
+    auto ram = [](std::uint32_t a, std::uint32_t n) {
+        return a >= 0x100000 && a <= kRamSize && n <= kRamSize-a;
+    };
+    Thread *t=current();
+    if (&c!=&g_cpu || std::this_thread::get_id()!=g_ee_thread || !t ||
+        t->status!=kRun || t->wait!=kWaitNone || g_recipe_call || g_battle_call || g_text_call ||
+        g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
+        halted() || must_unwind() || (c.cop0[12]&7)!=1 || c.budget<192) return false;
+    const auto sp=c.r[29].w[0],g=owner+2224u;
+    if(!owner || (owner&15) || !ram(owner,73584) || c.r[4].w[0]!=owner ||
+       c.r[16].w[0]!=owner || c.r[28].w[0]!=0xa7ea70 || c.r[31].w[0]!=0x13cd18 ||
+       std::uint64_t(sp)+48!=framework_stack || (sp&15) || sp<0xd27c90 ||
+       !ram(sp-32,80) || (sp-32<owner+73584 && owner<sp+48) ||
+       (t->stack_size && (sp-32<t->stack || std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size)))return false;
+    const unsigned phase=ld16(owner);
+    if((phase!=3 && phase!=10) || continuation!=(phase==3?0x2dc1f0u:0x2dcc9cu) ||
+       ld32(continuation)!=0x27bdfff0 || ld16(owner+2)!=phase || (ld32(owner+4)&1) ||
+       ld32(owner+8)!=owner || ld32(owner+12)!=0x2dbaf0 || ld32(owner+20)!=0x2dbba0 ||
+       ld32(owner+24)!=0x2dbba8 || ld32(owner+432+phase*4)!=continuation ||
+       !has_code(0x142f00)||!has_code(0x11f31c))return false;
+    const int count=static_cast<std::int16_t>(ld16(g+68526));
+    const int scroll=static_cast<std::int16_t>(ld16(g+1092));
+    const int selected=static_cast<std::int16_t>(ld16(g+1088));
+    if(count<1||count>566||ordinal<0||ordinal>=count||scroll<0||scroll>std::max(0,count-5)||
+       selected<scroll||selected>=std::min(count,scroll+5)||
+       (!scrolling&&(ordinal<scroll||ordinal>=std::min(count,scroll+5)))||
+       (scrolling&&ordinal!=selected-1&&ordinal!=selected+1)||ld32(g)!=0x429510||
+       ld32(g+12)!=5||ld32(g+24)!=unsigned(count)||ld16(g+1082)!=count||
+       ld16(g+1084)!=1||ld16(g+1086)!=0||ld16(g+1090)!=std::min(count,5)||
+       ld32(g+2144)!=unsigned(scroll)||!(ld16(g+1094)&0x100)||item_id<0||item_id>=566||
+       ld16(owner+63376+ordinal*2)!=item_id||!(ld8(g+58+ordinal)&1))return false;
+    auto fingerprint=[](unsigned a,unsigned n) {
+        std::uint64_t h=14695981039346656037ull;
+        for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
+        return h;
+    };
+    if (fingerprint(0x142f00,0x84)!=0x23744eb3295ad997ull ||
+        fingerprint(0x11f31c,0xb4)!=0x5b50e20197d1ea9cull) return false;
+    const int next_scroll=ordinal<scroll ? ordinal : (ordinal>=scroll+std::min(count,5) ? ordinal-std::min(count,5)+1 : scroll);
+    const Cpu saved=c;
+    const int identity=g_current, wait_id=t->wait_id;
+    g_recipe_call=true;
+    auto fatal=[&]() -> void {
+        halt("AT1 Shop setter partial execution; cold restart required");
+        throw std::runtime_error("AT1 checked Shop setter invariant failed");
+    };
+    try {
+        c.r[4].sd[0]=g; c.r[5].sd[0]=ordinal;
+        c.r[31].sd[0]=continuation; c.pc=0x142f00;
+        // This two-function, five-row call graph has no syscall/IO and no other
+        // dependency. Reserve > its worst path: normal generated preempt stays
+        // untouched, and the caller's time/budget is charged, never replenished.
+        dispatch(c,0,0);
+        if (halted() || c.pc!=continuation || c.budget<0 || c.budget>=saved.budget ||
+            saved.budget-c.budget>192 || g_current!=identity || current()!=t ||
+            t->status!=kRun || t->wait!=kWaitNone || t->wait_id!=wait_id ||
+            c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
+            ld16(g+1088)!=ordinal || ld16(g+1092)!=next_scroll || ld32(g+2144)!=unsigned(next_scroll)) fatal();
+        for (int i=0;i<5;++i) if (ld8(g+48+i)!=(i==ordinal-next_scroll?0:255)) fatal();
+        const auto budget=c.budget;
+        c=saved; c.budget=budget;
+        g_recipe_call=false;
+        return true;
+    } catch (...) {
+        // The original setter may already have written RAM: no pretend rollback.
+        halt("AT1 checked Shop setter failed; cold restart required");
+        throw;
+    }
+}
+
+bool select_items_category(Cpu &c,std::uint32_t owner,int category) {
+    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
+    auto *t=current();
+    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
+       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
+       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
+    const auto sp=c.r[29].w[0], object=owner+1524, selector=object+4;
+    if(!owner||(owner&15)||!ram(owner,29472)||category<0||category>7||
+       c.r[17].w[0]!=owner||c.r[16].w[0]!=object||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
+       c.r[31].w[0]!=0x2c4ad0||std::uint64_t(sp)+96!=owner||(sp&15)||!ram(sp,96)||
+       ld32(sp+32)!=0x13cd18||ld32(sp+80)!=0x2c54b0||
+       (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size))||
+       ld32(0x2c4ad0)!=0x8e2f72f8||!has_code(0x11efbc))return false;
+    if(ld16(owner)||ld16(owner+2)||ld32(owner+1032)!=1||ld32(owner+8)!=owner||
+       ld32(owner+20)!=0x2c48ec||ld32(owner+24)!=0x2c492c||ld32(owner+432)!=0x2c4aa4||ld32(object)!=0)return false;
+    const int selected=static_cast<std::int16_t>(ld16(selector+1028));
+    if(selected<0||selected>7||selected==category||c.r[2].sd[0]!=selected||ld32(owner+29432)!=unsigned(selected)||
+       ld16(selector+1024)!=1||ld16(selector+1026)!=8||ld16(selector+1030)!=0||
+       !(ld16(selector+1036)&0x100)||!(ld8(selector+category)&1))return false;
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
+    if(hash!=0x08db822836cdaa01ull)return false;
+    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
+    g_recipe_call=true;
+    try {
+        c.r[4].sd[0]=selector;c.r[5].sd[0]=category-selected;c.r[6].sd[0]=0;c.r[7].sd[0]=0;
+        c.r[31].sd[0]=0x2c4ad0;c.pc=0x11efbc;
+        dispatch(c,0,0);
+        if(halted()||c.pc!=0x2c4ad0||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>192||
+           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
+           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1028)!=category||ld16(selector+1030)!=0) {
+            halt("AT1 category selector partial execution; cold restart required");
+            throw std::runtime_error("AT1 checked category selector invariant failed");
+        }
+        const auto budget=c.budget;c=saved;c.budget=budget;c.r[2].sd[0]=category;
+        g_recipe_call=false;return true;
+    } catch(...) {halt("AT1 category selector failed; cold restart required");throw;}
+}
+
+bool select_items_confirmation(Cpu &c,std::uint32_t owner,int choice) {
+    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
+    auto *t=current();
+    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
+       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
+       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
+    const auto sp=c.r[29].w[0], object=owner+28224, selector=object+28;
+    if(!owner||(owner&15)||!ram(owner,29472)||choice<0||choice>1||
+       c.r[16].w[0]!=owner||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
+       c.r[31].w[0]!=0x2c5224||std::uint64_t(sp)+176!=owner||(sp&15)||!ram(sp,176)||
+       ld32(sp+16)!=0x13cd18||(ld32(sp+64)!=0x2c4f90&&ld32(sp+64)!=0x2c5010)||ld32(sp+112)!=0x13cd18||ld32(sp+160)!=0x2c54b0||
+       (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size))||
+       ld32(0x2bec40)!=0x27bdfff0||!has_code(0x11efbc))return false;
+    if(ld16(owner)!=1||ld16(owner+2)!=1||ld32(owner+1032)!=2||ld16(owner+834)!=0||ld32(owner+8)!=owner||
+       ld32(owner+20)!=0x2c48ec||ld32(owner+24)!=0x2c492c||ld32(owner+36)!=0x2c514c||ld32(owner+436)!=0x2c5204||
+       ld32(object)!=0x417c30||ld32(object+12)!=2||ld8(object+1070)!=128||ld32(object+1076)!=0x3f800000)return false;
+    const int selected=static_cast<std::int16_t>(ld16(selector+1030));
+    if(selected<0||selected>1||ld16(selector+1024)!=2||ld16(selector+1026)!=1||ld16(selector+1028)!=0||
+       !(ld16(selector+1036)&0x100)||!(ld8(selector+choice)&1))return false;
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
+    if(hash!=0x08db822836cdaa01ull)return false;
+    if(choice==selected)return true;
+    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
+    g_recipe_call=true;
+    try {
+        c.r[4].sd[0]=selector;c.r[5].sd[0]=0;c.r[6].sd[0]=choice-selected;c.r[7].sd[0]=0;
+        c.r[31].sd[0]=0x2c5224;c.pc=0x11efbc;
+        dispatch(c,0,0);
+        if(halted()||c.pc!=0x2c5224||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>192||
+           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
+           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1030)!=choice||ld16(selector+1028)!=0) {
+            halt("AT1 confirmation selector partial execution; cold restart required");
+            throw std::runtime_error("AT1 checked confirmation selector invariant failed");
+        }
+        const auto budget=c.budget;c=saved;c.budget=budget;
+        g_recipe_call=false;return true;
+    } catch(...) {halt("AT1 confirmation selector failed; cold restart required");throw;}
+}
+
+bool select_shop_confirmation(Cpu &c,std::uint32_t owner,std::uint32_t framework_stack,int choice) {
+    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
+    auto *t=current();
+    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
+       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
+       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
+    const auto sp=c.r[29].w[0], object=owner+1048, selector=object+28;
+    const auto phase=ram(owner,73584)?ld16(owner):0u;
+    const unsigned continuation=phase==1?0x2dbfe8u:phase==7?0x2dc788u:phase==14?0x2dd13cu:0u;
+    if(!continuation||!owner||(owner&15)||!ram(owner,73584)||choice<0||choice>1||
+       c.r[16].w[0]!=owner||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
+       c.r[31].w[0]!=continuation||std::uint64_t(sp)+64!=framework_stack||(sp&15)||sp<0xd27c90||!ram(sp,64)||
+       ld32(sp+8)!=0x13cd18||
+       (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+64>std::uint64_t(t->stack)+t->stack_size))||
+       ld32(0x2bec40)!=0x27bdfff0||!has_code(0x11efbc))return false;
+    if(ld16(owner+2)!=phase||(ld32(owner+4)&1)||ld32(owner+8)!=owner||
+       ld32(owner+20)!=0x2dbba0||ld32(owner+24)!=0x2dbba8||ld32(owner+28)!=17||
+       ld32(owner+432+phase*4)!=(phase==1?0x2dbfd0u:phase==7?0x2dc770u:0x2dd124u)||
+       ld32(object)!=0x417c30||ld32(object+12)!=2||ld8(object+1070)!=128||ld32(object+1076)!=0x3f800000)return false;
+    const int selected=static_cast<std::int16_t>(ld16(selector+1030));
+    if(selected<0||selected>1||ld16(selector+1024)!=2||ld16(selector+1026)!=1||ld16(selector+1028)!=0||
+       !(ld16(selector+1036)&0x100)||!(ld8(selector+choice)&1))return false;
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
+    if(hash!=0x08db822836cdaa01ull)return false;
+    if(choice==selected)return true;
+    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
+    g_recipe_call=true;
+    try {
+        c.r[4].sd[0]=selector;c.r[5].sd[0]=0;c.r[6].sd[0]=choice-selected;c.r[7].sd[0]=0;
+        c.r[31].sd[0]=continuation;c.pc=0x11efbc;
+        dispatch(c,0,0);
+        if(halted()||c.pc!=continuation||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>192||
+           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
+           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1030)!=choice||ld16(selector+1028)!=0) {
+            halt("AT1 Shop confirmation selector partial execution; cold restart required");
+            throw std::runtime_error("AT1 checked Shop confirmation selector invariant failed");
+        }
+        const auto budget=c.budget;c=saved;c.budget=budget;
+        g_recipe_call=false;return true;
+    } catch(...) {halt("AT1 Shop confirmation selector failed; cold restart required");throw;}
+}
+
+bool select_items_target(Cpu &c,std::uint32_t owner,std::uint32_t parent,int choice) {
+    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
+    auto *t=current();
+    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
+       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
+       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<256)return false;
+    const auto sp=c.r[29].w[0],object=owner+1584,selector=object+42912;
+    if(!owner||(owner&15)||!ram(owner,54976)||!ram(parent,29472)||std::uint64_t(owner)+55072!=parent||choice<0||choice>=8||
+       c.r[17].w[0]!=owner||c.r[16].w[0]!=object||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
+       c.r[31].w[0]!=0x328070||std::uint64_t(sp)+80!=owner||(sp&15)||!ram(sp,80)||
+       ld32(sp+16)!=0x13cd18||ld32(sp+64)!=0x328620||ld32(owner+54960)!=0x2c4f80||
+       (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+80>std::uint64_t(t->stack)+t->stack_size))||
+       ld32(0x2c20cc)!=0x27bdffe0||!has_code(0x11efbc))return false;
+    if(ld16(owner)!=0||ld16(owner+2)!=0||ld32(owner+1032)!=1||ld32(owner+8)!=owner||
+       ld32(owner+20)!=0x327cdc||ld32(owner+24)!=0x327cfc||ld32(owner+32)!=0x327f84||ld32(owner+432)!=0x328050||
+       ld16(parent)!=0||ld16(parent+2)!=0||ld32(parent+1032)!=1||ld32(parent+8)!=parent||
+       ld32(parent+20)!=0x2c48ec||ld32(parent+24)!=0x2c492c||ld32(owner+54924)!=ld32(parent+29436)||
+       ld16(object)!=0||ld16(object+16)!=0||ld16(object+42896)!=8||!(ld8(object+51456)&1))return false;
+    const int x=static_cast<std::int16_t>(ld16(selector+1028)),y=static_cast<std::int16_t>(ld16(selector+1030));
+    const int card=(choice%2)*4+choice/2;const auto actor=object+16+card*5360;
+    if(x<0||x>=2||y<0||y>=4||ld16(selector+1024)!=4||ld16(selector+1026)!=2||
+       !(ld16(selector+1036)&0x100)||(ld16(selector+1038)&0xc040)||!(ld8(selector+choice)&1)||
+       static_cast<std::int16_t>(ld16(actor+112))<0||!ld8(actor+13)||ld8(actor+40)!=128)return false;
+    const int selected=y*2+x;
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
+    if(hash!=0x08db822836cdaa01ull)return false;
+    if(choice==selected)return true;
+    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
+    g_recipe_call=true;
+    try {
+        c.r[4].sd[0]=selector;c.r[5].sd[0]=choice%2-x;c.r[6].sd[0]=choice/2-y;c.r[7].sd[0]=0;
+        c.r[31].sd[0]=0x328070;c.pc=0x11efbc;
+        dispatch(c,0,0);
+        if(halted()||c.pc!=0x328070||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>256||
+           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
+           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1030)!=choice/2||ld16(selector+1028)!=choice%2) {
+            halt("AT1 target selector partial execution; cold restart required");
+            throw std::runtime_error("AT1 checked target selector invariant failed");
+        }
+        const auto budget=c.budget;c=saved;c.budget=budget;
+        g_recipe_call=false;return true;
+    } catch(...) {halt("AT1 target selector failed; cold restart required");throw;}
 }
 
 bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
@@ -800,6 +1135,8 @@ void reset() {
     g_in_handler = g_reschedule = false;
     g_pending_alarms.clear();
     g_pace.have_last = false;
+    g_pace.film_until = 0;
+    g_pace_decoded = ipu::decode_commands();
     g_pace_until = 0;
     g_pace_thread = 0;
     g_pace_held = 0;
@@ -923,8 +1260,39 @@ void service(Cpu &c) {
     c.pc &= ~kUnwind;
 }
 
+// Adapted from exoteric33/ps2-native-recomp 82b8f2f8 (MIT; see upstream/runtime/LICENSE).
+// Interrupts that are pending when the program turns interrupts back on (EI, or MTC0 to Status) are taken right there on the
+// console, before the next instruction. The usual place to take them here is the next preemption point (a backward branch once
+// the slice is used up), which can be many instructions later. A driver that unmasks a channel inside DI ... EI and then reads
+// the state its handler keeps sees it from before the handler ran: GTA Vice City's DMA queue kick calls EnableDmac(1) while a
+// transfer that ended under the mask still has its status bit set, reads "not busy", and only later, in a polling loop, the
+// handler runs, starts and drains the whole queue; the kick then starts the empty slot after it, which nothing ever finishes,
+// and the game waits forever (black screen after the opening films). So the handlers run here, nested like those a system
+// call runs: the caller's registers are saved and restored around them. A thread switch they ask for waits for the next
+// preemption point, as before.
+void take_pending(Cpu &c) {
+    if (g_in_handler || !interrupts_enabled()) return;
+    for (unsigned guard = 0; guard < 16; ++guard) {
+        const std::uint32_t pending = hw::intc_pending();
+        const std::uint32_t dmac = hw::dmac_pending();
+        if (!pending && !dmac) break;
+        if (dmac) run_dmac(c, static_cast<unsigned>(std::countr_zero(dmac)));
+        else run_intc(c, static_cast<unsigned>(std::countr_zero(pending)));
+    }
+}
+
 void on_vblank_start() {
     ++g_pace_count.refreshes;
+    static const bool trace_film = std::getenv("PS2_TRACE_DISPLAY") != nullptr;
+    if (g_pace.every > 1 || trace_film) [[unlikely]] {  // a film is playing while the video decoder is given work: no hold (pace.hpp, kFilmRefreshes)
+        const std::uint64_t decoded = ipu::decode_commands();
+        if (decoded != g_pace_decoded) {
+            if (g_pace.every > 1) g_pace.decoder(frame_count());
+            if (trace_film) std::fprintf(stderr, "[ipu] f%llu %llu decode commands\n", static_cast<unsigned long long>(frame_count()),
+                                         static_cast<unsigned long long>(decoded - g_pace_decoded));
+        }
+        g_pace_decoded = decoded;
+    }
     if (g_pace_held) [[unlikely]] pace_release();
     if (!g_vsync_flag) return;
     st32(g_vsync_flag, 1);
@@ -1258,7 +1626,12 @@ void handle_syscall(Cpu &c, std::uint32_t pc) {
     }
     case 0x4A: g_osd_config = ld32(arg(c, 0)); ret(c, 0); break;
     case 0x4B: st32(arg(c, 0), g_osd_config); ret(c, 0); break;
-    case 0x64: case 0x68: ret(c, 0); break;
+    case 0x64: case 0x68:
+        // FlushCache(2) invalidates instructions; (3) invalidates both caches.
+        // A rewritten window must be matched again before its native code runs.
+        if (arg(c, 0) == 2 || arg(c, 0) == 3) invalidate_window_instances();
+        ret(c, 0);
+        break;
     // KSeg0 (0x60), EnableCache (0x61), DisableCache (0x62): cache and segment controls. The numbers are those of
     // ps2sdk's syscallnr.h (AFL-2.0); EnableCache/DisableCache take CPU_DATA_CACHE (1) and CPU_INSTRUCTION_CACHE (2) in
     // their argument (ps2sdk kernel.h). The recompiled code has no caches to switch, so they do nothing and return 0.
@@ -1423,6 +1796,13 @@ void syscall(Cpu &c, std::uint32_t pc) {
     }
     ++hw::g_slow_seq;  // a system call is something a waiting loop is not skipped over (hw.cpp, spin_watch)
     kernel::handle_syscall(c, pc);
+    // On the console a system call returns with ERET, and an interrupt that is pending and enabled at that moment is taken at
+    // once, before the next instruction of the caller. That matters when the call itself unmasked it: EnableDmac(1) with the
+    // channel's status bit already set (a transfer that ended while the channel was masked) runs the DMAC handler right on
+    // return. Without this the handler ran only at the next preemption point, some instructions later, after the caller had
+    // already looked at the state the handler changes (GTA Vice City's DMA queue: the kick saw "not busy", the handler then
+    // started and drained the queue, and the kick started an empty slot that nothing ever finished: black screen after the films).
+    if (kernel::interruptible() && (hw::intc_pending() || hw::dmac_pending())) c.pc |= kUnwind;
 }
 
 std::uint32_t mfc0(Cpu &c, std::uint32_t reg, std::uint32_t) {
@@ -1435,7 +1815,9 @@ std::uint32_t mfc0(Cpu &c, std::uint32_t reg, std::uint32_t) {
 }
 
 void mtc0(Cpu &c, std::uint32_t reg, std::uint32_t value) {
+    const bool was = kernel::interrupts_enabled();
     c.cop0[reg] = value;
+    if (reg == 12 && !was) kernel::take_pending(c);
 }
 
 std::uint32_t eret(Cpu &c) {
@@ -1449,7 +1831,9 @@ std::uint32_t eret(Cpu &c) {
 }
 
 void set_interrupts(Cpu &c, bool enabled) {
+    const bool was = kernel::interrupts_enabled();
     c.cop0[12] = enabled ? (c.cop0[12] | 0x10000u) : (c.cop0[12] & ~0x10000u);
+    if (enabled && !was) kernel::take_pending(c);
 }
 
 }
@@ -1497,9 +1881,22 @@ void state(ps2::state::Stream &s) {
         g_pace_thread = 0;
     }
     if (s.loading()) {
+        // Decoder activity is transient host state, not part of the save format.
+        // Never carry a future film deadline across a load to an older frame.
+        g_pace.film_until = 0;
+        g_pace_decoded = ipu::decode_commands();
         g_pace_held = 0;
         for (const auto &[id, t] : g_threads) g_pace_held += t.wait == kWaitPace;
     }
 }
 
 }
+
+
+
+
+
+
+
+
+

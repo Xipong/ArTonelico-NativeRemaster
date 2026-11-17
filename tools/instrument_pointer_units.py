@@ -48,6 +48,8 @@ RECEIPT_NAME = 'at1-pointer-instrumentation.json'
 DESKTOP_SESSION = 'ps2::at1_desktop_pointer::session()'
 DESKTOP_INCLUDE = '#include "at1_desktop_pointer.hpp"\n'
 MENU_LABELS = {
+    0x2bec78: ('unit_006F.cpp', '    set32(c.r[29], c.r[29].w[0] - 96u);\n'),
+    0x2bec40: ('unit_006F.cpp', '    set32(c.r[29], c.r[29].w[0] - 16u);\n'),
     0x2bf4ec: ('unit_006F.cpp', '    c.r[12].d[0] = 0ull | 44848ull;\n'),
     0x2bf064: ('unit_006F.cpp', '    set32(c.r[29], c.r[29].w[0] - 32u);\n'),
     0x2bf544: ('unit_006F.cpp', '    c.budget -= 2;\n'),
@@ -56,13 +58,13 @@ MENU_LABELS = {
     0x2bf6ac: ('unit_006F.cpp', '    c.budget -= 2;\n'),
     0x2bf6cc: ('unit_006F.cpp', '    set32(c.r[13], c.r[12].w[0] + c.r[29].w[0]);\n'),
 }
-MENU_WORDS = {0x2bf4ec:0x340caf30, 0x2bf064:0x27bdffe0, 0x2bf544:0x5600000a,
+MENU_WORDS = {0x2bec78:0x27bdffa0, 0x2bec40:0x27bdfff0,0x2bf4ec:0x340caf30, 0x2bf064:0x27bdffe0, 0x2bf544:0x5600000a,
               0x2bf5b0:0x240f0001, 0x2bf5dc:0x0040802d, 0x2bf6ac:0x0c042162,
               0x2bf6cc:0x019d6821}
 EVD_SOURCES = ('native/at1_pointer.hpp', 'native/at1_pointer.cpp',
                'native/at1_pointer_runtime.hpp', 'native/at1_pointer_runtime.cpp')
 DESKTOP_SOURCES = EVD_SOURCES + tuple('native/'+n+ext for n in
-    ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer') for ext in ('.hpp','.cpp'))
+    ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target') for ext in ('.hpp','.cpp'))
 
 
 
@@ -282,3 +284,7 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+
+
+

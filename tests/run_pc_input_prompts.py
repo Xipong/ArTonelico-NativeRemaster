@@ -19,10 +19,11 @@ def preview(folder):
     for i,name in enumerate(names):
         data=(folder/(name+'.gif-packet')).read_bytes();words=struct.unpack('<'+'Q'*(len(data)//8),data)
         loops=words[0]&0x7fff
-        assert (words[0]>>58)&3==1 and words[1]==0x551
+        assert (words[0]>>58)&3==1 and words[1]==0x5510
         d.text((i*100+6,12),name,fill='white')
         for n in range(loops):
-            color,xy0,xy1=words[2+3*n:5+3*n]
+            prim,color,xy0,xy1=words[2+4*n:6+4*n]
+            assert prim==0x146
             x0=(xy0&0xffff)/16;y0=((xy0>>16)&0xffff)/16
             x1=(xy1&0xffff)/16;y1=((xy1>>16)&0xffff)/16
             d.rectangle((i*100+10+x0*4,35+y0*4,i*100+10+x1*4-1,35+y1*4-1),fill='white')

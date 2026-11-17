@@ -71,13 +71,23 @@ else()
         runtime/src/at1_widescreen.cpp
         runtime/src/at1_fastboot.cpp
         runtime/src/at1_native_resources.cpp
+        runtime/src/at1_native_lzr.cpp
+        runtime/src/at1_native_strings.cpp
+        runtime/src/at1_native_memory.cpp
         runtime/src/at1_native_music.cpp
+        runtime/src/iop/native_lossless_music.cpp
+        runtime/src/iop/native_lossless_game.cpp
         runtime/src/at1_pointer.cpp
         runtime/src/at1_pointer_runtime.cpp
         runtime/src/at1_crafting_pointer.cpp
         runtime/src/at1_dialogue_pointer.cpp
         runtime/src/at1_desktop_pointer.cpp
-        runtime/src/at1_recipe_pointer.cpp
+        runtime/src/at1_items_categories.cpp
+        runtime/src/at1_items_target.cpp
+        runtime/src/at1_shop_pointer.cpp
+        runtime/src/at1_items_confirmation.cpp
+    runtime/src/at1_items_pointer.cpp
+    runtime/src/at1_recipe_pointer.cpp
         runtime/src/at1_battle_pointer.cpp
         runtime/src/at1_game_data_pak.cpp
         runtime/src/hw.cpp
@@ -91,6 +101,7 @@ else()
         runtime/src/live_build.cpp
         runtime/src/vu_live.cpp
         runtime/src/ee_live.cpp
+        runtime/src/ipu/idct.cpp
         runtime/src/ipu/ipu.cpp
         runtime/src/gs/gs.cpp
         runtime/src/gs/gif.cpp
@@ -305,7 +316,7 @@ if(NOT EMSCRIPTEN)
     endif()
     # damaged disc images, IOP modules and boot ELFs refused cleanly, no game needed: ninja ps2discinputtest
     add_executable(ps2discinputtest EXCLUDE_FROM_ALL tests/disc_input.cpp)
-    target_include_directories(ps2discinputtest PRIVATE runtime/src)
+    target_include_directories(ps2discinputtest PRIVATE runtime/src recomp)
     target_link_libraries(ps2discinputtest PRIVATE ps2runtime)
     if(WIN32)
         target_link_libraries(ps2discinputtest PRIVATE synchronization)
@@ -358,6 +369,26 @@ if(NOT EMSCRIPTEN)
     target_link_libraries(ps2sifunhandledtest PRIVATE ps2runtime)
     if(WIN32)
         target_link_libraries(ps2sifunhandledtest PRIVATE synchronization)
+    endif()
+    # Rewritten EE instructions after FlushCache/iFlushCache (no game data).
+    add_executable(ps2icachetest EXCLUDE_FROM_ALL tests/ee_icache.cpp)
+    target_link_libraries(ps2icachetest PRIVATE ps2runtime)
+    if(WIN32)
+        target_link_libraries(ps2icachetest PRIVATE synchronization)
+    endif()
+    # Pending interrupts are observed at EI/MTC0 Status and syscall return.
+    add_executable(ps2eipendingtest EXCLUDE_FROM_ALL tests/ei_pending.cpp)
+    target_include_directories(ps2eipendingtest PRIVATE runtime/src)
+    target_link_libraries(ps2eipendingtest PRIVATE ps2runtime)
+    if(WIN32)
+        target_link_libraries(ps2eipendingtest PRIVATE synchronization)
+    endif()
+    # Upstream 82b8f2f8: consumed ADMA progress and SPU2 noise (no game data).
+    add_executable(ps2admaprogresstest EXCLUDE_FROM_ALL tests/adma_progress.cpp)
+    target_include_directories(ps2admaprogresstest PRIVATE runtime/src)
+    target_link_libraries(ps2admaprogresstest PRIVATE ps2runtime)
+    if(WIN32)
+        target_link_libraries(ps2admaprogresstest PRIVATE synchronization)
     endif()
     # an IOP sceSifSetDma with SIF_DMA_INT_O raises the EE's SIF0 interrupt, channel 5 (public report 71, no game needed): ninja ps2sifdmatest
     add_executable(ps2sifdmatest EXCLUDE_FROM_ALL tests/sif_dma_intr.cpp)
@@ -532,3 +563,28 @@ if(PS2_GENERATED)
         target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
     endif()
 endif()
+
+
+# Qualification-only control adapter; does not register/replace an RPC or PCM owner.
+option(AT1_NATIVE_CRI_CONTROL "Build native CRI control-plane qualification adapter (not playback)" OFF)
+if(AT1_NATIVE_CRI_CONTROL)
+    if(PS2_PREBUILT OR EMSCRIPTEN)
+        message(FATAL_ERROR "Native CRI qualification requires a fresh desktop runtime build")
+    endif()
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/bozo_native_irx" "${CMAKE_CURRENT_BINARY_DIR}/native-irx-host")
+    target_sources(ps2runtime PRIVATE runtime/src/iop/native_cri_session.cpp
+        runtime/src/iop/native_cri_lossless.cpp
+        runtime/src/iop/native_lossless_stream.cpp)
+    target_link_libraries(ps2runtime PRIVATE at1_native_irx_host)
+endif()
+
+
+
+
+# Preserve the exact rounding/order contract of the imported IPU transform.
+set_source_files_properties(runtime/src/ipu/idct.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+
+
+
+
+

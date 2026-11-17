@@ -1,3 +1,6 @@
+#include "isolated_replay.hpp"
+#include "bounded_readback.hpp"
+#include "at1_scene_provenance.hpp"
 #include "gpu.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
@@ -33,8 +36,10 @@
 #include <ctime>
 #include <deque>
 #include <limits>
+#include <numeric>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -104,7 +109,7 @@ constexpr std::uint32_t kPrimWords = 28;
 static_assert(kPrimWords == tiles::kPrimWords, "the tile lists (tiles.cpp) read the shape records");
 // word 1 of a shape: its kind (0 triangle, 1 sprite, 2 line, 3 point) in the low byte, and kUpscaledSource when its texture is an
 // upscaled picture the GS drew (gs.wgsl reads both)
-constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u;
+constexpr std::uint32_t kKindMask = 0xFFu, kUpscaledSource = 0x100u, kExactRtNearest = 0x200u;
 static_assert(kKindMask == tiles::kKindMask, "the tile lists (tiles.cpp) read the shape records");
 constexpr std::uint32_t kSetupWords = 40;  // 25 fields, then the texture, frame and depth formats as the shader needs them (fmt_words)
 constexpr std::uint32_t kMipWords = 8;     // the mipmap words of a setup, in a table beside the setups (Batch::mips, make_mip)
@@ -184,6 +189,12 @@ WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
 bool g_native_ui_dense = false; // old explicit shader overrides may own only scale1 ABI
+bool g_native_rt_exact = false; // opt-in, admitted CT32 FST sprite experiment
+bool g_native_ui_direct = false; // direct 96px source coverage, no density lattice
+bool g_native_ui_high = false; // 96px source-owned PC atlas ABI
+bool g_native_ui_affine = false; // source-bound PC horizontal affine ABI
+bool g_native_ui_glyphs = false; // optional native glyph atlas ABI
+bool g_native_ui_stream = false; // optional compact logical-pixel transport ABI
 // The draw program with mipmap levels (HAS_MIP = true in gs.wgsl) takes as long to translate as all the others together on FXC, so it is built
 // in the background after the plain programs; a batch that needs it waits for it (pipeline_of), every other batch never does.
 WGPUComputePipeline g_raster_mip = nullptr;
@@ -247,6 +258,9 @@ struct BenchSubmit {
     std::vector<Command> commands;
     std::vector<std::uint32_t> params, arena;
     std::vector<BenchInfo> info;
+    std::vector<isolated_replay::CacheWrite> cache_writes; // verifier-only owned per-submit versions
+    std::uint64_t scene_submission=0;
+    std::vector<at1_scene_provenance::GpuReceipt> scene; // owned mapping, never enables interpolation
 };
 struct Bench {
     bool configured = false, capturing = false, done = false;
@@ -255,6 +269,27 @@ struct Bench {
     WGPUBuffer vram_copy = nullptr;
 } g_bench;
 std::vector<BenchInfo> g_bench_info;
+// Optional fixed-frame verifier, never the live presentation path. Unlike the
+// legacy benchmark, it owns every shader resource and never restores live VRAM.
+bool g_replay_verify=false;
+std::unique_ptr<isolated_replay::Resources> g_replay;
+std::vector<isolated_replay::CacheWrite> g_replay_writes;
+std::uint64_t g_replay_capture_bytes=0;
+const char *g_replay_refusal=nullptr;
+std::array<WGPUBuffer,8> g_replay_sources{};
+WGPUDevice g_replay_device{};
+std::uint32_t g_replay_scale{};
+void replay_refuse(const char *why) {
+    if(!g_replay_refusal)g_replay_refusal=why;
+    g_replay_writes.clear();g_bench.subs.clear();
+}
+bool replay_reserve(std::uint64_t bytes) {
+    constexpr auto limit=64ull<<20;
+    if(g_replay_refusal)return false;
+    if(bytes>limit||g_replay_capture_bytes>limit-bytes){replay_refuse("capture-budget");return false;}
+    g_replay_capture_bytes+=bytes;return true;
+}
+
 std::uint64_t g_vblanks = 0;
 
 // PS2_BATCH_LOG=1: once per frame, why the drawing batches ended (docs/speed.md, "The arena dip")
@@ -952,7 +987,13 @@ Range g_cache_dirty[2];
 // this submit's reads follow them, including the profile/capture/readback routes.
 void cache_flush_writes() {
     for (Range &r : g_cache_dirty) {
-        if (r.lo < r.hi) wt::write(g_queue, g_cache, r.lo, g_cache_copy.data() + r.lo / 4, r.hi - r.lo);
+        if (r.lo < r.hi) {
+            if(g_replay_verify && g_bench.capturing && replay_reserve(r.hi-r.lo)) {
+                try { g_replay_writes.push_back({r.lo,{g_cache_copy.begin()+r.lo/4,g_cache_copy.begin()+r.hi/4}}); }
+                catch(const std::bad_alloc&){replay_refuse("cache-capture-allocation");}
+            }
+            wt::write(g_queue, g_cache, r.lo, g_cache_copy.data() + r.lo / 4, r.hi - r.lo);
+        }
         r = Range{};
     }
 }
@@ -1647,7 +1688,7 @@ std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32
 }
 
 void note_raster(std::uint32_t prims, std::uint32_t tiles, std::uint32_t entries, std::uint32_t snapshot) {
-    if (g_bench.capturing) {
+    if (g_bench.capturing && !g_replay_verify) {
         const Batch &b = g_batch;
         BenchInfo info;
         info.index = g_commands.size();
@@ -1805,6 +1846,7 @@ void flush_batch() {
     }
     if (g_bench.capturing && hw::enabled()) hw::capture_batch(static_cast<std::uint32_t>(g_bench.subs.size()), static_cast<std::uint32_t>(g_commands.size()), b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords));
     g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu});
+    at1_scene_provenance::gpu_batch(g_serial,prim_offset,prims,static_cast<unsigned>(g_commands.size()-1),param);
     g_shape_params.push_back(param);
     if (job) {  // the helper has the records; the slots wait for its numbers
         job->param = param;
@@ -2397,6 +2439,11 @@ void profile_submit(ReadbackCopy readback) {
 }
 
 void bench_capture() {
+    if(g_replay_verify && (g_bench.subs.size()>=1024 || !replay_reserve(
+       g_param_records.size()*kParamStride+(g_arena.size()+g_shapes.begin)*4+g_commands.size()*sizeof(Command)))) {
+        replay_refuse("capture-budget");g_bench_info.clear();return;
+    }
+    try {
     BenchSubmit &sub = g_bench.subs.emplace_back();
     sub.commands = g_commands;
     sub.params.resize(g_param_records.size() * (kParamStride / 4));
@@ -2404,7 +2451,16 @@ void bench_capture() {
     sub.arena.assign(g_arena.data(), g_arena.data() + g_arena.size());
     sub.arena.insert(sub.arena.end(), g_shapes.words.data(), g_shapes.words.data() + g_shapes.begin);  // as the chip gets them (place_shapes)
     sub.info = std::move(g_bench_info);
+    if(g_replay_verify)sub.cache_writes=std::move(g_replay_writes);
+    if(g_replay_verify&&at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
+        sub.scene_submission=g_serial;at1_scene_provenance::gpu_snapshot(g_serial,sub.scene);
+        if(!replay_reserve(sub.scene.size()*sizeof(at1_scene_provenance::GpuReceipt))){g_bench_info.clear();return;}
+    }
     g_bench_info.clear();
+    } catch(const std::bad_alloc&) {
+        if(!g_replay_verify)throw;
+        replay_refuse("capture-allocation");g_bench_info.clear();
+    }
 }
 
 // Browsers copy writes above about 1 MiB through a slower path, so large uploads go in pieces.
@@ -2431,6 +2487,11 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     cache_flush_writes();
     finish_tiles(true);  // the helper's lists go into the arena before it is measured, copied or uploaded
     place_shapes();
+    if(at1_scene_provenance::enabled.load(std::memory_order_relaxed))
+        at1_scene_provenance::gpu_capture(g_serial,g_commands,g_param_records,
+            std::span<const std::uint32_t>(g_arena.data(),g_arena.size()),
+            std::span<const std::uint32_t>(g_shapes.words.data(),g_shapes.begin),
+            [](const Command &c){return c.pipeline==kRaster;});
     if (g_bench.capturing) bench_capture();
     if (g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
         write_blit();
@@ -2718,18 +2779,46 @@ bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t 
     return mapped != nullptr;
 }
 
-void wait_gpu() {
+// Verifier bindings may exceed ordinary VRAM staging capacity. Keep the live
+// download buffer and all ordinary download behavior unchanged.
+bool read_replay_buffer(WGPUBuffer source,std::uint64_t bytes,void*out){
+    if(!source||!g_readback)return false;
+    return bounded_readback::copy(wgpuBufferGetSize(source),wgpuBufferGetSize(g_readback),bytes,out,
+        [&](std::uint64_t offset,std::uint64_t count,void*destination){
+            return read_back(source,count,destination,offset);
+        });
+}
+
+bool wait_gpu() {
     post::drain();
-    bool done = false;
+    struct Result { bool done=false,success=false; } result;
     WGPUQueueWorkDoneCallbackInfo cb = WGPU_QUEUE_WORK_DONE_CALLBACK_INFO_INIT;
     cb.mode = WGPUCallbackMode_AllowProcessEvents;
-    cb.callback = [](WGPUQueueWorkDoneStatus, WGPUStringView, void *flag, void *) { *static_cast<bool *>(flag) = true; };
-    cb.userdata1 = &done;
+    cb.callback = [](WGPUQueueWorkDoneStatus status, WGPUStringView, void *flag, void *) {
+        auto &r=*static_cast<Result *>(flag);r.success=status==WGPUQueueWorkDoneStatus_Success;r.done=true;
+    };
+    cb.userdata1 = &result;
     wgpuQueueOnSubmittedWorkDone(g_queue, cb);
-    wait_until(done);
+    wait_until(result.done);
+    return result.success;
 }
 
 void bench_start() {
+    if(g_replay_verify) {
+        g_replay_refusal=nullptr;g_replay_capture_bytes=0;g_replay_writes.clear();g_bench.subs.clear();g_bench_info.clear();
+        if(g_mode!=Mode::primary||g_live||hw::enabled()||hwcache::g_on||g_hd.enabled()||g_profile_out) {
+            std::fprintf(stderr,"[gpu-replay] refused unsupported HW/HD/profile/backend; original presentation retained\n");g_bench.done=true;return;
+        }
+        try { g_replay=std::make_unique<isolated_replay::Resources>(); }
+        catch(const std::bad_alloc&){g_bench.done=true;std::fprintf(stderr,"[gpu-replay] refused allocation\n");return;}
+        const std::array<WGPUBuffer,8> sources{g_vram,g_tables,nullptr,nullptr,g_clut,g_scratch,g_cache,g_decoded};
+        if(!g_replay->begin(g_device,g_queue,g_layout,sources)) {
+            std::fprintf(stderr,"[gpu-replay] refused resource bounds/allocation; original presentation retained\n");g_replay.reset();g_bench.done=true;return;
+        }
+        g_replay_sources=sources;g_replay_device=g_device;g_replay_scale=g_scale;
+        g_bench.capturing=true;
+        std::fprintf(stderr,"[gpu-replay] capturing owned compute commands; no animation interpolation\n");return;
+    }
     const std::uint64_t bytes = static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale;
     g_bench.vram_copy = make_buffer(bytes, WGPUBufferUsage_CopyDst | WGPUBufferUsage_CopySrc);
     WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
@@ -2989,7 +3078,59 @@ void bench_card(const std::vector<std::uint32_t> &vram, std::vector<BenchBuffers
     hw::run(ctx, subs, reps, [] { wait_gpu(); }, shot);
 }
 
+void verify_isolated_replay_impl() {
+    g_bench.capturing=false;g_bench.done=true;
+    if(g_replay_refusal||!g_replay||!g_replay->ready()) {
+        std::fprintf(stderr,"[gpu-replay] refused %s; original presentation retained\n",g_replay_refusal?g_replay_refusal:"missing-initial-state");
+        g_replay.reset();g_bench.subs.clear();return;
+    }
+    if(!wait_gpu()) {
+        std::fprintf(stderr,"[gpu-replay] refused failed original queue completion; original presentation retained\n");return;
+    }
+    // post::drain inside wait_gpu orders worker submission before this fence.
+    // Only captured submissions are marked; success is not pixel correctness.
+    for(auto &sub:g_bench.subs) {
+        at1_scene_provenance::gpu_completed(sub.scene_submission);
+        at1_scene_provenance::gpu_snapshot(sub.scene_submission,sub.scene);
+    }
+    const std::array<WGPUBuffer,8> live{g_vram,g_tables,nullptr,nullptr,g_clut,g_scratch,g_cache,g_decoded};
+    if(live!=g_replay_sources||g_device!=g_replay_device||g_scale!=g_replay_scale||
+       g_mode!=Mode::primary||g_live||hw::enabled()||hwcache::g_on||g_hd.enabled()||g_profile_out) {
+        std::fprintf(stderr,"[gpu-replay] refused resource lifecycle/backend change\n");return;
+    }
+    for(unsigned i=0;i<8;++i)if(i!=2&&i!=3)
+        if(!live[i]||wgpuBufferGetSize(live[i])!=g_replay->bytes(i)) {
+            std::fprintf(stderr,"[gpu-replay] refused resource size change\n");return;
+        }
+    std::array<std::vector<std::uint32_t>,8> expected;
+    bool ok=true;
+    for(unsigned i=0;i<8&&ok;++i)if(i!=2&&i!=3){
+        expected[i].resize(g_replay->bytes(i)/4);
+        ok=read_replay_buffer(live[i],g_replay->bytes(i),expected[i].data());
+    }
+    const auto lookup=[](const Command &c){return pipeline_of(c);};
+    if(ok)ok=g_replay->run(g_bench.subs,lookup);
+    if(ok)ok=wait_gpu();
+    unsigned mismatched=0,mutated=0;
+    for(unsigned i=0;i<8&&ok;++i)if(i!=2&&i!=3){
+        std::vector<std::uint32_t> output(expected[i].size()),unchanged(expected[i].size());
+        ok=read_replay_buffer(g_replay->working(i),g_replay->bytes(i),output.data())&&read_replay_buffer(live[i],g_replay->bytes(i),unchanged.data());
+        if(!ok)break; // a failed read may have written only a prefix
+        if(output!=expected[i])mismatched|=1u<<i;
+        if(unchanged!=expected[i])mutated|=1u<<i;
+    }
+    std::fprintf(stderr,"[gpu-replay] fixed-command reraster %s; mismatch-bindings=0x%x live-mutated=0x%x; NOT animation interpolation\n",ok&&!mismatched&&!mutated?"MATCH":"NOT VERIFIED",mismatched,mutated);
+    g_replay.reset();g_replay_writes.clear();g_bench.subs.clear();
+}
+
+void verify_isolated_replay() {
+    try {verify_isolated_replay_impl();}
+    catch(const std::bad_alloc&) {std::fprintf(stderr,"[gpu-replay] refused allocation; original presentation retained\n");}
+    g_replay.reset();g_replay_writes.clear();g_bench.subs.clear();g_replay_sources={};g_replay_device=nullptr;
+}
+
 void bench_run() {
+    if(g_replay_verify){verify_isolated_replay();return;}
     g_bench.capturing = false;
     g_bench.done = true;
     if (g_bench.subs.empty()) {
@@ -3805,6 +3946,13 @@ bool init(Mode m, const SurfaceTarget *target) {
             g_bench.reps = std::clamp<unsigned long long>(reps, 1, 500);
         }
     }
+    if(const std::string spec=os::env("PS2_GPU_REPLAY_VERIFY");!spec.empty()) {
+        unsigned long long frame=0;bool valid=!g_bench.configured && spec.size()<=18;
+        for(char ch:spec){if(ch<'0'||ch>'9'){valid=false;break;}frame=frame*10+unsigned(ch-'0');}
+        if(!valid||frame<2)std::fprintf(stderr,"[gpu-replay] invalid/conflicting frame request; verifier disabled\n");
+        else {g_replay_verify=true;g_bench.configured=true;g_bench.vblank=frame;}
+    }
+    const auto replay_copy_source=g_replay_verify?WGPUBufferUsage_CopySrc:WGPUBufferUsage_None;
     int requested_scale = 1;
     if (!native_video::scale(std::getenv("PS2_SCALE"), requested_scale)) {
         std::fprintf(stderr, "[video] PS2_SCALE must be an integer in 1..%d\n", native_video::kMaxScale);
@@ -3838,12 +3986,12 @@ bool init(Mode m, const SurfaceTarget *target) {
     try { g_hd.configure(os::env("PS2_NATIVE_TEXTURES"), os::env("PS2_AT1_TEXTURE_LOCALE_ROOT"), os::env("PS2_AT1_TEXTURE_FIXES_ROOT")); }
     catch (const std::exception &e) { std::fprintf(stderr, "[native-hd] config error: %s\n", e.what()); std::exit(EXIT_FAILURE); }
     if (!os::env("PS2_EXACT_SELFTEST").empty()) exact_selftest();
-    g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
+    g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | replay_copy_source);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
     g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
     g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
-    g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
-    g_decoded = make_buffer((static_cast<std::uint64_t>(kCachedWords) + kDecodedWords) * 4, WGPUBufferUsage_Storage);  // the kept textures, then this submit's pictures
+    g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | replay_copy_source);
+    g_decoded = make_buffer((static_cast<std::uint64_t>(kCachedWords) + kDecodedWords) * 4, WGPUBufferUsage_Storage | replay_copy_source);  // the kept textures, then this submit's pictures
     if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
     if (const char *cache = std::getenv("PS2_DECODE_CACHE")) g_dec_on = std::atoi(cache) != 0, g_dec_small = std::atoi(cache) != 2;  // 0 off, 2 not for small batches
     g_dec_stat = !os::env("PS2_DECODE_CACHE_STAT").empty();
@@ -3940,6 +4088,15 @@ bool init(Mode m, const SurfaceTarget *target) {
     // No declared native UI entry means source-bound original list fallthrough.
     const bool has_native_ui = shader_text.empty() || shader_text.find("fn native_ui(") != std::string::npos;
     g_native_ui_dense = shader_text.empty() || shader_text.find("fn native_ui_source(") != std::string::npos;
+    const bool has_exact_rt = shader_text.empty() || (shader_text.find("override HAS_EXACT_RT") != std::string::npos && shader_text.find("fn native_rt_axis(") != std::string::npos);
+    g_native_rt_exact = has_exact_rt && os::env("PS2_NATIVE_RT_NEAREST") == "1";
+    g_native_ui_direct = os::env("PS2_NATIVE_UI_DIRECT") != "0" &&
+        (shader_text.empty() || shader_text.find("fn native_ui_high_source(") != std::string::npos);
+    g_native_ui_high = shader_text.empty() || shader_text.find("fn native_ui_high_glyph(") != std::string::npos;
+    g_native_ui_affine = shader_text.empty() || shader_text.find("fn native_ui_affine_source(") != std::string::npos;
+    g_native_ui_glyphs = shader_text.empty() || shader_text.find("fn native_ui_glyph_texel(") != std::string::npos;
+    g_native_ui_stream = shader_text.empty() || shader_text.find("fn native_ui_stream_pixel(") != std::string::npos;
+    const bool exact_rt_enabled = g_native_rt_exact;
     const bool hd_enabled = g_hd.enabled();
     if (hd_enabled && (!has_hd || hw::enabled())) {
         std::fprintf(stderr, "[native-hd] HD requires the native compute painter and its HAS_HD shader\n"); std::exit(EXIT_FAILURE);
@@ -3960,7 +4117,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         cd.compute.module = module;
         cd.compute.entryPoint = view(kEntryPoints[entry]);
         // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
-        WGPUConstantEntry constants[6];
+        WGPUConstantEntry constants[7];
         std::size_t count = 0;
         const auto set = [&](bool declared, const char *key, double value) {
             if (!declared) return;
@@ -3975,6 +4132,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         set(has_sharp, "SHARP", static_cast<double>(sharp));
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
         set(has_hd, "HAS_HD", hd_enabled ? 1.0 : 0.0);
+        set(has_exact_rt, "HAS_EXACT_RT", exact_rt_enabled && !mip ? 1.0 : 0.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
         const auto start = std::chrono::steady_clock::now();
@@ -4036,27 +4194,124 @@ bool init(Mode m, const SurfaceTarget *target) {
     return true;
 }
 
-bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas) {
+bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, const char **reason) {
+    if (reason) *reason = nullptr;
+    const auto refuse = [&](const char *why) { if (reason) *reason = why; return false; };
     native_ui_bridge::Target target;
     // Mirror/CPU/external/experimental HW lanes retain the complete guest draw.
     // Refusal changes no arena, batch, CLUT, target or presentation state.
-    if (g_mode != Mode::primary || !g_device || g_live || !g_pipelines[kNativeUi] ||
-        (canvas.raster_scale != 1 && !g_native_ui_dense) ||
-        !native_ui_bridge::admit(state, canvas, target)) return false;
+    if (g_mode != Mode::primary) return refuse("non-primary-renderer");
+    if (!g_device || !g_pipelines[kNativeUi]) return refuse("native-ui-pipeline-unavailable");
+    if (g_live) return refuse("experimental-hardware-lane");
+    if (canvas.raster_scale != 1 && !g_native_ui_dense) return refuse("dense-ui-disabled");
+    if (at1::native_ui::high_glyphs(canvas) && !g_native_ui_high) return refuse("high-glyph-ui-disabled");
+    if (canvas.wide_pc && !g_native_ui_affine) return refuse("affine-ui-disabled");
+    if (canvas.glyph_mode && !g_native_ui_glyphs) return refuse("glyph-ui-disabled");
+    if (!native_ui_bridge::admit(state, canvas, target, reason)) return false;
+    at1::native_ui::PixelStream stream;
+    bool compact = false;
+    std::vector<std::uint32_t> glyph_words;
+    bool direct_high=false;
+    if (canvas.glyph_mode) {
+        if (!canvas.glyph_opacity || canvas.glyphs.empty()) return true;
+        try {
+            if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid");
+            if(g_native_ui_direct) direct_high=at1::native_ui::direct_high_coverage(canvas);
+        }
+        catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
+    }
+    if (!canvas.glyph_mode && g_native_ui_stream) {
+        // Build owned native records before touching render state. Missing
+        // memory refuses the native draw while the original guest path is live.
+        try { compact = at1::native_ui::make_pixel_stream(canvas, stream); }
+        catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
+    }
+    // Source-over with zero alpha is a true no-op, including CT32 alpha and
+    // CT24's physical high byte. Never clear the previous framebuffer here.
+    if (compact && !stream.count) return true;
+    const auto &payload = canvas.glyph_mode ? glyph_words : compact ? stream.words : canvas.rgba;
+    const auto x = at1::native_ui::target_x(canvas);
+    const auto width = at1::native_ui::target_width(canvas);
+    const auto count = compact ? stream.count : width * canvas.height;
     flush_all(); // retire preceding uploads/batch BEFORE our independent canvas
-    const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(canvas.rgba.data()), canvas.rgba.size() * 4);
-    const auto param = push_params({target.bp, target.bw, std::uint32_t(canvas.x), std::uint32_t(canvas.y),
-        canvas.width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm, canvas.raster_scale});
-    dispatch_linear(kNativeUi, canvas.width * canvas.height * g_scale * g_scale, param);
-    const auto written = pages(target.bp, target.bw, target.psm, canvas.x, canvas.y,
-        canvas.x + int(canvas.width) - 1, canvas.y + int(canvas.height) - 1);
+    const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size() * 4);
+    const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
+        width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
+        canvas.raster_scale, direct_high ? (canvas.wide_pc ? 7u : 6u) : at1::native_ui::high_glyphs(canvas) ? (canvas.wide_pc ? 5u : 4u) : canvas.wide_pc ? 3u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x)});
+    dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
+    const auto written = pages(target.bp, target.bw, target.psm, x, canvas.y,
+        x + int(width) - 1, canvas.y + int(canvas.height) - 1);
     hd_written(written, target.psm);
     mark_rendered(written);
     if (g_dec_on) stamp_pages(written, true);
-    if (hwcache::g_on) hwcache::write_region(target.bp, target.bw, target.psm, canvas.x, canvas.y,
-        canvas.x + int(canvas.width) - 1, canvas.y + int(canvas.height) - 1, hwcache::kDraw);
+    if (hwcache::g_on) hwcache::write_region(target.bp, target.bw, target.psm, x, canvas.y,
+        x + int(width) - 1, canvas.y + int(canvas.height) - 1, hwcache::kDraw);
     return true;
 }
+
+namespace native_rt_nearest {
+struct Axis { std::int32_t base{}, pixel{}, sample{}, denominator{}; };
+// Original fixed16 screen/UV endpoints. Output coordinate is a native source
+// sample index, not a console texel or a resampled presentation coordinate.
+inline bool axis(int screen0, int screen1, unsigned uv0, unsigned uv1,
+                 int low, int high, unsigned scale, Axis &out) {
+    if (scale<2 || scale>6 || uv0>16383 || uv1>16383 || low<0 || high<low || high>2047 ||
+        screen0 < -65535 || screen0>65535 || screen1 < -65535 || screen1>65535 || screen0==screen1) return false;
+    // P=(2*S*x+2*sub+1-S)/(2*S) is the existing sample centre.
+    // Native source index = floor(S/16 * (U0 + dU*(16*P-X0)/dX)).
+    // Keep the entire expression rational, including exact ties at S=3/5.
+    const std::int64_t s=scale, delta=std::int64_t(screen1)-screen0, du=std::int64_t(uv1)-uv0;
+    std::int64_t d=32*delta;
+    std::int64_t b=2*s*delta*uv0 + du*(32*s*low+16*(1-s)-2*s*screen0);
+    std::int64_t p=32*s*du, k=32*du;
+    if(d<0){d=-d;b=-b;p=-p;k=-k;}
+    const auto gcd=std::gcd(std::gcd(b,p),std::gcd(k,d)); b/=gcd;p/=gcd;k/=gcd;d/=gcd;
+    const auto fits=[](std::int64_t n){return n>=INT32_MIN && n<=INT32_MAX;};
+    if(!fits(b)||!fits(p)||!fits(k)||!fits(d)||!fits(p*(high-low))||!fits(k*(scale-1))) return false;
+    for(int x:{0,high-low})for(unsigned sub:{0u,scale-1})
+        if(!fits(b+p*x)||!fits(b+p*x+k*sub)) return false;
+    out={std::int32_t(b),std::int32_t(p),std::int32_t(k),std::int32_t(d)};return true;
+}
+
+inline bool source_inside(const Axis &a, int pixels, unsigned scale, unsigned extent, int lo, int hi) {
+    if(!extent || extent>2048 || lo<0 || hi<lo) return false;
+    for(int x:{0,pixels})for(unsigned k:{0u,scale-1}) {
+        const std::int64_t n=std::int64_t(a.base)+std::int64_t(a.pixel)*x+std::int64_t(a.sample)*k;
+        const auto q=n/a.denominator-(n%a.denominator<0);
+        if(q<0 || q>=std::int64_t(extent)*scale || q/scale<lo || q/scale>hi) return false;
+    }
+    return true;
+}
+}
+// end native_rt_nearest
+
+namespace rt_trace {
+// Opt-in evidence only. Bounded window/work/logging; never changes GS state.
+struct Window {
+    std::uint64_t first{}, last{};
+    unsigned scans{}, reports{};
+    bool enabled{};
+    explicit Window(const char *text) {
+        if (!text || !*text) return;
+        auto number = [&](std::uint64_t &out) {
+            if (*text < '0' || *text > '9') return false;
+            while (*text >= '0' && *text <= '9') {
+                const unsigned digit = unsigned(*text++ - '0');
+                if (out > (UINT64_MAX - digit)/10) return false;
+                out = out*10 + digit;
+            }
+            return true;
+        };
+        enabled = number(first) && *text++ == ',' && number(last) && !*text &&
+            first > 0 && last >= first && last-first < 600;
+    }
+    bool scan(std::uint64_t frame) {
+        if (!enabled || frame < first || frame > last || scans >= 4096 || reports >= 32) return false;
+        ++scans; return true;
+    }
+};
+}
+// end rt_trace
 
 void draw(const State &st, const Vertex *v, int count) {
     if (g_image.active && !g_image.pending.empty()) flush_image();
@@ -4299,13 +4554,51 @@ void draw(const State &st, const Vertex *v, int count) {
     // Upscaled, a bilinear texture the GS drew itself (a copy of the picture for an effect) holds SCALE x SCALE samples per texel: the
     // shader then filters between those samples instead of between whole texels (kUpscaledSource, sample_upscaled in gs.wgsl). Only
     // the texels this shape reads count: a big texture may reach round to the frame buffer without reading it.
-    if (g_scale > 1 && (flags & 2u) && (flags & 16384u)) {
+    static rt_trace::Window rt_window(std::getenv("PS2_GPU_RT_TRACE"));
+    // This is deliberately not a general nearest-texture replacement. The
+    // experimental sprite must reuse the original tracked read footprint.
+    const bool exact_candidate = g_native_rt_exact && g_mode==Mode::primary && !g_live &&
+        !hw::enabled() && !hwcache::g_on && !g_hd.enabled() &&
+        prim==6 && count==2 && fst && g_scale>1 && (flags&2u) && !(flags&16384u) &&
+        cache.mip[0]==0 && (setup[15]&255u)<=11 && (setup[15]>>8)<=11 && setup[14]==PSMCT32 && setup[3]==PSMCT32 && !(setup[12]&31u);
+    const bool nearest_probe = g_scale > 1 && (flags & 2u) && !(flags & 16384u) &&
+        rt_window.scan(frame_count());
+    if (g_scale > 1 && (flags & 2u) && ((flags & 16384u) || nearest_probe || exact_candidate)) {
         int rect[4];
         if (texel_rect(setup, v, count, prim, fst, rect)) {
             const Range used = region(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]);
-            if (rendered(pages(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3])) ||
-                (!b.prims.empty() && used.overlaps(b.fb_range.lo, b.fb_range.hi)))
-                rec[1] |= kUpscaledSource;
+            const bool drawn = rendered(pages(setup[12], setup[13], setup[14], rect[0], rect[1], rect[2], rect[3]));
+            const bool pending = !b.prims.empty() && used.overlaps(b.fb_range.lo, b.fb_range.hi);
+            if(exact_candidate && drawn && !pending && used.hi<=kMemorySize &&
+                !used.overlaps(b.fb_range.lo,b.fb_range.hi)) {
+                const auto source_pages=pages(setup[12],setup[13],setup[14],rect[0],rect[1],rect[2],rect[3]);
+                bool owned=source_pages.lo<source_pages.hi && source_pages.hi<=kMemorySize;
+                for(auto at=source_pages.lo;owned && at<source_pages.hi;at+=8192) owned=g_rendered[at>>13];
+                native_rt_nearest::Axis ax,ay;
+                if(owned && native_rt_nearest::axis(int(v[0].x)-ofx,int(v[1].x)-ofx,v[0].u,v[1].u,minx,maxx,g_scale,ax) &&
+                    native_rt_nearest::axis(int(v[0].y)-ofy,int(v[1].y)-ofy,v[0].v,v[1].v,miny,maxy,g_scale,ay) &&
+                    native_rt_nearest::source_inside(ax,maxx-minx,g_scale,1u<<(setup[15]&255u),rect[0],rect[2]) &&
+                    native_rt_nearest::source_inside(ay,maxy-miny,g_scale,1u<<(setup[15]>>8),rect[1],rect[3])) {
+                    rec[8]=std::uint32_t(ax.base);rec[9]=std::uint32_t(ax.pixel);rec[10]=std::uint32_t(ax.sample);rec[14]=std::uint32_t(ax.denominator);
+                    rec[21]=std::uint32_t(ay.base);rec[22]=std::uint32_t(ay.pixel);rec[23]=std::uint32_t(ay.sample);rec[25]=std::uint32_t(ay.denominator);
+                    rec[1]|=kExactRtNearest;
+                }
+            }
+            if (drawn || pending) {
+                if (flags & 16384u) rec[1] |= kUpscaledSource;
+                if (nearest_probe) {
+                    ++rt_window.reports;
+                    std::fprintf(stderr, "[rt-nearest-candidate] frame=%llu scale=%u primitive=%u fst=%u flags=%08x source=%u/%u/%u target=%u/%u/%u texrect=%d,%d,%d,%d box=%d,%d,%d,%d drawn=%d pending=%d mip=%08x scan=%u report=%u",
+                        static_cast<unsigned long long>(frame_count()), g_scale, prim, unsigned(fst), flags,
+                        setup[12], setup[13], setup[14], setup[1], setup[2], setup[3],
+                        rect[0], rect[1], rect[2], rect[3], minx, miny, maxx, maxy,
+                        int(drawn), int(pending), cache.mip[0], rt_window.scans, rt_window.reports);
+                    for (int i=0; i<std::min(count,3); ++i)
+                        std::fprintf(stderr, " v%d=%u,%u,%u uv=%u,%u stq=%a,%a,%a", i,
+                            v[i].x,v[i].y,v[i].z,v[i].u,v[i].v,double(v[i].s),double(v[i].t),double(v[i].q));
+                    std::fprintf(stderr, "\n");
+                }
+            }
         }
     }
     rec[0] = setup_index;
@@ -4313,6 +4606,9 @@ void draw(const State &st, const Vertex *v, int count) {
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
     const bool fresh_batch = b.prims.empty();
     b.prims.append(rec, kPrimWords);
+    static_assert(kPrimWords==28&&kSetupWords==40);
+    if(at1_scene_provenance::active.claim&&!g_live&&!hw::enabled()&&!hwcache::g_on&&!g_hd.enabled()&&!g_profile_out)
+        at1_scene_provenance::gpu_shape(g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
     // Every kStreamStep shapes of a big batch go to the tile helper at once (tiles.hpp), so its lists are mostly built when the batch ends.
     if (const std::size_t words = b.prims.size(); words % (kPrimWords * tiles::kStreamStep) == 0) {
         const std::uint32_t shapes = static_cast<std::uint32_t>(words / kPrimWords);
@@ -4671,6 +4967,7 @@ void read_state(std::vector<std::uint32_t> &vram, std::uint32_t &scale, std::vec
 }
 
 void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
+    if(g_replay_verify&&g_bench.capturing)replay_refuse("state-load-during-capture");
     reset_downloads(true); // before direct queue writes; canceled maps cannot deliver/promote
     wait_idle();
     if (stat::g_on) stat::state_loaded();
@@ -5473,3 +5770,5 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
 }
 
 }
+
+

@@ -1119,6 +1119,23 @@ void fileio_reply(std::uint32_t args, std::uint32_t command, const std::vector<s
     send(packet, 16);
 }
 
+int fileio_read_to_ee(int fd, std::uint32_t dst, std::uint32_t size) {
+    const auto at = dst & (kRamSize - 1);
+    const auto native = iop::io::read_native(fd, size,
+        [at](std::size_t offset, const std::uint8_t *data, std::size_t n) {
+            std::memcpy(g_ram + at + offset, data, n);
+        });
+    int n = 0;
+    if (native) n = *native;
+    else {
+        std::vector<std::uint8_t> buffer(size);
+        n = iop::io::read(fd, buffer.data(), size);
+        if (n > 0) std::memcpy(g_ram + at, buffer.data(), static_cast<std::size_t>(n));
+    }
+    if (n > 0) watch_span(dst, static_cast<std::uint32_t>(n), "sif:file_read");
+    return n;
+}
+
 bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t) {
     const auto word = [args](std::uint32_t offset) { return ee_read<std::uint32_t>(args + offset); };
     const auto text = [args](std::uint32_t offset) { return ee_text(args + offset); };
@@ -1141,9 +1158,7 @@ bool fileio_async(std::uint32_t method, std::uint32_t args, std::uint32_t, std::
     case 2: {
         // Cut to what fits in EE memory from the destination, so a bad size does not ask the host for up to 4 GiB.
         const std::uint32_t size = fit_ee("fileio read", word(16), word(20));
-        std::vector<std::uint8_t> buffer(size);
-        const int n = iop::io::read(static_cast<int>(word(12)), buffer.data(), size);
-        if (n > 0) { std::memcpy(g_ram + (word(16) & (kRamSize - 1)), buffer.data(), static_cast<std::size_t>(n)); watch_span(word(16), static_cast<std::uint32_t>(n), "sif:file_read"); }
+        const int n = fileio_read_to_ee(static_cast<int>(word(12)), word(16), size);
         fileio_reply(args, 2, {static_cast<std::uint32_t>(n), 0, 0, 0});
         return true;
     }
@@ -1218,6 +1233,54 @@ bool fileio_old_layout(std::uint32_t method, std::uint32_t args, std::uint32_t s
     case 3: return descriptor && size <= 28;
     default: return false;
     }
+}
+
+bool fileio_call(std::uint32_t method, std::uint32_t args, std::uint32_t size, std::uint32_t ret, std::uint32_t ret_size) {
+    if (g_fileio_async) {
+        if (!fileio_old_layout(method, args, size)) return fileio_async(method, args, size, ret, ret_size);
+        static bool told = false;
+        if (!told) { told = true; std::fprintf(stderr, "[fileio] a call in the old packet layout under the asynchronous protocol: answered the old way\n"); }
+    }
+    const auto word = [args](int i) { return ee_read<std::uint32_t>(args + 4u * static_cast<std::uint32_t>(i)); };
+    const auto text = [args](int i) { return ee_text(args + 4u * static_cast<std::uint32_t>(i)); };
+    std::int32_t result = 0;
+    switch (method) {
+    case 0:
+        result = iop::io::open(text(1), word(0));
+        std::fprintf(stderr, "[fileio] open %s -> %d\n", text(1).c_str(), result);
+        break;
+    case 1: result = iop::io::close(static_cast<int>(word(0))); break;
+    case 2: {
+        // Cut to what fits in EE memory from the destination, so a bad size does not ask the host for up to 4 GiB.
+        const std::uint32_t size = fit_ee("fileio read", word(1), word(2));
+        result = fileio_read_to_ee(static_cast<int>(word(0)), word(1), size);
+        break;
+    }
+    case 3:
+        fileio_echo(word(0), word(1), word(2));
+        result = static_cast<std::int32_t>(word(2));
+        break;
+    case 4: result = static_cast<std::int32_t>(iop::io::seek(static_cast<int>(word(0)), static_cast<std::int32_t>(word(1)), static_cast<int>(word(2)))); break;
+    case 12: {
+        std::uint32_t mode = 0, size = 0;
+        if (iop::io::stat(text(1), mode, size)) {
+            const std::uint32_t p = word(0) & (kRamSize - 1);
+            std::memset(g_ram + p, 0, 40);
+            store<std::uint32_t>(g_ram + p, mode);
+            store<std::uint32_t>(g_ram + p + 8, size);
+        } else {
+            result = -2;
+        }
+        break;
+    }
+    case 255: break;
+    default:
+        std::fprintf(stderr, "[fileio] method %u\n", method);
+        result = -1;
+        break;
+    }
+    store<std::int32_t>(g_ram + ret, result);
+    return true;
 }
 
 // LOADFILE call 1, sceSifLoadElf / sceSifLoadElfPart: the IOP reads an EE program from the disc and copies it into the EE's memory
@@ -1398,55 +1461,7 @@ void install_servers() {
         store<std::int32_t>(g_ram + ret, 0);
         return true;
     });
-    register_hle_server(0x80000001u, [](std::uint32_t method, std::uint32_t args, std::uint32_t size, std::uint32_t ret, std::uint32_t ret_size) {
-        if (g_fileio_async) {
-            if (!fileio_old_layout(method, args, size)) return fileio_async(method, args, size, ret, ret_size);
-            static bool told = false;
-            if (!told) { told = true; std::fprintf(stderr, "[fileio] a call in the old packet layout under the asynchronous protocol: answered the old way\n"); }
-        }
-        const auto word = [args](int i) { return ee_read<std::uint32_t>(args + 4u * static_cast<std::uint32_t>(i)); };
-        const auto text = [args](int i) { return ee_text(args + 4u * static_cast<std::uint32_t>(i)); };
-        std::int32_t result = 0;
-        switch (method) {
-        case 0:
-            result = iop::io::open(text(1), word(0));
-            std::fprintf(stderr, "[fileio] open %s -> %d\n", text(1).c_str(), result);
-            break;
-        case 1: result = iop::io::close(static_cast<int>(word(0))); break;
-        case 2: {
-            // Cut to what fits in EE memory from the destination, so a bad size does not ask the host for up to 4 GiB.
-            const std::uint32_t size = fit_ee("fileio read", word(1), word(2));
-            std::vector<std::uint8_t> buffer(size);
-            result = iop::io::read(static_cast<int>(word(0)), buffer.data(), size);
-            if (result > 0) { std::memcpy(g_ram + (word(1) & (kRamSize - 1)), buffer.data(), static_cast<std::size_t>(result)); watch_span(word(1), static_cast<std::uint32_t>(result), "sif:file_read"); }
-            break;
-        }
-        case 3:
-            fileio_echo(word(0), word(1), word(2));
-            result = static_cast<std::int32_t>(word(2));
-            break;
-        case 4: result = static_cast<std::int32_t>(iop::io::seek(static_cast<int>(word(0)), static_cast<std::int32_t>(word(1)), static_cast<int>(word(2)))); break;
-        case 12: {
-            std::uint32_t mode = 0, size = 0;
-            if (iop::io::stat(text(1), mode, size)) {
-                const std::uint32_t p = word(0) & (kRamSize - 1);
-                std::memset(g_ram + p, 0, 40);
-                store<std::uint32_t>(g_ram + p, mode);
-                store<std::uint32_t>(g_ram + p + 8, size);
-            } else {
-                result = -2;
-            }
-            break;
-        }
-        case 255: break;
-        default:
-            std::fprintf(stderr, "[fileio] method %u\n", method);
-            result = -1;
-            break;
-        }
-        store<std::int32_t>(g_ram + ret, result);
-        return true;
-    });
+    register_hle_server(0x80000001u, fileio_call);
     register_hle_server(0x80000003u, [](std::uint32_t method, std::uint32_t args, std::uint32_t, std::uint32_t ret, std::uint32_t) {
         switch (method) {
         case 1: store<std::uint32_t>(g_ram + ret, iop::kernel::alloc(ee_read<std::uint32_t>(args))); break;

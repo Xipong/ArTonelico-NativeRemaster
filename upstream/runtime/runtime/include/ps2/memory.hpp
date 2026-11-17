@@ -1,6 +1,10 @@
 #pragma once
 
 #include "cpu.hpp"
+#ifndef PS2_LIVE_EE
+#include "scratch_revision.hpp"
+#include "scene_registry_revision.hpp"
+#endif
 
 #include <cstdint>
 #include <cstring>
@@ -65,6 +69,18 @@ inline T load(const void *p) {
 template <typename T>
 inline void store(void *p, T v) { std::memcpy(p, &v, sizeof v); }
 
+// Scratchpad-only native-command provenance. EE live libraries have their own
+// globals; native packet staging/claim is disabled while live EE is active.
+inline void note_scratch_write(std::uint32_t a, unsigned bytes) {
+#ifndef PS2_LIVE_EE
+    scene_registry_revision::written(a, bytes);
+    if ((a >> 14) == (kScratchpadBase >> 14))
+        scratch_revision::written(a & (kScratchpadSize - 1), bytes);
+#else
+    (void)a; (void)bytes;
+#endif
+}
+
 inline std::uint8_t ld8(std::uint32_t a) {
     if (auto *p = fast<std::uint8_t>(a)) return *p;
     return slow_ld8(a);
@@ -91,30 +107,35 @@ inline void ld128(std::uint32_t a, Reg128 &out) {
 }
 
 inline void st8(std::uint32_t a, std::uint8_t v) {
+    note_scratch_write(a, 1);
     watched<std::uint8_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) { *p = v; return; }
     slow_st8(a, v);
 }
 
 inline void st16(std::uint32_t a, std::uint16_t v) {
+    note_scratch_write(a, 2);
     watched<std::uint16_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
     slow_st16(a, v);
 }
 
 inline void st32(std::uint32_t a, std::uint32_t v) {
+    note_scratch_write(a, 4);
     watched<std::uint32_t>(a, v);
     if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
     slow_st32(a, v);
 }
 
 inline void st64(std::uint32_t a, std::uint64_t v) {
+    note_scratch_write(a, 8);
     watched<std::uint32_t>(a, static_cast<std::uint32_t>(v));
     if (auto *p = fast<std::uint8_t>(a)) { store(p, v); return; }
     slow_st64(a, v);
 }
 
 inline void st128(std::uint32_t a, const Reg128 &v) {
+    note_scratch_write(a, 16);
     watched<std::uint32_t>(a, v.w[0]);
     if (auto *p = fast<std::uint8_t>(a)) { std::memcpy(p, &v, 16); return; }
     slow_st128(a, v);
@@ -174,3 +195,5 @@ inline void sdr(const Reg128 &rt, std::uint32_t a) {
 }
 
 }
+
+

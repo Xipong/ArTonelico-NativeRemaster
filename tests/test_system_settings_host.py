@@ -38,3 +38,49 @@ def test_system_bridge_runs_on_host_and_all_load_inputs_invalidate_transaction()
     command = source.split('void menu_command(', 1)[1].split('bool is_help_key(', 1)[0]
     assert 'edit_player_setting(c, step)' in command
     assert 'g_settings.draft.fps=' not in command
+
+
+def test_native_preview_countdown_caption(tmp_path):
+    """Compile the production caption consumer without requiring the retail ELF."""
+    source = (ROOT / 'native/at1_system_menu.cpp').read_text()
+    begin = source.index('bool pc_line(')
+    end = source.index('\n}\n\nbool rasterize_pc_glyph', begin)
+    body = source[begin:end]
+    harness = r'''
+#include <string>
+#include <string_view>
+#include <cassert>
+#include <iostream>
+'''+body+r'''
+int main() {
+    for (int seconds=0;seconds<=15;++seconds) {
+        const auto digits=std::to_string(seconds);
+        const auto note="Revert in "+digits+" s: keep / cancel";
+        assert(note.size()<=30); // original guest line never cuts the deadline
+        std::u32string text;
+        assert(pc_line(8,note,text));
+        assert(text==U"До отмены: "+std::u32string(digits.begin(),digits.end())+U" с. Сохранить?");
+        assert(text.size()<=30);
+    }
+    std::u32string text;
+    assert(pc_line(8,"REVERT FAILED: error",text));
+    assert(text==U"REVERT FAILED: error");
+    assert(pc_line(8,"Waiting for host...",text));
+    assert(text==U"Ожидание ответа...");
+    assert(!pc_line(8,"Revert in 16 s: keep / cancel",text));
+    assert(!pc_line(8,"Revert in -1 s: keep / cancel",text));
+    assert(!pc_line(8,"Revert in  s: keep / cancel",text));
+    std::cout<<"PASS native preview countdown captions\n";
+}
+'''
+    cpp=tmp_path/'native-preview-caption.cpp'
+    cpp.write_text(harness)
+    binary=tmp_path/'native-preview-caption'
+    compiler=shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
+    assert compiler, 'C++20 compiler required'
+    result=subprocess.run(compiler+['-std=c++20','-Wall','-Wextra','-Werror',str(cpp),'-o',str(binary)],capture_output=True,text=True,timeout=120)
+    assert result.returncode==0,result.stdout+result.stderr
+    result=subprocess.run([str(binary)],capture_output=True,text=True,timeout=30)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert 'PASS native preview countdown captions' in result.stdout
+    assert source==(ROOT/'upstream/runtime/runtime/src/at1_system_menu.cpp').read_text()

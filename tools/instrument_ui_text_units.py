@@ -29,6 +29,36 @@ DELEGATED_COPIES = PROFILE.group('copy')
 DELEGATED_METRICS = PROFILE.group('metric')
 
 
+# This is the final line-array reduction inside the original measurement owner.
+# Earlier controls, proportional metrics and wrap hooks still execute unchanged.
+LAYOUT_AOT_SHA = '7c79c621702b7ccef4d3dadbed1126bccdc5408d5c9f99276e3cc7bd59c6490e'
+LAYOUT_CALL = '    if (ps2::at1_text_layout::reduce(c)) goto L_00132E24;\n'
+LAYOUT_TAIL = ('    c.r[15].d[0] = ld8((c.r[29].w[0] + 28u));\n'
+               '    set32(c.r[15], c.r[15].w[0] + 1u);\n'
+               '    st16((c.r[16].w[0] + 48u), static_cast<std::uint16_t>(c.r[15].w[0]));\n'
+               '    st8((c.r[28].w[0] - 31408u), static_cast<std::uint8_t>(0u));\n'
+               '    c.budget -= 4;\n')
+
+
+def instrument_text_layout(source):
+    begin, end = 'L_00132D70:\n', 'L_00132E34:\n'
+    if (source.count(begin) != 1 or source.count(end) != 1 or
+            'at1_text_layout' in source or 'L_00132E24:' in source):
+        raise ValueError('missing/duplicate native text layout boundary')
+    body = source[source.index(begin):source.index(end)]
+    if sha(body.encode()) != LAYOUT_AOT_SHA or not body.endswith(LAYOUT_TAIL):
+        raise ValueError('native text layout complete AOT body drift')
+    replacement = body.replace(begin, begin + LAYOUT_CALL, 1)
+    replacement = replacement[:-len(LAYOUT_TAIL)] + 'L_00132E24:\n' + LAYOUT_TAIL
+    return '#include "at1_text_layout.hpp"\n' + source.replace(body, replacement, 1)
+
+
+def inverse_text_layout(source):
+    # Exact inverse for compatibility tests, not an admission bypass.
+    return (source.replace('#include "at1_text_layout.hpp"\n', '', 1)
+            .replace(LAYOUT_CALL, '', 1).replace('L_00132E24:\n', '', 1))
+
+
 def active_profile(profile=None):
     if profile is None:
         profile = load_profile()
@@ -173,6 +203,13 @@ PAGE_BODY_NAMES = frozenset((
 
 
 def system_page_binding(profile, image):
+    # Title Options is a distinct call site of the same original wrapper.
+    # Do not derive permission from an arbitrary extra return address.
+    title_words = {2964912: 666760800, 2965080: 201650958, 2964804: 202061481, 2939556: 666761664}
+    for address, word in title_words.items():
+        if image.u32(address) != word:
+            raise ValueError('Title Options source caller/frame drift')
+    def u16(address): return int.from_bytes(image.read(address,2),"little")
     evidence = profile.menu_evidence
     proof = evidence['system_menu']['pc_page']
     spans = {s['name']: s for s in evidence['source_spans']}
@@ -224,6 +261,28 @@ def system_page_binding(profile, image):
         'fade': (operand('text_widget_constructor', 21, 15, 0, 15) << 16) +
                 operand('text_widget_constructor', 22, 36, 15, 15, True),
         'text_widget': list(text),
+        # Six caption widgets in the exact source-pinned System template. The
+        # snapshot later authenticates bytes AND actual emitted sprite packets.
+        'root_label_indices': [0, 7, 14, 21, 30, 39],
+        'root_label_widgets': list(b''.join(image.read(widgets['widgets']+i*48,48)
+                                          for i in (0,7,14,21,30,39))),
+        'root_label_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+i*48),20)
+                                          for i in (0,7,14,21,30,39))),
+        'root_arrow_indices': [i+d for i in widgets['layout']['arrows'] for d in (0,1)],
+        'root_arrow_widgets': list(b''.join(image.read(widgets['widgets']+(i+d)*48,48)
+                                          for i in widgets['layout']['arrows'] for d in (0,1))),
+        'root_arrow_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+(i+d)*48),20)
+                                          for i in widgets['layout']['arrows'] for d in (0,1))),
+        'root_meter_indices': [22,31],
+        'root_meter_widgets': list(b''.join(image.read(widgets['widgets']+i*48,48) for i in (22,31))),
+        'root_meter_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+i*48),180) for i in (22,31))),
+        'root_meter_layout': [component for i in (22,31) for component in (
+            image.u32(widgets['widgets']+i*48+16)-u16(image.u32(widgets['widgets']+i*48)+10)-u16(image.u32(widgets['widgets']+i*48)+50),
+            image.u32(widgets['widgets']+i*48+20)-u16(image.u32(widgets['widgets']+i*48)+12)-u16(image.u32(widgets['widgets']+i*48)+132),
+            u16(widgets['widgets']+(i+2)*48+4)-u16(widgets['widgets']+i*48+4)-u16(image.u32(widgets['widgets']+i*48)+10),
+            widgets['layout']['extent'])],
+        'settings': widgets['settings'],
+        'title_wrapper_caller': 0x2d3d4c,
     }
 
 
@@ -303,6 +362,19 @@ def page_glyph_original(source):
 
 
 def validate_page_aot(profile, sources):
+    # Exact original meter wrapper, initializer and nine-slice dispatch.
+    source=sources.get('unit_0005.cpp','');begin='L_00116D20:\n';end='L_00116DEC:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='f04b00e850fc07b13ffc36d02f137cb58ac665ca32348cd565ce612e695dafbb':
+        raise ValueError('System meter source boundary drift 0005:116d20')
+    source=sources.get('unit_0007.cpp','');begin='L_0011FBF0:\n';end='L_0011FC64:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='5be1dd6f4b6b3324c0a58067701a88b7d5fdf6b335c2445222e49501aeed838e':
+        raise ValueError('System meter source boundary drift 0007:11fbf0')
+    source=sources.get('unit_0007.cpp','');begin='L_0011FDD0:\n';end='L_0011FF10:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='e2b5cde7ed5a3f8c78f2b70b41d36e5c157bbfeaae28ffa276b24edd11aac8f8':
+        raise ValueError('System meter source boundary drift 0007:11fdd0')
+    source=sources.get('unit_0008.cpp','');begin='L_00120CEC:\n';end='L_00120F24:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='5f0e675a1f0d95ce149cbeb023b3aed96c5d9222102ea6764d134fde17c0ca10':
+        raise ValueError('System meter source boundary drift 0008:120cec')
     # Native flush/resume uses existing direct AOT entries. A body pin alone
     # does not authenticate the separate generated dispatch table.
     for unit, pc, entry in (('0001', 0x10694c, 259), ('0005', 0x1163e4, 137)):
@@ -351,6 +423,33 @@ def page_insertions(profile):
     }
 
 
+def page_mouse_reads(source, inverse=False):
+    # Complete System update is already source/AOT pinned by validate_page_aot.
+    # Change only its twelve explicit pressed-word reads, never shared pad RAM.
+    begin, end = 'L_002CD43C:\n', 'L_002CD84C:\n'
+    if source.count(begin)!=1 or source.count(end)!=1:
+        raise ValueError('System mouse input boundary drift')
+    a,b=source.index(begin),source.index(end)
+    body=source[a:b]
+    for mask in (128,32):
+        original=('set32(c.r[15], ld32((c.r[14].w[0] + 8u)));\n'
+                  f'    c.r[15].d[0] = c.r[15].d[0] & {mask}ull;')
+        replaced=(f'set32(c.r[15], ps2::at1_system_menu::mouse_pressed(c, at1_system_page_binding, '
+                  f'ld32((c.r[14].w[0] + 8u)), {mask}u));\n'
+                  f'    c.r[15].d[0] = c.r[15].d[0] & {mask}ull;')
+        old,new=(replaced,original) if inverse else (original,replaced)
+        if body.count(old)!=6:
+            raise ValueError('System mouse pressed read count/form drift')
+        body=body.replace(old,new)
+    for pc,setting in ((0x2cd694,4),(0x2cd74c,3)):
+        original=f'L_{pc:08X}:\n    set32(c.r[15], c.r[15].w[0] + 1u);'
+        replaced=f'L_{pc:08X}:\n    set32(c.r[15], ps2::at1_system_menu::mouse_level(c, at1_system_page_binding, c.r[15].w[0] + 1u, {setting}u));'
+        old,new=(replaced,original) if inverse else (original,replaced)
+        if body.count(old)!=1:raise ValueError('System absolute volume seam drift')
+        body=body.replace(old,new,1)
+    return source[:a]+body+source[b:]
+
+
 def instrument_page(source, profile):
     for pc, call in page_insertions(profile).items():
         label = f'L_{pc:08X}:\n'
@@ -363,7 +462,7 @@ def instrument_page(source, profile):
     release = 'ps2::at1_system_menu::release_page(c, at1_system_page_binding); '
     if source.count(original) != 1:
         raise ValueError('System PC page wrapper restoration seam drift')
-    return source.replace(original, original.replace('c.pc = t;', release + 'c.pc = t;'), 1)
+    return page_mouse_reads(source.replace(original, original.replace('c.pc = t;', release + 'c.pc = t;'), 1))
 
 
 def native_list_insertion():
@@ -383,10 +482,76 @@ def native_list_insertion():
 '''
 
 
+def root_sprite_insertion():
+    return '    ps2::at1_system_menu::observe_root_sprite(c, at1_system_page_binding);\n'
+
+
+def root_meter_insertion():
+    return '    ps2::at1_system_menu::observe_root_meter(c, at1_system_page_binding);\n'
+
+
+def root_arrow_insertion():
+    return '    ps2::at1_system_menu::observe_root_arrow(c, at1_system_page_binding);\n'
+
+
+def native_list_original(source):
+    """Undo exact current observer insertions, then require byte-identical replay."""
+    raw=source
+    for label,insertion in (('L_00114A04:',root_sprite_insertion()),
+                            ('L_001147C8:',root_arrow_insertion()),
+                            ('L_00114F18:',root_meter_insertion()),
+                            ('L_001163E4:',native_list_insertion())):
+        wrapped=label+'\n'+insertion
+        if raw.count(wrapped)!=1: raise ValueError('native-list inverse seam drift')
+        raw=raw.replace(wrapped,label+'\n',1)
+    if instrument_native_list(raw)!=source:
+        raise ValueError('native-list complete replay drift')
+    return raw
+
+
 def instrument_native_list(source):
     label = 'L_001163E4:\n'
     if source.count(label) != 1:
         raise ValueError('System native UI list seam drift')
+    begin,end='L_001147E8:\n','L_00114A28:\n'
+    if source.count(begin)!=1 or source.count(end)!=1:
+        raise ValueError('System original sprite packet boundary drift')
+    body=source[source.index(begin):source.index(end)]
+    # Authenticate the known wide producer but leave its packet stores intact.
+    # The observer deliberately reads the resulting actual XYZ, not a second
+    # independently guessed widescreen formula.
+    if 'ps2::at1_widescreen::session().' in body:
+        body=body.replace('.party_panel_xyz(', '.panel_xyz(')
+        body=body.replace('.category_panel_xyz(', '.panel_xyz(')
+        for offset in (48,64):
+            old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
+            wrapped=old.replace('c.r[14].d[0]', 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
+            scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
+            if body.count(wrapped)+body.count(scoped)!=1:raise ValueError('System sprite wide producer drift')
+            body=body.replace(wrapped,old,1).replace(scoped,old,1)
+    if sha(body.encode())!='a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912':
+        raise ValueError('System original sprite packet consumer drift')
+    source=source.replace('L_00114A04:\n','L_00114A04:\n'+root_sprite_insertion(),1)
+    begin,end='L_00114788:\n','L_001147E8:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='146cabf79bb5e904eaf25f6ee28d7de8ff1bb3ec61d93f8f07c6a3e9f859ad1e':
+        raise ValueError('System flipped-arrow wrapper drift')
+    source=source.replace('L_001147C8:\n','L_001147C8:\n'+root_arrow_insertion(),1)
+    begin,end='L_00114CCC:\n','L_00114F44:\n'
+    if source.count(begin)!=1 or source.count(end)!=1:
+        raise ValueError('System meter scaled-packet boundary drift')
+    body=source[source.index(begin):source.index(end)]
+    if 'ps2::at1_widescreen::session().' in body:
+        body=body.replace('.party_panel_xyz(', '.panel_xyz(')
+        body=body.replace('.category_panel_xyz(', '.panel_xyz(')
+        for offset in (48,64):
+            old=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
+            wrapped=old.replace('c.r[14].d[0]', 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
+            scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
+            if body.count(wrapped)+body.count(scoped)!=1:raise ValueError('System meter wide producer drift')
+            body=body.replace(wrapped,old,1).replace(scoped,old,1)
+    if sha(body.encode())!='c9506452bc1bac44adba7670c0fb5cf22f60257d5a4c3f755a2cc0e07ac0ebb6':
+        raise ValueError('System meter scaled-packet producer drift')
+    source=source.replace('L_00114F18:\n','L_00114F18:\n'+root_meter_insertion(),1)
     return source.replace(label, label + native_list_insertion(), 1)
 
 
@@ -475,6 +640,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
         if '#include "at1_ui_text.hpp"\n' not in text:
             text = '#include "at1_ui_text.hpp"\n'+text
         transformed[name] = text.encode('utf-8')
+    transformed['unit_000C.cpp'] = instrument_text_layout(transformed['unit_000C.cpp'].decode()).encode()
     # Actual original System draw consumer, independent of RU being enabled.
     system_binding = system_widget_binding(profile, profile.validate(Path(elf).read_bytes()))
     system_span = next(s for s in profile.menu_evidence['source_spans'] if s['name'] == 'system_widget_values')
@@ -507,7 +673,10 @@ def instrument(folder, output, elf, binding, *, profile=None):
                                   'validator_sha256': sha((project/'tools/game_source_bindings.py').read_bytes())},
                'module_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_ui_text.cpp', 'native/at1_ui_text.hpp', 'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
-                                   'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp')},
+                                   'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
+                                   'native/at1_text_layout.hpp')},
+               'text_layout': {'unit': 'unit_000C.cpp', 'entry': '00132D70',
+                               'continuation': '00132E24', 'aot_sha256': LAYOUT_AOT_SHA},
                'system_widgets': {'unit': system_unit, 'entry': f'{begin:08X}',
                                   'source_sha256': system_proof['source_sha256'],
                                   'aot_sha256': system_proof['aot_sha256'],
@@ -558,3 +727,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
+

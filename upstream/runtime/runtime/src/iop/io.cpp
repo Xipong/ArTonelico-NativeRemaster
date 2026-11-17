@@ -152,6 +152,37 @@ int write(int fd, const std::uint8_t *, std::uint32_t size) {
     return g_files.count(fd) ? static_cast<int>(size) : kBadFd;
 }
 
+std::optional<int> read_native(int fd, std::uint32_t size, const disc::ByteSink &sink) {
+    const auto it = g_files.find(fd);
+    if (it == g_files.end()) return kBadFd;
+    auto &f = it->second;
+    if (!size || f.position >= f.size) return 0;
+    if (f.in_memory) return std::nullopt;
+    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.size - f.position));
+    if (!disc::read_native_bytes(std::uint64_t{f.sector} * disc::kSector + f.position, bytes, sink))
+        return std::nullopt;
+    f.position += bytes;
+    return static_cast<int>(bytes);
+}
+
+int read_to_iop(int fd, std::uint32_t dst, std::uint32_t size) {
+    const auto it = g_files.find(fd);
+    if (it == g_files.end()) return kBadFd;
+    auto &f = it->second;
+    if (!size || f.position >= f.size) return 0;
+    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.size - f.position));
+    if (!f.in_memory && read_native_to_iop(std::uint64_t{f.sector} * disc::kSector + f.position, dst, bytes)) {
+        f.position += bytes;
+        return static_cast<int>(bytes);
+    }
+    // The guest may request far more than remains in this file. Stage only
+    // bytes that can actually be read, including on ROM and raw-disc fallback.
+    std::vector<std::uint8_t> buffer(bytes);
+    const int n = read(fd, buffer.data(), bytes);
+    if (n > 0) publish_read(dst, buffer.data(), static_cast<std::size_t>(n));
+    return n;
+}
+
 std::int64_t seek(int fd, std::int64_t offset, int whence) {
     auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
@@ -233,10 +264,7 @@ void install_io() {
         // More than the IOP's whole memory cannot land anywhere: cut, so a bad size does not ask the host for up to 4 GiB.
         std::uint32_t size = arg(c, 2);
         if (size > kRamSize) { bad_span("ioman read", arg(c, 1), size, "cut to 2 MiB"); size = kRamSize; }
-        std::vector<std::uint8_t> buffer(size);
-        const int n = io::read(static_cast<int>(arg(c, 0)), buffer.data(), size);
-        if (n > 0) publish_read(arg(c, 1), buffer.data(), static_cast<std::size_t>(n));
-        c.r[2] = static_cast<std::uint32_t>(n);
+        c.r[2] = static_cast<std::uint32_t>(io::read_to_iop(static_cast<int>(arg(c, 0)), arg(c, 1), size));
     });
     def("ioman", 7, "write", [](Cpu &c) {
         if (arg(c, 0) == 1 || arg(c, 0) == 2) std::fprintf(stderr, "[iop-tty] %s", ram_string(arg(c, 1), arg(c, 2)).c_str());
@@ -341,13 +369,49 @@ namespace ps2::iop::io {
 
 void state(ps2::state::Stream &s) {
     s.tag("iopio");
-    s.map(g_files, [&s](File &f) {
+    if (s.saving()) {
+        s.map(g_files, [&s](File &f) {
+            s.pod(f.sector);
+            s.pod(f.size);
+            s.pod(f.position);
+            s.vec(f.memory);
+            s.pod(f.in_memory);
+        });
+        return;
+    }
+
+    // Preserve the existing on-disk layout, but never publish a partially read
+    // descriptor table. ROM reads trust size/position when indexing memory.
+    // Read the bool as a byte so malformed representations cannot cause UB.
+    static_assert(sizeof(bool) == sizeof(std::uint8_t));
+    std::map<int, File> restored;
+    const auto count = s.count(0);
+    if (count > 61) throw std::runtime_error("invalid iopio descriptor count");
+    for (std::uint32_t i = 0; i < count; ++i) {
+        int fd = 0;
+        s.pod(fd);
+        if (fd < 3 || fd >= 64 || restored.count(fd))
+            throw std::runtime_error("invalid iopio descriptor");
+        File f;
         s.pod(f.sector);
         s.pod(f.size);
         s.pod(f.position);
-        s.vec(f.memory);
-        s.pod(f.in_memory);
-    });
+        const auto memory_size = s.count(0);
+        // Only ROMVER is currently memory-backed (15 bytes, including '\n').
+        // Leave room for other small ROM files without allowing corrupt states to allocate GB.
+        if (memory_size > 65536 || memory_size > f.size)
+            throw std::runtime_error("invalid iopio memory size");
+        f.memory.resize(memory_size);
+        s.bytes(f.memory.data(), memory_size);
+        std::uint8_t in_memory = 0;
+        s.pod(in_memory);
+        if (in_memory > 1 || f.position > f.size ||
+            (in_memory ? memory_size != f.size : memory_size != 0))
+            throw std::runtime_error("invalid iopio file bounds");
+        f.in_memory = in_memory != 0;
+        restored.emplace(fd, std::move(f));
+    }
+    g_files.swap(restored);
 }
 
 }

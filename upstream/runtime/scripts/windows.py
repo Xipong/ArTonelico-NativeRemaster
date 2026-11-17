@@ -35,6 +35,7 @@ import re
 import struct
 import sys
 
+# Window extent checks adapted from ps2-native-recomp f203a0ad (MIT; see ../LICENSE).
 UNIT = 0x4000
 PER_BASE, TOTAL, TOTAL_BYTES = 8, 32, 16 << 20
 NAME = re.compile(r'^([0-9A-Fa-f]{8})_[0-9A-Fa-f]{8}\.bin$')
@@ -50,12 +51,14 @@ def load_phdrs(elf):
 def windows(elf):
     out = []
     for v in load_phdrs(elf):
-        if v[0] != 1 or v[4] or not (v[6] & 1):  # no PT_LOAD, has contents, not executable
+        if v[0] != 1 or v[4] or not v[5] or not (v[6] & 1) or v[2] >= 0x02000000:  # no PT_LOAD, has contents, empty, not executable, or outside RAM
             continue
         base = v[2] & ~(UNIT - 1)
-        while base in [b for b, _ in out]:
+        limit = min(0x02000000, (v[2] + v[5] + UNIT - 1) & ~(UNIT - 1))
+        while base < limit and base in [b for b, _ in out]:
             base += UNIT
-        out.append((base, UNIT))
+        if base < limit:
+            out.append((base, UNIT))
     return out
 
 

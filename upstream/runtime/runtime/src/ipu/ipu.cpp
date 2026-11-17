@@ -1,4 +1,5 @@
 #include "ipu.hpp"
+#include "idct.hpp"
 
 #include "tables.hpp"
 #include "../dmac.hpp"
@@ -89,16 +90,7 @@ struct Tables {
     Lookup motion = build(kMotionCode), dmv = build(kDmVector), dc_luma = build(kDcSizeLuma), dc_chroma = build(kDcSizeChroma);
     Lookup cbp = build(kCodedBlockPattern);
     DctLookup dct0 = build(kDctTable0), dct1 = build(kDctTable1);
-    double cosines[8][8];
-    double cosines_t[8][8];  // the same values, indexed [u][x]: the inverse transform adds one coefficient to all eight outputs at a time
 
-    Tables() {
-        for (int x = 0; x < 8; ++x)
-            for (int u = 0; u < 8; ++u) {
-                cosines[x][u] = (u ? 0.5 : 0.5 / std::sqrt(2.0)) * std::cos((2 * x + 1) * u * 3.14159265358979323846 / 16.0);
-                cosines_t[u][x] = cosines[x][u];
-            }
-    }
 };
 
 const Tables &tables() {
@@ -280,41 +272,6 @@ bool read_coefficient(const DctLookup &l, int &run, int &level) {
     return true;
 }
 
-void idct(const int *in, std::int16_t *out) {
-    // Same sums in the same order as the plain 8 x 8 x 8 version, but the terms whose coefficient is zero are left out: such a term adds
-    // +0.0 or -0.0, and a sum that starts at +0.0 is never -0.0 (round to nearest), so the sum and the picture stay bit for bit the
-    // same. A video block has few non-zero coefficients, so most of the 1024 multiplications are gone (docs/speed-cpu.md).
-    // The eight outputs of a row are summed side by side (one coefficient added to all eight, in the order of the coefficients), which
-    // is the same sum for every output as one at a time, only the compiler can now do four or two of them in one instruction.
-    const Tables &t = tables();
-    alignas(32) double rows[8][8];
-    int live[8], live_rows = 0;
-    for (int v = 0; v < 8; ++v) {
-        const int *row = in + v * 8;
-        int at[8], count = 0;
-        for (int u = 0; u < 8; ++u)
-            if (row[u]) at[count++] = u;
-        if (!count) continue;  // an all-zero row adds nothing in the second pass either
-        live[live_rows++] = v;
-        double acc[8] = {};
-        for (int k = 0; k < count; ++k) {
-            const double w = row[at[k]];
-            const double *ct = t.cosines_t[at[k]];
-            for (int x = 0; x < 8; ++x) acc[x] += ct[x] * w;
-        }
-        for (int x = 0; x < 8; ++x) rows[v][x] = acc[x];
-    }
-    for (int y = 0; y < 8; ++y) {
-        double acc[8] = {};
-        for (int k = 0; k < live_rows; ++k) {
-            const double cy = t.cosines[y][live[k]];
-            const double *r = rows[live[k]];
-            for (int x = 0; x < 8; ++x) acc[x] += cy * r[x];
-        }
-        for (int x = 0; x < 8; ++x) out[y * 8 + x] = static_cast<std::int16_t>(std::clamp(static_cast<int>(std::floor(acc[x] + 0.5)), -256, 255));
-    }
-}
-
 // The next 57 bits, most significant bit first, bits past the end of the input read as zero (the same bits as bits_at gives).
 inline std::uint64_t window(std::size_t bit) {
     const std::size_t byte = bit >> 3;
@@ -334,6 +291,26 @@ inline std::uint64_t window(std::size_t bit) {
 // question: the plain calls would not have fetched either. A symbol that needs more than is left (a long escape code near the end of
 // what has arrived) is handed to the plain calls, from the same start, so it fetches, waits for data or fails as it always did.
 inline std::size_t bits_left() { return g_in.size() * 8 > g_bit ? g_in.size() * 8 - g_bit : 0; }
+
+// `n` bytes as `for (i < n) out[i] = get(8)` gives them, with the same fetches and the same failure point: the bytes already in the
+// input are taken in one go (get(8) would fetch for none of them), and only a byte that needs a fetch goes through get(), which fetches,
+// waits for data or fails exactly as the plain loop does at that byte. CSC reads its 384-byte macroblocks this way (the God of War II
+// film converts millions of them; one get() per byte was about a tenth of the emulation thread).
+void get_bytes(std::uint8_t *out, std::size_t n) {
+    std::size_t i = 0;
+    while (i < n) {
+        const std::size_t ready = std::min(n - i, bits_left() / 8);
+        if (!ready) {
+        } else if (!(g_bit & 7u)) {
+            std::memcpy(out + i, g_in.data() + g_bit / 8, ready);
+        } else {
+            for (std::size_t k = 0; k < ready; ++k) out[i + k] = static_cast<std::uint8_t>(bits_at(g_bit + 8 * k, 8));
+        }
+        g_bit += ready * 8;
+        i += ready;
+        if (i < n) out[i++] = static_cast<std::uint8_t>(get(8));
+    }
+}
 
 void decode_block(std::int16_t *out, int channel, bool intra, std::uint32_t qsc) {
     int coef[64] = {};
@@ -733,7 +710,7 @@ bool run_command() {
         while (g_count) {
             std::uint8_t raw[384];
             const bool ok = atomic([&] {
-                for (std::uint8_t &v : raw) v = static_cast<std::uint8_t>(get(8));
+                get_bytes(raw, sizeof raw);
                 convert(raw, (cmd >> 27) & 1u);
             });
             if (!ok) {
@@ -845,6 +822,13 @@ std::uint32_t read32(std::uint32_t a) {
     }
 }
 
+// A 64-bit load of a register pair (the game reads the command result this way, about 6,700 times a frame in God of War II's film):
+// the two 32-bit reads, which change nothing, in one call
+std::uint64_t read64(std::uint32_t a) {
+    const std::uint32_t low = read32(a);
+    return low | (static_cast<std::uint64_t>(read32(a + 4)) << 32);
+}
+
 void write32(std::uint32_t a, std::uint32_t v) {
     switch (a) {
     case 0x10002000u: {
@@ -916,6 +900,10 @@ void decode_event() {
     if (g_last == kIdec && g_busy && g_decoding) step();
 }
 
+std::uint64_t decode_commands() {
+    return g_commands[kIdec] + g_commands[kBdec] + g_commands[kVdec] + g_commands[kFdec] + g_commands[kCsc];
+}
+
 void stats() {
     std::fprintf(stderr, "[ipu] commands:");
     for (int i = 0; i < 16; ++i)
@@ -956,3 +944,7 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
+
+
+

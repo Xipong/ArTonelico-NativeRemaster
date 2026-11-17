@@ -1,6 +1,7 @@
 #pragma once
 
 #include "iop.hpp"
+#include "ps2/disc.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -28,6 +29,25 @@ inline void publish_read(std::uint32_t dst, const std::uint8_t *data, std::size_
         // watches, scratchpad, MMIO and spans leaving the physical RAM window.
         for (std::size_t i = 0; i < bytes; ++i) write8(dst + static_cast<std::uint32_t>(i), data[i]);
     }
+}
+
+// A native transaction may bypass whole-request staging only when the complete
+// destination is ordinary, unwatched RAM. Preserve the original byte dispatch
+// for watches, MMIO, scratchpad, and spans leaving the RAM window.
+inline bool read_native_to_iop(std::uint64_t offset, std::uint32_t dst, std::size_t bytes) {
+    const std::uint32_t p = phys(dst);
+    if (g_watch_hi || p >= 0x00800000u || bytes > 0x00800000u - p) return false;
+    return disc::read_native_bytes(offset, bytes, [dst](std::size_t at, const std::uint8_t *data, std::size_t n) {
+        publish_read(dst + static_cast<std::uint32_t>(at), data, n);
+    });
+}
+
+inline void read_disc_to_iop(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
+    const auto bytes = static_cast<std::size_t>(count) * disc::kSector;
+    if (read_native_to_iop(std::uint64_t{sector} * disc::kSector, dst, bytes)) return;
+    std::vector<std::uint8_t> data(bytes);
+    disc::read(sector, count, data.data());
+    publish_read(dst, data.data(), data.size());
 }
 
 }

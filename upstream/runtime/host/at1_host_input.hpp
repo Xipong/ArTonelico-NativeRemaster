@@ -31,33 +31,52 @@ inline std::string default_file_text() {
     for(int i=0;i<keymap::ActionCount;++i)text=keymap::with_inputs(text,i,c.inputs[i]);
     return text;
 }
-inline void restore(keymap::Config &c,std::vector<int> &changed) {
+// An explicit binding edit settles a legacy whole-map migration. Otherwise a
+// single edited line would make the next load reject migration and silently
+// revert every unedited gameplay binding. Ordinary custom files retain all
+// unrelated lines, including edits made externally while the game is running.
+inline std::string edited_file_text(const std::string &text,const keymap::Config &effective,
+                                    const std::vector<int> &changed) {
+    auto disk=defaults();std::vector<std::string> problems;keymap::parse(text,disk,problems);
+    const bool migrated=problems.empty() && upgrade_stock(disk);
+    auto out=text;
+    if(migrated)for(int a=0;a<keymap::ActionCount;++a)out=keymap::with_inputs(out,a,effective.inputs[a]);
+    else for(int a:changed)out=keymap::with_inputs(out,a,effective.inputs[a]);
+    return out;
+}
+// Public Ar tonelico controls expose physical pad actions only. The two
+// upstream synthetic Roll/Rage macros remain loadable and debug-editable.
+inline constexpr int public_action_count=keymap::Select+1;
+inline void restore(keymap::Config &c,std::vector<int> &changed,int count=keymap::kChangeableCount) {
     const auto d=defaults();changed.clear();
-    for(int i=0;i<=keymap::Rage;++i)if(c.inputs[i]!=d.inputs[i]){c.inputs[i]=d.inputs[i];changed.push_back(i);}
+    for(int i=0;i<std::clamp(count,0,keymap::kChangeableCount);++i)if(c.inputs[i]!=d.inputs[i]){c.inputs[i]=d.inputs[i];changed.push_back(i);}
 }
 inline prompts::Label key_label(const keymap::Config &c,int action) {
     // Display the actual first bound input, not a hardcoded action synonym.
     if(c.inputs[action].empty())return {};
     const auto input=c.inputs[action].front();std::string s;
+    auto mark=prompts::Mark::keycap;
     switch(input) {
-    case SDL_SCANCODE_RETURN:s="ENTER";break;
+    case SDL_SCANCODE_RETURN:s="ENTER";mark=prompts::Mark::enter;break;
+    case SDL_SCANCODE_SPACE:s="SPACE";mark=prompts::Mark::space;break;
+    case SDL_SCANCODE_TAB:s="TAB";mark=prompts::Mark::tab;break;
     case SDL_SCANCODE_KP_ENTER:s="KPENT";break;
-    case SDL_SCANCODE_BACKSPACE:s="BKSP";break;
+    case SDL_SCANCODE_BACKSPACE:s="BKSP";mark=prompts::Mark::backspace;break;
     case SDL_SCANCODE_ESCAPE:s="ESC";break;
-    case SDL_SCANCODE_LSHIFT:s="LSHIFT";break;
-    case SDL_SCANCODE_RSHIFT:s="RSHIFT";break;
+    case SDL_SCANCODE_LSHIFT:s="LSHIFT";mark=prompts::Mark::shift;break;
+    case SDL_SCANCODE_RSHIFT:s="RSHIFT";mark=prompts::Mark::shift;break;
     case SDL_SCANCODE_LCTRL:s="LCTRL";break;
     case SDL_SCANCODE_RCTRL:s="RCTRL";break;
-    case keymap::kMouseLeft:s="M1";break;
-    case keymap::kMouseMiddle:s="M3";break;
-    case keymap::kMouseRight:s="M2";break;
-    case keymap::kMouseX1:s="MX1";break;
-    case keymap::kMouseX2:s="MX2";break;
-    case keymap::kWheelUp:s="WUP";break;
-    case keymap::kWheelDown:s="WDOWN";break;
+    case keymap::kMouseLeft:s="M1";mark=prompts::Mark::mouse_left;break;
+    case keymap::kMouseMiddle:s="M3";mark=prompts::Mark::mouse_middle;break;
+    case keymap::kMouseRight:s="M2";mark=prompts::Mark::mouse_right;break;
+    case keymap::kMouseX1:s="MX1";mark=prompts::Mark::mouse_x1;break;
+    case keymap::kMouseX2:s="MX2";mark=prompts::Mark::mouse_x2;break;
+    case keymap::kWheelUp:s="WUP";mark=prompts::Mark::wheel_up;break;
+    case keymap::kWheelDown:s="WDOWN";mark=prompts::Mark::wheel_down;break;
     default:s=keymap::input_name(input);for(auto &ch:s)ch=char(std::toupper(static_cast<unsigned char>(ch)));break;
     }
-    return {prompts::Mark::keycap,s}; // rasterizer refuses unknown/overlong names
+    return {mark,s}; // exact binding; rasterizer refuses unknown/overlong names
 }
 inline void publish(const keymap::Config &c) {
     prompts::publish_bindings({key_label(c,keymap::Circle),key_label(c,keymap::Cross)});
@@ -87,9 +106,59 @@ inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     switch(t){
     case SDL_CONTROLLER_TYPE_XBOX360:case SDL_CONTROLLER_TYPE_XBOXONE:return prompts::Device::xbox;
     case SDL_CONTROLLER_TYPE_PS3:case SDL_CONTROLLER_TYPE_PS4:case SDL_CONTROLLER_TYPE_PS5:return prompts::Device::playstation;
-    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:return labels?prompts::Device::nintendo_labels:prompts::Device::nintendo_position;
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_PRO:
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+    // SDL combines both Joy-Cons through the Switch driver's button-label
+    // remapper. Singles deliberately retain fallback: rotated/vertical modes
+    // have different printed controls and are not interchangeable with a pair.
+    case SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+#endif
+        return labels?prompts::Device::nintendo_labels:prompts::Device::nintendo_position;
     default:return prompts::Device::unknown_pad;
     }
+}
+// Each physical controller lifetime owns its deferred Select state. A detached
+// pad must never leave an 80 ms tap or 300 ms hold for its replacement.
+class SelectGate {
+public:
+    bool poll(bool select, bool start, std::uint32_t now) {
+        bool held = false;
+        if (select) {
+            if (!down_) { since_ = now; down_ = true; }
+            if (start) combo_ = true;
+            held = !combo_ && std::uint32_t(now - since_) >= 300;
+        } else {
+            if (down_ && !combo_) { tap_at_ = now; tapping_ = true; }
+            down_ = combo_ = false;
+        }
+        if (tapping_ && std::uint32_t(now - tap_at_) >= 80) tapping_ = false;
+        // A new Select+Start combo cancels any previous pending short tap too.
+        if (combo_) tapping_ = false;
+        return held || tapping_;
+    }
+    void reset() { *this = {}; }
+private:
+    std::uint32_t since_{}, tap_at_{};
+    bool down_{}, combo_{}, tapping_{};
+};
+// Only called under the authenticated, render-acknowledged menu lease. Keep
+// held inputs and original game repeat timing; do not inject OS repeat pulses.
+inline std::uint16_t menu_keyboard_buttons(const keymap::Config &config,const desktop_input::Snapshot &state) {
+    const auto down=[&](int action){return desktop_input::action_down(config,state,action);};
+    auto buttons=desktop_input::buttons(config,state);
+    buttons&=~std::uint16_t((1u<<4)|(1u<<5)|(1u<<6)|(1u<<7));
+    const int x=int(down(keymap::DpadRight)||down(keymap::LeftRight))-int(down(keymap::DpadLeft)||down(keymap::LeftLeft));
+    const int y=int(down(keymap::DpadDown)||down(keymap::LeftDown))-int(down(keymap::DpadUp)||down(keymap::LeftUp));
+    if(x)buttons|=1u<<(x>0?5:7);
+    if(y)buttons|=1u<<(y>0?6:4);
+    return buttons;
+}
+inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
+                    std::uint8_t rx, std::uint8_t ry) {
+    // Same ~8000 raw-axis neutral band as prompt hysteresis, not exact
+    // center: real sticks jitter and rarely rest at precisely 32768/256.
+    const auto centered=[](std::uint8_t v) { return v >= 97 && v <= 159; };
+    return !pressed && centered(lx) && centered(ly) && centered(rx) && centered(ry);
 }
 class Activity {
 public:
@@ -130,7 +199,12 @@ public:
         if(allowed && down && !select_down_)prompts::accepted_input(kind);
         select_down_=down;
     }
-    void disconnected() {axis_side_={};select_down_=false;} // no mode switch on connect/disconnect
+    void disconnected() {
+        axis_side_={}; select_down_=false;
+        // Port 0 disappeared: only the PC controls remain usable. Connecting an
+        // idle replacement does not steal mode; its first accepted action does.
+        prompts::accepted_input(prompts::Device::keyboard_mouse);
+    }
 private:
     std::array<int,SDL_CONTROLLER_AXIS_MAX> axis_side_{};
     bool select_down_{};

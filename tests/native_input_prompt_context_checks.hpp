@@ -48,10 +48,10 @@ void native_input_prompt_context_checks(Cpu &c) {
             check(ld32(context+16)==336 && ld32(context+48)==7 && ld32(context+52)==2 && ld32(consumed)==4,"additional prompt extent/count/consume drift");
             check(ld64(0xa7a778)==0x1234567887654321ull,"prompt native color restoration drift");
             auto bytes=ld32(packet_context)-packets;check(bytes>16 && bytes<8192,"context packet bound");
-            auto tag=ld64(packets);check(((tag>>58)&3)==1 && ((tag>>47)&0x7ff)==0x146 && ld64(packets+8)==0x551,"context packet not original native REGLIST seam");
+            auto tag=ld64(packets);check(((tag>>58)&3)==1 && (tag>>60)==4 && ld64(packets+8)==0x5510 && ld64(packets+16)==0x146,"context packet not original native REGLIST seam");
             for(unsigned i=0;i<(tag&0x7fff);++i){
-                check(ld64(packets+16+24*i)==0x80ffffffull,"context alpha changed");
-                check((ld64(packets+24+24*i)>>32)==0x11223344 && (ld64(packets+32+24*i)>>32)==0x11223344,"context Z changed");
+                check(ld64(packets+24+32*i)==0x80ffffffull,"context alpha changed");
+                check((ld64(packets+32+32*i)>>32)==0x11223344 && (ld64(packets+40+32*i)>>32)==0x11223344,"context Z changed");
             }
             return std::vector<unsigned char>(g_ram+packets,g_ram+packets+bytes);
         };

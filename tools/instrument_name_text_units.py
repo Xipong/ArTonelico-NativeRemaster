@@ -35,6 +35,12 @@ SOURCE_WORDS = {
 
 def sha(b): return hashlib.sha256(b).hexdigest()
 
+def reviewed_predecessor(source):
+    if sha(source.encode()) in REVIEWED_UNITS: return True
+    import instrument_widescreen_units as wide
+    return sha(wide.composition_original('unit_0005.cpp',source).encode()) in REVIEWED_UNITS
+
+
 def snapshot(folder, elf):
     folder, elf = Path(folder), Path(elf)
     data = elf.read_bytes()
@@ -62,8 +68,8 @@ def snapshot(folder, elf):
         insertion = 'L_001163E4:\n' + ui.native_list_insertion()
         if not source.startswith(prefix) or source.count(insertion) != 1:
             raise ValueError('unreviewed complete name consumer unit')
-        predecessor = source[len(prefix):].replace(insertion, 'L_001163E4:\n', 1)
-        if (sha(predecessor.encode()) not in REVIEWED_UNITS or
+        predecessor = ui.native_list_original(source[len(prefix):])
+        if (not reviewed_predecessor(predecessor) or
                 prefix + ui.instrument_native_list(predecessor) != source):
             raise ValueError('unreviewed complete name consumer unit')
     return {'format': 'at1-name-unit-input-v1', 'elf_sha256': sha(data), 'files': files}
@@ -129,3 +135,4 @@ def main():
         if a.output is None:p.error('apply requires --output')
         r=instrument(a.input,a.output,a.elf,load_json(a.binding,4<<20));print(json.dumps({'hooks':r['hooks']}))
 if __name__=='__main__':main()
+

@@ -1,6 +1,7 @@
 // CPU-only original AOT loader/allocator/free. HW interrupt bits and cache/IO
 // are controlled boundaries; unknown edges trap. No kernel/game/GPU is launched.
 #include "at1_native_resources.hpp"
+#include "at1_native_lzr.hpp"
 #include "ps2/generated.hpp"
 #include "ps2/state.hpp"
 #include "units.hpp"
@@ -199,7 +200,7 @@ int main(int argc,char **argv){try{
         setup(elf);forbid_io=true;invoke(g_cpu,0x102298,"res/TIM/font/NO_SUCH_FONT.tm2");
         check(!g_cpu.r[2].w[0]&&!ld32(0x180100)&&!allocations&&!io_reads,"unknown original fallback return");
     }
-    std::cout<<(disabled?"original fallthrough nine-font LZR decode":"handled native nine-font TIM2 copy")
+    std::cout<<(disabled?"original resource fallthrough with source-bound LZR decode":"handled native nine-font TIM2 copy")
              <<" + actual 103774 caller/100388 allocator/1003c0 free + byte identity PASS; handled IO=0, fallback controlled cache/IO boundary\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

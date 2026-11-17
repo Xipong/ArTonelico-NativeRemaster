@@ -1,5 +1,10 @@
 # Native PC controls, prompt slice and window cursor
 
+Current update: [native prompt canvas and explicit-PRIM fallback](native-prompt-canvas.md)
+replace the old REGLIST/PRE assumption described below. PRE is ignored for
+REGLIST; the current packet explicitly writes PRIM. Direct drawing is limited to
+already-drained packet contexts with checked blend/depth state and GS retirement.
+
 ## Delivered scope
 
 The actual JP help/settings bottom-row string at **VA `0x00a368e0`**, ELF file

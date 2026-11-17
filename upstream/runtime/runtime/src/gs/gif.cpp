@@ -7,6 +7,7 @@
 #include "../vu_micro.hpp"
 
 #include "ps2/state.hpp"
+#include "at1_native_ui.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -44,8 +45,24 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
             p.regs = q.d[1];
             p.loop = 0;
             p.reg = 0;
+            if constexpr (requires { sink.scene_tag(data, qwc); }) sink.scene_tag(data+std::size_t(i)*16,qwc-i);
             sink.tag(p, q);
             p.active = p.nloop != 0;
+            // Replacement belongs at the real GIF consumer, AFTER the game has
+            // performed packet accounting, DMA and packet-bank rotation. Never
+            // reconstruct or retain fragmented packets on the native side.
+            if constexpr (requires { sink.native_packet(data, qwc); }) {
+                if (q.d[0] == 0x8400000000008001ull && q.d[1] == 0xf5353160ull) {
+                    if (qwc - i < 5) {
+                        at1::native_ui::packet_consumer::invalidate();
+                    } else if (sink.native_packet(data + static_cast<std::size_t>(i) * 16, 5)) {
+                        p.active = false;
+                        p.loop = 1;
+                        p.reg = 0;
+                        i += 4;
+                    }
+                }
+            }
             continue;
         }
         switch (p.flg) {
@@ -145,6 +162,25 @@ void note(Odd &o, int path, std::uint32_t reg, char how, std::uint32_t address) 
 
 struct GsSink {
     int path;
+    const std::uint8_t *native_batch = nullptr;
+    std::span<const at1::native_packets::Claim> native_claims{};
+    const at1_scene_provenance::Message *scene=nullptr;
+    const at1_scene_provenance::Claim *scene_claim=nullptr;
+    void scene_tag(const std::uint8_t *data,std::uint32_t remaining) {
+        scene_claim=nullptr;if(!scene||remaining<7)return;
+        for(unsigned i=0;i<scene->count;++i)if(data==scene->stream.data()+scene->claims[i].offset){scene_claim=&scene->claims[i];return;}
+    }
+    bool native_packet(const std::uint8_t *data, std::uint32_t qwc) {
+        // Only a sealed claim at this exact real tag boundary may draw. Claims
+        // cannot be stolen by identical packets elsewhere in the same batch.
+        if (path != 3 || qwc != 5 || !native_batch) return false;
+        const auto consume = at1::native_ui::packet_consumer::consume.load();
+        if (!consume) return false;
+        for(const auto &claim:native_claims)
+            if(data==native_batch+claim.offset)
+                return consume(claim.token,std::span<const std::uint8_t,80>(data,80));
+        return false;
+    }
     void tag(const Path &p, const Reg128 &q) {
         ++g_tags[path][p.flg];
         g_last_tag[path][0] = q.d[0];
@@ -168,6 +204,12 @@ struct GsSink {
         return true;
     }
     void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
+        if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
+        const auto *claim=scene_claim;
+        const bool owned=scene&&claim&&data==scene->stream.data()+claim->offset+16&&
+            count==6&&nreg==6&&reg==0&&regs==0xffffffffff535316ull;
+        at1_scene_provenance::Scope observation(owned?claim:nullptr,scene?scene->serial:0);
+        scene_claim=nullptr;
         gs::write_packed_run(data, count, regs, nreg, reg);
     }
     void reglist(std::uint32_t reg, std::uint64_t value) {
@@ -347,6 +389,7 @@ void drop_held() {
 void reset_scan() { for (Path &p : g_scan) p = Path{}; }
 
 void reset() {
+    at1::native_ui::packet_consumer::invalidate();
     g_stat = 0;
     if (gs::external::selected()) reset_scan();
     if (hold_here()) drop_held();
@@ -359,6 +402,7 @@ void reset() {
 }
 
 void render_reset() {
+    at1::native_ui::packet_consumer::invalidate();
     for (Path &p : g_paths) p = Path{};
     if (gs::external::selected()) gs::external::gif_soft_reset(7u);
 }
@@ -379,6 +423,77 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
     }
     GsSink sink{path};
     walk(g_paths[path], data, qwc, sink);
+}
+
+// The metadata message never enters Held: a masked/incomplete stream downgrades
+// to the exact original bytes through the original transfer owner.
+void transfer_native(const at1::native_packets::Message &message) {
+    if (!at1::native_packets::valid_message(message)) {
+        at1::native_packets::drop_message(message);
+        if(message.qwc<=at1::native_packets::kBankBytes/16) transfer(3,message.packet.data(),message.qwc);
+        return;
+    }
+    if (!hold_here()) {
+        // Match out(): the EE owns signal/path scanning before the VU queue.
+        scan(g_scan[3], message.packet.data(), message.qwc);
+        gs::queue::post(gs::queue::kGifNative, 3, message.qwc, &message, sizeof message);
+        return;
+    }
+    if (!native_ui_transfer_ready() || gs::external::selected()) {
+        at1::native_packets::drop_message(message);
+        transfer(3, message.packet.data(), message.qwc);
+        return;
+    }
+    // Same PATH3 hold accounting as transfer(), on the actual hold owner only.
+    // A complete DMA batch can end inside its final GIF tag. Preserve that
+    // remainder so a later mask cannot overtake the packet continuation.
+    std::uint32_t done=0;
+    while(done<message.qwc) done+=packet_length(message.packet.data()+std::size_t(done)*16,message.qwc-done);
+    if (!gs::queue::active()) { render_native(message); return; }
+    if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[3], message.packet.data(), message.qwc);
+    gs::queue::post(gs::queue::kGifNative, 3, message.qwc, &message, sizeof message);
+}
+// Separate diagnostic envelope, never held or reconstructed. Unsupported
+// ownership falls back to the unchanged ordinary GIF bytes.
+void transfer_scene(const at1_scene_provenance::Message &m) {
+    if(!at1_scene_provenance::valid_message(m)) {if(m.qwc<=512)transfer(3,m.stream.data(),m.qwc);return;}
+    if(!hold_here()) {
+        scan(g_scan[3],m.stream.data(),m.qwc);
+        gs::queue::post(gs::queue::kGifScene,3,m.qwc,&m,sizeof m);return;
+    }
+    if(!native_ui_transfer_ready()||gs::external::selected()){transfer(3,m.stream.data(),m.qwc);return;}
+    std::uint32_t done=0;while(done<m.qwc)done+=packet_length(m.stream.data()+std::size_t(done)*16,m.qwc-done);
+    if(!gs::queue::active()){render_scene(m);return;}
+    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],m.stream.data(),m.qwc);
+    gs::queue::post(gs::queue::kGifScene,3,m.qwc,&m,sizeof m);
+}
+void render_scene(const at1_scene_provenance::Message &m) {
+    if(!at1_scene_provenance::valid_message(m)||!native_ui_render_ready()||gs::external::selected()||!at1_scene_provenance::render_begin(m)) {
+        if(m.qwc<=512)render(3,m.stream.data(),m.qwc);
+        return;
+    }
+    GsSink sink{3};sink.scene=&m;walk(g_paths[3],m.stream.data(),m.qwc,sink);
+}
+bool native_packet_render_ready() {
+    const auto &p=g_paths[3];
+    return !g_paths[1].active && !g_paths[2].active && p.active &&
+        p.flg==1 && p.nloop==1 && p.nreg==8 && p.loop==0 && p.reg==0 && p.regs==0xf5353160ull;
+}
+void render_native(const at1::native_packets::Message &message) {
+    if (!at1::native_packets::valid_message(message)) {
+        at1::native_packets::drop_message(message);
+        if(message.qwc<=at1::native_packets::kBankBytes/16) render(3,message.packet.data(),message.qwc);
+        return;
+    }
+    if (gs::external::selected()) {
+        at1::native_packets::drop_message(message);
+        render(3,message.packet.data(),message.qwc);
+        return;
+    }
+    GsSink sink{3,message.packet.data(),std::span(message.claims).first(message.claim_count)};
+    walk(g_paths[3],message.packet.data(),message.qwc,sink);
+    // Refusal, incomplete predecessor or malformed identity is also terminal.
+    at1::native_packets::drop_message(message);
 }
 
 // VU1's GIF reads a kicked packet round the data memory until a tag with EOP has had all its data, and the next XGKICK waits for
@@ -490,6 +605,9 @@ void set_path3_masked(bool masked) {
 namespace ps2::gif {
 
 void state(ps2::state::Stream &s) {
+    // Host-side claims must never survive either side of a save/load boundary.
+    // This does not change the existing serialized state format.
+    at1::native_ui::packet_consumer::invalidate();
     s.tag("gif");
     s.pod(g_paths);
     s.pod(g_stat);
@@ -498,3 +616,4 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+

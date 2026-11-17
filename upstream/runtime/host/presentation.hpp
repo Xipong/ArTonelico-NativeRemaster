@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <mutex>
 #include <string_view>
+#include <vector>
 
 namespace host_presentation {
 using Clock = std::chrono::steady_clock;
@@ -26,6 +27,17 @@ inline bool parse_limit(const char *text, int &fps) {
     fps = int(n); // 0 explicitly means unlimited PRESENTATION, not PS2_NO_LIMIT.
     return true;
 }
+// Build menu choices without changing the saved cap. Query the display again
+// for each edit: moving the window or changing desktop mode must not cache Hz.
+inline std::vector<int> rates_for_display(std::vector<int> rates,int refresh,int selected) {
+    if(refresh>0&&refresh<=1000)rates.push_back(refresh);
+    if(selected>0)rates.push_back(selected); // retain custom cap after monitor move
+    std::erase_if(rates,[](int n){return n<=0;});
+    std::sort(rates.begin(),rates.end());
+    rates.erase(std::unique(rates.begin(),rates.end()),rates.end());
+    rates.push_back(0); // unlimited is always last, never the smallest numeric Hz
+    return rates;
+}
 struct Snapshot {
     std::uint64_t ee{}, presents{}, failed{}, capped{}, intervals{};
     double interval_ms{}, p95_ms{}, max_ms{};
@@ -38,7 +50,11 @@ class Boundary {
 public:
     void configure(int fps) {
         std::lock_guard lock(mutex_);
-        period_ = fps > 0 ? std::chrono::nanoseconds(std::int64_t(std::ceil(1e9 / fps))) : std::chrono::nanoseconds::zero();
+        const auto period = fps > 0 ? std::chrono::nanoseconds(std::int64_t(std::ceil(1e9 / fps))) : std::chrono::nanoseconds::zero();
+        // PC settings are reapplied for audio/input/video edits too. An
+        // unchanged limit must not grant an extra frame or shift cadence.
+        if (period == period_) return;
+        period_ = period;
         armed_ = false;
     }
     bool ready(Clock::time_point now = Clock::now()) const {
@@ -144,3 +160,5 @@ inline Boundary boundary;
 inline bool begin() { return boundary.begin(); }
 inline void completed(bool success) { boundary.completed(success); }
 }
+
+

@@ -1,8 +1,10 @@
+#include "at1_model_transport.hpp"
 #include "gs.hpp"
 #include "readback_profile.hpp"
 #include "ps2/native_pointer.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
+#include "at1_native_packets.hpp"
 
 #include "gif.hpp"
 #include "external.hpp"
@@ -79,13 +81,19 @@ struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     bool accepted = false;
 };
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
+bool native_sprite_ready();
+void retire_native_sprite(const at1::native_ui::Canvas &canvas);
+void retire_native_texture(const at1::native_ui::Canvas &canvas);
 bool render_native_ui(const at1::native_ui::Canvas &canvas) {
+    if ((canvas.sprite_state || canvas.textured_state) && !native_sprite_ready()) return false;
     bool accepted = false;
 #ifdef PS2_GPU
     accepted = !external::selected() && gif::native_ui_render_ready() && gpu::draw_native_ui(g_state, canvas);
 #endif
     if (accepted) {
-        if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] original PC list replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
+        if (canvas.sprite_state) retire_native_sprite(canvas);
+        if (canvas.textured_state) retire_native_texture(canvas);
+        if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] source-bound draw replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
     } else {
         if (!g_native_ui_refused++) std::fprintf(stderr, "[at1-native-ui] target refused; original glyph/widgets retained (frame=%llx xyoffset=%llx scissor=%llx scanmsk=%u prmodecont=%llu gif_ready=%d external=%d)\n",
             static_cast<unsigned long long>(g_state.ctx[0].frame), static_cast<unsigned long long>(g_state.ctx[0].xyoffset),
@@ -93,6 +101,41 @@ bool render_native_ui(const at1::native_ui::Canvas &canvas) {
             static_cast<unsigned long long>(g_state.prmodecont), int(gif::native_ui_render_ready()), int(external::selected()));
     }
     return accepted;
+}
+bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> packet) {
+    at1::native_ui::Canvas canvas;
+    if (!at1::native_packets::take(token,packet,canvas)) return false;
+#ifdef PS2_GPU
+    // Diagnose the actual immutable-DMA consumer, not only the standalone UI
+    // lane. One line per fixed reason per process, with no heap or log flood.
+    const auto refused = [&](const char *reason) {
+        static std::array<const char *,32> seen{};
+        for (auto &entry : seen) {
+            if (entry && !std::strcmp(entry,reason)) return false;
+            if (entry) continue;
+            entry=reason;
+            std::fprintf(stderr,"[at1-native-ui] scratch caption fallback reason=%s canvas=%ux%u@%d,%d frame=%llx test=%llx alpha=%llx zbuf=%llx; original packet retained\n",
+                reason,canvas.width,canvas.height,canvas.x,canvas.y,
+                static_cast<unsigned long long>(g_state.ctx[0].frame),
+                static_cast<unsigned long long>(g_state.ctx[0].test),
+                static_cast<unsigned long long>(g_state.ctx[0].alpha),
+                static_cast<unsigned long long>(g_state.ctx[0].zbuf));
+            return false;
+        }
+        return false;
+    };
+    if (!canvas.textured_state) return refused("missing-source-texture-state");
+    if (!native_sprite_ready()) return refused("gs-sequence-or-tracing");
+    if (external::selected()) return refused("external-renderer");
+    if (!gif::native_packet_render_ready()) return refused("gif-path-not-ready");
+    const char *reason=nullptr;
+    if (!gpu::draw_native_ui(g_state,canvas,&reason)) return refused(reason ? reason : "gpu-refused");
+    retire_native_texture(canvas);
+    if (!g_native_ui_accepted++) std::fprintf(stderr,"[at1-native-ui] scratch DMA caption consumed on GPU\n");
+    return true;
+#else
+    return false;
+#endif
 }
 bool submit_native_ui(const at1::native_ui::Canvas &canvas) {
     if (!at1::native_ui::valid(canvas)) return false;
@@ -637,7 +680,11 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     }
     if (wanted != gpu::Mode::off && !gpu_ready) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer at 1x\n");
     if (gpu_ready && wanted == gpu::Mode::primary)
-        at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
+        {
+            at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
+            at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
+            at1::native_ui::packet_consumer::consume.store(consume_native_packet);
+        }
 #else
     if (requested_scale > 1) {
         std::fprintf(stderr, "[video] internal supersampling requires a PS2_GPU build; set PS2_SCALE=1\n");
@@ -650,6 +697,8 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
 void init() { init_for_window(nullptr); }
 
 void render_reset() {
+    at1::model_transport::receiver.reset();
+    at1::native_packets::reset();
     if (external::selected()) {
         external::reset(true);
         gif::render_reset();
@@ -672,6 +721,8 @@ void render_reset() {
 // A reset through CSR clears the drawing environment, not just the vertex queue,
 // as PCSX2 does: Downhill Domination's movie player leaves SCANMSK set for it.
 void soft_reset() {
+    at1::model_transport::receiver.reset();
+    at1::native_packets::reset();
     if (external::selected()) { external::reset(false); gif::render_reset(); return; }
 #ifdef PS2_GPU
     gpu::reset_downloads(false);
@@ -899,7 +950,9 @@ void transfer(const State &s, std::uint64_t dir) {
     const int needed = prim == 0 ? 1 : (prim == 1 || prim == 2 || prim == 6) ? 2 : prim == 7 ? 1 : 3;
     if (s.count < needed) return;
     if (draw) {
+        if(at1::model_transport::receiver.active()) at1::model_transport::receiver.primitive(static_cast<unsigned>(needed));
         if (!trace::g_any || trace::draw(s, needed)) {
+            at1_scene_provenance::primitive(prim,s.queue,needed);
             if (cpu_raster()) raster::draw(s, s.queue, needed);
 #ifdef PS2_GPU
             if (gpu_on()) gpu::draw(s, s.queue, needed);
@@ -1130,6 +1183,47 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
     }
     default: write_packed_generic(reg, q); break;
     }
+}
+
+// The native renderer replaces pixels, not persistent GS register/vertex state.
+// Trace modes keep the original packet so register and primitive trace ordering
+// is never approximated. No allocation or guest callback occurs after commit.
+namespace {
+bool native_sprite_ready() { return !g_gsseq && !trace::g_any; }
+void retire_native_sprite(const at1::native_ui::Canvas &canvas) {
+    const auto &t=canvas.sprite_tail;
+    const auto xyz=[&](unsigned x,unsigned y) {
+        return std::uint64_t(x+1728*16) | (std::uint64_t(y+1824*16)<<16) | (std::uint64_t(t.depth)<<32);
+    };
+    g_state.q=1.0f; // actual GIF tag boundary, including REGLIST
+    write(0x00,0x146); // explicit PRIM owner resets the old vertex count
+    write(0x01,0xffffffu|(std::uint64_t(t.opacity)<<24));
+    write(0x0d,xyz(t.x0,t.y0)); // real vertex/kick owner, draw=false
+    write(0x0d,xyz(t.x1,t.y1));
+    // Account for the omitted repeated writes/draws, not the two XYZ3 used
+    // solely to retire state. The packet wrote PRIM once per span.
+    g_writes[0x00]+=t.spans-1;
+    g_setup_generation+=t.spans-1;
+    g_writes[0x0d]-=2;
+    g_writes[0x05]+=2*t.spans;
+    g_writes[0x01]+=t.spans-1;
+    g_primitives+=t.spans;
+}
+void retire_native_texture(const at1::native_ui::Canvas &canvas) {
+    const auto &t = canvas.texture_tail;
+    g_state.q = 1.0f; // original REGLIST tag boundary
+    write(0x00, 0x156);
+    write(0x06, t.tex0); // admission requires CLD=0: no palette read after draw
+    write(0x01, t.rgbaq);
+    write(0x03, t.uv0);
+    write(0x0d, t.xyz0);
+    write(0x03, t.uv1);
+    write(0x0d, t.xyz1);
+    write(0x0f, 0); // actual eighth REGLIST descriptor; counts as setup write
+    g_writes[0x0d] -= 2;
+    g_writes[0x05] += 2;
+    ++g_primitives;
+}
 }
 
 void write_packed(std::uint32_t reg, const Reg128 &q) {
@@ -1641,7 +1735,11 @@ void post_present() {
     }
     // Admission is source-scoped and confirms ONLY in the matching selector.
     // Unsupported renderer/UI-coordinate modes never publish guessed hitboxes.
-    native_pointer_submitted(frame);
+    // Requested widescreen alone is insufficient: movie/mixed/missing stamps
+    // may queue a 4:3 surface while the host normalizes clicks for 16:9.
+    const bool pointer_viewport_matches = native_pointer_viewport_matches(
+        g_options.widescreen, wide.enabled(), queued_aspect);
+    native_pointer_submitted(frame, pointer_viewport_matches);
     queue::post(queue::kPresent, static_cast<std::uint32_t>(frame), queued_aspect, &regs, sizeof regs);
     ++g_posted_presents;
     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
@@ -1669,11 +1767,31 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             if (!cpu_at_start) cpu_at_start = step_cpu;
         }
         switch (h.type) {
-        case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
-        case queue::kGifReset: gif::render_reset(); break;
+        case queue::kGif:
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.packet(h.arg0);
+            gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
+        case queue::kModelOwnership: {
+            if(h.bytes!=sizeof(at1::model_transport::Marker)) at1::model_transport::receiver.reset();
+            else { at1::model_transport::Marker m;std::memcpy(&m,payload,sizeof m);
+                if(m.kind==at1::model_transport::Kind::end && (!gif::native_ui_render_ready() || external::selected() || trace::g_any)) m.kind=at1::model_transport::Kind::cancel;
+                at1::model_transport::receiver.marker(m,static_cast<unsigned>(g_state.count || !gif::native_ui_render_ready() || external::selected() || trace::g_any)); }
+            break;
+        }
+        case queue::kGifScene: {
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
+            if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::render_scene(m);}
+            break;
+        }
+        case queue::kGifNative: {
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
+            at1::native_packets::Message message; std::memcpy(&message,payload,sizeof message);
+            gif::render_native(message); break;
+        }
+        case queue::kGifReset: at1::model_transport::receiver.reset(); gif::render_reset(); break;
         case queue::kReset: render_reset(); break;
         case queue::kSoftReset: soft_reset(); break;
         case queue::kVblank:
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             rb::render_boundary(h.arg0);
             trace::frame_start(h.arg0);
 #ifdef PS2_GPU
@@ -1681,6 +1799,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
             break;
         case queue::kPresent: {
+            at1::model_transport::receiver.present(h.arg0);
             DisplayRegs regs;
             std::memcpy(&regs, payload, sizeof regs);
             g_present_frame = h.arg0;
@@ -1689,8 +1808,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             presented = true;
             break;
         }
-        case queue::kState: serve_state(payload); break;
+        case queue::kState:
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
+            serve_state(payload); break;
         case queue::kNativeUi: {
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             std::uintptr_t pointer;
             std::memcpy(&pointer, payload, sizeof pointer);
             auto request = reinterpret_cast<NativeUiRequest *>(pointer)->shared_from_this();
@@ -1930,3 +2052,4 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+

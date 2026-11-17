@@ -56,6 +56,9 @@ WORDS.update({
     0x1db800: 0x27bdffe0,
     0x128728: 0x25ce0001,
     0x1e2704: 0x27bdfff0,
+    0x1e2730: 0x8defea30,
+    0x1e2754: 0x8dcf0008,
+    0x1e27d4: 0x8dcf0008,
 })
 INCLUDE = '#include "at1_battle_pointer.hpp"\n'
 SESSION = 'ps2::at1_battle_pointer'
@@ -124,6 +127,17 @@ def transform_unit(name, text):
             raise ValueError('exact target confirm operand drift')
         body = body.replace(operand, f'{SESSION}::scoped_read(c, {operand})')
         text = text[:lo]+body+text[hi:]
+        lo, hi = text.index('L_001E2730:\n'), text.index('L_001E2750:\n')
+        body = text[lo:hi]
+        if body.count(operand) != 1:
+            raise ValueError('exact target cancel operand drift')
+        text = text[:lo]+body.replace(operand, f'{SESSION}::scoped_cancel_read(c, {operand})')+text[hi:]
+        operand='ld32((c.r[14].w[0] + 8u))'
+        for start,end,down in [(0x1e2750,0x1e2784,'false'),(0x1e27d0,0x1e2804,'true')]:
+            lo,hi=text.index(f'L_{start:08X}:\n'),text.index(f'L_{end:08X}:\n')
+            body=text[lo:hi]
+            if body.count(operand)!=1:raise ValueError('exact target navigation operand drift')
+            text=text[:lo]+body.replace(operand,f'{SESSION}::scoped_navigation_read(c, {operand}, {down})')+text[hi:]
     return INCLUDE + text
 
 
@@ -174,3 +188,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     receipt = instrument(args.input, args.output, args.elf)
     print(json.dumps({'hooks':receipt['hooks'], 'files':len(receipt['output']), 'default_inert':True}))
+

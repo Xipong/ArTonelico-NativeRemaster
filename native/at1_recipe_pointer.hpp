@@ -71,6 +71,11 @@ public:
     // presentation freshness, viewport revision and exclusive modal arbitration.
     Action handle(Event event, const Snapshot &presented, Binding live,
                   std::span<const std::uint8_t> ram, Update call);
+    Action scroll(Event event, int direction, const Snapshot &presented, Binding live,
+                  std::span<const std::uint8_t> ram, Update call);
+    bool cancel_input(Event event, const Snapshot &presented, Binding live,
+                      std::span<const std::uint8_t> ram, Update call);
+    bool cancel_pending() const { return pending_row_==-2; }
     // Identity unless a coordinate confirm was requested AND the ORIGINAL setter
     // and selected-ID consumer have now run. Never modifies global 0xadea30.
     std::uint32_t pressed_read(std::span<const std::uint8_t> ram, Binding live,

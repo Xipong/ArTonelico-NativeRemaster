@@ -866,6 +866,16 @@ fn hd_tap(s: Setup, hx: i32, hy: i32) -> u32 {
     let x = u32(clamp(hd_wrap(hx + ox * xs, xs, 1 << s.tw, mode(s, 24u, 2u), s.minu, s.maxu) - ox * xs, 0, i32(width) - 1));
     let y = u32(clamp(hd_wrap(hy + oy * ys, ys, 1 << s.th, mode(s, 26u, 2u), s.minv, s.maxv) - oy * ys, 0, i32(height) - 1));
     let fmt = data[h + 7u];
+    if (fmt == 4u || fmt == 5u) {
+        let base = data[h];
+        let pixel = y * width + x;
+        let size = arrayLength(&data);
+        if (base >= size || pixel >= size - base) { return 0u; }
+        let v = data[base + pixel];
+        if (fmt == 4u) { return v; }
+        return (v & 0xff00ff00u) | ((v & 255u) << 16u) | ((v >> 16u) & 255u);
+    }
+    if (fmt < 1u || fmt > 3u) { return 0u; }
     let words = select(4u, 2u, fmt == 1u);
     let at = data[h] + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
     if (at + words > arrayLength(&data)) { return 0u; }
@@ -922,7 +932,19 @@ fn sample_hd(s: Setup, uin: f32, vin: f32) -> u32 {
     return blend4(hd_tap(s,x,y), hd_tap(s,x+1,y), hd_tap(s,x,y+1), hd_tap(s,x+1,y+1), u-f32(x), v-f32(y));
 }
 
+// Opt-in source-owned CT32/FST sprites only. Host range admission proves each
+// i32 product and sum fits; floor division preserves negative exact ties.
+override HAS_EXACT_RT: bool = false;
+var<private> exact_rt_nearest: bool = false;
+var<private> exact_rt_coord: vec2<i32>;
+fn native_rt_axis(base: u32, pixel: u32, sub: u32, den: u32, x: i32, k: i32) -> i32 {
+    let n=bitcast<i32>(base)+bitcast<i32>(pixel)*x+bitcast<i32>(sub)*k;
+    let d=i32(den);
+    return n/d-select(0,1,n%d<0);
+}
 fn sample(s: Setup, uin: f32, vin: f32, k: u32) -> u32 {
+    if(HAS_EXACT_RT && exact_rt_nearest) { return tap_upscaled(s,exact_rt_coord.x,exact_rt_coord.y); }
+
     if (HAS_HD && s.hd != 0xFFFFFFFFu) { return sample_hd(s, uin, vin); }
     if (rt_copy) {
         return sample_scaled(s, uin, vin);
@@ -1437,6 +1459,15 @@ fn edge_in(w: f32, inclusive: u32) -> bool {
 
 fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
     rt_copy = false;
+    exact_rt_nearest = HAS_EXACT_RT && SCALE>1u && (data[p+1u]&0x200u)!=0u &&
+        (data[p+1u]&255u)==1u && has(s,F_FST) && !has(s,F_BILINEAR) &&
+        s.tpsm==0u && s.fpsm==0u && s.dec==0xFFFFFFFFu && s.hd==0xFFFFFFFFu && s.mip==0u;
+    if(exact_rt_nearest) {
+        let lo=data[p+2u];
+        exact_rt_coord=vec2<i32>(native_rt_axis(data[p+8u],data[p+9u],data[p+10u],data[p+14u],x-i32(lo&65535u),i32(k%SCALE)),
+            native_rt_axis(data[p+21u],data[p+22u],data[p+23u],data[p+25u],y-i32(lo>>16u),i32(k/SCALE)));
+    }
+
     // word 1: the kind of shape in the low byte, bit 8 when the texture is an upscaled picture the GS drew (gpu.cpp, kUpscaledSource)
     let kind = data[p + 1u] & 0xFFu;
     upscaled_source = (data[p + 1u] & 0x100u) != 0u;
@@ -1717,19 +1748,147 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 }
 
 // Dense row-major source; geometry and scissor remain in logical GS pixels.
-fn native_ui_source(pixel: u32, k: u32) -> u32 {
+// The compact transport owns complete source blocks for nontransparent logical
+// pixels. It preserves the same dense sampling/coverage rule at every GS scale.
+// Native 24px alpha4 atlas + bounded spatial quad list. Maximum coverage,
+// rather than last writer or repeated source-over, matches proportional tiles.
+fn native_ui_high_glyph() -> bool { return prm(13u) >= 4u && prm(13u) <= 7u; }
+fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
+    let base = prm(6u);
+    let high = native_ui_high_glyph();
+    let side = select(24u, 96u, high);
+    let tile = select(4u, 5u, high) + ((logical.y / 16u) * data[base] + logical.x / 16u) * 2u;
+    let refs = data[base + tile];
+    let count = data[base + tile + 1u];
+    let density = prm(12u);
+    var alpha = 0u;
+    for (var i=0u; i<count; i+=1u) {
+        let q = base + data[base+1u] + data[base+refs+i] * 3u;
+        let origin = vec2<u32>(data[q], data[q+1u]);
+        if (any(logical < origin) || any(logical >= origin + vec2<u32>(14u))) { continue; }
+        let src = ((logical-origin)*density + sub) * side / (14u*density);
+        let nibble = src.y*side + src.x;
+        let packed = data[base + data[base+2u] + data[q+2u]*(side*side/8u) + nibble/8u];
+        let a = ((packed >> ((nibble%8u)*4u)) & 15u) * data[base+3u] / 15u;
+        alpha = max(alpha,a);
+    }
+    if (alpha == 0u) { return 0u; }
+    return 0x00ffffffu | (alpha << 24u);
+}
+fn native_ui_glyph_texel(pixel: u32, sub: vec2<u32>) -> u32 {
+    return native_ui_glyph_at(vec2<u32>(pixel % prm(4u), pixel / prm(4u)), sub);
+}
+// Exact inverse coverage of the original dense glyph grid under x'=80+3*x/4.
+// One destination invocation owns one sample; no rounded per-glyph origins,
+// forward-splat collisions, or cross-sample writes. Preserve partial edge cells.
+fn native_ui_affine_source(pixel: u32, k: u32) -> u32 {
+    let d = i32(prm(12u));
+    let scale = i32(SCALE);
+    let sub = vec2<i32>(i32(k % SCALE), i32(k / SCALE));
+    let x = i32(prm(2u) + pixel % prm(4u));
+    let y = i32(pixel / prm(4u));
+    let lo = vec2<i32>((x*scale + sub.x)*4*d - (320+3*i32(prm(16u)))*d*scale,
+                      (y*scale + sub.y)*d);
+    let hi = lo + vec2<i32>(4*d, d);
+    let cell = vec2<i32>(3*scale, scale);
+    // Clip in source space only; destination scissor is applied separately.
+    let first = max(lo, vec2<i32>(0)) / cell;
+    let last = min((max(hi, vec2<i32>(0)) + cell - 1) / cell,
+                   vec2<i32>(i32(prm(15u))*d, i32(prm(5u))*d));
+    var alpha = 0u;
+    for (var sy=first.y; sy<last.y; sy+=1) {
+        let wy = max(0, min(hi.y,(sy+1)*cell.y)-max(lo.y,sy*cell.y));
+        for (var sx=first.x; sx<last.x; sx+=1) {
+            let wx = max(0, min(hi.x,(sx+1)*cell.x)-max(lo.x,sx*cell.x));
+            let dense = vec2<u32>(u32(sx),u32(sy));
+            let a = native_ui_glyph_at(dense/u32(d), dense%u32(d)) >> 24u;
+            alpha += a * u32(wx*wy);
+        }
+    }
+    let area = u32(4*d*d);
+    let a = (alpha + area/2u)/area;
+    return select(0u, 0x00ffffffu | (a<<24u), a != 0u);
+}
+// Source cells are 7/48 logical pixels wide/high (14px quad / 96px atlas).
+// Wide X cells are 7/64 after the original 3/4 transform. Integrate directly
+// into each GS sample: density does not appear, and source detail is not first
+// rounded into a 14*density bitmap. Host proves non-overlapping ink bounds.
+fn native_ui_high_source(pixel: u32, k: u32) -> u32 {
+    let wide=prm(13u)==7u;
+    let unit_x=select(48,64,wide);
+    let scale=i32(SCALE);
+    let sub=vec2<i32>(i32(k%SCALE),i32(k/SCALE));
+    let width=select(prm(4u),prm(15u),wide);
+    let origin=select(48*i32(prm(2u)),5120+48*i32(prm(16u)),wide);
+    let lo=vec2<i32>((i32(prm(2u)+pixel%prm(4u))*scale+sub.x)*unit_x-origin*scale,
+                    (i32(pixel/prm(4u))*scale+sub.y)*48);
+    let hi=lo+vec2<i32>(unit_x,48);
+    let first=max(lo.x,0)/(16*48*scale);
+    let limit=min(hi.x,i32(width)*48*scale);
+    if(limit<=max(lo.x,0)) { return 0u; }
+    let last=(limit-1)/(16*48*scale);
+    let base=prm(6u);
+    let ty=(pixel/prm(4u))/16u;
+    let cell=7*scale;
+    var sum=0u;
+    for(var tx=first;tx<=last;tx+=1) {
+        let tile=5u+(ty*data[base]+u32(tx))*2u;
+        let refs=data[base+tile];let count=data[base+tile+1u];
+        for(var i=0u;i<count;i+=1u) {
+            let q=base+data[base+1u]+data[base+refs+i]*3u;
+            let x=i32(data[q]);let y=i32(data[q+1u]);
+            // A wide sample may touch two atlas tiles. Integrate each owned
+            // quad once, even if its spatial reference appears in both lists.
+            if(tx!=first && x<(first+1)*16 && x+14>first*16) { continue; }
+            let start=vec2<i32>(x,y)*48*scale;
+            let lower=max(lo-start,vec2<i32>(0));
+            let upper=min(hi-start,vec2<i32>(96*cell));
+            if(any(upper<=lower)) { continue; }
+            let a=lower/cell;let b=(upper+cell-1)/cell;
+            for(var sy=a.y;sy<b.y;sy+=1) {
+                let wy=min(upper.y,(sy+1)*cell)-max(lower.y,sy*cell);
+                for(var sx=a.x;sx<b.x;sx+=1) {
+                    let wx=min(upper.x,(sx+1)*cell)-max(lower.x,sx*cell);
+                    let nibble=u32(sy*96+sx);
+                    let packed=data[base+data[base+2u]+data[q+2u]*1152u+nibble/8u];
+                    sum+=((packed>>((nibble%8u)*4u))&15u)*u32(wx*wy);
+                }
+            }
+        }
+    }
+    let area=u32(unit_x*48)*15u;
+    let alpha=min(128u,(sum*data[base+3u]+area/2u)/area);
+    return select(0u,0x00ffffffu|(alpha<<24u),alpha!=0u);
+}
+fn native_ui_stream_pixel(record: u32) -> u32 {
+    if (prm(13u) != 1u) { return record; }
+    let density = prm(12u);
+    return data[prm(6u) + record * (1u + density * density)];
+}
+fn native_ui_texel(pixel: u32, p: vec2<u32>) -> u32 {
+    let density = prm(12u);
+    if (prm(13u) == 2u || native_ui_high_glyph()) { return native_ui_glyph_texel(pixel, p); }
+    if (prm(13u) == 1u) {
+        return data[prm(6u) + pixel * (1u + density * density) + 1u + p.y * density + p.x];
+    }
     let width = prm(4u);
-    let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
     let origin = vec2<u32>(pixel % width, pixel / width) * density;
+    return data[prm(6u) + (origin.y + p.y) * width * density + origin.x + p.x];
+}
+fn native_ui_source(pixel: u32, k: u32) -> u32 {
+    if(prm(13u)==6u || prm(13u)==7u) { return native_ui_high_source(pixel,k); }
+    if (prm(13u) == 3u || prm(13u) == 5u) { return native_ui_affine_source(pixel, k); }
+    let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
     let sub = vec2<u32>(k % SCALE, k / SCALE);
-    let stride = width * density;
-    if (SCALE >= density) {
-        // Exact at equal density; center sample for enlargement, no blur kernel.
-        let p = origin + (2u * sub + vec2<u32>(1u)) * density / (2u * SCALE);
-        return data[prm(6u) + p.y * stride + p.x];
+    if (SCALE % density == 0u) {
+        // Aligned integer enlargement is exact: no averaging needed.
+        let p = (2u * sub + vec2<u32>(1u)) * density / (2u * SCALE);
+        return native_ui_texel(pixel, p);
     }
     // Exact box coverage in integer units of 1/SCALE source texel. This also
-    // covers non-divisible 4 -> 3 reduction. At most 4x4 texels per sample.
+    // covers BOTH fractional reduction and enlargement (4 -> 3, 4 -> 5/6,
+    // 2 -> 3). Nearest enlargement gives unequal stem widths at these scales.
+    // At most 4x4 texels per sample; no neighboring logical pixel or blur halo.
     // Average premultiplied RGB, then return straight RGB to the /128 blend.
     let lo = sub * density;
     let hi = (sub + vec2<u32>(1u)) * density;
@@ -1739,7 +1898,7 @@ fn native_ui_source(pixel: u32, k: u32) -> u32 {
         let wy = min(hi.y, (sy + 1u) * SCALE) - max(lo.y, sy * SCALE);
         for (var sx = lo.x / SCALE; sx < (hi.x + SCALE - 1u) / SCALE; sx += 1u) {
             let wx = min(hi.x, (sx + 1u) * SCALE) - max(lo.x, sx * SCALE);
-            let src = data[prm(6u) + (origin.y + sy) * stride + origin.x + sx];
+            let src = native_ui_texel(pixel, vec2<u32>(sx, sy));
             let a = (src >> 24u) * wx * wy;
             alpha += a;
             rgb += vec3<u32>(src & 255u, (src >> 8u) & 255u, (src >> 16u) & 255u) * a;
@@ -1758,11 +1917,13 @@ fn native_ui_source(pixel: u32, k: u32) -> u32 {
 fn native_ui(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + gid.y * 64u * 1024u;
     let width = prm(4u);
-    if (i >= width * prm(5u) * SCALE * SCALE) { return; }
+    let count = select(width * prm(5u), prm(14u), prm(13u) == 1u);
+    if (i >= count * SCALE * SCALE) { return; }
     let pixel = i / (SCALE * SCALE);
     let k = i % (SCALE * SCALE);
-    let x = prm(2u) + pixel % width;
-    let y = prm(3u) + pixel / width;
+    let logical = native_ui_stream_pixel(pixel);
+    let x = prm(2u) + logical % width;
+    let y = prm(3u) + logical / width;
     if (x < prm(7u) || x > prm(8u) || y < prm(9u) || y > prm(10u)) { return; }
     let src = native_ui_source(pixel, k);
     let a = i32(src >> 24u);

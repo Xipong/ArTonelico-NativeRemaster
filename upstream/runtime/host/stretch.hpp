@@ -102,6 +102,16 @@ class SoundPipe {
 public:
     explicit SoundPipe(const PipeConfig &config = {});
 
+    // Any host thread may request a mode; only the callback applies it. A change
+    // discards stale queued/fade samples at the next callback, never game state.
+    void request_adaptive(bool enabled) { adaptive_requested_.store(enabled, std::memory_order_relaxed); }
+    bool adaptive_requested() const { return adaptive_requested_.load(std::memory_order_relaxed); }
+    // Output-only focus gate: the callback keeps consuming source PCM/clock.
+    void request_muted(bool muted) { muted_requested_.store(muted, std::memory_order_relaxed); }
+    bool muted_requested() const { return muted_requested_.load(std::memory_order_relaxed); }
+    // Callback only: the mode of this render block, stable even if host requests change.
+    bool rendering_adaptive() const { return adaptive_active_; }
+
     // ---- emulation thread. `now` is seconds on one steady clock, the same one render() gets.
     void push(const std::int16_t *lr, std::size_t frames, double now);
     // Once per video frame, before the wait for the sound: how fast the game runs is measured between these.
@@ -116,11 +126,17 @@ public:
     double tempo() const { return tempo_.load(std::memory_order_relaxed); }
     // Drop what is waiting (a state was loaded); the device thread does it before its next block.
     void flush() { flush_.store(true, std::memory_order_relaxed); }
+    // Output unplug/reopen: the next callback drops stale queued sound AND its
+    // old fade/tempo history. Producer/game counters and source clocks continue.
+    void device_discontinuity() { device_reset_.store(true, std::memory_order_relaxed); }
 
     // ---- device thread. Fills `frames` frames. `overlay` (may be null) is applied to the whole block, before the taps see it.
     void render(std::int16_t *out, std::size_t frames, double now, void (*overlay)(std::int16_t *, std::size_t) = nullptr);
 
     PipeStats stats() const;
+    // Optional diagnostics on the producer thread only. Never wait for the
+    // device callback; failure leaves out unchanged. No PCM is copied.
+    bool try_stats(PipeStats &out) const;
     const PipeConfig &config() const { return config_; }
     // The sound the stretcher made (no silence added where it ran dry), and everything the speaker got (silence included).
     Tap device_tap, heard_tap;
@@ -134,9 +150,14 @@ private:
     static constexpr double kWindow = 0.5;    // seconds of running time the speed of the game is averaged over
     static constexpr double kGapWindow = 0.6; // the longest frame within this much running time is what the controller plans for
 
-    PipeConfig config_;
+    PipeConfig config_; // immutable startup tuning
+    std::atomic<bool> adaptive_requested_;
+    bool adaptive_active_; // callback only
+    std::atomic<bool> muted_requested_{false};
+    static constexpr int focus_ramp_frames=240; // 5 ms at the source/device callback rate
+    int output_gain_=focus_ramp_frames; // callback only, shared gain for the stereo pair
     Stretcher stretcher_;
-    std::atomic<bool> flush_{false};
+    std::atomic<bool> flush_{false}, device_reset_{false};
     std::atomic<double> position_{0.0}, tempo_{1.0}, last_push_{-1.0};
     std::atomic<double> device_block_ms_{0.0};  // callback granularity, for recovery headroom
     std::atomic<double> rate_{1.0}, frame_gap_{0.0};  // from the emulation thread: speed of the game, longest recent frame (seconds)
@@ -164,3 +185,4 @@ private:
 };
 
 }  // namespace ps2sound
+

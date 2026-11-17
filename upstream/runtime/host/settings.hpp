@@ -13,24 +13,44 @@ public:
     std::filesystem::path path;
     at1_player_settings::Settings expected;
     std::string note;
-    bool preview=false;
+    bool preview=false,recovery=false;
     std::uint32_t deadline=0;
     void edit() { draft=current;note.clear();if(!path.empty())expected=at1_player_settings::read_player(path); }
     bool cancel(const Setter &set) {
-        if(preview){std::string error;if(!set(current,error)){note="REVERT FAILED: "+error;return false;}}
-        preview=false;draft=current;return true;
+        if(preview){std::string error;if(!set(current,error)){recovery=true;note="REVERT FAILED: "+error;return false;}}
+        preview=false;recovery=false;draft=current;return true;
     }
     bool apply(std::uint32_t now,const Setter &set) {
         if(path.empty()){note="Start with ArTonelicoLauncher to save settings.";return false;}
         if(preview)return keep(set);
         try{(void)at1_player_settings::video_patch(draft);}catch(const std::exception &e){note=e.what();return false;}
-        std::string error;if(!set(draft,error)){note="Apply failed: "+error;return false;}
+        std::string error;if(!set(draft,error)){
+            // A partially applied host transition can also fail its rollback.
+            // Verify restoration explicitly before releasing this transaction.
+            std::string restore_error;
+            if(!set(current,restore_error)){
+                preview=true;recovery=true;deadline=now;
+                note="REVERT FAILED: "+restore_error+"; Apply failed: "+error;
+            } else {recovery=false;note="Apply failed: "+error;}
+            return false;
+        }
         preview=true;deadline=now+15000;note="Preview: keep changes or cancel within 15 seconds.";return true;
     }
     bool keep(const Setter &set) {
+        if(recovery){
+            if(cancel(set))note="Previous settings restored; edit again.";
+            return false; // Never persist an unverified target after failed Apply.
+        }
         try{expected=at1_player_settings::save_video(path,expected,draft);}
-        catch(const std::exception &e){const std::string error=e.what();cancel(set);note="Not saved: "+error;return false;}
-        current=draft;preview=false;note="Saved. Internal scale changes at the next cold start.";return true;
+        catch(const std::exception &e){
+            const std::string error=e.what();
+            // Failed rollback leaves the preview live and retryable. Put that
+            // failure first, including in the guest's truncated status line.
+            if(cancel(set))note="Not saved: "+error;
+            else note+="; Not saved: "+error;
+            return false;
+        }
+        current=draft;preview=false;note="Saved. Scale/present: restart.";return true;
     }
     bool tick(std::uint32_t now,bool focused,const Setter &set) {
         if(!preview || (focused&&static_cast<std::int32_t>(now-deadline)<0))return false;
@@ -44,4 +64,27 @@ inline int cycle(int current,int step,const std::vector<int> &options) {
     if(it==options.end())return step<0?options.back():options.front();
     const auto index=int(it-options.begin()),n=int(options.size());return options[(index+(step<0?-1:1)+n)%n];
 }
+// Window-size choices, not internal GS scale or a promise of wider scene coverage.
+inline std::vector<std::pair<int,int>> sizes_for_display(std::pair<int,int> desktop,std::pair<int,int> selected) {
+    std::vector<std::pair<int,int>> sizes{{960,720},{1280,720},{1280,800},{1600,900},{1920,1080},{2560,1440},{3840,2160}};
+    if(desktop.first>=320&&desktop.second>=240&&desktop.first<=16384&&desktop.second<=16384)sizes.push_back(desktop);
+    if(selected.first>0&&selected.second>0)sizes.push_back(selected);
+    std::sort(sizes.begin(),sizes.end(),[](auto a,auto b){
+        const auto aa=std::uint64_t(a.first)*a.second,bb=std::uint64_t(b.first)*b.second;
+        return aa!=bb?aa<bb:a<b;
+    });
+    sizes.erase(std::unique(sizes.begin(),sizes.end()),sizes.end());
+    return sizes;
 }
+
+// Remember only observed windowed dimensions. Desktop-fullscreen size must
+// never replace the window size that F11 is supposed to restore.
+inline Video windowed_restore(Video saved,bool fullscreen,int width,int height) {
+    if(!fullscreen&&width>0&&height>0){saved.width=width;saved.height=height;}
+    return saved;
+}
+
+}
+
+
+

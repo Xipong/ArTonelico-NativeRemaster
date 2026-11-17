@@ -289,21 +289,44 @@ Action Bridge::handle(Event e, const Snapshot &s, Binding live, Ram r, Update u,
     if (e.kind==EventKind::primary_down) { armed_=s; armed_valid_=true; armed_target_=ordinal; }
     return {ActionKind::focus,ordinal,0,0,u.ring,target ? s.targets[ordinal].id : -1};
 }
+bool Bridge::cancel_input(const Snapshot &s, Binding live, Ram r, Update u, Environment env) {
+    cancel(); Snapshot current{};
+    if(!supported_ || live.stage!=Stage::target || u32(r,0xadea30) || u32(r,0xadea28) ||
+       !fresh(s,env) || !state(r,live,current) || !list_equal(s,current) ||
+       s.selected!=current.selected || s.horizontal_selected!=current.horizontal_selected ||
+       s.phase!=current.phase || u.pc!=0x1e2704 || u.ring!=live.owner+target_offset ||
+       (u.stack&15) || !range(r,u.stack,96) || u32(r,u.stack+40)!=0x1cf874 ||
+       u32(r,u.stack+88)!=0x1d12d8) return false;
+    pending_=s; pending_valid_=true; pending_target_=-2; update_stack_=u.stack; return true;
+}
+bool Bridge::wheel_input(const Snapshot&s,Binding live,Ram r,Update u,Environment env,int direction){
+    if(!cancel_input(s,live,r,u,env))return false;
+    if((direction!=-1&&direction!=1)||s.count<2){cancel();return false;}
+    pending_target_=direction<0?-3:-4;return true;
+}
 std::uint32_t Bridge::pressed_read(Ram r, Binding live, Read d, Environment env, std::uint32_t original) {
     if (!pending_valid_) return original;
+    // Native input wins even when its confirm read would return before cancel.
+    if(original || u32(r,0xadea30) || u32(r,0xadea28)){cancel();return original;}
+    const bool cancelling=pending_target_==-2,navigation=wheel_pending();
+    const std::uint32_t navigation_pc=pending_target_==-3?0x1e2754u:0x1e27d4u;
+    if((cancelling && d.pc!=0x1e2730)||(navigation&&d.pc!=navigation_pc))return original;
     const auto s=pending_; const auto stack=update_stack_; const int ordinal=pending_target_;
     cancel(); Snapshot current{};
     if (!supported_ || original || u32(r,0xadea30) || u32(r,0xadea28) ||
         !fresh(s,env) || !state(r,live,current) || !list_equal(s,current) ||
         (live.stage==Stage::target ?
-            (d.pc!=0x1e2710 || d.selector!=live.owner+target_offset ||
+            (d.pc!=(navigation?navigation_pc:(cancelling?0x1e2730u:0x1e2710u)) || d.selector!=live.owner+target_offset ||
              std::uint64_t(d.stack)+16!=stack || d.return_pc!=0x1d14f8 ||
-             u32(r,stack+40)!=0x1cf874 || ordinal<0 || ordinal>=s.count || current.selected!=ordinal) :
+             u32(r,stack+40)!=0x1cf874 || ((cancelling||navigation) ?
+                (u32(r,stack+88)!=0x1d12d8 || current.selected!=s.selected ||
+                 current.horizontal_selected!=s.horizontal_selected || current.phase!=s.phase) :
+                (ordinal<0 || ordinal>=s.count || current.selected!=ordinal))) :
             (d.pc!=0x11e870 || d.selector!=live.owner+ring_offset+40 ||
         std::uint64_t(d.stack)+16!=stack || d.return_pc!=0x2b9dfc ||
         current.selected!=s.attack_ordinal || current.ids[current.selected]!=0 ||
         u32(r,stack+16)!=0x1d0704))) return original;
-    return 0x2000;
+    return navigation?(ordinal==-3?0x10u:0x40u):(cancelling?0x4000u:0x2000u);
 }
 void set_hooks(Hooks h) { hooks=h; }
 bool focus_target(Cpu &c, std::uint32_t continuation, std::uint32_t target, int id) {
@@ -311,4 +334,7 @@ bool focus_target(Cpu &c, std::uint32_t continuation, std::uint32_t target, int 
 }
 void notify(Cpu &c, Seam seam) { if (hooks.observe) hooks.observe(c,seam); }
 std::uint32_t scoped_read(Cpu &c, std::uint32_t original) { return hooks.pressed ? hooks.pressed(c,original) : original; }
+std::uint32_t scoped_cancel_read(Cpu &c, std::uint32_t original) { return hooks.cancelled ? hooks.cancelled(c,original) : original; }
+std::uint32_t scoped_navigation_read(Cpu &c,std::uint32_t original,bool down){return hooks.navigation?hooks.navigation(c,original,down):original;}
 } // namespace ps2::at1_battle_pointer
+

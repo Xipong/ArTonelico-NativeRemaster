@@ -5,6 +5,7 @@
 // Staged byte-for-byte as host/at1_player_settings.hpp; no second schema/reader.
 #include <algorithm>
 #include <cstdint>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -29,10 +30,78 @@ namespace fs = std::filesystem;
 using Settings = std::map<std::string, std::string>;
 // Shared suggestions for every settings UI. Custom nonnegative rates remain
 // valid; 0 removes only the presentation cap, never the game/audio limiter.
+inline const std::vector<std::string> presentation_modes{"auto","fifo","mailbox","immediate","relaxed"};
+inline const std::vector<int> audio_buffers{256,512,1024,2048};
 inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 0};
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"iso","game_data","textures","profile","width","height","scale","fullscreen","language","fps_limit","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"iso","textures","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","no_limit"};
+inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","fullscreen","language","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
+// Shared by the Unicode native frontend and portable settings tests. An
+// untouched field preserves absence (including inherited environment packs).
+// Work on the dialog candidate; Save owns persistence and Cancel never calls it.
+template<class Char>
+inline void apply_audio_selection(std::map<std::basic_string<Char>,std::basic_string<Char>>& values,
+                                  bool pack_changed,const std::basic_string<Char>& pack_path,bool direct) {
+    const auto text=[](const char* p){std::basic_string<Char> out;while(*p)out.push_back(static_cast<Char>(*p++));return out;};
+    if(pack_changed)values[text("music_pack")]=pack_path;
+    values[text("audio_mode")]=text(direct?"direct":"adaptive");
+}
+inline void valid_utf8(const std::string &s);
+// Exact enumerated device names, never driver-specific paths/network endpoints.
+// Empty explicitly requests SDL's default. Bound and validate both frontend
+// UTF-16 and canonical UTF-8 before persistence/environment construction.
+template<class Char> inline void valid_audio_device(const std::basic_string<Char>& name) {
+    require(name.size()<=1024,"audio_device name is too long");
+    require(name.empty()||(name.front()!=Char(' ')&&name.back()!=Char(' ')),"audio_device must not have surrounding spaces");
+    for(const auto ch:name)require(std::uint32_t(ch)>=32&&std::uint32_t(ch)!=127,"audio_device contains a control character");
+    if constexpr(sizeof(Char)==1)valid_utf8(std::string(name.begin(),name.end()));
+    else {
+        std::size_t bytes=0;
+        for(std::size_t i=0;i<name.size();++i) {
+            std::uint32_t cp=std::uint32_t(name[i]);
+            if constexpr(sizeof(Char)==2)if(cp>=0xd800&&cp<=0xdbff) {
+                require(++i<name.size(),"audio_device contains invalid UTF-16");const auto low=std::uint32_t(name[i]);
+                require(low>=0xdc00&&low<=0xdfff,"audio_device contains invalid UTF-16");cp=0x10000+((cp-0xd800)<<10)+(low-0xdc00);
+            }
+            require(cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff),"audio_device contains invalid Unicode");
+            bytes+=cp<128?1:cp<2048?2:cp<65536?3:4;
+        }
+        require(bytes<=1024,"audio_device UTF-8 name is too long");
+    }
+}
+// Native output policy; buffer is requested at the next device startup, not a
+// guarantee of hardware latency. Existing source/game clocks are independent.
+template<class Char>
+inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environment(
+    const std::map<std::basic_string<Char>,std::basic_string<Char>>& values) {
+    using Text=std::basic_string<Char>;
+    const auto text=[](const char*p){Text out;while(*p)out.push_back(Char(*p++));return out;};
+    const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
+    const auto background=read("background_audio","play"),buffer=read("audio_buffer","1024"),device=read("audio_device","");
+    valid_audio_device(device);
+    require(background==text("play")||background==text("mute"),"background_audio must be play or mute");
+    require(buffer==text("256")||buffer==text("512")||buffer==text("1024")||buffer==text("2048"),"audio_buffer must be 256, 512, 1024 or 2048 frames");
+    return {{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer},{text("PS2_AUDIO_DEVICE"),device}};
+}
+// Canonical advanced presentation configuration, shared by native launcher/GUI.
+// Auto adds no override: the backend keeps its supported-mode/default policy.
+template<class Char>
+inline std::map<std::basic_string<Char>,std::basic_string<Char>> presentation_environment(
+    const std::map<std::basic_string<Char>,std::basic_string<Char>>& values,
+    const std::basic_string<Char>& renderer) {
+    using Text=std::basic_string<Char>;
+    const auto text=[](const char*p){Text out;while(*p)out.push_back(Char(*p++));return out;};
+    const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
+    const auto mode=read("present_mode","auto"),latency=read("frame_latency","0");
+    require(mode==text("auto")||mode==text("fifo")||mode==text("mailbox")||mode==text("immediate")||mode==text("relaxed"),
+            "present_mode must be auto, fifo, mailbox, immediate or relaxed");
+    require(latency.size()==1&&latency[0]>=Char('0')&&latency[0]<=Char('8'),"frame_latency must be 0..8 (0 = auto)");
+    require(renderer==text("native")||(mode==text("auto")&&latency==text("0")),"presentation mode/latency require renderer=native");
+    std::map<Text,Text> environment;
+    if(mode!=text("auto"))environment[text("PS2_PRESENT_MODE")]=mode;
+    if(latency!=text("0"))environment[text("PS2_FRAME_LATENCY")]=latency;
+    return environment;
+}
 inline std::string trim(const std::string &s) {
     const auto a=s.find_first_not_of(" \t\r\n"), b=s.find_last_not_of(" \t\r\n");
     return a==std::string::npos ? std::string{} : s.substr(a,b-a+1);
@@ -110,23 +179,49 @@ inline void atomic_ini(const fs::path &path,const Settings &values) {
     require(temporary.native().size()<=240,"settings temporary path overflow");no_reparse(temporary);
     HANDLE out=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     require(out!=INVALID_HANDLE_VALUE,"cannot create atomic settings file");
-    DWORD done=0;const bool written=WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr)&&done==bytes.size()&&FlushFileBuffers(out);CloseHandle(out);
-    try{require(written,"cannot flush settings file");no_reparse(path);no_reparse(temporary);require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
+    DWORD done=0;const bool written=WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr)&&done==bytes.size()&&FlushFileBuffers(out);const bool closed=CloseHandle(out)!=0;
+    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
 #else
     auto temporary=path;temporary+=".new-"+std::to_string(getpid());no_reparse(temporary);
     int fd=::open(temporary.c_str(),O_CREAT|O_EXCL|O_WRONLY,0600);require(fd>=0,"cannot create atomic settings file");
-    const bool written=::write(fd,bytes.data(),bytes.size())==static_cast<ssize_t>(bytes.size())&&::fsync(fd)==0;::close(fd);
-    try{require(written,"cannot flush settings file");no_reparse(path);fs::rename(temporary,path);}catch(...){fs::remove(temporary);throw;}
+    std::size_t done=0;unsigned interruptions=0;bool written=true;
+    while(done<bytes.size()){
+        const auto count=::write(fd,bytes.data()+done,bytes.size()-done);
+        if(count<0&&errno==EINTR&&interruptions++<16)continue;
+        if(count<=0){written=false;break;}
+        done+=static_cast<std::size_t>(count);interruptions=0;
+    }
+    written=written&&::fsync(fd)==0;
+    // Do not retry close: on Linux an interrupted/failed close may already
+    // have released the descriptor. A reported failure must prevent commit.
+    const bool closed=::close(fd)==0;
+    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);fs::rename(temporary,path);}catch(...){std::error_code ignored;fs::remove(temporary,ignored);throw;}
 #endif
 }
 struct Video {
     int width=1920,height=1080,fps=60,cursor=0,scale=4;
     bool fullscreen=false;
+    int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
+    int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
+    bool audio_device_known=false; // unknown snapshots preserve the saved exact name
+    std::string audio_device; // requested next-start output, never a live callback handle
+    int audio_background=-1,audio_buffer=-1; // unknown, else play/mute and requested frames
 };
 inline Settings video_patch(const Video &v) {
     require(v.width>0&&v.height>0&&v.fps>=0&&v.scale>=1&&v.scale<=6,"invalid video setting");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
-    return {{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"scale",std::to_string(v.scale)}};
+    require(v.present_mode>=-1&&v.present_mode<int(presentation_modes.size())&&v.frame_latency>=-1&&v.frame_latency<=8,"invalid presentation setting");
+    require(v.audio_mode>=-1&&v.audio_mode<=1,"invalid audio mode");
+    require(v.audio_background>=-1&&v.audio_background<=1,"invalid background audio");
+    require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
+    Settings patch{{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"scale",std::to_string(v.scale)}};
+    if(v.audio_device_known){valid_audio_device(v.audio_device);patch["audio_device"]=v.audio_device;}
+    if(v.audio_background>=0)patch["background_audio"]=v.audio_background?"mute":"play";
+    if(v.audio_buffer>=0)patch["audio_buffer"]=std::to_string(v.audio_buffer);
+    if(v.audio_mode>=0)patch["audio_mode"]=v.audio_mode?"direct":"adaptive";
+    if(v.present_mode>=0)patch["present_mode"]=presentation_modes[std::size_t(v.present_mode)];
+    if(v.frame_latency>=0)patch["frame_latency"]=std::to_string(v.frame_latency);
+    return patch;
 }
 // Snapshot comparison prevents a menu opened earlier from replacing new settings.
 inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v) {

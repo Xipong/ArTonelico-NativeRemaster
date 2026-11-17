@@ -3,6 +3,7 @@
 #include "gs/gpu/at1_native_ui_bridge.hpp"
 #include <cstring>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 using namespace at1::native_ui;
 namespace {
@@ -23,6 +24,10 @@ int main() {
     check(!line(U"!", 0, 0, glyph, quads) && old == quads.size());
     check(!line(U"WWWW", 400, 0, glyph, quads) && old == quads.size());
     check(!line(U"W", 0, 255, glyph, quads));
+    for (int extreme : {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
+        check(!line(U"W", extreme, 0, glyph, quads) && old == quads.size());
+        check(!line(U"W", 0, extreme, glyph, quads) && old == quads.size());
+    }
     Canvas canvas{179, 52, 432, 268, std::vector<std::uint32_t>(432 * 268)};
     check(canvas.raster_scale == 1); // existing aggregate layout/default unchanged
     check(valid(canvas) && paint(quads, 128, canvas));
@@ -45,6 +50,12 @@ int main() {
     auto invalid = quads; invalid[0].size = 25;
     check(!paint(invalid, 128, canvas) && canvas.rgba == snapshot);
     check(!paint(quads, 129, canvas) && canvas.rgba == snapshot);
+    for (int extreme : {std::numeric_limits<int>::min(), std::numeric_limits<int>::max()}) {
+        invalid = quads; invalid[0].x = extreme;
+        check(!paint(invalid, 64, canvas) && canvas.rgba == snapshot);
+        invalid = quads; invalid[0].y = extreme;
+        check(!paint(invalid, 64, canvas) && canvas.rgba == snapshot);
+    }
     check(blend(0, 0xdeadbeef) == 0xdeadbeef);
     check(blend(0x80ffffff, 0x12408020) == 0x80ffffff);
     check(blend(0x40000000, 0x12ffffff) == 0x407f7f7f); // negative floor, not / truncation
@@ -74,7 +85,10 @@ int main() {
         if (kind == 8) bad.ctx[0].scissor |= 700;
         if (kind == 9) picture.x = -1;
         target = {1, 2, 3, 4, 5, 6}; auto before = target;
-        check(!ps2::gs::gpu::native_ui_bridge::admit(bad, picture, target));
+        const char *reason=nullptr;
+        check(!ps2::gs::gpu::native_ui_bridge::admit(bad, picture, target,&reason));
+        const char *expected[]={"framebuffer-format","framebuffer-write-mask","scanline-mask","coordinate-origin","framebuffer-pitch","framebuffer-wrap","opacity-domain","invalid-canvas","empty-scissor","invalid-canvas"};
+        check(reason && !std::strcmp(reason,expected[kind]));
         check(!std::memcmp(&target, &before, sizeof target));
     }
     // The original glyph packet writes CTXT=0. The previous decorative draw's

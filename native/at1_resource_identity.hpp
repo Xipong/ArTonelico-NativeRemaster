@@ -20,7 +20,13 @@ struct SourceCatalog {
 };
 // Boot/EE and render owners can exchange candidates without borrowing Package
 // storage or adding serialized state. State load still invalidates GS knowledge.
-// Use the C++11 shared_ptr atomic operations: the Windows libc++ toolchain
-// does not yet provide the C++20 atomic<shared_ptr> specialization.
+// Keep atomic_load/store's default sequential consistency on both library
+// generations. On C++20 libraries these calls use the generic atomic overloads,
+// avoiding the deprecated shared_ptr overloads. Windows libc++ versions without
+// this specialization retain their original supported publication mechanism.
+#if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
+inline std::atomic<std::shared_ptr<const SourceCatalog>> source_catalog;
+#else
 inline std::shared_ptr<const SourceCatalog> source_catalog;
+#endif
 }

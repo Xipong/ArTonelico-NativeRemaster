@@ -32,6 +32,12 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out);
 // backing-container CRC error. A failed multi-block read may have filled part
 // of out; guest consumers must publish their staging buffer only on success.
 void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size);
+using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data, std::size_t size)>;
+// Deliver validated native-container spans without a whole-request staging
+// buffer. Returns false without invoking sink for raw/callback-backed discs.
+// Native source/allocation errors throw before the first callback. The sink
+// owns publication policy and may use each pointer only during this call.
+bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink);
 // Bounded whole-file load for existing module/LOADFILE consumers. Native data
 // reads exact file bytes and publishes out only on success; container errors
 // propagate with out empty. Legacy sources keep read()'s sector zero padding:

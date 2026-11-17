@@ -146,7 +146,27 @@ int main(int argc,char **argv){try{
  // A failed future present cancels even an already queued native evaluation.
  birth_recipe();present_recipe();click_recipe();run_mapping();++tick;co.on_frame_submitted(ram(),tick);co.on_frame_presented(tick,false);
  check(run_input()!=1,"failed present kept pending operand");
+ // Held native input and expired pointer images must not pulse the keyboard
+ // lease. Exercise the real mapping with ordinary pad state still intact.
+ for(bool wide:{false,true}){
+ transport.publish_environment({true,true,false,wide,1});
+ birth_recipe();check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe birth inherited lease");
+ present_recipe();check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe ACK lacks keyboard lease");
+ if(wide)check(!transport.click(tick,5000,20000,false).owned,"wide recipe leaked pointer geometry");
+ for(unsigned frame=0;frame<120;++frame){++tick;co.frame_boundary(ram());st32(0xadea28,0x1000);run_mapping();
+ check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe held navigation lost lifetime");
+ check(ld32(0xadea28)==0x1000,"recipe mapping changed native held pad");}
+ st32(0xadea28,0);transport.publish_environment({true,false,false,wide,1});co.frame_boundary(ram());
+ check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe focus retained lease");
+ transport.publish_environment({true,true,false,wide,1});co.frame_boundary(ram());
+ check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe focus regain invented ACK");
+ present_recipe();check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe new ACK missing");
+ g_cpu.r[19].w[0]=R;g_cpu.r[14].sw[0]=0;seam_313558(g_cpu);
+ check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe native exit retained lease");
+ }
+ transport.publish_environment({true,true,false,false,1});
  // No detached fallback is installed after reset/unwind/cancel.
  birth_recipe();present_recipe();click_recipe();co.cancel();run_mapping();check(run_input()!=1,"cancel kept recipe click");
  std::cout<<"recipe desktop kernel/coordinator PASS\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+

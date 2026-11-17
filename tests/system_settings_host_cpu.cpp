@@ -64,7 +64,16 @@ int main(int argc,char **argv){
     assert(send(page::Command::fps));assert(g_settings.draft.fps==90 && g_live_video.fps==60);
     assert(send(page::Command::fps));assert(g_settings.draft.fps==120);
     assert(send(page::Command::apply));assert(g_settings.preview && g_live_video.fps==120);
+    assert(std::string(page::snapshot.note.data())=="Revert in 15 s: keep / cancel");
+    now+=14001;service_system_settings();
+    assert(std::string(page::snapshot.note.data())=="Revert in 1 s: keep / cancel");
+    // A failed restoration must retain its diagnostic, not be hidden by time.
+    g_settings.note="REVERT FAILED: fixture rejection";service_system_settings();
+    assert(std::string(page::snapshot.note.data())==g_settings.note);
+    g_settings.note="Preview: keep changes or cancel within 15 seconds.";
+
     assert(!send(page::Command::fps));assert(g_live_video.fps==120);
+    assert(std::string(page::snapshot.note.data())=="Revert in 1 s: keep / cancel");
     assert(send(page::Command::apply));assert(!g_settings.preview && g_settings.current.fps==120);
     assert(at1_player_settings::read_player(g_settings.path).at("fps_limit")=="120");
     assert(send(page::Command::fps));assert(g_settings.draft.fps==144);

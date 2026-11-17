@@ -26,7 +26,7 @@ void native_input_prompt_checks(Cpu &c) {
         check(ip::counters().replacements==before+1,"native prompt stayed old sprite");
         check(ld32(context+16)==336 && ld32(context+48)==7 && ld32(context+52)==2 && ld32(consumed)==4,"prompt native advance/count/consume changed");
         const auto bytes=ld32(packet_context)-packets;check(bytes>16 && bytes<8192,"prompt packet size");
-        auto tag0=ld64(packets);check(((tag0>>58)&3)==1 && ((tag0>>47)&0x7ff)==0x146 && ld64(packets+8)==0x551,"not native untextured sprite REGLIST");
+        auto tag0=ld64(packets);check(((tag0>>58)&3)==1 && (tag0>>60)==4 && ld64(packets+8)==0x5510 && ld64(packets+16)==0x146,"not native untextured sprite REGLIST");
         return std::vector<unsigned char>(g_ram+packets,g_ram+packets+bytes);
     };
     begin_layout();auto enter=draw(0);

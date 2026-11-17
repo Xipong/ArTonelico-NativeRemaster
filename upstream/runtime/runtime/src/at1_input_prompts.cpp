@@ -1,4 +1,5 @@
 #include "at1_input_prompts.hpp"
+#include "at1_native_ui.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <mutex>
@@ -67,35 +68,120 @@ std::uint16_t glyph(char c) {
     return it==std::end(alphabet)-1 ? 0xffff : bits[it-alphabet];
 }
 bool drawable(const Label &l) {
-    if (l.mark==Mark::cross || l.mark==Mark::circle) return true;
+    if (l.mark==Mark::cross || l.mark==Mark::circle ||
+        (l.mark>=Mark::enter && l.mark<=Mark::wheel_down)) return true;
     if (l.mark!=Mark::keycap && l.mark!=Mark::letter) return false;
     return !l.text.empty() && l.text.size()<=7 && std::all_of(l.text.begin(),l.text.end(),[](char c){return glyph(c)!=0xffff;});
 }
-using Bitmap=std::array<std::array<bool,32>,22>;
+// Resolve design strokes into the ORIGINAL 20x22 icon grid before emitting
+// spans. Scaling 1px strokes directly from 32 to 20 dropped entire mouse edges
+// and keycap strokes in the GS ceil(start)..ceil(end) rasterization rule.
+constexpr int raster_width=20;
+using Bitmap=std::array<std::array<bool,raster_width>,22>;
 Bitmap raster(const Label &l) {
     Bitmap b{};
-    auto dot=[&](int x,int y){if(x>=0&&x<32&&y>=0&&y<22)b[y][x]=true;};
+    auto dot=[&](int x,int y){if(x>=0&&x<32&&y>=0&&y<22)b[y][x*raster_width/32]=true;};
+    const auto line=[&](int x0,int y0,int x1,int y1) {
+        int dx=std::abs(x1-x0),sx=x0<x1?1:-1,dy=-std::abs(y1-y0),sy=y0<y1?1:-1,err=dx+dy;
+        for(;;){dot(x0,y0);if(x0==x1&&y0==y1)break;int e=2*err;if(e>=dy){err+=dy;x0+=sx;}if(e<=dx){err+=dx;y0+=sy;}}
+    };
+    const auto box=[&](int x0,int y0,int x1,int y1) {
+        line(x0,y0,x1,y0);line(x0,y1,x1,y1);line(x0,y0,x0,y1);line(x1,y0,x1,y1);
+    };
+    const auto text=[&](std::string_view value,int x0,int y0,int scale) {
+        for(unsigned i=0;i<value.size();++i){auto bits=glyph(value[i]);for(int y=0;y<5;++y)for(int x=0;x<3;++x)
+            if(bits&(1u<<(14-y*3-x)))for(int yy=0;yy<scale;++yy)for(int xx=0;xx<scale;++xx)dot(x0+(4*int(i)+x)*scale+xx,y0+y*scale+yy);}
+    };
     if(l.mark==Mark::cross) {
         for(int i=0;i<13;++i)for(int t=0;t<2;++t){dot(9+i,4+i+t);dot(21-i,4+i+t);}
     } else if(l.mark==Mark::circle) {
         for(int y=2;y<20;++y)for(int x=6;x<26;++x){int dx=2*x-31,dy=2*y-21;int d=dx*dx+dy*dy;if(d>=220&&d<=330)dot(x,y);}
+    } else if(l.mark>=Mark::mouse_left && l.mark<=Mark::wheel_down) {
+        // Original, hand-drawn mouse silhouette. Filled button/scroll arrow is
+        // the configured control, never an invented generic click-to-confirm.
+        line(11,1,20,1);line(8,4,11,1);line(20,1,23,4);
+        line(8,4,8,17);line(23,4,23,17);line(8,17,11,20);line(23,17,20,20);line(11,20,20,20);
+        line(8,9,23,9);line(15,2,15,8);line(16,2,16,8);
+        if(l.mark==Mark::mouse_left||l.mark==Mark::mouse_right) {
+            const int start=l.mark==Mark::mouse_left?10:18;
+            for(int y=4;y<=7;++y)for(int x=start;x<start+4;++x)dot(x,y);
+        } else if(l.mark==Mark::mouse_middle) box(14,3,17,7);
+        else if(l.mark==Mark::mouse_x1||l.mark==Mark::mouse_x2) {
+            box(5,11,8,15);text(l.mark==Mark::mouse_x1?"1":"2",14,12,1);
+        } else {
+            const bool up=l.mark==Mark::wheel_up;
+            line(15,12,15,17);line(16,12,16,17);
+            const int tip=up?11:18,base=up?14:15;
+            line(12,base,15,tip);line(19,base,16,tip);
+        }
+    } else if(l.mark>=Mark::enter && l.mark<=Mark::shift) {
+        box(1,3,30,18);
+        switch(l.mark) {
+        case Mark::enter:
+            for(int t=0;t<2;++t){line(24+t,6,24+t,11);line(9,11+t,24,11+t);line(9,11+t,13,7+t);line(9,11+t,13,15+t);} break;
+        case Mark::space:
+            for(int t=0;t<2;++t){line(7,9,7,14);line(24,9,24,14);line(7,14+t,24,14+t);} break;
+        case Mark::backspace:
+            line(7,11,12,6);line(7,11,12,16);line(12,6,25,6);line(12,16,25,16);line(25,6,25,16);
+            line(16,8,21,13);line(21,8,16,13);break;
+        case Mark::tab:
+            for(int t=0;t<2;++t){line(7,11+t,23,11+t);line(19,7+t,23,11+t);line(19,15+t,23,11+t);}line(25,6,25,16);break;
+        case Mark::shift:
+            line(15,6,9,11);line(15,6,21,11);line(9,11,12,11);line(21,11,18,11);box(12,11,18,16);
+            text(l.text=="RSHIFT"?"R":"L",24,7,1);break;
+        default:break;
+        }
     } else {
-        if(l.mark==Mark::keycap) {
-            for(int x=1;x<31;++x){dot(x,3);dot(x,18);}
-            for(int y=3;y<19;++y){dot(1,y);dot(30,y);}
+        if(l.mark==Mark::keycap) box(1,3,30,18);
+        if(l.mark==Mark::letter) {
+            // Face-button outline distinguishes a controller A/B from PC keys.
+            // Ellipse in 32x22 design space becomes a circle in the game's
+            // original 20x22 footprint. No brand color overrides native tint.
+            for(int y=1;y<21;++y)for(int x=2;x<30;++x){
+                const int dx=2*x-31,dy=2*y-21,d=dx*dx*100+dy*dy*196;
+                if(d>=62000&&d<=78400)dot(x,y);
+            }
         }
         const int n=int(l.text.size()),scale=n<=3?2:1,width=(4*n-1)*scale;
-        int x0=(32-width)/2,y0=(22-5*scale)/2;
-        for(int i=0;i<n;++i){auto bits=glyph(l.text[i]);for(int y=0;y<5;++y)for(int x=0;x<3;++x)
-            if(bits&(1u<<(14-y*3-x)))for(int yy=0;yy<scale;++yy)for(int xx=0;xx<scale;++xx)dot(x0+(4*i+x)*scale+xx,y0+y*scale+yy);}
+        text(l.text,(32-width)/2,(22-5*scale)/2,scale);
     }
     return b;
 }
 struct Rect {int x0,y0,x1,y1;};
 std::vector<Rect> rectangles(const Label &l) {
     auto b=raster(l);std::vector<Rect> result;
-    for(int y=0;y<22;++y)for(int x=0;x<32;){if(!b[y][x]){++x;continue;}int start=x;while(x<32&&b[y][x])++x;result.push_back({start,y,x,y+1});}
+    for(int y=0;y<22;++y)for(int x=0;x<raster_width;){if(!b[y][x]){++x;continue;}int start=x;while(x<raster_width&&b[y][x])++x;result.push_back({start,y,x,y+1});}
     return result;
+}
+// The current untextured GS sprite path covers ceil(start)..ceil(end)-1
+// logical pixels at every upscale. Build those same disjoint white runs, not
+// a resampled 32x22 icon or a guessed host-screen overlay.
+bool native_canvas(std::span<const Rect> rects, int x, int y, int w, int h,
+                   unsigned alpha, unsigned depth, at1::native_ui::Canvas &out) {
+    constexpr int ox=1728*16, oy=1824*16;
+    // Zero-alpha original sprites still write CT32 alpha; the generic canvas
+    // treats them as no-ops. Keep the packet path for that case explicitly.
+    if (rects.empty() || rects.size()>352 || !alpha || alpha>128 || w<=0 || h<=0 || w>4096 || h>4096 || x<ox || y<oy) return false;
+    const auto ceil16=[](std::int64_t n){return (n+15)/16;};
+    const auto left=ceil16(std::int64_t(x)-ox),top=ceil16(std::int64_t(y)-oy);
+    const auto right=ceil16(std::int64_t(x)-ox+w),bottom=ceil16(std::int64_t(y)-oy+h);
+    if (right>2048 || bottom>2048 || right<=left || bottom<=top) return false;
+    at1::native_ui::Canvas canvas{int(left),int(top),unsigned(right-left),unsigned(bottom-top),
+        std::vector<std::uint32_t>((right-left)*(bottom-top))};
+    canvas.sprite_state=true;
+    const auto &last=rects.back();
+    canvas.sprite_tail={unsigned(x-ox+last.x0*w/raster_width),unsigned(y-oy+last.y0*h/22),
+        unsigned(x-ox+last.x1*w/raster_width),unsigned(y-oy+last.y1*h/22),depth,unsigned(rects.size()),alpha};
+    if (!at1::native_ui::valid(canvas)) return false;
+    for (const auto &q:rects) {
+        const auto x0=ceil16(std::int64_t(x)-ox+q.x0*w/raster_width)-left;
+        const auto x1=ceil16(std::int64_t(x)-ox+q.x1*w/raster_width)-left;
+        const auto y0=ceil16(std::int64_t(y)-oy+q.y0*h/22)-top;
+        const auto y1=ceil16(std::int64_t(y)-oy+q.y1*h/22)-top;
+        for(auto yy=y0;yy<y1;++yy) for(auto xx=x0;xx<x1;++xx)
+            canvas.rgba[std::size_t(yy)*canvas.width+xx]=0xffffffu|(alpha<<24);
+    }
+    out=std::move(canvas); return true;
 }
 bool binding(const Source &s) {
     return span(s.pointer,s.original.size()) && std::equal(s.original.begin(),s.original.end(),g_ram+s.pointer) &&
@@ -170,11 +256,22 @@ bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
     if(c.r[23].w[0]!=(id?0x413458u:0x413430u)||!binding(*it->source))return false;
     auto legend=label(it->mode,id);if(!drawable(legend)){++stats.refused;return false;}
     auto rects=rectangles(legend);
-    // One native REGLIST GIF packet: PRE untextured ABE/FST sprite, then
-    // RGBAQ/XYZ2/XYZ2 per span. No texture/icon cache exists to go stale.
-    const auto qwords=1u+unsigned((rects.size()*3+1)/2),queue=c.r[22].w[0];
+    // One REGLIST packet with explicit PRIM/RGBAQ/XYZ2/XYZ2 per span.
+    // PRE is ignored for REGLIST; never inherit a previous textured primitive.
+    const auto qwords=1u+unsigned(rects.size()*2),queue=c.r[22].w[0];
     if(!span(queue,64)||!qwords||qwords>=512)return false;
     auto packet=ld32(queue),used=ld32(queue+48);
+    const int x=ld32(context+16),y=c.r[19].w[0],w=c.r[21].w[0],h=c.r[18].w[0];
+    if(w<=0||h<=0||w>4096||h>4096||!span(packet,qwords*16))return false;
+    const auto submit=at1::native_ui::submitter.load();
+    at1::native_ui::Canvas canvas;
+    bool direct=false;
+    // Do not add a new guest flush/yield boundary: the existing prompt scopes
+    // and overflow continuation are host-owned, not a new savestate protocol.
+    // An empty batch alone does NOT prove later DMA/bank equivalence.
+    // Fail closed until the downstream transport contract is verified.
+    if(direct_contract_verified && submit && !used) try { direct=native_canvas(rects,x,y,w,h,unsigned(c.r[2].d[0]>>24)&255,ld32(0xa7a798),canvas); }
+    catch(const std::bad_alloc &) {} // no state changed; original packet remains available
     if(used+qwords>=512){
         // Use the game's REAL packet-flush owner, not an unbounded host buffer.
         // Preserve caller-saved registers across this extra native call. The
@@ -182,14 +279,16 @@ bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
         require(pending.size()<32,"native prompt pending flush capacity");
         pending.push_back({c,queue});c.r[4].w[0]=queue;c.r[31].w[0]=pc;c.pc=0x10694c;++stats.flushes;return true;
     }
-    const int x=ld32(context+16),y=c.r[19].w[0],w=c.r[21].w[0],h=c.r[18].w[0];
-    if(w<=0||h<=0||w>4096||h>4096||!span(packet,qwords*16))return false;
+    if(direct && submit(canvas)) {
+        ++stats.native_draws; ++stats.replacements;
+        c.pc=0x13342c;return true;
+    }
     auto xy=[&](int xx,int yy){return std::uint64_t(std::uint16_t(xx))|(std::uint64_t(std::uint16_t(yy))<<16)|(std::uint64_t(ld32(0xa7a798))<<32);};
     std::vector<std::uint64_t> words;
-    words.push_back(rects.size()|(1ull<<15)|(1ull<<46)|(0x146ull<<47)|(1ull<<58)|(3ull<<60));
-    words.push_back(0x551); // REGLIST RGBAQ, XYZ2, XYZ2
+    words.push_back(rects.size()|(1ull<<15)|(1ull<<58)|(4ull<<60));
+    words.push_back(0x5510); // REGLIST PRIM, RGBAQ, XYZ2, XYZ2
     const auto alpha=c.r[2].d[0]&0xff000000ull;
-    for(auto r:rects){words.push_back(alpha|0x00ffffffu);words.push_back(xy(x+r.x0*w/32,y+r.y0*h/22));words.push_back(xy(x+r.x1*w/32,y+r.y1*h/22));}
+    for(auto r:rects){words.push_back(0x146);words.push_back(alpha|0x00ffffffu);words.push_back(xy(x+r.x0*w/raster_width,y+r.y0*h/22));words.push_back(xy(x+r.x1*w/raster_width,y+r.y1*h/22));}
     if(words.size()%2)words.push_back(0);
     for(unsigned i=0;i<words.size();++i)st64(packet+8*i,words[i]);
     st32(queue,packet+qwords*16);st32(queue+48,used+qwords);++stats.replacements;
@@ -198,3 +297,4 @@ bool observe(Cpu &c,std::uint32_t pc,std::uint32_t identity) {
     c.pc=0x13342c;return true;
 }
 }
+
