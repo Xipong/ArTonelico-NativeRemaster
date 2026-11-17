@@ -24,6 +24,7 @@ import artonelico_resources as ar
 import asset_registry as registry
 import build_native_resources as producer
 import resource_profile as profile
+import resource_directory
 
 
 def tim2(seed):
@@ -84,6 +85,9 @@ class NativeResourceManifest(unittest.TestCase):
             if rebind:
                 binding.update(blob_bytes=len(data), blob_sha256=ar.digest(data))
             (cls.out / (name + '.at1res')).write_bytes(data)
+            if accepted:
+                resource_directory.export(cls.out/(name+'.at1res'), cls.out/(name+'.at1res.directory'),
+                                          binding['blob_sha256'])
             cls.cases.append((name, binding, accepted))
 
         case('one', *cls.one[:2], True)
@@ -92,6 +96,13 @@ class NativeResourceManifest(unittest.TestCase):
         fonts = (ROOT / 'game-data/fonts.at1res').read_bytes()
         case('retail-fonts', fonts, cls.profile['default_package'], True, rebind=False)
         base, receipt = cls.two[:2]
+        edited = bytearray(base)
+        row = 128 + 224
+        size, at = struct.unpack_from('<II', edited, row + 140)
+        edited[at + 64] ^= 1
+        edited[row + 184:row + 216] = hashlib.sha256(edited[at:at + size]).digest()
+        case('edited-unrebound', edited, receipt, False, rebind=False)
+        case('edited-rebound', edited, receipt, True)
 
         def mutation(name, offset, value, fmt='<I', *, repair_payload_digest=False, binding_updates=None):
             data = bytearray(base)
@@ -201,6 +212,9 @@ class NativeResourceManifest(unittest.TestCase):
 
     def test_cpp_session_fallback_heap_handoff_state_and_boot_binding(self):
         self.native('sessions')
+
+    def test_cpp_directory_session_updated_binding_and_partial_fallback(self):
+        self.native('directories')
 
     def test_default_manifest_and_runtime_mirrors(self):
         self.assertEqual(ar.digest((ROOT / 'game-data/fonts.at1res').read_bytes()), producer.BLOB_SHA256)
@@ -315,7 +329,7 @@ class NativeResourceManifest(unittest.TestCase):
 
     def test_selected_receipt_and_generated_header_are_one_build_input(self):
         project = self.out / 'selected-project'
-        for name in (*profile.BUILD_INPUTS, 'native/at1_native_resources.cpp', 'native/at1_native_resources.hpp',
+        for name in (*profile.adapter_sources(ROOT), 'native/at1_native_resources.cpp', 'native/at1_native_resources.hpp',
                      'native/at1_native_lzr.cpp', 'native/at1_native_lzr.hpp'):
             target = project / name;target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / name, target)

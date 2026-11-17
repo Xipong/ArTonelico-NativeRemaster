@@ -122,6 +122,46 @@ bool ram(std::uint32_t p,std::uint32_t n) { return p && p<kRamSize && n<=kRamSiz
 bool overlap(std::uint32_t a,std::uint32_t an,std::uint32_t b,std::uint32_t bn) {
     return std::uint64_t(a)<std::uint64_t(b)+bn && std::uint64_t(b)<std::uint64_t(a)+an;
 }
+void directory_member(const std::filesystem::path &path, std::span<std::uint8_t> out) {
+    // Names are fixed by this reader, never taken from untrusted index strings.
+    // These checks are not an atomic filesystem snapshot. Full reconstructed
+    // bytes still require the independent compiled PackageBinding admission.
+    if (!std::filesystem::is_regular_file(std::filesystem::symlink_status(path)))
+        throw std::runtime_error("AT1RES directory member missing/not regular");
+    std::ifstream f(path,std::ios::binary|std::ios::ate);
+    if (!f || f.tellg()!=std::streampos(out.size()))
+        throw std::runtime_error("AT1RES directory member size");
+    f.seekg(0);
+    if (!f.read(reinterpret_cast<char*>(out.data()),std::streamsize(out.size())) || f.peek()!=EOF)
+        throw std::runtime_error("AT1RES directory short/changed read");
+}
+std::vector<std::uint8_t> directory_package(const std::filesystem::path &path,
+                                         const PackageBinding &binding) {
+    if (std::filesystem::is_symlink(std::filesystem::symlink_status(path)))
+        throw std::runtime_error("AT1RES directory symlink refused");
+    constexpr std::uint32_t header_bytes=128, row_bytes=224;
+    const std::uint64_t index_bytes=header_bytes+std::uint64_t(binding.asset_count)*row_bytes;
+    if (!binding.asset_count || binding.asset_count>kMaximumResourceCount || index_bytes>binding.blob_bytes)
+        throw std::runtime_error("AT1RES directory index bounds");
+    std::vector<std::uint8_t> bytes(binding.blob_bytes);
+    directory_member(path/"index.at1res",std::span(bytes).first(std::size_t(index_bytes)));
+    if (u32(bytes,12)!=binding.asset_count || u32(bytes,24)!=index_bytes)
+        throw std::runtime_error("AT1RES directory index geometry");
+    std::uint32_t end=std::uint32_t(index_bytes);
+    for (std::uint32_t i=0;i<binding.asset_count;++i) {
+        const auto row=header_bytes+i*row_bytes;
+        const auto size=u32(bytes,row+140), offset=u32(bytes,row+144);
+        if (offset!=end || size<16 || size>kMaximumAssetBytes ||
+            offset>bytes.size() || size>bytes.size()-offset)
+            throw std::runtime_error("AT1RES directory payload bounds");
+        const auto ordinal=std::to_string(i);
+        const auto name=std::string(8-ordinal.size(),'0')+ordinal+".bin";
+        directory_member(path/name,std::span(bytes).subspan(offset,size));
+        end+=size;
+    }
+    if (end!=bytes.size()) throw std::runtime_error("AT1RES directory payload end");
+    return bytes;
+}
 }
 bool Package::load(std::span<const std::uint8_t> b, std::string &error,
                    const PackageBinding &binding) {
@@ -259,10 +299,15 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         if (binding.blob_bytes<128 || binding.blob_bytes>kMaximumResourceBytes) {
             error="AT1RES manifest size limit"; return false;
         }
-        std::ifstream f(path,std::ios::binary|std::ios::ate);
-        if(!f || f.tellg()!=std::streampos(binding.blob_bytes)) { error="AT1RES missing optional file/size"; return false; }
-        std::vector<std::uint8_t> b(binding.blob_bytes); f.seekg(0);
-        if(!f.read(reinterpret_cast<char*>(b.data()),b.size()) || f.peek()!=EOF) { error="AT1RES short/changed read"; return false; }
+        std::vector<std::uint8_t> b;
+        std::error_code status_error;
+        if (std::filesystem::is_directory(path,status_error)) b=directory_package(path,binding);
+        else {
+            std::ifstream f(path,std::ios::binary|std::ios::ate);
+            if(!f || f.tellg()!=std::streampos(binding.blob_bytes)) { error="AT1RES missing optional file/size"; return false; }
+            b.resize(binding.blob_bytes); f.seekg(0);
+            if(!f.read(reinterpret_cast<char*>(b.data()),b.size()) || f.peek()!=EOF) { error="AT1RES short/changed read"; return false; }
+        }
         active_=package_.load_owned(std::move(b),error,binding);
         // Optional evidence allocation cannot disable a valid native load.
         if (active_) try {
