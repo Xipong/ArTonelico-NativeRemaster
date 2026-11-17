@@ -6,6 +6,13 @@
 #include <vector>
 struct Dense {int x{},y{},advance=6144;unsigned width{},height{};std::vector<std::uint8_t> alpha;};
 using at1::native_ui::Glyph;
+std::vector<Glyph> catalog_glyphs;
+std::vector<unsigned> catalog_scalars;
+bool catalog_raster(char32_t scalar,Glyph &out) {
+    const auto it=std::find(catalog_scalars.begin(),catalog_scalars.end(),unsigned(scalar));
+    if(it==catalog_scalars.end())return false;
+    out=catalog_glyphs[std::size_t(it-catalog_scalars.begin())];return true;
+}
 Glyph oracle(const Dense &g) {
     Glyph out;out.advance=g.width?(int(g.width)*5+23)/24+2:7;
     const int left=48,top=456+g.y*5;
@@ -54,7 +61,16 @@ int main(int argc,char **argv){
         std::ifstream f(argv[1],std::ios::binary);assert(f);std::vector<std::uint8_t>b((std::istreambuf_iterator<char>(f)),{});assert(b.size()>132);std::size_t p=116;
         const auto word=[&](){assert(p+4<=b.size());auto n=std::uint32_t(b[p])|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);p+=4;return n;};
         assert(word()==24);word();word();assert(word()==161);
-        for(unsigned i=0;i<161;++i){const auto scalar=word();Dense g;g.x=std::int32_t(word());g.y=std::int32_t(word());g.advance=std::int32_t(word());g.width=word();g.height=word();const auto n=word();assert(n==g.width*g.height&&p+n<=b.size());g.alpha.assign(b.begin()+p,b.begin()+p+n);p+=n;check(g);Glyph out;assert(at1::rodin_pc_font::convert(g,out));if(scalar!=32)assert(std::any_of(out.alpha4.begin(),out.alpha4.end(),[](auto a){return a!=0;}));++tested;}
+        for(unsigned i=0;i<161;++i){const auto scalar=word();Dense g;g.x=std::int32_t(word());g.y=std::int32_t(word());g.advance=std::int32_t(word());g.width=word();g.height=word();const auto n=word();assert(n==g.width*g.height&&p+n<=b.size());g.alpha.assign(b.begin()+p,b.begin()+p+n);p+=n;check(g);Glyph out;assert(at1::rodin_pc_font::convert(g,out));if(scalar!=32)assert(std::any_of(out.alpha4.begin(),out.alpha4.end(),[](auto a){return a!=0;}));assert(at1::rodin_pc_font::convert_high(g,out));catalog_glyphs.push_back(out);catalog_scalars.push_back(scalar);++tested;}
+    }
+    if(!catalog_glyphs.empty()) {
+        namespace ui=at1::native_ui;
+        ui::Canvas c{179,52,432,268,{},4};c.glyph_mode=true;
+        const std::u32string rows[]={U"Настройки ПК",U"Разрешение: 3840 x 2160",U"Полный экран: Вкл.",
+            U"Частота кадров: 240",U"Курсор: Авто",U"Масштаб: 6",U"Применить",U"Назад"};
+        for(unsigned i=0;i<8;++i)assert(ui::line(rows[i],12,6+i*28,catalog_raster,c.glyphs));
+        assert(ui::direct_high_coverage(c));c.wide_pc=true;assert(ui::direct_high_coverage(c));
+        c.glyphs[1].x=c.glyphs[0].x;assert(!ui::direct_high_coverage(c));
     }
     std::cout<<tested<<" exact isotropic Rodin tile cases; empty space/11 atomic rejection cases PASS\n";
 }

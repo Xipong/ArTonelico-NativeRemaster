@@ -1742,7 +1742,7 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 // pixels. It preserves the same dense sampling/coverage rule at every GS scale.
 // Native 24px alpha4 atlas + bounded spatial quad list. Maximum coverage,
 // rather than last writer or repeated source-over, matches proportional tiles.
-fn native_ui_high_glyph() -> bool { return prm(13u) == 4u || prm(13u) == 5u; }
+fn native_ui_high_glyph() -> bool { return prm(13u) >= 4u && prm(13u) <= 7u; }
 fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
     let base = prm(6u);
     let high = native_ui_high_glyph();
@@ -1799,6 +1799,57 @@ fn native_ui_affine_source(pixel: u32, k: u32) -> u32 {
     let a = (alpha + area/2u)/area;
     return select(0u, 0x00ffffffu | (a<<24u), a != 0u);
 }
+// Source cells are 7/48 logical pixels wide/high (14px quad / 96px atlas).
+// Wide X cells are 7/64 after the original 3/4 transform. Integrate directly
+// into each GS sample: density does not appear, and source detail is not first
+// rounded into a 14*density bitmap. Host proves non-overlapping ink bounds.
+fn native_ui_high_source(pixel: u32, k: u32) -> u32 {
+    let wide=prm(13u)==7u;
+    let unit_x=select(48,64,wide);
+    let scale=i32(SCALE);
+    let sub=vec2<i32>(i32(k%SCALE),i32(k/SCALE));
+    let width=select(prm(4u),prm(15u),wide);
+    let origin=select(48*i32(prm(2u)),5120+48*i32(prm(16u)),wide);
+    let lo=vec2<i32>((i32(prm(2u)+pixel%prm(4u))*scale+sub.x)*unit_x-origin*scale,
+                    (i32(pixel/prm(4u))*scale+sub.y)*48);
+    let hi=lo+vec2<i32>(unit_x,48);
+    let first=max(lo.x,0)/(16*48*scale);
+    let limit=min(hi.x,i32(width)*48*scale);
+    if(limit<=max(lo.x,0)) { return 0u; }
+    let last=(limit-1)/(16*48*scale);
+    let base=prm(6u);
+    let ty=(pixel/prm(4u))/16u;
+    let cell=7*scale;
+    var sum=0u;
+    for(var tx=first;tx<=last;tx+=1) {
+        let tile=5u+(ty*data[base]+u32(tx))*2u;
+        let refs=data[base+tile];let count=data[base+tile+1u];
+        for(var i=0u;i<count;i+=1u) {
+            let q=base+data[base+1u]+data[base+refs+i]*3u;
+            let x=i32(data[q]);let y=i32(data[q+1u]);
+            // A wide sample may touch two atlas tiles. Integrate each owned
+            // quad once, even if its spatial reference appears in both lists.
+            if(tx!=first && x<(first+1)*16 && x+14>first*16) { continue; }
+            let start=vec2<i32>(x,y)*48*scale;
+            let lower=max(lo-start,vec2<i32>(0));
+            let upper=min(hi-start,vec2<i32>(96*cell));
+            if(any(upper<=lower)) { continue; }
+            let a=lower/cell;let b=(upper+cell-1)/cell;
+            for(var sy=a.y;sy<b.y;sy+=1) {
+                let wy=min(upper.y,(sy+1)*cell)-max(lower.y,sy*cell);
+                for(var sx=a.x;sx<b.x;sx+=1) {
+                    let wx=min(upper.x,(sx+1)*cell)-max(lower.x,sx*cell);
+                    let nibble=u32(sy*96+sx);
+                    let packed=data[base+data[base+2u]+data[q+2u]*1152u+nibble/8u];
+                    sum+=((packed>>((nibble%8u)*4u))&15u)*u32(wx*wy);
+                }
+            }
+        }
+    }
+    let area=u32(unit_x*48)*15u;
+    let alpha=min(128u,(sum*data[base+3u]+area/2u)/area);
+    return select(0u,0x00ffffffu|(alpha<<24u),alpha!=0u);
+}
 fn native_ui_stream_pixel(record: u32) -> u32 {
     if (prm(13u) != 1u) { return record; }
     let density = prm(12u);
@@ -1815,6 +1866,7 @@ fn native_ui_texel(pixel: u32, p: vec2<u32>) -> u32 {
     return data[prm(6u) + (origin.y + p.y) * width * density + origin.x + p.x];
 }
 fn native_ui_source(pixel: u32, k: u32) -> u32 {
+    if(prm(13u)==6u || prm(13u)==7u) { return native_ui_high_source(pixel,k); }
     if (prm(13u) == 3u || prm(13u) == 5u) { return native_ui_affine_source(pixel, k); }
     let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
     let sub = vec2<u32>(k % SCALE, k / SCALE);

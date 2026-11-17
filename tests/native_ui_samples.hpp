@@ -76,3 +76,40 @@ inline unsigned affine_sample(const Canvas &c, unsigned dx, unsigned dy, unsigne
     return a ? 0x00ffffffu | (a<<24) : 0;
 }
 }
+
+namespace native_ui_samples {
+// Independent source-driven area oracle. Production walks destination samples
+// and atlas spatial references; here each 96px source cell distributes its exact
+// rectangular coverage into the output lattice, without using tile metadata.
+inline std::vector<unsigned> direct_samples(const Canvas &c, unsigned scale) {
+    using I=std::int64_t;
+    const I ux=c.wide_pc?64:48, uy=48;
+    const I tx=at1::native_ui::target_x(c), width=at1::native_ui::target_width(c);
+    const I sw=width*scale, sh=I(c.height)*scale;
+    std::vector<I> coverage(std::size_t(sw*sh));
+    const auto floor_div=[](I n,I d){return n/d-(n%d<0);};
+    for(const auto &q:c.glyphs) {
+        const I ox=(c.wide_pc?5120+48*I(c.x+q.x):48*I(c.x+q.x))*scale-tx*scale*ux;
+        const I oy=I(q.y)*48*scale;
+        for(I y=0;y<96;++y)for(I x=0;x<96;++x) {
+            const I a=((*q.glyph.high)[std::size_t(y*48+x/2)]>>((x&1)*4))&15;
+            if(!a)continue;
+            const I x0=ox+x*7*scale,x1=x0+7*scale,y0=oy+y*7*scale,y1=y0+7*scale;
+            for(I dy=std::max<I>(0,floor_div(y0,uy));dy<std::min(sh,(y1+uy-1)/uy);++dy)
+            for(I dx=std::max<I>(0,floor_div(x0,ux));dx<std::min(sw,(x1+ux-1)/ux);++dx) {
+                const I area=(std::min(x1,(dx+1)*ux)-std::max(x0,dx*ux))*(std::min(y1,(dy+1)*uy)-std::max(y0,dy*uy));
+                coverage[std::size_t(dy*sw+dx)]+=a*area;
+            }
+        }
+    }
+    std::vector<unsigned> out(std::size_t(width*c.height*scale*scale));
+    const I area=ux*uy*15;
+    for(I y=0;y<sh;++y)for(I x=0;x<sw;++x) {
+        const auto a=unsigned((coverage[std::size_t(y*sw+x)]*c.glyph_opacity+area/2)/area);
+        if(a>128)throw std::runtime_error("direct oracle overlapping ink");
+        const auto at=((y/scale)*width+x/scale)*scale*scale+(y%scale)*scale+x%scale;
+        out[std::size_t(at)]=a?0xffffffu|(a<<24):0;
+    }
+    return out;
+}
+}

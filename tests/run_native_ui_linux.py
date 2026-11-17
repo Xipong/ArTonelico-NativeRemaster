@@ -25,12 +25,14 @@ def main():
     parser.add_argument('--work-dir', type=Path, required=True)
     parser.add_argument('--backend', choices=('auto', 'vulkan', 'opengl'), default='auto')
     parser.add_argument('--red-control', action='store_true')
+    parser.add_argument('--direct-high', action='store_true', help='direct high glyph coverage, no intermediate density grid')
     parser.add_argument('--high-density', action='store_true', help='96px glyph atlas source detail; optionally combine with --affine')
     fixtures = parser.add_mutually_exclusive_group()
     fixtures.add_argument('--affine', action='store_true', help='source-bound wide PC atlas coverage and edge phases')
     fixtures.add_argument('--prompt-canvases', type=Path, help='30 production-hook canvas fixtures from native_prompt_canvas_cpu')
     fixtures.add_argument('--caption-canvases', type=Path, help='52 density-4 retail producer/DMA captions, pixel oracle relocated to (10,20)')
     args = parser.parse_args()
+    if args.direct_high: args.high_density=True
     if (args.prompt_canvases or args.caption_canvases) and args.red_control:
         parser.error('captured canvas readback is separate from the full ABI negative controls')
     obj = args.work_dir.resolve() / 'obj'
@@ -115,6 +117,8 @@ def main():
                 mutations = (('wrong_affine_anchor', '320+3*i32(prm(16u))', '324+3*i32(prm(16u))', [2]),)
             if args.high_density:
                 mutations=(('wrong_high_tile_size','let side = select(24u, 96u, high);','let side = 24u;',[4]),)
+            if args.direct_high:
+                mutations=(('wrong_source_cell_size','let cell=7*scale;','let cell=8*scale;',[3]),)
             for name, before, after, scales in mutations:
                 if baseline.count(before) != 1:
                     raise RuntimeError('nonunique negative-control boundary: ' + name)
@@ -124,6 +128,8 @@ def main():
         for label, path, scales, expected in targets:
             for scale in scales:
                 environment = dict(os.environ)
+                if args.direct_high: environment['AT1_DIRECT_UI']='1'
+                else: environment.pop('AT1_DIRECT_UI',None)
                 if args.high_density: environment['AT1_HIGH_UI']='1'
                 else: environment.pop('AT1_HIGH_UI',None)
                 if args.affine: environment['AT1_AFFINE_UI']='1'

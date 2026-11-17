@@ -222,6 +222,37 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
     if(next.size()>700000) return false;
     out = std::move(next); return true;
 }
+// Direct source-area filtering can sum per-glyph integrals only when actual
+// nonzero ink cells do not overlap. Prove that in exact 1/48 logical-pixel units;
+// ambiguous overlap retains the existing max-coverage dense-grid path.
+inline bool direct_high_coverage(const Canvas &c) {
+    if(!c.glyph_mode || !high_glyphs(c) || !valid(c)) return false;
+    struct Bounds { int x0=96,y0=96,x1=0,y1=0; };
+    struct Cached { const HighGlyph *glyph; Bounds ink; };
+    std::vector<Cached> cache;
+    std::vector<Bounds> boxes;
+    cache.reserve(c.glyphs.size());boxes.reserve(c.glyphs.size());
+    for(const auto &q:c.glyphs) {
+        const auto *glyph=q.glyph.high.get();
+        auto it=std::find_if(cache.begin(),cache.end(),[&](const auto &v){return v.glyph==glyph;});
+        if(it==cache.end()) {
+            Bounds ink;
+            for(int y=0;y<96;++y)for(int x=0;x<96;++x)
+                if(((*glyph)[y*48+x/2]>>((x&1)*4))&15) {
+                    ink.x0=std::min(ink.x0,x);ink.y0=std::min(ink.y0,y);
+                    ink.x1=std::max(ink.x1,x+1);ink.y1=std::max(ink.y1,y+1);
+                }
+            cache.push_back({glyph,ink});it=cache.end()-1;
+        }
+        const auto &ink=it->ink;
+        if(ink.x0>=ink.x1 || ink.y0>=ink.y1) continue;
+        Bounds b{q.x*48+ink.x0*7,q.y*48+ink.y0*7,q.x*48+ink.x1*7,q.y*48+ink.y1*7};
+        for(const auto &other:boxes)
+            if(b.x0<other.x1 && other.x0<b.x1 && b.y0<other.y1 && other.y0<b.y1) return false;
+        boxes.push_back(b);
+    }
+    return true;
+}
 // All glyphs/metrics and bounds are checked before publication. Never silently
 // clip a missing glyph or overflowing label into a successful native page.
 inline bool line(std::u32string_view text, int x, int y, Raster raster, std::vector<Quad> &out) {

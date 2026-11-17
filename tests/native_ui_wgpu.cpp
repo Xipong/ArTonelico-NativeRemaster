@@ -148,7 +148,8 @@ int main(int argc, char **argv) {
         }
         require(file.peek()==EOF,"canvas fixture trailing bytes");
     }
-    const bool high = std::getenv("AT1_HIGH_UI") != nullptr;
+    const bool direct = std::getenv("AT1_DIRECT_UI") != nullptr;
+    const bool high = direct || std::getenv("AT1_HIGH_UI") != nullptr;
     const bool affine = std::getenv("AT1_AFFINE_UI") != nullptr;
     unsigned bad = 0, n = 0;
     std::vector<unsigned> initial(words * samples), expected(words * samples);
@@ -166,10 +167,13 @@ int main(int argc, char **argv) {
                 c.glyphs[i].glyph.high=tile;
             }
             c.glyphs.back().glyph.high=c.glyphs.front().glyph.high;
+            if(direct) for(unsigned i=0;i<c.glyphs.size();++i){c.glyphs[i].x=int(i%2)*14;c.glyphs[i].y=int(i/2)*14;}
         }
         if (affine) { c.x=2+pattern%4; c.wide_pc=true; }
         const auto target_x=at1::native_ui::target_x(c);
         const auto target_width=at1::native_ui::target_width(c);
+        std::vector<unsigned> direct_pixels;
+        if(direct){require(at1::native_ui::direct_high_coverage(c),"direct non-overlap admission");direct_pixels=native_ui_samples::direct_samples(c,scale);}
         std::vector<unsigned> glyph_words;
         if (stream == 2) {
             require(at1::native_ui::make_glyph_stream(c, glyph_words), "glyph stream refused");
@@ -185,7 +189,7 @@ int main(int argc, char **argv) {
         prm[7] = target_x + clipped; prm[8] = target_x + target_width - 1;
         prm[9] = c.y; prm[10] = c.y + c.height - 1 - clipped; prm[11] = psm; prm[12] = density;
         std::vector<unsigned> data(prm[6], 0xdeadbeef);
-        prm[13] = high ? (affine ? 5 : 4) : affine ? 3 : stream; prm[14] = 0; prm[15]=c.width; prm[16]=c.x;
+        prm[13] = direct ? (affine ? 7 : 6) : high ? (affine ? 5 : 4) : affine ? 3 : stream; prm[14] = 0; prm[15]=c.width; prm[16]=c.x;
         if (stream == 2) { data.insert(data.end(), glyph_words.begin(), glyph_words.end()); }
         else if (stream == 1) {
             // Construct transport independently of the production encoder so
@@ -210,7 +214,7 @@ int main(int argc, char **argv) {
             const auto word = address32(0, 2, dx, dy) / 4;
             require(word < words, "oracle framebuffer exceeds readback");
             for (unsigned k = 0; k < samples; ++k) {
-                const auto src = affine ? native_ui_samples::affine_sample(c, dx, y, k, scale) : native_ui_samples::sample(c, y * c.width + x, k, scale);
+                const auto src = direct ? direct_pixels[(y*target_width+x)*samples+k] : affine ? native_ui_samples::affine_sample(c, dx, y, k, scale) : native_ui_samples::sample(c, y * c.width + x, k, scale);
                 auto &dst = expected[word * samples + k];
                 const auto result = at1::native_ui::blend(src, dst);
                 dst = psm == PSMCT24 ? (dst & 0xff000000u) | (result & 0xffffffu) : result;

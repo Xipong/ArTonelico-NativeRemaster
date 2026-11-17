@@ -189,6 +189,7 @@ WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
 bool g_native_ui_dense = false; // old explicit shader overrides may own only scale1 ABI
 bool g_native_rt_exact = false; // opt-in, admitted CT32 FST sprite experiment
+bool g_native_ui_direct = false; // direct 96px source coverage, no density lattice
 bool g_native_ui_high = false; // 96px source-owned PC atlas ABI
 bool g_native_ui_affine = false; // source-bound PC horizontal affine ABI
 bool g_native_ui_glyphs = false; // optional native glyph atlas ABI
@@ -4077,6 +4078,8 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_native_ui_dense = shader_text.empty() || shader_text.find("fn native_ui_source(") != std::string::npos;
     const bool has_exact_rt = shader_text.empty() || (shader_text.find("override HAS_EXACT_RT") != std::string::npos && shader_text.find("fn native_rt_axis(") != std::string::npos);
     g_native_rt_exact = has_exact_rt && os::env("PS2_NATIVE_RT_NEAREST") == "1";
+    g_native_ui_direct = os::env("PS2_NATIVE_UI_DIRECT") != "0" &&
+        (shader_text.empty() || shader_text.find("fn native_ui_high_source(") != std::string::npos);
     g_native_ui_high = shader_text.empty() || shader_text.find("fn native_ui_high_glyph(") != std::string::npos;
     g_native_ui_affine = shader_text.empty() || shader_text.find("fn native_ui_affine_source(") != std::string::npos;
     g_native_ui_glyphs = shader_text.empty() || shader_text.find("fn native_ui_glyph_texel(") != std::string::npos;
@@ -4196,9 +4199,13 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     at1::native_ui::PixelStream stream;
     bool compact = false;
     std::vector<std::uint32_t> glyph_words;
+    bool direct_high=false;
     if (canvas.glyph_mode) {
         if (!canvas.glyph_opacity || canvas.glyphs.empty()) return true;
-        try { if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid"); }
+        try {
+            if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid");
+            if(g_native_ui_direct) direct_high=at1::native_ui::direct_high_coverage(canvas);
+        }
         catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
     }
     if (!canvas.glyph_mode && g_native_ui_stream) {
@@ -4218,7 +4225,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size() * 4);
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
-        canvas.raster_scale, at1::native_ui::high_glyphs(canvas) ? (canvas.wide_pc ? 5u : 4u) : canvas.wide_pc ? 3u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x)});
+        canvas.raster_scale, direct_high ? (canvas.wide_pc ? 7u : 6u) : at1::native_ui::high_glyphs(canvas) ? (canvas.wide_pc ? 5u : 4u) : canvas.wide_pc ? 3u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
     const auto written = pages(target.bp, target.bw, target.psm, x, canvas.y,
         x + int(width) - 1, canvas.y + int(canvas.height) - 1);

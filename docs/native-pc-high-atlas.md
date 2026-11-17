@@ -45,3 +45,32 @@ font size or UI coordinate system. Modes 0..3 retain their existing layouts.
 These are converter, transport, producer and offscreen rendering witnesses, not
 full-game visual acceptance or an independent scene framebuffer. Catalog/font
 assets and previews are private test inputs and are not included in the repo.
+
+## Direct source coverage
+
+Modes 6/7 now integrate the immutable 96px glyph cells directly into each GS
+sample, in an exact integer lattice (48 units per logical pixel, 64 in the
+widescreen destination X axis). This removes the intermediate density-4 grid
+for eligible PC text. The result is independent of the canvas density, without
+changing glyph advances, source positions, affine anchors or pointer regions.
+It does not replace the GS framebuffer ABI or make the scene target-independent.
+
+The host first proves that the actual nonzero ink bounding boxes are disjoint.
+Overlapping or ambiguous glyphs retain modes 4/5 and their max-union behavior;
+we do not incorrectly sum overlapping alpha. The bounded proof scans each
+unique immutable high tile once per submission. GPU spatial lists restrict
+candidate glyphs, and a glyph crossing two lists is integrated only once.
+The stream and atlas allocation limits are unchanged. Existing high shaders
+without the direct helper retain modes 4/5; shaders without high transport still
+refuse the whole native draw. `PS2_NATIVE_UI_DIRECT=0` selects modes 4/5 for
+comparison and performance diagnosis.
+
+`run_native_ui_linux.py --direct-high [--affine] --red-control` compares the
+full production raster against an independent source-cell-driven integral:
+scales 1..6, densities 1/2/4, CT24/32, clipping and all affine phases. Both
+plain and affine suites pass 360 positive cases; a deliberately wrong cell
+size fails. Submission tests cover overlapping ink, direct admission and the
+old-path gate. The private catalog test verifies actual Russian PC rows retain
+their metrics and satisfy the proof. A CPU preview was inspected separately;
+it is not a captured game frame. Steam Deck throughput and full-game visual
+acceptance remain unverified, and no private glyph assets are published.
