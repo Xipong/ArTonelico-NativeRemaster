@@ -25,6 +25,12 @@ def main():
  bodies=bodies.replace('check(bridge.row(ram(),c.r[29].w[0],c.r[21].w[0]),"completed target frame capture");','co.items_target_observe(c,0x11715c,ram());')
  raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED']);s=(raw/'unit_0007.cpp').read_text();g=(raw/'unit_0070.cpp').read_text()
  selector=old.part(s,0x11e830,0x11efbc).replace('    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));','    set32(c.r[15],co.selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32((c.r[15].w[0] - 5584u))));',1)
+ cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
+ assert selector.count(cancel_read)==1
+ selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
+ prefix='void target_hide(ps2::Cpu&,unsigned,unsigned);\n'+prefix
+ prefix=prefix.replace('void unit_0070(Cpu&c,unsigned e,unsigned d){','void unit_0070(Cpu&c,unsigned e,unsigned d){if(e==229){target_hide(c,0,d);return;}if(e==178){c.pc=c.r[31].w[0];return;}')
+ bodies+=old.wrap('target_hide',old.part(g,0x2c2498,0x2c24d8))
  bodies+=old.wrap('input_native',selector)+old.wrap('category_move_native',old.part(s,0x11efbc,0x11f238))
  bodies+=old.wrap('stage_init',old.part((raw/'unit_008A.cpp').read_text(),0x328370,0x3283f4))
  bodies+=old.wrap('all_reset',old.part(g,0x2c22e8,0x2c23b0))+old.wrap('all_highlight',old.part(g,0x2c23b0,0x2c241c))+old.wrap('all_enable',old.part(g,0x2c2420,0x2c245c))
@@ -81,6 +87,8 @@ int main(int argc,char**argv){try{
 int main(int argc,char**argv){try{
  std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
  check(co.bind_cold_boot(rp::retail_sha256),"boot");auto&wide=at1_widescreen::session();std::string error;check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(b.data()),b.size()),error),"wide boot");transport.publish_environment({true,true,false,true,3});
+ prepare();check(wide.begin_frame(tick+1),"cancel wide frame");show();wide.finish_frame(tick);{const auto before=effects;check(transport.click(tick,20000,20000,true).owned,"proved wide cancel surface");run_target();check(g_cpu.r[2].sd[0]==1&&effects==before&&!(ld32(G+51456)&1),"original wide target cancellation");check(!ld32(0xadea30),"wide cancel global pad");}
+ for(int fault=0;fault<4;++fault){prepare();omit_seal=fault==0;omit_shadow=fault==1;check(wide.begin_frame(tick+1),"cancel proof fault");show(fault!=2,fault!=3);wide.finish_frame(tick);transport.click(tick,20000,20000,true);auto before=effects;run_target();check(g_cpu.r[2].sd[0]!=1&&effects==before,"unproven wide cancel");omit_seal=omit_shadow=false;}
  for(int card=0;card<8;++card){prepare();check(wide.begin_frame(tick+1),"wide frame");show();wide.finish_frame(tick);click(card);auto before=effects;run_target();check(effects==before+1&&ld16(S+1028)==0&&ld16(S+1030)==0,"actual wide all-party consumer");}
  prepare();check(wide.begin_frame(tick+1),"queued first frame");show();wide.finish_frame(tick);click(6);check(wide.begin_frame(tick+1),"queued second frame");show();wide.finish_frame(tick);{auto before=effects;run_target();check(effects==before+1&&ld16(S+1028)==0&&ld16(S+1030)==0,"identical source ACK erased queued target");}
  for(int fault=0;fault<6;++fault){prepare();omit_seal=fault==0;omit_shadow=fault==1;check(wide.begin_frame(tick+1),"fault frame");if(fault==5)wide.finish_frame(tick+1);show(fault!=2,fault!=3);wide.finish_frame(tick);if(fault==4)transport.publish_environment({true,true,false,true,4});click(4);auto before=effects;run_target();check(effects==before,"unproven wide target activated");omit_seal=omit_shadow=false;transport.publish_environment({true,true,false,true,3});}
@@ -90,7 +98,7 @@ int main(int argc,char**argv){try{
  with tempfile.TemporaryDirectory() as d:
   d=Path(d);p=d/'desktop.cpp';p.write_text('#include "at1_widescreen.hpp"\n#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support);exe=d/'desktop'
   modules=('at1_pointer','at1_pointer_runtime','at1_crafting_pointer','at1_dialogue_pointer','at1_recipe_pointer','at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')
-  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*[str(ROOT/'native'/(n+'.cpp')) for n in modules],'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
+  subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O0','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*[str(ROOT/'native'/(n+'.cpp')) for n in modules],'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)
 if __name__=='__main__':main()
 

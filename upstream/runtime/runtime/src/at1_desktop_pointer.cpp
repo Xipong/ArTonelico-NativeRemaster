@@ -1101,7 +1101,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 transport_.clear();item_target_pending_=-1;if(!serial(menu_surface_))return;
             }
             item_target_presented_=s.item_target;item_target_presented_valid_=pointer;
-            if(pointer)transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});else transport_.clear();
+            if(pointer)transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true});else transport_.clear();
             items_navigation_=items_.binding();desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if(owner_==Owner::items_confirmation) {
             if(!(s.item_confirm.binding==items_.binding())||!at1_items_confirmation::active(ram,items_.binding()))continue;
@@ -1110,7 +1110,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 transport_.clear();item_confirm_pending_=-1;if(!serial(menu_surface_))return;
             }
             item_confirm_presented_=s.item_confirm;item_confirm_presented_valid_=pointer;
-            if(pointer)transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});else transport_.clear();
+            if(pointer)transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true});else transport_.clear();
             items_navigation_=items_.binding();desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if (owner_==Owner::items) {
             const auto binding=items_.binding();
@@ -1529,9 +1529,18 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
     }
     if(pc!=0x2c20cc)return;
     if(u32(ram,pc)!=0x27bdffe0){cancel();return;}
-    if(item_target_pending_>=0||!item_target_presented_valid_||frame_<item_target_presented_.frame||frame_-item_target_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
+    if(item_target_pending_!=-1){if(frame_<item_target_presented_.frame||frame_-item_target_presented_.frame>2)revoke();return;}
+    if(!item_target_presented_valid_||frame_<item_target_presented_.frame||frame_-item_target_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
     desktop_input::PointerCommand command{};
-    if(!transport_.take(frame_,menu_surface_,command)||command.action!=desktop_input::PointerAction::activate)return;
+    if(!transport_.take(frame_,menu_surface_,command))return;
+    if(command.action==desktop_input::PointerAction::cancel){
+        if((item_target_presented_.flags&0x400)&&c.r[4].w[0]==b.owner+1584&&c.r[16].w[0]==b.owner+1584&&c.r[17].w[0]==b.owner&&
+           c.r[31].w[0]==(item_target_presented_.phase==1?0x328414u:0x328070u)&&std::uint64_t(sp)+80==b.owner&&range(ram,sp,80)&&
+           u32(ram,sp+16)==0x13cd18&&u32(ram,sp+64)==0x328620&&
+           at1_items_target::matches_after_focus(ram,item_target_presented_,item_target_presented_.selected))item_target_pending_=-2;
+        return;
+    }
+    if(command.action!=desktop_input::PointerAction::activate)return;
     const auto target=item_target_.hit(ram,item_target_presented_,command.x,command.y,viewport_);
     if(target<0)return;
     if(item_target_presented_.phase==1){
@@ -1675,9 +1684,19 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         }
         if(pc!=0x2bec40)return;
         if(u32(ram,pc)!=0x27bdfff0){cancel();return;}
-        if(item_confirm_pending_>=0||!item_confirm_presented_valid_||frame_<item_confirm_presented_.frame||frame_-item_confirm_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
+        if(item_confirm_pending_!=-1){if(frame_<item_confirm_presented_.frame||frame_-item_confirm_presented_.frame>2)revoke();return;}
+        if(!item_confirm_presented_valid_||frame_<item_confirm_presented_.frame||frame_-item_confirm_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
         desktop_input::PointerCommand command{};
-        if(!transport_.take(frame_,menu_surface_,command)||command.action!=desktop_input::PointerAction::activate)return;
+        if(!transport_.take(frame_,menu_surface_,command))return;
+        if(command.action==desktop_input::PointerAction::cancel){
+            if((item_confirm_presented_.selector_flags&0x400)&&c.r[4].w[0]==b.owner+28224&&c.r[16].w[0]==b.owner&&
+               c.r[31].w[0]==0x2c5224&&std::uint64_t(sp)+176==b.owner&&range(ram,sp,176)&&
+               u32(ram,sp+16)==0x13cd18&&(u32(ram,sp+64)==0x2c4f90||u32(ram,sp+64)==0x2c5010)&&
+               u32(ram,sp+112)==0x13cd18&&u32(ram,sp+160)==0x2c54b0&&
+               at1_items_confirmation::matches_after_focus(ram,item_confirm_presented_,item_confirm_presented_.selected))item_confirm_pending_=-2;
+            return;
+        }
+        if(command.action!=desktop_input::PointerAction::activate)return;
         const auto target=item_confirm_.hit(ram,b,item_confirm_presented_,command.x,command.y,viewport_);
         if(target<0)return;
         if(!kernel::select_items_confirmation(c,b.owner,target)){revoke();return;}
@@ -1756,7 +1775,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu&c,std::span<std::uint8_t> ram,st
 std::uint32_t Coordinator::selector_cancel_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,true);}
 std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original,bool cancelling) {
     frame_boundary(ram);
-    if(cancelling&&owner_!=Owner::shop)return original;
+    if(cancelling&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation)return original;
     if(owner_==Owner::shop) {
         const bool cancel_pending=shop_confirm_pending_==-2||(shop_pending_&&shop_.cancel_pending());
         // Native input wins even if its confirm branch returns before the cancel read.
@@ -1781,26 +1800,28 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
         shop_pending_=false;shop_.cancel();shop_presented_valid_=false;transport_.clear();return result;
     }
     if(owner_==Owner::items_target){
-        if(item_target_pending_<0)return original;
+        if(item_target_pending_==-1)return original;
         const auto b=item_target_.binding();const auto sp=c.r[29].w[0];
         if(original||u32(ram,0xadea30)||u32(ram,0xadea28)){revoke();return original;}
+        if(cancelling!=(item_target_pending_==-2))return original;
         if(c.r[4].w[0]!=b.owner+44496||c.r[31].w[0]!=0x2c21ac||std::uint64_t(sp)+128!=b.owner)return original;
         const int target=item_target_pending_;item_target_pending_=-1;
         const bool valid=item_target_presented_valid_&&frame_>=item_target_presented_.frame&&frame_-item_target_presented_.frame<=2&&
             u32(ram,sp+32)==(item_target_presented_.phase==1?0x328414u:0x328070u)&&u32(ram,sp+64)==0x13cd18&&u32(ram,sp+112)==0x328620&&
-            at1_items_target::matches_after_focus(ram,item_target_presented_,target);
-        revoke();return valid?original|0x2000u:original;
+            at1_items_target::matches_after_focus(ram,item_target_presented_,target==-2?item_target_presented_.selected:target);
+        revoke();return valid?original|(target==-2?0x4000u:0x2000u):original;
     }
     if(owner_==Owner::items_confirmation) {
-        if(item_confirm_pending_<0)return original;
+        if(item_confirm_pending_==-1)return original;
         const auto b=items_.binding();const auto sp=c.r[29].w[0];
         if(original||u32(ram,0xadea30)||u32(ram,0xadea28)){revoke();return original;}
+        if(cancelling!=(item_confirm_pending_==-2))return original;
         if(c.r[4].w[0]!=b.owner+28252||c.r[31].w[0]!=0x2bec6c||std::uint64_t(sp)+208!=b.owner)return original;
         const int target=item_confirm_pending_;item_confirm_pending_=-1;
         const bool valid=item_confirm_presented_valid_&&frame_>=item_confirm_presented_.frame&&frame_-item_confirm_presented_.frame<=2&&
             u32(ram,sp+16)==0x2c5224&&u32(ram,sp+48)==0x13cd18&&
-            at1_items_confirmation::matches_after_focus(ram,item_confirm_presented_,target);
-        revoke();return valid ? original|0x2000u : original;
+            at1_items_confirmation::matches_after_focus(ram,item_confirm_presented_,target==-2?item_confirm_presented_.selected:target);
+        revoke();return valid ? original|(target==-2?0x4000u:0x2000u) : original;
     }
     if (owner_==Owner::items) {
         if(!items_pending_) return original;
