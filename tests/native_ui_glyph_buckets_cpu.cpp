@@ -64,6 +64,19 @@ int main(){
   std::vector<unsigned>a{123},b{123};
   assert(make_glyph_stream(c,a)==reference_stream(c,b));assert(a==b);
  }
+ // Distinct owners with identical content must retain the first atlas index.
+ // All differing bytes deliberately miss the hint samples: collisions are
+ // expected and the full comparison must keep unequal tiles separate.
+ Canvas collision;collision.glyph_mode=true;collision.width=432;collision.height=268;
+ for(unsigned i=0;i<540;++i){Quad q;q.x=i%30*14;q.y=i/30*14;
+  auto h=std::make_shared<HighGlyph>();(*h)[9]=i%251;(*h)[10]=i/251;
+  q.glyph.high=h;collision.glyphs.push_back(q);}
+ auto copy=std::make_shared<HighGlyph>(*collision.glyphs[0].glyph.high);
+ collision.glyphs.back().glyph.high=copy;
+ for(const auto&q:collision.glyphs)assert(high_glyph_hint(*q.glyph.high)==high_glyph_hint(*copy));
+ std::vector<unsigned>a,b;assert(make_glyph_stream(collision,a));assert(reference_stream(collision,b));assert(a==b);
+ // A retained owner modified through a mutable alias is not cached across calls.
+ (*copy)[11]=123;assert(make_glyph_stream(collision,a));assert(reference_stream(collision,b));assert(a==b);
  Canvas invalid;invalid.glyph_mode=true;invalid.width=20;invalid.height=20;invalid.glyphs.push_back(Quad{-1,0,14,{}});
  std::vector<unsigned> out{123};assert(!make_glyph_stream(invalid,out));assert(out==std::vector<unsigned>{123});
  puts("2000 byte-identical glyph streams + unchanged refusal PASS");

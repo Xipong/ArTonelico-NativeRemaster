@@ -6,6 +6,7 @@
 #include <atomic>
 #include <bit>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <memory>
 #include <string_view>
@@ -175,6 +176,16 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
 // opacity (high mode adds side=96). Each 16x16 logical tile has {reference offset,count}; each quad is
 // {x,y,glyph index}; a deduplicated 24px/96px alpha4 glyph uses 72/1152 words.
 // Offsets are relative words, never producer pointers. Build before publication.
+// Cheap rejection hint, never an identity or authority: unequal unsampled
+// cells still reach the full byte comparison. No cross-frame cached state.
+inline std::uint64_t high_glyph_hint(const HighGlyph &g) {
+    std::uint64_t h=1469598103934665603ull;
+    for(unsigned at=0;at<g.size();at+=64) {
+        std::uint64_t word;std::memcpy(&word,g.data()+at,sizeof(word));
+        h=(h^word)*1099511628211ull;
+    }
+    return h;
+}
 inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) {
     if (!c.glyph_mode || !valid(c)) return false;
     const unsigned columns = (c.width + 15)/16, rows = (c.height + 15)/16;
@@ -182,16 +193,21 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
     const unsigned header = high ? 5u : 4u;
     std::vector<const Glyph *> atlas;
     std::vector<unsigned> indices;
+    std::vector<std::uint64_t> hints;
     for (const auto &q : c.glyphs) {
-        // Repeated catalog letters share immutable storage. Check identity
-        // before comparing full tiles, so each unique glyph pays that cost once.
+        // Repeated catalog letters share immutable storage. Identity avoids
+        // even computing the hint. Content equality still owns deduplication.
         auto it = atlas.end();
         if(high) it=std::find_if(atlas.begin(),atlas.end(),[&](const auto *g){return g->high==q.glyph.high;});
-        if(it==atlas.end()) it = std::find_if(atlas.begin(), atlas.end(), [&](const auto *g) {
-            return high ? *g->high == *q.glyph.high : g->alpha4 == q.glyph.alpha4;
-        });
+        std::uint64_t hint=0;
+        if(it==atlas.end()) {
+            if(high) hint=high_glyph_hint(*q.glyph.high);
+            for(unsigned i=0;i<atlas.size();++i)
+                if(high ? (hints[i]==hint && *atlas[i]->high==*q.glyph.high)
+                        : atlas[i]->alpha4==q.glyph.alpha4) {it=atlas.begin()+i;break;}
+        }
         indices.push_back(unsigned(it-atlas.begin()));
-        if (it == atlas.end()) atlas.push_back(&q.glyph);
+        if (it == atlas.end()) {atlas.push_back(&q.glyph);hints.push_back(hint);}
     }
     const unsigned tiles=columns*rows;
     std::vector<unsigned> counts(tiles), cursors(tiles);
