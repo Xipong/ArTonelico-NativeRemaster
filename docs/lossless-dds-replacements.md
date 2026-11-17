@@ -26,6 +26,13 @@ limits. A valid DDS can exceed these budgets and fall back to original GS
 rendering; lossless textures are not an automatic performance improvement.
 The in-memory parser is independently dimension-bounded (maximum 256 MiB base).
 
+The `cdea0da` baseline had these formats in the runtime parser/shader but not in
+the canonical `native/` authoring copies. Restaging could therefore remove the
+runtime's RGBA/BGRA support. The canonical parser, format declarations and shader
+snippet now match that already-used runtime. No cache, identity, payload or
+sampling policy changed in this synchronization. The regression verifies exact
+parser/header mirrors and inclusion of the canonical shader in production WGSL.
+
 `tests/test_lossless_dds.py` exercises CPU decode, RGBA/BGRA parity, exact mip
 length, pitch and unsupported-format rejection, and unchanged BC acceptance.
 It does not establish live scene appearance, GPU correctness or Steam Deck FPS.

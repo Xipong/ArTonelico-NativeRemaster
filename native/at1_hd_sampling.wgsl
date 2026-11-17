@@ -30,6 +30,16 @@ fn hd_tap(s: Setup, hx: i32, hy: i32) -> u32 {
     let x = u32(clamp(hd_wrap(hx + ox * xs, xs, 1 << s.tw, mode(s, 24u, 2u), s.minu, s.maxu) - ox * xs, 0, i32(width) - 1));
     let y = u32(clamp(hd_wrap(hy + oy * ys, ys, 1 << s.th, mode(s, 26u, 2u), s.minv, s.maxv) - oy * ys, 0, i32(height) - 1));
     let fmt = data[h + 7u];
+    if (fmt == 4u || fmt == 5u) {
+        let base = data[h];
+        let pixel = y * width + x;
+        let size = arrayLength(&data);
+        if (base >= size || pixel >= size - base) { return 0u; }
+        let v = data[base + pixel];
+        if (fmt == 4u) { return v; }
+        return (v & 0xff00ff00u) | ((v & 255u) << 16u) | ((v >> 16u) & 255u);
+    }
+    if (fmt < 1u || fmt > 3u) { return 0u; }
     let words = select(4u, 2u, fmt == 1u);
     let at = data[h] + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
     if (at + words > arrayLength(&data)) { return 0u; }
