@@ -44,9 +44,12 @@ inline std::string edited_file_text(const std::string &text,const keymap::Config
     else for(int a:changed)out=keymap::with_inputs(out,a,effective.inputs[a]);
     return out;
 }
-inline void restore(keymap::Config &c,std::vector<int> &changed) {
+// Public Ar tonelico controls expose physical pad actions only. The two
+// upstream synthetic Roll/Rage macros remain loadable and debug-editable.
+inline constexpr int public_action_count=keymap::Select+1;
+inline void restore(keymap::Config &c,std::vector<int> &changed,int count=keymap::kChangeableCount) {
     const auto d=defaults();changed.clear();
-    for(int i=0;i<=keymap::Rage;++i)if(c.inputs[i]!=d.inputs[i]){c.inputs[i]=d.inputs[i];changed.push_back(i);}
+    for(int i=0;i<std::clamp(count,0,keymap::kChangeableCount);++i)if(c.inputs[i]!=d.inputs[i]){c.inputs[i]=d.inputs[i];changed.push_back(i);}
 }
 inline prompts::Label key_label(const keymap::Config &c,int action) {
     // Display the actual first bound input, not a hardcoded action synonym.
@@ -207,6 +210,3 @@ private:
     bool select_down_{};
 };
 }
-
-
-

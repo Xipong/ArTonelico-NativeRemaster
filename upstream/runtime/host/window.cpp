@@ -1118,7 +1118,7 @@ void menu_paint(bool show_again = true) {
         v.sharp_locked = g_sharp_locked;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
         if (g_menu.on_keys_page()) {
-            for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
+            for (int a = 0, count=g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount; a < count; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
             v.key_note = g_key_note;
         }
         g_menu.draw(w, h, v, g_menu_picture);
@@ -1234,7 +1234,7 @@ void open_menu(const char *why, bool root=false) {
     g_key_note.clear();
     g_menu.open(root);
     g_desktop.suppress();
-    g_menu.set_key_rows(keymap::kChangeableCount);
+    g_menu.set_key_rows(root?at1_host_input::public_action_count:keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
     SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
@@ -1377,7 +1377,7 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
     case Command::key_defaults: {
         std::vector<int> changed;
-        at1_host_input::restore(g_keys, changed);
+        at1_host_input::restore(g_keys, changed,g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount);
         const bool saved=write_key_lines(changed);
         g_key_note = changed.empty() ? "These are the default keys already." : "The default keys are back.";
         if(!saved)g_key_note="Not saved: session only. "+g_key_note;

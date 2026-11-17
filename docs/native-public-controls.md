@@ -14,3 +14,17 @@ state. Settings and the original game's System/Audio pages are unchanged.
 capture ownership, defaults confirmation, Back, reopen, public Settings/Exit,
 and the existing developer-menu path under ASan/UBSan. It is not a Windows
 gameplay or hardware-input acceptance test; no full build was performed.
+
+## Public action scope
+
+The public editor exposes the 24 physical actions from `DpadUp` through
+`Select`: four directions for each stick/D-pad and the actual controller
+buttons. Upstream `Roll` (stick mirroring) and `Rage` (L3+R3 macro) are not
+Ar tonelico actions and are no longer advertised here. They remain supported
+in existing custom `keys.ini` files and the developer editor.
+
+Public Restore defaults updates only those 24 displayed bindings. Existing
+macro, Help, and Menu bindings are preserved, including their file lines.
+The developer editor retains its prior 26-binding restore behavior. Ordinary
+binding assignment keeps the existing conflict/swap semantics; this change
+does not delete or reinterpret custom mappings at startup.

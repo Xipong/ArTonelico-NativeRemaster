@@ -72,6 +72,7 @@ public:
     bool on_keys_page() const { return page_ == Page::keys; }
     bool on_settings_page() const { return page_ == Page::settings; }
     bool on_root_page() const { return page_ == Page::root; }
+    bool public_controls() const { return page_ == Page::keys && keys_parent_ == Page::root; }
     void leave_settings();
     static void draw_access(int window_width, int window_height, Picture &out);
 
