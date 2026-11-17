@@ -100,6 +100,22 @@ int main(int argc,char **argv){try{
   check(run_input()==1,"ORIGINAL native selector did not accept Items");
   check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0&&ld32(0xadea30)==0,"duplicate/global confirm");
  }
+ // Independently exercise invalidation AFTER focus setter staged a confirm.
+ for(int fault=0;fault<8;++fault){
+  birth_items();present_items();click_items();run_mapping();
+  if(fault==0)transport.publish_environment({true,false,false,false,1});
+  if(fault==1)transport.publish_environment({true,true,false,false,2});
+  if(fault==2)tick+=3;
+  if(fault==3)st16(R,1);
+  if(fault==4)st32(R+1032,2);
+  if(fault==5)st32(R+29432,1);
+  if(fault==6){st32(0xadea30,0x1000);check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0,"native pad cancellation changed operand");st32(0xadea30,0);}
+  if(fault==7) {auto category=g_cpu;category.r[4].w[0]=R+1528;
+   category.r[31].w[0]=0x2c44c0;category.r[29].w[0]=R-96;
+   check(co.selector_pressed(category,std::span<std::uint8_t>(g_ram,kRamSize),0x1000)==0x1000,"category native input changed");}
+  check(run_input()!=1,"retired pending Items click confirmed");
+  st32(0xadea30,0);transport.publish_environment({true,true,false,false,1});
+ }
  // Wheel moves focus through the actual setter/clamp and can cross the
  // visible-row boundary. No confirm or global pad word is manufactured.
  for(int mode:{3,4})for(int dir:{-1,1}) {
