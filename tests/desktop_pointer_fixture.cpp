@@ -1,3 +1,6 @@
+void title_stage_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void title_choices_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void title_selector_call(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_00312400(ps2::Cpu&);
 void equipment_hook_0031246C(ps2::Cpu&);
 void equipment_hook_00312480(ps2::Cpu&);
@@ -645,6 +648,30 @@ int main(int argc,char **argv){try{
  }
  // Shop is entered by a different native framework, never by main-menu ID.
  c.r[29].w[0]=mf::N;hook_002BF6AC(c);c.r[29].w[0]=mf::N;hook_002BF6CC(c);
+ // Real title initializer constructs a variable two-to-four-row action map.
+ // Stop at the selector result, before dispatch can start/load a game.
+ {constexpr unsigned TO=0x1700000,W=TO+1348,SP=TO-512;
+  for(unsigned load:{0u,1u})for(unsigned bonus:{0u,1u}){
+   const unsigned count=2+load+bonus;
+   for(unsigned selected=0;selected<count;++selected)for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
+    std::fill(ram.begin()+TO,ram.begin()+TO+2464,0);ps2::st8(0xa70000+29196,load);ps2::st8(0xc40000-1769,bonus);
+    c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=SP;c.r[31].w[0]=0x765432;popup_initialize(c,0,0);
+    c.r[4].w[0]=TO;title_stage_initialize(c,0,0);c.r[4].w[0]=TO;title_choices_initialize(c,0,0);
+    check(c.pc==0x765432&&ps2::ld32(TO+2408)==count,"title native count");
+    unsigned index=0;check(ps2::ld32(TO+2392+4*index++)==0,"title New Game map");
+    if(load)check(ps2::ld32(TO+2392+4*index++)==1,"title Load map");
+    if(bonus)check(ps2::ld32(TO+2392+4*index++)==2,"title bonus map");
+    check(ps2::ld32(TO+2392+4*index)==3,"title Options map");
+    check(ps2::ld16(W+1024)==count&&ps2::ld16(W+1026)==1,"title native vertical geometry");
+    ps2::st16(W+1030,selected);ps2::st32(0xadea28,button);ps2::st32(0xadea30,button);
+    c={};c.budget=1000000;c.r[16].w[0]=TO;c.r[29].w[0]=SP;title_selector_call(c,0,0);
+    const auto expected=button==0x10?(selected+count-1)%count:button==0x40?(selected+1)%count:selected;
+    check(c.pc==0x2d3c0c&&ps2::ld16(W+1030)==expected,"title original selector movement");
+    check(c.r[2].w[0]==((button==0||button==0x4000)?5u:button==0x2000?1u:4u),"title native selector result");
+   }
+  }
+  ps2::st32(0xadea28,0);ps2::st32(0xadea30,0);ps2::st8(0xa70000+29196,0);ps2::st8(0xc40000-1769,0);
+ }
  // Title Load uses a distinct source origin, not an in-game main-menu bypass.
  for(bool wide:{false,true}){
   transport.publish_environment({true,true,false,wide,wide?34u:33u});flush();

@@ -237,6 +237,13 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
         'void popup_size(Cpu&,std::uint32_t,std::uint32_t);void popup_cells(Cpu&,std::uint32_t,std::uint32_t);void popup_clear(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==160){popup_size(c,0,d);return;}if(e==162){popup_cells(c,0,d);return;}if(e==158){popup_clear(c,0,d);return;}')
     for name,lo,hi in [('popup_initialize',0x11e6d4,0x11e7ac),('popup_size',0x11f3fc,0x11f420),('popup_cells',0x11f420,0x11f540),('popup_clear',0x11f3d0,0x11f3fc)]:source+=wrap(name,part((out/'unit_0007.cpp').read_text(),lo,hi))
     source+=wrap('popup_activate',part((out/'unit_006F.cpp').read_text(),0x2beb6c,0x2bebb8))
+    title=(GENERATED/'unit_0074.cpp').read_bytes()
+    assert hashlib.sha256(title).hexdigest()=='6cf57055e9119af872152248504048c804aceef1751639967303c62beab678ab'
+    source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void title_fade(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==116){title_fade(c,0,d);return;}')
+    source+=wrap('title_fade',part((out/'unit_0007.cpp').read_text(),0x11e504,0x11e530))
+    source+=wrap('title_stage_initialize',part(title.decode(),0x2d3a00,0x2d3a48))
+    source+=wrap('title_choices_initialize',part(title.decode(),0x2d3a48,0x2d3bec))
+    source+=wrap('title_selector_call',part(title.decode(),0x2d3c04,0x2d3c0c))
     source+=wrap('save_overwrite_popup',part((GENERATED/'unit_0082.cpp').read_text(),0x309934,0x309984))
     source+=wrap('install_confirmation_call',part((out/'unit_0084.cpp').read_text(),0x3120bc,0x3120cc))
     source+=wrap('install_recipe_list',part((GENERATED/'unit_0086.cpp').read_text(),0x31add8,0x31adf4))
