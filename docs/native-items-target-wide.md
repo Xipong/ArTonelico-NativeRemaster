@@ -22,8 +22,8 @@ A target pointer surface is admitted only when all of the following agree:
 The checked original 2D focus setter, one-shot original selector operand, actor
 mapping and item-effect consumer are unchanged. Missing old-generation producer
 hooks, a missing card-completion hook, a movie/inactive compositor, mixed aspect,
-failed presentation or stale identity keeps the pointer closed. This does not
-add all-target stage-1 handling or bypass the original animation-wait stage.
+failed presentation or stale identity keeps the pointer closed. All-target stage 1 uses a separate no-focus-change confirmation path, described
+in `native-items-all-target.md`. The original animation-wait stage stays closed.
 
 ## Bounded tests, not a live-game claim
 
@@ -43,3 +43,4 @@ click, missing fill/card completion, failed ACK, actual-aspect mismatch, stale
 viewport and inactive composition. They require the pinned raw AOT plus the
 pinned text-stage wide composition input, including unit 0003. They do not prove
 texture residency, GPU/Windows output, live game timing or final visual quality.
+

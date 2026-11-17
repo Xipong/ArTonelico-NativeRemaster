@@ -17,7 +17,7 @@ struct Card {
 };
 struct Snapshot {
  Binding binding{};Viewport viewport{};std::uint64_t frame{};
- std::uint32_t item{};int selected{};std::uint16_t flags{};
+ std::uint32_t item{};std::uint16_t phase{};int selected{};std::uint16_t flags{};
  std::array<Card,8> cards{};
 };
 bool active(std::span<const std::uint8_t>,Binding);
@@ -39,3 +39,4 @@ private:
  Snapshot staged_{};std::array<bool,8> seen_{};
 };
 }
+

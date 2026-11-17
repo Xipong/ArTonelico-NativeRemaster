@@ -19,11 +19,14 @@ bool owner(Ram r,Binding b){
 bool state(Ram r,Binding b,Snapshot&out){
  if(!owner(r,b))return false;
  const auto t=b.owner,g=t+1584,s=g+42912;
- // Stage 1 (all targets) and stage 2 (nested effect/error) are deliberately separate.
- if(h(r,t)!=0||h(r,t+2)!=0||w(r,t+1032)!=1||sh(r,g)!=0||sh(r,g+16)!=0||sh(r,g+42896)!=8||!(r[g+51456]&1))return false;
+ // Stage 2 is an input-free animation wait, not a target selection surface.
+ const auto phase=h(r,t);
+ if(phase>1||h(r,t+2)!=0||w(r,t+1032)!=1||sh(r,g)!=0||sh(r,g+16)!=0||sh(r,g+42896)!=8||!(r[g+51456]&1))return false;
  const int x=sh(r,s+1028),y=sh(r,s+1030);
  if(sh(r,s+1024)!=4||sh(r,s+1026)!=2||x<0||x>=2||y<0||y>=4||!(h(r,s+1036)&0x100))return false;
- out.binding=b;out.selected=y*2+x;out.flags=h(r,s+1036);out.item=w(r,t+54924);
+ if(phase==1&&(w(r,t+36)!=0x328370||w(r,t+436)!=0x3283f4||(r[g+51456]&3)!=3||(h(r,s+1036)&0x3800)||(h(r,s+1038)&0xc040)))return false;
+ if(phase==0&&(r[g+51456]&2))return false;
+ out.phase=phase;out.binding=b;out.selected=y*2+x;out.flags=h(r,s+1036);out.item=w(r,t+54924);
  for(unsigned i=0;i<8;++i){
   auto &v=out.cards[i];const auto c=g+16+i*5360;
   v.actor=sh(r,c+112);v.visible=r[c+13];v.enabled=r[s+selector_ordinal(i)];v.opacity=r[c+40];v.x=w(r,c+52);v.y=w(r,c+56);
@@ -33,14 +36,14 @@ bool state(Ram r,Binding b,Snapshot&out){
  return true;
 }
 bool identity(const Snapshot&a,const Snapshot&b){
- if(a.binding!=b.binding||a.item!=b.item||a.selected!=b.selected||a.flags!=b.flags)return false;
+ if(a.binding!=b.binding||a.phase!=b.phase||a.item!=b.item||a.selected!=b.selected||a.flags!=b.flags)return false;
  for(unsigned i=0;i<8;++i){auto&x=a.cards[i];auto&y=b.cards[i];if(x.actor!=y.actor||x.visible!=y.visible||x.enabled!=y.enabled||x.opacity!=y.opacity||x.x!=y.x||x.y!=y.y||x.descriptor!=y.descriptor)return false;}
  return true;
 }
 bool view(Viewport v){return v.revision&&std::isfinite(v.left)&&std::isfinite(v.top)&&std::isfinite(v.width)&&std::isfinite(v.height)&&v.width>0&&v.height>0;}
 }
 bool active(Ram r,Binding b){Snapshot s{};return state(r,b,s);}
-bool matches_after_focus(Ram r,const Snapshot&s,int ordinal){if(ordinal<0||ordinal>=8)return false;Snapshot n{},expected=s;expected.selected=ordinal;return state(r,s.binding,n)&&identity(n,expected);}
+bool matches_after_focus(Ram r,const Snapshot&s,int ordinal){if(ordinal<0||ordinal>=8)return false;Snapshot n{},expected=s;if(!s.phase)expected.selected=ordinal;return state(r,s.binding,n)&&identity(n,expected);}
 bool same_surface(const Snapshot&a,const Snapshot&b){
  if(!identity(a,b)||a.viewport.left!=b.viewport.left||a.viewport.top!=b.viewport.top||a.viewport.width!=b.viewport.width||a.viewport.height!=b.viewport.height||a.viewport.revision!=b.viewport.revision)return false;
  for(unsigned i=0;i<8;++i){auto&x=a.cards[i].rect;auto&y=b.cards[i].rect;if(x.left!=y.left||x.top!=y.top||x.right!=y.right||x.bottom!=y.bottom)return false;}return true;
@@ -83,6 +86,7 @@ int Bridge::hit(Ram r,const Snapshot&p,double x,double y,std::uint64_t revision)
  Snapshot now{};if(!supported_||live_!=p.binding||revision!=p.viewport.revision||!view(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!state(r,live_,now)||!identity(p,now))return -1;
  x=(x-p.viewport.left)*640/p.viewport.width;y=(y-p.viewport.top)*448/p.viewport.height;
  int found=-1;for(unsigned i=0;i<8;++i){auto&v=p.cards[i];auto&a=v.rect;if(!v.visible||v.actor<0||!v.opacity)continue;if(x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom){if(found>=0)return -1;found=i;}}
- return found>=0&&(p.cards[found].enabled&1)?selector_ordinal(found):-1;
+ return found>=0&&(p.cards[found].enabled&1)&&(!p.phase||p.cards[found].opacity==128)?selector_ordinal(found):-1;
 }
 }
+

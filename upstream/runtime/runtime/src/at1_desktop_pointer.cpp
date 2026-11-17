@@ -1183,7 +1183,14 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
     if(!transport_.take(frame_,menu_surface_,command)||command.action!=desktop_input::PointerAction::activate)return;
     const auto target=item_target_.hit(ram,item_target_presented_,command.x,command.y,viewport_);
     if(target<0)return;
-    if(!kernel::select_items_target(c,b.owner,b.parent.owner,target)){revoke();return;}
+    if(item_target_presented_.phase==1){
+        // All-highlight mode has no per-actor focus change. Admit only the exact
+        // original stage-1 input call; the original selector still consumes it.
+        if(c.r[4].w[0]!=b.owner+1584||c.r[16].w[0]!=b.owner+1584||c.r[17].w[0]!=b.owner||
+           c.r[31].w[0]!=0x328414||std::uint64_t(sp)+80!=b.owner||
+           u32(ram,sp+16)!=0x13cd18||u32(ram,sp+64)!=0x328620||
+           !at1_items_target::matches_after_focus(ram,item_target_presented_,target)){revoke();return;}
+    }else if(!kernel::select_items_target(c,b.owner,b.parent.owner,target)){revoke();return;}
     item_target_pending_=target;
 }
 void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
@@ -1295,7 +1302,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram,
         if(c.r[4].w[0]!=b.owner+44496||c.r[31].w[0]!=0x2c21ac||std::uint64_t(sp)+128!=b.owner)return original;
         const int target=item_target_pending_;item_target_pending_=-1;
         const bool valid=item_target_presented_valid_&&frame_>=item_target_presented_.frame&&frame_-item_target_presented_.frame<=2&&
-            u32(ram,sp+32)==0x328070&&u32(ram,sp+64)==0x13cd18&&u32(ram,sp+112)==0x328620&&
+            u32(ram,sp+32)==(item_target_presented_.phase==1?0x328414u:0x328070u)&&u32(ram,sp+64)==0x13cd18&&u32(ram,sp+112)==0x328620&&
             at1_items_target::matches_after_focus(ram,item_target_presented_,target);
         revoke();return valid?original|0x2000u:original;
     }
@@ -1496,6 +1503,7 @@ Coordinator &session() {
     return coordinator;
 }
 } // namespace ps2::at1_desktop_pointer
+
 
 
 
