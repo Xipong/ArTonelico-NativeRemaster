@@ -59,13 +59,18 @@ AT1_LOSSLESS_MUSIC_V1
 ```
 
 The example IDs/loop values are illustrative, not verified game mappings. Rows
-may be comments beginning `#` or empty; LF and CRLF are supported. Quote filenames
+may be comments beginning `#` or empty; LF and CRLF are supported. An optional
+UTF-8 BOM at the start of the V1/V2 header is accepted for Windows editors.
+Filenames are strictly validated UTF-8 on all platforms, including Linux. Quote filenames
 with spaces. Both `-` tokens mean no loop. Files must exist beneath the manifest's
 directory after canonical/symlink resolution; absolute paths and parent traversal
-are rejected. Limits: 1 MiB manifest, 4096 entries, 4096 characters per row. Missing
+are rejected. Limits: 1 MiB manifest, 4096 entries, 4096 bytes per row (excluding CRLF). Missing
 files, duplicate keys, incompatible WAV/FLAC files and malformed rows reject the whole load,
 preserving the previously registered catalog. Input files must not be modified
-concurrently with loading/playback. Manifest parsing runs only at setup.
+concurrently with loading/playback. Manifest parsing runs only at setup. The actual stream is bounded as well as its
+initial file size: a row retains at most 4097 bytes, and reading stops beyond
+1 MiB even if the file grows after the size check. Read errors, oversized or malformed
+loads keep the old catalog and revision intact; no source PCM or clock changes.
 
 ## FLAC source
 
