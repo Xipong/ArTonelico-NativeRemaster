@@ -37,8 +37,15 @@ def sha(b): return hashlib.sha256(b).hexdigest()
 
 def reviewed_predecessor(source):
     if sha(source.encode()) in REVIEWED_UNITS: return True
+    import instrument_pointer_units as pointer
+    import instrument_recipe_pointer_units as recipe
     import instrument_widescreen_units as wide
-    return sha(wide.composition_original('unit_0005.cpp',source).encode()) in REVIEWED_UNITS
+    try:
+        raw = (recipe.desktop_row_original(source) if source.startswith(pointer.DESKTOP_INCLUDE)
+               else wide.composition_original('unit_0005.cpp', source))
+    except ValueError:
+        return False
+    return sha(raw.encode()) in REVIEWED_UNITS
 
 
 def snapshot(folder, elf):
