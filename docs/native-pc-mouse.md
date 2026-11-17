@@ -105,8 +105,8 @@ widget and sprite descriptor to its authenticated System owner. Packet origin,
 nonzero texture state, fully visible alpha, final native-label submission and
 successful render ACK must all match. Missing/skipped/transparent sprite packets
 have no targets. This is not a guessed whole-row rectangle: the sixth selection
-box extends over other UI and is deliberately not used. Original arrow sprites
-and dragging the volume bars are not advertised as mouse targets yet.
+box extends over other UI and is deliberately not used. Visible arrows and volume click/drag are covered by the source-bound paths
+described below.
 
 `test_system_original_mouse.py` executes the real sprite packet producer and
 original System action bodies. Its physical-pad oracle comparison covers all

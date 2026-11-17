@@ -143,30 +143,43 @@ int main(int argc,char **argv){try{
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"focus loss retained main keyboard permit");
  transport.publish_environment({true,true,false,false,9});flush();
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"focus regain invented main keyboard ACK");
- // Wide source ACK grants keyboard only. Neither original nor compressed
- // coordinates may produce a pointer action until panel geometry is certified.
+ // Wide source ACK uses the same compressed row coordinates as its
+ // authenticated cap/fill/text draw. The old uncompressed position must miss.
  transport.publish_environment({true,true,false,true,10});flush();
  check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"wide change inherited ACK");
+ check(!transport.click(165,12288,12000,false).owned,"wide change inherited pointer ACK");
  draw_menu(c);submit(166);ack(166);flush();
  check(co.owner()==Owner::main_menu&&desktop_input::keyboard_navigation().active(166,transport.environment()),"wide keyboard source ACK missing");
- check(!transport.click(166,4096,12000,false).owned,"wide keyboard leaked pointer surface");
- check(!transport.click(166,12288,12000,false).owned,"wide keyboard guessed compressed surface");
+ auto old_focus=ps2::ld16(mf::N+1058);
+ check(transport.click(166,4096,12000,false).owned,"wide menu surface absent");
+ c.r[4].w[0]=mf::N+28;c.r[29].w[0]=mf::N-32;c.r[31].w[0]=0x2bec6c;ps2::st32(mf::N-16,0x2bf5b0);
+ check(co.selector_pressed(c,ram,0x1000)==0x1000 && ps2::ld16(mf::N+1058)==old_focus,"wide old column activated row");
+ for(int x : {8191,10803,25472,57344}) {
+  check(transport.click(166,x,12000,false).owned,"wide ACK surface missing");
+  check(co.selector_pressed(c,ram,0x1000)==0x1000 && ps2::ld16(mf::N+1058)==old_focus,"wide outside half-open edge activated row");
+ }
  for(unsigned f=167;f<287;++f){clock_at(f);flush();check(co.selector_pressed(c,ram,0x1000)==0x1000,"wide keyboard operand changed");
  check(desktop_input::keyboard_navigation().active(f,transport.environment()),"wide keyboard lease oscillated");}
  transport.publish_environment({true,false,false,true,10});flush();
  check(!desktop_input::keyboard_navigation().active(286,transport.environment()),"wide focus retained lease");
  transport.publish_environment({true,true,false,true,10});flush();
  check(!desktop_input::keyboard_navigation().active(286,transport.environment()),"wide focus regain invented ACK");
- draw_menu(c);submit(287);ack(287);flush();
+ draw_menu(c);clock_at(287);co.on_frame_submitted(ram,287,false);ack(287);flush();
+ check(!transport.click(287,12288,12000,false).owned,"fallback aspect published wide geometry");
+ check(desktop_input::keyboard_navigation().active(287,transport.environment()),"fallback aspect revoked coordinate-independent keyboard lease");
+ draw_menu(c);submit(288);ack(288);flush();
+ dclick(110,81);selector(c);
+ check(c.r[2].w[0]==1 && ps2::ld16(mf::N+1058)==1 && ps2::ld16(mf::N+1082)==14,"wide mapped click failed original native selector");
+ check(!transport.click(288,12288,12000,false).owned,"wide duplicate consumed surface");
  c.r[29].w[0]=mf::N;hook_002BF6AC(c);flush();
- check(!desktop_input::keyboard_navigation().active(287,transport.environment()),"wide menu close retained lease");
+ check(!desktop_input::keyboard_navigation().active(288,transport.environment()),"wide menu close retained lease");
  c.r[29].w[0]=mf::N;hook_002BF6CC(c); // retire outer menu, then enter real EVD owner
  transport.publish_environment({true,true,false,false,11});ef::fixture();ram[ef::D+1110]=0;
  c.r[4].w[0]=ef::D;c.r[5].w[0]=0;hook_0018BDD0(c);ram[ef::D+1110]=1;flush();
- check(!desktop_input::keyboard_navigation().active(287,transport.environment()),"EVD inherited main lease");
- c.r[16].w[0]=ef::M;c.r[29].w[0]=ef::SP;common_draw(c);submit(288);ack(288);flush();
- check(co.owner()==Owner::choice&&desktop_input::keyboard_navigation().active(288,transport.environment()),"EVD source ACK lacks keyboard");
- for(unsigned f=289;f<409;++f){clock_at(f);flush();c.r[4].w[0]=ef::M+28;
+ check(!desktop_input::keyboard_navigation().active(288,transport.environment()),"EVD inherited main lease");
+ c.r[16].w[0]=ef::M;c.r[29].w[0]=ef::SP;common_draw(c);submit(289);ack(289);flush();
+ check(co.owner()==Owner::choice&&desktop_input::keyboard_navigation().active(289,transport.environment()),"EVD source ACK lacks keyboard");
+ for(unsigned f=290;f<409;++f){clock_at(f);flush();c.r[4].w[0]=ef::M+28;
  check(co.selector_pressed(c,ram,0x4000)==0x4000,"EVD keyboard changed original operand");
  check(desktop_input::keyboard_navigation().active(f,transport.environment()),"EVD advancing lease oscillated");}
  transport.publish_environment({true,false,false,false,11});flush();

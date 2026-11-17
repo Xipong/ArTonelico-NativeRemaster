@@ -1731,7 +1731,11 @@ void post_present() {
     }
     // Admission is source-scoped and confirms ONLY in the matching selector.
     // Unsupported renderer/UI-coordinate modes never publish guessed hitboxes.
-    native_pointer_submitted(frame);
+    // Requested widescreen alone is insufficient: movie/mixed/missing stamps
+    // may queue a 4:3 surface while the host normalizes clicks for 16:9.
+    const bool pointer_viewport_matches = native_pointer_viewport_matches(
+        g_options.widescreen, wide.enabled(), queued_aspect);
+    native_pointer_submitted(frame, pointer_viewport_matches);
     queue::post(queue::kPresent, static_cast<std::uint32_t>(frame), queued_aspect, &regs, sizeof regs);
     ++g_posted_presents;
     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);

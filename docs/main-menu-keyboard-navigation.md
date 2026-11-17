@@ -9,10 +9,12 @@ turning a held direction into repeated artificial release/press edges.
 Source-owner changes, menu exit/recursion, focus loss, viewport changes and an
 explicit host revocation retire the lease. A fresh acknowledgement is required
 to rearm it. Gameplay and controller mappings outside the admitted menu remain
-unchanged. Widescreen admits the same source-owned keyboard lease, but never
-publishes a pointer surface: the actual menu text/panel packet mapping has not yet been certified,
-so no inverse transform is guessed. Other wide surfaces
-retain their existing refusal. Native game input remains the fallback.
+unchanged. Widescreen admits the same source-owned keyboard lease. The main-menu
+cap/fill/text mapping now also supports source-bound pointer snapshots, gated by
+the actual queued aspect (see `widescreen-main-menu-pointer.md`). Movie/mixed
+aspect fallback blocks pointer coordinates without revoking independent source
+keyboard ownership. Other wide pointer surfaces retain their existing refusal.
+Native game input remains the fallback.
 
 Verification uses the production coordinator and exact-retail transformed AOT,
 including 120 advancing frames with actual selector evaluations, native menu

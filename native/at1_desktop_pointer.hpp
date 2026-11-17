@@ -18,8 +18,8 @@ public:
     void cancel(); // BEFORE state-load/reset/replay/ELF replacement; no rebind
     // EE only. Parent must supply focus/external/wide policy and a nonzero
     // fitted-viewport revision, changed on resize/DPI/crop/transform. Wide is
-    // accepted only for the authenticated native PC glyph-row affine contract;
-    // other game surfaces retain their existing refusal.
+    // accepted for authenticated PC glyph rows and main-menu cap/fill/text
+    // geometry only; other game pointer surfaces retain their refusal.
     void set_environment(bool focused, bool external, bool widescreen,
                          std::uint64_t viewport_revision);
     // Clock contract: system::vblank does ++g_frames BEFORE on_vblank. During
@@ -42,7 +42,8 @@ public:
     // EE immediately BEFORE GS kPresent post, using that job's exact frame ID.
     // Do NOT call the old choice Runtime submit/present/set_modal_owner path:
     // it now supplies native lifetimes only; this is the single ACK mailbox.
-    void on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame);
+    void on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame,
+                            bool viewport_matches = true);
     // Render AFTER checked actual surface present; success=false for skip/failure.
     bool on_frame_presented(std::uint64_t frame, bool success);
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
@@ -52,7 +53,7 @@ private:
     struct Submitted {
         std::uint64_t frame{}, epoch{};
         Owner owner{};
-        bool valid{}, acknowledged{}, success{};
+        bool valid{}, acknowledged{}, success{}, viewport_matches{true};
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};
         at1_dialogue_pointer::Snapshot dialogue{};

@@ -315,6 +315,15 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
     for (const auto &s:ready) {
         if (!s.frame || s.epoch!=epoch_ || s.owner!=owner_) continue;
         if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) { revoke(); continue; }
+        // Source keyboard ownership does not depend on a coordinate transform.
+        // Pointer admission does: movie/mixed fallback may use another aspect.
+        if (!s.viewport_matches && owner_!=Owner::main_menu &&
+            owner_!=Owner::recipe && owner_!=Owner::battle) { revoke(); continue; }
+        if (!s.viewport_matches) {
+            transport_.clear();menu_.cancel();recipe_.cancel();battle_.cancel();
+            recipe_pending_=battle_pending_=false;
+            battle_acked_={};battle_ack_slot_=0;
+        }
         if (owner_==Owner::pc_page) {
             if(pc_presented_generation_!=s.pc.generation) {
                 if(!serial(menu_surface_))return;
@@ -340,10 +349,10 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 battle_acked_={}; battle_ack_slot_=0;
                 if (!serial(menu_surface_)) return;
             }
-            battle_presented_=s.battle; battle_presented_valid_=true;
+            battle_presented_=s.battle; battle_presented_valid_=s.viewport_matches;
             battle_acked_[battle_ack_slot_]=s.battle;
             battle_ack_slot_=(battle_ack_slot_+1)%battle_acked_.size();
-            if (!widescreen_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            if (!widescreen_ && s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -353,8 +362,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 transport_.clear(); recipe_.cancel(); recipe_pending_=false;
                 if (!serial(menu_surface_)) return;
             }
-            recipe_presented_=s.recipe; recipe_presented_valid_=true;
-            if (!widescreen_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            recipe_presented_=s.recipe; recipe_presented_valid_=s.viewport_matches;
+            if (!widescreen_ && s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             recipe_navigation_=s.recipe.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -378,9 +387,9 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 transport_.clear();
                 if (!serial(menu_surface_)) return;
             }
-            presented_=s.menu; presented_valid_=true;
-            if (!widescreen_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
-            else transport_.clear(); // no authenticated wide hit geometry
+            presented_=s.menu; presented_valid_=s.viewport_matches;
+            if (s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            else transport_.clear();
             main_navigation_=s.menu.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         }
@@ -431,7 +440,8 @@ void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, std::span<const s
     }
     if (pc==0x2bee10 && owner_==Owner::main_menu) {
         collected_valid_=menu_.capture(ram,main_menu_binding(),{pc,c.r[16].w[0],c.r[29].w[0],collection_token_},
-                                      {0,0,65536,65536,viewport_},collected_);
+                                      // Same source-bound cap/fill/text affine, in normalized fitted-viewport units.
+                                      {widescreen_?8192.0:0.0,0,widescreen_?49152.0:65536.0,65536,viewport_},collected_);
     }
 }
 void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::span<const std::uint8_t> ram) {
@@ -695,7 +705,6 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram,
         return original;
     }
     const auto live=main_menu_binding();
-    if (widescreen_) return original; // keyboard-only owner; never interpret wide coordinates
     if (owner_!=Owner::main_menu || !presented_valid_ || consumed_menu_==live.generation ||
         c.r[4].w[0]!=live.menu+28 || c.r[31].w[0]!=0x2bec6c ||
         std::uint64_t(c.r[29].w[0])+32!=live.menu || u32(ram,c.r[29].w[0]+16)!=0x2bf5b0) return original;
@@ -741,7 +750,7 @@ std::uint32_t Coordinator::pressed_read(Cpu &c, std::span<const std::uint8_t> ra
     return owner_==Owner::dialogue ? dialogue_.pressed_read(ram,0x13ebcc,c.r[15].w[0]-5584u,
                                                           c.r[4].w[0],frame_,original) : original;
 }
-void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame) {
+void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uint64_t frame, bool viewport_matches) {
     // system::vblank increments g_frames BEFORE on_vblank/post_present. Seal
     // the existing collection token FIRST; do not begin/reset the next interval.
     refresh(ram,false); flush(ram);
@@ -749,6 +758,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
 
     last_submitted_=frame;
     Submitted s{}; s.frame=frame; s.epoch=epoch_; s.owner=owner_;
+    s.viewport_matches=viewport_matches;
     if(owner_==Owner::pc_page) {
         s.valid=at1_system_menu::pointer_collect(frame,viewport_,s.pc);
     } else if (owner_==Owner::main_menu) {
