@@ -107,7 +107,7 @@ def instrument(folder, output, elf, binding):
     receipt = {'format': 'at1-text-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
                'adapter_sources': {n: sha((project/n).read_bytes()) for n in
-                                   ('native/at1_text_overlay.hpp', 'native/at1_text_overlay.cpp')},
+                                   ('native/at1_text_overlay.hpp', 'native/at1_text_overlay.cpp', 'native/at1_text_flow.hpp')},
                'hooks': {f'{pc:08X}': name for pc, name in sorted(targets.items())},
                'files': {name: sha(b) for name, b in transformed.items()}}
     output.parent.mkdir(parents=True, exist_ok=True)

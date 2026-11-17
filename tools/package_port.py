@@ -42,7 +42,7 @@ FONT_FILES = ('assets/fonts/profiles.json', 'assets/fonts/mplusrounded1c/MPLUSRo
               'assets/fonts/mplusrounded1c/OFL.txt', 'assets/fonts/mplusrounded1c/NOTICE.txt',
               'assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf', 'assets/fonts/ptserifcaption/OFL.txt')
 READER_FILES = ('README-launcher.md', 'docs/steam-deck.md', 'docs/portable-package.md', 'config/launcher-defaults.ini')
-TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp', 'at1_text_overlay.hpp')
+TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp', 'at1_text_overlay.hpp', 'at1_text_flow.hpp')
 RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
                    'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp')

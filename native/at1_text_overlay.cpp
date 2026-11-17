@@ -1,6 +1,7 @@
 #include "at1_text_overlay.hpp"
 #include "at1_text_source.hpp"
 #include "at1_text_heap.hpp"
+#include "at1_text_flow.hpp"
 #include "at1_font_raster.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
@@ -273,40 +274,27 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
     require(s.d&&s.h&&ld16(text+26)==0&&(ld32(text+4)&15)==0&&ld16(text+174)==100&&ld16(text+176)==100,"proportional requires positive D/H, left alignment, zero gap and 100% scale");
     const auto width=std::uint64_t(ld8(text+30))*s.d;
     require(width&&width<=65535,"proportional native width bound");
-    struct Token {Bytes bytes;std::uint32_t advance{},ink{},columns{},operations{};bool glyph{};};
-    std::vector<Token> word;unsigned lines=0,columns=0,total=0,max_height=s.h;std::uint64_t x=0;
-    auto newline=[&]{require(++lines<20,"proportional native 20-line capacity");s.layout.insert(s.layout.end(),{'C','R'});x=0;columns=0;};
-    auto flush=[&]{
-        std::uint64_t pen=0,right=0;unsigned count=0;
-        for(auto &t:word){right=std::max(right,pen+t.ink);pen+=t.advance;count+=t.columns;}
-        require(std::max(pen,right)<=width&&count<=254,"unbreakable word exceeds native pixel width/254-pair line");
-        if((columns||x)&&(std::max(x+pen,x+right)>width||columns+count>254))newline();
-        for(auto &t:word){
-            if(t.glyph){s.offsets.push_back(std::uint32_t(s.layout.size()));s.advances.push_back(t.advance);}
-            total+=t.operations;columns+=t.columns;x+=t.advance;
-            s.layout.insert(s.layout.end(),t.bytes.begin(),t.bytes.end());
-        }
-        word.clear();require(total<=255,"proportional native 255-glyph capacity");
-    };
+    // Source adaptation ends at measured tokens. Flow itself never reads RAM.
+    std::vector<::at1::text_flow::Token> measured;unsigned max_height=s.h;
     const auto &b=target.replacement;
     for(std::size_t i=0;i+1<b.size();){
         if(b[i]<128){
             auto token=at1_story_controls::parse(b,i,target.version);require(bool(token),"unsupported geometry/control before measurement");
             using Kind=at1_story_controls::Kind;
-            if(token.kind==Kind::newline){flush();newline();}
+            if(token.kind==Kind::newline){measured.push_back({std::uint32_t(i),token.consumed,0,0,0,0,false,false,true});}
             else if(token.kind==Kind::legacy_ascii){
                 // CS30 is TWO original ordinary fallback positions. Keep the
                 // four-byte source span in one word; neither position is owned.
                 for(unsigned n=0;n<token.ordinary_pairs;++n)
-                    word.push_back({Bytes{b[i+n*2],b[i+n*2+1]},s.d,s.d,1,1,true});
+                    measured.push_back({std::uint32_t(i+n*2),2,s.d,s.d,1,1,true});
             }else if(token.kind==Kind::image){
                 const auto descriptor=token.descriptor;
                 require(ld32(0x58dfc8+token.parameter*4)==descriptor&&ld16(descriptor+10)*16u==token.width_fixed&&ld16(descriptor+12)*16u==token.height_fixed,"source-bound native image descriptor drift");
                 max_height=std::max(max_height,unsigned(token.height_fixed));
-                word.push_back({Bytes(b.begin()+i,b.begin()+i+token.consumed),token.width_fixed,token.width_fixed,std::uint32_t(token.width_fixed)/s.d,0,false});
+                measured.push_back({std::uint32_t(i),token.consumed,token.width_fixed,token.width_fixed,std::uint32_t(token.width_fixed)/s.d,0,false});
             }else if(token.kind==Kind::spacing){
-                word.push_back({Bytes(b.begin()+i,b.begin()+i+token.consumed),token.parameter,0,0,0,false});
-            }else word.push_back({Bytes(b.begin()+i,b.begin()+i+token.consumed),0,0,0,0,false});
+                measured.push_back({std::uint32_t(i),token.consumed,token.parameter,0,0,0,false});
+            }else measured.push_back({std::uint32_t(i),token.consumed,0,0,0,0,false});
             i+=token.consumed;continue;
         }
         auto pair=unsigned(b[i])*256+b[i+1];NativeGlyphMetrics metric{24,24};
@@ -318,11 +306,13 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         auto ink=std::uint32_t((std::uint64_t(metric.ink_right)*s.d+23)/24);
         require(advance>0,"proportional quantized advance is zero");
         const bool space=pair==ascii_pair(0)||pair==0x8140;
-        word.push_back({Bytes{b[i],b[i+1]},advance,ink,1,1,true});i+=2;
-        if(space)flush();
+        measured.push_back({std::uint32_t(i),2,advance,ink,1,1,true,space});i+=2;
     }
-    flush();require(std::uint64_t(lines+1)*(max_height+s.v)<=65535,"native proportional halfword height overflow");
-    s.layout.push_back(0);require(s.layout.size()<=kLayoutCapacity,"derived layout exceeds 4096 bytes including inserted CR");
+    ::at1::text_flow::Layout planned;
+    const auto error=::at1::text_flow::plan(b,measured,std::uint32_t(width),planned);
+    require(error==::at1::text_flow::Error::none,::at1::text_flow::message(error));
+    require(std::uint64_t(planned.lines)*(max_height+s.v)<=65535,"native proportional halfword height overflow");
+    s.layout=std::move(planned.bytes);s.offsets=std::move(planned.offsets);s.advances=std::move(planned.advances);
     preflight(s.layout,255,target.version,s.d);return s;
 }
 bool metric_advance(Cpu &c,std::uint32_t pc) {

@@ -70,6 +70,7 @@ RECIPE_DESKTOP_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('recipe_de
 TEXT_NATIVE_SOURCES = {
     'native/' + name + ext: 'runtime/' + ('include/' if ext == '.hpp' else 'src/') + name + ext
     for name in ('at1_text_bootstrap', 'at1_text_overlay') for ext in ('.hpp', '.cpp')}
+TEXT_NATIVE_SOURCES['native/at1_text_flow.hpp'] = 'runtime/include/at1_text_flow.hpp'
 RU_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
     for name in ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
