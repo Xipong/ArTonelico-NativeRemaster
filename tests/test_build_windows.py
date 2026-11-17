@@ -1268,8 +1268,15 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
     if desktop:
         names += ['unit_0001.cpp', 'unit_0003.cpp', 'unit_00B5.cpp', 'unit_0006.cpp', 'unit_000F.cpp', 'unit_0010.cpp', 'unit_0005.cpp', 'unit_0008.cpp', 'unit_000C.cpp',
                   'unit_0013.cpp', 'unit_0028.cpp', 'unit_0090.cpp', 'unit_0074.cpp', 'unit_0073.cpp']
+        # Desktop always composes the real menu-keyboard stage, even when the
+        # optional Recipe stage is absent.
+        names += ['unit_000D.cpp', 'unit_0075.cpp', 'unit_0072.cpp', 'unit_0076.cpp',
+                  'unit_0077.cpp', 'unit_0071.cpp', 'unit_0070.cpp', 'unit_0083.cpp', 'unit_0084.cpp']
     if recipe:
-        names += ['unit_0084.cpp', 'unit_0085.cpp']
+        # Complete real Recipe/Items/Shop closure, including quantity and target
+        # consumers now transformed by the desktop-modal producer.
+        names += ['unit_0071.cpp', 'unit_0084.cpp', 'unit_0085.cpp',
+                  'unit_0082.cpp', 'unit_0077.cpp', 'unit_0070.cpp', 'unit_008A.cpp']
     for name in names:
         shutil.copy2(generated / name, cache['old'] / name)
     extras = ({'native/'+n: 'runtime/include/'+n for n in ['at1_fastboot.hpp', 'at1_widescreen.hpp']} if desktop else {})
@@ -1281,13 +1288,18 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / public, path)
     if recipe:
-        for name in ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp'):
+        path = cache['runtime'] / 'runtime/src/kernel.cpp'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('// synthetic native execution boundary; CPU execution is tested separately\n')
+        for name in ('runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp'):
             path = cache['runtime'] / name
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text('// synthetic native execution boundary; CPU execution is tested separately\n')
+            shutil.copy2(ROOT / 'upstream/runtime' / name, path)
+    if desktop or ru:
+        # The desktop coordinator includes System even without Russian text.
+        stage_system_sources(cache['runtime'])
     if ru:
         stage_ru_sources(cache['runtime'])
-        stage_system_sources(cache['runtime'])
         # This fixture fingerprints real AOT/native headers but deliberately
         # stubs Windows compilation. The reducer's newly included EE APIs are
         # execution boundaries, tested by the native text-layout fixture.
@@ -1382,7 +1394,7 @@ def test_unified_desktop_builder_actual_chain_and_ten_bound_sources(game_cache, 
     final=Path(receipt['generated'])
     transformed=json.loads((final/'pointer-hooks-receipt.json').read_text())
     assert transformed['desktop_modal'] is True
-    assert len(transformed['hooks'])==12
+    assert len(transformed['hooks'])==14
     assert set(receipt['pointer_hooks']['staged_adapter_sources'])==set(module.DESKTOP_NATIVE_SOURCES.values())
     for unit in ['unit_0007.cpp','unit_000F.cpp','unit_0010.cpp','unit_006F.cpp']:
         text=(final/unit).read_text()
@@ -1420,7 +1432,7 @@ def test_recipe_builder_actual_full_pipeline_and_bound_native_setter(game_cache,
     assert 'session().recipe_observe' in (final/'unit_0084.cpp').read_text()
     assert set(hooks['staged_adapter_sources']) == set(module.DESKTOP_NATIVE_SOURCES.values())
     assert hooks['setter_sources'] == {name: module.file_binding(cache['runtime']/name) for name in
-        ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp')}
+        ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp')}
     assert module.validate_game_cache(destination, cache['runtime'], cache['elf'], final, cache['compiler'], cache['compile'])
 
 
@@ -1528,15 +1540,15 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
     release = 'ps2::at1_system_menu::release_page(c, at1_system_page_binding); '
     assert system_inverse.count(release) == 1
     system_inverse = system_inverse.replace(release, '', 1)
+    system_inverse = ui_transform.page_mouse_reads(system_inverse, inverse=True)
     assert system_inverse.encode() == (stage/system['unit']).read_bytes()
     list_unit = 'unit_0005.cpp'
     list_prefix = '#include "at1_system_menu.hpp"\n' + ui_transform.system_page_prefix(transformed['system_page']['binding'])
     list_source = (ui_final/list_unit).read_text()
     assert list_source.startswith(list_prefix)
-    list_inverse = list_source[len(list_prefix):]
-    insertion = ui_transform.native_list_insertion()
-    assert list_inverse.count('L_001163E4:\n' + insertion) == 1
-    list_inverse = list_inverse.replace(insertion, '', 1)
+    # The native list now also observes root sprite/arrow/meter packets. Its
+    # exact inverse checks each seam once and requires byte-identical replay.
+    list_inverse = ui_transform.native_list_original(list_source[len(list_prefix):])
     assert list_inverse.encode() == (stage/list_unit).read_bytes()
     for path in stage.iterdir():
         if path.name not in ('unit_000C.cpp', system['unit'], list_unit):
@@ -1569,6 +1581,11 @@ def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
         expected += ['unit_0005.cpp', 'unit_0007.cpp', 'unit_0008.cpp', 'unit_0010.cpp', 'unit_0013.cpp',
                      'unit_0023.cpp', 'unit_0028.cpp', 'unit_006F.cpp', 'unit_0084.cpp',
                      'unit_0085.cpp', 'unit_0090.cpp']
+        # Current wide party geometry, mandatory menu-keyboard ownership and
+        # Recipe's Shop/Items target consumers are real rebuilt roots too.
+        expected += ['unit_0003.cpp', 'unit_0006.cpp', 'unit_000D.cpp', 'unit_0070.cpp',
+                     'unit_0071.cpp', 'unit_0072.cpp', 'unit_0074.cpp', 'unit_0075.cpp',
+                     'unit_0076.cpp', 'unit_0077.cpp', 'unit_0082.cpp', 'unit_0083.cpp', 'unit_008A.cpp']
     elif pipeline == 'v9-cache':
         expected = ['unit_000C.cpp', 'unit_0022.cpp']
     if with_names:
