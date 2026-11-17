@@ -12,6 +12,7 @@
 #include "at1_battle_pointer.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_presentation_exchange.hpp"
+#include "at1_presented_history.hpp"
 
 namespace ps2::at1_desktop_pointer {
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
@@ -199,8 +200,7 @@ private:
     at1_battle_pointer::Snapshot battle_collected_{}, battle_presented_{};
     // EE-owned bounded history, separate from render's submitted ACK mailbox.
     // A click retains its immutable image even after a newer pulsing sword ACK.
-    std::array<at1_battle_pointer::Snapshot,3> battle_acked_{};
-    unsigned battle_ack_slot_{};
+    ::at1::input::PresentedHistory<at1_battle_pointer::Snapshot,3> battle_acked_;
     bool battle_collected_valid_{}, battle_presented_valid_{}, battle_pending_{};
     std::uint64_t battle_serial_{}, consumed_battle_{};
     std::uint32_t battle_setup_sp_{}, battle_setup_owner_{}, battle_turn_{};

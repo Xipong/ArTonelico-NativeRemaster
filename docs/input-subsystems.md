@@ -48,3 +48,22 @@ That work must not silently normalize different screen policies or grant new
 input admission. A source adapter's lifetime proof is not interchangeable with a
 presentation ACK, and a rendered image is not authorization to run a gameplay
 transaction.
+
+## Confirmed-image value history
+
+`at1_presented_history.hpp` is a PC-native `at1::input` component. It owns circular value storage
+used by the existing battle ACK history. `remember`, `clear` and predicate-based
+`find` replace its manual array/cursor bookkeeping. Capacity remains three;
+lookup still returns the first matching physical slot, not the newest image.
+Clear resets both records and insertion cursor. The caller's exact frame and
+source-binding predicates remain unchanged, as do freshness and semantic checks.
+No history or new retention window is granted to another source owner.
+
+The container has no renderer/device/game dependencies. Its returned pointer has
+the same lifetime as a pointer into the previous array: until the next mutation;
+all operations stay on one simulation thread. The component includes only the
+C++ standard library and requires no PS2 state, types or compatibility interface.
+The current source adapter is merely one consumer. A separate 100,000-operation differential
+fixture checks duplicate identities, overwrite order, absent lookup and reset
+against the former implementation. Existing battle/source regressions remain
+required, since storage by itself never proves that an input is authorized.

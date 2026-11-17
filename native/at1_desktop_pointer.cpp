@@ -198,7 +198,7 @@ void Coordinator::revoke() {
     recipe_.cancel(); recipe_collected_valid_=recipe_presented_valid_=recipe_pending_=false;
     recipe_update_sp_=0;
     battle_.reset(); battle_collected_valid_=battle_presented_valid_=battle_pending_=false;
-    battle_acked_={}; battle_ack_slot_=0;
+    battle_acked_.clear();
     choice_bridge_.cancel(); choice_collected_valid_=choice_presented_valid_=false;
     collected_={}; presented_={};
     presentation_.clear_pending();
@@ -1345,7 +1345,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             main_cancel_pending_=false;main_cancel_image_={};
             transport_.clear();menu_.cancel();recipe_.cancel();items_.cancel();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
-            battle_acked_={};battle_ack_slot_=0;
+            battle_acked_.clear();
         }
         if(owner_==Owner::music_hall) {
             if(!(s.music==music_binding(ram)))continue;
@@ -1424,12 +1424,11 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
             if (!battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,s.battle)) {
                 transport_.clear(); battle_.cancel(); battle_pending_=false;
-                battle_acked_={}; battle_ack_slot_=0;
+                battle_acked_.clear();
                 if (!serial(menu_surface_)) return;
             }
             battle_presented_=s.battle; battle_presented_valid_=s.viewport_matches;
-            battle_acked_[battle_ack_slot_]=s.battle;
-            battle_ack_slot_=(battle_ack_slot_+1)%battle_acked_.size();
+            battle_acked_.remember(s.battle);
             if (!widescreen_ && s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,s.battle.binding.stage==at1_battle_pointer::Stage::target,true});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
@@ -1692,8 +1691,8 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         if(widescreen_||!battle_presented_valid_||consumed_battle_==b.generation)return;
         desktop_input::PointerCommand command{};
         if(!transport_.take(frame_,menu_surface_,command,true))return;
-        const auto image=std::find_if(battle_acked_.begin(),battle_acked_.end(),[&](const auto&s){return s.frame&&s.frame==command.presented_frame&&s.binding==b;});
-        if(image==battle_acked_.end())return;
+        const auto image=battle_acked_.find([&](const auto&s){return s.frame&&s.frame==command.presented_frame&&s.binding==b;});
+        if(!image)return;
         const bp::Event event{bp::EventKind::primary_down,double(command.x),double(command.y),image->frame,viewport_};
         battle_pending_=battle_.ring_wheel_input(event,*image,b,ram,{0x2b9da8,c.r[16].w[0],sp},
             {frame_,viewport_,available_,true},command.action==desktop_input::PointerAction::increment?-1:1);
@@ -1708,10 +1707,10 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
             battle_.cancel();
             if ((command.action!=desktop_input::PointerAction::activate && command.action!=desktop_input::PointerAction::cancel && command.action!=desktop_input::PointerAction::increment && command.action!=desktop_input::PointerAction::decrement) || command.x<0 || command.x>=65536 ||
                 command.y<0 || command.y>=65536) continue;
-            const auto found=std::find_if(battle_acked_.begin(),battle_acked_.end(),[&](const auto &s) {
+            const auto found=battle_acked_.find([&](const auto &s) {
                 return s.frame && s.frame==command.presented_frame && s.binding==b;
             });
-            if (found==battle_acked_.end()) continue; // unknown/retired image: NEVER latest fallback
+            if (!found) continue; // unknown/retired image: NEVER latest fallback
             const auto image=*found;
             const bool target=b.stage==bp::Stage::target;
             if (target != (seam==Seam::before_target_selector)) continue;
@@ -2178,7 +2177,7 @@ std::uint32_t Coordinator::battle_ring_read(Cpu&c,std::span<std::uint8_t> ram,st
         {frame_,viewport_,available_,true},original);
     if(battle_.wheel_pending())return operand;
     battle_pending_=false;
-    if(operand!=original){battle_collected_valid_=battle_presented_valid_=false;battle_acked_={};battle_ack_slot_=0;transport_.clear();at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);}
+    if(operand!=original){battle_collected_valid_=battle_presented_valid_=false;battle_acked_.clear();transport_.clear();at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);}
     return operand;
 }
 std::uint32_t Coordinator::battle_navigation_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original,bool down){return selector_operand(c,ram,original,false,down?0x1e27d4u:0x1e2754u);}
@@ -2268,7 +2267,7 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
                 // Selection moves within the same source-owned stage. Retire
                 // pointer images/commands, not its authenticated keyboard lease.
                 battle_.cancel();battle_collected_valid_=battle_presented_valid_=false;
-                battle_acked_={};battle_ack_slot_=0;transport_.clear();return operand;
+                battle_acked_.clear();transport_.clear();return operand;
             }
         }
         revoke(); return operand;
