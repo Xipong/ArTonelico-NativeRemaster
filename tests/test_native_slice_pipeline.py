@@ -207,7 +207,7 @@ def export_fixture(composed):
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
             ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())
         for n in (*port.SLICE_TOOLS, *build.TEXTURE_LABEL_TOOLS): ep.put(test.project,n,(ROOT/n).read_bytes())
-        for n in (*port.ADX_SOURCES,'host/main.cpp','runtime/src/system.cpp'):
+        for n in (*port.ADX_SOURCES,'host/main.cpp','host/music_capture_file.hpp','runtime/src/system.cpp'):
             ep.put(test.runtime,n,(R/n).read_bytes())
         ep.put(test.runtime,'CMakeLists.txt',(R/'CMakeLists.txt').read_bytes())
         test.runtime_identity=test.bind_source(test.runtime,'runtime-text-binding')
@@ -260,14 +260,22 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
         with pytest.raises(ValueError,match='missing producer'):port.prepare(args)
         test.native_receipt[mode+'_hooks']=saved
     ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
-    for change in ('missing','tampered','provenance'):
+    for change in ('missing','tampered','provenance','resource-hooks'):
         with zipfile.ZipFile(target) as z:contents={n:z.read(n) for n in z.namelist()}
         m=json.loads(contents['package-manifest.json'])
         if change=='missing':
             del contents['game-data/fonts.at1res'];del m['files']['game-data/fonts.at1res']
         elif change=='tampered':
             contents['game-data/fonts.at1res']+=b'x'
-        else:del m['provenance']['native_resources']
+        elif change=='provenance':del m['provenance']['native_resources']
+        else:
+            member='diagnostics/build/'+port.SLICE_RECEIPTS['resource']
+            receipt=json.loads(contents[member])
+            del receipt['hooks'][next(iter(receipt['hooks']))]
+            contents[member]=json.dumps(receipt).encode()
+            binding={'size':len(contents[member]),'sha256':port.hashlib.sha256(contents[member]).hexdigest()}
+            m['files'][member]=binding
+            m['provenance']['native_slices']['resource']['receipt']=binding
         contents['package-manifest.json']=json.dumps(m).encode()
         bad=test.root/'player-bad.zip'
         with zipfile.ZipFile(bad,'w') as z:
