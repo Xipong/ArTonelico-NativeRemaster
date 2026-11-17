@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 33152)
-Total output lines: 2597
-
 #include "window.hpp"
 #include "at1_native_music.hpp"
 #include "big_stack_thread.hpp"
@@ -1329,7 +1326,94 @@ void menu_command(quickmenu::Command c, int step) {
         at1_host_input::restore(g_keys, changed);
         write_key_lines(changed);
         g_key_note = changed.empty() ? "These are the default keys already." : "The default keys are back.";
-        std::fprintf(stderr, "[menu] the default keys are back (%zu button%s changed)\n", changed.size()…1152 tokens truncated…at && is_menu_key(k)) {
+        std::fprintf(stderr, "[menu] the default keys are back (%zu button%s changed)\n", changed.size(), changed.size() == 1 ? "" : "s");
+        break;
+    }
+    case Command::keys:
+        // the menu stays open behind the card (the game keeps holding); the card's own buttons close it when they save or load
+        show_key_card("Keys in the quick menu");
+        break;
+    case Command::quit:
+        std::fprintf(stderr, "[menu] Quit the game: the memory card is written, the game ends\n");
+        ps2::flush_memory_card();  // right away, as when the window is closed
+        ps2::halt("quit from the quick menu");
+        close_menu("Quit the game");  // a game that waits for the menu must go on to see the halt
+        return;
+    }
+    menu_paint();
+}
+
+bool is_help_key(SDL_Scancode k) {
+    const std::vector<int> &keys = g_keys.inputs[keymap::Help];
+    return std::find(keys.begin(), keys.end(), static_cast<int>(k)) != keys.end();
+}
+
+bool is_menu_key(SDL_Scancode k) {
+    const std::vector<int> &keys = g_keys.inputs[keymap::Menu];
+    return k == SDL_SCANCODE_F1 || std::find(keys.begin(), keys.end(), static_cast<int>(k)) != keys.end();
+}
+
+// Event-owned position in window pixels, including SDL logical-size conversion.
+bool menu_pointer_select(const SDL_Event &e) {
+    int x = 0, y = 0, ww = 1, wh = 1, pw = 0, ph = 0;
+    if (!desktop_input::mouse_event_position(e,g_window,x,y)) return false;
+    SDL_GetWindowSize(g_window, &ww, &wh);
+    window_pixels(pw, ph);
+    return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1));
+}
+
+// Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
+bool menu_event(const SDL_Event &e) {
+    using quickmenu::Command;
+    if(desktop_input::desktop_event(e) && !g_desktop.owns(e))return false;
+    const bool input=e.type==SDL_KEYDOWN||e.type==SDL_KEYUP||e.type==SDL_MOUSEMOTION||e.type==SDL_MOUSEBUTTONDOWN||e.type==SDL_MOUSEBUTTONUP||e.type==SDL_MOUSEWHEEL||e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION;
+    if(input&&!g_desktop.focused())return g_menu.is_open();
+    if(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION) {
+        const auto id=e.type==SDL_CONTROLLERAXISMOTION?e.caxis.which:e.cbutton.which;
+        const bool owned=(g_pads[0]&&SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0]))==id);
+        if(!owned)return g_menu.is_open();
+    }
+    if (!g_menu.is_open()) {
+        if(g_player_access&&g_note_text.empty()&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT) {
+            int x=0,y=0,ww=1,wh=1,pw=0,ph=0;
+            if(!desktop_input::mouse_event_position(e,g_window,x,y))return false;
+            SDL_GetWindowSize(g_window,&ww,&wh);window_pixels(pw,ph);
+            x=x*pw/std::max(ww,1);y=y*ph/std::max(wh,1);
+            const auto &p=g_menu_picture;
+            if(x>=p.x&&x<p.x+p.width&&y>=p.y&&y<p.y+p.height){open_menu("visible PC settings entry",true);return true;}
+        }
+        if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
+            open_menu((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode)).c_str());
+            return true;
+        }
+        if (e.type == SDL_CONTROLLERBUTTONDOWN) {
+            SDL_GameController *pad = SDL_GameControllerFromInstanceID(e.cbutton.which);
+            const int b = e.cbutton.button;
+            const bool both = pad && ((b == SDL_CONTROLLER_BUTTON_START && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK)) ||
+                                      (b == SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START)));
+            if (b == SDL_CONTROLLER_BUTTON_GUIDE || both) {
+                open_menu(b == SDL_CONTROLLER_BUTTON_GUIDE ? "the controller's Guide button" : "Select + Start on the controller");
+                return true;
+            }
+        }
+        return false;
+    }
+    const auto side = [](int step) { menu_command(g_menu.side(), step); };
+    const auto move = [](int step) {
+        g_menu.move(step);
+        menu_paint();
+    };
+    // Esc, Circle, the right mouse button: one page back on the keys page, else the menu closes
+    const auto back = [](const char *why) {
+        if(g_menu.on_settings_page()&&!g_settings.cancel(set_player_video)){menu_paint();return;}
+        if (g_menu.back()) menu_paint();
+        else close_menu(why);
+    };
+    if (g_menu.capturing()) return capture_event(e);
+    switch (e.type) {
+    case SDL_KEYDOWN: {
+        const SDL_Scancode k = e.key.keysym.scancode;
+        if (!e.key.repeat && is_menu_key(k)) {
             close_menu("its key");
             return true;
         }
