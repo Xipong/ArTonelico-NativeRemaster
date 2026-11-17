@@ -1365,7 +1365,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             battle_presented_=s.battle; battle_presented_valid_=s.viewport_matches;
             battle_acked_[battle_ack_slot_]=s.battle;
             battle_ack_slot_=(battle_ack_slot_+1)%battle_acked_.size();
-            if (!widescreen_ && s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,s.battle.binding.stage==at1_battle_pointer::Stage::target});
+            if (!widescreen_ && s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,s.battle.binding.stage==at1_battle_pointer::Stage::target,s.battle.binding.stage==at1_battle_pointer::Stage::target});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -1629,7 +1629,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
             battle_.cancel();
-            if ((command.action!=desktop_input::PointerAction::activate && command.action!=desktop_input::PointerAction::cancel) || command.x<0 || command.x>=65536 ||
+            if ((command.action!=desktop_input::PointerAction::activate && command.action!=desktop_input::PointerAction::cancel && command.action!=desktop_input::PointerAction::increment && command.action!=desktop_input::PointerAction::decrement) || command.x<0 || command.x>=65536 ||
                 command.y<0 || command.y>=65536) continue;
             const auto found=std::find_if(battle_acked_.begin(),battle_acked_.end(),[&](const auto &s) {
                 return s.frame && s.frame==command.presented_frame && s.binding==b;
@@ -1640,6 +1640,13 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
             if (target != (seam==Seam::before_target_selector)) continue;
             const bp::Update update{target ? 0x1e2704u : 0x2b9df4u,target ? c.r[4].w[0] : c.r[16].w[0],sp};
             const bp::Environment environment{frame_,viewport_,available_,true};
+            if(command.action==desktop_input::PointerAction::increment||command.action==desktop_input::PointerAction::decrement){
+                if(target && battle_.wheel_input(image,b,ram,update,environment,
+                    command.action==desktop_input::PointerAction::increment?-1:1)){
+                    battle_pending_=true;return;
+                }
+                continue;
+            }
             if(command.action==desktop_input::PointerAction::cancel){
                 if(target && battle_.cancel_input(image,b,ram,update,environment)){
                     battle_pending_=true;return; // original cancel operand/consumer, no setter
@@ -2085,8 +2092,10 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
 }
 std::uint32_t Coordinator::selector_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,false);}
 std::uint32_t Coordinator::selector_cancel_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,true);}
-std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original,bool cancelling) {
+std::uint32_t Coordinator::battle_navigation_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original,bool down){return selector_operand(c,ram,original,false,down?0x1e27d4u:0x1e2754u);}
+std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original,bool cancelling,std::uint32_t navigation_pc) {
     frame_boundary(ram);
+    if(navigation_pc&&owner_!=Owner::battle)return original;
     if(cancelling&&owner_!=Owner::battle&&owner_!=Owner::recipe&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
     if(owner_==Owner::shop) {
         const bool cancel_pending=shop_confirm_pending_==-2||(shop_pending_&&shop_.cancel_pending());
@@ -2156,15 +2165,22 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     if (owner_==Owner::battle) {
         if (!battle_pending_) return original;
         if(original || u32(ram,0xadea30) || u32(ram,0xadea28)){revoke();return original;}
-        if(cancelling!=battle_.cancel_pending())return original;
-        battle_pending_=false;
+        if(bool(navigation_pc)!=battle_.wheel_pending() || cancelling!=battle_.cancel_pending())return original;
         const auto operand=battle_.pressed_read(ram,battle_identity_,
-            {battle_identity_.stage==at1_battle_pointer::Stage::target ? (cancelling?0x1e2730u:0x1e2710u) : 0x11e870u,
+            {navigation_pc?navigation_pc:(battle_identity_.stage==at1_battle_pointer::Stage::target ? (cancelling?0x1e2730u:0x1e2710u) : 0x11e870u),
              c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},
             {frame_,viewport_,available_,true},original);
+        if(navigation_pc && battle_.wheel_pending())return operand;
+        battle_pending_=false;
         if (operand!=original) {
-            consumed_battle_=battle_identity_.generation;
+            if(!navigation_pc)consumed_battle_=battle_identity_.generation;
             at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+            if(navigation_pc){
+                // Selection moves within the same source-owned stage. Retire
+                // pointer images/commands, not its authenticated keyboard lease.
+                battle_.cancel();battle_collected_valid_=battle_presented_valid_=false;
+                battle_acked_={};battle_ack_slot_=0;transport_.clear();return operand;
+            }
         }
         revoke(); return operand;
     }

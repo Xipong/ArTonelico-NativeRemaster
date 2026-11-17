@@ -90,6 +90,8 @@ public:
                   std::span<const std::uint8_t>, Update, Environment);
     bool cancel_input(const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment);
     bool cancel_pending() const { return pending_valid_ && pending_target_==-2; }
+    bool wheel_input(const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment, int direction);
+    bool wheel_pending() const { return pending_valid_ && (pending_target_==-3 || pending_target_==-4); }
     // One exact selector operand; cancel never calls a setter.
     // Confirmation is admitted only AFTER the original setter was executed.
     // Competing pressed/held input wins: the mouse intent is then discarded.
@@ -115,12 +117,14 @@ struct Hooks {
     // Parent kernel adapter; null is a mutation-free refusal, never synthetic focus.
     bool (*target_focus)(Cpu &, std::uint32_t, std::uint32_t, int){};
     std::uint32_t (*cancelled)(Cpu &, std::uint32_t){};
+    std::uint32_t (*navigation)(Cpu &, std::uint32_t, bool down){};
 };
 void set_hooks(Hooks);
 void notify(Cpu &, Seam);
 bool focus_target(Cpu &, std::uint32_t continuation, std::uint32_t target, int id);
 std::uint32_t scoped_read(Cpu &, std::uint32_t original);
 std::uint32_t scoped_cancel_read(Cpu &, std::uint32_t original);
+std::uint32_t scoped_navigation_read(Cpu &, std::uint32_t original, bool down);
 } // namespace ps2::at1_battle_pointer
 namespace ps2::kernel {
 // Parent kernel owner: checked original 1e268c(T,id), unit_0038 entry319.

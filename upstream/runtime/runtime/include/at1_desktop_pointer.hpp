@@ -47,6 +47,7 @@ public:
     void menu_keyboard_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
     std::uint32_t selector_cancel_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
+    std::uint32_t battle_navigation_pressed(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool down);
     void before_draw(Cpu &, std::span<const std::uint8_t> ram);
     void after_draw(Cpu &, std::span<const std::uint8_t> ram);
     bool native_lifetime(std::span<const std::uint8_t> ram, std::uint32_t pc, std::uint32_t slot = 0);
@@ -61,7 +62,7 @@ public:
     Owner owner() const noexcept { return owner_; } // EE diagnostics only
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
-    std::uint32_t selector_operand(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool);
+    std::uint32_t selector_operand(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool,std::uint32_t navigation_pc=0);
     struct MenuFrame { std::uint32_t stack{}; at1_crafting_pointer::Binding binding{}; };
     struct KeyboardMenuBinding {
         std::uint32_t object{};
