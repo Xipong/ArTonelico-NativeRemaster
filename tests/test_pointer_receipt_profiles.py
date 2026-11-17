@@ -56,7 +56,7 @@ def test_other_profile_inventories_unchanged(tmp_path,mode,desktop):
     receipt={'desktop_modal':desktop,'adapter_sources':sources}
     assert build.validate_pointer_sources(tmp_path,receipt,mode=mode)=={s:sources[p] for p,s in expected.items()}
     if mode=='pointer':assert build.validate_pointer_sources(tmp_path,receipt)==build.validate_pointer_sources(tmp_path,receipt,mode=mode)
-    sources['native/at1_shop_pointer.hpp']='not allowed'
+    sources['native/unexpected_adapter.hpp' if desktop else 'native/at1_shop_pointer.hpp']='not allowed'
     with pytest.raises(ValueError,match='binding set drift'):build.validate_pointer_sources(tmp_path,receipt,mode=mode)
 
 

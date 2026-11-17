@@ -19,12 +19,15 @@ DESKTOP_SUPPORT_HEADERS = (
     'native/at1_interaction_environment.hpp', 'native/at1_draw_evidence_buffer.hpp',
     'native/at1_source_ram_view.hpp', 'native/at1_extra_source.hpp',
     'native/at1_source_media.hpp')
-DESKTOP_SOURCES = EVD_SOURCES + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS
+# Coordinator owns Shop bridges even when Recipe source hooks are disabled.
+# Keep this transitive C++ dependency in the desktop and menu receipt closure.
+SHOP_SOURCES = ('native/at1_shop_pointer.hpp', 'native/at1_shop_pointer.cpp')
+DESKTOP_SOURCES = EVD_SOURCES + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS + SHOP_SOURCES
 # Preserve the builder's existing insertion order as well as the source sets.
-DESKTOP_STAGED_ORDER = EVD_SOURCES + DESKTOP_SUPPORT_HEADERS[:2] + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS[2:]
+DESKTOP_STAGED_ORDER = EVD_SOURCES + DESKTOP_SUPPORT_HEADERS[:2] + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS[2:] + SHOP_SOURCES
 RECIPE_MODULE = ('at1_recipe_pointer.hpp', 'at1_recipe_pointer.cpp')
 BATTLE_MODULE = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
-RECIPE_DESKTOP_SOURCES = DESKTOP_SOURCES + ('native/at1_shop_pointer.hpp', 'native/at1_shop_pointer.cpp')
+RECIPE_DESKTOP_SOURCES = DESKTOP_SOURCES
 SOURCE_PROFILES = MappingProxyType({
     'evd': EVD_SOURCES,
     'desktop': DESKTOP_SOURCES,

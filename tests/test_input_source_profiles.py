@@ -90,7 +90,7 @@ sys.modules['input_source_profiles']=types.ModuleType('input_source_profiles')
 pointer=load('instrument_pointer_units');sys.modules['instrument_pointer_units']=pointer
 recipe=load('instrument_recipe_pointer_units');battle=load('instrument_battle_pointer_units');menu=load('instrument_menu_keyboard_units')
 assert pointer.DESKTOP_SOURCES and recipe.RECIPE_MODULE and battle.BATTLE_MODULE
-assert tuple(recipe.RECIPE_DESKTOP_SOURCES[:-2])==pointer.DESKTOP_SOURCES
+assert tuple(recipe.RECIPE_DESKTOP_SOURCES)==pointer.DESKTOP_SOURCES
 assert sys.path==before
 assert not any(n.startswith('_at1_') for n in sys.modules)
 """.replace('TOOLS',repr(str(tools)))
