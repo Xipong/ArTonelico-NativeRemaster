@@ -1,7 +1,6 @@
 #pragma once
 #include "native_cri_session.hpp"
-#include "native_music_source.hpp"
-#include <array>
+#include "native_music_source_block.hpp"
 
 namespace ps2::iop::native_music {
 // Serialized producer owner. Does not own an audio device, guest clock or SIF.
@@ -17,7 +16,8 @@ public:
     bool begin(TrackKey, std::uint32_t status_ee);
     // At most one 256-frame refill; caller advances/takes output with its real
     // clock. Backpressure leaves accepted_frames unchanged. Never call on device
-    // callback: this method performs bounded file reads on the producer thread.
+    // callback: this method performs bounded reads on the producer thread. A
+    // prepared block survives backpressure/pause without repeated source I/O.
     void pump();
     // Real native controls for this stream's lease. False means unavailable or
     // another control/start ACK pending; caller may retry at a producer tick.
@@ -38,9 +38,7 @@ private:
     TrackKey key_{};
     std::uint64_t token_=0,cursor_=0,total_=0,source_revision_=0;
     bool looping_=false,paused_=false;
-    std::array<std::int16_t,2048> left_{},right_{};
-    std::array<std::int16_t,4096> pcm_{};
-    bool read(std::uint32_t valid,std::uint32_t padded);
+    StereoSourceBlock block_;
     bool owns_source();
     bool controls_available();
 };

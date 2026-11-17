@@ -39,3 +39,22 @@ context and unregister before destroying either the adapter or its source.
 `test_native_music_source.py` executes this adapter with a non-file source,
 including opposite-phase stereo, loop mapping, read errors and mid-read source
 revocation. The existing game-catalog fixture exercises the normal WAV consumer.
+
+## Producer backpressure
+
+`StereoSourceBlock` holds one prepared stereo block until the CRI queue accepts
+both channels. `LosslessStream::pump` now reuses that block when a full queue
+refuses publication, instead of rereading and decoding the same 256 frames on
+every producer tick. Pause retains a pending block; stop, lost ownership and
+source revision changes discard it. The cursor advances only after acceptance.
+
+Preparation uses fixed storage, validates the source revision before and after
+the read and exposes no samples after a failed or throwing read. A finite tail
+has explicit zero padding; the submitted source-frame count excludes padding.
+The begin operation also pins its revision before taking the metadata snapshot,
+so source edits cannot combine an old description with new samples.
+
+The bounded-block fixture checks that 1,000 retries perform exactly one source
+read, and checks stereo ordering, finite tails, decoder failure and revocation
+with ASan/UBSan. This test covers producer staging, not an audible device clock
+or gameplay; the existing optional CRI stream test still requires `modules.fp`.
