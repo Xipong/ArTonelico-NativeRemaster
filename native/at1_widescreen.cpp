@@ -341,6 +341,33 @@ bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
 }
 
 namespace {
+// Shop footer is a full-width strip: its background stays full width, while
+// its text and numeric contents use the same centred UI coordinate space.
+bool shop_footer_descriptor(std::uint32_t sp,std::uint32_t d) noexcept {
+    constexpr unsigned base=0x418500;
+    if(!stack_fits(sp,2496)||d<base+3*48||d>=base+7*48||(d-base)%48 ||
+       ld32(sp+2216)!=0x1163f4 || ld32(sp+2256)!=0x11907c)return false;
+    // Original119060 frame16; optional13d02c animation frame64.
+    unsigned render=sp+2288;
+    const auto caller=ld32(sp+2272);
+    if(caller==0x13d0d0) {
+        if(ld32(render+48)!=0x11e4c4)return false;
+        render+=64;
+    } else if(caller!=0x11e4e8)return false;
+    if(ld32(render+16)!=0x11e430 || ld32(render+48)!=0x2c5678 ||
+       ld32(render+80)!=0x2dbc6c)return false;
+    const auto footer=ld32(render+32), owner=ld32(render+64);
+    if(!stack_fits(owner,73584)||footer!=owner+73448 || ld32(owner+8)!=owner ||
+       ld32(owner+24)!=0x2dbba8 || (ld16(owner)!=3 && ld16(owner)!=10) ||
+       ld16(owner+2)!=ld16(owner) || ld32(footer)!=base ||
+       ld32(footer+96)!=(caller==0x13d0d0?0u:1u) ||
+       (ld32(footer+100)!=1 && !ld32(footer+104)))return false;
+    constexpr unsigned types[]={5,15,15,20,20,20,20};
+    for(unsigned i=0;i<7;++i)if(ld32(base+i*48+12)!=types[i])return false;
+    return !ld32(base+7*48) && ld32(base)==0x4120a4 &&
+           ld32(base+16)==640 && ld32(base+20)==44 &&
+           ld32(d)==((d-base)/48==4?0x40cf94u:0x40ce90u);
+}
 // The complete Shop mode-5 list, not an atlas-wide exception. Source
 // 142338 draws its prefix/rows through116420, but highlight tail through1163b0.
 bool shop_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
@@ -463,7 +490,8 @@ std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
     const auto sp=c.r[29].w[0];
     if(compose_ui() && stack_fits(sp,4352+2432) && ld32(sp+4216)==0x119a88 &&
        ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08 &&
-       ld32(sp+4336)==0x118248 && shop_descriptor(sp+4352,ld32(sp+4280),20))return text_xyz(xyz);
+       ld32(sp+4336)==0x118248 && (shop_descriptor(sp+4352,ld32(sp+4280),20) ||
+        shop_footer_descriptor(sp+4352,ld32(sp+4280))))return text_xyz(xyz);
     // Both right-aligned type20 and centred type21 retain the descriptor in
     // their 64-byte alignment wrapper's saved r21, not the string-valued r21
     // in the 4224-byte leaf. This does not admit other users of the font atlas.
