@@ -22,6 +22,8 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
     output = tmp_path / 'instrumented'
     receipt = hooks.instrument(raw, output, elf, binding)
     assert receipt['hooks']['003BFEB8']['name'] == 'native_adx_pair'
+    for pc,(unit,*_) in hooks.LOOP_HOOKS.items():
+        assert (output/unit).read_text().count(f'ps2::at1_native_music::replacement_observe(c, 0x{pc:08X}u);')==1
     original = (raw / 'unit_00AF.cpp').read_text()
     native = (output / 'unit_00AF.cpp').read_text()
     line = '    if (ps2::at1_native_music::decode_adx_pair(c)) goto L_003BFF68;\n'
@@ -81,7 +83,7 @@ def test_native_adx_pair_production_binding_and_cpu(tmp_path):
 def test_native_adx_pair_receipt_consumers():
     """Keep exporter and build receipt versions aligned with the producer."""
     import ast
-    version = 'at1-audio-native-block-v7'
+    version = 'at1-audio-native-block-v8'
     for name in ('instrument_audio_units.py', 'build_windows.py', 'package_port.py'):
         source = (ROOT/'tools'/name).read_text()
         values = {node.value for node in ast.walk(ast.parse(source))
@@ -89,4 +91,5 @@ def test_native_adx_pair_receipt_consumers():
         assert version in values
         assert 'at1-audio-passive-v1' not in values
     package = (ROOT/'tools/package_port.py').read_text()
-    assert "(9 if mode=='resource' else 37)" in package
+    import re
+    assert re.search(r"len\(transform.get\('hooks',\{\}\)\)!?=+\(\d+ if mode=='resource' else 37\)", package)

@@ -159,7 +159,7 @@ def instrument(folder, output, elf, binding):
             label=f'L_{pc:08X}:\n'.encode()
             if label in raw:
                 files[name]=raw.replace(label,label+f'    ps2::at1_native_music::replacement_observe(c, 0x{pc:08X}u);\n'.encode(),1)
-    for pc,(name,end,aot_digest,elf_digest,word) in REPLACEMENT_HOOKS.items():
+    for pc,(name,end,aot_digest,elf_digest,word) in (REPLACEMENT_HOOKS | LOOP_HOOKS).items():
         text=files[name].decode('utf-8')
         label=f'L_{pc:08X}:\n'
         text=text.replace(label,label+f'    ps2::at1_native_music::replacement_observe(c, 0x{pc:08X}u);\n',1)
@@ -241,7 +241,7 @@ def instrument(folder, output, elf, binding):
                         'source_sha256':STEREO_BLOCK_ELF_SHA256,
                         'generated_sha256':STEREO_BLOCK_AOT_SHA256}
     project = Path(__file__).resolve().parents[1]
-    result = {'format': 'at1-audio-native-block-v7', 'input': binding, 'hooks': hooks,
+    result = {'format': 'at1-audio-native-block-v8', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_native_music.hpp', 'native/at1_native_music.cpp')},

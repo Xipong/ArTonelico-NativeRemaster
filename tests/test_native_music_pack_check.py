@@ -21,7 +21,7 @@ class PackCheck(unittest.TestCase):
    good=f'0 17 "{filename}" - -'
    report=check(good,0);self.assertTrue(report['valid']);self.assertEqual(report['candidate_tracks'],1)
    self.assertEqual(report['active_readers_after_probe'],0);self.assertEqual(report['tracks'][0]['frames'],64)
-   report=check(f'0 17 "{filename}" 0 64',3);self.assertEqual(report['tracks'][0]['reason'],'loop_playback_not_qualified')
+   report=check(f'0 17 "{filename}" 0 64',3);self.assertEqual(report['tracks'][0]['reason'],'unsupported_loop_geometry')
    report=check(f'1 17 "{filename}" - -',3);self.assertEqual(report['tracks'][0]['reason'],'not_music_archive')
    report=check(good+'\n'+good,2);self.assertIn('line 3: duplicate',report['error'])
    report=check('0 17 "missing.wav" - -',2);self.assertIn('line 2: source file is missing',report['error'])

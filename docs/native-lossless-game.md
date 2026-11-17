@@ -54,13 +54,13 @@ or explicitly set `music_pack=` in the chosen INI.
 
 ## Deliberately narrow admission
 
-- Verified retail boot digest and v6 source-bound instrumentation (31 hooks).
+- Verified retail boot digest and v8 source-bound instrumentation (37 labels).
 - Archive 0, `sound/stream/stream.afs`, explicit matching member ID.
 - Actual successful StartAfs, one-shot transport reset, first positive ADX header
   parse, unique H→T→D→J ownership, and default native callbacks.
-- ADX encoding 3, 4-bit, 18-byte blocks, stereo48k, nonloop v3/v4 header.
+- ADX encoding 3, 4-bit, 18-byte blocks, stereo48k, finite or strictly block-aligned looping v3/v4 header.
 - Replacement is PCM16 stereo48k, **exactly the original frame count**, no
-  replacement loop. Decode jobs contain whole 32-frame ADX blocks; a final
+  implicit replacement loop. Explicit loops require the additional flag below. Decode jobs contain whole 32-frame ADX blocks; a final
   partial block replaces only the valid source tail. Header and decoded fields
   must agree; the original completion still owns padding and publication.
 - Baseline is captured at header acceptance, not guessed from first arbitrary
@@ -89,10 +89,9 @@ These are contract tests, **not a live retail gameplay/audio A/B capture**.
 The original integer mixer/transport can still change samples. This is lossless
 source decoding, not arbitrary24-bit/high-rate bit-perfect device output. Stereo
 pairs are retained; Dolby Pro Logic II decoding/certification is not claimed.
-Actual game loops, arbitrary album timing, midtrack state restoration and
-full native transport takeover remain separate work. The native CRI whole-track
-streamer already tests source loops independently, but that does not qualify
-retail ADX loop mapping.
+Live-game loop qualification, arbitrary album timing, midtrack state restoration
+and full native transport takeover remain separate work. The narrow source-bound
+loop path below is separately opt-in; it does not replace the transport.
 
 
 ## Check a pack without starting the game
@@ -111,11 +110,11 @@ separate permissive validator. Invalid manifests report the failing line and a
 reason. Validation never replaces the running game's configured catalog/provider.
 
 The JSON lists archive/member IDs, frame count, rate/channels and optional loop
-points. `candidate` means only that the source fits the current nonloop hook's
+points. `candidate` means only that the source fits the default finite hook's
 format constraints. The real game must still provide a matching fresh track
-identity/header and exact duration before any PCM is replaced. Looped sources
-report `loop_playback_not_qualified`; other archives and unsupported lengths are
-also explicitly marked. Do not remove a track's real loop metadata just to hide
+identity/header and exact duration before any PCM is replaced. Looped sources report `loop_requires_explicit_opt_in` or
+`unsupported_loop_geometry`; other archives and unsupported lengths are also
+explicitly marked. Do not remove a track's real loop metadata just to hide
 that warning.
 
 Exit codes: `0` valid catalog with at least one candidate, `2` invalid catalog,
@@ -145,4 +144,43 @@ It checks unchanged padding, overlarge-job/buffer refusal and duplicate-tail
 rejection. A deliberate accounting mutation must fail. The fixtures generate
 synthetic audio and never publish the private ELF/generated instruction bodies.
 This is evidence for the real completion consumer, not a live-game listening
-test, an album-track mapping or qualification of looping game replacement.
+test or an album-track mapping. The separate loop contract is described below.
+
+## Experimental source-bound loops (disabled by default)
+
+Only explicitly authored, verified pack loop points may be used. Ordinary
+`--music-pack` does **not** enable game loop replacement. To test the narrow path:
+
+```powershell
+$env:AT1_LOSSLESS_GAME_LOOPS = '1'
+.\ArTonelicoLauncher.exe --music-pack "music-pack\manifest.txt"
+```
+
+Unset the variable to return to default finite-only admission. Any value other
+than exactly `1` keeps loops disabled. This is **not live-game qualified**.
+A loop row's frame count, begin and end must exactly match the observed original
+ADX header and parsed fields, including the original compressed byte offsets.
+Archive/member identity comes from the successful fresh StartAfs witness. Album
+window offsets are physical-file coordinates; loop points remain relative to the
+window. No points are inferred from file duration, filenames or musical content.
+
+Only positive starts and begin/end/total aligned to 32 frames are admitted.
+The mapper requires every decode completion/publication pair, intro callback,
+repeat transition and predictor-history restoration in order. Publication counters,
+owner chain, source offsets, callback identity and loop counts must agree before
+another PCM block can be substituted. Modes 1/2/3 follow their original callback;
+a stopped/disabled loop, changed identity, missing/duplicate publication, changed
+geometry, failed source read, reset/load or counter overflow drops the binding.
+Original ADX continues. Fallback is not an invented seek or a new player.
+
+`test_native_music_game_loop_aot.py` combines pinned original decoder completion,
+ring accounting, queue-publication bookkeeping, job release and original
+intro/repeat callbacks. The fixture supplies the external queue/history getter
+contracts and begins publication after both channels have accepted the block.
+It verifies 36 synthetic WAV/FLAC configurations (two ADX header versions, three
+loop geometries, three control modes), four repeats, nonzero physical source
+windows, exact PCM and full CPU/non-PCM RAM equivalence against original execution.
+Negative cases cover changed header/geometry/cursor, mismatched album loop,
+stop/reset, default-off admission and a deliberately mutated original callback.
+This evidence does not establish actual device playback, gapless listening,
+retail track mapping, Dolby processing or arbitrary loop support.

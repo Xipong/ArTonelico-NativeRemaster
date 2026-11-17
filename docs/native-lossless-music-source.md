@@ -130,8 +130,9 @@ AT1_LOSSLESS_MUSIC_V2
 This illustrative row selects 2,832,000 frames starting one second into the file.
 It is not a verified game member mapping. The admitted original game header must
 still match that exact window length and 48 kHz rate. Loop coordinates, when used
-by the standalone native source, are relative to the selected window. Game ADX
-loop replacement remains disabled, including V2 loop rows.
+by the standalone native source, are relative to the selected window. Game ADX loop replacement remains disabled by default. The separately opt-in
+[source-bound loop path](native-lossless-game.md#experimental-source-bound-loops-disabled-by-default)
+requires exact original loop points and block-aligned geometry, including V2 rows.
 
 The game PCM hook reads `source-begin + original logical frame offset`; both
 channels use the same integer position. No second player, new clock, stretching,

@@ -63,6 +63,7 @@ struct ReplacementRequest {
     std::uint64_t frame_offset{};
     std::span<const std::uint8_t> original_header;
     std::span<std::int16_t> left, right;
+    std::uint32_t loop_begin{}, loop_end{}; // both zero for finite source
 };
 // Synchronous single-EE-thread provider; must not reenter/configure/invalidate.
 using ReplacementProvider = bool (*)(void *, const ReplacementRequest &);
@@ -86,8 +87,9 @@ struct LoopCapture {
  std::array<std::uint32_t,21> d_values{};
  std::array<std::uint32_t,6> j_values{};
 };
-// Read-only shadow of the exact publication-aligned, block-aligned loop path.
-// A candidate is NOT permission to replace PCM: live qualification remains absent.
+// Read-only mapper of the exact publication-aligned, block-aligned loop path.
+// A candidate alone never authorizes PCM: the separate opt-in consumer must also
+// enforce fresh identity, exact source metadata and transactional memory bounds.
 enum class LoopMapPhase : std::uint32_t { Empty, Intro, Body, IntroTransition, RepeatTransition, Restored, Rejected };
 struct LoopMapping { bool candidate{};std::uint32_t source_frame{},frames{}; };
 struct LoopMapper {
