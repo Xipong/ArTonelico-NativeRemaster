@@ -1,6 +1,14 @@
 // Actual retail sprite/resource bodies; native sink is a controlled boundary.
 #include "caption_impl.inc"
 #include "ps2/mmi.hpp"
+#include "at1_model_transport.hpp"
+#include "at1_scene_provenance.hpp"
+// Localize existing formatting warnings in the real dormant HSE observer;
+// keep the fixture and extracted DMA body under the unchanged -Werror gate.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmisleading-indentation"
+#include "at1_hse_dma_hooks.hpp"
+#pragma GCC diagnostic pop
 #include <iostream>
 #include <cstring>
 #include <stdexcept>
@@ -29,17 +37,23 @@ std::vector<std::uint8_t> last_bytes;unsigned deliveries=0,native_deliveries=0;
 at1::native_packets::Message last_message;
 void transfer(int,const std::uint8_t*d,unsigned n){++deliveries;last_bytes.assign(d,d+n*16);}
 void transfer_native(const at1::native_packets::Message&m){++native_deliveries;last_message=m;transfer(3,m.packet.data(),m.qwc);}
+void transfer_scene(const at1_scene_provenance::Message&){throw std::runtime_error("unexpected scene transfer");}
 }
 namespace ps2::vif { void transfer(int,const std::uint8_t*,unsigned){throw std::runtime_error("unexpected VIF");} }
 namespace ps2::dma_test {
-struct Channel{unsigned sadr=0;};Channel g_ch[10];
+struct Channel{unsigned sadr=0,chcr=0;};Channel g_ch[10];
 const std::uint8_t*source(unsigned a){return a&0x80000000u?g_spr+(a&16383):g_ram+(a&(kRamSize-16));}
+void model_marker(std::optional<at1::model_transport::Marker>){throw std::runtime_error("unexpected model marker");}
 #include "actual_dma.inc"
 }
 namespace ps2 {
 std::array<unsigned,16> io{};
 std::uint32_t slow_ld32(unsigned a){if(a<0x1000a000||a>=0x1000a040)throw std::runtime_error("unexpected IO read");return io[(a-0x1000a000)/4];}
-void slow_st32(unsigned a,unsigned v){if(a<0x1000a000||a>=0x1000a040)throw std::runtime_error("unexpected IO");io[(a-0x1000a000)/4]=v;if(a==0x1000a000 && (v&256))dma_test::deliver(2,io[4],io[8]);}
+void slow_st32(unsigned a,unsigned v){
+ if(a<0x1000a000||a>=0x1000a040)throw std::runtime_error("unexpected IO");
+ io[(a-0x1000a000)/4]=v;
+ if(a==0x1000a000){dma_test::g_ch[2].chcr=v;if(v&256)dma_test::deliver(2,io[4],io[8]);}
+}
 }
 #include "caption_packet_aot.inc"
 namespace {
