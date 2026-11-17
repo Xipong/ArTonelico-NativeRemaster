@@ -72,7 +72,7 @@ private:
         at1_items_pointer::Snapshot items{};
         at1_items_categories::Snapshot item_tabs{};
         at1_items_confirmation::Snapshot item_confirm{};
-        bool items_list_valid{},items_tabs_valid{};
+        bool items_list_valid{},items_tabs_valid{},category_packet_proven{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
         at1_system_menu::PointerSnapshot pc{};
@@ -97,6 +97,7 @@ private:
     at1_items_confirmation::Snapshot item_confirm_collected_{},item_confirm_presented_{};
     bool item_confirm_collected_valid_{},item_confirm_presented_valid_{};
     int item_confirm_pending_{-1};
+    bool category_packet_proven_{};
     at1_items_categories::Bridge item_tabs_{""};
     at1_items_categories::Snapshot item_tabs_collected_{},item_tabs_presented_{};
     bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
@@ -163,6 +164,7 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+
 
 
 

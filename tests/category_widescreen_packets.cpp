@@ -32,6 +32,7 @@ void unit_0001(Cpu&,unsigned,unsigned){throw std::runtime_error("unexpected DMA 
 void unit_0005(Cpu&c,unsigned e,unsigned d){if(e==24)caps(c,d);else if(e==30)sprite_wrapper(c,d);else if(e==39)fill(c,d);else if(e==88)fill_wrapper(c,d);else throw std::runtime_error("unknown leaf");}
 // PRODUCERS
 std::vector<std::uint64_t> render(unsigned record,unsigned mode,bool scoped=true){
+ at1_widescreen::session().begin_category_capture();
  constexpr unsigned ctx=0x1c00000,buffer=0x1c01000,params=0x1c10000,sp=0x1d00000;
  st32(ctx,buffer);st32(ctx+48,1);std::memset(g_ram+buffer,0,16384);std::memset(g_ram+params,0,64);
  st32(0xa7a78c,0);st32(0xa7a778,0x3f800000);st32(0xa7a780,0);st32(0xa7a79c,0);st32(0xa7a794,0);
@@ -68,12 +69,29 @@ int main(int argc,char**argv){try{
  for(const auto&test:cases){
   const auto &old=test.original;auto now=render(test.record,test.mode);check(now.size()==old.size(),"packet size");unsigned changes=0;
   const auto type=ld16(0x421260+test.record*48+12);
+  if(type==25) {
+   const auto width=ld32(0x421260+test.record*48+16)*16;
+   check(p.consume_category_row((1728+20)*16,(1824+30)*16,width),"actual category witness");
+   check(!p.consume_category_row((1728+20)*16,(1824+30)*16,width),"duplicate category witness");
+  }
   for(unsigned i=0;i<old.size();++i)if(now[i]!=old[i]){auto want=(old[i]&~65535ull)|((3*(old[i]&65535)+32768)/4);if(now[i]!=want){std::cerr<<"record="<<test.record<<" mode="<<test.mode<<" word="<<i<<" old="<<old[i]<<" new="<<now[i]<<" want="<<want<<'\n';throw std::runtime_error("non-X packet mutation");}++changes;}
   auto expected=type==11?(test.mode?18u:32u):type==25?6u:type==3&&test.mode?4u:2u;
   if(changes!=expected){std::cerr<<"record "<<test.record<<" mode "<<test.mode<<" changes "<<changes<<" expected "<<expected<<'\n';throw std::runtime_error("incomplete category transform");}
   check(render(test.record,test.mode,false)==old,"unrelated caller changed");
  }
- p.finish_frame(1);for(const auto&t:cases)check(render(t.record,t.mode)==t.original,"inactive transform");
+ render(3,0);check(!p.consume_category_row((1728+21)*16,(1824+30)*16,42*16),"wrong row witness");
+ check(!p.consume_category_row((1728+20)*16,(1824+30)*16,42*16),"reused rejected witness");
+ render(3,0);render(22,0);check(!p.consume_category_row((1728+20)*16,(1824+30)*16,42*16),"overlap reused earlier witness");
+ render(3,0);Cpu extra{};extra.r[29].w[0]=0x1d20000;
+ st32(0x1d20000+104,0x421260+3*48);st32(0x1d20000+136,0x117e68);
+ const auto x=(1728+20)*16,y=(1824+30)*16,left=ld16(0x413318+10)*16;
+ p.category_panel_xyz(extra,0x413318,(std::uint64_t(y)<<16)|x);
+ p.category_panel_xyz(extra,0x413318,(std::uint64_t(y+46*16)<<16)|(x+left));
+ check(!p.consume_category_row(x,y,42*16),"duplicate pair accepted as last two");
+ p.begin_category_capture();Cpu missing{};p.panel_xyz(missing,0x413318,0);
+ check(!p.consume_category_row((1728+20)*16,(1824+30)*16,42*16),"legacy producer witness");
+ render(3,0);p.finish_frame(1);
+ check(!p.consume_category_row((1728+20)*16,(1824+30)*16,42*16),"sealed witness");for(const auto&t:cases)check(render(t.record,t.mode)==t.original,"inactive transform");
  check(p.begin_frame(2),"second frame");p.movie_packet();for(const auto&t:cases)check(render(t.record,t.mode)==t.original,"movie transform");
  std::cout<<"PASS: all35 category descriptors, both ninepatch paths, sprite/quad/rotated arrow, full packet preservation and caller guards\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

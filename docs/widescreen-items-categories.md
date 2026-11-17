@@ -40,7 +40,6 @@ cap/fill/cap packet witness fixture also pass. No game build or Steam Deck/FPS
 measurement was run. `CXX`, `AT1_ELF` and `AT1_WIDE_GENERATED` select the local
 compiler and canonical private retail inputs; no retail data is published.
 
-Wide category mouse admission remains closed. The source category keyboard
-and 4:3 mouse route are unchanged. Opening wide clicks requires a separate
-actual emitted-geometry witness and immutable presentation ACK integration;
-this rendering change must not be treated as permission to guess that hit map.
+Wide category clicks additionally require the bounded emitted-highlight witness
+and immutable presentation ACK described in [widescreen-category-pointer.md](widescreen-category-pointer.md).
+Source keyboard ownership remains separate from pointer geometry.

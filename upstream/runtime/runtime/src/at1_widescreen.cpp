@@ -129,6 +129,7 @@ bool Patch::replace_2d_six_words(Cpu &c) {
 bool Patch::begin_frame(std::uint64_t id) noexcept {
     active_frame_ = frame_ui_ = frame_movies_ = 0;
     begin_list_capture();
+    begin_category_capture();
     if (!enabled_ || !id || id <= last_frame_) return false;
     last_frame_ = active_frame_ = id;
     return true;
@@ -283,8 +284,16 @@ std::uint64_t Patch::category_panel_xyz(const Cpu &c, std::uint32_t sprite,
             return sprite>=base && sprite-base<count*20 && (sprite-base)%20==0;
         };
         if (family(144,104,136,0x117e68,25,3) ||
-            family(160,120,152,0x117e68,25,3) ||
-            family(320,280,312,0x11715c,11,10) ||
+            family(160,120,152,0x117e68,25,3)) {
+            const auto result=text_xyz(xyz);
+            if (sprite>=0x413318 && sprite<=0x413340 && (sprite-0x413318)%20==0) {
+                auto &pair=category_endpoints_[(sprite-0x413318)/20];
+                pair.first=pair.second;pair.second=std::uint32_t(result);
+                pair.count=std::min(pair.count+1,3u);
+            }
+            return result;
+        }
+        if (family(320,280,312,0x11715c,11,10) ||
             family(336,296,328,0x11715c,11,10) ||
             family(224,184,216,0x11715c,11,10)) return text_xyz(xyz);
     }
@@ -302,6 +311,31 @@ void Patch::category_arrow_quad(const Cpu &c) noexcept {
     // low16 bits, preserving upper bits exactly as the existing XYZ path.
     for (unsigned offset:{64u,96u,128u,160u})
         st32(packet+offset,std::uint32_t(text_xyz(ld32(packet+offset))));
+}
+
+void Patch::begin_category_capture() noexcept { category_endpoints_={}; }
+
+bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
+                                 std::uint32_t width) noexcept {
+    const auto captured=category_endpoints_;
+    begin_category_capture();
+    constexpr std::uint32_t atlas=0x413318,height=46*16;
+    if (!compose_ui() || (width!=42*16 && width!=14*16) ||
+        x>65535-width || y>65535-height) return false;
+    const auto left=std::uint32_t(ld16(atlas+10))*16;
+    const auto right=std::uint32_t(ld16(atlas+50))*16;
+    if (!left || !right || left+right>=width ||
+        std::uint32_t(ld16(atlas+12))*16!=height ||
+        std::uint32_t(ld16(atlas+32))*16!=height ||
+        std::uint32_t(ld16(atlas+52))*16!=height) return false;
+    const std::uint32_t starts[]{x,x+left,x+width-right};
+    const std::uint32_t ends[]{x+left,x+width-right,x+width};
+    for (unsigned part=0;part<3;++part) {
+        const auto &pair=captured[part];
+        if (pair.count!=2 || pair.first!=std::uint32_t(centered_xyz((std::uint64_t(y)<<16)|starts[part])) ||
+            pair.second!=std::uint32_t(centered_xyz((std::uint64_t(y+height)<<16)|ends[part]))) return false;
+    }
+    return true;
 }
 
 void Patch::begin_list_capture() noexcept { list_endpoints_={}; }

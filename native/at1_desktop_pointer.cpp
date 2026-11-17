@@ -174,7 +174,7 @@ void Coordinator::revoke() {
     if (owner_!=Owner::none) transport_.clear();
     menu_.cancel(); collected_valid_=presented_valid_=false;
     item_confirm_.cancel();item_confirm_collected_valid_=item_confirm_presented_valid_=false;item_confirm_pending_=-1;
-    item_tabs_.cancel(); item_tabs_collected_valid_=item_tabs_presented_valid_=false;items_deferred_={};
+    category_packet_proven_=false;item_tabs_.cancel(); item_tabs_collected_valid_=item_tabs_presented_valid_=false;items_deferred_={};
     items_packet_proven_=recipe_packet_proven_=false;
     items_.cancel(); items_collected_valid_=items_presented_valid_=items_pending_=false;
     recipe_.cancel(); recipe_collected_valid_=recipe_presented_valid_=recipe_pending_=false;
@@ -624,7 +624,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             const bool tabs=s.items_tabs_valid&&at1_items_categories::active(ram,binding);
             if(!lists&&!tabs)continue;
             const bool list_pointer=lists && s.viewport_matches && (!widescreen_ || s.list_packet_proven);
-            const bool tab_pointer=tabs && s.viewport_matches && !widescreen_;
+            const bool tab_pointer=tabs && s.viewport_matches && (!widescreen_ || s.category_packet_proven);
             if (list_pointer!=items_presented_valid_ || tab_pointer!=item_tabs_presented_valid_ ||
                 (list_pointer&&!at1_items_pointer::same_surface(items_presented_,s.items)) ||
                 (tab_pointer&&!at1_items_categories::same_surface(item_tabs_presented_,s.item_tabs))) {
@@ -906,7 +906,13 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         const auto b=items_.binding(); const auto g=b.owner+2704, sp=c.r[29].w[0];
         if(seam==Seam::row_rendered)for(unsigned i=0;i<8;++i) {
             const auto record=0x421260+48*(i<4?3+5*i:22+3*(i-4));
-            if(c.r[21].w[0]==record) {item_tabs_.row(ram,sp,record);return;}
+            if(c.r[21].w[0]==record) {
+                const bool captured=item_tabs_.row(ram,sp,record);
+                const bool packet=!widescreen_ || (range(ram,sp,1728) &&
+                    at1_widescreen::session().consume_category_row(u32(ram,sp+1696),u32(ram,sp+1700),u32(ram,sp+1704)));
+                category_packet_proven_=category_packet_proven_ && captured && packet;
+                return;
+            }
         }
         if (seam==Seam::list_begin && c.r[5].w[0]==g) {
             items_collected_valid_=false;
@@ -998,7 +1004,9 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
     if(pc==0x2c44cc) {
         if(u32(ram,pc)!=0x27bdffc0) {cancel();return;}
         item_tabs_collected_valid_=false;
-        item_tabs_.begin(ram,binding,collection_token_,{0,0,65536,65536,viewport_},c.r[5].w[0],c.r[31].w[0]);return;
+        if(widescreen_)at1_widescreen::session().begin_category_capture();
+        category_packet_proven_=item_tabs_.begin(ram,binding,collection_token_,
+            {widescreen_?8192.0:0.0,0,widescreen_?49152.0:65536.0,65536,viewport_},c.r[5].w[0],c.r[31].w[0]);return;
     }
     if(pc==0x2c479c) {
         if(u32(ram,pc)!=0xdfb00000) {cancel();return;}
@@ -1219,7 +1227,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         s.items_tabs_valid=item_tabs_collected_valid_ && item_tabs_collected_.frame==frame && at1_items_categories::active(ram,items_.binding());
         s.valid=s.items_list_valid||s.items_tabs_valid;
         if(s.items_list_valid) { s.items=items_collected_; s.list_packet_proven=items_packet_proven_; }
-        if(s.items_tabs_valid) s.item_tabs=item_tabs_collected_;
+        if(s.items_tabs_valid) {s.item_tabs=item_tabs_collected_;s.category_packet_proven=category_packet_proven_;}
     } else if (owner_==Owner::recipe) {
         s.valid=recipe_collected_valid_ && recipe_collected_.frame==frame && consumed_recipe_!=recipe_collected_.binding.generation;
         if (s.valid) { s.recipe=recipe_collected_; s.list_packet_proven=recipe_packet_proven_; }
@@ -1255,6 +1263,7 @@ Coordinator &session() {
     return coordinator;
 }
 } // namespace ps2::at1_desktop_pointer
+
 
 
 
