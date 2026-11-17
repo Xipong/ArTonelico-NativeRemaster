@@ -136,7 +136,7 @@ int main() {try {
  fixture();w32(M+8,400);check(!b.capture(ram,binding,draw,view,out),"offscreen list admitted");
  fixture();w32(T+16,200);check(!b.capture(ram,binding,draw,view,out),"stale template bounds");
 #ifdef AT1_DESKTOP
- fixture();desktop_input::PointerBridge transport;DesktopAdapter adapter(retail_sha256,transport);
+ fixture();desktop_input::PointerBridge transport;transport.publish_environment({true,true,false,false,1});DesktopAdapter adapter(retail_sha256,transport);
  adapter.begin_frame();check(adapter.observe_choice_draw(ram,binding,draw),"desktop draw capture");
  check(adapter.publish_presented(10),"desktop publication");
  const int nx=110*65536/640,ny=297*65536/448;

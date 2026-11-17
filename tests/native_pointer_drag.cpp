@@ -15,7 +15,7 @@ int main(){
  b.click(11,150,250,false);assert(b.take(11,2,c)&&c.gesture!=first);
  s.drag_owner=38;b.publish(s);assert(!b.drag(11,250,350).owned);
  b.click(11,150,250,false);b.publish_environment({true,false,false,false,1});assert(!b.take(11,2,c));assert(!b.drag(11,150,250).owned);
- b.publish_environment({true,true,false,false,1});b.click(11,150,250,false);b.drag(11,-1,250);assert(!b.take(11,2,c));assert(!b.drag(11,150,250).owned);
+ b.publish_environment({true,true,false,false,1});b.publish(s);b.click(11,150,250,false);b.drag(11,-1,250);assert(!b.take(11,2,c));assert(!b.drag(11,150,250).owned);
  b.click(11,150,250,false);b.publish_environment({true,true,false,false,2});assert(!b.take(11,2,c));assert(!b.drag(11,150,250).owned);
  b.click(11,150,250,false);b.drag(14,150,250);assert(!b.take(14,2,c));assert(!b.drag(14,150,250).owned);
  s.frame=14;b.publish(s);b.click(14,150,250,false);s.drag_regions[0].bounds[0]++;b.publish(s);assert(!b.drag(14,150,250).owned);

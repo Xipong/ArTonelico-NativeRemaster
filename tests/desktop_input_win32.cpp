@@ -78,7 +78,7 @@ struct Harness {
         SDL_PushEvent(&e); drain();
     }
     std::uint16_t sample() { return desktop_input::buttons(config, state.sample(frame)); }
-    void reset() { state.set_focus(false); state.set_focus(true); ++frame; }
+    void reset() { state.set_focus(false); state.set_focus(true); state.publish_environment(false,false,true); ++frame; }
 };
 void cases() {
     wchar_t desktop[256]{}; DWORD length = 0;

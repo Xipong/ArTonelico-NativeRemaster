@@ -21,7 +21,7 @@ public:
     void revoke() { std::lock_guard lock(mutex_);admitted_=false; }
     bool active(std::uint64_t frame,const HostEnvironment &environment) {
         std::lock_guard lock(mutex_);
-        return admitted_ && environment.published && environment.focused && !environment.external &&
+        return admitted_ && environment.published && environment.focused && !environment.external && environment.viewport_revision &&
             environment.viewport_revision==viewport_ && frame>=frame_ && frame-frame_<=2;
     }
 private:
@@ -38,11 +38,13 @@ class PointerBridge {
 public:
     void publish_environment(const HostEnvironment &environment) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if(!environment.published || !environment.focused || environment.external ||
-           environment.viewport_revision!=environment_.viewport_revision)
+        if(!environment.published || !environment.focused || environment.external || !environment.viewport_revision ||
+           environment.viewport_revision!=environment_.viewport_revision || environment.widescreen!=environment_.widescreen)
             keyboard_navigation().revoke();
-        if(!environment.published || !environment.focused || environment.external ||
-           environment.viewport_revision!=environment_.viewport_revision || environment.widescreen!=environment_.widescreen) { capture_={};size_=0; }
+        if(!environment.published || !environment.focused || environment.external || !environment.viewport_revision ||
+           environment.viewport_revision!=environment_.viewport_revision || environment.widescreen!=environment_.widescreen) {
+            capture_={};size_=0;surface_admitted_=false;
+        }
         environment_ = environment;
     }
     HostEnvironment environment() {
@@ -66,12 +68,16 @@ public:
         if(capture_.gesture && (surface.kind!=SurfaceKind::menu || !surface.generation || surface.drag_owner!=capture_.owner ||
             surface.drag_regions!=surface_.drag_regions)) { capture_={};size_=0; }
         surface_ = surface;
+        // A surface is usable only in the host context in which it was
+        // published. Regaining focus or restoring a viewport cannot revive the
+        // previous presentation; the native owner must publish it again.
+        surface_admitted_ = allowed();
         if (!surface_.generation) { surface_ = {}; size_ = 0; capture_={}; }
     }
     void clear() {
         std::lock_guard<std::mutex> lock(mutex_);
         surface_ = {};
-        size_ = 0; capture_={};
+        size_ = 0; capture_={};surface_admitted_=false;
     }
     void cancel_drag() { std::lock_guard lock(mutex_);if(capture_.gesture){capture_={};size_=0;} }
     PointerResult drag(std::uint64_t frame,int x,int y,bool release=false) {
@@ -145,18 +151,20 @@ public:
 private:
     struct Capture { std::uint64_t gesture{},owner{};std::uint32_t target{}; } capture_;
     std::uint64_t gesture_{};
-    bool allowed() const {return environment_.published && environment_.focused && !environment_.external;}
+    bool allowed() const {return environment_.published && environment_.focused && !environment_.external && environment_.viewport_revision;}
     void queue_position(std::uint64_t frame,int x,int y) {
         // Coalesce movement without losing the most recent release position.
         // Position owns the queue for the duration of one physical gesture.
         size_=1;commands_[0]={PointerAction::position,surface_.generation,frame,x,y,surface_.frame,capture_.gesture,capture_.target};
     }
     bool fresh(std::uint64_t frame) const {
-        return surface_.kind != SurfaceKind::none && surface_.generation && frame >= surface_.frame && frame - surface_.frame <= 2;
+        return surface_admitted_ && allowed() && surface_.kind != SurfaceKind::none && surface_.generation &&
+            frame >= surface_.frame && frame - surface_.frame <= 2;
     }
     std::mutex mutex_;
     Surface surface_{};
     HostEnvironment environment_{};
+    bool surface_admitted_{};
     std::array<PointerCommand, 16> commands_{};
     unsigned size_{};
 };

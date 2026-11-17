@@ -110,7 +110,7 @@ void consumer(){ps2::Cpu c{};c.budget=1000000;c.r[15].w[0]=0xc40000;c.r[29].w[0]
 int main(int argc,char **argv){try{
  check(argc==2,"RAM image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
- fixture();setup();
+ transport.publish_environment({true,true,false,false,1});fixture();setup();
  // Execute ACTUAL transformed final native geometry; hooks are inside the slice,
  // not dispatch wrappers. Original renderer endpoint is captured, not a VM result.
  ps2::Cpu c{};c.budget=1000000;c.r[17].w[0]=SLOT+16;c.r[29].w[0]=SP;c.r[13].w[0]=0x58efe0;c.r[12].w[0]=20;

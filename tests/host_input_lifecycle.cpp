@@ -86,6 +86,7 @@ int main() {
     auto *window=SDL_CreateWindow("NO GAME pointer lifecycle",0,0,960,720,0);
     assert(window);
     desktop_input::State state; state.bind(window); state.set_focus(true);
+    state.publish_environment(false,false,true);
     auto &bridge=desktop_input::pointer_bridge();
     constexpr std::uint64_t frame=10, generation=77;
     bridge.publish({desktop_input::SurfaceKind::menu,generation,frame,true,false});
@@ -96,6 +97,8 @@ int main() {
     assert(!bridge.take(frame,generation,command));
     assert(!bridge.environment().focused);
     e.type=SDL_MOUSEBUTTONUP;state.handle(e,false,false,frame);
+    state.publish_environment(false,false,true);
+    bridge.publish({desktop_input::SurfaceKind::menu,generation,frame,true,false});
     e.type=SDL_MOUSEBUTTONDOWN;state.handle(e,true,false,frame);
     assert(bridge.take(frame,generation,command));
     assert(command.x==32768 && command.y==32768);
