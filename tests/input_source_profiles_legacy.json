@@ -37,7 +37,8 @@
       "native/at1_title_source.hpp",
       "native/at1_interaction_environment.hpp",
       "native/at1_draw_evidence_buffer.hpp",
-      "native/at1_source_ram_view.hpp"
+      "native/at1_source_ram_view.hpp",
+      "native/at1_extra_source.hpp"
     ],
     "recipe_desktop": [
       "native/at1_pointer.hpp",
@@ -71,6 +72,7 @@
       "native/at1_interaction_environment.hpp",
       "native/at1_draw_evidence_buffer.hpp",
       "native/at1_source_ram_view.hpp",
+      "native/at1_extra_source.hpp",
       "native/at1_shop_pointer.hpp",
       "native/at1_shop_pointer.cpp"
     ],
@@ -226,6 +228,10 @@
       [
         "native/at1_source_ram_view.hpp",
         "runtime/include/at1_source_ram_view.hpp"
+      ],
+      [
+        "native/at1_extra_source.hpp",
+        "runtime/include/at1_extra_source.hpp"
       ]
     ],
     "recipe_desktop": [
@@ -352,6 +358,10 @@
       [
         "native/at1_source_ram_view.hpp",
         "runtime/include/at1_source_ram_view.hpp"
+      ],
+      [
+        "native/at1_extra_source.hpp",
+        "runtime/include/at1_extra_source.hpp"
       ],
       [
         "native/at1_shop_pointer.hpp",

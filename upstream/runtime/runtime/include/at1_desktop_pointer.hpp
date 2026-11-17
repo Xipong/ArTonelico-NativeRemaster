@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_ui_owner.hpp"
+#include "at1_extra_source.hpp"
 #include "at1_source_title_session.hpp"
 #include "at1_interaction_environment.hpp"
 #include "at1_draw_evidence_buffer.hpp"
@@ -127,7 +128,7 @@ private:
     std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
     KeyboardMenuBinding title_binding(std::span<const std::uint8_t>) const;
     std::uint64_t extra_parent_scope(std::span<const std::uint8_t>,std::uint32_t) const;
-    enum class ExtraChild { none, cards, music, movie, gallery, grathnode, reyvateil };
+    using ExtraChild=::at1::source_ui::ExtraChild;
     KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,ExtraChild child=ExtraChild::none) const;
     KeyboardMenuBinding music_binding(std::span<const std::uint8_t>,bool require_map=true) const;
     bool music_map(std::span<const std::uint8_t>,bool verify) const;
