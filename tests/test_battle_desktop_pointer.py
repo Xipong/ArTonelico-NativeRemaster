@@ -322,23 +322,26 @@ int main(int argc,char **argv){try{
  transport.publish({desktop_input::SurfaceKind::menu,999,tick-1,false,false});transport.click(tick,1,2,false);
  desktop_input::PointerCommand command{};check(transport.take(tick,999,command)&&command.frame==tick&&command.presented_frame==tick-1,"transport clocks conflated");
  // Keyboard lease follows authenticated stage/actor/turn, not click age.
- for(bool target:{false,true}){
+ for(bool wide:{false,true})for(bool target:{false,true}){
+  transport.publish_environment({true,true,false,wide,7});
   if(target)target_birth();else birth();
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle birth inherited lease");
   if(target)target_present();else present();
   check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle ACK lacks lease");
+  if(wide)check(!click(320,140).owned,"wide battle leaked pointer geometry");
   for(unsigned f=0;f<120;++f){++tick;co.frame_boundary(ram());
    check(pressed(g_cpu,0x1000)==0x1000,"battle changed native keyboard operand");
    check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle keyboard lifetime oscillated");}
-  transport.publish_environment({true,false,false,false,7});co.frame_boundary(ram());
+  transport.publish_environment({true,false,false,wide,7});co.frame_boundary(ram());
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle focus retained lease");
-  transport.publish_environment({true,true,false,false,7});co.frame_boundary(ram());
+  transport.publish_environment({true,true,false,wide,7});co.frame_boundary(ram());
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle regain invented ACK");
   if(target)target_present();else present();
   check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle fresh ACK missing");
   c={};c.r[4].w[0]=A;bp::notify(c,bp::Seam::actor_reset);co.frame_boundary(ram());
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle actor reset retained lease");
  }
+ transport.publish_environment({true,true,false,false,7});
  target_birth();target_present();click(320,140);bool target_fatal=false;
  try{target_accept(0,4);}catch(...){target_fatal=true;}
  check(target_fatal&&stopped&&kernel::g_battle_call,"coordinator swallowed fatal target call");

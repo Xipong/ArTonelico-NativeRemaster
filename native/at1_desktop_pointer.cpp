@@ -236,8 +236,13 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     else if(widescreen_) {
         // Keyboard admission needs the source lifetime and render ACK, not a
         // guessed screen-space hit map. Keep every wide pointer path closed.
-        if (!recipe.active && menu_depth_ && main_menu_binding().active) next=Owner::main_menu;
-        else { handoff(Owner::none);return; }
+        if (recipe.active) next=Owner::recipe;
+        else if (menu_depth_) {
+            if (main_menu_binding().active) next=Owner::main_menu;
+        } else if (in_battle && battle_identity_.active &&
+                   (battle_identity_.stage==at1_battle_pointer::Stage::command ||
+                    battle_identity_.stage==at1_battle_pointer::Stage::target)) next=Owner::battle;
+        if (next==Owner::none) { handoff(Owner::none);return; }
     }
     else if (recipe.active) next=Owner::recipe;
     else if (menu_depth_) {
@@ -338,7 +343,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             battle_presented_=s.battle; battle_presented_valid_=true;
             battle_acked_[battle_ack_slot_]=s.battle;
             battle_ack_slot_=(battle_ack_slot_+1)%battle_acked_.size();
-            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            if (!widescreen_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if (owner_==Owner::recipe) {
@@ -348,7 +354,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 if (!serial(menu_surface_)) return;
             }
             recipe_presented_=s.recipe; recipe_presented_valid_=true;
-            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            if (!widescreen_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            else transport_.clear(); // source ACK admits keys, never guessed wide hits
             recipe_navigation_=s.recipe.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if (owner_==Owner::choice) {
@@ -549,6 +556,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         battle_collected_valid_=battle_.finish_draw(ram,b,battle_collected_);
     } else if (seam==Seam::before_selector || seam==Seam::before_target_selector) {
         battle_.cancel(); battle_pending_=false;
+        if (widescreen_) return; // authenticated keyboard-only source owner
         if (!battle_presented_valid_ || consumed_battle_==b.generation) return;
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
@@ -610,6 +618,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
     } else if (seam==Seam::before_mapping) {
         // A pending pulse belongs to ONE update evaluation, not the next frame.
         recipe_.cancel(); recipe_pending_=false;
+        if (widescreen_) return; // authenticated keyboard-only source owner
         if (consumed_recipe_==b.generation || c.r[19].w[0]!=b.owner) { revoke(); return; }
         if (!recipe_presented_valid_ || frame_<recipe_presented_.frame ||
             frame_-recipe_presented_.frame>2 || u32(ram,0xadea30) || u32(ram,0xadea28)) {
@@ -782,6 +791,5 @@ Coordinator &session() {
     return coordinator;
 }
 } // namespace ps2::at1_desktop_pointer
-
 
 

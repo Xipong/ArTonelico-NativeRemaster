@@ -48,7 +48,9 @@ stage. Each requires its own successful source-render acknowledgement. Native
 input arbitration or expiry of a recipe pointer image cancels pointer work only,
 so holding a remapped direction no longer repeatedly revokes keyboard ownership.
 Native exits, actor resets, focus/context changes and failed presentations still
-retire the keyboard lease. Wide recipe/battle remain on their original fallback.
+retire the keyboard lease. Wide recipe/battle admit the same source-bound keyboard lease, but publish no
+pointer surfaces and skip all pointer setter paths. Their original native
+keyboard/controller consumers still run unchanged.
 
 Focused production coordinator/kernel fixtures cover 120 advancing frames in
 recipe, battle command and battle target, focus loss/regain, native exit/reset,
