@@ -297,9 +297,9 @@ def system_page_prefix(binding):
 def page_selector_original(source):
     """Authenticate known upstream selector edits without changing output bytes.
 
-    Desktop pointer owns the confirm read, and battle optionally wraps that
-    same operand. Recover the complete pinned raw unit and replay the exact
-    producer; never strip arbitrary observer calls from a consumer body.
+    Desktop recipe owns cancel/quantity reads, while battle wraps confirm and
+    ring navigation. Recover the complete pinned raw unit and replay the exact
+    producers; never strip arbitrary observer calls from a consumer body.
     """
     import instrument_battle_pointer_units as battle
     import instrument_recipe_pointer_units as recipe

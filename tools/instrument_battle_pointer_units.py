@@ -117,6 +117,24 @@ def authenticate(name, text):
     raise ValueError('pinned complete AOT unit drift: '+name)
 
 
+def observer_original(name, current):
+    """Recover a complete unit whose battle producer adds only notifications."""
+    if name not in SITES:
+        raise ValueError('unsupported battle observer unit')
+    if sha(current.encode()) == UNIT_SHA256[name]:
+        return current
+    if not current.startswith(INCLUDE):
+        raise ValueError('battle observer prefix drift')
+    raw = current[len(INCLUDE):]
+    for pc, seam in SITES[name]:
+        label = f'L_{pc:08X}:\n'
+        call = f'    {SESSION}::notify(c, {SESSION}::Seam::{seam});\n'
+        raw = raw.replace(label + call, label, 1)
+    if sha(raw.encode()) != UNIT_SHA256[name] or transform_unit(name, raw) != current:
+        raise ValueError('pinned complete battle observer unit drift')
+    return raw
+
+
 def transform_unit(name, text):
     authenticate(name, text)
     if 'at1_battle_pointer' in text:

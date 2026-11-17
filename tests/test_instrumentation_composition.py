@@ -137,7 +137,8 @@ def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     assert set(receipts['ui_text']['module_sources']) == {
         'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp',
         'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
-        'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp'}
+        'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
+        'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp'}
     assert final['unit_0005.cpp'].count('L_001163E4:\n' + ui.native_list_insertion()) == 1
     system = receipts['ui_text']['system_widgets']
     assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
@@ -153,7 +154,10 @@ def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     for name, sites in battle.SITES.items():
         for pc, seam in sites:
             call = f'    {battle.SESSION}::notify(c, {battle.SESSION}::Seam::{seam});\n'
-            assert final[name].count(f'L_{pc:08X}:\n'+call) == 1
+            prefix = f'L_{pc:08X}:\n'
+            if (name, pc) == ('unit_000A.cpp', 0x128728):
+                prefix += '    ps2::at1_scene_capture::sprite_end(c);\n'
+            assert final[name].count(prefix+call) == 1
     assert final['unit_0007.cpp'].count('ps2::at1_battle_pointer::scoped_read(c, ps2::at1_desktop_pointer::session().selector_pressed(') == 1
     for pc, owner in receipts['name_text']['hooks'].items():
         assert f'L_{pc}:\n    if (ps2::at1_name_text::' in final[owner]
@@ -162,10 +166,22 @@ def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     assert final['unit_0000.cpp'].count('session().finish(c)') == 1
     assert final['unit_0000.cpp'].count('L_001037F0:\n'
         '    if (ps2::at1_native_lzr::decode_tokens(c)) { goto L_001039AC; }\n') == 1
-    assert set(receipts['resource']['hooks']) == {'00102298', '0010243C', '001037F0'}
-    for pc, hook in receipts['audio']['hooks'].items():
-        assert final[hook['file']].count(f'L_{pc}:\n    ps2::at1_native_music::observe(c, 0x{pc}u);\n') == 1
-    assert len(receipts['audio']['hooks']) == 24
+    assert set(receipts['resource']['hooks']) == {
+        '001003C0', '00102298', '0010243C', '001037F0', '0010694C',
+        '00125C00', '00126790', '00127F08', '00128728', '0014EFE4',
+        '0014F0D4', '0014F4A0', '0014FDA8', '001AF104', '001AF14C',
+        '001B248C', '001B24B0', '001DB6E8', '002DBAF0', '002DBB60',
+        '002DBB7C', '002DD488', '002DD6C0', '003D5BB8', '003D70DC',
+        '003D7158', '003D7178'}
+    audio_hooks = receipts['audio']['hooks']
+    assert len(audio_hooks) == 37
+    for pc in modules['audio'].HOOKS:
+        hook = audio_hooks[f'{pc:08X}']
+        assert final[hook['file']].count(f'    ps2::at1_native_music::observe(c, 0x{pc:08X}u);\n') == 1
+    # Replacement, loop witnesses and ADX fast paths have distinct callbacks.
+    # Labels do not own these units: retain all producer bytes and call order.
+    for name in {hook['file'] for hook in audio_hooks.values()}:
+        assert final[name] == (stages['audio']/name).read_text()
     labels = modules['texture_label']
     assert receipts['texture_label']['input']['files'] == {
         p.name: sha(p) for p in stages['audio'].iterdir()}
@@ -229,6 +245,70 @@ def test_page_full_pins_authenticate_composed_selector_without_dropping_hooks(co
     report['page_full_pin_composition_and_foreign_edit_refusals'] = 'PASS'
 
 
+def test_selector_inverse_requires_complete_recipe_and_battle_replay(composed):
+    modules, _, stages, report = composed
+    recipe, battle, ui = (modules[mode] for mode in ('recipe_pointer', 'battle_pointer', 'ui_text'))
+    name = 'unit_0007.cpp'
+    raw = (stages['raw']/name).read_text()
+    upstream = (stages['pointer']/name).read_text()
+    current = (stages['recipe_pointer']/name).read_text()
+    battled = (stages['battle_pointer']/name).read_text()
+    assert recipe.desktop_selector_original(upstream) == raw
+    assert recipe.desktop_selector_original(current) == raw
+    assert battle.transform_unit(name, current) == battled
+    assert ui.page_selector_original(current) == raw
+    assert ui.page_selector_original(battled) == raw
+    # Downstream recovery must not make the recipe producer accept itself.
+    with pytest.raises(ValueError, match='pinned complete desktop AOT unit drift'):
+        recipe.transform_unit(name, current, desktop_modal=True)
+    observer = next(line+'\n' for line in current.splitlines() if '.shop_quantity_observe(' in line)
+    cancelled = next(line+'\n' for line in current.splitlines() if '.selector_cancel_pressed(' in line)
+    original_cancel = '    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n'
+    for bad in (
+            current.replace(observer, '', 1),
+            current.replace(observer, observer+observer, 1),
+            current.replace(cancelled, original_cancel, 1),
+            current.replace('.shop_quantity_pressed(c, ', '.shop_quantity_pressed(foreign, ', 1),
+            current+'// foreign edit outside recipe seams\n'):
+        for recover in (recipe.desktop_selector_original, ui.page_selector_original):
+            with pytest.raises(ValueError, match='drift'):
+                recover(bad)
+        with pytest.raises(ValueError, match='pinned complete AOT unit drift'):
+            battle.transform_unit(name, bad)
+    operand = 'ld32((c.r[15].w[0] - 5584u))'
+    ring = f'ps2::at1_battle_pointer::scoped_ring_read(c, {operand}, 0x11edf4u)'
+    assert battled.count(ring) == 1
+    for bad in (battled.replace(ring, operand), battled.replace(ring, ring.replace('0x11edf4u', '0x11edf8u'))):
+        with pytest.raises(ValueError, match='drift'):
+            ui.page_selector_original(bad)
+    assert (stages['recipe_pointer']/name).read_text() == current
+    assert (stages['battle_pointer']/name).read_text() == battled
+    report['selector_complete_recipe_and_battle_replay'] = 'PASS'
+
+
+def test_scene_sprite_preserves_the_authenticated_battle_observer(composed):
+    modules, _, stages, report = composed
+    battle, resource = modules['battle_pointer'], modules['resource']
+    name = 'unit_000A.cpp'
+    raw = (stages['raw']/name).read_text()
+    predecessor = (stages['name_text']/name).read_text()
+    current = (stages['resource']/name).read_text()
+    assert battle.observer_original(name, predecessor) == raw
+    assert resource.instrument_sprite_capture(predecessor, name) == current
+    assert resource.inverse_sprite_capture(current) == predecessor
+    observer = '    ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);\n'
+    assert current.count(observer) == 1
+    assert 'L_00128728:\n    ps2::at1_scene_capture::sprite_end(c);\n'+observer in current
+    for bad in (predecessor.replace(observer, '', 1),
+                predecessor.replace(observer, observer+observer, 1),
+                predecessor.replace(observer, observer.replace('body_drawn', 'primitive_drawn'), 1),
+                predecessor+'// foreign battle predecessor edit\n'):
+        with pytest.raises(ValueError, match='drift'):
+            resource.instrument_sprite_capture(bad, name)
+    assert (stages['name_text']/name).read_text() == predecessor
+    report['scene_sprite_authenticated_battle_observer'] = 'PASS'
+
+
 def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(composed):
     modules, receipts, stages, report = composed
     ui = modules['ui_text']
@@ -268,6 +348,8 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
 def test_name_stage_authenticates_ui_list_and_complete_predecessor(composed, tmp_path):
     modules, receipts, stages, report = composed
     ui, names = modules['ui_text'], modules['name_text']
+    recipe_list = (stages['recipe_pointer']/'unit_0005.cpp').read_text()
+    assert modules['recipe_pointer'].desktop_row_original(recipe_list) == (stages['raw']/'unit_0005.cpp').read_text()
     elf = Path(os.environ.get('AT1_ELF', ROOT/'game-data/boot.elf'))
     source = tmp_path/'ui-name-input'
     source.mkdir()
@@ -284,9 +366,14 @@ def test_name_stage_authenticates_ui_list_and_complete_predecessor(composed, tmp
     field = f'.native_list_resume = {resume}u'
     branch = 'if (native == 2) goto L_00116404;'
     assert original.count(field) == original.count(branch) == 1
+    observer = next(line+'\n' for line in original.splitlines() if '.recipe_observe(' in line)
+    target = next(line+'\n' for line in original.splitlines() if '.items_target_observe(' in line)
     for index, bad in enumerate((
             original.replace(field, f'.native_list_resume = {resume + 4}u', 1),
             original.replace(branch, 'if (native == 2) goto L_00116408;', 1),
+            original.replace(observer, '', 1),
+            original.replace(target, '', 1),
+            original.replace(target, target+target, 1),
             original + '// foreign complete predecessor edit\n',
             original.removeprefix('#include "at1_system_menu.hpp"\n'))):
         unit.write_text(bad)

@@ -35,17 +35,27 @@ SOURCE_WORDS = {
 
 def sha(b): return hashlib.sha256(b).hexdigest()
 
+def reviewed_original(source):
+    """Recover the complete reviewed name/list predecessor without rewriting it."""
+    if sha(source.encode()) in REVIEWED_UNITS:
+        return source
+    if source.startswith('#include "at1_desktop_pointer.hpp"\n'):
+        import instrument_recipe_pointer_units as recipe
+        raw = recipe.desktop_row_original(source)
+    else:
+        import instrument_widescreen_units as wide
+        raw = wide.composition_original('unit_0005.cpp', source)
+    if sha(raw.encode()) not in REVIEWED_UNITS:
+        raise ValueError('unreviewed complete name consumer unit')
+    return raw
+
+
 def reviewed_predecessor(source):
-    if sha(source.encode()) in REVIEWED_UNITS: return True
-    import instrument_pointer_units as pointer
-    import instrument_recipe_pointer_units as recipe
-    import instrument_widescreen_units as wide
     try:
-        raw = (recipe.desktop_row_original(source) if source.startswith(pointer.DESKTOP_INCLUDE)
-               else wide.composition_original('unit_0005.cpp', source))
+        reviewed_original(source)
+        return True
     except ValueError:
         return False
-    return sha(raw.encode()) in REVIEWED_UNITS
 
 
 def snapshot(folder, elf):
