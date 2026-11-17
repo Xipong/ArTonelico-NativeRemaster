@@ -20,6 +20,10 @@ void quantity_click(bool inc){check(transport.click(tick,((inc?290:216)*65536+63
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
  check(co.bind_cold_boot(shop::retail_sha256),"cold boot");
+ for(unsigned phase:{6u,13u}){quantity_setup(phase);quantity_show();check(transport.click(tick,20000,20000,true).owned,"quantity right-click surface");quantity_run(phase);check(ld16(O)==(phase==6?3:10),"original quantity cancellation phase");check(ld32(N+4)==5&&!ld32(0xadea30),"cancel changed quantity/global pad");}
+ for(int fault=0;fault<5;++fault){quantity_setup(6);quantity_show();transport.click(tick,20000,20000,true);
+  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)tick+=3;if(fault==2)st32(Q+76,99);if(fault==3)transport.publish_environment({true,true,false,false,2});if(fault==4)st32(N,ld32(N)&~16u);
+  quantity_run(6);check(ld16(O)==6&&ld32(N+4)==5,"stale quantity cancel accepted");}
  for(unsigned phase:{6u,13u})for(unsigned count:{1u,5u,9u})for(bool inc:{false,true}){
   quantity_setup(phase,count);quantity_show();quantity_click(inc);quantity_run(phase);
   const unsigned expected=inc?std::min(9u,count+1):std::max(1u,count-1);

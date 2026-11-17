@@ -37,6 +37,8 @@ public:
  bool row_draw(std::span<const std::uint8_t>,RowDraw);
  bool finish_draw(std::span<const std::uint8_t>,FinishDraw,Snapshot&);
  Action handle(Event,const Snapshot&,Binding,std::span<const std::uint8_t>,Update);
+ bool cancel_pending() const {return pending_row_==-2;}
+ bool cancel_input(Event,const Snapshot&,Binding,std::span<const std::uint8_t>,Update);
  Action scroll(Event,int,const Snapshot&,Binding,std::span<const std::uint8_t>,Update);
  std::uint32_t pressed_read(std::span<const std::uint8_t>,Binding,Read,std::uint32_t);
 private:

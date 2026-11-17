@@ -32,6 +32,13 @@ void input(int phase){g_cpu.r[4].w[0]=O;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-48
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
  check(co.bind_cold_boot(shop::retail_sha256),"cold boot");
+ for(unsigned phase:{3u,10u}){birth(phase);show();check(transport.click(tick,20000,20000,true).owned,"browse right-click surface");input(phase);check(ld16(O)==1,"original browse cancel phase");check(!ld32(0xadea30),"cancel global pad mutation");}
+ for(int fault=0;fault<6;++fault){birth(3);show();transport.click(tick,20000,20000,true);
+  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)tick+=3;if(fault==2)st16(O+63376,55);if(fault==3)transport.publish_environment({true,true,false,false,2});if(fault==4)st16(G+1094,ld16(G+1094)&~0x400u);if(fault==5)st32(0xadea30,0x2000);
+  input(3);check(ld16(O)==(fault==5?4:3),"stale browse cancel/native arbitration");}
+ for(int fault=0;fault<4;++fault){birth(3);show();transport.click(tick,20000,20000,true);g_cpu.r[4].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;co.shop_observe(g_cpu,0x2dc1f0,ram());
+  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st16(O+63376,55);if(fault==2)tick+=3;if(fault==3)st32(0xadea30,0x2000);
+  input(3);check(ld16(O)==(fault==3?4:3),"post-staged browse cancel stale/native priority");}
  for(int phase:{3,10})for(int row=0;row<5;++row){birth(phase);show();clickrow(row);input(phase);check(ld16(O)==(phase==3?4:11),"mouse original Shop transition");check(ld16(O+1044)==119+row,"mouse selected ID mapping");}
  for(int fault=0;fault<6;++fault){birth(3);show(fault!=0,fault!=1);clickrow(2);if(fault==2)transport.publish_environment({true,false,false,false,1});if(fault==3)st16(O,6);if(fault==4)st16(O+63376+4,55);if(fault==5)st8(G+2212,64);input(3);check(ld16(O)!=(4),"stale Shop mouse accepted");}
 

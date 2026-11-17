@@ -30,6 +30,23 @@ void click(int target){check(transport.click(tick,(405*65536+639)/640,((229+25*t
 void update(unsigned phase){g_cpu.r[4].w[0]=O;g_cpu.r[29].w[0]=O-48;g_cpu.r[31].w[0]=0x13cd18;g_cpu.budget=10000;(phase==1?shop_root_input:phase==7?shop_buy_confirm:shop_sell_confirm)(g_cpu,0,0);check(g_cpu.pc==0x13cd18,"Shop confirm return");}
 int main(int argc,char**argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);check(co.bind_cold_boot(rp::retail_sha256),"boot");
+ for(unsigned phase:{1u,7u,14u})for(int selected=0;selected<2;++selected){
+  prepare(phase,selected);show();check(transport.click(tick,20000,20000,true).owned,"choice cancel surface");update(phase);
+  check(ld16(O)==(phase==1?16:phase==7?5:12),"original choice cancel phase");check(ld16(S+1030)==selected&&!ld32(0xadea30),"cancel changed focus or global pad");
+ }
+ for(int fault=0;fault<5;++fault){prepare(1,0);show();transport.click(tick,20000,20000,true);
+  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)tick+=3;if(fault==2)st32(O+2132,123);if(fault==3)transport.publish_environment({true,true,false,false,2});if(fault==4)st16(O,7);
+  update(1);check(ld16(O)==(fault==4?7:1),"stale right-click accepted");}
+ for(int fault=0;fault<5;++fault){prepare(1,0);show();transport.click(tick,20000,20000,true);
+  g_cpu.r[4].w[0]=V;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-64;g_cpu.r[31].w[0]=0x2dbfe8;st32(O-56,0x13cd18);co.items_observe(g_cpu,0x2bec40,ram());
+  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(O+2132,123);if(fault==2)st16(S+1030,1);if(fault==3)tick+=3;if(fault==4)st32(0xadea30,0x2000);
+  update(1);check(ld16(O)==(fault==4?2:1),"post-staged cancel stale/native priority");}
+ // Disabled original confirm returns without changing phase and never reaches
+ // the cancel read. It must still discard the already-staged right-click.
+ prepare(1,0);show();transport.click(tick,20000,20000,true);
+ g_cpu.r[4].w[0]=V;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-64;g_cpu.r[31].w[0]=0x2dbfe8;st32(O-56,0x13cd18);co.items_observe(g_cpu,0x2bec40,ram());
+ st8(S,1);st32(0xadea30,0x2000);update(1);check(ld16(O)==1,"disabled native confirm phase");
+ st32(0xadea30,0);st8(S,3);update(1);check(ld16(O)==1,"native confirm left stale cancel for next neutral callback");
  for(int selected=0;selected<2;++selected)for(int target=0;target<2;++target){
   prepare(1,selected);st16(O+1044,65535);st16(O+70750,0);st16(O+73360+80,0);show();click(target);update(1);
   check(ld16(O)==(target==0?2:9),"original Buy/Sell destination");check(ld32(O+4)&1,"root initializer pending");check(!ld32(0xadea30),"global pad unchanged");

@@ -157,16 +157,29 @@ Action Bridge::scroll(Event e,int direction,const Snapshot &p,Binding live,Ram r
     if(ordinal<0 || ordinal>=now.count || !(now.flags[ordinal]&1)) return {};
     return {ActionKind::focus,ordinal,now.ids[ordinal],0x142f00,live.owner+2224};
 }
+bool Bridge::cancel_input(Event e,const Snapshot&p,Binding live,Ram ram,Update c) {
+ cancel();Snapshot now{};
+ if(!supported_||live!=live_||p.binding!=live||!live.active||!viewport(p.viewport)||
+    e.frame!=p.frame||e.viewport_revision!=p.viewport.revision||
+    c.pc!=(live.phase==3?0x2dc1f0u:0x2dcc9cu)||c.owner!=live.owner||
+    c.return_pc!=0x13cd18||std::uint64_t(c.stack)+48!=live.stack||
+    !state(ram,live,now)||!same_state(p,now)||p.selected!=now.selected||!(now.selector_flags&0x400))return false;
+ pending_=p;pending_row_=-2;return true;
+}
 std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t original) {
  const int row=pending_row_;pending_row_=-1;
- if(row<0 || original || live!=live_ || pending_.binding!=live || !live.active ||
-    read.pc!=0x11e870 || read.selector!=live.owner+2282 || read.return_pc!=0x1422b0 ||
+ if(row==-1 || original || live!=live_ || pending_.binding!=live || !live.active ||
+    read.pc!=(row==-2?0x11e900u:0x11e870u) || read.selector!=live.owner+2282 || read.return_pc!=0x1422b0 ||
     !fits(ram,read.stack,80) || std::uint64_t(read.stack)+128!=live.stack ||
     u32(ram,read.stack+32)!=0x2e62c0 ||
     u32(ram,read.stack+48)!=(live.phase==3?0x2dc208u:0x2dccb4u) ||
     u32(ram,read.stack+72)!=0x13cd18)return original;
- Snapshot now{};const auto&r=pending_.rows[row];
- if(!state(ram,live,now)||!same_state(pending_,now)||now.selected!=r.ordinal||
+ Snapshot now{};
+ if(!state(ram,live,now)||!same_state(pending_,now))return original;
+ if(row==-2)return now.selected==pending_.selected?0x4000u:original;
+ if(row<0||row>=pending_.visible)return original;
+ const auto&r=pending_.rows[row];
+ if(now.selected!=r.ordinal||
     !(now.flags[r.ordinal]&2)||!(now.selector_flags&0x200))return original;
  return 0x2000;
 }

@@ -21,6 +21,14 @@ class QuantityInstrumentation(unittest.TestCase):
   self.assertEqual(result.count('.selector_pressed('),1)
   self.assertEqual(result.count('.shop_quantity_observe('),2)
   with self.assertRaises(ValueError):recipe.transform_unit('unit_0007.cpp',result,desktop_modal=True)
+ def test_selector_cancel_scoped(self):
+  source=self.input();result=recipe.transform_unit('unit_0007.cpp',source,desktop_modal=True)
+  self.assertEqual(result.count('.selector_cancel_pressed('),1)
+  a,b=result.index('L_0011E8F0:'),result.index('L_0011E934:')
+  self.assertNotIn('.selector_cancel_pressed(',result[:a]+result[b:])
+  self.assertIn('c.r[15].d[0] & 16384ull',result[a:b])
+  bad=source[:a]+source[a:].replace('& 16384ull','& 8192ull',1)
+  with self.assertRaises(ValueError):recipe.transform_unit('unit_0007.cpp',bad,desktop_modal=True)
  def test_source_drift_refused(self):
   source=self.input().replace('c.r[15].d[0] & 32ull','c.r[15].d[0] & 16ull',1)
   with self.assertRaises(ValueError):recipe.transform_unit('unit_0007.cpp',source,desktop_modal=True)

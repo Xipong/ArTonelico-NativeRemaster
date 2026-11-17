@@ -15,6 +15,9 @@ def main():
  bodies=bodies.replace('check(confirm.finish(ram(),c.r[29].w[0],c.r[16].w[0],shown),"confirm finish");','ps2::at1_desktop_pointer::session().items_observe(c,0x2bee10,ram());')
  bodies=bodies.replace('L_002BEC78:\n','L_002BEC78:\nps2::at1_desktop_pointer::session().items_observe(c,0x2bec78,ram());\n')
  bodies=bodies.replace('set32(c.r[15],fixture_operand);','set32(c.r[15],ps2::at1_desktop_pointer::session().selector_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30)));')
+ cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
+ assert bodies.count(cancel_read)==1
+ bodies=bodies.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
  endpoints='void input_native(Cpu&,unsigned,unsigned);\n'+endpoints.replace('void unit_0007(Cpu &c,unsigned e,unsigned d) {','void unit_0007(Cpu &c,unsigned e,unsigned d) {if(e==135){input_native(c,0,d);return;}')
  endpoints+='\nvoid confirm_input(Cpu&,unsigned,unsigned);void unit_006F(Cpu&c,unsigned e,unsigned d){check(e==274,"confirmation input only, not a transaction initializer");confirm_input(c,0,d);}\n'
  f=(ROOT/'tests/items_confirmation_kernel_fixture.cpp').read_text().split('// ORIGINAL FIXTURE HERE')[0]

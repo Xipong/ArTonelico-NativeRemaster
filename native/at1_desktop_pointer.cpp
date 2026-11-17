@@ -987,7 +987,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                     transport_.clear();shop_.cancel();shop_pending_=false;if(!serial(menu_surface_))return;
                 }
                 shop_presented_=s.shop;shop_presented_valid_=pointer;
-                if(pointer||quantity||confirmation)transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false,true});
+                if(pointer||quantity||confirmation)transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true,true});
                 else transport_.clear();
             } else transport_.clear(); // other source-owned native menus remain keyboard-only
             equipment_navigation_=s.equipment;
@@ -1479,8 +1479,10 @@ void Coordinator::shop_quantity_observe(Cpu &c,std::uint32_t pc,std::span<const 
        u32(ram,0xadea30)||u32(ram,0xadea28)){transport_.clear();return;}
     desktop_input::PointerCommand command{};if(!transport_.take(frame_,menu_surface_,command))return;
     const int action=command.action==desktop_input::PointerAction::increment?1:command.action==desktop_input::PointerAction::decrement?-1:0;
-    if(!action&&command.action!=desktop_input::PointerAction::activate)return;
-    const auto direction=quantity_.direction(ram,quantity_presented_,command.x,command.y,action,viewport_);
+    if(!action&&command.action!=desktop_input::PointerAction::activate&&command.action!=desktop_input::PointerAction::cancel)return;
+    const auto direction=command.action==desktop_input::PointerAction::cancel ?
+        (at1_shop_pointer::quantity_matches(ram,quantity_presented_)&&(u32(ram,b.owner+73408)&16)?0x4000u:0u):
+        quantity_.direction(ram,quantity_presented_,command.x,command.y,action,viewport_);
     if(!direction)return;
     quantity_pending_=quantity_presented_;quantity_operand_=direction;quantity_stack_=sp-16;
     quantity_presented_valid_=false;transport_.clear();
@@ -1512,6 +1514,10 @@ void Coordinator::shop_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint
     for(unsigned n=0;n<16 && transport_.take(frame_,menu_surface_,command);++n) {
         const at1_shop_pointer::Update update{pc,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]};
         at1_pointer::Event e{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),shop_presented_.frame,viewport_};
+        if(command.action==desktop_input::PointerAction::cancel){
+            if(shop_.cancel_input(e,shop_presented_,b,ram,update)){shop_pending_=true;shop_pending_frame_=frame_;}
+            return;
+        }
         const bool scrolling=command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement;
         at1_shop_pointer::Action action{};
         if(scrolling)action=shop_.scroll(e,command.action==desktop_input::PointerAction::increment?-1:1,shop_presented_,b,ram,update);
@@ -1551,9 +1557,18 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         }
         if(pc!=0x2bec40)return;
         if(u32(ram,pc)!=0x27bdfff0){cancel();return;}
-        if(shop_confirm_pending_>=0||!shop_confirm_presented_valid_||frame_<shop_confirm_presented_.frame||frame_-shop_confirm_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
+        if(shop_confirm_pending_!=-1){if(frame_<shop_confirm_presented_.frame||frame_-shop_confirm_presented_.frame>2)revoke();return;}
+        if(!shop_confirm_presented_valid_||frame_<shop_confirm_presented_.frame||frame_-shop_confirm_presented_.frame>2||u32(ram,0xadea30)||u32(ram,0xadea28))return;
         desktop_input::PointerCommand command{};
-        if(!transport_.take(frame_,menu_surface_,command)||command.action!=desktop_input::PointerAction::activate)return;
+        if(!transport_.take(frame_,menu_surface_,command))return;
+        if(command.action==desktop_input::PointerAction::cancel){
+            if((shop_confirm_presented_.selector_flags&0x400)&&c.r[4].w[0]==b.owner+1048&&c.r[16].w[0]==b.owner&&std::uint64_t(sp)+64==b.stack&&
+               range(ram,sp,16)&&u32(ram,sp+8)==0x13cd18&&
+               c.r[31].w[0]==(b.phase==1?0x2dbfe8u:b.phase==7?0x2dc788u:0x2dd13cu)&&
+               at1_shop_pointer::confirmation_matches(ram,shop_confirm_presented_,shop_confirm_presented_.selected))shop_confirm_pending_=-2;
+            return;
+        }
+        if(command.action!=desktop_input::PointerAction::activate)return;
         const int target=shop_confirm_.hit(ram,shop_confirm_presented_,command.x,command.y,viewport_);
         if(target<0)return;
         if(!kernel::select_shop_confirmation(c,b.owner,b.stack,target)){revoke();return;}
@@ -1649,10 +1664,17 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         items_pending_=true; items_pending_frame_=frame_; return;
     }
 }
-std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original) {
+std::uint32_t Coordinator::selector_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,false);}
+std::uint32_t Coordinator::selector_cancel_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,true);}
+std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original,bool cancelling) {
     frame_boundary(ram);
+    if(cancelling&&owner_!=Owner::shop)return original;
     if(owner_==Owner::shop) {
-        if(shop_confirm_pending_>=0){
+        const bool cancel_pending=shop_confirm_pending_==-2||(shop_pending_&&shop_.cancel_pending());
+        // Native input wins even if its confirm branch returns before the cancel read.
+        if((shop_confirm_pending_!=-1||shop_pending_)&&(original||u32(ram,0xadea30)||u32(ram,0xadea28))){revoke();return original;}
+        if(cancelling!=cancel_pending)return original;
+        if(shop_confirm_pending_!=-1){
             const auto b=shop_confirmation_binding(ram);const auto sp=c.r[29].w[0];
             if(original||u32(ram,0xadea30)||u32(ram,0xadea28)){revoke();return original;}
             const int target=shop_confirm_pending_;shop_confirm_pending_=-1;
@@ -1660,14 +1682,14 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram,
                 c.r[4].w[0]==b.owner+1076 && c.r[31].w[0]==0x2bec6c && std::uint64_t(sp)+96==b.stack && range(ram,sp,64) &&
                 u32(ram,sp+16)==(b.phase==1?0x2dbfe8u:b.phase==7?0x2dc788u:0x2dd13cu) && u32(ram,sp+40)==0x13cd18 &&
                 frame_>=shop_confirm_presented_.frame && frame_-shop_confirm_presented_.frame<=2 &&
-                at1_shop_pointer::confirmation_matches(ram,shop_confirm_presented_,target);
-            revoke();return valid?original|0x2000u:original;
+                at1_shop_pointer::confirmation_matches(ram,shop_confirm_presented_,target==-2?shop_confirm_presented_.selected:target);
+            revoke();return valid?original|(target==-2?0x4000u:0x2000u):original;
         }
         if(!shop_pending_)return original;
         if(original||u32(ram,0xadea30)||u32(ram,0xadea28)){revoke();return original;}
         const auto b=shop_binding(ram);
         if(!b.active || !shop_presented_valid_ || frame_<shop_pending_frame_ || frame_-shop_pending_frame_>2){revoke();return original;}
-        const auto result=shop_.pressed_read(ram,b,{0x11e870,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
+        const auto result=shop_.pressed_read(ram,b,{cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
         shop_pending_=false;shop_.cancel();shop_presented_valid_=false;transport_.clear();return result;
     }
     if(owner_==Owner::items_target){

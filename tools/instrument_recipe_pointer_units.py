@@ -30,7 +30,7 @@ TARGET_UNIT_SHA256 = {'unit_0082.cpp': '0204c88621c6a6d7f6f464e7a82b821192a83046
 QUANTITY_SITES = {'unit_0007.cpp': (0x11f7e4,0x11fa74), 'unit_0082.cpp': (0x30944c,0x309578)}
 SHOP_SITES = {'unit_0077.cpp': (0x2dc1f0,0x2dcc9c)}
 TARGET_SITES = {"unit_0070.cpp": (0x2c20cc, 0x2c22a4, 0x2c22d4, 0x2c1014), "unit_008A.cpp": (0x3285d8, 0x328628), "unit_0005.cpp": (0x11715c,)}
-TARGET_WORDS = {0x30944c:0x27bdffe0,0x309578:0x0c044e2d,0x11f7e4:0x27bdfff0,0x11fa74:0xdfbf0008,0x2dc1f0:0x27bdfff0,0x2dcc9c:0x27bdfff0,0x2c1014:0x0c044e2d,0x2c20cc:0x27bdffe0,0x2c22a4:0x27bdffe0,0x2c22d4:0xdfb00000,0x3285d8:0x00108400,0x328628:0x340cd6c0,0x11715c:0x100007a1}
+TARGET_WORDS = {0x11e900:0x8defea30,0x11e904:0x31ef4000,0x30944c:0x27bdffe0,0x309578:0x0c044e2d,0x11f7e4:0x27bdfff0,0x11fa74:0xdfbf0008,0x2dc1f0:0x27bdfff0,0x2dcc9c:0x27bdfff0,0x2c1014:0x0c044e2d,0x2c20cc:0x27bdffe0,0x2c22a4:0x27bdffe0,0x2c22d4:0xdfb00000,0x3285d8:0x00108400,0x328628:0x340cd6c0,0x11715c:0x100007a1}
 SITES = {
     'unit_0005.cpp': [(0x117e68, 'row_rendered')],
     'unit_0010.cpp': [(0x142338, 'list_begin'), (0x142704, 'list_rendered')],
@@ -126,6 +126,11 @@ def transform_unit(name, text, *, desktop_modal=False):
             if text.count(anchor)!=1:raise ValueError('exact Shop quantity seam drift')
             text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n',1)
         if name=='unit_0007.cpp':
+            a,b=text.index('L_0011E8F0:\n'),text.index('L_0011E934:\n')
+            body=text[a:b];old='ld32((c.r[15].w[0] - 5584u))'
+            if body.count(old)!=1:raise ValueError('exact Shop selector cancel read drift')
+            body=body.replace(old,'ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, std::span<std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), '+old+')')
+            text=text[:a]+body+text[b:]
             a,b=text.index('L_0011F7E4:\n'),text.index('L_0011FA80:\n')
             body=text[a:b]
             for expr,count in [('ld32((c.r[15].w[0] - 5584u))',2),('ld32((c.r[14].w[0] + 8u))',4)]:

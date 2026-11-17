@@ -26,6 +26,9 @@ def main():
  cpp+=old.wrap('draw_native',draw)+old.wrap('tail_native',old.part(b,0x1163b0,0x116420))
  support=(ROOT/'tests/shop_desktop_fixture.cpp').read_text()
  cpp='#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include <thread>\n#define main bridge_unit_main\n'+cpp+'\n#undef main\n'+support
+ cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
+ assert cpp.count(cancel_read)==1
+ cpp=cpp.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','co.selector_cancel_pressed(c,std::span<std::uint8_t>(g_ram,kRamSize),ld32(0xadea30))'))
  with tempfile.TemporaryDirectory() as td:
   td=Path(td);p=td/'desktop.cpp';p.write_text(cpp);exe=td/'desktop'
   modules=('at1_pointer','at1_pointer_runtime','at1_crafting_pointer','at1_dialogue_pointer','at1_recipe_pointer','at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen','at1_shop_pointer')
