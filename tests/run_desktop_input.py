@@ -48,7 +48,7 @@ def main() -> int:
         sources.append(runtime / 'host/native_input_coordinates.hpp')
     if '#include "native_button_state.hpp"' in (runtime / 'host/desktop_input.hpp').read_text():
         sources.append(runtime / 'host/native_button_state.hpp')
-    for header in ('native_action_state.hpp', 'source_pad_projection.hpp'):
+    for header in ('native_action_state.hpp', 'source_pad_projection.hpp', 'sdl_input_events.hpp'):
         if f'#include "{header}"' in (runtime / 'host/desktop_input.hpp').read_text():
             sources.append(runtime / 'host' / header)
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}

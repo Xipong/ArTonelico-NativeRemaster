@@ -18,7 +18,7 @@ def test_actual_win32_action_dependencies(tmp_path):
         (runtime/'host/native_input_coordinates.hpp').write_bytes((HOST/'native_input_coordinates.hpp').read_bytes())
         (runtime/'host/native_button_state.hpp').write_bytes((HOST/'native_button_state.hpp').read_bytes())
         if current:
-            for name in ('native_action_state.hpp','source_pad_projection.hpp'):(runtime/'host'/name).write_bytes((HOST/name).read_bytes())
+            for name in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):(runtime/'host'/name).write_bytes((HOST/name).read_bytes())
         (project/'tests').mkdir();(project/'tests/run_desktop_input.py').write_bytes((ROOT/'tests/run_desktop_input.py').read_bytes());(project/'tests/desktop_input_win32.cpp').write_text('// no executable compilation in this metadata test\n')
         (project/'native').mkdir();(project/'native/at1_input_prompts.hpp').write_text('// receipt fixture\n')
         sdk=base/'sdk';sdl=sdk/'ps2-native-deps/windows-x64/sdl2/bin';sdl.mkdir(parents=True);(sdl/'SDL2.dll').write_bytes(b'not-executable')
@@ -29,14 +29,14 @@ def test_actual_win32_action_dependencies(tmp_path):
             assert str(runtime/'host/native_input_protocol.hpp') in receipt['sources']
             assert str(runtime/'host/native_input_coordinates.hpp') in receipt['sources']
             assert str(runtime/'host/native_button_state.hpp') in receipt['sources']
-            for header in ('native_action_state.hpp','source_pad_projection.hpp'):
+            for header in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):
                 key=str(runtime/'host'/header)
                 assert (key in receipt['sources'])==current
                 if current:assert receipt['sources'][key]==hashlib.sha256((runtime/'host'/header).read_bytes()).hexdigest()
             assert len(run.call_args_list)==3
             if current:
                 import pytest
-                for header in ('native_action_state.hpp','source_pad_projection.hpp'):
+                for header in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):
                     path=runtime/'host'/header;body=path.read_bytes();path.unlink()
                     with pytest.raises(FileNotFoundError):consumer.main()
                     assert len(run.call_args_list)==3
@@ -52,7 +52,7 @@ def test_real_source_producer_and_package_header_closure(tmp_path):
     builder=package.build_helper();source=builder.source_tree_binding()
     common=('keymap.hpp','desktop_pointer.hpp','native_input_protocol.hpp',
             'native_input_coordinates.hpp','native_button_state.hpp')
-    additions=('native_action_state.hpp','source_pad_projection.hpp')
+    additions=('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp')
     for current in (False,True):
         root=tmp_path/str(current)/'runtime';(root/'host').mkdir(parents=True)
         for name in (*common,*(additions if current else ())):
