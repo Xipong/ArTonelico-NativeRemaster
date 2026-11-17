@@ -148,7 +148,7 @@ bool Coordinator::serial(std::uint64_t &v) {
     ++v; return true;
 }
 void Coordinator::revoke() {
-    title_navigation_=title_collected_=title_draw_={};title_collected_frame_=0;
+    title_navigation_={};title_evidence_.revoke();
     extra_navigation_=extra_collected_=extra_draw_={};extra_collected_frame_=0;
     music_navigation_=music_collected_=music_draw_={};music_collected_frame_=0;movie_navigation_=movie_collected_=movie_draw_={};movie_collected_frame_=0;
     at1_system_menu::navigation_revoke();items_navigation_={};main_navigation_={};choice_navigation_={};recipe_navigation_={};battle_navigation_={};save_navigation_={};save_collected_={};save_draw_={};save_collected_frame_=0;equipment_navigation_={};equipment_collected_={};equipment_collected_frame_=0;equipment_draw_scope_=0;equipment_draw_binding_={};
@@ -355,17 +355,17 @@ void Coordinator::title_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
     }
     frame_boundary(ram);
     if(pc==0x2d3504) {
-        title_draw_={};const auto binding=title_binding(ram);
+        title_evidence_.clear_candidate();const auto binding=title_binding(ram);
         if(owner_==Owner::title&&binding.object&&c.r[5].w[0]==binding.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==binding.object) {
-            title_draw_=binding;title_draw_stack_=sp;
+            title_evidence_.begin(binding,sp);
         }
     } else if(pc==0x2d358c) {
         const auto binding=title_binding(ram);
-        if(owner_==Owner::title&&binding.object&&title_draw_==binding&&c.r[16].w[0]==binding.object&&
-           std::uint64_t(sp)+32==title_draw_stack_&&u32(ram,sp+16)==0x13cd50) {
-            title_collected_=binding;title_collected_frame_=collection_token_;
+        if(owner_==Owner::title&&binding.object&&title_evidence_.candidate()==binding&&c.r[16].w[0]==binding.object&&
+           std::uint64_t(sp)+32==title_evidence_.marker()&&u32(ram,sp+16)==0x13cd50) {
+            title_evidence_.collect(binding,collection_token_);
         }
-        title_draw_={};
+        title_evidence_.clear_candidate();
     }
 }
 std::uint64_t Coordinator::extra_parent_scope(std::span<const std::uint8_t> ram,std::uint32_t entry) const {
@@ -1094,7 +1094,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     if (start_collection && collection_token_!=frame+1) {
         collection_token_=frame+1; shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
         dialogue_.begin_frame(collection_token_);
-        save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;movie_collected_={};movie_collected_frame_=0;gallery_collected_={};gallery_collected_frame_=0;grathnode_collected_={};grathnode_collected_frame_=0;reyvateil_collected_={};reyvateil_collected_frame_=0;
+        save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;movie_collected_={};movie_collected_frame_=0;gallery_collected_={};gallery_collected_frame_=0;grathnode_collected_={};grathnode_collected_frame_=0;reyvateil_collected_={};reyvateil_collected_frame_=0;
     }
     Owner next=Owner::none;
     std::uint32_t slot=0; std::uint64_t generation=0;
@@ -2371,8 +2371,8 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         s.valid=extra_collected_frame_==frame && extra_collected_.object && extra_collected_==extra_binding(ram);
         if(s.valid)s.extra=extra_collected_;
     } else if(owner_==Owner::title) {
-        s.valid=title_collected_frame_==frame && title_collected_.object && title_collected_==title_binding(ram);
-        if(s.valid)s.title=title_collected_;
+        s.valid=title_evidence_.token()==frame && title_evidence_.collected().object && title_evidence_.collected()==title_binding(ram);
+        if(s.valid)s.title=title_evidence_.collected();
     } else if(owner_==Owner::save_slots) {
         s.valid=save_collected_frame_==frame && save_collected_.object && save_collected_==save_binding(ram);
         if(s.valid)s.save=save_collected_;
@@ -2422,7 +2422,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) { s.valid=true; s.dialogue=*draw; }
     }
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
-    save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;movie_collected_={};movie_collected_frame_=0;gallery_collected_={};gallery_collected_frame_=0;grathnode_collected_={};grathnode_collected_frame_=0;reyvateil_collected_={};reyvateil_collected_frame_=0;
+    save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;movie_collected_={};movie_collected_frame_=0;gallery_collected_={};gallery_collected_frame_=0;grathnode_collected_={};grathnode_collected_frame_=0;reyvateil_collected_={};reyvateil_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     if (!presentation_.submit(s)) revoke(); // bounded refusal, never latest-draw fallback
 }

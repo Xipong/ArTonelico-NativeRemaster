@@ -2,6 +2,7 @@
 #include "at1_ui_owner.hpp"
 #include "at1_source_title_session.hpp"
 #include "at1_interaction_environment.hpp"
+#include "at1_draw_evidence_buffer.hpp"
 #include "at1_pointer_runtime.hpp"
 #include "at1_crafting_pointer.hpp"
 #include "at1_dialogue_pointer.hpp"
@@ -221,9 +222,9 @@ private:
     std::uint16_t save_mode_{};
     KeyboardMenuBinding save_navigation_{}, save_collected_{}, save_draw_{};
     ::at1::source_ui::SourceTitleSession title_session_{};
-    std::uint32_t title_draw_stack_{};
-    std::uint64_t title_generation_{}, title_collected_frame_{};
-    KeyboardMenuBinding title_navigation_{}, title_collected_{}, title_draw_{};
+    std::uint64_t title_generation_{};
+    KeyboardMenuBinding title_navigation_{};
+    ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> title_evidence_{};
     std::uint32_t extra_object_{}, extra_entry_stack_{}, extra_draw_stack_{};
     std::uint64_t extra_generation_{}, extra_parent_scope_{}, extra_collected_frame_{}, cards_extra_scope_{};
     bool extra_ready_{}, extra_pending_{};

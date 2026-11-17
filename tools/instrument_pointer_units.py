@@ -71,6 +71,7 @@ DESKTOP_SOURCES += ('native/at1_bounded_jsonl_sink.hpp',)
 DESKTOP_SOURCES += ('native/at1_source_title_session.hpp',)
 DESKTOP_SOURCES += ('native/at1_title_source.hpp',)
 DESKTOP_SOURCES += ('native/at1_interaction_environment.hpp',)
+DESKTOP_SOURCES += ('native/at1_draw_evidence_buffer.hpp',)
 
 
 
