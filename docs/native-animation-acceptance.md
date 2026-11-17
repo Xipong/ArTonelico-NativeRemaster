@@ -32,3 +32,22 @@ The published TCRF absolute addresses only match a particular entry stack.
 No live patch or user save is modified by this fixture. Next acceptance gate
 is an isolated viewer trace establishing its wait/update relationship, followed
 by real presentation/resource ownership checks; these are not claimed here.
+
+## Original viewer wait boundary
+
+`test_native_viewer_wait.py` separately executes pinned original `106aa8..106b50`
+wait-accounting statements and `343570..343600` polling statements. The viewer
+calls `106b50 -> 106a0c`; this computes `ceil(timer0 / 262)`, pads to display
+state `+72` through sync calls, records accounted fields, and requests one final
+sync when `+72` is nonzero. It does not justify blindly multiplying animation
+updates by the desktop refresh rate. The test covers target values 0–3 and
+seven elapsed timer values around the 262 boundary.
+
+The normal GS-sync route (`106c68 -> 33dc68 -> 343570`) clears INTC status bit 2,
+waits for it, then clears it again. Runtime `hw.cpp::vblank_start` raises interrupt
+2. The source polling test checks that a missing event suspends at `3435b0`,
+then only a supplied event allows return with the stack restored. Interrupt
+control and MMIO are explicit fixture boundaries, not actual host scheduling.
+The movie-active alternative through `3a02f8` and the full viewer loop remain
+outside this fixture. Presentation cannot replace these source synchronization
+conditions; this checkpoint adds no live interpolation or timing modification.
