@@ -1,18 +1,6 @@
 // Authored isolated fixture main. Original renderer is extracted at test time.
+#include "at1_owned_hse_translation.hpp"
 using Bytes=std::vector<unsigned char>;
-// Research-only owned-packet candidate: refuse ALL changes except integral XYZ.
-// Caller must additionally own source/cel/resource identity; not a live API.
-bool midpoint(const Bytes&a,const Bytes&b,Bytes&out){
- if(a.empty()||a.size()!=b.size()||a.size()%112||a.size()>65536)return false;
- Bytes candidate=a,restored=b;
- for(unsigned p=0;p<a.size();p+=112)for(unsigned off:{64u,68u,96u,100u}){
-  unsigned x,y;std::memcpy(&x,a.data()+p+off,4);std::memcpy(&y,b.data()+p+off,4);
-  if(x>65535||y>65535||std::abs(int(x)-int(y))>64)return false;
-  const unsigned v=(x+y)/2;std::memcpy(candidate.data()+p+off,&v,4);std::memcpy(restored.data()+p+off,&x,4);
- }
- if(restored!=a)return false;
- out=std::move(candidate);return true;
-}
 int main(int argc,char**argv){using namespace ps2;assert(argc==3);
  std::ifstream ef(argv[2],std::ios::binary);Bytes elf{std::istreambuf_iterator<char>(ef),{}};assert(elf.size()==9974324);
  // Pinned ELF PT_LOAD used by this source revision; preserve real draw constants.
@@ -33,13 +21,33 @@ int main(int argc,char**argv){using namespace ps2;assert(argc==3);
   return Bytes(ram.begin()+packets,ram.begin()+packets+n);
  };
  const auto a=render(320),b=render(322),reference=render(321);Bytes mid;
- assert(midpoint(a,b,mid)&&mid==reference); // original middle position, byte exact
- const auto owned=mid;std::fill(ram.begin()+packets,ram.begin()+packets+a.size(),0);assert(mid==owned);
- for(unsigned off:{0u,8u,16u,32u,44u,48u,52u,72u,80u,84u,104u}){
-  auto changed=b;changed[off]^=1;assert(!midpoint(a,changed,mid)&&mid==owned);
+ using namespace at1::owned_hse_translation;
+ const Identity key{1,1,1,object,0x126328,0,0,0};
+ auto frame=[&](Bytes bytes,unsigned tick,unsigned time,unsigned ack){return Frame{key,tick,time,ack,std::move(bytes)};};
+ Pair pair;assert(!pair.push(frame(a,1,100000000,1)));assert(pair.push(frame(b,2,116666666,2)));
+ assert(pair.sample(108333333,mid)&&mid==reference);
+ assert(pair.sample(100000000,mid)&&mid==a);assert(pair.sample(116666666,mid)&&mid==b);
+ for(unsigned hz:{60u,75u,120u,144u,165u,240u}){
+  const unsigned period=(1000000000u+hz-1)/hz;
+  for(unsigned t=0;t<=16666666;t+=period){assert(pair.sample(100000000+t,mid));
+   for(unsigned p=0;p<a.size();p+=112)for(unsigned off:{64u,96u}){unsigned x,y;std::memcpy(&x,a.data()+p+off,4);std::memcpy(&y,mid.data()+p+off,4);assert(y==x+32ull*t/16666666);}
+   assert(ld16(object+126)==0&&ld16(object+128)==0);
+  }
  }
- auto changed=b;changed.pop_back();assert(!midpoint(a,changed,mid)&&mid==owned);
- changed=b;unsigned teleport=60000;std::memcpy(changed.data()+64,&teleport,4);assert(!midpoint(a,changed,mid)&&mid==owned);
+ const auto owned=mid;std::fill(ram.begin()+packets,ram.begin()+packets+a.size(),0);assert(mid==owned);
+ assert(!pair.sample(99999999,mid)&&mid==owned);assert(!pair.sample(116666667,mid)&&mid==owned);
+ for(unsigned fault=0;fault<17;++fault){
+  pair.reset();assert(!pair.push(frame(a,1,100000000,1)));auto next=frame(b,2,116666666,2);
+  switch(fault){case 0:++next.identity.actor_generation;break;case 1:++next.identity.resource_generation;break;case 2:++next.identity.camera_generation;break;
+   case 3:++next.identity.actor;break;case 4:++next.identity.cel;break;case 5:++next.source_tick;break;case 6:next.source_time_ns=100000000;break;
+   case 7:next.source_time_ns=200000001;break;case 8:next.presented_frame=1;break;case 9:next.bytes[48]^=1;break;case 10:next.bytes[32]^=1;break;
+   case 11:next.bytes.pop_back();break;case 12:{unsigned x=60000;std::memcpy(next.bytes.data()+64,&x,4);break;}
+   case 13:next.bytes[0]^=1;break;case 14:next.identity.producer=0;break;
+   case 15:{unsigned x;std::memcpy(&x,next.bytes.data()+96,4);++x;std::memcpy(next.bytes.data()+96,&x,4);break;}
+   case 16:{for(unsigned off:{64u,96u}){unsigned x;std::memcpy(&x,next.bytes.data()+112+off,4);++x;std::memcpy(next.bytes.data()+112+off,&x,4);}break;}}
+  assert(!pair.push(std::move(next)));assert(!pair.sample(108333333,mid)&&mid==owned);
+ }
+ std::cout<<"owned HSE source-time pair: real middle draw exact, 17 lifecycle/state refusals PASS\n";
  // No live invocation, GPU upload, resource lifetime, camera or cel-transition proof.
  std::cout<<"actual B01 cel0: 13 packets, owned midpoint equals original draw at middle X; changed state/UV/layout refused PASS\n";
 }

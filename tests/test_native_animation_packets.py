@@ -27,5 +27,5 @@ void unit_00B2(Cpu&,unsigned,unsigned){throw std::runtime_error("unsupported rot
     source += source_unit(Path(os.environ['AT1_SYSTEM_MENU_GENERATED'])/'unit_0009.cpp','0009',0x126328,0x126f18,'84146cc968f547e8851091b1697adcc284a2a2f18cd958e0ab82b770ccf78c3c').replace('void unit_0009(', 'void draw(', 1)
     source += '}\n' + (ROOT/'tests/native_animation_packets.cpp').read_text()
     cpp=tmp_path/'packets.cpp';cpp.write_text(source);binary=tmp_path/'packets'
-    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(binary)],check=True)
+    subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(binary)],check=True)
     subprocess.run([str(binary),str(tmp_path/'B01_01INI.hse'),os.environ['AT1_ELF']],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})

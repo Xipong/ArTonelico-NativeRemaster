@@ -66,8 +66,8 @@ changes. Its output equals, byte for byte, a third original draw at X=321.
 The test checks that original cel/timer remain zero, clearing scratch RAM does
 not alter the owned result, and changed UV/state/count/teleport is refused
 without replacing the last result. This demonstrates a same-cel translation
-case, not a generally safe interpolator. Its helper is local to the test,
-not called by production. Cel identity, actor generation, camera continuity,
+case, not a generally safe interpolator. The initial witness used a test-local helper; the reusable helper below also
+remains unconnected to production presentation. Cel identity, actor generation, camera continuity,
 texture residency and frame ACK ownership still need separate live proofs.
 
 A private CPU visual probe assembled this cel from the real TIM atlases. These
@@ -75,3 +75,29 @@ assets are indexed TIM (magic 0x10, flags 9), not TIM2. The diagnostic used a
 provisional RGB555/transparency interpretation: upload alpha/STP semantics are
 not verified, and it is not a GPU screenshot or exact visual acceptance.
 No image, palette, HSE, packet capture or original instruction body is published.
+
+## Reusable experimental owned pair (not enabled in game)
+
+`native/at1_owned_hse_translation.hpp` promotes the arithmetic to a bounded,
+standalone source-time sampler. It accepts only the witnessed source producer,
+subject/animation/cel 0 and 13 original sprite records, including exact GIF
+layout tags. It owns at most two 1456-byte packet sets. Identity requires explicit
+actor, resource and camera generations; source ticks must be consecutive,
+presentation receipts increasing, and source timestamps strictly increasing
+within 100 ms. These values must eventually be supplied by verified producers.
+The isolated fixture supplies them explicitly; it does not prove live producers.
+
+The original non-XY bytes must match exactly, and each XY delta is bounded to
+four pixels. All corners of all 13 records must share one rigid dx/dy;
+shear, scale and per-sprite drift are refused. Identity/state/time discontinuities reset the pair to a fresh
+baseline; malformed input clears it. Sampling outside the bracket refuses,
+never extrapolates, and leaves the caller's result untouched, including on
+allocation failure. Sampling uses integer source timestamps, not a monitor-Hz
+multiplier. The actual packet fixture checks the source midpoint and sampling
+at 60/75/120/144/165/240 presentation rates without invoking actor updates.
+
+No production capture, presentation loop, setting or GPU dispatch calls this
+helper. Source ownership, live resource lifetime/ACK and full camera snapshots
+remain mandatory integration gates. A numeric generation supplied by a caller
+is a contract, not independent evidence. Until those gates are wired and checked,
+the normal game presentation remains solely responsible for the visible frame.
