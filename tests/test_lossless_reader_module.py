@@ -1,6 +1,7 @@
 """Private file reader extraction preserves catalog ownership and source closure."""
 from pathlib import Path
 import ast,hashlib,re,shutil,subprocess,tempfile,unittest
+from lossless_catalog_source import expanded_catalog
 ROOT=Path(__file__).resolve().parents[1]
 SOURCE='runtime/src/iop/native_lossless_reader.inc'
 class ReaderModule(unittest.TestCase):
@@ -8,13 +9,13 @@ class ReaderModule(unittest.TestCase):
   runtime=ROOT/'upstream/runtime/runtime/src/iop'
   cpp=(runtime/'native_lossless_music.cpp').read_text();fragment=(runtime/'native_lossless_reader.inc').read_text()
   marker='#include "native_lossless_reader.inc"\n';self.assertEqual(cpp.count(marker),1)
-  expanded=cpp.replace(marker,fragment,1)
+  expanded=expanded_catalog(ROOT)
   self.assertEqual(hashlib.sha256(expanded.encode()).hexdigest(),'8a25bdb409753ddf9809bb309e9963ef95e4be91fcce658e6ef6eeb74ba312f0')
   self.assertEqual(hashlib.sha256(fragment.encode()).hexdigest(),'85207eaa4426bfb2adca2feccc8c93a8a9967385d41d8aebbca8c3552fe6cfbd')
   self.assertNotIn('LosslessMusicCatalog::',fragment)
   with tempfile.TemporaryDirectory() as folder:
    folder=Path(folder);(folder/'vendor').mkdir()
-   for name in ('native_lossless_music.hpp','native_lossless_music.cpp','native_lossless_reader.inc','vendor/dr_flac.h'):
+   for name in ('native_lossless_music.hpp','native_lossless_music.cpp','native_lossless_reader.inc','native_lossless_manifest.inc','vendor/dr_flac.h'):
     shutil.copyfile(runtime/name,folder/name)
    (folder/'expanded.cpp').write_text(expanded)
    symbols=[]
