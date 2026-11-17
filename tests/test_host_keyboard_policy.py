@@ -45,7 +45,12 @@ class HostKeyboardPolicy(unittest.TestCase):
         self.assertIn("g_menu.stop_capture();g_key_note=\"Focus lost: binding unchanged.\"", window)
         self.assertIn("v.confirm_key=keyboard_policy::label", window)
         self.assertIn("v.cancel_key=keyboard_policy::label", window)
-        self.assertIn("text = at1_host_input::default_file_text();", window)
+        # The atomic key-file writer now owns default creation; verify the
+        # producer/consumer pair instead of the retired direct text assignment.
+        loader = window[window.index("void load_keys() {"):window.index("// when the window gets the focus back")]
+        self.assertIn("const auto defaults=at1_host_input::default_file_text();", loader)
+        self.assertIn("keymap_file::commit(path,snapshot,defaults);", loader)
+        self.assertIn("keymap::Config config = at1_host_input::defaults();", loader)
 
 
 if __name__ == "__main__":
