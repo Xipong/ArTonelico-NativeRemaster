@@ -43,3 +43,24 @@ instead of overwriting the external edit. A session without a readable baseline
 must load it first. On an external-edit conflict, the panel tells the player to
 reopen the PC menu; the next reload is forced even if the external edit preserved
 the file timestamp. Reopening reloads disk bindings, replacing session-only edits.
+
+## Public controls typography
+
+Only the public Controls page now shares the public PC Settings glyph renderer
+and theme. Fixed captions use Russian when the private font has been fully
+prepared; an unavailable/incomplete font keeps the honest English bitmap
+fallback. Real action names, assigned inputs, and diagnostic messages remain
+actual runtime text, not invented translations or fixed key labels.
+
+The layout computes a responsive visible-row count, uses separate measured
+columns, and clips at UTF-8 character boundaries with space for glyph ink.
+All rows remain reachable through scrolling. Defaults, Save, Back, capture,
+and pointer hit regions share the rendered geometry. Tiny/zero-sized output
+withdraws hit regions instead of retaining stale geometry. The developer
+Controls page remains the existing bitmap layout.
+
+Tests cover 320x240 through 2560x1440, including Steam Deck 1280x800, English
+fallback, complete/incomplete font setup, long UTF-8 labels, all 24 row hit
+regions, footer actions, and zero-size/reopen. Offscreen layout was inspected
+with a local test font; this is not Windows GDI or in-game visual acceptance,
+and does not claim a 1:1 recreation of the original game's battle typography.

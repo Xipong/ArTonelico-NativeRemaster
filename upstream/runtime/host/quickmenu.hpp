@@ -99,6 +99,7 @@ private:
     void fit();                // scrolls the keys page so that the highlighted line is shown
     int count() const;         // lines that can be highlighted on the current page
     void draw_keys(int window_width, int window_height, const Values &values, Picture &out);
+    void draw_public_keys(int window_width,int window_height,const Values &values,Picture &out);
     void draw_player(int window_width, int window_height, const Values &values, Picture &out);
     int rows_y_ = 0, footer_y_ = 0;
     // where the last drawing put the entries, for the mouse

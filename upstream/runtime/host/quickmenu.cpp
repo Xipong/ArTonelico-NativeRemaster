@@ -142,6 +142,20 @@ std::string settings_action_hint(const Values &v) {
     if(v.preview)return v.confirm_key+ui(": сохранить. Esc / потеря фокуса: откат.",": keep. Esc / focus loss: revert.");
     return v.navigation_keys+ui(": выбор; ",": select; ")+v.confirm_key+ui(": проверить; Esc: отмена.",": preview; Esc: cancel.");
 }
+// Fit complete UTF-8 characters by the real glyph advances. Reserve one tile
+// at the right edge because glyph ink can extend past its advance.
+std::string fit_control_text(std::string text,int pixels) {
+    const int limit=std::max(0,pixels-24);
+    if(ui_width(text)<=limit)return text;
+    const std::string suffix="...";
+    if(ui_width(suffix)>limit)return {};
+    while(!text.empty()&&ui_width(text)+ui_width(suffix)>limit){
+        auto last=text.size()-1;
+        while(last&&(static_cast<unsigned char>(text[last])&0xc0)==0x80)--last;
+        text.resize(last);
+    }
+    return text+suffix;
+}
 constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
 constexpr int kKeysPageChars = 58;
 
@@ -237,7 +251,8 @@ void Menu::leave_settings() { if(page_==Page::settings){page_=settings_parent_;s
 
 
 void Menu::fit() {
-    const int shown = std::min(key_rows_, kVisibleRows);
+    const int visible=public_controls()&&keys_shown_>0?keys_shown_:kVisibleRows;
+    const int shown = std::min(key_rows_, visible);
     if (selected_ < key_rows_) {
         if (selected_ < top_) top_ = selected_;
         if (selected_ >= top_ + shown) top_ = selected_ - shown + 1;
@@ -261,7 +276,7 @@ void Menu::open(bool root) {
     page_ = root ? Page::root : Page::main;
     capturing_ = false;
     defaults_armed_ = false;
-    top_ = 0;
+    top_ = 0;keys_shown_=0;
     selected_ = 0;  // always starts on Resume, so a second press of the key that opened it gives the game back
 }
 
@@ -400,6 +415,59 @@ void Menu::draw_keys(int window_width, int window_height, const Values &values, 
     c.text(text_x, y, s, kFixed, kDim);
 }
 
+void Menu::draw_public_keys(int window_width,int window_height,const Values &v,Picture &out) {
+    if(window_width<=0||window_height<=0){out={};entry_h_=0;return;}
+    key_rows_=int(v.key_rows.size());
+    constexpr int pad=8,row=30,preferred_width=720;
+    const int available_w=std::max(1,window_width*94/100),available_h=std::max(1,window_height*94/100);
+    const int scale=std::clamp(std::min(available_w/preferred_width,available_h/560),1,4);
+    const int width=std::min(preferred_width,available_w/scale),height=available_h/scale;
+    const bool hint=height>=260,reserved=height>=350;
+    const int fixed=2*pad+34+3*row+row+(hint?row:0)+(reserved?row:0);
+    keys_shown_=std::min(key_rows_,std::clamp((height-fixed)/row,1,kVisibleRows));
+    fit();
+    const int units_h=fixed+keys_shown_*row;
+    // Tiny/minimized surfaces must never leave stale interactive geometry.
+    if(width<160||units_h>height){out={};entry_h_=0;return;}
+    out.width=width*scale;out.height=units_h*scale;
+    out.x=(window_width-out.width)/2;out.y=(window_height-out.height)/2;
+    out.rgba.assign(std::size_t(out.width)*out.height,kPanel);Canvas c{out};
+    c.fill(0,0,out.width,scale,kFrame);c.fill(0,out.height-scale,out.width,scale,kFrame);
+    c.fill(0,0,scale,out.height,kFrame);c.fill(out.width-scale,0,scale,out.height,kFrame);
+    const int inner=width-2*pad;
+    const std::string position=key_rows_?std::to_string(top_+1)+"-"+std::to_string(top_+keys_shown_)+" / "+std::to_string(key_rows_):"0 / 0";
+    const int position_width=ui_width(position)+24;
+    const auto text=[&](int x,int y,int maximum,const std::string &line,std::uint32_t color){
+        c.ui_text(x*scale,y*scale,scale,fit_control_text(line,maximum),color);
+    };
+    text(pad,pad,std::max(0,inner-position_width-8),ui("Управление","Controls"),kTitle);
+    text(width-pad-position_width,pad,position_width,position,kDim);
+    int y=pad+34;
+    entry_x_=out.x+pad*scale;entry_w_=inner*scale;entry_h_=row*scale;rows_y_=out.y+y*scale;
+    const int label_width=std::min(250,inner*45/100),gap=12;
+    const auto line=[&](int index,const std::string &left,const std::string &right,bool columns){
+        const bool selected=index==selected_;
+        if(selected)c.fill(pad*scale,y*scale,entry_w_,entry_h_,kBar);
+        const auto color=selected?kBarText:kText;
+        text(pad,y+2,columns?label_width:inner,left,color);
+        if(columns)text(pad+label_width+gap,y+2,inner-label_width-gap,right,color);
+        y+=row;
+    };
+    for(int r=0;r<keys_shown_;++r){
+        const int index=top_+r;
+        if(index==selected_&&capturing_)
+            line(index,ui("Нажмите клавишу или кнопку мыши","Press a key or mouse button"),"",false);
+        else line(index,v.key_rows[index].label,v.key_rows[index].keys,true);
+    }
+    footer_y_=out.y+y*scale;
+    line(key_rows_,defaults_armed_?v.confirm_key+ui(": подтвердить сброс",": confirm defaults"):ui("Вернуть стандартные кнопки","Restore default bindings"),"",false);
+    line(key_rows_+1,ui("Сохранить показанные кнопки","Save displayed bindings"),"",false);
+    line(key_rows_+2,ui("Назад","Back"),"",false);
+    text(pad,y+2,inner,v.key_note,kTitle);y+=row;
+    if(hint){text(pad,y+2,inner,capturing_?ui("Esc: отменить назначение","Esc: cancel binding capture"):v.confirm_key+ui(" / щелчок: изменить; Esc: назад"," / click: change; Esc: back"),kDim);y+=row;}
+    if(reserved)text(pad,y+2,inner,ui("Заняты программой: F1 F2 F5 F8 F9 F11","Reserved: F1 F2 F5 F8 F9 F11"),kDim);
+}
+
 void Menu::draw_player(int window_width,int window_height,const Values &v,Picture &out) {
     const bool settings=page_==Page::settings;
     std::vector<std::string> rows,foot;
@@ -450,7 +518,8 @@ void Menu::draw_access(int window_width,int window_height,Picture &out) {
 void Menu::draw(int window_width, int window_height, const Values &values, Picture &out) {
     if(page_==Page::root||page_==Page::settings){draw_player(window_width,window_height,values,out);return;}
     if (page_ == Page::keys) {
-        draw_keys(window_width, window_height, values, out);
+        if(public_controls())draw_public_keys(window_width,window_height,values,out);
+        else draw_keys(window_width, window_height, values, out);
         return;
     }
     const std::string kTitleText = "Quick menu - the game waits", kHint = values.confirm_key+": OK    F1 / Esc / "+values.cancel_key+": back";
