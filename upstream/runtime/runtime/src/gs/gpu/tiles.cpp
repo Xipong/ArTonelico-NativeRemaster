@@ -126,7 +126,7 @@ void Builder::add_spans(const std::uint32_t *rec, std::uint32_t lo, std::uint32_
     const V4 xa = {px1, px2, px0, px0}, xb = {px2, px0, px1, px0}, ya = {py1, py2, py0, py0}, yb = {py2, py0, py1, py0};  // edge e runs from point a to point b: {1, 2}, {2, 0}, {0, 1}
     const V4 ca = (ya - yb) * inv, cb = (xb - xa) * inv, cc = (xa * yb - xb * ya) * inv;
     const V4 limit = {1.7976931348623157e308, 1.7976931348623157e308, 1.7976931348623157e308, 1.7976931348623157e308};  // DBL_MAX: a value is finite when |v| <= it
-    const M4 finite = (__builtin_elementwise_abs(ca) <= limit) & (__builtin_elementwise_abs(cb) <= limit) & (__builtin_elementwise_abs(cc) <= limit);
+    const M4 finite = (ca >= -limit) & (ca <= limit) & (cb >= -limit) & (cb <= limit) & (cc >= -limit) & (cc <= limit);
     if (!(finite[0] & finite[1] & finite[2])) {
         whole();
         return;
