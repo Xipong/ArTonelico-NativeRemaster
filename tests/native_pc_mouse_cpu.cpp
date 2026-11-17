@@ -59,7 +59,7 @@ int main() {
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
     const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
-        "  Present FPS: 60", "  More settings", "  Scale (restart): 4", "  Apply / preview", "  Back / cancel", ""};
+        "  Present FPS: 60", "  More settings", "  Audio: Adaptive", "  Apply / preview", "  Back / cancel", ""};
     for (unsigned i = 0; i < 9; ++i) {
         page::text_widget(list + i * 48, h, i, 12, i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28, b);
         page::string(h, i, lines[i]);
@@ -100,7 +100,7 @@ int main() {
     check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==1);
     update();page::HostRequest duplicate;check(!page::host_take(duplicate));
     check(page::host_complete(request,host,true));update();
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::fullscreen},{3,page::Command::advanced},{4,page::Command::scale}}}){
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::fullscreen},{3,page::Command::advanced},{4,page::Command::audio_mode}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }

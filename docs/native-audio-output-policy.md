@@ -86,3 +86,32 @@ notifications, in Direct and Adaptive modes. Actual callback quiescence, first
 silence, stale-tone cancellation and resumed sound are checked alongside the real
 SoundPipe. This is not a physical USB/Bluetooth replug or Windows backend test,
 and no claim is made that a new OS default always produces a removal notification.
+
+## Change audio mode in the original System page
+
+Open **System → PC settings → Audio**, choose Adaptive or Direct, then Apply /
+preview and Keep changes. Scale remains under More settings. The selected audio
+row explains the tradeoff: Adaptive smooths game slowdowns using time stretching;
+Direct leaves the PCM sample sequence unchanged but can produce gaps on underrun.
+Original game music/effects and their volume controls remain on their existing path.
+
+Editing a row does not change playback. Apply requests the new mode; the callback
+switches at a block boundary and discards queued old-mode samples/fade history.
+This deliberate transition can cause a short silent gap. It does not restart the
+game, native music source, source counters or device. Same-mode requests do not
+flush the queue. Direct suppresses host notification tones, not original effects.
+
+Keep saves `audio_mode` through the canonical launcher settings transaction.
+Cancel, preview timeout, focus loss and a failed/conflicting save request the
+previous mode through the same setter. The setting is still controllable while
+the audio device is absent and applies when output returns. Restart restores the
+saved choice; no experimental lossless loop switch is changed. The music-pack
+file picker remains in the optional launcher frontend, not this System row.
+
+Evidence: callback-boundary UBSan tests exercise both directions, exact direct
+resume, unchanged-mode queues and concurrent host requests. Extracted production
+System routing plus real settings/SoundPipe tests cover Apply/Keep/Cancel,
+timeout/focus rollback, save conflict and preservation of the music-pack path.
+The existing source-bound System lifecycle/selector tests and presented-PC mouse
+consumer exercise the new row mapping. This is not a Windows/live gameplay or
+physical-device listening qualification.

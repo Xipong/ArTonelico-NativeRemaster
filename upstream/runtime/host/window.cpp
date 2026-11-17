@@ -907,6 +907,9 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     }
     host_presentation::boundary.configure(target.fps);
     g_cursor.set_scale(target.cursor);g_cursor.update(g_window);
+    // Only request callback-owned changes after the fallible window operation.
+    // Preview cancellation/timeout uses this same setter and restores audio too.
+    if(g_pipe&&target.audio_mode>=0)g_pipe->request_adaptive(target.audio_mode==0);
     g_live_video=target;
     std::fprintf(stderr,"[settings] host window %dx%d fullscreen=%d present_cap=%d cursor=%d; EE/audio speed unchanged\n",
         target.width,target.height,int(target.fullscreen),target.fps,target.cursor);
@@ -973,7 +976,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.widescreen = ps2::g_options.widescreen;
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
-    result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;
+    result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;result.audio_mode=video.audio_mode;
     result.present_mode=std::max(0,video.present_mode);result.frame_latency=std::max(0,video.frame_latency);
     // Keep the auto-revert deadline visible inside the original 30-glyph page,
     // not only in the debug overlay. Preserve errors (especially failed revert).
@@ -1019,11 +1022,18 @@ void service_system_settings() {
             case page::Command::apply: action=quickmenu::Command::apply; break;
             case page::Command::cancel: action=quickmenu::Command::cancel; break;
             case page::Command::advanced:case page::Command::basic:
-            case page::Command::present_mode:case page::Command::frame_latency:break;
+            case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:break;
             }
             const bool advanced_request=request.command==page::Command::advanced||request.command==page::Command::basic||
                 request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
-            if(advanced_request&&g_system_settings) {
+            if(request.command==page::Command::audio_mode&&g_system_settings) {
+                if(g_settings.preview)g_settings.note="Keep or cancel the preview before editing.";
+                else if(g_system_advanced)g_settings.note="Open Basic settings first.";
+                else {
+                    g_settings.draft.audio_mode=host_settings::cycle(g_settings.draft.audio_mode,request.step,{0,1});
+                    g_settings.note.clear();accepted=true;
+                }
+            } else if(advanced_request&&g_system_settings) {
                 if(g_settings.preview)g_settings.note="Keep or cancel the preview before editing.";
                 else {
                     if(request.command==page::Command::advanced)g_system_advanced=true;
@@ -2045,6 +2055,11 @@ void mix_beep(std::int16_t *samples, std::size_t frames) {
     static int left = 0, total = 0;
     static double phase = 0.0;
     const int kind = g_beep_request.exchange(0);
+    // The callback's applied mode is stable for this whole block. Drop old host
+    // notifications while direct; never modify original game sound effects.
+    if(g_pipe&&!g_pipe->rendering_adaptive()) {
+        seq=nullptr;count=index=0;left=total=0;phase=0.0;g_beep_running=false;return;
+    }
     if (kind < 0) { seq = nullptr; count = index = 0; left = total = 0; phase = 0.0; }
     else if (kind > 0) {
         seq = kind == 1 ? kBeepSaved : kind == 2 ? kBeepLoaded : kind == 3 ? kBeepReport : kBeepTrouble;
@@ -2152,7 +2167,7 @@ void note_audio() {
     const std::uint64_t now = SDL_GetPerformanceCounter();
     if (dry > seen && (!last_report || now - last_report > 5 * SDL_GetPerformanceFrequency())) {
         std::fprintf(stderr, "[audio] the sound ran dry at frame %llu (%llu times so far): the game runs slower than real time%s\n", static_cast<unsigned long long>(ps2::frames_run()),
-                     static_cast<unsigned long long>(dry), g_pipe->config().stretch ? " than the sound can be stretched to" : "");
+                     static_cast<unsigned long long>(dry), g_pipe->adaptive_requested() ? " than the sound can be stretched to" : "");
         last_report = now;
     }
     seen = dry;
@@ -2168,7 +2183,7 @@ void finish_audio() {
         std::fprintf(stderr, "[audio] the device got %.2f s of sound in %.2f s; the queue ran dry %llu times (about %.2f s of silence in between), %llu samples dropped\n",
                      static_cast<double>(s.pushed) / 48000.0, wall, static_cast<unsigned long long>(s.dry), static_cast<double>(s.silence) / 48000.0,
                      static_cast<unsigned long long>(s.dropped));
-        if (g_pipe->config().stretch)
+        if (g_pipe->adaptive_requested())
             std::fprintf(stderr, "[audio] stretching: %.2f s of game sound played as %.2f s, %.2f s of that stretched (slowest tempo x%.2f; %.2f s at the limit of x%.1f, where it runs dry like without stretching)\n",
                          s.consumed / 48000.0, static_cast<double>(s.played) / 48000.0, static_cast<double>(s.stretched) / 48000.0, 1.0 / s.slowest,
                          static_cast<double>(s.at_cap) / 48000.0, g_pipe->config().max_ratio);
@@ -2240,6 +2255,7 @@ bool open_window(bool fullscreen) {
     fullscreen = video.fullscreen;
     g_settings.current.width=video.width;g_settings.current.height=video.height;g_settings.current.fullscreen=fullscreen;
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
+    g_settings.current.audio_mode=ps2::os::env("PS2_AUDIO_STRETCH")=="0"?1:0;
     const auto mode=ps2::os::env("PS2_PRESENT_MODE");
     const auto found_mode=std::find(at1_player_settings::presentation_modes.begin(),at1_player_settings::presentation_modes.end(),mode);
     g_settings.current.present_mode=found_mode==at1_player_settings::presentation_modes.end()?0:int(found_mode-at1_player_settings::presentation_modes.begin());

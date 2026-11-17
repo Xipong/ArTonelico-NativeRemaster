@@ -102,6 +102,13 @@ class SoundPipe {
 public:
     explicit SoundPipe(const PipeConfig &config = {});
 
+    // Any host thread may request a mode; only the callback applies it. A change
+    // discards stale queued/fade samples at the next callback, never game state.
+    void request_adaptive(bool enabled) { adaptive_requested_.store(enabled, std::memory_order_relaxed); }
+    bool adaptive_requested() const { return adaptive_requested_.load(std::memory_order_relaxed); }
+    // Callback only: the mode of this render block, stable even if host requests change.
+    bool rendering_adaptive() const { return adaptive_active_; }
+
     // ---- emulation thread. `now` is seconds on one steady clock, the same one render() gets.
     void push(const std::int16_t *lr, std::size_t frames, double now);
     // Once per video frame, before the wait for the sound: how fast the game runs is measured between these.
@@ -140,7 +147,9 @@ private:
     static constexpr double kWindow = 0.5;    // seconds of running time the speed of the game is averaged over
     static constexpr double kGapWindow = 0.6; // the longest frame within this much running time is what the controller plans for
 
-    PipeConfig config_;
+    PipeConfig config_; // immutable startup tuning
+    std::atomic<bool> adaptive_requested_;
+    bool adaptive_active_; // callback only
     Stretcher stretcher_;
     std::atomic<bool> flush_{false}, device_reset_{false};
     std::atomic<double> position_{0.0}, tempo_{1.0}, last_push_{-1.0};

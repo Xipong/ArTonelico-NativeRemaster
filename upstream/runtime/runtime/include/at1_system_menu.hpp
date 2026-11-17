@@ -58,11 +58,11 @@ bool prepare(Cpu &, const Binding &);
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel, advanced, basic, present_mode, frame_latency
+    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode
 };
 inline constexpr std::array<Command,5> row_commands(bool advanced) {
     return advanced?std::array{Command::cursor,Command::scale,Command::present_mode,Command::frame_latency,Command::basic}
-                   :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::advanced,Command::scale};
+                   :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::advanced,Command::audio_mode};
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 struct HostView {
@@ -71,6 +71,7 @@ struct HostView {
     bool fullscreen = false;
     bool advanced = false;
     int present_mode = 0, frame_latency = 0;
+    int audio_mode = -1; // 0 adaptive, 1 direct, -1 unknown
     // Original game text owns its horizontal compensation in widescreen.
     // Native glyph pages use that same affine transform and exact coverage.
     bool widescreen = false;

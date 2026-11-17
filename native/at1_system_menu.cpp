@@ -499,7 +499,7 @@ void decorate_page(Cpu &c, const PageBinding &b) {
     std::snprintf(rows[1].data(), 128, "Fullscreen: %s", state.view.fullscreen ? "ON" : "OFF");
     std::snprintf(rows[2].data(), 128, "Present FPS: %d", state.view.fps);
     std::snprintf(rows[3].data(), 128, "More settings");
-    std::snprintf(rows[4].data(), 128, "Scale (restart): %d", state.view.scale);
+    std::snprintf(rows[4].data(), 128, "Audio: %s", state.view.audio_mode==0?"Adaptive":state.view.audio_mode==1?"Direct":"Unknown");
     if(state.view.advanced) {
         if(state.view.cursor)std::snprintf(rows[0].data(),128,"Cursor: %d%%",state.view.cursor);
         else std::snprintf(rows[0].data(),128,"Cursor: Auto");
@@ -518,7 +518,10 @@ void decorate_page(Cpu &c, const PageBinding &b) {
         std::snprintf(line.data(), line.size(), "%c %.124s", selected == i ? '>' : ' ', rows[i].data());
         string(h, i + 1, line.data());
     }
-    string(h, 8, read<std::uint64_t>(h + 24) ? "Waiting for host..." : state.view.note.data());
+    const char *note=state.view.note.data();
+    if(!*note&&!state.view.advanced&&selected==4)
+        note=state.view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
+    string(h, 8, read<std::uint64_t>(h + 24) ? "Waiting for host..." : note);
 }
 
 namespace {
@@ -526,7 +529,9 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
     const auto ascii = [](std::string_view s) { return std::u32string(s.begin(), s.end()); };
     if (index == 0) { if (source != "PC SETTINGS") return false; out = U"Настройки ПК"; return true; }
     if (index == 8) {
-        if (source == "Waiting for host...") out = U"Ожидание ответа...";
+        if(source=="Direct: no stretch, may gap")out=U"Без растяжения, возможны паузы";
+        else if(source=="Adaptive: smooth slowdowns")out=U"Сглаживание замедлений";
+        else if (source == "Waiting for host...") out = U"Ожидание ответа...";
         else if (source.starts_with("Revert in ") && source.ends_with(" s: keep / cancel")) {
             const auto seconds = std::string_view(source).substr(10, source.size() - 27);
             // Only the bounded host countdown protocol is translated. Do not
@@ -549,6 +554,9 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
         if (!body.starts_with(prefix)) return false;
         out += ru; out += ascii(body.substr(prefix.size())); return true;
     };
+    if(body=="Audio: Adaptive"){out+=U"Звук: адаптивный";return true;}
+    if(body=="Audio: Direct"){out+=U"Звук: прямой";return true;}
+    if(body=="Audio: Unknown"){out+=U"Звук: неизвестно";return true;}
     if(body=="More settings"){out+=U"Дополнительные настройки";return true;}
     if(body=="Basic settings"){out+=U"Основные настройки";return true;}
     if(body=="Cursor: Auto"){out+=U"Курсор: авто";return true;}
