@@ -137,7 +137,7 @@ def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     assert set(receipts['ui_text']['module_sources']) == {
         'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp',
         'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
-        'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp'}
+        'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp', 'native/at1_text_layout.hpp'}
     assert final['unit_0005.cpp'].count('L_001163E4:\n' + ui.native_list_insertion()) == 1
     system = receipts['ui_text']['system_widgets']
     assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
@@ -153,7 +153,8 @@ def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     for name, sites in battle.SITES.items():
         for pc, seam in sites:
             call = f'    {battle.SESSION}::notify(c, {battle.SESSION}::Seam::{seam});\n'
-            assert final[name].count(f'L_{pc:08X}:\n'+call) == 1
+            prior = '    ps2::at1_scene_capture::sprite_end(c);\n' if (name, pc) == ('unit_000A.cpp', 0x128728) else ''
+            assert final[name].count(f'L_{pc:08X}:\n'+prior+call) == 1
     assert final['unit_0007.cpp'].count('ps2::at1_battle_pointer::scoped_read(c, ps2::at1_desktop_pointer::session().selector_pressed(') == 1
     for pc, owner in receipts['name_text']['hooks'].items():
         assert f'L_{pc}:\n    if (ps2::at1_name_text::' in final[owner]
@@ -162,10 +163,36 @@ def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     assert final['unit_0000.cpp'].count('session().finish(c)') == 1
     assert final['unit_0000.cpp'].count('L_001037F0:\n'
         '    if (ps2::at1_native_lzr::decode_tokens(c)) { goto L_001039AC; }\n') == 1
-    assert set(receipts['resource']['hooks']) == {'00102298', '0010243C', '001037F0'}
-    for pc, hook in receipts['audio']['hooks'].items():
-        assert final[hook['file']].count(f'L_{pc}:\n    ps2::at1_native_music::observe(c, 0x{pc}u);\n') == 1
-    assert len(receipts['audio']['hooks']) == 24
+    resource = modules['resource']
+    expected_resource_hooks = {'00102298', '0010243C', '001037F0', '0010694C', '00126790',
+        '00125C00', '001DB6E8', '00127F08', '00128728', '001B248C', '001B24B0', '003D5BB8'}
+    expected_resource_hooks.update(f'{pc:08X}' for pc in resource.SCENE_QUERIES)
+    expected_resource_hooks.update(f'{pc:08X}' for pc in resource.STRLEN_LOOPS)
+    expected_resource_hooks.update(f'{pc:08X}' for rows in resource.model_resource.SITES.values() for pc in rows)
+    assert set(receipts['resource']['hooks']) == expected_resource_hooks
+    audio = modules['audio']
+    shared = {0x3AA378, 0x3AA4A8, 0x3AA3AC, 0x3A7968}
+    for pc in audio.HOOKS:
+        key = f'{pc:08X}'
+        hook = receipts['audio']['hooks'][key]
+        prior = (f'    if (ps2::at1_native_music::loop_capture_enabled) ps2::at1_native_music::loop_capture_observe(c, 0x{key}u);\n'
+                 f'    ps2::at1_native_music::replacement_observe(c, 0x{key}u);\n') if pc in shared else ''
+        call = f'    ps2::at1_native_music::observe(c, 0x{key}u);\n'
+        assert final[hook['file']].count(f'L_{key}:\n'+prior+call) == 1
+    for pc, (owner, *_) in (audio.REPLACEMENT_HOOKS | audio.LOOP_HOOKS).items():
+        key = f'{pc:08X}'
+        prior = (f'    if (ps2::at1_native_music::loop_capture_enabled) ps2::at1_native_music::loop_capture_observe(c, 0x{key}u);\n'
+                 if pc in audio.LOOP_HOOKS or pc in (0x3A1608, 0x399688) else '')
+        call = f'    ps2::at1_native_music::replacement_observe(c, 0x{key}u);\n'
+        assert final[owner].count(f'L_{key}:\n'+prior+call) == 1
+    decoders = {0x3BFEB8: 'decode_adx_pair', 0x3BFE58: 'decode_adx_mono_block',
+                0x3C04E8: 'decode_adx_stereo_pair', 0x3C0418: 'decode_adx_stereo_block'}
+    for pc, method in decoders.items():
+        key = f'{pc:08X}'
+        owner = receipts['audio']['hooks'][key]['file']
+        assert final[owner].count(f'L_{key}:\n    if (ps2::at1_native_music::{method}(c)) goto ') == 1
+    assert set(receipts['audio']['hooks']) == {f'{pc:08X}' for pc in
+        audio.HOOKS.keys() | audio.REPLACEMENT_HOOKS.keys() | audio.LOOP_HOOKS.keys() | decoders.keys()}
     labels = modules['texture_label']
     assert receipts['texture_label']['input']['files'] == {
         p.name: sha(p) for p in stages['audio'].iterdir()}
@@ -204,6 +231,14 @@ def test_label_packet_preserves_current_ui_and_wide_producers(composed):
         assert bad != source
         with pytest.raises(ValueError, match='drift'):
             labels.instrument_packet(bad)
+    flush = (stages['audio']/'unit_0001.cpp').read_text()
+    captured = labels.instrument_flush(flush)
+    assert captured == (stages['texture_label']/'unit_0001.cpp').read_text()
+    assert captured.removeprefix('#include "at1_native_packets.hpp"\n').replace(labels.FLUSH_INSERTION, '') == flush
+    for call in ('flush_begin', 'flush_complete'):
+        assert captured.count(f'ps2::at1_hse_dma_hooks::{call}(c);') == 1
+    with pytest.raises(ValueError, match='drift'):
+        labels.instrument_flush(flush.replace('::flush_complete(c);', '::flush_begin(c);', 1))
 
 
 def test_new_text_dialogue_inverse_keeps_complete_pins(composed):
@@ -233,6 +268,7 @@ def test_page_full_pins_authenticate_composed_selector_without_dropping_hooks(co
     profile = ui.load_profile()
     owners = {f"unit_{span['unit']}.cpp" for span in profile.menu_evidence['source_spans']
               if span['name'] in ui.PAGE_BODY_NAMES}
+    owners.add('unit_0008.cpp')  # The current System meter's nine-slice dispatcher.
     name = 'unit_0007.cpp'
     raw = (stages['raw']/name).read_text()
     # Both optional paths are production inputs: text/UI alone, desktop before
@@ -267,6 +303,7 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
     profile = ui.load_profile()
     owners = {f"unit_{span['unit']}.cpp" for span in profile.menu_evidence['source_spans']
               if span['name'] in ui.PAGE_BODY_NAMES}
+    owners.add('unit_0008.cpp')  # The current System meter's nine-slice dispatcher.
     sources = {owner: (stages['raw']/owner).read_text() for owner in owners}
     name = 'unit_000C.cpp'
     predecessor = (stages['fastboot']/name).read_text()

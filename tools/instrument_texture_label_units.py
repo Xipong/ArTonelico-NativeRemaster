@@ -109,10 +109,16 @@ def packet_validation_body(source):
     return body
 
 
+def flush_validation_source(source):
+    import instrument_hse_dma_units as dma
+    return dma.inverse(source, 'unit_0001.cpp') if source.startswith(dma.HEADER) else source
+
+
 def validate_aot(sources, p):
     if any('at1_texture_labels::draw' in sources[n] for n in (UNIT, 'unit_0005.cpp')): raise ValueError('native labels already instrumented')
     for s in p['aot_spans']:
         text = sources[f"unit_{s['unit']}.cpp"]
+        if s['name'] == 'packet_flush': text = flush_validation_source(text)
         begin, end = (f"L_{int(s[k], 16):08X}:\n" for k in ('begin', 'end'))
         if text.count(begin) != 1 or text.count(end) != 1: raise ValueError('missing label AOT span')
         body = packet_validation_body(text) if s['name'] == 'sprite_packet' else text[text.index(begin):text.index(end)]
@@ -178,12 +184,13 @@ def instrument_flush(source):
     begin,end='L_0010694C:\n','L_00106A0C:\n'
     if source.count(begin)!=1 or source.count(end)!=1 or FLUSH_INSERTION in source:
         raise ValueError('caption flush owner missing/already instrumented')
-    body=source[source.index(begin):source.index(end)]
+    validated = flush_validation_source(source)
+    body=validated[validated.index(begin):validated.index(end)]
     if sha(body.encode())!='05ed51bdc2c573ae2f01b4d99d0262984b61fde7269e15463cc82df4512761be':
         raise ValueError('caption original flush owner drift')
     for first,last in ((0x1068c0,0x10694c),(0x106a0c,0x106ac8),(0x106b6c,0x106bf4),(0x106320,0x106348)):
         a,b=f'L_{first:08X}:\n',f'L_{last:08X}:\n'
-        if source.count(a)!=1 or source.count(b)!=1 or sha(source[source.index(a):source.index(b)].encode())!=LIFETIME_HASHES[first]:
+        if validated.count(a)!=1 or validated.count(b)!=1 or sha(validated[validated.index(a):validated.index(b)].encode())!=LIFETIME_HASHES[first]:
             raise ValueError('caption reset/alternate flush owner drift')
     # 106a90 is the common original post-DMA / zero-count / skipped-flush
     # join. Keep pending provenance alive through the actual alternate DMA;
