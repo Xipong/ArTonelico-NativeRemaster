@@ -185,7 +185,10 @@ Archive/member identity comes from the successful fresh StartAfs witness. Album
 window offsets are physical-file coordinates; loop points remain relative to the
 window. No points are inferred from file duration, filenames or musical content.
 
-Only positive starts and begin/end/total aligned to 32 frames are admitted.
+Only positive starts and begin/end aligned to 32 frames are admitted. The exact
+full source length may include a partial-block post-loop tail; it is never rounded
+or substituted for the loop endpoint. See `native-adx-loop-tail.md` for the actual
+source-bound regression and remaining live qualification limits.
 The mapper requires every decode completion/publication pair, intro callback,
 repeat transition and predictor-history restoration in order. Publication counters,
 owner chain, source offsets, callback identity and loop counts must agree before

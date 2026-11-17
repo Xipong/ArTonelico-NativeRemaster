@@ -37,7 +37,7 @@ def track_metadata(member,h,length):
             start,end=be(40,44),be(48,52);sb,eb=be(44,48),be(52,56)
             if not 0<=start<end<=frames or not n<=sb<eb<=length:raise ValueError('invalid loop bounds')
             loop={'begin':start,'end':end}
-    aligned=not loop or (loop['begin']>0 and not (frames%32 or loop['begin']%32 or loop['end']%32))
+    aligned=not loop or (loop['begin']>0 and not (loop['begin']%32 or loop['end']%32))
     if loop and aligned and (sb!=n+loop['begin']//32*36 or eb!=n+loop['end']//32*36):raise ValueError('loop byte/frame disagreement')
     return {'archive':0,'member':member,'sample_rate':48000,'channels':2,'frames':frames,'loop':loop,'header_bytes':n,'initial_history_nonzero':any(h[24:32]),'loop_geometry_supported':bool(aligned),'requires_loop_opt_in':bool(loop)}
 

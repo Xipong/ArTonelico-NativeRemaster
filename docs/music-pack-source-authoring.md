@@ -13,8 +13,10 @@ python tools/music_pack_source_index.py --disc disc.at1pak > source-index.json
 ```
 
 The current supported disc contains 121 members: 17 finite and 104 looped.
-Only 19 looped members satisfy *all* current experimental geometry requirements
-(including a 32-frame-aligned full source length, not just loop endpoints).
+Only 32 looped members satisfy current experimental geometry requirements:
+positive, 32-frame-aligned loop endpoints and matching compressed byte offsets.
+The exact full source length may include a partial-block post-loop tail; do not
+round or discard that tail.
 This is not an invitation to enable loops: they remain opt-in and default off.
 Unsupported/mismatched tracks retain original playback.
 
