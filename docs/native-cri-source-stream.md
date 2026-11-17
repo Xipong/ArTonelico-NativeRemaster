@@ -196,3 +196,36 @@ The full source/session regression also retains continuous refill, stale leases,
 stop/reset and gain tests. These results qualify this isolated Session's
 48-kHz equal-rate gate, not the complete EE game clock adjustment or live music
 bus attribution.
+
+## Whole-file consumer controls
+
+`LosslessStream::set_paused(bool)` and `set_volume(0..255)` now control the same
+owned Session source used by its WAV/FLAC refill loop. They do not start a second
+player. Both are serialized producer-thread calls; false means the stream is
+unavailable or a start/control acknowledgement is still pending. Retry at a later
+producer tick, not in a busy wait or on the audio device callback. Invalid gain
+values still fail rather than being silently clamped.
+
+After an accepted pause request, `pump()` performs no further file reads or
+source cursor advances. Already accepted native queue/output data can drain until
+the run gate takes effect. The catalog revision and Session lease are still
+checked while paused, so asset replacement/reset cannot leave an apparently valid
+stale stream. Gain can be changed during pause; resume waits for its ACK before
+opening the run gate. `pause_requested()` describes the accepted request, not
+instantaneous device silence. Stop remains valid during pause/pending control.
+
+The same absolute replacement cursor resumes finite assets and source-defined
+intro/loops. These coordinates are not automatically assigned to original game
+ADX loops. The production EE nonloop replacement provider remains separate and
+continues using the original transport and fallback. This integration completes
+the whole-file native consumer's controls; it is not a claim that a new player is
+already the game's default sound engine or that live music-bus takeover is proven.
+
+Actual-module whole-file regression verifies 1/255-frame WAV tails, a 13213-frame
+source (FLAC when the available fixture encoder is installed), and an explicit
+191-frame source loop. Finite and loop sources exercise pause, gain-ACK ordering,
+resume, stopped refills/cursor, retained stereo order and stop during pending
+pause. Catalog invalidation and Session reset are also checked while pause is
+pending. Missing assets and unsupported bindings continue to leave the separate
+original game path in place; a midstream experimental-source failure stops only
+that source rather than inventing an original-ADX resume point.

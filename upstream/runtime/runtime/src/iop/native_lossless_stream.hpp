@@ -19,6 +19,12 @@ public:
     // clock. Backpressure leaves accepted_frames unchanged. Never call on device
     // callback: this method performs bounded file reads on the producer thread.
     void pump();
+    // Real native controls for this stream's lease. False means unavailable or
+    // another control/start ACK pending; caller may retry at a producer tick.
+    // Pause stops file refills immediately after acceptance; buffered PCM drains.
+    bool set_paused(bool);
+    bool set_volume(std::uint32_t native_gain); // 0..255, not dB
+    bool pause_requested() const { return paused_; }
     void stop();
     State state() const { return state_; }
     std::uint64_t submitted_frames() const { return cursor_; }
@@ -28,10 +34,11 @@ private:
     State state_=State::Idle;
     TrackKey key_{};
     std::uint64_t token_=0,cursor_=0,total_=0,catalog_revision_=0;
-    bool looping_=false;
+    bool looping_=false,paused_=false;
     std::array<std::int16_t,2048> left_{},right_{};
     std::array<std::int16_t,4096> pcm_{};
     bool read(std::uint32_t valid,std::uint32_t padded);
     bool owns_source();
+    bool controls_available();
 };
 }

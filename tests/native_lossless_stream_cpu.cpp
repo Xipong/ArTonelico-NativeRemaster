@@ -42,7 +42,7 @@ int main(int argc,char**argv) {
             assert(audible[i*2]==(i%64<32?11997:-12000));
             assert(audible[i*2+1]==(i%64<32?-12000:11997));
         }
-        std::cout<<"whole WAV frames="<<count<<" exact stereo order, EOF and tail PASS\n";
+        std::cout<<"whole lossless frames="<<count<<" exact stereo order, EOF and tail PASS\n";
     }
     session->stop_output(0);session->start_output(0);session->take_pcm(pcm);
     assert(stream.begin({0,77},0x4000));
@@ -62,13 +62,58 @@ int main(int argc,char**argv) {
     }
     assert(stopped && loopPlayed>=10000 && stream.state()==native_music::LosslessStream::State::Complete);
     std::cout<<"whole WAV intro/191-frame loop, continuity and explicit stop PASS\n";
+    // Control the actual file-stream consumer, not a detached Session-only cue.
+    for(const unsigned track:{13213u,77u}) {
+        session->stop_output(0);session->start_output(0);session->take_pcm(pcm);
+        assert(stream.begin({0,track},0x4000));assert(!stream.set_paused(true));
+        std::size_t played=0;
+        auto advance=[&] {
+            clock+=6144u*64u;const auto received=session->take_pcm(pcm);
+            for(std::size_t i=0;i<received;++i)if(pcm[2*i]||pcm[2*i+1]) {
+                const auto frame=track==77 && played>=255?64+(played-64)%191:played;
+                assert(pcm[2*i]==(frame%64<32?11997:-12000));
+                assert(pcm[2*i+1]==(frame%64<32?-12000:11997));++played;
+            }
+            stream.pump();
+        };
+        for(unsigned n=0;n<64;++n)advance();
+        assert(stream.set_paused(true)&&stream.pause_requested());
+        const auto submitted=stream.submitted_frames();
+        for(unsigned n=0;n<128;++n)advance();
+        const auto settled=played;
+        for(unsigned n=0;n<64;++n)advance();
+        assert(played==settled&&stream.submitted_frames()==submitted);
+        assert(stream.set_volume(255));
+        assert(!stream.set_paused(false)); // pending volume ACK is not overwritten
+        for(unsigned n=0;n<64;++n)advance();
+        assert(played==settled&&stream.submitted_frames()==submitted);
+        assert(stream.set_paused(false)&&!stream.pause_requested());
+        for(unsigned n=0;n<512;++n)advance();
+        if(track==13213)assert(played==13213&&stream.state()==native_music::LosslessStream::State::Complete);
+        else {
+            assert(played>10000&&stream.state()==native_music::LosslessStream::State::Streaming);
+            assert(stream.set_paused(true));stream.stop();
+            for(unsigned n=0;n<64;++n)advance();
+            assert(stream.state()==native_music::LosslessStream::State::Complete);
+        }
+        assert(!stream.set_paused(true)&&!stream.set_volume(255));
+        std::cout<<"whole source "<<track<<" pause/gain/resume and retained frame/loop position PASS\n";
+    }
     assert(stream.begin({0,13213},0x4000));
+    for(unsigned i=0;i<64 && session->source_state()!=native_cri::Session::SourceState::Playing;++i) {
+        clock+=6144u*64u;session->take_pcm(pcm);
+    }
+    assert(stream.set_paused(true));
     catalog.clear();stream.pump();assert(stream.state()==native_music::LosslessStream::State::Failed);
     for(unsigned i=0;i<64 && session->source_state()!=native_cri::Session::SourceState::Idle;++i) {
         clock+=6144u*64u;session->take_pcm(pcm);
     }
     assert(session->source_state()==native_cri::Session::SourceState::Idle);
     assert(catalog.load_manifest(argv[2]));assert(stream.begin({0,13213},0x4000));
+    for(unsigned i=0;i<64 && session->source_state()!=native_cri::Session::SourceState::Playing;++i) {
+        clock+=6144u*64u;session->take_pcm(pcm);
+    }
+    assert(stream.set_paused(true));
     session->reset();stream.pump();
     assert(stream.state()==native_music::LosslessStream::State::LostLease);
 }
