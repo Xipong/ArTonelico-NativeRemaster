@@ -12,6 +12,10 @@ alignas(64) std::uint8_t g_spr[16384]{};
 bool g_watch_on = false;
 std::uint32_t g_watch_base = 0, g_watch_end = 0;
 void watch_hit(std::uint32_t, unsigned, const char*) { std::abort(); }
+void watch_span(std::uint32_t, std::uint32_t, const char*) { if (g_watch_on) std::abort(); }
+// This ELF fixture uses physical RAM only; address translation is not replaced
+// with a guessed alias map or exercised by the dispatch-cache observer.
+std::uint32_t physical(std::uint32_t a) { if (a >= kRamSize) std::abort(); return a; }
 std::uint8_t slow_ld8(std::uint32_t) { std::abort(); }
 std::uint32_t slow_ld32(std::uint32_t) { std::abort(); }
 void slow_st8(std::uint32_t, std::uint8_t) { std::abort(); }
@@ -111,3 +115,10 @@ namespace ps2::at1_crafting_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_recipe_pointer {Bridge::Bridge(std::string_view){}}
 namespace ps2::at1_battle_pointer {Bridge::Bridge(std::string_view){}}
+namespace ps2::at1_shop_pointer {Bridge::Bridge(std::string_view){}}
+namespace ps2::at1_items_pointer {Bridge::Bridge(std::string_view){}}
+namespace ps2::ipu {std::uint64_t decode_commands(){return 0;}}
+namespace ps2::at1_native_music {
+void invalidate_replacement_bindings(){}
+void invalidate_loop_capture_owners(){}
+}

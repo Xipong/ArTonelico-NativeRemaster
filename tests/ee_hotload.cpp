@@ -46,5 +46,15 @@ int main(int argc,char** argv) {
     std::memcpy(ps2::g_ram+base,b,sizeof b);flush();check(run()==2,"cache B before partial read");
     check(!ps2::load_state(state_a.data(),state_a.size()-4),"truncated tail rejected after RAM read");
     check(run()==1,"partial-read failure cannot retain future-image cache");
+    // A supported warm ELF load replaces instructions without guest FlushCache.
+    std::vector<std::uint8_t> elf(84+sizeof b);
+    std::memcpy(elf.data(),"\177ELF\1\1\1",7);
+    auto put=[&](unsigned at,unsigned value){std::memcpy(elf.data()+at,&value,4);};
+    put(24,base);put(28,52);put(40,32u<<16);put(44,1);
+    put(52,1);put(56,84);put(60,base);put(68,sizeof b);put(72,sizeof b);
+    std::memcpy(elf.data()+84,b,sizeof b);
+    std::uint32_t entry=0;
+    check(ps2::load_elf(elf,entry) && entry==base,"public warm ELF load B");
+    check(run()==2,"warm ELF load rematches new native image B");
     std::remove(argv[1]);std::printf("hot-load cache: %d failed\n",failed);return failed?1:0;
 }
