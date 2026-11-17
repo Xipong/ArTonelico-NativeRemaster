@@ -19,6 +19,7 @@ enum Id { play_id = 100, settings_id, exit_id, main_status,
     profile_id = 200, width_id, height_id, scale_id, fullscreen_id, language_id,
     fps_id, cursor_id, speed_id, source_id, source_path_id, source_browse_id,
     data_id, data_browse_id, textures_id, textures_browse_id, settings_status,
+    music_id, music_browse_id, music_original_id, audio_mode_id,
     save_id = IDOK, cancel_id = IDCANCEL };
 const std::vector<W> profiles{L"desktop-fhd", L"desktop-qhd", L"desktop-4k", L"steam-deck", L"custom"};
 const std::vector<W> cursors{L"auto", L"100", L"150", L"200"};
@@ -51,12 +52,12 @@ struct App {
     HFONT font = nullptr, title_font = nullptr;
     HBRUSH brush = nullptr;
     UINT dpi = 96;
-    bool populating = false, busy = false;
+    bool populating = false, busy = false, music_changed = false;
     int scroll_y = 0;
     void scroll_settings(int target) {
         if (!settings) return;
         RECT r{}; GetClientRect(settings, &r);
-        int extent = px(794), limit = std::max(0, extent - int(r.bottom));
+        int extent = px(998), limit = std::max(0, extent - int(r.bottom));
         target = std::clamp(target, 0, limit);
         int delta = scroll_y - target; scroll_y = target;
         if (delta) ScrollWindowEx(settings, 0, delta, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
@@ -128,6 +129,7 @@ struct App {
             W status = value(s, L"width") + L" × " + value(s, L"height") + (value(s, L"fullscreen") == L"1" ? L"  •  полный экран" : L"  •  окно") + L"  •  рендер " + value(s, L"scale") + L"×\r\n";
             status += L"Максимум вывода: " + (fps == L"0" ? W(L"без лимита") : fps + L" FPS") + L"  •  " + (value(s, L"no_limit") == L"1" ? W(L"ускорение игры (без pacing)") : W(L"обычная скорость ~60 Гц"));
             status += L"\r\nЯзык игры: " + (value(s, L"language", L"japanese") == L"japanese" ? W(L"日本語 / японский") : W(L"RU-opening / частичный"));
+            status += L"\r\nМузыка: " + (s.count(L"music_pack") ? (value(s, L"music_pack").empty() ? W(L"оригинальная") : W(L"выбран WAV/FLAC-пак")) : W(L"оригинал / наследуемый пак"));
             status += L"\r\nДанные: " + value(s, L"user_data"); set(main, main_status, status);
         } catch (const std::exception &e) { set(main, main_status, L"Проверьте источник данных и настройки:\r\n" + from_utf8(e.what())); }
     }
@@ -142,7 +144,7 @@ struct App {
         choose(settings, fullscreen_id, i == 3 ? 1 : 0); populating = false;
     }
     void settings_controls() {
-        populating = true; scroll_y = 0;
+        populating = true; music_changed = false; scroll_y = 0;
         Settings s = current;
         try { s = services.effective(current); } catch (const std::exception &) { /* allow repairing invalid paths */ }
         label(settings, L"Настройки игрока", 28, 20, 750, 44, true);
@@ -164,8 +166,16 @@ struct App {
         edit(settings, value(s, L"user_data", L"user-data"), data_id, 28, 541, 654); button(settings, L"Обзор…", data_browse_id, 696, 536, 116);
         label(settings, L"HD-пак · необязательно, пустое поле отключает; пакет не включён", 28, 583, 780);
         edit(settings, value(s, L"textures"), textures_id, 28, 612, 654); button(settings, L"Обзор…", textures_browse_id, 696, 607, 116);
-        control(settings, L"STATIC", L"Изменения применяются только после «Сохранить». Отмена ничего не записывает.", SS_LEFT, settings_status, 28, 654, 784, 62);
-        button(settings, L"&Сохранить", save_id, 472, 732, 164, true); button(settings, L"&Отмена", cancel_id, 650, 732, 162);
+        label(settings, L"Звук и музыка", 28, 654, 780);
+        label(settings, L"WAV/FLAC-пак · выберите manifest.txt; музыка в комплект не входит", 28, 690, 780);
+        edit(settings, value(s, L"music_pack"), music_id, 28, 719, 654); button(settings, L"Обзор…", music_browse_id, 696, 714, 116);
+        button(settings, L"Оригинальная музыка", music_original_id, 28, 762, 224);
+        label(settings, L"Вывод звука", 278, 770, 160);
+        combo(settings, {L"Adaptive · коррекция темпа", L"Direct · без host time-stretch"}, audio_mode_id, 440, 764, 372);
+        label(settings, L"Direct сохраняет эффекты игры; это не Hi-Res/Dolby bypass.\nПрименяется при следующем запуске. Экспериментальные loops здесь не включаются.", 28, 815, 784, 48);
+        control(settings, L"STATIC", L"Изменения применяются только после «Сохранить». Отмена ничего не записывает.", SS_LEFT, settings_status, 28, 876, 784, 50);
+        button(settings, L"&Сохранить", save_id, 472, 936, 164, true); button(settings, L"&Отмена", cancel_id, 650, 936, 162);
+        choose(settings, audio_mode_id, value(s, L"audio_mode", L"adaptive") == L"direct");
         choose(settings, profile_id, index_of(profiles, value(s, L"profile", L"desktop-fhd")));
         choose(settings, scale_id, index_of({L"1",L"2",L"3",L"4",L"5",L"6"}, value(s, L"scale", L"4"), 3));
         choose(settings, fullscreen_id, value(s, L"fullscreen", L"0") == L"1"); choose(settings, language_id, value(s, L"language", L"japanese") == L"ru-opening");
@@ -173,7 +183,7 @@ struct App {
         set(settings, fps_id, value(s, L"fps_limit", L"60"));
         const W iso = value(s, L"iso"), game = value(s, L"game_data");
         choose(settings, source_id, !game.empty() ? 1 : !iso.empty() ? 2 : 0); set(settings, source_path_id, !game.empty() ? game : iso);
-        source_mode(); populating = false; size(settings, 840, 794);
+        source_mode(); populating = false; size(settings, 840, 998);
     }
     void source_mode() {
         bool automatic = selected(settings, source_id) == 0;
@@ -195,6 +205,7 @@ struct App {
         next[L"no_limit"] = selected(settings, speed_id) == 1 ? L"1" : L"0";
         int cursor = selected(settings, cursor_id); if (cursor < 0 || cursor >= int(cursors.size())) throw std::runtime_error("select cursor scale");
         next[L"cursor_scale"] = cursors[size_t(cursor)];
+        at1_player_settings::apply_audio_selection(next, music_changed, text(settings, music_id), selected(settings, audio_mode_id) == 1);
         next[L"textures"] = text(settings, textures_id); next[L"user_data"] = text(settings, data_id);
         next[L"iso"] = next[L"game_data"] = L"";
         int source = selected(settings, source_id);
@@ -204,10 +215,11 @@ struct App {
         }
         return next;
     }
-    W browse(bool folder) {
+    W browse(bool folder, bool music = false) {
         if (!folder) {
             W buffer(32768, L'\0'); OPENFILENAMEW d{}; d.lStructSize = sizeof(d); d.hwndOwner = settings;
-            d.lpstrTitle = L"Исходный японский диск Ar tonelico"; d.lpstrFilter = L"PS2 ISO\0*.iso;*.bin;*.img\0Все файлы\0*.*\0\0";
+            d.lpstrTitle = music ? L"Манифест WAV/FLAC-пака" : L"Исходный японский диск Ar tonelico";
+            d.lpstrFilter = music ? L"Манифест музыкального пака\0*.txt;*.manifest\0Все файлы\0*.*\0\0" : L"PS2 ISO\0*.iso;*.bin;*.img\0Все файлы\0*.*\0\0";
             d.lpstrFile = buffer.data(); d.nMaxFile = DWORD(buffer.size()); d.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
             if (!GetOpenFileNameW(&d)) return L"";
             buffer.resize(wcslen(buffer.c_str())); return buffer;
@@ -225,7 +237,7 @@ struct App {
     void open_settings() {
         if (settings || busy) return;
         settings = CreateWindowExW(WS_EX_CONTROLPARENT, settings_class, L"Ar tonelico — настройки игрока", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VSCROLL,
-            CW_USEDEFAULT, CW_USEDEFAULT, 840, 794, main, nullptr, GetModuleHandleW(nullptr), this);
+            CW_USEDEFAULT, CW_USEDEFAULT, 840, 998, main, nullptr, GetModuleHandleW(nullptr), this);
         if (!settings) throw std::runtime_error("cannot open settings window");
         EnableWindow(main, FALSE); ShowWindow(settings, SW_SHOWNORMAL); SetFocus(GetDlgItem(settings, profile_id));
     }
@@ -283,6 +295,12 @@ LRESULT CALLBACK window_proc(HWND w, UINT message, WPARAM wp, LPARAM lp) {
             } else if (id == cancel_id) app->close_settings();
             else if (id == profile_id && notification == CBN_SELCHANGE) app->preset();
             else if (!app->populating && ((notification == EN_CHANGE && (id == width_id || id == height_id)) || (id == scale_id && notification == CBN_SELCHANGE))) choose(w, profile_id, 4);
+            else if (id == music_id && notification == EN_CHANGE && !app->populating) app->music_changed = true;
+            else if (id == music_original_id) { app->music_changed = true; set(w, music_id, L""); }
+            else if (id == music_browse_id) {
+                W path = app->browse(false, true);
+                if (!path.empty()) { app->music_changed = true; set(w, music_id, path); }
+            }
             else if (id == source_id && notification == CBN_SELCHANGE) app->source_mode();
             else if (id == source_browse_id || id == data_browse_id || id == textures_browse_id) {
                 W path = app->browse(id != source_browse_id || selected(w, source_id) != 2);

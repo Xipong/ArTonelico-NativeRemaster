@@ -31,8 +31,18 @@ using Settings = std::map<std::string, std::string>;
 // valid; 0 removes only the presentation cap, never the game/audio limiter.
 inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 0};
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"iso","game_data","textures","profile","width","height","scale","fullscreen","language","fps_limit","cursor_scale","no_limit"};
+inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","profile","width","height","scale","fullscreen","language","fps_limit","cursor_scale","no_limit"};
 inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","no_limit"};
+// Shared by the Unicode native frontend and portable settings tests. An
+// untouched field preserves absence (including inherited environment packs).
+// Work on the dialog candidate; Save owns persistence and Cancel never calls it.
+template<class Char>
+inline void apply_audio_selection(std::map<std::basic_string<Char>,std::basic_string<Char>>& values,
+                                  bool pack_changed,const std::basic_string<Char>& pack_path,bool direct) {
+    const auto text=[](const char* p){std::basic_string<Char> out;while(*p)out.push_back(static_cast<Char>(*p++));return out;};
+    if(pack_changed)values[text("music_pack")]=pack_path;
+    values[text("audio_mode")]=text(direct?"direct":"adaptive");
+}
 inline std::string trim(const std::string &s) {
     const auto a=s.find_first_not_of(" \t\r\n"), b=s.find_last_not_of(" \t\r\n");
     return a==std::string::npos ? std::string{} : s.substr(a,b-a+1);

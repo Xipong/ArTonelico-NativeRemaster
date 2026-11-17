@@ -14,7 +14,21 @@ archive/member IDs and relative WAV or FLAC files (PCM16, stereo, 48000 Hz). Cop
 illustrative, not a verified game track mapping. Keep the pack in its own folder,
 separate from user-data.
 
-Launch from PowerShell without setting an environment variable:
+In the native Windows launcher, open **Настройки → Звук и музыка**. Use
+**Обзор…** to select the pack manifest (not a WAV/FLAC file), then **Сохранить**.
+Unicode filenames and spaces are passed as wide paths. **Оригинальная музыка**
+stages an explicit disabled pack; Save commits it. Canceling either the file picker
+or the settings window does not clear your current pack. Saving unrelated settings
+with an untouched empty field preserves an inherited environment pack.
+
+The same section selects **Adaptive** (default) or **Direct** host output policy.
+Both selections persist in `player-settings.ini` and survive in-game video-settings
+saves. They apply on the next game launch, not by replacing a running music stream.
+Path validation is shared with the actual launcher; source format/header admission
+still happens in the game. A chosen manifest is not proof of qualified playback.
+The experimental loop flag is deliberately not exposed or enabled by this GUI.
+
+Alternatively launch from PowerShell without setting an environment variable:
 
 ```powershell
 .\ArTonelicoLauncher.exe --music-pack "music-pack\manifest.txt"
@@ -33,8 +47,8 @@ music_pack=music-pack\manifest.txt
 ```
 
 `music_pack=` explicitly disables an inherited pack for that configuration.
-An explicit CLI value overrides INI. This is an advanced INI/CLI setting, not a
-saved in-game PC-menu preference.
+An explicit CLI value overrides INI. The native launcher GUI also saves this setting. It is not a live in-game
+PC-menu toggle.
 
 For direct runner use, the documented environment route remains available:
 
