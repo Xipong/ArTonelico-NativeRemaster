@@ -228,6 +228,13 @@ int main(int argc,char **argv){try{
  fixture();birth();ef::fixture();ram[ef::D+1110]=0;ps2::Cpu c{};c.budget=1000000;
  c.r[4].w[0]=ef::D;c.r[5].w[0]=0;hook_0018BDD0(c);ram[ef::D+1110]=1;
  c.r[16].w[0]=ef::M;c.r[29].w[0]=ef::SP;common_draw(c);submit(19);ack(19);flush();check(co.owner()==Owner::choice,"EVD precedence");
+ // Queued mouse activation must not replace a simultaneous native cancel,
+ // nor replay once that native edge has been consumed by the original selector.
+ dclick(110,297);ps2::st32(0xadea30,0x4000);
+ c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
+ check(c.r[2].w[0]==2&&ps2::ld16(ef::M+1058)==0&&ps2::ld32(0xadea30)==0x4000,"choice mouse overrode native cancel/focus");
+ ps2::st32(0xadea30,0);c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;native_confirm(c,0,0);
+ check(c.r[2].w[0]!=1&&ps2::ld16(ef::M+1058)==0,"choice queued click replayed native cancel");
  dclick(110,297);c.r[4].w[0]=SLOT;check(co.pressed_read(c,ram,0)==0,"dialogue stole choice click");
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
  check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2,"real EVD selector");

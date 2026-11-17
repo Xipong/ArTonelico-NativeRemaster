@@ -302,7 +302,6 @@ def page_selector_original(source):
     producer; never strip arbitrary observer calls from a consumer body.
     """
     import instrument_battle_pointer_units as battle
-    import instrument_pointer_units as pointer
     import instrument_recipe_pointer_units as recipe
 
     name = 'unit_0007.cpp'
@@ -310,22 +309,11 @@ def page_selector_original(source):
     def original(text):
         if sha(text.encode()) == recipe.UNIT_SHA256[name]:
             return text
-        return recipe.desktop_original(name, text)
+        return recipe.desktop_selector_original(text)
 
     if not source.startswith(battle.INCLUDE):
         return original(source)
-    operand = 'ld32((c.r[15].w[0] - 5584u))'
-    desktop = f'{pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, {operand})'
-    for read in (operand, desktop):
-        before = f'    set32(c.r[15], {read});\n'
-        wrapped = f'    set32(c.r[15], {battle.SESSION}::scoped_read(c, {read}));\n'
-        if source.count(wrapped) != 1:
-            continue
-        predecessor = source[len(battle.INCLUDE):].replace(wrapped, before, 1)
-        raw = original(predecessor)
-        if battle.transform_unit(name, predecessor) == source:
-            return raw
-    raise ValueError('pinned complete System page selector composition drift')
+    return original(battle.selector_predecessor(source))
 
 
 def page_glyph_original(source):

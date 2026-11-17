@@ -12,6 +12,7 @@ import instrument_dialogue_pointer_units as dialogue
 import instrument_pointer_units as pointer
 import instrument_recipe_pointer_units as recipe
 import instrument_menu_keyboard_units as menu
+import instrument_battle_pointer_units as battle
 import instrument_ui_text_units as ui
 
 @pytest.mark.parametrize('with_recipe',[False,True])
@@ -26,6 +27,31 @@ def test_exact_desktop_chain(tmp_path,with_recipe):
         recipe.instrument(source,tmp_path/'recipe',elf,desktop_modal=True)
         source=tmp_path/'recipe'
     result=menu.instrument(source,tmp_path/'menu',elf)
+    selector=(tmp_path/'menu/unit_0007.cpp').read_text()
+    composed=battle.transform_unit('unit_0007.cpp',selector)
+    read=f'{pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, ld32((c.r[15].w[0] - 5584u)))'
+    wrapped=f'{battle.SESSION}::scoped_read(c, {read})'
+    assert composed.count(wrapped)==1
+    assert battle.selector_predecessor(composed)==selector
+    assert ui.page_selector_original(composed)==(PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0007.cpp').read_text()
+    for old,new in (('0x11edf4u','0x11edf0u'),('0x11ee34u','0x11ee30u')):
+        with pytest.raises(ValueError,match='drift'):
+            ui.page_selector_original(composed.replace(old,new,1))
+    for name in ('native/at1_shop_pointer.hpp','native/at1_shop_pointer.cpp'):
+        assert result['adapter_sources'][name]==menu.sha((ROOT/name).read_bytes())
+    for bad in (selector+'// foreign complete-unit edit\n',
+                selector.replace('5584u','5580u',1),
+                selector.replace(pointer.DESKTOP_INCLUDE,'',1)):
+        with pytest.raises(ValueError,match='drift'):
+            battle.transform_unit('unit_0007.cpp',bad)
+    if with_recipe:
+        assert '.selector_cancel_pressed(' in composed and composed.count('.shop_quantity_pressed(')==6
+        for old,new in (('.selector_cancel_pressed(','.selector_pressed('),
+                        ('.shop_quantity_pressed(','.selector_pressed('),
+                        ('0x11fa74u','0x11fa78u')):
+            assert old in selector
+            with pytest.raises(ValueError,match='drift'):
+                battle.transform_unit('unit_0007.cpp',selector.replace(old,new,1))
     assert result['desktop_modal'] and result['keyboard_only'] and not result['native_actions_replaced']
     for name,sites in menu.SITES.items():
         original=(source/name).read_text()

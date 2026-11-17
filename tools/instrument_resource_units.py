@@ -76,7 +76,22 @@ def sprite_block(source,lo,hi):
 def instrument_sprite_capture(source,owner):
     if 'at1_scene_capture' in source:raise ValueError('already sprite capture instrumented')
     row=next(row for row in SPRITE_SPANS if row[0]==owner)
-    if sha(sprite_block(source,row[1],row[2]).encode())!=row[3]:raise ValueError('sprite complete AOT drift')
+    original = source
+    if sha(sprite_block(original,row[1],row[2]).encode()) != row[3] and owner == 'unit_000A.cpp':
+        import instrument_battle_pointer_units as battle
+        if not source.startswith(battle.INCLUDE):
+            raise ValueError('sprite complete AOT drift')
+        original = source[len(battle.INCLUDE):]
+        for pc, seam in battle.SITES[owner]:
+            anchor = f'L_{pc:08X}:\n'
+            wrapped = anchor + f'    {battle.SESSION}::notify(c, {battle.SESSION}::Seam::{seam});\n'
+            if original.count(wrapped) != 1:
+                raise ValueError('sprite complete battle producer drift')
+            original = original.replace(wrapped, anchor, 1)
+        battle.authenticate(owner, original)
+        if battle.transform_unit(owner, original) != source:
+            raise ValueError('sprite complete battle replay drift')
+    if sha(sprite_block(original,row[1],row[2]).encode())!=row[3]:raise ValueError('sprite complete AOT drift')
     pc,call=(0x127f08,'sprite_begin') if owner=='unit_0009.cpp' else (0x128728,'sprite_end')
     label=f'L_{pc:08X}:\n'
     if source.count(label)!=1:raise ValueError('sprite hook seam drift')

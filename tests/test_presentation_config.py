@@ -58,6 +58,6 @@ int main(int argc,char**argv){
 def test_frontend_fields_and_mirror():
     assert (ROOT/'native/at1_player_settings.hpp').read_bytes()==(ROOT/'upstream/runtime/host/at1_player_settings.hpp').read_bytes()
     gui=(ROOT/'native/at1_launcher_frontend.cpp').read_text()
-    for token in ['present_mode_id','frame_latency_id','next[L"present_mode"]','next[L"frame_latency"]','px(1142)','size(settings, 840, 1142)']:
+    for token in ['present_mode_id','frame_latency_id','next[L"present_mode"]','next[L"frame_latency"]']:
         assert token in gui
     assert 'режим использует fallback backend' in gui

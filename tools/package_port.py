@@ -646,7 +646,7 @@ def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str, g
 
 
 def add_project_sources(payload: Payload, project: Path, *, exclude=()):
-    roots = {'tools', 'tests', 'native', 'src', 'patches', 'config', 'docs', 'localization'}
+    roots = {'tools', 'tests', 'native', 'src', 'patches', 'config', 'docs', 'localization', 'third_party'}
     for path in sorted(project.rglob('*')):
         name = path.relative_to(project).as_posix()
         parts = path.relative_to(project).parts
@@ -1666,7 +1666,7 @@ def verify_archive(path: Path) -> dict:
                             or transform.get('instrumenter_sha256')!=hook['script']['sha256']
                             or transform.get('adapter_sources')!=adapters
                             or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')
-                            or len(transform.get('hooks',{}))!=(13 if mode=='resource' else 37)
+                            or len(transform.get('hooks',{}))!=(27 if mode=='resource' else 37)
                             or (previous is not None and transform.get('input',{}).get('files')!=previous)):
                         fail('native slice archive transform receipt mismatch: '+mode)
                     previous = {**transform['files'],filename:manifest['files'][member]['sha256']}

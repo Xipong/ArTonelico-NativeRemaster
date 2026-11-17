@@ -27,7 +27,8 @@ def test_ee_hotload(tmp_path):
                '-I' + str(runtime / 'runtime/include'), '-I' + str(runtime / 'runtime/src'),
                *map(str, sources), '-Wl,--gc-sections', '-o', str(exe)]
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
-    subprocess.run(command, env=env, check=True, capture_output=True, text=True, timeout=360)
+    build = subprocess.run(command, env=env, capture_output=True, text=True, timeout=360)
+    assert build.returncode == 0, build.stdout + build.stderr
     result = subprocess.run([str(exe), str(tmp_path / 'synthetic.state')], env=env,
                             capture_output=True, text=True, timeout=120)
     assert result.returncode == 0, result.stdout + result.stderr

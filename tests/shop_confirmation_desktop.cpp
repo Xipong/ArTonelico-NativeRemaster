@@ -34,6 +34,9 @@ int main(int argc,char**argv){try{
   prepare(phase,selected);show();click(target);auto inventory=std::vector<std::uint8_t>(g_ram+0xd26fb0,g_ram+0xd26fb0+1698);update(phase);
   check(ld16(O)==(target==0?(phase==7?8:15):(phase==7?5:12)),"original Shop yes/no stage");check(ld32(O+4)&1,"original transition initializer flag");check(ld16(S+1030)==target,"original choice focus");check(!ld32(0xadea30),"host rewrote global pad");check(std::equal(inventory.begin(),inventory.end(),g_ram+0xd26fb0),"confirmation fixture transacted inventory");
  }
+ prepare(7,0);show();click(1);st32(0xadea30,0x1000);update(7);
+ check(ld16(O)==7,"native input lost to Shop confirmation click");
+ st32(0xadea30,0);update(7);check(ld16(O)==7,"Shop confirmation click replayed after native input");
  for(int fault=0;fault<13;++fault){
   prepare(7,0);show(fault!=0,fault!=1);transport.click(tick,(405*65536+639)/640,(254*65536+447)/448,false);
   if(fault==2)transport.publish_environment({true,false,false,false,1});if(fault==3)st16(O+1044,120);if(fault==4)st16(O+73360+80,6);

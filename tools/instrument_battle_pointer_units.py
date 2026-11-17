@@ -90,7 +90,7 @@ def authenticate(name, text):
         # No caller-supplied hash or unverified receipt can bless changed bytes.
         import instrument_recipe_pointer_units as recipe
         try:
-            recipe.desktop_original(name, text)
+            recipe.desktop_selector_original(text)
             return
         except ValueError:
             # Standalone exact recipe transform also owns this same operand.
@@ -147,6 +147,31 @@ def transform_unit(name, text):
             if body.count(operand)!=1:raise ValueError('ring navigation operand drift')
             text=text[:lo]+body.replace(operand,f'{SESSION}::scoped_ring_read(c, {operand}, 0x{pc:x}u)')+text[hi:]
     return INCLUDE + text
+
+
+def selector_predecessor(current):
+    """Recover the exact pre-battle selector, including current ring operands."""
+    name = 'unit_0007.cpp'
+    if not current.startswith(INCLUDE):
+        raise ValueError('missing battle selector include')
+    predecessor = current[len(INCLUDE):]
+    operand = 'ld32((c.r[15].w[0] - 5584u))'
+    for pc in (0x11edf4, 0x11ee34):
+        wrapped = f'{SESSION}::scoped_ring_read(c, {operand}, 0x{pc:x}u)'
+        if predecessor.count(wrapped) != 1:
+            raise ValueError('exact battle selector ring operand drift')
+        predecessor = predecessor.replace(wrapped, operand, 1)
+    import instrument_pointer_units as pointer
+    desktop = f'{pointer.DESKTOP_SESSION}.selector_pressed(c, {pointer.MUTABLE_RAM}, {operand})'
+    for read in (operand, desktop):
+        wrapped = f'    set32(c.r[15], {SESSION}::scoped_read(c, {read}));\n'
+        if predecessor.count(wrapped) != 1:
+            continue
+        candidate = predecessor.replace(wrapped, f'    set32(c.r[15], {read});\n', 1)
+        authenticate(name, candidate)
+        if transform_unit(name, candidate) == current:
+            return candidate
+    raise ValueError('complete battle selector replay drift')
 
 
 def instrument(folder, output, elf):

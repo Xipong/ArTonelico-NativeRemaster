@@ -64,6 +64,8 @@ def test_replay_adds_only_complete_label_pair_last(tmp_path):
     for stem in ('at1_name_text', 'at1_native_resources', 'at1_native_lzr', 'at1_native_music', 'at1_texture_labels'):
         for folder, ext in (('include', '.hpp'), ('src', '.cpp')):
             ep.put(tmp_path, 'runtime/'+folder+'/'+stem+ext, '// fixture\n')
+    for name in ('at1_audio_contract.hpp', 'at1_audio_guest_read.inc', 'at1_audio_trace.inc'):
+        ep.put(tmp_path, 'runtime/include/'+name, (ROOT/'native'/name).read_bytes())
     assert replay.stages_for(tmp_path)[-4:] == ('name_text', 'resource', 'audio', 'texture_label')
     (tmp_path/'runtime/src/at1_texture_labels.cpp').unlink()
     with pytest.raises(ValueError, match='partial or symlink texture-label'): replay.stages_for(tmp_path)

@@ -1,5 +1,12 @@
 // Original production AOT, controlled interrupts/preempt only. No game or GPU.
 #include "at1_native_lzr.hpp"
+#include "at1_native_strings.hpp"
+// Keep the real composed observer, not a no-op stand-in. Its unrelated compact
+// header formatting is not part of this decoder's -Werror contract.
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmisleading-indentation"
+#include "at1_model_resource_hooks.hpp"
+#pragma GCC diagnostic pop
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
 

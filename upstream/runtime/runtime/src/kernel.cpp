@@ -218,6 +218,9 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
                         std::uint32_t a3 = 0) {
     ThreadContext saved;
     save_context(c, saved);
+    // Native module dispatch changes this host relocation base. It is not part
+    // of ThreadContext, but an interrupt can now nest inside a translated unit.
+    const std::uint32_t base = c.base;
     const bool nested = g_in_handler;
     g_in_handler = true;
     const std::uint32_t status = c.cop0[12];
@@ -240,6 +243,7 @@ std::uint32_t run_guest(Cpu &c, std::uint32_t address, std::uint32_t a0, std::ui
     g_guest_calls.pop_back();
     const std::uint32_t result = c.r[2].w[0];
     load_context(c, saved);
+    c.base = base;
     c.cop0[12] = status;
     g_in_handler = nested;
     return result;

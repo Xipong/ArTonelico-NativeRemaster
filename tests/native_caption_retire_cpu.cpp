@@ -3,6 +3,8 @@
 #include "gs/gs.hpp"
 #include "at1_native_ui.hpp"
 #include "at1_native_packets.hpp"
+#include "at1_model_transport.hpp"
+#include "at1_scene_provenance.hpp"
 #include "gs/gpu/at1_native_ui_bridge.hpp"
 #include <array>
 #include <cstring>

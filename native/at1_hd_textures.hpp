@@ -50,8 +50,8 @@ private:
 };
 struct Image {
     std::string key;
-    std::uint32_t width = 0, height = 0, format = 0; // 1=BC1, 2=BC2, 3=BC3, unorm (not sRGB)
-    std::vector<std::uint32_t> blocks; // exact compressed base level, little endian
+    std::uint32_t width = 0, height = 0, format = 0; // 1=BC1, 2=BC2, 3=BC3, 4=RGBA8, 5=BGRA8, unorm (not sRGB)
+    std::vector<std::uint32_t> blocks; // exact base level, little endian
     OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
 };
 // This proves exact uploaded image/latched-CLUT content equivalence inside the

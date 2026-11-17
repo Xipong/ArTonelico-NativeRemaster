@@ -1,6 +1,7 @@
 // Public save_state/load_state + production native-module dispatch. No game data.
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
+#include "hw.hpp"
 #include <cstdio>
 #include <array>
 #include <cstring>
@@ -46,5 +47,28 @@ int main(int argc,char** argv) {
     std::memcpy(ps2::g_ram+base,b,sizeof b);flush();check(run()==2,"cache B before partial read");
     check(!ps2::load_state(state_a.data(),state_a.size()-4),"truncated tail rejected after RAM read");
     check(run()==1,"partial-read failure cannot retain future-image cache");
+    // A supported warm ELF load also replaces instruction RAM, without a guest
+    // FlushCache call. Its native-image cache must be rematched just like a state.
+    std::vector<std::uint8_t> elf(84+sizeof b);
+    std::memcpy(elf.data(),"\177ELF\1\1\1",7);
+    auto put=[&](unsigned at,unsigned value){std::memcpy(elf.data()+at,&value,4);};
+    put(24,base);put(28,52);put(40,32u<<16);put(44,1);
+    put(52,1);put(56,84);put(60,base);put(68,sizeof b);put(72,sizeof b);
+    std::memcpy(elf.data()+84,b,sizeof b);
+    std::uint32_t entry=0;
+    check(ps2::load_elf(elf,entry) && entry==base,"public warm ELF load B");
+    check(run()==2,"warm ELF load rematches new native image B");
+    // EI may now interrupt translated relocatable/window code between any two
+    // instructions. The handler's real module dispatch changes the host base;
+    // returning must not leave the interrupted translation using that base.
+    c.cop0[12]=1;
+    c.r[3].w[0]=0x12;c.r[4].w[0]=1;c.r[5].w[0]=base;
+    c.r[6].w[0]=0;c.r[7].w[0]=0;ps2::syscall(c,0x100000);
+    ps2::hw::dmac_set_mask(1,true);ps2::hw::dmac_raise(1);
+    c.pc=0x120004;c.base=0x1800000;c.r[2].d[0]=0x12345678;
+    ps2::set_interrupts(c,true);
+    check(!ps2::hw::dmac_pending(),"EI dispatches the registered native handler");
+    check(c.base==0x1800000 && c.pc==0x120004 && c.r[2].d[0]==0x12345678,
+          "nested native handler restores interrupted module base and caller state");
     std::remove(argv[1]);std::printf("hot-load cache: %d failed\n",failed);return failed?1:0;
 }

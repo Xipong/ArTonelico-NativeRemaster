@@ -94,6 +94,7 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
                '-Wno-unused-parameter', '-Wno-attributes', '-I' + str(tmp_path), '-I' + str(ROOT / 'native'),
                '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
                str(ROOT / 'tests/native_lzr_fixture.cpp'), str(ROOT / 'native/at1_native_lzr.cpp'),
+               str(ROOT / 'native/at1_native_strings.cpp'),
                '-o', str(binary)]
     if os.environ.get('AT1_LZR_SANITIZE') == '1':
         command[command.index('-O2')] = '-O1'
@@ -101,6 +102,9 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
                     '-fno-omit-frame-pointer', '-no-pie']
     sources = {name: hooks.sha((ROOT / name).read_bytes()) for name in (
         'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
+        'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
+        'native/at1_model_resource_hooks.hpp', 'native/at1_model_resource.hpp',
+        'native/at1_model_sha256.hpp',
         'tests/test_native_lzr.py', 'tests/native_lzr_fixture.cpp',
         'tools/instrument_resource_units.py', 'tools/resource_profile.py',
         *('upstream/runtime/runtime/include/ps2/' + name for name in
