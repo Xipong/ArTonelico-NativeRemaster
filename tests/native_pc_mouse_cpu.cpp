@@ -4,6 +4,7 @@
 #include <iostream>
 #include "../native/at1_desktop_pointer.cpp"
 #include <thread>
+#include <source_location>
 
 namespace ps2 {
 std::uint64_t pc_frame=10;
@@ -24,7 +25,7 @@ namespace {
 unsigned checks = 0, submissions = 0;
 bool accept = true;
 at1::native_ui::Canvas captured;
-void check(bool ok) { ++checks; if (!ok) throw std::runtime_error("PC density check " + std::to_string(checks)); }
+void check(bool ok, const std::source_location where=std::source_location::current()) { ++checks; if (!ok) throw std::runtime_error("PC mouse check " + std::to_string(checks)+" line "+std::to_string(where.line())); }
 bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     glyph.advance = 12;
     // Column 2 exists in the actual 24px glyph ABI but is skipped by the
@@ -147,6 +148,58 @@ int main() {
     check(page::read<std::uint32_t>(h+12)==1 && !page::pointer_live());
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
+    // The original list reaches the final appended label after rendering all
+    // original rows. Only that suffix is replaced; the sentinel ends the list.
+    b.widget_bytes=47*48;
+    const unsigned rootlabel=h+page::root_offset+b.widget_bytes;
+    page::text_widget(rootlabel,h,9,20,232,b);
+    page::write<std::uint32_t>(rootlabel+48,0);
+    page::string(h,9,"  PC settings");
+    c.r[16].d[0]=rootlabel;
+    for(bool wide:{false,true}){
+        host.widescreen=wide;page::host_publish(host);
+        transport.publish_environment({true,true,false,wide,wide?5u:4u});
+        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+        page::write(owner,h+page::root_offset);page::write(h+12,1u);
+        page::write<std::uint16_t>(owner+b.selected_offset,2);
+        c.r[31].d[0]=b.native_list_caller;
+        const auto before=submissions;
+        check(page::draw_native_list(c,b)==1 && submissions==before); // real flush required
+        c.r[31].d[0]=b.native_list_resume;draw();seal();
+        check(page::pointer_shown.root && captured.glyphs.size()==14);
+        check(page::pointer_shown.bounds[0][0]==(wide?320+3*(179+20):4*(179+20)));
+        // Root right-click is deliberately not advertised as Back.
+        const auto &r=page::pointer_shown.bounds[0];
+        const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(8*640)),
+            int(std::int64_t(r[1]+r[3])*65536/(8*448)),true);
+        check(right.owned && !right.buttons);
+        unsigned refused_row=99;bool refused_cancel=false;
+        check(!page::pointer_take(refused_row,refused_cancel));
+        // Original keyboard/controller selection wins, preserving its handler.
+        click(0);
+        ps2::Cpu original{};original.r[16].w[0]=owner;original.r[29].w[0]=owner-32;
+        original.r[31].w[0]=b.update_continuation;original.r[28].w[0]=b.global_pointer;
+        original.r[2].d[0]=1;page::write<std::uint64_t>(owner-16,b.update_caller);
+        check(!page::update_page(original,b) && original.r[2].d[0]==1);
+        check(page::read<std::uint16_t>(owner+b.selected_offset)==2 && !page::host_take(request));
+        draw();seal();
+        // Changing the root label after ACK cannot replay a click later.
+        click(0);page::string(h,9,"> PC settings");
+        check(!page::pointer_take(refused_row,refused_cancel));
+        page::string(h,9,"  PC settings");
+        check(!page::pointer_take(refused_row,refused_cancel));
+        draw();seal();
+        // A non-null suffix must preserve the complete original list.
+        page::write<std::uint32_t>(rootlabel+48,15);
+        check(page::draw_native_list(c,b)==0);
+        page::write<std::uint32_t>(rootlabel+48,0);
+        seal();check(!transport.click(ps2::pc_frame,30000,40000,false).owned);
+        draw();seal();
+        click(0);update();check(page::host_take(request)&&request.command==page::Command::begin);
+        check(page::read<std::uint32_t>(h+12)==2 && page::read<std::uint32_t>(owner)==h+page::child_offset);
+        check(page::host_complete(request,host,true));update();
+        page::root(owner,h,b);co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    }
     std::cout<<"PASS PC mouse production draw -> submit -> render ACK -> row hit -> native update -> host command; checks="<<checks<<"; NO game launch\n";
   }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}
 }

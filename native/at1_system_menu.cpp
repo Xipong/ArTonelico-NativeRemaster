@@ -334,6 +334,15 @@ bool update_page(Cpu &c, const PageBinding &b) {
         put(h + 16, state.epoch); put(h + 24, std::uint64_t(0)); root(owner, h, b);
         c.r[2].sd[0] = 0; return true;
     }
+    if (phase == 1 && pointer_shown.owner==owner && pointer_shown.header==h) {
+        unsigned row=0;bool cancel=false;
+        if(c.r[2].d[0] || read<std::uint32_t>(b.input+8)) {
+            pointer_revoke();desktop_input::pointer_bridge().clear();
+        } else if(pointer_take(row,cancel) && !cancel && row==0) {
+            selected=6;put(owner+b.selected_offset,selected);c.r[2].sd[0]=1;
+            at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+        }
+    }
     if (phase == 1 && selected < 6) return false; // complete original handlers
     if (selected >= 7) throw std::runtime_error("System page selector drift");
     if (phase == 1) {
@@ -474,6 +483,9 @@ bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
         else if (body == "Apply / preview") out += U"Применить / проверить";
         else return false;
         return true;
+    case 9:
+        if(body != "PC settings") return false;
+        out += U"Настройки ПК"; return true;
     case 7:
         if (body != "Back / cancel") return false;
         out += U"Назад / отмена"; return true;
@@ -527,12 +539,22 @@ bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
 int draw_native_list(Cpu &c, const PageBinding &b) {
     namespace ui = at1::native_ui;
     const auto list = c.r[16].w[0], sp = c.r[29].w[0], context = c.r[19].w[0];
+    // This hook is reached for each original 48-byte list element. The root
+    // suffix is admitted ONLY at its appended final text widget; all preceding
+    // game widgets have run normally. Return2 may skip to the list epilogue
+    // only because the exact next element is checked as the null sentinel.
+    const auto root_delta=root_offset+b.widget_bytes+b.owner_bytes;
+    const auto root_owner=list>=root_delta?list-root_delta:0;
+    const auto root_h=root_owner?header(root_owner,b):0;
+    const bool is_root=root_h && read<std::uint32_t>(root_h+12)==1 &&
+        read<std::uint32_t>(root_owner)==root_h+root_offset;
+    const auto list_offset=is_root?root_offset+b.widget_bytes:child_offset;
     // At most one diagnostic per guard, only for our authenticated child.
     // The normal accepted path does not do extra guest reads for diagnostics.
     const auto refuse = [&](unsigned reason) {
         static unsigned seen = 0;
         static const bool trace = std::getenv("PS2_AT1_SOURCE_TRACE") != nullptr;
-        const auto trace_owner = list >= child_offset + b.owner_bytes ? list - child_offset - b.owner_bytes : 0;
+        const auto trace_owner = list >= list_offset + b.owner_bytes ? list - list_offset - b.owner_bytes : 0;
         const auto trace_h = trace_owner ? header(trace_owner, b) : 0;
         if(trace_h && pointer_draw.owner==trace_owner) pointer_pending_draw=false;
         // Our extra original DMA flush is a real call and clobbers a0. On a
@@ -571,10 +593,10 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     if (c.r[19].d[0] != context || (context & 15u) || !span(context, 104) ||
         read<std::int32_t>(context + 100) < 0 || read<std::uint32_t>(context + 48) >= 512 ||
         !packet_pointer(read<std::uint32_t>(context)) || !packet_pointer(read<std::uint32_t>(context + 4))) return refuse(1);
-    if (list < child_offset + b.owner_bytes || c.r[29].d[0] != sp || (sp & 15u) || !span(sp, 48) ||
+    if (list < list_offset + b.owner_bytes || c.r[29].d[0] != sp || (sp & 15u) || !span(sp, 48) ||
         read<std::uint64_t>(sp + 32) != b.native_list_caller) return refuse(2);
-    const auto owner = list - child_offset - b.owner_bytes, h = header(owner, b);
-    if (!h || read<std::uint32_t>(h + 12) != 2 || read<std::uint32_t>(owner) != list ||
+    const auto owner = list - list_offset - b.owner_bytes, h = header(owner, b);
+    if (!h || read<std::uint32_t>(h + 12) != (is_root?1u:2u) || read<std::uint32_t>(owner) != (is_root?h+root_offset:list) ||
         read<std::uint64_t>(h + 16) != view().epoch || !span(b.fade, 1)) return refuse(3);
     const auto fx = c.r[18].sd[0], fy = c.r[17].sd[0];
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 ||
@@ -584,13 +606,14 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     ui::Canvas canvas{int(fx / 16 - 1728), int(fy / 16 - 1824), 432, 268,
                       {}, 2};
     std::vector<ui::Quad> quads;
-    PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;
+    PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
     pointer.epoch=view().epoch;pointer.wide=view().view.widescreen;
     pointer.frame=ps2::frame_count()+1;
     pointer.viewport=desktop_input::pointer_bridge().environment().viewport_revision;
-    for (unsigned i = 0; i < 9; ++i) {
+    for (unsigned slot = 0; slot < (is_root?1u:9u); ++slot) {
+        const unsigned i=is_root?9:slot;
         auto expected = b.text_widget;
-        const std::uint16_t x = 12, y = std::uint16_t(i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28);
+        const std::uint16_t x = is_root?20:12, y = std::uint16_t(is_root?232:i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28);
         ps2::store(expected.data() + 4, x); ps2::store(expected.data() + 6, y);
         ps2::store(expected.data() + 8, std::uint16_t(0));
         ps2::store(expected.data() + 16, std::uint32_t(line_glyphs + 1));
@@ -598,7 +621,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const auto source = h + strings_offset + i * string_bytes;
         ps2::store(expected.data() + 24, source);
         ps2::store(expected.data() + 28, std::uint32_t(0x80808080));
-        if (!std::equal(expected.begin(), expected.end(), PS2_RAM + list + i * 48)) return refuse(5);
+        if (!std::equal(expected.begin(), expected.end(), PS2_RAM + list + slot * 48)) return refuse(5);
         std::string ascii;
         unsigned j = 0;
         for (; j < line_glyphs && read<std::uint8_t>(source + j * 2); ++j) {
@@ -611,16 +634,16 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         std::u32string text;
         const auto first=quads.size();
         if (!pc_line(i, ascii, text) || !ui::line(text, x, y, ui::rasterizer.load(), quads)) return refuse(8);
-        if (i>=1 && i<=7) {
+        if (is_root || (i>=1 && i<=7)) {
             if (quads.size()==first) return refuse(8);
-            auto &box=pointer.bounds[i-1];
+            auto &box=pointer.bounds[is_root?0:i-1];
             const int left=canvas.x+quads[first].x,right=canvas.x+quads.back().x+quads.back().size;
             box={pointer.wide?320+3*left:4*left,4*(canvas.y+y),
                  pointer.wide?320+3*right:4*right,4*(canvas.y+y+14)};
-            std::copy_n(PS2_RAM+source,61,pointer.text[i-1].begin());
+            std::copy_n(PS2_RAM+source,61,pointer.text[is_root?0:i-1].begin());
         }
     }
-    if (read<std::uint32_t>(list + 9 * 48) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
+    if (read<std::uint32_t>(list + (is_root?1:9) * 48) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
     canvas.glyphs = std::move(quads);
     canvas.glyph_opacity = read<std::uint8_t>(b.fade);
     canvas.glyph_mode = true;
@@ -633,7 +656,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     if (c.r[31].d[0] != b.native_list_resume) return 1;
     const auto submit = ui::submitter.load();
     if (!submit || !submit(canvas)) { pointer_pending_draw=false;return refuse(11); }
-    const bool same=pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
+    const bool same=pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
         pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide &&
         pointer_draw.bounds==pointer.bounds && pointer_draw.text==pointer.text;
     if (!same) {
@@ -657,15 +680,16 @@ bool pointer_live() {
     const auto &p=pointer_draw;const auto state=view();
     return p.generation && state.view.available && state.epoch==p.epoch &&
         state.view.widescreen==p.wide && header(p.owner,pointer_binding)==p.header &&
-        read<std::uint32_t>(p.header+12)==2 && read<std::uint32_t>(p.owner)==p.header+child_offset;
+        read<std::uint32_t>(p.header+12)==(p.root?1u:2u) &&
+        read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset);
 }
 namespace {
 bool pointer_matches(const PointerSnapshot &p) {
     if (!pointer_live() || p.generation!=pointer_draw.generation ||
         p.viewport!=pointer_draw.viewport || read<std::uint64_t>(p.header+24) ||
         !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
-    for(unsigned i=0;i<7;++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
-        PS2_RAM+p.header+strings_offset+(i+1)*string_bytes))return false;
+    for(unsigned i=0;i<(p.root?1u:7u);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
+        PS2_RAM+p.header+strings_offset+(p.root?9:i+1)*string_bytes))return false;
     return true;
 }
 bool pointer_take(unsigned &row,bool &cancel) {
@@ -678,10 +702,10 @@ bool pointer_take(unsigned &row,bool &cancel) {
     }
     desktop_input::PointerCommand cmd;
     while(bridge.take(frame,pointer_surface,cmd)) {
-        if(cmd.action==desktop_input::PointerAction::cancel){cancel=true;pointer_revoke();bridge.clear();return true;}
+        if(cmd.action==desktop_input::PointerAction::cancel){if(p.root)continue;cancel=true;pointer_revoke();bridge.clear();return true;}
         // Compare fixed-point intervals directly. The viewport was normalized by
         // State; quarter pixels preserve exact 80+3*x/4 wide glyph endpoints.
-        for(unsigned i=0;i<7;++i){const auto &r=p.bounds[i];
+        for(unsigned i=0;i<(p.root?1u:7u);++i){const auto &r=p.bounds[i];
             const std::int64_t x=std::int64_t(cmd.x)*640*4,y=std::int64_t(cmd.y)*448*4;
             if(x>=std::int64_t(r[0])*65536 && x<std::int64_t(r[2])*65536 &&
                y>=std::int64_t(r[1])*65536 && y<std::int64_t(r[3])*65536){

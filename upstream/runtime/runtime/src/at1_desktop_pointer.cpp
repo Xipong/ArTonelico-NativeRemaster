@@ -286,7 +286,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             }
             if(!at1_system_menu::pointer_present(s.pc,menu_surface_)){revoke();continue;}
             pc_presented_generation_=s.pc.generation;
-            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,true});
+            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!s.pc.root});
         } else if (owner_==Owner::battle) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
             if (!battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,s.battle)) {

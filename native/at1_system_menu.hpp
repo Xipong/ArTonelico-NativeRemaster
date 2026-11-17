@@ -66,8 +66,7 @@ struct HostView {
     int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
     bool fullscreen = false;
     // Original game text owns its horizontal compensation in widescreen.
-    // Until the native atlas has the same affine transform, keep this child
-    // page on the original list consumer rather than shift only its anchor.
+    // Native glyph pages use that same affine transform and exact coverage.
     bool widescreen = false;
     // Host status protocol is printable ASCII. The page lowers it to verified
     // original fullwidth bank-0 glyph pairs; raw ASCII is native control syntax.
@@ -95,7 +94,7 @@ struct PageBinding {
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    bool wide{};
+    bool wide{}, root{};
     std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
     std::array<std::array<std::uint8_t,61>,7> text{};
 };
