@@ -114,3 +114,37 @@ Manifest paths are interpreted as UTF-8, including Russian/Japanese filenames on
 Windows. The optional `load_manifest(..., error)` output gives a line-numbered
 reason while preserving the prior catalog/revision on failure. `tracks()` returns
 I/O-free metadata snapshots for the runtime's `--check-music-pack` diagnostic.
+
+## Sample-aligned album windows (V2)
+
+An HD source can contain extra silence, intro or outro without physically cutting
+or transcoding it. Use the V2 manifest, which appends two required fields to every
+row: physical `source-begin source-end` in stereo sample frames, end-exclusive.
+Use `- -` for the whole file. V1 remains unchanged.
+
+```text
+AT1_LOSSLESS_MUSIC_V2
+0 17 "album/song.flac" - - 48000 2880000
+```
+
+This illustrative row selects 2,832,000 frames starting one second into the file.
+It is not a verified game member mapping. The admitted original game header must
+still match that exact window length and 48 kHz rate. Loop coordinates, when used
+by the standalone native source, are relative to the selected window. Game ADX
+loop replacement remains disabled, including V2 loop rows.
+
+The game PCM hook reads `source-begin + original logical frame offset`; both
+channels use the same integer position. No second player, new clock, stretching,
+normalization, resampling or zero padding is introduced. Original pause, stop,
+gain, rings and final-tail bookkeeping are unchanged. A failed read retains the
+original decoded PCM, and an invalid V2 load preserves the previous catalog.
+
+A matching duration alone does not align an album arrangement with the game.
+Choose the offset from a verified source/cue comparison; unrelated edits or tempo
+changes require other treatment. The existing pack checker reports the selected
+logical frame count, not the full physical album length. Current source format
+remains PCM16 stereo/48 kHz; high-bit-depth/high-rate device output is not claimed.
+
+Tests exercise a nonzero window through original AOT completion for WAV and FLAC,
+including ring wraps and a partial final block, with all non-PCM guest state equal
+to original execution. This is not a live-game listening qualification.

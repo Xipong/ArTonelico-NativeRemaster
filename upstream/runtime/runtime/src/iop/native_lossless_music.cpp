@@ -25,7 +25,14 @@ struct FlacCloser { void operator()(drflac* p) const { drflac_close(p); } };
 struct Source {
     std::unique_ptr<drflac,FlacCloser> flac;
     std::ifstream file;
-    std::uint64_t data=0, frames=0;
+    std::uint64_t data=0, frames=0, source_begin=0, playback_frames=0;
+    bool select_window(std::optional<SourceWindow> window, std::optional<FrameLoop> requested_loop) {
+        const auto begin=window?window->begin:0, end=window?window->end:frames;
+        if(begin>=end||end>frames)return false;
+        source_begin=begin;playback_frames=end-begin;
+        if(requested_loop&&(requested_loop->begin>=requested_loop->end||requested_loop->end>playback_frames))return false;
+        loop=requested_loop;return true;
+    }
     std::optional<FrameLoop> loop;
     std::filesystem::path path;
     std::filesystem::file_time_type modified{};
@@ -116,12 +123,12 @@ std::optional<TrackDescription> LosslessMusicCatalog::describe(TrackKey track) c
     if(it==impl_->sources.end()) return std::nullopt;
     // add() admits precisely this PCM format. Return a value so future clear or
     // manifest reload cannot invalidate a caller's metadata snapshot.
-    return TrackDescription{48000,2,it->second.frames,it->second.loop};
+    return TrackDescription{48000,2,it->second.playback_frames,it->second.loop};
 }
 std::vector<TrackEntry> LosslessMusicCatalog::tracks() const {
     std::vector<TrackEntry> result;result.reserve(impl_->sources.size());
     for(const auto &[identity,s]:impl_->sources)result.push_back({{std::uint32_t(identity>>32),std::uint32_t(identity)},
-        {48000,2,s.frames,s.loop}});
+        {48000,2,s.playback_frames,s.loop}});
     return result;
 }
 void LosslessMusicCatalog::clear() {
@@ -129,7 +136,7 @@ void LosslessMusicCatalog::clear() {
         throw std::overflow_error("lossless catalog revision exhausted");
     impl_->sources.clear();++revision_;
 }
-bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,std::optional<FrameLoop> loop) {
+bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,std::optional<FrameLoop> loop,std::optional<SourceWindow> window) {
     if(revision_==std::numeric_limits<std::uint64_t>::max()||impl_->sources.contains(key(track))) return false;
     Source s; s.file.open(path,std::ios::binary|std::ios::ate);
     if(!s.file) return false;
@@ -145,7 +152,7 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
         if(!s.flac||s.flac->channels!=2||s.flac->sampleRate!=48000||
            s.flac->bitsPerSample!=16||!s.flac->totalPCMFrameCount) return false;
         s.frames=s.flac->totalPCMFrameCount;
-        if(loop&&(loop->begin>=loop->end||loop->end>s.frames)) return false;
+        if(!s.select_window(window,loop))return false;
         // Bounded setup only: decode/validate the first physical FLAC frame.
         // Later CRC/truncation failures are reported transactionally at read,
         // never concealed by the decoder's default damaged-frame skipping.
@@ -175,7 +182,7 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
         pos=next;
     }
     if(!fmt||!data) return false;
-    if(loop&&(loop->begin>=loop->end||loop->end>s.frames)) return false;
+    if(!s.select_window(window,loop))return false;
     s.loop=loop;if(!s.remember(path))return false;impl_->sources.emplace(key(track),std::move(s));++revision_;return true;
 }
 bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,std::string *error) {
@@ -193,7 +200,8 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
     if(!std::getline(input,line))return fail("manifest is empty or unreadable");
     ++line_number;
     if(!line.empty()&&line.back()=='\r')line.pop_back();
-    if(line!="AT1_LOSSLESS_MUSIC_V1")return fail("expected AT1_LOSSLESS_MUSIC_V1 header (UTF-8 without BOM)");
+    const bool v2=line=="AT1_LOSSLESS_MUSIC_V2";
+    if(!v2&&line!="AT1_LOSSLESS_MUSIC_V1")return fail("expected AT1_LOSSLESS_MUSIC_V1 or V2 header (UTF-8 without BOM)");
     LosslessMusicCatalog pending;
     std::size_t count=0;
     auto number=[](const std::string& text,auto& out) {
@@ -207,8 +215,16 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
         if(line.empty()||line[0]=='#')continue;
         if(++count>4096)return fail("manifest exceeds 4096 tracks");
         std::istringstream fields(line);
-        std::string a,m,name,begin,end,extra;
-        if(!(fields>>a>>m>>std::quoted(name)>>begin>>end)||(fields>>extra))return fail("expected archive member quoted-relative-path loop-begin loop-end");
+        std::string a,m,name,begin,end,source_begin,source_end,extra;
+        if(!(fields>>a>>m>>std::quoted(name)>>begin>>end)||
+           (v2&&!(fields>>source_begin>>source_end))||(fields>>extra))
+            return fail("expected archive member quoted-relative-path loop-begin loop-end; V2 additionally requires source-begin source-end");
+        std::optional<SourceWindow> window;
+        if(v2&&(source_begin!="-"||source_end!="-")) {
+            SourceWindow range{};
+            if(!number(source_begin,range.begin)||!number(source_end,range.end))return fail("source window must be unsigned frame numbers or both dash markers");
+            window=range;
+        }
         TrackKey track{};
         if(!number(a,track.archive)||!number(m,track.member)||name.empty())return fail("invalid unsigned 32-bit track identity or empty path");
         std::filesystem::path relative;
@@ -226,7 +242,7 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
             loop=range;
         }
         if(pending.describe(track))return fail("duplicate archive/member identity");
-        if(!pending.add(track,resolved,loop))return fail("invalid source or loop bounds; expected PCM16 stereo 48000-Hz WAV/FLAC");
+        if(!pending.add(track,resolved,loop,window))return fail("invalid source, window or loop bounds; expected PCM16 stereo 48000-Hz WAV/FLAC");
     }
     if(!input.eof())return fail("manifest read failed");
     if(!count)return fail("manifest contains no tracks");
@@ -240,7 +256,7 @@ bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span
     if(l<r ? r-l<bytes : l-r<bytes) return false;
     auto it=impl_->sources.find(key(track));if(it==impl_->sources.end()) return false;
     auto& s=it->second;
-    if(!s.loop&&(offset>s.frames||left.size()>s.frames-offset)) return false;
+    if(!s.loop&&(offset>s.playback_frames||left.size()>s.playback_frames-offset)) return false;
     if(!impl_->activate(s))return false;
     std::array<unsigned char,max_block_frames*4> raw;
     std::array<drflac_int16,max_block_frames*2> decoded;
@@ -250,12 +266,12 @@ bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span
     auto frame=offset;
     if(s.loop&&frame>=s.loop->end) frame=s.loop->begin+(frame-s.loop->begin)%(s.loop->end-s.loop->begin);
     while(done<left.size()) {
-        const auto end=s.loop?s.loop->end:s.frames;
+        const auto end=s.loop?s.loop->end:s.playback_frames;
         const auto count=static_cast<std::size_t>(std::min<std::uint64_t>(left.size()-done,end-frame));
         if(!count) return false;
         if(s.flac) {
-            if(!s.read_flac(frame,decoded.data()+done*2,count)) return false;
-        } else if(!s.read(s.data+frame*4,raw.data()+done*4,count*4)) return false;
+            if(!s.read_flac(s.source_begin+frame,decoded.data()+done*2,count)) return false;
+        } else if(!s.read(s.data+(s.source_begin+frame)*4,raw.data()+done*4,count*4)) return false;
         done+=count;frame+=count;
         if(s.loop&&frame==s.loop->end) frame=s.loop->begin;
     }

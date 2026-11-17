@@ -13,10 +13,11 @@ struct TrackKey {
     std::uint32_t archive, member;
 };
 struct FrameLoop { std::uint64_t begin, end; }; // end-exclusive, source frames
+struct SourceWindow { std::uint64_t begin, end; }; // end-exclusive physical source frames
 struct TrackDescription {
     std::uint32_t sample_rate;
     std::uint16_t channels;
-    std::uint64_t frame_count;
+    std::uint64_t frame_count; // logical window length, not physical album length
     std::optional<FrameLoop> loop;
 };
 struct TrackEntry {TrackKey key;TrackDescription description;};
@@ -30,10 +31,13 @@ public:
     LosslessMusicCatalog(const LosslessMusicCatalog&) = delete;
     LosslessMusicCatalog& operator=(const LosslessMusicCatalog&) = delete;
     // Explicit stable AFS identity, never a transient handle/address. PCM16 stereo
-    // 48 kHz RIFF/WAVE or native FLAC only. Reject duplicates, malformed/truncated files and loops.
+    // 48 kHz RIFF/WAVE or native FLAC only. Reject duplicates and invalid bounds.
+    // Optional window maps logical frame zero to a physical source frame. Loop
+    // coordinates are relative to this window; no samples are padded or resampled.
     // Registration closes its probe; producer reads use at most four open sources.
     // Never call from the device callback. No lossy transcoding/resampling.
-    bool add(TrackKey, const std::filesystem::path&, std::optional<FrameLoop> = {});
+    bool add(TrackKey, const std::filesystem::path&, std::optional<FrameLoop> = {},
+             std::optional<SourceWindow> = {});
     // Serialized producer-thread operation (file I/O, not real-time safe).
     // Offset is an absolute playback frame supplied by the lifecycle owner; loops
     // map deterministically, so seek/restart needs no hidden cursor reset.

@@ -39,6 +39,19 @@ class GameAot(unittest.TestCase):
     for fmt in formats:
      manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 17 "track.{fmt}" - -\n')
      subprocess.run([str(exe),str(manifest),str(total)],check=True,timeout=30)
+   # The same original consumer with an explicitly aligned album window.
+   # Nonzero prefix is deliberately unrelated; only [37,37+total) may play.
+   for total in [33,2049,16385]:
+    pcm=b''.join(struct.pack('<hh',(i*7919)%65536-32768,32767-(i*7919)%65536) for i in range(total))
+    with wave.open(str(tmp/'album.wav'),'wb') as wav:
+     wav.setnchannels(2);wav.setsampwidth(2);wav.setframerate(48000)
+     wav.writeframes(struct.pack('<hh',111,222)*37+pcm+struct.pack('<hh',333,444)*51)
+    formats=['wav']
+    if shutil.which('ffmpeg'):
+     subprocess.run(['ffmpeg','-y','-nostdin','-v','error','-i',str(tmp/'album.wav'),'-c:a','flac',str(tmp/'album.flac')],check=True,timeout=30);formats.append('flac')
+    for fmt in formats:
+     manifest.write_text(f'AT1_LOSSLESS_MUSIC_V2\n0 17 "album.{fmt}" - - 37 {37+total}\n')
+     subprocess.run([str(exe),str(manifest),str(total)],check=True,timeout=30)
    # Mutation gate: accounting source frames incorrectly must break the proof.
    inc=tmp/'native_music_game_aot.inc';body=inc.read_text();old='set32(c.r[3], c.r[3].w[0] + c.r[6].w[0]);';assert old in body
    inc.write_text(body.replace(old,'set32(c.r[3], c.r[3].w[0] + c.r[6].w[0] + 32u);',1));subprocess.run(cmd,check=True,timeout=90)

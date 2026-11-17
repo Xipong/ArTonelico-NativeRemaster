@@ -72,6 +72,27 @@ int main(int argc,char** argv) {
         assert(c.replace(key,3,l,r)&&l[0]==300); // failed loads preserve active catalog
     }
     config("AT1_LOSSLESS_MUSIC_V1\n");assert(!c.load_manifest(manifest));
+    // V2 source windows preserve logical sample positions without rewriting files.
+    LosslessMusicCatalog sliced;
+    assert(sliced.add(key,p,{},SourceWindow{2,7}));
+    assert(sliced.describe(key)->frame_count==5);
+    std::array<std::int16_t,5> sl{},sr{};
+    assert(sliced.replace(key,0,sl,sr));
+    for(int i=0;i<5;++i)assert(sl[i]==(i+2)*100&&sr[i]==-(i+2)*100);
+    sl.fill(111);sr.fill(-111);assert(!sliced.replace(key,1,sl,sr));
+    for(int i=0;i<5;++i)assert(sl[i]==111&&sr[i]==-111);
+    assert(!sliced.add({0,1},p,{},SourceWindow{7,9}));
+    assert(!sliced.add({0,1},p,{},SourceWindow{7,7}));
+    assert(!sliced.add({0,1},p,{},SourceWindow{0,UINT64_MAX}));
+    config("AT1_LOSSLESS_MUSIC_V2\n7 17 \"synthetic.wav\" - - 2 7\n");
+    assert(sliced.load_manifest(manifest)&&sliced.replace(key,0,sl,sr)&&sl[0]==200);
+    for(const auto& tail:{"- - 2 -","- - 2 9","- - 2 2","- - -1 8","- - 0 18446744073709551616","- - 2 7 extra","- -","0 6 2 7"}) {
+        config(std::string("AT1_LOSSLESS_MUSIC_V2\n7 17 \"synthetic.wav\" ")+tail+"\n");
+        assert(!sliced.load_manifest(manifest));assert(sliced.replace(key,0,sl,sr)&&sl[0]==200);
+    }
+    config("AT1_LOSSLESS_MUSIC_V2\n7 17 \"synthetic.wav\" 1 4 2 7\n");
+    assert(sliced.load_manifest(manifest));assert(sliced.replace(key,3,sl,sr));
+    const int sw[]={500,300,400,500,300};for(int i=0;i<5;++i)assert(sl[i]==sw[i]&&sr[i]==-sw[i]);
     const auto nested=p.parent_path()/"pack";std::filesystem::create_directory(nested);
     std::error_code symlink_error;
     std::filesystem::create_symlink(p,nested/"escape.wav",symlink_error);
