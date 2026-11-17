@@ -17,13 +17,15 @@ bool LosslessStream::owns_source() {
 bool LosslessStream::begin(TrackKey key,std::uint32_t status_ee) {
     if(state_==State::Streaming || state_==State::Draining || state_==State::Stopping)
         throw std::logic_error("lossless stream still owns a source");
+    block_.discard(); // a new start never reuses a previous, uncommitted attempt
     const auto revision=source_.revision();
     std::optional<TrackDescription> metadata;
     try{metadata=source_.describe(key);}catch(...){return false;}
     if(source_.revision()!=revision || !metadata || !valid_stereo_source(*metadata))return false;
     const auto frames=metadata->loop?2048u:static_cast<std::uint32_t>(std::min<std::uint64_t>(2048,metadata->frame_count));
     if(!block_.prepare(source_,revision,key,0,frames,2048))return false;
-    session_.begin_stereo_pcm(block_.samples(),status_ee);
+    try{session_.begin_stereo_pcm(block_.samples(),status_ee);}
+    catch(...){block_.discard();throw;}
     block_.discard();
     key_=key;paused_=false;source_revision_=revision;total_=metadata->frame_count;looping_=metadata->loop.has_value();
     token_=session_.source_token();cursor_=frames;

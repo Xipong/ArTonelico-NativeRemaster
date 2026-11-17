@@ -58,3 +58,10 @@ The bounded-block fixture checks that 1,000 retries perform exactly one source
 read, and checks stereo ordering, finite tails, decoder failure and revocation
 with ASan/UBSan. This test covers producer staging, not an audible device clock
 or gameplay; the existing optional CRI stream test still requires `modules.fp`.
+
+The companion scheduler fixture links the production `LosslessStream` to a
+deterministic transport double. It checks refused-start cleanup, unchanged
+cursor during queue retries/pause, source revocation, read failure and finite
+EOF. The double is only a scheduling test; it does not replace the retail CRI
+qualification fixture. Every new begin rereads its first block even after a
+previous native start threw, rather than reusing that abandoned attempt.
