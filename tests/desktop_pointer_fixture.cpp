@@ -645,6 +645,39 @@ int main(int argc,char **argv){try{
  }
  // Shop is entered by a different native framework, never by main-menu ID.
  c.r[29].w[0]=mf::N;hook_002BF6AC(c);c.r[29].w[0]=mf::N;hook_002BF6CC(c);
+ // Title Load uses a distinct source origin, not an in-game main-menu bypass.
+ for(bool wide:{false,true}){
+  transport.publish_environment({true,true,false,wide,wide?34u:33u});flush();
+  constexpr unsigned TO=0x1700000,ENTRY=TO-80,LOOP=ENTRY-64,GP=0xb00000,SAVE=0xd178c0;
+  std::fill(ram.begin()+TO-256,ram.begin()+TO+2464,0);std::fill(ram.begin()+SAVE,ram.begin()+SAVE+63104,0);
+  ps2::st32(TO+8,TO);ps2::st32(TO+28,4);ps2::st32(TO+2448,0x14377c);ps2::st32(TO-16,0x2d3e60);ps2::st32(ENTRY+16,0x13cd18);
+  constexpr unsigned callbacks[]={0x2d333c,0x2d3448,0,0x2d3504},ini[]={0x2d379c,0x2d3834,0x2d3940,0x2d3a00},update[]={0x2d37f4,0x2d3868,0x2d395c,0x2d3bec};
+  for(unsigned i=0;i<4;++i){ps2::st32(TO+12+i*4,callbacks[i]);ps2::st32(TO+32+i*4,ini[i]);ps2::st32(TO+432+i*4,update[i]);}
+  c={};c.r[4].w[0]=TO;c.r[5].w[0]=0;c.r[29].w[0]=TO;c.r[31].w[0]=0x2d3e60;equipment_hook_0013CC38(c);
+  ps2::st16(TO,3);ps2::st32(TO+1032,1);ps2::st32(TO+2412,1);ps2::st16(TO+2378,1);ps2::st32(TO+2396,1);
+  auto enter=[&](unsigned caller){c={};c.r[29].w[0]=ENTRY;c.r[31].w[0]=caller;c.r[28].w[0]=GP;c.r[16].w[0]=TO;equipment_hook_0030C3E0(c);};
+  auto loop=[&](){c.r[29].w[0]=LOOP;c.r[28].w[0]=GP;equipment_hook_0030C0F0(c);};
+  auto draw=[&](){c.r[29].w[0]=LOOP;c.r[28].w[0]=GP;c.r[18].w[0]=0xade9c0;equipment_hook_0030C314(c);equipment_hook_0030C334(c);};
+  auto present=[&](){draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
+  ps2::st32(GP-20544,SAVE);ps2::st32(ENTRY-16,0x2d3ca4);ps2::st32(LOOP+24,0x30c438);ps2::st16(SAVE+63078,2);ps2::st16(SAVE+63076,2);
+  enter(0x2bf34c);loop();flush();check(co.owner()!=Owner::save_slots,"title accepted in-game caller");
+  ps2::st32(TO+2448,0);enter(0x2d3ca4);loop();flush();check(co.owner()!=Owner::save_slots,"title accepted unproven outer caller");ps2::st32(TO+2448,0x14377c);
+  enter(0x2d3ca4);loop();flush();check(co.owner()==Owner::save_slots&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load inherited ACK");
+  present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"title Load invented pointer");
+  for(unsigned offset:{0u,8u,12u,24u,28u,32u,444u,1032u,2396u,2412u,2448u}){
+   unsigned old=ps2::ld32(TO+offset);ps2::st32(TO+offset,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load drift retained lease");ps2::st32(TO+offset,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load repair reused ACK");present();
+  }
+  for(unsigned selected=0;selected<12;++selected)for(unsigned button:{0x10u,0x40u,0x2000u,0x4000u}){
+   ps2::st8(0xc3f958+selected*48,1);ps2::st8(0xc3f959+selected*48,0);ps2::st16(SAVE+63090,selected);ps2::st16(SAVE+63040,0);ps2::st32(0xadea30,button);ps2::st16(0xadea40,0);ps2::st16(0xadea44,0);
+   c={};c.budget=1000000;c.r[28].w[0]=GP;c.r[29].w[0]=LOOP-1024;c.r[31].w[0]=0x765432;save_slots_native(c,0,0);
+   check(c.pc==0x765432&&ps2::ld16(SAVE+63090)==(button==0x10?(selected+11)%12:button==0x40?(selected+1)%12:selected),"title Load native navigation");
+   check(c.r[2].w[0]==(button==0x2000?1u:button==0x4000?2u:0u),"title Load native result");
+  }
+  ps2::st32(0xadea30,0);c.r[4].w[0]=0x1600000;c.r[5].w[0]=0;c.r[29].w[0]=LOOP-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load admitted nested framework");c.r[16].w[0]=0x1600000;c.r[29].w[0]=LOOP-1072;equipment_hook_0013CD68(c);present();
+  transport.publish_environment({true,false,false,wide,wide?34u:33u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load retained focus lease");transport.publish_environment({true,true,false,wide,wide?34u:33u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load focus reused ACK");present();
+  c.r[29].w[0]=LOOP;equipment_hook_0030C34C(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title Load loop exit retained ACK");c.r[29].w[0]=ENTRY-32;equipment_hook_0030C4D4(c);
+  c.r[16].w[0]=TO;c.r[29].w[0]=TO-48;equipment_hook_0013CD68(c);flush();check(co.owner()!=Owner::save_slots,"title Load lifetime leaked");
+ }
  for(bool wide:{false,true}){
  transport.publish_environment({true,true,false,wide,wide?18u:17u});flush();
  constexpr unsigned PARENT=0x1700000,PSTACK=0x1b00000,SS=PSTACK-64,SHOP=SS-73584,G=SHOP+2224;

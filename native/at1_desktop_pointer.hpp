@@ -83,6 +83,7 @@ private:
         KeyboardMenuBinding equipment{}, save{};
     };
     KeyboardMenuBinding keyboard_menu_binding(std::span<const std::uint8_t>) const;
+    std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
     KeyboardMenuBinding save_binding(std::span<const std::uint8_t>) const;
     void save_observe(Cpu &, std::uint32_t, std::span<const std::uint8_t>);
     bool clock_ok(std::uint64_t frame) const;
@@ -142,8 +143,8 @@ private:
     at1_crafting_pointer::Binding main_navigation_{}; // admitted lifetime, not highlight geometry
     std::uint32_t equipment_object_{}, equipment_entry_stack_{};
     bool equipment_ready_{};
-    std::uint32_t save_object_{}, save_global_{}, save_entry_stack_{}, save_loop_stack_{};
-    std::uint64_t save_generation_{}, save_collected_frame_{};
+    std::uint32_t save_object_{}, save_global_{}, save_entry_stack_{}, save_loop_stack_{}, save_caller_{};
+    std::uint64_t save_generation_{}, save_collected_frame_{}, save_title_scope_{};
     bool save_ready_{};
     std::uint16_t save_mode_{};
     KeyboardMenuBinding save_navigation_{}, save_collected_{}, save_draw_{};

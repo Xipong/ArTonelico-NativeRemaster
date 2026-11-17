@@ -249,7 +249,7 @@ void Coordinator::cancel() {
     choice_.cancel(); dialogue_.bind_boot({});
     items_.reset(); items_identity_={};
     menus_={}; menu_depth_=0; recipe_.reset(); recipe_identity_={};
-    save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=0;
+    save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=save_caller_=0;save_title_scope_=0;
     framework_={};framework_depth_=0;equipment_object_=equipment_entry_stack_=0;equipment_ready_=false;
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
 }
@@ -342,14 +342,30 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
            u32(ram,o+432+i*4)!=spec->stages[i].update) return {};
     return {o,equipment_generation_,top.scope,(shop||indexed||formation||keyboard_menu_owner_==Owner::help||keyboard_menu_owner_==Owner::install)?u16(ram,o):0u};
 }
+std::uint64_t Coordinator::title_load_scope(std::span<const std::uint8_t> ram, std::uint32_t entry_stack) const {
+    if(menu_depth_ || framework_depth_!=1) return 0;
+    const auto &f=framework_[0];const auto o=f.object;
+    if(!f.scope || f.stack!=o || f.caller!=0x2d3e60 || f.initial_stage!=0 ||
+       std::uint64_t(entry_stack)+80!=o || !range(ram,o,2464) ||
+       u32(ram,o+2448)!=0x14377c || u32(ram,o-16)!=0x2d3e60 || u32(ram,entry_stack+16)!=0x13cd18 ||
+       u16(ram,o)!=3 || u32(ram,o+8)!=o || u32(ram,o+28)!=4 || u32(ram,o+1032)!=1 || u32(ram,o+2412)!=1) return 0;
+    constexpr std::uint32_t callbacks[]={0x2d333c,0x2d3448,0,0x2d3504};
+    constexpr NativeMenuStage stages[]={{0x2d379c,0x2d37f4},{0x2d3834,0x2d3868},{0x2d3940,0x2d395c},{0x2d3a00,0x2d3bec}};
+    for(unsigned i=0;i<4;++i)
+        if(u32(ram,o+12+i*4)!=callbacks[i] || u32(ram,o+32+i*4)!=stages[i].initialize || u32(ram,o+432+i*4)!=stages[i].update) return 0;
+    const auto selected=u16(ram,o+2378);
+    if(selected>=4 || u32(ram,o+2392+selected*4)!=1) return 0;
+    return f.scope;
+}
 Coordinator::KeyboardMenuBinding Coordinator::save_binding(std::span<const std::uint8_t> ram) const {
     const auto o=save_object_;
     // Slot navigation, or the one source-identified Save overwrite prompt.
     // Other messages, formatting, I/O progress and alternate entry modes stay closed.
-    if(!save_ready_ || !save_entry_stack_ || !save_loop_stack_ || framework_depth_ ||
+    if(!save_ready_ || !save_entry_stack_ || !save_loop_stack_ ||
+       (save_title_scope_ ? title_load_scope(ram,save_entry_stack_)!=save_title_scope_ : framework_depth_!=0) ||
        !range(ram,o,63104) || u32(ram,save_global_)!=o ||
        (save_mode_!=2 && save_mode_!=3) || u16(ram,o+63078)!=save_mode_ || u16(ram,o+63090)>=12 ||
-       (u32(ram,o+63096)&2) || u32(ram,save_entry_stack_-(save_mode_==2?16:8))!=(save_mode_==2?0x2bf34cu:0x2bf33cu) ||
+       (u32(ram,o+63096)&2) || u32(ram,save_entry_stack_-(save_mode_==2?16:8))!=save_caller_ ||
        u32(ram,save_loop_stack_+24)!=(save_mode_==2?0x30c438u:0x30c548u)) return {};
     const auto phase=u16(ram,o+63076);
     if(phase!=2) {
@@ -362,26 +378,29 @@ Coordinator::KeyboardMenuBinding Coordinator::save_binding(std::span<const std::
            u16(ram,o+1396)!=3 || u16(ram,o+1398)!=3 || u32(ram,o+1400)!=0xa80000-26048) return {};
     }
     // A slot ACK cannot authenticate the overwrite popup, or vice versa.
-    return {o,save_generation_,save_loop_stack_,save_mode_|(phase<<8)};
+    return {o,save_generation_,save_loop_stack_,save_mode_|(phase<<8)|(save_title_scope_?0x10000u:0u)};
 }
 void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x30c4e8 || pc==0x30c3e0) {
         const bool load=pc==0x30c3e0;
-        save_mode_=load?2:3;
-        save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=0;
-        if(menu_depth_ && sp>=(load?64u:48u) && !(sp&15) && c.r[31].w[0]==(load?0x2bf34cu:0x2bf33cu) &&
-           std::uint64_t(sp)+32==menus_[menu_depth_-1].stack && c.r[28].w[0]>=20544 &&
+        save_mode_=load?2:3;save_caller_=0;save_title_scope_=0;
+        save_ready_=false;save_object_=save_entry_stack_=save_global_=save_loop_stack_=0;
+        const bool ingame=menu_depth_ && c.r[31].w[0]==(load?0x2bf34cu:0x2bf33cu) &&
+            std::uint64_t(sp)+32==menus_[menu_depth_-1].stack;
+        const auto title=load && c.r[31].w[0]==0x2d3ca4 ? title_load_scope(ram,sp) : 0;
+        if((ingame || title) && sp>=(load?64u:48u) && !(sp&15) && c.r[28].w[0]>=20544 &&
            range(ram,c.r[28].w[0]-20544,4)) {
             if(!serial(save_generation_))return;
             save_entry_stack_=sp;save_global_=c.r[28].w[0]-20544;
+            save_caller_=c.r[31].w[0];save_title_scope_=title;
         }
         revoke();
     } else if(pc==0x30c0f0) {
         const auto object=u32(ram,save_global_);
         if(save_entry_stack_ && std::uint64_t(sp)+(save_mode_==2?64:48)==save_entry_stack_ &&
            c.r[28].w[0]>=20544 && c.r[28].w[0]-20544==save_global_ &&
-           u32(ram,save_entry_stack_-(save_mode_==2?16:8))==(save_mode_==2?0x2bf34cu:0x2bf33cu) &&
+           u32(ram,save_entry_stack_-(save_mode_==2?16:8))==save_caller_ &&
            u32(ram,sp+24)==(save_mode_==2?0x30c438u:0x30c548u) &&
            object && !(object&15) && range(ram,object,63104)) {
             save_object_=object;save_loop_stack_=sp;save_ready_=true;
@@ -390,7 +409,7 @@ void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::ui
         save_ready_=false;revoke();
     } else if(((pc==0x30c578 && save_mode_==3) || (pc==0x30c4d4 && save_mode_==2)) &&
               std::uint64_t(sp)+(save_mode_==2?32:16)==save_entry_stack_) {
-        save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=0;revoke();
+        save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=save_caller_=0;save_title_scope_=0;revoke();
     }
     frame_boundary(ram);
     if(pc==0x30c314) {
