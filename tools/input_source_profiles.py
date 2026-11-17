@@ -17,7 +17,8 @@ DESKTOP_SUPPORT_HEADERS = (
     'native/at1_source_ui.hpp', 'native/at1_ui_owner.hpp', 'native/at1_source_menu_registry.hpp',
     'native/at1_bounded_jsonl_sink.hpp', 'native/at1_source_title_session.hpp', 'native/at1_title_source.hpp',
     'native/at1_interaction_environment.hpp', 'native/at1_draw_evidence_buffer.hpp',
-    'native/at1_source_ram_view.hpp', 'native/at1_extra_source.hpp')
+    'native/at1_source_ram_view.hpp', 'native/at1_extra_source.hpp',
+    'native/at1_source_media.hpp')
 DESKTOP_SOURCES = EVD_SOURCES + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS
 # Preserve the builder's existing insertion order as well as the source sets.
 DESKTOP_STAGED_ORDER = EVD_SOURCES + DESKTOP_SUPPORT_HEADERS[:2] + DESKTOP_ADAPTER_SOURCES + DESKTOP_SUPPORT_HEADERS[2:]

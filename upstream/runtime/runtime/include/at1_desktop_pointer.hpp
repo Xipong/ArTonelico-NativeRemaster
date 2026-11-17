@@ -2,6 +2,7 @@
 #include "at1_ui_owner.hpp"
 #include "at1_extra_source.hpp"
 #include "at1_source_title_session.hpp"
+#include "at1_source_media.hpp"
 #include "at1_interaction_environment.hpp"
 #include "at1_draw_evidence_buffer.hpp"
 #include "at1_pointer_runtime.hpp"
@@ -231,11 +232,10 @@ private:
     std::uint64_t extra_generation_{}, extra_parent_scope_{}, cards_extra_scope_{};
     KeyboardMenuBinding extra_navigation_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> extra_evidence_{};
-    std::uint32_t music_object_{},music_entry_stack_{},music_count_{};
+    std::uint32_t music_object_{},music_entry_stack_{};
     std::uint64_t music_generation_{},music_parent_scope_{};
     bool music_ready_{},music_mapped_{};
-    std::array<std::uint16_t,99> music_indices_{};
-    std::array<std::uint32_t,99> music_labels_{},music_tracks_{};
+    ::at1::source_ui::MusicRows music_rows_{};
     KeyboardMenuBinding music_navigation_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> music_evidence_{};
     std::uint32_t reyvateil_object_{},reyvateil_entry_stack_{},reyvateil_draw_stack_{},reyvateil_draw_context_{};

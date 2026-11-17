@@ -1,0 +1,53 @@
+#include "at1_source_media.hpp"
+#include <cassert>
+#include <iostream>
+#include <vector>
+
+namespace media=at1::source_ui;
+int main() {
+    constexpr std::uint32_t object=0x200000;
+    std::vector<std::uint8_t> ram(16*1024*1024);
+    auto w16=[&](std::uint32_t p,std::uint16_t v){ram[p]=v;ram[p+1]=v>>8;};
+    auto w32=[&](std::uint32_t p,std::uint32_t v){for(unsigned b=0;b<4;++b)ram[p+b]=v>>(8*b);};
+    auto fixture=[&] {
+        std::fill(ram.begin(),ram.end(),0);
+        w32(object+4740,3);
+        unsigned row=0;
+        for(unsigned i:{2u,48u,98u}) {
+            ram[0xc3f8a8+i]=1;
+            w16(object+4540+2*row,i);w16(object+3330+8*row,3);
+            w32(object+3332+8*row,0x10000+i);w32(0x8963d0+16*i,0x10000+i);w32(0x8963d4+16*i,200+i);
+            ++row;
+        }
+    };
+    fixture();const auto original=media::observe_music_rows(ram,object);assert(original);
+    assert(original->count==3);
+    assert((original->entries[0]==media::MusicRow{2,0x10002,202}));
+    assert((original->entries[1]==media::MusicRow{48,0x10030,248}));
+    assert((original->entries[2]==media::MusicRow{98,0x10062,298}));
+    assert(original==media::observe_music_rows(ram,object));
+    // The native snapshot captures media identity, not merely row count. An
+    // accepted owner detects a changed track even when its label is unchanged.
+    w32(0x8963d4+16*48,1234);auto changed=media::observe_music_rows(ram,object);
+    assert(changed&&changed!=original&&changed->entries[1].track==1234);
+    fixture();ram[0xc3f8a8+1]=1;assert(!media::observe_music_rows(ram,object));
+    fixture();ram[0xc3f8a8+48]=0;assert(!media::observe_music_rows(ram,object));
+    fixture();w16(object+4540,48);assert(!media::observe_music_rows(ram,object));
+    fixture();w16(object+3330,2);assert(!media::observe_music_rows(ram,object));
+    fixture();w32(object+3332,0x10003);assert(!media::observe_music_rows(ram,object));
+    fixture();w32(object+4740,100);assert(!media::observe_music_rows(ram,object));
+    fixture();w32(0x8963d0+32,0);assert(!media::observe_music_rows(ram,object));
+    fixture();assert(!media::observe_music_rows({},object));
+    assert(!media::observe_music_rows(ram,0));assert(!media::observe_music_rows(ram,UINT32_MAX-8));
+    assert(!media::observe_music_rows(std::span<const std::uint8_t>(ram.data(),0xc3f8a8+98),object));
+    // Fully unlocked and empty-list boundaries retain source ordering.
+    fixture();unsigned row=0;
+    for(unsigned i=0;i<99;++i) {
+        ram[0xc3f8a8+i]=1;w16(object+4540+2*row,i);w16(object+3330+8*row,3);
+        w32(object+3332+8*row,0x10000+i);w32(0x8963d0+16*i,0x10000+i);w32(0x8963d4+16*i,200+i);++row;
+    }
+    w32(object+4740,99);auto full=media::observe_music_rows(ram,object);
+    assert(full&&full->count==99&&full->entries[98].ordinal==98);
+    w32(object+4740,0);assert(!media::observe_music_rows(ram,object));
+    std::cout << "native media rows PASS: Music ordering, identities, compact map and malformed sources\n";
+}

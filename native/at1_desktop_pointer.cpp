@@ -390,25 +390,15 @@ Coordinator::KeyboardMenuBinding Coordinator::music_binding(std::span<const std:
     if(require_map) {
         if(!music_mapped_||u16(ram,o+2)!=0||!music_map(ram,true))return {};
         const auto g=o+1040,w=g+58;
-        if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=music_count_||u16(ram,w+1024)!=music_count_||u16(ram,w+1026)!=1||
-           u16(ram,w+1028)!=0||u16(ram,w+1030)>=music_count_||u16(ram,g+1088)>=music_count_||
+        if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=music_rows_.count||u16(ram,w+1024)!=music_rows_.count||u16(ram,w+1026)!=1||
+           u16(ram,w+1028)!=0||u16(ram,w+1030)>=music_rows_.count||u16(ram,g+1088)>=music_rows_.count||
            (u16(ram,w+1036)&0x700)!=0x700)return {};
     }
     return {o,music_generation_,f.scope,parent.phase};
 }
 bool Coordinator::music_map(std::span<const std::uint8_t> ram,bool verify) const {
-    const auto o=music_object_;if(!o||!range(ram,o,4768)||!range(ram,0xc3f8a8,99)||!range(ram,0x8963d0,99*16))return false;
-    const auto count=u32(ram,o+4740);if(!count||count>99||(verify&&count!=music_count_))return false;
-    unsigned row=0;
-    for(unsigned i=0;i<99;++i)if(ram[0xc3f8a8+i]) {
-        if(row>=count||u16(ram,o+4540+2*row)!=i||u16(ram,o+3328+8*row)!=0||u16(ram,o+3330+8*row)!=3)return false;
-        const auto label=u32(ram,0x8963d0+16*i),track=u32(ram,0x8963d4+16*i);
-        if(!range(ram,label,1)||u32(ram,o+3332+8*row)!=label)return false;
-        if(verify&&(music_indices_[row]!=i||music_labels_[row]!=label||music_tracks_[row]!=track))return false;
-        ++row;
-    }
-    if(row!=count)return false;
-    return true;
+    const auto observed=::at1::source_ui::observe_music_rows(ram,music_object_);
+    return observed && (!verify || *observed==music_rows_);
 }
 void Coordinator::music_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
@@ -430,12 +420,9 @@ void Coordinator::music_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
         if(b.object&&c.r[16].w[0]==b.object&&std::uint64_t(sp)+64==b.object&&
            (u32(ram,sp+8)==0x13cca4||u32(ram,sp+8)==0x13ccdc)) {
             music_mapped_=false;revoke();
-            if(music_map(ram,false)&&serial(music_generation_)) {
-                music_count_=u32(ram,music_object_+4740);
-                for(unsigned row=0;row<music_count_;++row) {
-                    const auto index=u16(ram,music_object_+4540+2*row);
-                    music_indices_[row]=index;music_labels_[row]=u32(ram,0x8963d0+16*index);music_tracks_[row]=u32(ram,0x8963d4+16*index);
-                }
+            const auto observed=::at1::source_ui::observe_music_rows(ram,music_object_);
+            if(observed&&serial(music_generation_)) {
+                music_rows_=*observed;
                 music_mapped_=true;
             }
         }
