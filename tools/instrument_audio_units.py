@@ -244,7 +244,7 @@ def instrument(folder, output, elf, binding):
     result = {'format': 'at1-audio-native-block-v8', 'input': binding, 'hooks': hooks,
               'instrumenter_sha256': sha(Path(__file__).read_bytes()),
               'adapter_sources': {n: sha((project/n).read_bytes()) for n in
-                                  ('native/at1_native_music.hpp', 'native/at1_native_music.cpp', 'native/at1_audio_contract.hpp',
+                                  ('native/at1_native_music.hpp', 'native/at1_native_music.cpp', 'native/at1_audio_contract.hpp', 'native/at1_audio_trace.hpp',
                                    'native/at1_audio_guest_read.inc', 'native/at1_audio_trace.inc',
                                    'native/at1_audio_replacement.inc', 'native/at1_audio_loop.inc')},
               'files': {n: sha(b) for n, b in files.items()}}

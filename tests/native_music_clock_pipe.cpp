@@ -1,5 +1,5 @@
 #include "stretch.hpp"
-#include "at1_native_music.hpp"
+#include "at1_audio_trace.hpp"
 #include <cmath>
 #include <cassert>
 #include <atomic>

@@ -1,6 +1,6 @@
 #include "window.hpp"
 #include <ostream>
-#include "at1_native_music.hpp"
+#include "at1_audio_trace.hpp"
 #include "big_stack_thread.hpp"
 #include "audio_output_device.hpp"
 
