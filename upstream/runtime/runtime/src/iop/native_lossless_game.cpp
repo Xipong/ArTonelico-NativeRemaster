@@ -15,7 +15,7 @@ bool provide(void *,const at1_native_music::ReplacementRequest &request) {
     // Album edits of a different duration/loop geometry must not silently bind.
     if(!info || request.archive!=0 || info->sample_rate!=request.sample_rate ||
        info->sample_rate!=48000 || info->channels!=2 || info->loop ||
-       info->frame_count!=request.total_frames || !info->frame_count || info->frame_count%32)return false;
+       info->frame_count!=request.total_frames || !info->frame_count)return false;
     if(request.phase==at1_native_music::ReplacementPhase::Header)
         return !request.original_header.empty(); // pinned witness checks native header fields
     return catalog.replace(key,request.frame_offset,request.left,request.right);
@@ -32,8 +32,8 @@ int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostrea
     for(const auto &entry:inspected.tracks()) {
         const auto &d=entry.description;
         const char *reason=entry.key.archive!=0?"not_music_archive":entry.key.member>0x7fffffffu?"member_outside_game_range":
-            d.loop?"loop_playback_not_qualified":(d.frame_count>0x7fffffffu||d.frame_count%32)?"unsupported_frame_count":"requires_matching_live_game_header";
-        const bool candidate=entry.key.archive==0&&entry.key.member<=0x7fffffffu&&!d.loop&&d.frame_count<=0x7fffffffu&&d.frame_count%32==0;
+            d.loop?"loop_playback_not_qualified":(d.frame_count>0x7fffffffu)?"unsupported_frame_count":"requires_matching_live_game_header";
+        const bool candidate=entry.key.archive==0&&entry.key.member<=0x7fffffffu&&!d.loop&&d.frame_count<=0x7fffffffu;
         candidates+=candidate;
         if(comma)out<<',';
         comma=true;

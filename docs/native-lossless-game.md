@@ -60,8 +60,9 @@ or explicitly set `music_pack=` in the chosen INI.
   parse, unique H→T→D→J ownership, and default native callbacks.
 - ADX encoding 3, 4-bit, 18-byte blocks, stereo48k, nonloop v3/v4 header.
 - Replacement is PCM16 stereo48k, **exactly the original frame count**, no
-  replacement loop. Original length and each admitted complete decode are whole
-  32-frame blocks. Header and decoded fields must agree.
+  replacement loop. Decode jobs contain whole 32-frame ADX blocks; a final
+  partial block replaces only the valid source tail. Header and decoded fields
+  must agree; the original completion still owns padding and publication.
 - Baseline is captured at header acceptance, not guessed from first arbitrary
   PCM completion. D136 is not reset by StartAfs; position is D136 minus the
   witnessed baseline. Every subsequent frame/counter/ring span must agree.
@@ -88,7 +89,7 @@ These are contract tests, **not a live retail gameplay/audio A/B capture**.
 The original integer mixer/transport can still change samples. This is lossless
 source decoding, not arbitrary24-bit/high-rate bit-perfect device output. Stereo
 pairs are retained; Dolby Pro Logic II decoding/certification is not claimed.
-Actual game loops, FLAC, arbitrary album timing, midtrack state restoration and
+Actual game loops, arbitrary album timing, midtrack state restoration and
 full native transport takeover remain separate work. The native CRI whole-track
 streamer already tests source loops independently, but that does not qualify
 retail ADX loop mapping.
@@ -126,3 +127,22 @@ For phase-sensitive comparisons, the launcher also offers
 [`--audio-mode direct`](native-audio-output-policy.md). It disables host time
 stretching/notification tones, not original game DSP. Adaptive remains the default;
 both paths are currently PCM16 stereo/48 kHz, not a high-resolution device bypass.
+
+## Original completion and partial tails
+
+The source-bound replacement accepts finite WAV/FLAC frame counts that are not
+multiples of 32. It proves the complete decoded buffer span, then stages only
+`min(decodedFrames, remainingFrames)`. Bytes beyond the valid tail are untouched,
+and a decode larger than the final padded block is refused. The original AOT
+completion still owns ring wrapping, published frame count, ADX byte accounting,
+job release, predictor history and control state. No extra player or clock is
+introduced.
+
+`test_native_music_game_aot.py` pins the retail ELF and four original AOT ranges.
+It compares full CPU state and all non-PCM guest RAM against unmodified execution
+for ten lengths (1..16385), both WAV and FLAC, multiple job sizes and ring wraps.
+It checks unchanged padding, overlarge-job/buffer refusal and duplicate-tail
+rejection. A deliberate accounting mutation must fail. The fixtures generate
+synthetic audio and never publish the private ELF/generated instruction bodies.
+This is evidence for the real completion consumer, not a live-game listening
+test, an album-track mapping or qualification of looping game replacement.

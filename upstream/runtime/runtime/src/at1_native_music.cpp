@@ -326,7 +326,7 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
                !readable(sp,8)||get(b.t+8)!=c.r[16].w[0]||n<24||n>4096||get(b.t+48)||get(b.t+52)||get(b.t+64)||get(d+124)!=b.t){reject(b);continue;}
             auto p=get(sp),available=get(sp+4),total=get(d+24);
             if(available<n||!readable(p,n)||PS2_RAM[p]!=0x80||PS2_RAM[p+1]!=0||
-               ((std::uint32_t(PS2_RAM[p+2])<<8)|PS2_RAM[p+3])+4!=n || !total || total%32 || total>0x7fffffffu){reject(b);continue;}
+               ((std::uint32_t(PS2_RAM[p+2])<<8)|PS2_RAM[p+3])+4!=n || !total || total>0x7fffffffu){reject(b);continue;}
             auto version=PS2_RAM[p+18];auto loopOffset=version==3?22u:34u;
             if((version!=3&&version!=4)||n<loopOffset+2||PS2_RAM[p+loopOffset]||PS2_RAM[p+loopOffset+1]){reject(b);continue;}
             // Source header and parser must agree before catalog admission.
@@ -339,17 +339,20 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
         if(pc!=0x399688 || c.r[16].w[0]!=b.d)continue;
         if(b.stage!=BindStage::Bound||!ownership(b,false)||!normal_stereo(b.d)||get(b.d+124)!=b.t){reject(b);continue;}
         const auto d=b.d,j=b.j,k=get(j+16),counter=get(d+136),remaining=get(d+112);
-        const std::uint64_t frames=std::uint64_t(k/2)*32;
-        if(get(j+12)!=3||get(j+20)!=2||!k||(k&1)||k>get(j+28)||frames>replacement_max_frames||
+        const std::uint64_t decoded=std::uint64_t(k/2)*32;
+        // Original completion publishes only the valid tail of the final ADX
+        // block. Keep its padded PCM/history intact beyond that visible tail.
+        const auto frames=std::min(decoded,std::uint64_t(remaining));
+        if(get(j+12)!=3||get(j+20)!=2||!k||(k&1)||k>get(j+28)||decoded>replacement_max_frames||
            counter<b.baseline||counter-b.baseline!=b.next||get(b.t+64)!=b.next||get(d+24)!=b.total||
-           remaining!=b.total-b.next||remaining%32||frames>remaining||std::uint64_t(counter)+frames>0xffffffffu){reject(b);continue;}
-        const auto l=get(j+32),r=get(j+36),bytes=static_cast<std::uint32_t>(frames*2),input=get(j+24);
-        if(!readable(input,k*18)||!readable(c.r[29].w[0],48)||(l&1)||(r&1)||!readable(l,bytes)||!readable(r,bytes)||overlaps(l,bytes,r,bytes)||
-           get(j+24)!=get(d+72)||std::uint64_t(get(d+104))+frames>get(d+96)||
+           remaining!=b.total-b.next||!remaining||decoded>((std::uint64_t(remaining)+31)/32)*32||std::uint64_t(counter)+frames>0xffffffffu){reject(b);continue;}
+        const auto l=get(j+32),r=get(j+36),bytes=static_cast<std::uint32_t>(frames*2),capacity=static_cast<std::uint32_t>(decoded*2),input=get(j+24);
+        if(!readable(input,k*18)||!readable(c.r[29].w[0],48)||(l&1)||(r&1)||!readable(l,capacity)||!readable(r,capacity)||overlaps(l,capacity,r,capacity)||
+           get(j+24)!=get(d+72)||std::uint64_t(get(d+104))+decoded>get(d+96)||
            std::uint64_t(get(d+92))+std::uint64_t(get(d+104))*2!=l||std::uint64_t(l)+std::uint64_t(get(d+100))*2!=r){reject(b);continue;}
         bool alias=false;
         for(auto [p,n]:std::array<std::pair<std::uint32_t,std::uint32_t>,6>{{{b.h,200},{b.t,168},{d,260},{j,60},{input,k*18},{c.r[29].w[0],48}}})
-            alias|=overlaps(l,bytes,p,n)||overlaps(r,bytes,p,n);
+            alias|=overlaps(l,capacity,p,n)||overlaps(r,capacity,p,n);
         if(alias){reject(b);continue;}
         std::memcpy(replacement_left.data(),PS2_RAM+l,bytes);std::memcpy(replacement_right.data(),PS2_RAM+r,bytes);
         ReplacementRequest req{ReplacementPhase::Pcm,b.archive,b.member,48000,b.total,b.next,{},

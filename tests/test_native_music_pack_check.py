@@ -27,6 +27,10 @@ class PackCheck(unittest.TestCase):
    report=check('0 17 "missing.wav" - -',2);self.assertIn('line 2: source file is missing',report['error'])
    report=check('0 17 "../escape.wav" - -',2);self.assertIn('traversal',report['error'])
    report=check('0 17',2);self.assertIn('line 2:',report['error'])
+   with wave.open(str(folder/'tail.wav'),'wb') as f:
+    f.setnchannels(2);f.setsampwidth(2);f.setframerate(48000);f.writeframes(struct.pack('<hh',1234,-1234)*33)
+   report=check('0 18 "tail.wav" - -',0)
+   self.assertEqual(report['tracks'][0]['frames'],33);self.assertTrue(report['tracks'][0]['candidate'])
  def test_cli_before_disc_and_window(self):
   text=(ROOT/'upstream/runtime/host/main.cpp').read_text();position=text.index('== "--check-music-pack"')
   self.assertLess(position,text.index('const bool from_disc'))
