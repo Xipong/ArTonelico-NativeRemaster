@@ -233,6 +233,10 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+=wrap('song_tabs_selector',part((out/'unit_0072.cpp').read_text(),0x2caf10,0x2caf2c))
     source+=wrap('help_root_native',part((out/'unit_0073.cpp').read_text(),0x2ccecc,0x2ccf7c))
     source+=wrap('help_child_native',part((out/'unit_0073.cpp').read_text(),0x2cd160,0x2cd268))
+    source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',
+        'void popup_size(Cpu&,std::uint32_t,std::uint32_t);void popup_cells(Cpu&,std::uint32_t,std::uint32_t);void popup_clear(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==160){popup_size(c,0,d);return;}if(e==162){popup_cells(c,0,d);return;}if(e==158){popup_clear(c,0,d);return;}')
+    for name,lo,hi in [('popup_initialize',0x11e6d4,0x11e7ac),('popup_size',0x11f3fc,0x11f420),('popup_cells',0x11f420,0x11f540),('popup_clear',0x11f3d0,0x11f3fc)]:source+=wrap(name,part((out/'unit_0007.cpp').read_text(),lo,hi))
+    source+=wrap('popup_activate',part((out/'unit_006F.cpp').read_text(),0x2beb6c,0x2bebb8))
     source+=wrap('save_overwrite_popup',part((GENERATED/'unit_0082.cpp').read_text(),0x309934,0x309984))
     source+=wrap('install_confirmation_call',part((out/'unit_0084.cpp').read_text(),0x3120bc,0x3120cc))
     source+=wrap('install_recipe_list',part((GENERATED/'unit_0086.cpp').read_text(),0x31add8,0x31adf4))

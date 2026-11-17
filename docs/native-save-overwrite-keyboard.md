@@ -12,7 +12,7 @@ The exact retail table at A4131C maps phase 10 to 30A324. Selecting an occupied
 slot from phase 2 changes to phase 10 at 30A098; transition code 30A900→30A92C
 assigns message 17. Other phase-10 causes can use different messages and remain
 closed here. The original popup initializer 309984 constructs template 417C30,
-2 columns and 1 row, with records at object+1388. Original strings A79A38 and
+two entries in one vertical column, with records at object+1388. Original strings A79A38 and
 A79A40 are はい and いいえ. The initialized selector dimensions, selection,
 enable bit, visible alpha and exact record identities are checked.
 
@@ -23,9 +23,12 @@ geometry is inferred, including in widescreen/aspect fallback.
 
 ## Focused native proof and limits
 
-The fixture executes the complete original 309934..309984 popup consumer,
+The fixture initializes the selector with original 11E6D4, 11F3FC/11F420
+and popup activation 2BEB6C, rather than assuming navigation flags. It then
+executes the complete original 309934..309984 popup consumer,
 including its call to original 2BEC40/11E830 and its return mapping: selected
-No maps confirmation to result 2. Neutral, Yes, No and cancel are exercised.
+No maps confirmation to result 2. Neutral, Yes, No, cancel and Up/Down selection changes in both directions
+are exercised. Original navigation returns 4; neutral returns 5.
 The original result and fade fields may change, but the surrounding Save state
 machine and save writer are never executed. No save files or game inventory
 are modified. Tests also reject incorrect mode/message, malformed/hidden

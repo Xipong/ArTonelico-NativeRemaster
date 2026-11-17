@@ -61,6 +61,8 @@ void equipment_hook_0030C314(ps2::Cpu&);
 void equipment_hook_0030C334(ps2::Cpu&);
 void equipment_hook_0030C34C(ps2::Cpu&);
 void equipment_hook_0030C578(ps2::Cpu&);
+void popup_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void popup_activate(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void save_overwrite_popup(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void save_slots_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002C3D34(ps2::Cpu&);
@@ -419,18 +421,20 @@ int main(int argc,char **argv){try{
  {constexpr unsigned W=SAVE+308;
   auto popup=[&](){mf::fixture();std::copy(ram.begin()+mf::N,ram.begin()+mf::N+1080,ram.begin()+W);
    ps2::st32(W,0x417c30);ps2::st32(W+12,2);ps2::st32(W+16,1);ps2::st32(W+24,SAVE+1388);
-   ps2::st16(W+1052,2);ps2::st16(W+1054,1);ps2::st16(W+1058,0);ps2::st16(W+1064,0x700);ps2::st8(W+1070,128);
+   c={};c.budget=1000000;c.r[4].w[0]=W+28;c.r[29].w[0]=ES-1024;c.r[31].w[0]=0x765432;popup_initialize(c,0,0);
+   c.r[4].w[0]=W;popup_activate(c,0,0);ps2::st8(W+1070,128);
    for(unsigned row=0;row<2;++row){ps2::st16(SAVE+1388+row*8,3);ps2::st16(SAVE+1390+row*8,3);ps2::st32(SAVE+1392+row*8,0xa80000-26056+row*8);}
    ps2::st16(SAVE+63076,10);ps2::st16(SAVE+63080,17);};
   popup();flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"overwrite inherited slot ACK");
   save_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment())==(mode==3),"overwrite mode/ACK gate");
   if(mode==3){
-   for(unsigned selection:{0u,1u})for(unsigned button:{0u,0x2000u,0x4000u}){
-    popup();ps2::st16(W+1058,selection);ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=ES-1024;c.r[31].w[0]=0x765432;
-    save_overwrite_popup(c,0,0);check(c.pc==0x765432&&c.r[2].w[0]==(button==0?5u:(button==0x4000||selection==1)?2u:1u),"overwrite original popup result");
+   for(unsigned selection:{0u,1u})for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
+    popup();ps2::st16(W+1058,selection);ps2::st32(0xadea28,button);ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=ES-1024;c.r[31].w[0]=0x765432;
+    save_overwrite_popup(c,0,0);check(c.pc==0x765432&&c.r[2].w[0]==(button==0?5u:(button==0x10||button==0x40)?4u:(button==0x4000||selection==1)?2u:1u),"overwrite original popup result");
     check(ps2::ld32(0xadea30)==button,"overwrite rewrote pad");
+    if(button==0x10||button==0x40)check(ps2::ld16(W+1058)==1-selection,"overwrite original vertical navigation");
    }
-   ps2::st32(0xadea30,0);popup();save_ack();
+   ps2::st32(0xadea28,0);ps2::st32(0xadea30,0);popup();save_ack();
    for(unsigned offset:{63080u,320u,324u,332u,1360u,1362u,1372u,1378u,1388u,1392u,1400u}){
     unsigned original=ps2::ld32(SAVE+offset);ps2::st32(SAVE+offset,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"overwrite malformed source retained lease");
     ps2::st32(SAVE+offset,original);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"overwrite repair reused ACK");save_ack();
