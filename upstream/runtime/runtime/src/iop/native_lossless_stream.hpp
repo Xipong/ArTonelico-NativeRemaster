@@ -28,6 +28,9 @@ public:
     void stop();
     State state() const { return state_; }
     std::uint64_t submitted_frames() const { return cursor_; }
+    struct Identity { TrackKey key; std::uint64_t token,catalog_revision; };
+    // Read-only snapshot of this active producer, not proof of guest SIF ownership.
+    std::optional<Identity> source_identity() const;
 private:
     native_cri::Session &session_;
     LosslessMusicCatalog &catalog_;

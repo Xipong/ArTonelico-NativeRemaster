@@ -1,4 +1,5 @@
 #include "native_lossless_stream.hpp"
+#include "native_game_music_control.hpp"
 #include "cri_adxi_descriptor.hpp"
 #include <cassert>
 #include <fstream>
@@ -62,10 +63,22 @@ int main(int argc,char**argv) {
     }
     assert(stopped && loopPlayed>=10000 && stream.state()==native_music::LosslessStream::State::Complete);
     std::cout<<"whole WAV intro/191-frame loop, continuity and explicit stop PASS\n";
+    using GameControl=native_music::GameMusicControl;
+    using Result=GameControl::Result;using Control=GameControl::Control;
     // Control the actual file-stream consumer, not a detached Session-only cue.
     for(const unsigned track:{13213u,77u}) {
         session->stop_output(0);session->start_output(0);session->take_pcm(pcm);
-        assert(stream.begin({0,track},0x4000));assert(!stream.set_paused(true));
+        assert(stream.begin({0,track},0x4000));
+        GameControl binding(stream);
+        assert(!binding.bind(0x10000,1,{0,999}));
+        assert(!binding.bind(0,1,{0,track})&&!binding.bind(0x10000,0,{0,track}));
+        assert(binding.bind(0x10000,1,{0,track}));
+        assert(!binding.bind(0x20000,2,{0,track}));
+        const auto untouched=session->native_calls();
+        assert(binding.apply(0x20000,1,Control::Stop)==Result::NotMatched);
+        assert(binding.apply(0x10000,2,Control::Stop)==Result::NotMatched);
+        assert(session->native_calls()==untouched);
+        assert(binding.apply(0x10000,1,Control::Pause)==Result::Retry);
         std::size_t played=0;
         auto advance=[&] {
             clock+=6144u*64u;const auto received=session->take_pcm(pcm);
@@ -77,22 +90,24 @@ int main(int argc,char**argv) {
             stream.pump();
         };
         for(unsigned n=0;n<64;++n)advance();
-        assert(stream.set_paused(true)&&stream.pause_requested());
+        assert(binding.apply(0x10000,1,Control::Pause)==Result::Applied&&stream.pause_requested());
         const auto submitted=stream.submitted_frames();
         for(unsigned n=0;n<128;++n)advance();
         const auto settled=played;
         for(unsigned n=0;n<64;++n)advance();
         assert(played==settled&&stream.submitted_frames()==submitted);
         assert(stream.set_volume(255));
-        assert(!stream.set_paused(false)); // pending volume ACK is not overwritten
+        assert(binding.apply(0x10000,1,Control::Resume)==Result::Retry); // pending volume ACK is not overwritten
         for(unsigned n=0;n<64;++n)advance();
         assert(played==settled&&stream.submitted_frames()==submitted);
-        assert(stream.set_paused(false)&&!stream.pause_requested());
+        assert(binding.apply(0x10000,1,Control::Resume)==Result::Applied&&!stream.pause_requested());
         for(unsigned n=0;n<512;++n)advance();
         if(track==13213)assert(played==13213&&stream.state()==native_music::LosslessStream::State::Complete);
         else {
             assert(played>10000&&stream.state()==native_music::LosslessStream::State::Streaming);
-            assert(stream.set_paused(true));stream.stop();
+            assert(binding.apply(0x10000,1,Control::Pause)==Result::Applied);
+            assert(binding.apply(0x10000,1,Control::Stop)==Result::Applied);
+            assert(binding.apply(0x10000,1,Control::Resume)==Result::NotMatched);
             for(unsigned n=0;n<64;++n)advance();
             assert(stream.state()==native_music::LosslessStream::State::Complete);
         }
@@ -100,8 +115,15 @@ int main(int argc,char**argv) {
         std::cout<<"whole source "<<track<<" pause/gain/resume and retained frame/loop position PASS\n";
     }
     // External session owner may revoke while start or volume ACK is pending.
+    GameControl stale_binding(stream);
     for(unsigned phase=0;phase<3;++phase) {
         assert(stream.begin({0,13213},0x4000));
+        if(phase==0)assert(stale_binding.bind(0x11000,8,{0,13213}));
+        if(phase==1) {
+            const auto calls=session->native_calls();
+            assert(stale_binding.apply(0x11000,8,Control::Stop)==Result::LostSource);
+            assert(session->native_calls()==calls); // never stops the new cue
+        }
         if(phase) {
             for(unsigned i=0;i<64 && session->source_state()!=native_cri::Session::SourceState::Playing;++i) {
                 clock+=6144u*64u;session->take_pcm(pcm);

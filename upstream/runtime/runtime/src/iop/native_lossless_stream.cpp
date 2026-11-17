@@ -33,6 +33,11 @@ bool LosslessStream::begin(TrackKey key,std::uint32_t status_ee) {
     state_=!looping_ && cursor_==total_?State::Draining:State::Streaming;
     return true;
 }
+std::optional<LosslessStream::Identity> LosslessStream::source_identity() const {
+    if((state_!=State::Streaming && state_!=State::Draining) ||
+       !session_.source_lease_active(token_) || catalog_.revision()!=catalog_revision_)return {};
+    return Identity{key_,token_,catalog_revision_};
+}
 bool LosslessStream::controls_available() {
     if(state_!=State::Streaming && state_!=State::Draining)return false;
     if(!owns_source())return false;
