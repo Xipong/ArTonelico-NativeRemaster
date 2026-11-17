@@ -12,8 +12,8 @@ from inspect_battle_typography_sources import EXTENT_SHA, NAME_UV
 def require(value, message):
     if not value: raise ValueError(message)
 
-def decode_linear_t4(data):
-    """Strict single-picture, linear 4bpp RGBA32 CLUT16 TIM2 subset."""
+def decode_linear_indexed(data):
+    """Strict linear T4/CLUT16 or T8/CSM1 CLUT256 RGBA32 TIM2 subset."""
     require(len(data)>=64 and data[:4]==b'TIM2', 'TIM2 header')
     require(data[4] in (3,4) and data[5]==0 and struct.unpack_from('<H',data,6)[0]==1,
             'unsupported TIM2 version/alignment/picture count')
@@ -22,19 +22,33 @@ def decode_linear_t4(data):
     width,height=struct.unpack_from('<HH',data,36)
     tex0=struct.unpack_from('<Q',data,40)[0]
     require(0<width<=1024 and 0<height<=1024 and width*height%2==0, 'TIM2 dimensions')
-    require(image_type==4 and clut_type==3 and colors==16 and clut_size==64 and
-            picture_format==0 and mips==1 and (tex0>>20&63)==20 and
+    eight=image_type==5
+    count=256 if eight else 16
+    require(image_type in (4,5) and clut_type==3 and colors==count and clut_size==count*4 and
+            picture_format==0 and mips==1 and (tex0>>20&63)==(19 if eight else 20) and
             (tex0>>51&15)==0 and (tex0>>55&1)==0 and (tex0>>56&31)==0,
             'unsupported indexed layout; do not guess swizzle or palette')
-    require(header_size>=48 and header_size%16==0 and image_size==width*height//2 and
+    require(header_size>=48 and header_size%16==0 and image_size==width*height//(1 if eight else 2) and
             total==header_size+image_size+clut_size and 16+total==len(data), 'TIM2 extents')
     image_start=16+header_size;palette_start=image_start+image_size
-    palette=[data[palette_start+i*4:palette_start+i*4+4] for i in range(16)]
+    palette=[data[palette_start+i*4:palette_start+i*4+4] for i in range(count)]
     require(all(p[3]<=128 for p in palette), 'unsupported source alpha domain')
     rgba=bytearray()
     for i in range(width*height):
-        byte=data[image_start+i//2];rgba.extend(palette[(byte>>(4*(i%2)))&15])
+        if eight:
+            index=data[image_start+i]
+            # Same CSM1 CT32 mapping as gs.cpp::load_clut and the native HD
+            # source matcher: the file stores a 16x16 CLUT, not index order.
+            stored=(index&~0x18)|((index&8)<<1)|((index&16)>>1)
+        else:
+            byte=data[image_start+i//2];stored=(byte>>(4*(i%2)))&15
+        rgba.extend(palette[stored])
     return bytes(rgba),width,height
+
+def decode_linear_t4(data):
+    # Preserve the old strict helper contract for callers that require T4.
+    require(len(data)>=64 and data[35]==4, 'expected T4 image')
+    return decode_linear_indexed(data)
 
 def measure(rgba,width,height,scale=1,threshold=8):
     require(scale in (1,2,4) and 0<width<=4096 and 0<height<=4096 and
@@ -69,8 +83,10 @@ def compare(original,native):
             'note':'Different scripts/words may legitimately differ; this is not a similarity score or a baseline estimate.'}
 
 def bounded_read(path,maximum):
-    require(path.stat().st_size<=maximum,'input file exceeds bound')
-    return path.read_bytes()
+    with path.open('rb') as stream:
+        data=stream.read(maximum+1)
+    require(len(data)<=maximum,'input file exceeds bound')
+    return data
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -81,7 +97,7 @@ def main():
     try:
         encoded=bounded_read(args.original_atlas_extent,10267)
         require(len(encoded)==10267 and hashlib.sha256(encoded).hexdigest()==EXTENT_SHA,'original atlas extent SHA/size mismatch')
-        rgba,w,h=decode_linear_t4(decompress_lzr(encoded,maximum_size=2*1024*1024))
+        rgba,w,h=decode_linear_indexed(decompress_lzr(encoded,maximum_size=2*1024*1024))
         require((w,h)==(256,128),'original battle atlas dimensions')
         rows=[]
         for i,(x,y) in enumerate(NAME_UV):
@@ -101,3 +117,4 @@ def main():
     except (OSError,ValueError) as e:p.exit(2,str(e)+'\n')
     print(json.dumps(report,indent=2,ensure_ascii=False,allow_nan=False))
 if __name__=='__main__':main()
+
