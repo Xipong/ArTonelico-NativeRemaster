@@ -4,6 +4,8 @@
 #include "desktop_pointer.hpp"
 #include "native_input_coordinates.hpp"
 #include "native_button_state.hpp"
+#include "native_action_state.hpp"
+#include "source_pad_projection.hpp"
 #include "ps2/native_video.hpp"
 #include <SDL.h>
 #include <array>
@@ -11,8 +13,6 @@
 #include <cstdint>
 
 namespace desktop_input {
-constexpr int kPointerConfirm = 1020, kPointerCancel = 1021, kInputCount = 1024;
-using Snapshot = std::bitset<kInputCount>;
 
 inline int mouse_input(Uint8 button) {
     switch (button) {
@@ -207,23 +207,7 @@ private:
     std::array<ButtonState, kInputCount> slots_{};
 };
 
-inline bool action_down(const keymap::Config &config, const Snapshot &state, int action) {
-    for (int input : config.inputs[action])
-        if (input > 0 && input < kInputCount && state.test(input)) return true;
-    return false;
-}
-inline std::uint16_t buttons(const keymap::Config &config, const Snapshot &state) {
-    constexpr std::uint16_t masks[] = {1u<<4, 1u<<6, 1u<<7, 1u<<5,
-        0,0,0,0,0,0,0,0, 1u<<14, 1u<<13, 1u<<15, 1u<<12,
-        1u<<10, 1u<<11, 1u<<8, 1u<<9, 1u<<1, 1u<<2, 1u<<3, 1u<<0};
-    std::uint16_t result = 0;
-    for (int i = 0; i <= keymap::Select; ++i)
-        if (action_down(config, state, i)) result |= masks[i];
-    if (action_down(config, state, keymap::Rage)) result |= (1u<<1) | (1u<<2);
-    if (state.test(kPointerConfirm)) result |= 1u<<13;
-    if (state.test(kPointerCancel)) result |= 1u<<14;
-    return result;
-}
+
 } // namespace desktop_input
 
 
