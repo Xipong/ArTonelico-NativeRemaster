@@ -1,4 +1,5 @@
 #include "isolated_replay.hpp"
+#include "bounded_readback.hpp"
 #include "at1_scene_provenance.hpp"
 #include "gpu.hpp"
 #include "../readback_profile.hpp"
@@ -2778,6 +2779,16 @@ bool read_back(WGPUBuffer source, std::uint64_t bytes, void *out, std::uint64_t 
     return mapped != nullptr;
 }
 
+// Verifier bindings may exceed ordinary VRAM staging capacity. Keep the live
+// download buffer and all ordinary download behavior unchanged.
+bool read_replay_buffer(WGPUBuffer source,std::uint64_t bytes,void*out){
+    if(!source||!g_readback)return false;
+    return bounded_readback::copy(wgpuBufferGetSize(source),wgpuBufferGetSize(g_readback),bytes,out,
+        [&](std::uint64_t offset,std::uint64_t count,void*destination){
+            return read_back(source,count,destination,offset);
+        });
+}
+
 bool wait_gpu() {
     post::drain();
     struct Result { bool done=false,success=false; } result;
@@ -3095,7 +3106,7 @@ void verify_isolated_replay_impl() {
     bool ok=true;
     for(unsigned i=0;i<8&&ok;++i)if(i!=2&&i!=3){
         expected[i].resize(g_replay->bytes(i)/4);
-        ok=read_back(live[i],g_replay->bytes(i),expected[i].data());
+        ok=read_replay_buffer(live[i],g_replay->bytes(i),expected[i].data());
     }
     const auto lookup=[](const Command &c){return pipeline_of(c);};
     if(ok)ok=g_replay->run(g_bench.subs,lookup);
@@ -3103,7 +3114,8 @@ void verify_isolated_replay_impl() {
     unsigned mismatched=0,mutated=0;
     for(unsigned i=0;i<8&&ok;++i)if(i!=2&&i!=3){
         std::vector<std::uint32_t> output(expected[i].size()),unchanged(expected[i].size());
-        ok=read_back(g_replay->working(i),g_replay->bytes(i),output.data())&&read_back(live[i],g_replay->bytes(i),unchanged.data());
+        ok=read_replay_buffer(g_replay->working(i),g_replay->bytes(i),output.data())&&read_replay_buffer(live[i],g_replay->bytes(i),unchanged.data());
+        if(!ok)break; // a failed read may have written only a prefix
         if(output!=expected[i])mismatched|=1u<<i;
         if(unchanged!=expected[i])mutated|=1u<<i;
     }
