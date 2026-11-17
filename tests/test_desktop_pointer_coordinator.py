@@ -253,6 +253,16 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+=wrap('extra_fade_init',part(orig,0x13d268,0x13d27c))
     for name,lo,hi in [('extra_popup_init',0x2beb0c,0x2beb6c),('extra_popup_bind',0x2bebb8,0x2bec34),('extra_popup_position',0x2bec34,0x2bec40)]:source+=wrap(name,part((GENERATED/'unit_006F.cpp').read_text(),lo,hi))
     source+=wrap('extra_initialize',part(extra.decode(),0x2d41c8,0x2d429c))
+    # Stop at the first list-construction call: mapping is the original code,
+    # the renderer/list allocation boundary is explicit and never executed.
+    source=source.replace('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==270){if(c.r[5].w[0]!=7||c.r[7].w[0]!=1)throw std::runtime_error("music list shape");c.pc=0x765431;return;}')
+    source+='int music_command=-1;\nvoid unit_0012(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=106)throw std::runtime_error("unexpected music endpoint");music_command=c.r[4].sw[0];c.pc=c.r[31].w[0];}\n'
+    source+=wrap('music_hall_map',part(extra.decode(),0x2d6a04,0x2d6aa8))
+    source+=wrap('music_hall_update',part(extra.decode(),0x2d6b54,0x2d6bdc))
+    source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==77){c.pc=0x765430;return;}')
+    source+=wrap('music_selector_activate',part((GENERATED/'unit_0010.cpp').read_text(),0x1427a8,0x14281c))
+    source=source.replace('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==203){c.pc=0x765429;return;}')
+    source+=wrap('music_list_initialize',part((GENERATED/'unit_0010.cpp').read_text(),0x142158,0x1421c0))
     source+=wrap('extra_selector_call',part(extra.decode(),0x2d429c,0x2d42b4))
     source+=wrap('save_overwrite_popup',part((GENERATED/'unit_0082.cpp').read_text(),0x309934,0x309984))
     source+=wrap('install_confirmation_call',part((out/'unit_0084.cpp').read_text(),0x3120bc,0x3120cc))

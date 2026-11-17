@@ -1,3 +1,8 @@
+void music_list_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void music_selector_activate(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void music_hall_map(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void music_hall_update(ps2::Cpu&,std::uint32_t,std::uint32_t);
+extern int music_command;
 void equipment_hook_002D438C(ps2::Cpu&);
 void equipment_hook_002D43E8(ps2::Cpu&);
 void equipment_hook_002D43FC(ps2::Cpu&);
@@ -705,6 +710,30 @@ int main(int argc,char **argv){try{
    check(c.r[2].w[0]==(button==0?5u:button==0x2000?1u:button==0x4000?2u:4u),"Extra original selector result");
   }
   ps2::st32(0xadea28,0);ps2::st32(0xadea30,0);
+ }
+ // Music Hall original availability compaction, all 99 indices and mixed lists.
+ {constexpr unsigned O=0x1600000,G=O+1040,FLAGS=0xc3f8a8,TABLE=0x8963d0;
+  for(unsigned pattern=0;pattern<102;++pattern){
+   std::fill(ram.begin()+O,ram.begin()+O+4768,0);std::fill(ram.begin()+FLAGS,ram.begin()+FLAGS+99,0);
+   std::vector<unsigned> expected;
+   for(unsigned i=0;i<99;++i){const bool on=pattern<99?i==pattern:pattern==99?false:pattern==100?true:i%3==1;if(on){ram[FLAGS+i]=i%2?255:1;expected.push_back(i);}}
+   const auto before=std::vector<unsigned char>(ram.begin()+FLAGS,ram.begin()+FLAGS+99);
+   c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_hall_map(c,0,0);
+   check(c.pc==0x765431&&ps2::ld32(O+4740)==expected.size()&&c.r[6].w[0]==expected.size(),"music original availability count");
+   check(std::equal(before.begin(),before.end(),ram.begin()+FLAGS),"music mapping modified unlock flags");
+   for(unsigned row=0;row<expected.size();++row){const auto id=expected[row];check(ps2::ld16(O+4540+row*2)==id,"music original compact index");check(ps2::ld16(O+3328+row*8)==0&&ps2::ld16(O+3330+row*8)==3&&ps2::ld32(O+3332+row*8)==ps2::ld32(TABLE+id*16),"music original label record");}
+   if(expected.empty())continue;
+   // Actual original update/selector. Audio endpoint is capture-only, not playback.
+   for(unsigned row=0;row<expected.size();++row)for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_list_initialize(c,0,0);check(c.pc==0x765429,"music list initializer boundary");ps2::st32(G+12,7);ps2::st32(G+24,expected.size());c.r[4].w[0]=G;music_selector_activate(c,0,0);check(c.pc==0x765430,"music native selector activation boundary");
+    ps2::st32(G+2144,0);ps2::st16(G+1092,0);ps2::st16(G+1088,row);ps2::st16(G+58+1024,expected.size());ps2::st16(G+58+1026,1);ps2::st16(G+58+1030,row);ps2::st32(0xadea30,button);ps2::st32(0xadea28,button);music_command=-1;
+    c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_hall_update(c,0,0);
+    check(c.pc==0x765432&&c.r[2].sw[0]==(button==0x4000?1:-1),"music original update result");
+    check(ps2::ld16(G+1088)<expected.size(),"music navigation escaped list");if(button==0x10&&row>0)check(ps2::ld16(G+1088)==row-1,"music Up step");if(button==0x40&&row+1<expected.size())check(ps2::ld16(G+1088)==row+1,"music Down step");
+    const auto track=static_cast<int>(ps2::ld32(TABLE+expected[row]*16+4));if(music_command!=(button==0x2000&&track>=0?track:-1))std::cerr<<"music mismatch pattern="<<pattern<<" row="<<row<<" button="<<button<<" selected="<<ps2::ld16(G+1088)<<" expected="<<track<<" command="<<music_command<<"\n";check(music_command==(button==0x2000&&track>=0?track:-1),"music original playback command mapping");
+   }
+  }
+  ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);
  }
  // Source-bound title lifetime and complete draw, independent of pointer aspect.
  for(bool wide:{false,true}) {
