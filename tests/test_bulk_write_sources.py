@@ -1,0 +1,53 @@
+from pathlib import Path
+import os,subprocess
+ROOT=Path(__file__).resolve().parents[1]
+def extract(s,signature):
+    assert s.count(signature)==1
+    begin=s.index(signature);i=s.index('{',begin)+1;depth=1
+    while depth:
+        depth+=(s[i]=='{')-(s[i]=='}');i+=1
+    return s[begin:i]
+def test_sources(tmp_path):
+    cdvd=(ROOT/'upstream/runtime/runtime/src/iop/cdvdfsv.cpp').read_text();sif=(ROOT/'upstream/runtime/runtime/src/iop/sif.cpp').read_text()
+    selected=extract(cdvd,'void read_to_ee(')+'\n'+extract(sif,'std::uint32_t fit_copy(')+'\n'+extract(sif,'void other_data(')
+    assert selected.count('bulk_write_epoch::Write mutation(')==2
+    cpp=tmp_path/'test.cpp';cpp.write_text(r'''
+#include "at1_bulk_write_epoch.hpp"
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+#include <vector>
+namespace ps2 {
+constexpr unsigned kRamSize=32u<<20;std::uint8_t g_ram[kRamSize]{};
+void watch_span(unsigned,unsigned,const char*){}
+namespace iop {constexpr unsigned kRamSize=2u<<20;std::uint8_t ram[kRamSize]{};unsigned phys(unsigned p){return p&0x1fffffff;}std::uint8_t*ram_ptr(unsigned p){return ram+(phys(p)&(kRamSize-1));}void bad_span(const char*,unsigned,std::uint64_t,const char*){}}
+namespace disc {
+constexpr unsigned kSector=2048;bool native=false,observing=false;unsigned reads=0;
+void check(){if(observing)assert(!at1_bulk_write_epoch::snapshot());}
+template<class Sink>bool read_native_bytes(std::uint64_t,std::size_t bytes,Sink sink){if(!native)return false;check();std::vector<std::uint8_t>data(bytes,0x5a);auto first=std::min<std::size_t>(700,bytes);sink(0,data.data(),first);sink(first,data.data()+first,bytes-first);++reads;return true;}
+void read(unsigned,unsigned count,void*out){check();std::memset(out,0x5a,count*kSector);++reads;}
+}
+struct Header{unsigned words[4];};struct Rend{unsigned values[5];};Rend sent{};unsigned sends=0;
+Rend make_rend(const Header&,unsigned record,unsigned paddr,unsigned rpc,unsigned receive,unsigned cmd){return {{record,paddr,rpc,receive,cmd}};}
+void send(const void*p,std::size_t n){assert(n==sizeof sent);std::memcpy(&sent,p,n);++sends;}
+'''+selected+r'''
+}
+int main(){using namespace ps2;using namespace at1_bulk_write_epoch;
+ // No configure call means genuinely dormant default path.
+ auto start=detail::epoch.load();disc::native=true;read_to_ee(0,1,0x1000);assert(detail::epoch==start&&detail::writers==0);
+ std::array<unsigned char,4096> reference{};
+ for(bool fast:{false,true})for(bool enabled:{false,true}){
+ configure_at_quiescent_boundary(enabled);disc::native=fast;disc::observing=enabled;disc::reads=0;std::memset(g_ram+0x1000,0,4097);auto old=snapshot();read_to_ee(3,2,0x80001000);assert(disc::reads==1&&g_ram[0x1000+4096]==0);for(unsigned i=0;i<4096;++i)assert(g_ram[0x1000+i]==0x5a);if(enabled)assert(old&&!unchanged(old)&&snapshot());else assert(snapshot()==0);
+ }
+ configure_at_quiescent_boundary(true);disc::native=true;disc::observing=true;read_to_ee(0,1,kRamSize-31);for(unsigned i=0;i<31;++i)assert(g_ram[kRamSize-31+i]==0x5a);
+ disc::observing=false;auto old=snapshot();read_to_ee(0,0,0x1000);assert(unchanged(old));
+ // SIF retains clipping, exact copied bytes and reply data with observer off/on.
+ std::array<std::uint8_t,48> packet{};auto word=[&](unsigned at,unsigned value){std::memcpy(packet.data()+at,&value,4);};word(16,1);word(20,2);word(24,3);word(28,4);word(32,iop::kRamSize-32);word(36,kRamSize-16);word(40,64);std::memset(iop::ram+iop::kRamSize-32,0x77,32);
+ for(bool enabled:{false,true}){configure_at_quiescent_boundary(enabled);old=snapshot();sends=0;other_data(packet.data());assert(sends==1);for(unsigned i=0;i<16;++i)assert(g_ram[kRamSize-16+i]==0x77);for(unsigned i=0;i<4;++i)assert(sent.values[i]==i+1);assert(sent.values[4]==0x8000000c);if(enabled)assert(!unchanged(old)&&snapshot());}
+ configure_at_quiescent_boundary(true);old=snapshot();word(40,0);other_data(packet.data());assert(unchanged(old));
+}
+''')
+    exe=tmp_path/'test';subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'upstream/runtime/runtime/include'),str(cpp),'-o',str(exe)],check=True)
+    subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
