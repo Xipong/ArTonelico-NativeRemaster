@@ -1,3 +1,8 @@
+void shop_buy_confirmation(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void shop_sell_confirmation(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void shop_root_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void shop_buy_quantity(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void shop_sell_quantity(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002DD488(ps2::Cpu&);
 void equipment_hook_002DD4F8(ps2::Cpu&);
 void equipment_hook_002DD6C0(ps2::Cpu&);
@@ -383,6 +388,43 @@ int main(int argc,char **argv){try{
  auto shop_ack=[&](){shop_draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
  shop_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop draw ACK missing");
  check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Shop invented pointer surface");
+ // Actual root Buy/Sell/Back menu, including native cross-unit continuation.
+ for(unsigned selected:{0u,1u})for(unsigned button:{0x2000u,0x4000u}){
+  ps2::st16(SHOP,1);shop_ack();mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+SHOP+1076);
+  ps2::st32(SHOP+2124,0x3f800000);ps2::st16(SHOP+2106,selected);ps2::st16(SHOP+2192,0);ps2::st16(SHOP+2194,1);
+  ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=SHOP;c.r[29].w[0]=SHOP-512;c.r[31].w[0]=0x765432;shop_root_native(c,0,0);
+  check(c.pc==0x765432&&c.r[2].sw[0]==-1&&ps2::ld16(SHOP)==(button==0x4000?16u:selected==0?2u:9u),"Shop root original selection");
+  flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop root transition inherited ACK");
+ }
+ // Quantity mutations use the real native control, not synthesized results.
+ constexpr unsigned Q=SHOP+73360,NUM=Q+48;
+ for(unsigned phase:{6u,13u})for(unsigned count:{1u,5u,9u})for(unsigned button:{0x10u,0x40u,0x2000u,0x4000u}){
+  ps2::st16(SHOP,phase);ps2::st32(Q+84,0x10000);ps2::st32(NUM,1|2|8|16);ps2::st32(NUM+4,count);ps2::st32(NUM+8,1);ps2::st32(NUM+12,9);ps2::st32(NUM+16,1);ps2::st32(NUM+20,0);shop_ack();
+  check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop quantity source ACK missing");
+  ps2::st32(0xadea28,0);ps2::st32(0xadea30,button);ps2::st16(0xadea40,0);ps2::st16(0xadea44,0);
+  c={};c.budget=1000000;c.r[4].w[0]=SHOP;c.r[29].w[0]=SHOP-512;c.r[31].w[0]=0x765432;
+  if(phase==6)shop_buy_quantity(c,0,0);else shop_sell_quantity(c,0,0);
+  unsigned expected=button==0x10?std::min(9u,count+1):button==0x40?std::max(1u,count-1):count;
+  check(c.pc==0x765432&&c.r[2].sw[0]==-1&&ps2::ld32(NUM+4)==expected&&ps2::ld16(Q+80)==expected,"Shop original quantity clamp/result");
+  check(ps2::ld16(SHOP)==(button==0x2000?(phase==6?7u:14u):button==0x4000?(phase==6?3u:10u):phase),"Shop quantity original transition");
+  check(ps2::ld32(0xadea30)==button,"Shop quantity rewrote pad");flush();
+  if(button==0x2000||button==0x4000)check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop quantity ACK crossed phase");
+ }
+ ps2::st32(0xadea30,0);ps2::st16(SHOP,6);ps2::st32(Q+84,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"inactive quantity retained lease");
+ ps2::st16(SHOP,3);shop_ack();
+ // Original Yes/No prompt handlers stop at the next phase; transaction
+ // routines are never invoked. Currency/inventory storage is not touched.
+ for(unsigned phase:{7u,14u})for(unsigned selected:{0u,1u})for(unsigned button:{0x2000u,0x4000u}){
+  ps2::st16(SHOP,phase);shop_ack();mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+SHOP+1076);
+  ps2::st32(SHOP+2124,0x3f800000);ps2::st16(SHOP+2106,selected);ps2::st16(SHOP+2192,0);ps2::st16(SHOP+2194,1);
+  ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=SHOP;c.r[29].w[0]=SHOP-512;c.r[31].w[0]=0x765432;
+  if(phase==7)shop_buy_confirmation(c,0,0);else shop_sell_confirmation(c,0,0);
+  unsigned expected=button==0x2000&&selected==0?(phase==7?8u:15u):(phase==7?5u:12u);
+  check(c.pc==0x765432&&c.r[2].sw[0]==-1&&ps2::ld16(SHOP)==expected,"Shop native Yes/No transition");
+  check(ps2::ld32(0xadea30)==button,"Shop confirmation rewrote pad");flush();
+  check(co.owner()==Owner::none&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop prompt authorized transaction phase");
+ }
+ ps2::st32(0xadea30,0);ps2::st16(SHOP,3);shop_ack();
  // A phase change between draw begin/end cannot reuse the previous image.
  ps2::st16(SHOP,3);c.r[5].w[0]=SHOP;c.r[29].w[0]=SHOP-48;c.r[31].w[0]=0x13cd50;equipment_hook_002DBBA8(c);
  ps2::st16(SHOP,10);ps2::st32(SHOP-80+16,0x13cd50);c.r[17].w[0]=0xade9c0;equipment_hook_002DBD68(c);
@@ -402,7 +444,7 @@ int main(int argc,char **argv){try{
  ps2::st32(0xadea30,0);ps2::st16(SHOP,3);shop_ack();
  ps2::st16(SHOP,10);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop buy ACK authorized sell phase");shop_ack();
  for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop held lease expired");}
- for(unsigned phase:{0u,1u,2u,4u,5u,9u,11u,16u,17u,65535u}){
+ for(unsigned phase:{0u,2u,4u,5u,8u,9u,11u,12u,15u,16u,17u,65535u}){
   ps2::st16(SHOP,phase);flush();check(co.owner()==Owner::none&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"unsupported Shop phase borrowed owner");
   ps2::st16(SHOP,3);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop phase resume invented ACK");shop_ack();
  }

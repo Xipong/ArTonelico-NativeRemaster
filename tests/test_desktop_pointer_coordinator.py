@@ -187,6 +187,25 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+=wrap('shop_hide',part((GENERATED/'unit_0010.cpp').read_text(),0x14302c,0x14305c))
     source+=wrap('shop_buy_native',part((out/'unit_0077.cpp').read_text(),0x2dc1f0,0x2dc290))
     source+=wrap('shop_sell_native',part((out/'unit_0077.cpp').read_text(),0x2dcc9c,0x2dcd3c))
+    source=source.replace('void unit_006F(Cpu&c,std::uint32_t e,std::uint32_t){',
+        'void shop_root_widget(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==274){shop_root_widget(c,0,d);return;}')
+    source+=wrap('shop_root_widget',part((out/'unit_006F.cpp').read_text(),0x2bec40,0x2bec78))
+    root_body=part((out/'unit_0076.cpp').read_text(),0x2dbfd0,0x2dc000) if 'L_002DC000:' in (out/'unit_0076.cpp').read_text() else (out/'unit_0076.cpp').read_text().split('L_002DBFD0:',1)[1].split('\n}\n',1)[0]
+    if not root_body.startswith('L_002DBFD0:'):root_body='L_002DBFD0:'+root_body
+    for entry,pc in [(1,0x2dc000),(2,0x2dc008),(3,0x2dc048)]:root_body=root_body.replace(f'[[clang::musttail]] return unit_0077(c, {entry}u, depth);',f'goto L_{pc:08X};')
+    root_body+='\n'+part((out/'unit_0077.cpp').read_text(),0x2dc000,0x2dc058)
+    source+=wrap('shop_root_native',root_body)
+    source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',
+        'void qty_numeric(Cpu&,std::uint32_t,std::uint32_t);void qty_inc(Cpu&,std::uint32_t,std::uint32_t);void qty_dec(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==176){qty_numeric(c,0,d);return;}if(e==183){qty_inc(c,0,d);return;}if(e==184){qty_dec(c,0,d);return;}')
+    source+='namespace ps2 {void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("unexpected quantity divide by zero");}}\n'
+    source+='void qty_widget(Cpu&,std::uint32_t,std::uint32_t);void qty_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0082(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==209)qty_widget(c,0,d);else if(e==220)qty_hide(c,0,d);else throw std::runtime_error("unselected quantity edge");}\n'
+    for name,lo,hi in [('qty_numeric',0x11f7e4,0x11fa80),('qty_inc',0x11fa80,0x11fb28),('qty_dec',0x11fb28,0x11fbf0)]:source+=wrap(name,part((out/'unit_0007.cpp').read_text(),lo,hi))
+    for name,lo,hi in [('qty_widget',0x3093d4,0x30944c),('qty_hide',0x3095e4,0x30961c)]:source+=wrap(name,part(slot_source.decode(),lo,hi))
+    source+=wrap('shop_buy_quantity',part((out/'unit_0077.cpp').read_text(),0x2dc5e8,0x2dc650))
+    source+=wrap('shop_sell_quantity',part((out/'unit_0077.cpp').read_text(),0x2dcf9c,0x2dd004))
+    source=source.replace('c.r[4].w[0]!=18)', 'c.r[4].w[0]!=18 && c.r[4].w[0]!=24)')
+    source+=wrap('shop_buy_confirmation',part((out/'unit_0077.cpp').read_text(),0x2dc770,0x2dc810))
+    source+=wrap('shop_sell_confirmation',part((out/'unit_0077.cpp').read_text(),0x2dd124,0x2dd1c4))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
