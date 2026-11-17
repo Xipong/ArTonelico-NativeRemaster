@@ -1,5 +1,6 @@
 #include "at1_hd_textures.hpp"
 #include "at1_dds.hpp"
+#include "at1_dds_file.hpp"
 #include "replacement_stream.hpp"
 #include "pcsx2_replacement_key.hpp"
 #define XXH_INLINE_ALL
@@ -10,7 +11,6 @@
 static_assert(std::endian::native == std::endian::little, "native GS/BC payload stream requires little endian");
 #include <cstdio>
 #include <cstring>
-#include <fstream>
 #include <sstream>
 #include <stdexcept>
 
@@ -448,22 +448,8 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
             // refusal states: can_fit and eviction ignore their absent payload.
             it=cache_.try_emplace(cache_key).first;
             auto &c=it->second;
-            std::ifstream f(file->path,std::ios::binary|std::ios::ate); require(bool(f),"cannot open DDS");
-            const auto end=f.tellg();
-            require(end>=0 && end<=std::streamoff(128u<<20),"DDS file exceeds bounded intake");
-            const auto size=static_cast<std::size_t>(end);
-            require(size>=128,"invalid DDS header");
-            f.seekg(0);
-            const auto read_bytes=[&](void *destination,std::size_t n) {
-                f.read(static_cast<char *>(destination),std::streamsize(n));
-                stats_.dds_read_bytes+=static_cast<std::uint64_t>(f.gcount());
-                require(bool(f),"cannot read DDS");
-            };
-            std::array<std::uint8_t,148> header{};
-            read_bytes(header.data(),128);
-            const auto header_size=dds::header_size(header);
-            if (header_size>128) read_bytes(header.data()+128,header_size-128);
-            const auto layout=dds::inspect(std::span(header).first(header_size),size);
+            dds::File input(file->path,stats_.dds_read_bytes);
+            const auto &layout=input.layout();
             const auto n=layout.bytes;
             if (n>budget_) {
                 ++stats_.over_budget; ++stats_.reject;
@@ -477,11 +463,7 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
                 auto im=std::make_shared<Image>();
                 im->width=layout.width; im->height=layout.height; im->format=layout.format;
                 im->blocks.resize(n/4); im->key=cache_key; im->source=*file;
-                read_bytes(im->blocks.data(),n);
-                // The initial extent came from this opened file, not a separate
-                // path stat. Detect truncation/growth of the discarded tail too.
-                f.seekg(0,std::ios::end);
-                require(bool(f) && f.tellg()==end,"DDS extent changed during read");
+                input.read_base(im->blocks);
                 while (stats_.cachebytes>budget_-n) {
                     auto victim=cache_.end();
                     for (auto v=cache_.begin();v!=cache_.end();++v)
