@@ -71,6 +71,13 @@ DESKTOP_NATIVE_SOURCES['native/at1_source_menu_registry.hpp'] = 'runtime/include
 DESKTOP_NATIVE_SOURCES['native/at1_bounded_jsonl_sink.hpp'] = 'runtime/include/at1_bounded_jsonl_sink.hpp'
 
 
+# Recipe's desktop producer also binds the Shop source adapter. Keep this
+# profile explicit: do not broaden EVD, desktop-pointer or keyboard receipts.
+RECIPE_DESKTOP_NATIVE_SOURCES = {**DESKTOP_NATIVE_SOURCES, **{
+    'native/at1_shop_pointer'+ext: 'runtime/'+('include/' if ext=='.hpp' else 'src/')+'at1_shop_pointer'+ext
+    for ext in ('.hpp', '.cpp')}}
+
+
 TEXT_NATIVE_SOURCES = {
     'native/' + name + ext: 'runtime/' + ('include/' if ext == '.hpp' else 'src/') + name + ext
     for name in ('at1_text_bootstrap', 'at1_text_overlay') for ext in ('.hpp', '.cpp')}
@@ -231,10 +238,17 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     return result
 
 
-def validate_pointer_sources(runtime: Path, transformed: dict) -> dict:
+def validate_pointer_sources(runtime: Path, transformed: dict, *, mode: str = 'pointer') -> dict:
     """Do not bind current project helpers while compiling stale staged copies."""
     sources = transformed.get('adapter_sources', {})
-    expected = DESKTOP_NATIVE_SOURCES if transformed.get('desktop_modal') else POINTER_NATIVE_SOURCES
+    if mode not in ('pointer', 'recipe_pointer', 'menu_keyboard'):
+        raise ValueError('unknown pointer adapter profile: ' + mode)
+    if mode == 'recipe_pointer':
+        if transformed.get('format') != 'at1-recipe-pointer-output-v1' or transformed.get('desktop_modal') is not True:
+            raise ValueError('recipe desktop adapter profile drift')
+        expected = RECIPE_DESKTOP_NATIVE_SOURCES
+    else:
+        expected = DESKTOP_NATIVE_SOURCES if transformed.get('desktop_modal') else POINTER_NATIVE_SOURCES
     if set(sources) != set(expected):
         raise ValueError('pointer adapter source binding set drift')
     for public, staged in expected.items():
@@ -1153,7 +1167,7 @@ def main() -> int:
                 options = {'desktop_modal': True} if (mode=='pointer' and args.dialogue_pointer_hooks) or mode=='recipe_pointer' else {}
                 transformed = apply_api_transform(script, stage, result, elf, **options)
                 if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
-                    receipt[mode + '_hooks']['staged_adapter_sources'] = validate_pointer_sources(runtime, transformed)
+                    receipt[mode + '_hooks']['staged_adapter_sources'] = validate_pointer_sources(runtime, transformed, mode=mode)
                 if mode == 'recipe_pointer':
                     receipt['recipe_pointer_hooks']['setter_sources'] = {
                         name: file_binding(runtime / name) for name in
