@@ -1129,7 +1129,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             }
             items_presented_=s.items; items_presented_valid_=list_pointer;
             item_tabs_presented_=s.item_tabs;item_tabs_presented_valid_=tab_pointer;
-            if(items_presented_valid_||item_tabs_presented_valid_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false,true});
+            if(items_presented_valid_||item_tabs_presented_valid_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,items_presented_valid_,true});
             else transport_.clear(); // keyboard uses source ACK, never guessed wide coordinates
             items_navigation_=binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -1751,6 +1751,11 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         return transport_.take(frame_,menu_surface_,command);
     };
     for(unsigned n=0;n<16 && take();++n) {
+        if(command.action==desktop_input::PointerAction::cancel){
+            at1_pointer::Event e{at1_pointer::EventKind::cancel,double(command.x),double(command.y),items_presented_.frame,viewport_};
+            if(c.r[16].w[0]==b.owner+1524&&std::uint64_t(sp)+96==b.owner&&c.r[31].w[0]==0x2c4ad0&&range(ram,sp,84)&&u32(ram,sp+32)==0x13cd18&&u32(ram,sp+80)==0x2c54b0&&items_.cancel_input(e,items_presented_,b,ram,{pc,b.owner})){items_pending_=true;items_pending_frame_=frame_;}
+            return;
+        }
         if(command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement) {
             at1_pointer::Event e{at1_pointer::EventKind::move,double(command.x),double(command.y),items_presented_.frame,viewport_};
             const auto a=items_.scroll(e,command.action==desktop_input::PointerAction::increment ? -1 : 1,items_presented_,b,ram,{pc,b.owner});
@@ -1775,7 +1780,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu&c,std::span<std::uint8_t> ram,st
 std::uint32_t Coordinator::selector_cancel_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,true);}
 std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original,bool cancelling) {
     frame_boundary(ram);
-    if(cancelling&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation)return original;
+    if(cancelling&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
     if(owner_==Owner::shop) {
         const bool cancel_pending=shop_confirm_pending_==-2||(shop_pending_&&shop_.cancel_pending());
         // Native input wins even if its confirm branch returns before the cancel read.
@@ -1826,6 +1831,7 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
     if (owner_==Owner::items) {
         if(!items_pending_) return original;
         if(original || u32(ram,0xadea30) || u32(ram,0xadea28)) { revoke(); return original; }
+        if(cancelling!=items_.cancel_pending())return original;
         // The category selector executes first in the same Items main update.
         // It must not consume the list's pending pulse. Only the authenticated
         // generic-list read is the one-shot consumer.
@@ -1836,7 +1842,7 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
         if(!items_presented_valid_ ||
            frame_<items_pending_frame_ || frame_-items_pending_frame_>2) { revoke(); return original; }
         const auto operand=items_.pressed_read(ram,items_.binding(),
-            {0x11e870,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
+            {cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
         items_.cancel(); items_presented_valid_=false; transport_.clear();
         return operand;
     }

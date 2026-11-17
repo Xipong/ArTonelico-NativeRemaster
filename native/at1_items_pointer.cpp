@@ -199,13 +199,26 @@ Action Bridge::scroll(Event e,int direction,const Snapshot &p,Binding live,Ram r
     if(ordinal<0 || ordinal>=now.count || !(now.flags[ordinal]&1)) return {};
     return {ActionKind::focus,ordinal,now.ids[ordinal],0x142f00,live.owner+2704};
 }
+bool Bridge::cancel_input(Event e,const Snapshot&p,Binding live,Ram ram,Update c) {
+    cancel();Snapshot now{};
+    if(!supported_||live!=live_||p.binding!=live||!live.active||c.pc!=0x2c4ca8||c.owner!=live.owner||
+       !viewport(p.viewport)||e.frame!=p.frame||e.viewport_revision!=p.viewport.revision||
+       !state(ram,live,now)||!same_state(p,now)||now.selected!=p.selected||!(now.selector_flags&0x400))return false;
+    pending_=p;pending_row_=-2;return true;
+}
 std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t original) {
     const int row=pending_row_;pending_row_=-1;
-    if (row<0 || live!=live_ || pending_.binding!=live || !live.active || read.pc!=0x11e870 ||
-        read.selector!=live.owner+2762 || read.return_pc!=0x1422b0 || !fits(ram,read.stack,64) ||
+    if (row==-1 || live!=live_ || pending_.binding!=live || !live.active || read.pc!=(row==-2?0x11e900u:0x11e870u) ||
+        read.selector!=live.owner+2762 || read.return_pc!=0x1422b0 || !fits(ram,read.stack,76) ||
         read.stack+128!=live.owner || u32(ram,read.stack+32)!=0x31ade8 || u32(ram,read.stack+48)!=0x2c490c ||
         u32(ram,read.stack+72)!=0x13ccf8) return original;
-    Snapshot now{};const auto &r=pending_.rows[row];
+    Snapshot now{};
+    if(row==-2){
+        if(!state(ram,live,now)||!same_state(pending_,now)||now.selected!=pending_.selected||!(now.selector_flags&0x400))return original;
+        return original|0x4000;
+    }
+    if(row<0||row>=10)return original;
+    const auto &r=pending_.rows[row];
     if (!state(ram,live,now) || !same_state(pending_,now) || now.selected!=r.ordinal ||
         static_cast<std::int32_t>(u32(ram,live.owner+29436))!=r.item_id || !(now.flags[r.ordinal]&2) ||
         !(now.selector_flags&0x200)) return original;

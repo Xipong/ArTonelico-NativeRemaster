@@ -74,6 +74,8 @@ public:
     // Does not arm confirmation; the original setter owns scroll/cache changes.
     Action scroll(Event, int direction, const Snapshot &, Binding,
                   std::span<const std::uint8_t>, Update);
+    bool cancel_input(Event, const Snapshot &, Binding, std::span<const std::uint8_t>, Update);
+    bool cancel_pending() const { return pending_row_==-2; }
     // Identity unless a coordinate confirm was requested AND the ORIGINAL setter
     // and selected-ID consumer have now run. Never modifies global 0xadea30.
     std::uint32_t pressed_read(std::span<const std::uint8_t> ram, Binding live,
