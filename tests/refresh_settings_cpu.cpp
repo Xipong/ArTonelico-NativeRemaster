@@ -58,6 +58,19 @@ int main(int argc,char**argv){
     s.edit();s.draft.width=1920;s.draft.height=1200;
     assert(s.apply(21000,setter));assert(s.cancel(setter));
     assert(s.draft.width==3440&&s.draft.height==1440&&s.current.width==3440);
+    host_settings::Video remembered;remembered.width=1920;remembered.height=1080;
+    remembered.fps=170;remembered.cursor=150;remembered.scale=4;
+    const auto resized=host_settings::windowed_restore(remembered,false,1600,1000);
+    assert(resized.width==1600&&resized.height==1000&&resized.fps==170&&resized.cursor==150&&resized.scale==4);
+    const auto leave=host_settings::windowed_restore(resized,true,3840,2160);
+    assert(leave.width==1600&&leave.height==1000); // don't remember desktop-fullscreen size
+    assert(host_settings::windowed_restore(resized,false,0,1000).width==1600);
+    assert(host_settings::windowed_restore(resized,false,1600,-1).height==1000);
+    // Setter rollback baseline now observes manual resize, not startup dimensions.
+    auto restore_baseline=resized;auto fullscreen_target=resized;fullscreen_target.fullscreen=true;
+    auto rollback=host_settings::windowed_restore(restore_baseline,fullscreen_target.fullscreen,3840,2160);
+    assert(!rollback.fullscreen&&rollback.width==1600&&rollback.height==1000);
     std::cout<<"refresh settings: detect/edit/preview/keep/persist/monitor move/rollback/failure/phase PASS\n";
 }
+
 

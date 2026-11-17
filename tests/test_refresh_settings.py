@@ -17,3 +17,13 @@ def test_resolution_detection_only_edits_draft():
     assert 'host_settings::sizes_for_display' in edit
     assert 'g_settings.draft.width = next.first' in edit
     assert 'set_player_video' not in edit and 'g_settings.current' not in edit
+
+
+def test_fullscreen_snapshots_windowed_restore_before_apply():
+    text=(ROOT/'upstream/runtime/host/window.cpp').read_text()
+    toggle=text.split('void toggle_fullscreen() {',1)[1].split('void window_pixels(',1)[0]
+    assert 'if (!g_window) return;' in toggle
+    assert 'if (g_settings.preview && !g_settings.cancel(set_player_video)) return;' in toggle
+    assert 'if(!fullscreen)SDL_GetWindowSize(g_window,&width,&height);' in toggle
+    assert toggle.index('host_settings::windowed_restore') < toggle.index('if(set_player_video(target,error))')
+    assert 'g_settings.current.width=g_live_video.width' in toggle

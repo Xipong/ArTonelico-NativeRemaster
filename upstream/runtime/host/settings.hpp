@@ -57,5 +57,13 @@ inline std::vector<std::pair<int,int>> sizes_for_display(std::pair<int,int> desk
     return sizes;
 }
 
+// Remember only observed windowed dimensions. Desktop-fullscreen size must
+// never replace the window size that F11 is supposed to restore.
+inline Video windowed_restore(Video saved,bool fullscreen,int width,int height) {
+    if(!fullscreen&&width>0&&height>0){saved.width=width;saved.height=height;}
+    return saved;
 }
+
+}
+
 

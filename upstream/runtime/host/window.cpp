@@ -1028,8 +1028,15 @@ void service_system_settings() {
 }
 
 void toggle_fullscreen() {
+    if (!g_window) return;
     if (g_system_settings && !reset_system_settings()) return;
-    auto target=g_live_video;target.fullscreen=!(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN);
+    if (g_settings.preview && !g_settings.cancel(set_player_video)) return;
+    const bool fullscreen=(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;
+    int width=0,height=0;
+    if(!fullscreen)SDL_GetWindowSize(g_window,&width,&height);
+    g_live_video=host_settings::windowed_restore(g_live_video,fullscreen,width,height);
+    g_settings.current.width=g_live_video.width;g_settings.current.height=g_live_video.height;
+    auto target=g_live_video;target.fullscreen=!fullscreen;
     std::string error;
     if(set_player_video(target,error))g_settings.current.fullscreen=target.fullscreen;
     else std::fprintf(stderr,"[video] fullscreen change failed: %s\n",error.c_str());
@@ -2596,6 +2603,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
 
 

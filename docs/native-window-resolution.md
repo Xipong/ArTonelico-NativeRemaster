@@ -21,3 +21,15 @@ and rejects/rolls back unsupported requests rather than silently saving them.
 Apply starts the existing preview. Keep saves through the canonical settings
 backend; Cancel, focus loss or the preview timeout restores the previous choice.
 This change does not touch simulation speed or the presentation limit.
+
+
+F11 now remembers the actual manually resized window dimensions before entering
+borderless fullscreen. Leaving fullscreen restores that size, not the startup
+preset. Desktop-fullscreen dimensions never overwrite the remembered window
+size. Pending settings previews are canceled before toggling; if rollback fails,
+the toggle is refused. Observing a resize updates live state only and does not
+silently save an INI file. The setter's failure rollback uses that observed size.
+
+Checks cover the settings helper and ordering, plus an SDL dummy-driver
+window-resize/fullscreen/restore round trip. The dummy-driver result is not a
+claim of live Windows monitor/DPI acceptance.
