@@ -143,7 +143,8 @@ std::uint32_t over(std::uint32_t dst, std::array<int,3> rgb, unsigned a) {
     for (unsigned c=0; c<3; ++c) out |= ((unsigned(rgb[c])*a+(dst>>(c*8)&255)*remainder+alpha/2)/alpha) << (c*8);
     return out;
 }
-bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canvas) {
+bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canvas, int *baseline=nullptr) {
+    if(baseline) *baseline=-1;
     for (int em=l.preferred; em>=l.minimum; --em) {
         const auto face=std::find_if(faces.begin(),faces.end(),[&](const auto &f){return f.em==unsigned(em);});
         if (face==faces.end()) return false;
@@ -198,6 +199,7 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             pixel=(pixel&0xffffffu)|((((pixel>>24)*128+127)/255)<<24);
             canvas.rgba[std::size_t(y+oy)*cw+x+ox]=pixel;
         }
+        if(baseline) *baseline=oy+16-top;
         return true;
     }
     return false;
@@ -220,11 +222,15 @@ void prepare_battle_captions() {
     if(battle.names_ready)for(auto &l:battle.names)l.preset=1;
     if(os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")!="1")return;
     for(unsigned i=0;i<10;++i) {
+        Label l;l.text=at1::battle_commands::captions[i];l.preferred=l.minimum=24;
+        l.width=256;l.height=40;l.align=1;
+        ui::Canvas source;int baseline=-1;
+        if(!outline_a(l,state.faces,source,&baseline) || baseline<0)return;
         const auto render=[&](std::u32string_view text,ui::Canvas &canvas){
-            Label l;l.text=text;l.preferred=l.minimum=24;l.width=256;l.height=40;l.align=1;
-            return outline_a(l,state.faces,canvas);
+            if(text!=at1::battle_commands::captions[i])return false;
+            canvas=std::move(source);return true;
         };
-        if(!at1::battle_commands::prepare(i,render,battle.commands[i].prepared))return;
+        if(!at1::battle_commands::prepare(i,render,battle.commands[i].prepared,baseline))return;
     }
     for(auto &l:battle.commands)l.preset=1;
     battle.commands_ready=true;
@@ -659,4 +665,5 @@ bool draw_packet(Cpu &c, const Binding &b) {
 }
 Counters counters() { return stats; }
 }
+
 

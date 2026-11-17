@@ -11,11 +11,12 @@ def main():
         assert struct.unpack_from('<I4h',b,0x4a39a8-0xff000)==(0x49de30,24,1,0,0)
     with tempfile.TemporaryDirectory() as d:
         p=Path(d);source=(ROOT/'native/at1_battle_commands.hpp').read_text()
-        needle='const int ox=4,oy=(ch-h)/2;'
+        needle='const int ox=4;'
         assert source.count(needle)==1
-        reference=source.replace('namespace at1::battle_commands {','namespace at1::battle_commands_centered_reference {').replace(needle,'const int ox=(cw-w)/2,oy=(ch-h)/2;')
+        reference=source.replace('namespace at1::battle_commands {','namespace at1::battle_commands_centered_reference {').replace(needle,'const int ox=(cw-w)/2;')
         (p/'centered_reference.hpp').write_text(reference)
         exe=p/'test'
         subprocess.run(['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(ROOT/'native'),'-I'+str(p),str(ROOT/'tests/battle_command_anchor_cpu.cpp'),'-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 if __name__=='__main__':main()
+

@@ -13,8 +13,8 @@ inline constexpr std::u32string_view captions[]{U"Атака",U"Навык",U"З
 // the complete styled image uniformly to em16, never squeeze the horizontal.
 // No mutable guest widget, panel size, anchor, texture UV or battle state edit.
 template<class Render>
-bool prepare(unsigned index, Render render, native_ui::Canvas &out) {
-    if(index>=10) return false;
+bool prepare(unsigned index, Render render, native_ui::Canvas &out, int source_baseline=-1) {
+    if(index>=10 || source_baseline < -1) return false;
     native_ui::Canvas source;
     if(!render(captions[index],source) || source.raster_scale!=4 || source.glyph_mode ||
        source.width>512 || source.height>128 || !source.width || !source.height ||
@@ -36,7 +36,17 @@ bool prepare(unsigned index, Render render, native_ui::Canvas &out) {
     // 91x23 sprite, drawn at the panel's fixed +24,+1 label origin. Re-centering
     // each translated word introduced a different horizontal displacement.
     // Retain one logical pixel of AA safety; no glyph scaling or guest-anchor edit.
-    canvas.rgba.assign(cw*ch,0);const int ox=4,oy=(ch-h)/2;
+    const int ox=4;
+    int oy=(ch-h)/2; // compatibility for producers without font-bearing metadata
+    if(source_baseline>=0) {
+        if(source_baseline<top || source_baseline>rows) return false;
+        // The real em24 bearing, not a guess from the word's flattened ink.
+        // A common 17.25px baseline preserves the dominant existing placement.
+        // Round only the final placement: keep every 2/3 contour sample intact.
+        oy=69-(2*(source_baseline-top)+1)/3;
+        if(oy<4 || oy+h>ch-4) return false;
+    }
+    canvas.rgba.assign(cw*ch,0);
     for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
         const double x0=x*1.5,x1=(x+1)*1.5,y0=y*1.5,y1=(y+1)*1.5;
         double alpha=0;std::array<double,3> rgb{};
@@ -56,4 +66,5 @@ bool prepare(unsigned index, Render render, native_ui::Canvas &out) {
     out=std::move(canvas);return true;
 }
 }
+
 
