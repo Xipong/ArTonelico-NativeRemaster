@@ -88,7 +88,7 @@ private:
         at1_items_confirmation::Snapshot item_confirm{};
         at1_items_target::Snapshot item_target{};
         bool target_packet_proven{};
-        bool items_list_valid{},items_tabs_valid{},category_packet_proven{};
+        bool items_empty_valid{}, items_list_valid{},items_tabs_valid{},category_packet_proven{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
         at1_system_menu::PointerSnapshot pc{};

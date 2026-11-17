@@ -61,6 +61,9 @@ public:
     bool lifetime(std::uint32_t pc, std::uint32_t owner, int result = -1);
     Binding binding() const { return live_; }
     bool active(std::span<const std::uint8_t>) const;
+    // Cancel-only empty inventory snapshot; never authorizes a row hit or setter.
+    bool empty_active(std::span<const std::uint8_t>) const;
+    bool empty_snapshot(std::span<const std::uint8_t>,std::uint64_t,Viewport,Snapshot&) const;
     void reset();
     void cancel();
     bool begin_draw(Binding live, std::uint64_t frame, Viewport viewport);

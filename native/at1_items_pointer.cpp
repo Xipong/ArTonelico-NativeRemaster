@@ -16,7 +16,7 @@ bool viewport(Viewport v) {
 bool same_view(Viewport a, Viewport b) {
     return a.revision==b.revision && a.left==b.left && a.top==b.top && a.width==b.width && a.height==b.height;
 }
-bool state(Ram ram, Binding b, Snapshot &s) {
+bool state(Ram ram, Binding b, Snapshot &s, bool allow_empty=false) {
     if (!b.active || !b.generation || (b.owner&15) || !b.owner || !fits(ram,b.owner,29472)) return false;
     // Main phase only: nested use/target dialogs own different navigation.
     if(u16(ram,b.owner)!=0 || u16(ram,b.owner+2)!=0 || u32(ram,b.owner+1032)!=1 ||
@@ -26,19 +26,19 @@ bool state(Ram ram, Binding b, Snapshot &s) {
     if(s.category<0 || s.category>7 || s16(ram,b.owner+2556)!=s.category)return false;
     const auto l=b.owner+2688, g=l+16;
     s.binding=b;s.mode=s16(ram,l+4);s.count=s16(ram,l+21550);
-    if ((s.mode!=3 && s.mode!=4) || s.count<1 || s.count>566) return false;
+    if ((s.mode!=3 && s.mode!=4) || s.count<0 || (!allow_empty && s.count==0) || s.count>566) return false;
     const unsigned t=s.mode==3?0x4207b0:0x41f070;
     const unsigned stride=s.mode==3?4:5, hi=s.mode==3?46:56;
     if (!fits(ram,t,(hi+10)*48) || u32(ram,g)!=t || u32(ram,g+12)!=10 ||
         u32(ram,g+16)!=4 || u32(ram,g+20)!=stride || u32(ram,g+24)!=unsigned(s.count) ||
         u32(ram,g+28)!=unsigned(s16(ram,l+6)) || u32(ram,g+28)<1 ||
-        u32(ram,g+28)>unsigned((20416-2304)/(s.count*8)) || u32(ram,g+32)!=unsigned(s.mode) ||
+        u32(ram,g+28)>unsigned((20416-2304)/(std::max(s.count,1)*8)) || u32(ram,g+32)!=unsigned(s.mode) ||
         u32(ram,g+36)!=l+2304 || u32(ram,g+40)!=6 || u32(ram,g+44)!=hi ||
         s16(ram,g+1082)!=s.count || s16(ram,g+1084)!=1 || s16(ram,g+1086)!=0 ||
         s16(ram,g+1090)!=std::min(s.count,10)) return false;
     s.scroll=s16(ram,g+1092);s.selected=s16(ram,g+1088);
     if (s.scroll<0 || s.scroll>std::max(0,s.count-10) || u32(ram,g+2144)!=unsigned(s.scroll) ||
-        s.selected<s.scroll || s.selected>=std::min(s.count,s.scroll+10)) return false;
+        (s.count==0 ? (s.selected!=0 || s.scroll!=0) : (s.selected<s.scroll || s.selected>=std::min(s.count,s.scroll+10)))) return false;
     s.visible=std::min(10,s.count-s.scroll);
     s.selector_flags=u16(ram,g+1094);
     // Settled, fully opaque native list only. No interpolation or guessed clipping.
@@ -56,6 +56,7 @@ bool state(Ram ram, Binding b, Snapshot &s) {
             (atlas!=0x411480 && atlas!=0x4114d0 && atlas!=0x411520) || !fits(ram,atlas,60) ||
             s16(ram,atlas+12)!=20 || s16(ram,atlas+16)!=0 || s16(ram,atlas+18)!=0) return false;
     }
+    if(s.count==0 && !std::all_of(ram.begin()+g+58,ram.begin()+g+58+1024,[](auto v){return v==0;}))return false;
     std::copy_n(ram.begin()+l+2304, s.count*8*u32(ram,g+28), s.customization.begin());
     for (int i=0;i<s.count;++i) {
         s.ids[i]=s16(ram,l+20416+2*i);s.eligibility[i]=s16(ram,l+21552+2*i);s.flags[i]=ram[g+58+i];
@@ -86,6 +87,11 @@ Bridge::Bridge(std::string_view sha):supported_(sha==retail_sha256) {}
 void Bridge::cancel() { armed_row_=pending_row_=-1; drawing_=false; }
 void Bridge::reset() { cancel();allocation_=0;live_={};drawing_=false; }
 bool Bridge::active(Ram ram) const {Snapshot s{};return state(ram,live_,s);}
+bool Bridge::empty_active(Ram ram) const {Snapshot s{};return state(ram,live_,s,true)&&s.count==0;}
+bool Bridge::empty_snapshot(Ram ram,std::uint64_t frame,Viewport v,Snapshot&out) const {
+    out={};if(!supported_||!frame||!viewport(v)||!state(ram,live_,out,true)||out.count!=0)return false;
+    out.frame=frame;out.viewport=v;return true;
+}
 bool Bridge::lifetime(unsigned pc,unsigned owner,int) {
     if(!supported_)return false;
     if(pc==0x2c54a4) {
@@ -203,7 +209,7 @@ bool Bridge::cancel_input(Event e,const Snapshot&p,Binding live,Ram ram,Update c
     cancel();Snapshot now{};
     if(!supported_||live!=live_||p.binding!=live||!live.active||c.pc!=0x2c4ca8||c.owner!=live.owner||
        !viewport(p.viewport)||e.frame!=p.frame||e.viewport_revision!=p.viewport.revision||
-       !state(ram,live,now)||!same_state(p,now)||now.selected!=p.selected||!(now.selector_flags&0x400))return false;
+       !state(ram,live,now,p.count==0)||!same_state(p,now)||now.selected!=p.selected||!(now.selector_flags&0x400))return false;
     pending_=p;pending_row_=-2;return true;
 }
 std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t original) {
@@ -214,7 +220,7 @@ std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t 
         u32(ram,read.stack+72)!=0x13ccf8) return original;
     Snapshot now{};
     if(row==-2){
-        if(!state(ram,live,now)||!same_state(pending_,now)||now.selected!=pending_.selected||!(now.selector_flags&0x400))return original;
+        if(!state(ram,live,now,pending_.count==0)||!same_state(pending_,now)||now.selected!=pending_.selected||!(now.selector_flags&0x400))return original;
         return original|0x4000;
     }
     if(row<0||row>=10)return original;

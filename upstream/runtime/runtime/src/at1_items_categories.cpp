@@ -29,6 +29,7 @@ bool identity(const Snapshot&a,const Snapshot&b){return a.binding==b.binding&&a.
 bool view(Viewport v){return v.revision&&std::isfinite(v.left)&&std::isfinite(v.top)&&std::isfinite(v.width)&&std::isfinite(v.height)&&v.width>0&&v.height>0;}
 }
 bool active(Ram r,Binding b){Snapshot s{};return state(r,b,s);}
+bool matches(Ram r,const Snapshot&p){Snapshot now{};return state(r,p.binding,now)&&identity(p,now);}
 bool same_surface(const Snapshot&a,const Snapshot&b){
  if(!identity(a,b)||a.viewport.left!=b.viewport.left||a.viewport.top!=b.viewport.top||a.viewport.width!=b.viewport.width||a.viewport.height!=b.viewport.height||a.viewport.revision!=b.viewport.revision)return false;
  for(unsigned i=0;i<8;++i){const auto &x=a.tabs[i],&y=b.tabs[i];if(x.left!=y.left||x.top!=y.top||x.right!=y.right||x.bottom!=y.bottom)return false;}return true;

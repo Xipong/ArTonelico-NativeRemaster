@@ -12,6 +12,7 @@ struct Snapshot {
     std::array<std::uint32_t,5> layout{};
 };
 bool active(std::span<const std::uint8_t>,Binding);
+bool matches(std::span<const std::uint8_t>,const Snapshot&);
 bool same_surface(const Snapshot&,const Snapshot&);
 class Bridge {
 public:

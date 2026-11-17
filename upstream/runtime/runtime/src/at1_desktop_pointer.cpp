@@ -1207,12 +1207,15 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             items_navigation_=items_.binding();desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if (owner_==Owner::items) {
             const auto binding=items_.binding();
-            if ((s.items_list_valid && !(s.items.binding==binding)) ||
+            if (((s.items_list_valid||s.items_empty_valid) && !(s.items.binding==binding)) ||
                 (s.items_tabs_valid && !(s.item_tabs.binding==binding))) continue;
-            const bool lists=s.items_list_valid&&items_.active(ram);
+            const bool lists=(s.items_list_valid&&items_.active(ram))||(s.items_empty_valid&&items_.empty_active(ram));
             const bool tabs=s.items_tabs_valid&&at1_items_categories::active(ram,binding);
             if(!lists&&!tabs)continue;
-            const bool list_pointer=lists && s.viewport_matches && (!widescreen_ || s.list_packet_proven);
+            // An empty list has no row hit geometry. Its cancel-only surface is
+            // backed by the completed category draw, not a fabricated list row.
+            const bool empty=s.items_empty_valid&&tabs;
+            const bool list_pointer=lists && (!s.items_empty_valid||tabs) && s.viewport_matches && (!widescreen_ || (empty?s.category_packet_proven:s.list_packet_proven));
             const bool tab_pointer=tabs && s.viewport_matches && (!widescreen_ || s.category_packet_proven);
             if (list_pointer!=items_presented_valid_ || tab_pointer!=item_tabs_presented_valid_ ||
                 (list_pointer&&!at1_items_pointer::same_surface(items_presented_,s.items)) ||
@@ -1825,7 +1828,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
     if(pc!=0x2c4ca8) return;
     if(u32(ram,pc)!=0x000f7840) { cancel(); return; }
     const auto b=items_.binding();
-    if(c.r[17].w[0]!=b.owner || !items_.active(ram)) { revoke(); return; }
+    if(c.r[17].w[0]!=b.owner || (!items_.active(ram)&&!items_.empty_active(ram))) { revoke(); return; }
     // The native generic selector runs before phase-zero mapping. A click
     // therefore survives exactly until the next selector evaluation, never
     // rewriting the global pad word or manufacturing an inventory ID.
@@ -1845,6 +1848,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
     };
     for(unsigned n=0;n<16 && take();++n) {
         if(command.action==desktop_input::PointerAction::cancel){
+            if(items_presented_.count==0&&(!item_tabs_presented_valid_||!at1_items_categories::matches(ram,item_tabs_presented_))){revoke();return;}
             at1_pointer::Event e{at1_pointer::EventKind::cancel,double(command.x),double(command.y),items_presented_.frame,viewport_};
             if(c.r[16].w[0]==b.owner+1524&&std::uint64_t(sp)+96==b.owner&&c.r[31].w[0]==0x2c4ad0&&range(ram,sp,84)&&u32(ram,sp+32)==0x13cd18&&u32(ram,sp+80)==0x2c54b0&&items_.cancel_input(e,items_presented_,b,ram,{pc,b.owner})){items_pending_=true;items_pending_frame_=frame_;}
             return;
@@ -1932,7 +1936,7 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
         if(c.r[4].w[0]!=binding.owner+2762 || c.r[31].w[0]!=0x1422b0 ||
            std::uint64_t(c.r[29].w[0])+128!=binding.owner) return original;
         items_pending_=false;
-        if(!items_presented_valid_ ||
+        if(!items_presented_valid_ || (items_presented_.count==0&&(!item_tabs_presented_valid_||!at1_items_categories::matches(ram,item_tabs_presented_))) ||
            frame_<items_pending_frame_ || frame_-items_pending_frame_>2) { revoke(); return original; }
         const auto operand=items_.pressed_read(ram,items_.binding(),
             {cancelling?0x11e900u:0x11e870u,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
@@ -2090,6 +2094,10 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     } else if (owner_==Owner::items) {
         s.items_list_valid=items_collected_valid_ && items_collected_.frame==frame && items_.active(ram);
         s.items_tabs_valid=item_tabs_collected_valid_ && item_tabs_collected_.frame==frame && at1_items_categories::active(ram,items_.binding());
+        // Snapshot empty input state in the same immutable submission as the
+        // category image; presentation must not manufacture it from newer RAM.
+        if(!s.items_list_valid&&s.items_tabs_valid)
+            s.items_empty_valid=items_.empty_snapshot(ram,frame,item_tabs_collected_.viewport,s.items);
         s.valid=s.items_list_valid||s.items_tabs_valid;
         if(s.items_list_valid) { s.items=items_collected_; s.list_packet_proven=items_packet_proven_; }
         if(s.items_tabs_valid) {s.item_tabs=item_tabs_collected_;s.category_packet_proven=category_packet_proven_;}
