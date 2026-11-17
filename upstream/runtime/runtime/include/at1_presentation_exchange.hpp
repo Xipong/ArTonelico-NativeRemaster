@@ -1,0 +1,51 @@
+#pragma once
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <mutex>
+
+namespace ps2::at1_input {
+// Cross-thread transport only. Record owns source/owner identity; the EE consumer
+// retains all admission, freshness, sorting and semantic-handler policy.
+// Record has frame (zero means free), acknowledged and success members.
+// Caller contract: submit/drain/clear and owner cleanup are serialized on the
+// EE thread. Other threads may only acknowledge; they cannot inspect owner state.
+template<class Record, std::size_t Capacity>
+class PresentationExchange {
+    static_assert(Capacity>0);
+public:
+    // EE: retain the original first-free-slot policy. A full queue is reported
+    // to the caller, which decides how to revoke its source-owned surfaces.
+    bool submit(const Record &record) {
+        std::lock_guard lock(mutex_);
+        for(auto &slot:submitted_) if(!slot.frame){slot=record;return true;}
+        return false;
+    }
+    // Render thread: never reads guest RAM, resolves owners or runs callbacks.
+    bool acknowledge(std::uint64_t frame,bool success) {
+        std::lock_guard lock(mutex_);
+        if(frame<=last_ack_)return false;
+        for(auto &slot:submitted_) if(slot.frame==frame){
+            slot.acknowledged=true;slot.success=success;last_ack_=frame;return true;
+        }
+        return false;
+    }
+    // EE: physical slot order is preserved. Sorting remains the caller's policy.
+    std::array<Record,Capacity> drain_acknowledged() {
+        std::array<Record,Capacity> ready{};
+        std::lock_guard lock(mutex_);
+        std::size_t n=0;
+        for(auto &slot:submitted_) if(slot.acknowledged){ready[n++]=slot;slot={};}
+        return ready;
+    }
+    // Revocation retires submitted images, NOT the monotonic ACK watermark.
+    void clear_pending() {
+        std::lock_guard lock(mutex_);
+        submitted_={};
+    }
+private:
+    std::mutex mutex_;
+    std::array<Record,Capacity> submitted_{};
+    std::uint64_t last_ack_{};
+};
+} // namespace ps2::at1_input

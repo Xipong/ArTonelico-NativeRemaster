@@ -245,8 +245,7 @@ void Coordinator::revoke() {
     battle_acked_={}; battle_ack_slot_=0;
     choice_bridge_.cancel(); choice_collected_valid_=choice_presented_valid_=false;
     collected_={}; presented_={};
-    std::lock_guard lock(mutex_);
-    submitted_={};
+    presentation_.clear_pending();
     grathnode_navigation_={};grathnode_draw_={};
     reyvateil_navigation_={};reyvateil_draw_={};reyvateil_image_entered_=reyvateil_image_complete_=false;
     gallery_navigation_={};gallery_draw_={};gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
@@ -1381,12 +1380,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     } else dialogue_.set_context({});
 }
 void Coordinator::flush(std::span<const std::uint8_t> ram) {
-    std::array<Submitted,3> ready{};
-    {
-        std::lock_guard lock(mutex_);
-        unsigned n=0;
-        for (auto &s:submitted_) if (s.acknowledged) { ready[n++]=s; s={}; }
-    }
+    auto ready=presentation_.drain_acknowledged();
     std::sort(ready.begin(),ready.end(),[](const auto &a,const auto &b){return a.frame<b.frame;});
     for (const auto &s:ready) {
         if (!s.frame || s.epoch!=epoch_ || s.owner!=owner_) continue;
@@ -2524,22 +2518,10 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
     save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;movie_collected_={};movie_collected_frame_=0;gallery_collected_={};gallery_collected_frame_=0;grathnode_collected_={};grathnode_collected_frame_=0;reyvateil_collected_={};reyvateil_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
-    bool full=false;
-    {
-        std::lock_guard lock(mutex_);
-        auto free=std::find_if(submitted_.begin(),submitted_.end(),[](const auto &x){return !x.frame;});
-        full=free==submitted_.end();
-        if (!full) *free=s;
-    }
-    if (full) revoke(); // bounded refusal, never latest-draw fallback
+    if (!presentation_.submit(s)) revoke(); // bounded refusal, never latest-draw fallback
 }
 bool Coordinator::on_frame_presented(std::uint64_t frame, bool success) {
-    std::lock_guard lock(mutex_);
-    if (frame<=last_ack_) return false;
-    for (auto &s:submitted_) if (s.frame==frame) {
-        s.acknowledged=true; s.success=success; last_ack_=frame; return true;
-    }
-    return false; // retired/unsubmitted ACK cannot clear the next owner
+    return presentation_.acknowledge(frame,success); // retired/unsubmitted ACK cannot clear the next owner
 }
 Coordinator &session() {
     static Coordinator coordinator(desktop_input::pointer_bridge(),at1_pointer::session(),at1_dialogue_pointer::session());

@@ -58,7 +58,8 @@ POINTER_NATIVE_SOURCES = {
 }
 
 
-DESKTOP_NATIVE_SOURCES = {**POINTER_NATIVE_SOURCES, **{
+DESKTOP_NATIVE_SOURCES = {**POINTER_NATIVE_SOURCES,
+    'native/at1_presentation_exchange.hpp': 'runtime/include/at1_presentation_exchange.hpp', **{
     'native/'+name+ext: 'runtime/'+('include/' if ext=='.hpp' else 'src/')+name+ext
     for name in ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target')
     for ext in ('.hpp', '.cpp')}}
