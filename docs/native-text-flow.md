@@ -22,6 +22,8 @@ Words that fit keep their existing metrics and wrapping. A word or unspaced
 Japanese run wider than the available row now breaks at complete measured
 tokens. Source closing punctuation stays with the preceding glyph; opening
 brackets stay with the following glyph. Compound `CS30` remains indivisible.
+The same glue rules apply across ordinary blanks and zero-width controls at
+preferred word breaks; only authored `CR` overrides them explicitly.
 An ink-free trailing blank may receive zero visual advance when its advance
 alone exceeds the right edge. Its encoded bytes, metric offset and ordinary
 operation are retained, so this does not delete text or typewriter positions.

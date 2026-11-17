@@ -26,6 +26,23 @@ int main() {
     assert((out.offsets==std::vector<std::uint32_t>{0,2,10,12}));
     assert((out.advances==std::vector<std::uint32_t>{10,4,10,10}));
     assert(out.d==24 && out.h==24 && out.v==2 && out.metric);
+    // Punctuation owns the nearest nonblank glyph across ordinary spaces and
+    // colour controls. A preferred word break cannot strand either side.
+    t.replacement={0x84,0x50,0x84,0x51,0xf0,0x40,0xf0,0x41,0};
+    auto closing=plan_layout(t,text);
+    assert((closing.layout==Bytes{0x84,0x50,'C','R',0x84,0x51,0xf0,0x40,0xf0,0x41,0}));
+    assert((closing.offsets==std::vector<std::uint32_t>{0,4,6,8}));
+    assert((closing.advances==std::vector<std::uint32_t>{10,10,4,10}));
+    t.replacement={0xf0,0x48,0xf0,0x40,0x84,0x50,0x84,0x51,0};
+    auto opening=plan_layout(t,text);
+    assert((opening.layout==Bytes{0xf0,0x48,0xf0,0x40,0x84,0x50,'C','R',0x84,0x51,0}));
+    assert((opening.offsets==std::vector<std::uint32_t>{0,2,4,8}));
+    assert((opening.advances==std::vector<std::uint32_t>{10,4,10,10}));
+    t.replacement={0x84,0x50,0x84,0x51,0xf0,0x40,'C','L','R','E',0xf0,0x41,0};
+    auto controlled=plan_layout(t,text);
+    assert((controlled.layout==Bytes{0x84,0x50,'C','R',0x84,0x51,0xf0,0x40,'C','L','R','E',0xf0,0x41,0}));
+    assert((controlled.offsets==std::vector<std::uint32_t>{0,4,6,12}));
+    assert(controlled.advances==closing.advances && preflight(controlled.layout,255)==1);
     auto pair=[](Bytes &b,std::uint16_t p){b.push_back(p>>8);b.push_back(p);};
     t.replacement.clear();for(int i=0;i<7;++i)pair(t.replacement,russian_cp932(U'Ж'));t.replacement.push_back(0);
     auto word=plan_layout(t,text);

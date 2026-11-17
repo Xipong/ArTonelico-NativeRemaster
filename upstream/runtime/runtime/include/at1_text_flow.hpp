@@ -53,6 +53,20 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
         consumed += t.size;
     }
     if (consumed != source.size()-1) return Error::input;
+    // Word separators and emergency splits must share the same glue rules.
+    // Ordinary blanks and zero-width controls do not become punctuation's
+    // owner: protect every boundary up to the next nonblank visible token.
+    // Authored CR remains an explicit break, even beside glued punctuation.
+    std::vector<bool> breakable(tokens.size()+1,true);
+    std::size_t previous=tokens.size();
+    for(std::size_t i=0;i<tokens.size();++i) {
+        const auto &t=tokens[i];
+        if(t.newline){previous=tokens.size();continue;}
+        if(t.space || !(t.metric || t.advance || t.ink || t.columns))continue;
+        if(previous!=tokens.size() && (tokens[previous].glue_right || t.glue_left))
+            std::fill(breakable.begin()+previous+1,breakable.begin()+i+1,false);
+        previous=i;
+    }
     Layout next;
     std::uint64_t x = 0, columns = 0, total = 0;
     auto newline = [&]() {
@@ -108,7 +122,7 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
             for (std::size_t i=first;i<last;++i) {
                 const auto &t=tokens[i];
                 const bool visible=t.metric || t.advance || t.ink || t.columns;
-                if (visible && previous && !previous->glue_right && !t.glue_left) cut=i;
+                if (visible && previous && breakable[i] && !previous->glue_right && !t.glue_left) cut=i;
                 part.right=std::max(part.right,part.pen+t.ink);
                 part.trim=i+1==last && t.space && !t.ink && part.pen<=width && part.pen+t.advance>width;
                 part.pen+=part.trim?0:t.advance;part.columns+=t.columns;
@@ -130,7 +144,7 @@ inline Error plan(std::span<const std::uint8_t> source, std::span<const Token> t
             auto error = flush(first, i); if (error != Error::none) return error;
             error = newline(); if (error != Error::none) return error;
             first = i+1;
-        } else if (tokens[i].break_after) {
+        } else if (tokens[i].break_after && breakable[i+1]) {
             const auto error = flush(first, i+1); if (error != Error::none) return error;
             first = i+1;
         }

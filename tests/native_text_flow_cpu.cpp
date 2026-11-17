@@ -47,6 +47,20 @@ int main() {
     assert(flow::plan(long_word,word,30,out)==flow::Error::none);
     assert((out.bytes==Bytes{'A','B','C','R','C','!',0}));
     assert((out.offsets==std::vector<std::uint32_t>{0,1,4,5}));
+    // Glue crosses multiple blanks, but an authored newline still wins.
+    const Bytes spaced{'A','B',' ',' ','!',0};
+    word={{0,1,10,10,1,1,true},{1,1,10,10,1,1,true},
+          {2,1,2,0,1,1,true,true,false,true},{3,1,2,0,1,1,true,true,false,true},
+          {4,1,10,10,1,1,true,false,false,false,true}};
+    assert(flow::plan(spaced,word,24,out)==flow::Error::none);
+    assert((out.bytes==Bytes{'A','C','R','B',' ',' ','!',0}));
+    const auto glued=out;
+    assert(flow::plan(spaced,word,23,out)==flow::Error::width);
+    assert(out.bytes==glued.bytes && out.offsets==glued.offsets && out.advances==glued.advances && out.lines==glued.lines);
+    const Bytes authored{'(',' ','C','R','A',0};
+    word={{0,1,10,10,1,1,true,false,false,false,false,true},{1,1,4,0,1,1,true,true,false,true},
+          {2,2,0,0,0,0,false,false,true},{4,1,10,10,1,1,true}};
+    assert(flow::plan(authored,word,24,out)==flow::Error::none && out.bytes==authored && out.lines==2);
     // No source bytes or typewriter operations disappear when a blank's advance
     // alone would push a fitting word past the right edge.
     const Bytes trailing{'A','B',' ',0};
