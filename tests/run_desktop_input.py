@@ -40,6 +40,10 @@ def main() -> int:
                runtime / 'host/desktop_input.hpp', runtime / 'host/desktop_pointer.hpp', runtime / 'host/native_snapshot.hpp',
                runtime / 'host/at1_host_input.hpp', runtime / 'host/at1_cursor.hpp',
                Path(__file__).resolve().parents[1] / 'native/at1_input_prompts.hpp', harness, Path(__file__).resolve()]
+    # Preserve legacy runtime fixtures; bind the new adjacent dependency only
+    # when this selected transport actually includes the extracted protocol.
+    if '#include "native_input_protocol.hpp"' in (runtime / 'host/desktop_pointer.hpp').read_text():
+        sources.append(runtime / 'host/native_input_protocol.hpp')
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     flags = ['-std=c++20', '-O2', '-g0', '-static', '-municode', '-DSDL_MAIN_HANDLED', '-Wall', '-Wextra', '-Werror',
              '-I' + winpath(Path(__file__).resolve().parents[1] / 'native'), '-I' + winpath(runtime / 'host'), '-I' + winpath(runtime / 'runtime/include'), '-I' + winpath(sdl / 'include/SDL2')]
