@@ -51,3 +51,27 @@ control and MMIO are explicit fixture boundaries, not actual host scheduling.
 The movie-active alternative through `3a02f8` and the full viewer loop remain
 outside this fixture. Presentation cannot replace these source synchronization
 conditions; this checkpoint adds no live interpolation or timing modification.
+
+## Owned same-cel packet experiment
+
+`test_native_animation_packets.py` adds one deliberately narrow experiment:
+B01_01INI cel 0, original `126328..126f18` draw statements, 13 original 112-byte
+sprite packets. It validates subject0 slots 2662–2666 at ELF VA `574c88` against
+the corresponding image-name rows before using those IDs. File/texture state
+services are explicit boundaries; rotation and packet flush are refused.
+
+Two isolated original draws at X=320 and X=322 produce owned packet copies.
+The research-only midpoint accepts identical non-XY bytes and bounded XY
+changes. Its output equals, byte for byte, a third original draw at X=321.
+The test checks that original cel/timer remain zero, clearing scratch RAM does
+not alter the owned result, and changed UV/state/count/teleport is refused
+without replacing the last result. This demonstrates a same-cel translation
+case, not a generally safe interpolator. Its helper is local to the test,
+not called by production. Cel identity, actor generation, camera continuity,
+texture residency and frame ACK ownership still need separate live proofs.
+
+A private CPU visual probe assembled this cel from the real TIM atlases. These
+assets are indexed TIM (magic 0x10, flags 9), not TIM2. The diagnostic used a
+provisional RGB555/transparency interpretation: upload alpha/STP semantics are
+not verified, and it is not a GPU screenshot or exact visual acceptance.
+No image, palette, HSE, packet capture or original instruction body is published.
