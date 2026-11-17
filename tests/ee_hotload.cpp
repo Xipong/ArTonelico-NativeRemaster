@@ -1,6 +1,7 @@
 // Public save_state/load_state + production native-module dispatch. No game data.
 #include "ps2/generated.hpp"
 #include "ps2/system.hpp"
+#include "hw.hpp"
 #include <cstdio>
 #include <array>
 #include <cstring>
@@ -56,5 +57,16 @@ int main(int argc,char** argv) {
     std::uint32_t entry=0;
     check(ps2::load_elf(elf,entry) && entry==base,"public warm ELF load B");
     check(run()==2,"warm ELF load rematches new native image B");
+    // EI dispatches a registered native module handler while another module
+    // is interrupted; its host relocation base must survive the public route.
+    c.cop0[12]=1;
+    c.r[3].w[0]=0x12;c.r[4].w[0]=1;c.r[5].w[0]=base;
+    c.r[6].w[0]=0;c.r[7].w[0]=0;ps2::syscall(c,0x100000);
+    ps2::hw::dmac_set_mask(1,true);ps2::hw::dmac_raise(1);
+    c.pc=0x120004;c.base=0x1800000;c.r[2].d[0]=0x12345678;
+    ps2::set_interrupts(c,true);
+    check(!ps2::hw::dmac_pending(),"EI dispatches the registered native handler");
+    check(c.base==0x1800000 && c.pc==0x120004 && c.r[2].d[0]==0x12345678,
+          "nested native handler restores interrupted module base and caller state");
     std::remove(argv[1]);std::printf("hot-load cache: %d failed\n",failed);return failed?1:0;
 }
