@@ -1444,7 +1444,8 @@ class ExportTests(unittest.TestCase):
         self.name_sources()
         # Current names snapshot lazily authenticates the native UI list; stage
         # the real transitive UI/profile inputs, not only the old CLI imports.
-        modules = (*port.NAME_SOURCE_TOOLS, 'tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py')
+        modules = (*port.NAME_SOURCE_TOOLS, 'tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py',
+                   'tools/at1_lzr.py')
         for name in (*modules, 'config/game-bindings/slps-25604-ui.json'):
             put(self.project, name, (PROJECT / name).read_bytes())
         for name in port.NAME_NATIVE_FILES:
