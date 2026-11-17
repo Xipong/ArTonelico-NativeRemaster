@@ -194,6 +194,10 @@ def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     assert set(receipts['audio']['hooks']) == {f'{pc:08X}' for pc in
         audio.HOOKS.keys() | audio.REPLACEMENT_HOOKS.keys() | audio.LOOP_HOOKS.keys() | decoders.keys()}
     labels = modules['texture_label']
+    assert set(receipts['texture_label']['module_sources']) == {
+        'native/at1_texture_labels.cpp', 'native/at1_texture_labels.hpp', 'native/at1_native_ui.hpp',
+        'native/at1_native_packets.hpp', 'native/at1_battle_names.hpp', 'native/at1_battle_commands.hpp',
+        'native/at1_rodin_pc_font.hpp'}
     assert receipts['texture_label']['input']['files'] == {
         p.name: sha(p) for p in stages['audio'].iterdir()}
     assert final['unit_0005.cpp'].count('L_00116690:\n' + labels.CENTER_INSERTION) == 1
