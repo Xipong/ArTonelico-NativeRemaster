@@ -21,6 +21,45 @@
 namespace ps2::at1_desktop_pointer {
 namespace {
 
+struct NativeMenuStage { std::uint32_t initialize, update; };
+struct NativeMenuSpec {
+    Owner owner;
+    unsigned object_bytes;
+    std::array<std::uint32_t,4> callbacks; // initialize, destroy, tick, draw
+    std::span<const NativeMenuStage> stages;
+};
+constexpr NativeMenuStage equipment_stages[] = {
+    {0x30dde8,0x30e0b4}, {0x30e284,0x30e668}, {0x30e9b8,0x30ebd8}, {0x30f188,0x30f31c},
+    {0x30f5f4,0x30f870}, {0x30fc38,0x30fcbc}, {0x310094,0x3101bc}, {0x310340,0x310408},
+};
+constexpr NativeMenuStage status_stages[] = {
+    {0x2c2afc,0x2c2c30}, {0x2c2d98,0x2c31a0}, {0x2c3240,0x2c3580},
+    {0x2c369c,0x2c3894}, {0x2c39fc,0x2c3be0},
+};
+constexpr NativeMenuStage cards_stages[] = {
+    {0x2c65c0,0x2c666c}, {0x2c66e4,0x2c67a0}, {0x2c68c4,0x2c6974},
+    {0x2c69fc,0x2c6aac}, {0x2c6b34,0x2c6be4},
+};
+constexpr NativeMenuStage shop_stages[] = {
+    {0x2dbd78,0x2dbe68}, {0x2dbeb4,0x2dbfd0}, {0x2dc058,0x2dc184},
+    {0x2dc1b0,0x2dc1f0}, {0x2dc290,0x2dc298}, {0x2dc2bc,0x2dc534},
+    {0x2dc5a8,0x2dc5e8}, {0x2dc650,0x2dc770}, {0x2dc810,0x2dc908},
+    {0x2dc9f8,0x2dcc08}, {0x2dcc7c,0x2dcc9c}, {0x2dcd3c,0x2dcd44},
+    {0x2dcd68,0x2dcee8}, {0x2dcf5c,0x2dcf9c}, {0x2dd004,0x2dd124},
+    {0x2dd1c4,0x2dd2bc}, {0x2dd340,0x2dd460},
+};
+constexpr NativeMenuSpec native_menu_specs[] = {
+    {Owner::equipment,100368,{0x30d89c,0x30daa8,0x30daf4,0x30dafc},equipment_stages},
+    {Owner::status,87152,{0x2c24d8,0x2c2714,0x2c2730,0x2c2784},status_stages},
+    {Owner::cards,32704,{0x2c63d0,0x2c64d8,0,0x2c6500},cards_stages},
+    {Owner::shop,73584,{0x2dbaf0,0x2dbb7c,0x2dbba0,0x2dbba8},shop_stages},
+};
+const NativeMenuSpec *native_menu_spec(Owner owner) {
+    const auto found=std::find_if(std::begin(native_menu_specs),std::end(native_menu_specs),
+        [owner](const auto &spec){return spec.owner==owner;});
+    return found==std::end(native_menu_specs)?nullptr:found;
+}
+
 constexpr std::uint32_t menu_words[][2] = {
     {0x2bf4ec,0x340caf30}, {0x2bf064,0x27bdffe0}, {0x2bf544,0x5600000a},
     {0x2bf5b0,0x240f0001}, {0x2bf5dc,0x0040802d}, {0x2bf6ac,0x0c042162},
@@ -220,21 +259,15 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
     const auto o=equipment_object_;
     const bool indexed=keyboard_menu_owner_==Owner::cards;
     const bool shop=keyboard_menu_owner_==Owner::shop;
-    const bool status=keyboard_menu_owner_==Owner::status;
-    if (!equipment_ready_ || !o || !framework_depth_ || !range(ram,o,indexed?32704:shop?73584:status?87152:100368)) return {};
+    const auto *spec=native_menu_spec(keyboard_menu_owner_);
+    if (!spec || !equipment_ready_ || !o || !framework_depth_ || !range(ram,o,spec->object_bytes)) return {};
     const auto &top=framework_[framework_depth_-1];
-    const unsigned count=indexed?5:shop?17:status?5:8;
+    const auto count=spec->stages.size();
     if (top.object!=o || !top.scope || u32(ram,o+8)!=o ||
-        u32(ram,o+12)!=(indexed?0x2c63d0u:shop?0x2dbaf0u:status?0x2c24d8u:0x30d89cu) || u32(ram,o+16)!=(indexed?0x2c64d8u:shop?0x2dbb7cu:status?0x2c2714u:0x30daa8u) ||
-        u32(ram,o+20)!=(indexed?0u:shop?0x2dbba0u:status?0x2c2730u:0x30daf4u) || u32(ram,o+24)!=(indexed?0x2c6500u:shop?0x2dbba8u:status?0x2c2784u:0x30dafcu) ||
         u32(ram,o+28)!=count || u16(ram,o)>=count ||
         !u32(ram,o+1032) || u32(ram,o+1032)>16) return {};
-    constexpr std::uint32_t init[]={0x30dde8,0x30e284,0x30e9b8,0x30f188,0x30f5f4,0x30fc38,0x310094,0x310340};
-    constexpr std::uint32_t input[]={0x30e0b4,0x30e668,0x30ebd8,0x30f31c,0x30f870,0x30fcbc,0x3101bc,0x310408};
-    constexpr std::uint32_t status_init[]={0x2c2afc,0x2c2d98,0x2c3240,0x2c369c,0x2c39fc};
-    constexpr std::uint32_t status_input[]={0x2c2c30,0x2c31a0,0x2c3580,0x2c3894,0x2c3be0};
-    constexpr std::uint32_t indexed_init[]={0x2c65c0,0x2c66e4,0x2c68c4,0x2c69fc,0x2c6b34};
-    constexpr std::uint32_t indexed_input[]={0x2c666c,0x2c67a0,0x2c6974,0x2c6aac,0x2c6be4};
+    for(unsigned i=0;i<spec->callbacks.size();++i)
+        if(u32(ram,o+12+i*4)!=spec->callbacks[i]) return {};
     if(indexed) {
         const auto &root=framework_[0];
         if(u32(ram,o+32672)!=0 || root.object!=o || root.stack!=o || root.caller!=0x2c6d40 || root.initial_stage!=0) return {};
@@ -244,8 +277,6 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
                u16(ram,o)!=top.initial_stage || u32(ram,top.stack+16)!=0x13cd18 || u32(ram,top.stack-16)!=0x2c66b0) return {};
         } else return {};
     }
-    constexpr std::uint32_t shop_init[]={0x2dbd78,0x2dbeb4,0x2dc058,0x2dc1b0,0x2dc290,0x2dc2bc,0x2dc5a8,0x2dc650,0x2dc810,0x2dc9f8,0x2dcc7c,0x2dcd3c,0x2dcd68,0x2dcf5c,0x2dd004,0x2dd1c4,0x2dd340};
-    constexpr std::uint32_t shop_input[]={0x2dbe68,0x2dbfd0,0x2dc184,0x2dc1f0,0x2dc298,0x2dc534,0x2dc5e8,0x2dc770,0x2dc908,0x2dcc08,0x2dcc9c,0x2dcd44,0x2dcee8,0x2dcf9c,0x2dd124,0x2dd2bc,0x2dd460};
     if(shop && ((u16(ram,o)!=1 && u16(ram,o)!=3 && u16(ram,o)!=6 && u16(ram,o)!=7 && u16(ram,o)!=10 && u16(ram,o)!=13 && u16(ram,o)!=14) || u16(ram,o+1038)!=shop_id_))return {};
     if(shop && (u16(ram,o)==6 || u16(ram,o)==13)) {
         constexpr unsigned quantity=73360, numeric=quantity+48;
@@ -254,8 +285,9 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
            static_cast<std::int32_t>(u32(ram,o+numeric+4))<static_cast<std::int32_t>(u32(ram,o+numeric+8)) ||
            static_cast<std::int32_t>(u32(ram,o+numeric+4))>static_cast<std::int32_t>(u32(ram,o+numeric+12)))return {};
     }
-    for(unsigned i=0;i<count;++i)if(u32(ram,o+32+i*4)!=(indexed?indexed_init[i]:shop?shop_init[i]:status?status_init[i]:init[i]) ||
-        u32(ram,o+432+i*4)!=(indexed?indexed_input[i]:shop?shop_input[i]:status?status_input[i]:input[i]))return {};
+    for(unsigned i=0;i<count;++i)
+        if(u32(ram,o+32+i*4)!=spec->stages[i].initialize ||
+           u32(ram,o+432+i*4)!=spec->stages[i].update) return {};
     return {o,equipment_generation_,top.scope,(shop||indexed)?u16(ram,o):0u};
 }
 Coordinator::KeyboardMenuBinding Coordinator::save_binding(std::span<const std::uint8_t> ram) const {
