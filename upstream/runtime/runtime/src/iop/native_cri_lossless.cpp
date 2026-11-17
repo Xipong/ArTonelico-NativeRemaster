@@ -8,7 +8,7 @@ bool Session::begin_lossless_pcm(native_music::LosslessMusicCatalog &catalog,
                                 native_music::TrackKey key, std::uint64_t frame_offset,
                                 std::uint32_t frames, std::uint32_t status_ee) {
     // File reads are completed before any native queue/transport mutation. The
-    // catalog admits only stereo PCM16/48k, the exact source format of this API.
+    // catalog delivers stereo PCM16/48k (including converted PCM24 files).
     // This is an explicit bounded producer, not a track identity/clock inference.
     if(frames<256 || frames>2048 || frames%256)
         throw std::invalid_argument("native lossless source frame geometry");
@@ -21,5 +21,17 @@ bool Session::begin_lossless_pcm(native_music::LosslessMusicCatalog &catalog,
     }
     begin_stereo_pcm(std::span(interleaved).first(frames*2),status_ee);
     return true;
+}
+
+bool Session::refill_lossless_pcm(std::uint64_t token,native_music::LosslessMusicCatalog &catalog,
+                                  native_music::TrackKey key,std::uint64_t frame_offset) {
+    require_stereo_source(token);
+    // Bounded producer I/O only. Original channel reservation/publication remains
+    // the sole authority for backpressure and the atomic L/R queue commit.
+    std::array<std::int16_t,256> left{},right{};
+    if(!catalog.replace(key,frame_offset,left,right))return false;
+    std::array<std::int16_t,512> interleaved{};
+    for(std::size_t i=0;i<left.size();++i){interleaved[2*i]=left[i];interleaved[2*i+1]=right[i];}
+    return refill_stereo_pcm(token,interleaved);
 }
 }

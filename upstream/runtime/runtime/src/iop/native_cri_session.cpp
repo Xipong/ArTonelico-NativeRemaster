@@ -335,11 +335,14 @@ std::uint64_t Session::source_token() const {
     if(!ready() || impl_->source.state==SourceState::Idle)throw std::logic_error("no active source lease");
     return source_serial_;
 }
-bool Session::refill_stereo_pcm(std::uint64_t token,std::span<const std::int16_t> samples) {
-    auto &source=impl_->source;
-    if(!ready() || source.state==SourceState::Idle || source.stopRequested ||
-       source.channels!=2 || token!=source_serial_)
+void Session::require_stereo_source(std::uint64_t token) const {
+    if(!ready() || impl_->source.state==SourceState::Idle || impl_->source.stopRequested ||
+       impl_->source.channels!=2 || token!=source_serial_)
         throw std::logic_error("stale or unavailable stereo source lease");
+}
+bool Session::refill_stereo_pcm(std::uint64_t token,std::span<const std::int16_t> samples) {
+    require_stereo_source(token);
+    auto &source=impl_->source;
     if(samples.size()!=512)throw std::invalid_argument("stereo refill requires 256 frames");
     bool accepted=false;
     try {

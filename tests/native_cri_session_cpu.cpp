@@ -8,9 +8,11 @@
 #include <vector>
 #include <algorithm>
 #include <cstdlib>
+#include <string_view>
 
 int main(int argc,char**argv) {
-    assert(argc==3);
+    assert(argc==3 || (argc==4&&std::string_view(argv[3])=="--swap-refill"));
+    const bool swap_refill=argc==4;
     ps2::iop::native_music::LosslessMusicCatalog catalog;
     assert(catalog.load_manifest(argv[2]));
     std::ifstream file(argv[1],std::ios::binary);
@@ -198,20 +200,38 @@ int main(int argc,char**argv) {
     std::vector<int16_t> initial(4096),refill(512);
     for(unsigned f=0;f<2048;++f){initial[2*f]=(f%64<32)?12000:-12000;initial[2*f+1]=-initial[2*f];}
     std::copy_n(initial.begin(),512,refill.begin());
-    session->begin_stereo_pcm(initial,0x4000);
+    assert(session->begin_lossless_pcm(catalog,{0,18},0,2048,0x4000));
     const auto lease=session->source_token();
+    const auto queues_before_invalid=session->queued_source_bytes();
+    // Missing and EOF inputs do not publish or dispatch any native commands.
+    const auto before_io_fail=session->native_calls();
+    assert(!session->refill_lossless_pcm(lease,catalog,{0,999},2048));
+    assert(!session->refill_lossless_pcm(lease,catalog,{0,18},2048+96*256));
+    assert(session->native_calls()==before_io_fail);
+    assert(session->queued_source_bytes()==queues_before_invalid);
     unsigned accepted=0,backpressure=0;std::size_t audible_frames=0,output_frames=0,first_frame=0,last_frame=0;
     for(unsigned step=0;step<1600;++step) {
         if(accepted<96) {
-            if(session->refill_stereo_pcm(lease,refill))++accepted;else ++backpressure;
+            if(session->refill_lossless_pcm(lease,catalog,{0,18},2048+std::uint64_t(swap_refill?(accepted^1u):accepted)*256))++accepted;else ++backpressure;
         }
         clock+=6144u*64u;
         const auto received=session->take_pcm(pcm);
         for(std::size_t f=0;f<received;++f)if(pcm[2*f] || pcm[2*f+1]) {
             if(!audible_frames)first_frame=output_frames+f;last_frame=output_frames+f;
             const bool positive=audible_frames%64<32;
-            assert(pcm[2*f]==(positive?11997:-12000));
-            assert(pcm[2*f+1]==(positive?-12000:11997));
+            const int amplitude=12000+int(audible_frames/256)*64;
+            // Original init sets both masters to 0x3fff (level 32766),
+            // output start sets input gain 0x7fff. Retain signed floor at each
+            // of the three stages; fixed -3 fails above amplitude 16384.
+            const auto native_gain=[](int value){
+                for(int gain:{32767,32766,32766}){
+                    const auto product=std::int64_t(value)*gain;
+                    value=int(product>=0?product/32768:-((-product+32767)/32768));
+                }
+                return value;
+            };
+            assert(pcm[2*f]==native_gain(positive?amplitude:-amplitude));
+            assert(pcm[2*f+1]==native_gain(positive?-amplitude:amplitude));
             ++audible_frames;
         }
         output_frames+=received;
@@ -219,12 +239,14 @@ int main(int argc,char**argv) {
     assert(accepted==96 && backpressure>0 && audible_frames==2048+96*256);
     assert(last_frame-first_frame+1==audible_frames);
     session->request_stop_source();
+    try{session->refill_lossless_pcm(lease,catalog,{0,999},0);assert(false);}catch(const std::logic_error&){}
     for(unsigned step=0;step<64 && session->source_state()!=Session::SourceState::Idle;++step){clock+=6144u*64u;session->take_pcm(pcm);}
     session->begin_stereo_pcm(stereo_pending,0x4000);
     try{session->refill_stereo_pcm(lease,refill);assert(false);}catch(const std::logic_error&){}
+    try{session->refill_lossless_pcm(lease,catalog,{0,999},0);assert(false);}catch(const std::logic_error&){}
     session->request_stop_source();
     for(unsigned step=0;step<64 && session->source_state()!=Session::SourceState::Idle;++step){clock+=6144u*64u;session->take_pcm(pcm);}
-    std::cout<<"stream refill 96 chunks, backpressure="<<backpressure<<", exact stereo frames="<<audible_frames<<"\n";
+    std::cout<<"file-backed stream refill 96 chunks, backpressure="<<backpressure<<", exact stereo frames="<<audible_frames<<"\n";
     // Actual slot-1 volume command, shared ACK lifecycle and stereo separation.
     session->stop_output(0);session->start_output(0);session->take_pcm(pcm);
     for(unsigned f=0;f<2048;++f){initial[2*f]=12000;initial[2*f+1]=-12000;}

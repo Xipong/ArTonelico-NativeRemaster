@@ -71,6 +71,12 @@ public:
     std::uint64_t source_token() const;
     // Whole 256-frame stereo chunk or backpressure(false); never partial L/R.
     bool refill_stereo_pcm(std::uint64_t token,std::span<const std::int16_t> interleaved);
+    // Explicit producer-thread file refill, exactly 256 frames. Caller's offset
+    // advances only after true. Missing/short source or queue backpressure returns
+    // false without publishing either channel. Stale/stopped leases throw before
+    // file I/O. No automatic game binding, source cursor or global SIF takeover.
+    bool refill_lossless_pcm(std::uint64_t token,native_music::LosslessMusicCatalog &,
+                             native_music::TrackKey,std::uint64_t frame_offset);
     // Asynchronous common stereo gain through the original slot-1 command.
     // Native scale 0..255, not dB. Hard L/R pan is retained. False means another
     // transport command awaits ACK; no mutation. Refill remains allowed while
@@ -95,6 +101,7 @@ public:
 private:
     std::uint64_t generation_ = 0;
     std::uint64_t source_serial_ = 0;
+    void require_stereo_source(std::uint64_t token) const;
     void begin_pcm(std::span<const std::int16_t>,std::uint32_t status_ee,std::uint32_t channels);
     struct Impl;
     std::unique_ptr<Impl> impl_;
