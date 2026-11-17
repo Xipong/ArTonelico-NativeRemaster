@@ -101,6 +101,9 @@ def test_scene_capture_delivery():
     assert "(13 if mode=='resource' else 37)" in (ROOT/'tools/package_port.py').read_text()
     assert (ROOT/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_scene_capture.hpp').read_bytes()
     assert profiles.adapter_sources(ROOT)[name]==hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
+    module='tools/instrument_scene_units.py'
+    assert module in package.SLICE_TOOLS
+    assert profiles.adapter_sources(ROOT)[module]==hashlib.sha256((ROOT/module).read_bytes()).hexdigest()
     host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
     assert 'at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run)' in host
     assert 'ps2::os::open(scene_path,"wx")' in host

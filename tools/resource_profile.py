@@ -24,6 +24,7 @@ BUILD_INPUTS = (
     'native/at1_resource_identity.hpp', 'native/at1_resource_provider.hpp', 'native/at1_resource_package.hpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/game_source_bindings.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_model_resource_units.py',
+    'tools/instrument_scene_units.py',
     'config/native-resource-profile.json',
 )
 

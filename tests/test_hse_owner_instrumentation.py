@@ -22,14 +22,7 @@ def test_actual_instrumentation():
         with pytest.raises(ValueError):hooks.instrument(source+f'L_{lo:08X}:\n',owner)
     # Existing world sprite instrumentation composes without being reclassified
     # as HSE provenance; inverse transforms recover every original statement.
-    tree=ast.parse((ROOT/'tools/instrument_resource_units.py').read_text())
-    names={'sprite_block','instrument_sprite_capture','inverse_sprite_capture'}
-    nodes=[node for node in tree.body if isinstance(node,ast.FunctionDef) and node.name in names or isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='SPRITE_SPANS' for t in node.targets)]
-    assert len(nodes)==4
-    ns={'sha':lambda b:hashlib.sha256(b).hexdigest()}
-    exec(compile(ast.Module(body=nodes,type_ignores=[]),'actual-resource-sprite-functions','exec'),ns)
-    from types import SimpleNamespace
-    resources=SimpleNamespace(**ns)
+    import instrument_scene_units as resources
     source=(Path(generated)/'unit_0009.cpp').read_text()
     world=resources.instrument_sprite_capture(source,'unit_0009.cpp')
     combined=hooks.instrument(world,'unit_0009.cpp')
