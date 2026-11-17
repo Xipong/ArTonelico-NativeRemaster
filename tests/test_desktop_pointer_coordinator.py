@@ -263,6 +263,11 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+=wrap('music_selector_activate',part((GENERATED/'unit_0010.cpp').read_text(),0x1427a8,0x14281c))
     source=source.replace('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==203){c.pc=0x765429;return;}')
     source+=wrap('music_list_initialize',part((GENERATED/'unit_0010.cpp').read_text(),0x142158,0x1421c0))
+    # Run original table-selecting constructor and record assignments. Initialization
+    # has already executed above; only presentation layout is a stopping boundary.
+    source=source.replace('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void music_constructor_body(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==276){music_constructor_body(c,0,d);return;}if(e==213){c.pc=c.r[31].w[0];return;}if(e==255){c.pc=0x765428;return;}')
+    source+=wrap('music_constructor',part((GENERATED/'unit_0010.cpp').read_text(),0x142ca8,0x142d04))
+    source+=wrap('music_constructor_body',part((GENERATED/'unit_0010.cpp').read_text(),0x142d70,0x142dfc))
     source+=wrap('extra_selector_call',part(extra.decode(),0x2d429c,0x2d42b4))
     source+=wrap('save_overwrite_popup',part((GENERATED/'unit_0082.cpp').read_text(),0x309934,0x309984))
     source+=wrap('install_confirmation_call',part((out/'unit_0084.cpp').read_text(),0x3120bc,0x3120cc))

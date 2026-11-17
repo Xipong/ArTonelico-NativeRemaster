@@ -1,3 +1,10 @@
+void music_constructor(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void equipment_hook_002D6BDC(ps2::Cpu&);
+void equipment_hook_002D6C40(ps2::Cpu&);
+void equipment_hook_002D6C54(ps2::Cpu&);
+void equipment_hook_002D6B44(ps2::Cpu&);
+void equipment_hook_002D699C(ps2::Cpu&);
+void equipment_hook_002D69F0(ps2::Cpu&);
 void music_list_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void music_selector_activate(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void music_hall_map(ps2::Cpu&,std::uint32_t,std::uint32_t);
@@ -859,6 +866,46 @@ int main(int argc,char **argv){try{
    c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C6D48(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra Cards exit leaked lease");
   }
   c.r[16].w[0]=E;c.r[29].w[0]=E-64;ps2::st32(E-56,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra child return inherited ACK");ep();
+  // A separate exact Extra row6 lifetime, never borrowed from Cards or Title.
+  {constexpr unsigned ENTRY=E-64,O=ENTRY-4768,G=O+1040;
+   ps2::st16(E+2510,6);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
+   std::fill(ram.begin()+O-128,ram.begin()+O+4768,0);
+   c={};c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d3d0c;equipment_hook_002D6BDC(c);flush();check(co.owner()!=Owner::music_hall,"Music forged origin");
+   c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d435c;equipment_hook_002D6BDC(c);
+   ps2::st32(O+4752,0x2d435c);ps2::st32(O+8,O);ps2::st32(O+28,1);ps2::st32(O+1032,1);
+   constexpr unsigned mc[]={0x2d68e0,0x2d6978,0,0x2d699c};for(unsigned i=0;i<4;++i)ps2::st32(O+12+4*i,mc[i]);ps2::st32(O+32,0x2d6a04);ps2::st32(O+432,0x2d6b54);
+   c={};c.r[29].w[0]=O;equipment_hook_002D6C40(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x2d6c4c;equipment_hook_0013CC38(c);ps2::st32(O-16,0x2d6c4c);
+   auto init_music=[&](){
+    c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_hall_map(c,0,0);
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_list_initialize(c,0,0);
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[5].w[0]=7;c.r[6].w[0]=ps2::ld32(O+4740);c.r[7].w[0]=1;c.r[8].w[0]=O+3328;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_constructor(c,0,0);check(c.pc==0x765428&&ps2::ld32(G)==0x434ca0&&ps2::ld32(G+12)==10&&ps2::ld32(G+28)==1&&ps2::ld32(G+36)==O+3328,"Music original label pointer constructor");
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_selector_activate(c,0,0);
+    ps2::st32(G+2144,0);ps2::st16(G+1092,0);ps2::st16(G+1088,0);ps2::st16(G+58+1024,ps2::ld32(O+4740));ps2::st16(G+58+1026,1);ps2::st16(G+58+1030,0);
+    c={};c.r[16].w[0]=O;c.r[29].w[0]=O-64;ps2::st32(O-56,0x13cca4);equipment_hook_002D6B44(c);flush();
+   };
+   std::fill(ram.begin()+0xc3f8a8,ram.begin()+0xc3f8a8+99,0);for(unsigned i:{0u,12u,98u})ram[0xc3f8a8+i]=1;init_music();
+   check(co.owner()==Owner::music_hall&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music missing owner or early lease");
+   auto mb=[&](){c={};c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D699C(c);};
+   auto me=[&](){c.r[16].w[0]=G;c.r[29].w[0]=O-80;ps2::st32(O-64,0x13cd50);equipment_hook_002D69F0(c);};
+   auto mp=[&](){mb();me();submit();};
+   mb();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music partial draw");mp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music complete ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Music invented mouse");
+   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1040u,1052u,1068u,1076u,3328u,3332u,4540u,4740u,4752u}){
+    const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music source drift retained lease");ps2::st32(O+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music repair reused ACK");mp();
+   }
+   const auto track=ps2::ld32(0x8963d4);ps2::st32(0x8963d4,track+1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music changed track retained ACK");ps2::st32(0x8963d4,track);mp();
+   // Same-count availability replacement cannot reuse an earlier immutable map.
+   ram[0xc3f8a8]=0;ram[0xc3f8a9]=1;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music same-count unlock drift");init_music();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music reinit inherited ACK");mp();
+   for(unsigned row=0;row<3;++row)for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
+    init_music();ps2::st16(G+1088,row);ps2::st16(G+58+1030,row);mp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music action missing ACK");
+    ps2::st32(0xadea30,button);ps2::st32(0xadea28,button);music_command=-1;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_hall_update(c,0,0);
+    const auto id=ps2::ld16(O+4540+2*row);check(c.pc==0x765432&&c.r[2].sw[0]==(button==0x4000?1:-1),"Music actual update return");check(music_command==(button==0x2000?int(ps2::ld32(0x8963d4+16*id)):-1),"Music actual command track ID");
+   }
+   ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);init_music();mp();
+   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music unknown nested child");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music nested return reused ACK");mp();
+   transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music focus return reused ACK");mp();
+   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D6C54(c);flush();check(co.owner()!=Owner::music_hall&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music exit lease");
+   c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music return lent Extra ACK");ep();
+  }
   transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus return ACK");ep();
   c.r[16].w[0]=E;c.r[29].w[0]=E-48;equipment_hook_0013CD68(c);c.r[29].w[0]=E;equipment_hook_002D43FC(c);flush();check(co.owner()!=Owner::title_extra&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra leaked lifetime");
   c.r[16].w[0]=TO;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3D9C(c);present();

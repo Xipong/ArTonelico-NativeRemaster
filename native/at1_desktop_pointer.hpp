@@ -12,7 +12,7 @@
 #include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target, help, install, title, title_extra };
+enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target, help, install, title, title_extra, music_hall };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -92,7 +92,7 @@ private:
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
         at1_system_menu::PointerSnapshot pc{};
-        KeyboardMenuBinding equipment{}, save{}, title{}, extra{};
+        KeyboardMenuBinding equipment{}, save{}, title{}, extra{}, music{};
     };
     at1_shop_pointer::Binding shop_confirmation_binding(std::span<const std::uint8_t>) const;
     at1_shop_pointer::Binding shop_quantity_binding(std::span<const std::uint8_t>) const;
@@ -101,7 +101,11 @@ private:
     std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
     KeyboardMenuBinding title_binding(std::span<const std::uint8_t>) const;
     std::uint64_t extra_parent_scope(std::span<const std::uint8_t>,std::uint32_t) const;
-    KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,bool cards_child=false) const;
+    enum class ExtraChild { none, cards, music };
+    KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,ExtraChild child=ExtraChild::none) const;
+    KeyboardMenuBinding music_binding(std::span<const std::uint8_t>,bool require_map=true) const;
+    bool music_map(std::span<const std::uint8_t>,bool verify) const;
+    void music_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
     void extra_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
     void title_observe(Cpu &, std::uint32_t, std::span<const std::uint8_t>);
     KeyboardMenuBinding save_binding(std::span<const std::uint8_t>) const;
@@ -189,6 +193,12 @@ private:
     std::uint64_t extra_generation_{}, extra_parent_scope_{}, extra_collected_frame_{}, cards_extra_scope_{};
     bool extra_ready_{}, extra_pending_{};
     KeyboardMenuBinding extra_navigation_{}, extra_collected_{}, extra_draw_{};
+    std::uint32_t music_object_{},music_entry_stack_{},music_draw_stack_{},music_count_{};
+    std::uint64_t music_generation_{},music_parent_scope_{},music_collected_frame_{};
+    bool music_ready_{},music_mapped_{};
+    std::array<std::uint16_t,99> music_indices_{};
+    std::array<std::uint32_t,99> music_labels_{},music_tracks_{};
+    KeyboardMenuBinding music_navigation_{},music_collected_{},music_draw_{};
     std::uint16_t shop_id_{};
     Owner keyboard_menu_owner_{Owner::none}; // mutually exclusive native stack allocation
     std::uint64_t equipment_generation_{}, framework_serial_{}, equipment_collected_frame_{}, equipment_draw_scope_{};
