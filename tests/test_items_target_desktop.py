@@ -43,6 +43,10 @@ int main(int argc,char**argv){try{
   if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(T+54924,999);if(fault==2)tick+=3;if(fault==3)transport.publish_environment({true,true,false,false,2});
   auto before=effects;run_target();check(g_cpu.r[2].sd[0]!=1&&effects==before,"post-staged modal target cancel");transport.publish_environment({true,true,false,false,1});}
  prepare();show();{const auto before=effects;const auto x=ld16(S+1028),y=ld16(S+1030);check(transport.click(tick,20000,20000,true).owned,"target right-click surface");run_target();check(g_cpu.r[2].sd[0]==1&&effects==before,"original target cancel return/no effect");check(!(ld32(G+51456)&1),"original target disable");check(ld16(S+1028)==x&&ld16(S+1030)==y&&!ld32(0xadea30),"cancel moved focus/global pad");}
+ for(unsigned pad_address:{0xadea30u,0xadea28u}){ prepare();show();click(4);{const auto before=effects;
+  st32(pad_address,0x1000);run_target();check(effects==before,"native input lost to queued target click");
+  st32(pad_address,0);run_target();check(effects==before,"target click replayed after competing native input");}}
+
  for(int card=0;card<8;++card){prepare();show();click(card);auto before=effects;run_target();check(effects==before+1&&last_actor==100+card,"one original correct actor effect");check(ld32(0xadea30)==0,"global confirm leaked");}
  for(int fault=0;fault<8;++fault){prepare();show(fault!=7);click(4);if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(T+54924,999);if(fault==2)tick+=3;if(fault==3)st32(T+1032,2);if(fault==4)st16(T,2);if(fault==5)st16(G+128+4*5360,999);if(fault==6)transport.publish_environment({true,true,false,false,2});auto before=effects;run_target();check(effects==before,"stale target effect");transport.publish_environment({true,true,false,false,1});}
  for(int fault=0;fault<8;++fault){prepare();show();click(4);

@@ -196,7 +196,7 @@ bool reyv_lease_active(){return desktop_input::keyboard_navigation().active(ps2:
 int main(int argc,char **argv){try{
  check(argc==2,"image argument");std::ifstream input(argv[1],std::ios::binary);
  image.resize(ps2::kRamSize);input.read(reinterpret_cast<char*>(image.data()),image.size());check(bool(input),"RAM image");
- fixture();check(co.bind_cold_boot(retail_sha256),"binding");co.set_environment(true,false,false,1);birth();
+ fixture();check(co.bind_cold_boot(retail_sha256),"binding");transport.publish_environment({true,true,false,false,1});co.set_environment(true,false,false,1);birth();
  // Native draw happens in interval 10; vblank increments BEFORE post header 11.
  // A real ACK queues only: even the host publication waits for the EE flush.
  draw_dialogue();submit(11);check(ack(11),"matching render ACK");
@@ -219,15 +219,23 @@ int main(int argc,char **argv){try{
  fixture();birth();named();submit(16);ack(16);flush();check(session().presented()&&session().presented()->rect.top==179,"named final body");
  dclick(10,10);consumer();check(ram[SLOT+95]==2,"outside named body confirmed");
  // Resize/focus/wide cancel publication/queue without inventing births.
- dclick();co.set_environment(true,false,false,2);consumer();check(ram[SLOT+95]==2,"resize kept queued click");
- named();submit(17);ack(17);flush();co.set_environment(false,false,false,2);consumer();check(co.owner()==Owner::none,"focus ownership");
- co.set_environment(true,false,true,2);draw_dialogue();submit(18);ack(18);flush();check(!session().presented(),"wide guard bypass");
- co.set_environment(true,false,false,3);
+ dclick();transport.publish_environment({true,true,false,false,2});co.set_environment(true,false,false,2);consumer();check(ram[SLOT+95]==2,"resize kept queued click");
+ named();submit(17);ack(17);flush();transport.publish_environment({true,false,false,false,2});co.set_environment(false,false,false,2);consumer();check(co.owner()==Owner::none,"focus ownership");
+ transport.publish_environment({true,true,false,true,2});co.set_environment(true,false,true,2);draw_dialogue();submit(18);ack(18);flush();check(!session().presented(),"wide guard bypass");
+ transport.publish_environment({true,true,false,false,3});co.set_environment(true,false,false,3);
  // Higher active EVD wins over enabled current dialogue; shared native selector
  // changes only native focus, executes original confirm, never copies result=1.
  fixture();birth();ef::fixture();ram[ef::D+1110]=0;ps2::Cpu c{};c.budget=1000000;
  c.r[4].w[0]=ef::D;c.r[5].w[0]=0;hook_0018BDD0(c);ram[ef::D+1110]=1;
  c.r[16].w[0]=ef::M;c.r[29].w[0]=ef::SP;common_draw(c);submit(19);ack(19);flush();check(co.owner()==Owner::choice,"EVD precedence");
+ // Queued mouse activation must not replace a simultaneous native cancel,
+ // nor replay once that native edge has been consumed by the original selector.
+ for(unsigned pad_address:{0xadea30u,0xadea28u}){ dclick(110,297);ps2::st32(pad_address,0x4000);
+ c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
+ check((pad_address==0xadea30u?c.r[2].w[0]==2:c.r[2].w[0]!=1)&&ps2::ld16(ef::M+1058)==0&&ps2::ld32(pad_address)==0x4000,"choice mouse overrode native cancel/focus");
+ ps2::st32(pad_address,0);c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;native_confirm(c,0,0);
+ check(c.r[2].w[0]!=1&&ps2::ld16(ef::M+1058)==0,"choice queued click replayed native cancel");}
+
  dclick(110,297);c.r[4].w[0]=SLOT;check(co.pressed_read(c,ram,0)==0,"dialogue stole choice click");
  c.budget=1000000;c.r[4].w[0]=ef::M+28;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;native_confirm(c,0,0);
  check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2,"real EVD selector");
