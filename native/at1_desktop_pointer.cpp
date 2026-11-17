@@ -282,7 +282,7 @@ at1_crafting_pointer::Binding Coordinator::main_menu_binding() const noexcept {
 at1_shop_pointer::Binding Coordinator::shop_confirmation_binding(std::span<const std::uint8_t> ram) const {
     if(owner_!=Owner::shop || framework_depth_<2 || widescreen_)return {};
     const auto b=keyboard_menu_binding(ram);
-    if(!b.object || (b.phase!=7 && b.phase!=14))return {};
+    if(!b.object || (b.phase!=1 && b.phase!=7 && b.phase!=14))return {};
     return {b.object,framework_[framework_depth_-1].stack,b.phase,shop_id_,b.generation,b.scope,true};
 }
 at1_shop_pointer::Binding Coordinator::shop_quantity_binding(std::span<const std::uint8_t> ram) const {
@@ -1658,7 +1658,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram,
             const int target=shop_confirm_pending_;shop_confirm_pending_=-1;
             const bool valid=b.active && b==shop_confirm_presented_.binding && shop_confirm_presented_valid_ &&
                 c.r[4].w[0]==b.owner+1076 && c.r[31].w[0]==0x2bec6c && std::uint64_t(sp)+96==b.stack && range(ram,sp,64) &&
-                u32(ram,sp+16)==(b.phase==7?0x2dc788u:0x2dd13cu) && u32(ram,sp+40)==0x13cd18 &&
+                u32(ram,sp+16)==(b.phase==1?0x2dbfe8u:b.phase==7?0x2dc788u:0x2dd13cu) && u32(ram,sp+40)==0x13cd18 &&
                 frame_>=shop_confirm_presented_.frame && frame_-shop_confirm_presented_.frame<=2 &&
                 at1_shop_pointer::confirmation_matches(ram,shop_confirm_presented_,target);
             revoke();return valid?original|0x2000u:original;

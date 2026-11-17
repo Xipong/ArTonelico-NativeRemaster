@@ -238,12 +238,12 @@ namespace ps2::at1_shop_pointer {
 namespace {
 bool confirmation_state(Ram r,Binding b,ConfirmationSnapshot&s){
  if(!b.active||!b.generation||!b.scope||!b.stack||(b.stack&15)||!b.owner||(b.owner&15)||
-    b.owner>0x2000000-73584||!fits(r,b.owner,73584)||(b.phase!=7&&b.phase!=14)||!fits(r,0x417c30,240))return false;
+    b.owner>0x2000000-73584||!fits(r,b.owner,73584)||(b.phase!=1&&b.phase!=7&&b.phase!=14)||!fits(r,0x417c30,240))return false;
  const auto o=b.owner,v=o+1048,sel=v+28;
- if(s16(r,o+73360+80)<1||s16(r,o+73360+80)>99)return false;
+ if(b.phase!=1&&(s16(r,o+73360+80)<1||s16(r,o+73360+80)>99))return false;
  if(u16(r,o)!=b.phase||u16(r,o+2)!=b.phase||(u32(r,o+4)&1)||u32(r,o+8)!=o||
     u16(r,o+1038)!=b.shop_id||u32(r,o+28)!=17||u32(r,o+24)!=0x2dbba8||
-    u32(r,o+432+b.phase*4)!=(b.phase==7?0x2dc770u:0x2dd124u))return false;
+    u32(r,o+432+b.phase*4)!=(b.phase==1?0x2dbfd0u:b.phase==7?0x2dc770u:0x2dd124u))return false;
  const int selected=s16(r,sel+1030);
  if(selected<0||selected>1||s16(r,sel+1024)!=2||s16(r,sel+1026)!=1||s16(r,sel+1028)||!(u16(r,sel+1036)&0x100)||
     u32(r,v)!=0x417c30||u32(r,v+12)!=2||u32(r,v+16)!=1||u32(r,v+20)!=0||u32(r,v+24)!=o+2128||
@@ -251,11 +251,11 @@ bool confirmation_state(Ram r,Binding b,ConfirmationSnapshot&s){
  constexpr unsigned a=0x417c90;
  if(u32(r,a)!=0x412220||s16(r,a+4)||s16(r,a+6)||s16(r,a+8)||u16(r,a+12)!=25||u32(r,a+16)!=190||u32(r,a+20)!=23)return false;
  s.binding=b;s.selected=selected;s.selector_flags=u16(r,sel+1036);s.selector_status=u16(r,sel+1038)&0xfff3;s.layout={u32(r,v+4),u32(r,v+8)};
- s.item={u16(r,o+1044),u16(r,o+3312),u16(r,o+70750)};
- if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||u16(r,o+63376+2*s.item[1])!=s.item[0])return false;
+ if(b.phase!=1){s.item={u16(r,o+1044),u16(r,o+3312),u16(r,o+70750)};
+ if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||u16(r,o+63376+2*s.item[1])!=s.item[0])return false;}
  for(unsigned i=0;i<2;++i){s.enabled[i]=r[sel+i];s.results[i]=u16(r,o+2192+2*i);if((s.enabled[i]&~3)||s.results[i]>1)return false;}
  if(s.results[0]==s.results[1])return false;
- std::copy_n(r.begin()+o+2128,16,s.labels.begin());std::copy_n(r.begin()+o+73360,88,s.quantity.begin());
+ std::copy_n(r.begin()+o+2128,16,s.labels.begin());if(b.phase!=1)std::copy_n(r.begin()+o+73360,88,s.quantity.begin());
  return true;
 }
 bool confirmation_identity(const ConfirmationSnapshot&a,const ConfirmationSnapshot&b){

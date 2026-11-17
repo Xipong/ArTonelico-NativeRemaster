@@ -842,7 +842,7 @@ bool select_shop_confirmation(Cpu &c,std::uint32_t owner,std::uint32_t framework
        !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
     const auto sp=c.r[29].w[0], object=owner+1048, selector=object+28;
     const auto phase=ram(owner,73584)?ld16(owner):0u;
-    const unsigned continuation=phase==7?0x2dc788u:phase==14?0x2dd13cu:0u;
+    const unsigned continuation=phase==1?0x2dbfe8u:phase==7?0x2dc788u:phase==14?0x2dd13cu:0u;
     if(!continuation||!owner||(owner&15)||!ram(owner,73584)||choice<0||choice>1||
        c.r[16].w[0]!=owner||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
        c.r[31].w[0]!=continuation||std::uint64_t(sp)+64!=framework_stack||(sp&15)||sp<0xd27c90||!ram(sp,64)||
@@ -851,7 +851,7 @@ bool select_shop_confirmation(Cpu &c,std::uint32_t owner,std::uint32_t framework
        ld32(0x2bec40)!=0x27bdfff0||!has_code(0x11efbc))return false;
     if(ld16(owner+2)!=phase||(ld32(owner+4)&1)||ld32(owner+8)!=owner||
        ld32(owner+20)!=0x2dbba0||ld32(owner+24)!=0x2dbba8||ld32(owner+28)!=17||
-       ld32(owner+432+phase*4)!=(phase==7?0x2dc770u:0x2dd124u)||
+       ld32(owner+432+phase*4)!=(phase==1?0x2dbfd0u:phase==7?0x2dc770u:0x2dd124u)||
        ld32(object)!=0x417c30||ld32(object+12)!=2||ld8(object+1070)!=128||ld32(object+1076)!=0x3f800000)return false;
     const int selected=static_cast<std::int16_t>(ld16(selector+1030));
     if(selected<0||selected>1||ld16(selector+1024)!=2||ld16(selector+1026)!=1||ld16(selector+1028)!=0||
