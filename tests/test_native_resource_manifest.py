@@ -209,6 +209,7 @@ class NativeResourceManifest(unittest.TestCase):
             ('at1_native_resources.cpp', 'src/at1_native_resources.cpp'),
             ('at1_native_resources.hpp', 'include/at1_native_resources.hpp'),
             ('at1_resource_provider.hpp', 'include/at1_resource_provider.hpp'),
+            ('at1_resource_package.hpp', 'include/at1_resource_package.hpp'),
             ('at1_resource_manifest.hpp', 'include/at1_resource_manifest.hpp'),
         ):
             self.assertEqual((ROOT / 'native' / canonical).read_bytes(),
