@@ -33,6 +33,9 @@ SCENE_OBSERVER_INPUTS = ('tools/instrument_battle_pointer_units.py', 'tools/inst
                          'tools/input_source_profiles.py')
 
 
+EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
+
+
 def build_inputs(project):
     # The extracted scene helper existed before it consumed the battle inverse.
     # A self-contained historical copy retains its original receipt inventory.
@@ -40,7 +43,10 @@ def build_inputs(project):
     nodes = ast.walk(ast.parse(scene.read_bytes())) if scene.is_file() else ()
     observer = any((isinstance(node, ast.Import) and any(alias.name == 'instrument_battle_pointer_units' for alias in node.names))
                    or (isinstance(node, ast.ImportFrom) and node.module == 'instrument_battle_pointer_units') for node in nodes)
-    return tuple(name for name in BUILD_INPUTS if observer or name not in SCENE_OBSERVER_INPUTS)
+    edited = ((Path(project) / 'config/native-resource-package.json').exists() and
+              selected_package(project)['format'] == 'at1-native-resources-edited-v1')
+    return tuple(dict.fromkeys((*[name for name in BUILD_INPUTS if observer or name not in SCENE_OBSERVER_INPUTS],
+                                *(EDIT_INPUTS if edited else ()))))
 
 
 def uint(value, name, *, nonzero=False):
@@ -175,8 +181,8 @@ def package_binding(receipt, profile):
                      'asset_count', 'root_ordinal', 'root_name', 'root_sector', 'root_size',
                      'inner_elf_offset'),
            ('root_table_offset', 'rpk_bytes_read', 'assets', 'scope', 'producer_sha256',
-            'resource_profile_sha256'), label='resource package receipt')
-    if receipt['format'] not in ('at1-native-font-resources-v1', 'at1-native-resources-v1'):
+            'resource_profile_sha256', 'edit_provenance'), label='resource package receipt')
+    if receipt['format'] not in ('at1-native-font-resources-v1', 'at1-native-resources-v1', 'at1-native-resources-edited-v1'):
         raise ValueError('unsupported resource receipt format')
     for key in ('elf_sha256', 'pack_sha256', 'blob_sha256'):
         hash256(receipt[key], key)
@@ -206,7 +212,7 @@ def package_binding(receipt, profile):
             hash256(receipt[key], key)
     if 'scope' in receipt and (not isinstance(receipt['scope'], str) or not 1 <= len(receipt['scope']) <= 4096):
         raise ValueError('invalid package scope')
-    if receipt['format'] == 'at1-native-resources-v1' and 'assets' not in receipt:
+    if receipt['format'] in ('at1-native-resources-v1', 'at1-native-resources-edited-v1') and 'assets' not in receipt:
         raise ValueError('new package receipt requires indexed assets')
     if 'assets' in receipt:
         rows = receipt['assets']
@@ -246,6 +252,39 @@ def package_binding(receipt, profile):
             end += row['decoded_size']
         if end != receipt['blob_bytes']:
             raise ValueError('resource receipt final payload extent mismatch')
+    edited = receipt['format'] == 'at1-native-resources-edited-v1'
+    if edited:
+        evidence = receipt.get('edit_provenance')
+        fields(evidence, ('format', 'baseline_blob_sha256', 'baseline_receipt_sha256',
+                          'changes'), label='resource edit provenance')
+        if evidence['format'] != 'at1-resource-edit-history-v1':
+            raise ValueError('unsupported resource edit history')
+        for key in ('baseline_blob_sha256', 'baseline_receipt_sha256'):
+            hash256(evidence[key], key)
+        changes = evidence['changes']
+        if not isinstance(changes, list) or not 1 <= len(changes) <= count:
+            raise ValueError('resource edit change count')
+        previous = -1
+        for change in changes:
+            fields(change, ('ordinal', 'before_sha256', 'before_bytes', 'after_sha256',
+                            'after_bytes'), label='resource edit change')
+            ordinal = uint(change['ordinal'], 'edit ordinal')
+            if not previous < ordinal < count:
+                raise ValueError('resource edit duplicate/order/unknown ordinal')
+            previous = ordinal
+            for key in ('before_sha256', 'after_sha256'):
+                hash256(change[key], key)
+            for key in ('before_bytes', 'after_bytes'):
+                uint(change[key], key, nonzero=True)
+                if not 16 <= change[key] <= MAX_ASSET_BYTES:
+                    raise ValueError('resource edit payload bounds')
+            row = receipt['assets'][ordinal]
+            if (change['after_sha256'] != row['sha256'] or
+                    change['after_bytes'] != row['decoded_size'] or
+                    change['before_sha256'] == change['after_sha256']):
+                raise ValueError('resource edit history/payload mismatch')
+    elif 'edit_provenance' in receipt:
+        raise ValueError('original decode receipt must not carry edit provenance')
     return count
 
 

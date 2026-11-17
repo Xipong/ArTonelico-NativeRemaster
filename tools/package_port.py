@@ -88,6 +88,14 @@ def scene_source_tools(instrumenter_bytes):
     return ()
 
 
+def edited_resource_tools(receipt):
+    return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
+
+
+def resource_producer_tool(receipt):
+    return 'tools/edit_native_resources.py' if edited_resource_tools(receipt) else 'tools/build_native_resources.py'
+
+
 def slice_source_tools(registry_bytes, resource_bytes=b'', instrumenter_bytes=b'', read=None):
     """Dependency closure for current and legacy byte-bound source modules."""
     tim2 = ('tools/at1_tim2.py',) if b'from at1_tim2 import inspect_tim2' in registry_bytes else ()
@@ -1061,7 +1069,8 @@ def prepare(args):
             contained(args.project, 'tools/asset_registry.py').read_bytes(),
             contained(args.project, 'tools/artonelico_resources.py').read_bytes(),
             contained(args.project, 'tools/instrument_resource_units.py').read_bytes(),
-            lambda name: contained(args.project, name).read_bytes()), *selected)}
+            lambda name: contained(args.project, name).read_bytes()),
+            *edited_resource_tools(provenance['resource_manifest']['package']), *selected)}
     if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES
            if n not in build_helper().HOST_SUPPORT_HEADERS):
         provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
@@ -1220,7 +1229,7 @@ def prepare(args):
             check_binding(blob, blob_binding, 'selected native resource blob')
             payload.file(native_resources, 'fonts.at1res', 'game-data/fonts.at1res')
             provenance['native_resources'] = {'format': 'at1-native-resources-v1', 'elf_sha256': selected['elf_sha256'],
-                'blob': blob_binding, 'producer': binding(contained(args.project, 'tools/build_native_resources.py'))}
+                'blob': blob_binding, 'producer': binding(contained(args.project, resource_producer_tool(selected)))}
         if game_data is not None:
             expected_data = {'native/' + n: canonical_sources.get('native/' + n) for n in GAME_DATA_NATIVE_FILES}
             if (None in expected_data.values() or any(
@@ -1497,7 +1506,7 @@ def verify_archive(path: Path) -> dict:
                     or resource.get('elf_sha256')!=selected.get('elf_sha256')
                     or manifest['provenance'].get('accepted_elf_sha256')!=selected.get('elf_sha256')
                     or resource.get('blob')!=selected_blob or manifest['files'].get(resource_name)!=selected_blob
-                    or resource.get('producer')!=manifest['provenance'].get('native_slice_tools',{}).get('tools/build_native_resources.py')
+                    or resource.get('producer')!=manifest['provenance'].get('native_slice_tools',{}).get(resource_producer_tool(selected))
                     or 'native_slices' not in manifest['provenance']):
                 fail('native resource archive binding/inventory mismatch')
             data_names.discard(resource_name)  # separate optional asset, NOT the three-file importer
@@ -1771,6 +1780,7 @@ def verify_archive(path: Path) -> dict:
                     archive.read('tools/artonelico_resources.py') if 'tools/artonelico_resources.py' in names else b'',
                     archive.read('tools/instrument_resource_units.py') if 'tools/instrument_resource_units.py' in names else b'',
                     lambda name: archive.read(name) if name in names else b'')
+            tool_inventory = (*tool_inventory, *edited_resource_tools(resource_manifest['package']))
             if not isinstance(tools,dict) or set(tools)!=set((*tool_inventory,*selected)):
                 fail('native slice tool inventory missing')
             for name, b in tools.items():
@@ -1850,7 +1860,7 @@ def verify_archive(path: Path) -> dict:
                                        if (name != 'tools/instrument_scene_units.py' or name in tools)
                                        and (observer or name not in resource_helper.SCENE_OBSERVER_INPUTS))
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
-                                         for name in (*inputs,*selected)})
+                                         for name in (*inputs,*edited_resource_tools(resource_manifest['package']),*selected)})
                     if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
                             or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
                             or hook.get('adapter_sources')!=adapters or manifest['files'].get(member)!=hook.get('receipt')):
