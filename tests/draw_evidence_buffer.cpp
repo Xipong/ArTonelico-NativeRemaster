@@ -1,5 +1,6 @@
 #include "at1_draw_evidence_buffer.hpp"
 #include <cassert>
+#include <array>
 #include <iostream>
 struct Value {unsigned id{},phase{};bool operator==(const Value&)const=default;};
 struct Legacy {Value candidate{},collected{};unsigned marker{};std::uint64_t token{};};
@@ -25,5 +26,15 @@ int main(){walk({}, {},6);assert(checks==299593);
     Buffer b;b.begin({1,3},123);b.collect({2,4},7);b.clear_collected();assert(b.candidate()==(Value{1,3})&&b.marker()==123);b.revoke();assert(b.marker()==123&&b.token()==0&&b.candidate()==Value{});
     // The generic marker is not constrained to an emulated stack or address width.
     at1::input::DrawEvidenceBuffer<Value,std::uint64_t> wide;wide.begin({3,1},UINT64_MAX);wide.revoke();assert(wide.marker()==UINT64_MAX);
+    // Independent owners cannot clear or overwrite one another's evidence.
+    std::array<Buffer,4> owners;
+    for(unsigned i=0;i<owners.size();++i){owners[i].begin({i+1,i},100+i);owners[i].collect({i+1,i},200+i);}
+    for(unsigned victim=0;victim<owners.size();++victim){auto isolated=owners;isolated[victim].revoke();
+        for(unsigned i=0;i<owners.size();++i){assert(isolated[i].marker()==100+i);
+            if(i==victim){assert(isolated[i].token()==0&&isolated[i].candidate()==Value{}&&isolated[i].collected()==Value{});}
+            else{assert(isolated[i].candidate()==owners[i].candidate()&&isolated[i].collected()==owners[i].collected()&&isolated[i].token()==owners[i].token());}
+        }
+    }
+    at1::input::DrawEvidenceBuffer<Value,std::uint8_t> markerless;markerless.begin({9,1},0);markerless.collect({9,1},7);markerless.clear_candidate();assert(markerless.collected()==(Value{9,1})&&markerless.token()==7&&markerless.marker()==0);
     std::cout<<"draw evidence parity PASS: "<<checks<<" observations\n";
 }
