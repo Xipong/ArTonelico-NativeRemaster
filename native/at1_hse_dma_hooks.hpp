@@ -1,10 +1,11 @@
 #pragma once
 // Dormant single-EE observer. No PATH1 token, queue mutation or render admission.
-#include "at1_hse_owner_hooks.hpp"
+#include "at1_hse_owner_observation.hpp"
 #include "at1_hse_provisional_ranges.hpp"
 namespace ps2::at1_hse_dma_hooks {
 namespace registers=at1_hse_register_bridge;
 namespace owner=at1_hse_owner_hooks;
+namespace observation=at1_hse_owner_observation;
 namespace ranges=at1::hse_provisional_ranges;
 inline ranges::Pending pending;
 inline ranges::Identity identity;
@@ -15,20 +16,23 @@ inline Flush flush;
 inline void cancel()noexcept{pending.cancel();identity={};active=confirmed=false;submission_sequence=0;append_address=append_sp=0;flush={};}
 inline void cancel_if_tracking(const Cpu&)noexcept{if(active)cancel();}
 inline bool valid()noexcept{
- if(!owner::enabled){cancel();return false;}
- if(!owner::valid()||!active||!owner::ledger.owns(identity.actor)){cancel();return false;}
+ if(!observation::enabled()){cancel();return false;}
+ if(!owner::valid()||!active||!observation::owns(identity.actor)){cancel();return false;}
  if(!at1::hse_source_signatures::matches(owner::memory(),at1::hse_source_signatures::dma_spans)){cancel();return false;}
  return true;
 }
 inline void begin_after_admit(const Cpu&)noexcept{
- if(!owner::enabled&&!active)return;
- cancel();if(!owner::enabled||!owner::draw.admitted||owner::draw_sequence==std::numeric_limits<std::uint64_t>::max())return;
- identity={owner::draw.actor,owner::draw.owner,owner::draw_sequence+1};active=pending.begin(identity);if(active)valid();
+ if(!observation::enabled()&&!active)return;
+ cancel();if(!observation::enabled())return;
+ const auto draw=observation::draw();
+ if(!draw.admitted||draw.completed_sequence==std::numeric_limits<std::uint64_t>::max())return;
+ identity={draw.actor,draw.owner_address,draw.completed_sequence+1};active=pending.begin(identity);if(active)valid();
 }
 inline void append_begin(const Cpu&c)noexcept{
  if(!active||!valid())return;
  const auto source=registers::append(c);const auto at=source.cursor,display=source.display;
- if(confirmed||append_address||flush.active||!owner::draw.admitted||owner::draw.actor!=identity.actor||source.actor!=identity.actor.address||display!=0xae0000-5696||!at||(at&15)||!owner::range(at,112)||owner::read<std::uint32_t>(display)!=at){cancel();return;}
+ const auto draw=observation::draw();
+ if(confirmed||append_address||flush.active||!draw.admitted||draw.actor!=identity.actor||source.actor!=identity.actor.address||display!=0xae0000-5696||!at||(at&15)||!owner::range(at,112)||owner::read<std::uint32_t>(display)!=at){cancel();return;}
  append_address=at;append_sp=source.stack_pointer;
 }
 inline void append_complete(const Cpu&c)noexcept{
@@ -61,14 +65,14 @@ inline void observe_dma(std::uint32_t address,std::span<const std::uint8_t> byte
 }
 inline void complete_after_receipt(const Cpu&)noexcept{
  if(!active||!valid())return;
- const auto&r=owner::retained;
- if(append_address||flush.active||!owner::have_receipt||!pending.confirm({r.actor,r.owner_address,r.draw_sequence})){cancel();return;}
+ owner::Receipt r;
+ if(append_address||flush.active||!observation::receipt(r)||!pending.confirm({r.actor,r.owner_address,r.draw_sequence})){cancel();return;}
  confirmed=true;
 }
 inline void abort_after_wrapper(const Cpu&)noexcept{if(active&&!confirmed)cancel();}
 inline bool take(ranges::Batch&out)noexcept{
  if(!active||!confirmed||!valid())return false;
- ranges::Batch value;if(!pending.take(owner::ledger.current(identity.actor.address),value))return false;
+ ranges::Batch value;if(!pending.take(observation::current(identity.actor.address),value))return false;
  owner::Receipt receipt;const bool ok=owner::take(receipt)&&ranges::Identity{receipt.actor,receipt.owner_address,receipt.draw_sequence}==identity;
  cancel();if(!ok)return false;out=value;return true;
 }
