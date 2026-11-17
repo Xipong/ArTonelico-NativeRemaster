@@ -54,7 +54,9 @@ constexpr NativeMenuStage formation_stages[] = {
 };
 constexpr NativeMenuStage song_magic_stages[] = {{0x2ca980,0x2caaa0}};
 constexpr NativeMenuStage help_stages[] = {{0x2cce10,0x2ccecc},{0x2ccf7c,0x2cd160}};
+constexpr NativeMenuStage install_stages[] = {{0x310cc4,0x310e6c},{0x311290,0x3113c4},{0x31164c,0x3116f8},{0x311a08,0x311c18},{0x311fe0,0x3120a4},{0x312138,0x312290}};
 constexpr NativeMenuSpec native_menu_specs[] = {
+    {Owner::install,171248,{0x310754,0x3109f8,0x310a70,0x310a8c},install_stages},
     {Owner::help,9840,{0x2ccad0,0x2ccbec,0x2ccc00,0x2ccc08},help_stages},
     {Owner::song_magic,15520,{0x2ca6f8,0x2ca7a8,0,0x2ca7ec},song_magic_stages},
     {Owner::formation,89984,{0x2c81e4,0x2c82b0,0,0x2c82d8},formation_stages},
@@ -289,6 +291,19 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
                u16(ram,o)!=top.initial_stage || u32(ram,top.stack+16)!=0x13cd18 || u32(ram,top.stack-16)!=0x2c66b0) return {};
         } else return {};
     }
+    if(keyboard_menu_owner_==Owner::install) {
+        const auto &root=framework_[0];
+        if(framework_depth_>4 || root.object!=o || root.stack!=o || root.caller!=0x312478 || root.initial_stage!=0 ||
+           u16(ram,o)!=framework_depth_-1 || (u32(ram,o+171224)&512)) return {};
+        constexpr std::uint32_t callers[]={0x311170,0x3114ec,0x3118a8};
+        constexpr unsigned callback_bytes[]={32,48,48}, saved_return[]={16,32,32};
+        for(unsigned i=1;i<framework_depth_;++i) {
+            const auto &parent=framework_[i-1], &child=framework_[i];
+            if(child.object!=o || child.initial_stage!=i || child.caller!=callers[i-1] ||
+               std::uint64_t(child.stack)+48+callback_bytes[i-1]!=parent.stack ||
+               u32(ram,child.stack+saved_return[i-1])!=0x13cd18 || u32(ram,child.stack-16)!=child.caller) return {};
+        }
+    }
     if(keyboard_menu_owner_==Owner::help) {
         const auto &root=framework_[0];
         if(root.object!=o || std::uint64_t(root.stack)+16!=equipment_entry_stack_ || root.caller!=0x2cd308 || root.initial_stage!=0 ||
@@ -325,7 +340,7 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
     for(unsigned i=0;i<count;++i)
         if(u32(ram,o+32+i*4)!=spec->stages[i].initialize ||
            u32(ram,o+432+i*4)!=spec->stages[i].update) return {};
-    return {o,equipment_generation_,top.scope,(shop||indexed||formation||keyboard_menu_owner_==Owner::help)?u16(ram,o):0u};
+    return {o,equipment_generation_,top.scope,(shop||indexed||formation||keyboard_menu_owner_==Owner::help||keyboard_menu_owner_==Owner::install)?u16(ram,o):0u};
 }
 Coordinator::KeyboardMenuBinding Coordinator::save_binding(std::span<const std::uint8_t> ram) const {
     const auto o=save_object_;
@@ -389,6 +404,7 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
         {0x2c2784,0x27bdffc0},{0x2c2a5c,0xdfb00000},
         {0x30c3e0,0x27bdffe0},{0x30c4d4,0xdfb00000},{0x30c4e8,0x27bdfff0},{0x30c0f0,0x8f8fafc0},{0x30c314,0x0c0c2fec},
         {0x30c334,0x0c041ad4},{0x30c34c,0x0c042162},{0x30c578,0xdfb00000},
+        {0x312400,0x3c0c0002},{0x31246c,0x03a0202d},{0x312480,0x3c0c0002},{0x310a8c,0x27bdffe0},{0x310bb0,0xdfb00000},
         {0x2cd268,0x27bdfff0},{0x2cd280,0x0040802d},{0x2cd2fc,0x0200202d},{0x2cd308,0x0c0400f0},{0x2ccc08,0x27bdffe0},{0x2ccdfc,0xdfb00000},
         {0x2cada8,0x27bdc360},{0x2cad84,0x0200202d},{0x2cadc0,0xdfbf3c90},{0x2ca7ec,0x27bdffe0},{0x2ca870,0xdfb00000},
         {0x2c8aa0,0x3c0c0001},{0x2c8b00,0x03a0202d},{0x2c8b74,0x3c0c0001},
@@ -429,6 +445,17 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
     } else if(pc==0x2dd4f8) {
         equipment_ready_=keyboard_menu_owner_==Owner::shop && equipment_object_ && sp==equipment_object_ &&
             u32(ram,sp+8)==sp && u32(ram,sp+24)==0x2dbba8 && u32(ram,equipment_entry_stack_-8)==0x2e4bfc;
+    } else if(pc==0x312400) {
+        keyboard_menu_owner_=Owner::install;equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;
+        if(menu_depth_ && sp>=171248 && !(sp&15) && c.r[31].w[0]==0x2bf468 &&
+           std::uint64_t(sp)+32==menus_[menu_depth_-1].stack && range(ram,sp-171248,171248)) {
+            if(!serial(equipment_generation_))return;
+            equipment_entry_stack_=sp;equipment_object_=sp-171248;
+        }
+    } else if(pc==0x31246c) {
+        const auto o=equipment_object_;
+        equipment_ready_=keyboard_menu_owner_==Owner::install && o && sp==o && u32(ram,o+8)==o &&
+            u32(ram,o+24)==0x310a8c && u32(ram,equipment_entry_stack_-16)==0x2bf468 && !(u32(ram,o+171224)&512);
     } else if(pc==0x2cd268) {
         keyboard_menu_owner_=Owner::help;equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;
         if(menu_depth_ && sp>=16 && !(sp&15) && c.r[31].w[0]==0x2bf404 &&
@@ -480,7 +507,7 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
            u32(ram,sp+8)==sp && u32(ram,sp+24)==(formation?0x2c82d8u:status?0x2c2784u:0x30dafcu) &&
            u32(ram,equipment_entry_stack_-16)==(formation?0x2bf3e4u:status?0x2bf3c4u:0x2bf3a4u)) equipment_ready_=true;
         else {equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;}
-    } else if(pc==0x310604 || pc==0x2c3e24 || pc==0x2dd6c0 || pc==0x2c6d48 || pc==0x2c8b74 || pc==0x2cadc0) {
+    } else if(pc==0x310604 || pc==0x2c3e24 || pc==0x2dd6c0 || pc==0x2c6d48 || pc==0x2c8b74 || pc==0x2cadc0 || pc==0x312480) {
         if(sp==equipment_object_){equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;}
     } else if(pc==0x13cc38) {
         // Observe ALL native framework frames. Unknown nested modals block the
@@ -500,19 +527,19 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
         }
     }
     frame_boundary(ram);
-    if(pc==0x30dafc || pc==0x2c2784 || pc==0x2dbba8 || pc==0x2c6500 || pc==0x2c82d8 || pc==0x2ca7ec || pc==0x2ccc08) {
+    if(pc==0x30dafc || pc==0x2c2784 || pc==0x2dbba8 || pc==0x2c6500 || pc==0x2c82d8 || pc==0x2ca7ec || pc==0x2ccc08 || pc==0x310a8c) {
         equipment_draw_scope_=0;equipment_draw_binding_={};
         const auto binding=keyboard_menu_binding(ram);
-        if((pc==0x2ccc08 || pc==0x2ccdfc)==(keyboard_menu_owner_==Owner::help) && (pc==0x2ca7ec || pc==0x2ca870)==(keyboard_menu_owner_==Owner::song_magic) && (pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && c.r[5].w[0]==binding.object &&
+        if((pc==0x310a8c || pc==0x310bb0)==(keyboard_menu_owner_==Owner::install) && (pc==0x2ccc08 || pc==0x2ccdfc)==(keyboard_menu_owner_==Owner::help) && (pc==0x2ca7ec || pc==0x2ca870)==(keyboard_menu_owner_==Owner::song_magic) && (pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && c.r[5].w[0]==binding.object &&
            c.r[31].w[0]==0x13cd50 && std::uint64_t(sp)+48==framework_[framework_depth_-1].stack) {
             equipment_draw_scope_=binding.scope;equipment_draw_binding_=binding;equipment_draw_stack_=sp;
         }
-    } else if(pc==0x30dc90 || pc==0x2c2a5c || pc==0x2dbd68 || pc==0x2c65ac || pc==0x2c8380 || pc==0x2ca870 || pc==0x2ccdfc) {
-        const bool status=pc==0x2c2a5c, shop=pc==0x2dbd68, indexed=pc==0x2c65ac, formation=pc==0x2c8380, song=pc==0x2ca870, help=pc==0x2ccdfc;
+    } else if(pc==0x30dc90 || pc==0x2c2a5c || pc==0x2dbd68 || pc==0x2c65ac || pc==0x2c8380 || pc==0x2ca870 || pc==0x2ccdfc || pc==0x310bb0) {
+        const bool status=pc==0x2c2a5c, shop=pc==0x2dbd68, indexed=pc==0x2c65ac, formation=pc==0x2c8380, song=pc==0x2ca870, help=pc==0x2ccdfc, install=pc==0x310bb0;
         const auto binding=keyboard_menu_binding(ram);
-        if((pc==0x2ccc08 || pc==0x2ccdfc)==(keyboard_menu_owner_==Owner::help) && (pc==0x2ca7ec || pc==0x2ca870)==(keyboard_menu_owner_==Owner::song_magic) && (pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && equipment_draw_binding_==binding && equipment_draw_scope_==binding.scope &&
+        if((pc==0x310a8c || pc==0x310bb0)==(keyboard_menu_owner_==Owner::install) && (pc==0x2ccc08 || pc==0x2ccdfc)==(keyboard_menu_owner_==Owner::help) && (pc==0x2ca7ec || pc==0x2ca870)==(keyboard_menu_owner_==Owner::song_magic) && (pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && equipment_draw_binding_==binding && equipment_draw_scope_==binding.scope &&
            (shop?c.r[17].w[0]==0xade9c0:c.r[(indexed||formation||help)?16:status?18:17].w[0]==binding.object) && std::uint64_t(sp)+(status?64:32)==equipment_draw_stack_ &&
-           u32(ram,sp+((shop||indexed||formation||song||help)?16:status?40:24))==0x13cd50) {
+           u32(ram,sp+((shop||indexed||formation||song||help||install)?16:status?40:24))==0x13cd50) {
             equipment_collected_=binding;equipment_collected_frame_=collection_token_;
         }
         equipment_draw_scope_=0;equipment_draw_binding_={};
@@ -573,7 +600,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     else if(keyboard_menu_owner_==Owner::help && equipment_entry_stack_) {
         if(equipment.object)next=Owner::help; // pending allocator/constructor cannot expose the hidden main menu
     }
-    else if((keyboard_menu_owner_==Owner::shop || keyboard_menu_owner_==Owner::cards || (keyboard_menu_owner_==Owner::formation || keyboard_menu_owner_==Owner::song_magic || keyboard_menu_owner_==Owner::help)) && equipment_object_) {
+    else if((keyboard_menu_owner_==Owner::shop || keyboard_menu_owner_==Owner::cards || (keyboard_menu_owner_==Owner::formation || keyboard_menu_owner_==Owner::song_magic || keyboard_menu_owner_==Owner::help || keyboard_menu_owner_==Owner::install)) && equipment_object_) {
         if(equipment.object)next=keyboard_menu_owner_; // unsupported source phase blocks background owners
     }
     else if (equipment.object) next=keyboard_menu_owner_;
