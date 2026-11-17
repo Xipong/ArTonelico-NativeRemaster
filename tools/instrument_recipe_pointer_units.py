@@ -135,6 +135,28 @@ def desktop_selector_original(current):
     return raw
 
 
+def desktop_row_original(current):
+    """Authenticate the complete recipe/Items row producer for UI/name consumers."""
+    import instrument_pointer_units as pointer
+    name = 'unit_0005.cpp'
+    if not current.startswith(pointer.DESKTOP_INCLUDE):
+        raise ValueError('missing desktop Recipe row prefix')
+    predecessor = current[len(pointer.DESKTOP_INCLUDE):]
+    calls = [(pc, f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
+             for pc, seam in SITES[name]]
+    calls += [(pc, f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n')
+              for pc in TARGET_SITES[name]]
+    for pc, call in calls:
+        anchor = f'L_{pc:08X}:\n' + call
+        if predecessor.count(anchor) != 1:
+            raise ValueError('exact desktop Recipe row hook drift')
+        predecessor = predecessor.replace(anchor, f'L_{pc:08X}:\n', 1)
+    raw = desktop_original(name, predecessor)
+    if transform_unit(name, predecessor, desktop_modal=True) != current:
+        raise ValueError('complete desktop Recipe row replay drift')
+    return raw
+
+
 def transform_unit(name, text, *, desktop_modal=False):
     pins=UNIT_SHA256 | (TARGET_UNIT_SHA256 if desktop_modal else {})
     original = desktop_original(name, text) if desktop_modal and name in pins else text

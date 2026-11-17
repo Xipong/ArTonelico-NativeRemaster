@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 MODES = ('text', 'fastboot', 'widescreen', 'dialogue_pointer', 'pointer',
-         'recipe_pointer', 'battle_pointer', 'ui_text', 'name_text', 'resource', 'audio', 'texture_label')
+         'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'ui_text', 'name_text', 'resource', 'audio', 'texture_label')
 
 
 def sha(path):
@@ -64,7 +64,7 @@ def composed():
     before = {str(p.relative_to(ROOT)): sha(p) for p in bound if p.is_file()}
     obj = Path(tempfile.mkdtemp(prefix='composition-',dir=os.environ['AGENT_OBJ_DIR']))
     out = Path(os.environ['AGENT_OUT_DIR'])
-    report = {'scope': 'fresh raw translation + twelve production source transforms; no native/game/GPU',
+    report = {'scope': 'fresh raw translation + production source transforms; no native/game/GPU',
               'translator': prior['translator'], 'elf_sha256': sha(elf), 'stages': [],
               'bootstrap_entries': {name: hex(value) for name, value in seeds.items()},
               'source_before': before}
@@ -174,6 +174,22 @@ def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
     report['status'] = 'PASS'
 
 
+def test_resource_sprite_capture_authenticates_complete_battle_predecessor(composed):
+    modules, _, stages, _ = composed
+    resource, battle = modules['resource'], modules['battle_pointer']
+    name = 'unit_000A.cpp'
+    source = (stages['battle_pointer']/name).read_text()
+    captured = resource.instrument_sprite_capture(source, name)
+    assert resource.inverse_sprite_capture(captured) == source
+    assert captured == (stages['resource']/name).read_text()
+    assert captured.count(f'{battle.SESSION}::Seam::body_drawn') == 1
+    for bad in (source + '// foreign complete predecessor edit\n',
+                source.replace('::Seam::body_drawn', '::Seam::target_draw_end', 1),
+                source.replace(battle.INCLUDE, '', 1)):
+        with pytest.raises(ValueError, match='drift'):
+            resource.instrument_sprite_capture(bad, name)
+
+
 def test_new_text_dialogue_inverse_keeps_complete_pins(composed):
     modules, _, stages, report = composed
     dialogue, recipe = modules['dialogue_pointer'], modules['recipe_pointer']
@@ -275,6 +291,11 @@ def test_name_stage_authenticates_ui_list_and_complete_predecessor(composed, tmp
         (source/name).write_bytes((stages['ui_text']/name).read_bytes())
     unit = source/'unit_0005.cpp'
     original = unit.read_text()
+    for stage in ('raw', 'text', 'widescreen', 'recipe_pointer', 'battle_pointer'):
+        assert names.reviewed_predecessor((stages[stage]/unit.name).read_text())
+    row_hook = 'ps2::at1_recipe_pointer::Seam::row_rendered'
+    target_hook = 'items_target_observe(c, 0x11715cu'
+    assert original.count(row_hook) == original.count(target_hook) == 1
     binding = names.snapshot(source, elf)
     destination = tmp_path/'name-output'
     names.instrument(source, destination, elf, binding)
@@ -288,6 +309,8 @@ def test_name_stage_authenticates_ui_list_and_complete_predecessor(composed, tmp
             original.replace(field, f'.native_list_resume = {resume + 4}u', 1),
             original.replace(branch, 'if (native == 2) goto L_00116408;', 1),
             original + '// foreign complete predecessor edit\n',
+            original.replace(row_hook, row_hook.replace('row_rendered', 'list_rendered'), 1),
+            original.replace(target_hook, target_hook.replace('11715c', '117160'), 1),
             original.removeprefix('#include "at1_system_menu.hpp"\n'))):
         unit.write_text(bad)
         try:
