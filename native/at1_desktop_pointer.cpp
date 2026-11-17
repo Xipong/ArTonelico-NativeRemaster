@@ -190,7 +190,7 @@ void Coordinator::cancel() {
     items_.reset(); items_identity_={};
     menus_={}; menu_depth_=0; recipe_.reset(); recipe_identity_={};
     save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=save_caller_=0;save_title_scope_=0;
-    title_object_=title_entry_stack_=0;title_ready_=title_action_pending_=false;
+    title_session_.reset();
     extra_object_=extra_entry_stack_=0;extra_parent_scope_=cards_extra_scope_=0;extra_ready_=extra_pending_=false;music_object_=music_entry_stack_=0;music_parent_scope_=0;music_ready_=music_mapped_=false;movie_object_=movie_entry_stack_=0;movie_parent_scope_=0;movie_ready_=movie_mapped_=movie_pending_=false;gallery_object_=gallery_entry_stack_=0;gallery_parent_scope_=0;gallery_ready_=gallery_mapped_=false;grathnode_object_=grathnode_entry_stack_=0;grathnode_parent_scope_=0;grathnode_ready_=false;reyvateil_object_=reyvateil_entry_stack_=0;reyvateil_parent_scope_=0;reyvateil_detail_scope_=0;reyvateil_ready_=false;
     framework_={};framework_depth_=0;equipment_object_=equipment_entry_stack_=0;equipment_ready_=false;
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
@@ -307,7 +307,7 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
     for(unsigned i=0;i<count;++i)
         if(u32(ram,o+32+i*4)!=spec->stages[i].initialize ||
            u32(ram,o+432+i*4)!=spec->stages[i].update) return {};
-    return {o,equipment_generation_,top.scope,((shop||indexed||formation||keyboard_menu_owner_==Owner::help||keyboard_menu_owner_==Owner::install)?u16(ram,o):0u)|(indexed&&cards_extra_scope_?(0x10000u|(u32(ram,title_object_+2408)<<20)):0u)};
+    return {o,equipment_generation_,top.scope,((shop||indexed||formation||keyboard_menu_owner_==Owner::help||keyboard_menu_owner_==Owner::install)?u16(ram,o):0u)|(indexed&&cards_extra_scope_?(0x10000u|(u32(ram,title_session_.object()+2408)<<20)):0u)};
 }
 std::uint64_t Coordinator::title_load_scope(std::span<const std::uint8_t> ram, std::uint32_t entry_stack) const {
     if(menu_depth_ || framework_depth_!=1) return 0;
@@ -325,9 +325,9 @@ std::uint64_t Coordinator::title_load_scope(std::span<const std::uint8_t> ram, s
     return f.scope;
 }
 Coordinator::KeyboardMenuBinding Coordinator::title_binding(std::span<const std::uint8_t> ram) const {
-    const auto o=title_object_;
-    if(!title_ready_ || title_action_pending_ || !o || menu_depth_ || framework_depth_!=1 ||
-       !range(ram,o,2464) || std::uint64_t(o)+2464!=title_entry_stack_)return {};
+    const auto o=title_session_.object();
+    if(!title_session_.ready() || title_session_.child_pending() || !o || menu_depth_ || framework_depth_!=1 ||
+       !range(ram,o,2464) || std::uint64_t(o)+2464!=title_session_.entry())return {};
     const auto &f=framework_[0];
     if(f.object!=o || f.stack!=o || !f.scope || f.caller!=0x2d3e60 || f.initial_stage!=0 ||
        u32(ram,o+2448)!=0x14377c || u32(ram,o-16)!=0x2d3e60 ||
@@ -352,21 +352,21 @@ Coordinator::KeyboardMenuBinding Coordinator::title_binding(std::span<const std:
 void Coordinator::title_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d3db0) {
-        title_ready_=title_action_pending_=false;title_object_=title_entry_stack_=0;
+        title_session_.reset();
         if(!menu_depth_&&!framework_depth_&&c.r[31].w[0]==0x14377c&&sp>=2464&&!(sp&15)&&range(ram,sp-2464,2464)) {
             if(!serial(title_generation_))return;
-            title_entry_stack_=sp;title_object_=sp-2464;
+            title_session_.begin(sp-2464,sp);
         }
         revoke();
     } else if(pc==0x2d3e54) {
-        title_ready_=title_object_&&sp==title_object_&&u32(ram,sp+2448)==0x14377c&&u32(ram,sp+8)==sp;
+        title_session_.mark_ready(title_session_.object()&&sp==title_session_.object()&&u32(ram,sp+2448)==0x14377c&&u32(ram,sp+8)==sp);
         revoke();
     } else if(pc==0x2d3e60) {
-        if(sp==title_object_){title_ready_=false;title_action_pending_=true;title_object_=title_entry_stack_=0;revoke();}
+        if(sp==title_session_.object()){title_session_.end();revoke();}
     } else if(pc==0x2d3c18 || pc==0x2d3d9c) {
-        if(title_object_&&c.r[16].w[0]==title_object_&&std::uint64_t(sp)+80==title_object_&&u32(ram,sp+16)==0x13cd18) {
-            if(pc==0x2d3c18&&c.r[17].w[0]==1){title_action_pending_=true;revoke();}
-            else if(pc==0x2d3d9c&&title_action_pending_){title_action_pending_=false;revoke();}
+        if(title_session_.object()&&c.r[16].w[0]==title_session_.object()&&std::uint64_t(sp)+80==title_session_.object()&&u32(ram,sp+16)==0x13cd18) {
+            if(pc==0x2d3c18&&c.r[17].w[0]==1){title_session_.suspend_child();revoke();}
+            else if(pc==0x2d3d9c&&title_session_.child_pending()){title_session_.resume_child();revoke();}
         }
     }
     frame_boundary(ram);
@@ -385,9 +385,9 @@ void Coordinator::title_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
     }
 }
 std::uint64_t Coordinator::extra_parent_scope(std::span<const std::uint8_t> ram,std::uint32_t entry) const {
-    const auto o=title_object_;
-    if(!title_ready_ || !title_action_pending_ || !o || menu_depth_ || !framework_depth_ ||
-       std::uint64_t(entry)+80!=o || !range(ram,entry,80+2464) || std::uint64_t(o)+2464!=title_entry_stack_)return 0;
+    const auto o=title_session_.object();
+    if(!title_session_.ready() || !title_session_.child_pending() || !o || menu_depth_ || !framework_depth_ ||
+       std::uint64_t(entry)+80!=o || !range(ram,entry,80+2464) || std::uint64_t(o)+2464!=title_session_.entry())return 0;
     const auto &f=framework_[0];
     if(f.object!=o || f.stack!=o || !f.scope || f.caller!=0x2d3e60 || f.initial_stage!=0 ||
        u32(ram,entry+16)!=0x13cd18 || u32(ram,o-16)!=0x2d3e60 || u32(ram,o+2448)!=0x14377c ||
@@ -423,7 +423,7 @@ Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std:
     const auto row=popup->selection.row;
     if((cards_child&&row!=0)||(music_child&&row!=6)||(movie_child&&row!=5)||(gallery_child&&row!=4)||(grathnode_child&&row!=3)||(reyvateil_child&&row!=1))return {};
     // Parent availability belongs to the immutable presentation identity.
-    return {o,extra_generation_,f.scope,u32(ram,title_object_+2408)};
+    return {o,extra_generation_,f.scope,u32(ram,title_session_.object()+2408)};
 }
 Coordinator::KeyboardMenuBinding Coordinator::music_binding(std::span<const std::uint8_t> ram,bool require_map) const {
     const auto o=music_object_;const auto parent=extra_binding(ram,ExtraChild::music);
@@ -1165,7 +1165,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         else if(reyvateil.source.object)next=Owner::reyvateil;
         else if(extra.object)next=Owner::title_extra;
     }
-    else if(title_object_) {
+    else if(title_session_.object()) {
         if(title.object)next=Owner::title; // suspended child cannot borrow the title lease
     }
     else if(keyboard_menu_owner_==Owner::help && equipment_entry_stack_) {
