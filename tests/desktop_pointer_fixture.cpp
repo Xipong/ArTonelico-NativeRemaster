@@ -69,9 +69,14 @@ int main(int argc,char **argv){try{
  check(c.r[2].w[0]==1&&ps2::ld16(ef::M+1058)==2,"real EVD selector");
  // Real main-menu builder, higher than still-active EVD; source mode/owner
  // restored only by native resume, never an arbitrary parent-supplied generation.
+ transport.publish_environment({true,true,false,false,3});
  mf::fixture();start_menu(c);auto menu_gen=co.main_menu_binding().generation;check(menu_gen!=0,"main-menu native builder birth");
+ check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"unpresented menu inherited navigation");
  draw_menu(c);submit(20);ack(20);flush();check(co.owner()==Owner::main_menu,"main-menu precedence");
+ check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"presented main menu lacks navigation");
+ for(unsigned poll=0;poll<120;++poll){flush();check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"held menu permit oscillated");}
  dclick(40,81);selector(c);check(c.r[2].w[0]==1&&ps2::ld16(mf::N+1058)==1&&ps2::ld16(mf::N+1082)==14,"coordinate actual ID14 not old ID17");
+ check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"consumed menu retained navigation");
  // Native accepted result retires the interval before its recursive dispatcher.
  c.r[29].w[0]=mf::N;c.r[18].w[0]=mf::N;native_main_result(c,0,0);
  check(native_dispatch_id==14&&co.owner()==Owner::none,"original mapping did not dispatch ID14/suspend");
@@ -79,7 +84,12 @@ int main(int argc,char **argv){try{
  // End the native recursive frame, then resume the parent's actual return seam.
  c.r[29].w[0]=mf::N-44848;hook_002BF6CC(c);
  c.r[29].w[0]=mf::N;c.r[18].w[0]=mf::N;hook_002BF5DC(c);flush();check(co.main_menu_binding().generation>menu_gen&&co.owner()==Owner::main_menu,"native recursion resume");
- mf::fixture();draw_menu(c);submit(21);ack(21);flush();dclick(40,81);
+ check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"new resume inherited old permit");
+ mf::fixture();draw_menu(c);submit(21);ack(21);flush();
+ check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"new resume ACK did not rearm");
+ desktop_input::keyboard_navigation().revoke();flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"host revoke resurrected by menu refresh");
+ dclick(40,81);
  c.r[29].w[0]=mf::N;hook_002BF6AC(c);selector(c);check(c.r[2].w[0]!=1,"close kept main-menu click");
  c.r[29].w[0]=mf::N;hook_002BF6CC(c); // outer stack lifetime retired
  c.r[5].w[0]=ef::D;hook_00195D74(c); // retire underlying EVD
@@ -117,8 +127,25 @@ int main(int argc,char **argv){try{
  draw_dialogue();submit(41);draw_dialogue();submit(42);draw_dialogue();submit(43);
  check(ack(41),"age-three ACK mailbox missing");clock_at(44);flush();
  check(!session().presented(),"age-three ACK must still refuse");
+ // A first ACK grants keyboard navigation for the authenticated source
+ // lifetime, independently of the short-lived click image. Real advancing
+ // frames and selector evaluations must not turn a held direction into pulses.
+ transport.publish_environment({true,true,false,false,9});
+ mf::fixture();start_menu(c);draw_menu(c);submit(45);ack(45);flush();
+ check(desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"keyboard lifetime first ACK");
+ for(unsigned f=46;f<166;++f){
+   clock_at(f);flush();
+   c.r[4].w[0]=mf::N+28;c.r[29].w[0]=mf::N-32;c.r[31].w[0]=0x2bec6c;ps2::st32(mf::N-16,0x2bf5b0);
+   check(co.selector_pressed(c,ram,0x1000)==0x1000,"keyboard operand changed");
+   check(desktop_input::keyboard_navigation().active(f,transport.environment()),"advancing held keyboard permit oscillated");
+ }
+ transport.publish_environment({true,false,false,false,9});flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"focus loss retained main keyboard permit");
+ transport.publish_environment({true,true,false,false,9});flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::test_frame,transport.environment()),"focus regain invented main keyboard ACK");
  co.cancel();transport.publish({desktop_input::SurfaceKind::menu,999,38,false,false});ack(38,false);
  check(transport.click(38,100,100,false).generation==999,"retired ACK cleared another publisher");
  check(!co.bind_cold_boot(retail_sha256),"cancelled process rebound");
  std::cout<<"unified desktop coordinator PASS\n";return 0;
  }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+

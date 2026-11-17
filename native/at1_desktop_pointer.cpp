@@ -160,7 +160,7 @@ bool Coordinator::serial(std::uint64_t &v) {
     ++v; return true;
 }
 void Coordinator::revoke() {
-    at1_system_menu::navigation_revoke();
+    at1_system_menu::navigation_revoke();main_navigation_={};
     // Release the previous publisher BEFORE another can acquire the shared queue.
     choice_.set_modal_owner(false);
     at1_system_menu::pointer_revoke();pc_presented_generation_=0;
@@ -262,6 +262,12 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         }
     }
     handoff(next);
+    if(next==Owner::main_menu && main_navigation_.generation) {
+        const auto env=transport_.environment();
+        if(main_navigation_==main_menu_binding() && desktop_input::keyboard_navigation().active(frame_,env))
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        else {main_navigation_={};desktop_input::keyboard_navigation().revoke();}
+    }
     if (next==Owner::dialogue) {
         if (slot!=dialogue_slot_ || generation!=dialogue_generation_) {
             revoke(); serial(epoch_);
@@ -327,6 +333,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             }
             presented_=s.menu; presented_valid_=true;
             transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            main_navigation_=s.menu.binding;
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
         }
     }
 }
@@ -634,7 +642,11 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram,
     if (owner_!=Owner::main_menu || !presented_valid_ || consumed_menu_==live.generation ||
         c.r[4].w[0]!=live.menu+28 || c.r[31].w[0]!=0x2bec6c ||
         std::uint64_t(c.r[29].w[0])+32!=live.menu || u32(ram,c.r[29].w[0]+16)!=0x2bf5b0) return original;
-    if (frame_<presented_.frame || frame_-presented_.frame>2) { revoke(); return original; }
+    if (frame_<presented_.frame || frame_-presented_.frame>2) {
+        // Retire only this obsolete click image. The separately authenticated
+        // menu lifetime still owns a held keyboard direction and game repeat.
+        menu_.cancel();presented_valid_=false;transport_.clear();return original;
+    }
     desktop_input::PointerCommand command{};
     for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
         menu_.cancel();
@@ -722,4 +734,5 @@ Coordinator &session() {
     return coordinator;
 }
 } // namespace ps2::at1_desktop_pointer
+
 

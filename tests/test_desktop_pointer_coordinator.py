@@ -96,6 +96,10 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='test_actual_transformed_native_and_host_contract')
     source=next(n.value.value for n in method.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='source' for t in n.targets))
     source=source.replace('#include "at1_dialogue_pointer.hpp"','#include "at1_desktop_pointer.hpp"')
+    # The prerequisite text transform is present in the pinned AOT. Text
+    # replacement is an explicit fixture boundary, not the subject of this
+    # coordinator test; allow only its one exercised draw-site observer.
+    source=source.replace('using namespace ps2;', 'using namespace ps2;\nnamespace ps2::at1_text { bool observe(Cpu&,std::uint32_t pc){if(pc!=0x1401e0)throw std::runtime_error("unexpected text observer");return false;} }', 1)
     # Shared selector must execute the real transformed function, not the old
     # dialogue fixture's renderer stub (entry 135 vs renderer entries 185/188).
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',
