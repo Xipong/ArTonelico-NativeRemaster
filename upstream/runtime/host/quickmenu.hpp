@@ -31,7 +31,7 @@ bool configure_font(GlyphProvider provider); // prewarms ASCII + RU, false => ho
 
 struct Values {
     at1_player_settings::Video video;
-    bool preview = false, persistent = false;
+    bool preview = false, persistent = false, recovery = false;
     int preview_seconds = 0;
     std::string settings_note;
     std::string language = "japanese", hd;
@@ -104,4 +104,3 @@ private:
 };
 
 }  // namespace quickmenu
-

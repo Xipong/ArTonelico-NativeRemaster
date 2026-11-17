@@ -1104,7 +1104,7 @@ void menu_paint(bool show_again = true) {
             keyboard_policy::label(g_keys,keyboard_policy::Command::down)+"/"+
             keyboard_policy::label(g_keys,keyboard_policy::Command::left)+"/"+
             keyboard_policy::label(g_keys,keyboard_policy::Command::right);
-        v.video=g_settings.draft;v.preview=g_settings.preview;v.preview_seconds=g_settings.remaining(SDL_GetTicks());
+        v.video=g_settings.draft;v.preview=g_settings.preview;v.recovery=g_settings.recovery;v.preview_seconds=g_settings.remaining(SDL_GetTicks());
         v.settings_note=g_settings.note;v.persistent=!g_settings.path.empty();
 
         v.look = keymap::look_name(g_look);

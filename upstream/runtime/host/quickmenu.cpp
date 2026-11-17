@@ -132,6 +132,16 @@ int ui_width(const std::string &s) {
     int width=0;for(auto ch:unicode(s)){const auto it=g_glyphs.find(ch);width+=it==g_glyphs.end()?12:it->second.advance;}return width;
 }
 const char *ui(const char *ru,const char *en){return g_russian?ru:en;}
+std::string settings_action_label(const Values &v) {
+    if(v.recovery)return ui("Повторить восстановление","Retry restore");
+    if(v.preview)return std::string(ui("Сохранить изменения (","Keep changes ("))+std::to_string(v.preview_seconds)+ui(" с)"," s)");
+    return ui("Применить и проверить","Apply and preview");
+}
+std::string settings_action_hint(const Values &v) {
+    if(v.recovery)return v.confirm_key+ui(": повторить откат; Esc: повторить отмену.",": retry restore; Esc: retry cancel.");
+    if(v.preview)return v.confirm_key+ui(": сохранить. Esc / потеря фокуса: откат.",": keep. Esc / focus loss: revert.");
+    return v.navigation_keys+ui(": выбор; ",": select; ")+v.confirm_key+ui(": проверить; Esc: отмена.",": preview; Esc: cancel.");
+}
 constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
 constexpr int kKeysPageChars = 58;
 
@@ -403,13 +413,12 @@ void Menu::draw_player(int window_width,int window_height,const Values &v,Pictur
               std::string(ui("Лимит вывода FPS: < ","Output FPS cap: < "))+(d.fps?std::to_string(d.fps):ui("Без лимита","Unlimited"))+" >",
               std::string(ui("Масштаб курсора: < ","Cursor scale: < "))+(d.cursor?std::to_string(d.cursor)+"%":ui("Авто","Auto"))+" >",
               std::string(ui("Внутренний масштаб: < ","Internal scale: < "))+std::to_string(d.scale)+ui("x > - после перезапуска","x > - NEXT START"),
-              v.preview?std::string(ui("Сохранить изменения (", "Keep changes ("))+std::to_string(v.preview_seconds)+ui(" с)"," s)"):ui("Применить и проверить","Apply and preview"),
+              settings_action_label(v),
               ui("Отмена / Назад","Cancel / Back")};
         foot={ui("Полный экран = размер рабочего стола, не смена режима.","Fullscreen uses desktop size, not a display mode switch."),
               ui("FPS вывода не меняет скорость игры (~60 Hz).","Output cap does not change game speed (~60 Hz)."),
               ui("Язык и HD: только холодный запуск; здесь без изменения.","Language / HD: cold boot only; unchanged here."),
-              v.preview?v.confirm_key+ui(": сохранить. Esc / потеря фокуса: откат.",": keep. Esc / focus loss: revert."):
-                        v.navigation_keys+ui(": выбор; ",": select; ")+v.confirm_key+ui(": проверить; Esc: отмена.",": preview; Esc: cancel."),
+              settings_action_hint(v),
               v.persistent?ui("Сохранение: user-data/player-settings.ini","Store: user-data/player-settings.ini"):
                            ui("Нет передачи настроек от штатного запуска.","No validated settings handoff from launcher.")};
         if(!v.settings_note.empty())foot.push_back(v.settings_note);
@@ -506,4 +515,3 @@ void Menu::draw_note(int window_width, int window_height, const std::string &tex
 }
 
 }  // namespace quickmenu
-
