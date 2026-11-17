@@ -1,0 +1,27 @@
+#include "gs/gs.hpp"
+#include <stdexcept>
+namespace ps2 {std::uint64_t now(){throw std::runtime_error("unexpected scheduler");}std::uint64_t frame_count(){return 0;}std::uint64_t scheduled_at(int){throw std::runtime_error("unexpected scheduler");}void schedule(int,std::uint64_t,std::function<void()>){throw std::runtime_error("unexpected scheduler");}}
+namespace ps2::hw {void intc_raise(unsigned){throw std::runtime_error("unexpected interrupt");}}
+namespace ps2::vu {unsigned g_trace_vu1_pc=0;void trace_dump(const char*){throw std::runtime_error("unexpected VU trace");}}
+namespace ps2::gs::queue {bool active(){return false;}}
+namespace ps2 {Options g_options;}
+namespace ps2::gs::external {bool selected(){return false;}void validate(){throw std::runtime_error("unexpected external GS");}}
+#include "gs/queue.hpp"
+#include "ps2/crash.hpp"
+#include "at1_native_ui.hpp"
+namespace ps2::gs::queue {
+void Ring::publish(){throw std::runtime_error("unexpected queue publish");}
+bool vu_active(){return false;}
+Role& role(){throw std::runtime_error("unexpected queue role");}
+void post(Type,unsigned,unsigned,const void*,unsigned){throw std::runtime_error("unexpected queue post");}
+Ring& outbox(){throw std::runtime_error("unexpected queue outbox");}
+void wait(std::atomic<unsigned>&,unsigned){throw std::runtime_error("unexpected queue wait");}
+}
+namespace ps2::gif {bool native_ui_render_ready(){throw std::runtime_error("unexpected native UI");}bool native_packet_render_ready(){throw std::runtime_error("unexpected native packet");}bool native_ui_transfer_ready(){throw std::runtime_error("unexpected native UI transfer");}}
+namespace ps2::at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){throw std::runtime_error("unexpected native glyph");}}
+namespace ps2 {void native_pointer_presented(std::uint64_t token,bool){if(token)throw std::runtime_error("unexpected live present token");}}
+namespace ps2::crash {void enter_thread(Thread){}}
+// Experimental hardware raster route is OFF. These are deliberately invalid if
+// unexpectedly reached; the tested compute painter uses the complete gs.wgsl.
+extern const char kHwShader[]="UNREACHABLE_TEST_HARDWARE_ROUTE";
+extern const char kHwSyncShader[]="UNREACHABLE_TEST_HARDWARE_ROUTE";
