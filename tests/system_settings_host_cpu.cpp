@@ -1,9 +1,11 @@
 // Execute the actual window.cpp bridge and settings transaction. SDL/window,
 // page transport and quickload are controlled boundaries; this is not game QA.
 #include "settings.hpp"
+#include "presentation.hpp"
 #include "quickmenu.hpp"
 #include "at1_system_menu.hpp"
 #include "ps2/native_video.hpp"
+#include "ps2/system.hpp"
 #include <cassert>
 #include <cstdio>
 #include <fstream>
@@ -18,6 +20,10 @@ Uint32 now=100;
 unsigned SDL_GetWindowFlags(int *) { return window_flags; }
 Uint32 SDL_GetTicks() { return now; }
 void SDL_GetWindowSize(int *,int *w,int *h) { *w=1920;*h=1080; }
+struct SDL_DisplayMode {int w=1920,h=1080,refresh_rate=60;};
+int SDL_GetWindowDisplayIndex(int *window) {assert(window==g_window);return 0;}
+int SDL_GetDesktopDisplayMode(int display,SDL_DisplayMode *mode) {assert(display==0);*mode={};return 0;}
+int SDL_GetCurrentDisplayMode(int display,SDL_DisplayMode *mode) {assert(display==0);*mode={};return 0;}
 struct MenuBoundary { bool open=false; bool is_open() const {return open;} } g_menu;
 host_settings::Session g_settings;
 host_settings::Video g_live_video;
@@ -29,9 +35,9 @@ bool set_player_video(const host_settings::Video &v,std::string &error) {
     g_live_video=v;return true;
 }
 namespace ps2 {
+Options g_options;
 bool external=false;
 bool external_gs_selected(){return external;}
-enum class QuickKey{save,load,report};
 unsigned loads=0;
 void quick_request(QuickKey key){if(key==QuickKey::load)++loads;}
 }
@@ -44,6 +50,9 @@ bool host_take(HostRequest &v){if(!queued)return false;v=request;queued=false;re
 bool host_complete(const HostRequest &r,const HostView &v,bool ok){assert(r.id==request.id);++completions;snapshot=v;accepted=ok;return true;}
 void host_reset(){++resets;queued=false;snapshot={};}
 }
+// This fixture never selects an audio device; the real selector and its SDL
+// enumeration boundary are exercised by test_system_audio_settings.py.
+bool select_audio_output(host_settings::Video&,int,std::string&){std::abort();}
 #include "system-settings-owner.inc"
 
 bool send(page::Command c,int step=1){

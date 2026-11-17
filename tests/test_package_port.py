@@ -30,6 +30,8 @@ HD_SOURCES = {
     'native/at1_hd_textures.cpp': 'runtime/src/gs/gpu/at1_hd_textures.cpp',
     'native/at1_hd_gpu.inc': 'runtime/src/gs/gpu/at1_hd_gpu.inc',
     'native/at1_hd_xxhash.h': 'runtime/src/gs/gpu/at1_hd_xxhash.h',
+    'native/at1_dds.hpp': 'runtime/src/gs/gpu/at1_dds.hpp',
+    'native/at1_dds_file.hpp': 'runtime/src/gs/gpu/at1_dds_file.hpp',
     'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
     'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
 }
@@ -1056,7 +1058,7 @@ class ExportTests(unittest.TestCase):
         self.rebind_runtime_receipt()
 
     def test_system_pair_is_optional_for_legacy_ru_even_with_new_public_sources(self):
-        self.assertEqual(port.SYSTEM_UI_FILES, ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp'))
+        self.assertEqual(port.SYSTEM_UI_FILES, ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_pc_settings_model.hpp'))
         self.assertEqual(port.SYSTEM_NATIVE_FILES, (*port.SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp'))
         self.assertEqual(port.runtime_native_path('at1_native_ui.hpp'), 'runtime/include/at1_native_ui.hpp')
         self.assertEqual(port.runtime_native_path('at1_native_ui_bridge.hpp'), 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp')
