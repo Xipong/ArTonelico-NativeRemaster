@@ -235,7 +235,15 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
     constexpr std::uint32_t status_input[]={0x2c2c30,0x2c31a0,0x2c3580,0x2c3894,0x2c3be0};
     constexpr std::uint32_t indexed_init[]={0x2c65c0,0x2c66e4,0x2c68c4,0x2c69fc,0x2c6b34};
     constexpr std::uint32_t indexed_input[]={0x2c666c,0x2c67a0,0x2c6974,0x2c6aac,0x2c6be4};
-    if(indexed && (framework_depth_!=1 || top.stack!=o || u16(ram,o)!=0 || u32(ram,o+32672)!=0))return {};
+    if(indexed) {
+        const auto &root=framework_[0];
+        if(u32(ram,o+32672)!=0 || root.object!=o || root.stack!=o || root.caller!=0x2c6d40 || root.initial_stage!=0) return {};
+        if(framework_depth_==1) { if(u16(ram,o)!=0)return {}; }
+        else if(framework_depth_==2) {
+            if(std::uint64_t(top.stack)+80!=o || top.caller!=0x2c66b0 || top.initial_stage<1 || top.initial_stage>4 ||
+               u16(ram,o)!=top.initial_stage || u32(ram,top.stack+16)!=0x13cd18 || u32(ram,top.stack-16)!=0x2c66b0) return {};
+        } else return {};
+    }
     constexpr std::uint32_t shop_init[]={0x2dbd78,0x2dbeb4,0x2dc058,0x2dc1b0,0x2dc290,0x2dc2bc,0x2dc5a8,0x2dc650,0x2dc810,0x2dc9f8,0x2dcc7c,0x2dcd3c,0x2dcd68,0x2dcf5c,0x2dd004,0x2dd1c4,0x2dd340};
     constexpr std::uint32_t shop_input[]={0x2dbe68,0x2dbfd0,0x2dc184,0x2dc1f0,0x2dc298,0x2dc534,0x2dc5e8,0x2dc770,0x2dc908,0x2dcc08,0x2dcc9c,0x2dcd44,0x2dcee8,0x2dcf9c,0x2dd124,0x2dd2bc,0x2dd460};
     if(shop && ((u16(ram,o)!=1 && u16(ram,o)!=3 && u16(ram,o)!=6 && u16(ram,o)!=7 && u16(ram,o)!=10 && u16(ram,o)!=13 && u16(ram,o)!=14) || u16(ram,o+1038)!=shop_id_))return {};
@@ -377,7 +385,7 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
            !range(ram,sp-48,48) || !range(ram,object,1036) ||
            (framework_depth_ && sp>=framework_[framework_depth_-1].stack)) {cancel();return;}
         if(!serial(framework_serial_))return;
-        framework_[framework_depth_++]={object,sp,framework_serial_};
+        framework_[framework_depth_++]={object,sp,framework_serial_,c.r[31].w[0],c.r[5].w[0]};
         revoke();
     } else if(pc==0x13cd68) {
         if(framework_depth_) {

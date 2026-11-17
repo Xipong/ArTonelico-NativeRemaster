@@ -211,6 +211,22 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
         'void indexed_step(Cpu&,std::uint32_t,std::uint32_t);void indexed_move(Cpu&,std::uint32_t,std::uint32_t);void indexed_scroll(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==148){indexed_step(c,0,d);return;}if(e==153){indexed_move(c,0,d);return;}if(e==157){indexed_scroll(c,0,d);return;}')
     for name,lo,hi in [('indexed_step',0x11efbc,0x11f238),('indexed_move',0x11f238,0x11f31c),('indexed_scroll',0x11f31c,0x11f3d0)]:source+=wrap(name,part((out/'unit_0007.cpp').read_text(),lo,hi))
     source+=wrap('indexed_root_native',part((out/'unit_0071.cpp').read_text(),0x2c666c,0x2c66e4))
+    source+='void cards_list(Cpu&,std::uint32_t,std::uint32_t);void cards_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==405)cards_list(c,0,d);else if(e==431)cards_hide(c,0,d);else throw std::runtime_error("unselected Cards preview edge");}\n'
+    source+=wrap('cards_list',part((out/'unit_0071.cpp').read_text(),0x2c6da8,0x2c6dc4))
+    source+=wrap('cards_hide',part((out/'unit_0071.cpp').read_text(),0x2c7358,0x2c7374))
+    source=source.replace('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void cards_list_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==260){cards_list_hide(c,0,d);return;}')
+    source+=wrap('cards_list_hide',part((GENERATED/'unit_0010.cpp').read_text(),0x142a58,0x142a7c))
+    source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void cards_fade(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==117){cards_fade(c,0,d);return;}')
+    source+=wrap('cards_fade',part((out/'unit_0007.cpp').read_text(),0x11e530,0x11e560))
+    source+='void unit_0072(Cpu&,std::uint32_t,std::uint32_t);void unit_007C(Cpu&,std::uint32_t,std::uint32_t);\n'
+    for unit_id in ['0021','0022','0076']:source+=f'void unit_{unit_id}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unselected Cards game-data edge");}}\n'
+    for i,lo,hi in [(1,0x2c67a0,0x2c68c4),(2,0x2c6974,0x2c69fc),(3,0x2c6aac,0x2c6b34),(4,0x2c6be4,0x2c6c6c)]:source+=wrap('cards_child_'+str(i),part((out/'unit_0071.cpp').read_text(),lo,hi))
+    card_source=(GENERATED/'unit_0072.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='02876c302ea9d7eab3e5a9da0d24a49fbd7cf81db0bc4ab44940ca6b6dba3518'
+    source+='void cards_detail_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==15)cards_detail_hide(c,0,d);else throw std::runtime_error("unselected Cards detail edge");}\n'
+    source+=wrap('cards_detail_hide',part(card_source.decode(),0x2c8118,0x2c8134))
+    card_source=(GENERATED/'unit_007C.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='8ec5f17e3981cf9894a3ce0f6daa6df0a73c4214fbb978ae644c5e9cc9ea424b'
+    source+='void cards_item_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_007C(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==156)cards_item_hide(c,0,d);else throw std::runtime_error("unselected Cards detail edge");}\n'
+    source+=wrap('cards_item_hide',part(card_source.decode(),0x2f10e8,0x2f1104))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')

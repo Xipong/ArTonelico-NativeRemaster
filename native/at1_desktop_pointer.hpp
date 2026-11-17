@@ -61,7 +61,7 @@ private:
         std::uint32_t phase{};
         bool operator==(const KeyboardMenuBinding &) const = default;
     };
-    struct FrameworkFrame { std::uint32_t object{}, stack{}; std::uint64_t scope{}; };
+    struct FrameworkFrame { std::uint32_t object{}, stack{}; std::uint64_t scope{}; std::uint32_t caller{}, initial_stage{}; };
     struct Submitted {
         std::uint64_t frame{}, epoch{};
         Owner owner{};

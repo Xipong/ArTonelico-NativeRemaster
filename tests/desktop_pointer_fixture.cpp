@@ -1,3 +1,7 @@
+void cards_child_1(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void cards_child_2(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void cards_child_3(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void cards_child_4(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void indexed_root_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002C6C6C(ps2::Cpu&);
 void equipment_hook_002C6CBC(ps2::Cpu&);
@@ -395,10 +399,11 @@ int main(int argc,char **argv){try{
  constexpr unsigned ini[]={0x2c65c0,0x2c66e4,0x2c68c4,0x2c69fc,0x2c6b34};
  constexpr unsigned inp[]={0x2c666c,0x2c67a0,0x2c6974,0x2c6aac,0x2c6be4};
  for(unsigned i=0;i<5;++i){ps2::st32(O+32+i*4,ini[i]);ps2::st32(O+432+i*4,inp[i]);}
- c.r[29].w[0]=O;equipment_hook_002C6CBC(c);c.r[4].w[0]=O;c.r[29].w[0]=O;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();
+ c.r[29].w[0]=O;equipment_hook_002C6CBC(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x2c6d40;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();
  check(co.owner()==Owner::cards&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root inherited keyboard");
- auto indexed_draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002C6500(c);
-  ps2::st32(O-80+16,0x13cd50);c.r[16].w[0]=O;c.r[17].w[0]=0xade9c0;equipment_hook_002C65AC(c);};
+ unsigned cards_frame=O;
+ auto indexed_draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=cards_frame-48;c.r[31].w[0]=0x13cd50;equipment_hook_002C6500(c);
+  ps2::st32(cards_frame-80+16,0x13cd50);c.r[16].w[0]=O;c.r[17].w[0]=0xade9c0;equipment_hook_002C65AC(c);};
  auto indexed_ack=[&](){indexed_draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
  indexed_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root source ACK missing");
  check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"indexed root invented pointer geometry");
@@ -413,6 +418,28 @@ int main(int argc,char **argv){try{
  }
  ps2::st32(0xadea30,0);
  for(unsigned phase:{1u,2u,3u,4u,65535u}){ps2::st16(O,phase);flush();check(co.owner()==Owner::none,"indexed recursive phase admitted");ps2::st16(O,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root phase return reused ACK");indexed_ack();}
+ // Authenticate only the exact root callback's nested phase1..4 frame.
+ for(unsigned phase=1;phase<=4;++phase){
+  c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[31].w[0]=0x765432;c.r[29].w[0]=O-80;equipment_hook_0013CC38(c);
+  ps2::st16(O,phase);ps2::st32(O+1032,2);ps2::st32(O-64,0x13cd18);ps2::st32(O-96,0x2c66b0);cards_frame=O-80;
+  indexed_ack();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards forged child caller admitted");
+  c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);cards_frame=O;indexed_ack();
+  c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[31].w[0]=0x2c66b0;c.r[29].w[0]=O-80;equipment_hook_0013CC38(c);
+  ps2::st16(O,phase);ps2::st32(O+1032,2);ps2::st32(O-64,0x13cd18);ps2::st32(O-96,0x2c66b0);cards_frame=O-80;flush();
+  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards child inherited parent ACK");indexed_ack();
+  check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards exact child ACK rejected");
+  ps2::st16(O,phase==4?1:phase+1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards child stage mismatch admitted");ps2::st16(O,phase);indexed_ack();
+  ps2::st32(O-64,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards mutated parent return admitted");ps2::st32(O-64,0x13cd18);indexed_ack();
+  // Full original stage cancel -> original list selector -> original hide/fade helpers.
+  constexpr unsigned G=O+4048;mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+G+58);
+  ps2::st32(G+12,1);ps2::st32(G+2144,0);ps2::st16(G+1092,0);ps2::st32(0xadea30,0x4000);
+  c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;
+  switch(phase){case 1:cards_child_1(c,0,0);break;case 2:cards_child_2(c,0,0);break;case 3:cards_child_3(c,0,0);break;case 4:cards_child_4(c,0,0);break;}
+  check(c.pc==0x765432&&c.r[2].w[0]==1,"Cards original child cancel failed");
+  check(ps2::ld16(G+2174)==2&&ps2::ld16(G+2172)==1,"Cards original child hide missing");check(ps2::ld32(0xadea30)==0x4000,"Cards child rewrote pad");ps2::st32(0xadea30,0);
+  c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);cards_frame=O;flush();
+  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Cards child exit leaked ACK");indexed_ack();
+ }
  ps2::st32(O+32672,1);flush();check(co.owner()==Owner::none,"indexed alternate entry admitted");ps2::st32(O+32672,0);indexed_ack();
  c.r[4].w[0]=O;c.r[29].w[0]=O-1024;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);flush();
  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"recursive framework inherited root ACK");
