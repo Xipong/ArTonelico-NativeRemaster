@@ -88,3 +88,44 @@ The optional real SDL State path is enabled with `AT1_PC_WHEEL_SDL=1`,
 `SDL2_INCLUDE_DIR` and `SDL2_LIBRARY` when running `test_native_pc_mouse.py`.
 It drives actual SDL normal/flipped events through viewport normalization, the
 production queue and native settings consumer, including user-binding fallback.
+
+## All six original System settings
+
+The six original captions now support click-to-select and wheel-up/down to
+adjust. This includes the three toggles, two bounded 0–100 settings and the
+three-state cyclic option. Their original action handlers, clamps, wrapping and
+feedback call still execute. Twelve source-pinned pressed-word reads receive a
+one-shot, owner-bound direction; shared pad RAM and unrelated menus are unchanged.
+Original keyboard/controller input and repeat state take priority over a mouse
+command. A new click or wheel event requires a fresh presented image.
+
+Geometry comes from the original type-0 sprite producer's actual 80-byte GS
+packet, after source widescreen processing. The list scope binds each caption
+widget and sprite descriptor to its authenticated System owner. Packet origin,
+nonzero texture state, fully visible alpha, final native-label submission and
+successful render ACK must all match. Missing/skipped/transparent sprite packets
+have no targets. This is not a guessed whole-row rectangle: the sixth selection
+box extends over other UI and is deliberately not used. Original arrow sprites
+and dragging the volume bars are not advertised as mouse targets yet.
+
+`test_system_original_mouse.py` executes the real sprite packet producer and
+original System action bodies. Its physical-pad oracle comparison covers all
+six actions, both directions, selection-only clicks, bounds/clamps/wraps and
+both aspect modes. Additional checks exercise source mutation, missing and
+transparent packets, moved geometry and non-replay. It requires the exact private
+ELF and generated source via `AT1_ELF` and `AT1_SYSTEM_MENU_GENERATED`.
+
+## Authenticated keyboard navigation
+
+A successful PC/root presentation ACK grants a separate keyboard-navigation
+lease. Authenticated native update/prepare owners renew it while owner, header,
+phase, host epoch, viewport and focus remain valid. Consuming a pointer image or
+moving the selection does not pulse this lease. Root/child transitions, release,
+reset, owner loss, focus/suppression and stale clocks revoke it. A host-side
+revocation cannot be resurrected by renewal: another successful ACK is required.
+The host uses this scope for actual remappable keyboard directional bindings,
+while retaining original selector/repeat semantics and gamepad behavior.
+
+The CPU fixture checks 120 consecutive source-owner renewals without a pointer
+surface, explicit host revoke, fresh-ACK re-admission and coordinator cancellation.
+These are source/CPU checks, not physical Steam Deck or live Windows validation.

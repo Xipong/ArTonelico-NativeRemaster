@@ -88,13 +88,24 @@ struct PageBinding {
                   rows_offset, flags_offset, input, widgets, widget_bytes;
     std::uint32_t native_list_resume{}, native_list_caller{}, fade{};
     std::array<std::uint8_t, 48> text_widget;
+    std::array<std::uint32_t,6> root_label_indices{};
+    std::array<std::uint8_t,288> root_label_widgets{};
+    std::array<std::uint8_t,120> root_label_sprites{};
 };
 // EE-owned immutable native PC glyph-row geometry. Only the common render
 // ACK coordinator may promote a collected image to an interactive surface.
+struct RootTarget {
+    bool shown{};
+    std::array<int,4> bounds16{}; // exact XYZ16 output, after source transforms
+    std::array<std::uint8_t,68> source{}; // widget + its original sprite descriptor
+    std::uint64_t tex0{};
+    bool operator==(const RootTarget &) const = default;
+};
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
     bool wide{}, root{};
+    std::array<RootTarget,6> original{};
     std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
     std::array<std::array<std::uint8_t,61>,7> text{};
 };
@@ -102,9 +113,11 @@ bool pointer_live();
 bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapshot &);
 bool pointer_present(const PointerSnapshot &, std::uint64_t surface);
 void pointer_revoke();
+void navigation_revoke(); // EE owner loss/reset, unlike an ordinary consumed click
 // Checked AOT calls are explicit control-flow edges, never c.pc-only observers.
 void reserve_page(Cpu &, const PageBinding &); // before original wrapper prologue
 void initialize_page(Cpu &, const PageBinding &); // after real selector initializer
+std::uint32_t mouse_pressed(Cpu &, const PageBinding &, std::uint32_t original, std::uint32_t tested_mask);
 bool update_page(Cpu &, const PageBinding &); // true => original update epilogue
 bool prepare_page(Cpu &, const Binding &, const PageBinding &);
 void decorate_page(Cpu &, const PageBinding &); // after real preparation
@@ -113,6 +126,7 @@ void release_page(Cpu &, const PageBinding &); // after original stack restorati
 // transform. 1 asks the AOT edge to flush the guest DMA buffer and resume this
 // same real label; 2 commits a native replacement; 0 keeps the original list.
 int draw_native_list(Cpu &, const PageBinding &);
+void observe_root_sprite(Cpu &, const PageBinding &);
 // Complete authenticated Rodin atlas when available; otherwise the bundled
 // Windows GDI family. Never substitute an individual missing character.
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);

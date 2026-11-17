@@ -254,6 +254,13 @@ def system_page_binding(profile, image):
         'fade': (operand('text_widget_constructor', 21, 15, 0, 15) << 16) +
                 operand('text_widget_constructor', 22, 36, 15, 15, True),
         'text_widget': list(text),
+        # Six caption widgets in the exact source-pinned System template. The
+        # snapshot later authenticates bytes AND actual emitted sprite packets.
+        'root_label_indices': [0, 7, 14, 21, 30, 39],
+        'root_label_widgets': list(b''.join(image.read(widgets['widgets']+i*48,48)
+                                          for i in (0,7,14,21,30,39))),
+        'root_label_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+i*48),20)
+                                          for i in (0,7,14,21,30,39))),
     }
 
 
@@ -381,6 +388,27 @@ def page_insertions(profile):
     }
 
 
+def page_mouse_reads(source, inverse=False):
+    # Complete System update is already source/AOT pinned by validate_page_aot.
+    # Change only its twelve explicit pressed-word reads, never shared pad RAM.
+    begin, end = 'L_002CD43C:\n', 'L_002CD84C:\n'
+    if source.count(begin)!=1 or source.count(end)!=1:
+        raise ValueError('System mouse input boundary drift')
+    a,b=source.index(begin),source.index(end)
+    body=source[a:b]
+    for mask in (128,32):
+        original=('set32(c.r[15], ld32((c.r[14].w[0] + 8u)));\n'
+                  f'    c.r[15].d[0] = c.r[15].d[0] & {mask}ull;')
+        replaced=(f'set32(c.r[15], ps2::at1_system_menu::mouse_pressed(c, at1_system_page_binding, '
+                  f'ld32((c.r[14].w[0] + 8u)), {mask}u));\n'
+                  f'    c.r[15].d[0] = c.r[15].d[0] & {mask}ull;')
+        old,new=(replaced,original) if inverse else (original,replaced)
+        if body.count(old)!=6:
+            raise ValueError('System mouse pressed read count/form drift')
+        body=body.replace(old,new)
+    return source[:a]+body+source[b:]
+
+
 def instrument_page(source, profile):
     for pc, call in page_insertions(profile).items():
         label = f'L_{pc:08X}:\n'
@@ -393,7 +421,7 @@ def instrument_page(source, profile):
     release = 'ps2::at1_system_menu::release_page(c, at1_system_page_binding); '
     if source.count(original) != 1:
         raise ValueError('System PC page wrapper restoration seam drift')
-    return source.replace(original, original.replace('c.pc = t;', release + 'c.pc = t;'), 1)
+    return page_mouse_reads(source.replace(original, original.replace('c.pc = t;', release + 'c.pc = t;'), 1))
 
 
 def native_list_insertion():
@@ -413,10 +441,30 @@ def native_list_insertion():
 '''
 
 
+def root_sprite_insertion():
+    return '    ps2::at1_system_menu::observe_root_sprite(c, at1_system_page_binding);\n'
+
+
 def instrument_native_list(source):
     label = 'L_001163E4:\n'
     if source.count(label) != 1:
         raise ValueError('System native UI list seam drift')
+    begin,end='L_001147E8:\n','L_00114A28:\n'
+    if source.count(begin)!=1 or source.count(end)!=1:
+        raise ValueError('System original sprite packet boundary drift')
+    body=source[source.index(begin):source.index(end)]
+    # Authenticate the known wide producer but leave its packet stores intact.
+    # The observer deliberately reads the resulting actual XYZ, not a second
+    # independently guessed widescreen formula.
+    if 'ps2::at1_widescreen::session().panel_xyz' in body:
+        for offset in (48,64):
+            old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
+            wrapped=old.replace('c.r[14].d[0]', 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
+            if body.count(wrapped)!=1:raise ValueError('System sprite wide producer drift')
+            body=body.replace(wrapped,old,1)
+    if sha(body.encode())!='a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912':
+        raise ValueError('System original sprite packet consumer drift')
+    source=source.replace('L_00114A04:\n','L_00114A04:\n'+root_sprite_insertion(),1)
     return source.replace(label, label + native_list_insertion(), 1)
 
 
@@ -592,3 +640,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+
