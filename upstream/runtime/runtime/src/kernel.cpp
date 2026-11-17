@@ -14,6 +14,7 @@
 #include "ps2/crash.hpp"
 #include "ps2/text_guest_heap.hpp"
 #include "ps2/recipe_pointer_setter.hpp"
+#include "ps2/items_category_setter.hpp"
 #include "ps2/battle_pointer_setter.hpp"
 #include <chrono>
 #include <thread>
@@ -679,6 +680,45 @@ bool set_items_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ord
 }
 bool scroll_items_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
     return items_pointer_focus(c,pc,owner,ordinal,id,true);
+}
+
+bool select_items_category(Cpu &c,std::uint32_t owner,int category) {
+    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
+    auto *t=current();
+    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
+       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
+       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
+    const auto sp=c.r[29].w[0], object=owner+1524, selector=object+4;
+    if(!owner||(owner&15)||!ram(owner,29472)||category<0||category>7||
+       c.r[17].w[0]!=owner||c.r[16].w[0]!=object||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
+       c.r[31].w[0]!=0x2c4ad0||std::uint64_t(sp)+96!=owner||(sp&15)||!ram(sp,96)||
+       ld32(sp+32)!=0x13cd18||ld32(sp+80)!=0x2c54b0||
+       (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size))||
+       ld32(0x2c4ad0)!=0x8e2f72f8||!has_code(0x11efbc))return false;
+    if(ld16(owner)||ld16(owner+2)||ld32(owner+1032)!=1||ld32(owner+8)!=owner||
+       ld32(owner+20)!=0x2c48ec||ld32(owner+24)!=0x2c492c||ld32(owner+432)!=0x2c4aa4||ld32(object)!=0)return false;
+    const int selected=static_cast<std::int16_t>(ld16(selector+1028));
+    if(selected<0||selected>7||selected==category||c.r[2].sd[0]!=selected||ld32(owner+29432)!=unsigned(selected)||
+       ld16(selector+1024)!=1||ld16(selector+1026)!=8||ld16(selector+1030)!=0||
+       !(ld16(selector+1036)&0x100)||!(ld8(selector+category)&1))return false;
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
+    if(hash!=0x08db822836cdaa01ull)return false;
+    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
+    g_recipe_call=true;
+    try {
+        c.r[4].sd[0]=selector;c.r[5].sd[0]=category-selected;c.r[6].sd[0]=0;c.r[7].sd[0]=0;
+        c.r[31].sd[0]=0x2c4ad0;c.pc=0x11efbc;
+        dispatch(c,0,0);
+        if(halted()||c.pc!=0x2c4ad0||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>192||
+           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
+           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1028)!=category||ld16(selector+1030)!=0) {
+            halt("AT1 category selector partial execution; cold restart required");
+            throw std::runtime_error("AT1 checked category selector invariant failed");
+        }
+        const auto budget=c.budget;c=saved;c.budget=budget;c.r[2].sd[0]=category;
+        g_recipe_call=false;return true;
+    } catch(...) {halt("AT1 category selector failed; cold restart required");throw;}
 }
 
 bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
@@ -1642,6 +1682,7 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
 
 
 

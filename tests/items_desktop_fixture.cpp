@@ -159,3 +159,4 @@ int main(int argc,char **argv){try{
  st16(R,1);co.frame_boundary(ram());check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"nested Items retained keyboard lease");
  std::cout<<"Items desktop kernel/coordinator PASS: CPU only, no game/GPU\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+

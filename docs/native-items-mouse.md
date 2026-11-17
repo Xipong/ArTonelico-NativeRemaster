@@ -26,8 +26,9 @@ consumer. It does not write inventory IDs or the global pad word.
 Initial scope is visible eligible Items rows in **4:3**. Wide inventory geometry
 remains closed pending scoped rendering proof. Wheel navigation over these rows moves one adjacent enabled item without
 wrapping or confirming, using the original setter/clamp to update scroll/cache.
-Old geometry is retired until a new ACK. Category tabs, target
-selection and item-use effects are not claimed as mouse-enabled by this change.
+Old geometry is retired until a new ACK. Category tabs are now separately
+source-bound, including empty inventory; see native-items-categories.md. Target
+selection and item-use effects are not claimed as mouse-enabled by these changes.
 Keyboard/controller paths remain native. Full live-game/GPU validation remains
 outstanding; this checkpoint is not a complete PC-remaster declaration.
 

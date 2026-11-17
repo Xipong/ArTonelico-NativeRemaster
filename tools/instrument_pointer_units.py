@@ -62,7 +62,7 @@ MENU_WORDS = {0x2bf4ec:0x340caf30, 0x2bf064:0x27bdffe0, 0x2bf544:0x5600000a,
 EVD_SOURCES = ('native/at1_pointer.hpp', 'native/at1_pointer.cpp',
                'native/at1_pointer_runtime.hpp', 'native/at1_pointer_runtime.cpp')
 DESKTOP_SOURCES = EVD_SOURCES + tuple('native/'+n+ext for n in
-    ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer') for ext in ('.hpp','.cpp'))
+    ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories') for ext in ('.hpp','.cpp'))
 
 
 
@@ -282,4 +282,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 

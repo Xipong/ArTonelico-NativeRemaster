@@ -4,6 +4,7 @@
 #include "at1_dialogue_pointer.hpp"
 #include "at1_recipe_pointer.hpp"
 #include "at1_items_pointer.hpp"
+#include "at1_items_categories.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_system_menu.hpp"
 
@@ -68,6 +69,8 @@ private:
         at1_crafting_pointer::Snapshot menu{};
         at1_dialogue_pointer::Snapshot dialogue{};
         at1_items_pointer::Snapshot items{};
+        at1_items_categories::Snapshot item_tabs{};
+        bool items_list_valid{},items_tabs_valid{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
         at1_system_menu::PointerSnapshot pc{};
@@ -88,6 +91,11 @@ private:
     at1_dialogue_pointer::Bridge &dialogue_;
     at1_crafting_pointer::Bridge menu_{""};
     at1_pointer::Bridge choice_bridge_{""};
+    at1_items_categories::Bridge item_tabs_{""};
+    at1_items_categories::Snapshot item_tabs_collected_{},item_tabs_presented_{};
+    bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
+    struct ItemDeferred { int action{},x{},y{}; bool valid{}; };
+    ItemDeferred items_deferred_{};
     at1_items_pointer::Bridge items_{""};
     at1_items_pointer::Snapshot items_collected_{}, items_presented_{};
     at1_items_pointer::Binding items_identity_{}, items_navigation_{};
@@ -148,6 +156,7 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+
 
 
 

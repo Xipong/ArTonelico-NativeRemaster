@@ -17,7 +17,7 @@ class Items(unittest.TestCase):
     import instrument_recipe_pointer_units as instrument
     source=(generated/'unit_0071.cpp').read_text()
     result=instrument.transform_unit('unit_0071.cpp',source,desktop_modal=True)
-    self.assertEqual(result.count('.items_observe('),3)
+    self.assertEqual(result.count('.items_observe('),6)
     self.assertNotIn('.items_observe(',instrument.transform_unit('unit_0071.cpp',source))
     for bad in (source+'\n',source.replace('L_002C54A4:','L_002C54A0:'),result):
         with self.assertRaises(ValueError): instrument.transform_unit('unit_0071.cpp',bad,desktop_modal=True)
@@ -49,3 +49,4 @@ class Items(unittest.TestCase):
       subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',*flags,'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'native/at1_items_pointer.cpp'),str(harness),'-o',str(binary)],check=True,timeout=120)
       subprocess.run([str(binary),str(elf)],check=True,timeout=30)
 if __name__=='__main__':unittest.main()
+
