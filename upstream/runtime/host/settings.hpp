@@ -29,7 +29,14 @@ public:
     }
     bool keep(const Setter &set) {
         try{expected=at1_player_settings::save_video(path,expected,draft);}
-        catch(const std::exception &e){const std::string error=e.what();cancel(set);note="Not saved: "+error;return false;}
+        catch(const std::exception &e){
+            const std::string error=e.what();
+            // Failed rollback leaves the preview live and retryable. Put that
+            // failure first, including in the guest's truncated status line.
+            if(cancel(set))note="Not saved: "+error;
+            else note+="; Not saved: "+error;
+            return false;
+        }
         current=draft;preview=false;note="Saved. Scale/present: restart.";return true;
     }
     bool tick(std::uint32_t now,bool focused,const Setter &set) {
