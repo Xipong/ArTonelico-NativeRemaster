@@ -83,6 +83,7 @@ else()
         runtime/src/at1_dialogue_pointer.cpp
         runtime/src/at1_desktop_pointer.cpp
         runtime/src/at1_items_categories.cpp
+        runtime/src/at1_items_confirmation.cpp
     runtime/src/at1_items_pointer.cpp
     runtime/src/at1_recipe_pointer.cpp
         runtime/src/at1_battle_pointer.cpp
@@ -580,5 +581,6 @@ endif()
 
 # Preserve the exact rounding/order contract of the imported IPU transform.
 set_source_files_properties(runtime/src/ipu/idct.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+
 
 

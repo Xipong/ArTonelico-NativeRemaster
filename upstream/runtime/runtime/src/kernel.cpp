@@ -15,6 +15,7 @@
 #include "ps2/text_guest_heap.hpp"
 #include "ps2/recipe_pointer_setter.hpp"
 #include "ps2/items_category_setter.hpp"
+#include "ps2/items_confirmation_setter.hpp"
 #include "ps2/battle_pointer_setter.hpp"
 #include <chrono>
 #include <thread>
@@ -719,6 +720,46 @@ bool select_items_category(Cpu &c,std::uint32_t owner,int category) {
         const auto budget=c.budget;c=saved;c.budget=budget;c.r[2].sd[0]=category;
         g_recipe_call=false;return true;
     } catch(...) {halt("AT1 category selector failed; cold restart required");throw;}
+}
+
+bool select_items_confirmation(Cpu &c,std::uint32_t owner,int choice) {
+    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
+    auto *t=current();
+    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
+       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
+       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<192)return false;
+    const auto sp=c.r[29].w[0], object=owner+28224, selector=object+28;
+    if(!owner||(owner&15)||!ram(owner,29472)||choice<0||choice>1||
+       c.r[16].w[0]!=owner||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
+       c.r[31].w[0]!=0x2c5224||std::uint64_t(sp)+176!=owner||(sp&15)||!ram(sp,176)||
+       ld32(sp+16)!=0x13cd18||(ld32(sp+64)!=0x2c4f90&&ld32(sp+64)!=0x2c5010)||ld32(sp+112)!=0x13cd18||ld32(sp+160)!=0x2c54b0||
+       (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size))||
+       ld32(0x2bec40)!=0x27bdfff0||!has_code(0x11efbc))return false;
+    if(ld16(owner)!=1||ld16(owner+2)!=1||ld32(owner+1032)!=2||ld16(owner+834)!=0||ld32(owner+8)!=owner||
+       ld32(owner+20)!=0x2c48ec||ld32(owner+24)!=0x2c492c||ld32(owner+36)!=0x2c514c||ld32(owner+436)!=0x2c5204||
+       ld32(object)!=0x417c30||ld32(object+12)!=2||ld8(object+1070)!=128||ld32(object+1076)!=0x3f800000)return false;
+    const int selected=static_cast<std::int16_t>(ld16(selector+1030));
+    if(selected<0||selected>1||ld16(selector+1024)!=2||ld16(selector+1026)!=1||ld16(selector+1028)!=0||
+       !(ld16(selector+1036)&0x100)||!(ld8(selector+choice)&1))return false;
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
+    if(hash!=0x08db822836cdaa01ull)return false;
+    if(choice==selected)return true;
+    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
+    g_recipe_call=true;
+    try {
+        c.r[4].sd[0]=selector;c.r[5].sd[0]=0;c.r[6].sd[0]=choice-selected;c.r[7].sd[0]=0;
+        c.r[31].sd[0]=0x2c5224;c.pc=0x11efbc;
+        dispatch(c,0,0);
+        if(halted()||c.pc!=0x2c5224||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>192||
+           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
+           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1030)!=choice||ld16(selector+1028)!=0) {
+            halt("AT1 confirmation selector partial execution; cold restart required");
+            throw std::runtime_error("AT1 checked confirmation selector invariant failed");
+        }
+        const auto budget=c.budget;c=saved;c.budget=budget;
+        g_recipe_call=false;return true;
+    } catch(...) {halt("AT1 confirmation selector failed; cold restart required");throw;}
 }
 
 bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
@@ -1682,6 +1723,7 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
 
 
 

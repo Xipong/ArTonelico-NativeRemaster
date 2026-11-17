@@ -5,11 +5,12 @@
 #include "at1_recipe_pointer.hpp"
 #include "at1_items_pointer.hpp"
 #include "at1_items_categories.hpp"
+#include "at1_items_confirmation.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards };
+enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -70,6 +71,7 @@ private:
         at1_dialogue_pointer::Snapshot dialogue{};
         at1_items_pointer::Snapshot items{};
         at1_items_categories::Snapshot item_tabs{};
+        at1_items_confirmation::Snapshot item_confirm{};
         bool items_list_valid{},items_tabs_valid{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
@@ -91,6 +93,10 @@ private:
     at1_dialogue_pointer::Bridge &dialogue_;
     at1_crafting_pointer::Bridge menu_{""};
     at1_pointer::Bridge choice_bridge_{""};
+    at1_items_confirmation::Bridge item_confirm_{""};
+    at1_items_confirmation::Snapshot item_confirm_collected_{},item_confirm_presented_{};
+    bool item_confirm_collected_valid_{},item_confirm_presented_valid_{};
+    int item_confirm_pending_{-1};
     at1_items_categories::Bridge item_tabs_{""};
     at1_items_categories::Snapshot item_tabs_collected_{},item_tabs_presented_{};
     bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
@@ -157,6 +163,7 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+
 
 
 
