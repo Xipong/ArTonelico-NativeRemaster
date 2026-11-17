@@ -40,3 +40,31 @@ mislabeling it as the original decoder. Their dependency inventories must includ
 the edit tool and its secure filesystem helper. Original formats preserve their
 prior inventories. The binary AT1RES format and runtime class/allocator ABI do not
 change. CPU Session tests supply allocator completion, not a live game or GPU.
+
+## Edit a split directory directly
+
+After splitting the reviewed baseline with `resource_directory.py`, edit its
+fixed ordinal files, for example `00000001.bin`. These are raw TIM2 containers,
+not PNG images; the baseline receipt maps ordinals to their original names. Then
+run the same edit producer with `--from-directory EDITABLE_DIRECTORY` instead of
+`--replace ORDINAL=FILE.tm2`. The baseline `--blob`, full `--receipt`, `--profile`
+and fresh `--output` remain required. The two selection options are exclusive.
+
+The directory index must remain byte-identical to the reviewed baseline index.
+Do not update that index manually after resizing a payload: the rebind producer
+recomputes offsets and hashes in its new output. Every expected ordinal file must
+be present, regular and satisfy the same TIM2/memory bounds. Changed payloads
+are detected by exact bytes, including valid size changes. No changes, missing
+files, corrupt payloads, observed symlinks or index drift fail before publication.
+Extra filenames are ignored without opening, matching the runtime reader; edits
+to unrelated filenames are not selected. The receipt records precisely which
+known ordinals changed and their before/after sizes and digests.
+
+One no-follow directory capability owns the traversal. Renaming/replacing its
+path cannot redirect later reads to a different directory, and captured payload
+bytes are owned before rebinding. This is not an atomic multi-file snapshot:
+finish editing first. Concurrent changes can produce a mixed captured version,
+whose exact bytes and hashes will be recorded; no consistency beyond the stated
+validation is promised. The editable directory and trusted baseline are never
+modified, and publication still refuses an existing output. Linux/WSL and
+compiled-admission/rebuild limitations above remain unchanged.
