@@ -12,6 +12,7 @@
 #include "at1_native_packets.hpp"
 #include "at1_scene_provenance.hpp"
 #include "at1_model_transport.hpp"
+#include "at1_hse_dma_hooks.hpp"
 #include "gs/queue.hpp"
 #include <optional>
 #include "vif.hpp"
@@ -112,6 +113,9 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
         if(at1::model_transport::sender.running()) model_marker(at1::model_transport::sender.payload(address,{data,bytes}));
         vif::transfer(1, data, qwc); break;
     case 2: {
+        // Observe only value-owned ranges in the pinned HSE flush scope. This
+        // does not change the ordinary GIF route or confer scene permission.
+        if(at1_hse_dma_hooks::active) at1_hse_dma_hooks::observe_dma(address,{data,bytes},(g_ch[2].chcr&0xdu)==1u,ee::live::has_loaded_libraries());
         std::optional<at1_scene_provenance::Message> scene;
         if(at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
             scene.emplace();

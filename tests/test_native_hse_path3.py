@@ -9,10 +9,7 @@ def once(s, old, new):
     return s.replace(old, new)
 
 
-def test_source_path3(tmp_path):
-    prepare(tmp_path)
-    expected = [(tmp_path/f'hse-{x}.gif').read_bytes() for x in (320,321,322)]
-    s=(tmp_path/'state.cpp').read_text()
+def transform_path3(s):
     s=once(s,'auto ld8(unsigned a)', '''unsigned dma_regs[9]{};std::vector<unsigned char> dma_bytes;unsigned dma_calls=0;enum class SourceKind{none,hse_packet,hse_palette};SourceKind source_kind=SourceKind::none;std::vector<SourceKind> dma_kinds;std::vector<unsigned> dma_sizes;
 unsigned dma_read(unsigned a){assert(a==0x1000a000||a==0x1000a010||a==0x1000a020);return dma_regs[(a-0x1000a000)/4];}
 void dma_write(unsigned a,unsigned v){assert(a==0x1000a000||a==0x1000a010||a==0x1000a020);dma_regs[(a-0x1000a000)/4]=v;if(a!=0x1000a000)return;
@@ -47,6 +44,14 @@ default:throw std::runtime_error("unsupported DMA source service");}}
  assert(dma_sizes[1]==96&&dma_sizes[2]==512&&dma_sizes[4]==96&&dma_sizes[5]==512);
  frames.push_back(gen::captured);''')
     s=once(s,'using namespace ps2;assert(argc==5);', 'using namespace ps2;if(argc==2){source_kind=SourceKind::hse_packet;dma_write(0x1000a020,std::stoul(argv[1]));dma_write(0x1000a000,257);return 0;}assert(argc==5);')
+    return s
+
+
+def test_source_path3(tmp_path):
+    prepare(tmp_path)
+    expected = [(tmp_path/f'hse-{x}.gif').read_bytes() for x in (320,321,322)]
+    s=(tmp_path/'state.cpp').read_text()
+    s=transform_path3(s)
     cpp=tmp_path/'path3.cpp';cpp.write_text(s);exe=tmp_path/'path3'
     subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
     subprocess.run([str(exe),str(tmp_path/'B01_01INI.hse'),os.environ['AT1_ELF'],str(tmp_path),str(tmp_path)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
