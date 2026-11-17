@@ -41,5 +41,23 @@ int main(int argc,char**argv){
     assert(!pacing.begin(now+std::chrono::milliseconds(1)));
     assert(s.cancel(setter)&&!pacing.begin(now+std::chrono::milliseconds(2)));
     assert(player::read_player(s.path).at("fps_limit")=="170");
+    const auto ultrawide=host_settings::sizes_for_display({3440,1440},{1920,1080});
+    assert(std::count(ultrawide.begin(),ultrawide.end(),std::pair{3440,1440})==1);
+    const auto same=host_settings::sizes_for_display({1920,1080},{1920,1080});
+    assert(same.size()==7);
+    assert(host_settings::sizes_for_display({0,0},{1920,1080})==same);
+    assert(host_settings::sizes_for_display({999999,1440},{1920,1080})==same);
+    const auto moved_size=host_settings::sizes_for_display({1920,1200},{3440,1440});
+    assert(std::find(moved_size.begin(),moved_size.end(),std::pair{3440,1440})!=moved_size.end());
+    assert(std::find(moved_size.begin(),moved_size.end(),std::pair{1920,1200})!=moved_size.end());
+    s.edit();s.draft.width=3440;s.draft.height=1440;
+    assert(s.apply(20000,setter)&&s.preview);
+    assert(s.apply(20001,setter)&&s.current.width==3440);
+    const auto saved=player::read_player(s.path);
+    assert(saved.at("width")=="3440"&&saved.at("height")=="1440"&&saved.at("fps_limit")=="170"&&saved.at("no_limit")=="0");
+    s.edit();s.draft.width=1920;s.draft.height=1200;
+    assert(s.apply(21000,setter));assert(s.cancel(setter));
+    assert(s.draft.width==3440&&s.draft.height==1440&&s.current.width==3440);
     std::cout<<"refresh settings: detect/edit/preview/keep/persist/monitor move/rollback/failure/phase PASS\n";
 }
+

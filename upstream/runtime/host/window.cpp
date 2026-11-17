@@ -934,7 +934,11 @@ bool edit_player_setting(quickmenu::Command command, int step) {
             return false;
         }
         if (command == Command::resolution) {
-            const std::vector<std::pair<int,int>> sizes{{960,720},{1280,720},{1280,800},{1600,900},{1920,1080},{2560,1440},{3840,2160}};
+            SDL_DisplayMode mode{};
+            const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
+            const bool detected=display>=0&&SDL_GetDesktopDisplayMode(display,&mode)==0;
+            const auto sizes=host_settings::sizes_for_display(detected?std::pair{mode.w,mode.h}:std::pair{0,0},
+                                                            {g_settings.draft.width,g_settings.draft.height});
             const auto it = std::find(sizes.begin(), sizes.end(), std::pair{g_settings.draft.width,g_settings.draft.height});
             const int n = int(sizes.size()), index = it == sizes.end() ? (step < 0 ? 0 : n-1) : int(it-sizes.begin());
             const auto next = sizes[(index + (step < 0 ? -1 : 1) + n) % n];
@@ -2592,6 +2596,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
 
 

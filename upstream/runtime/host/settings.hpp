@@ -44,4 +44,18 @@ inline int cycle(int current,int step,const std::vector<int> &options) {
     if(it==options.end())return step<0?options.back():options.front();
     const auto index=int(it-options.begin()),n=int(options.size());return options[(index+(step<0?-1:1)+n)%n];
 }
+// Window-size choices, not internal GS scale or a promise of wider scene coverage.
+inline std::vector<std::pair<int,int>> sizes_for_display(std::pair<int,int> desktop,std::pair<int,int> selected) {
+    std::vector<std::pair<int,int>> sizes{{960,720},{1280,720},{1280,800},{1600,900},{1920,1080},{2560,1440},{3840,2160}};
+    if(desktop.first>=320&&desktop.second>=240&&desktop.first<=16384&&desktop.second<=16384)sizes.push_back(desktop);
+    if(selected.first>0&&selected.second>0)sizes.push_back(selected);
+    std::sort(sizes.begin(),sizes.end(),[](auto a,auto b){
+        const auto aa=std::uint64_t(a.first)*a.second,bb=std::uint64_t(b.first)*b.second;
+        return aa!=bb?aa<bb:a<b;
+    });
+    sizes.erase(std::unique(sizes.begin(),sizes.end()),sizes.end());
+    return sizes;
 }
+
+}
+

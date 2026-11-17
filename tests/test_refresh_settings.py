@@ -7,3 +7,13 @@ def test_refresh_settings_transaction(tmp_path):
                     '-I'+str(ROOT/'upstream/runtime/host'),
                     str(ROOT/'tests/refresh_settings_cpu.cpp'),'-o',str(binary)],check=True)
     subprocess.run([str(binary),str(tmp_path/'settings/player.ini')],check=True)
+
+
+def test_resolution_detection_only_edits_draft():
+    text=(ROOT/'upstream/runtime/host/window.cpp').read_text()
+    edit=text.split('if (command == Command::resolution) {',1)[1].split('} else if (command == Command::fullscreen)',1)[0]
+    assert 'SDL_GetWindowDisplayIndex(g_window)' in edit
+    assert 'SDL_GetDesktopDisplayMode(display,&mode)==0' in edit
+    assert 'host_settings::sizes_for_display' in edit
+    assert 'g_settings.draft.width = next.first' in edit
+    assert 'set_player_video' not in edit and 'g_settings.current' not in edit
