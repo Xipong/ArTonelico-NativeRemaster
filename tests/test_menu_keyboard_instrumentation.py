@@ -13,6 +13,7 @@ import instrument_pointer_units as pointer
 import instrument_recipe_pointer_units as recipe
 import instrument_menu_keyboard_units as menu
 import instrument_ui_text_units as ui
+import instrument_battle_pointer_units as battle
 
 @pytest.mark.parametrize('with_recipe',[False,True])
 def test_exact_desktop_chain(tmp_path,with_recipe):
@@ -25,6 +26,29 @@ def test_exact_desktop_chain(tmp_path,with_recipe):
     if with_recipe:
         recipe.instrument(source,tmp_path/'recipe',elf,desktop_modal=True)
         source=tmp_path/'recipe'
+    # Verify both predecessor branches and actual ring operand composition.
+    selector=(source/'unit_0007.cpp').read_text()
+    ring=battle.transform_unit('unit_0007.cpp',selector)
+    assert battle.selector_predecessor(ring)==selector
+    assert ui.page_selector_original(ring)==(PRIVATE/'generated/retail-2f0a3fe2-text-ascii/unit_0007.cpp').read_text()
+    for old,new in (('0x11edf4u','0x11edf0u'),('0x11ee34u','0x11ee30u')):
+        bad=ring.replace(old,new,1)
+        assert bad!=ring
+        with pytest.raises(ValueError): ui.page_selector_original(bad)
+    for bad in (selector+'// foreign complete-unit edit\n',
+                selector.replace('5584u','5580u',1),
+                selector.replace(pointer.DESKTOP_INCLUDE,'',1)):
+        assert bad!=selector
+        with pytest.raises(ValueError): battle.transform_unit('unit_0007.cpp',bad)
+    if with_recipe:
+        assert ring.count('.shop_quantity_pressed(')==6
+        assert '.selector_cancel_pressed(' in ring
+        for old,new in (('.selector_cancel_pressed(','.selector_pressed('),
+                        ('.shop_quantity_pressed(','.selector_pressed('),
+                        ('0x11fa74u','0x11fa78u')):
+            bad=selector.replace(old,new,1)
+            assert bad!=selector
+            with pytest.raises(ValueError): battle.transform_unit('unit_0007.cpp',bad)
     result=menu.instrument(source,tmp_path/'menu',elf)
     assert result['desktop_modal'] and result['keyboard_only'] and not result['native_actions_replaced']
     for name,sites in menu.SITES.items():

@@ -64,6 +64,11 @@ def test_replay_adds_only_complete_label_pair_last(tmp_path):
     for stem in ('at1_name_text', 'at1_native_resources', 'at1_native_lzr', 'at1_native_music', 'at1_texture_labels'):
         for folder, ext in (('include', '.hpp'), ('src', '.cpp')):
             ep.put(tmp_path, 'runtime/'+folder+'/'+stem+ext, '// fixture\n')
+    companions = {public: mirror for public, mirror in build.SLICE_NATIVE_SOURCES.items()
+                  if Path(public).name.startswith('at1_audio_')}
+    assert len(companions) == 8
+    for public, mirror in companions.items():
+        ep.put(tmp_path, mirror, (ROOT/public).read_bytes())
     assert replay.stages_for(tmp_path)[-4:] == ('name_text', 'resource', 'audio', 'texture_label')
     (tmp_path/'runtime/src/at1_texture_labels.cpp').unlink()
     with pytest.raises(ValueError, match='partial or symlink texture-label'): replay.stages_for(tmp_path)
@@ -126,9 +131,9 @@ def enable_label_export(test, stages):
             ('ui_text', 'at1-ui-instrumentation.json',
              ('at1_ui_text', 'at1_input_prompts', 'at1_system_menu')),
             ('name_text', 'at1-name-instrumentation.json', ('at1_name_text',))):
-        modules = {'native/'+stem+ext: build.digest(ROOT/('native/'+stem+ext))
-                   for stem in owners for ext in ('.hpp', '.cpp')}
-        if mode == 'ui_text': modules['native/at1_native_ui.hpp'] = build.digest(ROOT/'native/at1_native_ui.hpp')
+        actual = json.loads((final/filename).read_text())
+        modules = actual['module_sources']
+        assert all(value == build.digest(ROOT/name) for name, value in modules.items())
         script = 'tools/instrument_'+mode+'_units.py'
         test.native_receipt[mode+'_hooks'] = {
             'script': {'path': str(test.project/script), **port.binding(test.project/script)},

@@ -14,7 +14,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 MODES = ('text', 'fastboot', 'widescreen', 'dialogue_pointer', 'pointer',
-         'recipe_pointer', 'battle_pointer', 'ui_text', 'name_text', 'resource', 'audio', 'texture_label')
+         'recipe_pointer', 'menu_keyboard', 'battle_pointer', 'ui_text', 'name_text', 'resource', 'audio', 'texture_label')
 
 
 def sha(path):
@@ -64,7 +64,7 @@ def composed():
     before = {str(p.relative_to(ROOT)): sha(p) for p in bound if p.is_file()}
     obj = Path(tempfile.mkdtemp(prefix='composition-',dir=os.environ['AGENT_OBJ_DIR']))
     out = Path(os.environ['AGENT_OUT_DIR'])
-    report = {'scope': 'fresh raw translation + twelve production source transforms; no native/game/GPU',
+    report = {'scope': 'fresh raw translation + thirteen production source transforms; no native/game/GPU',
               'translator': prior['translator'], 'elf_sha256': sha(elf), 'stages': [],
               'bootstrap_entries': {name: hex(value) for name, value in seeds.items()},
               'source_before': before}
@@ -102,7 +102,7 @@ def composed():
         (out/'instrumentation-composition.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
-def test_current_twelve_stage_pipeline_preserves_real_callbacks(composed):
+def test_current_thirteen_stage_pipeline_preserves_real_callbacks(composed):
     modules, receipts, stages, report = composed
     final = {p.name: p.read_text() for p in stages['texture_label'].glob('unit_*.cpp')}
     text = modules['text']
@@ -224,7 +224,7 @@ def test_page_full_pins_authenticate_composed_selector_without_dropping_hooks(co
     variants = {stage: (stages[stage]/name).read_text()
                 for stage in ('raw', 'text', 'pointer', 'recipe_pointer', 'battle_pointer')}
     variants['raw_battle'] = battle.transform_unit(name, raw)
-    sources = {owner: (stages['raw']/owner).read_text() for owner in owners}
+    sources = {path.name: path.read_text() for path in stages['raw'].glob('unit_*.cpp')}
     for stage, selector in variants.items():
         ui.validate_page_aot(profile, {**sources, name: selector})
         assert ui.page_selector_original(selector) == raw
@@ -315,7 +315,7 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
     profile = ui.load_profile()
     owners = {f"unit_{span['unit']}.cpp" for span in profile.menu_evidence['source_spans']
               if span['name'] in ui.PAGE_BODY_NAMES}
-    sources = {owner: (stages['raw']/owner).read_text() for owner in owners}
+    sources = {path.name: path.read_text() for path in stages['raw'].glob('unit_*.cpp')}
     name = 'unit_000C.cpp'
     predecessor = (stages['fastboot']/name).read_text()
     for stage in ('raw', 'text', 'fastboot', 'widescreen', 'recipe_pointer', 'battle_pointer'):
