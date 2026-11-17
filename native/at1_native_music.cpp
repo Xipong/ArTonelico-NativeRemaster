@@ -346,11 +346,17 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
             if(available<n||!readable(p,n)||PS2_RAM[p]!=0x80||PS2_RAM[p+1]!=0||
                ((std::uint32_t(PS2_RAM[p+2])<<8)|PS2_RAM[p+3])+4!=n || !total || total>0x7fffffffu){reject(b);continue;}
             auto version=PS2_RAM[p+18];auto loopOffset=version==3?22u:34u;
-            if((version!=3&&version!=4)||n<loopOffset+2||PS2_RAM[p+loopOffset]||PS2_RAM[p+loopOffset+1]>1){reject(b);continue;}
+            // Original 0x39abf8 initializes no-loop and reads loop fields only
+            // when the complete v3/v4 extension is present (48/60 bytes).
+            // Retail finite v4 headers are40bytes: offset34 is the CRI marker,
+            // not a loop flag. Never reinterpret those bytes as loop metadata.
+            const bool loopExtension=n>=(version==3?48u:60u);
+            if((version!=3&&version!=4)||n<loopOffset+2||
+               (loopExtension&&(PS2_RAM[p+loopOffset]||PS2_RAM[p+loopOffset+1]>1))){reject(b);continue;}
             // Source header and parser must agree before catalog admission.
             auto be=[&](unsigned off){return std::uint32_t(PS2_RAM[p+off])<<24|std::uint32_t(PS2_RAM[p+off+1])<<16|std::uint32_t(PS2_RAM[p+off+2])<<8|PS2_RAM[p+off+3];};
             if(PS2_RAM[p+4]!=3||PS2_RAM[p+5]!=18||PS2_RAM[p+6]!=4||PS2_RAM[p+7]!=2||be(8)!=48000||be(12)!=total){reject(b);continue;}
-            b.looping=PS2_RAM[p+loopOffset+1]==1;
+            b.looping=loopExtension&&PS2_RAM[p+loopOffset+1]==1;
             if(!normal_stereo(d,b.looping)){reject(b);continue;}
             if(b.looping) {
                 // Exact original loop metadata, not guessed album points.

@@ -274,3 +274,30 @@ quality assessment, or proof of correct album alignment. `game_binding_verified`
 and `playback_qualified` remain false. Existing exact header binding, original
 fallback and the default-off experimental loop switch are unchanged. Only the
 selected V2 window is scanned; unused material outside it is not qualified.
+
+### Retail finite ADX header admission
+
+Read-only inspection of the authenticated disc's `sound/stream/stream.afs`
+found 121 stereo/48 kHz ADX v4 members: 104 with loop extensions and 17 finite
+members with 40-byte headers. At byte34 of a finite header the six-byte CRI marker
+starts; that location must not be read as a loop flag. The former hook incorrectly
+rejected these finite sources despite synthetic completion tests passing.
+
+The hook now mirrors the pinned original loop parser's extension threshold:
+48 bytes for v3, 60 bytes for v4. Below that threshold the source is non-looping;
+original parsed descriptor state must independently agree. Full extensions still
+require valid loop flags and unchanged source-bound checks. Contradictory parsed
+state or malformed complete extensions retain original PCM untouched.
+
+Pinned original loop-parser extraction agrees on 260 boundary/availability cases,
+including all 121 actual private headers with both exact and larger available
+buffers. The committed test contains only synthetic fixtures and source hashes;
+actual header input is an optional local-only file.
+
+A minimal synthetic 40-byte header reproduces the old rejection (RED), then passes
+the original AOT completion/ring/partial-tail comparison after the fix. No game
+header bytes or music are distributed with this regression. Real disc geometry
+and header-parser agreement are not live playback or listening qualification.
+Experimental loop replacement remains opt-in/default off: only 32 of the 104
+looped members even have 32-frame-aligned loop endpoints, and alignment alone
+is not sufficient qualification. This fix does not weaken those loop guards.

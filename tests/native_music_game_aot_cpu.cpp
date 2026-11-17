@@ -26,17 +26,17 @@ void call(Cpu&c,unsigned target,unsigned){assert(target==0x398558);original_noti
 std::int16_t sample(unsigned frame,bool right){return static_cast<std::int16_t>(right?32767-((frame*7919u)%65536u):((frame*7919u)%65536u)-32768);}
 }
 int main(int argc,char**argv){
- assert(argc==3);manifest=argv[1];Context context;const unsigned total=std::stoul(argv[2]);
- auto c=setup(context,64,4,true,total);
+ assert(argc==3||argc==4);const unsigned headerBytes=argc==4?std::stoul(argv[3]):64;manifest=argv[1];Context context;const unsigned total=std::stoul(argv[2]);
+ auto c=setup(context,headerBytes,4,true,total);
  // Refuse a job larger than the final padded ADX block or one whose full
  // decoded buffers do not fit, even though the valid tail alone would fit.
  if(total<32) {
   w(J+16,4);w(J+28,4);std::vector<std::uint8_t> unchanged(g_ram,g_ram+kRamSize);
   replacement_observe(c,0x399688);assert(!replacement_stats().frames);assert(!std::memcmp(g_ram,unchanged.data(),kRamSize));
-  c=setup(context,64,4,true,total);w(D+96,total);
+  c=setup(context,headerBytes,4,true,total);w(D+96,total);
   unchanged.assign(g_ram,g_ram+kRamSize);replacement_observe(c,0x399688);
   assert(!replacement_stats().frames);assert(!std::memcmp(g_ram,unchanged.data(),kRamSize));
-  c=setup(context,64,4,true,total);
+  c=setup(context,headerBytes,4,true,total);
  }
 
  // Original ring has overflow space; independent channels are never mixed.
