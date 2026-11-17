@@ -82,3 +82,34 @@ class PreflightTests(unittest.TestCase):
             plan.selection_report(self.catalog,prefixes=[str(i) for i in range(65)])
         self.assertEqual(plan.selection_report(self.catalog,prefixes=['ui/','ui/panel'])['selected'],2)
         self.assertTrue(plan.selection_report(self.catalog,asset_ids=self.ids)['metadata_selection_valid'])
+    def test_stdin_cli_and_original_path_mode_match(self):
+        self.fixture.catalog.write_text(json.dumps(self.catalog))
+        args=[sys.executable,str(Path(plan.__file__)),'--prefix','ui/','--catalog']
+        file_result=subprocess.run(args+[str(self.fixture.catalog)],capture_output=True)
+        stream_result=subprocess.run(args+['-'],input=json.dumps(self.catalog).encode(),capture_output=True)
+        self.assertEqual(file_result.returncode,0,file_result.stderr)
+        self.assertEqual(stream_result.returncode,0,stream_result.stderr)
+        self.assertEqual(file_result.stdout,stream_result.stdout)
+
+    def test_stdin_does_not_enter_filesystem_backend(self):
+        import io
+        import contextlib
+        import types
+        stream=types.SimpleNamespace(buffer=io.BytesIO(json.dumps(self.catalog).encode()))
+        out=io.StringIO()
+        with patch.object(plan.sys,'stdin',stream),patch.object(plan.sys,'platform','win32'),\
+             patch.object(plan.directory,'load_json',side_effect=AssertionError('filesystem read')),\
+             patch.object(plan.directory,'directory_fd',side_effect=AssertionError('directory open')),\
+             contextlib.redirect_stdout(out):
+            self.assertEqual(plan.main(['--catalog','-','--prefix','ui/']),0)
+        self.assertEqual(json.loads(out.getvalue())['source_verification'],'not_performed')
+
+    def test_stdin_bounds_duplicate_empty_and_invalid(self):
+        args=[sys.executable,str(Path(plan.__file__)),'--catalog','-','--prefix','ui/']
+        for data,expected in [(b' ' *((8<<20)+1),b'catalog stdin exceeds size limit'),
+                              (b'{"format":1,"format":2}',b'duplicate JSON key'),
+                              (b'',b'Expecting value'),(b'[]',b'unsupported asset catalog')]:
+            result=subprocess.run(args,input=data,capture_output=True)
+            self.assertNotEqual(result.returncode,0)
+            self.assertIn(expected,result.stderr)
+            self.assertEqual(result.stdout,b'')

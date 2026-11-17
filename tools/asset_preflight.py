@@ -3,6 +3,7 @@
 from __future__ import annotations
 import argparse
 import json
+import sys
 from pathlib import Path
 import asset_directory as directory
 
@@ -77,12 +78,19 @@ def selection_report(catalog, *, asset_ids=(), prefixes=()):
 
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--catalog',type=Path,required=True)
+    parser.add_argument('--catalog',type=Path,required=True,help='catalog path, or - for bounded JSON on stdin')
     selector=parser.add_mutually_exclusive_group(required=True)
     selector.add_argument('--asset-id',action='append',default=[])
     selector.add_argument('--prefix',action='append',default=[],help='case-sensitive logical-name prefix; repeatable')
     args=parser.parse_args(argv)
-    try:report=selection_report(directory.load_json(args.catalog),asset_ids=args.asset_id,prefixes=args.prefix)
+    try:
+        if args.catalog == Path('-'):
+            raw=sys.stdin.buffer.read((8 << 20)+1)
+            if len(raw) > (8 << 20):raise ValueError('catalog stdin exceeds size limit')
+            catalog=json.loads(raw,object_pairs_hook=directory.unique_object)
+        else:
+            catalog=directory.load_json(args.catalog)
+        report=selection_report(catalog,asset_ids=args.asset_id,prefixes=args.prefix)
     except (ValueError,OSError,KeyError,TypeError) as error:parser.exit(1,str(error)+'\n')
     print(json.dumps(report,indent=2))
     return 0
