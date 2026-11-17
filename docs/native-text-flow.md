@@ -30,3 +30,17 @@ An indivisible token group wider than the row still refuses before publication.
 `tests/test_native_text_flow.py` checks exact word/control order, metric offsets,
 atomic refusal and the real dialogue adapter using controlled RAM and metrics.
 It does not claim a game playthrough or GPU/font visual acceptance.
+
+## Unicode intake
+
+`at1::utf8::next` returns one Unicode scalar and its exact byte length, without
+allocations. It rejects overlong encodings, surrogates, truncated sequences and
+values beyond U+10FFFF. Invalid input consumes one byte so neighbouring valid
+text is not lost. `decode` adds an explicit scalar limit and commits its output
+only on complete success; `sanitize` is an explicit diagnostic/UI policy.
+
+Native texture-label intake uses the strict decoder with its existing 120-scalar
+limit. Its separate ASCII/Russian font and newline grammar checks still apply.
+Accepting valid Japanese or supplementary Unicode in the decoder does not claim
+that these glyphs exist in the caption font. `tests/test_native_utf8.py` exercises
+the shared decoder and that actual catalog consumer.

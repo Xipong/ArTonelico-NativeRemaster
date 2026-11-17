@@ -5,6 +5,7 @@
 #include "at1_battle_names.hpp"
 #include "at1_caption_geometry.hpp"
 #include "at1_rodin_pc_font.hpp"
+#include "at1_utf8.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
 #include <algorithm>
@@ -47,14 +48,12 @@ template<class T> T read(std::uint32_t a) { return ps2::load<T>(PS2_RAM + a); }
 void require(bool b, const char *why) { if (!b) throw std::runtime_error(why); }
 std::u32string utf8(std::span<const std::uint8_t> b) {
     std::u32string result;
-    for (std::size_t i = 0; i < b.size();) {
-        char32_t c = b[i++];
-        if (c >= 0xc2 && c <= 0xdf) {
-            require(i < b.size() && (b[i] & 0xc0) == 0x80, "label UTF-8 continuation");
-            c = ((c & 31) << 6) | (b[i++] & 63);
-        } else require(c < 128, "label UTF-8 scalar encoding");
+    const auto status=::at1::utf8::decode(
+        std::string_view(reinterpret_cast<const char*>(b.data()),b.size()),120,result);
+    require(status!=::at1::utf8::Error::encoding,"label UTF-8 scalar encoding");
+    require(status==::at1::utf8::Error::none,"label length");
+    for (auto c : result) {
         require(c == U'\n' || (c >= 32 && c <= 126) || (c >= U'А' && c <= U'я') || c == U'Ё' || c == U'ё', "unsupported native label glyph/control");
-        result += c;
     }
     require(!result.empty() && result.size() <= 120, "label length");
     require(result.front() != U'\n' && result.back() != U'\n' && result.find(U"\n\n") == std::u32string::npos &&
