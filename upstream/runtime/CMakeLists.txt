@@ -90,6 +90,7 @@ else()
     runtime/src/at1_recipe_pointer.cpp
         runtime/src/at1_battle_pointer.cpp
         runtime/src/at1_game_data_pak.cpp
+        runtime/src/at1_game_data_layout.cpp
         runtime/src/hw.cpp
         runtime/src/cop.cpp
         runtime/src/disc.cpp

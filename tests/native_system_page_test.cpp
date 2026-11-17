@@ -48,6 +48,8 @@ struct Frame { unsigned buttons, selected; bool focus_lost = false, reset_host =
 std::vector<Frame> frames;
 unsigned frame = 0, draws = 0, requests = 0, begins = 0, cancels = 0, applied = 0, keeps = 0;
 unsigned text_widgets = 0, focus_rollbacks = 0, glyph_lookups = 0, glyph_copies = 0;
+unsigned chrome_lists = 0, chrome_records = 0, chrome_slot = 0;
+std::uint32_t chrome_start = 0;
 std::set<std::uint16_t> seen_pairs;
 std::string diagnostic_note;
 bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
@@ -142,12 +144,14 @@ std::string consume_text(std::uint32_t widget) {
               "font tile copy corrupted adjacent cache bytes");
         ++glyph_copies;
     }
-    check(ld16(object + 22) == 14 * 16 && ld16(object + 24) == 14 * 16 &&
+    const auto glyph_pixels = ld32(widget + 20);
+    check((glyph_pixels == 10 || glyph_pixels == 14) &&
+          ld16(object + 22) == glyph_pixels * 16 && ld16(object + 24) == glyph_pixels * 16 &&
           ld8(object + 30) == 31 && ld16(object + 26) == 0,
-          "native type-15 style lost bounded 14px fixed glyph geometry");
+          "native type-15 style lost bounded fixed glyph geometry");
     check(ld8(object + 16) == 0x80 && ld8(object + 17) == 0x80 && ld8(object + 18) == 0x80,
           "native text RGB must use the original neutral PS2 modulation (128)");
-    check(ld16(widget + 4) + decoded.size() * 14 <= 432,
+    check(ld16(widget + 4) + decoded.size() * ld32(widget + 20) <= 432,
           "page line overflows available native System content width");
     return decoded;
 }
@@ -236,6 +240,26 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
         if (native_mode) check(c.r[4].w[0] == draw_context,
                                "post-flush fallback lost the original list context argument");
         const auto widget = c.r[5].w[0];
+        // GS packet emission remains a fixture boundary. Observe the actual
+        // original list traversal handing retail records to its widget leaf.
+        if (widget >= 0x01800000 - 6144 && widget < 0x01800000) {
+            constexpr unsigned source_indices[]{1,2,4,5,6};
+            const auto base = at1_system_page_binding.widgets;
+            const auto type = ld16(widget+12);
+            if (chrome_slot || (type == 11 && ld32(widget+16) == 322 && ld16(widget+6) == 27)) {
+                const unsigned slot = chrome_slot++;
+                if (!slot) chrome_start = widget;
+                check(slot < 19 && widget == chrome_start+48*slot, "child chrome traversed out of order");
+                const unsigned art = slot < 8 ? 0 : slot == 8 ? 1 : slot < 17 ? 2 : slot-14;
+                const auto original = base + 48*source_indices[art];
+                check(ld32(widget) == ld32(original) && type == ld16(original+12) &&
+                      ld32(widget+24) == ld32(original+24), "child chrome did not use the retail descriptor");
+                if (slot<8) check(ld16(widget+8)==0 && ld32(widget+16)==322,
+                                  "child retail plate was not visible at the authored width");
+                ++chrome_records;
+                if (chrome_slot == 19) { ++chrome_lists; chrome_slot = 0; }
+            }
+        }
         if (ld16(widget + 12) == 15) {
             const auto source = ld32(widget + 24);
             // Only stack-owned authored page rows; original menu strings remain
@@ -246,7 +270,7 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
                 const auto text = consume_text(widget);
                 saw_pc_entry |= text.find("PC settings") != std::string::npos;
                 saw_pc_title |= text == "PC SETTINGS";
-                if (ld16(widget + 6) == 250 && !diagnostic_note.empty() && text != "Waiting for host...") {
+                if (ld16(widget + 6) == 243 && !diagnostic_note.empty() && text != "Waiting for host...") {
                     std::string expected;
                     for (unsigned i = 0; i < 30 && i < diagnostic_note.size(); ++i) {
                         const auto ch = static_cast<unsigned char>(diagnostic_note[i]);
@@ -461,9 +485,12 @@ int main(int argc, char **argv) {
         check(std::equal(original_font.begin(), original_font.end(), ps2::g_ram + font),
               "original FontList/bitmap bank was modified");
         check(std::equal(original.begin(), original.end(), ps2::g_ram + b.widgets), "original template was modified");
+        check(chrome_lists > 30 && chrome_records == chrome_lists*19 && chrome_slot == 0,
+              "incomplete retail chrome traversal");
         std::cout << "{\"actual_selector_and_widget_consumers\":true,\"original_stack_restored\":true,"
                      "\"original_template_unchanged\":true,\"game_launched\":false,\"host_requests\":" << requests
                   << ",\"draws\":" << draws << ",\"text_widgets\":" << text_widgets
+                  << ",\"retail_chrome_lists\":" << chrome_lists << ",\"retail_chrome_records\":" << chrome_records
                   << ",\"actual_glyph_classifier_lookup\":true,\"original_bitmap_copies\":" << glyph_copies
                   << ",\"glyph_lookups\":" << glyph_lookups << ",\"distinct_supported_pairs\":" << seen_pairs.size()
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"

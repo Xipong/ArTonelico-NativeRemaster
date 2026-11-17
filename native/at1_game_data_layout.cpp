@@ -1,0 +1,370 @@
+#include "at1_game_data_layout.hpp"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
+namespace ps2::at1::data {
+
+#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+namespace {
+namespace fs = std::filesystem;
+
+constexpr std::uint64_t sector_bytes = 2048, max_logical_bytes = 16ull << 30;
+constexpr std::size_t max_index_bytes = 1u << 20, max_extents = 4096;
+constexpr std::size_t max_segment_bytes = 255, max_segments = 18; // producer path limits
+
+[[noreturn]] void fail(const std::string &why) { throw std::runtime_error("AT1LAY01: " + why); }
+
+#ifdef _WIN32
+using NativeHandle = HANDLE;
+const NativeHandle invalid_handle = INVALID_HANDLE_VALUE;
+void close_handle(NativeHandle h) { CloseHandle(h); }
+#else
+using NativeHandle = int;
+constexpr NativeHandle invalid_handle = -1;
+void close_handle(NativeHandle h) { close(h); }
+static_assert(sizeof(off_t) >= 8, "AT1LAY01 needs 64-bit host file offsets");
+#endif
+
+class Handle {
+public:
+    explicit Handle(NativeHandle value) : value_(value) {}
+    Handle(Handle &&other) noexcept : value_(std::exchange(other.value_, invalid_handle)) {}
+    Handle &operator=(Handle &&other) noexcept {
+        std::swap(value_, other.value_);
+        return *this;
+    }
+    ~Handle() { if (value_ != invalid_handle) close_handle(value_); }
+    NativeHandle get() const { return value_; }
+    explicit operator bool() const { return value_ != invalid_handle; }
+private:
+    NativeHandle value_;
+};
+
+#ifdef _WIN32
+Handle checked_handle(const fs::path &path, bool directory) {
+    // Open the final object itself, not the target of a junction/symlink.
+    // No delete sharing: a validated directory cannot be swapped out while
+    // opening a descendant by name. Keep these handles until admission ends.
+    // FILE_LIST_DIRECTORY makes the directory handle participate in Win32
+    // sharing checks; FILE_READ_ATTRIBUTES alone does not pin its name.
+    const DWORD access = directory ? FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES : GENERIC_READ;
+    const DWORD sharing = directory ? FILE_SHARE_READ : FILE_SHARE_READ | FILE_SHARE_WRITE;
+    Handle handle(CreateFileW(path.c_str(), access, sharing, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!handle || GetFileType(handle.get()) != FILE_TYPE_DISK ||
+        !GetFileInformationByHandle(handle.get(), &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+        bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory)
+        fail(directory ? "missing, unsafe or unreadable directory" : "missing, unsafe or unreadable regular file");
+    return handle;
+}
+
+class SafeRoot {
+public:
+    explicit SafeRoot(const fs::path &root) {
+        const auto name = fs::absolute(root).lexically_normal().make_preferred().native();
+        std::size_t end;
+        // A drive or UNC share is the trusted volume boundary, not a normal
+        // directory. Walk and pin every descendant from there. The extended
+        // path spelling avoids Win32 aliasing of trailing dots/spaces.
+        if (name.size() >= 3 && name[1] == L':' && name[2] == L'\\') {
+            end = 3;
+            path_ = L"\\\\?\\" + name.substr(0, end);
+        } else if (name.starts_with(L"\\\\")) {
+            const auto server = name.find(L'\\', 2);
+            if (server == std::wstring::npos || server == 2 || name[2] == L'.' || name[2] == L'?')
+                fail("invalid UNC layout path");
+            end = name.find(L'\\', server + 1);
+            if (end == std::wstring::npos) end = name.size();
+            if (end == server + 1) fail("missing UNC share");
+            path_ = L"\\\\?\\UNC\\" + name.substr(2, end - 2) + L"\\";
+        } else {
+            fail("layout path has no drive or UNC share");
+        }
+        for (const auto &part : fs::path(name.substr(end)).relative_path()) {
+            if (part.empty()) continue;
+            path_ /= part;
+            held_.push_back(checked_handle(path_, true));
+        }
+    }
+
+    Handle file(const fs::path &name) const {
+        std::vector<Handle> directories;
+        auto path = path_;
+        for (const auto &part : name.parent_path()) {
+            path /= part;
+            directories.push_back(checked_handle(path, true));
+        }
+        return checked_handle(path / name.filename(), false);
+    }
+private:
+    fs::path path_;
+    std::vector<Handle> held_;
+};
+
+std::uint64_t file_size(const Handle &file) {
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file.get(), &size) || size.QuadPart < 0) fail("cannot determine file size");
+    return static_cast<std::uint64_t>(size.QuadPart);
+}
+
+void read_file(const Handle &file, std::uint64_t offset, char *out, std::size_t size) {
+    LARGE_INTEGER at{};
+    at.QuadPart = static_cast<LONGLONG>(offset);
+    if (!SetFilePointerEx(file.get(), at, nullptr, FILE_BEGIN)) fail("component seek failed");
+    while (size) {
+        const auto n = static_cast<DWORD>(std::min<std::size_t>(size, 1u << 20));
+        DWORD got = 0;
+        if (!ReadFile(file.get(), out, n, &got, nullptr) || got != n) fail("short component read");
+        out += n;
+        size -= n;
+    }
+}
+#else
+Handle directory_at(NativeHandle parent, const fs::path &name) {
+    Handle directory(openat(parent, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (!directory) fail("missing, unsafe or unreadable directory");
+    return directory;
+}
+
+class SafeRoot {
+public:
+    explicit SafeRoot(const fs::path &root) : root_(directory_at(AT_FDCWD, "/")) {
+        for (const auto &part : fs::absolute(root).relative_path()) {
+            if (part.empty() || part == ".") continue;
+            root_ = directory_at(root_.get(), part);
+        }
+    }
+
+    Handle file(const fs::path &name) const {
+        auto directory = root_.get();
+        Handle child(invalid_handle);
+        for (const auto &part : name.parent_path()) {
+            child = directory_at(directory, part);
+            directory = child.get();
+        }
+        // O_NONBLOCK prevents a crafted FIFO from blocking before fstat.
+        Handle handle(openat(directory, name.filename().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+        if (!handle) fail("missing, unsafe or unreadable regular file");
+        return handle;
+    }
+private:
+    Handle root_;
+};
+
+std::uint64_t file_size(const Handle &file) {
+    struct stat info{};
+    if (fstat(file.get(), &info) || !S_ISREG(info.st_mode) || info.st_size < 0) fail("not a readable regular file");
+    return static_cast<std::uint64_t>(info.st_size);
+}
+
+void read_file(const Handle &file, std::uint64_t offset, char *out, std::size_t size) {
+    while (size) {
+        const auto n = std::min<std::size_t>(size, 1u << 20);
+        const auto got = pread(file.get(), out, n, static_cast<off_t>(offset));
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) fail("short component read");
+        out += got;
+        offset += static_cast<std::uint64_t>(got);
+        size -= static_cast<std::size_t>(got);
+    }
+}
+#endif
+
+std::string_view line(std::string_view &text) {
+    const auto end = text.find('\n');
+    if (end == std::string_view::npos) fail("missing LF terminator");
+    const auto row = text.substr(0, end);
+    text.remove_prefix(end + 1);
+    return row;
+}
+
+template<std::size_t N>
+std::array<std::string_view, N> fields(std::string_view row) {
+    std::array<std::string_view, N> result{};
+    for (std::size_t i = 0; i < N; ++i) {
+        const auto tab = row.find('\t');
+        if ((tab == std::string_view::npos) != (i == N - 1)) fail("wrong field count");
+        result[i] = row.substr(0, tab);
+        if (tab != std::string_view::npos) row.remove_prefix(tab + 1);
+    }
+    return result;
+}
+
+std::uint64_t decimal(std::string_view field) {
+    if (field.empty() || field.size() > 11 || (field.size() > 1 && field.front() == '0'))
+        fail("invalid byte offset or size");
+    std::uint64_t number = 0;
+    const auto end = field.data() + field.size();
+    const auto result = std::from_chars(field.data(), end, number);
+    if (result.ec != std::errc{} || result.ptr != end) fail("invalid byte offset or size");
+    return number;
+}
+
+void check_sha(std::string_view field) {
+    if (field.size() != 64 || field.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+        fail("invalid SHA-256 field");
+}
+
+std::string path_key(std::string_view name) {
+    std::string key(name);
+    for (char &c : key) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
+    constexpr std::string_view first = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_";
+    constexpr std::string_view all = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-";
+    std::size_t segments = 0;
+    for (std::string_view left = key;;) {
+        const auto slash = left.find('/');
+        const auto part = left.substr(0, slash);
+        if (++segments > max_segments || part.empty() || part.size() > max_segment_bytes ||
+            first.find(part.front()) == std::string_view::npos || part.back() == '.' ||
+            part.find_first_not_of(all) != std::string_view::npos)
+            fail("invalid component path");
+        const auto stem = part.substr(0, part.find('.'));
+        if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+            (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) &&
+             stem.back() >= '1' && stem.back() <= '9'))
+            fail("reserved component path");
+        if (slash == std::string_view::npos) return key;
+        left.remove_prefix(slash + 1);
+    }
+}
+
+} // namespace
+#endif
+
+struct Layout::State {
+    std::uint64_t logical = 0;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+    struct Extent {
+        std::uint64_t end;
+        Handle file;
+    };
+    std::vector<Extent> extents;
+#endif
+};
+
+Layout::Layout() = default;
+Layout::~Layout() = default;
+
+bool Layout::open(const std::filesystem::path &path, std::string &why) {
+    const std::lock_guard lock(mutex_);
+    state_.reset();
+    why.clear();
+#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+    try {
+        SafeRoot root(path.has_parent_path() ? path.parent_path() : fs::path("."));
+        const auto index = root.file(path.filename());
+        const auto bytes = file_size(index);
+        if (!bytes || bytes > max_index_bytes) fail("index size outside limits");
+        std::string storage(static_cast<std::size_t>(bytes), '\0');
+        read_file(index, 0, storage.data(), storage.size());
+        std::string_view text = storage;
+        if (line(text) != "AT1LAY01") fail("unknown layout header");
+        const auto [logical, digest] = fields<2>(line(text));
+        auto candidate = std::make_unique<State>();
+        candidate->logical = decimal(logical);
+        check_sha(digest);
+        if (!candidate->logical || candidate->logical > max_logical_bytes || candidate->logical % sector_bytes)
+            fail("logical disc size outside limits");
+
+        // Validate the complete index before opening component files. Store
+        // views into bounded index storage, and fold only ASCII for collisions.
+        struct Row { std::uint64_t end; std::string_view name; std::string key; };
+        std::vector<Row> rows;
+        std::uint64_t end = 0;
+        while (!text.empty()) {
+            if (rows.size() == max_extents) fail("too many layout extents");
+            const auto [offset, length, sha, name] = fields<4>(line(text));
+            const auto size = decimal(length);
+            if (decimal(offset) != end || !size || size > candidate->logical - end)
+                fail("unordered, noncontiguous or out-of-bounds extent");
+            check_sha(sha);
+            end += size;
+            rows.push_back({end, name, path_key(name)});
+        }
+        if (end != candidate->logical) fail("extents do not cover logical disc");
+        std::vector<std::string_view> keys;
+        keys.reserve(rows.size());
+        for (const auto &row : rows) keys.push_back(row.key);
+        std::sort(keys.begin(), keys.end());
+        if (std::adjacent_find(keys.begin(), keys.end()) != keys.end()) fail("case-insensitive duplicate component path");
+
+        candidate->extents.reserve(rows.size());
+        end = 0;
+        for (const auto &row : rows) {
+            try {
+                auto part = root.file(fs::path(row.name));
+                if (file_size(part) != row.end - end) fail("component file size mismatch");
+                candidate->extents.push_back({row.end, std::move(part)});
+            } catch (const std::exception &error) {
+                fail(std::string(row.name) + ": " + error.what());
+            }
+            end = row.end;
+        }
+        state_ = std::move(candidate);
+        return true;
+    } catch (const std::exception &error) {
+        why = error.what();
+        return false;
+    }
+#else
+    (void)path;
+    why = "AT1LAY01 requires Windows or Linux";
+    return false;
+#endif
+}
+
+std::uint64_t Layout::logical_bytes() const {
+    const std::lock_guard lock(mutex_);
+    return state_ ? state_->logical : 0;
+}
+
+std::size_t Layout::read(std::uint64_t offset, void *out, std::size_t size) {
+    const std::lock_guard lock(mutex_);
+#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+    if (!state_ || offset > state_->logical || size > state_->logical - offset || (size && !out))
+        fail("read outside logical disc or closed reader");
+    if (!size) return 0;
+    const auto &extents = state_->extents;
+    auto extent = std::upper_bound(extents.begin(), extents.end(), offset,
+                                   [](std::uint64_t at, const State::Extent &part) { return at < part.end; });
+    auto start = extent == extents.begin() ? 0 : (extent - 1)->end;
+    auto *dst = static_cast<char *>(out);
+    std::size_t left = size;
+    while (left) {
+        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(left, extent->end - offset));
+        read_file(extent->file, offset - start, dst, n);
+        left -= n;
+        dst += n;
+        offset += n;
+        start = extent->end;
+        ++extent;
+    }
+    return size;
+#else
+    (void)offset;
+    (void)out;
+    (void)size;
+    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
+#endif
+}
+
+} // namespace ps2::at1::data

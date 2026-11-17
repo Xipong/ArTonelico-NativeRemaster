@@ -13,9 +13,19 @@ inline bool prepare_direct_disc(const std::string &program, std::string &disc_pa
                                 std::string &guest_program, std::string &why) {
     why.clear();
     if (disc_path.empty()) {
-        const auto candidate = os::path(program).parent_path() / "disc.at1pak";
-        std::error_code error;
-        if (std::filesystem::exists(candidate, error)) disc_path = os::utf8(candidate);
+        for (const auto *member : {"disc.at1layout", "disc.at1pak"}) {
+            const auto candidate = os::path(program).parent_path() / member;
+            std::error_code error;
+            const auto status = std::filesystem::symlink_status(candidate, error);
+            if (error && error != std::errc::no_such_file_or_directory) {
+                why = "cannot inspect disc/game-data: " + os::utf8(candidate);
+                return false;
+            }
+            if (std::filesystem::exists(status)) {
+                disc_path = os::utf8(candidate);
+                break;
+            }
+        }
     }
     if (disc_path.empty()) return true; // legacy ELF-only tooling remains possible
     try {

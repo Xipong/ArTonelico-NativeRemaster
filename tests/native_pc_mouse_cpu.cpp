@@ -50,19 +50,19 @@ int main() {
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
     b.native_list_resume = 0x7890; b.fade = 0x31000;
     b.selected_offset=1100;b.input=0x32000;b.update_caller=0xabcd;b.update_continuation=0xdef0;
-    const unsigned h = owner + b.owner_bytes, list = h + page::child_offset;
+    const unsigned h = owner + b.owner_bytes, list = h + page::child_text_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
     page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);
     page::write(h + 16, page::view().epoch);
     page::write<std::uint64_t>(h+40,b.wrapper_caller); // admitted in-game origin
     page::write<std::uint64_t>(owner + b.wrapper_return_offset, b.wrapper_caller);
-    page::write(owner, list); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
+    page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
     const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
         "  Present FPS: 60", "  More settings", "  Audio settings", "  Apply / preview", "  Back / cancel", ""};
     for (unsigned i = 0; i < 9; ++i) {
-        page::text_widget(list + i * 48, h, i, 12, i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28, b);
+        page::text_widget(list + i * 48, h, i, b);
         page::string(h, i, lines[i]);
     }
     ps2::Cpu c{}; c.budget = 1000;
@@ -211,7 +211,7 @@ int main() {
     host.widescreen=true;page::host_publish(host);transport.publish_environment({true,true,false,true,3});
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     draw();seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
-    check(page::pointer_shown.bounds[0][0]==320+3*(179+12));
+    check(page::pointer_shown.bounds[0][0]==320+3*(179+56+10));
     const auto bounds=page::pointer_shown.bounds[2];
     const int midy=int(std::int64_t(bounds[1]+bounds[3])*65536/(8*448));
     for(int edge:{bounds[0]-4,bounds[2]+4}){
@@ -231,7 +231,7 @@ int main() {
     // original rows. Only that suffix is replaced; the sentinel ends the list.
     b.widget_bytes=47*48;
     const unsigned rootlabel=h+page::root_offset+b.widget_bytes;
-    page::text_widget(rootlabel,h,9,20,232,b);
+    page::text_widget(rootlabel,h,9,b);
     page::write<std::uint32_t>(rootlabel+48,0);
     page::string(h,9,"  PC settings");
     c.r[16].d[0]=rootlabel;

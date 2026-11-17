@@ -124,7 +124,7 @@ int usage() {
                  "audio outputs: ArTonelico.exe --list-audio-devices\n"
                  "pack check: ArTonelico.exe --check-music-pack[-deep] manifest.txt\n"
                  "usage: ps2run [elf] [--arg text]... [--frames n] [--ntsc] [--misses file]\n"
-                 "              [--disc disc.at1pak|image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
+                 "              [--disc disc.at1layout|disc.at1pak|image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--skip-title-opening] [--patches file]\n"
@@ -884,7 +884,7 @@ int main(int argc, char **argv) {
         // The successful supports_elf check above computed the hash from the
         // SAME bytes just loaded into EE, not from a filename/launcher assertion.
         const auto verified_loaded_elf_sha256 = ps2::at1_pointer::retail_sha256;
-        // game_dir is USER DATA, not the imported assets directory. Native PAK
+        // game_dir is USER DATA, not the imported assets directory. Native data
         // owns boot.elf/fonts siblings even when userdata is redirected.
         const auto resource_path = ps2::disc::is_native_data()
             ? ps2::os::path(ps2::g_options.disc_path).parent_path() / "fonts.at1res"

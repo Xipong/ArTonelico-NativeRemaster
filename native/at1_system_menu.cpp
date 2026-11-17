@@ -149,11 +149,33 @@ bool prepare(Cpu &c, const Binding &binding) {
 namespace ps2::at1_system_menu {
 namespace {
 constexpr std::uint32_t extra_bytes = 6144, magic = 0x31504353;
-constexpr std::uint32_t root_offset = 64, child_offset = root_offset + 49 * 48;
-constexpr std::uint32_t strings_offset = child_offset + 11 * 48, string_bytes = 128;
+constexpr std::uint32_t root_offset = 64, widget_bytes = 48, string_bytes = 128;
+// Keep the parent and its existing string slots at their serialized offsets.
+// The child list is private, and rebuilt on entry (including after host reset).
+constexpr std::uint32_t strings_offset = root_offset + (49 + 11) * widget_bytes;
+constexpr std::uint32_t child_offset = strings_offset + 10 * string_bytes;
+constexpr unsigned rows = ::at1::pc_settings::row_count, plates = rows + 1;
+constexpr unsigned highlight_slot = plates, bezel_slot = highlight_slot + 1;
+constexpr unsigned arrow_slot = bezel_slot + plates, text_slot = arrow_slot + 2;
+constexpr std::uint32_t child_text_offset = child_offset + text_slot * widget_bytes;
+constexpr unsigned text_lines = rows + 2;
 constexpr unsigned line_glyphs = 30, glyph_pixels = 14;
+constexpr unsigned compact_glyph_pixels = 10;
+struct Plate { std::uint16_t x, y, width, height; };
+constexpr Plate row_plate(unsigned row) {
+    return {std::uint16_t(56 + 6 * row), std::uint16_t(27 + 29 * row), 322, 26};
+}
+constexpr Plate help_plate{96, 235, 322, 30};
+struct TextStyle { std::uint16_t x, y; unsigned size; };
+constexpr TextStyle text_style(unsigned i) {
+    if (i == text_lines) return {20,232,glyph_pixels}; // unchanged parent entry
+    if (i == 0) return {12,4,glyph_pixels};
+    const auto plate = i == text_lines - 1 ? help_plate : row_plate(i-1);
+    return {std::uint16_t(plate.x + 10),std::uint16_t(plate.y + 8),compact_glyph_pixels};
+}
 static_assert(line_glyphs==::at1::pc_settings::source_line_glyphs);
-static_assert(strings_offset + 10 * string_bytes <= extra_bytes);
+static_assert(child_text_offset + (text_lines + 1) * widget_bytes <= extra_bytes);
+static_assert(20 + compact_glyph_pixels * line_glyphs <= help_plate.width);
 static_assert(2 * line_glyphs + 1 <= string_bytes);
 // Printable host ASCII is an input protocol, NOT native display encoding.
 // All 95 mapped pairs are in the exact retail bank-0 FontList. Space/quotes/
@@ -257,19 +279,81 @@ void string(std::uint32_t h, unsigned index, const char *value) {
     }
     put(address + 2 * i, std::uint8_t(0));
 }
-void text_widget(std::uint32_t address, std::uint32_t h, unsigned index,
-                 std::uint16_t x, std::uint16_t y, const PageBinding &b) {
-    copy(address, b.text_widget.data(), 48);
-    put(address + 4, x); put(address + 6, y);
-    put(address + 8, std::uint16_t(0));
+std::array<std::uint8_t,widget_bytes> text_record(std::uint32_t h, unsigned index, const PageBinding &b) {
+    auto record = b.text_widget;
+    const auto style = text_style(index);
+    ps2::store(record.data() + 4, style.x); ps2::store(record.data() + 6, style.y);
+    ps2::store(record.data() + 8, std::uint16_t(0));
     // Type-15 +20 is native glyph size (default18); +16 low byte is N.
     // One spare column avoids the original final-NUL wrap at an exact N.
-    put(address + 16, std::uint32_t(line_glyphs + 1));
-    put(address + 20, std::uint32_t(glyph_pixels));
-    put(address + 24, h + strings_offset + index * string_bytes);
+    ps2::store(record.data() + 16, std::uint32_t(line_glyphs + 1));
+    ps2::store(record.data() + 20, std::uint32_t(style.size));
+    ps2::store(record.data() + 24, h + strings_offset + index * string_bytes);
     // PS2 textured color is modulation, with 128 neutral (255 overbright).
     // The real type-15 consumer takes alpha from the original global fade.
-    put(address + 28, std::uint32_t(0x80808080));
+    ps2::store(record.data() + 28, std::uint32_t(0x80808080));
+    return record;
+}
+void text_widget(std::uint32_t address, std::uint32_t h, unsigned index, const PageBinding &b) {
+    const auto record = text_record(h, index, b);
+    copy(address, record.data(), widget_bytes);
+}
+enum Chrome : unsigned { plate, selection, bezel, arrow_left, arrow_right };
+void place_chrome(std::uint32_t addr, Plate p, bool visible) {
+    put(addr + 4, p.x); put(addr + 6, p.y);
+    put(addr + 8, std::uint16_t(visible ? 0 : 0xffff));
+}
+void create_child(std::uint32_t h, const PageBinding &b) {
+    const auto list = h + child_offset;
+    const auto skin_widget = [&](unsigned slot, Chrome art, Plate p, bool visible) {
+        const auto addr = list + slot * widget_bytes;
+        copy(addr, b.pc_chrome.data() + art * widget_bytes, widget_bytes);
+        place_chrome(addr, p, visible);
+        if (art < arrow_left) {
+            put(addr + 16, std::uint32_t(p.width)); put(addr + 20, std::uint32_t(p.height));
+        }
+    };
+    // Render the game sprites first; the checked native hook only replaces
+    // the text suffix. The game's original draw owns blends and packets.
+    for (unsigned i = 0; i < plates; ++i) {
+        const auto p = i == rows ? help_plate : row_plate(i);
+        skin_widget(i, plate, p, true);
+        skin_widget(bezel_slot + i, bezel, p, true);
+    }
+    skin_widget(highlight_slot, selection, row_plate(0), false);
+    skin_widget(arrow_slot, arrow_left, {}, false);
+    skin_widget(arrow_slot + 1, arrow_right, {}, false);
+    for (unsigned i = 0; i < text_lines; ++i)
+        text_widget(h + child_text_offset + i * widget_bytes, h, i, b);
+    put(h + child_text_offset + text_lines * widget_bytes, std::uint32_t(0));
+}
+void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView &v,
+                           unsigned selected, bool waiting) {
+    const auto list = h + child_offset;
+    const auto project = [&](unsigned x) {
+        // Retail System sprites are not in the widescreen XYZ whitelist.
+        // Move their widget endpoints to the same centered 3/4 affine as
+        // the glyph packets, rounded to whole guest widget pixels.
+        return std::uint16_t(v.widescreen ? (320 + 3 * (b.pc_origin_x+x) + 2) / 4 - b.pc_origin_x : x);
+    };
+    const auto place_plate = [&](unsigned slot, Plate p, bool visible) {
+        const auto addr = list + slot * widget_bytes;
+        const auto right = project(p.x+p.width);
+        p.x = project(p.x);
+        put(addr + 16, std::uint32_t(right-p.x));
+        place_chrome(addr, p, visible);
+    };
+    for (unsigned i = 0; i < plates; ++i) {
+        const auto p = i == rows ? help_plate : row_plate(i);
+        place_plate(i,p,true);
+        place_plate(bezel_slot+i,p,true);
+    }
+    const auto p = row_plate(selected < rows ? selected : 0);
+    place_plate(highlight_slot,p,selected < rows);
+    const bool adjust = !waiting && !v.preview && !v.recovery && selected < (v.audio || v.advanced ? 4u : 3u);
+    // The arrows are fixed-size original sprites; center rather than stretch.
+    place_chrome(list + arrow_slot * widget_bytes, {std::uint16_t(project(p.x-13)-8),std::uint16_t(p.y+3),0,0}, adjust);
+    place_chrome(list + (arrow_slot + 1) * widget_bytes, {std::uint16_t(project(p.x+p.width+12)-8),std::uint16_t(p.y+3),0,0}, adjust);
 }
 void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
     pointer_reset();
@@ -333,14 +417,9 @@ void initialize_page(Cpu &c, const PageBinding &b) {
         read<std::uint16_t>(owner + b.selected_offset) != 0 ||
         !span(b.widgets, b.widget_bytes)) return;
     copy(h + root_offset, PS2_RAM + b.widgets, b.widget_bytes);
-    text_widget(h + root_offset + b.widget_bytes, h, 9, 20, 232, b);
+    text_widget(h + root_offset + b.widget_bytes, h, 9, b);
     for (unsigned i = 0; i < 48; ++i) put(h + root_offset + b.widget_bytes + 48 + i, std::uint8_t(0));
-    // All child controls are real type-15 game text widgets, traversed by
-    // the existing null-terminated list; the original draw owns the background.
-    for (unsigned i = 0; i < 9; ++i)
-        text_widget(h + child_offset + i * 48, h, i, 12,
-                    std::uint16_t(i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28), b);
-    for (unsigned i = 0; i < 48; ++i) put(h + child_offset + 9 * 48 + i, std::uint8_t(0));
+
     string(h, 0, "PC SETTINGS"); string(h, 8, ""); string(h, 9, "PC settings");
     put(owner, h + root_offset);
     put(owner + b.rows_offset, std::uint16_t(7));
@@ -442,6 +521,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
             send(h, Command::begin, 1);
             if (read<std::uint64_t>(h + 24)) {
                 pointer_reset();
+                create_child(h, b);
                 put(h + 12, std::uint32_t(2)); put(owner, h + child_offset);
                 put(owner + b.selected_offset, std::uint16_t(0));
             }
@@ -517,8 +597,11 @@ void decorate_page(Cpu &c, const PageBinding &b) {
     if (read<std::uint32_t>(h + 12) == 1) {
         string(h, 9, selected == 6 ? "> PC settings" : "  PC settings"); return;
     }
+    if (read<std::uint32_t>(h + 12) != 2 || read<std::uint32_t>(owner) != h + child_offset) return;
     const auto state = view();
-    const auto page=::at1::pc_settings::build(state.view,selected,read<std::uint64_t>(h+24)!=0);
+    const bool waiting = read<std::uint64_t>(h+24)!=0;
+    decorate_child_chrome(h,b,state.view,selected,waiting);
+    const auto page=::at1::pc_settings::build(state.view,selected,waiting);
     for(unsigned i=0;i<page.rows.size();++i)string(h,i+1,page.rows[i].c_str());
     string(h,8,page.note.c_str());
 }
@@ -526,6 +609,26 @@ void decorate_page(Cpu &c, const PageBinding &b) {
 namespace {
 bool pc_line(unsigned index,const std::string &source,std::u32string &out) {
     return ::at1::pc_settings::russian_line(index,source,out);
+}
+bool draw_pc_row(std::u32string_view text,unsigned row,at1::native_ui::Raster raster,
+                 std::vector<at1::native_ui::Quad> &out) {
+    namespace ui = at1::native_ui;
+    const auto p = row_plate(row);
+    const int left = p.x + 10, right = p.x + p.width - 10, y = text_style(row+1).y;
+    // Selection is the original purple plate, not an ASCII caret. Align
+    // values against a common inset; action rows have no fake setting value.
+    text.remove_prefix(2); // validated by pc_line
+    const auto split = text.find(U": ");
+    std::vector<ui::Quad> name, value;
+    if (!ui::line(text.substr(0,split),0,y,raster,name) || name.empty()) return false;
+    const int name_width = name.back().x + name.back().size;
+    if (split != text.npos && !ui::line(text.substr(split+2),0,y,raster,value)) return false;
+    const int value_width = value.empty()?0:value.back().x+value.back().size;
+    if (name_width + (value_width ? 10 + value_width : 0) > right-left) return false;
+    const int name_x = value_width ? left : (left+right-name_width)/2;
+    for (auto &q : name) { q.x += name_x; out.push_back(std::move(q)); }
+    for (auto &q : value) { q.x += right-value_width; out.push_back(std::move(q)); }
+    return true;
 }
 }
 
@@ -696,16 +799,14 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     root_list_step(c,b);
     namespace ui = at1::native_ui;
     const auto list = c.r[16].w[0], sp = c.r[29].w[0], context = c.r[19].w[0];
-    // This hook is reached for each original 48-byte list element. The root
-    // suffix is admitted ONLY at its appended final text widget; all preceding
-    // game widgets have run normally. Return2 may skip to the list epilogue
-    // only because the exact next element is checked as the null sentinel.
+    // Only replace the text suffix; the root widgets and the child's retail
+    // plates, bezels and arrows have already used the original sprite path.
     const auto root_delta=root_offset+b.widget_bytes+b.owner_bytes;
     const auto root_owner=list>=root_delta?list-root_delta:0;
     const auto root_h=root_owner?header(root_owner,b):0;
     const bool is_root=root_h && read<std::uint32_t>(root_h+12)==1 &&
         read<std::uint32_t>(root_owner)==root_h+root_offset;
-    const auto list_offset=is_root?root_offset+b.widget_bytes:child_offset;
+    const auto list_offset=is_root?root_offset+b.widget_bytes:child_text_offset;
     // At most one diagnostic per guard, only for our authenticated child.
     // The normal accepted path does not do extra guest reads for diagnostics.
     const auto refuse = [&](unsigned reason) {
@@ -723,7 +824,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             c.r[4].d[0] = c.r[19].d[0];
         if (!trace || (seen & (1u << reason))) return 0;
         if (trace_h && read<std::uint32_t>(trace_h + 12) == 2 &&
-            read<std::uint32_t>(trace_owner) == list) {
+            read<std::uint32_t>(trace_owner) == trace_h+child_offset) {
             seen |= 1u << reason;
             std::fprintf(stderr, "[at1-native-ui] child refusal=%u available=%d watch=%d budget=%d gp=%llx list=%llx sp=%llx context=%llx xy=%lld,%lld ra=%llx",
                 reason, int(ui::available()), int(g_watch_on), int(c.budget),
@@ -753,13 +854,12 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     if (list < list_offset + b.owner_bytes || c.r[29].d[0] != sp || (sp & 15u) || !span(sp, 48) ||
         read<std::uint64_t>(sp + 32) != b.native_list_caller) return refuse(2);
     const auto owner = list - list_offset - b.owner_bytes, h = header(owner, b);
-    if (!h || read<std::uint32_t>(h + 12) != (is_root?1u:2u) || read<std::uint32_t>(owner) != (is_root?h+root_offset:list) ||
+    if (!h || read<std::uint32_t>(h + 12) != (is_root?1u:2u) || read<std::uint32_t>(owner) != h+(is_root?root_offset:child_offset) ||
         read<std::uint64_t>(h + 16) != view().epoch || !span(b.fade, 1)) return refuse(3);
     const auto fx = c.r[18].sd[0], fy = c.r[17].sd[0];
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 ||
         fx > (1728 + 1616) * 16 || fy > (1824 + 1780) * 16) return refuse(4);
-    // Keep the 14px logical layout and density2 sampling; the native GPU
-    // consumes original 24px glyph tiles, without a full-page CPU raster.
+    // Native glyph size/sampling are unchanged; only the System layout moves.
     ui::Canvas canvas{int(fx / 16 - 1728), int(fy / 16 - 1824), 432, 268,
                       {}, 2};
     std::vector<ui::Quad> quads;
@@ -772,18 +872,12 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
        root_draw.snapshot.frame==pointer.frame && root_draw.snapshot.epoch==pointer.epoch &&
        root_draw.snapshot.viewport==pointer.viewport && root_draw.snapshot.wide==pointer.wide &&
        root_draw.context==context && root_draw.stack==sp)pointer.original=root_draw.snapshot.original;
-    for (unsigned slot = 0; slot < (is_root?1u:9u); ++slot) {
-        const unsigned i=is_root?9:slot;
-        auto expected = b.text_widget;
-        const std::uint16_t x = is_root?20:12, y = std::uint16_t(is_root?232:i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28);
-        ps2::store(expected.data() + 4, x); ps2::store(expected.data() + 6, y);
-        ps2::store(expected.data() + 8, std::uint16_t(0));
-        ps2::store(expected.data() + 16, std::uint32_t(line_glyphs + 1));
-        ps2::store(expected.data() + 20, std::uint32_t(glyph_pixels));
+    for (unsigned slot = 0; slot < (is_root?1u:text_lines); ++slot) {
+        const unsigned i=is_root?text_lines:slot;
+        const auto [x,y,size] = text_style(i);
+        const auto expected = text_record(h,i,b);
         const auto source = h + strings_offset + i * string_bytes;
-        ps2::store(expected.data() + 24, source);
-        ps2::store(expected.data() + 28, std::uint32_t(0x80808080));
-        if (!std::equal(expected.begin(), expected.end(), PS2_RAM + list + slot * 48)) return refuse(5);
+        if (!std::equal(expected.begin(), expected.end(), PS2_RAM + list + slot * widget_bytes)) return refuse(5);
         std::string ascii;
         unsigned j = 0;
         for (; j < line_glyphs && read<std::uint8_t>(source + j * 2); ++j) {
@@ -795,8 +889,11 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         if (read<std::uint8_t>(source + j * 2)) return refuse(7);
         std::u32string text;
         const auto first=quads.size();
-        if (!pc_line(i, ascii, text) || !ui::line(text, x, y, ui::rasterizer.load(), quads)) return refuse(8);
-        if (is_root || (i>=1 && i<=7)) {
+        const bool row = !is_root && i>=1 && i<=rows;
+        const auto raster = ui::rasterizer.load();
+        if (!pc_line(i, ascii, text) || !(row ? draw_pc_row(text,i-1,raster,quads)
+                                              : ui::line(text,x,y,raster,quads))) return refuse(8);
+        if (is_root || row) {
             if (quads.size()==first) return refuse(8);
             auto &box=pointer.bounds[is_root?0:i-1];
             const int left=canvas.x+quads[first].x,right=canvas.x+quads.back().x+quads.back().size;
@@ -805,14 +902,14 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             std::copy_n(PS2_RAM+source,61,pointer.text[is_root?0:i-1].begin());
         }
     }
-    if (read<std::uint32_t>(list + (is_root?1:9) * 48) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
+    if (read<std::uint32_t>(list + (is_root?1u:text_lines) * widget_bytes) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
     canvas.glyphs = std::move(quads);
     canvas.glyph_opacity = read<std::uint8_t>(b.fade);
     canvas.glyph_mode = true;
     if(ui::high_glyphs(canvas)) canvas.raster_scale=4;
     // Same source-bound mapping as the original child glyph packets; the GPU
     // integrates fractional coverage rather than rounding individual letters.
-    canvas.wide_pc = view().view.widescreen;
+    canvas.wide_pc = pointer.wide;
     if (!ui::valid(canvas)) return refuse(10);
     // Caller-saved RA is a durable continuation marker. The real list saved its
     // original caller before this hook; no native pending pointer survives yield.

@@ -124,7 +124,7 @@ def main() -> int:
         parser.error('--live-status requires a private window route and a new output path')
     # Native bundled data is disc-backed even when boot.elf is explicit. The
     # production reader, not this routing helper, verifies PAK/ELF/RPK identity.
-    native_data = args.disc.suffix.lower() == '.at1pak'
+    native_data = args.disc.suffix.lower() in {'.at1pak', '.at1layout'}
     if args.text_package and not args.text_source and not (args.iso_only or native_data):
         parser.error('--text-package requires --text-source for a legacy direct-ELF probe')
     if (args.text_source or args.text_font or args.require_text or args.fixed_text or args.ui_text_package or args.require_ui) and not args.text_package:

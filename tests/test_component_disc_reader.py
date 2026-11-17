@@ -1,0 +1,232 @@
+"""Exercise the production ISO index and offsets through the component mount.
+
+Set AT1_COMPONENT_WIN_CXX to the native llvm-mingw clang++.exe (WSL) to run
+these same cases on Windows. The Windows binary uses wide command-line paths.
+"""
+import hashlib
+import os
+from pathlib import Path
+import shlex
+import shutil
+import struct
+import subprocess
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNTIME = ROOT / 'upstream/runtime/runtime'
+SECTOR = 2048
+ZERO_SHA = '0' * 64
+WIN_CXX = os.environ.get('AT1_COMPONENT_WIN_CXX')
+
+
+def native(path):
+    if WIN_CXX and os.name != 'nt':
+        return subprocess.check_output(['wslpath', '-w', str(path.absolute())], text=True).strip()
+    return str(path)
+
+
+def run_win_env(tmp):
+    env = os.environ.copy()
+    env['TEMP'] = env['TMP'] = native(tmp)
+    env['WSLENV'] = ':'.join([s for s in env.get('WSLENV', '').split(':')
+                             if s and s.split('/')[0] not in {'TEMP', 'TMP'}] + ['TEMP', 'TMP'])
+    return env
+
+
+def invoke(args, **kw):
+    command = [str(a) for a in args]
+    result = subprocess.run(command, capture_output=True, timeout=120, **kw)
+    assert result.returncode == 0, (result.stdout + result.stderr).decode(errors='replace')
+
+
+@pytest.fixture(scope='module')
+def executable(tmp_path_factory):
+    out = tmp_path_factory.mktemp('component-reader')
+    win = WIN_CXX or os.name == 'nt'
+    binary = out / ('disc.exe' if win else 'disc')
+    compiler = [WIN_CXX] if WIN_CXX else shlex.split(os.environ.get('CXX', 'g++'))
+    flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
+    if win:
+        flags += ['-municode', '-static']
+    elif os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
+        flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
+    sources = [ROOT / 'tests/component_disc_reader.cpp', RUNTIME / 'src/disc.cpp',
+               RUNTIME / 'src/at1_game_data_pak.cpp', RUNTIME / 'src/at1_game_data_layout.cpp']
+    invoke([*compiler, *flags, '-I' + native(RUNTIME / 'include'),
+            *map(native, sources), '-o', native(binary)], env=run_win_env(out) if win else None)
+    if WIN_CXX and os.name != 'nt':
+        binary.chmod(0o700)
+    return binary
+
+
+def record(name, lba, size, directory=False):
+    data = bytearray((34 + len(name)) & ~1)
+    data[0] = len(data)
+    struct.pack_into('<I', data, 2, lba)
+    struct.pack_into('>I', data, 6, lba)
+    struct.pack_into('<I', data, 10, size)
+    struct.pack_into('>I', data, 14, size)
+    data[25] = 2 if directory else 0
+    data[32] = len(name)
+    data[33:33 + len(name)] = name
+    return data
+
+
+def iso_bytes():
+    image = bytearray((i * 11 + i // 177) & 255 for i in range(80 * SECTOR))
+    for base, file in [(0, 26), (40, 25)]:
+        pvd = (base + 16) * SECTOR
+        image[pvd:pvd + 7] = b'\x01CD001\x01'
+        struct.pack_into('<I', image, pvd + 80, 40)
+        root = record(b'\0', 20, SECTOR, True)
+        image[pvd + 156:pvd + 156 + len(root)] = root
+        directory = root + record(b'\1', 20, SECTOR, True) + record(b'DATA.BIN;1', file, 2501)
+        if not base:
+            config = b'BOOT2 = cdrom0:\\GAME.ELF;1\r\n'
+            image[21 * SECTOR:21 * SECTOR + len(config)] = config
+            image[23 * SECTOR:23 * SECTOR + 7] = b'\x7fELF\x01\x01\x01'
+            directory += record(b'SYSTEM.CNF;1', 21, len(config)) + record(b'GAME.ELF;1', 23, 61)
+        start = (base + 20) * SECTOR
+        image[start:start + SECTOR] = directory.ljust(SECTOR, b'\0')
+    return image
+
+
+def layout_bytes(logical, rows, digest=ZERO_SHA):
+    return (f'AT1LAY01\n{logical}\t{digest}\n' + ''.join('\t'.join(map(str, row)) + '\n' for row in rows)).encode('ascii')
+
+
+@pytest.fixture
+def package(tmp_path):
+    root = tmp_path / 'данные с пробелами'
+    root.mkdir()
+    raw, layout = tmp_path / 'source.iso', root / 'disc.at1layout'
+    image = iso_bytes()
+    raw.write_bytes(image)
+    rows = []
+    cuts = [0, 16 * SECTOR + 5, 20 * SECTOR + 27, 23 * SECTOR, 23 * SECTOR + 61,
+            27 * SECTOR + 115, 56 * SECTOR + 2, len(image)]
+    paths = ['_disc/gap-0.bin', '_disc/gap-1.bin', 'system/core.bin', 'boot.elf',
+             'assets/RPK.BIN', 'audio/TAIL.AFS', 'movies/layer2.bin']
+    for start, end, name in zip(cuts, cuts[1:], paths):
+        part = root / name
+        part.parent.mkdir(exist_ok=True)
+        payload = image[start:end]
+        part.write_bytes(payload)
+        rows.append([start, len(payload), hashlib.sha256(payload).hexdigest(), name])
+    layout.write_bytes(layout_bytes(len(image), rows, hashlib.sha256(image).hexdigest()))
+    return layout, raw, rows
+
+
+def witness(binary, mode, layout, raw, part=None):
+    invoke([binary, mode, native(layout), native(raw), native(part or layout.parent / 'boot.elf')],
+           env=run_win_env(layout.parent.parent) if WIN_CXX else None)
+
+
+@pytest.mark.parametrize('mode', ['bytes', 'magic', 'held', 'truncate'])
+def test_full_disc_reads(executable, package, mode):
+    layout, raw, _ = package
+    if mode == 'magic':
+        alias = layout.with_name('arbitrary.iso')
+        layout.rename(alias)
+        layout = alias
+    witness(executable, mode, layout, raw)
+
+
+@pytest.mark.parametrize('case', ['raw-with-suffix', 'unknown-family', 'unknown-version', 'gap', 'overlap',
+                                  'duplicate', 'size', 'trailing-lf', 'crlf', 'sha', 'traversal', 'device',
+                                  'missing', 'logical-cap', 'index-cap', 'extent-cap', 'directory', 'decimal'])
+def test_layout_refuses_invalid_sources(executable, package, case):
+    layout, raw, rows = package
+    if case == 'raw-with-suffix':
+        shutil.copyfile(raw, layout)
+    elif case == 'unknown-family':
+        layout = layout.with_suffix('.iso')
+        image = bytearray(raw.read_bytes())
+        image[:8] = b'AT1LAY99'  # valid raw PVD must not save this mount
+        layout.write_bytes(image)
+    else:
+        image_size = raw.stat().st_size
+        if case == 'gap':
+            rows[1][0] += 1
+        if case == 'overlap':
+            rows[1][0] -= 1
+        if case == 'duplicate':
+            rows[1][3] = rows[0][3].upper()
+        if case == 'size':
+            (layout.parent / 'boot.elf').write_bytes(b'short')
+        if case == 'sha':
+            rows[1][2] = 'A' * 64
+        if case == 'traversal':
+            rows[1][3] = '_disc/../boot.elf'
+        if case == 'device':
+            rows[1][3] = 'system/AUX.dat'
+        if case == 'decimal':
+            rows[1][0] = '0' + str(rows[1][0])
+        if case == 'missing':
+            (layout.parent / 'boot.elf').unlink()
+        if case == 'directory':
+            (layout.parent / 'boot.elf').unlink()
+            (layout.parent / 'boot.elf').mkdir()
+        if case == 'logical-cap':
+            image_size = (16 << 30) + SECTOR
+        if case == 'extent-cap':
+            image_size = 3 * SECTOR
+            rows = [(i, 1, ZERO_SHA, f'part{i}') for i in range(4096)] + [(4096, 2048, ZERO_SHA, 'tail')]
+        data = layout_bytes(image_size, rows)
+        if case == 'index-cap':
+            data = data.ljust((1 << 20) + 1, b'\0')
+        if case == 'unknown-version':
+            data = b'AT1LAY99' + data[8:]
+        if case == 'trailing-lf':
+            data = data[:-1]
+        if case == 'crlf':
+            data = data.replace(b'\n', b'\r\n')
+        layout.write_bytes(data)
+    witness(executable, 'reject', layout, raw)
+
+
+@pytest.mark.skipif(os.name == 'nt' or bool(WIN_CXX), reason='POSIX symbolic link and FIFO fixtures')
+@pytest.mark.parametrize('location', ['component', 'ancestor', 'index', 'fifo'])
+def test_refuses_filesystem_redirects(executable, package, location):
+    layout, raw, _ = package
+    if location == 'component':
+        part = layout.parent / 'boot.elf'
+        outside = raw.parent / 'outside.elf'
+        part.rename(outside)
+        part.symlink_to(outside)
+    elif location == 'ancestor':
+        directory = layout.parent / 'assets'
+        outside = raw.parent / 'outside-assets'
+        directory.rename(outside)
+        directory.symlink_to(outside, target_is_directory=True)
+    elif location == 'index':
+        outside = layout.with_name('index.txt')
+        layout.rename(outside)
+        layout.symlink_to(outside)
+    else:
+        part = layout.parent / 'boot.elf'
+        part.unlink()
+        os.mkfifo(part)
+    witness(executable, 'reject', layout, raw)
+
+
+@pytest.mark.skipif(os.name == 'nt', reason='requires sparse fixture on the WSL or Linux filesystem')
+def test_sparse_component_across_4_gib(executable, tmp_path):
+    layout, part = tmp_path / 'disc.at1layout', tmp_path / 'sparse.bin'
+    size = (1 << 32) + 2 * SECTOR
+    with part.open('wb') as f:
+        # Reuse the real primary volume descriptor but omit the second layer.
+        image = iso_bytes()
+        struct.pack_into('<I', image, 16 * SECTOR + 80, size // SECTOR)
+        f.write(memoryview(image)[:40 * SECTOR])
+        f.seek((1 << 32) - 3)
+        f.write(b'large-LB')
+        f.truncate(size)
+    layout.write_bytes(layout_bytes(size, [(0, size, ZERO_SHA, part.name)]))
+    witness(executable, 'large', layout, part)
+
+
+def test_runtime_mirrors_match():
+    for name, folder in [('at1_game_data_layout.hpp', 'include'), ('at1_game_data_layout.cpp', 'src')]:
+        assert (ROOT / 'native' / name).read_bytes() == (RUNTIME / folder / name).read_bytes()

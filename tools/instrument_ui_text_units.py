@@ -243,6 +243,14 @@ def system_page_binding(profile, image):
         raise ValueError('System native UI original glyph packet context drift')
     input_address = (operand('system_update', 21, 15, 0, 15) << 16) + operand(
         'system_update', 22, 9, 15, 14, True)
+    # Retail System's normal plate, purple selection, bevel and mirrored arrows.
+    # Bind the actual records and ensure their complete sprite tables are file-backed.
+    chrome = [image.read(widgets['widgets'] + i * 48, 48) for i in (1, 2, 4, 5, 6)]
+    for record, kind, sprites in zip(chrome, (11, 11, 25, 0, 3), (9, 9, 9, 1, 1)):
+        descriptor, = struct.unpack_from('<I', record)
+        if not descriptor or struct.unpack_from('<H', record, 12)[0] != kind:
+            raise ValueError('System PC page original chrome widget drift')
+        image.read(descriptor, 20 * sprites)
     return {
         'global_pointer': widgets['global_pointer'], 'owner_bytes': info['owner_stack_bytes'],
         'stack_floor': (image.memory_end + 15) & ~15,
@@ -283,6 +291,8 @@ def system_page_binding(profile, image):
             widgets['layout']['extent'])],
         'settings': widgets['settings'],
         'title_wrapper_caller': 0x2d3d4c,
+        'pc_chrome': list(b''.join(chrome)),
+        'pc_origin_x': info['widget_template']['origin'][0],
     }
 
 

@@ -21,10 +21,12 @@ spec.loader.exec_module(gd)
 @pytest.fixture(scope='session')
 def native(tmp_path_factory):
     out = tmp_path_factory.mktemp('native') / 'game-data-test'
+    disc = R / 'runtime/src/disc.cpp'
+    layout = [str(disc.with_name('at1_game_data_layout.cpp'))] if 'at1_game_data_layout.hpp' in disc.read_text() else []
     subprocess.run(['g++', '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
                     '-I' + str(P / 'native'), '-I' + str(R / 'runtime/include'), '-I' + str(R / 'host'),
                     str(P / 'tests/test_game_data_native.cpp'), str(P / 'native/at1_game_data_pak.cpp'),
-                    str(R / 'runtime/src/disc.cpp'), '-o', str(out)], check=True)
+                    str(disc), *layout, '-o', str(out)], check=True)
     return out
 
 

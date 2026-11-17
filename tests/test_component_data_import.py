@@ -1,0 +1,281 @@
+"""Synthetic retail-shaped ISO tests through the real producer/validator."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import build_component_data as cd
+from build_game_data import write_pak
+
+S = 2048
+
+
+def dual(value, width):
+    return value.to_bytes(width, 'little') + value.to_bytes(width, 'big')
+
+
+def record(name, sector, size, directory=False):
+    name = name if isinstance(name, bytes) else name.encode('ascii')
+    width = 33 + len(name) + (len(name) % 2 == 0)
+    r = bytearray(width)
+    r[0] = width
+    r[2:10] = dual(sector, 4)
+    r[10:18] = dual(size, 4)
+    r[25] = 2 if directory else 0
+    r[28:32] = dual(1, 2)
+    r[32] = len(name)
+    r[33:33+len(name)] = name
+    return r
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+@pytest.fixture
+def disc(tmp_path, monkeypatch):
+    data = bytearray(100 * S)
+    elf = b'\x7fELF\x01\x01\x01' + bytes(11) + b'\x08\x00' + bytes(32) + b'synthetic boot bytes'
+    cnf = f'BOOT2 = {cd.BOOT_PROGRAM}\r\nVER = 1.00\r\n'.encode()
+    sources = {
+        'system/SYSTEM.CNF': (26, cnf), 'boot.elf': (27, elf),
+        'system/MODULES/IOPRP.IMG': (28, b'iop' * 9), 'assets/RPK.BIN': (29, b'archive' * 14000),
+        'audio/voice/V0000.AFS': (80, b'voice'), 'audio/STREAM/MUSIC.AFS': (81, b'music'),
+        'movies/OPENING.SFD': (82, b'movie'),
+    }
+    for sector, content in sources.values():
+        data[sector*S:sector*S + len(content)] = content
+    data[15*S:15*S+4] = b'lead'
+    data[-8:] = b'end-gap!'
+    root = record(b'\0', 20, S, True)
+    pvd = memoryview(data)[16*S:17*S]
+    pvd[:7] = b'\x01CD001\x01'
+    pvd[80:88] = dual(len(data)//S, 4)
+    pvd[120:128] = dual(1, 2) * 2
+    pvd[128:132] = dual(S, 2)
+    pvd[156:156+len(root)] = root
+    data[17*S:17*S+7] = b'\xffCD001\x01'
+
+    def write_dir(sector, parent, *entries):
+        content = record(b'\0', sector, S, True) + record(b'\1', parent, S, True) + b''.join(entries)
+        data[sector*S:sector*S+len(content)] = content
+
+    write_dir(20, 20, record('SYSTEM.CNF;1', 26, len(cnf)), record('SLPS_256.04;1', 27, len(elf)),
+              record('RPK.BIN;1', 29, len(sources['assets/RPK.BIN'][1])),
+              record('MODULES', 21, S, True), record('VPACK', 22, S, True),
+              record('SOUND', 23, S, True), record('MOVIE', 24, S, True))
+    write_dir(21, 20, record('IOPRP.IMG;1', 28, 27))
+    write_dir(22, 20, record('V0000.AFS;1', 80, 5))
+    write_dir(23, 20, record('STREAM', 25, S, True))
+    write_dir(24, 20, record('OPENING.SFD;1', 82, 5))
+    write_dir(25, 23, record('MUSIC.AFS;1', 81, 5))
+    path = tmp_path / 'source.iso'
+    path.write_bytes(data)
+    monkeypatch.setattr(cd, 'ISO_BYTES', len(data))
+    monkeypatch.setattr(cd, 'ISO_SHA256', digest(data))
+    monkeypatch.setattr(cd, 'ELF_SHA256', digest(elf))
+    # Cross chunk boundaries without a large fixture.
+    monkeypatch.setattr(cd, 'CHUNK', 16 << 10)
+    return path, data, sources
+
+
+def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monkeypatch):
+    source, data, sources = disc
+    pak = tmp_path / 'disc.at1pak'
+    write_pak(source, pak)
+    before = source.stat().st_mtime_ns, digest(source.read_bytes())
+    pak_before = pak.stat().st_mtime_ns, digest(pak.read_bytes())
+    calls = []
+    read_exact = cd.read_exact
+
+    def bounded_read(stream, count):
+        assert 0 < count <= cd.CHUNK
+        calls.append(count)
+        return read_exact(stream, count)
+
+    monkeypatch.setattr(cd, 'read_exact', bounded_read)
+    out = tmp_path / 'new components'
+    result = cd.build_component_data(source, out)
+    second = tmp_path / 'from pak'
+    assert cd.build_component_data(pak, second) == result
+    assert calls.count(cd.CHUNK) > 1
+    assert (source.stat().st_mtime_ns, digest(source.read_bytes())) == before
+    assert (pak.stat().st_mtime_ns, digest(pak.read_bytes())) == pak_before
+    source.unlink()
+    pak.unlink()
+    assert cd.validate_component_data_dir(out) == result
+    for row in result['files']:
+        assert (out / row['path']).read_bytes() == (second / row['path']).read_bytes()
+    for name, (_, payload) in sources.items():
+        assert (out / name).read_bytes() == payload
+    layout = (out / 'disc.at1layout').read_bytes()
+    header, identity, *rows = layout.decode('ascii').splitlines()
+    assert header == 'AT1LAY01' and layout.endswith(b'\n') and b'\r' not in layout
+    assert identity == f'{len(data)}\t{digest(data)}'
+    cursor = 0
+    gaps = []
+    for row in rows:
+        offset, size, sha, name = row.split('\t')
+        payload = (out / name).read_bytes()
+        if name not in sources:
+            gaps.append(name)
+        assert int(offset) == cursor and int(size) == len(payload) and sha == digest(payload)
+        assert payload == data[cursor:cursor+len(payload)]
+        cursor += len(payload)
+    assert cursor == len(data)
+    assert gaps == [f'_disc/gap-{index}.bin' for index in range(len(gaps))]
+    assert set(p['path'] for p in result['files']) == {*sources, *gaps, 'disc.at1layout', 'manifest.json'}
+    assert not (out / 'disc.at1pak').exists() and not (out / 'disc.iso').exists()
+    assert str(tmp_path).encode() not in (out / 'manifest.json').read_bytes()
+    (out / 'fonts.at1res.d').mkdir()
+    assert cd.validate_component_data_dir(out) == result
+
+
+@pytest.mark.parametrize(('kind', 'message'), [
+    ('interleave', 'interleav'), ('multi-extent', 'multi-extent'), ('overlap', 'overlap'),
+    ('traversal', 'name'), ('wrong-endian', 'endian'), ('layer', 'volume'), ('boot', 'BOOT2'),
+])
+def test_structurally_invalid_disc_with_matching_hash_never_publishes(disc, tmp_path, monkeypatch, kind, message):
+    source, data, _ = disc
+    first = 20*S + 2 * len(record(b'\0', 20, S, True))
+    if kind == 'interleave':
+        data[first+26] = 1
+    elif kind == 'multi-extent':
+        data[first+25] = 128
+    elif kind == 'overlap':
+        # Give the independently named RPK its own valid record but a shared extent.
+        rpk = data.index(b'RPK.BIN;1', first) - 33
+        data[rpk+2:rpk+10] = dual(28, 4)
+    elif kind == 'traversal':
+        data[first+33:first+35] = b'..'
+    elif kind == 'wrong-endian':
+        data[first+9] ^= 1
+    elif kind == 'layer':
+        data[16*S+120:16*S+124] = dual(2, 2)
+    else:
+        data[26*S+8] = ord('x')
+    source.write_bytes(data)
+    monkeypatch.setattr(cd, 'ISO_SHA256', digest(data))
+    out = tmp_path / 'components'
+    with pytest.raises(ValueError, match=message):
+        cd.build_component_data(source, out)
+    assert set(tmp_path.iterdir()) == {source}
+
+
+@pytest.mark.parametrize(('kind', 'error', 'message'), [
+    ('crc', ValueError, 'CRC mismatch'), ('logical-sha', ValueError, 'logical SHA'),
+    ('claimed-sha', ValueError, 'logical SHA'), ('elf', ValueError, 'actual boot ELF'),
+    ('existing', ValueError, 'refusing overwrite'), ('publication-race', FileExistsError, 'File exists'),
+    ('source-symlink', ValueError, 'symlink'), ('source-replaced', ValueError, 'source changed'),
+])
+def test_refuses_bad_source_or_publication_without_leaking_stage(disc, tmp_path, monkeypatch, kind, error, message):
+    source, data, _ = disc
+    out = tmp_path / 'components'
+    if kind == 'crc':
+        pak = tmp_path / 'disc.at1pak'
+        write_pak(source, pak)
+        raw = bytearray(pak.read_bytes())
+        raw[-1] ^= 1
+        pak.write_bytes(raw)
+        source = pak
+    elif kind == 'logical-sha':
+        data[-1] ^= 1
+        source.write_bytes(data)
+    elif kind == 'claimed-sha':
+        data[-1] ^= 1
+        source.write_bytes(data)
+        wrong = digest(data)
+        pak = tmp_path / 'claimed.at1pak'
+        write_pak(source, pak)
+        with pak.open('r+b') as stream:
+            stream.seek(56)  # AT1PAK source digest field; keep every block CRC valid.
+            assert stream.read(32) == bytes.fromhex(wrong)
+            stream.seek(56)
+            stream.write(bytes.fromhex(cd.ISO_SHA256))
+        source = pak
+    elif kind == 'elf':
+        data[27*S+52] ^= 1
+        source.write_bytes(data)
+        monkeypatch.setattr(cd, 'ISO_SHA256', digest(data))
+    elif kind == 'existing':
+        out.mkdir()
+        (out / 'original').write_text('keep')
+    elif kind == 'publication-race':
+        rename = cd.rename_new
+
+        def appear(parent, old, new):
+            out.mkdir()
+            rename(parent, old, new)
+
+        monkeypatch.setattr(cd, 'rename_new', appear)
+    elif kind == 'source-replaced':
+        validate = cd._validate
+
+        def replace_source(stage):
+            result = validate(stage)
+            replacement = tmp_path / 'replacement'
+            replacement.write_bytes(data)
+            replacement.replace(source)
+            return result
+
+        monkeypatch.setattr(cd, '_validate', replace_source)
+    else:
+        link = tmp_path / 'source-link.iso'
+        link.symlink_to(source)
+        source = link
+    with pytest.raises(error, match=message):
+        cd.build_component_data(source, out)
+    assert not any(p.name.startswith('.at1-components-') for p in tmp_path.iterdir())
+    if kind == 'existing':
+        assert (out / 'original').read_text() == 'keep'
+    elif kind == 'publication-race':
+        assert list(out.iterdir()) == []
+    else:
+        assert not out.exists()
+
+
+@pytest.mark.parametrize(('kind', 'message'), [
+    ('extra', 'roster'), ('symlink', 'regular'), ('boolean-size', 'manifest'),
+    ('duplicate-json', 'duplicate'), ('relabel', 'ISO9660'), ('layout-gap', 'coverage'),
+    ('tamper-rebound', 'logical SHA'),
+])
+def test_offline_validator_rejects_noncanonical_or_tampered_tree(disc, tmp_path, kind, message):
+    source, _, _ = disc
+    out = tmp_path / 'components'
+    cd.build_component_data(source, out)
+    manifest_path = out / 'manifest.json'
+    layout = out / 'disc.at1layout'
+    manifest = json.loads(manifest_path.read_bytes())
+    if kind == 'extra':
+        (out / 'assets/unlisted.bin').write_bytes(b'x')
+    elif kind == 'symlink':
+        (out / 'boot.elf').rename(tmp_path / 'outside.elf')
+        (out / 'boot.elf').symlink_to(tmp_path / 'outside.elf')
+    elif kind == 'duplicate-json':
+        manifest_path.write_bytes(manifest_path.read_bytes().replace(b'"schema": 2', b'"schema": 2, "schema": 2'))
+    elif kind == 'boolean-size':
+        manifest['files'][0]['size'] = True
+        manifest_path.write_text(json.dumps(manifest))
+    else:
+        raw = layout.read_bytes()
+        if kind == 'relabel':
+            (out / 'assets/RPK.BIN').rename(out / 'assets/WRONG.BIN')
+            raw = raw.replace(b'assets/RPK.BIN', b'assets/WRONG.BIN')
+            next(row for row in manifest['files'] if row['path'] == 'assets/RPK.BIN')['path'] = 'assets/WRONG.BIN'
+        elif kind == 'layout-gap':
+            raw = raw.replace(b'\n0\t', b'\n1\t', 1)
+        else:
+            path = out / 'assets/RPK.BIN'
+            old = digest(path.read_bytes())
+            path.write_bytes(b'X' + path.read_bytes()[1:])
+            new = digest(path.read_bytes())
+            raw = raw.replace(old.encode(), new.encode())
+            next(row for row in manifest['files'] if row['path'] == 'assets/RPK.BIN')['sha256'] = new
+        layout.write_bytes(raw)
+        next(row for row in manifest['files'] if row['path'] == 'disc.at1layout').update(size=len(raw), sha256=digest(raw))
+        manifest_path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match=message):
+        cd.validate_component_data_dir(out)

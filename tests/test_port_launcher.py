@@ -328,6 +328,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         result, payload = self.call('--dry-run', '--config', builder.winpath(config))
         self.assertEqual(result.returncode, 2, payload)
 
+    def test_component_data_autodetect_runs_child_and_never_masks_bad_index(self):
+        bundle = self.fixture / 'game-data'
+        bundle.mkdir()
+        elf, layout, pak = (bundle / n for n in ('boot.elf', 'disc.at1layout', 'disc.at1pak'))
+        elf.write_bytes(ELF)
+        layout.write_bytes(b'AT1LAY01\nsynthetic index owned by runtime tests\n')
+        try:
+            result, payload = native_json(self.exe, '--dry-run', env=self.winenv)
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertEqual(payload['argv'][1:4], [builder.winpath(elf), '--disc', builder.winpath(layout)])
+            with tempfile.TemporaryDirectory(prefix='component-user-', dir=self.root) as temp:
+                data = Path(temp)
+                result, payload = native_json(self.exe, '--game-data', builder.winpath(bundle),
+                                              '--user-data', builder.winpath(data), env=self.winenv)
+                self.assertEqual(result.returncode, 37, payload)
+                observed = json.loads((data / 'logs' / Path(payload['log'].replace('\\', '/')).name).read_text(encoding='utf-8'))
+                self.assertEqual(observed['argv'][1:4], [builder.winpath(elf), '--disc', builder.winpath(layout)])
+            pak.write_bytes(b'AT1PAK01synthetic index owned by runtime tests')
+            layout.write_bytes(b'AT1LAY02\n')
+            result, payload = native_json(self.exe, '--validate', env=self.winenv)
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn('AT1LAY01', payload['error'])
+        finally:
+            shutil.rmtree(bundle)
+
     def test_bundled_direct_elf_autodetect_actual_child_no_fallback(self):
         bundle = self.fixture / 'game-data'
         bundle.mkdir()

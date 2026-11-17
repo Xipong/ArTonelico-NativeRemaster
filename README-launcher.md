@@ -25,7 +25,12 @@ ArTonelico/
   assets/cursors/                 # собственный курсор, три DPI-размера .rgba
   game-data/                      # в самодостаточном Native Remaster PLAYER
     boot.elf
-    disc.at1pak
+    disc.at1layout                # индекс отдельных файлов; disc.at1pak тоже поддерживается
+    assets/                       # исходные игровые ресурсы
+    audio/                        # потоки, звуковые эффекты и речь
+    movies/                       # ролики
+    system/                       # служебные файлы диска
+    _disc/                        # небольшие области исходного диска вне файлов
     manifest.json
     fonts.at1res                  # исходные font-resources для native reader
   localization/ru-opening/
@@ -181,7 +186,7 @@ Primary TTF: `assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf`; alternativ
 & .\ArTonelicoLauncher.exe --help | Out-String
 ```
 
-- `--validate` проверяет выбранный ISO/SYSTEM.CNF/BOOT2/ELF либо actual `game-data/boot.elf` и magic контейнера; игровой EXE не запускается. Полный индекс/данные контейнера проверяет его native reader, а не поле hash в manifest.
+- `--validate` проверяет ISO/SYSTEM.CNF/BOOT2/ELF либо фактический `game-data/boot.elf` и сигнатуру `disc.at1layout`/`disc.at1pak`; игровой EXE не запускается. Движок проверяет структуру индекса и читает данные напрямую. Если `disc.at1layout` есть, повреждённый индекс не скрывается переходом на старый PAK. Полное сравнение хешей распакованных компонентов выполняется при импорте и экспорте.
 - `--dry-run` дополнительно требует соседний runtime; GS DLL/ресурсы нужны только при `renderer=pcsx2`. Выводит JSON-план с выбранным renderer, аргументами, cwd, профилем и средой. Это не тест загрузки DLL/рендера/звука.
 - Оба режима **не создают окон, каталогов, логов, карт памяти и дочерних процессов**. Стандартный вывод можно перенаправить самостоятельно; это запись shell, не лаунчера.
 - `--non-interactive` отключает picker и MessageBox также при обычном запуске; не отменяет проверку источника. Удобно для автоматизации. Обычный запуск без этого флага может показать ошибку пользователю.

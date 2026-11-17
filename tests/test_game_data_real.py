@@ -40,10 +40,15 @@ def main():
              a.runtime / 'runtime/include/ps2/disc.hpp', a.runtime / 'host/game_data_boot.hpp',
              a.runtime / 'runtime/src/at1_game_data_pak.cpp', a.runtime / 'runtime/include/at1_game_data_pak.hpp',
              P / 'tools/build_game_data.py', Path(__file__).resolve()]
+    disc = a.runtime / 'runtime/src/disc.cpp'
+    if 'at1_game_data_layout.hpp' in disc.read_text():
+        layout = disc.with_name('at1_game_data_layout.cpp')
+        sources.append(layout)
+        bound.extend([layout, a.runtime / 'runtime/include/at1_game_data_layout.hpp'])
     hashes = {str(p): sha(p) for p in bound}
     assert sha(P / 'native/at1_game_data_pak.cpp') == sha(a.runtime / 'runtime/src/at1_game_data_pak.cpp')
     assert sha(P / 'native/at1_game_data_pak.hpp') == sha(a.runtime / 'runtime/include/at1_game_data_pak.hpp')
-    sources.append(a.runtime / 'runtime/src/disc.cpp')
+    sources.append(disc)
     pack, boot = a.game_data / 'disc.at1pak', a.game_data / 'boot.elf'
     receipt = {'schema': 1, 'scope': 'NO GAME: production native reader, ISO9660 index, host bootstrap helper and CDVD sector API',
                'source_sha256': hashes, 'cases': [], 'commands': [], 'status': 'started',

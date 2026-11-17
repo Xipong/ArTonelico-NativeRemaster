@@ -44,19 +44,19 @@ int main() {
     b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
     b.native_list_resume = 0x7890; b.fade = 0x31000;
-    const unsigned h = owner + b.owner_bytes, list = h + page::child_offset;
+    const unsigned h = owner + b.owner_bytes, list = h + page::child_text_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
     page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);
     page::write(h + 16, page::view().epoch);
     page::write<std::uint64_t>(h + 40, b.wrapper_caller); // actual header retains the wrapper owner
     page::write<std::uint64_t>(owner + b.wrapper_return_offset, b.wrapper_caller);
-    page::write(owner, list); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
+    page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
     const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
         "  Present FPS: 60", "  Cursor: Auto", "  Scale (restart): 4", "  Apply / preview", "  Back / cancel", ""};
     for (unsigned i = 0; i < 9; ++i) {
-        page::text_widget(list + i * 48, h, i, 12, i == 0 ? 6 : i == 8 ? 250 : 14 + i * 28, b);
+        page::text_widget(list + i * 48, h, i, b);
         page::string(h, i, lines[i]);
     }
     ps2::Cpu c{}; c.budget = 1000;
@@ -106,7 +106,7 @@ int main() {
     bool original_bounds = true;
     for (unsigned y = 0; y < captured.height * 2; ++y) {
         bool row = false;
-        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 14 + i * 28 : 6; row |= y >= start * 2 && y < (start + 14) * 2; }
+        for (unsigned i = 0; i < 8; ++i) { unsigned start = i ? 35 + (i-1)*29 : 4; row |= y >= start * 2 && y < (start + 14) * 2; }
         for (unsigned x = 0; x < captured.width * 2; ++x)
             if (captured.rgba[y * captured.width * 2 + x] >> 24) original_bounds &= row && x >= 24;
     }

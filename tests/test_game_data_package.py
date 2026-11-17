@@ -45,6 +45,7 @@ def validate_game_data_dir(root):
         rows.append(row)
     return {'schema':1,'logical_bytes':4096,'files':rows}
 ''')
+        base.put(self.project, 'tools/at1_pak.py', '# invented PAK reader\n')
         for name in port.GAME_DATA_NATIVE_FILES:
             source = 'native/' + name
             value = b'invented native data source ' + name.encode()
@@ -117,6 +118,16 @@ def validate_game_data_dir(root):
         with self.assertRaisesRegex(ValueError, 'game-data archive inventory mismatch'):
             port.verify_archive(rewritten)
 
+    def test_historical_v1_pak_provenance_still_verifies(self):
+        self.export_data()
+
+        def historical(manifest):
+            record = manifest['provenance']['game_data']
+            record['format'] = 'at1-native-game-data-v1'
+            record.pop('producer_reader')
+
+        self.assertTrue(port.verify_archive(self.rewrite_archive({}, historical))['membership_crc_sha256_verified'])
+
     def test_game_data_payload_source_drift_refused(self):
         with (self.data / 'disc.at1pak').open('ab') as stream:
             stream.write(b'changed after import')
@@ -132,6 +143,8 @@ def validate_game_data_dir(root):
 
     def test_game_data_injected_into_source_archive_refused(self):
         self.call(source=True)
-        rewritten = self.rewrite_archive({'native/original-data.at1pak': b'AT1PAK01 invented content'})
-        with self.assertRaisesRegex(ValueError, 'non-source archive member'):
-            port.verify_archive(rewritten)
+        for name in ('native/original-data.at1pak', 'native/disc.at1layout'):
+            with self.subTest(name=name):
+                rewritten = self.rewrite_archive({name: b'invented disc content'})
+                with self.assertRaisesRegex(ValueError, 'non-source archive member'):
+                    port.verify_archive(rewritten)

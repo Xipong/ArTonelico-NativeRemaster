@@ -1,0 +1,119 @@
+#include "ps2/disc.hpp"
+#include "ps2/os.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace disc = ps2::disc;
+namespace fs = std::filesystem;
+
+int witness(const std::string &test, const fs::path &input, const fs::path &raw, const fs::path &part) {
+    const auto raw_name = ps2::os::utf8(raw);
+    if (test == "reject") {
+        assert(disc::open(raw_name));
+        assert(disc::find("DATA.BIN"));
+        assert(!disc::open(ps2::os::utf8(input)));
+        assert(!disc::is_open() && !disc::is_native_data() && disc::sector_count() == 0);
+        assert(!disc::find("DATA.BIN") && disc::layer1_start() == 0);
+        return 0;
+    }
+
+    assert(disc::open(ps2::os::utf8(input)) && disc::is_native_data());
+    if (test == "large") {
+        constexpr auto at = 1ull << 32;
+        std::array<char, 8> result{};
+        assert(disc::sector_count() == at / disc::kSector + 2);
+        // Both the logical and the physical offset cross the 4 GiB boundary.
+        disc::read_exact_bytes(at - 3, result.data(), result.size());
+        assert(std::string(result.data(), result.size()) == "large-LB");
+        return 0;
+    }
+    assert(disc::sector_count() == 80 && disc::layer1_start() == 40);
+    assert(disc::find("cdrom0:\\data.bin;1")->sector == 26);
+    assert(disc::find("DATA.BIN", 1)->sector == 65);
+    const auto logical = disc::sector_count() * disc::kSector;
+
+    if (test == "truncate") {
+        // The request crosses from an intact component into the now-short one.
+        fs::resize_file(part, 0);
+        bool called = false;
+        try {
+            disc::read_native_bytes(23 * disc::kSector - 10, 40, [&](auto, auto, auto) { called = true; });
+            assert(false);
+        } catch (const std::runtime_error &) { assert(!called); }
+        std::vector<std::uint8_t> elf;
+        std::string program, why;
+        assert(!disc::read_boot_elf(program, elf, why) && elf.empty() && !why.empty());
+        return 0;
+    }
+    if (test == "held") {
+        // POSIX can replace the pathname while mounted. The old open file
+        // remains the backing source. Windows denies replacement until unmount.
+        const auto displaced = part.parent_path() / "displaced.bin";
+        std::error_code error;
+        fs::rename(part, displaced, error);
+#ifdef _WIN32
+        assert(error);
+#else
+        assert(!error);
+        std::ofstream replacement(part, std::ios::binary);
+        replacement << std::string(61, '\xff');
+#endif
+    }
+
+    std::vector<char> expected(static_cast<std::size_t>(logical));
+    std::ifstream original(raw, std::ios::binary);
+    assert(original.read(expected.data(), expected.size()));
+    std::vector<char> actual(expected.size());
+    disc::read_exact_bytes(0, actual.data(), actual.size());
+    assert(actual == expected);
+    disc::read_exact_bytes(logical, nullptr, 0);
+    try {
+        disc::read_exact_bytes(logical, actual.data(), 1);
+        assert(false);
+    } catch (const std::runtime_error &) {}
+    assert(disc::read(22, 3, actual.data()));
+    assert(std::equal(actual.begin(), actual.begin() + 3 * disc::kSector, expected.begin() + 22 * disc::kSector));
+    std::vector<std::uint8_t> elf;
+    std::string program, why;
+    assert(disc::read_boot_elf(program, elf, why) && program == "cdrom0:\\GAME.ELF;1" && elf.size() == 61);
+    assert(disc::read_file("DATA.BIN", 3000, elf) && elf.size() == 2501);
+    assert(std::equal(elf.begin(), elf.end(), reinterpret_cast<const std::uint8_t *>(expected.data() + 26 * disc::kSector)));
+
+    constexpr auto from = 22 * disc::kSector + 9;
+    constexpr auto span = 3 * disc::kSector + 19;
+    std::size_t delivered = 0;
+    assert(disc::read_native_bytes(from, span, [&](std::size_t at, const std::uint8_t *data, std::size_t size) {
+        assert(at == delivered && size <= span - delivered);
+        if (!at) assert(disc::open(raw_name));  // reentrant swap must not invalidate the span
+        assert(std::equal(data, data + size, reinterpret_cast<const std::uint8_t *>(expected.data() + from + at)));
+        delivered += size;
+    }));
+    assert(delivered == span && !disc::is_native_data());
+    assert(!disc::read_native_bytes(0, 1, [](auto, auto, auto) { assert(false); }));
+#ifdef _WIN32
+    if (test == "held") fs::rename(part, part.parent_path() / "displaced.bin");
+#endif
+    return 0;
+}
+
+#ifdef _WIN32
+int wmain(int argc, wchar_t **argv) {
+#else
+int main(int argc, char **argv) {
+#endif
+    assert(argc == 5);
+    try {
+        return witness(ps2::os::utf8(fs::path(argv[1])), argv[2], argv[3], argv[4]);
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

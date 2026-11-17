@@ -388,9 +388,15 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         p.game_data = game_data.empty() ? bundled : join(root, game_data);
         no_reparse(p.game_data);
         require(directory(p.game_data), "game-data must be an existing directory");
-        p.boot_elf = join(p.game_data, L"boot.elf"); p.iso = join(p.game_data, L"disc.at1pak");
+        p.boot_elf = join(p.game_data, L"boot.elf");
+        const auto layout = join(p.game_data, L"disc.at1layout");
+        const auto attr = GetFileAttributesW(layout.c_str());
+        const auto error = attr == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
+        require(error == ERROR_SUCCESS || error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND,
+                "cannot inspect disc.at1layout; refusing fallback");
+        p.iso = attr != INVALID_FILE_ATTRIBUTES ? layout : join(p.game_data, L"disc.at1pak");
         no_reparse(p.boot_elf); no_reparse(p.iso);
-        require(file(p.boot_elf) && file(p.iso), "incomplete game-data: boot.elf and disc.at1pak required; refusing ISO fallback");
+        require(file(p.boot_elf) && file(p.iso), "incomplete game-data: boot.elf and disc.at1layout or disc.at1pak required; refusing ISO fallback");
     } else p.iso = join(root, iso.empty() ? L"game.iso" : iso);
     if (settings.count(L"fps_limit")) p.fps_limit = number(settings[L"fps_limit"], 0, INT32_MAX, "fps_limit");
     if (settings.count(L"cursor_scale")) p.cursor_scale = settings[L"cursor_scale"];
@@ -564,8 +570,12 @@ struct CheckedSource {
         source.elf_size = uint32_t(boot.size);
         require(source.hash == source_hash, "source-mismatch: boot.elf ELF_SHA256=" + source.hash + "; required " + source_hash);
         disc = std::make_unique<Reader>(p.iso);
-        require(disc->size >= 8 && disc->read(0, 8) == Bytes({'A','T','1','P','A','K','0','1'}), "disc.at1pak must have AT1PAK01 magic; refusing ISO fallback");
-        // Full container/index/content integrity belongs to the runtime's pak
+        const bool components = p.iso == join(p.game_data, L"disc.at1layout");
+        const Bytes expected = components ? Bytes{'A','T','1','L','A','Y','0','1','\n'} : Bytes{'A','T','1','P','A','K','0','1'};
+        require(disc->size >= expected.size() && disc->read(0, expected.size()) == expected,
+                components ? "disc.at1layout must have AT1LAY01 magic; refusing fallback"
+                           : "disc.at1pak must have AT1PAK01 magic; refusing ISO fallback");
+        // Full layout/container admission belongs to the runtime's disc
         // reader. Launcher binds the actual direct ELF, never a manifest claim.
     }
 };
@@ -687,7 +697,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "No arguments: normal game; PC settings via original System menu. F1: runtime debug menu.\n"
     "--frontend: explicit legacy tools only; no automatic legacy PC overlay.\n"
     "--non-interactive: direct nonmodal launch (any CLI invocation is direct unless --frontend).\n"
-    "--game-data DIR : boot.elf + disc.at1pak (default autodetect EXE/game-data); or --iso PATH\n"
+    "--game-data DIR : boot.elf + disc.at1layout or disc.at1pak (autodetect EXE/game-data); or --iso PATH\n"
     "--textures PATH --user-data PATH --config PATH\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
     "--background-audio play|mute : default play; mute only final output while unfocused\n"

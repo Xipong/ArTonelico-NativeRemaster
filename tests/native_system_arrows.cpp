@@ -69,7 +69,7 @@ int main(int argc,char **argv){try{
     page::write<std::uint64_t>(h+40,b.wrapper_caller); // admitted in-game origin
     page::write<std::uint64_t>(owner+b.wrapper_return_offset,b.wrapper_caller);page::write(owner,root);
     std::memcpy(ps2::g_ram+root,ps2::g_ram+b.widgets,b.widget_bytes);
-    page::text_widget(entry,h,9,20,232,b);page::string(h,9,"  PC settings");page::write(entry+48,0u);
+    page::text_widget(entry,h,9,b);page::string(h,9,"  PC settings");page::write(entry+48,0u);
     page::write<std::uint8_t>(b.fade,128);page::write<std::uint64_t>(stack+32,b.native_list_caller);
     page::write<std::uint64_t>(0xa80000-22664,0x80808080);page::write(0xa80000-22632,0u);
     page::HostView host;host.available=true;page::host_publish(host);ui::install(submit,raster);
