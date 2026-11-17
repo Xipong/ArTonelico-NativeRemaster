@@ -513,7 +513,8 @@ def instrument_native_list(source):
     # Authenticate the known wide producer but leave its packet stores intact.
     # The observer deliberately reads the resulting actual XYZ, not a second
     # independently guessed widescreen formula.
-    if 'ps2::at1_widescreen::session().panel_xyz' in body:
+    if 'ps2::at1_widescreen::session().' in body:
+        body=body.replace('.category_panel_xyz(', '.panel_xyz(')
         for offset in (48,64):
             old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
             wrapped=old.replace('c.r[14].d[0]', 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
@@ -531,7 +532,8 @@ def instrument_native_list(source):
     if source.count(begin)!=1 or source.count(end)!=1:
         raise ValueError('System meter scaled-packet boundary drift')
     body=source[source.index(begin):source.index(end)]
-    if 'ps2::at1_widescreen::session().panel_xyz' in body:
+    if 'ps2::at1_widescreen::session().' in body:
+        body=body.replace('.category_panel_xyz(', '.panel_xyz(')
         for offset in (48,64):
             old=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
             wrapped=old.replace('c.r[14].d[0]', 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
@@ -716,4 +718,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 

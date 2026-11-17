@@ -25,6 +25,7 @@ WORDS = {
     0x1a24fc: 0xc62000e8, 0x1a2500: 0x46010002,
     0xa77b70: 0x3f800000, 0xa77b74: 0x44800000, 0xa77b78: 0xc3a00000,
     0xa77b7c: 0xc4800000, 0xa78814: 0x44800000, 0xa78818: 0xc4800000,
+    0x114490: 0xae5e00a8, 0x1146ec: 0xfdaf0030, 0x11471c: 0xfdaf0040,
     0x1149ac: 0xfdae0030, 0x114a00: 0xfdae0040,
     0x115c58: 0xfd6e0030, 0x115c8c: 0xfd6e0040,
     0x11a110: 0xfe6e0048, 0x11a1b0: 0xfe710058,
@@ -50,12 +51,12 @@ FASTBOOT_0013_SHA256 = '959f371e560fb8feb4b1bbd700c65dcc567cef3686c0b1ce259551d5
 SESSION = 'ps2::at1_widescreen::session()'
 # Store PC, unit, enclosing function interval, packet base/offset, value wrapper.
 VALUE_SITES = (
-    (0x1149ac, '0005', 0x1147e8, 0x114a28, 13, 48, 'panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
-    (0x114a00, '0005', 0x1147e8, 0x114a28, 13, 64, 'panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
-    (0x114e98, '0005', 0x114ccc, 0x114f44, 12, 48, 'panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
-    (0x114f14, '0005', 0x114ccc, 0x114f44, 12, 64, 'panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
-    (0x115c58, '0005', 0x115a28, 0x115cbc, 11, 48, 'panel_xyz(c, c.r[16].w[0], c.r[14].d[0])'),
-    (0x115c8c, '0005', 0x115a28, 0x115cbc, 11, 64, 'panel_xyz(c, c.r[16].w[0], c.r[14].d[0])'),
+    (0x1149ac, '0005', 0x1147e8, 0x114a28, 13, 48, 'category_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
+    (0x114a00, '0005', 0x1147e8, 0x114a28, 13, 64, 'category_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
+    (0x114e98, '0005', 0x114ccc, 0x114f44, 12, 48, 'category_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
+    (0x114f14, '0005', 0x114ccc, 0x114f44, 12, 64, 'category_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'),
+    (0x115c58, '0005', 0x115a28, 0x115cbc, 11, 48, 'category_panel_xyz(c, c.r[16].w[0], c.r[14].d[0])'),
+    (0x115c8c, '0005', 0x115a28, 0x115cbc, 11, 64, 'category_panel_xyz(c, c.r[16].w[0], c.r[14].d[0])'),
     (0x11a110, '0006', 0x119a94, 0x11a22c, 19, 72, 'list_number_xyz(c, c.r[14].d[0])'),
     (0x131e28, '000C', 0x131c2c, 0x131f14, 12, 72, 'text_xyz(c.r[14].d[0])'),
     (0x131ed8, '000C', 0x131c2c, 0x131f14, 12, 88, 'text_xyz(c.r[14].d[0])'),
@@ -182,6 +183,26 @@ def sites(files):
     return dict(hooks, **composition)
 
 
+ARROW_QUAD_ANCHOR = 'L_00114490:\n'
+ARROW_QUAD_CALL = f'    {SESSION}.category_arrow_quad(c);\n'
+
+def category_arrow_stage(source, inverse=False):
+    """Exact final stores; all packet fields outside XYZ are byte-identical."""
+    start,end=source.index('L_0011449C:\n'),source.index('L_00114720:\n')
+    body=source[start:end]
+    for offset in (48,64):
+        old=f'    st64((c.r[13].w[0] + {offset}u), c.r[15].d[0]);\n'
+        new=old.replace('c.r[15].d[0]', SESSION+'.category_arrow_xyz(c, c.r[15].d[0])')
+        before,after=(new,old) if inverse else (old,new)
+        if body.count(before)!=1: raise ValueError('category arrow packet seam drift')
+        body=body.replace(before,after,1)
+    source=source[:start]+body+source[end:]
+    before,after=ARROW_QUAD_ANCHOR,ARROW_QUAD_ANCHOR+ARROW_QUAD_CALL
+    if inverse: before,after=after,before
+    if source.count(before)!=1: raise ValueError('category arrow quad seam drift')
+    return source.replace(before,after,1)
+
+
 def composition_original(name, source):
     """Inverse only the exact 0005/0006 producer; authenticate the full original."""
     if name not in ('unit_0005.cpp','unit_0006.cpp'):
@@ -191,6 +212,7 @@ def composition_original(name, source):
     if not source.startswith(INCLUDE):
         raise ValueError('missing canonical wide prefix')
     raw=source[len(INCLUDE):]
+    if name=='unit_0005.cpp': raw=category_arrow_stage(raw,inverse=True)
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
@@ -239,7 +261,7 @@ def composition_transform(files, apply):
     for pc, src, offset in TILED_SITES:
         name = 'unit_0008.cpp'
         old = f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n'
-        expression = f'{SESSION}.panel_xyz(c, ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
+        expression = f'{SESSION}.category_panel_xyz(c, ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
         new = old.replace(f'c.r[{src}].d[0]', expression)
         text = texts[name]
         a, b = text.index('L_00120C80:\n'), text.index('L_00120CB0:\n')
@@ -267,6 +289,11 @@ def composition_transform(files, apply):
     if apply:
         label, first = MOVIE_ANCHOR.splitlines(keepends=True)
         texts['unit_0013.cpp'] = texts['unit_0013.cpp'].replace(MOVIE_ANCHOR, label + MOVIE_CALL + first, 1)
+    original_arrow=texts['unit_0005.cpp']
+    changed_arrow=category_arrow_stage(original_arrow)
+    for pc in ('00114490','001146EC','0011471C'):
+        hooks[pc]={'unit':'unit_0005.cpp','kind':'source-scoped category arrow XYZ'}
+    if apply: texts['unit_0005.cpp']=changed_arrow
     return {n: (INCLUDE + t).encode() for n, t in texts.items()}, hooks
 
 
@@ -368,4 +395,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 

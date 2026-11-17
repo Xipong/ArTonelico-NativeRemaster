@@ -61,7 +61,7 @@ def desktop_original(name, current):
         import instrument_widescreen_units as wide
         raw = current
         if raw.startswith(wide.INCLUDE):
-            raw = raw[len(wide.INCLUDE):]
+            raw = wide.category_arrow_stage(raw[len(wide.INCLUDE):], inverse=True)
             for pc, unit, lo, hi, base, offset, expression in wide.VALUE_SITES:
                 if unit != '0005':
                     continue
@@ -179,5 +179,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
     receipt = instrument(args.input, args.output, args.elf, desktop_modal=args.desktop_modal)
     print(json.dumps({'hooks': receipt['hooks'], 'files': len(receipt['output']), 'default_inert': receipt['default_inert']}))
+
 
 

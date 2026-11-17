@@ -36,14 +36,16 @@ def main():
     tail=init.split('set32(c.r[14], 0u + 1u);',1)[1]
     assert 'set32(c.r[14],' not in tail and 'c.r[14].d[0] =' not in tail
     out,hooks=wide.composition_transform(files,True)
-    assert len(hooks)==15
+    assert len(hooks)==18
     # Observer hashes authenticate only known wrappers; never strip actual stores.
     observed=ui.instrument_native_list(out['unit_0005.cpp'].decode())
-    assert observed.count('.panel_xyz(')==out['unit_0005.cpp'].decode().count('.panel_xyz(')
+    assert observed.count('.category_panel_xyz(')==out['unit_0005.cpp'].decode().count('.category_panel_xyz(')
     import instrument_name_text_units as names
     import instrument_texture_label_units as labels
     assert wide.composition_original('unit_0005.cpp',out['unit_0005.cpp'].decode())==files['unit_0005.cpp'].decode()
     assert wide.composition_original('unit_0006.cpp',out['unit_0006.cpp'].decode())==files['unit_0006.cpp'].decode()
+    import instrument_recipe_pointer_units as recipe
+    assert recipe.desktop_original('unit_0005.cpp',out['unit_0005.cpp'].decode())==files['unit_0005.cpp'].decode()
     profile=ui.active_profile()
     prefix='#include "at1_system_menu.hpp"\n'+ui.system_page_prefix(ui.system_page_binding(profile,profile.validate(raw)))
     for produced in (files,out):
@@ -57,9 +59,9 @@ def main():
         named='#include "at1_name_text.hpp"\n'+ui_source.replace('L_00116588:\n','L_00116588:\n    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n',1).replace('L_00117640:\n','L_00117640:\n    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n',1)
         labels.validate_complete_consumers({'unit_0005.cpp':named,'unit_0006.cpp':produced['unit_0006.cpp'].decode()},raw)
     print('PASS: complete wide/nonwide -> UI observer -> name snapshot -> texture label predecessor guards')
-    old_wrappers=out['unit_0005.cpp'].decode().replace('.panel_xyz(c, c.r[17]', '.panel_xyz(c.r[17]')
+    old_wrappers=out['unit_0005.cpp'].decode().replace('.category_panel_xyz(c, c.r[17]', '.panel_xyz(c.r[17]')
     ui.instrument_native_list(old_wrappers) # compatibility with prior producer
-    bad=out['unit_0005.cpp'].decode().replace('.panel_xyz(c, c.r[17]', '.panel_xyz(c, c.r[18]',1)
+    bad=out['unit_0005.cpp'].decode().replace('.category_panel_xyz(c, c.r[17]', '.category_panel_xyz(c, c.r[18]',1)
     try: ui.instrument_native_list(bad)
     except ValueError: pass
     else: raise AssertionError('altered producer authenticated')
@@ -68,7 +70,7 @@ def main():
         try: wide.composition_transform(altered,True)
         except ValueError: pass
         else: raise AssertionError('unit drift accepted')
-    print('PASS: exact retail templates, instruction words, 15 source seams, UI composition, all unit drift refusals')
+    print('PASS: exact retail templates, instruction words, 18 source seams, UI composition, all unit drift refusals')
     include = Path(os.environ.get('AT1_RUNTIME_INCLUDE', ROOT/'upstream/runtime/runtime/include'))
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp)/'menu'
@@ -97,3 +99,4 @@ def main():
                        env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
 
 if __name__ == '__main__': main()
+

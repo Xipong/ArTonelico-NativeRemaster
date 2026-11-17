@@ -239,6 +239,71 @@ std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t
     return panel_xyz(sprite,xyz); // unchanged source-bound decoration families
 }
 
+namespace {
+bool category_descriptor(std::uint32_t descriptor, unsigned type) noexcept {
+    if (descriptor<0x421260 || descriptor>=0x421260+35*48 ||
+        (descriptor-0x421260)%48 || ld16(descriptor+12)!=type) return false;
+    const auto i=(descriptor-0x421260)/48;
+    if (type==0) return i<20 ? i%5==2 || i%5==4 :
+        i<32 ? (i-20)%3<2 : i<34;
+    if (type==11) return i<20 && i%5<2;
+    if (type==25) return i<20 ? i%5==3 : i<32 && (i-20)%3==2;
+    return type==3 && i==34;
+}
+bool category_arrow_call(const Cpu &c) noexcept {
+    const auto sp=c.r[29].w[0];
+    // 1167e4 -> 114788(32) -> 114764(16) -> 113e98(128).
+    return stack_fits(sp,176) && ld32(sp+88)==0x11477c &&
+        ld32(sp+128)==0x1147c8 && ld32(sp+160)==0x1167ec &&
+        ld32(sp+56)==0x4218c0 && category_descriptor(0x4218c0,3) &&
+        ld32(0x4218c0)==0x412454 && ld16(0x4218c8)==0;
+}
+}
+
+std::uint64_t Patch::category_panel_xyz(const Cpu &c, std::uint32_t sprite,
+                                      std::uint64_t xyz) noexcept {
+    const auto sp=c.r[29].w[0];
+    if (compose_ui()) {
+        if (stack_fits(sp,96) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118b90) {
+            const auto d=ld32(sp+40);
+            if (category_descriptor(d,0)) {
+                const auto expected=std::int64_t(ld32(d))+std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
+                if (expected>0 && expected<=kRamSize-20 && sprite==expected) return text_xyz(xyz);
+            }
+        }
+        // Type25's saved descriptor survives the strip's 80-byte frame and
+        // 64-byte cap or 80-byte fill leaf. Type11 adds a 32-byte wrapper;
+        // its nine-patch frame is 224 bytes;
+        // tiled packets are written directly in that frame (no leaf).
+        const auto family=[&](unsigned bytes,unsigned desc,unsigned ra,unsigned caller,unsigned type,unsigned count) {
+            if (!stack_fits(sp,bytes) || ld32(sp+ra)!=caller) return false;
+            const auto d=ld32(sp+desc);
+            if (!category_descriptor(d,type)) return false;
+            const auto base=ld32(d);
+            return sprite>=base && sprite-base<count*20 && (sprite-base)%20==0;
+        };
+        if (family(144,104,136,0x117e68,25,3) ||
+            family(160,120,152,0x117e68,25,3) ||
+            family(320,280,312,0x11715c,11,10) ||
+            family(336,296,328,0x11715c,11,10) ||
+            family(224,184,216,0x11715c,11,10)) return text_xyz(xyz);
+    }
+    return panel_xyz(c,sprite,xyz);
+}
+
+std::uint64_t Patch::category_arrow_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
+    return compose_ui() && category_arrow_call(c) ? text_xyz(xyz) : xyz;
+}
+void Patch::category_arrow_quad(const Cpu &c) noexcept {
+    const auto packet=c.r[18].w[0];
+    if (!compose_ui() || !category_arrow_call(c) || !packet ||
+        (packet&15) || packet>kRamSize-176) return;
+    // Four separate XYZ lanes, never UV or Y/Z. Transform only packed X's
+    // low16 bits, preserving upper bits exactly as the existing XYZ path.
+    for (unsigned offset:{64u,96u,128u,160u})
+        st32(packet+offset,std::uint32_t(text_xyz(ld32(packet+offset))));
+}
+
 void Patch::begin_list_capture() noexcept { list_endpoints_={}; }
 
 bool Patch::consume_list_row(std::uint32_t atlas, std::uint32_t x,
@@ -301,4 +366,5 @@ void Patch::movie_packet() noexcept {
 
 Patch &session() noexcept { static Patch instance; return instance; }
 } // namespace ps2::at1_widescreen
+
 

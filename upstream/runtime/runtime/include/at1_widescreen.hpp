@@ -59,6 +59,10 @@ public:
     // Dynamic generic-list icons and alternate numeric font use exact saved
     // caller/template witnesses, never a global shared-atlas classification.
     std::uint64_t panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    // Complete category producer version. Old generated wrappers remain unchanged.
+    std::uint64_t category_panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    std::uint64_t category_arrow_xyz(const Cpu &, std::uint64_t xyz) noexcept;
+    void category_arrow_quad(const Cpu &) noexcept;
     // EE-only, bounded draw witness. Start at a proven list draw, consume once
     // after its source row renderer returns. Unknown/old producer stays closed.
     void begin_list_capture() noexcept;
@@ -88,4 +92,5 @@ private:
 // One instance shared by host startup and direct generated-label hooks.
 Patch &session() noexcept;
 } // namespace ps2::at1_widescreen
+
 
