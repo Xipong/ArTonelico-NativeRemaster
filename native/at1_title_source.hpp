@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_source_ui.hpp"
+#include "at1_source_ram_view.hpp"
 #include "at1_source_menu_registry.hpp"
 #include <cstdint>
 #include <optional>
@@ -23,12 +24,9 @@ struct TitleSourceObservation {
     bool operator==(const TitleSourceObservation&)const=default;
 };
 namespace title_detail {
-inline bool range(std::span<const std::uint8_t> r,std::uint64_t a,unsigned n){return a&&a+n<=r.size()&&a+n<=32u*1024u*1024u;}
-inline std::uint32_t u32(std::span<const std::uint8_t> r,std::uint32_t a){
-    if(!range(r,a,4))return 0xffffffffu;
-    return r[a]|(std::uint32_t(r[a+1])<<8)|(std::uint32_t(r[a+2])<<16)|(std::uint32_t(r[a+3])<<24);
-}
-inline unsigned u16(std::span<const std::uint8_t> r,std::uint32_t a){return range(r,a,2)?r[a]|(unsigned(r[a+1])<<8):0xffffu;}
+inline bool range(std::span<const std::uint8_t> r,std::uint64_t a,unsigned n){return SourceRamView(r).range(a,n);}
+inline std::uint32_t u32(std::span<const std::uint8_t> r,std::uint32_t a){return SourceRamView(r).u32(a);}
+inline unsigned u16(std::span<const std::uint8_t> r,std::uint32_t a){return SourceRamView(r).u16(a);}
 }
 // Read-only source observation, not an input lease. No Coordinator/CPU/render dependency.
 inline std::optional<TitleSourceObservation> observe_title_source(std::span<const std::uint8_t> ram,const TitleSourceContext&context){

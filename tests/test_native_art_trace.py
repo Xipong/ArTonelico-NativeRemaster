@@ -19,6 +19,7 @@ def gs_observer():
  return s[s.index('void raw_draw('):s.index('// Called for every primitive; false: skip drawing it')]
 HEAD='''#include "at1_desktop_pointer.hpp"
 #include "at1_bounded_jsonl_sink.hpp"
+#include "at1_source_ram_view.hpp"
 #include "ps2/memory.hpp"
 #include "gs.hpp"
 #include <charconv>

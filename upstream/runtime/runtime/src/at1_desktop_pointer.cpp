@@ -3,6 +3,7 @@
 #include "at1_source_menu_registry.hpp"
 #include "at1_bounded_jsonl_sink.hpp"
 #include "at1_title_source.hpp"
+#include "at1_source_ram_view.hpp"
 #include "at1_widescreen.hpp"
 #include "desktop_pointer.hpp"
 #include "ps2/cpu.hpp"
@@ -35,14 +36,13 @@ constexpr std::uint32_t menu_words[][2] = {
     {0x2bf6cc,0x019d6821},
 };
 bool range(std::span<const std::uint8_t> r, std::uint64_t a, unsigned n) {
-    return a && a+n<=r.size() && a+n<=32u*1024u*1024u;
+    return ::at1::source_ui::SourceRamView(r).range(a,n);
 }
 std::uint32_t u32(std::span<const std::uint8_t> r, std::uint32_t a) {
-    if (!range(r,a,4)) return 0xffffffffu;
-    return r[a] | (std::uint32_t(r[a+1])<<8) | (std::uint32_t(r[a+2])<<16) | (std::uint32_t(r[a+3])<<24);
+    return ::at1::source_ui::SourceRamView(r).u32(a);
 }
 unsigned u16(std::span<const std::uint8_t> r, std::uint32_t a) {
-    return range(r,a,2) ? r[a] | (unsigned(r[a+1])<<8) : 0xffffu;
+    return ::at1::source_ui::SourceRamView(r).u16(a);
 }
 // Match the retail writer's real memory domains, not just fixture RAM packets.
 std::span<const std::uint8_t> art_packet_memory(std::span<const std::uint8_t> ram,
