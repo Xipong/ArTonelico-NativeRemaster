@@ -80,12 +80,12 @@ struct Session::Impl {
         source.state=stop?SourceState::AwaitingStop:SourceState::AwaitingStart;
     }
     void source_after_advance() {
-        if(source.state!=SourceState::AwaitingStart && source.state!=SourceState::AwaitingStop)return;
+        if(source.state!=SourceState::AwaitingStart && source.state!=SourceState::AwaitingControl && source.state!=SourceState::AwaitingStop)return;
         const auto ack=word(ram.data()+source.statusEe+2172);
         if(ack<source.expectedAck)return;
         if(ack!=source.expectedAck)throw std::runtime_error("native source transport acknowledgement drift");
         source.sequence=ack;
-        if(source.state==SourceState::AwaitingStart) {
+        if(source.state==SourceState::AwaitingStart || source.state==SourceState::AwaitingControl) {
             source.state=SourceState::Playing;
             if(source.stopRequested)publish_source(true);
             return;
@@ -360,6 +360,28 @@ bool Session::refill_stereo_pcm(std::uint64_t token,std::span<const std::int16_t
         impl_->source_after_advance();
     } catch(...) {impl_->failed=true;throw;}
     return accepted;
+}
+bool Session::set_source_volume(std::uint64_t token,std::uint32_t volume) {
+    auto &source=impl_->source;
+    if(!ready() || source.state==SourceState::Idle || source.stopRequested || token!=source_serial_)
+        throw std::logic_error("stale or unavailable source volume lease");
+    if(volume>255)throw std::invalid_argument("native source volume must be 0..255");
+    if(source.state!=SourceState::Playing)return false;
+    try {
+        if(source.sequence>0x7ffffffcu)throw std::runtime_error("native source sequence exhausted");
+        auto packet=impl_->host->allocatedBuffer(source.transportBuffer,2176);
+        std::fill(packet.begin(),packet.begin()+2112,0);
+        Impl::put(packet.data(),1);
+        // Pinned slot-1 opcode 5 invokes +2998 for every subchannel. It updates
+        // gain through +27e4 using each channel's existing pan; no PCM rewrite.
+        Impl::put(packet.data()+16,5);
+        Impl::put(packet.data()+20,source.stream);
+        Impl::put(packet.data()+28,volume);
+        source.expectedAck=source.sequence+2;
+        Impl::put(packet.data()+2172,source.sequence+1);
+        source.state=SourceState::AwaitingControl;
+        return true;
+    } catch(...) {impl_->failed=true;throw;}
 }
 void Session::request_stop_source() {
     if(!ready() || impl_->source.state==SourceState::Idle)throw std::logic_error("native PCM source is not active");

@@ -225,6 +225,53 @@ int main(int argc,char**argv) {
     session->request_stop_source();
     for(unsigned step=0;step<64 && session->source_state()!=Session::SourceState::Idle;++step){clock+=6144u*64u;session->take_pcm(pcm);}
     std::cout<<"stream refill 96 chunks, backpressure="<<backpressure<<", exact stereo frames="<<audible_frames<<"\n";
+    // Actual slot-1 volume command, shared ACK lifecycle and stereo separation.
+    session->stop_output(0);session->start_output(0);session->take_pcm(pcm);
+    for(unsigned f=0;f<2048;++f){initial[2*f]=12000;initial[2*f+1]=-12000;}
+    std::copy_n(initial.begin(),512,refill.begin());
+    session->begin_stereo_pcm(initial,0x4000);
+    const auto volume_lease=session->source_token();
+    assert(!session->set_source_volume(volume_lease,128)); // start ACK pending
+    auto feed=[&] {
+        session->refill_stereo_pcm(volume_lease,refill);
+        clock+=6144u*64u;
+        return session->take_pcm(pcm);
+    };
+    for(unsigned n=0;n<128;++n)feed();
+    assert(session->source_state()==Session::SourceState::Playing);
+    const auto volume_calls=session->native_calls();
+    try{session->set_source_volume(volume_lease,256);assert(false);}catch(const std::invalid_argument&){}
+    try{session->set_source_volume(lease,128);assert(false);}catch(const std::logic_error&){}
+    assert(session->native_calls()==volume_calls);
+    for(unsigned volume: {0u,128u,255u}) {
+        assert(session->set_source_volume(volume_lease,volume));
+        assert(session->source_state()==Session::SourceState::AwaitingControl);
+        assert(!session->set_source_volume(volume_lease,17)); // cannot overwrite packet
+        std::size_t checked=0;int peak=0;
+        for(unsigned n=0;n<128;++n) {
+            const auto frames=feed();
+            if(n<96)continue; // real native output buffers retain earlier gain
+            for(std::size_t f=0;f<frames;++f) {
+                const int l=pcm[2*f],r=pcm[2*f+1];
+                if(volume==0)assert(l==0&&r==0);
+                else {
+                    assert(l>0&&r<0&&std::abs(l+r)<=4);
+                    if(volume==255)assert(l==11997&&r==-12000);
+                    else assert(l>5900&&l<6100&&r< -5900&&r> -6100);
+                }
+                peak=std::max(peak,std::abs(l));++checked;
+            }
+        }
+        assert(checked>=1024&&session->source_state()==Session::SourceState::Playing);
+        std::cout<<"native common gain="<<volume<<" peak="<<peak<<" checked="<<checked<<" stereo frames\n";
+    }
+    assert(session->set_source_volume(volume_lease,0));
+    session->request_stop_source(); // stop must wait for gain ACK, not overwrite it
+    assert(session->source_state()==Session::SourceState::AwaitingControl);
+    for(unsigned n=0;n<64&&session->source_state()!=Session::SourceState::Idle;++n) {
+        clock+=6144u*64u;session->take_pcm(pcm);
+    }
+    assert(session->source_state()==Session::SourceState::Idle);
     // Reset with an active source and pending command/audio completions.
     session->begin_stereo_pcm(stereo_pending,0x4000);
     clock+=6144u*512u;

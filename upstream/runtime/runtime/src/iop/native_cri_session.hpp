@@ -52,7 +52,7 @@ public:
     void shutdown_outputs();
     OutputState advance_outputs();
     std::size_t take_pcm(std::span<std::int16_t> stereo);
-    enum class SourceState { Idle, AwaitingStart, Playing, AwaitingStop };
+    enum class SourceState { Idle, AwaitingStart, Playing, AwaitingControl, AwaitingStop };
     // Bounded single-fill mono 48k source through the real queue/command protocol.
     // status_ee is an exclusive aligned 2176-byte EE status lease until stop ack.
     // All Session operations and that RAM lease require one serialized owner.
@@ -71,6 +71,11 @@ public:
     std::uint64_t source_token() const;
     // Whole 256-frame stereo chunk or backpressure(false); never partial L/R.
     bool refill_stereo_pcm(std::uint64_t token,std::span<const std::int16_t> interleaved);
+    // Asynchronous common stereo gain through the original slot-1 command.
+    // Native scale 0..255, not dB. Hard L/R pan is retained. False means another
+    // transport command awaits ACK; no mutation. Refill remains allowed while
+    // gain is pending. Stop is serialized after that ACK; reset drops the lease.
+    bool set_source_volume(std::uint64_t token, std::uint32_t volume);
     void request_stop_source();
     SourceState source_state() const;
     std::array<std::uint32_t,2> queued_source_bytes();

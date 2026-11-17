@@ -131,3 +131,35 @@ The opt-in [game decoder replacement provider](native-lossless-game.md) is now a
 separate, narrow production consumer for witnessed nonloop tracks. It preserves
 the original transport; it does **not** connect this experimental CRI session as
 a replacement global server or claim whole-game native transport completion.
+
+## Acknowledged native source gain
+
+`Session::set_source_volume(source_token(), volume)` submits a real slot-1
+opcode 5 packet, with the original native integer scale **0..255**. This is not
+a dB value or a host-side multiply. Both subchannels receive the same gain, using
+their existing hard-left/hard-right pan. Source buffers and their frame cursor
+are unchanged. The qualified module routes opcode 5 through +2998 and +27e4 to
+the native mixer coefficients. Values outside the range and stale leases fail
+before native mutation.
+
+The method returns false while start/control acknowledgement is pending;
+a stop-requested lease rejects new gain commands. It never overwrites an
+outstanding packet. An accepted request enters
+`AwaitingControl`, and the existing exact sequence acknowledgement returns it to
+`Playing`. Source refills remain valid during the control wait. A requested stop
+is deferred until the control acknowledgement, then uses the ordinary stop
+handshake. Reset invalidates the source lease. There is no device-thread call,
+no synthetic time advance and no second stream clock.
+
+This is control of the experimental, explicitly owned native session. It does
+not hook game volume producers into a second music output. Audible gain changes
+can lag the command acknowledgement because already mixed frames remain in the
+native output buffers. Silence from gain zero is not pause: source consumption
+continues. Neither opcode 8 nor muting an entire ADMA core is used as pause.
+
+Actual pinned-module UBSan tests exercise gain 0, 128 and 255 while continuously
+refilling anti-phase stereo. Settled peaks are 0, 5997 and 11997 for input +12000;
+each setting checks 2048 output frames. Tests also cover start/control backpressure,
+invalid values, stale leases, refills during control and stop deferred behind gain.
+These are headless synthetic controls, not captured game fade semantics or device
+latency qualification. Pause/resume control remains unqualified.
