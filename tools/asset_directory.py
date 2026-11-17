@@ -100,7 +100,7 @@ def validate_rows(rows, source_size):
         if not isinstance(ancestry, list) or not ancestry or ancestry[0] != 'RPK.BIN':
             raise ValueError('invalid archive ancestry')
         for name in [*ancestry, row['name']]:
-            if not isinstance(name, str) or not name or any(ord(c)<32 or c in '\\:<>\"|?*' for c in name) or name.startswith('/') or any(p in ('', '.', '..') or p.endswith((' ','.')) or p.split('.')[0].upper() in {'CON','PRN','AUX','NUL',*(f'COM{i}' for i in range(1,10)),*(f'LPT{i}' for i in range(1,10))} for p in name.split('/')):
+            if not isinstance(name, str) or not name or any(ord(c)<32 or c in '\\:<>\"|?*' for c in name) or name.startswith('/') or any(p in ('', '.', '..') or p.endswith((' ','.')) or p.split('.')[0].upper() in {'CON','PRN','AUX','NUL',*(f'COM{i}' for i in '123456789¹²³'),*(f'LPT{i}' for i in '123456789¹²³')} for p in name.split('/')):
                 raise ValueError('unsafe logical name')
         codec=row['codec']
         if codec not in {'identity','LZR'} or (codec=='LZR') != row['name'].endswith('.lzr'):
