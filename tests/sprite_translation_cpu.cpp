@@ -99,6 +99,11 @@ int main() {
     refuse([](auto&,auto&,auto&b,auto&){b.sprite_count=257;});
     refuse([](auto&,auto&,auto&b,auto&){b.sprites[1]=b.sprites[0];b.sprite_count=2;});
     refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].transform[3]=1;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].view_projection[0]=1;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].view_projection[127]=1;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].model_basis[47]=1;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].projected_origin[8]=1;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].projected_origin[15]=1;});
     refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].local_vertices[3]=1;});
     refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].scratch_offset=16;});
     refuse([](auto&,auto&,auto&b,auto&){b.actors[0].source_address=1;});

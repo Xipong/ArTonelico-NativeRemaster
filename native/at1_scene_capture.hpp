@@ -26,6 +26,10 @@ struct SpritePacket {
     std::array<std::uint8_t,112> packet{};
     std::array<std::uint8_t,32> local_vertices{}, projected_vertices{};
     std::array<std::uint8_t,64> transform{};
+    // Source-bound inputs read by actor projection at 0x1b50f0.
+    std::array<std::uint8_t,128> view_projection{}; // context+80,+144
+    std::array<std::uint8_t,48> model_basis{}; // context+336, excluding position
+    std::array<std::uint8_t,16> projected_origin{}; // context+384
 };
 struct Frame {
     std::uint64_t transaction{}, source_frame{};
@@ -135,6 +139,9 @@ inline void sprite_end(const Cpu &c) {
     std::memcpy(out.local_vertices.data(),PS2_RAM+owner.stack+64,32);
     std::memcpy(out.projected_vertices.data(),PS2_RAM+owner.stack+128,32);
     std::memcpy(out.transform.data(),PS2_RAM+owner.context+208,64);
+    std::memcpy(out.view_projection.data(),PS2_RAM+owner.context+80,128);
+    std::memcpy(out.model_basis.data(),PS2_RAM+owner.context+336,48);
+    std::memcpy(out.projected_origin.data(),PS2_RAM+owner.context+384,16);
     at1_scene_provenance::stage(out.scratch_offset,out.packet,{pending.transaction,pending.source_frame,slot,owner.actor,owner.component,owner.index});
 }
 inline void end(const Cpu &c) {
@@ -182,7 +189,10 @@ inline bool write_report(std::FILE *file) {
             std::fprintf(file,"%s{\"actor_slot\":%u,\"actor_address\":%u,\"component_address\":%u,\"component_index\":%u,\"scratch_offset\":%u,\"packet\":\"",i?",":"",p.actor_slot,p.actor_address,p.component_address,p.component_index,p.scratch_offset);hex(p.packet);
             std::fputs("\",\"local_vertices\":\"",file);hex(p.local_vertices);
             std::fputs("\",\"projected_vertices\":\"",file);hex(p.projected_vertices);
-            std::fputs("\",\"transform\":\"",file);hex(p.transform);std::fputs("\"}",file);
+            std::fputs("\",\"transform\":\"",file);hex(p.transform);
+            std::fputs("\",\"view_projection\":\"",file);hex(p.view_projection);
+            std::fputs("\",\"model_basis\":\"",file);hex(p.model_basis);
+            std::fputs("\",\"projected_origin\":\"",file);hex(p.projected_origin);std::fputs("\"}",file);
         }
         std::fputc(']',file);
     }

@@ -47,7 +47,9 @@ std::optional<SpriteMotionCandidate> sprite_motion_candidate(
     const auto &generation_b=b.actors[y.actor_slot].registry_revision;
     if(!generation_a.epoch||!generation_a.revision||generation_a!=generation_b)return {};
     const auto &sa=a.sprites[ia],&sb=b.sprites[ib];
-    if(sa.local_vertices!=sb.local_vertices||sa.transform!=sb.transform||ra.setup!=rb.setup||
+    if(sa.local_vertices!=sb.local_vertices||sa.transform!=sb.transform||
+       sa.view_projection!=sb.view_projection||sa.model_basis!=sb.model_basis||
+       !std::equal(sa.projected_origin.begin()+8,sa.projected_origin.end(),sb.projected_origin.begin()+8)||ra.setup!=rb.setup||
        ra.shape[1]!=1||rb.shape[1]!=1)return {};
     // Only translation. Reject UV, color, depth, size, material or state changes.
     // setup index and packed bounds are allocation/position data, not material.

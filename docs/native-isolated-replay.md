@@ -148,3 +148,22 @@ Presentation remains disabled. The test exercises remove/reinsert, same-value
 writes, aliases, straddles, outside bounds, enable/reset epochs, plus rejection
 of changed/absent capture revisions. Camera origin and transform remain bounded
 samples, not a claim of complete recovered camera identity.
+
+### Per-sprite projection inputs
+
+The capture now owns the two 4x4 matrices at render-context offsets80 and144,
+the three basis vectors at336..383, and the projected origin at384..399, sampled
+at the same bound sprite packet endpoint as its combined matrix. These are not
+frame-wide guesses: `0x1b50f0` multiplies the position through the matrix at80 and
+writes384, then multiplies the matrix at144 by the four vectors at336..399 into
+the combined matrix at208. The sprite route (`0x127abc`) can further scale that
+combined matrix; the existing snapshot retains the actual resulting matrix.
+
+A translation proposal now requires identical per-sprite matrices/basis and
+projected depth/W, in addition to unchanged origin, local vertices, resulting
+combined matrix and GS setup. Only projected XY is allowed to differ. This
+closes the previous hole where different view inputs could be hidden behind an
+equal resulting transform. The matrices are source-bound projection inputs for
+this sprite arm, not a complete camera model for backgrounds, other draw arms
+or a scene-cut classifier. The report exposes the owned bytes for gameplay
+validation. No two-frame render queue or presentation switch is enabled.

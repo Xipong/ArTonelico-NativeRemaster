@@ -73,6 +73,8 @@ def test_scene_capture_real_wrapper(tmp_path):
     assert sprite_report['sprite_packet_count']==1 and not sprite_report['sprite_gpu_identity_proven']
     packet=sprite_report['sprite_packets'][0]
     assert len(packet['packet'])==224 and len(packet['transform'])==128
+    assert len(packet['view_projection'])==256 and len(packet['model_basis'])==96
+    assert len(packet['projected_origin'])==32
     assert len(packet['local_vertices'])==64 and len(packet['projected_vertices'])==64
     assert packet['scratch_offset']==8192+256 and packet['component_index']==3
     data=json.loads(report.read_text())
