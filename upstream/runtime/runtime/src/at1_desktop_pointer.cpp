@@ -311,19 +311,10 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
     return {o,equipment_generation_,top.scope,((shop||indexed||formation||keyboard_menu_owner_==Owner::help||keyboard_menu_owner_==Owner::install)?u16(ram,o):0u)|(indexed&&cards_extra_scope_?(0x10000u|(u32(ram,title_session_.object()+2408)<<20)):0u)};
 }
 std::uint64_t Coordinator::title_load_scope(std::span<const std::uint8_t> ram, std::uint32_t entry_stack) const {
-    if(menu_depth_ || framework_depth_!=1) return 0;
-    const auto &f=framework_[0];const auto o=f.object;
-    if(!f.scope || f.stack!=o || f.caller!=0x2d3e60 || f.initial_stage!=0 ||
-       std::uint64_t(entry_stack)+80!=o || !range(ram,o,2464) ||
-       u32(ram,o+2448)!=0x14377c || u32(ram,o-16)!=0x2d3e60 || u32(ram,entry_stack+16)!=0x13cd18 ||
-       u16(ram,o)!=3 || u32(ram,o+8)!=o || u32(ram,o+28)!=4 || u32(ram,o+1032)!=1 || u32(ram,o+2412)!=1) return 0;
-    constexpr std::uint32_t callbacks[]={0x2d333c,0x2d3448,0,0x2d3504};
-    constexpr NativeMenuStage stages[]={{0x2d379c,0x2d37f4},{0x2d3834,0x2d3868},{0x2d3940,0x2d395c},{0x2d3a00,0x2d3bec}};
-    for(unsigned i=0;i<4;++i)
-        if(u32(ram,o+12+i*4)!=callbacks[i] || u32(ram,o+32+i*4)!=stages[i].initialize || u32(ram,o+432+i*4)!=stages[i].update) return 0;
-    const auto selected=u16(ram,o+2378);
-    if(selected>=4 || u32(ram,o+2392+selected*4)!=1) return 0;
-    return f.scope;
+    const auto &frame=framework_[0];
+    const ::at1::source_ui::TitleLoadSourceContext context{
+        menu_depth_,framework_depth_,{frame.object,frame.stack,frame.scope,frame.caller,frame.initial_stage}};
+    return ::at1::source_ui::observe_title_load_scope(ram,context,entry_stack);
 }
 Coordinator::KeyboardMenuBinding Coordinator::title_binding(std::span<const std::uint8_t> ram) const {
     const auto &frame=framework_[0];
