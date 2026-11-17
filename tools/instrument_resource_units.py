@@ -15,6 +15,7 @@ import re
 import shutil
 import build_native_resources as resources
 import resource_profile as profiles
+import instrument_hse_owner_units as hse_owner
 from instrument_fastboot_units import plain_path, read_inputs, load_binding, sha
 
 PROFILE = profiles.load_profile()
@@ -143,7 +144,7 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_scene_registry', b'at1_scene_capture'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
     text = files[OWNER].decode('utf-8')
@@ -160,6 +161,12 @@ def validate(files, elf):
     for owner,lo,hi,aot_hash,elf_hash in SPRITE_SPANS:
         instrument_sprite_capture(files[owner].decode(),owner)
         if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('sprite complete ELF drift')
+    for owner,(lo,hi,_,elf_hash) in hse_owner.SPANS.items():
+        hse_owner.instrument(files[owner].decode(),owner)
+        if sha(image.read(lo,hi-lo))!=elf_hash:raise ValueError('HSE owner complete ELF drift')
+        for pc in (lo,hi):
+            if sum(data.count(f'L_{pc:08X}:\n'.encode()) for name,data in files.items() if name.endswith('.cpp'))!=1:
+                raise ValueError('duplicate HSE owner source label')
     scene = files[SCENE_OWNER].decode('utf-8')
     instrument_scene_registry(scene)  # Exact complete bodies and entry dispatch.
     for pc, (end, _, _, _, elf_hash) in SCENE_QUERIES.items():
@@ -210,6 +217,7 @@ def validate(files, elf):
         strlen_aot_sha256=STRLEN_AOT_SHA256,strlen_elf_sha256=STRLEN_ELF_SHA256,
         memset_aot_sha256=MEMSET_AOT_SHA256,memset_elf_sha256=MEMSET_ELF_SHA256,
         scene_capture={f'{v[1]:08X}': {'aot_sha256':v[3], 'elf_sha256':v[4]} for v in CAPTURE_SPANS+SPRITE_SPANS},
+        hse_owner={f'{v[0]:08X}': {'aot_sha256':v[2], 'elf_sha256':v[3]} for v in hse_owner.SPANS.values()},
         scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
@@ -265,11 +273,15 @@ def instrument(folder, output, elf, binding=None):
     transformed[CAPTURE_OWNER]=instrument_scene_capture(files[CAPTURE_OWNER].decode()).encode()
     for owner,*_ in SPRITE_SPANS:
         transformed[owner]=instrument_sprite_capture(files[owner].decode(),owner).encode()
+    for owner in hse_owner.SPANS:
+        transformed[owner]=hse_owner.instrument(transformed[owner].decode(),owner).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
         files={n:sha(b) for n,b in transformed.items()},
-        hooks={f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
+        hooks={'00125C00':'dormant HSE reset epoch invalidation/completion, no scene admission',
+               '001DB6E8':'dormant bounded HSE wrapper scope, no live presentation',
+               f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
                '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary',
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
