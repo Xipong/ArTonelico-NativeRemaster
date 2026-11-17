@@ -92,6 +92,11 @@ int main(int argc,char **argv){try{
   Cpu c{};c.budget=1000000;c.r[4].w[0]=SEL;c.r[29].w[0]=SP;c.r[31].w[0]=0x77777770;
   extern unsigned fixture_operand;fixture_operand=operand;input_native(c,0,0);check(c.r[2].w[0]==1,"actual native selector accepts clicked Item");
  }
+ fixture();draw();auto wheel=bridge.scroll(event(rp::EventKind::move),1,snapshot,bridge.binding(),ram(),{0x2c4ca8,R});
+ check(wheel.kind==rp::ActionKind::focus&&wheel.ordinal==1&&read()==0,"wheel never confirms");
+ check(bridge.scroll(event(rp::EventKind::move),-1,snapshot,bridge.binding(),ram(),{0x2c4ca8,R}).kind==rp::ActionKind::none,"wheel no wrap");
+ auto outside=event(rp::EventKind::move);outside.x=600;
+ check(bridge.scroll(outside,1,snapshot,bridge.binding(),ram(),{0x2c4ca8,R}).kind==rp::ActionKind::none,"wheel outside actual rows");
  fixture();draw();auto refuse=[&]{check(handle(event(rp::EventKind::primary_down)).kind==rp::ActionKind::none,"reject stale/foreign state");};
  st16(R,1);refuse();st16(R,0);st32(R+1032,2);refuse();st32(R+1032,1);
  st32(R+29432,1);refuse();st32(R+29432,0);st16(L+20416+2,104);refuse();

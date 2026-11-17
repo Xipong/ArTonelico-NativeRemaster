@@ -161,7 +161,7 @@ bool Coordinator::serial(std::uint64_t &v) {
     ++v; return true;
 }
 void Coordinator::revoke() {
-    at1_system_menu::navigation_revoke();main_navigation_={};choice_navigation_={};recipe_navigation_={};battle_navigation_={};equipment_navigation_={};equipment_collected_={};equipment_collected_frame_=0;equipment_draw_scope_=0;
+    at1_system_menu::navigation_revoke();items_navigation_={};main_navigation_={};choice_navigation_={};recipe_navigation_={};battle_navigation_={};equipment_navigation_={};equipment_collected_={};equipment_collected_frame_=0;equipment_draw_scope_=0;
     // Release the previous publisher BEFORE another can acquire the shared queue.
     choice_.set_modal_owner(false);
     at1_system_menu::pointer_revoke();pc_presented_generation_=0;
@@ -332,7 +332,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         // An allocated Items frame blocks its hidden parent even during a
         // category transition or nested target dialog. Only proven main phase
         // can collect pointer geometry; other phases fail closed.
-        if(items_.active(ram) && !widescreen_) next=Owner::items;
+        if(items_.active(ram)) next=Owner::items;
     }
     else if (equipment.object) next=keyboard_menu_owner_;
     else if(widescreen_) {
@@ -386,6 +386,12 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         else {choice_navigation_={};desktop_input::keyboard_navigation().revoke();}
     }
+    if(next==Owner::items && items_navigation_.generation) {
+        const auto env=transport_.environment();
+        if(items_navigation_==items_.binding() && items_.active(ram) && desktop_input::keyboard_navigation().active(frame_,env))
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        else {items_navigation_={};desktop_input::keyboard_navigation().revoke();}
+    }
     if(next==Owner::recipe && recipe_navigation_.generation) {
         const auto env=transport_.environment();
         if(recipe_navigation_==recipe_.binding() && desktop_input::keyboard_navigation().active(frame_,env))
@@ -426,9 +432,9 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         // Source keyboard ownership does not depend on a coordinate transform.
         // Pointer admission does: movie/mixed fallback may use another aspect.
         if (!s.viewport_matches && owner_!=Owner::main_menu &&
-            owner_!=Owner::recipe && owner_!=Owner::battle && owner_!=Owner::equipment && owner_!=Owner::status) { revoke(); continue; }
+            owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::equipment && owner_!=Owner::status) { revoke(); continue; }
         if (!s.viewport_matches) {
-            transport_.clear();menu_.cancel();recipe_.cancel();battle_.cancel();
+            transport_.clear();menu_.cancel();recipe_.cancel();items_.cancel();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
             battle_acked_={};battle_ack_slot_=0;
         }
@@ -475,8 +481,11 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 transport_.clear(); items_.cancel(); items_pending_=false;
                 if (!serial(menu_surface_)) return;
             }
-            items_presented_=s.items; items_presented_valid_=true;
-            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            items_presented_=s.items; items_presented_valid_=s.viewport_matches && !widescreen_;
+            if(items_presented_valid_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false,true});
+            else transport_.clear(); // keyboard uses source ACK, never guessed wide coordinates
+            items_navigation_=s.items.binding;
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if (owner_==Owner::recipe) {
             if (!(s.recipe.binding==recipe_.binding()) || consumed_recipe_==s.recipe.binding.generation) continue;
             if (!recipe_presented_valid_ || !at1_recipe_pointer::same_surface(recipe_presented_,s.recipe)) {
@@ -810,6 +819,15 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
        u32(ram,0xadea30) || u32(ram,0xadea28)) { items_.cancel(); transport_.clear(); return; }
     desktop_input::PointerCommand command{};
     for(unsigned n=0;n<16 && transport_.take(frame_,menu_surface_,command);++n) {
+        if(command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement) {
+            at1_pointer::Event e{at1_pointer::EventKind::move,double(command.x),double(command.y),items_presented_.frame,viewport_};
+            const auto a=items_.scroll(e,command.action==desktop_input::PointerAction::increment ? -1 : 1,items_presented_,b,ram,{pc,b.owner});
+            if(a.kind!=at1_pointer::ActionKind::focus) continue;
+            if(!kernel::scroll_items_pointer_focus(c,pc,b.owner,a.ordinal,a.item_id)) { revoke(); return; }
+            // Native setter may move the viewport. No click can reuse old rows,
+            // and wheel navigation never turns into an item-use confirmation.
+            items_.cancel();items_presented_valid_=false;transport_.clear();return;
+        }
         if(command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
            command.y<0 || command.y>=65536) { items_.cancel(); continue; }
         at1_pointer::Event e{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),items_presented_.frame,viewport_};
@@ -825,8 +843,15 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram,
     frame_boundary(ram);
     if (owner_==Owner::items) {
         if(!items_pending_) return original;
+        if(original || u32(ram,0xadea30) || u32(ram,0xadea28)) { revoke(); return original; }
+        // The category selector executes first in the same Items main update.
+        // It must not consume the list's pending pulse. Only the authenticated
+        // generic-list read is the one-shot consumer.
+        const auto binding=items_.binding();
+        if(c.r[4].w[0]!=binding.owner+2762 || c.r[31].w[0]!=0x1422b0 ||
+           std::uint64_t(c.r[29].w[0])+128!=binding.owner) return original;
         items_pending_=false;
-        if(original || u32(ram,0xadea30) || u32(ram,0xadea28) || !items_presented_valid_ ||
+        if(!items_presented_valid_ ||
            frame_<items_pending_frame_ || frame_-items_pending_frame_>2) { revoke(); return original; }
         const auto operand=items_.pressed_read(ram,items_.binding(),
             {0x11e870,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
@@ -989,6 +1014,7 @@ Coordinator &session() {
     return coordinator;
 }
 } // namespace ps2::at1_desktop_pointer
+
 
 
 

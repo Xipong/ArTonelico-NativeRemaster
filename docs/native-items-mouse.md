@@ -24,7 +24,9 @@ consumer. It does not write inventory IDs or the global pad word.
   controller input, category transition and retirement refuse pointer dispatch.
 
 Initial scope is visible eligible Items rows in **4:3**. Wide inventory geometry
-remains closed pending scoped rendering proof. Category tabs, scrolling, target
+remains closed pending scoped rendering proof. Wheel navigation over these rows moves one adjacent enabled item without
+wrapping or confirming, using the original setter/clamp to update scroll/cache.
+Old geometry is retired until a new ACK. Category tabs, target
 selection and item-use effects are not claimed as mouse-enabled by this change.
 Keyboard/controller paths remain native. Full live-game/GPU validation remains
 outstanding; this checkpoint is not a complete PC-remaster declaration.
@@ -49,3 +51,17 @@ endpoints. It covers 100 setter ABI/budget cases, 23 pre-mutation refusals,
 4 fatal partial-call paths, both list modes/scrolled positions, ten stale or
 foreign input refusals and ownership reacquisition after a nested dialog.
 It does not execute item consumption or launch the game.
+
+Wheel integration additionally covers both list modes, upward/downward crossing of
+the visible-row boundary, list endpoints and stale geometry after scroll.
+
+The Items category selector executes before the list selector in each main
+update. It cannot consume the list's delayed pointer confirmation: the pending
+pulse is retired only at the exact list selector identity (G+58, RA `1422b0`,
+stack owner-128), or by cancellation/native input. The regression exercises this
+category-then-list ordering.
+
+Completed source list frames also admit the existing keyboard navigation policy
+in wide/aspect-fallback presentation. That admission is separate from mouse
+geometry and is revoked on a nested phase, source retirement or environment
+change. It does not authorize wide inventory coordinates or child-dialog keys.

@@ -50,8 +50,8 @@ void render_items(){
  Cpu c{};c.budget=1000000;c.r[4].w[0]=0x100;c.r[5].w[0]=G;c.r[29].w[0]=SP;c.r[31].w[0]=0x14278c;
  st32(SP+16,0x31ae04);st32(SP+32,0x2c497c);mapped_rows=0;draw_native(c,0,0);
 }
-void present_items(bool success=true){
- render_items();++tick;co.on_frame_submitted(ram(),tick);
+void present_items(bool success=true,bool viewport_matches=true){
+ render_items();++tick;co.on_frame_submitted(ram(),tick,viewport_matches);
  bool ack=false;std::thread render([&]{ack=co.on_frame_presented(tick,success);});render.join();check(ack,"exact submitted ACK");co.frame_boundary(ram());
 }
 void click_items(int x=40,int y=147){auto result=transport.click(tick,(x*65536+639)/640,(y*65536+447)/448,false);check(result.buttons==0,"global LMB confirm");}
@@ -95,8 +95,28 @@ int main(int argc,char **argv){try{
  for(int mode:{3,4})for(int scroll:{0,4}){
   birth_items(mode,scroll);present_items();click_items();auto before=dispatch_count;run_mapping();
   check(dispatch_count==before+1&&ld16(G+1088)==scroll+1&&ld32(R+29436)==10,"ACK cell -> original setter -> original Item mapping");
+  { auto category=g_cpu;category.r[4].w[0]=R+1528;category.r[31].w[0]=0x2c44c0;category.r[29].w[0]=R-96;
+    check(co.selector_pressed(category,std::span<std::uint8_t>(g_ram,kRamSize),0)==0,"category selector stole Items pulse"); }
   check(run_input()==1,"ORIGINAL native selector did not accept Items");
   check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0&&ld32(0xadea30)==0,"duplicate/global confirm");
+ }
+ // Wheel moves focus through the actual setter/clamp and can cross the
+ // visible-row boundary. No confirm or global pad word is manufactured.
+ for(int mode:{3,4})for(int dir:{-1,1}) {
+  birth_items(mode,dir<0?4:0);
+  if(dir>0){st16(G+1088,9);for(int i=0;i<10;++i)st8(G+48+i,i==9?0:255);}
+  present_items();const int selected=static_cast<std::int16_t>(ld16(G+1088));
+  auto result=transport.wheel(tick,(40*65536+639)/640,(147*65536+447)/448,-dir);
+  check(result.buttons==0,"wheel wrote pad buttons");auto before=dispatch_count;run_mapping();
+  const int expected=dir<0?3:1;
+  check(dispatch_count==before+1&&ld16(G+1088)==selected+dir&&ld16(G+1092)==expected&&ld32(G+2144)==unsigned(expected),"original wheel scroll/cache");
+  check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0&&ld32(0xadea30)==0,"wheel armed item use");
+  click_items();before=dispatch_count;run_mapping();check(before==dispatch_count,"old rows reused after scroll");
+ }
+ for(int dir:{-1,1}) {
+  birth_items(4,dir<0?0:6);if(dir>0){st16(G+1088,15);for(int i=0;i<10;++i)st8(G+48+i,i==9?0:255);}
+  present_items();transport.wheel(tick,(40*65536+639)/640,(147*65536+447)/448,-dir);auto before=dispatch_count;run_mapping();
+  check(before==dispatch_count,"wheel wrapped list boundary");
  }
  for(int failure=0;failure<10;++failure){
   birth_items();present_items(failure!=0);click_items(failure==1?301:40,failure==2?139:147);
@@ -115,5 +135,11 @@ int main(int argc,char **argv){try{
  birth_items();present_items();st16(R,1);co.frame_boundary(ram());check(co.owner()==dp::Owner::none,"hidden parent owns input");
  st16(R,0);co.frame_boundary(ram());present_items();click_items();auto before=dispatch_count;run_mapping();
  check(dispatch_count==before+1&&run_input()==1,"returned Items cannot reacquire source ownership");
+ // Source-bound keyboard admission survives wide/aspect fallback; pointer
+ // never borrows that permission for unproved screen coordinates.
+ transport.publish_environment({true,true,false,true,2});birth_items();present_items(true,false);
+ check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"Items wide source keyboard lease missing");
+ click_items();before=dispatch_count;run_mapping();check(before==dispatch_count,"wide Items pointer admitted");
+ st16(R,1);co.frame_boundary(ram());check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"nested Items retained keyboard lease");
  std::cout<<"Items desktop kernel/coordinator PASS: CPU only, no game/GPU\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

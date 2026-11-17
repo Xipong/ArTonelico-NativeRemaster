@@ -87,7 +87,7 @@ private:
     at1_pointer::Bridge choice_bridge_{""};
     at1_items_pointer::Bridge items_{""};
     at1_items_pointer::Snapshot items_collected_{}, items_presented_{};
-    at1_items_pointer::Binding items_identity_{};
+    at1_items_pointer::Binding items_identity_{}, items_navigation_{};
     bool items_collected_valid_{}, items_presented_valid_{}, items_pending_{};
     std::uint64_t items_pending_frame_{};
     at1_recipe_pointer::Bridge recipe_{""};
@@ -139,6 +139,7 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+
 
 
 
