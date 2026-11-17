@@ -40,3 +40,7 @@ The instrumenter pins the entire retail ELF, affected units and seam words;
 composition tests reject drift and duplicate transforms. No game build or
 release package is produced. This is not a claim of full Save/Load screen,
 mouse, memory-card, overwrite or end-to-end gameplay validation.
+
+The separately authenticated Load sibling is described in
+[load-slot-keyboard-navigation.md](load-slot-keyboard-navigation.md). It does
+not borrow this Save lifetime or its presentation ACK.

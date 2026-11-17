@@ -171,7 +171,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     assert hashlib.sha256(slot_source).hexdigest()=='0204c88621c6a6d7f6f464e7a82b821192a8304673200cc226dcaeab99af8b13'
     source=source.replace('void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){',
         'void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==327){if(c.r[4].w[0]!=5)throw std::runtime_error("unexpected slot preview");c.pc=c.r[31].w[0];return;}')
-    source=source.replace('c.r[4].w[0]!=16)', 'c.r[4].w[0]!=16 && c.r[4].w[0]!=17 && c.r[4].w[0]!=18)')
+    source=source.replace('c.r[4].w[0]!=16)', 'c.r[4].w[0]!=16 && c.r[4].w[0]!=17 && c.r[4].w[0]!=18 && c.r[4].w[0]!=20)')
     source+='void save_timer(Cpu&,std::uint32_t,std::uint32_t);void save_busy(Cpu&,std::uint32_t,std::uint32_t);void save_set(Cpu&,std::uint32_t,std::uint32_t);void save_get(Cpu&,std::uint32_t,std::uint32_t);\n'
     source+='void unit_0083(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==151)save_timer(c,0,d);else if(e==153)save_busy(c,0,d);else if(e==187)save_set(c,0,d);else if(e==188)save_get(c,0,d);else throw std::runtime_error("unselected Save native edge");}\n'
     unit=(out/'unit_0083.cpp').read_text()
@@ -204,7 +204,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     for name,lo,hi in [('qty_widget',0x3093d4,0x30944c),('qty_hide',0x3095e4,0x30961c)]:source+=wrap(name,part(slot_source.decode(),lo,hi))
     source+=wrap('shop_buy_quantity',part((out/'unit_0077.cpp').read_text(),0x2dc5e8,0x2dc650))
     source+=wrap('shop_sell_quantity',part((out/'unit_0077.cpp').read_text(),0x2dcf9c,0x2dd004))
-    source=source.replace('c.r[4].w[0]!=18)', 'c.r[4].w[0]!=18 && c.r[4].w[0]!=24)')
+    source=source.replace('c.r[4].w[0]!=20)', 'c.r[4].w[0]!=20 && c.r[4].w[0]!=24)')
     source+=wrap('shop_buy_confirmation',part((out/'unit_0077.cpp').read_text(),0x2dc770,0x2dc810))
     source+=wrap('shop_sell_confirmation',part((out/'unit_0077.cpp').read_text(),0x2dd124,0x2dd1c4))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)

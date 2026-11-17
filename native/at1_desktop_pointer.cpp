@@ -245,20 +245,22 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
 }
 Coordinator::KeyboardMenuBinding Coordinator::save_binding(std::span<const std::uint8_t> ram) const {
     const auto o=save_object_;
-    // Only the original Save slot-selection phase. Never authorize formatting,
-    // overwrite prompts, progress/error dialogs, Load or unknown native modals.
+    // Only source-bound Save/Load slot selection. Never authorize formatting,
+    // overwrite prompts, progress/error dialogs or unknown native modals.
     if(!save_ready_ || !save_entry_stack_ || !save_loop_stack_ || framework_depth_ ||
        !range(ram,o,63104) || u32(ram,save_global_)!=o ||
-       u16(ram,o+63078)!=3 || u16(ram,o+63076)!=2 || u16(ram,o+63090)>=12 ||
-       (u32(ram,o+63096)&2) || u32(ram,save_entry_stack_-8)!=0x2bf33c ||
-       u32(ram,save_loop_stack_+24)!=0x30c548) return {};
-    return {o,save_generation_,save_loop_stack_};
+       (save_mode_!=2 && save_mode_!=3) || u16(ram,o+63078)!=save_mode_ || u16(ram,o+63076)!=2 || u16(ram,o+63090)>=12 ||
+       (u32(ram,o+63096)&2) || u32(ram,save_entry_stack_-(save_mode_==2?16:8))!=(save_mode_==2?0x2bf34cu:0x2bf33cu) ||
+       u32(ram,save_loop_stack_+24)!=(save_mode_==2?0x30c438u:0x30c548u)) return {};
+    return {o,save_generation_,save_loop_stack_,save_mode_};
 }
 void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
-    if(pc==0x30c4e8) {
+    if(pc==0x30c4e8 || pc==0x30c3e0) {
+        const bool load=pc==0x30c3e0;
+        save_mode_=load?2:3;
         save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=0;
-        if(menu_depth_ && sp>=48 && !(sp&15) && c.r[31].w[0]==0x2bf33c &&
+        if(menu_depth_ && sp>=(load?64u:48u) && !(sp&15) && c.r[31].w[0]==(load?0x2bf34cu:0x2bf33cu) &&
            std::uint64_t(sp)+32==menus_[menu_depth_-1].stack && c.r[28].w[0]>=20544 &&
            range(ram,c.r[28].w[0]-20544,4)) {
             if(!serial(save_generation_))return;
@@ -267,15 +269,17 @@ void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::ui
         revoke();
     } else if(pc==0x30c0f0) {
         const auto object=u32(ram,save_global_);
-        if(save_entry_stack_ && std::uint64_t(sp)+48==save_entry_stack_ &&
+        if(save_entry_stack_ && std::uint64_t(sp)+(save_mode_==2?64:48)==save_entry_stack_ &&
            c.r[28].w[0]>=20544 && c.r[28].w[0]-20544==save_global_ &&
-           u32(ram,save_entry_stack_-8)==0x2bf33c && u32(ram,sp+24)==0x30c548 &&
+           u32(ram,save_entry_stack_-(save_mode_==2?16:8))==(save_mode_==2?0x2bf34cu:0x2bf33cu) &&
+           u32(ram,sp+24)==(save_mode_==2?0x30c438u:0x30c548u) &&
            object && !(object&15) && range(ram,object,63104)) {
             save_object_=object;save_loop_stack_=sp;save_ready_=true;
         } else {save_ready_=false;save_object_=save_loop_stack_=0;}
     } else if(pc==0x30c34c && sp==save_loop_stack_) {
         save_ready_=false;revoke();
-    } else if(pc==0x30c578 && std::uint64_t(sp)+16==save_entry_stack_) {
+    } else if(((pc==0x30c578 && save_mode_==3) || (pc==0x30c4d4 && save_mode_==2)) &&
+              std::uint64_t(sp)+(save_mode_==2?32:16)==save_entry_stack_) {
         save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=0;revoke();
     }
     frame_boundary(ram);
@@ -299,13 +303,13 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
         {0x30dafc,0x27bdffe0},{0x30dc90,0xdfb00000},
         {0x2c3d34,0x3c0c0001},{0x2c3d98,0x03a0202d},{0x2c3e24,0x3c0c0001},
         {0x2c2784,0x27bdffc0},{0x2c2a5c,0xdfb00000},
-        {0x30c4e8,0x27bdfff0},{0x30c0f0,0x8f8fafc0},{0x30c314,0x0c0c2fec},
+        {0x30c3e0,0x27bdffe0},{0x30c4d4,0xdfb00000},{0x30c4e8,0x27bdfff0},{0x30c0f0,0x8f8fafc0},{0x30c314,0x0c0c2fec},
         {0x30c334,0x0c041ad4},{0x30c34c,0x0c042162},{0x30c578,0xdfb00000},
         {0x2dd488,0x3c0c0001},{0x2dd4f8,0x0c06616a},{0x2dd6c0,0x3c0c0001},
         {0x2dbba8,0x27bdffe0},{0x2dbd68,0xdfb10008}};
     const auto site=std::find_if(std::begin(sites),std::end(sites),[&](const auto &s){return s[0]==pc;});
     if(site==std::end(sites) || u32(ram,pc)!=(*site)[1]){cancel();return;}
-    if(pc==0x30c4e8 || pc==0x30c0f0 || pc==0x30c314 || pc==0x30c334 || pc==0x30c34c || pc==0x30c578) {
+    if(pc==0x30c3e0 || pc==0x30c4d4 || pc==0x30c4e8 || pc==0x30c0f0 || pc==0x30c314 || pc==0x30c334 || pc==0x30c34c || pc==0x30c578) {
         save_observe(c,pc,ram);return;
     }
     const auto sp=c.r[29].w[0];

@@ -129,6 +129,7 @@ private:
     std::uint32_t save_object_{}, save_global_{}, save_entry_stack_{}, save_loop_stack_{};
     std::uint64_t save_generation_{}, save_collected_frame_{};
     bool save_ready_{};
+    std::uint16_t save_mode_{};
     KeyboardMenuBinding save_navigation_{}, save_collected_{}, save_draw_{};
     std::uint16_t shop_id_{};
     Owner keyboard_menu_owner_{Owner::none}; // mutually exclusive native stack allocation
