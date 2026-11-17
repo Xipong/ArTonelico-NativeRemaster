@@ -12,7 +12,7 @@
 #include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target, help, install, title, title_extra, music_hall, movie_theater, gallery };
+enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target, help, install, title, title_extra, music_hall, movie_theater, gallery, grathnode };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -69,6 +69,11 @@ private:
         std::uint32_t phase{};
         bool operator==(const KeyboardMenuBinding &) const = default;
     };
+    struct GrathnodeBinding {
+        KeyboardMenuBinding source{};
+        std::uint32_t category{},count{},selected{},item{};
+        bool operator==(const GrathnodeBinding &) const = default;
+    };
     struct GalleryBinding {
         KeyboardMenuBinding source{};
         std::uint32_t selected{}, resource{};
@@ -99,6 +104,7 @@ private:
         at1_battle_pointer::Snapshot battle{};
         at1_system_menu::PointerSnapshot pc{};
         GalleryBinding gallery{};
+        GrathnodeBinding grathnode{};
         KeyboardMenuBinding equipment{}, save{}, title{}, extra{}, music{}, movie{};
     };
     at1_shop_pointer::Binding shop_confirmation_binding(std::span<const std::uint8_t>) const;
@@ -108,11 +114,13 @@ private:
     std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
     KeyboardMenuBinding title_binding(std::span<const std::uint8_t>) const;
     std::uint64_t extra_parent_scope(std::span<const std::uint8_t>,std::uint32_t) const;
-    enum class ExtraChild { none, cards, music, movie, gallery };
+    enum class ExtraChild { none, cards, music, movie, gallery, grathnode };
     KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,ExtraChild child=ExtraChild::none) const;
     KeyboardMenuBinding music_binding(std::span<const std::uint8_t>,bool require_map=true) const;
     bool music_map(std::span<const std::uint8_t>,bool verify) const;
     void music_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
+    GrathnodeBinding grathnode_binding(std::span<const std::uint8_t>) const;
+    void grathnode_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
     GalleryBinding gallery_binding(std::span<const std::uint8_t>,bool require_map=true) const;
     bool gallery_map(std::span<const std::uint8_t>,bool verify) const;
     void gallery_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
@@ -212,6 +220,10 @@ private:
     std::array<std::uint16_t,99> music_indices_{};
     std::array<std::uint32_t,99> music_labels_{},music_tracks_{};
     KeyboardMenuBinding music_navigation_{},music_collected_{},music_draw_{};
+    std::uint32_t grathnode_object_{},grathnode_entry_stack_{},grathnode_draw_stack_{};
+    std::uint64_t grathnode_generation_{},grathnode_parent_scope_{},grathnode_collected_frame_{},grathnode_draw_frame_{};
+    bool grathnode_ready_{};
+    GrathnodeBinding grathnode_navigation_{},grathnode_collected_{},grathnode_draw_{};
     std::uint32_t gallery_object_{},gallery_entry_stack_{},gallery_draw_stack_{},gallery_draw_context_{},gallery_count_{};
     std::uint64_t gallery_generation_{},gallery_parent_scope_{},gallery_collected_frame_{},gallery_draw_frame_{};
     bool gallery_ready_{},gallery_mapped_{},gallery_image_entered_{},gallery_image_complete_{},gallery_overlay_complete_{};

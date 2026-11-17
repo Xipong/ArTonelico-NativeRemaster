@@ -311,6 +311,37 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+=wrap('install_slot_selector',part((GENERATED/'unit_0087.cpp').read_text(),0x31cd18,0x31cda4))
     source+=wrap('install_slot_hide',part((GENERATED/'unit_0087.cpp').read_text(),0x31d24c,0x31d28c))
     source+=wrap('install_number_selector',part((out/'unit_008A.cpp').read_text(),0x32b938,0x32b970))
+
+    # Grathnode: actual category selector, list selector, outer update and full draw.
+    # Item list building, description updates and renderer endpoints are capture-only.
+    source=source.replace('using namespace ps2;', 'using namespace ps2;\nbool grath_capture=false;unsigned grath_draw_calls=0;\n',1)
+    def grath_adapt(before,after):
+        nonlocal source
+        assert source.count(before)==1
+        source=source.replace(before,after,1)
+    grath_adapt('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',
+        'void grath_template_bind(Cpu&,std::uint32_t,std::uint32_t);void popup_initialize(Cpu&,std::uint32_t,std::uint32_t);void grath_selector_construct(Cpu&,std::uint32_t,std::uint32_t);void grath_selector_disable(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(grath_capture){if(e==127){popup_initialize(c,0,d);return;}if(e==129){grath_selector_construct(c,0,d);return;}if(e==166){grath_selector_disable(c,0,d);return;}if(e==104){grath_template_bind(c,0,d);return;}if(e==125||e==116){c.pc=c.r[31].w[0];return;}}')
+    grath_adapt('void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){',
+        'void grath_category_update(Cpu&,std::uint32_t,std::uint32_t);void grath_category_get(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){if(grath_capture){if(e==54){grath_category_update(c,0,d);return;}if(e==75){grath_category_get(c,0,d);return;}if(e==56||e==213){++grath_draw_calls;c.pc=c.r[31].w[0];return;}}')
+    grath_adapt('void unit_0087(Cpu&c,std::uint32_t e,std::uint32_t d){',
+        'void unit_0087(Cpu&c,std::uint32_t e,std::uint32_t d){if(grath_capture&&(e==164||e==192||e==173)){if(e==173)++grath_draw_calls;c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){',
+        'void unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){if(grath_capture&&e==469){++grath_draw_calls;c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){',
+        'void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(grath_capture&&e==264){++grath_draw_calls;c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_000D(Cpu&c,std::uint32_t e,std::uint32_t d){',
+        'void unit_000D(Cpu&c,std::uint32_t e,std::uint32_t d){if(grath_capture&&e==91){++grath_draw_calls;c.pc=c.r[31].w[0];return;}')
+    source+='void install_recipe_list(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0086(Cpu&c,std::uint32_t e,std::uint32_t d){if(!grath_capture)throw std::runtime_error("unexpected Grathnode list endpoint");if(e==319){install_recipe_list(c,0,d);return;}if(e==424||e==327||e==321){if(e==321)++grath_draw_calls;c.pc=c.r[31].w[0];return;}throw std::runtime_error("unknown Grathnode list endpoint");}\n'
+    for name,unit,lo,hi in [
+        ('grath_category_activate','unit_0071.cpp',0x2c4410,0x2c44b0),
+        ('grath_category_update','unit_0071.cpp',0x2c44b0,0x2c44cc),
+        ('grath_category_get','unit_0071.cpp',0x2c47fc,0x2c4804),
+        ('grath_selector_construct','unit_0007.cpp',0x11e7ac,0x11e7f8),
+        ('grath_template_bind','unit_0007.cpp',0x11e34c,0x11e3ac),
+        ('grath_selector_disable','unit_0007.cpp',0x11f540,0x11f63c),
+        ('grath_update','unit_0075.cpp',0x2d66f0,0x2d685c),
+        ('grath_draw','unit_0075.cpp',0x2d663c,0x2d66b4),
+    ]:source+=wrap(name,part((out/unit).read_text(),lo,hi))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')

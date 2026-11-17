@@ -1,3 +1,11 @@
+void popup_size(ps2::Cpu&,unsigned,unsigned);
+void equipment_hook_002D685C(ps2::Cpu&);
+void equipment_hook_002D68C0(ps2::Cpu&);
+void equipment_hook_002D68D4(ps2::Cpu&);
+void equipment_hook_002D663C(ps2::Cpu&);
+void equipment_hook_002D66A0(ps2::Cpu&);
+extern bool grath_capture;extern unsigned grath_draw_calls;
+void grath_category_activate(ps2::Cpu&,unsigned,unsigned);void grath_update(ps2::Cpu&,unsigned,unsigned);void grath_draw(ps2::Cpu&,unsigned,unsigned);
 extern bool gallery_capture,gallery_skip_image;extern unsigned gallery_image_packets;extern std::vector<int> gallery_resources;
 void gallery_map_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void gallery_update_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
@@ -999,6 +1007,44 @@ int main(int argc,char **argv){try{
    transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus return reused ACK");mp();
    c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D70AC(c);flush();check(co.owner()!=Owner::movie_theater&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie destruction leaked lease");
    c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie exit lent Extra ACK");ep();
+  }
+  {constexpr unsigned ENTRY=E-64,O=ENTRY-27920,Q=O+1036,W=Q+4,L=O+2192,G=L+16;
+   ps2::st16(E+2510,3);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
+   std::fill(ram.begin()+O-512,ram.begin()+ENTRY,0);
+   c={};c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d433c;equipment_hook_002D685C(c);flush();check(co.owner()!=Owner::grathnode,"Grathnode borrowed Gallery origin");
+   c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d432c;equipment_hook_002D685C(c);
+   ps2::st32(O+27904,0x2d432c);ps2::st32(O+8,O);ps2::st32(O+12,0x2d658c);ps2::st32(O+16,0x2d6620);ps2::st32(O+24,0x2d663c);ps2::st32(O+28,1);ps2::st32(O+32,0x2d66b4);ps2::st32(O+432,0x2d66f0);ps2::st32(O+1032,1);
+   c.r[29].w[0]=O;equipment_hook_002D68C0(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[31].w[0]=0x2d68cc;equipment_hook_0013CC38(c);ps2::st32(O-16,0x2d68cc);
+   grath_capture=true;c={};c.budget=1000000;c.r[4].w[0]=Q;c.r[29].w[0]=O-256;c.r[31].w[0]=0x765432;grath_category_activate(c,0,0);grath_capture=false;
+   check(ps2::ld32(Q)==2&&ps2::ld16(W+1024)==1&&ps2::ld16(W+1026)==8&&ps2::ld16(W+1028)==4,"Grathnode actual category initializer");
+   for(unsigned i=0;i<8;++i)check((ram[W+i]&3)==(i<4?0:3),"Grathnode original disabled category");
+   // Bounded generic-list data represents three authored IDs; list construction is not under test.
+   c={};c.budget=1000000;c.r[4].w[0]=G+58;c.r[29].w[0]=O-256;c.r[31].w[0]=0x765432;popup_initialize(c,0,0);
+   c={};c.budget=1000000;c.r[4].w[0]=G+58;c.r[5].w[0]=1;c.r[6].w[0]=3;c.r[29].w[0]=O-256;c.r[31].w[0]=0x765432;popup_size(c,0,0);
+   ps2::st16(G+1094,ps2::ld16(G+1094)|0x600);ps2::st16(L+4,3);ps2::st16(L+21550,3);
+   ps2::st32(G,0x4207b0);ps2::st32(G+12,10);ps2::st32(G+16,4);ps2::st32(G+20,4);ps2::st32(G+24,3);ps2::st32(G+32,3);ps2::st32(G+36,L+2304);ps2::st32(G+2144,0);ps2::st16(G+1092,0);
+   for(unsigned i=0;i<3;++i)ps2::st16(L+20416+2*i,100+i);ps2::st32(O+27888,4);ps2::st32(O+27892,100);
+   flush();check(co.owner()==Owner::grathnode&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode missing separate owner or inherited ACK");
+   auto gp=[&](bool ok=true){grath_capture=true;grath_draw_calls=0;c={};c.budget=1000000;c.r[4].w[0]=0x1110000;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;grath_draw(c,0,0);grath_capture=false;check(c.pc==0x13cd50&&grath_draw_calls==7,"Grathnode incomplete original draw");auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f,ok);flush();};
+   c={};c.r[4].w[0]=0x1110000;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D663C(c);submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode partial draw admitted");
+   gp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode missing full draw ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Grathnode invented pointer");
+   gp(false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode failed ACK");gp();
+   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1036u,2068u,2076u,2084u,2184u,2196u,2208u,2220u,2224u,2228u,2232u,2240u,2244u,3290u,3292u,3294u,3296u,22608u,23742u,27888u,27892u,27904u}){
+    const auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==2076?256:1));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode source shape drift");ps2::st32(O+off,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode repair reused ACK");gp();
+   }
+   for(unsigned key:{0u,32u,128u,64u,16u,8192u,16384u}){
+    ps2::st32(0xadea30,key);ps2::st32(0xadea28,key);const auto category=ps2::ld16(W+1028),row=ps2::ld16(G+1088);
+    grath_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd18;grath_update(c,0,0);grath_capture=false;
+    check(c.pc==0x13cd18&&c.r[2].sw[0]==(key==16384?1:-1),"Grathnode original list Cancel result");
+    if(key==32)check(ps2::ld16(W+1028)==category+1,"Grathnode actual Right");if(key==128)check(ps2::ld16(W+1028)==category-1,"Grathnode actual Left");
+    if(key==64)check(ps2::ld16(G+1088)==row+1,"Grathnode actual Down");if(key==16)check(ps2::ld16(G+1088)==row-1,"Grathnode actual Up");
+    flush();if(key&&key!=16384&&key!=8192)check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode selection reused old ACK");gp();
+   }
+   ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);
+   transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode focus return reused ACK");gp();
+   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode nested child");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode child return reused ACK");gp();
+   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D68D4(c);flush();check(co.owner()!=Owner::grathnode&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Grathnode leaked lifetime");
+   c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();ep();
   }
   {constexpr unsigned ENTRY=E-64,O=ENTRY-4160,G=O+1040,CTX=0x1110000;
    ps2::st16(E+2510,4);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
