@@ -16,6 +16,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -286,7 +287,7 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
                 // CS30 is TWO original ordinary fallback positions. Keep the
                 // four-byte source span in one word; neither position is owned.
                 for(unsigned n=0;n<token.ordinary_pairs;++n)
-                    measured.push_back({std::uint32_t(i+n*2),2,s.d,s.d,1,1,true});
+                    measured.push_back({std::uint32_t(i+n*2),2,s.d,s.d,1,1,true,false,false,false,n!=0,n+1<token.ordinary_pairs});
             }else if(token.kind==Kind::image){
                 const auto descriptor=token.descriptor;
                 require(ld32(0x58dfc8+token.parameter*4)==descriptor&&ld16(descriptor+10)*16u==token.width_fixed&&ld16(descriptor+12)*16u==token.height_fixed,"source-bound native image descriptor drift");
@@ -306,7 +307,13 @@ Slot plan_layout(const Target &target,std::uint32_t text) {
         auto ink=std::uint32_t((std::uint64_t(metric.ink_right)*s.d+23)/24);
         require(advance>0,"proportional quantized advance is zero");
         const bool space=pair==ascii_pair(0)||pair==0x8140;
-        measured.push_back({std::uint32_t(i),2,advance,ink,1,1,true,space});i+=2;
+        const auto ch=owned<0?char32_t{}:glyph_scalar(owned);
+        const bool close=std::find(std::begin(kKinsoku),std::end(kKinsoku),pair)!=std::end(kKinsoku) ||
+            (ch && std::u32string_view(U",.!?:;%)]}>").find(ch)!=std::u32string_view::npos);
+        constexpr std::uint16_t openings[]={0x8165,0x8167,0x8169,0x816b,0x816d,0x816f,0x8171,0x8173,0x8175,0x8177,0x8179};
+        const bool open=std::find(std::begin(openings),std::end(openings),pair)!=std::end(openings) ||
+            (ch && std::u32string_view(U"([{<").find(ch)!=std::u32string_view::npos);
+        measured.push_back({std::uint32_t(i),2,advance,ink,1,1,true,space,false,space,close,open});i+=2;
     }
     ::at1::text_flow::Layout planned;
     const auto error=::at1::text_flow::plan(b,measured,std::uint32_t(width),planned);

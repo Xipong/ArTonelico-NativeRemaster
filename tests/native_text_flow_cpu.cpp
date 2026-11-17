@@ -40,5 +40,22 @@ int main() {
     assert(flow::plan(capacity,one,1,out)==flow::Error::none && out.bytes==capacity);
     capacity.insert(capacity.end()-1,'x');one[0].size=4096;
     assert(flow::plan(capacity,one,1,out)==flow::Error::input);
+    // An unspaced run breaks at whole glyphs, keeping its closing punctuation.
+    const Bytes long_word{'A','B','C','!',0};
+    std::vector<flow::Token> word{{0,1,10,10,1,1,true},{1,1,10,10,1,1,true},
+        {2,1,10,10,1,1,true},{3,1,10,10,1,1,true,false,false,false,true}};
+    assert(flow::plan(long_word,word,30,out)==flow::Error::none);
+    assert((out.bytes==Bytes{'A','B','C','R','C','!',0}));
+    assert((out.offsets==std::vector<std::uint32_t>{0,1,4,5}));
+    // No source bytes or typewriter operations disappear when a blank's advance
+    // alone would push a fitting word past the right edge.
+    const Bytes trailing{'A','B',' ',0};
+    word={{0,1,10,10,1,1,true},{1,1,10,10,1,1,true},
+          {2,1,8,0,1,1,true,true,false,true}};
+    assert(flow::plan(trailing,word,24,out)==flow::Error::none);
+    assert(out.bytes==trailing && out.lines==1 && out.advances.back()==0);
+    // Ink-bearing spaces cannot be hidden by trimming their advance.
+    word.back().ink=8;
+    assert(flow::plan(trailing,word,24,out)==flow::Error::none && out.lines==2 && out.advances.back()==8);
     std::cout<<"PASS native text flow: exact words/controls, indexed metrics, atomic bounds\n";
 }

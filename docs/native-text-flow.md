@@ -18,6 +18,15 @@ including the terminator. Pixel width and column counts are separate constraints
 The actual consumer additionally checks its native height and reparses the final
 stream before publishing it.
 
+Words that fit keep their existing metrics and wrapping. A word or unspaced
+Japanese run wider than the available row now breaks at complete measured
+tokens. Source closing punctuation stays with the preceding glyph; opening
+brackets stay with the following glyph. Compound `CS30` remains indivisible.
+An ink-free trailing blank may receive zero visual advance when its advance
+alone exceeds the right edge. Its encoded bytes, metric offset and ordinary
+operation are retained, so this does not delete text or typewriter positions.
+An indivisible token group wider than the row still refuses before publication.
+
 `tests/test_native_text_flow.py` checks exact word/control order, metric offsets,
 atomic refusal and the real dialogue adapter using controlled RAM and metrics.
 It does not claim a game playthrough or GPU/font visual acceptance.
