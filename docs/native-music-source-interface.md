@@ -19,3 +19,23 @@ producer thread and the source must outlive the consumer.
 This is a source replacement seam, not a second audio player or a new clock.
 The native stream still needs its qualified CRI session; the ordinary game
 replacement path retains its original ADX/control/transport ownership.
+
+## Existing game hook
+
+`GamePcmReplacement` connects any `PcmSource` to `at1_audio_contract.hpp`.
+The shipped `configure_game_lossless` path uses this same adapter with the
+WAV/FLAC catalog. It checks archive/member, stereo rate, exact source duration
+and original loop bounds before a source can supply replacement PCM. Loops keep
+their existing explicit opt-in. The retail hook still authenticates the game
+handle, parser, decode job and frame offset and alone commits staged samples.
+
+The adapter captures a source revision when it is constructed. Replacing source
+metadata/content, including a change during a read, rejects further use of that
+binding. Exceptions and malformed frame spans also reject the replacement,
+preserving the game's original decoded PCM through the existing staging rule.
+Native extensions register `GamePcmReplacement::callback` with its object as the
+context and unregister before destroying either the adapter or its source.
+
+`test_native_music_source.py` executes this adapter with a non-file source,
+including opposite-phase stereo, loop mapping, read errors and mid-read source
+revocation. The existing game-catalog fixture exercises the normal WAV consumer.

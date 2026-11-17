@@ -1,5 +1,6 @@
 #include "native_lossless_game.hpp"
 #include "native_lossless_music.hpp"
+#include "native_music_replacement.hpp"
 #include "at1_audio_contract.hpp"
 #include <ostream>
 #include <iomanip>
@@ -8,20 +9,7 @@
 namespace ps2::iop::native_music {
 namespace {
 LosslessMusicCatalog catalog;
-bool allow_source_bound_loops=false;
-bool provide(void *,const at1_native_music::ReplacementRequest &request) {
-    const TrackKey key{request.archive,request.member};
-    const auto info=catalog.describe(key);
-    // The native witness proves fresh StartAfs identity and first parsed header.
-    // Album edits of a different duration/loop geometry must not silently bind.
-    if(!info || (info->loop&&!allow_source_bound_loops) || request.archive!=0 || info->sample_rate!=request.sample_rate ||
-       info->sample_rate!=48000 || info->channels!=2 ||
-       (info->loop ? (info->loop->begin!=request.loop_begin||info->loop->end!=request.loop_end) : (request.loop_begin||request.loop_end)) ||
-       info->frame_count!=request.total_frames || !info->frame_count)return false;
-    if(request.phase==at1_native_music::ReplacementPhase::Header)
-        return !request.original_header.empty(); // pinned witness checks native header fields
-    return catalog.replace(key,request.frame_offset,request.left,request.right);
-}
+std::optional<GamePcmReplacement> replacement;
 }
 int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostream &out,bool deep_pcm) {
     LosslessMusicCatalog inspected;std::string error;
@@ -58,13 +46,13 @@ int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostrea
 }
 void disable_game_lossless() {
     at1_native_music::configure_replacement({},nullptr);
+    replacement.reset();
     catalog.clear();
-    allow_source_bound_loops=false;
 }
 bool configure_game_lossless(std::string_view verified_boot_sha256,const std::filesystem::path &manifest,bool enable_source_bound_loops) {
     disable_game_lossless();
     if(verified_boot_sha256!=at1_native_music::retail_sha256 || !catalog.load_manifest(manifest))return false;
-    allow_source_bound_loops=enable_source_bound_loops;
-    return at1_native_music::configure_replacement(verified_boot_sha256,provide);
+    replacement.emplace(catalog,enable_source_bound_loops);
+    return at1_native_music::configure_replacement(verified_boot_sha256,GamePcmReplacement::callback,&*replacement);
 }
 }
