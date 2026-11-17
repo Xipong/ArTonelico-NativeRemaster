@@ -1,3 +1,4 @@
+#include "at1_model_transport.hpp"
 #include "dmac.hpp"
 #include "gs/gif.hpp"
 #include "vif.hpp"
@@ -1072,6 +1073,7 @@ double vu_thread_idle_ms() { return g_vu_idle_ms.load(); }
 std::uint64_t vu1_interpreted_calls() { return vu::interpreted_calls(); }
 
 void run_vu_thread() {
+    bool model_ownership_active=false;
     gs::queue::role() = gs::queue::Role::Vu;
     gs::queue::Ring &in = gs::queue::vu();
     crash::enter_thread(crash::Thread::VectorUnit);
@@ -1091,6 +1093,16 @@ void run_vu_thread() {
         if (batch) out.hold();
         while (in.peek(h, payload)) {
             switch (h.type) {
+            case gs::queue::kModelOwnership: {
+                at1::model_transport::Marker m{};
+                if(h.bytes==sizeof m) std::memcpy(&m,payload,sizeof m);
+                // End follows kPath3Idle, so deferred MSCAL has already run.
+                // A masked/held PATH3 remainder cannot produce a clean receipt.
+                if(m.kind==at1::model_transport::Kind::end && !gif::native_ui_transfer_ready()) m.kind=at1::model_transport::Kind::cancel;
+                model_ownership_active=m.kind==at1::model_transport::Kind::begin && at1::model_transport::valid_scope(m.scope);
+                out.post(gs::queue::kModelOwnership,0,0,&m,sizeof m);
+                break;
+            }
             case gs::queue::kVif1: vif::transfer_words(1, reinterpret_cast<const std::uint32_t *>(payload), h.arg0); break;
             case gs::queue::kVif1Write: vif::write(1, h.arg0, h.arg1); break;
             case gs::queue::kGif: gif::transfer(static_cast<int>(h.arg0), payload, h.arg1); break;
@@ -1109,13 +1121,18 @@ void run_vu_thread() {
                 out.post(gs::queue::kNativeUi, h.arg0 || !gif::native_ui_transfer_ready(), h.arg1, payload, h.bytes);
                 break;
             case gs::queue::kGifReset:
+                model_ownership_active=false;
                 gif::drop_held();
                 gs::queue::render().post(gs::queue::kGifReset, h.arg0, h.arg1, payload, h.bytes);
                 break;
-            case gs::queue::kVuReset:
+            case gs::queue::kVuReset: {
+                const at1::model_transport::Marker invalid{};
+                if(model_ownership_active) out.post(gs::queue::kModelOwnership,0,0,&invalid,sizeof invalid);
+                model_ownership_active=false;
                 vif::reset_vu_side();
                 vu::reset();
                 break;
+            }
             case gs::queue::kVuFence:
                 out.flush(); // Publish every prior output BEFORE acknowledging the fence.
                 g_vu_fence.fetch_add(1);

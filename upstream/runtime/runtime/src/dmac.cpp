@@ -11,6 +11,8 @@
 #include "ps2/ee_live.hpp"
 #include "at1_native_packets.hpp"
 #include "at1_scene_provenance.hpp"
+#include "at1_model_transport.hpp"
+#include "gs/queue.hpp"
 #include <optional>
 #include "vif.hpp"
 #include "vu_micro.hpp"
@@ -151,6 +153,11 @@ void pause(int ch, bool end) {
     g_ch[ch].pause_end = end;
 }
 
+void model_marker(std::optional<at1::model_transport::Marker> m) {
+    if(m && m->kind==at1::model_transport::Kind::end && !gs::queue::vu_active() && !gif::native_ui_transfer_ready()) m->kind=at1::model_transport::Kind::cancel;
+    if (m && gs::queue::active()) gs::queue::post(gs::queue::kModelOwnership,0,0,&*m,sizeof *m);
+}
+
 void run_chain(int ch);
 
 void finish(int ch) {
@@ -158,7 +165,10 @@ void finish(int ch) {
     static const bool trace = std::getenv("PS2_TRACE_DMA") != nullptr;
     if (trace && ch <= 4) std::fprintf(stderr, "[dma] ch%d done chcr 0x%08X tadr 0x%08X madr 0x%08X\n", ch, c.chcr, c.tadr, c.madr);
     c.chcr &= ~0x100u;
-    if (ch == 1) gif::vif1_idle();
+    if (ch == 1) {
+        gif::vif1_idle(); // Worker flushes deferred MSCAL before the following end.
+        if(at1::model_transport::sender.pending()) model_marker(at1::model_transport::sender.finish());
+    }
     hw::dmac_raise(static_cast<unsigned>(ch));
     if (ch == 8 && g_mfifo_waiting && (g_ch[1].chcr & 0x100u) && !g_ch[1].paused) {
         g_mfifo_waiting = false;
@@ -293,6 +303,11 @@ void run_chain(int ch) {
             return;
         }
         const std::uint8_t *tagp = source(c.tadr);
+        if (ch==1 && at1::model_transport::sender.running()) {
+            at1::model_transport::Tag owned{}; owned.address=c.tadr;
+            std::memcpy(owned.words.data(),tagp,16);
+            model_marker(at1::model_transport::sender.tag(owned));
+        }
         std::uint64_t tag;
         std::memcpy(&tag, tagp, 8);
         c.chcr = (c.chcr & 0xFFFFu) | (static_cast<std::uint32_t>(tag >> 16) << 16);
@@ -380,6 +395,10 @@ void run_chain(int ch) {
 
 void start(int ch) {
     Channel &c = g_ch[ch];
+    if(ch==1 && at1::model_transport::sender.pending()) {
+        if(!gs::queue::active() || c.qwc) model_marker(at1::model_transport::sender.cancel());
+        else model_marker(at1::model_transport::sender.start(c.tadr,c.chcr,mfifo_vif1()));
+    }
     c.paused = false;
     c.tag_end = c.qwc && chain_ends_after_current(c);
     ++g_starts[ch];
@@ -490,6 +509,7 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 }
 
 void reset() {
+    model_marker(at1::model_transport::sender.cancel());
     scratch_revision::invalidate();
     at1_scene_provenance::invalidate();
     at1::native_packets::discard_pending();
@@ -574,6 +594,7 @@ void write(std::uint32_t a, std::uint32_t v) {
             const bool was = c.chcr & 0x100u;
             c.chcr = v;
             if (!(v & 0x100u)) {
+                if(ch==1) model_marker(at1::model_transport::sender.cancel());
                 c.paused = false;
                 g_start_pending &= ~(1u << ch);
                 if (ch == 1) g_mfifo_waiting = false;
@@ -612,6 +633,7 @@ void state(ps2::state::Stream &s) {
     s.pod(g_stadr);
     s.pod(g_enable);
     if (s.loading()) {
+        model_marker(at1::model_transport::sender.cancel());
         const Channel &v = g_ch[1];
         g_mfifo_waiting = mfifo_vif1() && (v.chcr & 0x100u) && !v.paused && !v.qwc && ring(v.tadr) == ring(g_ch[8].madr);
     }

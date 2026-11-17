@@ -1,3 +1,4 @@
+#include "at1_model_transport.hpp"
 #include "gs.hpp"
 #include "readback_profile.hpp"
 #include "ps2/native_pointer.hpp"
@@ -696,6 +697,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
 void init() { init_for_window(nullptr); }
 
 void render_reset() {
+    at1::model_transport::receiver.reset();
     at1::native_packets::reset();
     if (external::selected()) {
         external::reset(true);
@@ -719,6 +721,7 @@ void render_reset() {
 // A reset through CSR clears the drawing environment, not just the vertex queue,
 // as PCSX2 does: Downhill Domination's movie player leaves SCANMSK set for it.
 void soft_reset() {
+    at1::model_transport::receiver.reset();
     at1::native_packets::reset();
     if (external::selected()) { external::reset(false); gif::render_reset(); return; }
 #ifdef PS2_GPU
@@ -947,6 +950,7 @@ void transfer(const State &s, std::uint64_t dir) {
     const int needed = prim == 0 ? 1 : (prim == 1 || prim == 2 || prim == 6) ? 2 : prim == 7 ? 1 : 3;
     if (s.count < needed) return;
     if (draw) {
+        if(at1::model_transport::receiver.active()) at1::model_transport::receiver.primitive(static_cast<unsigned>(needed));
         if (!trace::g_any || trace::draw(s, needed)) {
             at1_scene_provenance::primitive(prim,s.queue,needed);
             if (cpu_raster()) raster::draw(s, s.queue, needed);
@@ -1763,19 +1767,31 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             if (!cpu_at_start) cpu_at_start = step_cpu;
         }
         switch (h.type) {
-        case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
+        case queue::kGif:
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.packet(h.arg0);
+            gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
+        case queue::kModelOwnership: {
+            if(h.bytes!=sizeof(at1::model_transport::Marker)) at1::model_transport::receiver.reset();
+            else { at1::model_transport::Marker m;std::memcpy(&m,payload,sizeof m);
+                if(m.kind==at1::model_transport::Kind::end && (!gif::native_ui_render_ready() || external::selected() || trace::g_any)) m.kind=at1::model_transport::Kind::cancel;
+                at1::model_transport::receiver.marker(m,static_cast<unsigned>(g_state.count || !gif::native_ui_render_ready() || external::selected() || trace::g_any)); }
+            break;
+        }
         case queue::kGifScene: {
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::render_scene(m);}
             break;
         }
         case queue::kGifNative: {
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             at1::native_packets::Message message; std::memcpy(&message,payload,sizeof message);
             gif::render_native(message); break;
         }
-        case queue::kGifReset: gif::render_reset(); break;
+        case queue::kGifReset: at1::model_transport::receiver.reset(); gif::render_reset(); break;
         case queue::kReset: render_reset(); break;
         case queue::kSoftReset: soft_reset(); break;
         case queue::kVblank:
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             rb::render_boundary(h.arg0);
             trace::frame_start(h.arg0);
 #ifdef PS2_GPU
@@ -1783,6 +1799,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
 #endif
             break;
         case queue::kPresent: {
+            at1::model_transport::receiver.present(h.arg0);
             DisplayRegs regs;
             std::memcpy(&regs, payload, sizeof regs);
             g_present_frame = h.arg0;
@@ -1791,8 +1808,11 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             presented = true;
             break;
         }
-        case queue::kState: serve_state(payload); break;
+        case queue::kState:
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
+            serve_state(payload); break;
         case queue::kNativeUi: {
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             std::uintptr_t pointer;
             std::memcpy(&pointer, payload, sizeof pointer);
             auto request = reinterpret_cast<NativeUiRequest *>(pointer)->shared_from_this();
