@@ -63,6 +63,10 @@ public:
         if(!(current==epoch_) || !s || s->stage!=Stage::ready || !live_fields(s->extent,ram))return {};
         return s->extent;
     }
+    // Diagnostic authenticated load provenance, not a ready resource receipt.
+    std::optional<Extent> constructing(Token t,Epoch current)const noexcept {
+        const auto*s=slot(t.object);if(current!=epoch_||!s||s->stage!=Stage::loaded||s->extent.token!=t)return {};return s->extent;
+    }
     void retire(std::uint32_t object) noexcept {if(auto*s=slot(object))*s={};}
     void freed(std::uint32_t base) noexcept {
         // Before loader completion the extent is unknown. Any observed free
@@ -94,3 +98,4 @@ private:
 }
 using Ledger=detail::BasicLedger<OriginalIdentity>;
 }
+
