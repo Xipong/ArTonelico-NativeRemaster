@@ -1,6 +1,7 @@
 #pragma once
 #include "at1_ui_owner.hpp"
 #include "at1_source_title_session.hpp"
+#include "at1_interaction_environment.hpp"
 #include "at1_pointer_runtime.hpp"
 #include "at1_crafting_pointer.hpp"
 #include "at1_dialogue_pointer.hpp"
@@ -205,7 +206,8 @@ private:
     bool battle_collected_valid_{}, battle_presented_valid_{}, battle_pending_{};
     std::uint64_t battle_serial_{}, consumed_battle_{};
     std::uint32_t battle_setup_sp_{}, battle_setup_owner_{}, battle_turn_{};
-    bool attempted_{}, enabled_{}, available_{}, widescreen_{};
+    bool attempted_{}, enabled_{};
+    ::at1::input::InteractionEnvironment environment_{};
     std::uint64_t pc_presented_generation_{};
     at1_pointer::Binding choice_navigation_{};
     at1_recipe_pointer::Binding recipe_navigation_{};
@@ -260,7 +262,7 @@ private:
     std::array<FrameworkFrame,16> framework_{};
     unsigned framework_depth_{};
     Owner owner_{};
-    std::uint64_t viewport_{}, epoch_{}, frame_{}, last_submitted_{}, menu_serial_{};
+    std::uint64_t epoch_{}, frame_{}, last_submitted_{}, menu_serial_{};
     bool main_cancel_pending_{};
     at1_crafting_pointer::Snapshot main_cancel_image_{};
     std::uint64_t menu_surface_{}, consumed_menu_{}, consumed_choice_{}, collection_token_{};
