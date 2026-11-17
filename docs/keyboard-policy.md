@@ -52,3 +52,14 @@ suppressed only for that admitted menu. Outside it, gameplay mappings are
 unchanged, and physical controller mapping is untouched. No OS repeat pulses,
 guessed selector writes or global WASD-to-D-pad conversion are introduced.
 This host seam alone enables nothing until a verified native producer publishes.
+
+The System producer is now connected: first authenticated render ACK admits the
+owner/header/phase/host-epoch/viewport lease; source updates renew it without
+pointer-image churn. The optional `AT1_SYSTEM_KEYBOARD_SDL=1` mode of
+`test_system_original_mouse.py` exercises actual SDL H/L remaps through the
+production held-mask policy into all six original `2CD458` settings handlers,
+comparing 12 keyboard actions with the original left/right behavior. It retains
+108 pointer actions and 120 source-owner renewals, host-revoke/rearm and cancel
+checks. The fixture supplies the pressed-input edge, not an emulation of the
+game's global repeat generator. Requires the private exact ELF/AOT locally;
+neither is published by the test or included in the repository.

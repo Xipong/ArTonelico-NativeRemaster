@@ -8,8 +8,8 @@
 #include <fstream>
 #include "ps2/mmi.hpp"
 #include "ps2/fpu.hpp"
-#ifdef AT1_PC_WHEEL_SDL
-#include "desktop_input.hpp"
+#ifdef AT1_SYSTEM_KEYBOARD_SDL
+#include "at1_host_input.hpp"
 #endif
 
 namespace ps2 {
@@ -162,7 +162,44 @@ int main(int argc,char **argv){try{
     desktop_input::keyboard_navigation().revoke();update();
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
     draw();check(desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+#ifdef AT1_SYSTEM_KEYBOARD_SDL
+    // Real SDL event owner -> actual remapped held mask -> original 2CD458
+    // settings handler. The fixture supplies the pressed-input edge; original
+    // global repeat synthesis is not substituted or claimed by this test.
+    check(SDL_Init(SDL_INIT_VIDEO)==0);
+    auto *window=SDL_CreateWindow("NO GAME keyboard source",0,0,640,448,SDL_WINDOW_HIDDEN);check(window);
+    desktop_input::State desktop;desktop.bind(window);desktop.set_focus(true);
+    host.widescreen=false;page::host_publish(host);desktop.publish_environment(false,false,true);
+    co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    auto keys=at1_host_input::defaults();std::vector<int> changed;std::string message;
+    check(keymap::assign_input(keys,keymap::LeftLeft,SDL_SCANCODE_H,changed,message));
+    check(keymap::assign_input(keys,keymap::LeftRight,SDL_SCANCODE_L,changed,message));
+    unsigned keyboard_actions=0;
+    for(unsigned row=0;row<6;++row)for(int step:{-1,1}) {
+        const unsigned initial=row<3?0:row<5?50:1;
+        std::memset(ps2::g_ram+b.input,0,40);page::write<std::uint16_t>(owner+b.selected_offset,row);
+        page::write<std::uint8_t>(settings+offsets[row],initial);
+        page::write(b.input+8,step<0?128u:32u);update();
+        const auto expected=page::read<std::uint8_t>(settings+offsets[row]);
+        page::write<std::uint8_t>(settings+offsets[row],initial);page::write(b.input+8,0u);
+        draw();check(desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+        SDL_Event key{};key.type=SDL_KEYDOWN;key.key.windowID=SDL_GetWindowID(window);
+        key.key.keysym.scancode=step<0?SDL_SCANCODE_H:SDL_SCANCODE_L;
+        desktop.handle(key,true,false,ps2::pc_frame);
+        const auto mask=at1_host_input::menu_keyboard_buttons(keys,desktop.sample(ps2::pc_frame));
+        check((mask&(128u|32u))==(step<0?128u:32u));
+        page::write(b.input+8,std::uint32_t(mask));update();
+        check(page::read<std::uint8_t>(settings+offsets[row])==expected);++keyboard_actions;
+        key.type=SDL_KEYUP;desktop.handle(key,true,false,ps2::pc_frame);
+        desktop.sample(ps2::pc_frame+1);page::write(b.input+8,0u);
+        desktop.suppress();
+    }
+    SDL_DestroyWindow(window);SDL_Quit();
+    desktop_input::keyboard_navigation().revoke();
+    std::cout<<"SDL remapped H/L -> original System handlers actions="<<keyboard_actions<<"\n";
+#endif
     co.cancel();check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
     update();check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
     std::cout<<"PASS original System sprite packet -> presentation ACK -> label/wheel -> original six handlers; actions="<<actions<<" checks="<<checks<<"; NO GAME\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+
