@@ -1,7 +1,6 @@
 #pragma once
 #include "at1_native_ui.hpp"
 #include <algorithm>
-#include <cmath>
 #include <cstdint>
 #include <string_view>
 #include <vector>
@@ -47,31 +46,35 @@ bool render(unsigned index, Lookup lookup, native_ui::Canvas &out) {
             body[std::size_t(int(y)+g->y-top)*bw+pen+x]=g->alpha[std::size_t(y)*g->width+x];
         pen+=int(g->width)+4;
     }
-    // Uniform 13/24 resampling, never horizontal squeezing. Keep one logical
-    // pixel outline after reduction so small battle captions remain legible.
+    // Uniform 13/24 resampling, never horizontal squeezing. Keep a dedicated
+    // source-colour outline after reduction so small battle captions remain legible.
     // Integer footprint coordinates use 1/13 source-pixel units: every output
     // sample covers exactly 24/13 pixels on both axes. Rounding canvas extents
     // must not change the transform (bw/sw and bh/sh distort it independently).
+    // Original AT_BATTLE uses white ink and neutral RGB50 outlines. A 7/4
+    // logical-pixel rim approximates its weight without resizing the glyphs.
+    // Symmetric padding cancels against centering: body pixels/baseline stay put.
+    constexpr int rim_radius=7;
     const int sw=(bw*13+23)/24,sh=(bh*13+23)/24;
-    const int w=sw+8,h=sh+8,cw=256,ch=72;
+    const int w=sw+2*rim_radius,h=sh+2*rim_radius,cw=256,ch=72;
     if(w>cw-8 || h>ch-4) return false;
     std::vector<std::uint8_t> ink(std::size_t(w)*h);
     // Ceil adds only transparent edge coverage, not a stretched final sample.
     for(int y=0;y<sh;++y) for(int x=0;x<sw;++x)
-        ink[std::size_t(y+4)*w+x+4]=detail::sample(body,bw,bh,x,y);
+        ink[std::size_t(y+rim_radius)*w+x+rim_radius]=detail::sample(body,bw,bh,x,y);
     native_ui::Canvas canvas;canvas.width=64;canvas.height=18;canvas.raster_scale=4;
     canvas.rgba.assign(cw*ch,0);const int ox=(cw-w)/2,oy=(ch-h)/2;
     for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
         unsigned rim=0;
-        for(int dy=-4;dy<=4;++dy) for(int dx=-4;dx<=4;++dx)
+        for(int dy=-rim_radius;dy<=rim_radius;++dy) for(int dx=-rim_radius;dx<=rim_radius;++dx)
             if(x+dx>=0 && x+dx<w && y+dy>=0 && y+dy<h)
                 rim=std::max(rim,unsigned(ink[std::size_t(y+dy)*w+x+dx]));
         const unsigned a=ink[std::size_t(y)*w+x],remain=(rim*(255-a)+127)/255,alpha=a+remain;
         if(!alpha) continue;
-        const unsigned v=unsigned(std::lround(246-100*std::clamp(double(y-4)/std::max(1,sh-1),0.,1.)));
-        const auto channel=[&](unsigned fill,unsigned edge){return (fill*a+edge*remain+alpha/2)/alpha;};
-        canvas.rgba[std::size_t(y+oy)*cw+x+ox]=channel(v,24)|(channel(v,28)<<8)|(channel(std::min(255u,v+8),40)<<16)|(((alpha*128+127)/255)<<24);
+        const unsigned shade=(255*a+50*remain+alpha/2)/alpha;
+        canvas.rgba[std::size_t(y+oy)*cw+x+ox]=shade*0x010101u|(((alpha*128+127)/255)<<24);
     }
     out=std::move(canvas);return true;
 }
 }
+
