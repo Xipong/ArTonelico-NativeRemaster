@@ -84,7 +84,7 @@ enum Button : std::uint16_t {
 };
 
 at1_host_input::Activity g_input_activity;
-at1_host_input::SelectGate g_select_gate[2];
+at1_host_input::PortGate g_port_gate[2];
 at1_host_input::Cursor g_cursor;
 
 SDL_Window *g_window = nullptr;
@@ -172,7 +172,6 @@ quickmenu::Picture g_menu_picture;
 SDL_Texture *g_menu_texture = nullptr;  // the panel for the SDL renderer (PS2_SDL_RENDERER=1)
 int g_menu_texture_w = 0, g_menu_texture_h = 0;
 Uint32 g_menu_opened_ticks = 0;
-bool g_block_input[2] = {};
 int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
 // The inner resolution (PS2_SCALE): the one of this run, and the one keys.ini holds for the next start (the menu changes that one).
 int g_scale_now = 1, g_scale_next = 1;
@@ -333,7 +332,7 @@ void close_pad(SDL_JoystickID id) {
         std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
         SDL_GameControllerClose(pad);
         pad = nullptr;
-        g_select_gate[port].reset();
+        g_port_gate[port].reset_select();
         if (port == 0) g_input_activity.disconnected();
     }
 }
@@ -779,6 +778,8 @@ void poll_port(int port) {
         plugged[port] = pad != nullptr;
         ps2::set_pad_connected(port, plugged[port]);
     }
+    const bool game_allowed = !g_menu.is_open() && (g_desktop.focused() || !g_script.empty());
+    bool physical_select = false;
     std::uint16_t pressed = 0;
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
@@ -789,13 +790,14 @@ void poll_port(int port) {
                 pressed |= at1_host_input::pad_mask(SDL_GameControllerButton(b));
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
-        // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.
+        // already have reached the game: the way is Select first.) A Select of the keyboard (F3 by default) is not held back.
         const bool sel = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK), st = SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START);
-        const bool select_delivered = g_select_gate[port].poll(sel, st, SDL_GetTicks());
+        physical_select = sel;
+        const bool select_delivered = g_port_gate[port].select(sel, st, SDL_GetTicks(), game_allowed);
         if (select_delivered) pressed |= kSelect;
         if (port == 0) g_input_activity.select_delivered(select_delivered,
             at1_host_input::family(SDL_GameControllerGetType(pad), SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)),
-            !g_menu.is_open() && !g_block_input[0] && (g_desktop.focused() || !g_script.empty()));
+            !g_menu.is_open() && !g_port_gate[0].blocked() && (g_desktop.focused() || !g_script.empty()));
         if (sel && st) pressed &= ~kStart;
         const auto trigger = [&](SDL_GameControllerAxis a, std::uint16_t bit, std::uint8_t &pressure) {
             const int v = SDL_GameControllerGetAxis(pad, a);
@@ -812,9 +814,7 @@ void poll_port(int port) {
     }
     // Real devices do not control the game behind another application. The
     // explicit scripted-controller test retains its documented background mode.
-    if (g_menu.is_open() || (!g_desktop.focused() && g_script.empty())) g_block_input[port] = true;
-    if (g_block_input[port]) {
-        if (at1_host_input::neutral(pressed, lx, ly, rx, ry)) g_block_input[port] = false; // sticks must be released too
+    if (!g_port_gate[port].deliver(game_allowed, at1_host_input::neutral(pressed, lx, ly, rx, ry), physical_select)) {
         pressed = 0;
         lx = ly = rx = ry = 0x80;
         l2 = r2 = 0xFF;
@@ -1261,6 +1261,7 @@ void open_menu(const char *why, bool root=false) {
     g_key_note.clear();
     g_menu.open(root);
     g_desktop.suppress();
+    g_port_gate[0].suspend();g_port_gate[1].suspend();
     g_menu.set_key_rows(root?at1_host_input::public_action_count:keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
@@ -1279,7 +1280,7 @@ void close_menu(const char *why) {
     if(!g_settings.cancel(set_player_video)) { menu_paint(); return; }
     g_menu.close();
     g_desktop.suppress();
-    g_block_input[0] = g_block_input[1] = true;
+    g_port_gate[0].suspend();g_port_gate[1].suspend();
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
     apply_mouse_mode();
     std::fprintf(stderr, "[menu] the quick menu closes (%s) after %.1f s; the game goes on\n", why, (SDL_GetTicks() - g_menu_opened_ticks) / 1000.0);
@@ -1638,7 +1639,7 @@ void poll() {
     const int remaining=g_settings.remaining(SDL_GetTicks());
     if(g_menu.is_open()&&(reverted||remaining!=g_preview_seconds)){g_preview_seconds=remaining;menu_paint();}
 
-    g_desktop.publish_environment(ps2::external_gs_selected(), ps2::g_options.widescreen, !g_menu.is_open() && !g_block_input[0]);
+    g_desktop.publish_environment(ps2::external_gs_selected(), ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked());
     if (!g_script.empty()) play_pad_script();
     ps2::quick_watchdog();
     take_key_card_answer();
@@ -1651,7 +1652,7 @@ void poll() {
             g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
-                g_desktop.suppress();g_block_input[0]=g_block_input[1]=true;
+                g_desktop.suppress();g_port_gate[0].suspend();g_port_gate[1].suspend();
                 if(g_menu.capturing()){g_menu.stop_capture();g_key_note="Focus lost: binding unchanged.";menu_paint();}
             }
         }
@@ -1667,12 +1668,12 @@ void poll() {
             continue;
         }
         const auto before_desktop_event = g_desktop.sample(ps2::frames_run());
-        g_desktop.handle(e, !g_menu.is_open() && !g_block_input[0], ps2::g_options.widescreen, ps2::frames_run());
+        g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
             SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
         g_input_activity.event(e, g_keys, g_desktop.sample(ps2::frames_run()), pad_id, pad_family,
-            !g_menu.is_open() && !g_block_input[0] && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))), before_desktop_event);
+            !g_menu.is_open() && !g_port_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))), before_desktop_event);
         if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused()) && e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();
         // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,
         // host/keymap.cpp); a help key of the player's own shows the key card at once

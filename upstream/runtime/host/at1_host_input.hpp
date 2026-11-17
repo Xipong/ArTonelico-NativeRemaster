@@ -3,6 +3,7 @@
 // Keep keymap's frozen stock profiles intact for exact whole-map migration.
 #include "desktop_input.hpp"
 #include "at1_input_prompts.hpp"
+#include "at1_input_lifecycle.hpp"
 #include <algorithm>
 #include <cctype>
 
@@ -117,30 +118,8 @@ inline prompts::Device family(SDL_GameControllerType t,bool labels=true) {
     default:return prompts::Device::unknown_pad;
     }
 }
-// Each physical controller lifetime owns its deferred Select state. A detached
-// pad must never leave an 80 ms tap or 300 ms hold for its replacement.
-class SelectGate {
-public:
-    bool poll(bool select, bool start, std::uint32_t now) {
-        bool held = false;
-        if (select) {
-            if (!down_) { since_ = now; down_ = true; }
-            if (start) combo_ = true;
-            held = !combo_ && std::uint32_t(now - since_) >= 300;
-        } else {
-            if (down_ && !combo_) { tap_at_ = now; tapping_ = true; }
-            down_ = combo_ = false;
-        }
-        if (tapping_ && std::uint32_t(now - tap_at_) >= 80) tapping_ = false;
-        // A new Select+Start combo cancels any previous pending short tap too.
-        if (combo_) tapping_ = false;
-        return held || tapping_;
-    }
-    void reset() { *this = {}; }
-private:
-    std::uint32_t since_{}, tap_at_{};
-    bool down_{}, combo_{}, tapping_{};
-};
+using SelectGate = ::at1::input::SelectGate;
+using PortGate = ::at1::input::PortGate;
 // Only called under the authenticated, render-acknowledged menu lease. Keep
 // held inputs and original game repeat timing; do not inject OS repeat pulses.
 inline std::uint16_t menu_keyboard_buttons(const keymap::Config &config,const desktop_input::Snapshot &state) {
