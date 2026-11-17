@@ -7,11 +7,11 @@ namespace owner=at1_hse_owner_hooks;
 namespace ranges=at1::hse_provisional_ranges;
 inline ranges::Pending pending;
 inline ranges::Identity identity;
-inline bool active=false,confirmed=false;
+inline bool active=false,confirmed=false;inline std::uint64_t submission_sequence=0;
 inline std::uint32_t append_address{},append_sp{};
 struct Flush {std::uint32_t sp{};std::uint64_t ra{};bool active{};};
 inline Flush flush;
-inline void cancel()noexcept{pending.cancel();identity={};active=confirmed=false;append_address=append_sp=0;flush={};}
+inline void cancel()noexcept{pending.cancel();identity={};active=confirmed=false;submission_sequence=0;append_address=append_sp=0;flush={};}
 inline void cancel_if_tracking(const Cpu&)noexcept{if(active)cancel();}
 inline bool valid()noexcept{
  if(!owner::enabled){cancel();return false;}
@@ -51,8 +51,10 @@ inline void flush_complete(const Cpu&c)noexcept{
 inline void observe_dma(std::uint32_t address,std::span<const std::uint8_t> bytes,bool normal,bool live_libraries)noexcept{
  if(!active)return;
  if(!valid())return;
+ if(submission_sequence==std::numeric_limits<std::uint64_t>::max()){cancel();return;}
+ ++submission_sequence; // Includes unowned palette/foreign PATH3 events in this window.
  if(!flush.active)return; // Palette/foreign transfers never acquire this scope.
- if(!normal||live_libraries||append_address||!pending.submit(ranges::SourceKind::hse_path3_packet,address,bytes))cancel();
+ if(!normal||live_libraries||append_address||!pending.submit(ranges::SourceKind::hse_path3_packet,address,bytes,submission_sequence))cancel();
 }
 inline void complete_after_receipt(const Cpu&)noexcept{
  if(!active||!valid())return;

@@ -8,7 +8,7 @@ def test_provisional_wrapper(tmp_path):
     s='#include "at1_hse_provisional_ranges.hpp"\n'+s
     s=once(s,'namespace gen {using namespace ps2;', '''namespace ps2 {
 using Pending=at1::hse_provisional_ranges::Pending;using Batch=at1::hse_provisional_ranges::Batch;using Identity=at1::hse_provisional_ranges::Identity;
-Pending pending;bool track=false;unsigned append_at=0;Batch completed;
+std::uint64_t submission_sequence=0;Pending pending;bool track=false;unsigned append_at=0;Batch completed;
 void range_begin(Cpu&c){if(!track)return;assert(!append_at&&c.r[18].w[0]==0x13000);append_at=c.r[13].w[0];assert(append_at<=ram.size()&&112<=ram.size()-append_at);}
 void range_end(Cpu&c){if(!track)return;assert(append_at&&c.r[18].w[0]==0x13000&&ld32(0xae0000-5696)==append_at+112);assert(pending.append(append_at,{ram.data()+append_at,112}));append_at=0;}
 }
@@ -16,7 +16,7 @@ namespace gen {using namespace ps2;''')
     s=once(s,'L_00126790:\n','L_00126790:\n    range_begin(c);\n')
     s=once(s,'L_00126ABC:\n','L_00126ABC:\n    if(track)throw std::runtime_error("unsupported rotated provisional range");\n')
     s=once(s,'L_00126EA0:\n','L_00126EA0:\n    range_end(c);\n')
-    s=once(s,'captured.insert(captured.end(),ram.begin()+at,ram.begin()+end);', '''if(track&&end!=at){assert(!append_at);assert(pending.submit(at1::hse_provisional_ranges::SourceKind::hse_path3_packet,at,{ram.data()+at,end-at}));assert(!pending.take(at1_hse_owner_hooks::ledger.current(0x13000),completed));}
+    s=once(s,'captured.insert(captured.end(),ram.begin()+at,ram.begin()+end);', '''if(track&&end!=at){assert(!append_at);assert(pending.submit(at1::hse_provisional_ranges::SourceKind::hse_path3_packet,at,{ram.data()+at,end-at},++submission_sequence));assert(!pending.take(at1_hse_owner_hooks::ledger.current(0x13000),completed));}
  captured.insert(captured.end(),ram.begin()+at,ram.begin()+end);''')
     # The last take inside submit above must still fail until all ranges are
     # present; the final flush occurs after wrapper confirmation, so check only

@@ -41,6 +41,21 @@ def test_hse_dma_hooks(tmp_path):
    const auto loops=lo&32767,flg=(lo>>58)&3,nreg=((lo>>60)&15)?((lo>>60)&15):16;assert(flg!=3);const auto words=flg==0?loops*nreg:flg==1?(loops*nreg+1)/2:loops;
    assert(words<=65536&&16+words*16<=dma_bytes.size()-cursor);if(lo==0x60bb400000008001ull){assert(hi==0xffffffffff434316ull&&words==6&&index<batch.count);assert(!std::memcmp(batch.sprites[index++].bytes.data(),dma_bytes.data()+cursor,112));}cursor+=16+words*16;}assert(index==13);}
  frames.push_back(gen::captured);''')
+    s='#include "at1_owned_hse_ordered_replay.hpp"\n'+s
+    s=once(s,'std::vector<Bytes> frames;','std::vector<Bytes> frames;std::vector<at1::hse_provisional_ranges::Batch> owned_batches;std::vector<Bytes> ordered_windows;std::vector<std::vector<unsigned>> ordered_sizes;')
+    s=once(s,'frames.push_back(gen::captured);','if(hook_on){owned_batches.push_back(batch);ordered_windows.push_back(dma_bytes);ordered_sizes.push_back(dma_sizes);}frames.push_back(gen::captured);')
+    marker='std::cout<<"owned midpoint equals complete source-state stream; fixed fixture generations only\\n";'
+    s=once(s,marker,'''if(hook_on){
+  assert(owned_batches.size()==3);at1::owned_hse_translation::Pair source_pair;
+  for(unsigned n:{0u,2u}){Bytes sprites;for(unsigned i=0;i<13;++i)sprites.insert(sprites.end(),owned_batches[n].sprites[i].bytes.begin(),owned_batches[n].sprites[i].bytes.end());
+   const auto id=owned_batches[n].identity;at1::owned_hse_translation::Frame f{{id.actor.epoch,1,1,id.actor.address,0x126328,0,0,0},1+n/2,1000000+n*1000000,1+n/2,std::move(sprites)};assert(source_pair.push(std::move(f))==(n==2));}
+  Bytes replacement;assert(source_pair.sample(2000000,replacement));std::vector<at1::owned_hse_ordered_replay::Submission> views;std::size_t offset=0;
+  for(auto size:ordered_sizes[0]){assert(size<=ordered_windows[0].size()-offset);views.emplace_back(ordered_windows[0].data()+offset,size);offset+=size;}assert(offset==ordered_windows[0].size());
+  const auto before=ordered_windows[0];std::vector<Bytes> owned_replay;assert(at1::owned_hse_ordered_replay::replace(owned_batches[0],owned_batches[0].identity,views,replacement,owned_replay));
+  Bytes result;for(const auto&v:owned_replay)result.insert(result.end(),v.begin(),v.end());assert(result==ordered_windows[1]&&ordered_windows[0]==before);
+  for(const auto&b:owned_batches)for(unsigned i=0;i<13;++i){const auto&r=b.sprites[i];assert(r.submission_sequence>=1&&r.submission_sequence<=7&&r.submission_offset+112<=r.submission_bytes);}
+ }
+ '''+marker)
     cpp=tmp_path/'dma-hooks.cpp';cpp.write_text(s);exe=tmp_path/'dma-hooks'
     subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(tmp_path),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True)
     for active in (False,True):
