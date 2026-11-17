@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_ui_owner.hpp"
 #include "at1_pointer_runtime.hpp"
 #include "at1_crafting_pointer.hpp"
 #include "at1_dialogue_pointer.hpp"
@@ -13,7 +14,6 @@
 #include "at1_presentation_exchange.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target, help, install, title, title_extra, music_hall, movie_theater, gallery, grathnode, reyvateil };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
