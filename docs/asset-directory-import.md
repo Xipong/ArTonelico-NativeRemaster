@@ -91,3 +91,11 @@ before that row is read, preserving the previous validation/IO/error order.
 `DirectorySnapshot` alone owns the directory capability and resulting byte copies;
 missing files still miss, other IO failures still fail, and completed snapshots
 still perform no IO on `get`. No streaming or gameplay backend is added here.
+
+The standalone tool imports directory capability primitives from
+`tools/asset_filesystem.py`. Ship that sibling with `asset_directory.py` and its
+existing resource-codec dependencies. The functions remain exported by the old
+module as aliases. The adapter owns no persistent/global file handle and changes
+no IO algorithm: returned handles/streams are caller-owned, passed directory FDs
+are borrowed, and secure staging/manifest policy remains in the importer. This
+is Linux/WSL tooling, not native Windows support or a generic audio stream API.
