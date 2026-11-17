@@ -4,15 +4,18 @@
 #include <cstring>
 #include <thread>
 #include <atomic>
+#include <vector>
 using namespace at1::model_transport;
 Scope scope(){return {0,7,0x1300000,2,0x1310000,0x1400000};}
 std::array<Tag,2> chain{{{0x1400000,{0x10000001,0,0,0}},{0x1400020,{0x70000000,0,0,0}}}};
-Marker begin(Sender& s){assert(s.prepare(scope(),chain,true));auto m=s.start(0x1400000,0x145,false);assert(m);return *m;}
+const Snapshot& captured(){static const Snapshot value=[] {std::vector<std::uint8_t> ram(32u<<20);for(const auto&t:chain)std::memcpy(ram.data()+t.address,t.words.data(),16);Snapshot result;assert(result.capture(ram,0x1400000));return result;}();return value;}
+void payload(Sender&s){std::array<std::uint8_t,16> bytes{};assert(!s.payload(0x1400010,bytes));}
+Marker begin(Sender& s){assert(s.prepare(scope(),captured(),true));auto m=s.start(0x1400000,0x145,false);assert(m);return *m;}
 void draw(Receiver&r){r.packet(1);r.primitive(3);}
-void complete(Sender&s){assert(!s.tag(chain[0]));assert(!s.tag(chain[1]));}
+void complete(Sender&s){assert(!s.tag(chain[0]));payload(s);assert(!s.tag(chain[1]));}
 int main(){
  {Sender s;Receiver r;auto b=begin(s);r.marker(b,0);assert(!s.tag(chain[0])); // paused DMA: no end, no receipt
-  draw(r);assert(s.running()&&!r.receipt());assert(!s.tag(chain[1]));r.marker(*s.finish(),0);assert(r.receipt()&&r.receipt()->vertices==3);}
+  draw(r);assert(s.running()&&!r.receipt());payload(s);assert(!s.tag(chain[1]));r.marker(*s.finish(),0);assert(r.receipt()&&r.receipt()->vertices==3);}
  {Sender s;Receiver r;r.marker(begin(s),0);auto foreign=chain[0];foreign.words[1]=0x12340;r.marker(*s.tag(foreign),0);draw(r);assert(!s.finish());assert(!r.receipt());}
  {Sender s;Receiver r;r.marker(begin(s),1);complete(s);draw(r);r.marker(*s.finish(),0);assert(!r.receipt());} // carryover
  {Sender s;Receiver r;r.marker(begin(s),0);complete(s);r.packet(3);r.primitive(3);draw(r);r.marker(*s.finish(),0);assert(!r.receipt());}
@@ -20,8 +23,8 @@ int main(){
  {Sender s;Receiver r;r.marker(begin(s),0);complete(s);draw(r);r.reset();r.marker(*s.finish(),0);assert(!r.receipt());}
  {Sender s;Receiver r;auto b=begin(s);r.marker(b,0);r.marker(b,0);complete(s);draw(r);r.marker(*s.finish(),0);assert(!r.receipt());}
  {Sender s;Receiver r;r.marker(begin(s),0);complete(s);r.packet(1);for(unsigned i=0;i<max_vertices;i++)r.primitive(3);r.marker(*s.finish(),0);assert(!r.receipt());}
- {Sender s;assert(!s.prepare(scope(),chain,false));assert(s.prepare(scope(),chain,true));assert(!s.start(0x1400010,0x145,false));assert(!s.pending());}
- {Sender s;assert(s.prepare(scope(),chain,true));assert(!s.start(0x1400000,0x145,true));assert(!s.pending());}
+ {Sender s;assert(!s.prepare(scope(),captured(),false));assert(s.prepare(scope(),captured(),true));assert(!s.start(0x1400010,0x145,false));assert(!s.pending());}
+ {Sender s;assert(s.prepare(scope(),captured(),true));assert(!s.start(0x1400000,0x145,true));assert(!s.pending());}
  {Sender s;auto b=begin(s);auto c=s.start(0x1400000,0x145,false);assert(c&&c->kind==Kind::cancel);assert(!s.pending());}
  {Sender s;Receiver r;auto b=begin(s);complete(s);auto e=*s.finish();r.marker(b,0);draw(r);r.marker(e,0);assert(r.receipt());r.marker(b,0);draw(r);r.marker(e,0);assert(!r.receipt());}
  {Sender s;Receiver r;auto b=begin(s);complete(s);r.present(7);r.marker(b,0);draw(r);r.marker(*s.finish(),0);assert(!r.receipt());}

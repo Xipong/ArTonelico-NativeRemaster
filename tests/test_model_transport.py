@@ -25,6 +25,9 @@ class ModelTransport(unittest.TestCase):
             subprocess.run([str(binary)],check=True,timeout=30,
                            env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0:halt_on_error=1'})
 
+    def test_snapshot_and_payload(self):
+        self.build_run('model_snapshot')
+
     def test_protocol_and_threaded_ring(self):
         self.build_run('model_transport')
 

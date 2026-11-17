@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_model_snapshot.hpp"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -10,16 +11,10 @@
 // A manifest is NOT an ownership proof: only a reviewed source seam that proved
 // exclusive job ownership may call prepare(). Never infer ownership from TADR.
 namespace at1::model_transport {
-constexpr std::size_t max_tags = 256;
 constexpr std::uint32_t max_vertices = 4096;
 struct Scope {
     std::uint64_t serial{}, frame{}, owner{}, lifetime{}, preview{}, tadr{};
     bool operator==(const Scope&) const = default;
-};
-struct Tag {
-    std::uint32_t address{};
-    std::array<std::uint32_t,4> words{};
-    bool operator==(const Tag&) const = default;
 };
 enum class Kind : std::uint32_t { begin=1, end=2, cancel=3 };
 struct Marker { Scope scope{}; Kind kind{}; std::uint32_t reserved{}; };
@@ -33,15 +28,12 @@ inline bool valid_scope(const Scope& s) noexcept {
 // actual DMA completion, after the existing VIF-idle/flush message was queued.
 class Sender {
 public:
-    bool prepare(Scope scope, std::span<const Tag> tags, bool exclusive_jobs_proven) noexcept {
-        if (armed_ || running_ || !exclusive_jobs_proven || tags.empty() || tags.size()>max_tags || serial_==UINT64_MAX) return false;
+    bool prepare(Scope scope, const Snapshot& snapshot, bool exclusive_jobs_proven) noexcept {
+        if (armed_ || running_ || !exclusive_jobs_proven || !snapshot.valid() || serial_==UINT64_MAX) return false;
         scope.serial=serial_+1;
-        if (!valid_scope(scope) || tags.front().address!=scope.tadr) return false;
-        for (const auto& t:tags) {
-            if (t.address<16 || t.address>(32u<<20)-16 || (t.address&15) || (t.words[1]&0x80000000u)) return false;
-        }
-        ++serial_; scope_=scope; count_=tags.size(); cursor_=0;
-        for(std::size_t i=0;i<count_;++i) tags_[i]=tags[i];
+        if (!valid_scope(scope) || snapshot.tag(0).address!=scope.tadr) return false;
+        ++serial_; scope_=scope; count_=snapshot.count(); cursor_=0;
+        snapshot_=snapshot;payload_remaining_=0;
         armed_=true; return true;
     }
     std::optional<Marker> start(std::uint32_t tadr,std::uint32_t chcr,bool mfifo) noexcept {
@@ -53,12 +45,21 @@ public:
     }
     std::optional<Marker> tag(const Tag& value) noexcept {
         if(!running_) return {};
-        if(cursor_==count_ || !(tags_[cursor_]==value)) return cancel();
+        if(payload_remaining_ || cursor_==count_ || !(snapshot_.tag(cursor_)==value)) return cancel();
+        payload_remaining_=snapshot_.payload(cursor_).size();payload_offset_=0;
         ++cursor_; return {};
+    }
+    std::optional<Marker> payload(std::uint32_t address,std::span<const std::uint8_t> bytes) noexcept {
+        if(!running_)return {};
+        if(!cursor_ || bytes.empty() || bytes.size()>payload_remaining_)return cancel();
+        const auto expected=snapshot_.payload(cursor_-1);
+        if(address!=snapshot_.payload_address(cursor_-1)+payload_offset_ ||
+           std::memcmp(bytes.data(),expected.data()+payload_offset_,bytes.size()))return cancel();
+        payload_offset_+=bytes.size();payload_remaining_-=bytes.size();return {};
     }
     std::optional<Marker> finish() noexcept {
         if(!running_) { clear(); return {}; }
-        const Marker m{scope_,cursor_==count_?Kind::end:Kind::cancel};
+        const Marker m{scope_,cursor_==count_ && !payload_remaining_?Kind::end:Kind::cancel};
         clear(); return m;
     }
     std::optional<Marker> cancel() noexcept {
@@ -69,11 +70,11 @@ public:
     bool pending() const noexcept { return armed_ || running_; }
     bool running() const noexcept { return running_; }
 private:
-    void clear() noexcept { armed_=running_=false; count_=cursor_=0; scope_={}; }
-    std::array<Tag,max_tags> tags_{};
+    void clear() noexcept { armed_=running_=false; count_=cursor_=payload_remaining_=payload_offset_=0; scope_={}; }
+    Snapshot snapshot_{};
     Scope scope_{};
     std::uint64_t serial_{};
-    std::size_t count_{},cursor_{};
+    std::size_t count_{},cursor_{},payload_remaining_{},payload_offset_{};
     bool armed_{},running_{};
 };
 

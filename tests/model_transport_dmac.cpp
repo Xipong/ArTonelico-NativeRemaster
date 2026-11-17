@@ -40,14 +40,16 @@ using namespace ps2;
 std::vector<gs::queue::Type> drain(){std::vector<gs::queue::Type> v;gs::queue::Header h;const std::uint8_t*p;while(gs::queue::render().peek(h,p)){v.push_back(static_cast<gs::queue::Type>(h.type));if(h.type==gs::queue::kModelOwnership){Marker m;std::memcpy(&m,p,sizeof m);if(m.kind==Kind::cancel)v.push_back(gs::queue::kReset);}gs::queue::render().pop(h);}return v;}
 int main(){
  gs::queue::render().start(4096);
- std::array<Tag,2> tags{{{0x1000,{0x10000001,0,0,0}},{0x1020,{0x70000000,0,0,0}}}};
- for(unsigned scenario=0;scenario<3;++scenario){
-  dmac::reset();drain();for(auto&t:tags)std::memcpy(g_ram+t.address,t.words.data(),16);
+ std::array<Tag,3> tags{{{0x1000,{0x10000001,0,0,0}},{0x1020,{0x10000001,0,0,0}},{0x1040,{0x70000000,0,0,0}}}};
+ for(unsigned scenario=0;scenario<4;++scenario){
+  dmac::reset();drain();std::memset(g_ram+0x1000,0,0x50);for(auto&t:tags)std::memcpy(g_ram+t.address,t.words.data(),16);
   vif::paused=false;vif::pause_next=true;
-  assert(sender.prepare({0,9,0x2000,1,0x3000,0x1000},tags,true));
+  Snapshot snapshot;assert(snapshot.capture(std::span<const std::uint8_t>(g_ram,kRamSize),0x1000));
+  assert(sender.prepare({0,9,0x2000,1,0x3000,0x1000},snapshot,true));
   dmac::write(0x10009030,0x1000);dmac::write(0x10009020,0);dmac::write(0x10009000,0x145);
   assert(sender.running()&&vif::paused);assert(drain()==std::vector<gs::queue::Type>{gs::queue::kModelOwnership});
   if(scenario==2){dmac::write(0x10009000,0);assert(!sender.pending());assert(drain()==(std::vector<gs::queue::Type>{gs::queue::kModelOwnership,gs::queue::kReset}));continue;}
+  if(scenario==3)g_ram[0x1030]^=1; // referenced payload mutated, all tags unchanged
   if(scenario==1)g_ram[0x1024]=0x10; // foreign/mutated job after pause
   vif::paused=false;dmac::resume(1);assert(!sender.pending());auto messages=drain();
   if(scenario==0)assert(messages==(std::vector<gs::queue::Type>{gs::queue::kPath3Idle,gs::queue::kModelOwnership}));

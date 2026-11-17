@@ -93,6 +93,8 @@ std::uint8_t *target(std::uint32_t address) {
     return g_ram + (address & (kRamSize - 16));
 }
 
+void model_marker(std::optional<at1::model_transport::Marker> m);
+
 void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     if (!qwc) return;
     static std::vector<std::uint8_t> buffer;
@@ -106,7 +108,9 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
     }
     switch (ch) {
     case 0: vif::transfer(0, data, qwc); break;
-    case 1: vif::transfer(1, data, qwc); break;
+    case 1:
+        if(at1::model_transport::sender.running()) model_marker(at1::model_transport::sender.payload(address,{data,bytes}));
+        vif::transfer(1, data, qwc); break;
     case 2: {
         std::optional<at1_scene_provenance::Message> scene;
         if(at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
