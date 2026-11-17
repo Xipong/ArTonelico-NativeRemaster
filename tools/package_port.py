@@ -59,7 +59,7 @@ GAME_DATA_NATIVE_FILES = ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')
 SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp', 'at1_native_lzr.cpp',
                       'at1_native_strings.hpp', 'at1_native_strings.cpp',
                       'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_provenance.hpp',
-                      'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_owner_observation.hpp',
+                      'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
                       'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
                       'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
@@ -1287,6 +1287,38 @@ def prepare(args):
                      'game_launched': False, 'deck_proton_tested': False}
 
 
+def archive_slice_native_files(archive, manifest, names):
+    """Follow archived HSE dependencies, not today's producer-only roster.
+
+    SOURCE contains code, so a retained include prevents deletion of metadata
+    from disguising a current consumer as legacy. PLAYER has no source code;
+    its canonical/runtime and both producer records declare the dependency.
+    These are consistency checks, not authentication of rewritten provenance.
+    """
+    name = 'at1_hse_source_adapter.hpp'
+    public, staged = 'native/' + name, runtime_native_path(name)
+    provenance = manifest['provenance']
+    canonical = provenance.get('canonical_native_sources', {})
+    bound = verified_source_files(provenance['runtime_source'])
+    member = 'upstream/runtime/' + staged
+    owner = 'upstream/runtime/runtime/include/at1_hse_owner_hooks.hpp'
+    referenced = (public in canonical or staged in bound or member in names)
+    if manifest['kind'] == 'source':
+        referenced = referenced or (owner in names and
+            build_helper().includes_native_header(archive.read(owner), name))
+    else:
+        record = provenance.get('native_slices', {})
+        hook = record.get('resource', {}) if isinstance(record, dict) else {}
+        adapters = hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}
+        referenced = referenced or (isinstance(adapters, dict) and public in adapters)
+        receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
+        if receipt in names:
+            transform = json.loads(archive.read(receipt))
+            adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
+            referenced = referenced or (isinstance(adapters, dict) and public in adapters)
+    return tuple(n for n in SLICE_NATIVE_FILES if n != name or referenced)
+
+
 def verify_host_support(archive, manifest, names, required):
     builder = build_helper()
     canonical = manifest['provenance'].get('canonical_native_sources', {})
@@ -1748,7 +1780,8 @@ def verify_archive(path: Path) -> dict:
             for name in ('tools/resource_profile.py','config/native-resource-profile.json',*selected):
                 if tools[name]['sha256']!=pins[name]:
                     fail('native resource profile/tool inventory mismatch: '+name)
-            for name in SLICE_NATIVE_FILES:
+            archived_slice_files = archive_slice_native_files(archive, manifest, names)
+            for name in archived_slice_files:
                 public, staged = 'native/'+name, runtime_native_path(name)
                 value = canonical.get(public)
                 if not isinstance(value,str) or not SHA.fullmatch(value) or bound.get(staged)!=value:
@@ -1804,6 +1837,8 @@ def verify_archive(path: Path) -> dict:
                         adapters['native/at1_scene_provenance.hpp'] = canonical['native/at1_scene_provenance.hpp']
                         for name in ('at1_hse_owner_epoch.hpp','at1_hse_actor_session.hpp','at1_hse_owner_layout.hpp','at1_hse_source_signatures.hpp','at1_hse_hook_contexts.hpp','at1_hse_register_bridge.hpp','at1_hse_source_calls.hpp','at1_hse_owner_hooks.hpp','at1_hse_owner_observation.hpp','at1_hse_provisional_ranges.hpp','at1_hse_dma_hooks.hpp','at1_model_resource.hpp','at1_model_sha256.hpp','at1_model_resource_hooks.hpp'):
                             adapters['native/'+name]=canonical['native/'+name]
+                        if 'at1_hse_source_adapter.hpp' in archived_slice_files:
+                            adapters['native/at1_hse_source_adapter.hpp'] = canonical['native/at1_hse_source_adapter.hpp']
                         adapters.update({'native/'+stem+ext: canonical['native/'+stem+ext]
                                          for stem in ('at1_native_lzr', 'at1_native_strings', 'at1_native_memory')
                                          for ext in ('.hpp', '.cpp')})
@@ -2048,6 +2083,7 @@ def main(argv=None) -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
 
 
 

@@ -30,7 +30,11 @@ int main(){
  auto copied=a.pending_draw();copied.owner=123;copied.admitted=true;
  assert(!a.pending_draw().owner&&!a.pending_draw().admitted);
  auto borrowed=a.memory();borrowed.data=nullptr;assert(a.memory().data==bytes);
- ps2::Cpu cpu{};a.reset_begin(cpu);a.reset_complete(cpu);a.draw_begin(cpu);a.draw_admit(cpu);a.draw_complete(cpu);a.draw_abort(cpu);
+ unsigned reads=0;
+ auto reset=[&]()noexcept{++reads;return at1::hse_hook_contexts::ResetCall{};};
+ auto entry=[&]()noexcept{++reads;return at1::hse_hook_contexts::OwnerEntry{};};
+ auto phase=[&]()noexcept{++reads;return at1::hse_hook_contexts::OwnerPhase{};};
+ a.reset_begin(reset);a.reset_complete(reset);a.draw_begin(entry);a.draw_admit(phase);a.draw_complete(phase);a.draw_abort();assert(reads==0);
  assert(!a.pending_draw().owner&&first.completed_sequence()==1&&second.owns(tb));
  o::Receipt out;out.owner_address=55;assert(!a.take(out)&&out.owner_address==55);
  a.invalidate();assert(a.memory().data==bytes&&a.memory().size==4&&!a.is_enabled());

@@ -38,7 +38,7 @@ int main(){at1::hse_actor_session::Session<Receipt> s;Legacy old;std::array<at1:
     subprocess.run([str(exe)],check=True,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
 
 def test_source_order():
-    source=(ROOT/'native/at1_hse_owner_hooks.hpp').read_text()
+    source=(ROOT/'native/at1_hse_source_adapter.hpp').read_text()
     assert 'enabled_=false;session_.clear_ownership();reset_={};draw_={};session_.discard_receipt();' in source
     body=source.split('void draw_complete',1)[1].split('void draw_abort',1)[0]
     assert body.index('if(!session_.can_publish())')<body.index('read_output(')
