@@ -14,7 +14,14 @@ archive/member IDs and relative WAV or FLAC files (PCM16, stereo, 48000 Hz). Cop
 illustrative, not a verified game track mapping. Keep the pack in its own folder,
 separate from user-data.
 
-In the native Windows launcher, open **Настройки → Звук и музыка**. Use
+Open the native Windows launcher's optional settings window explicitly:
+
+```powershell
+.\ArTonelicoLauncher.exe --frontend
+```
+
+Then open **Настройки → Звук и музыка**. The ordinary no-argument launcher
+continues directly into the game; these controls are not in the original System menu. Use
 **Обзор…** to select the pack manifest (not a WAV/FLAC file), then **Сохранить**.
 Unicode filenames and spaces are passed as wide paths. **Оригинальная музыка**
 stages an explicit disabled pack; Save commits it. Canceling either the file picker
@@ -198,6 +205,27 @@ Negative cases cover changed header/geometry/cursor, mismatched album loop,
 stop/reset, default-off admission and a deliberately mutated original callback.
 This evidence does not establish actual device playback, gapless listening,
 retail track mapping, Dolby processing or arbitrary loop support.
+
+### Native WAV streaming
+
+Sequential PCM requests now retain the native file stream's read-ahead buffer.
+A seek is issued only on the initial read, a source-window/loop jump, reopening,
+or recovery after a failed read. This avoids throwing away file buffering at each
+small 32-frame decode callback. It does not add a second clock, audio thread or
+PCM queue; partial reads still leave the original stereo fallback untouched.
+Portable tests count actual stream-buffer seek calls and cover contiguous reads,
+backward jumps, failed-read recovery and close/reopen invalidation. They do not
+claim a measured live-game latency improvement.
+
+### WAV editor export compatibility
+
+The native source accepts both ordinary PCM WAV and the exact PCM16 stereo/48 kHz
+subset of [WAVEFORMATEXTENSIBLE](https://learn.microsoft.com/en-us/windows/win32/api/mmreg/ns-mmreg-waveformatextensible).
+Extensible sources must declare 16 valid bits in a 16-bit container, the integer
+PCM subtype GUID and explicit front-left/front-right mask `0x3`. Unknown channel
+assignment, float data, padded precision, surround and other rates are rejected,
+not converted. Valid extended headers do not require repacking the audio data.
+Source windows and stereo phase retain the same sample-for-sample behavior.
 
 ### Intro compressed-cursor guard
 

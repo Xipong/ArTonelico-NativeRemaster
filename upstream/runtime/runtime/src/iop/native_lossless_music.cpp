@@ -25,6 +25,7 @@ struct FlacCloser { void operator()(drflac* p) const { drflac_close(p); } };
 struct Source {
     std::unique_ptr<drflac,FlacCloser> flac;
     std::ifstream file;
+    std::optional<std::uint64_t> next_read_offset;
     std::uint64_t data=0, frames=0, source_begin=0, playback_frames=0;
     bool select_window(std::optional<SourceWindow> window, std::optional<FrameLoop> requested_loop) {
         const auto begin=window?window->begin:0, end=window?window->end:frames;
@@ -40,7 +41,7 @@ struct Source {
     std::uint64_t used{};
     bool is_flac{};
     bool opened() const {return bool(flac)||file.is_open();}
-    void close() {flac.reset();if(file.is_open())file.close();file.clear();}
+    void close() {next_read_offset.reset();flac.reset();if(file.is_open())file.close();file.clear();}
     bool remember(const std::filesystem::path &input) {
         std::error_code ec;path=std::filesystem::canonical(input,ec);if(ec)return false;
         physical_bytes=std::filesystem::file_size(path,ec);if(ec)return false;
@@ -64,8 +65,20 @@ struct Source {
     }
 
     bool read(std::uint64_t at,unsigned char* dst,std::size_t size) {
-        file.clear(); file.seekg(static_cast<std::streamoff>(at));
-        return bool(file.read(reinterpret_cast<char*>(dst),static_cast<std::streamsize>(size)));
+        // ADX consumers often request only 32 PCM frames. Seeking for every
+        // contiguous request discards ifstream read-ahead and reissues tiny I/O.
+        // Keep the stream buffer until a real source-window/loop/seek jump.
+        if(at>static_cast<std::uint64_t>(std::numeric_limits<std::streamoff>::max())||
+           size>static_cast<std::uint64_t>(std::numeric_limits<std::streamsize>::max())||
+           size>std::numeric_limits<std::uint64_t>::max()-at){next_read_offset.reset();return false;}
+        if(!next_read_offset||*next_read_offset!=at) {
+            file.clear();file.seekg(static_cast<std::streamoff>(at));
+            if(!file){next_read_offset.reset();return false;}
+        }
+        if(!file.read(reinterpret_cast<char*>(dst),static_cast<std::streamsize>(size))) {
+            next_read_offset.reset();return false;
+        }
+        next_read_offset=at+size;return true;
     }
     bool flac_position(std::uint64_t expected) const {
         const auto &frame=flac->currentFLACFrame;const auto &header=frame.header;
@@ -141,7 +154,7 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
     Source s; s.file.open(path,std::ios::binary|std::ios::ate);
     if(!s.file) return false;
     auto size=s.file.tellg(); if(size<12) return false;
-    std::array<unsigned char,16> b{};
+    std::array<unsigned char,40> b{};
     if(!s.read(0,b.data(),12)) return false;
     if(tag(b.data(),"fLaC")) {
 #ifdef _WIN32
@@ -172,8 +185,17 @@ bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,
         if(next>end) return false;
         if(tag(b.data(),"fmt ")) {
             if(fmt||length<16||!s.read(pos+8,b.data(),16)) return false;
-            if(le16(b.data())!=1||le16(b.data()+2)!=2||le32(b.data()+4)!=48000||
+            if(le16(b.data()+2)!=2||le32(b.data()+4)!=48000||
                le32(b.data()+8)!=192000||le16(b.data()+12)!=4||le16(b.data()+14)!=16) return false;
+            if(le16(b.data())!=1) {
+                // WAVE_FORMAT_EXTENSIBLE, exact integer PCM16 FL/FR only.
+                // Never silently reinterpret float, surround or padded precision.
+                constexpr std::array<unsigned char,16> pcm_guid{1,0,0,0,0,0,16,0,128,0,0,170,0,56,155,113};
+                if(le16(b.data())!=0xfffe||length<40||!s.read(pos+24,b.data()+16,24)||
+                   le16(b.data()+16)<22||le16(b.data()+16)>length-18||
+                   le16(b.data()+18)!=16||le32(b.data()+20)!=3||
+                   !std::equal(pcm_guid.begin(),pcm_guid.end(),b.begin()+24))return false;
+            }
             fmt=true;
         } else if(tag(b.data(),"data")) {
             if(data||length==0||length%4) return false;
