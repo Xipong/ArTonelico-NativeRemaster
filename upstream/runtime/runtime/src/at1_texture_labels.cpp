@@ -91,12 +91,16 @@ bool pc_glyph(char32_t scalar, ui::Glyph &out) {
 void prepare_pc_font() {
     const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==24;});
     if(face==state.faces.end() || face->glyphs.size()!=161) return;
-    std::array<ui::Glyph,161> next;
-    for(unsigned i=0;i<161;++i)
-        if(!at1::rodin_pc_font::convert(face->glyphs[i],next[i])) return;
-    pc_font=std::move(next);
-    ui::pc_caption_rasterizer.store(pc_glyph,std::memory_order_release);
-    std::fprintf(stderr,"[at1-native-ui] PC font: authenticated Rodin catalog; complete ASCII/Russian atlas\n");
+    try {
+        std::array<ui::Glyph,161> next;
+        for(unsigned i=0;i<161;++i)
+            if(!at1::rodin_pc_font::convert_high(face->glyphs[i],next[i])) return;
+        pc_font=std::move(next);
+        ui::pc_caption_rasterizer.store(pc_glyph,std::memory_order_release);
+        std::fprintf(stderr,"[at1-native-ui] PC font: authenticated Rodin catalog; complete ASCII/Russian 96px atlas\n");
+    } catch(const std::bad_alloc &) {
+        std::fprintf(stderr,"[at1-native-ui] PC high atlas unavailable; complete platform-font fallback retained\n");
+    }
 }
 // This is the caption provider, not the System/GDI alpha4 callback. Font assets
 // are exact-size FreeType contours; no upsampling of a 24px bitmap tile.

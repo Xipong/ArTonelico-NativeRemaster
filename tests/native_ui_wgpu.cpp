@@ -148,6 +148,7 @@ int main(int argc, char **argv) {
         }
         require(file.peek()==EOF,"canvas fixture trailing bytes");
     }
+    const bool high = std::getenv("AT1_HIGH_UI") != nullptr;
     const bool affine = std::getenv("AT1_AFFINE_UI") != nullptr;
     unsigned bad = 0, n = 0;
     std::vector<unsigned> initial(words * samples), expected(words * samples);
@@ -156,8 +157,16 @@ int main(int argc, char **argv) {
     for (unsigned pattern = 0; pattern < (prompt_canvases.empty()?5u:unsigned(prompt_canvases.size())); ++pattern) for (unsigned clipped : {0u, 1u})
     for (unsigned stream : {0u, 1u, 2u}) {
         if(!prompt_canvases.empty() && (density!=prompt_canvases[pattern].raster_scale || stream==2))continue;
-        if (affine && stream != 2) continue;
+        if ((affine || high) && stream != 2) continue;
         auto c = !prompt_canvases.empty() ? prompt_canvases[pattern] : stream == 2 ? native_ui_samples::glyph_grid(density, pattern) : native_ui_samples::grid(density, pattern);
+        if(high) {
+            for(unsigned i=0;i<c.glyphs.size();++i) {
+                auto tile=std::make_shared<at1::native_ui::HighGlyph>();
+                for(unsigned j=0;j<tile->size();++j) (*tile)[j]=pattern==4?0xff:std::uint8_t((j*37+i*19)^0xa5);
+                c.glyphs[i].glyph.high=tile;
+            }
+            c.glyphs.back().glyph.high=c.glyphs.front().glyph.high;
+        }
         if (affine) { c.x=2+pattern%4; c.wide_pc=true; }
         const auto target_x=at1::native_ui::target_x(c);
         const auto target_width=at1::native_ui::target_width(c);
@@ -176,7 +185,7 @@ int main(int argc, char **argv) {
         prm[7] = target_x + clipped; prm[8] = target_x + target_width - 1;
         prm[9] = c.y; prm[10] = c.y + c.height - 1 - clipped; prm[11] = psm; prm[12] = density;
         std::vector<unsigned> data(prm[6], 0xdeadbeef);
-        prm[13] = affine ? 3 : stream; prm[14] = 0; prm[15]=c.width; prm[16]=c.x;
+        prm[13] = high ? (affine ? 5 : 4) : affine ? 3 : stream; prm[14] = 0; prm[15]=c.width; prm[16]=c.x;
         if (stream == 2) { data.insert(data.end(), glyph_words.begin(), glyph_words.end()); }
         else if (stream == 1) {
             // Construct transport independently of the production encoder so

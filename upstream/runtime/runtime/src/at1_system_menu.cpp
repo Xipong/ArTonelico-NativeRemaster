@@ -647,6 +647,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     canvas.glyphs = std::move(quads);
     canvas.glyph_opacity = read<std::uint8_t>(b.fade);
     canvas.glyph_mode = true;
+    if(ui::high_glyphs(canvas)) canvas.raster_scale=4;
     // Same source-bound mapping as the original child glyph packets; the GPU
     // integrates fractional coverage rather than rounding individual letters.
     canvas.wide_pc = view().view.widescreen;

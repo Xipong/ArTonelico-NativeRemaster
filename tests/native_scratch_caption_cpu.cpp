@@ -55,7 +55,7 @@ int main(int argc,char**argv){try{
  std::memcpy(g_ram+0x100000,elf.data()+4096,elf.size()-4096);std::string error;
  check(load_catalog(argv[2],at1_texture_label_binding,error));at1::native_ui::install(submit,nullptr);
  const auto pc_font=at1::native_ui::pc_caption_rasterizer.load();check(pc_font!=nullptr);
- for(unsigned i=0;i<161;++i){at1::native_ui::Glyph g;check(pc_font(scalar(i),g));check(g.advance>0 && g.advance<=24);}
+ for(unsigned i=0;i<161;++i){at1::native_ui::Glyph g;check(pc_font(scalar(i),g));check(g.advance>0 && g.advance<=24);check(bool(g.high));}
  at1::native_ui::Glyph untouched;untouched.advance=99;check(!pc_font(U'漢',untouched) && untouched.advance==99);
 
  const unsigned outer=0x1800000,ctx=0x1700000;

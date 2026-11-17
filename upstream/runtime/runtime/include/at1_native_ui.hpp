@@ -7,6 +7,7 @@
 #include <bit>
 #include <cstdint>
 #include <span>
+#include <memory>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -27,9 +28,12 @@ inline void invalidate() {
     if (const auto fn = invalidate_claims.load()) fn();
 }
 }
+using HighGlyph = std::array<std::uint8_t, 96 * 48>;
 struct Glyph {
     std::array<std::uint8_t, 24 * 12> alpha4{}; // low nibble = left pixel
     int advance = 0;
+    // Immutable catalog-owned detail. Metrics and logical 24px tile stay fixed.
+    std::shared_ptr<const HighGlyph> high{};
 };
 using Raster = bool (*)(char32_t, Glyph &);
 struct Quad { int x{}, y{}, size = 14; Glyph glyph; };
@@ -77,10 +81,11 @@ inline void install(Submit submit, Raster raster) {
     submitter.store(submit, std::memory_order_release);
 }
 inline bool available() { return submitter.load() && rasterizer.load(); }
+inline bool high_glyphs(const Canvas &c) { return !c.glyphs.empty() && bool(c.glyphs.front().glyph.high); }
 inline bool valid_glyphs(const Canvas &c) {
     if (!c.rgba.empty() || c.glyph_opacity > 128 || c.glyphs.size() > 540) return false;
     for (const auto &q : c.glyphs)
-        if (q.size != 14 || q.x < 0 || q.y < 0 || q.x > int(c.width)-14 || q.y > int(c.height)-14) return false;
+        if (bool(q.glyph.high) != high_glyphs(c) || q.size != 14 || q.x < 0 || q.y < 0 || q.x > int(c.width)-14 || q.y > int(c.height)-14) return false;
     return true;
 }
 inline bool valid_sprite_tail(const Canvas &c) {
@@ -167,23 +172,32 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
     return true;
 }
 // Owned glyph-atlas transport. Header: tile columns, quad offset, atlas offset,
-// opacity. Each 16x16 logical tile has {reference offset,count}; each quad is
-// {x,y,glyph index}; one deduplicated 24x24 alpha4 glyph occupies 72 words.
+// opacity (high mode adds side=96). Each 16x16 logical tile has {reference offset,count}; each quad is
+// {x,y,glyph index}; a deduplicated 24px/96px alpha4 glyph uses 72/1152 words.
 // Offsets are relative words, never producer pointers. Build before publication.
 inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) {
     if (!c.glyph_mode || !valid(c)) return false;
     const unsigned columns = (c.width + 15)/16, rows = (c.height + 15)/16;
-    std::vector<std::array<std::uint8_t, 288>> atlas;
+    const bool high = high_glyphs(c);
+    const unsigned header = high ? 5u : 4u;
+    std::vector<const Glyph *> atlas;
     std::vector<unsigned> indices;
     for (const auto &q : c.glyphs) {
-        auto it = std::find(atlas.begin(), atlas.end(), q.glyph.alpha4);
+        // Repeated catalog letters share immutable storage. Check identity
+        // before comparing full tiles, so each unique glyph pays that cost once.
+        auto it = atlas.end();
+        if(high) it=std::find_if(atlas.begin(),atlas.end(),[&](const auto *g){return g->high==q.glyph.high;});
+        if(it==atlas.end()) it = std::find_if(atlas.begin(), atlas.end(), [&](const auto *g) {
+            return high ? *g->high == *q.glyph.high : g->alpha4 == q.glyph.alpha4;
+        });
         indices.push_back(unsigned(it-atlas.begin()));
-        if (it == atlas.end()) atlas.push_back(q.glyph.alpha4);
+        if (it == atlas.end()) atlas.push_back(&q.glyph);
     }
-    std::vector<std::uint32_t> next(4 + columns*rows*2);
+    std::vector<std::uint32_t> next(header + columns*rows*2);
     next[0] = columns; next[3] = c.glyph_opacity;
+    if(high) next[4] = 96;
     for (unsigned ty=0;ty<rows;++ty) for (unsigned tx=0;tx<columns;++tx) {
-        const auto slot = 4 + (ty*columns+tx)*2;
+        const auto slot = header + (ty*columns+tx)*2;
         next[slot] = unsigned(next.size());
         for (unsigned i=0;i<c.glyphs.size();++i) {
             const auto &q = c.glyphs[i];
@@ -198,8 +212,14 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
         next.push_back(unsigned(c.glyphs[i].x)); next.push_back(unsigned(c.glyphs[i].y)); next.push_back(indices[i]);
     }
     next[2] = unsigned(next.size());
-    for (const auto &g : atlas) for (unsigned i=0;i<288;i+=4)
-        next.push_back(unsigned(g[i]) | (unsigned(g[i+1])<<8) | (unsigned(g[i+2])<<16) | (unsigned(g[i+3])<<24));
+    for (const auto *g : atlas) {
+        const auto *bytes = high ? g->high->data() : g->alpha4.data();
+        const unsigned size = high ? 96*48 : 24*12;
+        for(unsigned i=0;i<size;i+=4)
+            next.push_back(unsigned(bytes[i]) | (unsigned(bytes[i+1])<<8) | (unsigned(bytes[i+2])<<16) | (unsigned(bytes[i+3])<<24));
+    }
+    // Worst case: 540 unique 96px tiles plus bounded tile lists/quad metadata.
+    if(next.size()>700000) return false;
     out = std::move(next); return true;
 }
 // All glyphs/metrics and bounds are checked before publication. Never silently
@@ -228,12 +248,14 @@ inline bool paint(std::span<const Quad> quads, unsigned opacity, Canvas &out) {
     for (const auto &q : quads)
         if (q.size != 14 || q.x < 0 || q.y < 0 || q.x > int(out.width) - q.size || q.y > int(out.height) - q.size) return false;
     std::fill(out.rgba.begin(), out.rgba.end(), 0);
-    // Legacy alpha4 glyphs can fill a dense target, but cannot invent detail
-    // beyond their 24px source. Outline/caption producers supply dense RGBA.
+    // CPU oracle samples the selected immutable 24px or 96px source.
+    // Source metrics remain logical; raster density never changes anchors.
     const int scale = int(out.raster_scale);
     for (const auto &q : quads) for (int y = 0; y < q.size * scale; ++y) for (int x = 0; x < q.size * scale; ++x) {
-        const auto sx = x * 24 / (q.size * scale), sy = y * 24 / (q.size * scale);
-        const auto a = ((q.glyph.alpha4[sy * 12 + sx / 2] >> ((sx & 1) * 4)) & 15) * opacity / 15;
+        const int side = q.glyph.high ? 96 : 24;
+        const auto *tile = q.glyph.high ? q.glyph.high->data() : q.glyph.alpha4.data();
+        const auto sx = x * side / (q.size * scale), sy = y * side / (q.size * scale);
+        const auto a = ((tile[sy * (side/2) + sx / 2] >> ((sx & 1) * 4)) & 15) * opacity / 15;
         auto &pixel = out.rgba[(q.y * scale + y) * (out.width * scale) + q.x * scale + x];
         // The page uses one white ink. Union coverage prevents a later tile's
         // transparent bearing from erasing an earlier proportional glyph.

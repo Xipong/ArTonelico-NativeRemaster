@@ -13,7 +13,7 @@ namespace ps2::gs::gpu {
 #include "native_ui_submit_types.inc"
 Mode g_mode = Mode::primary;
 bool g_device = true, g_live = false, g_dec_on = true, g_native_ui_dense = true;
-bool g_native_ui_stream = true, g_native_ui_glyphs = true, g_native_ui_affine = true;
+bool g_native_ui_stream = true, g_native_ui_glyphs = true, g_native_ui_affine = true, g_native_ui_high = true;
 std::array<bool, kPipelines> g_pipelines;
 unsigned g_scale = 1;
 std::vector<std::string> events;
@@ -161,6 +161,13 @@ int main() {
         g_native_ui_affine=true; check(draw_native_ui(state,c));
         const auto &affine=g_param_records.back();
         check(affine[2]==82 && affine[4]==22 && affine[13]==3 && affine[15]==28 && affine[16]==3);
+        c=native_ui_samples::glyph_grid(4,3);
+        for(auto &q:c.glyphs){auto tile=std::make_shared<at1::native_ui::HighGlyph>();tile->fill(0xff);q.glyph.high=tile;}
+        g_native_ui_high=false;events.clear();
+        const auto high_old=g_arena.size();check(!draw_native_ui(state,c));check(events.empty()&&g_arena.size()==high_old);
+        g_native_ui_high=true;check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
+        c.x=3;c.wide_pc=true;check(draw_native_ui(state,c));check(g_param_records.back()[13]==5);
+        c.glyphs.back().glyph.high.reset();events.clear();check(!draw_native_ui(state,c));check(events.empty());
         c = native_ui_samples::glyph_grid(2,3); c.glyphs[0].x=-1;
         events.clear(); check(!draw_native_ui(state,c)); check(events.empty());
         std::cout << "{\"checks\":" << checks << ",\"gpu_executed\":false}\n";

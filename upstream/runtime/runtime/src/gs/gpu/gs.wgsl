@@ -1742,9 +1742,12 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 // pixels. It preserves the same dense sampling/coverage rule at every GS scale.
 // Native 24px alpha4 atlas + bounded spatial quad list. Maximum coverage,
 // rather than last writer or repeated source-over, matches proportional tiles.
+fn native_ui_high_glyph() -> bool { return prm(13u) == 4u || prm(13u) == 5u; }
 fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
     let base = prm(6u);
-    let tile = 4u + ((logical.y / 16u) * data[base] + logical.x / 16u) * 2u;
+    let high = native_ui_high_glyph();
+    let side = select(24u, 96u, high);
+    let tile = select(4u, 5u, high) + ((logical.y / 16u) * data[base] + logical.x / 16u) * 2u;
     let refs = data[base + tile];
     let count = data[base + tile + 1u];
     let density = prm(12u);
@@ -1753,9 +1756,9 @@ fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
         let q = base + data[base+1u] + data[base+refs+i] * 3u;
         let origin = vec2<u32>(data[q], data[q+1u]);
         if (any(logical < origin) || any(logical >= origin + vec2<u32>(14u))) { continue; }
-        let src = ((logical-origin)*density + sub) * 24u / (14u*density);
-        let nibble = src.y*24u + src.x;
-        let packed = data[base + data[base+2u] + data[q+2u]*72u + nibble/8u];
+        let src = ((logical-origin)*density + sub) * side / (14u*density);
+        let nibble = src.y*side + src.x;
+        let packed = data[base + data[base+2u] + data[q+2u]*(side*side/8u) + nibble/8u];
         let a = ((packed >> ((nibble%8u)*4u)) & 15u) * data[base+3u] / 15u;
         alpha = max(alpha,a);
     }
@@ -1803,7 +1806,7 @@ fn native_ui_stream_pixel(record: u32) -> u32 {
 }
 fn native_ui_texel(pixel: u32, p: vec2<u32>) -> u32 {
     let density = prm(12u);
-    if (prm(13u) == 2u) { return native_ui_glyph_texel(pixel, p); }
+    if (prm(13u) == 2u || native_ui_high_glyph()) { return native_ui_glyph_texel(pixel, p); }
     if (prm(13u) == 1u) {
         return data[prm(6u) + pixel * (1u + density * density) + 1u + p.y * density + p.x];
     }
@@ -1812,7 +1815,7 @@ fn native_ui_texel(pixel: u32, p: vec2<u32>) -> u32 {
     return data[prm(6u) + (origin.y + p.y) * width * density + origin.x + p.x];
 }
 fn native_ui_source(pixel: u32, k: u32) -> u32 {
-    if (prm(13u) == 3u) { return native_ui_affine_source(pixel, k); }
+    if (prm(13u) == 3u || prm(13u) == 5u) { return native_ui_affine_source(pixel, k); }
     let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
     let sub = vec2<u32>(k % SCALE, k / SCALE);
     if (SCALE % density == 0u) {

@@ -109,7 +109,7 @@ def test_native_pc_page_dense_glyph_producer():
     output = Path(os.environ['AGENT_OBJ_DIR']) / 'native-pc-density'
     command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O1', '-g',
                '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections',
-               '-Wl,--gc-sections', '-pthread', '-I' + str(ROOT / 'native'),
+               '-Wl,--gc-sections', '-pthread', '-I' + str(ROOT / 'native'), '-I' + str(RUNTIME / 'host'),
                '-I' + str(RUNTIME / 'runtime/include'), '-I' + str(RUNTIME / 'runtime/src'),
                str(ROOT / 'tests/native_pc_density_cpu.cpp'), '-o', str(output)]
     if os.environ.get('AT1_UI_SANITIZE') == '1':

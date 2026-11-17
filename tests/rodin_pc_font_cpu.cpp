@@ -21,7 +21,20 @@ Glyph oracle(const Dense &g) {
     }
     return out;
 }
-void check(const Dense &g){Glyph actual;assert(at1::rodin_pc_font::convert(g,actual));const auto expected=oracle(g);assert(actual.advance==expected.advance&&actual.alpha4==expected.alpha4);}
+void high_check(const Dense &g,const Glyph &low) {
+    Glyph high;assert(at1::rodin_pc_font::convert_high(g,high));
+    assert(high.high && high.advance==low.advance && high.alpha4==low.alpha4);
+    const int left=192,top=1824+g.y*20;
+    // Independent destination-cell lattice oracle on 96 distributed positions.
+    for(unsigned n=0;n<96;++n){const unsigned x=(n*29+7)%96,y=(n*47+n/3)%96;unsigned sum=0;
+        for(int iy=int(y)*24;iy<int(y+1)*24;++iy)for(int ix=int(x)*24;ix<int(x+1)*24;++ix)
+            if(ix>=left && iy>=top && ix<left+int(g.width)*20 && iy<top+int(g.height)*20)
+                sum+=g.alpha[std::size_t((iy-top)/20)*g.width+(ix-left)/20];
+        const unsigned expected=(sum*15+73440)/146880;
+        assert((((*high.high)[y*48+x/2]>>((x&1)*4))&15)==expected);
+    }
+}
+void check(const Dense &g){Glyph actual;assert(at1::rodin_pc_font::convert(g,actual));const auto expected=oracle(g);assert(actual.advance==expected.advance&&actual.alpha4==expected.alpha4);high_check(g,actual);}
 int main(int argc,char **argv){
     std::mt19937 rng(24520);unsigned tested=0;
     for(int i=0;i<180;++i){Dense g;g.x=-9+int(rng()%90);g.y=-91+int(rng()%83);g.width=1+rng()%22;g.height=1+rng()%24;g.advance=1024+rng()%5500;g.alpha.resize(g.width*g.height);for(auto&a:g.alpha)a=std::uint8_t(rng());g.alpha[0]=255;check(g);++tested;}
@@ -36,7 +49,7 @@ int main(int argc,char **argv){
         assert(alternate.advance==normalized.advance&&alternate.alpha4==normalized.alpha4);
     }
     Dense bad;bad.x=0;bad.y=-20;bad.width=8;bad.height=8;bad.alpha.assign(64,255);
-    for(int why=0;why<11;++why){auto g=bad;if(why==0)g.x=-193;if(why==1)g.y=-92;if(why==2)g.x=193;if(why==3)g.y=20;if(why==4)g.width=193;if(why==5)g.alpha.pop_back();if(why==6)g.advance=0;if(why==7)g.advance=192*64+1;if(why==8){g.width=107;g.alpha.assign(g.width*g.height,255);}if(why==9)g.height=0;if(why==10)std::fill(g.alpha.begin(),g.alpha.end(),0);Glyph out;out.advance=42;out.alpha4.fill(0xab);const auto old=out;assert(!at1::rodin_pc_font::convert(g,out));assert(out.advance==old.advance&&out.alpha4==old.alpha4);}
+    for(int why=0;why<11;++why){auto g=bad;if(why==0)g.x=-193;if(why==1)g.y=-92;if(why==2)g.x=193;if(why==3)g.y=20;if(why==4)g.width=193;if(why==5)g.alpha.pop_back();if(why==6)g.advance=0;if(why==7)g.advance=192*64+1;if(why==8){g.width=107;g.alpha.assign(g.width*g.height,255);}if(why==9)g.height=0;if(why==10)std::fill(g.alpha.begin(),g.alpha.end(),0);Glyph out;out.advance=42;out.alpha4.fill(0xab);const auto old=out;assert(!at1::rodin_pc_font::convert(g,out));assert(out.advance==old.advance&&out.alpha4==old.alpha4);assert(!at1::rodin_pc_font::convert_high(g,out));assert(out.advance==old.advance&&out.alpha4==old.alpha4&&!out.high);}
     if(argc>1){
         std::ifstream f(argv[1],std::ios::binary);assert(f);std::vector<std::uint8_t>b((std::istreambuf_iterator<char>(f)),{});assert(b.size()>132);std::size_t p=116;
         const auto word=[&](){assert(p+4<=b.size());auto n=std::uint32_t(b[p])|(std::uint32_t(b[p+1])<<8)|(std::uint32_t(b[p+2])<<16)|(std::uint32_t(b[p+3])<<24);p+=4;return n;};

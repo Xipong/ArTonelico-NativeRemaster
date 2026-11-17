@@ -5,12 +5,13 @@ accepted em24/4x Rodin face, the PC page now uses that same font family as the
 native battle captions. All 161 ASCII/Russian glyphs are prepared before the
 provider is published. No per-character font substitution is performed.
 
-Contours are reduced uniformly to em20 in the existing 24px alpha4 tile ABI;
-logical PC text remains 14px. Vertical bearings and baseline are preserved.
+Contours use the same em20 transform in the logical 24px tile ABI;
+optional 96px tiles now preserve detail before target-resolution sampling
+(see [high-density atlas](native-pc-high-atlas.md)). Logical PC text remains 14px. Vertical bearings and baseline are preserved.
 The catalog's Japanese fullwidth Cyrillic advances are intentionally replaced
 with proportional ink widths plus a fixed gap, without squeezing contours.
-The existing GPU atlas, page coordinates, original artwork, selectors and host
-settings transaction remain unchanged. Preparation requires no Windows GDI.
+Page coordinates, original artwork, selectors and host settings transactions
+remain unchanged. The GPU atlas uses a separately admitted high-density mode. Preparation requires no Windows GDI.
 
 Catalog loading is independent of the battle name/command opt-in switches, so
 visiting a battle first is unnecessary. Provenance, source binding, format and

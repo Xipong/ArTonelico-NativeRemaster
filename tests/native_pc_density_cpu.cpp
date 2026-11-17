@@ -22,8 +22,10 @@ unsigned checks = 0, submissions = 0;
 bool accept = true;
 at1::native_ui::Canvas captured;
 void check(bool ok) { ++checks; if (!ok) throw std::runtime_error("PC density check " + std::to_string(checks)); }
+bool high_font=false;
 bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     glyph.advance = 12;
+    if(high_font){auto tile=std::make_shared<at1::native_ui::HighGlyph>();tile->fill(scalar==U' '?0:0xff);glyph.high=tile;}
     // Column 2 exists in the actual 24px glyph ABI but is skipped by the
     // old floor(x*24/14) sampling. A 28px target must retain it.
     if (scalar != U' ') for (unsigned y = 0; y < 24; ++y) glyph.alpha4[y * 12 + 1] = 15;
@@ -90,6 +92,7 @@ int main() {
     std::vector<unsigned> atlas_words;
     if (!ui::make_glyph_stream(captured,atlas_words)) throw std::runtime_error("atlas producer");
     const auto glyph_count = captured.glyphs.size();
+    const auto original_quads = captured.glyphs;
     auto rasterize_capture = [&] {
         auto q = captured.glyphs; auto opacity = captured.glyph_opacity;
         captured.glyph_mode=false; captured.glyphs.clear(); captured.rgba.resize(864*536);
@@ -117,6 +120,14 @@ int main() {
     check(page::draw_native_list(c, b) == 2);
     rasterize_capture();
     check(std::none_of(captured.rgba.begin(), captured.rgba.end(), [](auto p) { return p >> 24; }));
+    high_font=true;page::write<std::uint8_t>(b.fade,128);
+    check(page::draw_native_list(c,b)==2);
+    check(captured.raster_scale==4 && ui::high_glyphs(captured) && ui::valid(captured));
+    check(captured.x==179 && captured.y==52 && captured.width==432 && captured.height==268);
+    check(captured.glyphs.size()==original_quads.size());
+    for(unsigned i=0;i<captured.glyphs.size();++i)
+        check(captured.glyphs[i].x==original_quads[i].x && captured.glyphs[i].y==original_quads[i].y &&
+              captured.glyphs[i].glyph.advance==original_quads[i].glyph.advance);
     std::cout << "{\"checks\":" << checks << ",\"atlas_bytes\":" << atlas_words.size()*4 << ",\"glyph_count\":" << glyph_count << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"game_launched\":false}\n";
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
