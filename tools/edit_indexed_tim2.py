@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Lossless index-only PNG editing for a narrow linear TIM2 layout.
+"""Lossless indexed PNG editing for a narrow linear TIM2 layout.
 
-Raw palette/alpha/header remain baseline bytes. Output TIM2 is input to the
-existing explicit edit/rebind producer, not runtime authorization. Linux/WSL
+Raw alpha/header remain baseline bytes; RGB palette edits require opt-in.
+Output TIM2 is input to the existing explicit edit/rebind producer, not runtime authorization. Linux/WSL
 no-overwrite file publication; no game images are bundled with this tool.
 """
 import argparse
@@ -70,7 +70,7 @@ def export_png(data):
     return result.getvalue()
 
 
-def import_png(data,png,*,confirmed_baseline_sha256=None):
+def import_png(data,png,*,confirmed_baseline_sha256=None,allow_palette_rgb=False):
     p,_,rgb,alpha=layout(data)
     baseline_sha=sha(data)
     if confirmed_baseline_sha256 is not None and confirmed_baseline_sha256!=baseline_sha:
@@ -104,15 +104,28 @@ def import_png(data,png,*,confirmed_baseline_sha256=None):
         elif isinstance(transparency,bytes) and len(transparency)<=256:
             visible_alpha=transparency+bytes([255])*(256-len(transparency))
         else:raise ValueError('PNG transparency representation')
-        if bytes(image.getpalette() or [])!=rgb or visible_alpha!=alpha:
-            raise ValueError('PNG palette/transparency changed')
+        edited_rgb=bytes(image.getpalette() or [])
+        count=p['clut_colors']
+        # PSMT4 PNG padding is not a real palette bank. Never silently discard edits.
+        if visible_alpha!=alpha:raise ValueError('PNG transparency changed')
+        if len(edited_rgb)!=len(rgb) or edited_rgb[count*3:]!=rgb[count*3:]:
+            raise ValueError('PNG palette length/padding changed')
+        if not allow_palette_rgb and edited_rgb!=rgb:
+            raise ValueError('PNG palette changed; RGB edits require --allow-palette-rgb')
         image.load();indices=image.tobytes()
     if len(indices)!=width*height or (p['image_type']==4 and any(i>=16 for i in indices)):
         raise ValueError('PNG index range')
     packed=bytes(indices[i]|indices[i+1]<<4 for i in range(0,len(indices),2)) if p['image_type']==4 else indices
-    result=data[:64]+packed+data[64+p['image_bytes']:]
+    result=bytearray(data[:64]+packed+data[64+p['image_bytes']:])
+    if allow_palette_rgb:
+        start=64+p['image_bytes']
+        for i in range(count):
+            # Same logical->stored mapping as export; do not match colours,
+            # deduplicate entries or invert the lossy alpha preview.
+            stored=(i&~24)|((i&8)<<1)|((i&16)>>1) if count==256 and p['clut_type']==3 else i
+            result[start+stored*4:start+stored*4+3]=edited_rgb[i*3:i*3+3]
     assert len(result)==len(data)
-    return result
+    return bytes(result)
 
 
 def bounded_read(path,limit):
@@ -147,12 +160,14 @@ def main(argv=None):
     parser.add_argument('--png',type=Path)
     parser.add_argument('--output',type=Path,required=True)
     parser.add_argument('--confirm-baseline-sha256',help='Explicit original TIM2 digest when an editor stripped the PNG text marker')
+    parser.add_argument('--allow-palette-rgb',action='store_true',help='Allow RGB palette edits; preserve original raw alpha and index identities')
     args=parser.parse_args(argv)
     if (args.operation=='import')!=(args.png is not None):parser.error('--png is required only for import')
     if args.operation!='import' and args.confirm_baseline_sha256 is not None:parser.error('--confirm-baseline-sha256 is import-only')
+    if args.operation!='import' and args.allow_palette_rgb:parser.error('--allow-palette-rgb is import-only')
     try:
         baseline=bounded_read(args.baseline,MAX_BYTES)
-        result=export_png(baseline) if args.operation=='export' else import_png(baseline,bounded_read(args.png,MAX_PNG),confirmed_baseline_sha256=args.confirm_baseline_sha256)
+        result=export_png(baseline) if args.operation=='export' else import_png(baseline,bounded_read(args.png,MAX_PNG),confirmed_baseline_sha256=args.confirm_baseline_sha256,allow_palette_rgb=args.allow_palette_rgb)
         publish(args.output,result)
     except (ValueError,OSError) as error:parser.exit(1,str(error)+'\n')
     return 0

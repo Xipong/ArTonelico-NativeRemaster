@@ -1,4 +1,4 @@
-# Index-only PNG editing and native rebind
+# Indexed PNG editing and native rebind
 
 `edit_indexed_tim2.py export --baseline original.tm2 --output edit.png`
 creates an indexed (P-mode) PNG using Pillow (also used by the existing
@@ -14,8 +14,8 @@ python tools/edit_native_resources.py --blob baseline.at1res --receipt baseline.
 The second step is the existing explicit edit/rebind producer. Its selected
 receipt/generated header must still be built into the runtime. This is not hot
 reload, a new game feature, or authorization to bypass compiled admission.
-The PNG is not accepted if an editor converts it to RGBA, changes dimensions,
-reorders the palette, changes transparency, or has a mismatched binding field. If a normal indexed
+By default the PNG is not accepted if an editor converts it to RGBA, changes dimensions,
+changes the palette or transparency, or has a mismatched binding field. If a normal indexed
 editor save strips the PNG text field, import refuses by default with an
 actionable message. Compute/retain the digest of the original TIM2 and supply
 `--confirm-baseline-sha256 SHA` explicitly to import that unmarked image. This
@@ -32,7 +32,7 @@ This digest identifies the explicitly supplied baseline; it is not a signature
 or authorization to run the modified resource. There
 is deliberately no implicit quantization or colour-to-index matching. Duplicate
 palette colours retain their distinct indices. No-op roundtrip preserves every
-original TIM2 byte; an edit changes only packed image indices.
+original TIM2 byte; a default-mode edit changes only packed image indices.
 
 Supported layout is narrow: TIM2 v3/v4, alignment zero, one picture, 48-byte
 picture header, picture format zero, one mip, image type 4/5, CLUT type 3/131,
@@ -46,8 +46,8 @@ is unchanged and has supported-layout parity tests.
 
 PNG RGB and transparency are baseline-derived views. Transparency uses the
 existing preview convention `min(255, raw_alpha * 2)`. Import compares that
-view exactly (equivalent omitted trailing opaque tRNS entries are normalized) but never inverses it. Original raw CLUT, including alpha values
-above 128, all headers and TEX0/TEX1 bytes remain unchanged. This is not a claim
+view exactly (equivalent omitted trailing opaque tRNS entries are normalized) but never inverses it. Original raw CLUT is unchanged in default mode. Raw alpha values, including values
+above 128, all headers and TEX0/TEX1 bytes remain unchanged in both modes. This is not a claim
 that a PNG reproduces the game's GS blending. The generic source TIM2 consumer
 derives image/CLUT transfer formats from picture type fields; arbitrary TEX0
 values are not treated as a general swizzle certificate or forced to zero.
@@ -60,3 +60,30 @@ AT_BATTLE evidence checks original-oracle bytes, PNG no-op/index edit, existing
 native-disc/reference equality, edit producer and generated-header Session
 admission/prepare/finish. It does not establish live battle scene or GPU output.
 No original imagery, disc, ELF or generated retail AOT is repository content.
+
+
+## Explicit RGB palette editing
+
+To recolour an indexed sprite or label, keep its palette entry identities and
+transparency, then import with:
+
+```
+python tools/edit_indexed_tim2.py import --baseline original.tm2 --png recoloured.png --allow-palette-rgb --output recoloured.tm2
+```
+
+Use the same `edit_native_resources.py --replace` rebind step above. If the
+editor dropped the baseline marker, also supply `--confirm-baseline-sha256`.
+The flag permits RGB edits to real CLUT entries only. It does not permit RGBA
+conversion, palette quantization, changed alpha, dimensions or unknown layouts.
+Palette sorting/reordering is not repaired: entries are identified by index, not
+colour. Duplicate colours remain distinct entries, and pixel-index edits may be
+combined with recolouring. For 4-bit TIM2, the PNG's unused entries 16–255 must
+remain unchanged; they are not an additional palette bank.
+
+Import maps logical PNG entries back to physical TIM2 CLUT entries, including
+the 256-colour CSM1 bit exchange. It writes only their three RGB bytes; every raw
+alpha byte is copied unchanged, never reconstructed from the lossy PNG alpha
+preview. With no RGB changes this mode is also byte-exact. Tests cover every
+entry in both supported palette orders and bit depths, unchanged raw alpha,
+duplicate RGB entries, refusal boundaries and private AT_BATTLE rebind/Session
+admission. These are not live game/GPU visual acceptance tests.

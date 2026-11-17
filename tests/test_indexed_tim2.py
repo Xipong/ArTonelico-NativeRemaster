@@ -65,6 +65,7 @@ def test_csm1_exchange_alpha_and_duplicate_colours():
 def test_unknown_layout_refused(offset,value):
     raw=bytearray(baseline());raw[offset]=value
     with pytest.raises(ValueError):editor.export_png(bytes(raw))
+    with pytest.raises(ValueError):editor.import_png(bytes(raw),editor.export_png(baseline()),allow_palette_rgb=True)
 
 
 def test_padding_and_odd_psmt4_refused():
@@ -120,7 +121,8 @@ def test_cli_no_overwrite_and_isolated_import(tmp_path):
     assert result.returncode==0,result.stderr
 
 
-def test_private_at_battle_png_to_rebind_session(tmp_path,monkeypatch):
+@pytest.mark.parametrize('palette_rgb',[False,True])
+def test_private_at_battle_png_to_rebind_session(tmp_path,monkeypatch,palette_rgb):
     import json
     import test_edit_native_resources as runtime_test
     from test_native_resource_manifest import producer
@@ -133,9 +135,13 @@ def test_private_at_battle_png_to_rebind_session(tmp_path,monkeypatch):
     png=editor.export_png(raw);assert editor.import_png(raw,png)==raw
     with Image.open(io.BytesIO(png)) as image:
         image.load();image.putpixel((0,0),(image.getpixel((0,0))+1)%256)
+        if palette_rgb:
+            colors=image.getpalette();colors[24]^=1;image.putpalette(colors)
         ordinary=io.BytesIO();image.save(ordinary,format='PNG')
-        edited=editor.import_png(raw,ordinary.getvalue(),confirmed_baseline_sha256=editor.sha(raw))
-    assert edited[:64]==raw[:64] and edited[65:]==raw[65:] and edited[64]!=raw[64]
+        edited=editor.import_png(raw,ordinary.getvalue(),confirmed_baseline_sha256=editor.sha(raw),allow_palette_rgb=palette_rgb)
+    differences=[i for i,(a,b) in enumerate(zip(raw,edited)) if a!=b]
+    clut_start=64+editor.layout(raw)[0]['image_bytes']
+    assert differences==([64,clut_start+16*4] if palette_rgb else [64])
     logical='res/TIM/battle/AT_BATTLE.tm2'
     refs=tmp_path/'references';path=refs/logical;path.parent.mkdir(parents=True);path.write_bytes(raw)
     blob,receipt=producer.build(elf,None,refs,root_name='fpack/battle.fp',includes=[logical+'.lzr'],native_disc=disc)
@@ -206,3 +212,54 @@ def test_png_transparency_representation_not_raw_alpha():
         image.load();image.info['transparency']=b'\0' # remaining entries implicit opaque
         png=save(image,editor.sha(raw))
     assert editor.import_png(raw,png)==raw
+
+
+@pytest.mark.parametrize('bits,ct',[(4,3),(4,131),(8,3),(8,131)])
+def test_explicit_palette_rgb_edit_all_entries(bits,ct):
+    raw=baseline(bits,ct);count=16 if bits==4 else 256
+    p,indices,_,_=editor.layout(raw)
+    assert editor.import_png(raw,editor.export_png(raw),allow_palette_rgb=True)==raw
+    with Image.open(io.BytesIO(editor.export_png(raw))) as image:
+        image.load();palette=image.getpalette()
+        # Include duplicate colours deliberately: index identities are not colours.
+        for i in range(count):palette[i*3:i*3+3]=[17,i//2,93]
+        image.putpalette(palette);png=save(image,editor.sha(raw))
+    with pytest.raises(ValueError):editor.import_png(raw,png)
+    changed=editor.import_png(raw,png,allow_palette_rgb=True)
+    start=64+p['image_bytes']
+    assert changed[:start]==raw[:start] and len(changed)==len(raw)
+    for i in range(count):
+        stored=(i&~24)|((i&8)<<1)|((i&16)>>1) if bits==8 and ct==3 else i
+        pos=start+4*stored
+        assert changed[pos:pos+3]==bytes([17,i//2,93])
+        assert changed[pos+3]==raw[pos+3]
+    assert editor.layout(changed)[1]==indices
+    with Image.open(io.BytesIO(editor.export_png(changed))) as image:
+        assert image.getpalette()==palette
+
+
+def test_palette_opt_in_does_not_relax_alpha_padding_binding():
+    raw=baseline(4)
+    for mutation in ('alpha','padding','marker'):
+        with Image.open(io.BytesIO(editor.export_png(raw))) as image:
+            image.load()
+            if mutation=='alpha':
+                alpha=bytearray(image.info['transparency']);alpha[0]^=1;image.info['transparency']=bytes(alpha)
+            if mutation=='padding':
+                palette=image.getpalette();palette[16*3]=1;image.putpalette(palette)
+            png=save(image,'0'*64 if mutation=='marker' else editor.sha(raw))
+        with pytest.raises(ValueError):editor.import_png(raw,png,allow_palette_rgb=True)
+
+
+def test_palette_cli(tmp_path):
+    raw=baseline();source=tmp_path/'source.tm2';source.write_bytes(raw)
+    png=tmp_path/'edit.png';out=tmp_path/'changed.tm2'
+    with Image.open(io.BytesIO(editor.export_png(raw))) as image:
+        image.load();palette=image.getpalette();palette[24]^=1;image.putpalette(palette)
+        png.write_bytes(save(image,editor.sha(raw)))
+    args=['import','--baseline',str(source),'--png',str(png),'--output',str(out)]
+    with pytest.raises(SystemExit):editor.main(args)
+    assert not out.exists()
+    assert editor.main(args+['--allow-palette-rgb'])==0
+    assert out.read_bytes()!=raw and source.read_bytes()==raw
+    with pytest.raises(SystemExit):editor.main(['export','--baseline',str(source),'--output',str(tmp_path/'bad.png'),'--allow-palette-rgb'])
