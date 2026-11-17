@@ -93,7 +93,7 @@ RESOURCE_BLOB = {'size': 159008, 'sha256': 'b743513dafc1b53a23cd0bc374d7ff2d274b
 TEXTURE_LOCALE_MANIFEST = 'localization/ru-opening/texture-localization.json'
 HD_NATIVE_SOURCES = {
     **{'native/' + name: 'runtime/src/gs/gpu/' + name for name in
-       ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h')},
+       ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h', 'at1_dds.hpp')},
     'src/pcsx2_replacement_key.hpp': 'runtime/src/gs/gpu/pcsx2_replacement_key.hpp',
     'native/at1_hd_replacement_stream.hpp': 'runtime/src/gs/gpu/replacement_stream.hpp',
 }

@@ -11,7 +11,7 @@ GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
 
 class LosslessDDS(unittest.TestCase):
     def test_authoring_sources_keep_runtime_lossless_formats(self):
-        for name in ('at1_hd_textures.cpp', 'at1_hd_textures.hpp'):
+        for name in ('at1_hd_textures.cpp', 'at1_hd_textures.hpp', 'at1_dds.hpp'):
             self.assertEqual((ROOT/'native'/name).read_bytes(), (GPU/name).read_bytes(), name)
         shader = (ROOT/'native/at1_hd_sampling.wgsl').read_text().strip()
         self.assertIn(shader, (GPU/'gs.wgsl').read_text())

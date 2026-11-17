@@ -1,4 +1,5 @@
 #include "at1_hd_textures.hpp"
+#include "at1_dds.hpp"
 #include "replacement_stream.hpp"
 #include "pcsx2_replacement_key.hpp"
 #define XXH_INLINE_ALL
@@ -18,6 +19,12 @@ namespace {
 using ps2::gs::gpu::replacement::Region;
 namespace stream = ps2::gs::gpu::replacement;
 void require(bool yes, const char *what) { if (!yes) throw std::runtime_error(what); }
+// The source-resource adapter also reads bounded TIM2 words. Keep that reader
+// local; DDS codec detail is not the source-identity interface.
+std::uint32_t u32(std::span<const std::uint8_t> b,std::size_t p) {
+    require(p + 4 <= b.size(),"truncated DDS");
+    return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
+}
 bool known_transfer_psm(std::uint32_t psm) {
     switch (psm) {
     case 0: case 1: case 2: case 10: case 0x13: case 0x14: case 0x1b:
@@ -30,19 +37,6 @@ std::uint64_t number(std::string_view s, int base) {
     const auto r = std::from_chars(s.data(), s.data()+s.size(), n, base);
     require(!s.empty() && r.ec == std::errc{} && r.ptr == s.data()+s.size(), "invalid filename number");
     return n;
-}
-std::uint32_t u32(std::span<const std::uint8_t> b, std::size_t p) {
-    require(p + 4 <= b.size(), "truncated DDS");
-    return b[p] | (std::uint32_t(b[p+1])<<8) | (std::uint32_t(b[p+2])<<16) | (std::uint32_t(b[p+3])<<24);
-}
-std::uint32_t rgb565(std::uint32_t v) {
-    const auto r = (v>>11)&31u, g=(v>>5)&63u, b=v&31u;
-    return ((r<<3)|(r>>2)) | (((g<<2)|(g>>4))<<8) | (((b<<3)|(b>>2))<<16);
-}
-std::uint32_t mix_rgb(std::uint32_t a, std::uint32_t b, unsigned wa, unsigned wb, unsigned d) {
-    std::uint32_t c = 0;
-    for (unsigned k=0;k<24;k+=8) c |= ((((a>>k)&255u)*wa+((b>>k)&255u)*wb)/d)<<k;
-    return c;
 }
 }
 std::string normalize_name(const std::string &name) {
@@ -85,92 +79,15 @@ std::string normalize_name(const std::string &name) {
         return k.lookup_name();
     } catch (const std::exception &) { return {}; }
 }
-namespace {
-struct DdsLayout {
-    std::uint32_t width=0, height=0, format=0;
-    std::size_t offset=128, bytes=0;
-};
-// Both memory and file consumers admit the exact same envelope, including the
-// declared mip chain. Only the base level is consumed by the current renderer.
-DdsLayout dds_layout(std::span<const std::uint8_t> b,std::size_t file_bytes) {
-    require(b.size()>=128 && u32(b,0)==0x20534444 && u32(b,4)==124 && u32(b,76)==32,"invalid DDS header");
-    const auto flags=u32(b,8), h=u32(b,12), w=u32(b,16), mips=u32(b,28), caps=u32(b,108);
-    require((flags&0x1007)==0x1007 && w && h && w<=8192 && h<=8192,"DDS dimensions/flags");
-    // Legacy writers may add DDPF_ALPHAPIXELS to DDPF_FOURCC. It is an
-    // alpha-presence hint, not a different encoding or premultiplication mode;
-    // the BC payload still supplies the exact (raw GS) alpha. Reject other flags.
-    require(u32(b,24)<=1 && u32(b,112)==0 && (caps&0x1000),"DDS must be single 2D");
-    const bool compressed_flags=(u32(b,80)&~1u)==4;
-    require(bool(flags&0x20000)==bool(mips) && mips<=unsigned(std::bit_width(std::max(w,h))),"DDS mip count");
-    require(mips<=1 || (caps&0x400008)==0x400008,"DDS mip caps");
-    DdsLayout layout; layout.width=w; layout.height=h;
-    const auto fourcc=u32(b,84);
-    if (compressed_flags && fourcc==0x31545844) layout.format=1;
-    else if (compressed_flags && fourcc==0x33545844) layout.format=2;
-    else if (compressed_flags && fourcc==0x35545844) layout.format=3;
-    else if (compressed_flags && fourcc==0x30315844) {
-        require(b.size()>=148 && u32(b,132)==3 && u32(b,136)==0 && u32(b,140)==1 && u32(b,144)<=1,"unsupported DX10 shape/alpha");
-        const auto fmt=u32(b,128);
-        // Explicit sRGB/premultiplied/typeless input is not silently converted.
-        layout.format=fmt==71 ? 1 : fmt==74 ? 2 : fmt==77 ? 3 : fmt==28 ? 4 : fmt==87 ? 5 : 0; layout.offset=148;
-    }
-    else if (u32(b,80)==0x41 && fourcc==0 && u32(b,88)==32 &&
-             u32(b,96)==0xff00 && u32(b,104)==0xff000000) {
-        if (u32(b,92)==0xff && u32(b,100)==0xff0000) layout.format=4;
-        else if (u32(b,92)==0xff0000 && u32(b,100)==0xff) layout.format=5;
-    }
-    require(layout.format!=0,"unsupported DDS compression/color space");
-    const bool raw=layout.format>=4;
-    // Only tightly packed, explicit 32-bit RGBA/BGRA UNORM. Do not guess row
-    // padding, implicit alpha, typeless or sRGB interpretation.
-    require(!raw || ((flags&8) && !(flags&0x80000) && u32(b,20)==w*4),"DDS raw row pitch");
-    const auto stride=layout.format==1 ? 8u : 16u;
-    std::size_t total=layout.offset;
-    std::uint32_t mw=w,mh=h;
-    for (std::uint32_t i=0;i<std::max(1u,mips);++i) {
-        const auto n=raw ? std::size_t(mw)*mh*4 : std::size_t((mw+3)/4)*((mh+3)/4)*stride;
-        if (!i) layout.bytes=n;
-        require(i==0 || mw>1 || mh>1 || i+1==mips,"excess mip levels");
-        total+=n; mw=std::max(1u,mw>>1); mh=std::max(1u,mh>>1);
-    }
-    require(total==file_bytes && (!(flags&0x80000) || u32(b,20)==layout.bytes),"DDS payload size");
-    return layout;
-}
-}
 Image parse_dds(std::span<const std::uint8_t> b) {
-    const auto layout=dds_layout(b,b.size());
+    const auto layout=dds::inspect(b,b.size());
     Image im; im.width=layout.width; im.height=layout.height; im.format=layout.format;
     im.blocks.resize(layout.bytes/4);
     std::memcpy(im.blocks.data(),b.data()+layout.offset,layout.bytes);
     return im;
 }
-std::uint32_t decode_texel(const Image &im, std::uint32_t x, std::uint32_t y) {
-    require(x<im.width && y<im.height && im.format>=1 && im.format<=5,"DDS texel bounds");
-    if (im.format>=4) {
-        const auto at=std::size_t(y)*im.width+x;
-        require(at<im.blocks.size(),"DDS pixel bounds");
-        const auto v=im.blocks[at];
-        return im.format==4 ? v : (v&0xff00ff00u)|((v&255u)<<16)|((v>>16)&255u);
-    }
-    const auto words=im.format==1 ? 2u : 4u, p=(y&3u)*4+(x&3u);
-    const auto at=((y/4)*((im.width+3)/4)+x/4)*words, c=at+(im.format==1?0u:2u);
-    require(at+words<=im.blocks.size(),"DDS block bounds");
-    const auto a=im.blocks[c]&65535, b=im.blocks[c]>>16, n=(im.blocks[c+1]>>(p*2))&3u;
-    const auto ca=rgb565(a), cb=rgb565(b);
-    std::uint32_t rgb=n==0?ca:n==1?cb:0, alpha=255;
-    if (im.format==1 && a<=b) {
-        if (n==2) rgb=mix_rgb(ca,cb,1,1,2);
-        if (n==3) alpha=0;
-    } else if (n>=2) rgb=mix_rgb(ca,cb,n==2?2:1,n==2?1:2,3);
-    if (im.format==2) alpha=((im.blocks[at+p/8]>>((p%8)*4))&15u)*17u;
-    if (im.format==3) {
-        const auto a0=im.blocks[at]&255u,a1=(im.blocks[at]>>8)&255u;
-        const std::uint64_t indices=(std::uint64_t(im.blocks[at+1])<<16)|(im.blocks[at]>>16);
-        const auto ai=unsigned((indices>>(p*3))&7);
-        alpha=ai==0?a0:ai==1?a1:0;
-        if (ai>=2) alpha=a0>a1?((8-ai)*a0+(ai-1)*a1)/7:ai<6?((6-ai)*a0+(ai-1)*a1)/5:ai==6?0:255;
-    }
-    return rgb|(alpha<<24); // raw pack alpha, NOT 255->128 normalization
+std::uint32_t decode_texel(const Image &im,std::uint32_t x,std::uint32_t y) {
+    return dds::decode_texel({im.width,im.height,im.format,im.blocks},x,y);
 }
 
 const char *override_layer_name(OverrideLayer layer) {
@@ -544,9 +461,9 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
             };
             std::array<std::uint8_t,148> header{};
             read_bytes(header.data(),128);
-            const auto header_size=u32(header,84)==0x30315844?148u:128u;
+            const auto header_size=dds::header_size(header);
             if (header_size>128) read_bytes(header.data()+128,header_size-128);
-            const auto layout=dds_layout(std::span(header).first(header_size),size);
+            const auto layout=dds::inspect(std::span(header).first(header_size),size);
             const auto n=layout.bytes;
             if (n>budget_) {
                 ++stats_.over_budget; ++stats_.reject;
