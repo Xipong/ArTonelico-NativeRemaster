@@ -20,13 +20,25 @@ struct Receipt {
  std::uint64_t draw_sequence{}; // observed call sequence, NEVER a simulation tick
 };
 inline at1::hse_actor_session::Session<Receipt> session;
-inline const std::uint8_t* ram=nullptr;
-inline std::size_t ram_bytes{};
-inline bool enabled=false;
 struct Reset {Ticket ticket{};std::uint32_t sp{};std::uint64_t ra{};};
-inline Reset reset;
 struct Draw {std::uint32_t owner{},sp{};std::uint64_t ra{};Ticket actor{};Inputs inputs{};bool admitted{};};
-inline Draw draw;
+// Source-adapter state only: RAM is borrowed, and pending calls carry source
+// stack/return identities. Owned generation/receipt storage stays in Session.
+struct SourceState {
+ const std::uint8_t* ram=nullptr;
+ std::size_t ram_bytes{};
+ bool enabled=false;
+ Reset reset{};
+ Draw draw{};
+};
+inline SourceState source_state;
+// Compatibility names retain the one adapter instance and existing callbacks.
+// They are not independent context configuration or a public lifetime API.
+inline auto& ram=source_state.ram;
+inline auto& ram_bytes=source_state.ram_bytes;
+inline auto& enabled=source_state.enabled;
+inline auto& reset=source_state.reset;
+inline auto& draw=source_state.draw;
 inline at1::hse_owner_layout::MemoryView memory()noexcept{return {ram,ram_bytes};}
 inline bool range(std::uint32_t address,std::size_t bytes)noexcept{return memory().contains(address,bytes);}
 template<class T> inline T read(std::uint32_t address)noexcept{return memory().read<T>(address);}
