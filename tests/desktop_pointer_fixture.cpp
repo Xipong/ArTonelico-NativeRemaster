@@ -1,3 +1,10 @@
+void equipment_hook_002D438C(ps2::Cpu&);
+void equipment_hook_002D43E8(ps2::Cpu&);
+void equipment_hook_002D43FC(ps2::Cpu&);
+void equipment_hook_002D42B4(ps2::Cpu&);
+void equipment_hook_002D4378(ps2::Cpu&);
+void equipment_hook_002D4168(ps2::Cpu&);
+void equipment_hook_002D41B4(ps2::Cpu&);
 void extra_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void extra_selector_call(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002D3DB0(ps2::Cpu&);
@@ -733,6 +740,40 @@ int main(int argc,char **argv){try{
   begin();end();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title child obtained parent draw");
   c.r[16].w[0]=TO;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3D9C(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title child return reused ACK");present();
   c.r[4].w[0]=0x1600000;c.r[5].w[0]=0;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title nested framework inherited keys");c.r[16].w[0]=0x1600000;c.r[29].w[0]=TO-1072;equipment_hook_0013CD68(c);present();
+  // Enter the exact Extra child; its lease is separate from suspended Title.
+  ps2::st8(0xc3f917,1);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=TO-1024;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);
+  ps2::st16(TO+2378,2); // Load is available in this fixture: New, Load, Extra, Options.
+  c={};c.r[16].w[0]=TO;c.r[17].w[0]=1;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3C18(c);
+  constexpr unsigned E=UPDATE-2608;
+  std::fill(ram.begin()+E-128,ram.begin()+E+2608,0);
+  c={};c.r[29].w[0]=UPDATE;c.r[31].w[0]=0x765432;equipment_hook_002D438C(c);flush();check(co.owner()!=Owner::title_extra,"Extra unrelated caller");
+  c.r[29].w[0]=UPDATE;c.r[31].w[0]=0x2d3d0c;equipment_hook_002D438C(c);
+  ps2::st32(E+2592,0x2d3d0c);ps2::st32(E+8,E);ps2::st32(E+28,1);ps2::st32(E+1032,1);
+  constexpr unsigned ec[]={0x2d40d4,0x2d4144,0,0x2d4168};for(unsigned i=0;i<4;++i)ps2::st32(E+12+4*i,ec[i]);
+  ps2::st32(E+32,0x2d41c8);ps2::st32(E+432,0x2d429c);
+  c={};c.r[29].w[0]=E;equipment_hook_002D43E8(c);
+  c.r[4].w[0]=E;c.r[5].w[0]=0;c.r[29].w[0]=E;c.r[31].w[0]=0x2d43f4;equipment_hook_0013CC38(c);ps2::st32(E-16,0x2d43f4);
+  c={};c.budget=1000000;c.r[4].w[0]=E;c.r[29].w[0]=E-512;c.r[31].w[0]=0x765432;extra_initialize(c,0,0);flush();
+  check(co.owner()==Owner::title_extra&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra missing source owner or premature lease");
+  auto eb=[&](){c={};c.r[5].w[0]=E;c.r[29].w[0]=E-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D4168(c);};
+  auto ee=[&](){c.r[16].w[0]=E+1452;c.r[29].w[0]=E-80;ps2::st32(E-64,0x13cd50);equipment_hook_002D41B4(c);};
+  auto ep=[&](){eb();ee();submit();};
+  eb();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra partial draw");ep();
+  check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra complete ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Extra invented pointer");
+  for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1452u,1464u,1468u,1476u,2504u,2508u,2516u,2532u,2536u,2592u}){
+   const auto old=ps2::ld32(E+off);ps2::st32(E+off,old^(off==2516?256u:1u));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra source drift retained lease");ps2::st32(E+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra restored field inherited ACK");ep();
+  }
+  ps2::st16(TO+2378,3);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra wrong parent action");ps2::st16(TO+2378,2);ep();
+  // Unknown nested frameworks cannot inherit the Extra root lease.
+  c={};c.r[4].w[0]=E-1024;c.r[5].w[0]=0;c.r[29].w[0]=E-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra unknown nested framework");c.r[16].w[0]=E-1024;c.r[29].w[0]=E-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra nested return inherited ACK");ep();
+  // A fully valid but changed Title availability map also requires a fresh ACK.
+  ps2::st8(0xa7720c,0);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=E-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,1);flush();check(co.owner()==Owner::title_extra&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra changed parent map reused ACK");ep();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra map without Load rejected");
+  ps2::st8(0xa7720c,1);c={};c.budget=1000000;c.r[4].w[0]=TO;c.r[29].w[0]=E-2048;c.r[31].w[0]=0x765432;title_choices_initialize(c,0,0);ps2::st16(TO+2378,2);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra restored parent map reused ACK");ep();
+  c={};c.r[16].w[0]=E;c.r[29].w[0]=E-64;c.r[2].w[0]=1;ps2::st32(E-56,0x13cd18);equipment_hook_002D42B4(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra child inherited lease");ep();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra child obtained parent draw");
+  c.r[16].w[0]=E;c.r[29].w[0]=E-64;ps2::st32(E-56,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra child return inherited ACK");ep();
+  transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus return ACK");ep();
+  c.r[16].w[0]=E;c.r[29].w[0]=E-48;equipment_hook_0013CD68(c);c.r[29].w[0]=E;equipment_hook_002D43FC(c);flush();check(co.owner()!=Owner::title_extra&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra leaked lifetime");
+  c.r[16].w[0]=TO;c.r[29].w[0]=UPDATE;ps2::st32(UPDATE+16,0x13cd18);equipment_hook_002D3D9C(c);present();
   transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"title focus return inherited ACK");present();
   c.r[16].w[0]=TO;c.r[29].w[0]=TO-48;equipment_hook_0013CD68(c);c.r[29].w[0]=TO;equipment_hook_002D3E60(c);flush();check(co.owner()!=Owner::title,"title wrapper lifetime leaked");
  }

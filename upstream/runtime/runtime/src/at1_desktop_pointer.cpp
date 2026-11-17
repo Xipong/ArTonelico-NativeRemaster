@@ -219,6 +219,7 @@ bool Coordinator::serial(std::uint64_t &v) {
 }
 void Coordinator::revoke() {
     title_navigation_=title_collected_=title_draw_={};title_collected_frame_=0;
+    extra_navigation_=extra_collected_=extra_draw_={};extra_collected_frame_=0;
     at1_system_menu::navigation_revoke();items_navigation_={};main_navigation_={};choice_navigation_={};recipe_navigation_={};battle_navigation_={};save_navigation_={};save_collected_={};save_draw_={};save_collected_frame_=0;equipment_navigation_={};equipment_collected_={};equipment_collected_frame_=0;equipment_draw_scope_=0;equipment_draw_binding_={};
     // Release the previous publisher BEFORE another can acquire the shared queue.
     choice_.set_modal_owner(false);
@@ -255,6 +256,7 @@ void Coordinator::cancel() {
     menus_={}; menu_depth_=0; recipe_.reset(); recipe_identity_={};
     save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=save_caller_=0;save_title_scope_=0;
     title_object_=title_entry_stack_=0;title_ready_=title_action_pending_=false;
+    extra_object_=extra_entry_stack_=0;extra_parent_scope_=0;extra_ready_=extra_pending_=false;
     framework_={};framework_depth_=0;equipment_object_=equipment_entry_stack_=0;equipment_ready_=false;
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
 }
@@ -429,6 +431,76 @@ void Coordinator::title_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
         title_draw_={};
     }
 }
+std::uint64_t Coordinator::extra_parent_scope(std::span<const std::uint8_t> ram,std::uint32_t entry) const {
+    const auto o=title_object_;
+    if(!title_ready_ || !title_action_pending_ || !o || menu_depth_ || !framework_depth_ ||
+       std::uint64_t(entry)+80!=o || !range(ram,entry,80+2464) || std::uint64_t(o)+2464!=title_entry_stack_)return 0;
+    const auto &f=framework_[0];
+    if(f.object!=o || f.stack!=o || !f.scope || f.caller!=0x2d3e60 || f.initial_stage!=0 ||
+       u32(ram,entry+16)!=0x13cd18 || u32(ram,o-16)!=0x2d3e60 || u32(ram,o+2448)!=0x14377c ||
+       u16(ram,o)!=3 || u16(ram,o+2)!=3 || u32(ram,o+8)!=o || u32(ram,o+28)!=4 || u32(ram,o+1032)!=1)return 0;
+    constexpr std::uint32_t callbacks[]={0x2d333c,0x2d3448,0,0x2d3504};
+    constexpr NativeMenuStage stages[]={{0x2d379c,0x2d37f4},{0x2d3834,0x2d3868},{0x2d3940,0x2d395c},{0x2d3a00,0x2d3bec}};
+    for(unsigned i=0;i<4;++i)if(u32(ram,o+12+i*4)!=callbacks[i] || u32(ram,o+32+i*4)!=stages[i].initialize || u32(ram,o+432+i*4)!=stages[i].update)return 0;
+    if(!range(ram,0xa7720c,1)||!range(ram,0xc3f917,1)||!(ram[0xc3f917]&1))return 0;
+    const bool load=static_cast<std::int8_t>(ram[0xa7720c])>0;
+    const unsigned count=3+unsigned(load),w=o+1348;
+    if(u32(ram,o+2408)!=count || u16(ram,w+1024)!=count || u16(ram,w+1026)!=1 ||
+       u16(ram,w+1028)!=0 || u16(ram,w+1030)!=1+unsigned(load) || (u16(ram,w+1036)&0x700)!=0x300)return 0;
+    unsigned row=0;if(u32(ram,o+2392+4*row++)!=0)return 0;
+    if(load&&u32(ram,o+2392+4*row++)!=1)return 0;
+    if(u32(ram,o+2392+4*row++)!=2 || u32(ram,o+2392+4*row)!=3)return 0;
+    for(unsigned i=0;i<count;++i)if((ram[w+i]&3)!=3)return 0;
+    return f.scope;
+}
+Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std::uint8_t> ram) const {
+    const auto o=extra_object_,p=o+1452,w=p+28;
+    if(!extra_ready_||extra_pending_||!o||framework_depth_!=2||!range(ram,o,2608)||
+       std::uint64_t(o)+2608!=extra_entry_stack_||extra_parent_scope(ram,extra_entry_stack_)!=extra_parent_scope_||!extra_parent_scope_)return {};
+    const auto &f=framework_[1];
+    if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d43f4||f.initial_stage!=0||u32(ram,o+2592)!=0x2d3d0c||u32(ram,o-16)!=0x2d43f4||
+       u16(ram,o)!=0||u16(ram,o+2)!=0||u32(ram,o+8)!=o||u32(ram,o+28)!=1||u32(ram,o+1032)!=1)return {};
+    constexpr std::uint32_t cb[]={0x2d40d4,0x2d4144,0,0x2d4168};
+    for(unsigned i=0;i<4;++i)if(u32(ram,o+12+i*4)!=cb[i])return {};
+    if(u32(ram,o+32)!=0x2d41c8||u32(ram,o+432)!=0x2d429c||u32(ram,p)!=0x895e30||
+       u32(ram,p+12)!=7||u32(ram,p+16)!=1||u32(ram,p+24)!=o+2532||u16(ram,w+1024)!=7||u16(ram,w+1026)!=1||
+       u16(ram,w+1028)!=0||u16(ram,w+1030)>=7||(u16(ram,w+1036)&0x700)!=0x700)return {};
+    constexpr std::uint32_t labels[]={0xa398d0,0xa398e8,0xa39900,0xa39918,0xa39928,0xa39938,0xa79690};
+    for(unsigned i=0;i<7;++i)if(u16(ram,o+2532+i*8)!=3||u16(ram,o+2534+i*8)!=3||u32(ram,o+2536+i*8)!=labels[i])return {};
+    // Parent availability belongs to the immutable presentation identity.
+    return {o,extra_generation_,f.scope,u32(ram,title_object_+2408)};
+}
+void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+    const auto sp=c.r[29].w[0];
+    if(pc==0x2d438c) {
+        extra_ready_=extra_pending_=false;extra_object_=extra_entry_stack_=0;extra_parent_scope_=0;
+        const auto scope=extra_parent_scope(ram,sp);
+        if(scope&&framework_depth_==1&&c.r[31].w[0]==0x2d3d0c&&sp>=2608&&!(sp&15)&&range(ram,sp-2608,2608)) {
+            if(!serial(extra_generation_))return;
+            extra_object_=sp-2608;extra_entry_stack_=sp;extra_parent_scope_=scope;
+        }
+        revoke();
+    } else if(pc==0x2d43e8) {
+        extra_ready_=extra_object_&&sp==extra_object_&&u32(ram,sp+2592)==0x2d3d0c&&u32(ram,sp+8)==sp;
+        revoke();
+    } else if(pc==0x2d43fc) {
+        if(sp==extra_object_){extra_object_=extra_entry_stack_=0;extra_parent_scope_=0;extra_ready_=extra_pending_=false;revoke();}
+    } else if(pc==0x2d42b4||pc==0x2d4378) {
+        if(extra_object_&&c.r[16].w[0]==extra_object_&&std::uint64_t(sp)+64==extra_object_&&u32(ram,sp+8)==0x13cd18) {
+            if(pc==0x2d42b4&&c.r[2].w[0]==1){extra_pending_=true;revoke();}
+            else if(pc==0x2d4378&&extra_pending_){extra_pending_=false;revoke();}
+        }
+    }
+    frame_boundary(ram);
+    if(pc==0x2d4168) {
+        extra_draw_={};const auto b=extra_binding(ram);
+        if(owner_==Owner::title_extra&&b.object&&c.r[5].w[0]==b.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==b.object){extra_draw_=b;extra_draw_stack_=sp;}
+    } else if(pc==0x2d41b4) {
+        const auto b=extra_binding(ram);
+        if(owner_==Owner::title_extra&&b.object&&extra_draw_==b&&c.r[16].w[0]==b.object+1452&&std::uint64_t(sp)+32==extra_draw_stack_&&u32(ram,sp+16)==0x13cd50){extra_collected_=b;extra_collected_frame_=collection_token_;}
+        extra_draw_={};
+    }
+}
 Coordinator::KeyboardMenuBinding Coordinator::save_binding(std::span<const std::uint8_t> ram) const {
     const auto o=save_object_;
     // Slot navigation, or the one source-identified Save overwrite prompt.
@@ -512,9 +584,10 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
         {0x2c8aa0,0x3c0c0001},{0x2c8b00,0x03a0202d},{0x2c8b74,0x3c0c0001},
         {0x2c82d8,0x27bdffe0},{0x2c8380,0xdfb00000},{0x2c6c6c,0x27bd8040},{0x2c6cbc,0x03a0202d},{0x2c6d48,0xdfbf7fb0},
         {0x2c6500,0x27bdffe0},{0x2c65ac,0xdfb00000},{0x2dd488,0x3c0c0001},{0x2dd4f8,0x0c06616a},{0x2dd6c0,0x3c0c0001},
-        {0x2dbba8,0x27bdffe0},{0x2dbd68,0xdfb10008}};
+        {0x2dbba8,0x27bdffe0},{0x2dbd68,0xdfb10008},{0x2d438c,0x27bdf5d0},{0x2d43e8,0x3a0202d},{0x2d43fc,0xdfbf0a20},{0x2d42b4,0x240f0002},{0x2d4378,0x1c0102d},{0x2d4168,0x27bdffe0},{0x2d41b4,0xdfb00000}};
     const auto site=std::find_if(std::begin(sites),std::end(sites),[&](const auto &s){return s[0]==pc;});
     if(site==std::end(sites) || u32(ram,pc)!=(*site)[1]){cancel();return;}
+    if(pc==0x2d438c || pc==0x2d43e8 || pc==0x2d43fc || pc==0x2d42b4 || pc==0x2d4378 || pc==0x2d4168 || pc==0x2d41b4){extra_observe(c,pc,ram);return;}
     if(pc==0x2d3db0 || pc==0x2d3e54 || pc==0x2d3e60 || pc==0x2d3c18 || pc==0x2d3d9c || pc==0x2d3504 || pc==0x2d358c) {title_observe(c,pc,ram);return;}
     if(pc==0x30c3e0 || pc==0x30c4d4 || pc==0x30c4e8 || pc==0x30c0f0 || pc==0x30c314 || pc==0x30c334 || pc==0x30c34c || pc==0x30c578) {
         save_observe(c,pc,ram);return;
@@ -661,7 +734,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     if (start_collection && collection_token_!=frame+1) {
         collection_token_=frame+1; shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
         dialogue_.begin_frame(collection_token_);
-        save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;
+        save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;
     }
     Owner next=Owner::none;
     std::uint32_t slot=0; std::uint64_t generation=0;
@@ -683,6 +756,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         revoke(); serial(epoch_); battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
     }
     const auto title=title_binding(ram);
+    const auto extra=extra_binding(ram);
     const auto save=save_binding(ram);
     const auto equipment=keyboard_menu_binding(ram);
     if (at1_system_menu::pointer_live()) next=Owner::pc_page;
@@ -700,6 +774,9 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     else if(save_entry_stack_) {
         // A hidden parent must not inherit keys during Save prompts/progress.
         if(save.object)next=Owner::save_slots;
+    }
+    else if(extra_object_) {
+        if(extra.object)next=Owner::title_extra;
     }
     else if(title_object_) {
         if(title.object)next=Owner::title; // suspended child cannot borrow the title lease
@@ -754,6 +831,11 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     const auto shop=shop_binding(ram);
     if(shop!=shop_identity_) {revoke();serial(epoch_);shop_identity_=shop;}
     shop_.bind(shop);
+    if(next==Owner::title_extra && extra_navigation_.generation) {
+        if(extra_navigation_==extra && desktop_input::keyboard_navigation().active(frame_,env))
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        else {extra_navigation_={};desktop_input::keyboard_navigation().revoke();}
+    }
     if(next==Owner::title && title_navigation_.generation) {
         if(title_navigation_==title && desktop_input::keyboard_navigation().active(frame_,env))
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -822,13 +904,17 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         // Source keyboard ownership does not depend on a coordinate transform.
         // Pointer admission does: movie/mixed fallback may use another aspect.
         if (!s.viewport_matches && owner_!=Owner::main_menu &&
-            owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
+            owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
         if (!s.viewport_matches) {
             transport_.clear();menu_.cancel();recipe_.cancel();items_.cancel();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
             battle_acked_={};battle_ack_slot_=0;
         }
-        if(owner_==Owner::title) {
+        if(owner_==Owner::title_extra) {
+            if(!(s.extra==extra_binding(ram)))continue;
+            transport_.clear();extra_navigation_=s.extra;
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        } else if(owner_==Owner::title) {
             if(!(s.title==title_binding(ram)))continue;
             transport_.clear();title_navigation_=s.title;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -1618,6 +1704,9 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     s.viewport_matches=viewport_matches;
     if(owner_==Owner::pc_page) {
         s.valid=at1_system_menu::pointer_collect(frame,viewport_,s.pc);
+    } else if(owner_==Owner::title_extra) {
+        s.valid=extra_collected_frame_==frame && extra_collected_.object && extra_collected_==extra_binding(ram);
+        if(s.valid)s.extra=extra_collected_;
     } else if(owner_==Owner::title) {
         s.valid=title_collected_frame_==frame && title_collected_.object && title_collected_==title_binding(ram);
         if(s.valid)s.title=title_collected_;
@@ -1662,7 +1751,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) { s.valid=true; s.dialogue=*draw; }
     }
     shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
-    save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;
+    save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     bool full=false;
     {
