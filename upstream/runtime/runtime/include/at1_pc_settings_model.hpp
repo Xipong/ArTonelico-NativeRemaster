@@ -40,22 +40,55 @@ struct Page {
 template<std::size_t N> inline std::string bounded(const std::array<char,N> &text) {
     return {text.begin(),std::find(text.begin(),text.end(),'\0')};
 }
+// These are explanations of the requested values, not a claim that a surface
+// supports a mode or that a queued restart-only change is already active.
+inline std::string context_note(const View &view,unsigned selected) {
+    if(view.recovery)return selected==6?"Retry restore; back on success":"Restore failed: retry restore";
+    if(view.preview)return selected==6?"Restore previous settings":"Keep saves; cancel restores";
+    if(selected==5)return "15 s to keep; else restore";
+    if(selected==6)return "Back; discard unapplied edits";
+    if(view.audio) {
+        if(selected==0)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
+        if(selected==1)return view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
+        if(selected==2)return "Buffer: smaller may underrun";
+        if(selected==3)return view.audio_output_default?"System default on next launch":bounded(view.audio_output_name);
+        if(selected==4)return "Return to display settings";
+    } else if(view.advanced) {
+        if(selected==0)return view.cursor?"Size also follows display DPI":"Auto: window size and DPI";
+        if(selected==1)return "Picture detail; needs restart";
+        if(selected==2) {
+            constexpr const char *modes[]{"Auto: choose a supported mode","FIFO: wait for display sync",
+                "Mailbox: keep the latest frame","Immediate: tearing possible","Relaxed: late frames may tear"};
+            return view.present_mode>=0&&view.present_mode<5?modes[view.present_mode]:"Unknown mode; review settings";
+        }
+        if(selected==3)return view.frame_latency?"Lower may reduce input delay":"Auto: backend queue depth";
+        if(selected==4)return "Return to display settings";
+    } else {
+        if(selected==0)return view.fullscreen?"Fullscreen uses desktop size":"Client size; aspect preserved";
+        if(selected==1)return view.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
+        if(selected==2)return view.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
+        if(selected==3)return "Cursor, detail, mode and queue";
+        if(selected==4)return "Playback and output settings";
+    }
+    return {};
+}
 inline Page build(const View &view,unsigned selected,bool waiting=false) {
     Page page;
     std::array<std::array<char, 128>, 7> rows{};
     std::snprintf(rows[0].data(), 128, "Resolution: %d x %d", view.width, view.height);
     std::snprintf(rows[1].data(), 128, "Fullscreen: %s", view.fullscreen ? "ON" : "OFF");
-    std::snprintf(rows[2].data(), 128, "Present FPS: %d", view.fps);
+    if(view.fps)std::snprintf(rows[2].data(),128,"Present cap: %d FPS",view.fps);
+    else std::snprintf(rows[2].data(),128,"Present cap: Unlimited");
     std::snprintf(rows[3].data(), 128, "More settings");
     std::snprintf(rows[4].data(), 128, "Audio settings");
     if(view.advanced) {
-        if(view.cursor)std::snprintf(rows[0].data(),128,"Cursor: %d%%",view.cursor);
-        else std::snprintf(rows[0].data(),128,"Cursor: Auto");
-        std::snprintf(rows[1].data(),128,"Scale (restart): %d",view.scale);
+        if(view.cursor)std::snprintf(rows[0].data(),128,"Cursor size: %d%%",view.cursor);
+        else std::snprintf(rows[0].data(),128,"Cursor size: Auto");
+        std::snprintf(rows[1].data(),128,"Scale (restart): %dx",view.scale);
         constexpr const char* modes[]{"Auto","FIFO","Mailbox","Immediate","Relaxed"};
         const auto mode=view.present_mode;
         std::snprintf(rows[2].data(),128,"Mode (restart): %s",mode>=0&&mode<5?modes[mode]:"INVALID");
-        if(view.frame_latency)std::snprintf(rows[3].data(),128,"Queue (restart): %d",view.frame_latency);
+        if(view.frame_latency)std::snprintf(rows[3].data(),128,"Queue (restart): %d frames",view.frame_latency);
         else std::snprintf(rows[3].data(),128,"Queue (restart): Auto");
         std::snprintf(rows[4].data(),128,"Basic settings");
     }
@@ -66,35 +99,70 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         std::snprintf(rows[3].data(),128,"Output (restart): %s",view.audio_output_default?"Default":"Named");
         std::snprintf(rows[4].data(),128,"Basic settings");
     }
-    std::snprintf(rows[5].data(), 128, "%s", view.recovery ? "Retry restore" : view.preview ? "Keep changes" : "Apply / preview");
-    std::snprintf(rows[6].data(), 128, "Back / cancel");
+    std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":"Preview for 15 s");
+    std::snprintf(rows[6].data(),128,"%s",view.recovery?"Back / retry restore":view.preview?"Cancel / restore":"Back / cancel");
     for(unsigned i=0;i<rows.size();++i) {
         std::array<char,128> line{};
         std::snprintf(line.data(),line.size(),"%c %.124s",selected==i?'>':' ',rows[i].data());
         page.rows[i]=line.data();
     }
     std::string note=bounded(view.note);
-    if(note.empty()&&view.audio) {
-        if(selected==0)note=view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
-        else if(selected==1)note=view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
-        else if(selected==2)note="Buffer: smaller may underrun";
-        else if(selected==3)note=view.audio_output_default?"System default on next launch":bounded(view.audio_output_name);
-    }
+    // Preserve host errors, persistence results and the live auto-revert
+    // countdown. Selection help must never turn a failed operation into success.
+    if(note.empty())note=context_note(view,selected);
     page.note=waiting?"Waiting for host...":note;
     return page;
 }
+
+struct LocalizedNote { std::string_view source;std::u32string_view russian; };
+inline constexpr LocalizedNote note_translations[]{
+    {"Retry restore; back on success",U"Восстановить, затем назад"},
+    {"Restore failed: retry restore",U"Сбой отмены: повторите возврат"},
+    {"Restore previous settings",U"Вернуть прежние настройки"},
+    {"Keep saves; cancel restores",U"Сохранить или вернуть прежнее"},
+    {"15 s to keep; else restore",U"Сохраните за 15 с, иначе откат"},
+    {"Back; discard unapplied edits",U"Назад без применения правок"},
+    {"Mute: source keeps running",U"Без звука, игра не на паузе"},
+    {"Play: sound while unfocused",U"Звук и в фоновом режиме"},
+    {"Buffer: smaller may underrun",U"Меньше буфер: риск прерываний"},
+    {"Direct: no stretch, may gap",U"Без растяжения, возможны паузы"},
+    {"Adaptive: smooth slowdowns",U"Сглаживание замедлений"},
+    {"System default on next launch",U"Системный выход при запуске"},
+    {"Full name: launcher frontend",U"Полное имя: в окне запуска"},
+    {"Return to display settings",U"К параметрам изображения"},
+    {"Size also follows display DPI",U"Размер с поправкой на DPI"},
+    {"Auto: window size and DPI",U"Авто: размер окна и DPI"},
+    {"Picture detail; needs restart",U"Четкость; после перезапуска"},
+    {"Auto: choose a supported mode",U"Авто: доступный режим вывода"},
+    {"FIFO: wait for display sync",U"FIFO: синхронизация с экраном"},
+    {"Mailbox: keep the latest frame",U"Mailbox: самый свежий кадр"},
+    {"Immediate: tearing possible",U"Immediate: возможны разрывы"},
+    {"Relaxed: late frames may tear",U"Relaxed: риск разрывов"},
+    {"Unknown mode; review settings",U"Неизвестный режим вывода"},
+    {"Lower may reduce input delay",U"Меньше: короче задержка ввода"},
+    {"Auto: backend queue depth",U"Авто: глубина очереди вывода"},
+    {"Fullscreen uses desktop size",U"Полный экран: размер монитора"},
+    {"Client size; aspect preserved",U"Размер окна; без искажений"},
+    {"Borderless desktop fullscreen",U"Полный экран без рамки окна"},
+    {"Windowed; size is adjustable",U"Размер окна можно менять"},
+    {"Output cap; game speed fixed",U"Скорость игры не меняется"},
+    {"No cap; game speed unchanged",U"Вывод без лимита; темп прежний"},
+    {"Cursor, detail, mode and queue",U"Курсор, четкость, вывод кадров"},
+    {"Playback and output settings",U"Воспроизведение и вывод звука"},
+    {"Waiting for host...",U"Ожидание ответа..."},
+};
+static_assert([] {
+    for(const auto &note:note_translations)
+        if(note.source.size()>source_line_glyphs || note.russian.size()>source_line_glyphs)return false;
+    return true;
+}(),"Settings help must fit the original source line and native glyph canvas");
 
 inline bool russian_line(unsigned index, std::string_view source, std::u32string &out) {
     const auto ascii = [](std::string_view s) { return std::u32string(s.begin(), s.end()); };
     if (index == 0) { if (source != "PC SETTINGS") return false; out = U"Настройки ПК"; return true; }
     if (index == 8) {
-        if(source=="Mute: source keeps running")out=U"Без звука, игра не на паузе";
-        else if(source=="Play: sound while unfocused")out=U"Звук и в фоновом режиме";
-        else if(source=="Buffer: smaller may underrun")out=U"Меньше буфер: риск прерываний";
-        else if(source=="Direct: no stretch, may gap")out=U"Без растяжения, возможны паузы";
-        else if(source=="Adaptive: smooth slowdowns")out=U"Сглаживание замедлений";
-        else if (source == "Waiting for host...") out = U"Ожидание ответа...";
-        else if (source.starts_with("Revert in ") && source.ends_with(" s: keep / cancel")) {
+        for(const auto &note:note_translations)if(source==note.source){out=note.russian;return true;}
+        if (source.starts_with("Revert in ") && source.ends_with(" s: keep / cancel")) {
             const auto seconds = std::string_view(source).substr(10, source.size() - 27);
             // Only the bounded host countdown protocol is translated. Do not
             // reinterpret unrelated error text as a successful preview.
@@ -127,6 +195,15 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
     if(body=="Audio: Unknown"){out+=U"Звук: неизвестно";return true;}
     if(body=="More settings"){out+=U"Дополнительные настройки";return true;}
     if(body=="Basic settings"){out+=U"Основные настройки";return true;}
+    if(body=="Cursor size: Auto"){out+=U"Размер курсора: авто";return true;}
+    if(value("Cursor size: ",U"Размер курсора: "))return true;
+    if(body=="Mode (restart): Auto"){out+=U"Вывод (рестарт): авто";return true;}
+    if(body=="Queue (restart): Auto"){out+=U"Очередь (рестарт): авто";return true;}
+    constexpr std::string_view queue_prefix="Queue (restart): ",queue_units=" frames";
+    if(body.starts_with(queue_prefix)&&body.ends_with(queue_units)&&body.size()>queue_prefix.size()+queue_units.size()) {
+        out+=U"Очередь (рестарт): ";out+=ascii(body.substr(queue_prefix.size(),body.size()-queue_prefix.size()-queue_units.size()));
+        out+=U" кадр.";return true;
+    }
     if(body=="Cursor: Auto"){out+=U"Курсор: авто";return true;}
     if(value("Cursor: ",U"Курсор: ")||value("Scale (restart): ",U"Масштаб (перезапуск): ")||
        value("Mode (restart): ",U"Вывод (рестарт): ")||value("Queue (restart): ",U"Очередь (перезапуск): "))return true;
@@ -137,14 +214,17 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         else if (body == "Fullscreen: OFF") out += U"Полный экран: выкл.";
         else return false;
         return true;
-    case 3: return value("Present FPS: ", U"Частота показа: ");
+    case 3:
+        if(body=="Present cap: Unlimited"){out+=U"Лимит вывода: без лимита";return true;}
+        return value("Present cap: ",U"Лимит вывода: ")||value("Present FPS: ", U"Частота показа: ");
     case 4:
         if (body == "Cursor: Auto") { out += U"Курсор: авто"; return true; }
         return value("Cursor: ", U"Курсор: ");
     case 5: return value("Scale (restart): ", U"Масштаб (перезапуск): ");
     case 6:
         if (body == "Retry restore") out += U"Повторить восстановление";
-        else if (body == "Keep changes") out += U"Сохранить изменения";
+        else if (body == "Keep / save changes" || body == "Keep changes") out += U"Сохранить изменения";
+        else if (body == "Preview for 15 s") out += U"Проверить на 15 секунд";
         else if (body == "Apply / preview") out += U"Применить / проверить";
         else return false;
         return true;
@@ -152,8 +232,11 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         if(body != "PC settings") return false;
         out += U"Настройки ПК"; return true;
     case 7:
-        if (body != "Back / cancel") return false;
-        out += U"Назад / отмена"; return true;
+        if(body=="Back / retry restore")out+=U"Назад / повторить отмену";
+        else if(body=="Cancel / restore")out+=U"Отменить / восстановить";
+        else if(body=="Back / cancel")out+=U"Назад / отмена";
+        else return false;
+        return true;
     default: return false;
     }
 }

@@ -28,24 +28,40 @@ int main() {
         }
         return result;
     };
-    for(unsigned selected=0;selected<7;++selected) {
-        g_ram[owner+20]=selected;menu::host_publish(host);
+    std::vector<menu::HostView> views{host};
+    host.fps=0;views.push_back(host);
+    auto more=host;more.advanced=true;more.cursor=0;views.push_back(more);
+    more.cursor=200;more.present_mode=3;more.frame_latency=8;views.push_back(more);
+    auto audio=host;audio.audio=true;audio.audio_mode=1;audio.audio_background=1;views.push_back(audio);
+    auto preview=host;preview.preview=true;views.push_back(preview);
+    preview.recovery=true;views.push_back(preview);
+    std::snprintf(preview.note.data(),preview.note.size(),"REVERT FAILED: source fixture refused");views.push_back(preview);
+    for(const auto &candidate:views)for(unsigned selected=0;selected<7;++selected) {
+        g_ram[owner+20]=selected;menu::host_publish(candidate);
         const Cpu cpu=c;const auto before=std::vector<std::uint8_t>(g_ram+owner,g_ram+h+menu::extra_bytes);
         menu::decorate_page(c,binding);assert(!std::memcmp(&c,&cpu,sizeof c));
-        const auto expected=at1::pc_settings::build(host,selected);
+        const auto expected=at1::pc_settings::build(candidate,selected);
         for(unsigned i=0;i<7;++i)assert(line(i+1)==expected.rows[i].substr(0,30));
-        assert(line(8).empty());
+        assert(line(8)==expected.note.substr(0,30));
+        // These exact encoded source strings also feed the native Cyrillic
+        // renderer; every authored row/help must survive both consumers.
+        for(unsigned i=1;i<=8;++i) {
+            std::u32string ru;assert(menu::pc_line(i,line(i),ru));
+            assert(ru.size()<=menu::line_glyphs);
+        }
         for(unsigned i=0;i<before.size();++i) {
             const auto p=owner+i;
             if(p<h+menu::strings_offset+menu::string_bytes || p>=h+menu::strings_offset+9*menu::string_bytes)
                 assert(g_ram[p]==before[i]);
         }
     }
-    std::u32string translated;assert(menu::pc_line(3,line(3),translated) && translated==U"  Частота показа: 120");
+    g_ram[owner+20]=2;menu::host_publish(host);menu::decorate_page(c,binding);
+    assert(line(3)=="> Present cap: Unlimited");
+    std::u32string translated;assert(menu::pc_line(3,line(3),translated) && translated==U"> Лимит вывода: без лимита");
     put64(h+24,4);menu::decorate_page(c,binding);assert(line(8)=="Waiting for host...");
     put64(h+24,0);std::snprintf(host.note.data(),host.note.size(),"REVERT FAILED: error");
     menu::host_publish(host);menu::decorate_page(c,binding);assert(line(8)=="REVERT FAILED: error");
-    put32(h+12,1);menu::decorate_page(c,binding);assert(line(9)=="> PC settings");
+    g_ram[owner+20]=6;put32(h+12,1);menu::decorate_page(c,binding);assert(line(9)=="> PC settings");
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
     c.r[31].d[0]^=4;menu::decorate_page(c,binding);assert(std::equal(before.begin(),before.end(),g_ram+h));
     std::cout<<"PASS actual PC settings decorator: source admission, rows, note, root entry, untouched CPU/ownership\n";

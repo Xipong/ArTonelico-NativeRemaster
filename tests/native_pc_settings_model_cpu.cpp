@@ -1,28 +1,57 @@
 #include "../native/at1_pc_settings_model.hpp"
 #include <cassert>
+#include <climits>
 #include <iostream>
 #include <type_traits>
 namespace model=at1::pc_settings;
+void fits(const model::View &view) {
+    for(unsigned selected=0;selected<model::row_count;++selected) {
+        const auto page=model::build(view,selected);
+        for(unsigned i=0;i<model::row_count;++i) {
+            assert(page.rows[i].size()<=model::source_line_glyphs);
+            for(const auto c:page.rows[i])assert(c>=32&&c<127);
+            assert(page.rows[i][0]==(selected==i?'>':' '));
+            std::u32string ru;assert(model::russian_line(i+1,page.rows[i],ru));
+            assert(ru.size()<=model::source_line_glyphs);
+            // Existing caption/native font paths support ASCII and Cyrillic;
+            // new labels must not add an unprovided punctuation/glyph bank.
+            for(const auto c:ru)assert((c>=32&&c<127)||(c>=0x400&&c<=0x45f));
+        }
+        assert(!page.note.empty()&&page.note.size()<=model::source_line_glyphs);
+        std::u32string ru;assert(model::russian_line(8,page.note,ru));
+        assert(ru.size()<=model::source_line_glyphs);
+        assert(ru!=std::u32string(page.note.begin(),page.note.end()));
+    }
+}
 int main() {
     static_assert(std::is_same_v<model::View,ps2::at1_system_menu::HostView>);
     model::View view;view.width=1280;view.height=720;
     auto page=model::build(view,2);
-    const std::array<std::string,7> basic{{"  Resolution: 1280 x 720","  Fullscreen: OFF","> Present FPS: 60",
-        "  More settings","  Audio settings","  Apply / preview","  Back / cancel"}};
-    assert(page.rows==basic && page.note.empty());
+    const std::array<std::string,7> basic{{"  Resolution: 1280 x 720","  Fullscreen: OFF","> Present cap: 60 FPS",
+        "  More settings","  Audio settings","  Preview for 15 s","  Back / cancel"}};
+    assert(page.rows==basic && page.note=="Output cap; game speed fixed");
+    view.fps=0;page=model::build(view,2);
+    assert(page.rows[2]=="> Present cap: Unlimited" && page.note=="No cap; game speed unchanged");
     view.advanced=true;view.cursor=0;view.present_mode=4;
     page=model::build(view,3);
-    const std::array<std::string,7> advanced{{"  Cursor: Auto","  Scale (restart): 1","  Mode (restart): Relaxed",
-        "> Queue (restart): Auto","  Basic settings","  Apply / preview","  Back / cancel"}};
-    assert(page.rows==advanced);
+    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Scale (restart): 1x","  Mode (restart): Relaxed",
+        "> Queue (restart): Auto","  Basic settings","  Preview for 15 s","  Back / cancel"}};
+    assert(page.rows==advanced && page.note=="Auto: backend queue depth");
+    view.frame_latency=8;page=model::build(view,3);
+    assert(page.rows[3]=="> Queue (restart): 8 frames" && page.note=="Lower may reduce input delay");
     view.audio=true;view.audio_mode=1;view.audio_background=1;view.audio_output_default=false;
     std::snprintf(view.audio_output_name.data(),view.audio_output_name.size(),"USB headphones");
     page=model::build(view,0);
     assert(page.rows[0]=="> Audio: Direct" && page.rows[1]=="  Background: Mute");
     assert(page.note=="Direct: no stretch, may gap");
     assert(model::build(view,3).note=="USB headphones");
-    view.preview=true;assert(model::build(view,5).rows[5]=="> Keep changes");
+    view.preview=true;page=model::build(view,5);
+    assert(page.rows[5]=="> Keep / save changes" && page.rows[6]=="  Cancel / restore");
+    assert(page.note=="Keep saves; cancel restores");
+    assert(model::build(view,6).note=="Restore previous settings");
     view.recovery=true;assert(model::build(view,5).rows[5]=="> Retry restore");
+    assert(model::build(view,6).rows[6]=="> Back / retry restore");
+    assert(model::build(view,6).note=="Retry restore; back on success");
     std::snprintf(view.note.data(),view.note.size(),"REVERT FAILED: error");
     assert(model::build(view,0).note=="REVERT FAILED: error");
     assert(model::build(view,0,true).note=="Waiting for host...");
@@ -30,10 +59,37 @@ int main() {
     view.note.fill('x');assert(model::build(view,0).note.size()==view.note.size());
     std::u32string text;
     assert(model::russian_line(0,"PC SETTINGS",text) && text==U"Настройки ПК");
-    assert(model::russian_line(3,basic[2],text) && text==U"> Частота показа: 60");
+    assert(model::russian_line(3,basic[2],text) && text==U"> Лимит вывода: 60 FPS");
+    assert(model::russian_line(3,"> Present cap: Unlimited",text) && text==U"> Лимит вывода: без лимита");
+    assert(model::russian_line(4,"> Queue (restart): 8 frames",text) && text==U"> Очередь (рестарт): 8 кадр.");
     assert(model::russian_line(6,"> Retry restore",text) && text==U"> Повторить восстановление");
     assert(model::russian_line(8,"REVERT FAILED: error",text) && text==U"REVERT FAILED: error");
     assert(!model::russian_line(8,"Revert in 16 s: keep / cancel",text));
     assert(!model::russian_line(1,"Resolution: 1280 x 720",text));
-    std::cout<<"PASS independent PC settings model: exact rows, modes, status precedence, language mapping\n";
+    // Every newly authored setting value/help/action fits both source and
+    // native glyph budgets; no clipped suffix is needed to interpret a row.
+    view={};view.width=3840;view.height=2160;
+    for(const auto fps:{0,60,165,INT_MAX}) {view.fps=fps;fits(view);}
+    view.fullscreen=true;fits(view);
+    view.advanced=true;
+    for(int mode=0;mode<5;++mode)for(int queue=0;queue<=8;++queue) {
+        view.present_mode=mode;view.frame_latency=queue;fits(view);
+    }
+    for(const auto cursor:{0,100,150,200}) {view.cursor=cursor;fits(view);}
+    for(int scale=1;scale<=6;++scale) {view.scale=scale;fits(view);}
+    view.audio=true;
+    for(int audio=0;audio<=1;++audio)for(int background=0;background<=1;++background) {
+        view.audio_mode=audio;view.audio_background=background;fits(view);
+    }
+    view.preview=true;fits(view);view.recovery=true;fits(view);
+    for(unsigned seconds=0;seconds<=15;++seconds) {
+        std::snprintf(view.note.data(),view.note.size(),"Revert in %u s: keep / cancel",seconds);
+        for(unsigned selected=0;selected<7;++selected) {
+            const auto result=model::build(view,selected);
+            assert(result.note==view.note.data());
+            assert(model::russian_line(8,result.note,text)&&text.size()<=model::source_line_glyphs);
+            assert(model::build(view,selected,true).note=="Waiting for host...");
+        }
+    }
+    std::cout<<"PASS independent PC settings model: values, context, status precedence and source/native glyph limits\n";
 }
