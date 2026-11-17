@@ -22,3 +22,14 @@ def test_real_pace_boundary():
     assert 'presentation' not in pace
     assert 'ps2::g_options.pal ? 50' in pace
     assert text.count('g_simulation_clock.reset();') == 2
+
+
+def test_refresh_detection_only_edits_draft():
+    text = (HOST / 'window.cpp').read_text()
+    edit = text.split('else if (command == Command::fps) {', 1)[1].split('else if (command == Command::cursor)', 1)[0]
+    assert 'SDL_GetWindowDisplayIndex(g_window)' in edit
+    assert 'SDL_GetCurrentDisplayMode(display,&mode)==0' in edit
+    assert 'host_presentation::rates_for_display' in edit
+    assert 'g_settings.draft.fps=host_settings::cycle' in edit
+    assert 'boundary.configure' not in edit
+    assert 'g_settings.current' not in edit

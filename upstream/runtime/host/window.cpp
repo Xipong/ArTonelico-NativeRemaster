@@ -940,7 +940,13 @@ bool edit_player_setting(quickmenu::Command command, int step) {
             const auto next = sizes[(index + (step < 0 ? -1 : 1) + n) % n];
             g_settings.draft.width = next.first; g_settings.draft.height = next.second;
         } else if (command == Command::fullscreen) g_settings.draft.fullscreen = !g_settings.draft.fullscreen;
-        else if (command == Command::fps) g_settings.draft.fps = host_settings::cycle(g_settings.draft.fps,step,at1_player_settings::presentation_rates);
+        else if (command == Command::fps) {
+            SDL_DisplayMode mode{};
+            const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
+            const int hz=display>=0&&SDL_GetCurrentDisplayMode(display,&mode)==0?mode.refresh_rate:0;
+            const auto rates=host_presentation::rates_for_display(at1_player_settings::presentation_rates,hz,g_settings.draft.fps);
+            g_settings.draft.fps=host_settings::cycle(g_settings.draft.fps,step,rates);
+        }
         else if (command == Command::cursor) g_settings.draft.cursor = host_settings::cycle(g_settings.draft.cursor, step, {0,100,150,200});
         else if (command == Command::scale) {
             if (g_settings.path.empty()) { g_settings.note = "Internal scale needs the canonical launcher handoff."; return false; }
@@ -2586,6 +2592,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
 
 

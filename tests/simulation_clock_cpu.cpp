@@ -21,6 +21,15 @@ int main() {
     auto max = std::numeric_limits<unsigned long long>::max();
     assert(c.deadline(max - 100, 20000) == max - 100);
     assert(c.deadline(max - 50, 20000) == max - 50); // never wrap a deadline
+    // Display detection adds choices only; changing monitor cannot alter cap.
+    const std::vector<int> rates{30,60,120,144,165,240,0};
+    assert((host_presentation::rates_for_display(rates,170,60)==std::vector<int>{30,60,120,144,165,170,240,0}));
+    assert(host_presentation::rates_for_display(rates,144,60)==rates);
+    assert((host_presentation::rates_for_display(rates,144,170)==std::vector<int>{30,60,120,144,165,170,240,0}));
+    assert(host_presentation::rates_for_display(rates,0,60)==rates); // SDL failure/unknown
+    assert(host_presentation::rates_for_display(rates,-1,60)==rates);
+    assert(host_presentation::rates_for_display(rates,1001,60)==rates);
+    assert(host_presentation::rates_for_display({0,60,60,0},60,0)==std::vector<int>({60,0}));
     // Reapplying unrelated settings must preserve the presentation deadline.
     for (int fps : {30,60,120,144,165,200,240,360}) {
         host_presentation::Boundary p;
@@ -61,3 +70,4 @@ int main() {
     }
     std::puts("simulation clock: early wakes, stalls, reset, overflow; 50/60Hz independent of 60/120/165/200/240Hz PASS");
 }
+
