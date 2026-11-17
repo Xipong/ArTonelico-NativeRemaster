@@ -91,6 +91,8 @@ public:
     bool cancel_input(const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment);
     bool cancel_pending() const { return pending_valid_ && pending_target_==-2; }
     bool wheel_input(const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment, int direction);
+    bool ring_wheel_input(Event, const Snapshot &, Binding, std::span<const std::uint8_t>, Update, Environment, int direction);
+    std::uint32_t ring_navigation_read(std::span<const std::uint8_t>, Binding, Read, Environment, std::uint32_t original);
     bool wheel_pending() const { return pending_valid_ && (pending_target_==-3 || pending_target_==-4); }
     // One exact selector operand; cancel never calls a setter.
     // Confirmation is admitted only AFTER the original setter was executed.
@@ -110,7 +112,7 @@ enum class Seam { command_enter, command_ready, command_return, draw_begin,
                   draw_end, icon_enter, primitive_drawn, label_drawn, before_selector,
                   target_enter, target_return, target_ready, target_draw_begin,
                   target_draw_end, body_enter, body_renderer, body_drawn,
-                  before_target_selector, actor_reset };
+                  before_target_selector, actor_reset, before_ring_navigation };
 struct Hooks {
     void (*observe)(Cpu &, Seam){};
     std::uint32_t (*pressed)(Cpu &, std::uint32_t){};
@@ -118,7 +120,9 @@ struct Hooks {
     bool (*target_focus)(Cpu &, std::uint32_t, std::uint32_t, int){};
     std::uint32_t (*cancelled)(Cpu &, std::uint32_t){};
     std::uint32_t (*navigation)(Cpu &, std::uint32_t, bool down){};
+    std::uint32_t (*ring_navigation)(Cpu &, std::uint32_t, std::uint32_t pc){};
 };
+std::uint32_t scoped_ring_read(Cpu &,std::uint32_t original,std::uint32_t pc);
 void set_hooks(Hooks);
 void notify(Cpu &, Seam);
 bool focus_target(Cpu &, std::uint32_t continuation, std::uint32_t target, int id);

@@ -60,7 +60,7 @@ int main(int argc,char **argv){try{
  transport.publish_environment({true,true,false,true,7});target_birth();target_present();
  check(!transport.wheel(tick,100,100,1).owned,"wide wheel enabled without geometry");
  transport.publish_environment({true,true,false,false,7});birth();present();
- check(!transport.wheel(tick,100,100,1).owned,"command stage wheel enabled");
+ check(transport.wheel(tick,100,100,1).owned,"command wheel surface missing");accept();check(ld16(W+1068)==1,"outside proven ring geometry moved command");
  bp::set_hooks({});Cpu inert{};const auto saved=inert;
  check(bp::scoped_navigation_read(inert,17,false)==17&&bp::scoped_navigation_read(inert,19,true)==19&&!std::memcmp(&inert,&saved,sizeof inert),"default navigation hook not inert");
  co.cancel();std::cout<<"battle desktop kernel/coordinator immutable ACK + original setter/command/target PASS\n";return 0;

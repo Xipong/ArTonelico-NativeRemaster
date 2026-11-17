@@ -47,6 +47,7 @@ public:
     void menu_keyboard_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
     std::uint32_t selector_cancel_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
+    std::uint32_t battle_ring_read(Cpu &,std::span<std::uint8_t>,std::uint32_t,std::uint32_t pc);
     std::uint32_t battle_navigation_pressed(Cpu &,std::span<std::uint8_t>,std::uint32_t,bool down);
     void before_draw(Cpu &, std::span<const std::uint8_t> ram);
     void after_draw(Cpu &, std::span<const std::uint8_t> ram);

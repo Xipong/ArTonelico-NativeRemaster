@@ -1001,6 +1001,9 @@ int main(int argc, char **argv) {
             },
             [](ps2::Cpu &c,std::uint32_t original,bool down){
                 return ps2::at1_desktop_pointer::session().battle_navigation_pressed(c,{ps2::g_ram,ps2::kRamSize},original,down);
+            },
+            [](ps2::Cpu &c,std::uint32_t original,std::uint32_t pc){
+                return ps2::at1_desktop_pointer::session().battle_ring_read(c,{ps2::g_ram,ps2::kRamSize},original,pc);
             }
         });
         std::fprintf(stderr, "[at1-pointer] source-bound desktop coordinator enabled; Attack and single living enemy target click supported; other targets use keyboard/controller\n");

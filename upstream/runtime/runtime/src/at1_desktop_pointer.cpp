@@ -1451,7 +1451,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             battle_presented_=s.battle; battle_presented_valid_=s.viewport_matches;
             battle_acked_[battle_ack_slot_]=s.battle;
             battle_ack_slot_=(battle_ack_slot_+1)%battle_acked_.size();
-            if (!widescreen_ && s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,s.battle.binding.stage==at1_battle_pointer::Stage::target,s.battle.binding.stage==at1_battle_pointer::Stage::target});
+            if (!widescreen_ && s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,s.battle.binding.stage==at1_battle_pointer::Stage::target,true});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -1599,7 +1599,7 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         {0x1d12e4,0x27bdffd0},{0x1d15c8,0xdfb00000},
         {0x1d149c,0xdfb00000},{0x1ced54,0x27bdff40},{0x1cf648,0xdfb00070},
         {0x1d573c,0x27bdffa0},{0x1db800,0x27bdffe0},{0x128728,0x25ce0001},
-        {0x1e2704,0x27bdfff0},{0x1d5104,0x27bdfff0}};
+        {0x1e2704,0x27bdfff0},{0x1d5104,0x27bdfff0},{0x2b9da8,0xde0f0430}};
     const auto index=static_cast<unsigned>(seam), sp=c.r[29].w[0];
     if (index>=std::size(sites) || u32(ram,sites[index][0])!=sites[index][1]) { cancel(); return; }
     if (seam==Seam::body_drawn) {
@@ -1708,7 +1708,19 @@ void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::spa
         // The sword precedes the label. draw_end is too early to seal, and a
         // non-Attack selected label must not erase the independently drawn sword.
         battle_collected_valid_=battle_.finish_draw(ram,b,battle_collected_);
+    } else if(seam==Seam::before_ring_navigation && b.stage==bp::Stage::command) {
+        battle_.cancel();battle_pending_=false;
+        if(widescreen_||!battle_presented_valid_||consumed_battle_==b.generation)return;
+        desktop_input::PointerCommand command{};
+        if(!transport_.take(frame_,menu_surface_,command,true))return;
+        const auto image=std::find_if(battle_acked_.begin(),battle_acked_.end(),[&](const auto&s){return s.frame&&s.frame==command.presented_frame&&s.binding==b;});
+        if(image==battle_acked_.end())return;
+        const bp::Event event{bp::EventKind::primary_down,double(command.x),double(command.y),image->frame,viewport_};
+        battle_pending_=battle_.ring_wheel_input(event,*image,b,ram,{0x2b9da8,c.r[16].w[0],sp},
+            {frame_,viewport_,available_,true},command.action==desktop_input::PointerAction::increment?-1:1);
     } else if (seam==Seam::before_selector || seam==Seam::before_target_selector) {
+        if(seam==Seam::before_selector&&b.stage==bp::Stage::command&&battle_pending_&&battle_.wheel_pending())return;
+
         battle_.cancel(); battle_pending_=false;
         if (widescreen_) return; // authenticated keyboard-only source owner
         if (!battle_presented_valid_ || consumed_battle_==b.generation) return;
@@ -2178,6 +2190,18 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
 }
 std::uint32_t Coordinator::selector_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,false);}
 std::uint32_t Coordinator::selector_cancel_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,true);}
+std::uint32_t Coordinator::battle_ring_read(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original,std::uint32_t pc){
+    frame_boundary(ram);
+    if(owner_!=Owner::battle||battle_identity_.stage!=at1_battle_pointer::Stage::command||!battle_pending_)return original;
+    const bool held=pc==0x2b9dc0||pc==0x2b9ddc;
+    const auto operand=battle_.ring_navigation_read(ram,battle_identity_,
+        {pc,held?c.r[16].w[0]:c.r[4].w[0],c.r[29].w[0],held?u32(ram,c.r[29].w[0]+16):c.r[31].w[0]},
+        {frame_,viewport_,available_,true},original);
+    if(battle_.wheel_pending())return operand;
+    battle_pending_=false;
+    if(operand!=original){battle_collected_valid_=battle_presented_valid_=false;battle_acked_={};battle_ack_slot_=0;transport_.clear();at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);}
+    return operand;
+}
 std::uint32_t Coordinator::battle_navigation_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original,bool down){return selector_operand(c,ram,original,false,down?0x1e27d4u:0x1e2754u);}
 std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original,bool cancelling,std::uint32_t navigation_pc) {
     frame_boundary(ram);
