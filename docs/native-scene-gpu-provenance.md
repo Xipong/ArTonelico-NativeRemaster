@@ -1,0 +1,47 @@
+# Source-bound final raster-command provenance
+
+This diagnostic connects an admitted packed-sprite source to its final native
+GPU command data. **It does not enable interpolation or prove GPU completion.**
+Use the existing scene-capture option; GPU/HW/HD/profile paths outside the proven
+compute route decline attribution without changing rendering.
+
+The observer records the absolute primitive-word offset at the real `draw()`
+append, while that sprite owns the GS dispatch scope. `flush_batch()` binds it
+to the actual raster command and parameter index. It never uses whichever actor
+happens to be active when an older batch flushes. After tile jobs finish and
+`place_shapes()` applies the final arena relocation, the submit boundary checks:
+
+- same submission owner, unique shape/source and exactly one batch binding;
+- raster command, matching parameter index and nonzero dispatch/tile counts;
+- exact final primitive base and in-bounds shape/setup ranges;
+- source epoch still valid and sprite record kind unchanged.
+
+Successful receipts own 28 primitive words, 40 setup words and 64 parameter
+words. They are bounded at 256 records; failures and reuse are terminal. Original
+command, shape, setup and parameter buffers are read-only to the observer.
+The default path avoids capture allocation and guest simulation calls.
+
+When the isolated GPU replay verifier is also enabled, its immutable submission
+captures a value copy of the matching provenance receipts under the existing
+capture budget. This is the join between actor/packet evidence and the isolated
+reraster inputs. The replay still uses unchanged poses and original shader
+commands. No live VRAM/cache resource is a replay destination.
+
+The scene report's `gpu_commands` lists CPU-prepared raster-command bindings;
+`queue_completion_proven=false` is intentional. No queue-completion, presented
+pixel, complete-scene coverage or allocation-generation inference is made.
+
+## Checks and remaining barriers
+
+`pytest -q tests/test_scene_gpu_provenance.py` uses ASan/UBSan to check final
+relocation, setup bounds, older-batch flush under another actor scope, immutable
+copies, take-once behavior, duplicate shape/source/batch refusal, submission and
+state-epoch mismatch, and unchanged input buffers. Source-wiring checks enforce
+the actual append/flush/post-tile/relocation boundaries. The full GPU translation
+unit is syntax-checked. These are controlled command-array fixtures, not a live
+retail frame or an additional game build.
+
+Real interpolation still needs consecutive owned frames with proven allocation
+generations, complete camera/origin and background/slot0 coverage, stable resource
+lifetimes and visibility/order policy. Matching equal pointers or coordinates is
+not sufficient. Safe fallback remains original simulation cadence and raster.

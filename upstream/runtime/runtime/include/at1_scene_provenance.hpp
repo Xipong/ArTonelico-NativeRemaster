@@ -64,6 +64,57 @@ template<class Vertex> inline void primitive(unsigned prim,const Vertex *v,unsig
     std::lock_guard lock(render_mutex);
     if(primitive_count==kReceipts){primitive_overflow=true;return;}primitives[primitive_count++]=p;
 }
+// Render-owner sidecar. It tracks the absolute shape-word offset across batch
+// commit and final arena relocation, not whichever actor happens to be drawing
+// when an older batch flushes. No guest/shader state is changed.
+struct GpuPending {Identity identity{};std::uint64_t serial{};unsigned offset{},shape{},batch{},count{},command{},param{};bool bound{},rejected{};};
+struct GpuReceipt {GpuPending source{};std::uint64_t submission{};std::array<std::uint32_t,28> shape{};std::array<std::uint32_t,40> setup{};std::array<std::uint32_t,64> params{};unsigned groups_x{},groups_y{};};
+inline thread_local std::array<GpuPending,kReceipts> gpu_pending;
+inline thread_local unsigned gpu_pending_count{};
+inline thread_local std::uint64_t gpu_owner{};
+inline std::array<GpuReceipt,kReceipts> gpu_receipts;
+inline unsigned gpu_receipt_count{};
+inline bool gpu_overflow{};
+inline void gpu_shape(std::uint64_t owner,std::size_t word,unsigned kind) {
+    if(!active.claim||active.observed!=1||kind!=1||!owner||word>std::numeric_limits<unsigned>::max()||active.serial<minimum_serial.load())return;
+    if(gpu_owner!=owner){gpu_pending_count=0;gpu_owner=owner;}
+    bool ambiguous=false;
+    for(unsigned i=0;i<gpu_pending_count;++i)if(gpu_pending[i].shape==word||
+        (gpu_pending[i].serial==active.serial&&gpu_pending[i].offset==active.claim->offset)){
+        gpu_pending[i].rejected=true;ambiguous=true; // retain both identities until submission retirement
+    }
+    if(gpu_pending_count==kReceipts){std::lock_guard lock(render_mutex);gpu_overflow=true;return;}
+    gpu_pending[gpu_pending_count++]={active.claim->identity,active.serial,active.claim->offset,unsigned(word),0,0,0,0,false,ambiguous};
+}
+inline void gpu_batch(std::uint64_t owner,unsigned first,unsigned count,unsigned command,unsigned param) {
+    if(gpu_owner!=owner||!count)return;
+    for(unsigned i=0;i<gpu_pending_count;++i){auto &p=gpu_pending[i];
+        if(p.shape>=first&&(p.shape-first)%28==0&&(p.shape-first)/28<count){if(p.bound){p.rejected=true;continue;}p.batch=first;p.count=count;p.command=command;p.param=param;p.bound=true;}
+    }
+}
+template<class Commands,class Params,class Raster>
+inline void gpu_capture(std::uint64_t owner,const Commands &commands,const Params &params,
+                        std::span<const std::uint32_t> arena,std::span<const std::uint32_t> shapes,Raster raster) {
+    if(gpu_owner!=owner)return;
+    const auto count=gpu_pending_count;gpu_pending_count=0; // all outcomes terminal
+    for(unsigned i=0;i<count;++i){const auto &p=gpu_pending[i];
+        if(!p.bound||p.rejected||p.serial<minimum_serial.load()||p.command>=commands.size()||p.param>=params.size()||
+           p.shape>shapes.size()||shapes.size()-p.shape<28||p.batch>shapes.size()||p.count>(shapes.size()-p.batch)/28)continue;
+        const auto &c=commands[p.command];const auto &w=params[p.param];
+        if(!raster(c)||c.param!=p.param||!c.x||!c.y||w.size()!=64||w[1]!=arena.size()+p.batch||!w[3])continue;
+        const auto rec=shapes.subspan(p.shape,28);
+        const std::uint64_t setup=std::uint64_t(w[2])+std::uint64_t(rec[0])*40;
+        if((rec[1]&3)!=1||setup>arena.size()||arena.size()-setup<40)continue;
+        GpuReceipt out;out.source=p;out.submission=owner;out.groups_x=c.x;out.groups_y=c.y;
+        std::copy(rec.begin(),rec.end(),out.shape.begin());std::copy_n(arena.begin()+setup,40,out.setup.begin());std::copy(w.begin(),w.end(),out.params.begin());
+        std::lock_guard lock(render_mutex);
+        if(gpu_receipt_count==kReceipts){gpu_overflow=true;continue;}gpu_receipts[gpu_receipt_count++]=out;
+    }
+}
+template<class Output> inline void gpu_snapshot(std::uint64_t owner,Output &out) {
+    out.clear();std::lock_guard lock(render_mutex);
+    for(unsigned i=0;i<gpu_receipt_count;++i)if(gpu_receipts[i].submission==owner&&gpu_receipts[i].source.serial>=minimum_serial.load())out.push_back(gpu_receipts[i]);
+}
 inline void discard_pending() noexcept {
     for(auto &bank:pending)for(auto &p:bank){if(p.active)++stats.discarded;p.active=false;}
 }
@@ -71,7 +122,7 @@ inline void invalidate() noexcept {discard_pending();minimum_serial.store(next_s
 inline void configure(bool on) noexcept {
     enabled.store(false,std::memory_order_relaxed);discard_pending();stats={};receipt_count=0;
     minimum_serial.store(next_serial);
-    {std::lock_guard lock(render_mutex);primitive_count=0;primitive_overflow=false;}
+    {std::lock_guard lock(render_mutex);primitive_count=0;primitive_overflow=false;gpu_receipt_count=0;gpu_overflow=false;}
     // Never reset serial allocation, including disable/re-enable and state load.
     enabled.store(on,std::memory_order_relaxed);
 }
@@ -152,6 +203,12 @@ inline void write_report(std::FILE *file) {
         std::fprintf(file,"%s{\"serial\":%llu,\"offset\":%u,\"transaction\":%llu,\"source_frame\":%llu,\"actor_slot\":%u,\"component_index\":%u,\"vertices\":[",i?",":"",(unsigned long long)p.serial,p.offset,(unsigned long long)p.identity.transaction,(unsigned long long)p.identity.source_frame,p.identity.actor_slot,p.identity.component_index);
         for(unsigned j=0;j<20;++j)std::fprintf(file,"%s%u",j?",":"",p.vertices[j]);
         std::fputs("]}",file);
-    }std::fprintf(file,"],\"primitive_overflow\":%s}",primitive_overflow?"true":"false");
+    }std::fprintf(file,"],\"primitive_overflow\":%s,\"gpu_command_overflow\":%s,\"gpu_commands\":[",primitive_overflow?"true":"false",gpu_overflow?"true":"false");
+    for(unsigned i=0;i<gpu_receipt_count;++i){const auto &g=gpu_receipts[i];const auto &p=g.source;
+        std::fprintf(file,"%s{\"serial\":%llu,\"offset\":%u,\"submission\":%llu,\"command\":%u,\"param\":%u,\"shape_word\":%u,\"actor_slot\":%u,\"source_frame\":%llu,\"queue_completion_proven\":false,\"groups\":[%u,%u],\"shape\":[",i?",":"",(unsigned long long)p.serial,p.offset,(unsigned long long)g.submission,p.command,p.param,p.shape,p.identity.actor_slot,(unsigned long long)p.identity.source_frame,g.groups_x,g.groups_y);
+        for(unsigned j=0;j<28;++j)std::fprintf(file,"%s%u",j?",":"",g.shape[j]);
+        std::fputs("],\"setup\":[",file);for(unsigned j=0;j<40;++j)std::fprintf(file,"%s%u",j?",":"",g.setup[j]);
+        std::fputs("],\"params\":[",file);for(unsigned j=0;j<64;++j)std::fprintf(file,"%s%u",j?",":"",g.params[j]);std::fputs("]}",file);
+    }std::fputs("]}",file);
 }
 }

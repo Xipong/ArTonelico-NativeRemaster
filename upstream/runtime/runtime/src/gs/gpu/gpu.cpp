@@ -1,4 +1,5 @@
 #include "isolated_replay.hpp"
+#include "at1_scene_provenance.hpp"
 #include "gpu.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
@@ -256,6 +257,8 @@ struct BenchSubmit {
     std::vector<std::uint32_t> params, arena;
     std::vector<BenchInfo> info;
     std::vector<isolated_replay::CacheWrite> cache_writes; // verifier-only owned per-submit versions
+    std::uint64_t scene_submission=0;
+    std::vector<at1_scene_provenance::GpuReceipt> scene; // owned mapping, never enables interpolation
 };
 struct Bench {
     bool configured = false, capturing = false, done = false;
@@ -1841,6 +1844,7 @@ void flush_batch() {
     }
     if (g_bench.capturing && hw::enabled()) hw::capture_batch(static_cast<std::uint32_t>(g_bench.subs.size()), static_cast<std::uint32_t>(g_commands.size()), b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords));
     g_commands.push_back({kRaster, std::min(lists.tiles, 1024u), (lists.tiles + 1023) / 1024, param, mip_offset != 0xFFFFFFFFu});
+    at1_scene_provenance::gpu_batch(g_serial,prim_offset,prims,static_cast<unsigned>(g_commands.size()-1),param);
     g_shape_params.push_back(param);
     if (job) {  // the helper has the records; the slots wait for its numbers
         job->param = param;
@@ -2446,6 +2450,10 @@ void bench_capture() {
     sub.arena.insert(sub.arena.end(), g_shapes.words.data(), g_shapes.words.data() + g_shapes.begin);  // as the chip gets them (place_shapes)
     sub.info = std::move(g_bench_info);
     if(g_replay_verify)sub.cache_writes=std::move(g_replay_writes);
+    if(g_replay_verify&&at1_scene_provenance::enabled.load(std::memory_order_relaxed)){
+        sub.scene_submission=g_serial;at1_scene_provenance::gpu_snapshot(g_serial,sub.scene);
+        if(!replay_reserve(sub.scene.size()*sizeof(at1_scene_provenance::GpuReceipt))){g_bench_info.clear();return;}
+    }
     g_bench_info.clear();
     } catch(const std::bad_alloc&) {
         if(!g_replay_verify)throw;
@@ -2477,6 +2485,11 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     cache_flush_writes();
     finish_tiles(true);  // the helper's lists go into the arena before it is measured, copied or uploaded
     place_shapes();
+    if(at1_scene_provenance::enabled.load(std::memory_order_relaxed))
+        at1_scene_provenance::gpu_capture(g_serial,g_commands,g_param_records,
+            std::span<const std::uint32_t>(g_arena.data(),g_arena.size()),
+            std::span<const std::uint32_t>(g_shapes.words.data(),g_shapes.begin),
+            [](const Command &c){return c.pipeline==kRaster;});
     if (g_bench.capturing) bench_capture();
     if (g_profile_out && !present_view && g_timestamps && frame_count() >= g_profile_from && frame_count() < g_profile_to) {
         write_blit();
@@ -4563,6 +4576,9 @@ void draw(const State &st, const Vertex *v, int count) {
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
     const bool fresh_batch = b.prims.empty();
     b.prims.append(rec, kPrimWords);
+    static_assert(kPrimWords==28&&kSetupWords==40);
+    if(at1_scene_provenance::active.claim&&!g_live&&!hw::enabled()&&!hwcache::g_on&&!g_hd.enabled()&&!g_profile_out)
+        at1_scene_provenance::gpu_shape(g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
     // Every kStreamStep shapes of a big batch go to the tile helper at once (tiles.hpp), so its lists are mostly built when the batch ends.
     if (const std::size_t words = b.prims.size(); words % (kPrimWords * tiles::kStreamStep) == 0) {
         const std::uint32_t shapes = static_cast<std::uint32_t>(words / kPrimWords);
@@ -5724,4 +5740,5 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
 }
 
 }
+
 
