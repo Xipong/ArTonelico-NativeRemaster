@@ -4,7 +4,9 @@ The host controls editor writes `keys.ini` using a same-directory temporary
 file and atomic replacement, rather than truncating the existing file.
 Writes, flush, and close are checked. Failure removes the owned temporary file
 and leaves the original intact. Defaults are used only when the destination is
-absent, not when an existing file cannot be read.
+absent, not when an existing file cannot be read. Startup and focus-return
+reload use the same checked reader and atomic default creation. A failed load
+keeps the current in-memory bindings and does not advance the reload timestamp.
 
 The existing text editor still preserves comments and unrelated settings. A
 content/existence snapshot is compared before creating the temporary file and

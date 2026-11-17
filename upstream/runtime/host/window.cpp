@@ -521,24 +521,28 @@ void remember_keys_time() {
     if (!error) g_keys_time = t;
 }
 
-// Reads keys.ini; writes it with the defaults when it is missing. A line that cannot be read is logged and ignored.
+// Reads keys.ini completely; atomically creates defaults only when absent.
+// I/O failure preserves current bindings. Invalid parsed lines are still logged.
 void load_keys() {
     std::string text;
     bool have = false;
-    if (std::FILE *f = ps2::os::open(g_keys_path, "rb")) {
-        char buffer[4096];
-        std::size_t n;
-        while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
-        std::fclose(f);
-        have = true;
-    } else if (std::FILE *out = ps2::os::open(g_keys_path, "w")) {
-        const std::string defaults = at1_host_input::default_file_text();
-        std::fwrite(defaults.data(), 1, defaults.size(), out);
-        std::fclose(out);
-        std::fprintf(stderr, "[keys] wrote %s with the default keys\n", g_keys_path.c_str());
-    } else {
-        std::fprintf(stderr, "[keys] cannot write %s: the default keys are used and cannot be changed\n", g_keys_path.c_str());
+    try {
+        const auto path=std::filesystem::absolute(std::filesystem::path(std::u8string(g_keys_path.begin(),g_keys_path.end())));
+        const auto snapshot=keymap_file::read(path);
+        have=snapshot.exists;
+        if(have)text=snapshot.bytes;
+        else {
+            keymap_file::commit(path,snapshot,at1_host_input::default_file_text());
+            std::fprintf(stderr,"[keys] created %s with the default keys\n",g_keys_path.c_str());
+        }
+    } catch(const std::exception &error) {
+        // In particular, focus return must not replace working bindings after
+        // a partial/failed read or overwrite an unreadable file with defaults.
+        g_key_note="Keys reload failed; current bindings kept.";
+        std::fprintf(stderr,"[keys] cannot load/create %s: %s; current bindings kept\n",g_keys_path.c_str(),error.what());
+        return;
     }
+    if(g_key_note=="Keys reload failed; current bindings kept.")g_key_note.clear();
     keymap::Config config = at1_host_input::defaults();
     std::vector<std::string> problems;
     if (have) keymap::parse(text, config, problems);
