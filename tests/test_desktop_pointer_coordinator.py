@@ -210,7 +210,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     ramfile=tmp_path/'ram.bin';ramfile.write_bytes(image)
     binary=tmp_path/'coordinator'
     checked([cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-pthread',*inc,
-             *[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_items_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp']],
+             *[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_items_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp','at1_widescreen.cpp']],
              cpp,slices,'-o',binary])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
 

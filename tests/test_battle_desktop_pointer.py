@@ -429,7 +429,7 @@ def test_battle_desktop_kernel_coordinator(tmp_path):
              '-Wno-unused-function', '-ffunction-sections', '-fdata-sections', '-pthread', *inc,
              '-DAT1_KERNEL_CPP="'+str(RUNTIME/'runtime/src/kernel.cpp')+'"', source,
              *[ROOT/'native'/(n+'.cpp') for n in ('at1_pointer','at1_pointer_runtime','at1_crafting_pointer',
-                                                 'at1_dialogue_pointer','at1_recipe_pointer', 'at1_items_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu')],
+                                                 'at1_dialogue_pointer','at1_recipe_pointer', 'at1_items_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')],
              '-Wl,--gc-sections', '-o', binary])
     output = checked([binary, ELF])
     assert 'battle desktop kernel/coordinator immutable ACK + original setter/command/target PASS' in output

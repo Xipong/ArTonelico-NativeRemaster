@@ -128,6 +128,7 @@ bool Patch::replace_2d_six_words(Cpu &c) {
 
 bool Patch::begin_frame(std::uint64_t id) noexcept {
     active_frame_ = frame_ui_ = frame_movies_ = 0;
+    begin_list_capture();
     if (!enabled_ || !id || id <= last_frame_) return false;
     last_frame_ = active_frame_ = id;
     return true;
@@ -212,7 +213,19 @@ std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t
         records(0x411480,0x4114a8) || records(0x4114d0,0x4114f8) ||
         records(0x411520,0x411548) || records(0x411890,0x4118b8) ||
         records(0x4118e0,0x411908) || sprite==0x41207c;
-    if (decoration) return text_xyz(xyz);
+    if (decoration) {
+        const auto result=text_xyz(xyz);
+        if (compose_ui()) {
+            for (unsigned style=0;style<3;++style) {
+                const auto base=0x411480u+style*80;
+                if (sprite<base || sprite>base+40 || (sprite-base)%20) continue;
+                auto &pair=list_endpoints_[style*3+(sprite-base)/20];
+                pair.first=pair.second;pair.second=std::uint32_t(result);
+                pair.count=std::min(pair.count+1,2u);
+            }
+        }
+        return result;
+    }
     const auto sp=c.r[29].w[0];
     if (compose_ui() && stack_fits(sp,96) && ld32(sp+48)==0x114a70 &&
         ld32(sp+80)==0x118b90) {
@@ -224,6 +237,33 @@ std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t
         }
     }
     return panel_xyz(sprite,xyz); // unchanged source-bound decoration families
+}
+
+void Patch::begin_list_capture() noexcept { list_endpoints_={}; }
+
+bool Patch::consume_list_row(std::uint32_t atlas, std::uint32_t x,
+                            std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept {
+    const auto captured=list_endpoints_;
+    begin_list_capture(); // a duplicate/partial draw cannot reuse stale endpoints
+    if (!compose_ui() || atlas<0x411480 || atlas>0x411520 ||
+        (atlas-0x411480)%80 || x>65535 || y>65535 ||
+        !width || !height || width>65535-x || height>65535-y) return false;
+    const auto left=std::uint32_t(ld16(atlas+10))*16;
+    const auto right=std::uint32_t(ld16(atlas+50))*16;
+    if (!left || !right || left+right>=width ||
+        std::uint32_t(ld16(atlas+12))*16!=height ||
+        std::uint32_t(ld16(atlas+32))*16!=height ||
+        std::uint32_t(ld16(atlas+52))*16!=height) return false;
+    const std::uint32_t starts[]{x,x+left,x+width-right};
+    const std::uint32_t ends[]{x+left,x+width-right,x+width};
+    const auto style=(atlas-0x411480)/80;
+    for (unsigned part=0;part<3;++part) {
+        const auto &pair=captured[style*3+part];
+        const auto first=std::uint32_t(centered_xyz((std::uint64_t(y)<<16)|starts[part]));
+        const auto second=std::uint32_t(centered_xyz((std::uint64_t(y+height)<<16)|ends[part]));
+        if (pair.count!=2 || pair.first!=first || pair.second!=second) return false;
+    }
+    return true;
 }
 
 std::uint64_t Patch::list_number_xyz(const Cpu &c, std::uint64_t xyz) noexcept {

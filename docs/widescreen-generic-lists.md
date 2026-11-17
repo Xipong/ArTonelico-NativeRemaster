@@ -54,9 +54,10 @@ number slot, caller/descriptor corruption and inactive/movie behavior.
 Generated units 0005 and 0006 also pass Clang 19 syntax-only checking.
 
 This does not claim a full-game screenshot, runtime scroll/clipping acceptance,
-GPU timing, or Steam Deck performance. Items/Recipe wide mouse admission stays
-closed pending integration of the packet composition with their source-bound
-pointer snapshots; their existing keyboard route and 4:3 pointer remain intact.
+GPU timing, or Steam Deck performance. Items/Recipe wide mouse admission now additionally requires actual emitted
+row endpoints and a matching immutable presentation ACK; see
+[widescreen-list-pointer.md](widescreen-list-pointer.md). Keyboard admission
+remains independent of pointer geometry.
 No game build, retail binary, generated private unit, or game asset is published.
 
 The downstream name and baked-label validators now invert all four exact

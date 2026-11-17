@@ -2,6 +2,7 @@
 
 #include "ps2/cpu.hpp"
 #include <cstdint>
+#include <array>
 #include <span>
 #include <string>
 
@@ -58,6 +59,11 @@ public:
     // Dynamic generic-list icons and alternate numeric font use exact saved
     // caller/template witnesses, never a global shared-atlas classification.
     std::uint64_t panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    // EE-only, bounded draw witness. Start at a proven list draw, consume once
+    // after its source row renderer returns. Unknown/old producer stays closed.
+    void begin_list_capture() noexcept;
+    bool consume_list_row(std::uint32_t atlas, std::uint32_t x,
+                          std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 
@@ -71,6 +77,8 @@ public:
     void movie_packet() noexcept;
 
 private:
+    struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
+    std::array<EndpointPair,9> list_endpoints_{};
     bool enabled_{};
     std::uint64_t hits_3d_{}, hits_2d_{};
     std::uint64_t last_frame_{}, active_frame_{}, frame_ui_{}, frame_movies_{};
