@@ -3,6 +3,7 @@
 #include "at1_hse_owner_hooks.hpp"
 #include "at1_hse_provisional_ranges.hpp"
 namespace ps2::at1_hse_dma_hooks {
+namespace registers=at1_hse_register_bridge;
 namespace owner=at1_hse_owner_hooks;
 namespace ranges=at1::hse_provisional_ranges;
 inline ranges::Pending pending;
@@ -27,25 +28,28 @@ inline void begin_after_admit(const Cpu&)noexcept{
 }
 inline void append_begin(const Cpu&c)noexcept{
  if(!active||!valid())return;
- const auto at=c.r[13].w[0],display=c.r[16].w[0];
- if(confirmed||append_address||flush.active||!owner::draw.admitted||owner::draw.actor!=identity.actor||c.r[18].w[0]!=identity.actor.address||display!=0xae0000-5696||!at||(at&15)||!owner::range(at,112)||owner::read<std::uint32_t>(display)!=at){cancel();return;}
- append_address=at;append_sp=c.r[29].w[0];
+ const auto source=registers::append(c);const auto at=source.cursor,display=source.display;
+ if(confirmed||append_address||flush.active||!owner::draw.admitted||owner::draw.actor!=identity.actor||source.actor!=identity.actor.address||display!=0xae0000-5696||!at||(at&15)||!owner::range(at,112)||owner::read<std::uint32_t>(display)!=at){cancel();return;}
+ append_address=at;append_sp=source.stack_pointer;
 }
 inline void append_complete(const Cpu&c)noexcept{
  if(!active||!valid())return;
- const auto at=append_address;
- if(!at||c.r[29].w[0]!=append_sp||c.r[18].w[0]!=identity.actor.address||owner::read<std::uint32_t>(0xae0000-5696)!=at+112||!pending.append(at,{owner::ram+at,112})){cancel();return;}
+ const auto at=append_address;const auto source=registers::append(c);
+ if(!at||source.stack_pointer!=append_sp||source.actor!=identity.actor.address||owner::read<std::uint32_t>(0xae0000-5696)!=at+112||!pending.append(at,{owner::ram+at,112})){cancel();return;}
  append_address=append_sp=0;
 }
 inline void reject_rotated(const Cpu&)noexcept{if(active)cancel();}
 inline void flush_begin(const Cpu&c)noexcept{
  if(!active||!valid())return;
- if(flush.active||append_address||c.r[4].w[0]!=0xae0000-5696){cancel();return;}
- flush={c.r[29].w[0],c.r[31].d[0],true};
+ const auto source=registers::flush(c);
+ if(flush.active||append_address||source.display!=0xae0000-5696){cancel();return;}
+ flush={source.stack_pointer,source.return_address,true};
 }
 inline void flush_complete(const Cpu&c)noexcept{
  if(!active)return;
- if(!valid()||!flush.active||flush.sp!=c.r[29].w[0]||flush.ra!=c.r[31].d[0]){cancel();return;}
+ if(!valid()){cancel();return;}
+ const auto source=registers::flush(c);
+ if(!flush.active||flush.sp!=source.stack_pointer||flush.ra!=source.return_address){cancel();return;}
  flush={};
 }
 inline void observe_dma(std::uint32_t address,std::span<const std::uint8_t> bytes,bool normal,bool live_libraries)noexcept{

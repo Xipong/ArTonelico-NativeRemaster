@@ -4,10 +4,11 @@
 // take() returns values, never a reference into RAM or mutable retained storage.
 #include "at1_hse_owner_epoch.hpp"
 #include "at1_hse_owner_layout.hpp"
-#include "ps2/cpu.hpp"
+#include "at1_hse_register_bridge.hpp"
 #include <array>
 #include <cstring>
 namespace ps2::at1_hse_owner_hooks {
+namespace registers=at1_hse_register_bridge;
 using Ticket=at1::hse_owner_epoch::Ticket;
 using OwnerLayout=at1::hse_owner_layout::Layout;
 struct Receipt {
@@ -47,32 +48,33 @@ inline void reset_begin(const Cpu&c)noexcept{
  if(!valid())return;
  if(reset.ticket.address){invalidate();return;}
  reset={};draw={};have_receipt=false;
- const auto address=c.r[4].w[0];if(!address||(address&15)||!range(address,OwnerLayout::actor_reset_bytes))return;
- reset={ledger.begin_reset(address),c.r[29].w[0],c.r[31].d[0]};
+ const auto source=registers::reset(c);const auto address=source.actor;if(!address||(address&15)||!range(address,OwnerLayout::actor_reset_bytes))return;
+ reset={ledger.begin_reset(address),source.stack_pointer,source.return_address};
 }
 inline void reset_complete(const Cpu&c)noexcept{
  if(!valid())return;
- const auto pending=reset;reset={};
- if(pending.ticket.address==c.r[4].w[0]&&pending.sp==c.r[29].w[0]&&pending.ra==c.r[31].d[0])ledger.complete_reset(pending.ticket);
+ const auto pending=reset;reset={};const auto source=registers::reset(c);
+ if(pending.ticket.address==source.actor&&pending.sp==source.stack_pointer&&pending.ra==source.return_address)ledger.complete_reset(pending.ticket);
  else if(pending.ticket.address)ledger.retire(pending.ticket.address);
 }
 inline void draw_begin(const Cpu&c)noexcept{
  if(!valid())return;
  if(draw.owner||reset.ticket.address){invalidate();return;}
  draw={};have_receipt=false;
- const auto owner=c.r[4].w[0],sp=c.r[29].w[0];
+ const auto source=registers::owner_entry(c);const auto owner=source.owner,sp=source.stack_pointer;
  if(!owner||(owner&15)||!range(owner,OwnerLayout::owner_bytes)||sp<32||(sp&15)||!range(sp-32,32))return;
- draw={owner,sp,c.r[31].d[0],ledger.current(owner+OwnerLayout::actor_offset),{},false};
+ draw={owner,sp,source.return_address,ledger.current(owner+OwnerLayout::actor_offset),{},false};
 }
 inline void draw_admit(const Cpu&c)noexcept{
  if(!valid())return;
- if(!draw.owner||draw.admitted||c.r[16].w[0]!=draw.owner||c.r[29].w[0]!=draw.sp-32||!ledger.owns(draw.actor)||!inputs(draw.owner,draw.inputs)){draw={};return;}
+ const auto source=registers::owner_phase(c);
+ if(!draw.owner||draw.admitted||source.owner!=draw.owner||source.stack_pointer!=draw.sp-32||!ledger.owns(draw.actor)||!inputs(draw.owner,draw.inputs)){draw={};return;}
  draw.admitted=true;
 }
 inline void draw_complete(const Cpu&c)noexcept{
  if(!valid())return;
- have_receipt=false;const auto pending=draw;draw={};Inputs current;
- if(!pending.admitted||c.r[16].w[0]!=pending.owner||c.r[29].w[0]!=pending.sp-32||c.r[31].w[0]!=0x1db7f0||read<std::uint64_t>(pending.sp-8)!=pending.ra||!ledger.owns(pending.actor)||!inputs(pending.owner,current)||current!=pending.inputs)return;
+ have_receipt=false;const auto pending=draw;draw={};Inputs current;const auto source=registers::owner_phase(c);
+ if(!pending.admitted||source.owner!=pending.owner||source.stack_pointer!=pending.sp-32||source.return_site!=0x1db7f0||read<std::uint64_t>(pending.sp-8)!=pending.ra||!ledger.owns(pending.actor)||!inputs(pending.owner,current)||current!=pending.inputs)return;
  if(draw_sequence==std::numeric_limits<std::uint64_t>::max()){invalidate();return;}
  retained={pending.actor,pending.owner,current,at1::hse_owner_layout::read_output(memory(),pending.owner),++draw_sequence};have_receipt=true;
 }
