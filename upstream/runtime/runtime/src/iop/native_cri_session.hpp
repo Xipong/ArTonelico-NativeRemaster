@@ -1,12 +1,13 @@
 #pragma once
 // Opt-in native CRI session. No device or global server ownership.
 #include "sif.hpp"
-#include "bozo/native/compiled_libraries.h"
 #include <functional>
 #include <array>
 #include <memory>
 #include <span>
 #include <utility>
+
+namespace bozo::native::irx { struct Image; }
 
 namespace ps2::iop::native_music { class LosslessMusicCatalog; struct TrackKey; }
 

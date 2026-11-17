@@ -1,4 +1,5 @@
 #include "native_cri_session.hpp"
+#include "bozo/native/compiled_libraries.h"
 #include <stdexcept>
 #include <algorithm>
 #include <array>
