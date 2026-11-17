@@ -274,6 +274,20 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+='void unit_0013(Cpu&,std::uint32_t,std::uint32_t);\n'
     source+=wrap('movie_theater_update',part(extra.decode(),0x2d6f10,0x2d7034))
     source+=wrap('movie_owned_update',part((out/'unit_0075.cpp').read_text(),0x2d6f10,0x2d7034))
+    # Gallery resource commands and low-level renderer endpoints are capture-only.
+    # The complete Gallery callback, resource wrapper and image renderer execute.
+    source=source.replace('void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){', 'std::vector<int> gallery_resources;bool gallery_capture=false,gallery_skip_image=false;unsigned gallery_image_packets=0;\nvoid unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){if(gallery_capture&&e==327){gallery_resources.push_back(c.r[4].sw[0]);c.pc=c.r[31].w[0];return;}')
+    source=source.replace('void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){', 'void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(gallery_capture&&(e==264||e==119)){if(e==119)++gallery_image_packets;c.pc=c.r[31].w[0];return;}')
+    source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(gallery_capture&&e==106&&c.r[31].w[0]==0x2d73b4){c.pc=c.r[31].w[0];return;}')
+    source=source.replace('void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){', 'void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){if(gallery_capture&&e==213&&c.r[31].w[0]==0x2d73c0){c.pc=c.r[31].w[0];return;}')
+    source=source.replace('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(gallery_capture&&e==239&&c.r[31].w[0]==0x2d73cc){c.pc=c.r[31].w[0];return;}')
+    source+='void gallery_image(Cpu&,std::uint32_t,std::uint32_t);void gallery_image_wrapper(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_000D(Cpu&c,std::uint32_t e,std::uint32_t d){if(!gallery_capture)throw std::runtime_error("unexpected Gallery renderer");if(e==91){gallery_image_wrapper(c,0,d);return;}if(e==47){if(gallery_skip_image){c.pc=c.r[31].w[0];return;}gallery_image(c,0,d);return;}if(e==131){c.pc=c.r[31].w[0];return;}if(e==43){++gallery_image_packets;c.pc=c.r[31].w[0];return;}throw std::runtime_error("unselected Gallery image path");}\n'
+    source+='void unit_0001(Cpu&c,std::uint32_t e,std::uint32_t){if(!gallery_capture||e!=259)throw std::runtime_error("unselected Gallery context flush");c.pc=c.r[31].w[0];}\nvoid unit_008F(Cpu&c,std::uint32_t e,std::uint32_t){if(!gallery_capture||e!=132)throw std::runtime_error("unselected Gallery slow image path");c.pc=c.r[31].w[0];}\nvoid unit_0090(Cpu&c,std::uint32_t e,std::uint32_t){if(!gallery_capture||e!=314)throw std::runtime_error("unselected Gallery slow image state");c.pc=c.r[31].w[0];}\n'
+    source+=wrap('gallery_map_native',part(extra.decode(),0x2d7128,0x2d7250))
+    source+=wrap('gallery_update_native',part(extra.decode(),0x2d7424,0x2d75f4))
+    source+=wrap('gallery_draw_native',part((out/'unit_0075.cpp').read_text(),0x2d7340,0x2d73e0))
+    source+=wrap('gallery_image_wrapper',part((out/'unit_000D.cpp').read_text(),0x134c34,0x134cd0))
+    source+=wrap('gallery_image',part((out/'unit_000D.cpp').read_text(),0x1345e8,0x1348d0))
     # Capture-only media endpoints: no decode, audio, files, waits or unlock writes.
     source=source.replace('int music_command=-1;', 'std::vector<std::pair<unsigned,int>> movie_calls;\nint music_command=-1;')
     source=source.replace('if(e!=106)throw std::runtime_error("unexpected music endpoint");music_command=c.r[4].sw[0];', 'if(e==123){movie_calls.emplace_back(0x148e20,0);c.pc=c.r[31].w[0];return;}if(e==152){movie_calls.emplace_back(0x1491fc,c.r[4].sw[0]);c.pc=c.r[31].w[0];return;}if(e!=106)throw std::runtime_error("unexpected music endpoint");movie_calls.emplace_back(0x148b84,c.r[4].sw[0]);music_command=c.r[4].sw[0];')

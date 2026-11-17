@@ -1,3 +1,16 @@
+extern bool gallery_capture,gallery_skip_image;extern unsigned gallery_image_packets;extern std::vector<int> gallery_resources;
+void gallery_map_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void gallery_update_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void gallery_draw_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void equipment_hook_002D75F4(ps2::Cpu&);
+void equipment_hook_002D7658(ps2::Cpu&);
+void equipment_hook_002D7674(ps2::Cpu&);
+void equipment_hook_002D7414(ps2::Cpu&);
+void equipment_hook_002D7340(ps2::Cpu&);
+void equipment_hook_002D73CC(ps2::Cpu&);
+void equipment_hook_002D73D0(ps2::Cpu&);
+void equipment_hook_001345E8(ps2::Cpu&);
+void equipment_hook_001348A4(ps2::Cpu&);
 void movie_owned_update(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002D7034(ps2::Cpu&);
 void equipment_hook_002D7098(ps2::Cpu&);
@@ -986,6 +999,49 @@ int main(int argc,char **argv){try{
    transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus return reused ACK");mp();
    c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D70AC(c);flush();check(co.owner()!=Owner::movie_theater&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie destruction leaked lease");
    c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie exit lent Extra ACK");ep();
+  }
+  {constexpr unsigned ENTRY=E-64,O=ENTRY-4160,G=O+1040,CTX=0x1110000;
+   ps2::st16(E+2510,4);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
+   std::fill(ram.begin()+O-512,ram.begin()+O+4160,0);
+   c={};c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d434c;equipment_hook_002D75F4(c);flush();check(co.owner()!=Owner::gallery,"Gallery borrowed Movie origin");
+   c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d433c;equipment_hook_002D75F4(c);
+   ps2::st32(O+4144,0x2d433c);ps2::st32(O+8,O);ps2::st32(O+28,1);ps2::st32(O+1032,1);
+   constexpr unsigned cb[]={0x2d7128,0x2d7324,0,0x2d7340};for(unsigned i=0;i<4;++i)ps2::st32(O+12+4*i,cb[i]);ps2::st32(O+32,0x2d73e0);ps2::st32(O+432,0x2d7424);
+   c={};c.r[29].w[0]=O;equipment_hook_002D7658(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x2d766c;equipment_hook_0013CC38(c);ps2::st32(O-16,0x2d766c);
+   auto sync_image=[&](){const auto i=ps2::ld16(O+4020+2*ps2::ld32(O+4016));const auto id=ps2::ld16(0x896b74+12*i);ps2::st32(0xc3ee20,id);ps2::st32(0xc3ee24,id);};
+   auto init_gallery=[&](){
+    gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;gallery_map_native(c,0,0);gallery_capture=false;
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_list_initialize(c,0,0);
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[5].w[0]=7;c.r[6].w[0]=ps2::ld32(O+4140);c.r[7].w[0]=1;c.r[8].w[0]=O+3328;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_constructor(c,0,0);
+    ps2::st32(O+3916,0x1130000);sync_image();ps2::st32(0xc3ee28,128);ps2::st32(0xc3ee2c,0);ps2::st32(0xc3ee30,0x808080);ps2::st32(0xc3ee34,0);ps2::st32(0xc3ee38,0);
+    c={};c.r[16].w[0]=O+3916;c.r[29].w[0]=O-64;ps2::st32(O-56,0x13cca4);equipment_hook_002D7414(c);flush();
+   };
+   std::fill(ram.begin()+0xc3f823,ram.begin()+0xc3f823+60,0);ram[0xc3f823]=1;init_gallery();
+   check(co.owner()==Owner::gallery&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery premature admission");
+   auto gb=[&](){c={};c.r[4].w[0]=CTX;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D7340(c);};
+   auto ge=[&](){c.r[29].w[0]=O-80;ps2::st32(O-64,0x13cd50);equipment_hook_002D73D0(c);};
+   auto gp=[&](bool ok=true,bool image=true,unsigned primitives=1){gallery_capture=true;gallery_skip_image=!image;gallery_image_packets=0;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;gallery_draw_native(c,0,0);gallery_capture=false;check(c.pc==0x13cd50&&gallery_image_packets==(image?primitives:0),"Gallery native image callback boundary");gallery_skip_image=false;auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f,ok);flush();};
+   gb();ge();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery callback without image forged ACK");
+   for(bool hidden:{false,true}) {
+    ps2::st32(0xadea28,hidden?32768:0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery overlay transition reused ACK");gp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery actual image ACK missing");
+    check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Gallery invented pointer");
+    ps2::st32(0xc3ee28,0);flush();gp(true,true,28);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery invisible selected image admitted");
+    ps2::st32(0xc3ee28,64);flush();gp(true,true,28);check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery blended selected image missing ACK");
+    ps2::st32(0xc3ee28,128);gp();
+    gp(false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery failed image presentation");gp();gp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery skipped image accepted overlay ACK");gp();
+    for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1040u,1052u,1064u,1068u,1076u,3328u,3332u,4020u,4140u,4144u}){const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery source drift");ps2::st32(O+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery repair reused ACK");gp();}
+    for(unsigned a:{0xc3ee20u,0xc3ee24u}){const auto old=ps2::ld32(a);ps2::st32(a,old+1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery wrong image ID");ps2::st32(a,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery image repair reused ACK");gp();}
+    for(unsigned edge:{32u,128u,1024u,2048u,16384u}) {
+     ps2::st16(0xadea42,0);ps2::st16(0xadea46,0);ps2::st32(0xadea30,edge);gallery_resources.clear();gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd18;gallery_update_native(c,0,0);gallery_capture=false;
+     check(c.pc==0x13cd18&&c.r[2].sw[0]==(edge==16384?1:-1),"Gallery native handler result");
+     if(edge!=16384){check(gallery_resources.size()==1,"Gallery actual resource request");const auto i=ps2::ld16(O+4020+2*ps2::ld32(O+4016));check(gallery_resources[0]==int(ps2::ld16(0x896b74+12*i)),"Gallery resource ordinal mixup");}
+     flush();sync_image();ps2::st32(0xc3ee28,128);ps2::st32(0xc3ee2c,0);gp();
+    }
+    ps2::st32(0xadea30,0);transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery focus return reused ACK");gp();
+   }
+   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery nested child inherited keys");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery child return reused ACK");gp();
+   ps2::st32(0xadea28,0);c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D7674(c);flush();check(co.owner()!=Owner::gallery&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Gallery lifetime leaked");
+   c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();ep();
   }
   transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus return ACK");ep();
   c.r[16].w[0]=E;c.r[29].w[0]=E-48;equipment_hook_0013CD68(c);c.r[29].w[0]=E;equipment_hook_002D43FC(c);flush();check(co.owner()!=Owner::title_extra&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra leaked lifetime");
