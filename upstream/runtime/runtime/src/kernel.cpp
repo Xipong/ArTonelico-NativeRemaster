@@ -762,6 +762,51 @@ bool select_items_confirmation(Cpu &c,std::uint32_t owner,int choice) {
     } catch(...) {halt("AT1 confirmation selector failed; cold restart required");throw;}
 }
 
+bool select_items_target(Cpu &c,std::uint32_t owner,std::uint32_t parent,int choice) {
+    auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
+    auto *t=current();
+    if(&c!=&g_cpu||std::this_thread::get_id()!=g_ee_thread||!t||t->status!=kRun||t->wait!=kWaitNone||
+       g_recipe_call||g_battle_call||g_text_call||g_in_handler||!g_guest_calls.empty()||g_reschedule||
+       !g_pending_alarms.empty()||halted()||must_unwind()||(c.cop0[12]&7)!=1||c.budget<256)return false;
+    const auto sp=c.r[29].w[0],object=owner+1584,selector=object+42912;
+    if(!owner||(owner&15)||!ram(owner,54976)||!ram(parent,29472)||std::uint64_t(owner)+55072!=parent||choice<0||choice>=8||
+       c.r[17].w[0]!=owner||c.r[16].w[0]!=object||c.r[4].w[0]!=object||c.r[28].w[0]!=0xa7ea70||
+       c.r[31].w[0]!=0x328070||std::uint64_t(sp)+80!=owner||(sp&15)||!ram(sp,80)||
+       ld32(sp+16)!=0x13cd18||ld32(sp+64)!=0x328620||ld32(owner+54960)!=0x2c4f80||
+       (t->stack_size&&(sp<t->stack||std::uint64_t(sp)+80>std::uint64_t(t->stack)+t->stack_size))||
+       ld32(0x2c20cc)!=0x27bdffe0||!has_code(0x11efbc))return false;
+    if(ld16(owner)!=0||ld16(owner+2)!=0||ld32(owner+1032)!=1||ld32(owner+8)!=owner||
+       ld32(owner+20)!=0x327cdc||ld32(owner+24)!=0x327cfc||ld32(owner+32)!=0x327f84||ld32(owner+432)!=0x328050||
+       ld16(parent)!=0||ld16(parent+2)!=0||ld32(parent+1032)!=1||ld32(parent+8)!=parent||
+       ld32(parent+20)!=0x2c48ec||ld32(parent+24)!=0x2c492c||ld32(owner+54924)!=ld32(parent+29436)||
+       ld16(object)!=0||ld16(object+16)!=0||ld16(object+42896)!=8||!(ld8(object+51456)&1))return false;
+    const int x=static_cast<std::int16_t>(ld16(selector+1028)),y=static_cast<std::int16_t>(ld16(selector+1030));
+    const int card=(choice%2)*4+choice/2;const auto actor=object+16+card*5360;
+    if(x<0||x>=2||y<0||y>=4||ld16(selector+1024)!=4||ld16(selector+1026)!=2||
+       !(ld16(selector+1036)&0x100)||(ld16(selector+1038)&0xc040)||!(ld8(selector+choice)&1)||
+       static_cast<std::int16_t>(ld16(actor+112))<0||!ld8(actor+13)||ld8(actor+40)!=128)return false;
+    const int selected=y*2+x;
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned a=0x11efbc;a<0x11f238;++a)hash=(hash^ld8(a))*1099511628211ull;
+    if(hash!=0x08db822836cdaa01ull)return false;
+    if(choice==selected)return true;
+    const Cpu saved=c;const int thread=g_current,wait=t->wait_id;
+    g_recipe_call=true;
+    try {
+        c.r[4].sd[0]=selector;c.r[5].sd[0]=choice%2-x;c.r[6].sd[0]=choice/2-y;c.r[7].sd[0]=0;
+        c.r[31].sd[0]=0x328070;c.pc=0x11efbc;
+        dispatch(c,0,0);
+        if(halted()||c.pc!=0x328070||c.budget<0||c.budget>=saved.budget||saved.budget-c.budget>256||
+           g_current!=thread||current()!=t||t->status!=kRun||t->wait!=kWaitNone||t->wait_id!=wait||
+           c.r[29].w[0]!=sp||c.cop0[12]!=saved.cop0[12]||ld16(selector+1030)!=choice/2||ld16(selector+1028)!=choice%2) {
+            halt("AT1 target selector partial execution; cold restart required");
+            throw std::runtime_error("AT1 checked target selector invariant failed");
+        }
+        const auto budget=c.budget;c=saved;c.budget=budget;
+        g_recipe_call=false;return true;
+    } catch(...) {halt("AT1 target selector failed; cold restart required");throw;}
+}
+
 bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
                               std::uint32_t ring, int ordinal) {
     auto ram=[](std::uint32_t a,std::uint32_t n) {
@@ -1723,6 +1768,7 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
 
 
 

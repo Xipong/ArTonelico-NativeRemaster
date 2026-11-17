@@ -60,7 +60,7 @@ POINTER_NATIVE_SOURCES = {
 
 DESKTOP_NATIVE_SOURCES = {**POINTER_NATIVE_SOURCES, **{
     'native/'+name+ext: 'runtime/'+('include/' if ext=='.hpp' else 'src/')+name+ext
-    for name in ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation')
+    for name in ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer', 'at1_items_pointer', 'at1_items_categories','at1_items_confirmation','at1_items_target')
     for ext in ('.hpp', '.cpp')}}
 
 
@@ -1129,7 +1129,7 @@ def main() -> int:
                 if mode == 'recipe_pointer':
                     receipt['recipe_pointer_hooks']['setter_sources'] = {
                         name: file_binding(runtime / name) for name in
-                        ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp')}
+                        ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp')}
                 if mode == 'battle_pointer':
                     expected = {Path(name).name: canonical_sources[name] for name in BATTLE_NATIVE_SOURCES}
                     same_binding(transformed.get('module', {}), expected, 'battle module source binding')
@@ -1350,6 +1350,7 @@ def main() -> int:
 
 if __name__ == '__main__':
     raise SystemExit(main())
+
 
 
 

@@ -26,6 +26,9 @@ UNIT_SHA256 = {
     'unit_0084.cpp': '827ad183af5e7ec78077bc62fc42d122dca4fae7f8ec827048f793c88b0b179f',
     'unit_0085.cpp': '296a749dd7d8e14e7b67bffdc9100b0cc7bfc04b20e971cb442f32ab9c22ce22',
 }
+TARGET_UNIT_SHA256 = {'unit_0070.cpp': '5b0757d83695d3e2e153e7cba4c7d0f91f3e67c9a3c9aa90ceec57112c8725ba', 'unit_008A.cpp': '63b457cd709320491467f222e4b1a3130e812852436750a6e15ec3606f480b0d'}
+TARGET_SITES = {"unit_0070.cpp": (0x2c20cc, 0x2c22a4, 0x2c22d4), "unit_008A.cpp": (0x3285d8, 0x328628), "unit_0005.cpp": (0x11715c,)}
+TARGET_WORDS = {0x2c20cc:0x27bdffe0,0x2c22a4:0x27bdffe0,0x2c22d4:0xdfb00000,0x3285d8:0x00108400,0x328628:0x340cd6c0,0x11715c:0x100007a1}
 SITES = {
     'unit_0005.cpp': [(0x117e68, 'row_rendered')],
     'unit_0010.cpp': [(0x142338, 'list_begin'), (0x142704, 'list_rendered')],
@@ -47,7 +50,7 @@ def elf_binding(path):
     data = plain_path(path).read_bytes()
     if len(data) != 9974324 or sha(data) != ELF_SHA256:
         raise ValueError('unsupported actual ELF SHA-256/size')
-    for pc, word in WORDS.items():
+    for pc, word in (WORDS | TARGET_WORDS).items():
         if struct.unpack_from('<I', data, pc-0xff000)[0] != word:
             raise ValueError(f'original instruction drift {pc:08x}')
     return {'sha256': sha(data), 'size': len(data)}
@@ -92,14 +95,15 @@ def desktop_original(name, current):
         raw = dialogue.original_unit(name, raw)
     else:
         raw = expected = current
-    if sha(raw.encode()) != UNIT_SHA256[name] or expected != current:
+    if sha(raw.encode()) != (UNIT_SHA256 | TARGET_UNIT_SHA256)[name] or expected != current:
         raise ValueError('pinned complete desktop AOT unit drift: '+name)
     return raw
 
 
 def transform_unit(name, text, *, desktop_modal=False):
-    original = desktop_original(name, text) if desktop_modal and name in UNIT_SHA256 else text
-    if name not in UNIT_SHA256 or sha(original.encode()) != UNIT_SHA256[name]:
+    pins=UNIT_SHA256 | (TARGET_UNIT_SHA256 if desktop_modal else {})
+    original = desktop_original(name, text) if desktop_modal and name in pins else text
+    if name not in pins or sha(original.encode()) != pins[name]:
         raise ValueError('pinned AOT unit drift: '+name)
     for pc, seam in SITES.get(name, []):
         anchor = f'L_{pc:08X}:\n'
@@ -113,6 +117,12 @@ def transform_unit(name, text, *, desktop_modal=False):
             if text.count(anchor) != 1:
                 raise ValueError('exact Items native seam drift')
             text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n', 1)
+    if desktop_modal:
+        for pc in TARGET_SITES.get(name, ()):
+            anchor = f'L_{pc:08X}:\n'
+            if text.count(anchor) != 1:
+                raise ValueError('exact Items target source seam drift')
+            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n', 1)
     if name == 'unit_0007.cpp' and not desktop_modal:
         start, end = text.index('L_0011E830:'), text.index('L_0011E8C0:')
         body = text[start:end]
@@ -135,14 +145,14 @@ def instrument(folder, output, elf, *, desktop_modal=False):
         raise ValueError('already recipe-instrumented')
     binding = elf_binding(elf)
     transformed = dict(files)
-    for name in UNIT_SHA256:
+    for name in (UNIT_SHA256 | (TARGET_UNIT_SHA256 if desktop_modal else {})):
         transformed[name] = transform_unit(name, files[name].decode(), desktop_modal=desktop_modal).encode()
     project = Path(__file__).resolve().parents[1]
     adapter_sources = {}
     if desktop_modal:
         from instrument_pointer_units import DESKTOP_SOURCES
         adapter_sources = {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES +
-                           ('native/at1_recipe_pointer.hpp', 'native/at1_recipe_pointer.cpp', 'native/at1_items_pointer.hpp', 'native/at1_items_pointer.cpp')}
+                           ('native/at1_recipe_pointer.hpp', 'native/at1_recipe_pointer.cpp', 'native/at1_items_pointer.hpp', 'native/at1_items_pointer.cpp', 'native/at1_items_target.hpp', 'native/at1_items_target.cpp')}
     receipt = {'format': 'at1-recipe-pointer-output-v1', 'elf': binding,
                'input': {n: sha(b) for n, b in files.items()},
                'output': {n: sha(b) for n, b in transformed.items()},
@@ -152,7 +162,7 @@ def instrument(folder, output, elf, *, desktop_modal=False):
                'original_setter_adapter_required': not desktop_modal,
                'runtime_setter_header': 'ps2/recipe_pointer_setter.hpp',
                'adapter_sources': adapter_sources,
-               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)] if desktop_modal else [])}
+               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)] if desktop_modal else []) + ([f'PRE {pc:08X} items_target' for rows in TARGET_SITES.values() for pc in rows] if desktop_modal else [])}
     if files != read_inputs(folder):
         raise ValueError('generated input changed during copy')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -179,6 +189,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     receipt = instrument(args.input, args.output, args.elf, desktop_modal=args.desktop_modal)
     print(json.dumps({'hooks': receipt['hooks'], 'files': len(receipt['output']), 'default_inert': receipt['default_inert']}))
+
 
 
 

@@ -6,11 +6,12 @@
 #include "at1_items_pointer.hpp"
 #include "at1_items_categories.hpp"
 #include "at1_items_confirmation.hpp"
+#include "at1_items_target.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic };
+enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop, cards, items_confirmation, formation, song_magic, items_target };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -33,6 +34,7 @@ public:
     void frame_boundary(std::span<const std::uint8_t> ram);
     void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
+    void items_target_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     void items_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     void recipe_observe(Cpu &, at1_recipe_pointer::Seam, std::span<const std::uint8_t> ram);
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
@@ -72,6 +74,7 @@ private:
         at1_items_pointer::Snapshot items{};
         at1_items_categories::Snapshot item_tabs{};
         at1_items_confirmation::Snapshot item_confirm{};
+        at1_items_target::Snapshot item_target{};
         bool items_list_valid{},items_tabs_valid{},category_packet_proven{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
@@ -93,6 +96,10 @@ private:
     at1_dialogue_pointer::Bridge &dialogue_;
     at1_crafting_pointer::Bridge menu_{""};
     at1_pointer::Bridge choice_bridge_{""};
+    at1_items_target::Bridge item_target_{""};
+    at1_items_target::Snapshot item_target_collected_{},item_target_presented_{};
+    bool item_target_collected_valid_{},item_target_presented_valid_{};
+    int item_target_pending_{-1};
     at1_items_confirmation::Bridge item_confirm_{""};
     at1_items_confirmation::Snapshot item_confirm_collected_{},item_confirm_presented_{};
     bool item_confirm_collected_valid_{},item_confirm_presented_valid_{};
@@ -164,6 +171,7 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+
 
 
 
