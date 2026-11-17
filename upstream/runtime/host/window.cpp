@@ -1216,9 +1216,7 @@ void write_key_lines(const std::vector<int> &actions) {
     if (actions.empty()) return;
     rewrite_keys_file(
         [&](const std::string &text) {
-            std::string out = text;
-            for (int a : actions) out = keymap::with_inputs(out, a, g_keys.inputs[a]);
-            return out;
+            return at1_host_input::edited_file_text(text, g_keys, actions);
         },
         "new keys");
 }

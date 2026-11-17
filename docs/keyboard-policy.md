@@ -26,3 +26,13 @@ Clang 19 syntax checks cover the host window and menu. These are headless checks
 not a live playthrough of every original game menu. Original-game hints still use
 the existing source-bound prompt adapter; this change does not enable unverified
 prompt hooks or replace unknown game actions with guessed semantics.
+
+## Legacy-profile persistence
+
+An untouched old stock map still upgrades only in memory on load. On the first
+explicit binding edit, the full effective migrated map is written, preserving
+comments and non-binding settings. This prevents the edited file from ceasing to
+match stock and reverting the remaining gameplay keys at the next launch.
+Already-custom profiles still write only changed actions, so unrelated external
+file edits are preserved. Tests reload both old stock profiles after a single
+Square reassignment and compare every gameplay binding with the live profile.

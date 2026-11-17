@@ -31,6 +31,19 @@ inline std::string default_file_text() {
     for(int i=0;i<keymap::ActionCount;++i)text=keymap::with_inputs(text,i,c.inputs[i]);
     return text;
 }
+// An explicit binding edit settles a legacy whole-map migration. Otherwise a
+// single edited line would make the next load reject migration and silently
+// revert every unedited gameplay binding. Ordinary custom files retain all
+// unrelated lines, including edits made externally while the game is running.
+inline std::string edited_file_text(const std::string &text,const keymap::Config &effective,
+                                    const std::vector<int> &changed) {
+    auto disk=defaults();std::vector<std::string> problems;keymap::parse(text,disk,problems);
+    const bool migrated=problems.empty() && upgrade_stock(disk);
+    auto out=text;
+    if(migrated)for(int a=0;a<keymap::ActionCount;++a)out=keymap::with_inputs(out,a,effective.inputs[a]);
+    else for(int a:changed)out=keymap::with_inputs(out,a,effective.inputs[a]);
+    return out;
+}
 inline void restore(keymap::Config &c,std::vector<int> &changed) {
     const auto d=defaults();changed.clear();
     for(int i=0;i<=keymap::Rage;++i)if(c.inputs[i]!=d.inputs[i]){c.inputs[i]=d.inputs[i];changed.push_back(i);}
@@ -182,5 +195,6 @@ private:
     bool select_down_{};
 };
 }
+
 
 

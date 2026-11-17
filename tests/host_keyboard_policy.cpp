@@ -42,6 +42,27 @@ int main() {
   empty.inputs[keymap::Circle]={reserved};
   assert(keyboard_policy::command(empty,reserved)==Command::none);
  }
+ // A first explicit edit must settle every in-memory legacy migration.
+ for(auto old_profile:{keymap::defaults(),keymap::desktop_defaults()}) {
+  std::string old_text="# retained comment\nlook = soft\n";
+  for(int a=0;a<keymap::ActionCount;++a)old_text=keymap::with_inputs(old_text,a,old_profile.inputs[a]);
+  auto live=old_profile;assert(at1_host_input::upgrade_stock(live));
+  assert(keymap::assign_input(live,keymap::Square,SDL_SCANCODE_N,changed,message));
+  auto saved=at1_host_input::edited_file_text(old_text,live,changed);
+  auto reloaded=at1_host_input::defaults();errors.clear();keymap::parse(saved,reloaded,errors);
+  assert(errors.empty());assert(at1_host_input::same_inputs(reloaded,live));
+  assert(saved.find("# retained comment")!=std::string::npos);
+  assert(saved.find("look = soft")!=std::string::npos);
+ }
+ // Custom files are not wholesale rewritten; an external unrelated edit wins.
+ auto custom=at1_host_input::defaults();custom.inputs[keymap::Triangle]={SDL_SCANCODE_V};
+ auto custom_text=at1_host_input::default_file_text();
+ custom_text=keymap::with_inputs(custom_text,keymap::Triangle,custom.inputs[keymap::Triangle]);
+ auto live=at1_host_input::defaults();assert(keymap::assign_input(live,keymap::Square,SDL_SCANCODE_N,changed,message));
+ auto saved=at1_host_input::edited_file_text(custom_text,live,changed);
+ auto reloaded=at1_host_input::defaults();errors.clear();keymap::parse(saved,reloaded,errors);
+ assert(errors.empty());assert(reloaded.inputs[keymap::Square]==live.inputs[keymap::Square]);
+ assert(reloaded.inputs[keymap::Triangle]==custom.inputs[keymap::Triangle]);
  SDL_Event e{};e.type=SDL_KEYDOWN;e.key.windowID=7;
  assert(keyboard_policy::host_keydown(e,7,true));
  assert(!keyboard_policy::host_keydown(e,7,false));
