@@ -273,7 +273,17 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
 }
 
 namespace {
-void wrapper(bool enabled, bool bounded_budget = false) {
+void seed_title_origin(unsigned sp) {
+    using namespace ps2;const auto o=sp+80;
+    std::memset(g_ram+sp,0,80+2464);
+    st64(sp+16,0x13cd18);st64(o-16,0x2d3e60);st64(o+2448,0x14377c);
+    st16(o,3);st16(o+2,3);st32(o+8,o);st32(o+28,4);st32(o+1032,1);
+    constexpr unsigned callbacks[]={0x2d333c,0x2d3448,0,0x2d3504},init[]={0x2d379c,0x2d3834,0x2d3940,0x2d3a00},update[]={0x2d37f4,0x2d3868,0x2d395c,0x2d3bec};
+    for(unsigned i=0;i<4;++i){st32(o+12+i*4,callbacks[i]);st32(o+32+i*4,init[i]);st32(o+432+i*4,update[i]);st32(o+2392+i*4,i);}
+    st32(o+2408,4);st16(o+2378,3);st16(o+2372,4);st16(o+2374,1);st16(o+2384,0x300);
+    for(unsigned i=0;i<4;++i)st8(o+1348+i,3);
+}
+void wrapper(bool enabled, bool bounded_budget = false, bool title = false) {
     using namespace ps2;
     frame = 0; expected_page = enabled;
     menu::host_reset();
@@ -281,7 +291,8 @@ void wrapper(bool enabled, bool bounded_budget = false) {
     Cpu c{}; c.budget = bounded_budget ? 64 : 1000000;
     allow_preemption = bounded_budget;
     c.r[29].sd[0] = 0x01800000; c.r[28].sd[0] = at1_system_page_binding.global_pointer;
-    c.r[31].sd[0] = at1_system_page_binding.wrapper_caller;
+    c.r[31].sd[0] = title ? at1_system_page_binding.title_wrapper_caller : at1_system_page_binding.wrapper_caller;
+    if(title)seed_title_origin(c.r[29].w[0]);
     c.r[16].d[0] = 0x1234567890ull; c.r[17].d[0] = 0xabcdef0123ull; c.r[18].d[0] = 0x5678;
     const auto before = c;
     if (native_mode) {
@@ -373,6 +384,15 @@ int main(int argc, char **argv) {
             check(std::equal(ram.begin(), ram.end(), ps2::g_ram), "reserve refusal mutated RAM");
             ps2::g_watch_on = false;
         }
+        // A title call site alone never grants the additional PC page.
+        for(unsigned offset:{16u,64u,80u,88u,104u,108u,512u,1112u,2452u,2454u,2458u,2464u,1428u,2484u,2488u,2528u}) {
+            constexpr unsigned sp=0x01800000;seed_title_origin(sp);
+            const auto address=sp+offset,old=ps2::ld32(address);ps2::st32(address,old^(offset==2464?256u:1u));
+            ps2::Cpu c{};c.r[29].sd[0]=sp;c.r[28].sd[0]=b.global_pointer;c.r[31].sd[0]=b.title_wrapper_caller;
+            const auto before=c;const std::vector<std::uint8_t> ram(ps2::g_ram,ps2::g_ram+ps2::kRamSize);
+            menu::reserve_page(c,b);
+            check(!std::memcmp(&before,&c,sizeof c)&&std::equal(ram.begin(),ram.end(),ps2::g_ram),"unproven title origin reserved PC page");
+        }
         frames = {{16384, 0}}; wrapper(false);
         check(!saw_pc_entry && requests == 0, "unpublished backend installed a page");
         settings.path = argv[2]; settings.current.fps = 60; settings.draft = settings.current;
@@ -396,6 +416,12 @@ int main(int argc, char **argv) {
               "transaction lifecycle incomplete");
         check(rates == std::set<int>({90,120,144,165,200,240}), "presentation command domain lost");
         check(at1_player_settings::read_player(settings.path).at("fps_limit") == "240", "real settings backend did not save");
+        // Execute the same original full lifecycle from the separately proven
+        // title Options caller. No title action dispatcher or save loader runs.
+        saw_pc_entry=saw_pc_title=false;
+        frames={{16,6},{8192,0},{0,0},{16384,0},{0,6},{16384,6}};
+        wrapper(true,true,true);
+        check(saw_pc_entry&&saw_pc_title,"title Options lost PC child page");
         // Pending begin across reset is invalidated in the guest header and host
         // mailbox; the original parent is drawable/cancellable afterwards.
         frames = {{16,6},{8192,0},{0,6,false,true},{16384,6}};
@@ -443,7 +469,7 @@ int main(int argc, char **argv) {
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"
                   << ",\"native_canvases\":" << native_canvases << ",\"native_attempts\":" << native_attempts
                   << ",\"native_flushes\":" << native_flushes << ",\"native_flush_yields\":" << native_flush_yields
-                  << ",\"reserve_refusals\":5,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << "}\n";
+                  << ",\"reserve_refusals\":21,\"title_options_lifecycle\":true,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }
 

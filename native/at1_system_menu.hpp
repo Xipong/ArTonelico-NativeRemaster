@@ -111,6 +111,7 @@ struct PageBinding {
     std::array<std::uint8_t,360> root_meter_sprites{};
     std::array<std::uint32_t,8> root_meter_layout{}; // central width/height, value origin delta, extent
     std::uint32_t settings{};
+    std::uint32_t title_wrapper_caller{}; // exact separately authenticated title Options origin
 };
 // EE-owned immutable native PC glyph-row geometry. Only the common render
 // ACK coordinator may promote a collected image to an interactive surface.

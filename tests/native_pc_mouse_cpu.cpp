@@ -54,6 +54,7 @@ int main() {
     page::write(h, page::magic); page::write(h + 4, owner);
     page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);
     page::write(h + 16, page::view().epoch);
+    page::write<std::uint64_t>(h+40,b.wrapper_caller); // admitted in-game origin
     page::write<std::uint64_t>(owner + b.wrapper_return_offset, b.wrapper_caller);
     page::write(owner, list); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);

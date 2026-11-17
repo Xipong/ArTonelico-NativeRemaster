@@ -203,6 +203,12 @@ PAGE_BODY_NAMES = frozenset((
 
 
 def system_page_binding(profile, image):
+    # Title Options is a distinct call site of the same original wrapper.
+    # Do not derive permission from an arbitrary extra return address.
+    title_words = {2964912: 666760800, 2965080: 201650958, 2964804: 202061481, 2939556: 666761664}
+    for address, word in title_words.items():
+        if image.u32(address) != word:
+            raise ValueError('Title Options source caller/frame drift')
     def u16(address): return int.from_bytes(image.read(address,2),"little")
     evidence = profile.menu_evidence
     proof = evidence['system_menu']['pc_page']
@@ -276,6 +282,7 @@ def system_page_binding(profile, image):
             u16(widgets['widgets']+(i+2)*48+4)-u16(widgets['widgets']+i*48+4)-u16(image.u32(widgets['widgets']+i*48)+10),
             widgets['layout']['extent'])],
         'settings': widgets['settings'],
+        'title_wrapper_caller': 0x2d3d4c,
     }
 
 

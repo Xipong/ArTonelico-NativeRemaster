@@ -66,6 +66,7 @@ int main(int argc,char **argv){try{
     const unsigned h=owner+b.owner_bytes,root=h+page::root_offset,entry=root+b.widget_bytes;
     page::write(h,page::magic);page::write(h+4,owner);page::write(h+8,h+page::extra_bytes);
     page::write(h+12,1u);page::write(h+16,page::view().epoch);
+    page::write<std::uint64_t>(h+40,b.wrapper_caller); // admitted in-game origin
     page::write<std::uint64_t>(owner+b.wrapper_return_offset,b.wrapper_caller);page::write(owner,root);
     std::memcpy(ps2::g_ram+root,ps2::g_ram+b.widgets,b.widget_bytes);
     page::text_widget(entry,h,9,20,232,b);page::string(h,9,"  PC settings");page::write(entry+48,0u);

@@ -212,12 +212,34 @@ template<class T> void put(std::uint32_t address, T value) {
 void copy(std::uint32_t address, const std::uint8_t *source, std::uint32_t size) {
     for (std::uint32_t i = 0; i < size; ++i) put(address + i, source[i]);
 }
+bool title_options_origin(std::uint32_t sp,const PageBinding &b) {
+    if(b.title_wrapper_caller!=0x2d3d4c || b.owner_bytes!=1600 || (sp&15) || !span(sp,80+2464))return false;
+    const auto o=sp+80;
+    constexpr std::uint32_t source[][2]={{0x2d3db0,0x27bdf660},{0x2d3e58,0xc04f30e},{0x2d3d44,0xc0b36a9},{0x2cdaa4,0x27bdf9c0}};
+    for(const auto &pair:source)if(read<std::uint32_t>(pair[0])!=pair[1])return false;
+    if(read<std::uint64_t>(sp+16)!=0x13cd18 || read<std::uint64_t>(o-16)!=0x2d3e60 ||
+       read<std::uint64_t>(o+2448)!=0x14377c || read<std::uint16_t>(o)!=3 || read<std::uint16_t>(o+2)!=3 ||
+       read<std::uint32_t>(o+8)!=o || read<std::uint32_t>(o+28)!=4 || read<std::uint32_t>(o+1032)!=1)return false;
+    constexpr std::uint32_t callbacks[]={0x2d333c,0x2d3448,0,0x2d3504};
+    constexpr std::uint32_t init[]={0x2d379c,0x2d3834,0x2d3940,0x2d3a00},update[]={0x2d37f4,0x2d3868,0x2d395c,0x2d3bec};
+    for(unsigned i=0;i<4;++i)if(read<std::uint32_t>(o+12+4*i)!=callbacks[i] ||
+        read<std::uint32_t>(o+32+4*i)!=init[i] || read<std::uint32_t>(o+432+4*i)!=update[i])return false;
+    const auto count=read<std::uint32_t>(o+2408),selected=unsigned(read<std::uint16_t>(o+2378));
+    if(count<2 || count>4 || selected!=count-1 || read<std::uint32_t>(o+2392)!=0 ||
+       read<std::uint32_t>(o+2392+selected*4)!=3 || read<std::uint16_t>(o+2372)!=count || read<std::uint16_t>(o+2374)!=1 || (read<std::uint16_t>(o+2384)&0x700)!=0x300)return false;
+    for(unsigned i=0;i<count;++i)if((read<std::uint8_t>(o+1348+i)&3)!=3)return false;
+    unsigned last=0;
+    for(unsigned i=1;i<selected;++i){const auto action=read<std::uint32_t>(o+2392+i*4);if(action<=last||action>2)return false;last=action;}
+    return true;
+}
 std::uint32_t header(std::uint32_t owner, const PageBinding &b) {
     if ((owner & 15u) || !span(owner, b.owner_bytes + extra_bytes)) return 0;
     const auto h = owner + b.owner_bytes;
     if (read<std::uint32_t>(h) != magic || read<std::uint32_t>(h + 4) != owner ||
         read<std::uint32_t>(h + 8) != h + extra_bytes ||
-        read<std::uint64_t>(owner + b.wrapper_return_offset) != b.wrapper_caller) return 0;
+        read<std::uint64_t>(owner + b.wrapper_return_offset) != read<std::uint64_t>(h+40)) return 0;
+    const auto caller=read<std::uint64_t>(h+40);
+    if(caller!=b.wrapper_caller && (caller!=b.title_wrapper_caller || !title_options_origin(h+extra_bytes,b)))return 0;
     return h;
 }
 void string(std::uint32_t h, unsigned index, const char *value) {
@@ -288,7 +310,7 @@ void reserve_page(Cpu &c, const PageBinding &b) {
     const auto sp = c.r[29].w[0];
     const auto state = view();
     if (!state.view.available || g_watch_on || c.r[29].d[0] != sp ||
-        c.r[31].d[0] != b.wrapper_caller || c.r[28].d[0] != b.global_pointer ||
+        (c.r[31].d[0] != b.wrapper_caller && (c.r[31].d[0]!=b.title_wrapper_caller || !title_options_origin(sp,b))) || c.r[28].d[0] != b.global_pointer ||
         sp < b.owner_bytes + extra_bytes || sp - b.owner_bytes - extra_bytes < b.stack_floor ||
         (sp & 15u) ||
         !span(sp - b.owner_bytes - extra_bytes, b.owner_bytes + extra_bytes)) return;
@@ -296,6 +318,7 @@ void reserve_page(Cpu &c, const PageBinding &b) {
     // Original prologue still allocates and initializes its own 1600 bytes.
     put(h, magic); put(h + 4, owner); put(h + 8, sp); put(h + 12, std::uint32_t(0));
     put(h + 16, state.epoch); put(h + 24, std::uint64_t(0));
+    put(h+40,c.r[31].d[0]); // immutable admitted wrapper origin, rechecked by every page operation
     c.r[29].sd[0] = static_cast<std::int32_t>(h);
 }
 
@@ -916,7 +939,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
 void release_page(Cpu &c, const PageBinding &b) {
     const auto h = c.r[29].w[0];
     if (h < b.owner_bytes || !header(h - b.owner_bytes, b) ||
-        c.r[31].d[0] != b.wrapper_caller) return;
+        c.r[31].d[0] != read<std::uint64_t>(h+40)) return;
     pointer_reset();
     put(h, std::uint32_t(0));
     c.r[29].sd[0] = static_cast<std::int32_t>(h + extra_bytes);
