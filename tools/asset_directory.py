@@ -14,6 +14,7 @@ import sys
 from types import MappingProxyType
 from artonelico_resources import decompress_lzr
 from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, write_new
+from asset_byte_source import FileByteSource, MAX_READ_BYTES
 
 FORMAT = 'at1-asset-directory-v1'
 MAX_ASSET = 64 << 20
@@ -79,6 +80,23 @@ def digest_stream(stream):
         if size > MAX_SOURCE:
             raise ValueError('source too large')
     return size, h.hexdigest()
+
+
+def digest_byte_source(source):
+    """Importer policy over one owned descriptor; never load the whole RPK."""
+    if source.size > MAX_SOURCE:
+        raise ValueError('source too large')
+    h = hashlib.sha256()
+    for offset in range(0, source.size, min(CHUNK, MAX_READ_BYTES)):
+        h.update(source.read_at(offset, min(CHUNK, MAX_READ_BYTES, source.size-offset)))
+    return source.size, h.hexdigest()
+
+
+def read_asset_extent(source, offset, size):
+    """Materialize only the selected, already bounded encoded asset for LZR."""
+    integer(size, 1, MAX_ASSET)
+    return b''.join(source.read_at(at, min(MAX_READ_BYTES, offset+size-at))
+                    for at in range(offset, offset+size, MAX_READ_BYTES))
 
 
 def validate_rows(rows, source_size):
@@ -171,8 +189,8 @@ def export(source, catalog_path, destination, asset_ids):
         try: os.stat(name,dir_fd=parent,follow_symlinks=False)
         except FileNotFoundError: pass
         else: raise FileExistsError('output directory already exists')
-        with regular(source) as stream:
-            source_size, source_hash = digest_stream(stream)
+        with FileByteSource.open_path(source) as stream:
+            source_size, source_hash = digest_byte_source(stream)
             if source_hash != sha(catalog['source_binding']['rpk_sha256']):
                 raise ValueError('source/catalog digest mismatch')
             validate_rows(rows, source_size)
@@ -182,8 +200,7 @@ def export(source, catalog_path, destination, asset_ids):
             os.mkdir(stage,0o700,dir_fd=parent)
             stage_fd=os.open(stage,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=parent)
             for row in rows:
-                stream.seek(row['offset'])
-                data=stream.read(row['size'])
+                data=read_asset_extent(stream, row['offset'], row['size'])
                 if len(data)!=row['size'] or hashlib.sha256(data).hexdigest()!=row['original_sha256']:
                     raise ValueError('asset differs from catalog')
                 if row['codec']=='LZR': data=decompress_lzr(data,maximum_size=MAX_ASSET)
