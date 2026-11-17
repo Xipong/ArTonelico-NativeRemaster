@@ -157,6 +157,31 @@ GAME_DATA_NATIVE_SOURCES = {
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
 
 
+HOST_SUPPORT_HEADERS = {
+    'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
+    'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp'),
+}
+
+
+def includes_native_header(source: bytes, name: str) -> bool:
+    source = re.sub(rb'/\*.*?\*/', b'', source, flags=re.S)
+    return bool(re.search(rb'(?m)^[ \t]*#[ \t]*include[ \t]*[<"](?:[^>"\r\n]*/)?'
+                          + re.escape(name.encode()) + rb'[>"]', source))
+
+
+def host_support_sources(runtime: Path, bound: dict | None = None, canonical: dict | None = None) -> dict:
+    """Shared host headers do not activate optional game UI or desktop hooks."""
+    selected = {}
+    for name, consumers in HOST_SUPPORT_HEADERS.items():
+        public, staged = 'native/' + name, 'runtime/include/' + name
+        path = runtime / staged
+        if (path.exists() or path.is_symlink() or staged in (bound or {}) or public in (canonical or {})
+                or any((runtime / consumer).is_file() and
+                       includes_native_header((runtime / consumer).read_bytes(), name) for consumer in consumers)):
+            selected[public] = staged
+    return selected
+
+
 def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                             name_text_hooks: bool = False, battle_pointer_hooks: bool = False,
                             texture_label_hooks: bool = False) -> dict:
@@ -166,7 +191,8 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
                                       for name in RU_NATIVE_SOURCES.values())
     labels = texture_label_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
-                                        for name in TEXTURE_LABEL_NATIVE_SOURCES.values())
+                                        for name in TEXTURE_LABEL_NATIVE_SOURCES.values()
+                                        if Path(name).name not in HOST_SUPPORT_HEADERS)
     cmake = runtime / 'CMakeLists.txt'
     labels = labels or (cmake.is_file() and 'runtime/src/at1_texture_labels.cpp' in cmake.read_text())
     system_source = runtime / 'runtime/src/system.cpp'
@@ -184,11 +210,12 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                    for name in ('host/at1_player_settings.hpp', 'host/settings.hpp'))
     slices = any((runtime / name).exists() or (runtime / name).is_symlink()
                  for name in SLICE_NATIVE_SOURCES.values())
-    if not ru and not system and not hd and not battle and not game_data and not settings and not slices:
+    host_support = host_support_sources(runtime)
+    if not ru and not system and not hd and not battle and not game_data and not settings and not slices and not host_support:
         return {}
     project = Path(__file__).resolve().parents[1]
     result = {}
-    sources = {**({**TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES} if ru else {}),
+    sources = {**host_support, **({**TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES} if ru else {}),
                **(SYSTEM_NATIVE_SOURCES if system else {}),
                **(NAME_NATIVE_SOURCES if names else {}), **(HD_NATIVE_SOURCES if hd else {}),
                **(TEXTURE_LABEL_NATIVE_SOURCES if labels else {}),

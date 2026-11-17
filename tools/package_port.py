@@ -507,7 +507,8 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
                       or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text()) or any(
         runtime_native_path(n) in verified_source_files(runtime)
         or (args.runtime_source / runtime_native_path(n)).exists()
-        or (args.runtime_source / runtime_native_path(n)).is_symlink() for n in TEXTURE_LABEL_NATIVE_FILES))
+        or (args.runtime_source / runtime_native_path(n)).is_symlink() for n in TEXTURE_LABEL_NATIVE_FILES
+        if n not in build_helper().HOST_SUPPORT_HEADERS))
     system_runtime = system_hooks or labels_runtime or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text()) or any(
         runtime_native_path(n) in verified_source_files(runtime)
         or (args.runtime_source / runtime_native_path(n)).exists()
@@ -540,6 +541,13 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
             fail('canonical native/runtime source mismatch: ' + name)
         if (ru_runtime or name in (*SYSTEM_NATIVE_FILES, *TEXTURE_LABEL_NATIVE_FILES, *NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES, *GAME_DATA_NATIVE_FILES, *SLICE_NATIVE_FILES)) and verified_source_files(runtime).get(staged) != canonical:
             fail('canonical native source missing from runtime binding: ' + staged)
+        result[public] = canonical
+    for public, staged in build_helper().host_support_sources(args.runtime_source, verified_source_files(runtime)).items():
+        canonical = digest(contained(args.project, public))
+        if digest(contained(args.runtime_source, staged)) != canonical:
+            fail('host support canonical/runtime source mismatch: ' + staged)
+        if verified_source_files(runtime).get(staged) != canonical:
+            fail('host support runtime binding missing or changed: ' + staged)
         result[public] = canonical
     if system_runtime and 'runtime/src/at1_system_menu.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
         fail('native System source absent from runtime CMake consumer')
@@ -977,6 +985,11 @@ def prepare(args):
     canonical_sources = validate_native_sources(args, runtime, ru_requested, 'name_text_hooks' in native,
         isinstance(ui_modules, dict) and any(runtime_native_path(n) in ui_modules for n in SYSTEM_NATIVE_FILES),
         'texture_label_hooks' in native)
+    if args.player:
+        for public in build_helper().host_support_sources(args.runtime_source, verified_source_files(runtime),
+                                                         native.get('canonical_native_sources', {})):
+            if native.get('canonical_native_sources', {}).get(public) != canonical_sources.get(public) or public not in canonical_sources:
+                fail('host support producer/source inventory mismatch: ' + public)
     for stem in ('at1_widescreen', 'at1_fastboot', 'at1_pointer', 'at1_pointer_runtime',
                  'at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer'):
         paths = [('native/' + stem + ext, 'runtime/' + sub + '/' + stem + ext)
@@ -1004,7 +1017,8 @@ def prepare(args):
         provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
         selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
         provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*slice_source_tools(contained(args.project, 'tools/asset_registry.py').read_bytes(), contained(args.project, 'tools/artonelico_resources.py').read_bytes()), *selected)}
-    if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES):
+    if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES
+           if n not in build_helper().HOST_SUPPORT_HEADERS):
         provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
     if any((args.project / name).exists() or (args.project / name).is_symlink() for name in FRONTEND_FILES):
         provenance['frontend_sources'] = {name: binding(contained(args.project, name)) for name in FRONTEND_FILES}
@@ -1228,6 +1242,31 @@ def prepare(args):
                      'game_launched': False, 'deck_proton_tested': False}
 
 
+def verify_host_support(archive, manifest, names, required):
+    builder = build_helper()
+    canonical = manifest['provenance'].get('canonical_native_sources', {})
+    bound = verified_source_files(manifest['provenance']['runtime_source'])
+    for name, consumers in builder.HOST_SUPPORT_HEADERS.items():
+        public, staged = 'native/' + name, 'runtime/include/' + name
+        member = 'upstream/runtime/' + staged
+        source_ref = manifest['kind'] == 'source' and any(
+            'upstream/runtime/' + consumer in names and
+            builder.includes_native_header(archive.read('upstream/runtime/' + consumer), name)
+            for consumer in consumers)
+        # SOURCE includes current project sources beside a settled older runtime.
+        # An unused canonical file alone must not invent a runtime dependency.
+        if not (source_ref or public in canonical or staged in bound or member in names):
+            continue
+        expected = canonical.get(public)
+        if not isinstance(expected, str) or not SHA.fullmatch(expected) or bound.get(staged) != expected:
+            fail('host support canonical/runtime inventory mismatch: ' + name)
+        if manifest['kind'] == 'source':
+            required.update((public, member))
+            for path in (public, member):
+                if path in names and manifest['files'][path]['sha256'] != expected:
+                    fail('host support source binding mismatch: ' + path)
+
+
 def verify_texture_labels(archive, manifest, names, required, previous=None):
     """Read-only SOURCE/PLAYER contract, including self-consistently rehashed ZIPs."""
     provenance = manifest['provenance']
@@ -1244,7 +1283,8 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
          b'at1_texture_labels' in archive.read('upstream/runtime/runtime/src/system.cpp')))
     active = source_ref or hooks is not None or asset is not None or member in names or TEXTURE_LABEL_PACKAGE in names or any(
         'native/' + n in canonical or runtime_native_path(n) in bound or 'native/' + n in names
-        or 'upstream/runtime/' + runtime_native_path(n) in names for n in TEXTURE_LABEL_NATIVE_FILES)
+        or 'upstream/runtime/' + runtime_native_path(n) in names for n in TEXTURE_LABEL_NATIVE_FILES
+        if n not in builder.HOST_SUPPORT_HEADERS)
     if not active and 'texture_label_source_files' not in provenance:
         return
     sources = provenance.get('texture_label_source_files')
@@ -1439,6 +1479,7 @@ def verify_archive(path: Path) -> dict:
                         fail('frontend SOURCE content binding mismatch: ' + name)
                 elif manifest['provenance'].get('project_build_inputs', {}).get('launcher_sources', {}).get(name) != record['sha256']:
                     fail('frontend PLAYER producer binding mismatch: ' + name)
+        verify_host_support(archive, manifest, names, required)
         bound_runtime = verified_source_files(manifest['provenance']['runtime_source'])
         canonical_settings = manifest['provenance'].get('canonical_native_sources', {}).get('native/at1_player_settings.hpp')
         settings_ref = (manifest['kind'] == 'source' and 'native/port_launcher.cpp' in names
