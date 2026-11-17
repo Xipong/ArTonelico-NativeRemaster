@@ -11,7 +11,12 @@ import os
 from pathlib import Path
 import secrets
 import struct
-from asset_filesystem import parent_fd, regular_at, write_new, rename_new
+# Preserve standalone/spec imports without mutating sys.path or sys.modules.
+import importlib.util
+_spec = importlib.util.spec_from_file_location('_resource_directory_filesystem', Path(__file__).with_name('asset_filesystem.py'))
+_fs = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_fs)
+parent_fd, regular_at, write_new, rename_new = _fs.parent_fd, _fs.regular_at, _fs.write_new, _fs.rename_new
 
 MAX_BYTES=128 << 20
 MAX_ASSET=16 << 20

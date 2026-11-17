@@ -275,6 +275,69 @@ def build_helper():
     return helper
 
 
+RESOURCE_DIRECTORY_TOOLS = ('tools/resource_directory.py', 'tools/asset_filesystem.py')
+RESOURCE_DIRECTORY_FORMAT = 'at1-native-resources-directory-v1'
+
+
+def resource_directory_helper():
+    spec = importlib.util.spec_from_file_location('_at1_export_resource_directory', Path(__file__).with_name('resource_directory.py'))
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+def verify_resource_directory(archive, names, selected, resource, files):
+    """Bounded captured index/ordinal bytes, then the same compiled blob identity.
+
+    This is self-consistency with the build receipt, not signer authentication.
+    No archived Python is executed and no extraction paths are opened.
+    """
+    helper = resource_directory_helper()
+    prefix = 'game-data/fonts.at1res/'
+    size, count = selected.get('blob_bytes'), selected.get('asset_count')
+    if (type(size) is not int or not 128 <= size <= helper.MAX_BYTES
+            or type(count) is not int or not 1 <= count <= helper.MAX_COUNT):
+        fail('native resource directory bounds')
+    index_size = 128 + count * 224
+    if index_size > size:
+        fail('native resource directory index bounds')
+    expected = {prefix + 'index.at1res', *(prefix + f'{i:08d}.bin' for i in range(count))}
+    actual = {n for n in names if n.startswith(prefix)}
+    if actual != expected or prefix[:-1] in names:
+        fail('native resource directory inventory mismatch')
+    if resource.get('files') != {n:files.get(n) for n in expected}:
+        fail('native resource directory file bindings')
+    tools = resource.get('layout_tools')
+    if (not isinstance(tools,dict) or set(tools) != set(RESOURCE_DIRECTORY_TOOLS)
+            or any(not isinstance(v,dict) or set(v)!={'size','sha256'}
+                   or type(v['size']) is not int or v['size']<=0
+                   or not isinstance(v['sha256'],str) or not SHA.fullmatch(v['sha256']) for v in tools.values())):
+        fail('native resource directory tool bindings')
+    def read(name, length):
+        if archive.getinfo(name).file_size != length:
+            fail('native resource directory member length')
+        with archive.open(name) as stream:
+            data=stream.read(length+1)
+        if len(data)!=length:
+            fail('native resource directory short read')
+        return data
+    index=read(prefix+'index.at1res',index_size)
+    if struct.unpack_from('<8s6I',index) != (b'AT1RES01',1,count,224,128,index_size,size):
+        fail('native resource directory index geometry')
+    chunks=[index]; end=index_size
+    for i in range(count):
+        row=128+224*i
+        ordinal=struct.unpack_from('<I',index,row+128)[0]
+        length,offset=struct.unpack_from('<II',index,row+140)
+        if ordinal!=i or offset!=end or not 16<=length<=helper.MAX_ASSET or length>size-end:
+            fail('native resource directory extent bounds')
+        chunks.append(read(prefix+f'{i:08d}.bin',length));end+=length
+    if end!=size:
+        fail('native resource directory payload end')
+    helper.split_bytes(b''.join(chunks),selected['blob_sha256'])
+    return expected
+
+
 def verified_source_files(identity: dict) -> dict:
     """Committed native files and reviewed patches have equal provenance."""
     if 'source_files' not in identity:
@@ -1018,6 +1081,9 @@ def prepare(args):
             fail('native-only does not accept external GS inputs')
     ru_requested = validate_ru_options(args)
     native_resources = getattr(args, 'native_resources', None)
+    resource_layout = getattr(args, 'native_resources_layout', 'blob')
+    if resource_layout not in ('blob','directory') or (resource_layout=='directory' and (native_resources is None or not args.player)):
+        fail('directory resource layout requires PLAYER --native-resources')
     if native_resources is not None and not args.player:
         fail('--native-resources is PLAYER-only; original fonts never enter SOURCE')
     if getattr(args,'texture_localization',None) is not None and not args.player:
@@ -1230,9 +1296,27 @@ def prepare(args):
             blob = contained(native_resources, 'fonts.at1res')
             blob_binding = {'size': selected['blob_bytes'], 'sha256': selected['blob_sha256']}
             check_binding(blob, blob_binding, 'selected native resource blob')
-            payload.file(native_resources, 'fonts.at1res', 'game-data/fonts.at1res')
-            provenance['native_resources'] = {'format': 'at1-native-resources-v1', 'elf_sha256': selected['elf_sha256'],
+            resource = {'format': 'at1-native-resources-v1', 'elf_sha256': selected['elf_sha256'],
                 'blob': blob_binding, 'producer': binding(contained(args.project, resource_producer_tool(selected)))}
+            if resource_layout == 'directory':
+                # Capture once after bounded stat; split rechecks exact selected hash.
+                helper=resource_directory_helper()
+                if not 128 <= selected['blob_bytes'] <= helper.MAX_BYTES:
+                    fail('native resource directory blob bounds')
+                with blob.open('rb') as stream: data=stream.read(selected['blob_bytes']+1)
+                if len(data)!=selected['blob_bytes']:
+                    fail('native resource directory changed read')
+                rows=helper.split_bytes(data,selected['blob_sha256'])
+                layout_tools={n:binding(contained(args.project,n)) for n in RESOURCE_DIRECTORY_TOOLS}
+                for name,value in layout_tools.items():
+                    if value!=binding(Path(__file__).with_name(Path(name).name)):
+                        fail('native resource directory exporter helper drift: '+name)
+                resource.update(format=RESOURCE_DIRECTORY_FORMAT,layout_tools=layout_tools)
+                for name,value in rows: payload.add('game-data/fonts.at1res/'+name,value)
+                resource['files']={n:payload.inventory[n] for n in payload.inventory if n.startswith('game-data/fonts.at1res/')}
+            else:
+                payload.file(native_resources, 'fonts.at1res', 'game-data/fonts.at1res')
+            provenance['native_resources'] = resource
         if game_data is not None:
             expected_data = {'native/' + n: canonical_sources.get('native/' + n) for n in GAME_DATA_NATIVE_FILES}
             if (None in expected_data.values() or any(
@@ -1500,19 +1584,26 @@ def verify_archive(path: Path) -> dict:
         data_names = {n for n in names if n.startswith('game-data/')}
         resource = manifest['provenance'].get('native_resources')
         resource_name = 'game-data/fonts.at1res'
-        if resource is not None or resource_name in names:
+        directory_names = {n for n in names if n.startswith(resource_name+'/')}
+        if resource is not None or resource_name in names or directory_names:
             selected = manifest['provenance'].get('resource_manifest', {}).get('package', {})
             selected_blob = {'size': selected.get('blob_bytes'), 'sha256': selected.get('blob_sha256')}
+            directory=isinstance(resource,dict) and resource.get('format')==RESOURCE_DIRECTORY_FORMAT
+            expected_fields={'format','elf_sha256','blob','producer'} | ({'files','layout_tools'} if directory else set())
             if (manifest['kind']!='player' or not isinstance(resource,dict)
-                    or set(resource)!={'format','elf_sha256','blob','producer'}
-                    or resource.get('format')!='at1-native-resources-v1'
+                    or set(resource)!=expected_fields
+                    or resource.get('format') not in ('at1-native-resources-v1',RESOURCE_DIRECTORY_FORMAT)
                     or resource.get('elf_sha256')!=selected.get('elf_sha256')
                     or manifest['provenance'].get('accepted_elf_sha256')!=selected.get('elf_sha256')
-                    or resource.get('blob')!=selected_blob or manifest['files'].get(resource_name)!=selected_blob
+                    or resource.get('blob')!=selected_blob
+                    or (not directory and (directory_names or manifest['files'].get(resource_name)!=selected_blob))
                     or resource.get('producer')!=manifest['provenance'].get('native_slice_tools',{}).get(resource_producer_tool(selected))
                     or 'native_slices' not in manifest['provenance']):
                 fail('native resource archive binding/inventory mismatch')
-            data_names.discard(resource_name)  # separate optional asset, NOT the three-file importer
+            if directory:
+                data_names -= verify_resource_directory(archive,names,selected,resource,manifest['files'])
+            else:
+                data_names.discard(resource_name)  # separate optional asset, NOT the three-file importer
         if game_record is not None or data_names:
             expected_names = {'game-data/' + n for n in GAME_DATA_FILES}
             if (manifest['kind'] != 'player' or not isinstance(game_record, dict)
@@ -1635,6 +1726,8 @@ def verify_archive(path: Path) -> dict:
                             fail('archive ' + label + ' canonical/runtime source binding mismatch: ' + name)
         else:
             required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt'}
+            if 'tools/package_port.py' in names and b'RESOURCE_DIRECTORY_FORMAT =' in archive.read('tools/package_port.py'):
+                required.update(RESOURCE_DIRECTORY_TOOLS)
             consumers = ('tools/build_windows.py', 'tools/instrument_pointer_units.py',
                          'tools/instrument_recipe_pointer_units.py', 'tools/instrument_battle_pointer_units.py')
             if any(input_profile_dependency(archive.read(n)) for n in consumers if n in names):
@@ -2043,6 +2136,7 @@ def parser():
     p.add_argument('--wgpu-notices', type=Path, help='reviewed LICENSE.MIT, LICENSE.APACHE, NOTICE plus third-party notices')
     p.add_argument('--iso', help='PLAYER only: ISO path in archived INI; NEVER reads/copies the disc')
     p.add_argument('--game-data', type=Path, help='native PLAYER only: explicitly bundle validated boot.elf/disc.at1pak/manifest.json from the importer; conflicts with --iso')
+    p.add_argument('--native-resources-layout', choices=('blob','directory'), default='blob', help='PLAYER resource storage; compiled binding unchanged')
     p.add_argument('--native-resources', type=Path, help='optional imported fonts.at1res directory, separately bound native-resource asset; PLAYER only')
     p.add_argument('--texture-localization', type=Path, help='optional native RU texture-localization.json + textures/*.dds; PLAYER only, not coverage certification')
     p.add_argument('--textures', help='PLAYER only: texture path in archived INI; NEVER reads/copies the pack')
