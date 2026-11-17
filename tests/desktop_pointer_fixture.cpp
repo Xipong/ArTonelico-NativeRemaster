@@ -1,3 +1,9 @@
+void equipment_hook_002CADA8(ps2::Cpu&);
+void equipment_hook_002CAD84(ps2::Cpu&);
+void equipment_hook_002CADC0(ps2::Cpu&);
+void equipment_hook_002CA7EC(ps2::Cpu&);
+void equipment_hook_002CA870(ps2::Cpu&);
+void song_tabs_selector(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002C8AA0(ps2::Cpu&);
 void equipment_hook_002C8B00(ps2::Cpu&);
 void equipment_hook_002C8B74(ps2::Cpu&);
@@ -504,6 +510,36 @@ int main(int argc,char **argv){try{
  transport.publish_environment({true,false,false,wide,wide?24u:23u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation focus loss retained ACK");transport.publish_environment({true,true,false,wide,wide?24u:23u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation focus regain invented ACK");present();
  ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation callback drift admitted");ps2::st32(O+432,inp[0]);present();
  c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C8B74(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Formation exit retained ACK");
+ }
+ // Song Magic main wrapper only, never the targeted alternate wrapper.
+ for(bool wide:{false,true}){
+ transport.publish_environment({true,true,false,wide,wide?26u:25u});flush();
+ constexpr unsigned O=ES-15520,F=O-16;
+ c={};c.r[29].w[0]=ES;c.r[31].w[0]=0x765432;equipment_hook_002CADA8(c);flush();check(co.owner()!=Owner::song_magic,"Song foreign entry admitted");
+ c.r[29].w[0]=ES;c.r[31].w[0]=0x2bf3b4;equipment_hook_002CADA8(c);
+ std::fill(ram.begin()+O,ram.begin()+ES,0);ps2::st32(ES-16,0x2bf3b4);ps2::st32(O-8,0x2cadc0);ps2::st32(O+15488,0xffffffff);
+ ps2::st32(O+8,O);ps2::st32(O+12,0x2ca6f8);ps2::st32(O+16,0x2ca7a8);ps2::st32(O+24,0x2ca7ec);ps2::st32(O+28,1);ps2::st32(O+32,0x2ca980);ps2::st32(O+432,0x2caaa0);
+ c.r[29].w[0]=F;c.r[16].w[0]=O;equipment_hook_002CAD84(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=F;c.r[31].w[0]=0x2cad90;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();
+ check(co.owner()==Owner::song_magic&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song inherited ACK");
+ auto draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=F-48;c.r[31].w[0]=0x13cd50;equipment_hook_002CA7EC(c);ps2::st32(F-64,0x13cd50);c.r[17].w[0]=O;equipment_hook_002CA870(c);};
+ auto present=[&](){draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
+ present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song source ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Song invented pointer");
+ for(unsigned mode:{0u,1u,7u}){ps2::st32(O+15488,mode);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song alternate targeted mode admitted");ps2::st32(O+15488,0xffffffff);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song mode return reused ACK");present();}
+ for(unsigned phase:{1u,65535u}){ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song unknown stage admitted");ps2::st16(O,0);present();}
+ for(bool list:{false,true})for(unsigned button:{0u,0x2000u,0x4000u}){
+  const auto W=O+(list?2800:1632),S=W+(list?282:0);mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+S);
+  if(list){ps2::st32(W+236,1);ps2::st32(W+2368,0);ps2::st16(W+1316,0);}
+  ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;
+  if(list)formation_list_selector(c,0,0);else song_tabs_selector(c,0,0);
+  check(c.pc==0x765432&&c.r[2].w[0]==(button==0x2000?1u:button==0x4000?2u:5u),"Song original input result");check(ps2::ld32(0xadea30)==button,"Song rewrote pad");
+ }
+ ps2::st32(0xadea30,0);
+ c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x2cad90;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);flush();present();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song unknown nested frame admitted");
+ c.r[16].w[0]=O;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);ps2::st32(O+1032,1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song parent return inherited ACK");present();
+ transport.publish_environment({true,false,false,wide,wide?26u:25u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song focus loss retained ACK");transport.publish_environment({true,true,false,wide,wide?26u:25u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song focus return inherited ACK");present();
+ ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song callback drift admitted");ps2::st32(O+432,0x2caaa0);present();
+ draw();auto fail=ps2::frame_count()+1;clock_at(fail);co.on_frame_submitted(ram,fail,false);ack(fail,false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song failed present retained ACK");present();
+ c.r[16].w[0]=O;c.r[29].w[0]=F-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002CADC0(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song exit retained ACK");
  }
  // Shop is entered by a different native framework, never by main-menu ID.
  c.r[29].w[0]=mf::N;hook_002BF6AC(c);c.r[29].w[0]=mf::N;hook_002BF6CC(c);

@@ -230,6 +230,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     for name,lo,hi in [('formation_root_selector',0x2c939c,0x2c93bc),('formation_party_selector',0x2c9d8c,0x2c9da8),('formation_support_selector',0x2ca540,0x2ca57c)]:
         source+=wrap(name,part((out/'unit_0072.cpp').read_text(),lo,hi))
     source+=wrap('formation_list_selector',part((GENERATED/'unit_0086.cpp').read_text(),0x31bfc4,0x31bfe0))
+    source+=wrap('song_tabs_selector',part((out/'unit_0072.cpp').read_text(),0x2caf10,0x2caf2c))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')

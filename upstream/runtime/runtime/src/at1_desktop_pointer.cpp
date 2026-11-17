@@ -51,7 +51,9 @@ constexpr NativeMenuStage shop_stages[] = {
 constexpr NativeMenuStage formation_stages[] = {
     {0x2c842c,0x2c8468}, {0x2c866c,0x2c86c0}, {0x2c87f8,0x2c8848}, {0x2c8910,0x2c8a0c},
 };
+constexpr NativeMenuStage song_magic_stages[] = {{0x2ca980,0x2caaa0}};
 constexpr NativeMenuSpec native_menu_specs[] = {
+    {Owner::song_magic,15520,{0x2ca6f8,0x2ca7a8,0,0x2ca7ec},song_magic_stages},
     {Owner::formation,89984,{0x2c81e4,0x2c82b0,0,0x2c82d8},formation_stages},
     {Owner::equipment,100368,{0x30d89c,0x30daa8,0x30daf4,0x30dafc},equipment_stages},
     {Owner::status,87152,{0x2c24d8,0x2c2714,0x2c2730,0x2c2784},status_stages},
@@ -282,6 +284,10 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
                u16(ram,o)!=top.initial_stage || u32(ram,top.stack+16)!=0x13cd18 || u32(ram,top.stack-16)!=0x2c66b0) return {};
         } else return {};
     }
+    if(keyboard_menu_owner_==Owner::song_magic) {
+        if(framework_depth_!=1 || top.stack+16!=o || top.caller!=0x2cad90 || top.initial_stage!=0 ||
+           u32(ram,o+15488)!=0xffffffffu || u32(ram,o-8)!=0x2cadc0) return {};
+    }
     if(formation) {
         const auto &root=framework_[0];
         if(root.object!=o || root.stack!=o || root.caller!=0x2c8b6c || root.initial_stage!=0) return {};
@@ -368,6 +374,7 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
         {0x2c2784,0x27bdffc0},{0x2c2a5c,0xdfb00000},
         {0x30c3e0,0x27bdffe0},{0x30c4d4,0xdfb00000},{0x30c4e8,0x27bdfff0},{0x30c0f0,0x8f8fafc0},{0x30c314,0x0c0c2fec},
         {0x30c334,0x0c041ad4},{0x30c34c,0x0c042162},{0x30c578,0xdfb00000},
+        {0x2cada8,0x27bdc360},{0x2cad84,0x0200202d},{0x2cadc0,0xdfbf3c90},{0x2ca7ec,0x27bdffe0},{0x2ca870,0xdfb00000},
         {0x2c8aa0,0x3c0c0001},{0x2c8b00,0x03a0202d},{0x2c8b74,0x3c0c0001},
         {0x2c82d8,0x27bdffe0},{0x2c8380,0xdfb00000},{0x2c6c6c,0x27bd8040},{0x2c6cbc,0x03a0202d},{0x2c6d48,0xdfbf7fb0},
         {0x2c6500,0x27bdffe0},{0x2c65ac,0xdfb00000},{0x2dd488,0x3c0c0001},{0x2dd4f8,0x0c06616a},{0x2dd6c0,0x3c0c0001},
@@ -406,6 +413,18 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
     } else if(pc==0x2dd4f8) {
         equipment_ready_=keyboard_menu_owner_==Owner::shop && equipment_object_ && sp==equipment_object_ &&
             u32(ram,sp+8)==sp && u32(ram,sp+24)==0x2dbba8 && u32(ram,equipment_entry_stack_-8)==0x2e4bfc;
+    } else if(pc==0x2cada8) {
+        keyboard_menu_owner_=Owner::song_magic;equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;
+        if(menu_depth_ && sp>=15520 && !(sp&15) && c.r[31].w[0]==0x2bf3b4 &&
+           std::uint64_t(sp)+32==menus_[menu_depth_-1].stack && range(ram,sp-15520,15520)) {
+            if(!serial(equipment_generation_))return;
+            equipment_entry_stack_=sp;equipment_object_=sp-15520;
+        }
+    } else if(pc==0x2cad84) {
+        const auto o=equipment_object_;
+        equipment_ready_=keyboard_menu_owner_==Owner::song_magic && o && std::uint64_t(sp)+16==o &&
+            c.r[16].w[0]==o && u32(ram,o+8)==o && u32(ram,o+24)==0x2ca7ec &&
+            u32(ram,equipment_entry_stack_-16)==0x2bf3b4 && u32(ram,o-8)==0x2cadc0 && u32(ram,o+15488)==0xffffffffu;
     } else if(pc==0x310588 || pc==0x2c3d34 || pc==0x2c8aa0) {
         const bool status=pc==0x2c3d34, formation=pc==0x2c8aa0;
         keyboard_menu_owner_=formation?Owner::formation:status?Owner::status:Owner::equipment;
@@ -425,7 +444,7 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
            u32(ram,sp+8)==sp && u32(ram,sp+24)==(formation?0x2c82d8u:status?0x2c2784u:0x30dafcu) &&
            u32(ram,equipment_entry_stack_-16)==(formation?0x2bf3e4u:status?0x2bf3c4u:0x2bf3a4u)) equipment_ready_=true;
         else {equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;}
-    } else if(pc==0x310604 || pc==0x2c3e24 || pc==0x2dd6c0 || pc==0x2c6d48 || pc==0x2c8b74) {
+    } else if(pc==0x310604 || pc==0x2c3e24 || pc==0x2dd6c0 || pc==0x2c6d48 || pc==0x2c8b74 || pc==0x2cadc0) {
         if(sp==equipment_object_){equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;}
     } else if(pc==0x13cc38) {
         // Observe ALL native framework frames. Unknown nested modals block the
@@ -445,19 +464,19 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
         }
     }
     frame_boundary(ram);
-    if(pc==0x30dafc || pc==0x2c2784 || pc==0x2dbba8 || pc==0x2c6500 || pc==0x2c82d8) {
+    if(pc==0x30dafc || pc==0x2c2784 || pc==0x2dbba8 || pc==0x2c6500 || pc==0x2c82d8 || pc==0x2ca7ec) {
         equipment_draw_scope_=0;equipment_draw_binding_={};
         const auto binding=keyboard_menu_binding(ram);
-        if((pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && c.r[5].w[0]==binding.object &&
+        if((pc==0x2ca7ec || pc==0x2ca870)==(keyboard_menu_owner_==Owner::song_magic) && (pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && c.r[5].w[0]==binding.object &&
            c.r[31].w[0]==0x13cd50 && std::uint64_t(sp)+48==framework_[framework_depth_-1].stack) {
             equipment_draw_scope_=binding.scope;equipment_draw_binding_=binding;equipment_draw_stack_=sp;
         }
-    } else if(pc==0x30dc90 || pc==0x2c2a5c || pc==0x2dbd68 || pc==0x2c65ac || pc==0x2c8380) {
-        const bool status=pc==0x2c2a5c, shop=pc==0x2dbd68, indexed=pc==0x2c65ac, formation=pc==0x2c8380;
+    } else if(pc==0x30dc90 || pc==0x2c2a5c || pc==0x2dbd68 || pc==0x2c65ac || pc==0x2c8380 || pc==0x2ca870) {
+        const bool status=pc==0x2c2a5c, shop=pc==0x2dbd68, indexed=pc==0x2c65ac, formation=pc==0x2c8380, song=pc==0x2ca870;
         const auto binding=keyboard_menu_binding(ram);
-        if((pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && equipment_draw_binding_==binding && equipment_draw_scope_==binding.scope &&
+        if((pc==0x2ca7ec || pc==0x2ca870)==(keyboard_menu_owner_==Owner::song_magic) && (pc==0x2c82d8 || pc==0x2c8380)==(keyboard_menu_owner_==Owner::formation) && (pc==0x2c6500 || pc==0x2c65ac)==(keyboard_menu_owner_==Owner::cards) && (pc==0x2dbba8 || pc==0x2dbd68)==(keyboard_menu_owner_==Owner::shop) && (pc==0x2c2784 || pc==0x2c2a5c)==(keyboard_menu_owner_==Owner::status) && owner_==keyboard_menu_owner_ && (native_menu_spec(owner_)!=nullptr) && binding.object && equipment_draw_binding_==binding && equipment_draw_scope_==binding.scope &&
            (shop?c.r[17].w[0]==0xade9c0:c.r[(indexed||formation)?16:status?18:17].w[0]==binding.object) && std::uint64_t(sp)+(status?64:32)==equipment_draw_stack_ &&
-           u32(ram,sp+((shop||indexed||formation)?16:status?40:24))==0x13cd50) {
+           u32(ram,sp+((shop||indexed||formation||song)?16:status?40:24))==0x13cd50) {
             equipment_collected_=binding;equipment_collected_frame_=collection_token_;
         }
         equipment_draw_scope_=0;equipment_draw_binding_={};
@@ -511,7 +530,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         // A hidden parent must not inherit keys during Save prompts/progress.
         if(save.object)next=Owner::save_slots;
     }
-    else if((keyboard_menu_owner_==Owner::shop || keyboard_menu_owner_==Owner::cards || keyboard_menu_owner_==Owner::formation) && equipment_object_) {
+    else if((keyboard_menu_owner_==Owner::shop || keyboard_menu_owner_==Owner::cards || (keyboard_menu_owner_==Owner::formation || keyboard_menu_owner_==Owner::song_magic)) && equipment_object_) {
         if(equipment.object)next=keyboard_menu_owner_; // unsupported source phase blocks background owners
     }
     else if (equipment.object) next=keyboard_menu_owner_;
