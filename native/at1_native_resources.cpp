@@ -335,7 +335,7 @@ std::uint32_t Session::prepare(Cpu &c) {
     const auto size=static_cast<std::uint32_t>(end-(PS2_RAM+n)+1);
     if (overlap(n,size,sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes) ||
         overlap(n,size,out,4)) return 0;
-    if (const auto *a=package_.find(std::string_view(reinterpret_cast<const char*>(PS2_RAM+n),size-1))) {
+    if (const auto *a=resources().find(std::string_view(reinterpret_cast<const char*>(PS2_RAM+n),size-1))) {
         *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],a->ordinal,size};
         return a->decoded_size;
     }
@@ -344,7 +344,7 @@ std::uint32_t Session::prepare(Cpu &c) {
 bool Session::finish(Cpu &c) {
     auto it=std::find_if(pending_.begin(),pending_.end(),[&](auto &p){return p.frame==c.r[29].w[0];});
     if(it==pending_.end()) return false;
-    const auto p=*it; const auto data=package_.payload(p.ordinal); const auto dest=c.r[2].w[0];
+    const auto p=*it; const auto data=resources().payload(p.ordinal); const auto dest=c.r[2].w[0];
     if(data.empty() || c.r[17].w[0]!=p.name || c.r[18].w[0]!=p.out ||
        ld32(p.frame+kResourceLoader.saved_caller_offset)!=p.caller || (dest&15) || !ram(dest,std::uint32_t(data.size())) ||
        dest<kResourceLoader.minimum_allocation || overlap(dest,data.size(),p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||
@@ -359,3 +359,4 @@ bool Session::finish(Cpu &c) {
 }
 Session &session() { static Session s; return s; }
 }
+

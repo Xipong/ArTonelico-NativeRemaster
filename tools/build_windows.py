@@ -117,6 +117,7 @@ SLICE_NATIVE_SOURCES['native/at1_audio_guest_read.inc'] = 'runtime/include/at1_a
 SLICE_NATIVE_SOURCES['native/at1_audio_trace.inc'] = 'runtime/include/at1_audio_trace.inc'
 SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
+SLICE_NATIVE_SOURCES['native/at1_resource_provider.hpp'] = 'runtime/include/at1_resource_provider.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_capture.hpp'] = 'runtime/include/at1_scene_capture.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_epoch.hpp'] = 'runtime/include/at1_hse_owner_epoch.hpp'

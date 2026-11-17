@@ -208,6 +208,7 @@ class NativeResourceManifest(unittest.TestCase):
         for canonical, staged in (
             ('at1_native_resources.cpp', 'src/at1_native_resources.cpp'),
             ('at1_native_resources.hpp', 'include/at1_native_resources.hpp'),
+            ('at1_resource_provider.hpp', 'include/at1_resource_provider.hpp'),
             ('at1_resource_manifest.hpp', 'include/at1_resource_manifest.hpp'),
         ):
             self.assertEqual((ROOT / 'native' / canonical).read_bytes(),
@@ -396,3 +397,4 @@ class NativeResourceManifest(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+

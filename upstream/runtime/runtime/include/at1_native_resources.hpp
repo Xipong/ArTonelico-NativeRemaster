@@ -2,6 +2,7 @@
 #include "ps2/cpu.hpp"
 #include "at1_resource_manifest.hpp"
 #include "at1_resource_identity.hpp"
+#include "at1_resource_provider.hpp"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -18,10 +19,6 @@ namespace ps2::at1_native_resources {
 inline constexpr auto kElfSha256 = kResourceLoader.elf_sha256;
 inline constexpr auto kBlobSha256 = kResourcePackage.blob_sha256;
 inline constexpr auto kBlobBytes = kResourcePackage.blob_bytes;
-struct Asset {
-    std::string source_name, logical_name, asset_id, source_container;
-    std::uint32_t ordinal{}, sector{}, compressed_size{}, decoded_size{}, offset{};
-};
 class Package {
 public:
     // The descriptor is a reviewed build input. Never read an untrusted hash
@@ -74,9 +71,13 @@ private:
     struct Pending {
         std::uint32_t frame{}, name{}, out{}, caller{}, ordinal{}, name_size{};
     };
+    // Keep the concrete, reviewed package and its existing configuration/state
+    // owner; the read interface permits no backend replacement during a load.
+    ResourceProviderView resources() const { return ResourceProviderView::bind(package_); }
     Package package_;
     bool active_{};
     std::array<Pending, 64> pending_{};
 };
 Session &session();
 }
+

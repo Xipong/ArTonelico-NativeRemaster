@@ -9,6 +9,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <vector>
+#include <type_traits>
+#include <utility>
 
 namespace ps2 {
 alignas(16) std::uint8_t g_ram[kRamSize]{}, g_spr[kScratchpadSize]{};
@@ -20,6 +22,13 @@ void slow_st32(std::uint32_t,std::uint32_t) { throw std::runtime_error("unexpect
 }
 using namespace ps2;
 using namespace ps2::at1_native_resources;
+template<class T> concept BorrowableResource = requires(T &&owner) {
+    ResourceProviderView::bind(std::forward<T>(owner));
+};
+static_assert(BorrowableResource<Package &> && BorrowableResource<const Package &>);
+static_assert(!BorrowableResource<Package> && !BorrowableResource<const Package>);
+static_assert(!std::is_polymorphic_v<Package>);
+
 struct PackageCase { const char *name; const char *file; PackageBinding binding; bool accepted; };
 #include "resource_manifest_cases.hpp"
 namespace {
@@ -61,7 +70,14 @@ void package_cases(const std::filesystem::path &root) {
         check(error.empty() && package.assets().size()==test.binding.asset_count &&
               package.digest()==test.binding.blob_sha256,"accepted package has wrong manifest");
         check(package.payload(package.assets().size()).empty(),"out-of-bounds ordinal admitted");
+        const auto provider=ResourceProviderView::bind(package);
+        check(!provider.find("missing") && provider.payload(package.assets().size()).empty(),
+              "provider miss/fallback contract changed");
         for (const auto &asset:package.assets()) {
+            check(provider.find(asset.logical_name)==&asset,"provider lookup identity changed");
+            check(provider.payload(asset.ordinal).data()==package.payload(asset.ordinal).data() &&
+                  provider.payload(asset.ordinal).size()==asset.decoded_size,
+                  "provider borrowed payload differs from concrete package");
             check(package.find(asset.logical_name)==&asset,"logical index disagrees with ordinal");
             check(!package.find(asset.source_name),"raw LZR name intercepted as decoded TIM2");
             const auto payload=package.payload(asset.ordinal);
@@ -170,3 +186,4 @@ int main(int argc,char **argv) {
         return 0;
     } catch (const std::exception &error) { std::cerr<<error.what()<<'\n';return 1; }
 }
+
