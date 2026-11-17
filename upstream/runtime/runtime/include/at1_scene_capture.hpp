@@ -15,6 +15,7 @@ constexpr unsigned kActors = 30, kActorBytes = 432, kContextBytes = 1184;
 // Four scalar loads in source-bound actor draw 0x1b5034, not a guessed camera.
 constexpr unsigned kOriginAddress = 0xa0ff98;
 struct Actor {
+    scene_registry_revision::Snapshot registry_revision{};
     std::uint32_t source_address{}; // provenance only, never dereferenced by a consumer
     std::array<std::uint8_t, kActorBytes> bytes{};
 };
@@ -54,6 +55,7 @@ inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     // Host startup/shutdown only: never reconfigure beneath a running EE.
     enabled.store(on);
     at1_scene_provenance::configure(on);
+    scene_registry_revision::configure(on);
     frame_number = number;
     active = have_retained = false;
     pending = {}; retained = {}; stats = {};sprite_pending={};
@@ -86,7 +88,7 @@ inline void begin(const Cpu &c) {
     pending_epoch=scratch_revision::snapshot80(0).epoch;
     pending_sp=c.r[29].w[0];pending_ra=c.r[31].w[0];
     for(unsigned i=0;i<kActors;++i){
-        auto &actor=pending.actors[i];actor.source_address=load<std::uint32_t>(PS2_RAM+0xd11e20+i*4);
+        auto &actor=pending.actors[i];actor.registry_revision=scene_registry_revision::snapshot(i);actor.source_address=load<std::uint32_t>(PS2_RAM+0xd11e20+i*4);
         if(!actor.source_address)continue;
         if(!range(actor.source_address,kActorBytes)){++stats.rejected;return;}
         // Duplicate entries may be legitimate but cannot prove identity for a
@@ -146,7 +148,7 @@ inline void end(const Cpu &c) {
     for(unsigned i=0;i<kActors;++i){
         const auto &actor=pending.actors[i];
         const auto pointer=load<std::uint32_t>(PS2_RAM+0xd11e20+i*4);
-        if(pointer!=actor.source_address){pending.table_unchanged=false;continue;}
+        if(pointer!=actor.source_address||scene_registry_revision::snapshot(i)!=actor.registry_revision){pending.table_unchanged=false;continue;}
         if(pointer && std::memcmp(actor.bytes.data()+96,PS2_RAM+pointer+96,16))pending.actor_positions_restored=false;
     }
     std::memcpy(pending.context_after.data(),PS2_RAM+0xd01850,kContextBytes);

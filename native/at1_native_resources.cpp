@@ -350,6 +350,7 @@ bool Session::finish(Cpu &c) {
        dest<kResourceLoader.minimum_allocation || overlap(dest,data.size(),p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||
        overlap(dest,data.size(),p.name,p.name_size) || overlap(dest,data.size(),p.out,4))
         throw std::runtime_error("AT1RES fatal post-allocation ABI/span/alias drift");
+    scene_registry_revision::written(dest,unsigned(data.size()));
     std::memcpy(PS2_RAM+dest,data.data(),data.size());
     st32(p.out,std::uint32_t(data.size()));
     c.budget -= std::int32_t((data.size()+15)/16); // bounded native copy accounting, no clock reset

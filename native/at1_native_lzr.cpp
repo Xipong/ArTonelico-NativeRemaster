@@ -117,6 +117,7 @@ bool decode_tokens(Cpu &c) noexcept {
     auto from = c.r[10].w[0], to = c.r[11].w[0];
     for (unsigned i = 0; i < planned; ++i) {
         const auto &token = plan[i];
+        scene_registry_revision::written(to,token.mode?token.count:1);
         if (!token.mode) {
             g_ram[to++] = g_ram[from++];
         } else {

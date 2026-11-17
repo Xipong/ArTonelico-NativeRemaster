@@ -60,8 +60,20 @@ int main() {
         assert(std::bit_cast<float>(s.arena[68])==2+delta);++count;
         if(delta!=0){const auto before=s.arena;assert(!translate_sprite(s,r,delta,0,1,16,2));assert(s.arena==before);++count;}
     }
+    namespace rr=ps2::scene_registry_revision;
+    rr::configure(true);
+    const auto before_registry=rr::snapshot(1);
+    rr::written(rr::base+4,4);rr::written(rr::base+4,4); // remove then same-address reinsert
+    assert(rr::snapshot(1).revision==before_registry.revision+2);
+    assert(rr::snapshot(0).revision==1);
+    rr::written(0x80000000u+rr::base+3,2); // alias and straddle
+    assert(rr::snapshot(0).revision==2&&rr::snapshot(1).revision==4);
+    rr::written(rr::base+120,16);assert(rr::snapshot(29).revision==1);
+    rr::written(rr::base-8,16);assert(rr::snapshot(0).revision==3&&rr::snapshot(1).revision==5);
+    const auto old_epoch=rr::snapshot(1);rr::configure(true);assert(rr::snapshot(1).epoch!=old_epoch.epoch);
+    rr::configure(false);assert(rr::snapshot(1).epoch==0);
     using namespace ps2::gs::isolated_replay;
-    Capture ca;ca.table_unchanged=ca.actor_positions_restored=ca.origin_unchanged=true;ca.sprite_count=1;ca.transaction=1;ca.source_frame=10;ca.actors[0].source_address=0x100000;
+    Capture ca;ca.table_unchanged=ca.actor_positions_restored=ca.origin_unchanged=true;ca.sprite_count=1;ca.transaction=1;ca.source_frame=10;ca.actors[0].source_address=0x100000;ca.actors[0].registry_revision={1,1};
     ca.sprites[0].actor_address=0x100000;ca.sprites[0].component_address=0x200000;
     Capture cb=ca;cb.transaction=2;cb.source_frame=11;
     auto first=r;first.source.identity={1,10,0,0x100000,0x200000,0};
@@ -75,6 +87,9 @@ int main() {
     auto refuse=[&](auto mutate){auto a=ca,b=cb;auto x=first,y=second;mutate(a,x,b,y);
         auto o=original;assert(!replay_sprite_candidate(o,a,x,b,y,0.5f,1,16,2));
         assert(o.arena==original.arena);++rejected;};
+    refuse([](auto&,auto&,auto&b,auto&){++b.actors[0].registry_revision.revision;});
+    refuse([](auto&,auto&,auto&b,auto&){++b.actors[0].registry_revision.epoch;});
+    refuse([](auto&a,auto&,auto&,auto&){a.actors[0].registry_revision={};});
     refuse([](auto&,auto&,auto&b,auto&){++b.source_frame;});
     refuse([](auto&,auto&,auto&b,auto&){++b.transaction;});
     refuse([](auto&,auto&,auto&b,auto&){b.origin_after[0]=1;});

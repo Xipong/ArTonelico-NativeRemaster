@@ -43,6 +43,9 @@ std::optional<SpriteMotionCandidate> sprite_motion_candidate(
     if(x.actor_slot!=y.actor_slot||x.actor_address!=y.actor_address||
        x.component_address!=y.component_address||x.component_index!=y.component_index||
        ra.submission>=rb.submission||ra.source.serial>=rb.source.serial)return {};
+    const auto &generation_a=a.actors[x.actor_slot].registry_revision;
+    const auto &generation_b=b.actors[y.actor_slot].registry_revision;
+    if(!generation_a.epoch||!generation_a.revision||generation_a!=generation_b)return {};
     const auto &sa=a.sprites[ia],&sb=b.sprites[ib];
     if(sa.local_vertices!=sb.local_vertices||sa.transform!=sb.transform||ra.setup!=rb.setup||
        ra.shape[1]!=1||rb.shape[1]!=1)return {};

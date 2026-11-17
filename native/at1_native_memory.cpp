@@ -17,6 +17,7 @@ unsigned fill_blocks(Cpu &c) {
     const unsigned chunks=std::min({256u,unsigned(c.budget)/7,unsigned((remaining-32)/32)});
     if(!chunks)return 0;
     const unsigned bytes=chunks*32;
+    scene_registry_revision::written(unsigned(pointer),bytes);
     std::memset(g_ram+pointer,byte,bytes);
     c.r[6].sd[0]=static_cast<std::int32_t>(remaining-bytes);
     c.r[7].sd[0]=static_cast<std::int32_t>(pointer+bytes);

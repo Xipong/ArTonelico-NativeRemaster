@@ -87,6 +87,7 @@ std::uint8_t *target(std::uint32_t address) {
         return g_spr + (address & (kScratchpadSize - 1));
     }
     if (std::uint8_t *vu = vu_window(address, true)) [[unlikely]] return vu;
+    scene_registry_revision::written(address & (kRamSize - 16),16);
     return g_ram + (address & (kRamSize - 16));
 }
 
@@ -474,6 +475,7 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
         if (!(c.chcr & 0x100u) || !c.qwc) break;
         const std::size_t n = std::min<std::size_t>(count - done, c.qwc);
         if (!g_watch_on && static_cast<std::uint64_t>(c.madr) + n * 16 <= kRamSize) {
+            scene_registry_revision::written(c.madr & (kRamSize - 16),unsigned(n * 16));
             std::memcpy(g_ram + (c.madr & (kRamSize - 16)), qwords + done * 16, n * 16);
             c.madr += static_cast<std::uint32_t>(n * 16);
             c.qwc -= static_cast<std::uint32_t>(n);

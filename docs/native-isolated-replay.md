@@ -124,3 +124,27 @@ join ready for captured evidence, not an enabled gameplay interpolation mode.
 The game keeps its original raster fallback. Production use still needs
 source-bound generation and complete camera continuity, plus gameplay captures
 covering scene transitions and resource changes.
+
+### Registry write continuity
+
+The source lifecycle in `unit_002B` identifies reset (`0x1aed48`), slot-zero
+registration (`0x1aee1c`), slots1–29 registration (`0x1aee28`), removal
+(`0x1aee6c`, cleanup calls then slot clear), and allocation (`0x1aeedc`,
+432 bytes through `0x100388`, slot store then `0x1b3fdc` initialization).
+These paths write the 30-entry table at `0xd11e20` through EE stores.
+
+An opt-in revision barrier now tracks **writes**, not just pointer differences,
+to each registry slot. A zero then the same old pointer cannot disappear between
+two sampled frames. Byte/halfword/vector writes and overlapping slot writes are
+covered, including EE aliases. Native memset/LZR/resource uploads and DMA target
+writes also notify this barrier. Counters fail closed on overflow. Capture owns
+each slot's epoch/revision, rejects writes during drawing, and the motion proposal
+requires nonzero equal revisions across captures. No guest logic is changed.
+
+This proves continuity of observed registry membership, **not arbitrary heap
+allocation lifetime**: direct host writes outside instrumented paths, in-place
+actor reconstruction and full camera semantics still need source evidence.
+Presentation remains disabled. The test exercises remove/reinsert, same-value
+writes, aliases, straddles, outside bounds, enable/reset epochs, plus rejection
+of changed/absent capture revisions. Camera origin and transform remain bounded
+samples, not a claim of complete recovered camera identity.

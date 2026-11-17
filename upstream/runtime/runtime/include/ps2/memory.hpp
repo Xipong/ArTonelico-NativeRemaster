@@ -3,6 +3,7 @@
 #include "cpu.hpp"
 #ifndef PS2_LIVE_EE
 #include "scratch_revision.hpp"
+#include "scene_registry_revision.hpp"
 #endif
 
 #include <cstdint>
@@ -72,6 +73,7 @@ inline void store(void *p, T v) { std::memcpy(p, &v, sizeof v); }
 // globals; native packet staging/claim is disabled while live EE is active.
 inline void note_scratch_write(std::uint32_t a, unsigned bytes) {
 #ifndef PS2_LIVE_EE
+    scene_registry_revision::written(a, bytes);
     if ((a >> 14) == (kScratchpadBase >> 14))
         scratch_revision::written(a & (kScratchpadSize - 1), bytes);
 #else
@@ -193,4 +195,5 @@ inline void sdr(const Reg128 &rt, std::uint32_t a) {
 }
 
 }
+
 
