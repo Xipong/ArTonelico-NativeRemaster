@@ -293,10 +293,10 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
     }
     if(keyboard_menu_owner_==Owner::install) {
         const auto &root=framework_[0];
-        if(framework_depth_>4 || root.object!=o || root.stack!=o || root.caller!=0x312478 || root.initial_stage!=0 ||
+        if(framework_depth_>5 || root.object!=o || root.stack!=o || root.caller!=0x312478 || root.initial_stage!=0 ||
            u16(ram,o)!=framework_depth_-1 || (u32(ram,o+171224)&512)) return {};
-        constexpr std::uint32_t callers[]={0x311170,0x3114ec,0x3118a8};
-        constexpr unsigned callback_bytes[]={32,48,48}, saved_return[]={16,32,32};
+        constexpr std::uint32_t callers[]={0x311170,0x3114ec,0x3118a8,0x311e58};
+        constexpr unsigned callback_bytes[]={32,48,48,64}, saved_return[]={16,32,32,48};
         for(unsigned i=1;i<framework_depth_;++i) {
             const auto &parent=framework_[i-1], &child=framework_[i];
             if(child.object!=o || child.initial_stage!=i || child.caller!=callers[i-1] ||

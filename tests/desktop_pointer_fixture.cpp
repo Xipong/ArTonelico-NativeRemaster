@@ -4,6 +4,7 @@ void equipment_hook_00312480(ps2::Cpu&);
 void equipment_hook_00310A8C(ps2::Cpu&);
 void equipment_hook_00310BB0(ps2::Cpu&);
 void shop_root_widget(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void install_confirmation_call(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void install_recipe_list(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void install_slot_selector(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void install_number_selector(ps2::Cpu&,std::uint32_t,std::uint32_t);
@@ -582,34 +583,34 @@ int main(int argc,char **argv){try{
  transport.publish_environment({true,false,false,wide,wide?28u:27u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help focus loss retained ACK");transport.publish_environment({true,true,false,wide,wide?28u:27u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help focus regain inherited ACK");present();
  c.r[16].w[0]=O;c.r[29].w[0]=F-48;equipment_hook_0013CD68(c);c.r[16].w[0]=O;c.r[29].w[0]=F;equipment_hook_002CD308(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help free retained ACK");
  }
- // Install: source main entry and exact recursive browsing stages 0..3.
+ // Install: source main entry and exact recursive browsing stages 0..4.
  for(bool wide:{false,true}){
  transport.publish_environment({true,true,false,wide,wide?30u:29u});flush();constexpr unsigned O=ES-171248;
  c={};c.r[29].w[0]=ES;c.r[31].w[0]=0x765432;equipment_hook_00312400(c);flush();check(co.owner()!=Owner::install,"Install foreign entry admitted");c.r[29].w[0]=ES;c.r[31].w[0]=0x2bf468;equipment_hook_00312400(c);
  std::fill(ram.begin()+O,ram.begin()+ES,0);ps2::st32(ES-16,0x2bf468);ps2::st32(O+8,O);ps2::st32(O+12,0x310754);ps2::st32(O+16,0x3109f8);ps2::st32(O+20,0x310a70);ps2::st32(O+24,0x310a8c);ps2::st32(O+28,6);
  constexpr unsigned ini[]={0x310cc4,0x311290,0x31164c,0x311a08,0x311fe0,0x312138},inp[]={0x310e6c,0x3113c4,0x3116f8,0x311c18,0x3120a4,0x312290};for(unsigned i=0;i<6;++i){ps2::st32(O+32+i*4,ini[i]);ps2::st32(O+432+i*4,inp[i]);}
  c.r[29].w[0]=O;equipment_hook_0031246C(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x312478;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();check(co.owner()==Owner::install&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install inherited ACK");
- constexpr unsigned offsets[]={0,80,176,272},returns[]={0,0x311170,0x3114ec,0x3118a8},saved[]={0,16,32,32};unsigned frame=O;
+ constexpr unsigned offsets[]={0,80,176,272,384},returns[]={0,0x311170,0x3114ec,0x3118a8,0x311e58},saved[]={0,16,32,32,48};unsigned frame=O;
  auto draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=frame-48;c.r[31].w[0]=0x13cd50;equipment_hook_00310A8C(c);ps2::st32(frame-64,0x13cd50);c.r[17].w[0]=O;equipment_hook_00310BB0(c);};
  auto present=[&](){draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
  present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install root ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Install invented pointer");
- for(unsigned phase=0;phase<4;++phase){
+ for(unsigned phase=0;phase<5;++phase){
   if(phase){frame=O-offsets[phase];c.r[4].w[0]=O;c.r[5].w[0]=phase;c.r[29].w[0]=frame;c.r[31].w[0]=returns[phase];equipment_hook_0013CC38(c);ps2::st16(O,phase);ps2::st32(O+1032,phase+1);ps2::st32(frame+saved[phase],0x13cd18);ps2::st32(frame-16,returns[phase]);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install child inherited ACK");present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install child ACK missing");ps2::st32(frame+saved[phase],0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install bad parent return admitted");ps2::st32(frame+saved[phase],0x13cd18);present();}
   for(unsigned button:{0u,0x2000u,0x4000u}){
-   constexpr unsigned widgets[]={130256,134016,146144,146144};unsigned W=O+widgets[phase],offset=phase==0?28:phase==1?282:74;mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+W+offset);
-   if(phase){unsigned G=W+(phase==1?224:16);ps2::st32(G+12,1);ps2::st32(G+2144,0);ps2::st16(G+1092,0);}
+   constexpr unsigned widgets[]={130256,134016,146144,146144,168940};unsigned W=O+widgets[phase],offset=(phase==0||phase==4)?28:phase==1?282:74;mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+W+offset);
+   if(phase>0 && phase<4){unsigned G=W+(phase==1?224:16);ps2::st32(G+12,1);ps2::st32(G+2144,0);ps2::st16(G+1092,0);}
    ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;
-   if(!phase)shop_root_widget(c,0,0);else if(phase==1)formation_list_selector(c,0,0);else install_recipe_list(c,0,0);
-   check(c.pc==0x765432&&c.r[2].w[0]==(button==0x2000?1u:button==0x4000?2u:5u),"Install original list result");check(ps2::ld32(0xadea30)==button,"Install rewrote pad");
+   if(phase==4){c.r[17].w[0]=O;install_confirmation_call(c,0,0);}else if(!phase)shop_root_widget(c,0,0);else if(phase==1)formation_list_selector(c,0,0);else install_recipe_list(c,0,0);
+   check(c.pc==(phase==4?0x3120ccu:0x765432u)&&c.r[2].w[0]==(button==0x2000?1u:button==0x4000?2u:5u),"Install original list result");check(ps2::ld32(0xadea30)==button,"Install rewrote pad");
    if(phase==2){W=O+143888;mf::fixture();for(unsigned s:{104u,1146u})std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+W+s);ps2::st64(W+2248,1ull<<32);c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;install_slot_selector(c,0,0);check(c.pc==0x765432&&c.r[2].w[0]==(button==0x2000?1u:button==0x4000?2u:5u),"Install original slot result");}
    if(phase==3){W=O+170048;mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+W+104);c={};c.budget=1000000;c.r[4].w[0]=W;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;install_number_selector(c,0,0);check(c.pc==0x765432&&c.r[2].w[0]==ps2::ld16(W+1148),"Install original numeric selection/cache");}
   }
   ps2::st32(0xadea30,0);
  }
- // Confirmation/targeted stages are not covered by this browsing owner.
- for(unsigned phase:{4u,5u,65535u}){ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install unsupported stage admitted");ps2::st16(O,3);present();}
+ // Phase 4 must not inherit a different recursion depth; targeted phase 5 stays closed.
+ for(unsigned phase:{3u,5u,65535u}){ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install unsupported stage admitted");ps2::st16(O,4);present();}
  ps2::st32(O+171224,512);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install alternate mode admitted");ps2::st32(O+171224,0);present();
- for(unsigned phase=3;phase;--phase){c.r[16].w[0]=O;c.r[29].w[0]=O-offsets[phase]-48;equipment_hook_0013CD68(c);ps2::st16(O,phase-1);ps2::st32(O+1032,phase);frame=O-offsets[phase-1];flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install parent return inherited ACK");present();}
+ for(unsigned phase=4;phase;--phase){c.r[16].w[0]=O;c.r[29].w[0]=O-offsets[phase]-48;equipment_hook_0013CD68(c);ps2::st16(O,phase-1);ps2::st32(O+1032,phase);frame=O-offsets[phase-1];flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install parent return inherited ACK");present();}
  transport.publish_environment({true,false,false,wide,wide?30u:29u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install focus loss retained ACK");transport.publish_environment({true,true,false,wide,wide?30u:29u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install focus regain inherited ACK");present();
  c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_00312480(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Install exit retained ACK");
  }

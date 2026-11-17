@@ -233,6 +233,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+=wrap('song_tabs_selector',part((out/'unit_0072.cpp').read_text(),0x2caf10,0x2caf2c))
     source+=wrap('help_root_native',part((out/'unit_0073.cpp').read_text(),0x2ccecc,0x2ccf7c))
     source+=wrap('help_child_native',part((out/'unit_0073.cpp').read_text(),0x2cd160,0x2cd268))
+    source+=wrap('install_confirmation_call',part((out/'unit_0084.cpp').read_text(),0x3120bc,0x3120cc))
     source+=wrap('install_recipe_list',part((GENERATED/'unit_0086.cpp').read_text(),0x31add8,0x31adf4))
     source+=wrap('install_slot_selector',part((GENERATED/'unit_0087.cpp').read_text(),0x31cd18,0x31cda4))
     source+=wrap('install_slot_hide',part((GENERATED/'unit_0087.cpp').read_text(),0x31d24c,0x31d28c))
