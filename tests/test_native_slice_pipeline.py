@@ -264,16 +264,29 @@ def test_player_optional_native_resource_and_receipt_mutants(export_fixture):
         with pytest.raises(ValueError,match='missing producer'):port.prepare(args)
         test.native_receipt[mode+'_hooks']=saved
     ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
-    for change in ('missing','tampered','provenance'):
+    for change in ('missing','tampered','provenance','resource-hooks'):
         with zipfile.ZipFile(target) as z:contents={n:z.read(n) for n in z.namelist()}
         m=json.loads(contents['package-manifest.json'])
         if change=='missing':
             del contents['game-data/fonts.at1res'];del m['files']['game-data/fonts.at1res']
         elif change=='tampered':
             contents['game-data/fonts.at1res']+=b'x'
-        else:del m['provenance']['native_resources']
+        elif change=='provenance':del m['provenance']['native_resources']
+        else:
+            # Keep all outer hashes self-consistent: rejection must come from
+            # the actual resource transform contract, not ZIP content hashing.
+            member='diagnostics/build/'+port.SLICE_RECEIPTS['resource']
+            receipt=json.loads(contents[member])
+            assert len(receipt['hooks'])==27
+            del receipt['hooks'][next(iter(receipt['hooks']))]
+            contents[member]=json.dumps(receipt).encode()
+            binding={'size':len(contents[member]),'sha256':port.hashlib.sha256(contents[member]).hexdigest()}
+            m['files'][member]=binding
+            m['provenance']['native_slices']['resource']['receipt']=binding
         contents['package-manifest.json']=json.dumps(m).encode()
         bad=test.root/'player-bad.zip'
         with zipfile.ZipFile(bad,'w') as z:
             for n,b in contents.items():z.writestr(n,b)
-        with pytest.raises(ValueError,match='resource|game-data|content hash'):port.verify_archive(bad)
+        reason = ('^native slice archive transform receipt mismatch: resource$'
+                  if change=='resource-hooks' else 'resource|game-data|content hash')
+        with pytest.raises(ValueError,match=reason):port.verify_archive(bad)
