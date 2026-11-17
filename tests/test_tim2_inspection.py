@@ -82,10 +82,9 @@ class Inspection(unittest.TestCase):
     def test_actual_package_dependency_branch(self):
         import zipfile
         import io
+        import package_port
         tree=ast.parse((TOOLS/'package_port.py').read_text())
-        const=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='SLICE_TOOLS' for t in n.targets))
-        helper=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='slice_source_tools')
-        ns={};exec(compile(ast.Module(body=[const,helper],type_ignores=[]),'<actual dependency closure>','exec'),ns)
+        ns=vars(package_port).copy()
         verify=next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='verify_archive')
         branch=next(n for n in ast.walk(verify) if isinstance(n,ast.If) and any(isinstance(x,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='tool_inventory' for t in x.targets) for x in n.body))
         start=next(i for i,n in enumerate(branch.body) if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='tool_inventory' for t in n.targets))

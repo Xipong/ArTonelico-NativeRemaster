@@ -206,8 +206,10 @@ def export_fixture(composed):
         for n in native_files:
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
             ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())
-        for n in (*port.SLICE_TOOLS, *build.TEXTURE_LABEL_TOOLS): ep.put(test.project,n,(ROOT/n).read_bytes())
-        for n in (*port.ADX_SOURCES,'host/main.cpp','runtime/src/system.cpp'):
+        slice_tools = port.slice_source_tools((ROOT/'tools/asset_registry.py').read_bytes(),
+            (ROOT/'tools/artonelico_resources.py').read_bytes(), (ROOT/'tools/instrument_resource_units.py').read_bytes())
+        for n in (*slice_tools, *build.TEXTURE_LABEL_TOOLS, 'tools/input_source_profiles.py'): ep.put(test.project,n,(ROOT/n).read_bytes())
+        for n in (*port.ADX_SOURCES,'host/main.cpp','host/music_capture_file.hpp','runtime/src/system.cpp'):
             ep.put(test.runtime,n,(R/n).read_bytes())
         ep.put(test.runtime,'CMakeLists.txt',(R/'CMakeLists.txt').read_bytes())
         test.runtime_identity=test.bind_source(test.runtime,'runtime-text-binding')

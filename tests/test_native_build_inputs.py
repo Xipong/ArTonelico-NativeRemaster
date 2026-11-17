@@ -89,22 +89,27 @@ def source_export(tmp_path, monkeypatch):
             old.rename(target)
             setattr(test, label, target)
         for name in ('tools/instrument_ui_text_units.py', 'tools/game_source_bindings.py',
-                     'tools/source_tree_binding.py', 'config/game-bindings/slps-25604-ui.json'):
+                     'tools/source_tree_binding.py', 'tools/input_source_profiles.py',
+                     'config/game-bindings/slps-25604-ui.json'):
             ep.put(test.project, name, (ROOT / name).read_bytes())
         for name in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES):
             data = (ROOT / 'native' / name).read_bytes()
             ep.put(test.project, 'native/' + name, data)
             ep.put(test.runtime, port.runtime_native_path(name), data)
-        for name in (*port.SLICE_TOOLS, *build.TEXTURE_LABEL_TOOLS):
+        slice_tools = port.slice_source_tools((ROOT/'tools/asset_registry.py').read_bytes(),
+            (ROOT/'tools/artonelico_resources.py').read_bytes(), (ROOT/'tools/instrument_resource_units.py').read_bytes())
+        for name in (*slice_tools, *build.TEXTURE_LABEL_TOOLS):
             ep.put(test.project, name, (ROOT / name).read_bytes())
         for name in port.ADX_SOURCES:
             ep.put(test.runtime, name, (ROOT / 'upstream/runtime' / name).read_bytes())
+        ep.put(test.runtime, 'host/music_capture_file.hpp', (ROOT/'upstream/runtime/host/music_capture_file.hpp').read_bytes())
         ep.put(test.runtime, 'host/main.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/inventory_probe.cpp', '// ordinary committed source\n')
         ep.put(test.runtime, 'CMakeLists.txt', '\n'.join(
             ['# invented source inventory fixture'] + [port.runtime_native_path(n)
-             for n in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES) if n.endswith('.cpp')] + ['runtime/src/iop/native_adx.cpp']) + '\n')
+             for n in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES) if n.endswith('.cpp')]
+            + [n for n in port.ADX_SOURCES if n.endswith('.cpp')]) + '\n')
         git(test.project, 'init', '-q')
         git(test.project, 'config', 'user.name', 'Build input test')
         git(test.project, 'config', 'user.email', 'build-inputs@example.invalid')
