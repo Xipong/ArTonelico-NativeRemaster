@@ -5,6 +5,7 @@
 // Staged byte-for-byte as host/at1_player_settings.hpp; no second schema/reader.
 #include <algorithm>
 #include <cstdint>
+#include <cerrno>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -178,13 +179,23 @@ inline void atomic_ini(const fs::path &path,const Settings &values) {
     require(temporary.native().size()<=240,"settings temporary path overflow");no_reparse(temporary);
     HANDLE out=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     require(out!=INVALID_HANDLE_VALUE,"cannot create atomic settings file");
-    DWORD done=0;const bool written=WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr)&&done==bytes.size()&&FlushFileBuffers(out);CloseHandle(out);
-    try{require(written,"cannot flush settings file");no_reparse(path);no_reparse(temporary);require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
+    DWORD done=0;const bool written=WriteFile(out,bytes.data(),DWORD(bytes.size()),&done,nullptr)&&done==bytes.size()&&FlushFileBuffers(out);const bool closed=CloseHandle(out)!=0;
+    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);no_reparse(temporary);require(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH),"cannot commit settings file");}catch(...){DeleteFileW(temporary.c_str());throw;}
 #else
     auto temporary=path;temporary+=".new-"+std::to_string(getpid());no_reparse(temporary);
     int fd=::open(temporary.c_str(),O_CREAT|O_EXCL|O_WRONLY,0600);require(fd>=0,"cannot create atomic settings file");
-    const bool written=::write(fd,bytes.data(),bytes.size())==static_cast<ssize_t>(bytes.size())&&::fsync(fd)==0;::close(fd);
-    try{require(written,"cannot flush settings file");no_reparse(path);fs::rename(temporary,path);}catch(...){fs::remove(temporary);throw;}
+    std::size_t done=0;unsigned interruptions=0;bool written=true;
+    while(done<bytes.size()){
+        const auto count=::write(fd,bytes.data()+done,bytes.size()-done);
+        if(count<0&&errno==EINTR&&interruptions++<16)continue;
+        if(count<=0){written=false;break;}
+        done+=static_cast<std::size_t>(count);interruptions=0;
+    }
+    written=written&&::fsync(fd)==0;
+    // Do not retry close: on Linux an interrupted/failed close may already
+    // have released the descriptor. A reported failure must prevent commit.
+    const bool closed=::close(fd)==0;
+    try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);fs::rename(temporary,path);}catch(...){std::error_code ignored;fs::remove(temporary,ignored);throw;}
 #endif
 }
 struct Video {
@@ -221,6 +232,3 @@ inline Settings save_video(const fs::path &path,const Settings &expected,const V
 }
 
 #endif // AT1_PLAYER_SETTINGS_HPP
-
-
-
