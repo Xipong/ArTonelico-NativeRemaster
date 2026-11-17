@@ -247,12 +247,13 @@ private:
     bool grathnode_ready_{};
     GrathnodeBinding grathnode_navigation_{};
     ::at1::input::DrawEvidenceBuffer<GrathnodeBinding,SourceDrawFrame> grathnode_evidence_{};
-    std::uint32_t gallery_object_{},gallery_entry_stack_{},gallery_draw_stack_{},gallery_draw_context_{},gallery_count_{};
-    std::uint64_t gallery_generation_{},gallery_parent_scope_{},gallery_collected_frame_{},gallery_draw_frame_{};
+    std::uint32_t gallery_object_{},gallery_entry_stack_{},gallery_draw_context_{},gallery_count_{};
+    std::uint64_t gallery_generation_{},gallery_parent_scope_{};
     bool gallery_ready_{},gallery_mapped_{},gallery_image_entered_{},gallery_image_complete_{},gallery_overlay_complete_{};
     std::array<std::uint16_t,60> gallery_indices_{};
     std::array<std::uint32_t,60> gallery_labels_{},gallery_resources_{},gallery_types_{},gallery_tails_{};
-    GalleryBinding gallery_navigation_{},gallery_collected_{},gallery_draw_{};
+    GalleryBinding gallery_navigation_{};
+    ::at1::input::DrawEvidenceBuffer<GalleryBinding,SourceDrawFrame> gallery_evidence_{};
     ::at1::source_ui::SourceModalSession movie_session_{};
     std::uint32_t movie_count_{};
     std::uint64_t movie_generation_{},movie_parent_scope_{};

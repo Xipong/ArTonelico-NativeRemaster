@@ -176,7 +176,7 @@ void Coordinator::revoke() {
     presentation_.clear_pending();
     grathnode_navigation_={};grathnode_evidence_.clear_candidate();
     reyvateil_navigation_={};reyvateil_draw_={};reyvateil_image_entered_=reyvateil_image_complete_=false;
-    gallery_navigation_={};gallery_draw_={};gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
+    gallery_navigation_={};gallery_evidence_.clear_candidate();gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
 }
 void Coordinator::handoff(Owner next) {
     if (next==owner_) return;
@@ -709,34 +709,34 @@ void Coordinator::gallery_observe(Cpu &c,std::uint32_t pc,std::span<const std::u
     }
     frame_boundary(ram);
     if(pc==0x2d7340) {
-        gallery_draw_={};gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
+        gallery_evidence_.clear_candidate();gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
         const auto b=gallery_binding(ram);
         if(owner_==Owner::gallery&&b.source.object&&c.r[5].w[0]==b.source.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==b.source.object) {
-            gallery_draw_=b;gallery_draw_frame_=collection_token_;gallery_draw_stack_=sp;gallery_draw_context_=c.r[4].w[0];
+            gallery_evidence_.begin(b,{sp,collection_token_});gallery_draw_context_=c.r[4].w[0];
         }
     } else if(pc==0x1345e8) {
         const auto b=gallery_binding(ram);
-        if(owner_==Owner::gallery&&b.source.object&&gallery_draw_==b&&gallery_draw_frame_==collection_token_&&std::uint64_t(sp)+64==gallery_draw_stack_&&
+        if(owner_==Owner::gallery&&b.source.object&&gallery_evidence_.candidate()==b&&gallery_evidence_.marker().token==collection_token_&&std::uint64_t(sp)+64==gallery_evidence_.marker().stack&&
            c.r[31].w[0]==0x134ca0&&c.r[4].w[0]==gallery_draw_context_&&u32(ram,sp+16)==0x2d7364&&u32(ram,sp+48)==0x13cd50)
             gallery_image_entered_=true;
     } else if(pc==0x1348a4) {
         const auto b=gallery_binding(ram);
-        if(gallery_image_entered_&&owner_==Owner::gallery&&b.source.object&&gallery_draw_==b&&gallery_draw_frame_==collection_token_&&std::uint64_t(sp)+144==gallery_draw_stack_&&
+        if(gallery_image_entered_&&owner_==Owner::gallery&&b.source.object&&gallery_evidence_.candidate()==b&&gallery_evidence_.marker().token==collection_token_&&std::uint64_t(sp)+144==gallery_evidence_.marker().stack&&
            c.r[18].w[0]==gallery_draw_context_&&u32(ram,sp+72)==0x134ca0&&u32(ram,sp+96)==0x2d7364&&u32(ram,sp+128)==0x13cd50)
             gallery_image_complete_=true;
         gallery_image_entered_=false;
     } else if(pc==0x2d73cc) {
         const auto b=gallery_binding(ram);
-        if(owner_==Owner::gallery&&b.source.object&&gallery_draw_==b&&gallery_draw_frame_==collection_token_&&!b.overlay_hidden&&gallery_image_complete_&&
-           c.r[16].w[0]==b.source.object&&std::uint64_t(sp)+32==gallery_draw_stack_&&u32(ram,sp+16)==0x13cd50)
+        if(owner_==Owner::gallery&&b.source.object&&gallery_evidence_.candidate()==b&&gallery_evidence_.marker().token==collection_token_&&!b.overlay_hidden&&gallery_image_complete_&&
+           c.r[16].w[0]==b.source.object&&std::uint64_t(sp)+32==gallery_evidence_.marker().stack&&u32(ram,sp+16)==0x13cd50)
             gallery_overlay_complete_=true;
     } else if(pc==0x2d73d0) {
         const auto b=gallery_binding(ram);
-        if(owner_==Owner::gallery&&b.source.object&&gallery_draw_==b&&gallery_draw_frame_==collection_token_&&gallery_image_complete_&&(b.overlay_hidden||gallery_overlay_complete_)&&
-           std::uint64_t(sp)+32==gallery_draw_stack_&&u32(ram,sp+16)==0x13cd50) {
-            gallery_collected_=b;gallery_collected_frame_=collection_token_;
+        if(owner_==Owner::gallery&&b.source.object&&gallery_evidence_.candidate()==b&&gallery_evidence_.marker().token==collection_token_&&gallery_image_complete_&&(b.overlay_hidden||gallery_overlay_complete_)&&
+           std::uint64_t(sp)+32==gallery_evidence_.marker().stack&&u32(ram,sp+16)==0x13cd50) {
+            gallery_evidence_.collect(b,collection_token_);
         }
-        gallery_draw_={};gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
+        gallery_evidence_.clear_candidate();gallery_image_entered_=gallery_image_complete_=gallery_overlay_complete_=false;
     }
 }
 Coordinator::KeyboardMenuBinding Coordinator::movie_binding(std::span<const std::uint8_t> ram,bool require_map) const {
@@ -1094,7 +1094,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     if (start_collection && collection_token_!=frame+1) {
         collection_token_=frame+1; shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
         dialogue_.begin_frame(collection_token_);
-        save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_collected_={};gallery_collected_frame_=0;grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
+        save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
     }
     Owner next=Owner::none;
     std::uint32_t slot=0; std::uint64_t generation=0;
@@ -2362,8 +2362,8 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         s.valid=reyvateil_collected_frame_==frame && reyvateil_collected_.source.object && reyvateil_collected_==reyvateil_binding(ram);
         if(s.valid)s.reyvateil=reyvateil_collected_;
     } else if(owner_==Owner::gallery) {
-        s.valid=gallery_collected_frame_==frame && gallery_collected_.source.object && gallery_collected_==gallery_binding(ram);
-        if(s.valid)s.gallery=gallery_collected_;
+        s.valid=gallery_evidence_.token()==frame && gallery_evidence_.collected().source.object && gallery_evidence_.collected()==gallery_binding(ram);
+        if(s.valid)s.gallery=gallery_evidence_.collected();
     } else if(owner_==Owner::movie_theater) {
         s.valid=movie_evidence_.token()==frame && movie_evidence_.collected().object && movie_evidence_.collected()==movie_binding(ram);
         if(s.valid)s.movie=movie_evidence_.collected();
@@ -2422,7 +2422,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) { s.valid=true; s.dialogue=*draw; }
     }
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
-    save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_collected_={};gallery_collected_frame_=0;grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
+    save_evidence_.clear_collected();equipment_collected_={};equipment_collected_frame_=0;title_evidence_.clear_collected();extra_evidence_.clear_collected();music_evidence_.clear_collected();movie_evidence_.clear_collected();gallery_evidence_.clear_collected();grathnode_evidence_.clear_collected();reyvateil_collected_={};reyvateil_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     if (!presentation_.submit(s)) revoke(); // bounded refusal, never latest-draw fallback
 }

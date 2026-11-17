@@ -55,5 +55,14 @@ int main(){walk({}, {},6);assert(checks==299593);frame_walk({}, {},6);assert(fra
         }
     }
     at1::input::DrawEvidenceBuffer<Value,std::uint8_t> markerless;markerless.begin({9,1},0);markerless.collect({9,1},7);markerless.clear_candidate();assert(markerless.collected()==(Value{9,1})&&markerless.token()==7&&markerless.marker()==0);
+    // Gallery and Grathnode retain distinct frame markers and collection lifetimes.
+    std::array<FrameBuffer,2> framed;
+    for(unsigned i=0;i<2;++i){framed[i].begin({i+3,i},{70+i,UINT64_MAX-i});framed[i].collect({i+3,i},90+i);}
+    for(unsigned victim=0;victim<2;++victim){auto isolated=framed;isolated[victim].clear_candidate();
+        for(unsigned i=0;i<2;++i){assert(isolated[i].marker()==framed[i].marker());assert(isolated[i].collected()==framed[i].collected());assert(isolated[i].token()==framed[i].token());
+            assert(isolated[i].candidate()==(i==victim?Value{}:framed[i].candidate()));}
+        isolated[victim].clear_collected();assert(isolated[victim].marker()==framed[victim].marker());
+        assert(isolated[1-victim].collected()==framed[1-victim].collected());
+    }
     std::cout<<"draw evidence parity PASS: "<<checks<<" observations\n";
 }
