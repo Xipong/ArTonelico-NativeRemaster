@@ -259,8 +259,9 @@ class DirectorySnapshot:
 
     def _load(self,root,source_catalog):
         manifest=json.loads(bounded_at(root,'workspace.json',8<<20),object_pairs_hook=unique_object)
-        payloads={};digests={};total=0
+        payloads={};digests={};total=0;selected=[]
         for asset_id, filename in validated_selection(manifest,source_catalog):
+            selected.append((asset_id,filename))
             # A symlink is an error, including broken ones; never turn it into a
             # silent miss. Regular absent files intentionally retain originals.
             try: data=bounded_at(root,filename,MAX_ASSET)
@@ -271,6 +272,18 @@ class DirectorySnapshot:
             payloads[asset_id]=data;digests[asset_id]=hashlib.sha256(data).hexdigest()
         self._payloads=MappingProxyType(payloads)
         self.digests=MappingProxyType(digests)
+        # Selected rows already passed the same catalog validation above. Build
+        # the report from this capture, never by reopening a workspace pathname.
+        selected_ids={asset_id for asset_id,_ in selected}
+        originals={r['asset_id']:(r['decoded']['size'],r['decoded']['sha256'])
+                   for r in source_catalog['assets'] if r['asset_id'] in selected_ids}
+        self.entries=tuple(MappingProxyType(dict(asset_id=asset_id,file=filename,
+            present=asset_id in payloads,original_bytes=originals[asset_id][0],
+            original_sha256=originals[asset_id][1],
+            captured_bytes=len(payloads[asset_id]) if asset_id in payloads else None,
+            captured_sha256=digests.get(asset_id),
+            digest_changed=(digests[asset_id]!=originals[asset_id][1]) if asset_id in payloads else None))
+            for asset_id,filename in selected)
 
     def get(self, asset_id):
         """Known captured override bytes or None; performs no filesystem IO."""
