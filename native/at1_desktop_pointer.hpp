@@ -231,7 +231,7 @@ private:
     std::array<std::uint32_t,99> music_labels_{},music_tracks_{};
     KeyboardMenuBinding music_navigation_{},music_collected_{},music_draw_{};
     std::uint32_t reyvateil_object_{},reyvateil_entry_stack_{},reyvateil_draw_stack_{},reyvateil_draw_context_{};
-    std::uint64_t reyvateil_generation_{},reyvateil_parent_scope_{},reyvateil_collected_frame_{},reyvateil_draw_frame_{};
+    std::uint64_t reyvateil_generation_{},reyvateil_detail_scope_{},reyvateil_parent_scope_{},reyvateil_collected_frame_{},reyvateil_draw_frame_{};
     bool reyvateil_ready_{},reyvateil_image_entered_{},reyvateil_image_complete_{};
     ReyvateilBinding reyvateil_navigation_{},reyvateil_collected_{},reyvateil_draw_{};
     std::uint32_t grathnode_object_{},grathnode_entry_stack_{},grathnode_draw_stack_{};
