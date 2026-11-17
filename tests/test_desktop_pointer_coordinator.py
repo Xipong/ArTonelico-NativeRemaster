@@ -227,6 +227,9 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     card_source=(GENERATED/'unit_007C.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='8ec5f17e3981cf9894a3ce0f6daa6df0a73c4214fbb978ae644c5e9cc9ea424b'
     source+='void cards_item_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_007C(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==156)cards_item_hide(c,0,d);else throw std::runtime_error("unselected Cards detail edge");}\n'
     source+=wrap('cards_item_hide',part(card_source.decode(),0x2f10e8,0x2f1104))
+    for name,lo,hi in [('formation_root_selector',0x2c939c,0x2c93bc),('formation_party_selector',0x2c9d8c,0x2c9da8),('formation_support_selector',0x2ca540,0x2ca57c)]:
+        source+=wrap(name,part((out/'unit_0072.cpp').read_text(),lo,hi))
+    source+=wrap('formation_list_selector',part((GENERATED/'unit_0086.cpp').read_text(),0x31bfc4,0x31bfe0))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
