@@ -215,7 +215,8 @@ int main(int argc,char **argv){try{
  check(co.owner()==Owner::equipment&&!desktop_input::keyboard_navigation().active(409,transport.environment()),"equipment source entry inherited navigation");
  auto equipment_draw=[&](){c.r[5].w[0]=EO;c.r[29].w[0]=EO-64;c.r[31].w[0]=0x13cd50;equipment_hook_0030DAFC(c);
   ps2::st32(EO-96+24,0x13cd50);c.r[17].w[0]=EO;equipment_hook_0030DC90(c);};
- equipment_draw();submit(410);ack(410);flush();
+ // A successful native draw owns keys even when queued projection falls back.
+ equipment_draw();clock_at(410);co.on_frame_submitted(ram,410,false);ack(410);flush();
  check(desktop_input::keyboard_navigation().active(410,transport.environment()),"equipment completed draw ACK missing");
  check(!transport.click(410,10000,10000,false).owned,"equipment invented pointer surface");
  // Real equipment widget call site 2c2178 -> original selector11e830. Native

@@ -414,7 +414,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         // Source keyboard ownership does not depend on a coordinate transform.
         // Pointer admission does: movie/mixed fallback may use another aspect.
         if (!s.viewport_matches && owner_!=Owner::main_menu &&
-            owner_!=Owner::recipe && owner_!=Owner::battle) { revoke(); continue; }
+            owner_!=Owner::recipe && owner_!=Owner::battle && owner_!=Owner::equipment) { revoke(); continue; }
         if (!s.viewport_matches) {
             transport_.clear();menu_.cancel();recipe_.cancel();battle_.cancel();
             recipe_pending_=battle_pending_=false;
