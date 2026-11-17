@@ -75,6 +75,11 @@ public:
     // advances only after true. Missing/short source or queue backpressure returns
     // false without publishing either channel. Stale/stopped leases throw before
     // file I/O. No automatic game binding, source cursor or global SIF takeover.
+    enum class FileRefillResult { Accepted, Backpressure, MissingSource, EndOfSource, PartialTail, ReadFailure };
+    // Explicit result for producer scheduling. Only Backpressure is a queue retry;
+    // EOF/tail do not stop output, pad samples, or advance any source cursor.
+    FileRefillResult try_refill_lossless_pcm(std::uint64_t token,native_music::LosslessMusicCatalog &,
+                                           native_music::TrackKey,std::uint64_t frame_offset);
     bool refill_lossless_pcm(std::uint64_t token,native_music::LosslessMusicCatalog &,
                              native_music::TrackKey,std::uint64_t frame_offset);
     // Asynchronous common stereo gain through the original slot-1 command.

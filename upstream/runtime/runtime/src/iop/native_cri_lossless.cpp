@@ -25,13 +25,24 @@ bool Session::begin_lossless_pcm(native_music::LosslessMusicCatalog &catalog,
 
 bool Session::refill_lossless_pcm(std::uint64_t token,native_music::LosslessMusicCatalog &catalog,
                                   native_music::TrackKey key,std::uint64_t frame_offset) {
+    return try_refill_lossless_pcm(token,catalog,key,frame_offset)==FileRefillResult::Accepted;
+}
+
+Session::FileRefillResult Session::try_refill_lossless_pcm(std::uint64_t token,
+        native_music::LosslessMusicCatalog &catalog,native_music::TrackKey key,std::uint64_t frame_offset) {
     require_stereo_source(token);
+    const auto description=catalog.describe(key);
+    if(!description)return FileRefillResult::MissingSource;
+    if(!description->loop) {
+        if(frame_offset>=description->frame_count)return FileRefillResult::EndOfSource;
+        if(description->frame_count-frame_offset<256)return FileRefillResult::PartialTail;
+    }
     // Bounded producer I/O only. Original channel reservation/publication remains
     // the sole authority for backpressure and the atomic L/R queue commit.
     std::array<std::int16_t,256> left{},right{};
-    if(!catalog.replace(key,frame_offset,left,right))return false;
+    if(!catalog.replace(key,frame_offset,left,right))return FileRefillResult::ReadFailure;
     std::array<std::int16_t,512> interleaved{};
     for(std::size_t i=0;i<left.size();++i){interleaved[2*i]=left[i];interleaved[2*i+1]=right[i];}
-    return refill_stereo_pcm(token,interleaved);
+    return refill_stereo_pcm(token,interleaved)?FileRefillResult::Accepted:FileRefillResult::Backpressure;
 }
 }

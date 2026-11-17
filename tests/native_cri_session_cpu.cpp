@@ -207,12 +207,32 @@ int main(int argc,char**argv) {
     const auto before_io_fail=session->native_calls();
     assert(!session->refill_lossless_pcm(lease,catalog,{0,999},2048));
     assert(!session->refill_lossless_pcm(lease,catalog,{0,18},2048+96*256));
+    using Refill=ps2::iop::native_cri::Session::FileRefillResult;
+    assert(session->try_refill_lossless_pcm(lease,catalog,{0,999},0)==Refill::MissingSource);
+    assert(session->try_refill_lossless_pcm(lease,catalog,{0,18},2048+96*256)==Refill::EndOfSource);
+    assert(session->try_refill_lossless_pcm(lease,catalog,{0,18},~std::uint64_t(0))==Refill::EndOfSource);
+    assert(session->try_refill_lossless_pcm(lease,catalog,{0,18},2048+96*256-1)==Refill::PartialTail);
+    const auto broken=std::filesystem::path(argv[2]).parent_path()/"removed.wav";
+    std::filesystem::copy_file(std::filesystem::path(argv[2]).parent_path()/"replacement.wav",broken,
+                               std::filesystem::copy_options::overwrite_existing);
+    ps2::iop::native_music::LosslessMusicCatalog missing;
+    assert(missing.add({0,77},broken));
+    assert(std::filesystem::remove(broken));
+    assert(session->try_refill_lossless_pcm(lease,missing,{0,77},0)==Refill::ReadFailure);
     assert(session->native_calls()==before_io_fail);
     assert(session->queued_source_bytes()==queues_before_invalid);
+    ps2::iop::native_music::LosslessMusicCatalog looping;
+    assert(looping.add({0,78},std::filesystem::path(argv[2]).parent_path()/"replacement.wav",
+                       ps2::iop::native_music::FrameLoop{256,2048}));
+    // Initial eight chunks fill the original queue. Beyond-file offsets for an
+    // explicitly looping source are readable and reach that queue, not EOF.
+    assert(session->try_refill_lossless_pcm(lease,looping,{0,78},2048)==Refill::Backpressure);
     unsigned accepted=0,backpressure=0;std::size_t audible_frames=0,output_frames=0,first_frame=0,last_frame=0;
     for(unsigned step=0;step<1600;++step) {
         if(accepted<96) {
-            if(session->refill_lossless_pcm(lease,catalog,{0,18},2048+std::uint64_t(swap_refill?(accepted^1u):accepted)*256))++accepted;else ++backpressure;
+            const auto result=session->try_refill_lossless_pcm(lease,catalog,{0,18},2048+std::uint64_t(swap_refill?(accepted^1u):accepted)*256);
+            if(result==Refill::Accepted)++accepted;
+            else {assert(result==Refill::Backpressure);++backpressure;}
         }
         clock+=6144u*64u;
         const auto received=session->take_pcm(pcm);

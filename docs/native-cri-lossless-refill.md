@@ -46,3 +46,21 @@ which IOP/ADMA contribution. This API is not by itself long-running live game
 playback, device qualification or proof of seamless HD loop ownership. Those
 handoff and save/load contracts still gate any automatic takeover. Existing
 game replacement fallback and default-off loop policy are unchanged.
+
+## Scheduling results
+
+`try_refill_lossless_pcm` returns `Accepted`, `Backpressure`, `MissingSource`,
+`EndOfSource`, `PartialTail`, or `ReadFailure`. The existing bool API is retained
+and returns true only for `Accepted`. Only `Backpressure` identifies a queue-full
+retry. `EndOfSource` means a non-looping logical offset at or beyond the declared
+end; `PartialTail` means fewer than 256 frames remain. Neither silently pads,
+drops the tail, stops a session, or advances an offset. The lifecycle owner must
+choose its qualified completion/fallback policy. Looping catalog entries retain
+the catalog's explicit loop mapping rather than receiving a false EOF at file end.
+A metadata success does not prove the subsequent read; a missing/changed file is
+`ReadFailure`, not backpressure. Stale/stopped leases still throw before metadata
+or I/O. All operations retain the single serialized owner contract.
+
+The actual IRX test distinguishes successful commits and real backpressure on all
+96 refills, and checks missing identity, exact/beyond EOF, one-frame tail and a
+file removed after catalog registration without dispatching native commands.
