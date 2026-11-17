@@ -29,6 +29,12 @@ int main(){
  Texture empty;assert(!palette_transfer(empty,0,stream)&&stream==before);
  assert(palette_transfer(t,0x3fff,stream)&&stream.size()==608);
  assert(stream[96+16*2]==8&&stream[97+16*2]==0x80);
+
+ const auto previous=stream;fail=true;assert(!image_transfer(t,0,stream));fail=false;assert(stream==previous);
+ assert(!image_transfer(t,0x4000,stream)&&stream==previous);
+ assert(!image_transfer(empty,0,stream)&&stream==previous);
+ assert(image_transfer(t,0,stream)&&stream.size()==65632);
+ assert(std::equal(stream.begin()+96,stream.end(),t.indices.begin()));
  const auto transfer=stream;t.gs_palette.fill(0);t.indices.clear();file.clear();assert(stream==transfer);
  for(unsigned n:{0u,19u,532u,543u,66079u,66081u}){std::vector<std::uint8_t> bad(n);assert(!prepare_b01(bad,t));}
 }

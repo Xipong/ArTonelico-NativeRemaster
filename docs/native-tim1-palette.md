@@ -43,3 +43,28 @@ free and memcpy are controlled fixture boundaries. Original code/data is read
 from private inputs, not committed. Both source slices are digest-pinned. This is
 source parity, not live GPU acceptance or high-refresh interpolation. No gameplay
 time, saves, renderer defaults or runtime wiring are changed.
+
+
+## Source-backed indexed-plane stream
+
+`image_transfer` now also emits the independently owned 96-byte descriptor plus
+65536-byte indexed plane for this exact format. Actual source padding service
+`0x108E58` is run on every private atlas with the loader's 256×256, two-nibbles-per-
+pixel inputs. Its returned dimensions and every output byte match the owned raw
+indices; this is not a guessed swizzle or generic TIM upload strategy.
+
+The source image state service `0x10A234`, its dimension/log2 services
+`0x109F70..0x10A064`, and `0x33E018` run with the original image-type constants:
+PSMT8=19, CLUT PSMCT16=2, DBW=4 and dimensions 256×256. The emitted descriptor and
+payload are compared byte for byte with the native stream for all five atlases.
+Additional destination blocks 32, 512 and 16383 exercise descriptor encoding only.
+The last value is **not** asserted to have enough remaining VRAM for an image.
+The helper checks field width, not allocation: a future dispatcher must reserve
+the complete swizzled VRAM footprint, prevent overlap and enforce resource fences.
+No VRAM allocator, transfer execution, sampled TEX0 state or visible GPU frame is
+provided by this checkpoint. Runtime remains unchanged and the original path is
+still required until those separate gates are satisfied.
+
+The private source execution explicitly rejects nonzero color callbacks instead
+of emulating them. Allocation failure, invalid image sizes/destinations and owned
+output lifetime are also covered by the portable synthetic test.

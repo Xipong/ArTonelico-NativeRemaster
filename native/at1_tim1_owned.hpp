@@ -48,4 +48,21 @@ inline bool palette_transfer(const Texture&t,unsigned destination_block,std::vec
     }catch(const std::bad_alloc&){return false;}
 }
 
+// Image-only stream for the same witnessed format. The source padding service
+// leaves this exact 256x256 plane unchanged. Caller owns allocation/GS fences;
+// a valid 14-bit block number alone is not a VRAM capacity/lifetime guarantee.
+inline bool image_transfer(const Texture&t,unsigned destination_block,std::vector<std::uint8_t>&out) noexcept {
+    if(destination_block>0x3fff||t.indices.size()!=65536)return false;
+    try {
+        std::vector<std::uint8_t> stream(96+65536);
+        const auto put=[&](unsigned at,std::uint64_t x){for(unsigned i=0;i<8;++i)stream[at+i]=std::uint8_t(x>>(8*i));};
+        put(0,0x1000000000000004ull);put(8,14);
+        put(16,(std::uint64_t(destination_block)<<32)|(4ull<<48)|(19ull<<56));put(24,0x50);
+        put(32,0);put(40,0x51);put(48,256ull|(256ull<<32));put(56,0x52);put(64,0);put(72,0x53);
+        put(80,0x0800000000009000ull);put(88,0);
+        for(unsigned i=0;i<65536;++i)stream[96+i]=t.indices[i];
+        out=std::move(stream);return true;
+    }catch(const std::bad_alloc&){return false;}
+}
+
 }
