@@ -1,4 +1,5 @@
-#include "sprite_translation.hpp"
+#include "sprite_motion_candidate.hpp"
+#include "at1_scene_capture.hpp"
 #include <cassert>
 #include <iostream>
 #include <functional>
@@ -6,6 +7,7 @@ struct Command {unsigned pipeline,x,y,param;};
 struct Submission {std::uint64_t scene_submission{};std::vector<Command>commands;std::vector<unsigned>params,arena;};
 using ps2::at1_scene_provenance::GpuReceipt;
 using ps2::gs::isolated_replay::translate_sprite;
+using Capture=ps2::at1_scene_capture::Frame;
 int main() {
     Submission original;original.scene_submission=7;original.commands={{2,1,1,0}};
     original.params.resize(64);original.arena.resize(256,0);auto &a=original.arena;
@@ -58,5 +60,43 @@ int main() {
         assert(std::bit_cast<float>(s.arena[68])==2+delta);++count;
         if(delta!=0){const auto before=s.arena;assert(!translate_sprite(s,r,delta,0,1,16,2));assert(s.arena==before);++count;}
     }
+    using namespace ps2::gs::isolated_replay;
+    Capture ca;ca.table_unchanged=ca.actor_positions_restored=ca.origin_unchanged=true;ca.sprite_count=1;ca.transaction=1;ca.source_frame=10;ca.actors[0].source_address=0x100000;
+    ca.sprites[0].actor_address=0x100000;ca.sprites[0].component_address=0x200000;
+    Capture cb=ca;cb.transaction=2;cb.source_frame=11;
+    auto first=r;first.source.identity={1,10,0,0x100000,0x200000,0};
+    auto second=first;second.source.identity.transaction=2;second.source.identity.source_frame=11;
+    second.source.serial=2;second.submission=8;second.shape[4]=f(6);
+    auto candidate=sprite_motion_candidate(ca,first,cb,second,0.5f);
+    assert(candidate&&candidate->dx==2&&candidate->dy==0&&!candidate->presentation_safe);
+    auto owned=original;assert(replay_sprite_candidate(owned,ca,first,cb,second,0.5f,1,16,2));
+    assert(std::bit_cast<float>(owned.arena[68])==4);
+    unsigned rejected=0;
+    auto refuse=[&](auto mutate){auto a=ca,b=cb;auto x=first,y=second;mutate(a,x,b,y);
+        auto o=original;assert(!replay_sprite_candidate(o,a,x,b,y,0.5f,1,16,2));
+        assert(o.arena==original.arena);++rejected;};
+    refuse([](auto&,auto&,auto&b,auto&){++b.source_frame;});
+    refuse([](auto&,auto&,auto&b,auto&){++b.transaction;});
+    refuse([](auto&,auto&,auto&b,auto&){b.origin_after[0]=1;});
+    refuse([](auto&,auto&,auto&b,auto&){b.origin_before[0]=b.origin_after[0]=1;});
+    refuse([](auto&,auto&,auto&b,auto&){b.table_unchanged=false;});
+    refuse([](auto&,auto&,auto&b,auto&){b.actor_positions_restored=false;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprite_count=257;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprites[1]=b.sprites[0];b.sprite_count=2;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].transform[3]=1;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].local_vertices[3]=1;});
+    refuse([](auto&,auto&,auto&b,auto&){b.sprites[0].scratch_offset=16;});
+    refuse([](auto&,auto&,auto&b,auto&){b.actors[0].source_address=1;});
+    refuse([](auto&,auto&,auto&,auto&y){y.queue_completed=false;});
+    refuse([](auto&,auto&,auto&,auto&y){y.source.identity.actor_slot=30;});
+    refuse([](auto&,auto&,auto&,auto&y){y.source.identity.transaction=3;});
+    refuse([](auto&,auto&,auto&,auto&y){y.shape[8]=1;});
+    refuse([](auto&,auto&,auto&,auto&y){y.setup[0]=1;});
+    refuse([](auto&,auto&,auto&,auto&y){y.submission=7;});
+    refuse([](auto&,auto&,auto&,auto&y){y.source.serial=1;});
+    refuse([&](auto&,auto&,auto&,auto&y){y.shape[4]=f(std::numeric_limits<float>::infinity());});
+    assert(!sprite_motion_candidate(ca,first,cb,second,-1));
+    assert(!sprite_motion_candidate(ca,first,cb,second,std::numeric_limits<float>::quiet_NaN()));
+    std::cout<<rejected<<" bound capture candidate refusals + owned midpoint PASS\n";
     std::cout<<count<<" owned translation acceptance/refusal cases PASS\n";
 }

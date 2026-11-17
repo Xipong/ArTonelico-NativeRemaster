@@ -97,3 +97,30 @@ game-frame interpolation has been proven. A scene matcher must establish those
 facts before requesting any such intermediate; absent proof the original frame
 remains authoritative. The current witness is scale 1 on Mesa llvmpipe, not a
 Windows/Steam Deck performance or full-game acceptance test.
+
+### Capture-bound motion proposal (not presentation)
+
+`sprite_motion_candidate.hpp` connects two owned `at1_scene_capture::Frame`
+values and their completed GPU receipts to `translate_sprite`, instead of
+accepting an arbitrary displacement. Transactions and source frames must be
+adjacent. Each receipt must bind uniquely to its capture's actor/component/packet
+offset, have a current provenance serial, and represent an ordered completed
+submission. Missing, duplicate, overflowed or rejected capture data is refused.
+The source-bound origin must be unchanged both within and between captures;
+local sprite geometry, sampled transform, GPU material state, size, depth, color
+and texture coordinates must match. Only screen XY changes are proposed.
+
+The consumer owns values and does not access guest memory, advance simulation,
+call draw functions, or change presentation. `replay_sprite_candidate` applies
+that proposal only to an owned replay submission, using the existing atomic
+bounds/tile/resource validation. The CPU test now instantiates the **real capture
+Frame type**, verifies a midpoint write and 20 capture/receipt rejection cases,
+in addition to the 38 owned-translation cases (ASan/UBSan).
+
+Crucially `SpriteMotionCandidate::presentation_safe` remains false. Same actor
+address/component and matching sampled transform do not establish actor lifetime
+(no destroy/recreate between frames) or the entire camera. This is a diagnostic
+join ready for captured evidence, not an enabled gameplay interpolation mode.
+The game keeps its original raster fallback. Production use still needs
+source-bound generation and complete camera continuity, plus gameplay captures
+covering scene transitions and resource changes.
