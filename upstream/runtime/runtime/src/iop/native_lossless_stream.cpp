@@ -1,4 +1,5 @@
 #include "native_lossless_stream.hpp"
+#include "native_cri_session.hpp"
 #include <algorithm>
 #include <limits>
 #include <stdexcept>

@@ -1,4 +1,5 @@
 #include "native_lossless_stream.hpp"
+#include "native_cri_session.hpp"
 #include "native_lossless_music.hpp"
 #include "native_game_music_control.hpp"
 #include "cri_adxi_descriptor.hpp"

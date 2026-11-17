@@ -1,6 +1,7 @@
 // Exercise the production stream scheduler with a deterministic transport double.
 // This does not qualify CRI/IRX/mixer behavior; the retail Session fixture does.
 #include "native_lossless_stream.hpp"
+#include "native_cri_session.hpp"
 #include <cassert>
 #include <iostream>
 #include <stdexcept>

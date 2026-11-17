@@ -1,6 +1,7 @@
 #pragma once
-#include "native_cri_session.hpp"
 #include "native_music_source_block.hpp"
+
+namespace ps2::iop::native_cri { class Session; }
 
 namespace ps2::iop::native_music {
 // Serialized producer owner. Does not own an audio device, guest clock or SIF.
