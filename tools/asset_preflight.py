@@ -52,12 +52,7 @@ def selection_report(catalog, *, asset_ids=(), prefixes=()):
             decoded=original['decoded'];info=original['source']
             if original.get('kind')=='container' or decoded.get('codec') not in {'identity','LZR'}:
                 raise ValueError('only non-container identity/LZR assets supported')
-            name=original['archive_path'] or original['original_path']
-            logical=name[:-4] if decoded['codec']=='LZR' else name
-            row=dict(asset_id=original['asset_id'],container_path=original['container_path'],name=name,
-                     offset=info['byte_offset'],size=info['size'],original_sha256=info['sha256'],
-                     codec=decoded['codec'],decoded_size=decoded['size'],decoded_sha256=decoded['sha256'],
-                     file='/'.join(['assets',*original['container_path'][1:],logical]))
+            row=directory.source_row(original)
             # MAX_SOURCE is an absolute policy ceiling, not a measured RPK size.
             directory.validate_rows([row],directory.MAX_SOURCE)
             eligible.append(row)

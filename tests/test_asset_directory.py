@@ -221,7 +221,19 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIsInstance(body[-1],ast.For)
         self.assertIsInstance(body[-1].body[-1].value,ast.Yield)
         body[-1].body=body[-1].body[:-1]  # Only the new tuple handoff is omitted.
-        value=ast.dump(ast.Module(body=body,type_ignores=[]),include_attributes=False)
+        # Inline the exact pure mapping for the original semantic body pin.
+        mapping=next(x for x in tree.body if isinstance(x,ast.FunctionDef) and x.name=='source_row')
+        class Inline(ast.NodeTransformer):
+            def visit_Assign(self,node):
+                if (isinstance(node.value,ast.Call) and isinstance(node.value.func,ast.Name)
+                        and node.value.func.id=='source_row'):
+                    import copy
+                    statements=copy.deepcopy(mapping.body[1:-1])
+                    statements.append(ast.Assign(targets=node.targets,value=copy.deepcopy(mapping.body[-1].value)))
+                    return statements
+                return self.generic_visit(node)
+        normalized=Inline().visit(ast.Module(body=body,type_ignores=[]))
+        value=ast.dump(normalized,include_attributes=False)
         # Published 3be66c8c _load validations before each file read, excluding
         # only the separate payload/digest counters. Original order is retained.
         self.assertEqual(digest(value.encode()),'ba2f2dd88f6e2b4be71c0db91f7765603095477b6b8dc436e1d1f58b6ef24355')

@@ -129,6 +129,24 @@ def validate_rows(rows, source_size):
     return ordered
 
 
+def source_row(original):
+    """Canonical metadata projection only; caller retains admission and bounds.
+
+    Preserves source coordinates and decoded identity, never reads bytes or
+    authorizes replacement data. Each call returns a new dictionary; callers
+    must not mutate the borrowed container_path list from source metadata.
+    Codec/kind and source-binding admission remain at the existing call sites.
+    """
+    info=original['source'];decoded=original['decoded']
+    name=original['archive_path'] or original['original_path']
+    logical=name[:-4] if decoded['codec']=='LZR' else name
+    return dict(asset_id=original['asset_id'],container_path=original['container_path'],
+                name=original['archive_path'] or original['original_path'],offset=info['byte_offset'],
+                size=info['size'],original_sha256=info['sha256'],codec=decoded['codec'],
+                decoded_size=decoded['size'],decoded_sha256=decoded['sha256'],
+                file='/'.join(['assets', *original['container_path'][1:], logical]))
+
+
 def export(source, catalog_path, destination, asset_ids):
     catalog = load_json(catalog_path)
     if not isinstance(catalog, dict) or catalog.get('format') != 'at1-asset-registry-v1' or catalog.get('schema_version') != 1:
@@ -145,14 +163,7 @@ def export(source, catalog_path, destination, asset_ids):
     for row in selected:
         if row.get('kind') == 'container' or row.get('decoded', {}).get('codec') not in {'identity','LZR'}:
             raise ValueError('only non-container identity/LZR assets supported')
-        info = row['source'];decoded=row['decoded']
-        name=row['archive_path'] or row['original_path']
-        logical=name[:-4] if decoded['codec']=='LZR' else name
-        rows.append(dict(asset_id=row['asset_id'], container_path=row['container_path'],
-                         name=row['archive_path'] or row['original_path'], offset=info['byte_offset'],
-                         size=info['size'], original_sha256=info['sha256'], codec=decoded['codec'],
-                         decoded_size=decoded['size'],decoded_sha256=decoded['sha256'],
-                         file='/'.join(['assets', *row['container_path'][1:], logical])))
+        rows.append(source_row(row))
     destination = Path(destination)
     parent,name=parent_fd(destination)
     stage_fd=None
@@ -228,14 +239,7 @@ def validated_selection(manifest, source_catalog):
         original=known.get(row['asset_id'])
         if not original or original.get('kind')=='container' or original.get('decoded',{}).get('codec') not in {'identity','LZR'}:
             raise ValueError('unknown/unsupported source asset')
-        info=original['source'];decoded=original['decoded']
-        name=original['archive_path'] or original['original_path']
-        logical=name[:-4] if decoded['codec']=='LZR' else name
-        expected=dict(asset_id=original['asset_id'],container_path=original['container_path'],
-                      name=original['archive_path'] or original['original_path'],offset=info['byte_offset'],
-                      size=info['size'],original_sha256=info['sha256'],codec=decoded['codec'],
-                      decoded_size=decoded['size'],decoded_sha256=decoded['sha256'],
-                      file='/'.join(['assets', *original['container_path'][1:], logical]))
+        expected=source_row(original)
         if row!=expected: raise ValueError('directory asset differs from source catalog')
         yield row['asset_id'], row['file']
 
