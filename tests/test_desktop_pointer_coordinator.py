@@ -259,6 +259,15 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+='int music_command=-1;\nvoid unit_0012(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=106)throw std::runtime_error("unexpected music endpoint");music_command=c.r[4].sw[0];c.pc=c.r[31].w[0];}\n'
     source+=wrap('music_hall_map',part(extra.decode(),0x2d6a04,0x2d6aa8))
     source+=wrap('music_hall_update',part(extra.decode(),0x2d6b54,0x2d6bdc))
+    source+=wrap('movie_theater_map',part(extra.decode(),0x2d6dc4,0x2d6e70))
+    source+='void unit_0013(Cpu&,std::uint32_t,std::uint32_t);\n'
+    source+=wrap('movie_theater_update',part(extra.decode(),0x2d6f10,0x2d7034))
+    # Capture-only media endpoints: no decode, audio, files, waits or unlock writes.
+    source=source.replace('int music_command=-1;', 'std::vector<std::pair<unsigned,int>> movie_calls;\nint music_command=-1;')
+    source=source.replace('if(e!=106)throw std::runtime_error("unexpected music endpoint");music_command=c.r[4].sw[0];', 'if(e==123){movie_calls.emplace_back(0x148e20,0);c.pc=c.r[31].w[0];return;}if(e==152){movie_calls.emplace_back(0x1491fc,c.r[4].sw[0]);c.pc=c.r[31].w[0];return;}if(e!=106)throw std::runtime_error("unexpected music endpoint");movie_calls.emplace_back(0x148b84,c.r[4].sw[0]);music_command=c.r[4].sw[0];')
+    source=source.replace('void unit_0011(Cpu &c,std::uint32_t e,std::uint32_t){', 'extern std::vector<std::pair<unsigned,int>> movie_calls;bool movie_capture=false;\nvoid unit_0011(Cpu &c,std::uint32_t e,std::uint32_t){if(movie_capture&&((e==309&&c.r[31].w[0]==0x2d6f88)||(e==318&&(c.r[31].w[0]==0x2d6fd0||c.r[31].w[0]==0x2d7008)))){movie_calls.emplace_back(e==309?0x146a30:0x146bec,c.r[4].sw[0]);c.pc=c.r[31].w[0];return;}')
+    source+='void unit_0013(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=58&&e!=61)throw std::runtime_error("unexpected movie endpoint");movie_calls.emplace_back(e==58?0x14c8bc:0x14c8e8,c.r[4].sw[0]);c.pc=c.r[31].w[0];}\n'
+
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==77){c.pc=0x765430;return;}')
     source+=wrap('music_selector_activate',part((GENERATED/'unit_0010.cpp').read_text(),0x1427a8,0x14281c))
     source=source.replace('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==203){c.pc=0x765429;return;}')

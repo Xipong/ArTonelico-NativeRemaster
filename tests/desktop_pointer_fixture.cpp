@@ -1,3 +1,5 @@
+void movie_theater_map(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void movie_theater_update(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void music_constructor(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002D6BDC(ps2::Cpu&);
 void equipment_hook_002D6C40(ps2::Cpu&);
@@ -10,6 +12,8 @@ void music_selector_activate(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void music_hall_map(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void music_hall_update(ps2::Cpu&,std::uint32_t,std::uint32_t);
 extern int music_command;
+extern std::vector<std::pair<unsigned,int>> movie_calls;
+extern bool movie_capture;
 void equipment_hook_002D438C(ps2::Cpu&);
 void equipment_hook_002D43E8(ps2::Cpu&);
 void equipment_hook_002D43FC(ps2::Cpu&);
@@ -741,6 +745,28 @@ int main(int argc,char **argv){try{
    }
   }
   ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);
+ }
+ // Movie Theater always retains the first movie, even with no unlock flags.
+ {constexpr unsigned O=0x1600000,G=O+1040,FLAGS=0xc3f887,TABLE=0x896a00;
+  for(unsigned pattern=0;pattern<26;++pattern){
+   std::fill(ram.begin()+O,ram.begin()+O+4000,0);std::fill(ram.begin()+FLAGS,ram.begin()+FLAGS+23,0);std::vector<unsigned> rows;
+   for(unsigned i=0;i<23;++i){bool on=pattern<23?i==pattern:pattern==23?false:pattern==24?true:i%3==1;if(on)ram[FLAGS+i]=i%2?255:1;if(on||i==0)rows.push_back(i);}
+   const auto flags=std::vector<unsigned char>(ram.begin()+FLAGS,ram.begin()+FLAGS+23);
+   c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;movie_theater_map(c,0,0);check(c.pc==0x765431&&ps2::ld32(O+3976)==rows.size(),"Movie original compact count");
+   for(unsigned row=0;row<rows.size();++row){const auto i=rows[row];check(ps2::ld16(O+3928+2*row)==i&&ps2::ld16(O+3328+8*row)==0&&ps2::ld16(O+3330+8*row)==3&&ps2::ld32(O+3332+8*row)==ps2::ld32(TABLE+16*i),"Movie original compact row");}
+   for(unsigned row=0;row<rows.size();++row)for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_list_initialize(c,0,0);
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[5].w[0]=7;c.r[6].w[0]=rows.size();c.r[7].w[0]=1;c.r[8].w[0]=O+3328;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_constructor(c,0,0);check(c.pc==0x765428&&ps2::ld32(G)==0x434ca0&&ps2::ld32(G+12)==10&&ps2::ld32(G+36)==O+3328,"Movie real list constructor");
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_selector_activate(c,0,0);check(c.pc==0x765430,"Movie selector activation boundary");
+    ps2::st32(G+2144,0);ps2::st16(G+1092,0);ps2::st16(G+1088,row);ps2::st16(G+58+1030,row);ps2::st32(0xadea30,button);ps2::st32(0xadea28,button);movie_calls.clear();
+    c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;movie_capture=true;movie_theater_update(c,0,0);movie_capture=false;check(c.pc==0x765432&&c.r[2].sw[0]==(button==0x4000?1:-1),"Movie original handler return");
+    check(ps2::ld16(G+1088)<rows.size(),"Movie selector bounds");if(button==0x10&&row)check(ps2::ld16(G+1088)==row-1,"Movie Up");if(button==0x40&&row+1<rows.size())check(ps2::ld16(G+1088)==row+1,"Movie Down");
+    std::vector<std::pair<unsigned,int>> expected;const auto t=TABLE+16*rows[row];const int movie=ps2::ld32(t+4),music=ps2::ld32(t+8),resource=ps2::ld32(t+12);
+    if(button==0x2000&&movie>=0){if(resource>=0)expected.emplace_back(0x146a30,resource);if(music>=0){expected.emplace_back(0x148e20,0);expected.emplace_back(0x148b84,music);expected.emplace_back(0x14c8e8,movie);if(resource>=0)expected.emplace_back(0x146bec,resource);expected.emplace_back(0x1491fc,30);}else{expected.emplace_back(0x14c8bc,movie);if(resource>=0)expected.emplace_back(0x146bec,resource);}}
+    if(movie_calls!=expected){std::cerr<<"movie pattern="<<pattern<<" row="<<row<<" button="<<button<<" actual:";for(auto [pc,id]:movie_calls)std::cerr<<" "<<std::hex<<pc<<":"<<std::dec<<id;std::cerr<<" expected:";for(auto [pc,id]:expected)std::cerr<<" "<<std::hex<<pc<<":"<<std::dec<<id;std::cerr<<"\n";}check(movie_calls==expected,"Movie original command sequence (not row ordinal)");check(std::equal(flags.begin(),flags.end(),ram.begin()+FLAGS),"Movie changed unlock flags");
+   }
+  }
+  ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);movie_calls.clear();
  }
  // Source-bound title lifetime and complete draw, independent of pointer aspect.
  for(bool wide:{false,true}) {
