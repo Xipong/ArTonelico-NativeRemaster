@@ -67,7 +67,15 @@ def original_unit(name, current):
         raw = re.sub(r'^    '+re.escape(dialogue.NAMESPACE)+r'\.(?:before_draw|after_draw|native_lifetime)\([^;\n]+\);\n', '', raw, flags=re.M)
         raw = re.sub(re.escape(dialogue.NAMESPACE)+r'\.native_lifetime\([^;]+; ', '', raw)
         expected = dialogue.transform_unit(name, raw).replace(dialogue.INCLUDE, pointer.DESKTOP_INCLUDE, 1).replace(dialogue.NAMESPACE, pointer.DESKTOP_SESSION)
-    elif name == 'unit_0070.cpp' and current.startswith(INCLUDE):
+    elif name == 'unit_0077.cpp' and current.startswith(INCLUDE):
+        raw=current[len(INCLUDE):]
+        for pc in recipe.SHOP_SITES[name]:
+            hook=f'    ps2::at1_desktop_pointer::session().shop_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
+            anchor=f'L_{pc:08X}:\n'+hook
+            if raw.count(anchor)!=1:raise ValueError('exact Shop/menu source composition drift')
+            raw=raw.replace(anchor,f'L_{pc:08X}:\n',1)
+        expected=recipe.transform_unit(name,raw,desktop_modal=True)
+    elif name == 'unit_0070.cpp'  and current.startswith(INCLUDE):
         raw = current[len(INCLUDE):]
         for pc in recipe.TARGET_SITES[name]:
             hook = f'    ps2::at1_desktop_pointer::session().items_target_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n'
@@ -147,4 +155,5 @@ def main():
 
 if __name__ == '__main__':
     main()
+
 

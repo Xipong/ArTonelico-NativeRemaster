@@ -20,4 +20,8 @@ bool set_items_pointer_focus(Cpu &,std::uint32_t continuation,
 // Adjacent ordinal only; original clamp owns the resulting scroll/cache.
 bool scroll_items_pointer_focus(Cpu &,std::uint32_t continuation,
                                std::uint32_t owner,int ordinal,int item_id);
+// PRE original Shop phase3/10 callback; restores every CPU field except budget.
+// Only moves the five-row selector. No currency or inventory writes.
+bool set_shop_pointer_focus(Cpu &,std::uint32_t continuation,std::uint32_t owner,
+                            std::uint32_t framework_stack,int ordinal,int item_id,bool scrolling);
 }

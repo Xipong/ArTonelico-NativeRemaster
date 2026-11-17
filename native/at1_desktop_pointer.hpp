@@ -4,6 +4,7 @@
 #include "at1_dialogue_pointer.hpp"
 #include "at1_recipe_pointer.hpp"
 #include "at1_items_pointer.hpp"
+#include "at1_shop_pointer.hpp"
 #include "at1_items_categories.hpp"
 #include "at1_items_confirmation.hpp"
 #include "at1_items_target.hpp"
@@ -35,6 +36,7 @@ public:
     void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
     void items_target_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    void shop_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     void items_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     void recipe_observe(Cpu &, at1_recipe_pointer::Seam, std::span<const std::uint8_t> ram);
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
@@ -72,6 +74,8 @@ private:
         at1_crafting_pointer::Snapshot menu{};
         at1_dialogue_pointer::Snapshot dialogue{};
         at1_items_pointer::Snapshot items{};
+        at1_shop_pointer::Snapshot shop{};
+        bool shop_valid{};
         at1_items_categories::Snapshot item_tabs{};
         at1_items_confirmation::Snapshot item_confirm{};
         at1_items_target::Snapshot item_target{};
@@ -82,6 +86,7 @@ private:
         at1_system_menu::PointerSnapshot pc{};
         KeyboardMenuBinding equipment{}, save{}, title{};
     };
+    at1_shop_pointer::Binding shop_binding(std::span<const std::uint8_t>) const;
     KeyboardMenuBinding keyboard_menu_binding(std::span<const std::uint8_t>) const;
     std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
     KeyboardMenuBinding title_binding(std::span<const std::uint8_t>) const;
@@ -115,6 +120,11 @@ private:
     bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
     struct ItemDeferred { int action{},x{},y{}; bool valid{}; };
     ItemDeferred items_deferred_{};
+    at1_shop_pointer::Bridge shop_{""};
+    at1_shop_pointer::Snapshot shop_collected_{},shop_presented_{};
+    at1_shop_pointer::Binding shop_identity_{};
+    bool shop_collected_valid_{},shop_presented_valid_{},shop_pending_{};
+    std::uint64_t shop_pending_frame_{};
     at1_items_pointer::Bridge items_{""};
     at1_items_pointer::Snapshot items_collected_{}, items_presented_{};
     at1_items_pointer::Binding items_identity_{}, items_navigation_{};
@@ -180,6 +190,7 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+
 
 
 

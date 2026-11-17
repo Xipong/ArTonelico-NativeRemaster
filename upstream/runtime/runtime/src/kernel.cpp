@@ -683,6 +683,78 @@ bool scroll_items_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int 
     return items_pointer_focus(c,pc,owner,ordinal,id,true);
 }
 
+bool set_shop_pointer_focus(Cpu &c, std::uint32_t continuation,
+                              std::uint32_t owner, std::uint32_t framework_stack, int ordinal, int item_id, bool scrolling) {
+    auto ram = [](std::uint32_t a, std::uint32_t n) {
+        return a >= 0x100000 && a <= kRamSize && n <= kRamSize-a;
+    };
+    Thread *t=current();
+    if (&c!=&g_cpu || std::this_thread::get_id()!=g_ee_thread || !t ||
+        t->status!=kRun || t->wait!=kWaitNone || g_recipe_call || g_battle_call || g_text_call ||
+        g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
+        halted() || must_unwind() || (c.cop0[12]&7)!=1 || c.budget<192) return false;
+    const auto sp=c.r[29].w[0],g=owner+2224u;
+    if(!owner || (owner&15) || !ram(owner,73584) || c.r[4].w[0]!=owner ||
+       c.r[16].w[0]!=owner || c.r[28].w[0]!=0xa7ea70 || c.r[31].w[0]!=0x13cd18 ||
+       std::uint64_t(sp)+48!=framework_stack || (sp&15) || sp<0xd27c90 ||
+       !ram(sp-32,80) || (sp-32<owner+73584 && owner<sp+48) ||
+       (t->stack_size && (sp-32<t->stack || std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size)))return false;
+    const unsigned phase=ld16(owner);
+    if((phase!=3 && phase!=10) || continuation!=(phase==3?0x2dc1f0u:0x2dcc9cu) ||
+       ld32(continuation)!=0x27bdfff0 || ld16(owner+2)!=phase || (ld32(owner+4)&1) ||
+       ld32(owner+8)!=owner || ld32(owner+12)!=0x2dbaf0 || ld32(owner+20)!=0x2dbba0 ||
+       ld32(owner+24)!=0x2dbba8 || ld32(owner+432+phase*4)!=continuation ||
+       !has_code(0x142f00)||!has_code(0x11f31c))return false;
+    const int count=static_cast<std::int16_t>(ld16(g+68526));
+    const int scroll=static_cast<std::int16_t>(ld16(g+1092));
+    const int selected=static_cast<std::int16_t>(ld16(g+1088));
+    if(count<1||count>566||ordinal<0||ordinal>=count||scroll<0||scroll>std::max(0,count-5)||
+       selected<scroll||selected>=std::min(count,scroll+5)||
+       (!scrolling&&(ordinal<scroll||ordinal>=std::min(count,scroll+5)))||
+       (scrolling&&ordinal!=selected-1&&ordinal!=selected+1)||ld32(g)!=0x429510||
+       ld32(g+12)!=5||ld32(g+24)!=unsigned(count)||ld16(g+1082)!=count||
+       ld16(g+1084)!=1||ld16(g+1086)!=0||ld16(g+1090)!=std::min(count,5)||
+       ld32(g+2144)!=unsigned(scroll)||!(ld16(g+1094)&0x100)||item_id<0||item_id>=566||
+       ld16(owner+63376+ordinal*2)!=item_id||!(ld8(g+58+ordinal)&1))return false;
+    auto fingerprint=[](unsigned a,unsigned n) {
+        std::uint64_t h=14695981039346656037ull;
+        for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
+        return h;
+    };
+    if (fingerprint(0x142f00,0x84)!=0x23744eb3295ad997ull ||
+        fingerprint(0x11f31c,0xb4)!=0x5b50e20197d1ea9cull) return false;
+    const int next_scroll=ordinal<scroll ? ordinal : (ordinal>=scroll+std::min(count,5) ? ordinal-std::min(count,5)+1 : scroll);
+    const Cpu saved=c;
+    const int identity=g_current, wait_id=t->wait_id;
+    g_recipe_call=true;
+    auto fatal=[&]() -> void {
+        halt("AT1 Shop setter partial execution; cold restart required");
+        throw std::runtime_error("AT1 checked Shop setter invariant failed");
+    };
+    try {
+        c.r[4].sd[0]=g; c.r[5].sd[0]=ordinal;
+        c.r[31].sd[0]=continuation; c.pc=0x142f00;
+        // This two-function, five-row call graph has no syscall/IO and no other
+        // dependency. Reserve > its worst path: normal generated preempt stays
+        // untouched, and the caller's time/budget is charged, never replenished.
+        dispatch(c,0,0);
+        if (halted() || c.pc!=continuation || c.budget<0 || c.budget>=saved.budget ||
+            saved.budget-c.budget>192 || g_current!=identity || current()!=t ||
+            t->status!=kRun || t->wait!=kWaitNone || t->wait_id!=wait_id ||
+            c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
+            ld16(g+1088)!=ordinal || ld16(g+1092)!=next_scroll || ld32(g+2144)!=unsigned(next_scroll)) fatal();
+        for (int i=0;i<5;++i) if (ld8(g+48+i)!=(i==ordinal-next_scroll?0:255)) fatal();
+        const auto budget=c.budget;
+        c=saved; c.budget=budget;
+        g_recipe_call=false;
+        return true;
+    } catch (...) {
+        // The original setter may already have written RAM: no pretend rollback.
+        halt("AT1 checked Shop setter failed; cold restart required");
+        throw;
+    }
+}
+
 bool select_items_category(Cpu &c,std::uint32_t owner,int category) {
     auto ram=[](unsigned a,unsigned n){return a>=0x100000&&a<=kRamSize&&n<=kRamSize-a;};
     auto *t=current();
@@ -1768,6 +1840,7 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
 
 
 
