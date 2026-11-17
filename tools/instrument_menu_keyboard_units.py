@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Source-bound equipment keyboard ownership, after desktop/optional recipe hooks.
+"""Source-bound equipment/status keyboard ownership, after desktop/optional recipe hooks.
 
 No pad writes, substituted results, native calls or pointer geometry. The exact
 framework enter/return seams identify nested modal ownership; original input and
@@ -17,16 +17,19 @@ from instrument_fastboot_units import plain_path, read_inputs
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
+    'unit_0070.cpp': '5b0757d83695d3e2e153e7cba4c7d0f91f3e67c9a3c9aa90ceec57112c8725ba',
     'unit_000F.cpp': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
     'unit_0083.cpp': '803b0f137bedad1e3a05b8967427118d00665988b1a9e0416d21f4460138cd77',
     'unit_0084.cpp': '827ad183af5e7ec78077bc62fc42d122dca4fae7f8ec827048f793c88b0b179f',
 }
 SITES = {
+    'unit_0070.cpp': (0x2c3d34, 0x2c3d98, 0x2c3e24, 0x2c2784, 0x2c2a5c),
     'unit_000F.cpp': (0x13cc38, 0x13cd68),
     'unit_0083.cpp': (0x30dafc, 0x30dc90),
     'unit_0084.cpp': (0x310588, 0x3105ec, 0x310604),
 }
-WORDS = {0x310588: 0x3c0c0001, 0x3105ec: 0x3c0f0001,
+WORDS = {0x2c3d34: 0x3c0c0001, 0x2c3d98: 0x03a0202d, 0x2c3e24: 0x3c0c0001,
+         0x2c2784: 0x27bdffc0, 0x2c2a5c: 0xdfb00000,0x310588: 0x3c0c0001, 0x3105ec: 0x3c0f0001,
          0x310604: 0x3c0c0001, 0x13cc38: 0x27bdffd0,
          0x13cd68: 0x25efffff, 0x30dafc: 0x27bdffe0,
          0x30dc90: 0xdfb00000}

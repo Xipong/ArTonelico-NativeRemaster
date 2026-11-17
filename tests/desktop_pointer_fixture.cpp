@@ -1,3 +1,9 @@
+void equipment_hook_002C3D34(ps2::Cpu&);
+void equipment_hook_002C3D98(ps2::Cpu&);
+void equipment_hook_002C3E24(ps2::Cpu&);
+void equipment_hook_002C2784(ps2::Cpu&);
+void equipment_hook_002C2A5C(ps2::Cpu&);
+void status_tabs_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_00310588(ps2::Cpu&);
 void equipment_hook_003105EC(ps2::Cpu&);
 void equipment_hook_00310604(ps2::Cpu&);
@@ -250,6 +256,51 @@ int main(int argc,char **argv){try{
  c.r[16].w[0]=EO;c.r[29].w[0]=EO-64;equipment_hook_0013CD68(c);flush();
  check(!desktop_input::keyboard_navigation().active(533,transport.environment()),"equipment original framework return kept permit");
  c.r[29].w[0]=EO;equipment_hook_00310604(c);
+ // Status ID8 owns its exact allocation; both aspect modes are keyboard-only.
+ for(bool wide:{false,true}){
+ transport.publish_environment({true,true,false,wide,wide?14u:13u});flush();
+ constexpr unsigned SO=ES-87152,SW=SO+21200,ST=SO+86148;
+ c={};c.r[29].w[0]=ES;c.r[31].w[0]=0x2bf3c4;equipment_hook_002C3D34(c);
+ std::fill(ram.begin()+SO,ram.begin()+ES,0);ps2::st32(ES-16,0x2bf3c4);ps2::st32(SO+8,SO);
+ ps2::st32(SO+12,0x2c24d8);ps2::st32(SO+16,0x2c2714);ps2::st32(SO+20,0x2c2730);ps2::st32(SO+24,0x2c2784);
+ constexpr unsigned si[]={0x2c2afc,0x2c2d98,0x2c3240,0x2c369c,0x2c39fc},su[]={0x2c2c30,0x2c31a0,0x2c3580,0x2c3894,0x2c3be0};
+ for(unsigned i=0;i<5;++i){ps2::st32(SO+32+i*4,si[i]);ps2::st32(SO+432+i*4,su[i]);}
+ ps2::st32(SO+28,5);c.r[29].w[0]=SO;equipment_hook_002C3D98(c);
+ c.r[4].w[0]=SO;c.r[29].w[0]=SO;equipment_hook_0013CC38(c);ps2::st32(SO+1032,1);flush();
+ check(co.owner()==Owner::status&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status inherited navigation");
+ auto status_draw=[&](){c.r[5].w[0]=SO;c.r[29].w[0]=SO-48;c.r[31].w[0]=0x13cd50;equipment_hook_002C2784(c);
+  ps2::st32(SO-112+40,0x13cd50);c.r[18].w[0]=SO;equipment_hook_002C2A5C(c);};
+ auto status_ack=[&](){auto f=ps2::frame_count()+1;status_draw();clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
+ status_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status source draw ACK missing");
+ check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"status invented pointer surface");
+ transport.publish_environment({true,false,false,wide,wide?14u:13u});flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status focus loss kept lease");
+ transport.publish_environment({true,true,false,wide,wide?14u:13u});flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status focus regain invented ACK");status_ack();
+ status_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status failed presentation kept lease");status_ack();
+ // Exact Status horizontal tab consumer, actual left/right/cancel native pad bits.
+ for(unsigned button:{0x80u,0x20u,0x4000u}){
+  ps2::st32(ST,1|2|4|8);ps2::st32(ST+4,3);ps2::st32(ST+8,1);ps2::st32(0xadea30,button);
+  c={};c.budget=1000000;c.r[4].w[0]=ST;c.r[29].w[0]=SO-512;c.r[31].w[0]=0x765432;
+  status_tabs_native(c,0,0);
+  check(c.pc==0x765432&&c.r[2].w[0]==(button==0x4000?2u:4u),"status actual tab consumer result");
+  check(ps2::ld32(ST+8)==(button==0x80?0u:button==0x20?2u:1u),"status actual tab index");
+  check(ps2::ld32(0xadea30)==button,"status rewrote native input");
+ }
+ ps2::st32(0xadea30,0);
+ for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status held lease expired");}
+ c.r[4].w[0]=0x1600000;c.r[29].w[0]=SO-1024;equipment_hook_0013CC38(c);flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status unknown modal inherited lease");
+ c.r[16].w[0]=0x1600000;c.r[29].w[0]=SO-1072;equipment_hook_0013CD68(c);flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status modal return invented ACK");status_ack();
+ ps2::st32(SO+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status mutated callback kept lease");
+ ps2::st32(SO+432,su[0]);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status restored callback invented ACK");status_ack();
+ c.r[16].w[0]=SO;c.r[29].w[0]=SO-48;equipment_hook_0013CD68(c);flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status framework exit kept lease");
+ c.r[29].w[0]=SO;equipment_hook_002C3E24(c);
+ (void)SW;
+ }
  co.cancel();transport.publish({desktop_input::SurfaceKind::menu,999,38,false,false});ack(38,false);
  check(transport.click(38,100,100,false).generation==999,"retired ACK cleared another publisher");
  check(!co.bind_cold_boot(retail_sha256),"cancelled process rebound");

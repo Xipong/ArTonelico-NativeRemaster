@@ -3,6 +3,7 @@ Native renderer/audio endpoints remain explicit fixture boundaries; no game laun
 """
 from __future__ import annotations
 import ast
+import hashlib
 import importlib.util
 import os
 from pathlib import Path
@@ -91,7 +92,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     assert vblank.index('++g_frames;') < vblank.index('g_options.on_vblank()')
     assert 'std::uint64_t frame_count() { return g_frames; }' in system
     assert 'std::uint64_t frames_run() { return g_frames; }' in system
-    inc=['-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host')]
+    inc=['-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host')]
     checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),
              *[out/n for n in [*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256]]])
     old=load('desktop_dialogue_fixture',ROOT/'tests/test_native_dialogue_pointer.py')
@@ -154,6 +155,16 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
             at=unittext.index(f'L_{pc:08X}:\n')
             source+=f'void equipment_hook_{pc:08X}(Cpu&c){{'+''.join(unittext[at:].splitlines(True)[:3])+'}\n'
     source+=wrap('equipment_selector_native',part((out/'unit_0070.cpp').read_text(),0x2c2178,0x2c21ac))
+    tabs=part((out/'unit_0070.cpp').read_text(),0x2c3ef4,0x2c3fe8)
+    # Stitch original cross-unit tail labels, without replacing its input logic.
+    whole=(out/'unit_0070.cpp').read_text()
+    tabs+=whole[whole.index('L_002C3FE8:'):whole.index('\n}\n',whole.index('L_002C3FE8:'))]
+    for entry,pc in [(1,0x2c4000),(3,0x2c400c),(4,0x2c4010)]:
+        tabs=tabs.replace(f'[[clang::musttail]] return unit_0071(c, {entry}u, depth);',f'goto L_{pc:08X};')
+    tail=(GENERATED/'unit_0071.cpp').read_bytes()
+    assert hashlib.sha256(tail).hexdigest()=='e44718855b43b5f703abe928de40c7d11d95526c46ced1ff2f830dcaa1a5e3c5'
+    tabs+='\n'+part(tail.decode(),0x2c4000,0x2c401c)
+    source+=wrap('status_tabs_native',tabs)
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')

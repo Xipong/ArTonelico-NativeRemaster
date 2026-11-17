@@ -8,7 +8,7 @@
 #include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment };
+enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -114,6 +114,7 @@ private:
     at1_crafting_pointer::Binding main_navigation_{}; // admitted lifetime, not highlight geometry
     std::uint32_t equipment_object_{}, equipment_entry_stack_{};
     bool equipment_ready_{};
+    Owner keyboard_menu_owner_{Owner::none}; // mutually exclusive native stack allocation
     std::uint64_t equipment_generation_{}, framework_serial_{}, equipment_collected_frame_{}, equipment_draw_scope_{};
     std::uint32_t equipment_draw_stack_{};
     KeyboardMenuBinding equipment_navigation_{}, equipment_collected_{};
