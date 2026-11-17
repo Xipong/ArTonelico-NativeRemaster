@@ -99,6 +99,28 @@ int main(int argc,char**argv) {
         assert(!stream.set_paused(true)&&!stream.set_volume(255));
         std::cout<<"whole source "<<track<<" pause/gain/resume and retained frame/loop position PASS\n";
     }
+    // External session owner may revoke while start or volume ACK is pending.
+    for(unsigned phase=0;phase<3;++phase) {
+        assert(stream.begin({0,13213},0x4000));
+        if(phase) {
+            for(unsigned i=0;i<64 && session->source_state()!=native_cri::Session::SourceState::Playing;++i) {
+                clock+=6144u*64u;session->take_pcm(pcm);
+            }
+            assert(session->source_state()==native_cri::Session::SourceState::Playing);
+            if(phase==2)assert(stream.set_volume(200));
+        }
+        session->request_stop_source();
+        const auto cursor=stream.submitted_frames(),calls=session->native_calls();
+        stream.pump();
+        assert(stream.state()==native_music::LosslessStream::State::LostLease);
+        assert(stream.submitted_frames()==cursor&&session->native_calls()==calls);
+        assert(!stream.set_paused(true)&&!stream.set_volume(255));stream.stop();stream.pump();
+        assert(session->native_calls()==calls);
+        for(unsigned i=0;i<64 && session->source_state()!=native_cri::Session::SourceState::Idle;++i) {
+            clock+=6144u*64u;session->take_pcm(pcm);
+        }
+        assert(session->source_state()==native_cri::Session::SourceState::Idle);
+    }
     assert(stream.begin({0,13213},0x4000));
     for(unsigned i=0;i<64 && session->source_state()!=native_cri::Session::SourceState::Playing;++i) {
         clock+=6144u*64u;session->take_pcm(pcm);

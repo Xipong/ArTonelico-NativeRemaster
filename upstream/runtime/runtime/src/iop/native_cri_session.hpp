@@ -69,6 +69,9 @@ public:
                             std::uint32_t status_ee);
     // Opaque monotonically changing lease: reset/reopen invalidates old producers.
     std::uint64_t source_token() const;
+    // Non-mutating producer lease check. A requested stop revokes immediately,
+    // including while an earlier start/control ACK is still pending.
+    bool source_lease_active(std::uint64_t token) const;
     // Whole 256-frame stereo chunk or backpressure(false); never partial L/R.
     bool refill_stereo_pcm(std::uint64_t token,std::span<const std::int16_t> interleaved);
     // Explicit producer-thread file refill, exactly 256 frames. Caller's offset

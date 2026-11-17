@@ -14,7 +14,8 @@ bool LosslessStream::read(std::uint32_t valid,std::uint32_t padded) {
 }
 bool LosslessStream::owns_source() {
     if(!session_.ready() || session_.source_state()==native_cri::Session::SourceState::Idle ||
-       session_.source_token()!=token_) {
+       session_.source_token()!=token_ ||
+       (state_!=State::Stopping && !session_.source_lease_active(token_))) {
         state_=State::LostLease;return false;
     }
     return true;
