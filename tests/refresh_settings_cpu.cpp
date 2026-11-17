@@ -1,0 +1,45 @@
+#include "settings.hpp"
+#include "presentation.hpp"
+#include <cassert>
+#include <iostream>
+int main(int argc,char**argv){
+    assert(argc==2);
+    namespace player=at1_player_settings;
+    host_settings::Session s;s.path=argv[1];
+    player::atomic_ini(s.path,{{"fps_limit","60"},{"no_limit","0"}});
+    host_presentation::Boundary pacing;pacing.configure(60);
+    int applied=60;bool device_ok=true;
+    const auto setter=[&](const host_settings::Video&v,std::string&error){
+        if(!device_ok){error="display unavailable";return false;}
+        applied=v.fps;pacing.configure(v.fps);return true;
+    };
+    s.edit();
+    const auto choices=host_presentation::rates_for_display(player::presentation_rates,170,s.draft.fps);
+    while(s.draft.fps!=170)s.draft.fps=host_settings::cycle(s.draft.fps,1,choices);
+    assert(s.apply(100,setter)&&s.preview&&applied==170);
+    assert(player::read_player(s.path).at("fps_limit")=="60"); // preview is not saved
+    assert(s.apply(101,setter)&&!s.preview&&s.current.fps==170);
+    assert(player::read_player(s.path).at("fps_limit")=="170");
+    assert(player::read_player(s.path).at("no_limit")=="0"); // simulation setting untouched
+    s.edit();
+    const auto moved=host_presentation::rates_for_display(player::presentation_rates,75,s.draft.fps);
+    assert(std::find(moved.begin(),moved.end(),170)!=moved.end());
+    assert(std::find(moved.begin(),moved.end(),75)!=moved.end());
+    assert(s.current.fps==170&&applied==170); // detection alone never applies
+    s.draft.fps=75;assert(s.apply(1000,setter)&&applied==75);
+    assert(s.tick(1001,false,setter)&&applied==170&&s.draft.fps==170); // focus-loss rollback
+    s.edit();s.draft.fps=75;assert(s.apply(2000,setter));
+    assert(!s.tick(16999,true,setter));assert(s.tick(17000,true,setter)&&applied==170);
+    s.edit();s.draft.fps=75;device_ok=false;
+    assert(!s.apply(18000,setter)&&!s.preview&&applied==170&&s.current.fps==170);
+    device_ok=true;
+    // Applying unchanged FPS with an unrelated video setting retains deadline.
+    s.edit();s.draft.cursor=150;
+    const auto now=host_presentation::Clock::time_point{};
+    assert(pacing.begin(now));
+    assert(s.apply(19000,setter));
+    assert(!pacing.begin(now+std::chrono::milliseconds(1)));
+    assert(s.cancel(setter)&&!pacing.begin(now+std::chrono::milliseconds(2)));
+    assert(player::read_player(s.path).at("fps_limit")=="170");
+    std::cout<<"refresh settings: detect/edit/preview/keep/persist/monitor move/rollback/failure/phase PASS\n";
+}
