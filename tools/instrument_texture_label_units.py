@@ -158,13 +158,24 @@ def validate_aot(sources, p, elf):
     dispatch_guard(sources[UNIT], '0006', 0x118b90, 45)
     dispatch_guard(sources['unit_0005.cpp'], '0005', 0x116690, 150)
 
+
+def input_source_identity():
+    # Preserve explicit spec imports: load only the exact adjacent helper.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        '_at1_instrument_input_identity', Path(__file__).with_name('instrument_input_identity.py'))
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
 def snapshot(folder, elf, binding_path=PROFILE):
     p, digest = profile(binding_path)
     elf_reader(Path(elf).read_bytes(), p)
     files = inventory(Path(folder))
     sources = {n: (Path(folder) / n).read_text() for n in files if n.endswith('.cpp')}
     validate_aot(sources, p, Path(elf).read_bytes())
-    return {'format': 'at1-texture-label-unit-input-v1', 'elf_sha256': p['elf_sha256'], 'profile_sha256': digest, 'files': files}
+    return {'format': 'at1-texture-label-unit-input-v1', 'elf_sha256': p['elf_sha256'], 'profile_sha256': digest, 'files': files,
+            'source_identity': input_source_identity().capture(Path(__file__).resolve().parents[1], 'texture_label')}
 
 def initializer(raw):
     return '{' + ','.join(str(n) for n in raw) + '}'
@@ -237,6 +248,7 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     folder, output = Path(folder), Path(output)
     if output.exists() or output.is_symlink(): raise ValueError('refusing existing native label output')
     if folder.resolve().is_relative_to(output.resolve()) or output.resolve().is_relative_to(folder.resolve()): raise ValueError('native label input/output overlap')
+    input_source_identity().require_current(binding)
     current = snapshot(folder, elf, binding_path)
     if current != binding: raise ValueError('native label generated input binding drift')
     p, digest = profile(binding_path)

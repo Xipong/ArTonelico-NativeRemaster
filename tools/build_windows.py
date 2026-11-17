@@ -119,6 +119,7 @@ COMPOSITION_IMPORTS = {
     'artonelico_resources': (),
 }
 TEXTURE_LABEL_OPTIONAL_TOOLS = (
+    'tools/instrument_input_identity.py',
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
     'tools/instrument_ui_text_units.py', 'tools/instrument_name_text_units.py', 'tools/game_source_bindings.py',
     'config/game-bindings/slps-25604-ui.json', 'tools/instrument_recipe_pointer_units.py',
@@ -158,6 +159,8 @@ def composition_source_tools(roots, read):
             dependencies.append('tools/input_source_profiles.py')
         if stem == 'artonelico_resources' and 'at1_lzr.py' in siblings:
             dependencies.append('tools/at1_lzr.py')
+        if stem in ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_texture_label_units') and 'instrument_input_identity.py' in siblings:
+            dependencies.append('tools/instrument_input_identity.py')
         if stem == 'instrument_ui_text_units' and 'game_source_bindings' in imports:
             dependencies.append('config/game-bindings/slps-25604-ui.json')
         for dependency in dependencies:

@@ -58,6 +58,16 @@ def reviewed_predecessor(source):
         return False
 
 
+
+def input_source_identity():
+    # Preserve explicit spec imports: load only the exact adjacent helper.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        '_at1_instrument_input_identity', Path(__file__).with_name('instrument_input_identity.py'))
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
 def snapshot(folder, elf):
     folder, elf = Path(folder), Path(elf)
     data = elf.read_bytes()
@@ -89,13 +99,15 @@ def snapshot(folder, elf):
         if (not reviewed_predecessor(predecessor) or
                 prefix + ui.instrument_native_list(predecessor) != source):
             raise ValueError('unreviewed complete name consumer unit')
-    return {'format': 'at1-name-unit-input-v1', 'elf_sha256': sha(data), 'files': files}
+    return {'format': 'at1-name-unit-input-v1', 'elf_sha256': sha(data), 'files': files,
+            'source_identity': input_source_identity().capture(Path(__file__).resolve().parents[1], 'name_text')}
 
 def instrument(folder, output, elf, binding):
     folder, output = Path(folder), Path(output)
     if output.exists() or output.is_symlink(): raise ValueError('refusing existing name output')
     if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
         raise ValueError('name input/output overlap')
+    input_source_identity().require_current(binding)
     if binding != snapshot(folder, elf): raise ValueError('name generated source binding drift')
     files = {n: (folder/n).read_bytes() for n in binding['files']}
     if {n: sha(b) for n,b in files.items()} != binding['files']:

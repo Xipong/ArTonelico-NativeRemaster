@@ -543,6 +543,16 @@ def instrument_native_list(source):
     return source.replace(label, label + native_list_insertion(), 1)
 
 
+
+def input_source_identity():
+    # Preserve explicit spec imports: load only the exact adjacent helper.
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        '_at1_instrument_input_identity', Path(__file__).with_name('instrument_input_identity.py'))
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
 def snapshot(folder, elf, *, profile=None):
     profile = active_profile(profile)
     data = Path(elf).read_bytes()
@@ -551,7 +561,8 @@ def snapshot(folder, elf, *, profile=None):
     system_page_binding(profile, image)
     return {'format': 'at1-ui-unit-input-v2', 'elf_sha256': sha(data),
             'profile_id': profile.name, 'profile_sha256': profile.profile_sha256,
-            'files': inventory(folder)}
+            'files': inventory(folder),
+            'source_identity': input_source_identity().capture(Path(__file__).resolve().parents[1], 'ui_text')}
 
 
 def instrument(folder, output, elf, binding, *, profile=None):
@@ -564,7 +575,8 @@ def instrument(folder, output, elf, binding, *, profile=None):
         raise ValueError('refusing existing UI output')
     if output.resolve().is_relative_to(folder.resolve()) or folder.resolve().is_relative_to(output.resolve()):
         raise ValueError('UI input/output overlap')
-    exact_keys(binding, ('format', 'elf_sha256', 'profile_id', 'profile_sha256', 'files'),
+    input_source_identity().require_current(binding)
+    exact_keys(binding, ('format', 'elf_sha256', 'profile_id', 'profile_sha256', 'files', 'source_identity'),
                'UI generated input binding (regenerate pre-profile snapshots)')
     if binding != snapshot(folder, elf, profile=profile):
         raise ValueError('UI generated source binding drift')
