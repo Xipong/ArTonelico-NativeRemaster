@@ -2,6 +2,7 @@
 #include "at1_tim1_owned.hpp"
 #include <filesystem>
 #include "at1_owned_hse_translation.hpp"
+#include "at1_owned_hse_stream.hpp"
 using Bytes=std::vector<unsigned char>;
 int main(int argc,char**argv){using namespace ps2;assert(argc==5);
  std::ifstream ef(argv[2],std::ios::binary);Bytes elf{std::istreambuf_iterator<char>(ef),{}};assert(elf.size()==9974324);std::memcpy(ram.data()+0x100000,elf.data()+0x1000,9938616);
@@ -57,5 +58,20 @@ int main(int argc,char**argv){using namespace ps2;assert(argc==5);
  for(std::size_t i=0;i<positions.size();++i)std::copy_n(midpoint.begin()+i*112,112,stream.begin()+positions[i]);
  assert(stream==frames[1]); // Includes exact resource/state/transfer order.
  std::cout<<"owned midpoint equals complete source-state stream; fixed fixture generations only\n";
+
+ at1::owned_hse_stream::Pair full;
+ auto frame=[&](unsigned n){return at1::owned_hse_stream::Frame{{gen::actor_generation,1,1,object,0x126328,0,0,0},1+n/2,1000000+n*1000000,1+n/2,frames[n]};};
+ assert(!full.push(frame(0)));assert(full.push(frame(2)));
+ Bytes complete;assert(full.sample(2000000,complete)&&complete==frames[1]);
+ // Non-sprite resource/state edits must never inherit previous translation.
+ for(auto where:{std::size_t(16),std::size_t(112),std::size_t(4096)}){
+  full.reset();assert(!full.push(frame(0)));auto changed=frame(2);changed.bytes[where]^=1;
+  assert(!full.push(std::move(changed)));Bytes sentinel{9,8};assert(!full.sample(2000000,sentinel)&&sentinel==Bytes({9,8}));
+ }
+ full.reset();assert(!full.push(frame(0)));auto camera=frame(2);++camera.identity.camera_generation;
+ assert(!full.push(std::move(camera)));assert(!full.sample(2000000,complete));
+ full.reset();assert(!full.push(frame(0)));assert(full.push(frame(2)));assert(full.sample(2000000,complete)&&complete==frames[1]);
+ std::ofstream middle(std::filesystem::path(argv[4])/"hse-midpoint.gif",std::ios::binary);middle.write(reinterpret_cast<const char*>(complete.data()),complete.size());assert(middle.good());
+ std::cout<<"bounded owned complete stream: midpoint exact, state/resource/camera refusals and recovery PASS\n";
 
 }

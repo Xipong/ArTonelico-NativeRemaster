@@ -40,12 +40,13 @@ def test_hse_cpu_compute_parity(tmp_path):
             options=['-DPS2_GPU','-DHSE_GPU',str(library)]
         exe=tmp_path/('replay-'+mode)
         subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O0','-mavx2','-ffunction-sections','-fdata-sections','-I'+str(tmp_path),'-I'+str(include),'-I'+str(ROOT/'native'),'-I'+str(runtime/'include'),'-I'+str(runtime/'src'),*map(str,sources),*options,'-Wl,--gc-sections','-pthread','-o',str(exe)],check=True)
-        for x in (320,321,322):
+        for x in (320,321,322,"midpoint"):
             output=tmp_path/f'{mode}-{x}.rgba'
             run=subprocess.run([str(exe),str(tmp_path/f'hse-{x}.gif'),str(output)],check=True,env=env,capture_output=True,text=True)
             if mode=='gpu':assert '[gpu]' in run.stderr and 'Validation Error' not in run.stderr
             print(run.stderr);print(run.stdout)
             data=output.read_bytes();assert len(data)==640*448*4
             outputs[mode,x]=data
-    for x in (320,321,322):assert outputs['cpu',x]==outputs['gpu',x]
+    for x in (320,321,322,"midpoint"):assert outputs['cpu',x]==outputs['gpu',x]
     assert outputs['gpu',320]!=outputs['gpu',321]!=outputs['gpu',322]
+    assert outputs["gpu","midpoint"]==outputs["gpu",321]
