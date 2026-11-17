@@ -32,7 +32,11 @@ bool prepare(unsigned index, Render render, native_ui::Canvas &out) {
     const int w=(sw*2+2)/3,h=(sh*2+2)/3,cw=364,ch=92;
     if(w>cw-8 || h>ch-8) return false; // one logical pixel clear on every edge
     native_ui::Canvas canvas;canvas.width=91;canvas.height=23;canvas.raster_scale=4;
-    canvas.rgba.assign(cw*ch,0);const int ox=(cw-w)/2,oy=(ch-h)/2;
+    // All ten original AT_RING_MOJI rows start at source U=0 in the same
+    // 91x23 sprite, drawn at the panel's fixed +24,+1 label origin. Re-centering
+    // each translated word introduced a different horizontal displacement.
+    // Retain one logical pixel of AA safety; no glyph scaling or guest-anchor edit.
+    canvas.rgba.assign(cw*ch,0);const int ox=4,oy=(ch-h)/2;
     for(int y=0;y<h;++y) for(int x=0;x<w;++x) {
         const double x0=x*1.5,x1=(x+1)*1.5,y0=y*1.5,y1=(y+1)*1.5;
         double alpha=0;std::array<double,3> rgb{};
@@ -52,3 +56,4 @@ bool prepare(unsigned index, Render render, native_ui::Canvas &out) {
     out=std::move(canvas);return true;
 }
 }
+
