@@ -1,3 +1,10 @@
+void equipment_hook_002DD488(ps2::Cpu&);
+void equipment_hook_002DD4F8(ps2::Cpu&);
+void equipment_hook_002DD6C0(ps2::Cpu&);
+void equipment_hook_002DBBA8(ps2::Cpu&);
+void equipment_hook_002DBD68(ps2::Cpu&);
+void shop_buy_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void shop_sell_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_0030C4E8(ps2::Cpu&);
 void equipment_hook_0030C0F0(ps2::Cpu&);
 void equipment_hook_0030C314(ps2::Cpu&);
@@ -352,6 +359,61 @@ int main(int argc,char **argv){try{
  transport.publish_environment({true,true,false,wide,wide?16u:15u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save focus regain invented ACK");save_ack();
  c.r[29].w[0]=LOOP;equipment_hook_0030C34C(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save native loop exit kept lease");
  c.r[29].w[0]=ES-16;equipment_hook_0030C578(c);flush();
+ }
+ // Shop is entered by a different native framework, never by main-menu ID.
+ c.r[29].w[0]=mf::N;hook_002BF6AC(c);c.r[29].w[0]=mf::N;hook_002BF6CC(c);
+ for(bool wide:{false,true}){
+ transport.publish_environment({true,true,false,wide,wide?18u:17u});flush();
+ constexpr unsigned PARENT=0x1700000,PSTACK=0x1b00000,SS=PSTACK-64,SHOP=SS-73584,G=SHOP+2224;
+ std::fill(ram.begin()+PARENT,ram.begin()+PARENT+2290,0);ps2::st32(PARENT+432,0x2e4bd4);ps2::st16(PARENT+2288,7);
+ c={};c.r[4].w[0]=PARENT;c.r[29].w[0]=PSTACK;equipment_hook_0013CC38(c);
+ c.r[16].w[0]=PARENT;c.r[4].w[0]=7;c.r[29].w[0]=SS;c.r[31].w[0]=0x2e4bfc;ps2::st32(SS+8,0);equipment_hook_002DD488(c);flush();
+ check(co.owner()!=Owner::shop,"Shop unknown parent call acquired owner");
+ c.r[29].w[0]=SS;ps2::st32(SS+8,0x13cd18);equipment_hook_002DD488(c);
+ std::fill(ram.begin()+SHOP,ram.begin()+SS,0);ps2::st32(SS-8,0x2e4bfc);ps2::st32(SHOP+8,SHOP);
+ ps2::st32(SHOP+12,0x2dbaf0);ps2::st32(SHOP+16,0x2dbb7c);ps2::st32(SHOP+20,0x2dbba0);ps2::st32(SHOP+24,0x2dbba8);
+ constexpr unsigned shi[]={0x2dbd78,0x2dbeb4,0x2dc058,0x2dc1b0,0x2dc290,0x2dc2bc,0x2dc5a8,0x2dc650,0x2dc810,0x2dc9f8,0x2dcc7c,0x2dcd3c,0x2dcd68,0x2dcf5c,0x2dd004,0x2dd1c4,0x2dd340};
+ constexpr unsigned shu[]={0x2dbe68,0x2dbfd0,0x2dc184,0x2dc1f0,0x2dc298,0x2dc534,0x2dc5e8,0x2dc770,0x2dc908,0x2dcc08,0x2dcc9c,0x2dcd44,0x2dcee8,0x2dcf9c,0x2dd124,0x2dd2bc,0x2dd460};
+ for(unsigned i=0;i<17;++i){ps2::st32(SHOP+32+i*4,shi[i]);ps2::st32(SHOP+432+i*4,shu[i]);}
+ ps2::st32(SHOP+28,17);ps2::st16(SHOP+1038,7);ps2::st16(SHOP,3);c.r[29].w[0]=SHOP;equipment_hook_002DD4F8(c);
+ c.r[4].w[0]=SHOP;c.r[29].w[0]=SHOP;equipment_hook_0013CC38(c);ps2::st32(SHOP+1032,1);flush();
+ check(co.owner()==Owner::shop&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop inherited lease");
+ auto shop_draw=[&](){c.r[5].w[0]=SHOP;c.r[29].w[0]=SHOP-48;c.r[31].w[0]=0x13cd50;equipment_hook_002DBBA8(c);
+  ps2::st32(SHOP-80+16,0x13cd50);c.r[17].w[0]=0xade9c0;equipment_hook_002DBD68(c);};
+ auto shop_ack=[&](){shop_draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
+ shop_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop draw ACK missing");
+ check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Shop invented pointer surface");
+ // A phase change between draw begin/end cannot reuse the previous image.
+ ps2::st16(SHOP,3);c.r[5].w[0]=SHOP;c.r[29].w[0]=SHOP-48;c.r[31].w[0]=0x13cd50;equipment_hook_002DBBA8(c);
+ ps2::st16(SHOP,10);ps2::st32(SHOP-80+16,0x13cd50);c.r[17].w[0]=0xade9c0;equipment_hook_002DBD68(c);
+ submit(ps2::frame_count()+1);ack(ps2::frame_count());flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop mixed-phase draw admitted");
+ shop_ack();shop_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop failed presentation kept lease");shop_ack();
+ for(unsigned phase:{3u,10u})for(unsigned button:{0x2000u,0x4000u}){
+  ps2::st16(SHOP,phase);flush();shop_ack();
+  mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+G+58);
+  ps2::st16(SHOP+3312,0);ps2::st16(G+1092,0);ps2::st32(G+12,1);ps2::st32(G+2144,0);ps2::st16(SHOP+1044,0);ps2::st16(SHOP+63376,0);
+  ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=SHOP;c.r[29].w[0]=SHOP-512;c.r[31].w[0]=0x765432;
+  if(phase==3)shop_buy_native(c,0,0);else shop_sell_native(c,0,0);
+  check(c.pc==0x765432&&c.r[2].sw[0]==-1,"Shop original stage return");
+  check(ps2::ld16(SHOP)==(button==0x4000?1u:phase==3?4u:11u),"Shop original list action transition");
+  check(ps2::ld32(0xadea30)==button,"Shop adapter changed pad");flush();
+  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop transaction phase inherited lease");
+ }
+ ps2::st32(0xadea30,0);ps2::st16(SHOP,3);shop_ack();
+ ps2::st16(SHOP,10);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop buy ACK authorized sell phase");shop_ack();
+ for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop held lease expired");}
+ for(unsigned phase:{0u,1u,2u,4u,5u,9u,11u,16u,17u,65535u}){
+  ps2::st16(SHOP,phase);flush();check(co.owner()==Owner::none&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"unsupported Shop phase borrowed owner");
+  ps2::st16(SHOP,3);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop phase resume invented ACK");shop_ack();
+ }
+ c.r[4].w[0]=0x1600000;c.r[29].w[0]=SHOP-1024;equipment_hook_0013CC38(c);flush();check(co.owner()==Owner::none,"Shop leaked into unknown modal");
+ c.r[16].w[0]=0x1600000;c.r[29].w[0]=SHOP-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop modal resume invented ACK");shop_ack();
+ ps2::st32(SHOP+432+3*4,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop changed callback kept lease");ps2::st32(SHOP+432+3*4,shu[3]);shop_ack();
+ transport.publish_environment({true,false,false,wide,wide?18u:17u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop focus loss kept lease");
+ transport.publish_environment({true,true,false,wide,wide?18u:17u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop focus regain invented ACK");shop_ack();
+ c.r[16].w[0]=SHOP;c.r[29].w[0]=SHOP-48;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop framework exit kept lease");
+ c.r[29].w[0]=SHOP;equipment_hook_002DD6C0(c);
+ c.r[16].w[0]=PARENT;c.r[29].w[0]=PSTACK-48;equipment_hook_0013CD68(c);flush();
  }
  co.cancel();transport.publish({desktop_input::SurfaceKind::menu,999,38,false,false});ack(38,false);
  check(transport.click(38,100,100,false).generation==999,"retired ACK cleared another publisher");

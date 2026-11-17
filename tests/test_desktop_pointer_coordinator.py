@@ -176,6 +176,17 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     unit=(out/'unit_0083.cpp').read_text()
     for name,lo,hi in [('save_timer',0x30cac0,0x30cadc),('save_busy',0x30cadc,0x30caf8),('save_set',0x30cf34,0x30cf4c),('save_get',0x30cf4c,0x30cf60)]:source+=wrap(name,part(unit,lo,hi))
     source+=wrap('save_slots_native',part(slot_source.decode(),0x30bd4c,0x30bfb0))
+    source=source.replace('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t){',
+        'void shop_generic(Cpu&,std::uint32_t,std::uint32_t);void shop_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==221){shop_generic(c,0,d);return;}if(e==289){shop_hide(c,0,d);return;}')
+    source+='void shop_list(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0079(Cpu&c,std::uint32_t e,std::uint32_t d){if(e!=249)throw std::runtime_error("unselected Shop list");shop_list(c,0,d);}\n'
+    source+='void unit_0087(Cpu&,std::uint32_t,std::uint32_t){throw std::runtime_error("unselected Shop preview refresh");}\n'
+    shop_unit=(GENERATED/'unit_0079.cpp').read_bytes()
+    assert hashlib.sha256(shop_unit).hexdigest()=='e53e46665e2bb88e108adc6843139661d6957027c71cee98f68e763286fd5605'
+    source+=wrap('shop_list',part(shop_unit.decode(),0x2e62b0,0x2e62d4))
+    source+=wrap('shop_generic',part((GENERATED/'unit_0010.cpp').read_text(),0x142294,0x142338))
+    source+=wrap('shop_hide',part((GENERATED/'unit_0010.cpp').read_text(),0x14302c,0x14305c))
+    source+=wrap('shop_buy_native',part((out/'unit_0077.cpp').read_text(),0x2dc1f0,0x2dc290))
+    source+=wrap('shop_sell_native',part((out/'unit_0077.cpp').read_text(),0x2dcc9c,0x2dcd3c))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')

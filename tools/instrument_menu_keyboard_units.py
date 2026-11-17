@@ -17,18 +17,23 @@ from instrument_fastboot_units import plain_path, read_inputs
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
+    'unit_0076.cpp': 'e6fcd509a0452f2a97b1c2d73704d08e1588a2e245c1b7fbf98180b276c4eea4',
+    'unit_0077.cpp': 'd70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288',
     'unit_0070.cpp': '5b0757d83695d3e2e153e7cba4c7d0f91f3e67c9a3c9aa90ceec57112c8725ba',
     'unit_000F.cpp': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
     'unit_0083.cpp': '803b0f137bedad1e3a05b8967427118d00665988b1a9e0416d21f4460138cd77',
     'unit_0084.cpp': '827ad183af5e7ec78077bc62fc42d122dca4fae7f8ec827048f793c88b0b179f',
 }
 SITES = {
+    'unit_0076.cpp': (0x2dbba8, 0x2dbd68),
+    'unit_0077.cpp': (0x2dd488, 0x2dd4f8, 0x2dd6c0),
     'unit_0070.cpp': (0x2c3d34, 0x2c3d98, 0x2c3e24, 0x2c2784, 0x2c2a5c),
     'unit_000F.cpp': (0x13cc38, 0x13cd68),
     'unit_0083.cpp': (0x30dafc, 0x30dc90, 0x30c4e8, 0x30c0f0, 0x30c314, 0x30c334, 0x30c34c, 0x30c578),
     'unit_0084.cpp': (0x310588, 0x3105ec, 0x310604),
 }
-WORDS = {0x30c4e8: 0x27bdfff0, 0x30c0f0: 0x8f8fafc0, 0x30c314: 0x0c0c2fec,
+WORDS = {0x2dd488: 0x3c0c0001, 0x2dd4f8: 0x0c06616a, 0x2dd6c0: 0x3c0c0001,
+         0x2dbba8: 0x27bdffe0, 0x2dbd68: 0xdfb10008, 0x2e4bd4: 0x27bdfff0, 0x2e4bf4: 0x0c0b7522,0x30c4e8: 0x27bdfff0, 0x30c0f0: 0x8f8fafc0, 0x30c314: 0x0c0c2fec,
          0x30c334: 0x0c041ad4, 0x30c34c: 0x0c042162, 0x30c578: 0xdfb00000,0x2c3d34: 0x3c0c0001, 0x2c3d98: 0x03a0202d, 0x2c3e24: 0x3c0c0001,
          0x2c2784: 0x27bdffc0, 0x2c2a5c: 0xdfb00000,0x310588: 0x3c0c0001, 0x3105ec: 0x3c0f0001,
          0x310604: 0x3c0c0001, 0x13cc38: 0x27bdffd0,

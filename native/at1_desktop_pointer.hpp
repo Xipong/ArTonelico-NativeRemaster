@@ -8,7 +8,7 @@
 #include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots };
+enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment, status, save_slots, shop };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -56,6 +56,7 @@ private:
     struct KeyboardMenuBinding {
         std::uint32_t object{};
         std::uint64_t generation{}, scope{};
+        std::uint32_t phase{};
         bool operator==(const KeyboardMenuBinding &) const = default;
     };
     struct FrameworkFrame { std::uint32_t object{}, stack{}; std::uint64_t scope{}; };
@@ -120,10 +121,11 @@ private:
     std::uint64_t save_generation_{}, save_collected_frame_{};
     bool save_ready_{};
     KeyboardMenuBinding save_navigation_{}, save_collected_{}, save_draw_{};
+    std::uint16_t shop_id_{};
     Owner keyboard_menu_owner_{Owner::none}; // mutually exclusive native stack allocation
     std::uint64_t equipment_generation_{}, framework_serial_{}, equipment_collected_frame_{}, equipment_draw_scope_{};
     std::uint32_t equipment_draw_stack_{};
-    KeyboardMenuBinding equipment_navigation_{}, equipment_collected_{};
+    KeyboardMenuBinding equipment_navigation_{}, equipment_collected_{}, equipment_draw_binding_{};
     std::array<FrameworkFrame,16> framework_{};
     unsigned framework_depth_{};
     Owner owner_{};
