@@ -258,7 +258,7 @@ void Coordinator::cancel() {
     menus_={}; menu_depth_=0; recipe_.reset(); recipe_identity_={};
     save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=save_caller_=0;save_title_scope_=0;
     title_object_=title_entry_stack_=0;title_ready_=title_action_pending_=false;
-    extra_object_=extra_entry_stack_=0;extra_parent_scope_=0;extra_ready_=extra_pending_=false;
+    extra_object_=extra_entry_stack_=0;extra_parent_scope_=cards_extra_scope_=0;extra_ready_=extra_pending_=false;
     framework_={};framework_depth_=0;equipment_object_=equipment_entry_stack_=0;equipment_ready_=false;
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
 }
@@ -304,12 +304,19 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
     for(unsigned i=0;i<spec->callbacks.size();++i)
         if(u32(ram,o+12+i*4)!=spec->callbacks[i]) return {};
     if(indexed) {
-        const auto &root=framework_[0];
-        if(u32(ram,o+32672)!=0 || root.object!=o || root.stack!=o || root.caller!=0x2c6d40 || root.initial_stage!=0) return {};
-        if(framework_depth_==1) { if(u16(ram,o)!=0)return {}; }
-        else if(framework_depth_==2) {
-            if(std::uint64_t(top.stack)+80!=o || top.caller!=0x2c66b0 || top.initial_stage<1 || top.initial_stage>4 ||
-               u16(ram,o)!=top.initial_stage || u32(ram,top.stack+16)!=0x13cd18 || u32(ram,top.stack-16)!=0x2c66b0) return {};
+        const bool extra=cards_extra_scope_!=0;const unsigned base=extra?2:0;
+        if(framework_depth_<=base)return {};
+        const auto &root=framework_[base];
+        if(extra) {
+            const auto parent=extra_binding(ram,true);
+            if(!parent.object||parent.scope!=cards_extra_scope_||std::uint64_t(equipment_entry_stack_)+80!=parent.object||
+               u32(ram,equipment_entry_stack_)!=0x2d42fc||u32(ram,equipment_entry_stack_+24)!=0x13cd18)return {};
+        }
+        if(u32(ram,o+32672)!=(extra?1u:0u)||(extra&&u32(ram,o+32688)!=0x2c6d80)||root.object!=o||root.stack!=o||root.caller!=0x2c6d40||root.initial_stage!=0)return {};
+        if(framework_depth_==base+1) {if(u16(ram,o)!=0)return {};}
+        else if(framework_depth_==base+2) {
+            if(std::uint64_t(top.stack)+80!=o||top.caller!=0x2c66b0||top.initial_stage<1||top.initial_stage>4||
+               u16(ram,o)!=top.initial_stage||u32(ram,top.stack+16)!=0x13cd18||u32(ram,top.stack-16)!=0x2c66b0)return {};
         } else return {};
     }
     if(keyboard_menu_owner_==Owner::install) {
@@ -361,7 +368,7 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
     for(unsigned i=0;i<count;++i)
         if(u32(ram,o+32+i*4)!=spec->stages[i].initialize ||
            u32(ram,o+432+i*4)!=spec->stages[i].update) return {};
-    return {o,equipment_generation_,top.scope,(shop||indexed||formation||keyboard_menu_owner_==Owner::help||keyboard_menu_owner_==Owner::install)?u16(ram,o):0u};
+    return {o,equipment_generation_,top.scope,((shop||indexed||formation||keyboard_menu_owner_==Owner::help||keyboard_menu_owner_==Owner::install)?u16(ram,o):0u)|(indexed&&cards_extra_scope_?(0x10000u|(u32(ram,title_object_+2408)<<20)):0u)};
 }
 std::uint64_t Coordinator::title_load_scope(std::span<const std::uint8_t> ram, std::uint32_t entry_stack) const {
     if(menu_depth_ || framework_depth_!=1) return 0;
@@ -461,9 +468,10 @@ std::uint64_t Coordinator::extra_parent_scope(std::span<const std::uint8_t> ram,
     for(unsigned i=0;i<count;++i)if((ram[w+i]&3)!=3)return 0;
     return f.scope;
 }
-Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std::uint8_t> ram) const {
+Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std::uint8_t> ram,bool cards_child) const {
     const auto o=extra_object_,p=o+1452,w=p+28;
-    if(!extra_ready_||extra_pending_||!o||framework_depth_!=2||!range(ram,o,2608)||
+    if(!extra_ready_||(cards_child?!extra_pending_:extra_pending_)||!o||
+       (cards_child?(framework_depth_<2||framework_depth_>4):framework_depth_!=2)||!range(ram,o,2608)||
        std::uint64_t(o)+2608!=extra_entry_stack_||extra_parent_scope(ram,extra_entry_stack_)!=extra_parent_scope_||!extra_parent_scope_)return {};
     const auto &f=framework_[1];
     if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d43f4||f.initial_stage!=0||u32(ram,o+2592)!=0x2d3d0c||u32(ram,o-16)!=0x2d43f4||
@@ -472,7 +480,7 @@ Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std:
     for(unsigned i=0;i<4;++i)if(u32(ram,o+12+i*4)!=cb[i])return {};
     if(u32(ram,o+32)!=0x2d41c8||u32(ram,o+432)!=0x2d429c||u32(ram,p)!=0x895e30||
        u32(ram,p+12)!=7||u32(ram,p+16)!=1||u32(ram,p+24)!=o+2532||u16(ram,w+1024)!=7||u16(ram,w+1026)!=1||
-       u16(ram,w+1028)!=0||u16(ram,w+1030)>=7||(u16(ram,w+1036)&0x700)!=0x700)return {};
+       u16(ram,w+1028)!=0||u16(ram,w+1030)>=7||(cards_child&&u16(ram,w+1030)!=0)||(u16(ram,w+1036)&0x700)!=0x700)return {};
     constexpr std::uint32_t labels[]={0xa398d0,0xa398e8,0xa39900,0xa39918,0xa39928,0xa39938,0xa79690};
     for(unsigned i=0;i<7;++i)if(u16(ram,o+2532+i*8)!=3||u16(ram,o+2534+i*8)!=3||u32(ram,o+2536+i*8)!=labels[i])return {};
     // Parent availability belongs to the immutable presentation identity.
@@ -492,7 +500,7 @@ void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
         extra_ready_=extra_object_&&sp==extra_object_&&u32(ram,sp+2592)==0x2d3d0c&&u32(ram,sp+8)==sp;
         revoke();
     } else if(pc==0x2d43fc) {
-        if(sp==extra_object_){extra_object_=extra_entry_stack_=0;extra_parent_scope_=0;extra_ready_=extra_pending_=false;revoke();}
+        if(sp==extra_object_){extra_object_=extra_entry_stack_=0;extra_parent_scope_=cards_extra_scope_=0;extra_ready_=extra_pending_=false;revoke();}
     } else if(pc==0x2d42b4||pc==0x2d4378) {
         if(extra_object_&&c.r[16].w[0]==extra_object_&&std::uint64_t(sp)+64==extra_object_&&u32(ram,sp+8)==0x13cd18) {
             if(pc==0x2d42b4&&c.r[2].w[0]==1){extra_pending_=true;revoke();}
@@ -602,18 +610,22 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
     }
     const auto sp=c.r[29].w[0];
     if(pc==0x2c6c6c) {
-        equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;keyboard_menu_owner_=Owner::cards;
-        if(menu_depth_ && !framework_depth_ && c.r[4].w[0]==0 && c.r[31].w[0]==0x2c6d64 &&
-           sp>=32704 && !(sp&15) && std::uint64_t(sp)+48==menus_[menu_depth_-1].stack &&
-           u32(ram,sp)==0x2bf3d4 && range(ram,sp-32704,32704)) {
+        equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;keyboard_menu_owner_=Owner::cards;cards_extra_scope_=0;
+        const auto parent=extra_binding(ram,true);
+        const bool extra=parent.object&&framework_depth_==2&&c.r[4].w[0]==1&&c.r[31].w[0]==0x2c6d80&&
+            std::uint64_t(sp)+80==parent.object&&u32(ram,sp)==0x2d42fc&&u32(ram,sp+24)==0x13cd18;
+        const bool ingame=menu_depth_&&!framework_depth_&&c.r[4].w[0]==0&&c.r[31].w[0]==0x2c6d64&&
+            std::uint64_t(sp)+48==menus_[menu_depth_-1].stack&&u32(ram,sp)==0x2bf3d4;
+        if((extra||ingame)&&sp>=32704&&!(sp&15)&&range(ram,sp-32704,32704)) {
             if(!serial(equipment_generation_))return;
-            equipment_entry_stack_=sp;equipment_object_=sp-32704;
+            equipment_entry_stack_=sp;equipment_object_=sp-32704;cards_extra_scope_=extra?parent.scope:0;
         }
         revoke();
     } else if(pc==0x2c6cbc) {
-        equipment_ready_=keyboard_menu_owner_==Owner::cards && equipment_object_ && sp==equipment_object_ &&
-            u32(ram,sp+8)==sp && u32(ram,sp+24)==0x2c6500 && u32(ram,sp+32672)==0 &&
-            u32(ram,equipment_entry_stack_-16)==0x2c6d64 && u32(ram,equipment_entry_stack_)==0x2bf3d4;
+        const bool extra=cards_extra_scope_!=0;
+        equipment_ready_=keyboard_menu_owner_==Owner::cards&&equipment_object_&&sp==equipment_object_&&
+            u32(ram,sp+8)==sp&&u32(ram,sp+24)==0x2c6500&&u32(ram,sp+32672)==(extra?1u:0u)&&
+            u32(ram,equipment_entry_stack_-16)==(extra?0x2c6d80u:0x2c6d64u)&&u32(ram,equipment_entry_stack_)==(extra?0x2d42fcu:0x2bf3d4u);
     } else if(pc==0x2dd488) {
         equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;keyboard_menu_owner_=Owner::shop;
         const auto parent=c.r[16].w[0], stage=u16(ram,parent);
@@ -784,7 +796,8 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         if(save.object)next=Owner::save_slots;
     }
     else if(extra_object_) {
-        if(extra.object)next=Owner::title_extra;
+        if(cards_extra_scope_&&keyboard_menu_owner_==Owner::cards&&equipment.object)next=Owner::cards;
+        else if(extra.object)next=Owner::title_extra;
     }
     else if(title_object_) {
         if(title.object)next=Owner::title; // suspended child cannot borrow the title lease

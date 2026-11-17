@@ -96,7 +96,7 @@ private:
     std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
     KeyboardMenuBinding title_binding(std::span<const std::uint8_t>) const;
     std::uint64_t extra_parent_scope(std::span<const std::uint8_t>,std::uint32_t) const;
-    KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>) const;
+    KeyboardMenuBinding extra_binding(std::span<const std::uint8_t>,bool cards_child=false) const;
     void extra_observe(Cpu &,std::uint32_t,std::span<const std::uint8_t>);
     void title_observe(Cpu &, std::uint32_t, std::span<const std::uint8_t>);
     KeyboardMenuBinding save_binding(std::span<const std::uint8_t>) const;
@@ -177,7 +177,7 @@ private:
     bool title_ready_{}, title_action_pending_{};
     KeyboardMenuBinding title_navigation_{}, title_collected_{}, title_draw_{};
     std::uint32_t extra_object_{}, extra_entry_stack_{}, extra_draw_stack_{};
-    std::uint64_t extra_generation_{}, extra_parent_scope_{}, extra_collected_frame_{};
+    std::uint64_t extra_generation_{}, extra_parent_scope_{}, extra_collected_frame_{}, cards_extra_scope_{};
     bool extra_ready_{}, extra_pending_{};
     KeyboardMenuBinding extra_navigation_{}, extra_collected_{}, extra_draw_{};
     std::uint16_t shop_id_{};
