@@ -70,3 +70,30 @@ Repeating these commands would redraw the same poses, not create animation.
 
 Full game assets were not present in this test environment. No Windows gameplay,
 real scene parity, QHD/4K motion or audio synchronization acceptance is claimed.
+
+## Owned geometric replay operation
+
+`sprite_translation.hpp` adds a restricted translation of an already-owned
+sprite raster record. It accepts only a successfully completed receipt for the
+same submission and current capture epoch, and matches the complete captured
+shape, setup and parameters against the owned command data. It changes only
+XY and the clipped bounding box. Other attributes, source data, resources and
+command order are unchanged; no guest code is called. It rejects nonfinite or
+out-of-range geometry, non-sprites, stale receipts and translations that cross
+conservative tile-list boundaries. Re-binning and object identity matching are
+not implemented. Rejection is atomic: no words of the input change.
+
+The offscreen test now invokes the unchanged production `raster` shader on
+source, end and geometric midpoint copies of a synthetic solid sprite. Each
+frame has the exact expected rectangle; the midpoint differs from both endpoints,
+and live VRAM remains unchanged. The CPU sanitizer test covers 38 acceptance and
+refusal cases, including stale epochs, wrong submission, changed parameters,
+nonfinite offsets, invalid indices and repeated use of an already-modified copy.
+The test runner records the translation helper and provenance header hashes too.
+
+This operation is not called from game presentation. It is an executable
+building block, not a claim that object lifetime, camera continuity or actual
+game-frame interpolation has been proven. A scene matcher must establish those
+facts before requesting any such intermediate; absent proof the original frame
+remains authoritative. The current witness is scale 1 on Mesa llvmpipe, not a
+Windows/Steam Deck performance or full-game acceptance test.

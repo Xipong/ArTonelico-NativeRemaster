@@ -3,6 +3,7 @@
 // leaf avoids pulling unrelated emulator symbols into the offscreen executable.
 #include "native_ui_memory.inc"
 #include "isolated_replay.hpp"
+#include "sprite_translation.hpp"
 #include <webgpu/wgpu.h>
 #include <atomic>
 #include <cstdlib>
@@ -147,7 +148,7 @@ struct P { a:vec4<u32>, b:array<vec4<u32>,15> }
     WGPUComputePipelineDescriptor probe_cp=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;probe_cp.layout=pipeline_layout;probe_cp.compute.module=probe_module;probe_cp.compute.entryPoint=text("check");
     auto probe_pipeline=wgpuDeviceCreateComputePipeline(device,&probe_cp);require(probe_pipeline&&errors==0,"probe pipeline");
     struct Command{unsigned pipeline,x,y,param;};
-    struct Submission{std::vector<Command>commands;std::vector<unsigned>params,arena;std::vector<isolated_replay::CacheWrite>cache_writes;};
+    struct Submission{std::uint64_t scene_submission{};std::vector<Command>commands;std::vector<unsigned>params,arena;std::vector<isolated_replay::CacheWrite>cache_writes;};
     std::vector<Submission> subs(2);
     for(unsigned i=0;i<2;++i){subs[i].commands={{0,1,1,0}};subs[i].params.resize(64);subs[i].params[0]=i;subs[i].arena={17};subs[i].cache_writes={{0,{i?29u:11u}}};}
     auto lookup=[&](const Command&c){return c.pipeline?pipeline:probe_pipeline;};
@@ -172,6 +173,48 @@ struct P { a:vec4<u32>, b:array<vec4<u32>,15> }
     auto pixel=read(isolated.working(0),sizes[0]);require(pixel[0]==0x80010203u,"production GS wrong pixel");
     auto live=read(source[0],sizes[0]);for(auto v:live)require(v==0,"production replay changed live VRAM");
     require(isolated.run(production,lookup),"production repeat");require(read(isolated.working(0),sizes[0])==pixel,"production replay mismatch");
+    // A geometric intermediate is rerasterized by the unchanged production
+    // raster pipeline. It is not an image blend and is never sent to live VRAM.
+    cp.compute.entryPoint=text("raster");
+    auto raster=wgpuDeviceCreateComputePipeline(device,&cp);require(raster&&errors==0,"production raster pipeline");
+    Submission sprite;sprite.scene_submission=1;sprite.commands={{2,1,1,0}};sprite.params.resize(64);sprite.arena.resize(256);
+    auto &a=sprite.arena;auto &sp=sprite.params;
+    a[0]=0;a[1]=0;a[3]=1;a[5]=0; // one tile, one reference, terminal sentinel
+    constexpr unsigned shape=64,setup=96;
+    sp[0]=0;sp[1]=shape;sp[2]=setup;sp[3]=1;sp[4]=5;sp[9]=sp[10]=~0u;
+    auto f=[](float v){return std::bit_cast<unsigned>(v);};
+    a[shape+1]=1;a[shape+2]=2|(2<<16);a[shape+3]=5|(5<<16);
+    a[shape+4]=f(2);a[shape+5]=f(2);a[shape+6]=f(4);a[shape+7]=f(4);
+    a[shape+12]=a[shape+13]=0x800102f0;
+    a[setup]=16|32|8192;a[setup+2]=1;a[setup+7]=1<<20;
+    a[setup+10]=a[setup+11]=15<<16;a[setup+24]=~0u;
+    a[setup+30]=8192;a[setup+31]=1;a[setup+33]=86;a[setup+34]=~0u;
+    a[setup+35]=16384;a[setup+36]=1;a[setup+38]=86;a[setup+39]=~0u;
+    ps2::at1_scene_provenance::GpuReceipt receipt;
+    receipt.source.serial=1;receipt.submission=1;receipt.queue_completed=true;receipt.source.bound=true;receipt.source.count=1;
+    receipt.groups_x=receipt.groups_y=1;
+    std::copy_n(a.begin()+shape,28,receipt.shape.begin());std::copy_n(a.begin()+setup,40,receipt.setup.begin());
+    std::copy(sp.begin(),sp.end(),receipt.params.begin());
+    const auto sprite_lookup=[&](const Command &c){return c.pipeline==2?raster:lookup(c);};
+    const auto source_words=sprite.arena;
+    std::vector<Submission> endpoint{sprite},middle{sprite};
+    require(isolated_replay::translate_sprite(endpoint[0],receipt,4,0,1,16,2),"endpoint translation refused");
+    require(isolated_replay::translate_sprite(middle[0],receipt,2,0,1,16,2),"midpoint translation refused");
+    require(sprite.arena==source_words,"source ownership");
+    require(isolated.run(std::vector<Submission>{sprite},sprite_lookup),"source raster");auto start=read(isolated.working(0),sizes[0]);
+    require(isolated.run(endpoint,sprite_lookup),"endpoint raster");auto end=read(isolated.working(0),sizes[0]);
+    require(isolated.run(middle,sprite_lookup),"midpoint raster");auto mid=read(isolated.working(0),sizes[0]);
+    for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x){
+        const auto at=2048+address32(0,1,x,y)/4;
+        const auto want=[&](unsigned lo){return y>=2&&y<6&&x>=lo&&x<lo+4?0x800102f0u:0u;};
+        require(start[at]==want(2)&&end[at]==want(6)&&mid[at]==want(4),"rerasterized midpoint pixels wrong");
+    }
+    require(mid!=start&&mid!=end,"midpoint repeats endpoint");
+    auto unchanged=read(source[0],sizes[0]);require(unchanged==live,"translation modified live VRAM");
+    auto refused=sprite;require(!isolated_replay::translate_sprite(refused,receipt,15,0,1,16,2),"tile-crossing admitted");
+    require(refused.arena==sprite.arena,"refusal modified input");
+    wgpuComputePipelineRelease(raster);
+    std::cout<<"PASS real production raster geometric midpoint pixels; synthetic motion only, NOT gameplay identity proof\n";
     require(errors==0,"WebGPU validation errors");
     std::cout<<"PASS owned six-buffer reset, immutable source, ordered cache versions, reject-before-submit; production GS reraster, NOT animation interpolation\n";
     isolated.reset();for(auto b:source)if(b)wgpuBufferRelease(b);

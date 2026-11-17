@@ -32,7 +32,7 @@ def main():
     args = parser.parse_args()
     obj = args.work_dir.resolve()
     obj.mkdir(parents=True, exist_ok=True)
-    report = {'scope': 'isolated synthetic command replay and production native_ui shader; NOT animation interpolation', 'status': 'failed'}
+    report = {'scope': 'isolated command replay, production raster sprite midpoint and native_ui; NOT gameplay animation acceptance', 'status': 'failed'}
     try:
         import wgpu
         resources = Path(wgpu.__file__).resolve().parent / 'resources'
@@ -42,7 +42,7 @@ def main():
         helper = runtime / 'src/gs/gpu/isolated_replay.hpp'
         test = ROOT / 'tests/isolated_replay_wgpu.cpp'
         library = resources / 'libwgpu_native-release.so'
-        sources = [gs, shader, helper, test, Path(__file__), library, resources/'webgpu.h', resources/'wgpu.h']
+        sources = [gs, shader, helper, helper.parent/'sprite_translation.hpp', runtime/'include/at1_scene_provenance.hpp', test, Path(__file__), library, resources/'webgpu.h', resources/'wgpu.h']
         digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
         report['inputs'] = {str(p): digest(p) for p in sources}
         source = gs.read_text()
