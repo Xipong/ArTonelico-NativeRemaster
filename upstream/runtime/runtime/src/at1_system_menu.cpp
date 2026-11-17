@@ -152,6 +152,7 @@ constexpr std::uint32_t extra_bytes = 6144, magic = 0x31504353;
 constexpr std::uint32_t root_offset = 64, child_offset = root_offset + 49 * 48;
 constexpr std::uint32_t strings_offset = child_offset + 11 * 48, string_bytes = 128;
 constexpr unsigned line_glyphs = 30, glyph_pixels = 14;
+static_assert(line_glyphs==::at1::pc_settings::source_line_glyphs);
 static_assert(strings_offset + 10 * string_bytes <= extra_bytes);
 static_assert(2 * line_glyphs + 1 <= string_bytes);
 // Printable host ASCII is an input protocol, NOT native display encoding.
@@ -517,120 +518,14 @@ void decorate_page(Cpu &c, const PageBinding &b) {
         string(h, 9, selected == 6 ? "> PC settings" : "  PC settings"); return;
     }
     const auto state = view();
-    std::array<std::array<char, 128>, 7> rows{};
-    std::snprintf(rows[0].data(), 128, "Resolution: %d x %d", state.view.width, state.view.height);
-    std::snprintf(rows[1].data(), 128, "Fullscreen: %s", state.view.fullscreen ? "ON" : "OFF");
-    std::snprintf(rows[2].data(), 128, "Present FPS: %d", state.view.fps);
-    std::snprintf(rows[3].data(), 128, "More settings");
-    std::snprintf(rows[4].data(), 128, "Audio settings");
-    if(state.view.advanced) {
-        if(state.view.cursor)std::snprintf(rows[0].data(),128,"Cursor: %d%%",state.view.cursor);
-        else std::snprintf(rows[0].data(),128,"Cursor: Auto");
-        std::snprintf(rows[1].data(),128,"Scale (restart): %d",state.view.scale);
-        constexpr const char* modes[]{"Auto","FIFO","Mailbox","Immediate","Relaxed"};
-        const auto mode=state.view.present_mode;
-        std::snprintf(rows[2].data(),128,"Mode (restart): %s",mode>=0&&mode<5?modes[mode]:"INVALID");
-        if(state.view.frame_latency)std::snprintf(rows[3].data(),128,"Queue (restart): %d",state.view.frame_latency);
-        else std::snprintf(rows[3].data(),128,"Queue (restart): Auto");
-        std::snprintf(rows[4].data(),128,"Basic settings");
-    }
-    if(state.view.audio) {
-        std::snprintf(rows[0].data(),128,"Audio: %s",state.view.audio_mode==0?"Adaptive":state.view.audio_mode==1?"Direct":"Unknown");
-        std::snprintf(rows[1].data(),128,"Background: %s",state.view.audio_background==1?"Mute":"Play");
-        std::snprintf(rows[2].data(),128,"Buffer (restart): %d",state.view.audio_buffer);
-        std::snprintf(rows[3].data(),128,"Output (restart): %s",state.view.audio_output_default?"Default":"Named");
-        std::snprintf(rows[4].data(),128,"Basic settings");
-    }
-    std::snprintf(rows[5].data(), 128, "%s", state.view.recovery ? "Retry restore" : state.view.preview ? "Keep changes" : "Apply / preview");
-    std::snprintf(rows[6].data(), 128, "Back / cancel");
-    for (unsigned i = 0; i < rows.size(); ++i) {
-        std::array<char, 128> line{};
-        std::snprintf(line.data(), line.size(), "%c %.124s", selected == i ? '>' : ' ', rows[i].data());
-        string(h, i + 1, line.data());
-    }
-    const char *note=state.view.note.data();
-    if(!*note&&state.view.audio) {
-        if(selected==0)note=state.view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
-        else if(selected==1)note=state.view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
-        else if(selected==2)note="Buffer: smaller may underrun";
-        else if(selected==3)note=state.view.audio_output_default?"System default on next launch":state.view.audio_output_name.data();
-    }
-    string(h, 8, read<std::uint64_t>(h + 24) ? "Waiting for host..." : note);
+    const auto page=::at1::pc_settings::build(state.view,selected,read<std::uint64_t>(h+24)!=0);
+    for(unsigned i=0;i<page.rows.size();++i)string(h,i+1,page.rows[i].c_str());
+    string(h,8,page.note.c_str());
 }
 
 namespace {
-bool pc_line(unsigned index, const std::string &source, std::u32string &out) {
-    const auto ascii = [](std::string_view s) { return std::u32string(s.begin(), s.end()); };
-    if (index == 0) { if (source != "PC SETTINGS") return false; out = U"Настройки ПК"; return true; }
-    if (index == 8) {
-        if(source=="Mute: source keeps running")out=U"Без звука, игра не на паузе";
-        else if(source=="Play: sound while unfocused")out=U"Звук и в фоновом режиме";
-        else if(source=="Buffer: smaller may underrun")out=U"Меньше буфер: риск прерываний";
-        else if(source=="Direct: no stretch, may gap")out=U"Без растяжения, возможны паузы";
-        else if(source=="Adaptive: smooth slowdowns")out=U"Сглаживание замедлений";
-        else if (source == "Waiting for host...") out = U"Ожидание ответа...";
-        else if (source.starts_with("Revert in ") && source.ends_with(" s: keep / cancel")) {
-            const auto seconds = std::string_view(source).substr(10, source.size() - 27);
-            // Only the bounded host countdown protocol is translated. Do not
-            // reinterpret unrelated error text as a successful preview.
-            unsigned value = 0;
-            if (seconds.empty() || seconds.size() > 2) return false;
-            for (const char ch : seconds) {
-                if (ch < '0' || ch > '9') return false;
-                value = value * 10 + unsigned(ch - '0');
-            }
-            if (value > 15) return false;
-            out = U"До отмены: " + ascii(seconds) + U" с. Сохранить?";
-        } else out = ascii(source);
-        return true;
-    }
-    if (source.size() < 2 || (source[0] != ' ' && source[0] != '>') || source[1] != ' ') return false;
-    const std::string_view body(source.data() + 2, source.size() - 2);
-    out = ascii(std::string_view(source.data(), 2));
-    const auto value = [&](std::string_view prefix, std::u32string_view ru) {
-        if (!body.starts_with(prefix)) return false;
-        out += ru; out += ascii(body.substr(prefix.size())); return true;
-    };
-    if(body=="Output (restart): Default"){out+=U"Выход (рестарт): системный";return true;}
-    if(body=="Output (restart): Named"){out+=U"Выход (рестарт): выбранный";return true;}
-    if(body=="Audio settings"){out+=U"Настройки звука";return true;}
-    if(body=="Background: Mute"){out+=U"В фоне: без звука";return true;}
-    if(body=="Background: Play"){out+=U"В фоне: со звуком";return true;}
-    if(value("Buffer (restart): ",U"Буфер (перезапуск): "))return true;
-    if(body=="Audio: Adaptive"){out+=U"Звук: адаптивный";return true;}
-    if(body=="Audio: Direct"){out+=U"Звук: прямой";return true;}
-    if(body=="Audio: Unknown"){out+=U"Звук: неизвестно";return true;}
-    if(body=="More settings"){out+=U"Дополнительные настройки";return true;}
-    if(body=="Basic settings"){out+=U"Основные настройки";return true;}
-    if(body=="Cursor: Auto"){out+=U"Курсор: авто";return true;}
-    if(value("Cursor: ",U"Курсор: ")||value("Scale (restart): ",U"Масштаб (перезапуск): ")||
-       value("Mode (restart): ",U"Вывод (рестарт): ")||value("Queue (restart): ",U"Очередь (перезапуск): "))return true;
-    switch (index) {
-    case 1: return value("Resolution: ", U"Разрешение: ");
-    case 2:
-        if (body == "Fullscreen: ON") out += U"Полный экран: вкл.";
-        else if (body == "Fullscreen: OFF") out += U"Полный экран: выкл.";
-        else return false;
-        return true;
-    case 3: return value("Present FPS: ", U"Частота показа: ");
-    case 4:
-        if (body == "Cursor: Auto") { out += U"Курсор: авто"; return true; }
-        return value("Cursor: ", U"Курсор: ");
-    case 5: return value("Scale (restart): ", U"Масштаб (перезапуск): ");
-    case 6:
-        if (body == "Retry restore") out += U"Повторить восстановление";
-        else if (body == "Keep changes") out += U"Сохранить изменения";
-        else if (body == "Apply / preview") out += U"Применить / проверить";
-        else return false;
-        return true;
-    case 9:
-        if(body != "PC settings") return false;
-        out += U"Настройки ПК"; return true;
-    case 7:
-        if (body != "Back / cancel") return false;
-        out += U"Назад / отмена"; return true;
-    default: return false;
-    }
+bool pc_line(unsigned index,const std::string &source,std::u32string &out) {
+    return ::at1::pc_settings::russian_line(index,source,out);
 }
 }
 

@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include "at1_native_ui.hpp"
+#include "at1_pc_settings_model.hpp"
 
 namespace ps2 { struct Cpu; }
 
@@ -67,25 +68,7 @@ inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=fal
                    :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::advanced,Command::audio};
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
-struct HostView {
-    bool available = false, preview = false, recovery = false;
-    int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
-    bool fullscreen = false;
-    bool advanced = false, audio = false;
-    int present_mode = 0, frame_latency = 0;
-    int audio_mode = -1; // 0 adaptive, 1 direct, -1 unknown
-    int audio_background = -1, audio_buffer = 1024;
-    bool audio_output_default=true;
-    std::array<char,31> audio_output_name{}; // printable ASCII preview, exact UTF-8 stays host-owned
-    // Original game text owns its horizontal compensation in widescreen.
-    // Native glyph pages use that same affine transform and exact coverage.
-    bool widescreen = false;
-    // Host status protocol is printable ASCII. The page lowers it to verified
-    // original fullwidth bank-0 glyph pairs; raw ASCII is native control syntax.
-    // UTF-8/Russian needs an authenticated translated-font lifetime, not a cast.
-    // Native display is bounded to 30 glyphs; longer diagnostics are truncated.
-    std::array<char, 96> note{};
-};
+
 void host_publish(const HostView &);
 bool host_take(HostRequest &);
 bool host_complete(const HostRequest &, const HostView &, bool accepted);

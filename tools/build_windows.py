@@ -79,7 +79,7 @@ RU_NATIVE_SOURCES = {
 
 SYSTEM_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp')}
+    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_pc_settings_model.hpp')}
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
 
 
@@ -1226,6 +1226,7 @@ def main() -> int:
                         expected.update({name: canonical_sources[name] for name in TEXTURE_LABEL_NATIVE_SOURCES})
                     if mode == 'ui_text':
                         expected['native/at1_text_layout.hpp'] = canonical_sources['native/at1_text_layout.hpp']
+                        expected['native/at1_pc_settings_model.hpp'] = canonical_sources['native/at1_pc_settings_model.hpp']
                     same_binding(transformed.get('module_sources', {}), expected,
                                  ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
                     receipt[mode+'_hooks']['staged_module_sources'] = {
