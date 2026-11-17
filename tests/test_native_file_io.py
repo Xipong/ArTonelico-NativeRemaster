@@ -1,4 +1,5 @@
-"""Real FILEIO/disc/native-pack byte reads, without game data or GPU SDKs."""
+"""Real FILEIO/disc/component byte reads, without game data or GPU SDKs."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -50,7 +51,7 @@ def compile_fixture(tmp_path_factory, name, source, extra_sources):
     command = [*compiler, *flags, '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
                str(ROOT / 'tests' / source), *map(str, extra_sources),
                *map(str, (RUNTIME / 'src' / name for name in
-                          ('disc.cpp', 'at1_game_data_pak.cpp', 'at1_game_data_layout.cpp'))), '-o', str(binary)]
+                          ('disc.cpp', 'at1_game_data_layout.cpp'))), '-o', str(binary)]
     result = subprocess.run(command, capture_output=True, text=True, timeout=180)
     assert result.returncode == 0, result.stdout + result.stderr
     return binary
@@ -78,8 +79,7 @@ def payload(tmp_path):
     start = 31 * game_data.SECTOR
     length = 5 * game_data.BLOCK + 29123
     data[start:start + length] = bytes((i * 13 + i // 257) & 255 for i in range(length))
-    # The source deliberately crosses a sector, several native blocks and one
-    # canonical sparse block. The native decoder must synthesize only this zero.
+    # Include an all-zero region and a component boundary inside DATA.BIN.
     data[3 * game_data.BLOCK:4 * game_data.BLOCK] = bytes(game_data.BLOCK)
     pvd = memoryview(data)[16 * game_data.SECTOR:17 * game_data.SECTOR]
     pvd[:7] = b'\x01CD001\x01'
@@ -96,9 +96,21 @@ def payload(tmp_path):
     image.write_bytes(data)
     expected = root / 'expected.bin'
     expected.write_bytes(data[start:start + length])
-    pack = root / 'disc.at1pak'
-    game_data.write_pak(image, pack)
-    return image, pack, expected
+    layout = write_layout(root, data, start + length)
+    return image, layout, expected
+
+
+def write_layout(root, data, end):
+    layout = root / 'disc.at1layout'
+    rows = [f'AT1LAY01\n{len(data)}\t{hashlib.sha256(data).hexdigest()}\n']
+    seam = 4 * game_data.BLOCK
+    for start, stop, name in [(0, seam, 'prefix.bin'), (seam, end, 'tail.bin'), (end, len(data), 'padding.bin')]:
+        payload = data[start:stop]
+        if payload:
+            (root / name).write_bytes(payload)
+            rows.append(f'{start}\t{len(payload)}\t{hashlib.sha256(payload).hexdigest()}\t{name}\n')
+    layout.write_bytes(''.join(rows).encode('ascii'))
+    return layout
 
 
 def run(executable, mode, image, expected):
@@ -115,8 +127,8 @@ def run(executable, mode, image, expected):
 
 @pytest.mark.parametrize('mode', ['native', 'legacy'])
 def test_real_file_reads_and_existing_fd_state(executable, payload, mode):
-    image, pack, expected = payload
-    result = run(executable, mode, pack if mode == 'native' else image, expected)
+    image, layout, expected = payload
+    result = run(executable, mode, layout if mode == 'native' else image, expected)
     assert result['state_bytes'] == 37
     assert result['measured_reads'] == 4096
     assert result['temporary_allocations'] == (0 if mode == 'native' else 4096)
@@ -125,27 +137,17 @@ def test_real_file_reads_and_existing_fd_state(executable, payload, mode):
 
 @pytest.mark.parametrize('mode', ['native', 'legacy'])
 def test_bounded_whole_files_and_actual_module_consumer(executable, payload, mode):
-    image, pack, expected = payload
-    result = run(executable, 'whole-' + mode, pack if mode == 'native' else image, expected)
+    image, layout, expected = payload
+    result = run(executable, 'whole-' + mode, layout if mode == 'native' else image, expected)
     length = expected.stat().st_size
     assert result['file_bytes'] == length
     assert result['requested_bytes'] == (length if mode == 'native' else
                                          (length + game_data.SECTOR - 1) // game_data.SECTOR * game_data.SECTOR)
 
 
-def test_native_crc_failure_keeps_guest_publication_and_fd_position(executable, payload):
-    _, pack, expected = payload
-    raw = bytearray(pack.read_bytes())
-    offset, size, _ = struct.unpack_from('<QII', raw, 128 + 4 * 16)
-    assert size == game_data.BLOCK
-    raw[offset] ^= 1
-    pack.write_bytes(raw)
-    run(executable, 'crc', pack, expected)
-
-
 def test_native_post_open_truncation_is_not_zero_filled(executable, payload):
-    _, pack, expected = payload
-    run(executable, 'truncated', pack, expected)
+    _, layout, expected = payload
+    run(executable, 'truncated', layout, expected)
 
 
 def test_exact_bounds_short_reads_and_legacy_sector_fallback(executable, payload):
@@ -155,8 +157,7 @@ def test_exact_bounds_short_reads_and_legacy_sector_fallback(executable, payload
 
 @pytest.fixture
 def loadfile_payload(payload):
-    image, pack, expected = payload
-    pack = pack.with_name('loadfile.at1pak')
+    image, layout, expected = payload
     elf = bytearray(expected.read_bytes())
     elf[:512] = bytes(512)
     elf[:7] = b'\x7fELF\x01\x01\x01'
@@ -172,43 +173,27 @@ def loadfile_payload(payload):
     data = bytearray(image.read_bytes())
     data[31 * game_data.SECTOR:31 * game_data.SECTOR + len(elf)] = elf
     image.write_bytes(data)
-    game_data.write_pak(image, pack)
-    return image, pack, expected
+    write_layout(layout.parent, data, 31 * game_data.SECTOR + len(elf))
+    return image, layout, expected
 
 
-@pytest.mark.parametrize('mode', ['native', 'legacy', 'crc', 'truncated', 'short', 'zero'])
+@pytest.mark.parametrize('mode', ['native', 'legacy', 'truncated', 'short', 'zero'])
 def test_actual_loadfile_elf_consumer(loadfile_executable, loadfile_payload, mode):
-    image, pack, expected = loadfile_payload
-    if mode == 'crc':
-        raw = bytearray(pack.read_bytes())
-        offset, size, _ = struct.unpack_from('<QII', raw, 128 + 4 * 16)
-        assert size == game_data.BLOCK
-        raw[offset] ^= 1
-        pack.write_bytes(raw)
+    image, layout, expected = loadfile_payload
     result = run(loadfile_executable, 'load-' + mode,
-                 pack if mode in {'native', 'crc', 'truncated'} else image, expected)
+                 layout if mode in {'native', 'truncated'} else image, expected)
     assert result['checks'] >= 10
 
 
 @pytest.mark.parametrize('mode', ['iopheap-native', 'iopheap-legacy'])
 def test_iopheap_method_body_reads_and_publishes_mirrored_memory(iopheap_executable, payload, mode):
-    image, pack, expected = payload
-    run(iopheap_executable, mode, pack if mode == 'iopheap-native' else image, expected)
-
-
-def test_iopheap_crc_failure_publishes_only_completed_chunks_and_closes_fd(iopheap_executable, payload):
-    _, pack, expected = payload
-    raw = bytearray(pack.read_bytes())
-    offset, size, _ = struct.unpack_from('<QII', raw, 128 + 4 * 16)
-    assert size == game_data.BLOCK
-    raw[offset] ^= 1
-    pack.write_bytes(raw)
-    run(iopheap_executable, 'iopheap-crc', pack, expected)
+    image, layout, expected = payload
+    run(iopheap_executable, mode, layout if mode == 'iopheap-native' else image, expected)
 
 
 def test_iopheap_short_read_publishes_only_completed_chunks_and_closes_fd(iopheap_executable, payload):
-    _, pack, expected = payload
-    run(iopheap_executable, 'iopheap-truncated', pack, expected)
+    _, layout, expected = payload
+    run(iopheap_executable, 'iopheap-truncated', layout, expected)
 
 
 def test_iopheap_publication_component_measurement(iopheap_executable, payload):

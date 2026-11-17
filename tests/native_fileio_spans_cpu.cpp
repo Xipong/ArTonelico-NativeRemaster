@@ -1,3 +1,4 @@
+#include "disc_fixture.hpp"
 // Execute the exact registered FILEIO dispatcher in both packet layouts with
 // production io/disc/PAK. Scheduler, EE memory and watch notifications are fixtures.
 #include "iop/sif.cpp"
@@ -56,9 +57,9 @@ std::vector<std::uint8_t> read(const char *path) {
     f.seekg(0); f.read(reinterpret_cast<char *>(b.data()), b.size()); check(bool(f), "read expected image"); return b;
 }
 void run(const std::string &layout, const std::string &mode, const char *path, const char *original) {
-    const bool asynchronous = layout == "async", failing = mode == "crc" || mode == "truncated";
+    const bool asynchronous = layout == "async", failing = mode == "truncated";
     const auto source = read(original);
-    check(ps2::disc::open(path), "mount real file source");
+    check(mode == "legacy" ? disc_fixture::open_callback(path) : ps2::disc::open(path), "mount real file source");
     io::reset();
     const int opened = io::open(mode == "memory" ? "rom0:ROMVER" : "cdrom0:DATA.BIN", 1);
     check(opened == 3, "allocate real fd");
@@ -95,7 +96,7 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
         set(expected, reply + 16, static_cast<std::uint32_t>(result));
         for (unsigned i = 1; i < 4; ++i) set(expected, reply + 16 + 4 * i, 0);
     } else set(expected, ret, static_cast<std::uint32_t>(result));
-    if (mode == "truncated") std::filesystem::resize_file(ps2::os::path(path), 2 * 65536);
+    if (mode == "truncated") disc_fixture::truncate_payload(ps2::os::path(path), 0);
     const auto invoke = [&] { check(ps2::sif::fileio_call(2, args, asynchronous ? sizeof modern : sizeof old, ret, 4), "production dispatcher handled read"); };
     bool threw = false; fixture::measuring = true;
     try { invoke(); } catch (const std::runtime_error &) { threw = true; }
@@ -106,7 +107,7 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
         check(std::equal(before.begin(), before.end(), ps2::g_ram), "failure publishes no payload or completed reply");
         check(!fixture::watched && ps2::sif::g_outgoing.empty(), "failed transfer has no notifications or completion packet");
         check(io::seek(opened, 0, 1) == position, "failed read retains fd position");
-        check(ps2::disc::open(original), "explicit retry against equivalent legacy bytes"); invoke();
+        check(disc_fixture::open_callback(original), "explicit retry against equivalent legacy bytes"); invoke();
     } else check(!threw, "successful FILEIO read");
     check(std::equal(expected.begin(), expected.end(), ps2::g_ram), "exact payload, reply, alias and untouched memory bytes");
     check(io::seek(opened, 0, 1) == position + (result > 0 ? result : 0), "fd position advances exactly once");
@@ -119,7 +120,7 @@ void run(const std::string &layout, const std::string &mode, const char *path, c
         check(word(ps2::sif::g_outgoing.front(), 8) == 0x80000011u, "original completion command");
         check(fixture::watches[data_events].at == reply && fixture::watches[data_events + 1].at == reply + 16, "header then body watch order");
     } else check(ps2::sif::g_outgoing.empty(), "synchronous reply sends no async packet");
-    if (mode == "native") check(fixture::largest < requested / 2, "native FILEIO avoids whole-request staging");
+    if (mode == "native") check(fixture::largest == requested, "component transfer stages one exact request");
     if (mode == "legacy") check(fixture::largest >= requested, "legacy FILEIO staging remains");
     check(io::close(opened) == 0, "close fd");
     std::cout << "{\"case\":\"" << layout << '-' << mode << "\",\"checks\":" << fixture::checks

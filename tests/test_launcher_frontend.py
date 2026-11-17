@@ -205,11 +205,9 @@ def worker(args):
         main=start(); s=settings(main)  # same source, test-only ELF pin for the synthetic child chain
         edit(s,201,'1600'); edit(s,202,'900'); select(s,203,2); select(s,204,1)
         select(s,205,1); edit(s,206,'144'); select(s,207,2); select(s,208,0)
-        # IDs are: profile200 width201 height202 scale203 fullscreen204,
-        # language205 fps206 cursor207 speed208 source209 path210.
-        select(s,209,1); edit(s,210, fixture/'game-data')
+        assert not any(u.GetDlgItem(s,id) for id in (209,210,211)), 'retired source picker controls present'
         edit(s,212,settings_file.parent); edit(s,214,fixture/'HD pack/SLUS-21445/replacements')
-        receipt['controls_before_save'] = {str(id):read(s,id) for id in (201,202,203,204,205,206,207,208,209,210,212,214)}
+        receipt['controls_before_save'] = {str(id):read(s,id) for id in (201,202,203,204,205,206,207,208,212,214)}
         saved(s)
         assert settings_file.is_file()
         assert config.read_bytes() == before
@@ -217,6 +215,7 @@ def worker(args):
         committed = settings_file.read_bytes()
         receipt['committed_settings'] = committed.decode('utf-8')
         assert b'fps_limit=144' in committed and b'cursor_scale=150' in committed and b'no_limit=0' in committed
+        assert b'iso=' not in committed and b'game_data=' not in committed
         assert not list(settings_file.parent.glob('*.new-*'))
         s = settings(main)
         assert read(s,201) == '1600' and read(s,202) == '900' and read(s,206) == '144'
@@ -239,9 +238,9 @@ def worker(args):
         assert (env['PS2_PRESENT_FPS'],env['PS2_CURSOR_SCALE'],env['PS2_NO_LIMIT']) == ('144','150','0')
         assert env['PS2_AT1_TEXT_MODE'] == 'present' and env['PS2_AT1_UI_PACKAGE'].endswith('basic-ui.at1ui')
         assert env['PS2_NATIVE_TEXTURES'].endswith('SLUS-21445\\replacements')
-        assert observed['argv'][1:4] == [str(fixture/'game-data/boot.elf'),'--disc',str(fixture/'game-data/disc.at1pak')]
+        assert observed['argv'][1:4] == [str(fixture/'game-data/boot.elf'),'--disc',str(fixture/'game-data/disc.at1layout')]
         assert card.read_bytes() == b'owned-card-sentinel'
-        receipt['checks'].append('play-through-direct-ELF-pak-RU-HD-and-real-child-environment')
+        receipt['checks'].append('play-through-component-layout-RU-HD-and-real-child-environment')
         u.PostMessageW(main,0x100,0x1b,0); assert proc.wait(timeout=10)==0
         main = start(); s = settings(main)
         assert read(s,201)=='1600' and read(s,206)=='144' and read(s,212)==str(settings_file.parent)
@@ -308,15 +307,13 @@ def orchestrate(args):
         raise RuntimeError('use agent-storage run')
     sys.path.insert(0,str(PROJECT/'tests'))
     import test_port_launcher as tests
-    tests.OPTIONS=argparse.Namespace(launcher=args.launcher,cxx=tests.builder.DEFAULT_CXX,real_iso=None)
+    tests.OPTIONS=argparse.Namespace(launcher=args.launcher,cxx=tests.builder.DEFAULT_CXX)
     tests.LauncherTests.setUpClass()
     fixture=tests.LauncherTests.fixture
     try:
         config=fixture/'config/launcher-defaults.ini'
         config.write_text(config.read_text(encoding='utf-8').replace('renderer=pcsx2','renderer=native'),encoding='utf-8')
-        (fixture/'game-data').mkdir()
-        (fixture/'game-data/boot.elf').write_bytes(tests.ELF)
-        (fixture/'game-data/disc.at1pak').write_bytes(b'AT1PAK01synthetic UI fixture, not a game container')
+
         (fixture/'HD pack/SLUS-21445/replacements').mkdir(parents=True)
         production=fixture/'ArTonelicoLauncher-production.exe'
         shutil.copy2(tests.LauncherTests.production,production)

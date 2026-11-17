@@ -225,9 +225,6 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/nativ
                'runtime/src/iop/native_music_replacement.hpp',
                'runtime/src/iop/native_lossless_game.hpp', 'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = {
-    'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')}
-COMPONENT_DATA_NATIVE_SOURCES = {
     'native/at1_game_data_layout.hpp': 'runtime/include/at1_game_data_layout.hpp',
     'native/at1_game_data_layout.cpp': 'runtime/src/at1_game_data_layout.cpp',
 }
@@ -271,8 +268,11 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                                         for name in TEXTURE_LABEL_NATIVE_SOURCES.values()
                                         if Path(name).name not in HOST_SUPPORT_HEADERS)
     cmake = runtime / 'CMakeLists.txt'
-    component_cmake = cmake.is_file() and 'runtime/src/at1_game_data_layout.cpp' in cmake.read_text()
-    labels = labels or (cmake.is_file() and 'runtime/src/at1_texture_labels.cpp' in cmake.read_text())
+    cmake_source = cmake.read_text() if cmake.is_file() else ''
+    if 'runtime/src/at1_game_data_pak.cpp' in cmake_source:
+        raise ValueError('retired AT1PAK runtime consumer; use component game-data sources')
+    component_cmake = 'runtime/src/at1_game_data_layout.cpp' in cmake_source
+    labels = labels or 'runtime/src/at1_texture_labels.cpp' in cmake_source
     system_source = runtime / 'runtime/src/system.cpp'
     labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())
     system = (ui_text_hooks or labels or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text())
@@ -282,19 +282,15 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
     battle = battle_pointer_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                          for name in BATTLE_NATIVE_SOURCES.values())
-    game_data = any((runtime / name).exists() or (runtime / name).is_symlink()
-                    for name in GAME_DATA_NATIVE_SOURCES.values())
-    component_data = (any((runtime / name).exists() or (runtime / name).is_symlink()
-                          for name in COMPONENT_DATA_NATIVE_SOURCES.values())
-                      or component_cmake
-                      or ((runtime / 'host/game_data_boot.hpp').is_file() and
-                          'disc.at1layout' in (runtime / 'host/game_data_boot.hpp').read_text()))
+    game_data = (component_cmake or (runtime / 'host/game_data_boot.hpp').is_file()
+                 or any((runtime / name).exists() or (runtime / name).is_symlink()
+                        for name in GAME_DATA_NATIVE_SOURCES.values()))
     settings = any((runtime / name).exists() or (runtime / name).is_symlink()
                    for name in ('host/at1_player_settings.hpp', 'host/settings.hpp'))
     slices = any((runtime / name).exists() or (runtime / name).is_symlink()
                  for name in SLICE_NATIVE_SOURCES.values())
     host_support = host_support_sources(runtime)
-    if not (ru or system or hd or battle or game_data or component_data or settings or slices or host_support):
+    if not (ru or system or hd or battle or game_data or settings or slices or host_support):
         return {}
     project = Path(__file__).resolve().parents[1]
     result = {}
@@ -304,7 +300,6 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                **(TEXTURE_LABEL_NATIVE_SOURCES if labels else {}),
                **(BATTLE_NATIVE_SOURCES if battle else {}),
                **(GAME_DATA_NATIVE_SOURCES if game_data else {}),
-               **(COMPONENT_DATA_NATIVE_SOURCES if component_data else {}),
                **(SLICE_NATIVE_SOURCES if slices else {}),
                **({'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'} if settings else {})}
     for public, staged in sources.items():
@@ -331,13 +326,12 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
             if name.endswith('.cpp') and name not in cmake:
                 raise ValueError('native slice source absent from runtime CMake: ' + name)
     if game_data:
-        if 'runtime/src/at1_game_data_pak.cpp' not in (runtime / 'CMakeLists.txt').read_text():
-            raise ValueError('native game-data source absent from runtime CMake consumer')
+        if not component_cmake:
+            raise ValueError('native component game-data source absent from runtime CMake consumer')
         for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp'):
             if not (runtime / name).is_file() or (runtime / name).is_symlink():
                 raise ValueError('native game-data consumer missing: ' + name)
-    if component_data and (not game_data or not component_cmake):
-        raise ValueError('native component data source absent from runtime CMake consumer')
+
     if hd:
         fragment = project / HD_SAMPLING_SOURCE
         if not fragment.is_file() or any(p.is_symlink() for p in (fragment, *fragment.parents)):

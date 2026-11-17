@@ -4,6 +4,7 @@ Set AT1_COMPONENT_WIN_CXX to the native llvm-mingw clang++.exe (WSL) to run
 these same cases on Windows. The Windows binary uses wide command-line paths.
 """
 import hashlib
+import importlib.util
 import os
 from pathlib import Path
 import shlex
@@ -18,6 +19,10 @@ RUNTIME = ROOT / 'upstream/runtime/runtime'
 SECTOR = 2048
 ZERO_SHA = '0' * 64
 WIN_CXX = os.environ.get('AT1_COMPONENT_WIN_CXX')
+spec = importlib.util.spec_from_file_location('build_game_data', ROOT / 'tools/build_game_data.py')
+assert spec is not None and spec.loader is not None
+game_data = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(game_data)
 
 
 def native(path):
@@ -52,8 +57,9 @@ def executable(tmp_path_factory):
     elif os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
     sources = [ROOT / 'tests/component_disc_reader.cpp', RUNTIME / 'src/disc.cpp',
-               RUNTIME / 'src/at1_game_data_pak.cpp', RUNTIME / 'src/at1_game_data_layout.cpp']
+               RUNTIME / 'src/at1_game_data_layout.cpp']
     invoke([*compiler, *flags, '-I' + native(RUNTIME / 'include'),
+            '-I' + native(RUNTIME.parent / 'host'),
             *map(native, sources), '-o', native(binary)], env=run_win_env(out) if win else None)
     if WIN_CXX and os.name != 'nt':
         binary.chmod(0o700)
@@ -123,14 +129,48 @@ def witness(binary, mode, layout, raw, part=None):
            env=run_win_env(layout.parent.parent) if WIN_CXX else None)
 
 
-@pytest.mark.parametrize('mode', ['bytes', 'magic', 'held', 'truncate'])
+@pytest.mark.parametrize('mode', ['bytes', 'held', 'truncate'])
 def test_full_disc_reads(executable, package, mode):
     layout, raw, _ = package
-    if mode == 'magic':
-        alias = layout.with_name('arbitrary.iso')
-        layout.rename(alias)
-        layout = alias
     witness(executable, mode, layout, raw)
+
+
+@pytest.mark.parametrize('mode', ['boot-explicit', 'boot-auto'])
+def test_direct_boot_uses_original_guest_identity(executable, package, mode):
+    layout, raw, _ = package
+    witness(executable, mode, layout, raw)
+
+
+@pytest.mark.parametrize('case', ['iso', 'iso-as-layout', 'pak', 'pak-as-layout',
+                                  'layout-as-iso', 'missing', 'pak-only', 'bad-boot2'])
+def test_boot_refuses_missing_or_unsupported_data(executable, package, case):
+    layout, raw, rows = package
+    boot = layout.parent / 'boot.elf'
+    candidate = layout
+    mode = 'boot-reject-explicit'
+    if case == 'iso':
+        candidate = raw
+    elif case == 'iso-as-layout':
+        shutil.copyfile(raw, layout)
+    elif case in {'pak', 'pak-as-layout', 'pak-only'}:
+        candidate = layout if case == 'pak-as-layout' else layout.with_suffix('.at1pak')
+        candidate.unlink(missing_ok=True)
+        game_data.write_pak(raw, candidate)
+        if case == 'pak-only':
+            layout.unlink()
+            mode = 'boot-reject-auto'
+    elif case == 'layout-as-iso':
+        candidate = layout.with_name('renamed.iso')
+        layout.rename(candidate)
+    elif case == 'missing':
+        layout.unlink()
+        mode = 'boot-reject-auto'
+    else:
+        path = layout.parent / rows[2][3]
+        data = path.read_bytes()
+        assert b'BOOT2' in data
+        path.write_bytes(data.replace(b'BOOT2', b'OTHER', 1))
+    witness(executable, mode, candidate, raw, boot)
 
 
 @pytest.mark.parametrize('case', ['raw-with-suffix', 'unknown-family', 'unknown-version', 'gap', 'overlap',

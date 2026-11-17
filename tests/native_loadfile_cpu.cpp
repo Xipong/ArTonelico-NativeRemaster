@@ -1,3 +1,4 @@
+#include "disc_fixture.hpp"
 // Execute the production LOADFILE body, ELF parser and disc/container readers.
 // Only guest RAM and its diagnostic watch hook are fixtures; no IOP scheduler,
 // game, GPU or host device is exercised here.
@@ -59,14 +60,15 @@ int main(int argc, char **argv) try {
             return n;
         }), "open legacy callback");
         read_limit = mode == "load-short" ? 4 : 0;
-    } else check(ps2::disc::open(argv[2]), "open disc/container");
-    const bool native = mode == "load-native" || mode == "load-crc" || mode == "load-truncated";
+    } else if (mode == "load-legacy") check(disc_fixture::open_callback(argv[2]), "open callback source");
+    else check(ps2::disc::open(argv[2]), "open component source");
+    const bool native = mode == "load-native" || mode == "load-truncated";
     check(ps2::disc::is_native_data() == native, "native selection");
     if (mode == "load-truncated")
-        std::filesystem::resize_file(ps2::os::path(argv[2]), std::filesystem::file_size(ps2::os::path(argv[2])) - 1);
+        disc_fixture::truncate_payload(ps2::os::path(argv[2]), 0);
     prepare("cdrom0:\\DATA.BIN;1", "all");
     const auto before = ps2::cost::g_disc_bytes;
-    if (mode == "load-crc" || mode == "load-truncated") {
+    if (mode == "load-truncated") {
         bool threw = false;
         try { ps2::sif::load_ee_elf(args, result, 16); } catch (const std::runtime_error &) { threw = true; }
         check(threw, "native read failure propagates");

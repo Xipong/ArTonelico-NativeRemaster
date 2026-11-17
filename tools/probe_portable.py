@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a relocated public launcher with ISO or bundled native game data.
+"""Exercise a relocated public launcher with native component game data.
 Use through agent-storage. No host keyboard, foreground switching or production saves.
 """
 from __future__ import annotations
@@ -18,27 +18,19 @@ def winpath(path: Path) -> str:
     return subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
 
 
-def boot_source(root: Path, iso: Path | None = None, game_data: Path | None = None) -> tuple[str, Path]:
-    """Select only the requested source; never discover a maintainer's old ISO."""
-    if iso is not None and game_data is not None:
-        raise ValueError('choose --iso or --game-data, not both')
-    if iso is not None:
-        if iso.is_symlink() or not iso.is_file():
-            raise ValueError('real ISO file required')
-        return 'iso', iso.resolve(strict=True)
+def boot_source(root: Path, game_data: Path | None = None) -> Path:
     source = game_data if game_data is not None else root / 'game-data'
     if source.is_symlink() or not source.is_dir():
         raise ValueError('bundled game-data directory required; no ISO fallback')
-    for name in ('boot.elf', 'disc.at1pak', 'manifest.json'):
+    for name in ('boot.elf', 'disc.at1layout', 'manifest.json'):
         path = source / name
         if path.is_symlink() or not path.is_file():
             raise ValueError('game-data requires real ' + name)
-    return 'game-data', source.resolve(strict=True)
+    return source.resolve(strict=True)
 
 
-def source_plan_matches(plan: dict, kind: str) -> bool:
-    # Old launchers have no source_kind and establish only the legacy ISO route.
-    return plan.get('source_kind', 'iso') == kind
+def source_plan_matches(plan: dict) -> bool:
+    return plan.get('source_kind') == 'game-data'
 
 
 def external_hd_disabled(plan: dict, text: str) -> bool:
@@ -89,9 +81,7 @@ def accepted(private: dict, public: dict, text: str, frames: int, snapshot_prese
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', required=True, type=Path)
-    sources = p.add_mutually_exclusive_group()
-    sources.add_argument('--iso', type=Path)
-    sources.add_argument('--game-data', type=Path, help='default root/game-data; never falls back to an external ISO')
+    p.add_argument('--game-data', type=Path, help='native component tree; defaults to root/game-data')
     p.add_argument('--frames', type=int, default=1200)
     p.add_argument('--timeout', type=int, default=150)
     p.add_argument('--route', action='store_true', help='explicit bounded controller route through the first battle, up to 30000 frames')
@@ -114,7 +104,7 @@ def main() -> int:
         p.error('width/height must be positive int32')
     root = a.root.resolve(strict=True)
     try:
-        source_kind, source = boot_source(root, a.iso, a.game_data)
+        source = boot_source(root, a.game_data)
     except ValueError as error:
         p.error(str(error))
     launcher = root / 'ArTonelicoLauncher.exe'
@@ -124,7 +114,7 @@ def main() -> int:
     out = Path(os.environ['AGENT_OUT_DIR'])
     data = Path(os.environ['AGENT_RUN_DIR']) / 'isolated-user-data'
     data.mkdir()
-    native = [winpath(launcher), '--non-interactive', '--' + source_kind, winpath(source),
+    native = [winpath(launcher), '--non-interactive', '--game-data', winpath(source),
               '--profile', 'custom', '--width', str(a.width), '--height', str(a.height), '--scale', str(a.scale),
               '--user-data', winpath(data)]
     if a.renderer:
@@ -146,9 +136,9 @@ def main() -> int:
             'stderr': planned.stderr[-2000:]}, ensure_ascii=False)) from error
     if planned.returncode or not plan.get('ok') or plan.get('launched'):
         raise RuntimeError('public dry-run failed: ' + planned.stdout[-2000:])
-    if not source_plan_matches(plan, source_kind):
+    if not source_plan_matches(plan):
         raise RuntimeError('public dry-run chose a different boot source: ' + planned.stdout[-2000:])
-    renderer = plan.get('renderer', 'pcsx2')  # Historical launcher has no field.
+    renderer = plan.get('renderer')
     if renderer not in ('native', 'pcsx2'):
         raise RuntimeError('unknown renderer from public plan')
     snapshot = data / ('closing.ppm' if renderer == 'native' else 'closing.bmp')
@@ -195,8 +185,8 @@ def main() -> int:
 
     pace = [line for line in text.splitlines() if '[pace]' in line]
     ok = accepted(private, public, text, a.frames, snapshot.is_file(), result.returncode, renderer, a.language,
-                  presentation_required=source_kind=='game-data' and renderer=='native')
-    if not source_plan_matches(public, source_kind):
+                  presentation_required=renderer=='native')
+    if not source_plan_matches(public):
         ok = False
     if a.no_hd and not external_hd_disabled(plan, text):
         ok = False
@@ -207,7 +197,7 @@ def main() -> int:
             im.save(out / 'last-frame.png')
             capture = {'file': 'last-frame.png', 'size': list(im.size), 'domain': 'native GPU display_frame' if renderer == 'native' else 'actual GS internal frame before display aspect-fit'}
     report = {'scope': 'real public native launcher -> cold boot -> private HWND -> paced frame; dummy audio',
-              'boot_source': {'kind': source_kind, 'path': str(source),
+              'boot_source': {'kind': 'game-data', 'path': str(source),
                               'inside_player': source.is_relative_to(root)},
               'renderer': renderer, 'language': a.language,
               'hd_disabled': a.no_hd,

@@ -1,39 +1,19 @@
-"""Real native pack/ISO9660/bootstrap tests. No game, card or focus changes.
+"""Offline PAK import and validation. No runtime or original assets.
 
 Run under agent-storage with --basetemp="$AGENT_OUT_DIR/pytest".
 """
+from contextlib import closing
 import hashlib
 import importlib.util
 import json
-import os
 from pathlib import Path
 import struct
-import subprocess
 import pytest
 
 P = Path(__file__).resolve().parents[1]
-R = Path(os.environ.get('AT1_RUNTIME', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private/runtime-desktop-v2'))
 spec = importlib.util.spec_from_file_location('build_game_data', P / 'tools/build_game_data.py')
 gd = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gd)
-
-
-@pytest.fixture(scope='session')
-def native(tmp_path_factory):
-    out = tmp_path_factory.mktemp('native') / 'game-data-test'
-    disc = R / 'runtime/src/disc.cpp'
-    layout = [str(disc.with_name('at1_game_data_layout.cpp'))] if 'at1_game_data_layout.hpp' in disc.read_text() else []
-    subprocess.run(['g++', '-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread',
-                    '-I' + str(P / 'native'), '-I' + str(R / 'runtime/include'), '-I' + str(R / 'host'),
-                    str(P / 'tests/test_game_data_native.cpp'), str(P / 'native/at1_game_data_pak.cpp'),
-                    str(disc), *layout, '-o', str(out)], check=True)
-    return out
-
-
-def run(native, mode, *args, ok=True):
-    result = subprocess.run([str(native), mode, *map(str, args)], capture_output=True)
-    assert result.returncode == (0 if ok else 1), result.stderr.decode(errors='replace')
-    return result
 
 
 @pytest.fixture
@@ -98,32 +78,19 @@ def make_payload(tmp_path, source, elf):
     return root
 
 
-def test_full_native_roundtrip_and_random_unaligned_reads(native, packed):
-    source, pack, data, stats = packed
-    result = json.loads(run(native, 'verify', pack, source).stdout)
-    assert result['full_roundtrip_bytes'] == len(data)
-    assert result['random_reads'] == 2048 and result['EOF_refused']
+def test_offline_pak_roundtrip_and_unaligned_reads(packed):
+    _, pack, data, stats = packed
     assert stats['zero_blocks'] == 2 and stats['physical_bytes'] < len(data)
-    reader = gd.PakReader(pack)
-    try:
-        assert reader.read(65535, 3) == data[65535:65538]
+    with closing(gd.PakReader(pack)) as reader:
+        for offset, length in [(0, 1), (65535, 3), (len(data) - 1, 1), (65536, 65536), (len(data), 0)]:
+            assert reader.read(offset, length) == data[offset:offset + length]
         assert reader.hashes()[1] == hashlib.sha256(data).hexdigest()
-    finally:
-        reader.close()
-    for offset, length in [(0, 1), (65535, 3), (len(data) - 1, 1), (65536, 65536), (len(data), 0)]:
-        assert run(native, 'dump', pack, offset, length).stdout == data[offset:offset + length]
-    for offset, length in [(len(data), 1), (len(data) + 1, 0), (2**64 - 1, 2)]:
-        run(native, 'dump', pack, offset, length, ok=False)
-    startup = json.loads(run(native, 'probe', pack).stdout)
-    assert startup['startup_reads'] == 2
-    assert startup['startup_bytes'] == 128 + stats['index_bytes']
-    run(native, 'cache', pack)
 
 
 @pytest.mark.parametrize('kind', ['magic', 'version', 'width', 'sector', 'block', 'logical', 'count', 'index', 'data', 'reserved',
                                   'zero_offset', 'zero_crc', 'extent_gap', 'overlap', 'length', 'truncated_header', 'truncated_index',
                                   'truncated_data', 'trailing'])
-def test_strict_native_and_python_header_index_failures(native, packed, kind):
+def test_strict_offline_pak_header_index_failures(packed, kind):
     source, pack, data, stats = packed
     raw = bytearray(pack.read_bytes())
     changes = {'version': (8, '<I', 2), 'width': (12, '<I', 64), 'sector': (16, '<I', 512),
@@ -141,37 +108,16 @@ def test_strict_native_and_python_header_index_failures(native, packed, kind):
     elif kind == 'truncated_data': raw = raw[:-1]
     elif kind == 'trailing': raw += b'!'
     pack.write_bytes(raw)
-    run(native, 'probe', pack, ok=False)
     with pytest.raises(ValueError): gd.PakReader(pack)
 
 
-def test_post_open_truncation_is_hard_error(native, packed):
-    source, pack, data, stats = packed
-    assert json.loads(run(native, 'truncate', pack).stdout)['post_open_truncation_refused']
-
-
-def test_crc_failure_is_error_not_silent_zero(native, packed):
-    source, pack, data, stats = packed
+def test_offline_pak_crc_failure_is_not_silently_zeroed(packed):
+    _, pack, _, stats = packed
     raw = bytearray(pack.read_bytes())
     raw[128 + stats['index_bytes'] + 7] ^= 1
     pack.write_bytes(raw)
-    run(native, 'probe', pack) # startup is bounded metadata-only, not full hashing
-    failed = run(native, 'dump', pack, 0, 10, ok=False)
-    assert b'CRC mismatch' in failed.stderr and failed.stdout == b''
-
-
-def test_real_production_disc_bootstrap_cdvd_and_auto_parent(native, retail_fixture, tmp_path):
-    source, elf = retail_fixture
-    root = make_payload(tmp_path, source, elf)
-    for mode in ['disc', 'bootstrap']:
-        result = json.loads(run(native, mode, root / 'disc.at1pak', root / 'boot.elf').stdout)
-        assert result['boot_bytes'] == len(elf) and result['guest_boot_identity'] and result['cdvd_exact']
-    run(native, 'bootstrap', 'auto', root / 'boot.elf')
-    # Native suffix / family magic must never be accepted as a raw ISO fallback.
-    bad = tmp_path / 'unknown.at1pak'
-    bad.write_bytes(b'AT1PAK00' + source.read_bytes()[8:])
-    run(native, 'bootstrap', bad, root / 'boot.elf', ok=False)
-    run(native, 'bootstrap', tmp_path / 'missing.at1pak', root / 'boot.elf', ok=False)
+    with closing(gd.PakReader(pack)) as reader, pytest.raises(ValueError, match='CRC'):
+        reader.read(0, 10)
 
 
 def test_exporter_validation_hashes_exact_portable_roster(retail_fixture, tmp_path):
@@ -230,7 +176,7 @@ def test_builder_atomic_publication_and_read_only_source(retail_fixture, tmp_pat
 
 
 def test_actual_runtime_elf_identity_remains_authority():
-    host = (R / 'host/main.cpp').read_text()
+    host = (P / 'upstream/runtime/host/main.cpp').read_text()
     assert 'prepare_direct_disc(program, ps2::g_options.disc_path, args[0], why)' in host
     assert 'ps2::load_elf(loaded_bytes, entry)' in host
     assert 'ps2::at1_text::supports_elf(loaded_bytes)' in host

@@ -1,4 +1,5 @@
-// Real io.cpp + disc.cpp + AT1PAK01 reader. No EE/IOP execution or devices.
+#include "disc_fixture.hpp"
+// Real io.cpp + disc.cpp + component reader. No EE/IOP execution or devices.
 #include "iop/io.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/os.hpp"
@@ -47,7 +48,7 @@ constexpr char member[] = "cdrom0:\\DATA.BIN;1";
 
 void open(const char *image, bool native) {
     io::reset();
-    check(disc::open(image), "open production disc");
+    check(native ? disc::open(image) : disc_fixture::open_callback(image), "open production disc");
     check(disc::is_native_data() == native, "select native/legacy path");
 }
 
@@ -165,33 +166,33 @@ void whole_files(const char *image, const std::vector<std::uint8_t> &expected, b
               << ",\"requested_bytes\":" << requested << ",\"file_bytes\":" << expected.size() << "}\n";
 }
 
-void failures(const char *image, const std::vector<std::uint8_t> &expected, bool truncate) {
+void failures(const char *image, const std::vector<std::uint8_t> &expected) {
     open(image, true);
     const int fd = io::open(member, 1);
     check(fd >= 3, "open failure case fd");
     const auto entry = *disc::find(member);
-    // Corruption is in block four. Starting 16 bytes earlier exercises a good
-    // block followed by a failed one, and proves no guest publication occurs.
-    const auto at = truncate ? expected.size() - 1 : (4u * 65536 - std::uint64_t(entry.sector) * disc::kSector - 16);
-    if (truncate) std::filesystem::resize_file(ps2::os::path(image), std::filesystem::file_size(ps2::os::path(image)) - 1);
+    // A read starting 16 bytes before the component seam must fail before
+    // guest publication when the second component is truncated after mount.
+    const auto at = 4u * 65536 - std::uint64_t(entry.sector) * disc::kSector - 16;
+    disc_fixture::truncate_payload(ps2::os::path(image), 0);
     check(io::seek(fd, static_cast<std::int64_t>(at), 0) == static_cast<std::int64_t>(at), "seek failure");
     std::array<std::uint8_t, 64> staging{}, guest{};
     guest.fill(0xa5);
     for (int retry = 0; retry < 2; ++retry) {
         throws([&] {
-            const auto n = io::read(fd, staging.data(), truncate ? 1 : staging.size());
+            const auto n = io::read(fd, staging.data(), staging.size());
             std::memcpy(guest.data(), staging.data(), static_cast<std::size_t>(n));
-        }, "native corruption/short read must throw before publication");
+        }, "native short read must throw before publication");
         check(std::all_of(guest.begin(), guest.end(), [](auto v) { return v == 0xa5; }), "guest destination stays unchanged on error");
         check(io::seek(fd, 0, 1) == static_cast<std::int64_t>(at), "failed read preserves fd position");
     }
     std::vector<std::uint8_t> file{0xa5};
-    throws([&] { disc::read_file(member, expected.size(), file); }, "whole native file propagates corruption");
+    throws([&] { disc::read_file(member, expected.size(), file); }, "whole native file propagates truncation");
     check(file.empty(), "failed whole-file read publishes no partial bytes");
-    throws([&] { ps2::iop::kernel::read_disc_file(member); }, "module read propagates corruption");
+    throws([&] { ps2::iop::kernel::read_disc_file(member); }, "module read propagates truncation");
     check(io::seek(fd, 0, 0) == 0, "seek after refused request");
     check(io::read(fd, staging.data(), 17) == 17 && std::equal(expected.begin(), expected.begin() + 17, staging.begin()), "unrelated valid block remains readable");
-    std::cout << "{\"case\":\"" << (truncate ? "truncated" : "crc") << "\",\"checks\":" << checks << "}\n";
+    std::cout << "{\"case\":\"" << "truncated" << "\",\"checks\":" << checks << "}\n";
 }
 
 void exact_api(const char *image) {
@@ -252,7 +253,7 @@ void *operator new(std::size_t n) {
 void *operator new[](std::size_t n) { return ::operator new(n); }
 void operator delete(void *p) noexcept { std::free(p); }
 void operator delete[](void *p) noexcept { std::free(p); }
-void operator delete(void *p, std::size_t) noexcept { std::free(p); }
+[[gnu::noinline]] void operator delete(void *p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void *p, std::size_t) noexcept { std::free(p); }
 
 int main(int argc, char **argv) {
@@ -262,7 +263,7 @@ int main(int argc, char **argv) {
         const auto expected = bytes(argv[3]);
         if (mode == "native" || mode == "legacy") roundtrip(argv[2], expected, mode == "native");
         else if (mode == "whole-native" || mode == "whole-legacy") whole_files(argv[2], expected, mode == "whole-native");
-        else if (mode == "crc" || mode == "truncated") failures(argv[2], expected, mode == "truncated");
+        else if (mode == "truncated") failures(argv[2], expected);
         else if (mode == "exact") exact_api(argv[2]);
         else check(false, "unknown case");
         return 0;

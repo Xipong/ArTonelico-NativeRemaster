@@ -1,37 +1,25 @@
-# Start the native runner from the ISO
+# Start the native runner with PC component data
 
-A runner already built for a game can read its boot ELF directly from that game's ISO:
+Import your own supported retail disc with the repository’s [component-data tool](../../../docs/component-data-format.md). Start the native runner with the extracted ELF and its component index:
 
 ```sh
-build/native-mygame/ps2run --disc '/path/to/game.iso' --game-dir games/mygame --window --memcard '/path/to/play.ps2'
+ArTonelico.exe '/path/to/game-data/boot.elf' --disc '/path/to/game-data/disc.at1layout' --window
 ```
 
-No extracted boot executable is needed at launch. The runner reads `SYSTEM.CNF`, finds its `BOOT2` entry through the existing ISO9660 index and reads that ELF into memory. Nothing is extracted to the host filesystem or embedded in the runner. The ISO remains open for the game's CD/DVD reads.
+Omit `--disc` to select `disc.at1layout` beside the supplied ELF. The runner requires an external ELF and an `AT1LAY01` component index. It refuses raw ISO, AT1PAK, and missing or invalid layout input. Renaming an unsupported input to `.at1layout` does not make it valid. ISO and AT1PAK are offline import sources only.
 
-This does not turn a game-specific recompiled runner into a general emulator: the native game code still comes from the existing `port.sh` build. The build continues to extract its input ELF for translation. Its printed launch command uses ISO boot when the translated ELF is the original boot program.
+The runner reads the external ELF into a bounded buffer and authenticates those same loaded bytes against the supported retail identity. The layout provides the original `SYSTEM.CNF` and ISO9660 index: `BOOT2` supplies the guest’s `cdrom0:` program name, not the host filename. Component reads preserve original disc bytes and logical sector addresses for guest file and CD/DVD consumers.
 
-An explicit ELF argument keeps the previous behavior:
+`--game-dir DIR` remains independent of game-data location. It selects an existing folder for recordings, live translation caches, and default user state. `--quick-dir` and an explicit memory-card location retain their precedence. Keep the imported data unchanged while the runner is open.
 
-```sh
-build/native-mygame/ps2run '/path/to/program.elf' --disc '/path/to/game.iso' --window
-```
+## Developer/test boundary
 
-Use this form when translation used an executable patched before translation, a special extracted core or a disc-free test program. `port.sh` continues to print that form for patched/special executables. Disc boot uses the original ELF on the ISO; it does not apply build-time executable patches to it.
-
-`--game-dir DIR` selects an existing game folder independently of the image and runner locations. `port.sh` always includes it in the printed command, including when a Windows image on another drive cannot be hard-linked to `games/<name>/disc.iso`. The runner uses this folder for `vu1` recording, `vu1-live` and `ee-live` caches, and existing `entries.txt`/`overlays` build inputs. It also supplies the default location of states, reports, logs and `keys.ini`. `--quick-dir` and an explicit memory-card location keep their precedence for those user files; `PS2_VU_RECORD`, `PS2_VU_LIVE` and `PS2_EE_LIVE` can still select individual recording/cache folders. A missing game directory is an error, rather than a silent fallback to the ISO folder.
-
-Without `--game-dir`, the runner looks for `vu1` or `entries.txt` beside the ELF (or its virtual ISO-boot path), one folder above it, then beside the ISO. When none is found, caches and user files default beside the program or ISO. This preserves standalone ISO-only launches; pass `--game-dir` when the image lives separately from the game's existing work folder.
-
-Live EE translation uses the same in-memory ELF bytes as boot, including deferred analysis of the original program. Exact file lengths are preserved so the cache stamp matches external-file boot. Input recordings include `disc-program 1` and the selected `game-dir`; `scripts/replay.py` then boots from the ISO and reuses that folder if it still exists. Replay `--game-dir` overrides it after a move, while an explicit `--program` selects external-file boot.
-
-Missing `SYSTEM.CNF`/`BOOT2`, missing executables, invalid ELF headers, oversized entries and short reads fail with a readable error. Host allocation limits are 64 KiB for the configuration and 128 MiB for the complete ELF, including sections that do not load into EE RAM. `BOOT2` lookup uses disc paths, never host paths, and supports ISO subdirectories and `;1` version suffixes. A relative BOOT2 path is normalized to `cdrom0:` before it is passed to the game.
-
-## Disc-free checks
+`disc::open(name, size, Reader, Probe)` accepts a byte provider supplied by the caller. The Web host uses it for streamed disc bytes, and CPU tests use it for synthetic in-memory fixtures. This API does not open a host filename and is not a legacy native launch mode. Low-level ELF loader tests can run without any mounted disc; this is not a no-data option for the native game entrypoint.
 
 ```sh
-ninja -C build/ci ps2discinputtest
+cmake --build build/ci --target ps2discinputtest
 build/ci/ps2discinputtest
 python3 tests/disc_boot.py --recompiler build/tools/eerecomp --runtime build/ci/libps2runtime.a --cxx clang++
 ```
 
-The first test covers valid and malformed synthetic discs. The second builds a tiny recompiled program and ISO, removes the original ELF, forces live translation of a code window, checks warm-cache reuse across file/ISO boot, and replays a fresh recording. It also checks a separate game folder with spaces and Unicode, both live-cache locations, persistent entries/overlays, recording/replay and invalid directories. It uses no game data or GPU and is included in the Linux/macOS CI job.
+The first test checks valid and malformed synthetic guest disc data through the callback. The second invokes the actual native host with synthetic component data, checks that valid layout admission reaches the retail ELF identity check, and checks that unsupported inputs fail before that check. The synthetic ELF is deliberately unrecognized; this is not a retail gameplay test.

@@ -30,16 +30,19 @@ import zipfile
 PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
-GAME_DATA_FILES = ('boot.elf', 'disc.at1pak', 'manifest.json')
 COMPONENT_LAYOUT = 'disc.at1layout'
 COMPONENT_FORMAT = 'at1-native-component-data-v1'
 COMPONENT_BUILDER = 'tools/build_component_data.py'
+# Offline importer closure, not a list of runtime data formats.
 COMPONENT_TOOLS = (COMPONENT_BUILDER, 'tools/asset_filesystem.py', 'tools/at1_pak.py', 'tools/build_game_data.py')
 COMPONENT_MAX_ROWS = 4096
 COMPONENT_MAX_LOGICAL = 16 << 30
 COMPONENT_MAX_INDEX = 1 << 20
 COMPONENT_MAX_MANIFEST = 2 << 20
-COMPONENT_LAUNCHER_MAGIC = {COMPONENT_LAYOUT: 'AT1LAY01', 'disc.at1pak': 'AT1PAK01'}
+COMPONENT_LAUNCHER_MAGIC = 'AT1LAY01'
+COMPONENT_BOOT_FILES = ['boot.elf', COMPONENT_LAYOUT]
+RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
+RETIRED_PAK_SOURCES = {'at1_game_data_pak.hpp', 'at1_game_data_pak.cpp'}
 FRONTEND_FILES = ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp')
 GS_ROOT = 'third_party/src/pcsx2gs/'
 GS_RESOURCES = (
@@ -65,10 +68,8 @@ TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
 # Match the compiler/runtime: v2 adds a dense glyph atlas and trailing CRC.
 NATIVE_LABEL_BOUNDS = {b'AT1LBL1\0': (76, 64 << 10), b'AT1LBL2\0': (80, 16 << 20)}
 BATTLE_NATIVE_FILES = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
-GAME_DATA_NATIVE_FILES = ('at1_game_data_pak.hpp', 'at1_game_data_pak.cpp')
 COMPONENT_NATIVE_FILES = ('at1_game_data_layout.hpp', 'at1_game_data_layout.cpp')
-GAME_DATA_CONSUMERS = ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
-COMPONENT_CONSUMERS = ('CMakeLists.txt', *GAME_DATA_CONSUMERS)
+COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
 SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp', 'at1_native_lzr.cpp',
                       'at1_native_strings.hpp', 'at1_native_strings.cpp',
                       'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_provenance.hpp',
@@ -172,8 +173,8 @@ SYSTEM_DLLS = set(('advapi32 bcrypt bcryptprimitives combase comdlg32 d3d11 d3d1
                    'version winmm ws2_32').split())
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
                    '.json', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
-FORBIDDEN_SUFFIXES = {'.iso', '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
-                      '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1ui', '.at1labels', '.at1pak', '.at1layout', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
+FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
+                      '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1ui', '.at1labels', '.at1layout', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
 SHA = re.compile(r'[0-9a-f]{64}\Z')
 
 
@@ -431,37 +432,36 @@ def validate_fonts(project: Path, payload: Payload):
     payload.tree(project / 'assets/fonts', 'assets/fonts')
 
 
-def validate_defaults(project: Path, *, component_data=False):
+def validate_defaults(project: Path):
     cfg = configparser.ConfigParser(interpolation=None, strict=True)
     cfg.read(contained(project, 'config/launcher-defaults.ini'), encoding='utf-8-sig')
-    if (cfg.sections() != ['launcher'] or cfg.defaults() or cfg['launcher'].get('iso', '')
+    if (cfg.sections() != ['launcher'] or cfg.defaults() or 'iso' in cfg['launcher']
             or cfg['launcher'].get('textures', '') or cfg['launcher'].get('user_data') != 'user-data'
             or cfg['launcher'].get('profile') != 'desktop-fhd'):
-        fail('launcher defaults must be portable: empty iso/textures, user-data, desktop-fhd')
+        fail('launcher defaults must be portable: no ISO key, empty textures, user-data, desktop-fhd')
     if (cfg['launcher'].get('language', 'japanese') != 'japanese'
             or cfg['launcher'].get('text_package', '') or cfg['launcher'].get('ui_text_package', '')):
         fail('launcher defaults must keep japanese language and empty text/UI packages')
-    if component_data and cfg['launcher'].get('game_data', '') not in ('', 'game-data'):
-        fail('component game-data requires bundled launcher defaults')
+    if 'game_data' in cfg['launcher']:
+        fail('launcher defaults must use game-data autodetection; use launcher --game-data DIR for an override')
     # Includes future optional translation paths: no source/workspace absolute defaults.
     for key, value in cfg['launcher'].items():
         if value and (value.startswith(('/', '\\')) or ':' in value or '..' in PurePosixPath(value).parts):
             fail('nonportable launcher default: ' + key)
 
 
-def player_defaults(project: Path, iso: str | None, textures: str | None, renderer: str | None = None) -> bytes:
-    """Customize only archive bytes; supplied disc/texture paths are NEVER opened."""
+def player_defaults(project: Path, textures: str | None, renderer: str | None = None) -> bytes:
+    """Customize only archive bytes; the supplied texture path is never opened."""
     text = contained(project, 'config/launcher-defaults.ini').read_text(encoding='utf-8-sig')
-    for key, value in [('iso', iso), ('textures', textures)]:
-        if value is None:
-            continue
-        if (not value or value != value.strip() or any(ord(c) < 32 or c in '\x7f\x85\u2028\u2029' for c in value)
-                or value.startswith('\ufeff')):
-            fail('unsafe --' + key + ': nonempty INI path without controls/newlines/outer whitespace required')
-        text, count = re.subn(r'^\s*' + key + r'\s*=[^\r\n]*$', lambda _: key + '=' + value,
+    if textures is not None:
+        if (not textures or textures != textures.strip()
+                or any(ord(c) < 32 or c in '\x7f\x85\u2028\u2029' for c in textures)
+                or textures.startswith('\ufeff')):
+            fail('unsafe --textures: nonempty INI path without controls/newlines/outer whitespace required')
+        text, count = re.subn(r'^\s*textures\s*=[^\r\n]*$', lambda _: 'textures=' + textures,
                              text, flags=re.M)
         if count != 1:
-            fail('canonical INI must have one explicit ' + key + ' entry')
+            fail('canonical INI must have one explicit textures entry')
     if renderer not in (None, 'native', 'pcsx2'):
         fail('renderer must be native or pcsx2')
     selected_renderer = renderer if renderer is not None else ('pcsx2' if textures is not None else None)
@@ -551,10 +551,17 @@ def runtime_native_path(name: str) -> str:
 
 
 def component_data_reference(read):
-    # A retained consumer still requires its reader when its module rows are removed.
+    # Any runtime with a disc consumer must use the current layout reader;
+    # absence of the old PAK module alone does not make an ISO runtime current.
     return (b'runtime/src/at1_game_data_layout.cpp' in read('CMakeLists.txt')
-            or b'disc.at1layout' in read('host/game_data_boot.hpp')
-            or b'at1_game_data_layout.hpp' in read('runtime/src/disc.cpp'))
+            or any(map(read, COMPONENT_CONSUMERS[1:])))
+
+
+def refuse_retired_pak_sources(names, read=None):
+    if (any(PurePosixPath(name).name.casefold() in RETIRED_PAK_SOURCES for name in names)
+            or read is not None and any(any(stem.encode() in source for stem in RETIRED_PAK_SOURCES)
+                   for source in map(read, COMPONENT_CONSUMERS))):
+        fail('retired AT1PAK runtime consumer; build with AT1LAY01 component data')
 
 
 def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=False, system_hooks=False,
@@ -594,13 +601,12 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
     def read_runtime(name):
         path = args.runtime_source / name
         return contained(args.runtime_source, name).read_bytes() if path.exists() or path.is_symlink() else b''
-    component_runtime = component_data_reference(read_runtime) or any(
+    refuse_retired_pak_sources(bound_files, read_runtime)
+    component_runtime = component_data or component_data_reference(read_runtime) or any(
         runtime_native_path(n) in bound_files or (args.runtime_source / runtime_native_path(n)).exists()
         or (args.runtime_source / runtime_native_path(n)).is_symlink() for n in COMPONENT_NATIVE_FILES)
-    game_data_runtime = component_runtime or any(runtime_native_path(n) in bound_files
-                            or (args.runtime_source / runtime_native_path(n)).exists()
-                            or (args.runtime_source / runtime_native_path(n)).is_symlink()
-                            for n in GAME_DATA_NATIVE_FILES)
+    if component_runtime and b'runtime/src/at1_game_data_layout.cpp' not in read_runtime('CMakeLists.txt'):
+        fail('native component game-data source absent from runtime CMake consumer')
     slices = any(runtime_native_path(n) in verified_source_files(runtime)
                  or (args.runtime_source/runtime_native_path(n)).exists()
                  or (args.runtime_source/runtime_native_path(n)).is_symlink() for n in SLICE_NATIVE_FILES)
@@ -608,7 +614,7 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
              *(TEXTURE_LABEL_NATIVE_FILES if labels_runtime else ()),
              *(SYSTEM_NATIVE_FILES if system_runtime else ()),
              *(NAME_NATIVE_FILES if name_runtime else ()), *(BATTLE_NATIVE_FILES if battle_runtime else ()),
-             *(GAME_DATA_NATIVE_FILES if game_data_runtime else ()), *(COMPONENT_NATIVE_FILES if component_runtime else ()),
+             *(COMPONENT_NATIVE_FILES if component_runtime else ()),
              *(SLICE_NATIVE_FILES if slices else ()))
     if any((args.runtime_source / n).exists() or (args.runtime_source / n).is_symlink()
            for n in ('host/at1_player_settings.hpp', 'host/settings.hpp')):
@@ -620,7 +626,7 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
         if canonical != digest(contained(args.runtime_source, staged)):
             fail('canonical native/runtime source mismatch: ' + name)
         if (ru_runtime or name in (*SYSTEM_NATIVE_FILES, *TEXTURE_LABEL_NATIVE_FILES, *NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES,
-                                   *GAME_DATA_NATIVE_FILES, *COMPONENT_NATIVE_FILES, *SLICE_NATIVE_FILES)) and bound_files.get(staged) != canonical:
+                                   *COMPONENT_NATIVE_FILES, *SLICE_NATIVE_FILES)) and bound_files.get(staged) != canonical:
             fail('canonical native source missing from runtime binding: ' + staged)
         result[public] = canonical
     for public, staged in build_helper().host_support_sources(args.runtime_source, verified_source_files(runtime)).items():
@@ -648,19 +654,10 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
                                        contained(args.project, 'tools/instrument_resource_units.py').read_bytes(),
                                        lambda name: contained(args.project, name).read_bytes()):
             contained(args.project, name)
-    if game_data_runtime:
-        if 'runtime/src/at1_game_data_pak.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
-            fail('native game-data source absent from runtime CMake consumer')
-        for name in GAME_DATA_CONSUMERS:
-            if digest(contained(args.runtime_source, name)) != bound_files.get(name):
-                fail('native game-data consumer absent from runtime binding: ' + name)
-        for name in game_data_source_tools(contained(args.project, 'tools/build_game_data.py').read_bytes()):
-            contained(args.project, name)
     if component_runtime:
-        if b'runtime/src/at1_game_data_layout.cpp' not in read_runtime('CMakeLists.txt'):
-            fail('native component game-data source absent from runtime CMake consumer')
-        if digest(contained(args.runtime_source, 'CMakeLists.txt')) != bound_files.get('CMakeLists.txt'):
-            fail('native component game-data CMake consumer absent from runtime binding')
+        for name in COMPONENT_CONSUMERS:
+            if digest(contained(args.runtime_source, name)) != bound_files.get(name):
+                fail('native component game-data consumer absent from runtime binding: ' + name)
         for name in COMPONENT_TOOLS:
             contained(args.project, name)
     hd = any(name in bound_files or (args.runtime_source / name).exists()
@@ -764,13 +761,14 @@ def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str, g
 def add_project_sources(payload: Payload, project: Path, *, exclude=()):
     roots = {'tools', 'tests', 'native', 'src', 'patches', 'config', 'docs', 'localization', 'third_party'}
     paths = sorted(project.rglob('*'))
-    component_dirs = {path.parent for path in paths if path.name.casefold() == COMPONENT_LAYOUT}
+    import_dirs = {path.parent for path in paths if path.name.casefold() in (COMPONENT_LAYOUT, 'disc.at1pak')}
+    import_dirs.discard(project)
     for path in paths:
         name = path.relative_to(project).as_posix()
         parts = path.relative_to(project).parts
         if name in exclude or '__pycache__' in parts or any(x.startswith('.') for x in parts):
             continue
-        if 'game-data' in {part.casefold() for part in parts[:-1]} or component_dirs.intersection(path.parents):
+        if 'game-data' in {part.casefold() for part in parts[:-1]} or import_dirs.intersection(path.parents):
             continue
         if path.is_symlink():
             if parts[0] in roots:
@@ -778,6 +776,8 @@ def add_project_sources(payload: Payload, project: Path, *, exclude=()):
             continue
         if not path.is_file() or name in payload.files:
             continue
+        if parts[0] == 'native':
+            refuse_retired_pak_sources((name,))
         # Vendored headers may carry LICENSE.MIT, COPYING.vendor or extensionless
         # NOTICE files. Keep those alongside their source without admitting
         # original game/binary suffixes merely because of a license-like name.
@@ -863,19 +863,17 @@ def inventory_dependencies(payload: Payload, gs_source: Path) -> dict:
     return result
 
 
-def component_data_input(root: Path) -> bool:
+def require_component_data_input(root: Path):
     if any(path.is_symlink() for path in (root, *root.parents)) or not root.is_dir():
-        fail('game-data must be a real imported directory without symlink ancestors')
-    path = root / COMPONENT_LAYOUT
-    if path.exists() or path.is_symlink():
-        contained(root, COMPONENT_LAYOUT)
-        if (root / 'disc.at1pak').exists() or (root / 'disc.at1pak').is_symlink():
-            fail('mixed component/PAK game-data directory')
-        return True
-    return False
+        fail('--game-data requires a real imported component directory without symlink ancestors; use build_component_data.py')
+    if any(p.suffix.casefold() in RETIRED_DISC_SUFFIXES for p in root.iterdir()):
+        fail('PAK/ISO cannot be bundled as game data; import with build_component_data.py')
+    if not (root / COMPONENT_LAYOUT).is_file():
+        fail('--game-data requires disc.at1layout; import with build_component_data.py')
+    contained(root, COMPONENT_LAYOUT)
 
 
-def validate_game_data_dir(root: Path, project: Path, component=False) -> dict:
+def validate_component_data_dir(root: Path, project: Path) -> dict:
     """Delegate format admission to the exact importer included in this source."""
     previous = {}
 
@@ -890,14 +888,11 @@ def validate_game_data_dir(root: Path, project: Path, component=False) -> dict:
         return module
 
     try:
-        if component:
-            # Bind ordinary imports to the same explicit project as the producer,
-            # not the exporter's own tools/ or an ambient module of the same name.
-            for path in COMPONENT_TOOLS[1:]:
-                load(Path(path).stem, path)
-            return load('_at1_package_game_data_validator', COMPONENT_BUILDER).validate_component_data_dir(root)
-        contained(project, 'tools/at1_pak.py')
-        return load('_at1_package_game_data_validator', 'tools/build_game_data.py').validate_game_data_dir(root)
+        # Bind ordinary imports to the same explicit project as the producer,
+        # not the exporter's own tools/ or an ambient module of the same name.
+        for path in COMPONENT_TOOLS[1:]:
+            load(Path(path).stem, path)
+        return load('_at1_package_game_data_validator', COMPONENT_BUILDER).validate_component_data_dir(root)
     finally:
         for name, old in previous.items():
             if old is None:
@@ -926,39 +921,25 @@ def input_profile_dependency(source_bytes):
     return False
 
 
-def game_data_source_tools(builder_bytes):
-    # Older source bundles contain a self-contained importer. The new importer
-    # declares its sibling through this literal exact-path loader. This is
-    # dependency closure, not authentication; source inventory hashes above
-    # remain responsible for binding all bundled code to its reviewed source.
-    return ('tools/build_game_data.py', 'tools/at1_pak.py') if b'at1_pak.py' in builder_bytes else ('tools/build_game_data.py',)
-
-
 def valid_positive_binding(value):
     return (isinstance(value, dict) and set(value) == {'size', 'sha256'}
             and type(value['size']) is int and value['size'] > 0
             and isinstance(value['sha256'], str) and SHA.fullmatch(value['sha256']) is not None)
 
 
-def validate_game_data_producers(record):
-    # v1 PAK archives predate the shared reader; v2 receipts bind both files.
-    keys = ('producer_script', 'producer_reader') if record.get('format') == 'at1-native-game-data-v2' else ('producer_script',)
-    for key in keys:
-        if not valid_positive_binding(record.get(key)):
-            fail('game-data archive producer binding missing: ' + key)
+def component_launcher_record(record):
+    return (isinstance(record, dict) and record.get('magic') == COMPONENT_LAUNCHER_MAGIC
+            and record.get('requires') == COMPONENT_BOOT_FILES)
 
 
-def add_game_data(payload: Payload, provenance: dict, root: Path, project: Path, elf_sha256: str,
-                  component: bool | None = None):
-    if component is None:
-        component = component_data_input(root)
-    record = validate_game_data_dir(root, project, component)
+def add_component_data(payload: Payload, provenance: dict, root: Path, project: Path, elf_sha256: str):
+    record = validate_component_data_dir(root, project)
     logical = record.get('logical_bytes')
     rows = record.get('files')
-    if (type(record.get('schema')) is not int or record['schema'] != (2 if component else 1)
+    if (type(record.get('schema')) is not int or record['schema'] != 2
             or type(logical) is not int or logical <= 0 or logical % 2048
             or not isinstance(rows, list)
-            or not (3 <= len(rows) <= (COMPONENT_MAX_ROWS + 2 if component else len(GAME_DATA_FILES)))):
+            or not (3 <= len(rows) <= COMPONENT_MAX_ROWS + 2)):
         fail('invalid game-data producer inventory')
     sources = {}
     for row in rows:
@@ -968,30 +949,22 @@ def add_game_data(payload: Payload, provenance: dict, root: Path, project: Path,
                 or not isinstance(row['sha256'], str) or not SHA.fullmatch(row['sha256'])):
             fail('invalid game-data payload record')
         sources[row['path']] = {'size': row['size'], 'sha256': row['sha256']}
-    required = {'boot.elf', COMPONENT_LAYOUT, 'manifest.json'} if component else set(GAME_DATA_FILES)
-    if (not required <= sources.keys() or (not component and set(sources) != required)
+    if (not {*COMPONENT_BOOT_FILES, 'manifest.json'} <= sources.keys()
             or sources['boot.elf']['sha256'] != elf_sha256):
         fail('game-data boot ELF/runtime source mismatch')
-    disc, magic = (COMPONENT_LAYOUT, b'AT1LAY01') if component else ('disc.at1pak', b'AT1PAK01')
-    with contained(root, disc).open('rb') as stream:
-        if stream.read(8) != magic:
-            fail('game-data disc magic mismatch')
+    with contained(root, COMPONENT_LAYOUT).open('rb') as stream:
+        if stream.read(9) != b'AT1LAY01\n':
+            fail('game-data layout magic mismatch')
     for name in sources:
+        if PurePosixPath(name).suffix.casefold() in RETIRED_DISC_SUFFIXES:
+            fail('retired PAK/ISO game-data payload: ' + name)
         target = 'game-data/' + name
         payload.file(root, name, target)
         if payload.inventory[target] != sources[name]:
             fail('game-data payload changed after producer validation: ' + name)
-    if component:
-        provenance['game_data'] = {'format': COMPONENT_FORMAT, 'logical_bytes': logical,
-            'files': {'game-data/' + name: sources[name] for name in sources},
-            'producer_sources': {name: binding(contained(project, name)) for name in COMPONENT_TOOLS}}
-        return
-    provenance['game_data'] = {
-        'format': 'at1-native-game-data-v2', 'logical_bytes': logical,
-        'files': {'game-data/' + name: sources[name] for name in GAME_DATA_FILES},
-        'producer_script': binding(contained(project, 'tools/build_game_data.py')),
-        'producer_reader': binding(contained(project, 'tools/at1_pak.py')),
-    }
+    provenance['game_data'] = {'format': COMPONENT_FORMAT, 'logical_bytes': logical,
+        'files': {'game-data/' + name: row for name, row in sources.items()},
+        'producer_sources': {name: binding(contained(project, name)) for name in COMPONENT_TOOLS}}
 
 
 def texture_locale_manifest(data: bytes) -> dict:
@@ -1103,10 +1076,11 @@ def prepare(args):
     if getattr(args,'texture_localization',None) is not None and not args.player:
         fail('--texture-localization is PLAYER-only')
     game_data = getattr(args, 'game_data', None)
-    if game_data is not None and (not args.player or args.iso is not None
-                                  or getattr(args, 'renderer', None) not in (None, 'native')):
-        fail('--game-data is native PLAYER-only and conflicts with --iso')
-    component_data = game_data is not None and component_data_input(game_data)
+    component_data = game_data is not None
+    if component_data:
+        if not args.player or getattr(args, 'renderer', None) not in (None, 'native'):
+            fail('--game-data is native PLAYER-only')
+        require_component_data_input(game_data)
     payload = Payload()
     runtime = source_identity(args.runtime_source, args.runtime_binding, args.project)
     gs = {} if native_only else source_identity(args.gs_source, args.gs_binding, args.project)
@@ -1136,7 +1110,7 @@ def prepare(args):
         gs_api = contained(args.gs_source, GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h')
         if digest(runtime_api) != digest(gs_api):
             fail('runtime/GS API header mismatch')
-    provenance = {'runtime_source': runtime, 'producer_receipts': {},
+    provenance: dict = {'runtime_source': runtime, 'producer_receipts': {},
                   'canonical_native_sources': canonical_sources}
     if not args.player and ('native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
                             or (args.project / COMPONENT_BUILDER).is_file()):
@@ -1176,13 +1150,13 @@ def prepare(args):
     for label, path in source_bindings:
         provenance[label] = binding(path)
     validate_fonts(args.project, payload)
-    validate_defaults(args.project, component_data=component_data)
+    validate_defaults(args.project)
     provenance['canonical_launcher_defaults'] = binding(contained(args.project, 'config/launcher-defaults.ini'))
     renderer = 'native' if native_only or component_data else getattr(args, 'renderer', None)
     for name in READER_FILES:
-        if name == 'config/launcher-defaults.ini' and args.player and (args.iso is not None or args.textures is not None or renderer is not None):
-            payload.add(name, player_defaults(args.project, args.iso, args.textures, renderer))
-            provenance['personalized_ini_keys'] = [key for key in ('iso', 'textures') if getattr(args, key) is not None]
+        if name == 'config/launcher-defaults.ini' and args.player and (args.textures is not None or renderer is not None):
+            payload.add(name, player_defaults(args.project, args.textures, renderer))
+            provenance['personalized_ini_keys'] = ['textures'] if args.textures is not None else []
             if args.textures is not None or renderer is not None:
                 provenance['personalized_ini_keys'].append('renderer')
         else:
@@ -1318,17 +1292,19 @@ def prepare(args):
             payload.file(native_resources, 'fonts.at1res', 'game-data/fonts.at1res')
             provenance['native_resources'] = {'format': 'at1-native-resources-v1', 'elf_sha256': selected['elf_sha256'],
                 'blob': blob_binding, 'producer': binding(contained(args.project, resource_producer_tool(selected)))}
-        if game_data is not None:
-            group = (*GAME_DATA_NATIVE_FILES, *COMPONENT_NATIVE_FILES) if component_data else GAME_DATA_NATIVE_FILES
-            expected_data = {'native/' + n: canonical_sources.get('native/' + n) for n in group}
-            if (None in expected_data.values() or any(
-                    native.get('canonical_native_sources', {}).get(n) != value for n, value in expected_data.items())):
-                fail('native game-data producer/source support missing')
-            if component_data and (not isinstance(launcher.get('game_data'), dict)
-                    or launcher['game_data'].get('magic') != COMPONENT_LAUNCHER_MAGIC
-                    or b'disc.at1layout' not in contained(args.project, 'native/port_launcher.cpp').read_bytes()):
+        component_runtime = 'native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
+        if component_runtime or 'game_data' in launcher:
+            if (not component_launcher_record(launcher.get('game_data'))
+                    or COMPONENT_LAYOUT.encode() not in contained(args.project, 'native/port_launcher.cpp').read_bytes()):
                 fail('component game-data launcher producer support missing')
-            add_game_data(payload, provenance, game_data, args.project, native['elf_sha256'], component_data)
+        refuse_retired_pak_sources(native.get('canonical_native_sources', {}))
+        if component_runtime:
+            expected_data = {'native/' + n: canonical_sources['native/' + n] for n in COMPONENT_NATIVE_FILES}
+            if any(native.get('canonical_native_sources', {}).get(n) != value
+                   for n, value in expected_data.items()):
+                fail('native game-data producer/source support missing')
+        if component_data:
+            add_component_data(payload, provenance, game_data, args.project, native['elf_sha256'])
         provenance['project_build_inputs'] = {'build_driver': {k: native['build_driver'][k] for k in ('size', 'sha256')},
                                               'launcher_sources': sources}
         if ru_requested:
@@ -1358,17 +1334,19 @@ def prepare(args):
                                        + ('Patched sources: upstream/runtime only; external GS is excluded.\n' if native_only else
                                           'Patched sources: upstream/runtime and upstream/gs.\n') +
                                        'No game C++, ELF, ISO, libps2game.a, .at1ru/.at1ui/.at1labels, source catalog or workbook is included.\n'
-                                       'Game code can be regenerated from your exact ELF/ISO, or boot.elf in a matching imported PLAYER game-data directory.\n'
+                                       'Import your own matching retail ISO or legacy AT1PAK01 offline with tools/build_component_data.py.\n'
+                                       'Regenerate game code privately from the matching boot.elf. The runtime uses only imported component data.\n'
                                        'RU authoring requires your own disc and a separately supplied translation kit; see localization/RU_OPENING.md.\n').encode())
         dependencies = {'compile_time_only': ['Clang/llvm-mingw', *([] if native_only else ['MSVC + Windows SDK for GS']), 'CMake', 'Ninja',
                                                'Python 3.10+', 'SDL2 2.32.10 devel', 'wgpu-native v29.0.1.1 static'],
-                        'original_game': 'own exact retail ELF/ISO required to regenerate game code privately',
+                        'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',
                         'reproducibility': 'source/input provenance; not a bit-for-bit reproducible binary claim'}
     payload.add('NOTICES.md', (
         '# Distribution notices\n\n'
         'This is an unofficial native port. The supplied original ISO and external HD pack are never modified or copied.\n'
-        + ('PLAYER includes explicitly imported native game data under game-data/ and runs without an external ISO.\n'
-           if game_data is not None else 'Original game data is not included in this archive.\n')
+        + ('PLAYER includes explicitly imported native component data under game-data/.\n'
+           if component_data else 'No disc data is included; supply an imported component directory to run the PLAYER.\n'
+           if args.player else 'Original game data is not included in SOURCE.\n')
         + 'The PLAYER executable contains recompiled game code by design; SOURCE contains only port/open-source code.\n'
         + ('PLAYER includes opt-in Russian opening/basic UI packages with source-bound checks and embedded original source bytes; not a full translation.\n'
            if ru_requested else 'No Russian runtime packages are included in this archive.\n')
@@ -1539,7 +1517,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
                 check_native_labels_prefix(stream.read(8), archive.getinfo(TEXTURE_LABEL_PACKAGE).file_size)
 
 
-def verify_component_game_data(archive, manifest, record, data_names):
+def verify_component_game_data(archive, manifest, record, data_names, launcher):
     """Check ZIP projection without extracting or executing bundled code."""
     producers = record.get('producer_sources')
     if (not isinstance(producers, dict) or set(producers) != set(COMPONENT_TOOLS)
@@ -1548,8 +1526,7 @@ def verify_component_game_data(archive, manifest, record, data_names):
     files = manifest['files']
     layout = 'game-data/' + COMPONENT_LAYOUT
     imported_manifest = 'game-data/manifest.json'
-    if (not {layout, imported_manifest, 'game-data/boot.elf'} <= data_names
-            or 'game-data/disc.at1pak' in data_names):
+    if not {layout, imported_manifest, 'game-data/boot.elf'} <= data_names:
         fail('component game-data archive inventory mismatch')
     for member, bound in ((layout, COMPONENT_MAX_INDEX), (imported_manifest, COMPONENT_MAX_MANIFEST)):
         if not 0 < archive.getinfo(member).file_size <= bound:
@@ -1567,7 +1544,7 @@ def verify_component_game_data(archive, manifest, record, data_names):
     # Track directory aliases too: differently cased parents and file/dir
     # collisions cannot be reproduced by an ordinary Windows ZIP extraction.
     paths = {'manifest.json': ('manifest.json', False), COMPONENT_LAYOUT: (COMPONENT_LAYOUT, False),
-             'disc.at1pak': ('disc.at1pak', False), 'fonts.at1res': ('fonts.at1res', False),
+             'fonts.at1res': ('fonts.at1res', False),
              'fonts.at1res.d': ('fonts.at1res.d', False)}
     for line in lines:
         match = re.fullmatch(r'(0|[1-9][0-9]{0,10})\t([1-9][0-9]{0,10})\t([a-f0-9]{64})\t(.+)', line)
@@ -1611,15 +1588,8 @@ def verify_component_game_data(archive, manifest, record, data_names):
             or not isinstance(original['files'], list) or original['files'] != rows
             or any(type(row['size']) is not int for row in original['files'])):
         fail('component game-data imported manifest/layout mismatch')
-    cfg = configparser.ConfigParser(interpolation=None, strict=True)
-    try:
-        cfg.read_string(archive.read('config/launcher-defaults.ini').decode('utf-8-sig'))
-        launcher = cfg['launcher']
-        if (launcher.get('renderer') != 'native' or launcher.get('iso', '')
-                or launcher.get('game_data', '') not in ('', 'game-data')):
-            fail('component game-data archive requires native bundled launcher defaults')
-    except (configparser.Error, KeyError, UnicodeError) as error:
-        raise ValueError('invalid component game-data launcher defaults') from error
+    if launcher.get('renderer') != 'native':
+        fail('component game-data archive requires native bundled launcher defaults')
     return extents, source_sha
 
 
@@ -1635,24 +1605,35 @@ def verify_archive(path: Path) -> dict:
         manifest = json.loads(archive.read('package-manifest.json'))
         if manifest.get('format') != 'artonelico-port-package-v1' or manifest.get('kind') not in {'player', 'source'}:
             fail('invalid package manifest')
+        provenance = manifest['provenance']
+        kind = manifest['kind']
+        game_record = provenance.get('game_data')
+        component_data = isinstance(game_record, dict) and game_record.get('format') == COMPONENT_FORMAT
+        if 'native_game_data' in provenance or ('game_data' in provenance and not component_data):
+            fail('retired game-data archive format; expected AT1LAY01 component data')
+        if kind == 'player' and any(PurePosixPath(name).suffix.casefold() in RETIRED_DISC_SUFFIXES for name in names):
+            fail('retired PAK/ISO archive member; import with build_component_data.py')
+        cfg = configparser.ConfigParser(interpolation=None, strict=True)
+        try:
+            cfg.read_string(archive.read('config/launcher-defaults.ini').decode('utf-8-sig'))
+            launcher = cfg['launcher']
+        except (configparser.Error, UnicodeError, KeyError) as error:
+            raise ValueError('invalid archive launcher defaults') from error
+        if 'iso' in launcher or 'iso' in provenance.get('personalized_ini_keys', []):
+            fail('retired ISO archive launcher defaults; use imported component data')
+        if 'game_data' in launcher:
+            fail('retired game_data archive launcher override; use launcher --game-data DIR')
         native_only = manifest.get('native_only', False)
         if type(native_only) is not bool:
             fail('invalid native-only manifest flag')
         if native_only:
             if any(name.startswith(('gs/', 'upstream/gs/', 'licenses/gs/')) for name in names):
                 fail('native-only archive contains external GS payload')
-            provenance = manifest['provenance']
             if ('gs_source' in provenance or 'gs_binding' in provenance or
                     'gs' in provenance.get('producer_receipts', {})):
                 fail('native-only archive contains external GS provenance')
-            if manifest['kind'] == 'player':
-                try:
-                    cfg = configparser.ConfigParser(interpolation=None, strict=True)
-                    cfg.read_string(archive.read('config/launcher-defaults.ini').decode('utf-8-sig'))
-                    if cfg.get('launcher', 'renderer', fallback='') != 'native':
-                        fail('native-only PLAYER must explicitly select native renderer')
-                except (configparser.Error, UnicodeError, KeyError) as error:
-                    raise ValueError('invalid native-only PLAYER defaults') from error
+            if kind == 'player' and launcher.get('renderer') != 'native':
+                fail('native-only PLAYER must explicitly select native renderer')
         if set(manifest['files']) | {'package-manifest.json'} != names:
             fail('archive membership mismatch')
         # Complete vendored identities bind ordinary sources too, not only
@@ -1670,8 +1651,6 @@ def verify_archive(path: Path) -> dict:
                 fail('archive complete ' + scope + ' source inventory mismatch')
             if any(manifest['files'][name].get('sha256') != value for name, value in expected.items()):
                 fail('archive complete ' + scope + ' source binding mismatch')
-        game_record = manifest['provenance'].get('game_data')
-        component_data = isinstance(game_record, dict) and game_record.get('format') == COMPONENT_FORMAT
         component_extents, source_sha = {}, None
         if component_data and 'game-data' in folded:
             fail('component game-data archive root is not a directory')
@@ -1692,27 +1671,20 @@ def verify_archive(path: Path) -> dict:
                 fail('native resource archive binding/inventory mismatch')
             data_names.discard(resource_name)  # optional asset, not part of the disc importer
         if game_record is not None or data_names:
-            expected_names = data_names if component_data else {'game-data/' + n for n in GAME_DATA_FILES}
-            if (manifest['kind'] != 'player' or not isinstance(game_record, dict)
-                    or game_record.get('format') not in {'at1-native-game-data-v1', 'at1-native-game-data-v2', COMPONENT_FORMAT}
+            if (kind != 'player' or not isinstance(game_record, dict)
+                    or set(game_record) != {'format', 'logical_bytes', 'files', 'producer_sources'}
                     or type(game_record.get('logical_bytes')) is not int
                     or game_record['logical_bytes'] <= 0 or game_record['logical_bytes'] % 2048
-                    or data_names != expected_names or 'game-data/boot.elf' not in expected_names
-                    or not isinstance(game_record.get('files'), dict) or set(game_record['files']) != expected_names):
+                    or 'game-data/boot.elf' not in data_names
+                    or not isinstance(game_record.get('files'), dict) or set(game_record['files']) != data_names):
                 fail('game-data archive inventory mismatch')
-            for name in expected_names:
+            for name in data_names:
                 if (not valid_positive_binding(game_record['files'][name])
                         or game_record['files'][name] != manifest['files'][name]):
                     fail('game-data archive source binding mismatch: ' + name)
             if game_record['files']['game-data/boot.elf']['sha256'] != manifest['provenance'].get('accepted_elf_sha256'):
                 fail('game-data archive boot ELF/runtime mismatch')
-            if component_data:
-                component_extents, source_sha = verify_component_game_data(archive, manifest, game_record, data_names)
-            else:
-                validate_game_data_producers(game_record)
-                with archive.open('game-data/disc.at1pak') as stream:
-                    if stream.read(8) != b'AT1PAK01':
-                        fail('game-data archive disc magic mismatch')
+            component_extents, source_sha = verify_component_game_data(archive, manifest, game_record, data_names, launcher)
         required = {*FONT_FILES, *READER_FILES, 'NOTICES.md', 'licenses/runtime/LICENSE'}
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
@@ -1805,13 +1777,13 @@ def verify_archive(path: Path) -> dict:
                             fail('RU package magic mismatch: ' + name)
             bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
+            refuse_retired_pak_sources((*bound, *canonical))
             for hook, label, group in (('name_text_hooks', 'name', NAME_NATIVE_FILES),
                                        ('system_menu_hooks', 'System UI', SYSTEM_NATIVE_FILES),
                                        ('battle_pointer_hooks', 'battle pointer', BATTLE_NATIVE_FILES),
-                                       ('native_game_data', 'native game data', GAME_DATA_NATIVE_FILES),
                                        ('component_game_data', 'component game data', COMPONENT_NATIVE_FILES)):
-                if ((hook == 'native_game_data' and game_record is not None)
-                        or (hook == 'component_game_data' and component_data) or hook in manifest['provenance'] or any(
+                if ((hook == 'component_game_data' and (component_data or any(n in bound for n in COMPONENT_CONSUMERS[1:])))
+                        or hook in provenance or any(
                         'native/' + n in canonical or runtime_native_path(n) in bound for n in group)):
                     for name in group:
                         expected = canonical.get('native/' + name)
@@ -1862,17 +1834,10 @@ def verify_archive(path: Path) -> dict:
             def read_runtime(name):
                 member = 'upstream/runtime/' + name
                 return archive.read(member) if member in names else b''
+            refuse_retired_pak_sources((*names, *bound, *canonical), read_runtime)
             component_runtime = component_data_reference(read_runtime) or any(
                 runtime_native_path(n) in bound or 'native/' + n in canonical
                 or 'upstream/runtime/' + runtime_native_path(n) in names for n in COMPONENT_NATIVE_FILES)
-            game_data_runtime = component_runtime or any(runtime_native_path(n) in bound or 'native/' + n in canonical
-                                    or 'upstream/runtime/' + runtime_native_path(n) in names for n in GAME_DATA_NATIVE_FILES)
-            if game_data_runtime:
-                builder_path = 'tools/build_game_data.py'
-                builder_bytes = archive.read(builder_path) if builder_path in names else b''
-                required.update(game_data_source_tools(builder_bytes))
-                required.update(('upstream/runtime/host/game_data_boot.hpp',
-                                 'upstream/runtime/runtime/src/disc.cpp', 'upstream/runtime/runtime/include/ps2/disc.hpp'))
             if component_runtime:
                 if b'runtime/src/at1_game_data_layout.cpp' not in read_runtime('CMakeLists.txt'):
                     fail('archive native component game-data CMake consumer missing')
@@ -1892,7 +1857,6 @@ def verify_archive(path: Path) -> dict:
             for name in (*TEXT_NATIVE_FILES, *(RU_NATIVE_FILES if ru_runtime else ()),
                          *(SYSTEM_NATIVE_FILES if system_runtime else ()),
                          *(NAME_NATIVE_FILES if name_runtime else ()), *(BATTLE_NATIVE_FILES if battle_runtime else ()),
-                         *(GAME_DATA_NATIVE_FILES if game_data_runtime else ()),
                          *(COMPONENT_NATIVE_FILES if component_runtime else ())):
                 public, staged = 'native/' + name, runtime_native_path(name)
                 required |= {public, 'upstream/runtime/' + staged}
@@ -1904,7 +1868,7 @@ def verify_archive(path: Path) -> dict:
                             or (staged in bound and expected != bound[staged])
                             or (canonical and canonical.get(public) != expected)
                             or (name in (*SYSTEM_NATIVE_FILES, *NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES,
-                                         *GAME_DATA_NATIVE_FILES, *COMPONENT_NATIVE_FILES) and
+                                         *COMPONENT_NATIVE_FILES) and
                                 (bound.get(staged) != expected or canonical.get(public) != expected))):
                         fail('archive canonical native source binding mismatch: ' + member)
         provenance = manifest['provenance']
@@ -2262,8 +2226,7 @@ def parser():
     p.add_argument('--mingw-root', type=Path, help='existing llvm-mingw distribution root, for license texts only')
     p.add_argument('--sdl-root', type=Path, help='existing SDL2 devel root, for SDL.h license only')
     p.add_argument('--wgpu-notices', type=Path, help='reviewed LICENSE.MIT, LICENSE.APACHE, NOTICE plus third-party notices')
-    p.add_argument('--iso', help='PLAYER only: ISO path in archived INI; NEVER reads/copies the disc')
-    p.add_argument('--game-data', type=Path, help='native PLAYER only: bundle validated component data (disc.at1layout) or legacy PAK data (disc.at1pak); conflicts with --iso')
+    p.add_argument('--game-data', type=Path, help='native PLAYER only: bundle a validated component directory containing disc.at1layout')
     p.add_argument('--native-resources', type=Path, help='optional imported fonts.at1res directory, separately bound native-resource asset; PLAYER only')
     p.add_argument('--texture-localization', type=Path, help='optional native RU texture-localization.json + textures/*.dds; PLAYER only, not coverage certification')
     p.add_argument('--textures', help='PLAYER only: texture path in archived INI; NEVER reads/copies the pack')
@@ -2281,8 +2244,8 @@ def main(argv=None) -> int:
     p = parser()
     args = p.parse_args(argv)
     try:
-        if not args.player and (args.iso is not None or args.textures is not None or args.renderer is not None or args.game_data is not None):
-            fail('--iso/--textures/--renderer/--game-data are PLAYER-only, never SOURCE customization')
+        if not args.player and (args.textures is not None or args.renderer is not None or args.game_data is not None):
+            fail('--textures/--renderer/--game-data are PLAYER-only, never SOURCE customization')
         validate_ru_options(args)
         if args.verify:
             if args.native_only:

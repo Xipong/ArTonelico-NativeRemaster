@@ -17,8 +17,8 @@ constexpr wchar_t settings_class[] = L"AT1RemasterSettings";
 constexpr UINT game_finished = WM_APP + 1;
 enum Id { play_id = 100, settings_id, exit_id, main_status,
     profile_id = 200, width_id, height_id, scale_id, fullscreen_id, language_id,
-    fps_id, cursor_id, speed_id, source_id, source_path_id, source_browse_id,
-    data_id, data_browse_id, textures_id, textures_browse_id, settings_status,
+    fps_id, cursor_id, speed_id,
+    data_id = 212, data_browse_id, textures_id, textures_browse_id, settings_status,
     music_id, music_browse_id, music_original_id, audio_mode_id, audio_device_id, audio_default_id, present_mode_id, frame_latency_id,
     save_id = IDOK, cancel_id = IDCANCEL };
 const std::vector<W> profiles{L"desktop-fhd", L"desktop-qhd", L"desktop-4k", L"steam-deck", L"custom"};
@@ -161,8 +161,7 @@ struct App {
         label(settings, L"Язык игры", 28, 317, 195); combo(settings, {L"日本語 · японский (оригинал)",L"RU-opening · русский пролог и базовый UI"}, language_id, 228, 313, 584);
         label(settings, L"RU-opening — НЕ полный перевод. Японский выбран по умолчанию.", 228, 350, 584);
         label(settings, L"Игровые данные и сохранения", 28, 394, 780);
-        combo(settings, {L"Авто · game-data или game.iso рядом с EXE", L"Папка игровых данных · boot.elf + disc.at1pak", L"Исходный образ ISO"}, source_id, 28, 430, 784);
-        edit(settings, L"", source_path_id, 28, 469, 654); button(settings, L"Обзор…", source_browse_id, 696, 464, 116);
+        label(settings, L"Игровой комплект: boot.elf и disc.at1layout в папке game-data рядом с EXE.\nДля другой папки запустите с параметром --game-data DIR.", 28, 430, 784, 62);
         label(settings, L"Папка игрока / карты памяти (без переноса старых карт)", 28, 512, 780);
         edit(settings, value(s, L"user_data", L"user-data"), data_id, 28, 541, 654); button(settings, L"Обзор…", data_browse_id, 696, 536, 116);
         label(settings, L"HD-пак · необязательно, пустое поле отключает; пакет не включён", 28, 583, 780);
@@ -193,13 +192,7 @@ struct App {
         choose(settings, fullscreen_id, value(s, L"fullscreen", L"0") == L"1"); choose(settings, language_id, value(s, L"language", L"japanese") == L"ru-opening");
         choose(settings, cursor_id, index_of(cursors, value(s, L"cursor_scale", L"auto"))); choose(settings, speed_id, value(s, L"no_limit", L"0") == L"1");
         set(settings, fps_id, value(s, L"fps_limit", L"60"));
-        const W iso = value(s, L"iso"), game = value(s, L"game_data");
-        choose(settings, source_id, !game.empty() ? 1 : !iso.empty() ? 2 : 0); set(settings, source_path_id, !game.empty() ? game : iso);
-        source_mode(); populating = false; size(settings, 840, 1272);
-    }
-    void source_mode() {
-        bool automatic = selected(settings, source_id) == 0;
-        EnableWindow(GetDlgItem(settings, source_path_id), !automatic); EnableWindow(GetDlgItem(settings, source_browse_id), !automatic);
+        populating = false; size(settings, 840, 1272);
     }
     Settings candidate() {
         Settings next = current; // preserve advanced packages/custom paths not represented by this screen
@@ -224,23 +217,18 @@ struct App {
         (void)at1_player_settings::audio_environment(next);
         at1_player_settings::apply_audio_selection(next, music_changed, text(settings, music_id), selected(settings, audio_mode_id) == 1);
         next[L"textures"] = text(settings, textures_id); next[L"user_data"] = text(settings, data_id);
-        next[L"iso"] = next[L"game_data"] = L"";
-        int source = selected(settings, source_id);
-        if (source == 1 || source == 2) {
-            W path = text(settings, source_path_id); if (path.empty()) throw std::runtime_error("select the explicit game-data directory or ISO path");
-            next[source == 1 ? L"game_data" : L"iso"] = path;
-        }
+
         return next;
     }
-    W browse(bool folder, bool music = false) {
-        if (!folder) {
-            W buffer(32768, L'\0'); OPENFILENAMEW d{}; d.lStructSize = sizeof(d); d.hwndOwner = settings;
-            d.lpstrTitle = music ? L"Манифест WAV/FLAC-пака" : L"Исходный японский диск Ar tonelico";
-            d.lpstrFilter = music ? L"Манифест музыкального пака\0*.txt;*.manifest\0Все файлы\0*.*\0\0" : L"PS2 ISO\0*.iso;*.bin;*.img\0Все файлы\0*.*\0\0";
-            d.lpstrFile = buffer.data(); d.nMaxFile = DWORD(buffer.size()); d.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
-            if (!GetOpenFileNameW(&d)) return L"";
-            buffer.resize(wcslen(buffer.c_str())); return buffer;
-        }
+    W browse_music() {
+        W buffer(32768, L'\0'); OPENFILENAMEW d{}; d.lStructSize = sizeof(d); d.hwndOwner = settings;
+        d.lpstrTitle = L"Манифест WAV/FLAC-пака";
+        d.lpstrFilter = L"Манифест музыкального пака\0*.txt;*.manifest\0Все файлы\0*.*\0\0";
+        d.lpstrFile = buffer.data(); d.nMaxFile = DWORD(buffer.size()); d.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT;
+        if (!GetOpenFileNameW(&d)) return L"";
+        buffer.resize(wcslen(buffer.c_str())); return buffer;
+    }
+    W browse_folder() {
         IFileDialog *d = nullptr;
         if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&d)))) throw std::runtime_error("folder chooser unavailable");
         DWORD options = 0; d->GetOptions(&options); d->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_DONTADDTORECENT);
@@ -316,13 +304,12 @@ LRESULT CALLBACK window_proc(HWND w, UINT message, WPARAM wp, LPARAM lp) {
             else if (id == audio_default_id) { set(w,audio_device_id,L""); }
             else if (id == music_original_id) { app->music_changed = true; set(w, music_id, L""); }
             else if (id == music_browse_id) {
-                W path = app->browse(false, true);
+                W path = app->browse_music();
                 if (!path.empty()) { app->music_changed = true; set(w, music_id, path); }
             }
-            else if (id == source_id && notification == CBN_SELCHANGE) app->source_mode();
-            else if (id == source_browse_id || id == data_browse_id || id == textures_browse_id) {
-                W path = app->browse(id != source_browse_id || selected(w, source_id) != 2);
-                if (!path.empty()) set(w, id == source_browse_id ? source_path_id : id == data_browse_id ? data_id : textures_id, path);
+            else if (id == data_browse_id || id == textures_browse_id) {
+                W path = app->browse_folder();
+                if (!path.empty()) set(w, id == data_browse_id ? data_id : textures_id, path);
             }
             return 0;
         }

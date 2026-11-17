@@ -3,7 +3,6 @@
 #define NOMINMAX
 #include <windows.h>
 #include <shellapi.h>
-#include <commdlg.h>
 #include <bcrypt.h>
 #include <algorithm>
 #include <cstdint>
@@ -14,7 +13,6 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include <memory>
 #include "at1_launcher_frontend.hpp"
 #include "at1_player_settings.hpp"
 
@@ -62,10 +60,6 @@ void output(const std::string &s) {
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s.data(), DWORD(s.size()), &done, nullptr);
 }
 W lower(W s) { for (auto &c : s) if (c >= L'A' && c <= L'Z') c += 32; return s; }
-W trim(const W &s) {
-    size_t a = s.find_first_not_of(L" \t\r\n"), b = s.find_last_not_of(L" \t\r\n");
-    return a == W::npos ? W() : s.substr(a, b - a + 1);
-}
 W absolute(const W &s, const W &base) {
     require(!s.empty() && s.find_first_of(L"\r\n\"<>|*?") == W::npos, "invalid/empty Windows path");
     require(s.rfind(L"\\\\.\\", 0) != 0 && s.rfind(L"\\\\?\\", 0) != 0, "device/extended paths unsupported");
@@ -142,7 +136,7 @@ struct Reader {
         size = uint64_t(s.QuadPart);
     }
     Bytes read(uint64_t offset, uint32_t count) {
-        require(offset <= size && count <= size - offset, "ISO member/read extends past input bounds");
+        require(offset <= size && count <= size - offset, "read extends past input bounds");
         LARGE_INTEGER at{}; at.QuadPart = LONGLONG(offset);
         require(SetFilePointerEx(handle.h, at, nullptr, FILE_BEGIN), "input seek failed");
         Bytes data(count); DWORD done = 0;
@@ -151,61 +145,16 @@ struct Reader {
         return data;
     }
 };
-uint32_t le32(const unsigned char *p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
-uint32_t be32(const unsigned char *p) { return uint32_t(p[3]) | uint32_t(p[2]) << 8 | uint32_t(p[1]) << 16 | uint32_t(p[0]) << 24; }
-uint32_t both32(const unsigned char *p) { auto n = le32(p); require(n == be32(p + 4), "ISO endian copies disagree"); return n; }
-uint16_t both16(const unsigned char *p) {
-    auto n = uint16_t(p[0] | uint16_t(p[1]) << 8);
-    require(n == uint16_t(p[3] | uint16_t(p[2]) << 8), "ISO endian copies disagree");
-    return n;
-}
-struct Entry { uint64_t offset; uint32_t size; unsigned char flags; };
-Entry entry(const unsigned char *p, size_t available, uint64_t volume_bytes) {
-    require(available >= 34 && p[0] >= 34 && p[0] <= available && size_t(33 + p[32]) <= p[0], "invalid ISO directory record/name bounds");
-    require(p[1] == 0 && p[26] == 0 && p[27] == 0 && !(p[25] & 0x80), "extended/interleaved/multi-extent ISO member unsupported");
-    require(both16(p + 28) == 1, "ISO volume sequence must be 1");
-    Entry e{uint64_t(both32(p + 2)) * 2048, both32(p + 10), p[25]};
-    require(e.offset <= volume_bytes && e.size <= volume_bytes - e.offset, "ISO member exceeds volume bounds");
-    return e;
-}
-struct Source { std::string boot, hash; uint64_t elf_offset = 0; uint32_t elf_size = 0; bool bundled = false; };
-std::string boot_program(const Bytes &bytes) {
-    std::string text(bytes.begin(), bytes.end());
-    if (text.rfind("\xef\xbb\xbf", 0) == 0) text.erase(0, 3);
-    require(text.find('\0') == std::string::npos, "NUL in SYSTEM.CNF");
-    std::string boot; size_t at = 0; int count = 0;
-    while (at < text.size()) {
-        size_t end = text.find('\n', at); if (end == std::string::npos) end = text.size();
-        W line = trim(wide(text.substr(at, end - at))); at = end + 1;
-        size_t eq = line.find(L'=');
-        if (eq == W::npos || lower(trim(line.substr(0, eq))) != L"boot2") continue;
-        ++count;
-        W v = lower(trim(line.substr(eq + 1)));
-        require(v.rfind(L"cdrom0:", 0) == 0, "BOOT2 must reference cdrom0");
-        v.erase(0, 7); if (!v.empty() && v.front() == L'\\') v.erase(0, 1);
-        require(v.size() == 13 && v.substr(11) == L";1", "BOOT2 must be a single root serial filename;1");
-        W name = v.substr(0, 11);
-        require(name[4] == L'_' && name[8] == L'.', "unsupported BOOT2 serial format");
-        for (size_t i = 0; i < name.size(); ++i) {
-            if (i < 4) require(name[i] >= L'a' && name[i] <= L'z', "unsupported BOOT2 serial format");
-            else if (i != 4 && i != 8) require(name[i] >= L'0' && name[i] <= L'9', "unsupported BOOT2 serial format");
-        }
-        for (auto &c : name) if (c >= L'a' && c <= L'z') c -= 32;
-        boot = utf8(name);
-    }
-    require(count == 1, "SYSTEM.CNF must name exactly one BOOT2 program");
-    return boot;
-}
-std::string hash_member(Reader &reader, const Entry &e) {
-    require(e.size >= 52 && e.size <= 64u * 1024 * 1024, "BOOT2 ELF size outside supported bounds (52..64 MiB)");
-    auto header = reader.read(e.offset, 52);
-    require(std::memcmp(header.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && header[18] == 8 && header[19] == 0, "BOOT2 is not a little-endian MIPS ELF32");
+std::string hash_boot_elf(Reader &reader) {
+    require(reader.size >= 52 && reader.size <= 64u * 1024 * 1024, "boot.elf size outside supported bounds (52 bytes..64 MiB)");
+    auto header = reader.read(0, 52);
+    require(std::memcmp(header.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && header[18] == 8 && header[19] == 0, "boot.elf is not a little-endian MIPS ELF32");
     BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE hash = nullptr;
     require(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0, "CNG SHA256 unavailable");
     NTSTATUS status = BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0);
     if (status != 0) { BCryptCloseAlgorithmProvider(alg, 0); fail("CNG hash creation failed"); }
-    for (uint32_t at = 0; at < e.size;) {
-        auto data = reader.read(e.offset + at, std::min<uint32_t>(65536, e.size - at));
+    for (uint64_t at = 0; at < reader.size;) {
+        auto data = reader.read(at, uint32_t(std::min<uint64_t>(65536, reader.size - at)));
         status = BCryptHashData(hash, data.data(), ULONG(data.size()), 0);
         if (status != 0) break;
         at += uint32_t(data.size());
@@ -217,47 +166,6 @@ std::string hash_member(Reader &reader, const Entry &e) {
     std::string out; const char *hex = "0123456789abcdef";
     for (auto c : value) { out += hex[c >> 4]; out += hex[c & 15]; }
     return out;
-}
-Source inspect(Reader &reader) {
-    require(reader.size >= 18 * 2048 && reader.size % 2048 == 0, "expected unencrypted ISO9660 image with 2048-byte sectors");
-    Bytes pvd;
-    for (uint64_t sector = 16; sector < 80; ++sector) {
-        auto data = reader.read(sector * 2048, 2048);
-        require(std::memcmp(data.data() + 1, "CD001", 5) == 0 && data[6] == 1, "invalid ISO9660 volume descriptor");
-        if (data[0] == 1) { pvd = std::move(data); break; }
-        if (data[0] == 255) break;
-    }
-    require(!pvd.empty() && both16(pvd.data() + 128) == 2048, "ISO9660 primary volume/2048-byte block missing");
-    uint64_t volume = uint64_t(both32(pvd.data() + 80)) * 2048;
-    require(volume && volume <= reader.size, "ISO volume exceeds input bounds");
-    auto root = entry(pvd.data() + 156, 2048 - 156, volume);
-    require((root.flags & 2) && root.size && root.size <= 4u * 1024 * 1024, "invalid/oversized ISO root directory");
-    auto data = reader.read(root.offset, root.size);
-    std::map<std::string, Entry> files;
-    for (size_t at = 0; at < data.size();) {
-        size_t length = data[at];
-        if (!length) { at = (at / 2048 + 1) * 2048; continue; }
-        require(length <= 2048 - at % 2048, "ISO record crosses sector boundary");
-        auto e = entry(data.data() + at, data.size() - at, volume);
-        size_t namesize = data[at + 32];
-        std::string name(reinterpret_cast<const char *>(data.data() + at + 33), namesize);
-        at += length;
-        if (name.size() == 1 && (name[0] == 0 || name[0] == 1)) continue;
-        for (auto &c : name) if (c >= 'a' && c <= 'z') c -= 32;
-        auto version = name.find(';');
-        if (version != std::string::npos) { require(name.substr(version) == ";1", "unsupported ISO file version"); name.resize(version); }
-        require(files.emplace(name, e).second, "duplicate case-insensitive ISO root name");
-    }
-    auto cnf = files.find("SYSTEM.CNF");
-    require(cnf != files.end() && !(cnf->second.flags & 2) && cnf->second.size > 0 && cnf->second.size <= 65536, "SYSTEM.CNF absent/invalid/oversized");
-    Source s; s.boot = boot_program(reader.read(cnf->second.offset, cnf->second.size));
-    auto elf = files.find(s.boot);
-    require(elf != files.end() && !(elf->second.flags & 2), "BOOT2 ELF missing from ISO root");
-    s.hash = hash_member(reader, elf->second);
-    s.elf_offset = elf->second.offset; s.elf_size = elf->second.size;
-    require(s.boot == "SLPS_256.04" && s.hash == source_hash,
-            "source-mismatch: BOOT2=" + s.boot + " ELF_SHA256=" + s.hash + "; required Japanese retail SLPS_256.04 ELF_SHA256=" + source_hash + "; prototype/other builds are not supported");
-    return s;
 }
 // Microsoft C/C++ argv quoting, including embedded quotes and terminal backslashes.
 W quote(const W &s) {
@@ -275,13 +183,19 @@ at1_player_settings::Settings narrow_settings(const Settings &values) {
     for (const auto &[key,value] : values) result[utf8(key)] = utf8(value);
     return result;
 }
-Settings wide_settings(const at1_player_settings::Settings &values) {
+Settings launcher_settings(const at1_player_settings::Settings &values) {
     Settings result;
-    for (const auto &[key,value] : values) result[wide(key)] = wide(value);
+    // Old defaults and player overlays could contain empty placeholders.
+    // Ignore only those; never let a CLI override hide a retired source choice.
+    for (const auto &[key,value] : values) {
+        if (key == "iso") require(value.empty(), "iso= is retired; remove it and use game-data beside the launcher or --game-data DIR");
+        else if (key == "game_data") require(value.empty(), "game_data= in INI is retired; use --game-data DIR");
+        else result[wide(key)] = wide(value);
+    }
     return result;
 }
 void read_ini(Settings &settings, const W &path, bool required) {
-    for (const auto &[key,value] : wide_settings(at1_player_settings::read(fs::path(path),required))) settings[key]=value;
+    for (const auto &[key,value] : launcher_settings(at1_player_settings::read(fs::path(path),required))) settings[key]=value;
 }
 uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
     require(!s.empty(), std::string("invalid ") + name);
@@ -319,7 +233,7 @@ void validate_press(const W &s) {
     }
 }
 struct Plan {
-    W root, iso, game_data, boot_elf, data, textures, runner, dll, resources, cache, temp, card, logs, profile, command, snapshot, scene_capture;
+    W disc_layout, boot_elf, data, textures, runner, dll, resources, cache, temp, card, logs, profile, command, snapshot, scene_capture;
     std::vector<W> args;
     Settings environment;
     W renderer = L"native", language = L"japanese";
@@ -330,7 +244,6 @@ struct Plan {
 void snapshot_target(const Plan &p) {
     if (p.snapshot.empty()) return;
     require(p.snapshot != p.data && within(p.snapshot, p.data), "--snapshot must be inside user-data");
-    require(!within(p.snapshot, p.iso) && (p.textures.empty() || !within(p.snapshot, p.textures)), "--snapshot must be outside ISO/textures");
     no_reparse(p.snapshot);
     const W extension = p.renderer == L"native" ? L".ppm" : L".bmp";
     require(fs::path(p.snapshot).extension() == extension && directory(fs::path(p.snapshot).parent_path().wstring()), "--snapshot requires " + utf8(extension) + " extension and an existing parent directory");
@@ -347,7 +260,7 @@ void scene_capture_target(const Plan &p) {
     require(attr==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --scene-capture target");
 }
 Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
-    Plan p; p.root = root; p.profile = settings.count(L"profile") ? settings[L"profile"] : L"desktop-fhd";
+    Plan p; p.profile = settings.count(L"profile") ? settings[L"profile"] : L"desktop-fhd";
     p.language = settings.count(L"language") ? settings[L"language"] : L"japanese";
     require(p.language == L"japanese" || p.language == L"ru-opening", "language must be japanese or ru-opening");
     if (p.language == L"ru-opening") {
@@ -380,24 +293,13 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         p.scale = number(settings[L"scale"], 1, 6, "scale");
     } else require(!settings.count(L"width") && !settings.count(L"height") && !settings.count(L"scale"), "width/height/scale require profile=custom");
     if (settings.count(L"fullscreen")) p.fullscreen = number(settings[L"fullscreen"], 0, 1, "fullscreen");
-    const W iso = settings.count(L"iso") ? settings[L"iso"] : L"";
-    const W game_data = settings.count(L"game_data") ? settings[L"game_data"] : L"";
-    require(iso.empty() || game_data.empty(), "choose iso or game_data, not both");
-    const W bundled = join(root, L"game-data");
-    if (!game_data.empty() || (iso.empty() && GetFileAttributesW(bundled.c_str()) != INVALID_FILE_ATTRIBUTES)) {
-        p.game_data = game_data.empty() ? bundled : join(root, game_data);
-        no_reparse(p.game_data);
-        require(directory(p.game_data), "game-data must be an existing directory");
-        p.boot_elf = join(p.game_data, L"boot.elf");
-        const auto layout = join(p.game_data, L"disc.at1layout");
-        const auto attr = GetFileAttributesW(layout.c_str());
-        const auto error = attr == INVALID_FILE_ATTRIBUTES ? GetLastError() : ERROR_SUCCESS;
-        require(error == ERROR_SUCCESS || error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND,
-                "cannot inspect disc.at1layout; refusing fallback");
-        p.iso = attr != INVALID_FILE_ATTRIBUTES ? layout : join(p.game_data, L"disc.at1pak");
-        no_reparse(p.boot_elf); no_reparse(p.iso);
-        require(file(p.boot_elf) && file(p.iso), "incomplete game-data: boot.elf and disc.at1layout or disc.at1pak required; refusing ISO fallback");
-    } else p.iso = join(root, iso.empty() ? L"game.iso" : iso);
+    const W game_data = join(root, settings.count(L"game_data") ? settings.at(L"game_data") : L"game-data");
+    no_reparse(game_data);
+    require(directory(game_data), "game-data must be an existing directory (boot.elf + disc.at1layout)");
+    p.boot_elf = join(game_data, L"boot.elf");
+    p.disc_layout = join(game_data, L"disc.at1layout");
+    no_reparse(p.boot_elf); no_reparse(p.disc_layout);
+    require(file(p.boot_elf) && file(p.disc_layout), "incomplete game-data: boot.elf and disc.at1layout required");
     if (settings.count(L"fps_limit")) p.fps_limit = number(settings[L"fps_limit"], 0, INT32_MAX, "fps_limit");
     if (settings.count(L"cursor_scale")) p.cursor_scale = settings[L"cursor_scale"];
     require(p.cursor_scale == L"auto" || p.cursor_scale == L"100" || p.cursor_scale == L"150" || p.cursor_scale == L"200", "cursor_scale must be auto, 100, 150 or 200");
@@ -408,8 +310,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     p.resources = join(root, L"gs/resources"); p.cache = join(p.data, L"cache/gs");
     p.card = join(p.data, L"card.ps2"); p.logs = join(p.data, L"logs"); p.temp = join(p.data, L"tmp");
     no_reparse(p.data); no_reparse(p.card); no_reparse(p.cache); no_reparse(p.temp); no_reparse(p.logs);
-    require(!within(p.iso, p.data), "ISO/disc must be outside user-data (read-only source protection)");
-    require(p.game_data.empty() || (!within(p.game_data, p.data) && !within(p.data, p.game_data)), "game-data and user-data must not overlap");
+    require(!within(game_data, p.data) && !within(p.data, game_data), "game-data and user-data must not overlap");
     if (settings.count(L"textures") && !settings[L"textures"].empty()) {
         p.textures = join(root, settings[L"textures"]);
         require(directory(p.textures) && p.textures.find_first_of(L";\r\n") == W::npos, "textures must be an existing directory without option delimiters; do not rename its region");
@@ -513,12 +414,11 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             require(!within(ui, p.data), "ui_text_package must be outside user-data");
             p.environment[L"PS2_AT1_UI_PACKAGE"] = ui;
         }
-        // ISO bootstraps bind the actual boot ELF and the open disc's RPK.
-        // Retain the explicit extracted-source option, validating it if supplied.
+        // The runtime binds the actual boot ELF and the RPK in the component layout.
         if (settings.count(L"text_source") && !settings[L"text_source"].empty()) {
             W source = join(root, settings[L"text_source"]);
             no_reparse(source); no_reparse(join(source, L"SLPS_256.04")); no_reparse(join(source, L"RPK.BIN"));
-            require(directory(source) && file(join(source, L"SLPS_256.04")) && file(join(source, L"RPK.BIN")), "text_source requires existing SLPS_256.04 and RPK.BIN; launcher does not extract ISO");
+            require(directory(source) && file(join(source, L"SLPS_256.04")) && file(join(source, L"RPK.BIN")), "text_source requires existing SLPS_256.04 and RPK.BIN");
             require(!within(source, p.data) && !within(p.data, source), "text_source and user-data must not overlap");
             p.environment[L"PS2_AT1_TEXT_SOURCE"] = source;
         }
@@ -533,9 +433,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             {L"PS2_AT1_TEXT_MODE", settings[L"text_mode"]}, {L"PS2_AT1_TEXT_FONT_PROFILE", profile},
             {L"PS2_AT1_TEXT_FONT", font}, {L"PS2_AT1_TEXT_PROPORTIONAL", proportional}});
     }
-    p.args = {p.runner};
-    if (!p.boot_elf.empty()) p.args.push_back(p.boot_elf);
-    p.args.insert(p.args.end(), {L"--disc", p.iso, L"--window", L"--memcard", p.card, L"--game-dir", p.data, L"--no-record"});
+    p.args = {p.runner, p.boot_elf, L"--disc", p.disc_layout, L"--window", L"--memcard", p.card, L"--game-dir", p.data, L"--no-record"};
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
     if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }
@@ -559,32 +457,22 @@ void payload(const Plan &p) {
         require(file(p.dll) && directory(join(p.resources, L"shaders")), "payload missing: gs/pcsx2gs.dll or gs/resources/shaders");
 }
 struct CheckedSource {
-    Reader boot;
-    std::unique_ptr<Reader> disc;
-    Source source;
-    explicit CheckedSource(const Plan &p) : boot(p.boot_elf.empty() ? p.iso : p.boot_elf) {
-        if (p.boot_elf.empty()) { source = inspect(boot); return; }
-        require(boot.size <= 64u * 1024 * 1024, "boot.elf exceeds supported bounds");
-        source.boot = "SLPS_256.04"; source.bundled = true;
-        source.hash = hash_member(boot, Entry{0, uint32_t(boot.size), 0});
-        source.elf_size = uint32_t(boot.size);
-        require(source.hash == source_hash, "source-mismatch: boot.elf ELF_SHA256=" + source.hash + "; required " + source_hash);
-        disc = std::make_unique<Reader>(p.iso);
-        const bool components = p.iso == join(p.game_data, L"disc.at1layout");
-        const Bytes expected = components ? Bytes{'A','T','1','L','A','Y','0','1','\n'} : Bytes{'A','T','1','P','A','K','0','1'};
-        require(disc->size >= expected.size() && disc->read(0, expected.size()) == expected,
-                components ? "disc.at1layout must have AT1LAY01 magic; refusing fallback"
-                           : "disc.at1pak must have AT1PAK01 magic; refusing ISO fallback");
-        // Full layout/container admission belongs to the runtime's disc
-        // reader. Launcher binds the actual direct ELF, never a manifest claim.
+    Reader boot, layout;
+    std::string hash;
+    explicit CheckedSource(const Plan &p) : boot(p.boot_elf), layout(p.disc_layout), hash(hash_boot_elf(boot)) {
+        require(hash == source_hash, "source-mismatch: boot.elf ELF_SHA256=" + hash + "; required " + source_hash);
+        const Bytes expected{'A','T','1','L','A','Y','0','1','\n'};
+        require(layout.size >= expected.size() && layout.read(0, expected.size()) == expected,
+                "disc.at1layout must begin with an AT1LAY01 line");
+        // The runtime owns full layout and component admission.
     }
 };
-std::string source_json(const Source &s, const Reader &r) {
-    return "\"source_kind\":" + json(std::string(s.bundled ? "game-data" : "iso")) + ",\"boot2\":" + json(s.boot) + ",\"elf_sha256\":" + json(s.hash) + ",\"elf_offset\":" + std::to_string(s.elf_offset) +
-        ",\"elf_bytes\":" + std::to_string(s.elf_size) + (s.bundled ? ",\"boot_file_bytes\":" : ",\"iso_bytes\":") + std::to_string(r.size) + ",\"bytes_read\":" + std::to_string(r.bytes_read);
+std::string source_json(const Plan &p, const CheckedSource &s) {
+    return "\"source_kind\":\"game-data\",\"boot2\":\"SLPS_256.04\",\"boot_elf\":" + json(p.boot_elf) + ",\"disc_layout\":" + json(p.disc_layout) +
+        ",\"elf_sha256\":" + json(s.hash) + ",\"elf_bytes\":" + std::to_string(s.boot.size) + ",\"bytes_read\":" + std::to_string(s.boot.bytes_read);
 }
-std::string plan_json(const Plan &p, const Source &s, const Reader &r) {
-    std::string out = "{\"ok\":true,\"launched\":false," + source_json(s, r) + ",\"profile\":" + json(p.profile) +
+std::string plan_json(const Plan &p, const CheckedSource &s) {
+    std::string out = "{\"ok\":true,\"launched\":false," + source_json(p, s) + ",\"profile\":" + json(p.profile) +
         ",\"renderer\":" + json(p.renderer) + ",\"language\":" + json(p.language) + ",\"aspect\":" + json(std::string(p.widescreen ? "16:9 source-bound projection core (experimental)" : "4:3 (bars; original geometry)")) + ",\"cwd\":" + json(p.data) + ",\"user_data\":" + json(p.data) + ",\"command_line\":" + json(p.command) + ",\"argv\":[";
     bool first = true;
     for (auto &a : p.args) { if (!first) out += ','; first = false; out += json(a); }
@@ -632,13 +520,16 @@ DWORD launch(const Plan &p) {
     Handle process(pi.hProcess), thread(pi.hThread);
     require(WaitForSingleObject(process.h, INFINITE) == WAIT_OBJECT_0, "waiting for game failed");
     DWORD code = 0; require(GetExitCodeProcess(process.h, &code), "cannot read game exit code");
-    std::string result = "{\"ok\":" + std::string(code == 0 ? "true" : "false") + ",\"launched\":true,\"source_kind\":" + json(std::string(p.boot_elf.empty() ? "iso" : "game-data")) + ",\"child_exit_code\":" + std::to_string(code) + ",\"log\":" + json(logpath) + "}\n";
+    std::string result = "{\"ok\":" + std::string(code == 0 ? "true" : "false") + ",\"launched\":true,\"source_kind\":\"game-data\",\"child_exit_code\":" + std::to_string(code) + ",\"log\":" + json(logpath) + "}\n";
     output(result); return code;
 }
 // GUI preferences are an overlay, never a rewrite of a supplied/default INI.
 // The tiny location record is used only when --user-data is not explicit.
 const std::set<W> player_keys = [] {
-    std::set<W> keys; for (const auto &key : at1_player_settings::player_keys) keys.insert(wide(key)); return keys;
+    std::set<W> keys;
+    for (const auto &key : at1_player_settings::player_keys)
+        if (key != "iso" && key != "game_data") keys.insert(wide(key));
+    return keys;
 }();
 void atomic_ini(const W &path, const Settings &values) {
     at1_player_settings::atomic_ini(fs::path(path),narrow_settings(values));
@@ -665,8 +556,7 @@ struct PlayerStore {
             if (!location.empty()) selected = join(root, location.at(L"user_data"));
         }
         no_reparse(selected);
-        const W path = join(selected, L"player-settings.ini"); saved = wide_settings(at1_player_settings::read_player(fs::path(path)));
-        for (const auto &[key, value] : saved) { (void)value; require(player_keys.count(key), "unsupported player setting: " + utf8(key)); }
+        const W path = join(selected, L"player-settings.ini"); saved = launcher_settings(at1_player_settings::read_player(fs::path(path)));
     }
     Settings merge(Settings defaults, const Settings &cli) const {
         auto apply = [&](const Settings &layer) {
@@ -674,8 +564,6 @@ struct PlayerStore {
             for (const auto &[key, value] : layer) defaults[key] = value;
         };
         defaults[L"user_data"] = selected; apply(saved); apply(cli);
-        if (cli.count(L"iso")) defaults[L"game_data"] = L"";
-        if (cli.count(L"game_data")) defaults[L"iso"] = L"";
         return defaults;
     }
     void save(const Settings &candidate) {
@@ -697,7 +585,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "No arguments: normal game; PC settings via original System menu. F1: runtime debug menu.\n"
     "--frontend: explicit legacy tools only; no automatic legacy PC overlay.\n"
     "--non-interactive: direct nonmodal launch (any CLI invocation is direct unless --frontend).\n"
-    "--game-data DIR : boot.elf + disc.at1layout or disc.at1pak (autodetect EXE/game-data); or --iso PATH\n"
+    "--game-data DIR : boot.elf + disc.at1layout (default: game-data beside the launcher)\n"
     "--textures PATH --user-data PATH --config PATH\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
     "--background-audio play|mute : default play; mute only final output while unfocused\n"
@@ -721,10 +609,10 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
     "--snapshot PATH : new .ppm (native) or .bmp (pcsx2) inside user-data, existing parent; no overwrite\n"
     "--silent : dummy audio, requires --frames; pacing stays enabled\n"
-    "--validate : source ISO/BOOT2/ELF SHA256 only; no windows, writes or game\n"
-    "--dry-run  : validate source + required GS payload; print JSON plan; no windows, writes or game\n"
+    "--validate : check boot.elf SHA256 and disc.at1layout magic; no windows, writes or game\n"
+    "--dry-run  : validate source + required runtime payload; print JSON plan; no windows, writes or game\n"
     "Relative paths are based on this EXE, never the caller cwd. INI: UTF-8 [launcher].\n"
-    "Japanese retail by default; ru-opening is a partial translation, not a full Russian game. ISO supplies text sources. Deck/Proton not hardware-tested.\n";
+    "Japanese retail by default; ru-opening is a partial translation, not a full Russian game. Deck/Proton not hardware-tested.\n";
 #ifndef ARTONELICO_LAUNCHER_NO_MAIN
 DWORD main(const std::vector<W> &args, bool &noninteractive) {
     bool force_frontend = std::find(args.begin(), args.end(), L"--frontend") != args.end();
@@ -732,7 +620,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     Settings cli; Diagnostics diagnostics; bool validate = false, dry = false, show_help = false, no_hd = false;
     W root = executable_dir(), config;
     std::set<W> seen;
-    const Settings keys{{L"--iso", L"iso"}, {L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
+    const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
@@ -742,6 +630,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     for (size_t i = 1; i < args.size(); ++i) {
         W arg = args[i]; require(arg == L"--press" || seen.insert(arg).second, "duplicate argument: " + utf8(arg));
         if (arg == L"--validate") validate = true;
+        else if (arg == L"--iso") fail("--iso is retired; use game-data beside the launcher or --game-data DIR");
         else if (arg == L"--dry-run") dry = true;
         else if (arg == L"--help") show_help = true;
         else if (arg == L"--non-interactive" || arg == L"--frontend") {}
@@ -764,7 +653,6 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
         }
     }
     require(!(dry && validate), "choose either --validate or --dry-run");
-    require(!cli.count(L"iso") || !cli.count(L"game_data"), "choose --iso or --game-data, not both");
     require(!force_frontend || (!dry && !validate && !seen.count(L"--non-interactive") && diagnostics.frames.empty() && diagnostics.snapshot.empty() && diagnostics.scene_capture.empty() && diagnostics.presses.empty() && !diagnostics.silent), "--frontend conflicts with headless/diagnostic options");
     require(!no_hd || !cli.count(L"textures"), "--no-hd conflicts with --textures");
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
@@ -785,9 +673,9 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
         return frontend(settings, services);
     }
     Plan p = plan(root, settings, diagnostics); CheckedSource checked(p);
-    if (validate) { output("{\"ok\":true,\"launched\":false,\"mode\":\"validate\",\"iso\":" + json(p.iso) + ',' + source_json(checked.source, checked.boot) + "}\n"); return 0; }
+    if (validate) { output("{\"ok\":true,\"launched\":false,\"mode\":\"validate\"," + source_json(p, checked) + "}\n"); return 0; }
     payload(p);
-    if (dry) { output(plan_json(p, checked.source, checked.boot)); return 0; }
+    if (dry) { output(plan_json(p, checked)); return 0; }
     return launch(p);
 }
 #endif

@@ -14,7 +14,7 @@ def staged(tmp_path):
         out=tmp_path/target;out.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(P/public,out)
     for name in ('host/game_data_boot.hpp','runtime/src/disc.cpp','runtime/include/ps2/disc.hpp'):
         out=tmp_path/name;out.parent.mkdir(parents=True,exist_ok=True);out.write_text('invented consumer\n')
-    (tmp_path/'CMakeLists.txt').write_text('add_library(data runtime/src/at1_game_data_pak.cpp)\n')
+    (tmp_path/'CMakeLists.txt').write_text('add_library(data runtime/src/at1_game_data_layout.cpp)\n')
     return tmp_path
 
 
@@ -27,7 +27,7 @@ def test_data_reader_canonical_sources_and_cmake_are_required(staged):
 
 @pytest.mark.parametrize('mode',['missing','changed'])
 def test_partial_or_stale_data_module_is_not_blessed(staged,mode):
-    path=staged/'runtime/include/at1_game_data_pak.hpp'
+    path=staged/'runtime/include/at1_game_data_layout.hpp'
     if mode=='missing':path.unlink()
     else:path.write_text('stale header\n')
     with pytest.raises(ValueError,match='source (missing|mismatch)'):build.validate_native_sources(staged)
@@ -38,5 +38,11 @@ def test_data_bootstrap_consumer_is_required(staged):
     with pytest.raises(ValueError,match='consumer missing'):build.validate_native_sources(staged)
 
 
-def test_legacy_runtime_does_not_require_new_data_reader(tmp_path):
+def test_runtime_fixture_without_game_data_does_not_require_reader(tmp_path):
     assert build.validate_native_sources(tmp_path)=={}
+
+
+def test_retired_pak_runtime_is_not_admitted(staged):
+    (staged/'CMakeLists.txt').write_text('add_library(data runtime/src/at1_game_data_pak.cpp)\n')
+    with pytest.raises(ValueError, match='retired AT1PAK runtime consumer'):
+        build.validate_native_sources(staged)

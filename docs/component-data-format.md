@@ -21,6 +21,8 @@ The producer needs room for one logical disc plus small indexes and filesystem o
 
 Component bytes are unchanged; no codec conversion or archive unpacking takes place. Gap files preserve filesystem metadata, padding and any other bytes not covered by named file extents. There is no second ISO or PAK in the output.
 
+Place the resulting `game-data` beside the Windows launcher or pass `ArTonelicoLauncher.exe --game-data <directory>`. The runtime reads those files directly. ISO and AT1PAK01 are inputs only to the offline importer; neither is a game launch or PLAYER packaging option.
+
 ## Index and offline admission
 
 `disc.at1layout` is ASCII, LF-terminated. It starts with `AT1LAY01`, then `<logical-bytes>\t<logical-sha256>`, then one `<offset>\t<size>\t<sha256>\t<relative-path>` row per nonempty extent, in logical byte order. `\t` denotes a literal tab. Each row covers its entire component file starting at file offset zero. Rows cover the disc exactly. Index size is limited to 1 MiB and 4096 extents; logical size is bounded at 16 GiB and pinned to the supported retail image.

@@ -101,7 +101,7 @@ class ExportTests(unittest.TestCase):
         self.project.mkdir()
         for name in port.READER_FILES:
             put(self.project, name, 'reader\n')
-        put(self.project, 'config/launcher-defaults.ini', '[launcher]\niso=\ntextures=\nlanguage=japanese\ntext_package=\nui_text_package=\nprofile=desktop-fhd\nuser_data=user-data\n')
+        put(self.project, 'config/launcher-defaults.ini', '[launcher]\ntextures=\nlanguage=japanese\ntext_package=\nui_text_package=\nprofile=desktop-fhd\nuser_data=user-data\n')
         for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/instrument_text_units.py',
                      'tools/build_launcher.py', 'native/port_launcher.cpp']:
             put(self.project, name, 'original owned source\n')
@@ -392,8 +392,8 @@ class ExportTests(unittest.TestCase):
         self.refused('PE dependency inventory failed')
 
     def test_portable_defaults_refuse_absolute_private_paths(self):
-        put(self.project, 'config/launcher-defaults.ini', '[launcher]\niso=C:\\private\\game.iso\ntextures=\nprofile=desktop-fhd\nuser_data=user-data\n')
-        self.refused('launcher defaults must be portable')
+        put(self.project, 'config/launcher-defaults.ini', '[launcher]\ntext_source=C:\\private\\source\ntextures=\nprofile=desktop-fhd\nuser_data=user-data\n')
+        self.refused('nonportable launcher default: text_source')
 
     def test_missing_wgpu_notices_is_explicit_blocker(self):
         (self.notices / 'NOTICE').unlink()
@@ -483,20 +483,19 @@ class ExportTests(unittest.TestCase):
             port.verify_archive(replacement)
 
     def test_personalized_ini_is_archive_only_and_paths_are_not_read_or_copied(self):
-        iso = 'Z:\\не существует\\Японский disc.iso'
         textures = 'Z:\\не существует\\SLUS-21445\\replacements'
         original = (self.project / 'config/launcher-defaults.ini').read_bytes()
-        result = self.call('--iso', iso, '--textures', textures)
+        result = self.call('--textures', textures)
         self.assertEqual((self.project / 'config/launcher-defaults.ini').read_bytes(), original)
         with zipfile.ZipFile(self.destination) as archive:
             data = archive.read('config/launcher-defaults.ini')
-            self.assertIn(('iso=' + iso + '\n').encode(), data)
+            self.assertNotIn(b'iso=', data)
             self.assertIn(('textures=' + textures + '\n').encode(), data)
             self.assertIn(b'renderer=pcsx2\n', data)
             self.assertFalse(any(Path(n).suffix.lower() == '.iso' or 'SLUS-21445' in n for n in archive.namelist()))
             manifest = json.loads(archive.read('package-manifest.json'))
             self.assertEqual(manifest['files']['config/launcher-defaults.ini']['sha256'], hashlib.sha256(data).hexdigest())
-            self.assertEqual(result['provenance']['personalized_ini_keys'], ['iso', 'textures', 'renderer'])
+            self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures', 'renderer'])
 
     def test_personalized_native_hd_does_not_select_external_gs(self):
         self.hd_sources()
@@ -788,14 +787,14 @@ class ExportTests(unittest.TestCase):
         self.refused('missing xxHash BSD notice', source=True)
 
     def test_personalized_ini_rejects_newline_injection(self):
-        for value in ['disc.iso\nprofile=steam-deck', 'disc.iso\rtextures=oops', 'x\u2028key=value', ' x.iso', 'x.iso ', '']:
+        for value in ['textures\nprofile=steam-deck', 'textures\rprofile=oops', 'x\u2028key=value', ' textures', 'textures ', '']:
             with self.subTest(value=value):
-                result = self.call('--iso', value, success=False)
-                self.assertIn('unsafe --iso', result['error'])
+                result = self.call('--textures', value, success=False)
+                self.assertIn('unsafe --textures', result['error'])
                 self.assertFalse(self.destination.exists())
 
     def test_source_never_personalized(self):
-        result = self.call('--iso', 'own.iso', source=True, success=False)
+        result = self.call('--textures', 'own-textures', source=True, success=False)
         self.assertIn('PLAYER-only', result['error'])
         self.assertFalse(self.destination.exists())
         result=self.call('--renderer','native',source=True,success=False)
@@ -804,7 +803,7 @@ class ExportTests(unittest.TestCase):
 
     def test_ru_player_explicit_pair_exact_paths_hashes_and_japanese_defaults(self):
         original = (self.project / 'config/launcher-defaults.ini').read_bytes()
-        result = self.call(*self.ru_flags(), '--iso', 'Z:\\my disc.iso')
+        result = self.call(*self.ru_flags())
         self.assertEqual(result['status'], 'exported')
         expected = {'localization/ru-opening/opening.at1ru': self.ru_inputs[0],
                     'localization/ru-opening/basic-ui.at1ui': self.ru_inputs[1]}

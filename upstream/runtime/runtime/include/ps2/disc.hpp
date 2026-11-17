@@ -20,8 +20,11 @@ struct Entry {
 using Reader = std::function<std::size_t(std::uint64_t offset, void *out, std::size_t size)>;
 using Probe = std::function<bool(std::uint64_t offset, std::size_t size)>;
 
+// Native path mount accepts only a .at1layout component index. The callback
+// overload is for Web and developer sources; it does not open host files.
 bool open(const std::string &path);
 bool open(const std::string &name, std::uint64_t size, Reader reader, Probe probe = {});
+void close();
 bool is_open();
 bool is_native_data();
 // Resolve SYSTEM.CNF without loading a second ELF buffer.
@@ -29,18 +32,18 @@ bool read_boot_program(std::string &program, std::string &why);
 bool read(std::uint32_t sector, std::uint32_t count, void *out);
 // Exact host byte I/O for native file consumers. No sector padding, temporary
 // allocation, or second cache. Throws on a closed/out-of-range/short read or a
-// backing-container CRC error. A failed multi-block read may have filled part
+// backing-source error. A failed multi-extent read may have filled part
 // of out; guest consumers must publish their staging buffer only on success.
 void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size);
 using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data, std::size_t size)>;
-// Deliver validated native-container spans. Packs pin cached blocks; layouts
-// stage the exact request. Returns false without invoking sink for legacy discs.
+// Stage the exact component request. Returns false without invoking the sink
+// for callback sources.
 // Native source/allocation errors throw before the first callback. The sink
 // owns publication policy and may use each pointer only during this call.
 bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink);
 // Bounded whole-file load for existing module/LOADFILE consumers. Native data
 // reads exact file bytes and publishes out only on success; container errors
-// propagate with out empty. Legacy sources keep read()'s sector zero padding:
+// propagate with out empty. Callback sources keep read()'s sector zero padding:
 // false can still leave a zero-filled file, so the caller retains its existing
 // decision whether to accept that buffer. Missing/directory/oversized entries
 // return false with out empty. Empty files succeed without backing I/O.
@@ -51,7 +54,7 @@ std::optional<Entry> find(const std::string &path, int layer);  // sceCdLayerSea
 std::uint32_t layer1_start();
 std::uint64_t sector_count();
 
-// Read SYSTEM.CNF's BOOT2 file from the open ISO without extracting it. Returns its guest path and exact ELF bytes.
+// Developer/test utility: read SYSTEM.CNF's BOOT2 file from the mounted logical disc without extracting it.
 // Host allocation limits: 64 KiB for SYSTEM.CNF and 128 MiB for the ELF (including non-loadable/debug data).
 // On failure outputs are cleared and why explains the problem.
 bool read_boot_elf(std::string &program, std::vector<std::uint8_t> &elf, std::string &why);

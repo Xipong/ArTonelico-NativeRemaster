@@ -201,19 +201,19 @@ def export_fixture(composed):
     test=ep.ExportTests();test.setUp()
     try:
         port=ep.port
-        # The checkout's CMake also owns System preparation; export its actual
-        # canonical/runtime pair instead of staging an incomplete source tree.
-        native_files=(*port.SLICE_NATIVE_FILES,*port.SYSTEM_NATIVE_FILES,*port.TEXTURE_LABEL_NATIVE_FILES)
+        # Stage the actual System and component dependencies declared by CMake.
+        native_files=(*port.SLICE_NATIVE_FILES,*port.SYSTEM_NATIVE_FILES,*port.TEXTURE_LABEL_NATIVE_FILES,
+                      *port.COMPONENT_NATIVE_FILES)
         for n in native_files:
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
             ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())
         slice_tools = port.slice_source_tools((ROOT/'tools/asset_registry.py').read_bytes(),
             (ROOT/'tools/artonelico_resources.py').read_bytes(), (ROOT/'tools/instrument_resource_units.py').read_bytes(),
             lambda name: (ROOT/name).read_bytes())
-        for n in (*slice_tools, *build.texture_label_source_files(ROOT), 'tools/input_source_profiles.py'): ep.put(test.project,n,(ROOT/n).read_bytes())
-        for n in (*port.ADX_SOURCES,'host/main.cpp','host/music_capture_file.hpp','runtime/src/system.cpp'):
+        for n in (*slice_tools, *build.texture_label_source_files(ROOT), *port.COMPONENT_TOOLS,
+                  'tools/input_source_profiles.py'): ep.put(test.project,n,(ROOT/n).read_bytes())
+        for n in (*port.ADX_SOURCES,*port.COMPONENT_CONSUMERS,'host/main.cpp','host/music_capture_file.hpp','runtime/src/system.cpp'):
             ep.put(test.runtime,n,(R/n).read_bytes())
-        ep.put(test.runtime,'CMakeLists.txt',(R/'CMakeLists.txt').read_bytes())
         test.runtime_identity=test.bind_source(test.runtime,'runtime-text-binding')
         native=native_record(stages)
         test.native_receipt.update({k:native[k] for k in ('resource_hooks','audio_hooks','native_slices','generated','elf_sha256','resource_manifest')})
@@ -226,6 +226,10 @@ def export_fixture(composed):
         test.native_receipt['text_hooks']['script']={'path':str(test.project/'tools/instrument_text_units.py'),**port.binding(test.project/'tools/instrument_text_units.py')}
         ep.json_put(test.nb,'build-receipt.json',test.native_receipt)
         launcher=json.loads((test.lb/'launcher-build.json').read_text());launcher['accepted_elf_sha256']=port.RESOURCE_ELF_SHA
+        launcher_name = 'native/port_launcher.cpp'
+        ep.put(test.project, launcher_name, 'const char* layout = "disc.at1layout";\n')
+        launcher['source_files'][launcher_name] = port.digest(test.project/launcher_name)
+        launcher['game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}
         ep.json_put(test.lb,'launcher-build.json',launcher)
         yield test
     finally:test.doCleanups()

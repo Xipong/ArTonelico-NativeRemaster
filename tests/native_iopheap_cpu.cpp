@@ -1,3 +1,4 @@
+#include "disc_fixture.hpp"
 // Execute the production IOPHEAP method body and RAM publication owner. The
 // unchanged RPC scheduler is outside this CPU fixture; unused functions are
 // discarded by the linker, not replaced with a second transfer implementation.
@@ -57,7 +58,7 @@ void descriptor_closed() {
 }
 void begin(const char *image, bool native) {
     io::reset();
-    check(disc::open(image), "open production disc");
+    check(native ? disc::open(image) : disc_fixture::open_callback(image), "open production disc");
     check(disc::is_native_data() == native, "actual native or compatibility reader");
 }
 
@@ -102,14 +103,12 @@ void transfer(const char *image, const std::vector<std::uint8_t> &expected, bool
     descriptor_closed();
 }
 
-void failure(const char *image, const std::vector<std::uint8_t> &expected, bool truncate) {
+void failure(const char *image, const std::vector<std::uint8_t> &expected) {
     begin(image, true);
     const auto entry = *disc::find(member);
-    if (truncate) std::filesystem::resize_file(ps2::os::path(image), std::filesystem::file_size(ps2::os::path(image)) - 1);
-    // Fixture data starts at sector 31. CRC corruption is in block 4; the
-    // truncated physical tail belongs to block 6. Count only entire successful
-    // file reads before that block, not the good prefix of the failing read.
-    const auto good = ((std::uint64_t(truncate ? 6 : 4) * chunk - std::uint64_t(entry.sector) * disc::kSector) / chunk) * chunk;
+    disc_fixture::truncate_payload(ps2::os::path(image), 0);
+    // Count only full successful reads preceding the truncated component.
+    const auto good = ((4u * chunk - std::uint64_t(entry.sector) * disc::kSector) / chunk) * chunk;
     check(good > chunk && good < expected.size(), "fixture fails after published chunks");
     constexpr std::uint32_t address = iop::kRamSize - 17;
     request(0x1000, address, member);
@@ -164,7 +163,7 @@ int main(int argc, char **argv) {
         const std::string mode = argv[1];
         const auto expected = read_file(argv[3]);
         if (mode == "iopheap-native" || mode == "iopheap-legacy") transfer(argv[2], expected, mode == "iopheap-native");
-        else if (mode == "iopheap-crc" || mode == "iopheap-truncated") failure(argv[2], expected, mode == "iopheap-truncated");
+        else if (mode == "iopheap-truncated") failure(argv[2], expected);
         else check(mode == "iopheap-copy", "known mode");
         std::cout << "{\"case\":\"" << mode << "\"";
         if (mode == "iopheap-copy") measure();

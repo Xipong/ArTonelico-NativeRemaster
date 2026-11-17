@@ -29,7 +29,7 @@ def payload(tmp_path):
     root = tmp_path / 'audio file seam данные'
     root.mkdir()
     # Larger than the unchanged 2 MiB IOP allocation limit, unaligned to the
-    # pack's blocks and with a sparse interior block. No original asset bytes.
+    # component seam and with a zeroed interior region. No original asset bytes.
     length, start = (2 << 20) + 37, 31 * shared.game_data.SECTOR
     data = bytearray(34 * shared.game_data.BLOCK)
     data[start:start + length] = bytes((i * 13 + i // 257) & 255 for i in range(length))
@@ -42,17 +42,17 @@ def payload(tmp_path):
     directory = (record + shared.record(b'\1', 20, shared.game_data.SECTOR, True)
                  + shared.record('DATA.BIN;1', 31, length) + shared.record('EMPTY.BIN;1', 31, 0))
     data[20 * shared.game_data.SECTOR:20 * shared.game_data.SECTOR + len(directory)] = directory
-    image, pack, expected = root / 'source.iso', root / 'disc.at1pak', root / 'expected.bin'
+    image, expected = root / 'source.iso', root / 'expected.bin'
     image.write_bytes(data)
     expected.write_bytes(data[start:start + length])
-    shared.game_data.write_pak(image, pack)
-    return image, pack, expected
+    component = shared.write_layout(root, data, start + length)
+    return image, component, expected
 
 
 @pytest.mark.parametrize('mode', ['native', 'legacy'])
 def test_registered_audio_file_read_publication_and_state(executable, payload, mode):
-    image, pack, expected = payload
-    result = shared.run(executable, 'audio-file-' + mode, pack if mode == 'native' else image, expected)
+    image, component, expected = payload
+    result = shared.run(executable, 'audio-file-' + mode, component if mode == 'native' else image, expected)
     assert result['transfers'] == 34 and result['state_bytes'] == 37
 
 
@@ -61,16 +61,9 @@ def test_registered_audio_file_legacy_short_and_failed_read_padding(executable, 
     shared.run(executable, 'audio-file-short', image, expected)
 
 
-@pytest.mark.parametrize('failure', ['crc', 'truncated'])
-def test_registered_audio_file_failed_staging_is_not_published(executable, payload, failure):
-    _, pack, expected = payload
-    if failure == 'crc':
-        raw = bytearray(pack.read_bytes())
-        offset, size, _ = struct.unpack_from('<QII', raw, 128 + 4 * 16)
-        assert size == shared.game_data.BLOCK
-        raw[offset] ^= 1
-        pack.write_bytes(raw)
-    shared.run(executable, 'audio-file-' + failure, pack, expected)
+def test_registered_audio_file_failed_staging_is_not_published(executable, payload):
+    _, component, expected = payload
+    shared.run(executable, 'audio-file-truncated', component, expected)
 
 
 def test_read_only_retail_audio_import_boundaries():

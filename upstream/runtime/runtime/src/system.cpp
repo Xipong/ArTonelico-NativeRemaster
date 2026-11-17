@@ -822,6 +822,11 @@ static void setup_pace() {
 }
 
 void boot(std::uint32_t entry, const std::vector<std::string> &args) {
+    // The native host already mounted and checked its layout before loading
+    // the ELF. Keep those exact component handles through guest boot.
+    // Web mounts its callback reader separately and has no host path here.
+    if (!g_options.disc_path.empty() && !disc::is_native_data())
+        throw std::runtime_error("native component data was not mounted before boot");
     if (boot_started && native_labels_cold_boot())
         throw std::runtime_error("native labels warm boot refused before machine reset; start a new process");
     if (boot_started) {
@@ -841,8 +846,7 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     init_watch();
     hw::reset();
     kernel::reset();
-    if (!g_options.disc_path.empty() && (!g_options.disc_program || !disc::is_open()) && !disc::open(g_options.disc_path))
-        std::fprintf(stderr, "[ee] cannot open disc image %s\n", g_options.disc_path.c_str());
+
     iop::set_trace(g_options.trace_iop_modules, g_options.trace_iop_hle);
     iop::reset();
     std::vector<std::string> guest_args = args;

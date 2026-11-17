@@ -123,8 +123,8 @@ int usage() {
     std::fprintf(stderr,
                  "audio outputs: ArTonelico.exe --list-audio-devices\n"
                  "pack check: ArTonelico.exe --check-music-pack[-deep] manifest.txt\n"
-                 "usage: ps2run [elf] [--arg text]... [--frames n] [--ntsc] [--misses file]\n"
-                 "              [--disc disc.at1layout|disc.at1pak|image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
+                 "usage: ps2run boot.elf [--arg text]... [--frames n] [--ntsc] [--misses file]\n"
+                 "              [--disc disc.at1layout] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--skip-title-opening] [--patches file]\n"
@@ -634,10 +634,8 @@ int main(int argc, char **argv) {
         if (argc != 3) { std::fputs("usage: ArTonelico.exe --check-music-pack[-deep] manifest.txt\n", stderr); return 2; }
         return ps2::iop::native_music::inspect_game_lossless_pack(ps2::os::path(argv[2]), std::cout, std::string_view(argv[1]) == "--check-music-pack-deep");
     }
-    if (argc < 2) return usage();
-    const bool from_disc = argv[1][0] == '-';
-    std::string program = from_disc ? std::string() : argv[1];
-    std::vector<std::uint8_t> disc_elf;
+    if (argc < 2 || argv[1][0] == '-') return usage();
+    const std::string program = argv[1];
 #ifdef PS2_WINDOW
     // The log copy starts before anything else that can fail (the arguments, the window, the translation set-up, the disc), so
     // whatever ends the run later leaves a log file behind: the app points a player at it ("Logs are not being created", public
@@ -646,7 +644,7 @@ int main(int argc, char **argv) {
         // PS2_LOG_COPY=1 (a test aid): a headless run keeps the log copy too, so the log file can be tested without a window
         bool window_run = ps2::os::env("PS2_LOG_COPY") == "1";
         std::string early_disc, early_game_dir;
-        for (int i = from_disc ? 1 : 2; i < argc; ++i) {
+        for (int i = 2; i < argc; ++i) {
             const std::string a = argv[i];
             if (a == "--window" || a == "--fullscreen") window_run = true;
             else if (a == "--memcard" && i + 1 < argc) ps2::g_options.memcard_path = argv[++i];
@@ -654,10 +652,9 @@ int main(int argc, char **argv) {
             else if (a == "--disc" && i + 1 < argc) early_disc = argv[++i];
             else if (a == "--game-dir" && i + 1 < argc) early_game_dir = argv[++i];
         }
-        if (!from_disc) ps2::g_options.program_path = argv[1];
-        // The log goes where the quick saves go (the memory card's folder, else the game folder), so the game folder must be known
-        // by now, as it is later. An image-only start has no program path yet: its folder stands in for it, as below.
-        ps2::g_options.game_dir = ps2::os::utf8(find_game_dir(from_disc ? early_disc : argv[1], early_disc, early_game_dir).lexically_normal());
+        ps2::g_options.program_path = program;
+        // The log goes where quick saves go, so the game folder must already be known.
+        ps2::g_options.game_dir = ps2::os::utf8(find_game_dir(program, early_disc, early_game_dir).lexically_normal());
         // PS2_NO_LOG_COPY=1 leaves the log alone (no memory copy, no file): the way back if the pipe is ever in the way
         if (window_run && ps2::os::env("PS2_NO_LOG_COPY").empty() && g_log.start(ps2::os::path(ps2::quick_folder("logs")))) {
             ps2::g_options.recent_log = [](std::size_t lines) { return g_log.tail(lines); };
@@ -680,12 +677,11 @@ int main(int argc, char **argv) {
     [[maybe_unused]] bool window = false, fullscreen = false;
     std::string load_path, given_game_dir;
     bool no_record = false, skip_title_opening = false;
-    ps2::g_options.disc_program = from_disc;
     for (int i = 0; i < argc; ++i) {
         const std::string a = argv[i];
         ps2::g_options.command_line += (i ? " " : "") + (a.find_first_of(" \t") == std::string::npos ? a : "\"" + a + "\"");
     }
-    for (int i = from_disc ? 1 : 2; i < argc; ++i) {
+    for (int i = 2; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--arg" && i + 1 < argc) args.push_back(argv[++i]);
         else if (a == "--frames" && i + 1 < argc) ps2::g_options.max_frames = std::strtoull(argv[++i], nullptr, 10);
@@ -707,7 +703,10 @@ int main(int argc, char **argv) {
         }
         else if (a == "--trace-io") ps2::g_options.trace_io = true;
         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
-        else if (a == "--disc" && i + 1 < argc) ps2::g_options.disc_path = argv[++i];
+        else if (a == "--disc" && i + 1 < argc) {
+            ps2::g_options.disc_path = argv[++i];
+            if (ps2::g_options.disc_path.empty()) return usage();
+        }
         else if (a == "--game-dir" && i + 1 < argc) given_game_dir = argv[++i];
         else if (a == "--memcard" && i + 1 < argc) ps2::g_options.memcard_path = argv[++i];
         else if (a == "--trace-iop") ps2::g_options.trace_iop_modules = true;
@@ -750,40 +749,17 @@ int main(int argc, char **argv) {
         std::unique(ps2::g_options.frame_capture_frames.begin(), ps2::g_options.frame_capture_frames.end()),
         ps2::g_options.frame_capture_frames.end());
 
-    std::string program_location = program;
-    if (!from_disc) {
-        std::string why;
-        if (!ps2::host::prepare_direct_disc(program, ps2::g_options.disc_path, args[0], why)) {
-            std::fprintf(stderr, "[game-data] %s\n", why.c_str());
-            return 1;
-        }
+    std::string why;
+    if (!ps2::host::prepare_direct_disc(program, ps2::g_options.disc_path, args[0], why)) {
+        std::fprintf(stderr, "[game-data] %s\n", why.c_str());
+        return 1;
     }
-    if (from_disc) {
-        if (ps2::g_options.disc_path.empty()) return usage();
-        if (!ps2::disc::open(ps2::g_options.disc_path)) {
-            std::fprintf(stderr, "[elf] cannot open disc image %s\n", ps2::g_options.disc_path.c_str());
-            return 1;
-        }
-        std::string why;
-        if (!ps2::disc::read_boot_elf(program, disc_elf, why)) {
-            std::fprintf(stderr, "[elf] %s\n", why.c_str());
-            return 1;
-        }
-        args[0] = program;
-        // A location anchor for caches/reports; this path is never opened for disc boot.
-        std::string name = program;
-        std::replace(name.begin(), name.end(), '\\', '/');
-        name = name.substr(name.find_last_of("/:") + 1);
-        name = name.substr(0, name.find(';'));
-        program_location = ps2::os::utf8(ps2::os::path(ps2::g_options.disc_path).parent_path() / ps2::os::path(name));
-        std::fprintf(stderr, "[elf] read %s from disc (%zu bytes)\n", program.c_str(), disc_elf.size());
-    }
-    ps2::g_options.program_path = program_location;
+    ps2::g_options.program_path = program;
 
     // The image can be on another drive, and a portable runner need not be in the build tree. --game-dir names the folder
     // port.sh made independently of both paths. Otherwise keep looking around the ELF, then beside the image, as before.
     std::error_code error;
-    const std::filesystem::path program_file = std::filesystem::absolute(ps2::os::path(program_location), error);
+    const std::filesystem::path program_file = std::filesystem::absolute(ps2::os::path(program), error);
     std::filesystem::path game_dir;
     if (!given_game_dir.empty()) {
         game_dir = std::filesystem::absolute(ps2::os::path(given_game_dir), error);
@@ -792,7 +768,7 @@ int main(int argc, char **argv) {
             return 1;
         }
     } else {
-        game_dir = find_game_dir(program_location, ps2::g_options.disc_path, {});
+        game_dir = find_game_dir(program, ps2::g_options.disc_path, {});
     }
     game_dir = game_dir.lexically_normal();
     ps2::g_options.game_dir = ps2::os::utf8(game_dir);
@@ -815,7 +791,7 @@ int main(int argc, char **argv) {
     }
     // The window says which game runs: PS2_WINDOW_TITLE when a launcher sets it, else the disc's serial.
     if (window && ps2::os::env("PS2_WINDOW_TITLE").empty())
-        if (const std::string serial = disc_serial(program_location); !serial.empty()) ps2::os::set_env("PS2_WINDOW_TITLE", serial);
+        if (const std::string serial = disc_serial(program); !serial.empty()) ps2::os::set_env("PS2_WINDOW_TITLE", serial);
     if (window && !open_window(fullscreen)) return 1;
     if (window) ps2::crash::enter_thread(ps2::crash::Thread::Gpu);  // this thread shows the pictures from now on
 #endif
@@ -840,8 +816,7 @@ int main(int argc, char **argv) {
         const std::string setting = ps2::os::env("PS2_EE_LIVE");
         if (setting != "0" && setting != "off" && (window || !setting.empty())) {
             const std::string cache = setting.empty() || setting == "1" || setting == "on" ? ps2::os::utf8(data_dir / "ee-live") : setting;
-            if (from_disc) ps2::ee::live::start(disc_elf, cache, ps2::os::utf8(game_dir));
-            else ps2::ee::live::start(program_location, cache, ps2::os::utf8(game_dir));
+            ps2::ee::live::start(program, cache, ps2::os::utf8(game_dir));
         }
     }
     const auto emulate = [&]() -> int {
@@ -849,24 +824,22 @@ int main(int argc, char **argv) {
         ps2::crash::test_here("emu");
         std::uint32_t entry = 0;
         std::vector<std::uint8_t> direct_elf;
-        if (!from_disc) {
-            // Load and bind the SAME byte buffer, not a second path read after
-            // the image was loaded. Keep this bounded and Unicode-native.
-            std::ifstream file(ps2::os::path(program), std::ios::binary | std::ios::ate);
-            const auto size = file ? file.tellg() : std::streampos(-1);
-            if (size <= 0 || std::uint64_t(size) > (64u << 20)) {
-                std::fprintf(stderr, "[at1-wide] cannot read bounded actual ELF\n");
-                return 2;
-            }
-            direct_elf.resize(std::size_t(size));
-            file.seekg(0);
-            if (!file.read(reinterpret_cast<char *>(direct_elf.data()), size)) {
-                std::fprintf(stderr, "[at1-wide] actual ELF read failed\n");
-                return 2;
-            }
+        // Load and bind the SAME byte buffer, not a second path read after
+        // the image was loaded. Keep this bounded and Unicode-native.
+        std::ifstream file(ps2::os::path(program), std::ios::binary | std::ios::ate);
+        const auto size = file ? file.tellg() : std::streampos(-1);
+        if (size <= 0 || std::uint64_t(size) > (64u << 20)) {
+            std::fprintf(stderr, "[at1-wide] cannot read bounded actual ELF\n");
+            return 2;
         }
-        const std::span<const std::uint8_t> loaded_bytes = from_disc ? std::span<const std::uint8_t>(disc_elf) : std::span<const std::uint8_t>(direct_elf);
-        const bool loaded = !loaded_bytes.empty() ? ps2::load_elf(loaded_bytes, entry) : ps2::load_elf(program, entry);
+        direct_elf.resize(std::size_t(size));
+        file.seekg(0);
+        if (!file.read(reinterpret_cast<char *>(direct_elf.data()), size)) {
+            std::fprintf(stderr, "[at1-wide] actual ELF read failed\n");
+            return 2;
+        }
+        const std::span<const std::uint8_t> loaded_bytes = direct_elf;
+        const bool loaded = ps2::load_elf(loaded_bytes, entry);
         if (!loaded) {
             std::fprintf(stderr, "cannot load %s\n", program.c_str());
             return 1;
@@ -886,9 +859,7 @@ int main(int argc, char **argv) {
         const auto verified_loaded_elf_sha256 = ps2::at1_pointer::retail_sha256;
         // game_dir is USER DATA, not the imported assets directory. Native data
         // owns boot.elf/fonts siblings even when userdata is redirected.
-        const auto resource_path = ps2::disc::is_native_data()
-            ? ps2::os::path(ps2::g_options.disc_path).parent_path() / "fonts.at1res"
-            : program_file.parent_path() / "game-data" / "fonts.at1res";
+        const auto resource_path = ps2::os::path(ps2::g_options.disc_path).parent_path() / "fonts.at1res";
         if (!ps2::at1_native_resources::session().configure(resource_path, verified_loaded_elf_sha256, text_error))
             std::fprintf(stderr, "[at1-resource] original fallback: %s\n", text_error.c_str());
         // Explicit replacement pack, not a second audio player. Original decoder,
@@ -1032,8 +1003,8 @@ int main(int argc, char **argv) {
         }
         // Bundled direct-ELF boot still owns a real logical disc. Bind text/UI/
         // names to the SAME loaded ELF bytes and its open RPK, not an extracted
-        // directory or the empty disc_elf buffer of the legacy direct path.
-        if (!ps2::at1_text::configure_from_environment(program, from_disc || ps2::disc::is_native_data(), loaded_bytes, text_error)) {
+        // directory or a second ELF read.
+        if (!ps2::at1_text::configure_from_environment(program, ps2::disc::is_native_data(), loaded_bytes, text_error)) {
             std::fprintf(stderr, "[at1-text] startup refused: %s\n", text_error.c_str());
             return 2;
         }
@@ -1041,7 +1012,7 @@ int main(int argc, char **argv) {
             std::fprintf(stderr, "[at1-text] startup state loading requires a new cold process; memory cards unchanged\n");
             return 2;
         }
-        std::vector<std::uint8_t>().swap(disc_elf);
+        std::vector<std::uint8_t>().swap(direct_elf);
         ps2::boot(entry, args);
         if (load_path == "newest") {  // the newest quick save (F5) of this game
             load_path = ps2::quick_newest_state();

@@ -1,3 +1,4 @@
+#include "disc_fixture.hpp"
 // CPU-only: execute the production registered ioman read used by EZMIDI.
 // HLE registration and byte-store/MMIO are controlled boundaries, not an IOP
 // interpreter, sequencer, SPU2 or audio device. Disc/PAK/io/state are production.
@@ -103,7 +104,7 @@ void transfer(int fd, std::uint32_t dst, std::uint32_t size,
     iop::g_watch_hi = 0;
 }
 void ordinary(const char *image, const std::vector<std::uint8_t> &data, bool native) {
-    check(disc::open(image) && disc::is_native_data() == native, "open actual native/legacy reader");
+    check((native ? disc::open(image) : disc_fixture::open_callback(image)) && disc::is_native_data() == native, "open actual native/legacy reader");
     iop::kernel::install_io();
     const int fd = io::open(member, 1);
     check(fd == 3 && data.size() > iop::kRamSize, "file crosses the existing 2 MiB admission cap");
@@ -160,27 +161,27 @@ void legacy_short(const char *image, const std::vector<std::uint8_t> &data) {
     check(io::close(fd) == 0, "close legacy fd");
     std::cout << R"({"case":"audio-file-short","checks":)" << fixture::checks << "}\n";
 }
-void failure(const char *image, const std::vector<std::uint8_t> &data, bool truncate) {
-    check(disc::open(image) && disc::is_native_data(), "open real native pack");
+void failure(const char *image, const std::vector<std::uint8_t> &data) {
+    check(disc::open(image) && disc::is_native_data(), "open real component layout");
     iop::kernel::install_io(); const int fd = io::open(member, 1);
     check(fd == 3, "open failing file");
     const auto ent = *disc::find(member);
-    const auto at = truncate ? data.size() - 1 : 4u * 65536 - std::uint64_t(ent.sector) * disc::kSector - 16;
-    if (truncate) std::filesystem::resize_file(ps2::os::path(image), std::filesystem::file_size(ps2::os::path(image)) - 1);
+    const auto at = 4u * 65536 - std::uint64_t(ent.sector) * disc::kSector - 16;
+    disc_fixture::truncate_payload(ps2::os::path(image), 0);
     check(io::seek(fd, static_cast<std::int64_t>(at), 0) == static_cast<std::int64_t>(at), "seek failing read");
     for (unsigned retry = 0; retry < 3; ++retry) {
-        clear(); auto c = cpu(fd, iop::kRamSize - 17, truncate ? 1 : 64), before = c;
+        clear(); auto c = cpu(fd, iop::kRamSize - 17, 64), before = c;
         bool threw = false;
         try { invoke(c); } catch (const std::runtime_error &) { threw = true; }
-        check(threw, "native CRC/short read propagates");
+        check(threw, "native short read propagates");
         check(std::memcmp(&before, &c, sizeof c) == 0, "exception publishes no CPU result");
         check(fixture::byte_stores == 0 && fixture::routed.empty(), "failed staging is not published");
-        check(std::all_of(iop::g_ram, iop::g_ram + iop::kRamSize, [](auto v) { return v == 0xa5; }), "all guest RAM unchanged on failed multi-block read");
+        check(std::all_of(iop::g_ram, iop::g_ram + iop::kRamSize, [](auto v) { return v == 0xa5; }), "all guest RAM unchanged on failed multi-extent read");
         check(io::seek(fd, 0, 1) == static_cast<std::int64_t>(at), "failed read retains fd position");
     }
     transfer(fd, 0x40001, 17, data);
     check(io::close(fd) == 0, "failing fd remains usable");
-    std::cout << "{\"case\":\"audio-file-" << (truncate ? "truncated" : "crc")
+    std::cout << "{\"case\":\"audio-file-" << "truncated"
               << "\",\"checks\":" << fixture::checks << "}\n";
 }
 }
@@ -190,7 +191,7 @@ int main(int argc, char **argv) {
         const std::string mode = argv[1]; const auto data = bytes(argv[3]);
         if (mode == "audio-file-native" || mode == "audio-file-legacy") ordinary(argv[2], data, mode == "audio-file-native");
         else if (mode == "audio-file-short") legacy_short(argv[2], data);
-        else if (mode == "audio-file-crc" || mode == "audio-file-truncated") failure(argv[2], data, mode == "audio-file-truncated");
+        else if (mode == "audio-file-truncated") failure(argv[2], data);
         else check(false, "unknown mode");
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

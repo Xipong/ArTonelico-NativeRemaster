@@ -22,27 +22,25 @@ def test_no_hd_acceptance_distinguishes_localized_ui_from_external_pack(environm
 
 def test_self_contained_probe_chooses_bundled_game_data_without_an_iso(tmp_path):
     data=tmp_path/'game-data';data.mkdir()
-    for name in ('boot.elf','disc.at1pak','manifest.json'):(data/name).write_bytes(b'fixture')
-    assert module.boot_source(tmp_path)==('game-data',data.resolve())
+    for name in ('boot.elf','disc.at1layout','manifest.json'):(data/name).write_bytes(b'fixture')
+    assert module.boot_source(tmp_path)==data.resolve()
     assert not tuple(tmp_path.glob('*.iso'))
-    assert module.source_plan_matches({'source_kind':'game-data'},'game-data')
-    assert not module.source_plan_matches({},'game-data')
-    assert not module.source_plan_matches({'source_kind':'iso'},'game-data')
+    assert module.source_plan_matches({'source_kind':'game-data'})
+    assert not module.source_plan_matches({})
+    assert not module.source_plan_matches({'source_kind':'iso'})
 
 
 def test_missing_bundled_data_does_not_discover_or_fall_back_to_an_iso(tmp_path):
     iso=tmp_path/'old.iso';iso.write_bytes(b'fixture')
     with pytest.raises(ValueError,match='no ISO fallback'):module.boot_source(tmp_path)
-    assert module.boot_source(tmp_path,iso)==('iso',iso.resolve())
-    assert module.source_plan_matches({},'iso')
+    with pytest.raises(ValueError,match='game-data directory required'):module.boot_source(tmp_path,iso)
 
 
-def test_bundled_probe_requires_all_real_payload_files_and_one_source(tmp_path):
+def test_bundled_probe_requires_layout_not_pak(tmp_path):
     data=tmp_path/'game-data';data.mkdir()
     (data/'boot.elf').write_bytes(b'fixture')
-    with pytest.raises(ValueError,match='disc.at1pak'):module.boot_source(tmp_path)
-    iso=tmp_path/'old.iso';iso.write_bytes(b'fixture')
-    with pytest.raises(ValueError,match='not both'):module.boot_source(tmp_path,iso,data)
+    (data/'disc.at1pak').write_bytes(b'fixture')
+    with pytest.raises(ValueError,match='disc.at1layout'):module.boot_source(tmp_path)
 
 
 def test_picture_cadence_disabled_does_not_mean_clock_limiter_disabled():

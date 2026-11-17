@@ -1,9 +1,9 @@
 """Real Windows launcher tests; synthetic child only, no game, HWND or file picker.
 
 agent-storage run --task at-launcher-tests --keep out/launcher-tests.json -- \
-  agent-python -B tests/test_port_launcher.py --launcher <private EXE> [--real-iso <own ISO>]
+  agent-python -B tests/test_port_launcher.py --launcher <private EXE> [--real-game-data <own component directory>]
 The test-only build pins a generated ELF hash at compile time. Production has no
-runtime source-check override and must reject exactly the same synthetic ISO.
+runtime source-check override and must reject the same synthetic boot.elf.
 """
 from __future__ import annotations
 import argparse
@@ -32,43 +32,14 @@ OPTIONS = None
 RESULTS = []
 
 
-def both32(value):
-    return struct.pack('<I', value) + struct.pack('>I', value)
+LAYOUT = b'AT1LAY01\nsynthetic index; not admitted by the game runtime\n'
 
 
-def both16(value):
-    return struct.pack('<H', value) + struct.pack('>H', value)
-
-
-def record(name: bytes, sector: int, size: int, flags=0):
-    result = bytearray(33 + len(name) + (len(name) % 2 == 0))
-    result[0] = len(result)
-    result[2:10] = both32(sector)
-    result[10:18] = both32(size)
-    result[25] = flags
-    result[28:32] = both16(1)
-    result[32] = len(name)
-    result[33:33 + len(name)] = name
-    return result
-
-
-def iso_bytes(*, boot=b'BOOT2 = cdrom0:\\SLPS_256.04;1\r\nVER = 1.00\r\n', elf=ELF, mutation=None):
-    image = bytearray(100 * 2048)
-    pvd = memoryview(image)[16 * 2048:17 * 2048]
-    pvd[:7] = b'\x01CD001\x01'
-    pvd[80:88] = both32(100)
-    pvd[128:132] = both16(2048)
-    pvd[156:190] = record(b'\0', 20, 2048, 2)
-    image[17 * 2048:17 * 2048 + 7] = b'\xffCD001\x01'
-    records = [record(b'\0', 20, 2048, 2), record(b'\1', 20, 2048, 2),
-               record(b'SYSTEM.CNF;1', 21, len(boot)), record(b'SLPS_256.04;1', 22, len(elf))]
-    directory = b''.join(records)
-    image[20 * 2048:20 * 2048 + len(directory)] = directory
-    image[21 * 2048:21 * 2048 + len(boot)] = boot
-    image[22 * 2048:22 * 2048 + len(elf)] = elf
-    if mutation:
-        mutation(image)
-    return image
+def make_bundle(path):
+    path.mkdir()
+    (path / 'boot.elf').write_bytes(ELF)
+    (path / 'disc.at1layout').write_bytes(LAYOUT)
+    return path
 
 
 def run(args, *, env=None, cwd=None):
@@ -126,9 +97,7 @@ class LauncherTests(unittest.TestCase):
             target.write_bytes(b'synthetic package; fake child observes environment only')
         cls.ui_package = cls.fixture / 'optional UI пакет.at1ui'
         cls.ui_package.write_bytes(b'synthetic UI package; fake child observes environment only')
-        cls.iso = cls.fixture / 'disc 日本 Русский.iso'
-        cls.iso.write_bytes(iso_bytes())
-        cls.iso.chmod(0o444)
+        cls.bundle = make_bundle(cls.fixture / 'game-data')
         cls.exe = cls.fixture / 'ArTonelicoLauncher.exe'
         cls.winenv = builder.windows_env(cls.root)
         compile_cmd = [str(OPTIONS.cxx), *builder.FLAGS,
@@ -141,7 +110,7 @@ class LauncherTests(unittest.TestCase):
         cls.exe.chmod(0o755)
         child_source = cls.root / 'fake_child.cpp'
         include = builder.winpath(PROJECT / 'native/port_launcher.cpp').replace('\\', '/')
-        child_source.write_text('#define ARTONELICO_LAUNCHER_NO_MAIN\n#include "' + include + '"\n' + r'''
+        child_source.write_text('#define ARTONELICO_LAUNCHER_NO_MAIN\n#include <memory>\n#include "' + include + '"\n' + r'''
 port::W env_value(const wchar_t *name) {
     DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
     if (!n) return L"";
@@ -198,7 +167,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 ''', encoding='utf-8')
         cls.child = cls.fixture / 'ArTonelico.exe'
         # The observer needs only the referenced production quote/JSON helpers,
-        # not an extra copy of the launcher's unused process/ISO implementation.
+        # not an extra copy of the launcher's unused launch implementation.
         child_flags = [*builder.FLAGS, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
         result = run([str(OPTIONS.cxx), *child_flags, builder.winpath(child_source), *builder.LIBRARIES,
                       '-o', builder.winpath(cls.child)], env=cls.winenv)
@@ -216,16 +185,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         RESULTS.append(self.id())
 
     def call(self, *args, production=False, env=None):
-        return native_json(self.production if production else self.exe, '--iso', builder.winpath(self.iso), *args,
+        return native_json(self.production if production else self.exe, *args,
                            env=env or self.winenv, cwd='/mnt/c/Users/Cosmi')
-
-    def rejected(self, image, fragment):
-        bad = self.root / 'invalid.iso'
-        bad.write_bytes(image)
-        result, payload = native_json(self.exe, '--validate', '--iso', builder.winpath(bad), env=self.winenv)
-        self.assertEqual(result.returncode, 2)
-        self.assertFalse(payload['launched'])
-        self.assertIn(fragment, payload['error'])
 
     def test_ordinary_no_argument_entry_launches_game_without_legacy_overlay(self):
         # Entire root is synthetic and private; no game or HWND can be created.
@@ -234,7 +195,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         exe = root / 'ArTonelicoLauncher.exe'; shutil.copy2(self.exe, exe); exe.chmod(0o755)
         shutil.copy2(self.child, root / 'ArTonelico.exe')
         (root / 'ArTonelico.exe').chmod(0o755)
-        (root / 'game.iso').write_bytes(iso_bytes())
+        make_bundle(root / 'game-data')
         env = self.winenv.copy()
         env['PS2_PLAYER_MENU'] = '1'
         env['PS2_PLAYER_SETTINGS'] = 'inherited-unowned-settings.ini'
@@ -328,70 +289,93 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         result, payload = self.call('--dry-run', '--config', builder.winpath(config))
         self.assertEqual(result.returncode, 2, payload)
 
-    def test_component_data_autodetect_runs_child_and_never_masks_bad_index(self):
-        bundle = self.fixture / 'game-data'
-        bundle.mkdir()
-        elf, layout, pak = (bundle / n for n in ('boot.elf', 'disc.at1layout', 'disc.at1pak'))
-        elf.write_bytes(ELF)
-        layout.write_bytes(b'AT1LAY01\nsynthetic index owned by runtime tests\n')
-        try:
-            result, payload = native_json(self.exe, '--dry-run', env=self.winenv)
-            self.assertEqual(result.returncode, 0, payload)
-            self.assertEqual(payload['argv'][1:4], [builder.winpath(elf), '--disc', builder.winpath(layout)])
-            with tempfile.TemporaryDirectory(prefix='component-user-', dir=self.root) as temp:
-                data = Path(temp)
-                result, payload = native_json(self.exe, '--game-data', builder.winpath(bundle),
-                                              '--user-data', builder.winpath(data), env=self.winenv)
-                self.assertEqual(result.returncode, 37, payload)
-                observed = json.loads((data / 'logs' / Path(payload['log'].replace('\\', '/')).name).read_text(encoding='utf-8'))
-                self.assertEqual(observed['argv'][1:4], [builder.winpath(elf), '--disc', builder.winpath(layout)])
-            pak.write_bytes(b'AT1PAK01synthetic index owned by runtime tests')
-            layout.write_bytes(b'AT1LAY02\n')
-            result, payload = native_json(self.exe, '--validate', env=self.winenv)
-            self.assertEqual(result.returncode, 2, payload)
-            self.assertIn('AT1LAY01', payload['error'])
-        finally:
-            shutil.rmtree(bundle)
+    def test_explicit_component_directory_reaches_child(self):
+        bundle = make_bundle(self.fixture / 'explicit 日本 данные')
+        elf, layout = bundle / 'boot.elf', bundle / 'disc.at1layout'
+        args = [builder.winpath(elf), '--disc', builder.winpath(layout)]
+        result, payload = self.call('--dry-run', '--game-data', bundle.name)
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['argv'][1:4], args)
+        data = self.root / 'component-user'
+        self.assertFalse(data.exists())
+        result, payload = self.call('--game-data', builder.winpath(bundle), '--user-data', builder.winpath(data))
+        self.assertEqual(result.returncode, 37, payload)
+        self.assertEqual(payload['source_kind'], 'game-data')
+        log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
+        self.assertEqual(json.loads(log.read_text(encoding='utf-8'))['argv'][1:4], args)
 
-    def test_bundled_direct_elf_autodetect_actual_child_no_fallback(self):
-        bundle = self.fixture / 'game-data'
-        bundle.mkdir()
-        elf = bundle / 'boot.elf'; elf.write_bytes(ELF)
-        disc = bundle / 'disc.at1pak'; disc.write_bytes(b'AT1PAK01synthetic index owned by runtime tests')
-        try:
-            for args in [(), ('--game-data', 'game-data')]:
-                result, payload = native_json(self.exe, '--dry-run', '--renderer', 'native', *args, env=self.winenv)
-                self.assertEqual(result.returncode, 0, payload)
-                self.assertEqual(payload['source_kind'], 'game-data')
-                self.assertEqual(payload['argv'][1:4], [builder.winpath(elf), '--disc', builder.winpath(disc)])
-                self.assertEqual(payload['elf_sha256'], SYNTHETIC_HASH)
-            data = self.root / 'bundled-child'
-            result, payload = native_json(self.exe, '--renderer', 'native', '--user-data', builder.winpath(data), env=self.winenv)
-            self.assertEqual(result.returncode, 37, payload)
-            self.assertEqual(payload['source_kind'], 'game-data')
-            observed = json.loads((data / 'logs' / Path(payload['log'].replace('\\', '/')).name).read_text(encoding='utf-8'))
-            self.assertEqual(observed['argv'][1:4], [builder.winpath(elf), '--disc', builder.winpath(disc)])
-            result, payload = native_json(self.production, '--validate', '--game-data', builder.winpath(bundle), env=self.winenv)
-            self.assertEqual(result.returncode, 2, payload)
-            self.assertIn('source-mismatch', payload['error'])
-            for member, contents, fragment in [(disc, b'not a pak', 'AT1PAK01'), (elf, ELF[:-1] + b'x', 'source-mismatch')]:
-                before = member.read_bytes(); member.write_bytes(contents)
+    def test_incomplete_or_malformed_explicit_component_directory_never_falls_back(self):
+        bundle = make_bundle(self.root / 'invalid components')
+        elf, layout = bundle / 'boot.elf', bundle / 'disc.at1layout'
+        # A PAK next to an absent or bad layout is never tried, even with a
+        # valid packaged bundle available at the default path.
+        pak = bundle / 'disc.at1pak'
+        pak.write_bytes(b'AT1PAK01retired fixture')
+        data = self.root / 'must-not-create-bad-components'
+        for member, contents, fragment in [(layout, None, 'disc.at1layout required'),
+                                            (layout, pak.read_bytes(), 'AT1LAY01'),
+                                            (layout, b'AT1LAY01x\n', 'AT1LAY01'),
+                                            (elf, None, 'boot.elf and disc.at1layout'),
+                                            (elf, b'not an ELF', 'size outside'),
+                                            (elf, b'x' * len(ELF), 'ELF32'),
+                                            (elf, ELF[:-1] + b'x', 'source-mismatch')]:
+            with self.subTest(member=member.name, fragment=fragment):
+                before = member.read_bytes()
                 try:
-                    result, payload = native_json(self.exe, '--dry-run', env=self.winenv)
+                    if contents is None:
+                        member.unlink()
+                    else:
+                        member.write_bytes(contents)
+                    result, payload = self.call('--game-data', builder.winpath(bundle), '--user-data', builder.winpath(data))
                     self.assertEqual(result.returncode, 2, payload)
                     self.assertIn(fragment, payload['error'])
-                finally: member.write_bytes(before)
-            disc.unlink()
-            result, payload = native_json(self.exe, '--validate', env=self.winenv)
+                    self.assertFalse(payload['launched'])
+                    self.assertFalse(data.exists())
+                finally:
+                    member.write_bytes(before)
+
+
+    def test_retired_iso_cli_and_configs_refuse_even_with_valid_components(self):
+        config = self.root / 'retired-iso.ini'
+        player = self.root / 'retired-iso-settings'
+        player.mkdir()
+        prefs = player / 'player-settings.ini'
+        override = ['--game-data', 'game-data']
+        for args, fragment in [(('--iso', 'game.iso', *override), '--iso is retired'),
+                               (('--config', builder.winpath(config), *override), 'iso= is retired'),
+                               (('--user-data', builder.winpath(player), *override), 'iso= is retired')]:
+            with self.subTest(args=args):
+                for p in (config, prefs):
+                    p.write_text('[launcher]\niso=game.iso\n', encoding='utf-8')
+                result, payload = self.call('--dry-run', *args)
+                self.assertEqual(result.returncode, 2, payload)
+                self.assertIn(fragment, payload['error'])
+                self.assertFalse(payload['launched'])
+                self.assertEqual(list(player.iterdir()), [prefs])
+                self.assertEqual(prefs.read_bytes(), b'[launcher]\niso=game.iso\n')
+        for p in (config, prefs):
+            p.write_bytes(b'[launcher]\niso=\ngame_data=\n')
+        result, payload = self.call('--validate', '--config', builder.winpath(config), '--user-data', builder.winpath(player))
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(prefs.read_bytes(), b'[launcher]\niso=\ngame_data=\n')
+
+    def test_iso_only_and_pak_only_bundles_refuse_autodetect(self):
+        root = self.root / 'retired standalone'; root.mkdir()
+        exe = root / self.exe.name
+        shutil.copy2(self.exe, exe)
+        iso = root / 'game.iso'
+        iso.write_bytes(b'retired image fixture; must not be read')
+        for expected in ('game-data must be an existing directory', 'disc.at1layout required'):
+            result, payload = native_json(exe, '--validate', env=self.winenv)
             self.assertEqual(result.returncode, 2, payload)
-            self.assertIn('incomplete game-data', payload['error'])
-            result, payload = self.call('--validate')  # explicit ISO remains an intentional override
-            self.assertEqual(result.returncode, 0, payload)
-            result, payload = self.call('--dry-run', '--game-data', builder.winpath(bundle))
-            self.assertEqual(result.returncode, 2, payload)
-            self.assertIn('choose --iso or --game-data', payload['error'])
-        finally:
-            shutil.rmtree(bundle)
+            self.assertIn(expected, payload['error'])
+            self.assertFalse(payload['launched'])
+            if expected.startswith('game-data must'):
+                bundle = make_bundle(root / 'game-data')
+                (bundle / 'disc.at1layout').unlink()
+                (bundle / 'disc.at1pak').write_bytes(b'AT1PAK01retired fixture')
+        self.assertEqual(iso.read_bytes(), b'retired image fixture; must not be read')
+        self.assertFalse((root / 'user-data').exists())
 
     def test_player_overlay_location_cli_precedence_and_preservation(self):
         anchor = self.root / 'player-anchor'; anchor.mkdir()
@@ -423,7 +407,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertEqual(result.returncode, 2, payload)
         self.assertIn('unsupported player setting', payload['error'])
 
-    def test_player_settings_reparse_and_pak_overlap_guards(self):
+    def test_player_settings_reparse_and_component_overlap_guards(self):
         data = self.root / 'prefs-link'; data.mkdir()
         outside = self.root / 'unowned-prefs.ini'; outside.write_text('[launcher]\nfps_limit=144\n', encoding='utf-8')
         link = data / 'player-settings.ini'; os.symlink(outside, link)
@@ -434,24 +418,28 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             self.assertEqual(outside.read_text(encoding='utf-8'), '[launcher]\nfps_limit=144\n')
             self.assertFalse((data / 'logs').exists())
         finally: link.unlink()
-        bundle = self.root / 'guard game-data'; bundle.mkdir()
-        (bundle / 'boot.elf').write_bytes(ELF); (bundle / 'disc.at1pak').write_bytes(b'AT1PAK01')
+        bundle = make_bundle(self.root / 'guard game-data')
         result, payload = native_json(self.exe, '--dry-run', '--game-data', builder.winpath(bundle), '--user-data', builder.winpath(bundle / 'new-player'), env=self.winenv)
         self.assertEqual(result.returncode, 2, payload)
         self.assertIn('overlap', payload['error'])
         self.assertFalse((bundle / 'new-player').exists())
 
-    def test_readonly_unicode_iso_source_only_no_writes(self):
-        before = self.iso.stat()
+    def test_readonly_packaged_component_validation_no_writes(self):
+        elf, layout = self.bundle / 'boot.elf', self.bundle / 'disc.at1layout'
+        before = {p: (p.stat().st_mtime_ns, p.read_bytes()) for p in (elf, layout)}
         result, payload = self.call('--validate')
         self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['source_kind'], 'game-data')
         self.assertEqual(payload['elf_sha256'], SYNTHETIC_HASH)
         self.assertEqual(payload['boot2'], 'SLPS_256.04')
-        self.assertLess(payload['bytes_read'], 8192)
+        self.assertEqual(payload['boot_elf'], builder.winpath(elf))
+        self.assertEqual(payload['disc_layout'], builder.winpath(layout))
+        self.assertEqual(payload['elf_bytes'], len(ELF))
+        self.assertNotIn('iso', payload)
+        self.assertNotIn('iso_bytes', payload)
+        self.assertFalse(payload['launched'])
         self.assertFalse((self.fixture / 'user-data').exists())
-        after = self.iso.stat()
-        self.assertEqual((before.st_size, before.st_mtime_ns, before.st_mode), (after.st_size, after.st_mtime_ns, after.st_mode))
-        self.assertEqual(hashlib.sha256(self.iso.read_bytes()).hexdigest(), hashlib.sha256(iso_bytes()).hexdigest())
+        self.assertEqual({p: (p.stat().st_mtime_ns, p.read_bytes()) for p in before}, before)
 
     def test_native_default_routes_source_bound_options_without_gs(self):
         config = self.root / 'native-default.ini'
@@ -589,12 +577,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             result, payload = self.call('--dry-run', key, value)
             self.assertEqual(result.returncode, 2, payload)
 
-    def test_production_rejects_same_serial_different_elf_no_bypass(self):
-        result, payload = self.call('--validate', '--frames', '1200', '--press', '600:start:6', '--silent', production=True)
+    def test_production_rejects_synthetic_component_elf_no_bypass(self):
+        result, payload = self.call('--validate', '--game-data', builder.winpath(self.bundle),
+                                    '--frames', '1200', '--press', '600:start:6', '--silent', production=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn('source-mismatch', payload['error'])
         self.assertIn(builder.EXPECTED_ELF, payload['error'])
         self.assertIn(SYNTHETIC_HASH, payload['error'])
+        self.assertFalse(payload['launched'])
         result, payload = self.call('--validate', '--accept-sha256', SYNTHETIC_HASH, production=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn('unknown argument', payload['error'])
@@ -658,7 +648,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         existing = data / 'existing.bmp'
         existing.write_bytes(b'existing image must survive')
         for target, fragment in [(existing, 'overwrite'), (data / 'nested/closing.bmp', 'existing parent'),
-                                 (data / 'closing.png', '.bmp'), (self.iso, 'inside user-data'),
+                                 (data / 'closing.png', '.bmp'), (self.bundle / 'disc.at1layout', 'inside user-data'),
                                  (self.root / 'outside.bmp', 'inside user-data'),
                                  (data / '../escape.bmp', 'inside user-data')]:
             with self.subTest(target=target):
@@ -736,6 +726,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertEqual({p.name: p.read_bytes() for p in self.text_source.iterdir()}, original)
 
     def test_optional_text_rejects_incomplete_invalid_and_writable_sources(self):
+        bundle = make_bundle(self.root / 'text-guard game-data')
         for args, fragment in [(['--text-source', self.text_source.name], 'requires text_package'),
                                (self.text_args(**{'--text-mode': None}), 'text_mode'),
                                (self.text_args(**{'--text-mode': 'PRESENT'}), 'text_mode'),
@@ -749,7 +740,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                (self.text_args(**{'--text-package': 'C:relative.at1ru'}), 'drive-relative'),
                                (self.text_args(**{'--text-package': self.text_package.name + ':stream'}), 'alternate data'),
                                (self.text_args() + ['--user-data', self.text_source.name + '/new-data'], 'overlap'),
-                               (self.text_args() + ['--user-data', builder.winpath(self.fixture)], 'outside user-data'),
+                               (self.text_args() + ['--user-data', builder.winpath(self.fixture), '--game-data', builder.winpath(bundle)], 'text_package must be outside user-data'),
                                (self.text_args() + ['--text-mode', 'observe'], 'duplicate argument')]:
             with self.subTest(args=args):
                 result, payload = self.call('--dry-run', *args)
@@ -757,7 +748,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 self.assertIn(fragment, payload['error'])
                 self.assertFalse(payload['launched'])
         # If the optional extracted source is explicit, validate both members;
-        # the ISO-only path must not excuse a malformed explicit directory.
+        # the component data path must not excuse a malformed explicit directory.
         for member in ['SLPS_256.04', 'RPK.BIN']:
             source = self.text_source / member
             saved = source.read_bytes()
@@ -814,7 +805,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         config = self.root / 'external RU настройки.ini'
         config.write_text('[launcher]\nlanguage=ru-opening\n', encoding='utf-8')
         data = self.root / 'ru-pure-not-created'
-        before = {p: p.read_bytes() for p in [self.iso, self.ru_story, self.ru_ui]}
+        before = {p: p.read_bytes() for p in [self.bundle / 'boot.elf', self.bundle / 'disc.at1layout', self.ru_story, self.ru_ui]}
         for args in [('--language', 'ru-opening'), ('--config', builder.winpath(config)),
                      ('--language', 'ru-opening', '--text-package', builder.winpath(self.ru_story),
                       '--ui-text-package', self.ru_ui.relative_to(self.fixture).as_posix(),
@@ -1011,7 +1002,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         finally:
             bundled.unlink(missing_ok=True)
 
-    def test_optional_ui_package_and_iso_only_advanced_cli_ini(self):
+    def test_optional_ui_package_and_component_source_advanced_cli_ini(self):
         config = self.root / 'advanced-ui.ini'
         config.write_text('[launcher]\ntext_package=' + self.text_package.name + '\nui_text_package=' + self.ui_package.name +
                           '\ntext_mode=observe\n', encoding='utf-8')
@@ -1072,7 +1063,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                        'PS2_AT1_TEXT_PROPORTIONAL': '0'}
             env.update(hostile)
             env['WSLENV'] += ':' + ':'.join(hostile)
-            result, payload = native_json(relocated / self.exe.name, '--iso', self.iso.name, '--language', 'ru-opening',
+            result, payload = native_json(relocated / self.exe.name, '--language', 'ru-opening',
                                           '--renderer', 'native', '--user-data', data.name, env=env, cwd='/mnt/c/Users/Cosmi')
             self.assertEqual(result.returncode, 37, payload)
             log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
@@ -1116,19 +1107,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             finally:
                 link.unlink()
 
-    def test_boot2_parser_and_member_bounds(self):
-        self.rejected(iso_bytes(boot=b'BOOT2=cdrom0:\\../SLPS_256.04;1\n'), 'BOOT2')
-        self.rejected(iso_bytes(boot=b'BOOT2=cdrom0:\\SLPS_256.04;1\nBOOT2=cdrom0:\\SLPS_256.04;1\n'), 'exactly one')
-        self.rejected(iso_bytes(boot=b'BOOT2=host:SLPS_256.04;1\n'), 'cdrom0')
-        self.rejected(iso_bytes(elf=b'x' * 512), 'ELF32')
-        self.rejected(iso_bytes(mutation=lambda b: b.__setitem__(slice(16 * 2048 + 80, 16 * 2048 + 88), both32(101))), 'volume exceeds')
-        # Out-of-volume ELF extent and inconsistent endian copies.
-        elf_rec = 20 * 2048 + len(record(b'\0', 20, 2048, 2)) * 2 + len(record(b'SYSTEM.CNF;1', 21, 1))
-        self.rejected(iso_bytes(mutation=lambda b: b.__setitem__(slice(elf_rec + 2, elf_rec + 10), both32(100))), 'volume bounds')
-        self.rejected(iso_bytes(mutation=lambda b: b.__setitem__(elf_rec + 25, 0x80)), 'multi-extent')
-        self.rejected(iso_bytes(mutation=lambda b: b.__setitem__(16 * 2048 + 84, 1)), 'endian')
-        self.rejected(iso_bytes()[:17 * 2048], '2048-byte sectors')
-
     def test_profiles_ini_hd_and_no_windows_dry_run(self):
         textures = self.root / 'SLUS-21445/replacements'
         textures.mkdir(parents=True, exist_ok=True)
@@ -1146,7 +1124,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 self.assertNotIn('--elf', payload['argv'])
                 self.assertFalse((self.fixture / 'user-data').exists())
         config = self.root / 'профиль.ini'
-        config.write_text('\ufeff[launcher]\niso=' + builder.winpath(self.iso) + '\nprofile=custom\nwidth=1600\nheight=900\nscale=3\n', encoding='utf-8')
+        config.write_text('\ufeff[launcher]\nprofile=custom\nwidth=1600\nheight=900\nscale=3\n', encoding='utf-8')
         result, payload = native_json(self.exe, '--dry-run', '--config', builder.winpath(config), env=self.winenv)
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['environment']['PS2_WINDOW_WIDTH'], '1600')
@@ -1155,27 +1133,30 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertIn('scale outside', payload['error'])
 
     def test_missing_input_payload_paths_and_overflow_no_windows(self):
-        result, payload = native_json(self.exe, '--validate', '--iso', 'absent explicit.iso', env=self.winenv)
+        result, payload = native_json(self.exe, '--validate', '--game-data', 'absent directory', env=self.winenv)
         self.assertEqual(result.returncode, 2)
-        self.assertIn('open input read-only', payload['error'])
+        self.assertIn('game-data must be an existing directory', payload['error'])
         result, payload = self.call('--dry-run', '--user-data', 'a' * 241)
         self.assertEqual(result.returncode, 2)
         self.assertIn('path overflow', payload['error'])
-        for value, message in [('C:relative.iso', 'drive-relative'), ('C:\\file.iso:stream', 'alternate data')]:
-            result, payload = native_json(self.exe, '--validate', '--iso', value, env=self.winenv)
+        for value, message in [('C:relative-dir', 'drive-relative'), ('C:\\dir:stream', 'alternate data')]:
+            result, payload = native_json(self.exe, '--validate', '--game-data', value, env=self.winenv)
             self.assertEqual(result.returncode, 2)
             self.assertIn(message, payload['error'])
         # Same synthetic source validates even with no game payload; dry-run must refuse it.
         isolated = self.root / 'without payload'
         isolated.mkdir(exist_ok=True)
         shutil.copy2(self.exe, isolated / self.exe.name)
-        result, payload = native_json(isolated / self.exe.name, '--dry-run', '--iso', builder.winpath(self.iso), env=self.winenv)
+        source = ('--game-data', builder.winpath(self.bundle))
+        result, payload = native_json(isolated / self.exe.name, '--validate', *source, env=self.winenv)
+        self.assertEqual(result.returncode, 0, payload)
+        result, payload = native_json(isolated / self.exe.name, '--dry-run', *source, env=self.winenv)
         self.assertEqual(result.returncode, 2)
         self.assertIn('payload missing', payload['error'])
         self.assertFalse((isolated / 'user-data').exists())
         result, payload = self.call('--dry-run', '--user-data', builder.winpath(self.fixture))
         self.assertEqual(result.returncode, 2)
-        self.assertIn('outside user-data', payload['error'])
+        self.assertIn('game-data and user-data must not overlap', payload['error'])
 
     def test_invalid_child_reports_actual_win32_error(self):
         isolated = self.root / 'bad child'
@@ -1183,7 +1164,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         shutil.copy2(self.exe, isolated / self.exe.name)
         (isolated / 'gs/pcsx2gs.dll').write_bytes(b'not loaded')
         (isolated / 'ArTonelico.exe').write_bytes(b'not a PE executable')
-        result, payload = native_json(isolated / self.exe.name, '--iso', builder.winpath(self.iso), env=self.winenv)
+        result, payload = native_json(isolated / self.exe.name, '--game-data', builder.winpath(self.bundle), env=self.winenv)
         self.assertEqual(result.returncode, 2)
         control = run([self.child, '--process-error', builder.winpath(isolated / 'ArTonelico.exe')], env=self.winenv)
         self.assertEqual(control.returncode, 0, control.stderr)
@@ -1209,14 +1190,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                        'SteamAppId': 'synthetic-boundary-only', 'SDL_GAMECONTROLLERCONFIG': 'synthetic-preserve'}
             env.update(hostile)
             env['WSLENV'] += ':' + ':'.join(hostile)
-            result, payload = native_json(relocated / self.exe.name, '--iso', 'disc 日本 Русский.iso',
+            result, payload = native_json(relocated / self.exe.name,
                 '--user-data', 'own data данные', '--profile', 'steam-deck', env=env, cwd='/mnt/c/Users/Cosmi')
             self.assertEqual(result.returncode, 37, payload)
             self.assertEqual(payload['child_exit_code'], 37)
             log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
             observed = json.loads(log.read_text(encoding='utf-8'))
             self.assertEqual(observed['cwd'], builder.winpath(data))
-            self.assertEqual(observed['argv'], [builder.winpath(relocated / 'ArTonelico.exe'), '--disc', builder.winpath(relocated / self.iso.name),
+            self.assertEqual(observed['argv'], [builder.winpath(relocated / 'ArTonelico.exe'), builder.winpath(relocated / 'game-data/boot.elf'),
+                '--disc', builder.winpath(relocated / 'game-data/disc.at1layout'),
                 '--window', '--memcard', builder.winpath(data / 'card.ps2'), '--game-dir', builder.winpath(data), '--no-record'])
             child_env = observed['environment']
             self.assertEqual(child_env['PS2_EE_LIVE'], '0')
@@ -1238,26 +1220,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         finally:
             shutil.copytree(relocated / 'gs', self.fixture / 'gs')
 
-    def test_real_original_iso_readonly_guard_once(self):
-        if OPTIONS.real_iso is None:
-            self.skipTest('--real-iso not supplied')
-        source = OPTIONS.real_iso.resolve(strict=True)
-        before = source.stat()
-        result, payload = native_json(self.production, '--validate', '--iso', builder.winpath(source), env=self.winenv)
+    def test_real_component_source_readonly_guard_once(self):
+        real_game_data = getattr(OPTIONS, 'real_game_data', None)
+        if real_game_data is None:
+            self.skipTest('--real-game-data not supplied')
+        source = real_game_data.resolve(strict=True)
+        paths = [source / 'boot.elf', source / 'disc.at1layout']
+        def stat():
+            return [(s.st_size, s.st_mtime_ns, s.st_mode) for s in (p.stat() for p in paths)]
+        before = stat()
+        result, payload = self.call('--validate', '--game-data', builder.winpath(source), production=True)
         self.assertEqual(result.returncode, 0, payload)
-        after = source.stat()
-        self.assertEqual((before.st_size, before.st_mtime_ns, before.st_mode), (after.st_size, after.st_mtime_ns, after.st_mode))
+        self.assertEqual(stat(), before)
         self.assertEqual(payload['elf_sha256'], builder.EXPECTED_ELF)
-        self.assertLess(payload['bytes_read'], 64 * 1024 * 1024)
         self.assertFalse(payload['launched'])
-        RESULTS.append({'real_iso_readonly': {'result': payload, 'size_mtime_mode_unchanged': True,
-                                              'access': 'CreateFileW GENERIC_READ / FILE_SHARE_READ only; image not copied'}})
+        RESULTS.append({'real_component_data_readonly': {'result': payload, 'size_mtime_mode_unchanged': True}})
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--launcher', required=True, type=Path)
-    parser.add_argument('--real-iso', type=Path)
+    parser.add_argument('--real-game-data', type=Path)
     parser.add_argument('--cxx', type=Path, default=builder.DEFAULT_CXX)
     parser.add_argument('--case', action='append', help='exact LauncherTests method; repeat to run only affected cases')
     OPTIONS, rest = parser.parse_known_args()

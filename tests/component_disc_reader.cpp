@@ -1,9 +1,11 @@
+#include "game_data_boot.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/os.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -15,9 +17,47 @@ namespace disc = ps2::disc;
 namespace fs = std::filesystem;
 
 int witness(const std::string &test, const fs::path &input, const fs::path &raw, const fs::path &part) {
-    const auto raw_name = ps2::os::utf8(raw);
+    if (test == "large") {
+        assert(disc::open(ps2::os::utf8(input)) && disc::is_native_data());
+        constexpr auto at = 1ull << 32;
+        std::array<char, 8> result{};
+        assert(disc::sector_count() == at / disc::kSector + 2);
+        disc::read_exact_bytes(at - 3, result.data(), result.size());
+        assert(std::string(result.data(), result.size()) == "large-LB");
+        return 0;
+    }
+    std::ifstream original(raw, std::ios::binary);
+    const std::vector<char> expected(std::istreambuf_iterator<char>{original}, {});
+    const auto mount_fixture = [&] {
+        return disc::open("in-memory guest fixture", expected.size(), [&](std::uint64_t at, void *out, std::size_t size) {
+            if (at >= expected.size()) return std::size_t{0};
+            size = std::min<std::size_t>(size, expected.size() - at);
+            std::memcpy(out, expected.data() + at, size);
+            return size;
+        });
+    };
+    if (test.starts_with("boot-")) {
+        assert(mount_fixture()); // refusal must not leave a previously mounted disc visible
+        auto path = test.ends_with("auto") ? std::string{} : ps2::os::utf8(input);
+        const auto external = ps2::os::utf8(part);
+        std::string guest = external, why;
+        const bool ok = ps2::host::prepare_direct_disc(external, path, guest, why);
+        if (test.starts_with("boot-reject-")) {
+            assert(!ok && !why.empty() && guest == external);
+            assert(!disc::is_open() && !disc::is_native_data() && disc::sector_count() == 0);
+            assert(!disc::find("DATA.BIN") && disc::layer1_start() == 0);
+        } else {
+            assert(ok && why.empty() && disc::is_native_data());
+            assert(path == ps2::os::utf8(input) && guest == "cdrom0:\\GAME.ELF;1");
+            std::vector<std::uint8_t> elf;
+            assert(disc::read_boot_elf(guest, elf, why));
+            std::ifstream boot(part, std::ios::binary);
+            assert(elf == std::vector<std::uint8_t>(std::istreambuf_iterator<char>{boot}, {}));
+        }
+        return 0;
+    }
     if (test == "reject") {
-        assert(disc::open(raw_name));
+        assert(mount_fixture());
         assert(disc::find("DATA.BIN"));
         assert(!disc::open(ps2::os::utf8(input)));
         assert(!disc::is_open() && !disc::is_native_data() && disc::sector_count() == 0);
@@ -26,15 +66,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     }
 
     assert(disc::open(ps2::os::utf8(input)) && disc::is_native_data());
-    if (test == "large") {
-        constexpr auto at = 1ull << 32;
-        std::array<char, 8> result{};
-        assert(disc::sector_count() == at / disc::kSector + 2);
-        // Both the logical and the physical offset cross the 4 GiB boundary.
-        disc::read_exact_bytes(at - 3, result.data(), result.size());
-        assert(std::string(result.data(), result.size()) == "large-LB");
-        return 0;
-    }
+
     assert(disc::sector_count() == 80 && disc::layer1_start() == 40);
     assert(disc::find("cdrom0:\\data.bin;1")->sector == 26);
     assert(disc::find("DATA.BIN", 1)->sector == 65);
@@ -68,9 +100,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
 #endif
     }
 
-    std::vector<char> expected(static_cast<std::size_t>(logical));
-    std::ifstream original(raw, std::ios::binary);
-    assert(original.read(expected.data(), expected.size()));
+    assert(expected.size() == logical);
     std::vector<char> actual(expected.size());
     disc::read_exact_bytes(0, actual.data(), actual.size());
     assert(actual == expected);
@@ -92,12 +122,14 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
     std::size_t delivered = 0;
     assert(disc::read_native_bytes(from, span, [&](std::size_t at, const std::uint8_t *data, std::size_t size) {
         assert(at == delivered && size <= span - delivered);
-        if (!at) assert(disc::open(raw_name));  // reentrant swap must not invalidate the span
+        if (!at) assert(mount_fixture());  // reentrant swap must not invalidate the span
         assert(std::equal(data, data + size, reinterpret_cast<const std::uint8_t *>(expected.data() + from + at)));
         delivered += size;
     }));
     assert(delivered == span && !disc::is_native_data());
     assert(!disc::read_native_bytes(0, 1, [](auto, auto, auto) { assert(false); }));
+    assert(disc::read(22, 3, actual.data()));
+    assert(std::equal(actual.begin(), actual.begin() + 3 * disc::kSector, expected.begin() + 22 * disc::kSector));
 #ifdef _WIN32
     if (test == "held") fs::rename(part, part.parent_path() / "displaced.bin");
 #endif

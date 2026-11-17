@@ -1,7 +1,6 @@
-"""Actual native PAK-to-guest consumers, including failed multi-block reads."""
+"""Actual component-to-guest consumers, including failed multi-extent reads."""
 import json
 import os
-import struct
 import subprocess
 
 import pytest
@@ -19,16 +18,10 @@ def executable(tmp_path_factory):
 
 
 def run(executable, payload, consumer, mode):
-    image, pack, _ = payload
-    if mode == 'crc':
-        raw = bytearray(pack.read_bytes())
-        offset, size, _ = struct.unpack_from('<QII', raw, 128 + 4 * 16)
-        assert size == base.game_data.BLOCK
-        raw[offset + size - 1] ^= 1
-        pack.write_bytes(raw)
+    image, component, _ = payload
     environment = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
     result = subprocess.run([str(executable), consumer, mode,
-                             str(image if mode == 'legacy' else pack), str(image)],
+                             str(image if mode == 'legacy' else component), str(image)],
                             env=environment, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
     report = json.loads(result.stdout)
@@ -38,12 +31,12 @@ def run(executable, payload, consumer, mode):
 
 
 @pytest.mark.parametrize('consumer', ['ioman', 'cdvd', 'stream', 'fsv', 'ee'])
-@pytest.mark.parametrize('mode', ['native', 'legacy', 'crc', 'truncated'])
+@pytest.mark.parametrize('mode', ['native', 'legacy', 'truncated'])
 def test_production_consumer_transfers(executable, payload, consumer, mode):
     report = run(executable, payload, consumer, mode)
     assert report['requested_bytes'] == 327680
     if mode == 'native':
-        assert report['largest_allocation'] < report['requested_bytes'] // 2
+        assert report['largest_allocation'] == report['requested_bytes']
     if mode == 'legacy':
         assert report['largest_allocation'] >= report['requested_bytes']
 

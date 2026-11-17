@@ -78,8 +78,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runner', type=Path, required=True)
     parser.add_argument('--elf', type=Path, required=True)
-    parser.add_argument('--disc', type=Path, required=True)
-    parser.add_argument('--iso-only', action='store_true', help='boot actual disc ELF; --elf remains read-only receipt identity only')
+    parser.add_argument('--disc', type=Path, required=True, help='native disc.at1layout index')
     parser.add_argument('--frames', type=int, default=600)
     parser.add_argument('--timeout', type=int, default=180)
     parser.add_argument('--press', action='append', default=[])
@@ -104,7 +103,7 @@ def main() -> int:
     parser.add_argument('--text-package', type=Path, help='source-bound AT1RU02/03 test package, never enabled implicitly')
     parser.add_argument('--ui-text-package', type=Path, help='explicit source-bound AT1UI01 package')
     parser.add_argument('--require-ui', action='store_true', help='require real translated UI draw, metrics and no UI refusals')
-    parser.add_argument('--text-source', type=Path, help='extracted retail ELF/RPK for legacy direct-ELF probes; native .at1pak uses its disc-backed reader')
+    parser.add_argument('--text-source', type=Path, help='explicit extracted retail ELF/RPK for a text-source diagnostic')
     parser.add_argument('--text-mode', choices=['present', 'observe'], default='present')
     parser.add_argument('--text-font', type=Path, help='explicit bundled primary TTF for this private test')
     parser.add_argument('--fixed-text', action='store_true', help='diagnose V2 without proportional metrics')
@@ -122,11 +121,8 @@ def main() -> int:
         parser.error('--textures requires --native-window or --gs-bundle')
     if args.live_status and (not (args.native_window or args.gs_bundle) or args.live_status.exists()):
         parser.error('--live-status requires a private window route and a new output path')
-    # Native bundled data is disc-backed even when boot.elf is explicit. The
-    # production reader, not this routing helper, verifies PAK/ELF/RPK identity.
-    native_data = args.disc.suffix.lower() in {'.at1pak', '.at1layout'}
-    if args.text_package and not args.text_source and not (args.iso_only or native_data):
-        parser.error('--text-package requires --text-source for a legacy direct-ELF probe')
+    if args.disc.suffix.lower() != '.at1layout':
+        parser.error('--disc requires a native .at1layout index; import ISO/PAK before launching')
     if (args.text_source or args.text_font or args.require_text or args.fixed_text or args.ui_text_package or args.require_ui) and not args.text_package:
         parser.error('text options require --text-package')
     if args.require_ui and not args.ui_text_package:
@@ -146,9 +142,7 @@ def main() -> int:
     def target_path(path: Path) -> str:
         return (subprocess.check_output(['wslpath', '-w', str(path.resolve())], text=True).strip()
                 if windows else str(path.resolve()))
-    command = [str(args.runner.resolve(strict=True))]
-    if not args.iso_only:
-        command.append(target_path(args.elf.resolve(strict=True)))
+    command = [str(args.runner.resolve(strict=True)), target_path(args.elf.resolve(strict=True))]
     command += ['--disc', target_path(args.disc.resolve(strict=True)), '--frames', str(args.frames),
                '--misses', target_path(out / 'misses.txt'), '--memcard', target_path(card),
                '--game-dir', target_path(game), '--no-record']

@@ -3,7 +3,6 @@
 #include "ps2/os.hpp"
 #include "load_stats.hpp"
 #include "at1_game_data_layout.hpp"
-#include "at1_game_data_pak.hpp"
 #include <memory>
 #include <stdexcept>
 
@@ -20,7 +19,6 @@ namespace ps2::disc {
 
 namespace {
 
-std::shared_ptr<at1::data::Pak> g_native_pak;
 std::shared_ptr<at1::data::Layout> g_native_layout;
 Reader g_reader;
 Probe g_probe;
@@ -112,10 +110,11 @@ void index_layer(std::uint32_t pvd_sector, std::uint32_t base) {
 
 void self_check();
 
-void clear_mount() {
+}
+
+void close() {
     g_reader = {};
     g_probe = {};
-    g_native_pak.reset();
     g_native_layout.reset();
     g_index.clear();
     g_index1.clear();
@@ -125,70 +124,40 @@ void clear_mount() {
     g_walking_layer1 = false;
 }
 
-template<class Source>
-bool mount_native(const std::string &name, const std::filesystem::path &path, std::shared_ptr<Source> &mounted) {
+bool open(const std::string &path) {
+    close();
     try {
-        auto source = std::make_shared<Source>();
-        std::string why;
-        if (!source->open(path, why)) {
-            std::fprintf(stderr, "[disc] %s: %s\n", name.c_str(), why.c_str());
+        const auto host_path = os::path(path);
+        if (upper(os::utf8(host_path.extension())) != ".AT1LAYOUT") {
+            std::fprintf(stderr, "[disc] unsupported input %s: expected a .at1layout component index\n", path.c_str());
             return false;
         }
-        if (!open(name, source->logical_bytes(), [source](std::uint64_t at, void *out, std::size_t n) {
+        auto source = std::make_shared<at1::data::Layout>();
+        std::string why;
+        if (!source->open(host_path, why)) {
+            std::fprintf(stderr, "[disc] %s: %s\n", path.c_str(), why.c_str());
+            return false;
+        }
+        if (!open(path, source->logical_bytes(), [source](std::uint64_t at, void *out, std::size_t n) {
                 return source->read(at, out, n);
             })) return false;
-        mounted = std::move(source);
+        g_native_layout = std::move(source);
         return true;
     } catch (const std::exception &error) {
-        std::fprintf(stderr, "[disc] native index read failed: %s\n", error.what());
-        clear_mount();
+        std::fprintf(stderr, "[disc] native mount failed: %s\n", error.what());
+        close();
         return false;
     }
 }
 
-}
-
-bool open(const std::string &path) {
-    // Captured ownership closes all backing handles on replacement, including
-    // failed native mounts. An explicit native suffix always owns dispatch.
-    clear_mount();
-    const auto host_path = os::path(path);
-    const auto extension = upper(os::utf8(host_path.extension()));
-    if (extension == ".AT1LAYOUT") return mount_native(path, host_path, g_native_layout);
-    if (extension == ".AT1PAK") return mount_native(path, host_path, g_native_pak);
-
-    std::shared_ptr<std::FILE> file(os::open(path, "rb"), [](std::FILE *f) { if (f) std::fclose(f); });
-    if (!file) return false;
-    std::uint8_t magic[8]{};
-    const auto magic_size = std::fread(magic, 1, sizeof(magic), file.get());
-    // Recognize the family, not just the supported version. No raw ISO fallback
-    // for a damaged/unknown native container, even with a non-native suffix.
-    if (magic_size >= 6 && !std::memcmp(magic, "AT1LAY", 6)) return mount_native(path, host_path, g_native_layout);
-    if (magic_size >= 6 && !std::memcmp(magic, "AT1PAK", 6)) return mount_native(path, host_path, g_native_pak);
-#if defined(_WIN32)
-    const long long end = _fseeki64(file.get(), 0, SEEK_END) == 0 ? _ftelli64(file.get()) : -1;
-#else
-    const long long end = fseeko(file.get(), 0, SEEK_END) == 0 ? static_cast<long long>(ftello(file.get())) : -1;
-#endif
-    if (end < 0) return false;
-    return open(path, static_cast<std::uint64_t>(end), [file](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
-#if defined(_WIN32)
-        if (_fseeki64(file.get(), static_cast<long long>(offset), SEEK_SET) != 0) return 0;
-#else
-        if (fseeko(file.get(), static_cast<off_t>(offset), SEEK_SET) != 0) return 0;
-#endif
-        return std::fread(out, 1, bytes, file.get());
-    });
-}
-
 bool open(const std::string &name, std::uint64_t size, Reader reader, Probe probe) {
-    clear_mount();
+    close();
     g_reader = std::move(reader);
     g_probe = std::move(probe);
     g_size = size;
     std::uint8_t pvd[kSector]{};
     if (size < 17 * kSector || !read(16, 1, pvd) || std::memcmp(pvd, "\x01" "CD001\x01", 7)) {
-        clear_mount();
+        close();
         return false;
     }
     index_layer(16, 0);
@@ -211,7 +180,7 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
 }
 
 bool is_open() { return static_cast<bool>(g_reader); }
-bool is_native_data() { return g_native_pak || g_native_layout; }
+bool is_native_data() { return static_cast<bool>(g_native_layout); }
 
 void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
     if (!g_reader || offset > g_size || size > g_size - offset || (size && !out))
@@ -231,26 +200,18 @@ void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
 }
 
 bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink) {
-    // Keep the mounted source alive even if a sink replaces the disc. Pak pins
-    // every verified block before the first callback, including across eviction.
-    const auto pak = g_native_pak;
-    const auto layout = g_native_layout;
-    if (!pak && !layout) return false;
+    if (!g_native_layout) return false;
     const cost::Timer time_it(cost::kDisc);
     if (cost::g_on) cost::g_disc_bytes += size;
     const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
-    if (pak) {
-        pak->read_spans(offset, size, sink);
-    } else {
-        // Components have no cached block snapshots. Stage this request only
-        // so no partial read can reach a guest sink, including across files.
-        if (offset > g_size || size > g_size - offset || (size && !sink))
-            throw std::runtime_error("[disc] span read outside logical disc or missing sink");
-        if (size) {
-            auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(size);
-            layout->read(offset, bytes.get(), size);
-            sink(0, bytes.get(), size);
-        }
+    // Stage the entire request before publishing any bytes to the guest,
+    // including requests that cross component boundaries.
+    if (offset > g_size || size > g_size - offset || (size && !sink))
+        throw std::runtime_error("[disc] span read outside logical disc or missing sink");
+    if (size) {
+        auto bytes = std::make_unique_for_overwrite<std::uint8_t[]>(size);
+        g_native_layout->read(offset, bytes.get(), size);
+        sink(0, bytes.get(), size);
     }
     if (hitch::on()) {
         const double ms = hitch::ms_since(started);

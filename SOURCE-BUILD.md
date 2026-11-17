@@ -3,7 +3,7 @@
 See docs/portable-package.md, section "Сборка из SOURCE".
 Patched sources: upstream/runtime and upstream/gs.
 The original SOURCE archive excludes game C++, ELF, ISO, libps2game.a and compiled localization. This Git repository additionally includes game-data/boot.elf, game-data/fonts.at1res and the compiled RU package under localization/ru-opening/.
-Game code can be regenerated from the included exact boot.elf with the source toolchain. A runnable build still requires the full matching game data: disc.at1pak is intentionally not tracked. See game-data/README.md.
+Game code can be regenerated from the included exact boot.elf with the source toolchain. A runnable build requires matching component data (`disc.at1layout` and its named files), which are not tracked. See [game-data/README.md](game-data/README.md) for the one-time import.
 RU authoring requires your own disc and a separately supplied translation kit; the compiled RU files are not an editable source catalog/workbook. See localization/RU_OPENING.md.
 
 Native-only builds can enable `--texture-label-hooks`; the optional caption catalog is produced by `tools/build_native_labels.py`, and `tools/texture_label_editor.html` edits existing recipes offline. See docs/native-texture-labels.md. The external Rodin authoring font and its compiled glyph catalog are not included in SOURCE.

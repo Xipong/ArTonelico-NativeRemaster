@@ -1,5 +1,11 @@
 # Large game image / payload remains local; no LFS.
 /game-data/disc.at1pak
+/game-data/disc.at1layout
+/game-data/_disc/
+/game-data/assets/
+/game-data/audio/
+/game-data/movies/
+/game-data/system/
 *.iso
 # Local player and development state.
 /user-data/

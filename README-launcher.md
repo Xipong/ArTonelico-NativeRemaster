@@ -25,7 +25,7 @@ ArTonelico/
   assets/cursors/                 # собственный курсор, три DPI-размера .rgba
   game-data/                      # в самодостаточном Native Remaster PLAYER
     boot.elf
-    disc.at1layout                # индекс отдельных файлов; disc.at1pak тоже поддерживается
+    disc.at1layout                # индекс отдельных файлов, не образ диска
     assets/                       # исходные игровые ресурсы
     audio/                        # потоки, звуковые эффекты и речь
     movies/                       # ролики
@@ -41,7 +41,6 @@ ArTonelico/
     textures/*.dds               # комплектные русские надписи
   README-launcher.md
   docs/steam-deck.md
-  game.iso                        # необязательный старый источник вместо game-data
   user-data/                      # создаётся при запуске, не при проверке
 ```
 
@@ -80,7 +79,7 @@ ArTonelicoLauncher.exe --language ru-opening --no-hd
 ## Обычный запуск
 
 1. Распакуйте PLAYER целиком, сохранив структуру папок. Не копируйте поверх `user-data` из другой установки.
-2. Откройте `ArTonelicoLauncher.exe`. Комплектный `game-data` находится автоматически: внешний ISO и предварительное извлечение файлов не нужны. Для явного старого источника используйте `--iso`.
+2. Откройте `ArTonelicoLauncher.exe`. Комплектный `game-data` находится автоматически, другой каталог можно указать через `--game-data DIR`. Данные читаются из отдельных файлов. ISO и `disc.at1pak` подходят только для [разового импорта](docs/component-data-format.md), не для запуска.
 3. Игра начинает обычную загрузку; старое PC-меню и его плашка автоматически не открываются. Для настроек откройте оригинальную **«Систему / System» → `PC settings` («Настройки ПК»)**. Размер окна, borderless fullscreen, лимит вывода FPS и масштаб курсора применяются с 15-секундным предпросмотром. Подтвердите сохранение либо отмените; Esc, потеря фокуса и таймаут откатывают предпросмотр. Внутренний масштаб сохраняется для следующего холодного запуска. Подписи новой страницы пока английские в обоих языковых режимах.
 4. Вернитесь из страницы настроек в оригинальную «Систему», затем в игру. **F1** сохраняется как отдельное debug-меню runtime, не основной путь к настройкам; Guide и Select+Start также открывают старое меню. Лаунчер не нажимает за вас New Game/Load. Карты и игровые сохранения остаются в выбранной папке игрока; прежние карты не переносятся и не заменяются автоматически.
 
@@ -98,7 +97,7 @@ ArTonelicoLauncher.exe --language ru-opening --no-hd
 
 Настройки хранятся в `user-data/player-settings.ini` выбранной папки игрока; исходный `config/launcher-defaults.ini` не переписывается. Выбор другой папки запоминается в `player-location.ini` исходной папки игрока. Порядок: базовый config → сохранённые настройки → явные CLI-аргументы. `--user-data` остаётся явным переопределением.
 
-INI читается как UTF-8, допускается UTF-8 BOM. Секция `[launcher]`; ключи `iso`, `game_data`, `textures`, `renderer`, `widescreen`, `skip_opening`, `profile`, `user_data`, `width`, `height`, `scale`, `fullscreen`, `fps_limit`, `cursor_scale`, `no_limit`, `language`, `text_package`, `ui_text_package`, `native_labels_package`, `text_source`, `text_mode`, `text_font_profile`, `text_proportional`. Кавычки вокруг INI-значений не нужны, inline-комментарии не поддерживаются. Неизвестные/повторные ключи и неверные значения — ошибки. `--config` выбирает другой базовый INI, но база относительных путей остаётся каталогом EXE.
+INI читается как UTF-8, допускается UTF-8 BOM. Секция `[launcher]`; ключи `game_data`, `textures`, `renderer`, `widescreen`, `skip_opening`, `profile`, `user_data`, `width`, `height`, `scale`, `fullscreen`, `fps_limit`, `cursor_scale`, `no_limit`, `language`, `text_package`, `ui_text_package`, `native_labels_package`, `text_source`, `text_mode`, `text_font_profile`, `text_proportional`. Кавычки вокруг INI-значений не нужны, inline-комментарии не поддерживаются. Неизвестные/повторные ключи и неверные значения — ошибки. `--config` выбирает другой базовый INI, но база относительных путей остаётся каталогом EXE.
 
 ## Профили и CLI
 
@@ -116,7 +115,7 @@ INI читается как UTF-8, допускается UTF-8 BOM. Секци�
 
 ```powershell
 # Аргументы путей с пробелами — в кавычках shell; внутри INI — без кавычек.
-.\ArTonelicoLauncher.exe --iso 'D:\Мои игры\Ar tonelico Japan.iso'
+.\ArTonelicoLauncher.exe --game-data 'D:\Мои игры\Ar tonelico\game-data'
 .\ArTonelicoLauncher.exe --profile custom --width 1600 --height 900 --scale 3 --fullscreen 0
 .\ArTonelicoLauncher.exe --profile steam-deck
 ```
@@ -181,15 +180,15 @@ Primary TTF: `assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf`; alternativ
 
 ```powershell
 # GUI EXE: для гарантированного ожидания/чтения stdout используйте перенаправление shell.
-& .\ArTonelicoLauncher.exe --validate --iso 'D:\Мои игры\Ar tonelico Japan.iso' | Out-String
+& .\ArTonelicoLauncher.exe --validate --game-data 'D:\Мои игры\Ar tonelico\game-data' | Out-String
 & .\ArTonelicoLauncher.exe --dry-run --profile steam-deck | Out-String
 & .\ArTonelicoLauncher.exe --help | Out-String
 ```
 
-- `--validate` проверяет ISO/SYSTEM.CNF/BOOT2/ELF либо фактический `game-data/boot.elf` и сигнатуру `disc.at1layout`/`disc.at1pak`; игровой EXE не запускается. Движок проверяет структуру индекса и читает данные напрямую. Если `disc.at1layout` есть, повреждённый индекс не скрывается переходом на старый PAK. Полное сравнение хешей распакованных компонентов выполняется при импорте и экспорте.
+- `--validate` сверяет SHA-256 фактического `game-data/boot.elf` и сигнатуру `disc.at1layout` без запуска игры. Движок проверяет структуру индекса и читает данные напрямую. Полное сравнение хешей компонентов выполняется при импорте и экспорте.
 - `--dry-run` дополнительно требует соседний runtime; GS DLL/ресурсы нужны только при `renderer=pcsx2`. Выводит JSON-план с выбранным renderer, аргументами, cwd, профилем и средой. Это не тест загрузки DLL/рендера/звука.
 - Оба режима **не создают окон, каталогов, логов, карт памяти и дочерних процессов**. Стандартный вывод можно перенаправить самостоятельно; это запись shell, не лаунчера.
-- `--non-interactive` отключает picker и MessageBox также при обычном запуске; не отменяет проверку источника. Удобно для автоматизации. Обычный запуск без этого флага может показать ошибку пользователю.
+- `--non-interactive` отключает диалоги об ошибках при обычном запуске, но не отменяет проверку источника.
 - Ошибка подготовки: exit 2, JSON с `error`, `launched:false`. После успешного создания процесса возвращается **точный exit code ребёнка**, в stdout — `child_exit_code` и путь лога. Успех дочернего процесса не равен полному прохождению игры.
 
 ### Явная необязательная диагностика
@@ -203,7 +202,7 @@ Primary TTF: `assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf`; alternativ
 
 ```powershell
 # data уже существует; closing.bmp ещё не существует.
-& .\ArTonelicoLauncher.exe --dry-run --renderer pcsx2 --iso 'D:\Мои игры\Ar tonelico Japan.iso' --user-data 'D:\Приёмка\data' --frames 1200 --press '600:start:6' --press '900:cross:6' --snapshot 'D:\Приёмка\data\closing.bmp' --silent | Out-String
+& .\ArTonelicoLauncher.exe --dry-run --renderer pcsx2 --game-data 'D:\Мои игры\Ar tonelico\game-data' --user-data 'D:\Приёмка\data' --frames 1200 --press '600:start:6' --press '900:cross:6' --snapshot 'D:\Приёмка\data\closing.bmp' --silent | Out-String
 # Для настоящей ограниченной пробы уберите --dry-run, добавьте --non-interactive.
 # План выше 8K — без создания окна/игры:
 & .\ArTonelicoLauncher.exe --dry-run --profile custom --width 15360 --height 8640 --scale 6 | Out-String
@@ -236,7 +235,7 @@ BOOT2: SLPS_256.04
 SHA256: 2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15
 ```
 
-Prototype с тем же serial, другая региональная/изменённая сборка отвергаются **до запуска** с фактически полученным SHA256. Пользовательского флага обхода нет. ISO открыт `GENERIC_READ` с `FILE_SHARE_READ` и остаётся открыт до завершения дочернего процесса: Windows-запись/замена файла в это время не разрешается. Это проверка совместимости AOT, не DRM и не полная проверка содержимого всех RPK/аудиофайлов диска.
+Prototype с тем же serial, другая региональная/изменённая сборка отвергаются **до запуска** с фактически полученным SHA-256. Пользовательского флага обхода нет. Движок удерживает открытые компоненты `game-data` от монтирования до завершения игры. Проверка запуска не заменяет полное сравнение SHA-256 всех компонентов при импорте или упаковке.
 
 Полные пути ограничены **240 UTF-16 code units**: длинные пути у общего runtime/GS ещё не сертифицированы; ошибка явная. Используйте более короткую переносимую папку, а не обрезайте имя или Unicode. Device paths и alternate data streams запрещены. Корень Windows-диска (`C:\`, `Z:\`) или UNC share считается границей тома: Wine/Proton может реализовывать его symlink-mapping. Проверка reparse/junction не применяется **только к этому корню**, но сохраняется для каждого компонента user-data, его родителей ниже корня и всех назначений записи. Вложенные symlink/junction по-прежнему отвергаются до создания данных; blanket-отключения защиты под Wine нет.
 
@@ -262,10 +261,10 @@ Prototype с тем же serial, другая региональная/изме�
   --keep out/launcher-tests.json -- \
   /home/xipong/agent-work-main/scripts/agent-python -B tests/test_port_launcher.py \
   --launcher /absolute/private/ArTonelicoLauncher.exe \
-  --real-iso '/absolute/path/to/your/original.iso'
+  --real-game-data '/absolute/path/to/imported/game-data'
 ```
 
-Native synthetic tests проверяют Unicode/пробелы, INI/профили, read-only ввод, неправильный ELF с тем же serial, BOOT2/границы, overflow, quoting (включая конечные `\\`/кавычки), перенос папки, child environment/cwd, exit 37, отдельные user-data и отсутствие GUI. Для positive synthetic source собирается **отдельный test-only EXE** с SHA фикстуры; production отвергает эту же фикстуру. Настоящая игра не запускается.
+Тесты лаунчера проверяют Unicode и пробелы в путях, SHA-256 ELF, сигнатуру индекса, отказ старых источников, цитирование аргументов, перенос папки и изоляцию `user-data`. Тестовый EXE с хешем синтетического ELF не входит в поставку. Настоящая игра в этих тестах не запускается.
 
 Для узкой проверки поддерживается повторяемый `--case test_имя_метода`. RU-кейсы дополнительно проверяют обычный opt-in через CLI/INI, отсутствие обязательного `text_source`, bundled story/UI-пути после переноса папки, отказ конфликтующих advanced-настроек, отсутствие побочных записей и очистку унаследованного UI-пакета. Формат и сюжетное покрытие самих переводов проверяются отдельно в runtime, не этим CLI-harness.
 

@@ -28,8 +28,7 @@ def test_timeouts_and_native_crash_codes_are_preserved():
     assert module.execution_code(5, False, '') == 5
 
 
-@pytest.mark.parametrize('iso_only',[False,True])
-def test_archive_retains_each_observed_frame(tmp_path, monkeypatch,iso_only):
+def test_archive_retains_each_observed_frame(tmp_path, monkeypatch):
     import io
     import json
     import sys
@@ -39,20 +38,17 @@ def test_archive_retains_each_observed_frame(tmp_path, monkeypatch,iso_only):
 
     out = tmp_path / 'out'
     out.mkdir()
-    runner, elf, disc = (tmp_path / name for name in ['runner', 'game.elf', 'game.iso'])
+    runner, elf, disc = (tmp_path / name for name in ['runner', 'game.elf', 'disc.at1layout'])
     for path in [runner, elf, disc]:
         path.write_bytes(b'owned test fixture')
     monkeypatch.setenv('AGENT_OUT_DIR', str(out))
     monkeypatch.setenv('AGENT_RUN_DIR', str(tmp_path))
     monkeypatch.setattr(sys, 'argv', ['probe_native', '--runner', str(runner), '--elf', str(elf),
                                     '--disc', str(disc), '--frames', '600'])
-    if iso_only:sys.argv+=['--iso-only']
+
 
     def run_fixture(command, **kwargs):
-        if iso_only:
-            assert command[1]=='--disc' and str(elf) not in command
-        else:
-            assert command[1]==str(elf)
+        assert command[1:4] == [str(elf), '--disc', str(disc)]
         shots = Path(command[command.index('--frames-dir') + 1])
         Image.new('RGB', (8, 6), 'red').save(shots / 'frame_00300.ppm')
         Image.new('RGB', (8, 6), 'blue').save(shots / 'frame_00600.ppm')
@@ -86,7 +82,7 @@ def test_external_gs_uses_private_native_window_and_real_capture_contract(tmp_pa
     out.mkdir()
     (bundle / 'resources/shaders').mkdir(parents=True)
     (bundle / 'pcsx2gs.dll').write_bytes(b'fake DLL boundary, not graphics')
-    runner, elf, disc = (tmp_path / name for name in ['runner.exe', 'game.elf', 'game.iso'])
+    runner, elf, disc = (tmp_path / name for name in ['runner.exe', 'game.elf', 'disc.at1layout'])
     for path in [runner, elf, disc]:
         path.write_bytes(b'owned fixture')
     monkeypatch.setenv('AGENT_OUT_DIR', str(out))
@@ -166,7 +162,7 @@ def test_native_hd_path_routes_to_own_renderer_without_external_gs(tmp_path, mon
     from PIL import Image
 
     out=tmp_path/'out';out.mkdir()
-    runner,elf,disc=(tmp_path/n for n in ('runner.exe','game.elf','disc.AT1PAK' if bundled_text else 'game.iso'))
+    runner,elf,disc=(tmp_path/n for n in ('runner.exe','game.elf','disc.AT1LAYOUT'))
     for path in (runner,elf,disc):path.write_bytes(b'owned route fixture; not game')
     pack=tmp_path/'HD pack/SLUS-21445/replacements';pack.mkdir(parents=True)
     monkeypatch.setenv('AGENT_OUT_DIR',str(out));monkeypatch.setenv('AGENT_RUN_DIR',str(tmp_path))
@@ -202,8 +198,8 @@ def test_native_hd_path_routes_to_own_renderer_without_external_gs(tmp_path, mon
     assert 'external_gs' not in receipt
 
 
-@pytest.mark.parametrize('disc_name', ['game.iso', 'unrelated.pak'])
-def test_legacy_direct_elf_ru_still_requires_explicit_source(tmp_path,monkeypatch,disc_name):
+@pytest.mark.parametrize('disc_name', ['game.iso', 'disc.at1pak'])
+def test_native_probe_refuses_retired_disc_formats(tmp_path,monkeypatch,disc_name):
     import sys
     monkeypatch.setenv('AGENT_OUT_DIR',str(tmp_path))
     monkeypatch.setattr(sys,'argv',['probe_native','--runner','unused','--elf','game.elf',

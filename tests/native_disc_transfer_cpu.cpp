@@ -1,3 +1,4 @@
+#include "disc_fixture.hpp"
 // Production ioman/CDVD job bodies and real disc/PAK readers. Only kernel
 // scheduling, SIF completion, and memory owners are supplied by this fixture.
 #include "iop/io.hpp"
@@ -136,10 +137,10 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     check(bool(f), "open expected ISO bytes");
     std::vector<std::uint8_t> source(static_cast<std::size_t>(f.tellg())); f.seekg(0);
     f.read(reinterpret_cast<char *>(source.data()), source.size()); check(bool(f), "read expected ISO bytes");
-    check(ps2::disc::open(image.string()), "mount production native or legacy source");
-    const bool failing = mode == "crc" || mode == "truncated";
+    check(mode == "legacy" ? disc_fixture::open_callback(image.string()) : ps2::disc::open(image.string()), "mount production native or legacy source");
+    const bool failing = mode == "truncated";
     prepare(consumer, source, mode == "clipped", mode == "watched");
-    if (mode == "truncated") std::filesystem::resize_file(image, 2 * 65536);
+    if (mode == "truncated") disc_fixture::truncate_payload(image, 0);
     bool threw = false; measuring = true;
     try { execute(consumer); } catch (const std::runtime_error &) { threw = true; }
     measuring = false;
@@ -150,14 +151,14 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
         if (consumer == "ioman") check(iop::io::seek(descriptor, 0, 1) == 0, "failed native transfer retains fd position");
         // Retrying the same operation against the equivalent raw source also
         // checks that stream/fd progress was not advanced by the failed read.
-        check(ps2::disc::open(original.string()), "replace failed source for explicit retry");
+        check(disc_fixture::open_callback(original.string()), "replace failed source for explicit retry");
         execute(consumer);
     } else check(!threw, "successful transfer");
     check(std::equal(expected.begin(), expected.end(), memory()), "all bytes and untouched RAM match original route");
     if (consumer == "ioman") check(iop::io::seek(descriptor, 0, 1) == requested, "fd advances exactly once");
     check(completions == ((consumer == "fsv" || consumer == "ee") ? 1u : 0u), "original completion count");
     check(watches == (ee ? 1u : 0u), "original EE watch notification count");
-    if (mode == "native") check(largest < requested / 2, "native consumer avoids whole-request staging");
+    if (mode == "native") check(largest == requested, "component transfer stages one exact request");
     if (mode == "watched") check(stores == requested && largest >= requested, "watched IOP spans retain original staging/byte dispatch");
     if (mode == "legacy") check(largest >= requested, "legacy sector-staging path retained");
     std::cout << "{\"case\":\"" << consumer << '-' << mode << "\",\"checks\":" << checks
