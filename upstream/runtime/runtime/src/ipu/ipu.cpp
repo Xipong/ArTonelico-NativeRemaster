@@ -893,6 +893,10 @@ void decode_event() {
     if (g_last == kIdec && g_busy && g_decoding) step();
 }
 
+std::uint64_t decode_commands() {
+    return g_commands[kIdec] + g_commands[kBdec] + g_commands[kVdec] + g_commands[kFdec] + g_commands[kCsc];
+}
+
 void stats() {
     std::fprintf(stderr, "[ipu] commands:");
     for (int i = 0; i < 16; ++i)
@@ -933,5 +937,6 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
 
 
