@@ -151,6 +151,7 @@ bool Coordinator::bind_cold_boot(std::string_view hash) {
     dialogue_.attach(&transport_);
     menu_=at1_crafting_pointer::Bridge(enabled_ ? hash : std::string_view{});
     choice_bridge_=at1_pointer::Bridge(enabled_ ? hash : std::string_view{});
+    items_=at1_items_pointer::Bridge(enabled_ ? hash : std::string_view{});
     recipe_=at1_recipe_pointer::Bridge(enabled_ ? hash : std::string_view{});
     battle_=at1_battle_pointer::Bridge(enabled_ ? hash : std::string_view{});
     return enabled_;
@@ -167,6 +168,7 @@ void Coordinator::revoke() {
     dialogue_.deactivate();
     if (owner_!=Owner::none) transport_.clear();
     menu_.cancel(); collected_valid_=presented_valid_=false;
+    items_.cancel(); items_collected_valid_=items_presented_valid_=items_pending_=false;
     recipe_.cancel(); recipe_collected_valid_=recipe_presented_valid_=recipe_pending_=false;
     recipe_update_sp_=0;
     battle_.reset(); battle_collected_valid_=battle_presented_valid_=battle_pending_=false;
@@ -185,6 +187,7 @@ void Coordinator::handoff(Owner next) {
 void Coordinator::cancel() {
     enabled_=false; revoke(); owner_=Owner::none;
     choice_.cancel(); dialogue_.bind_boot({});
+    items_.reset(); items_identity_={};
     menus_={}; menu_depth_=0; recipe_.reset(); recipe_identity_={};
     framework_={};framework_depth_=0;equipment_object_=equipment_entry_stack_=0;equipment_ready_=false;
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
@@ -288,12 +291,16 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         frame_=frame;
     }
     if (start_collection && collection_token_!=frame+1) {
-        collection_token_=frame+1; collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
+        collection_token_=frame+1; items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
         dialogue_.begin_frame(collection_token_);
         equipment_collected_={};equipment_collected_frame_=0;
     }
     Owner next=Owner::none;
     std::uint32_t slot=0; std::uint64_t generation=0;
+    const auto items=items_.binding();
+    if (!(items==items_identity_)) {
+        revoke(); serial(epoch_); items_identity_=items;
+    }
     const auto recipe=recipe_.binding();
     if (!(recipe==recipe_identity_)) {
         revoke(); serial(epoch_); recipe_identity_=recipe;
@@ -309,6 +316,12 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     }
     const auto equipment=keyboard_menu_binding(ram);
     if (at1_system_menu::pointer_live()) next=Owner::pc_page;
+    else if(items.active) {
+        // An allocated Items frame blocks its hidden parent even during a
+        // category transition or nested target dialog. Only proven main phase
+        // can collect pointer geometry; other phases fail closed.
+        if(items_.active(ram) && !widescreen_) next=Owner::items;
+    }
     else if (equipment.object) next=Owner::equipment;
     else if(widescreen_) {
         // Keyboard admission needs the source lifetime and render ACK, not a
@@ -444,6 +457,14 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             battle_navigation_=s.battle.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        } else if (owner_==Owner::items) {
+            if (!(s.items.binding==items_.binding()) || !items_.active(ram)) continue;
+            if (!items_presented_valid_ || !at1_items_pointer::same_surface(items_presented_,s.items)) {
+                transport_.clear(); items_.cancel(); items_pending_=false;
+                if (!serial(menu_surface_)) return;
+            }
+            items_presented_=s.items; items_presented_valid_=true;
+            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
         } else if (owner_==Owner::recipe) {
             if (!(s.recipe.binding==recipe_.binding()) || consumed_recipe_==s.recipe.binding.generation) continue;
             if (!recipe_presented_valid_ || !at1_recipe_pointer::same_surface(recipe_presented_,s.recipe)) {
@@ -703,6 +724,19 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         recipe_.cancel(); recipe_pending_=false; // end of this evaluation, even -1
     }
     frame_boundary(ram);
+    if (owner_==Owner::items) {
+        const auto b=items_.binding(); const auto g=b.owner+2704, sp=c.r[29].w[0];
+        if (seam==Seam::list_begin && c.r[5].w[0]==g) {
+            items_collected_valid_=false;
+            items_.begin_draw(b,collection_token_,{0,0,65536,65536,viewport_});
+        } else if (seam==Seam::row_rendered && range(ram,sp,2288) &&
+                   u32(ram,sp+2216)==0x1163f4 && u32(ram,sp+2232)==g && u32(ram,sp+2256)==0x1425fc) {
+            items_.row_draw(ram,{0x117e68,sp,c.r[21].w[0]});
+        } else if (seam==Seam::list_rendered && c.r[17].w[0]==g) {
+            items_collected_valid_=items_.finish_draw(ram,{0x142704,g,sp},items_collected_);
+        }
+        return;
+    }
     if (owner_!=Owner::recipe) return;
     const auto b=recipe_.binding(); const auto g=b.owner+2416, sp=c.r[29].w[0];
     if (seam==Seam::list_begin && c.r[5].w[0]==g) {
@@ -739,8 +773,54 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         }
     }
 }
+void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+    if (!enabled_) return;
+    const auto sp=c.r[29].w[0];
+    if(pc==0x2c54a4 || pc==0x2c54bc) {
+        // Full source unit and ELF are pinned by instrumentation. At runtime,
+        // ready/retire must still be the original stack-owner continuation.
+        if (u32(ram,pc)!=(pc==0x2c54a4 ? 0x03a0202du : 0x2e100001u)) { cancel(); return; }
+        items_.lifetime(pc,sp);
+    }
+    frame_boundary(ram);
+    if(pc!=0x2c4ca8 || owner_!=Owner::items) return;
+    if(u32(ram,pc)!=0x000f7840) { cancel(); return; }
+    const auto b=items_.binding();
+    if(c.r[17].w[0]!=b.owner || !items_.active(ram)) { revoke(); return; }
+    // The native generic selector runs before phase-zero mapping. A click
+    // therefore survives exactly until the next selector evaluation, never
+    // rewriting the global pad word or manufacturing an inventory ID.
+    if(items_pending_) {
+        if(frame_>=items_pending_frame_ && frame_-items_pending_frame_<=2) return;
+        items_.cancel(); items_pending_=false;
+    }
+    if(!items_presented_valid_ || frame_<items_presented_.frame || frame_-items_presented_.frame>2 ||
+       u32(ram,0xadea30) || u32(ram,0xadea28)) { items_.cancel(); transport_.clear(); return; }
+    desktop_input::PointerCommand command{};
+    for(unsigned n=0;n<16 && transport_.take(frame_,menu_surface_,command);++n) {
+        if(command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
+           command.y<0 || command.y>=65536) { items_.cancel(); continue; }
+        at1_pointer::Event e{at1_pointer::EventKind::primary_down,double(command.x),double(command.y),items_presented_.frame,viewport_};
+        if(items_.handle(e,items_presented_,b,ram,{pc,b.owner}).kind!=at1_pointer::ActionKind::focus) continue;
+        e.kind=at1_pointer::EventKind::primary_up;
+        const auto action=items_.handle(e,items_presented_,b,ram,{pc,b.owner});
+        if(action.kind!=at1_pointer::ActionKind::confirm) continue;
+        if(!kernel::set_items_pointer_focus(c,pc,b.owner,action.ordinal,action.item_id)) { revoke(); return; }
+        items_pending_=true; items_pending_frame_=frame_; return;
+    }
+}
 std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original) {
     frame_boundary(ram);
+    if (owner_==Owner::items) {
+        if(!items_pending_) return original;
+        items_pending_=false;
+        if(original || u32(ram,0xadea30) || u32(ram,0xadea28) || !items_presented_valid_ ||
+           frame_<items_pending_frame_ || frame_-items_pending_frame_>2) { revoke(); return original; }
+        const auto operand=items_.pressed_read(ram,items_.binding(),
+            {0x11e870,c.r[4].w[0],c.r[29].w[0],c.r[31].w[0]},original);
+        items_.cancel(); items_presented_valid_=false; transport_.clear();
+        return operand;
+    }
     if (owner_==Owner::battle) {
         if (!battle_pending_) return original;
         battle_pending_=false;
@@ -859,6 +939,9 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     } else if (owner_==Owner::battle) {
         s.valid=battle_collected_valid_ && battle_collected_.frame==frame && consumed_battle_!=battle_collected_.binding.generation;
         if (s.valid) s.battle=battle_collected_;
+    } else if (owner_==Owner::items) {
+        s.valid=items_collected_valid_ && items_collected_.frame==frame && items_.active(ram);
+        if(s.valid) s.items=items_collected_;
     } else if (owner_==Owner::recipe) {
         s.valid=recipe_collected_valid_ && recipe_collected_.frame==frame && consumed_recipe_!=recipe_collected_.binding.generation;
         if (s.valid) s.recipe=recipe_collected_;
@@ -869,7 +952,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     else if (owner_==Owner::dialogue) {
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) { s.valid=true; s.dialogue=*draw; }
     }
-    collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
+    items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
     equipment_collected_={};equipment_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     bool full=false;
@@ -894,5 +977,6 @@ Coordinator &session() {
     return coordinator;
 }
 } // namespace ps2::at1_desktop_pointer
+
 
 

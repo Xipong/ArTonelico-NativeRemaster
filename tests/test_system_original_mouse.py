@@ -46,10 +46,11 @@ class OriginalSystemMouse(unittest.TestCase):
             binary=folder/'original-system-mouse'
             command=[*shlex.split(os.environ.get('CXX','clang++')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-pthread',
                 '-I'+str(folder),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),str(ROOT/'tests/native_system_original_mouse.cpp')]
-            command += [str(ROOT/'native'/(n+'.cpp')) for n in ('at1_pointer','at1_pointer_runtime','at1_dialogue_pointer','at1_crafting_pointer','at1_recipe_pointer','at1_battle_pointer','at1_input_prompts','at1_widescreen')]
+            command += [str(ROOT/'native'/(n+'.cpp')) for n in ('at1_pointer','at1_pointer_runtime','at1_dialogue_pointer','at1_crafting_pointer','at1_recipe_pointer', 'at1_items_pointer','at1_battle_pointer','at1_input_prompts','at1_widescreen')]
             if os.environ.get('AT1_SYSTEM_KEYBOARD_SDL')=='1':command += ['-DAT1_SYSTEM_KEYBOARD_SDL', '-I'+os.environ['SDL2_INCLUDE_DIR'], str(ROOT/'upstream/runtime/host/keymap.cpp'), os.environ.get('SDL2_LIBRARY','-lSDL2')]
             if os.environ.get('AT1_SYSTEM_MENU_SANITIZE')=='1':command+=['-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie']
             subprocess.run([*command,'-o',str(binary)],check=True,timeout=180)
             subprocess.run([str(binary),str(elf)],check=True,timeout=30)
 if __name__=='__main__':unittest.main()
+
 

@@ -598,6 +598,80 @@ bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
     }
 }
 
+bool set_items_pointer_focus(Cpu &c, std::uint32_t continuation,
+                              std::uint32_t owner, int ordinal, int item_id) {
+    auto ram = [](std::uint32_t a, std::uint32_t n) {
+        return a >= 0x100000 && a <= kRamSize && n <= kRamSize-a;
+    };
+    Thread *t=current();
+    if (&c!=&g_cpu || std::this_thread::get_id()!=g_ee_thread || !t ||
+        t->status!=kRun || t->wait!=kWaitNone || g_recipe_call || g_battle_call || g_text_call ||
+        g_in_handler || !g_guest_calls.empty() || g_reschedule || !g_pending_alarms.empty() ||
+        halted() || must_unwind() || (c.cop0[12]&7)!=1 || c.budget<192) return false;
+    // Settled Items category branch only: original category getter in RA,
+    // owner in s1, category object in s0, framework callback stack intact.
+    const auto sp=c.r[29].w[0], g=owner+2704u, l=owner+2688u;
+    if (continuation!=0x2c4ca8 || !owner || (owner&15) || !ram(owner,29472) ||
+        c.r[17].w[0]!=owner || c.r[16].w[0]!=owner+1524 || c.r[28].w[0]!=0xa7ea70 ||
+        (c.r[31].w[0]!=0x2c4ad0 || std::uint64_t(sp)+96!=owner ||
+         ld32(sp+32)!=0x13cd18 || ld32(sp+80)!=0x2c54b0) ||
+        (sp&15) || sp<0xd27c90 || !ram(sp-32,80) ||
+        (sp-32<owner+29472 && owner<sp+48) ||
+        (t->stack_size && (sp-32<t->stack || std::uint64_t(sp)+48>std::uint64_t(t->stack)+t->stack_size)) ||
+        ld32(continuation)!=0x000f7840 || ld32(0x142f00)!=0x27bdffe0 ||
+        ld32(0x11f31c)!=0x948d0404 || !has_code(0x142f00) || !has_code(0x11f31c)) return false;
+    if(ld16(owner)!=0 || ld16(owner+2)!=0 || ld32(owner+1032)!=1 || ld32(owner+8)!=owner ||
+       ld32(owner+20)!=0x2c48ec || ld32(owner+24)!=0x2c492c || ld32(owner+432)!=0x2c4aa4 ||
+       ld32(owner+29432)>7 || ld16(owner+2556)!=ld32(owner+29432))return false;
+    const int count=static_cast<std::int16_t>(ld16(l+21550));
+    const int scroll=static_cast<std::int16_t>(ld16(g+1092));
+    const int selected=static_cast<std::int16_t>(ld16(g+1088));
+    const int mode=static_cast<std::int16_t>(ld16(l+4));
+    if ((mode!=3 && mode!=4) || count<1 || count>566 || ordinal<0 || ordinal>=count ||
+        scroll<0 || scroll>std::max(0,count-10) || ordinal<scroll || ordinal>=std::min(count,scroll+10) ||
+        selected<scroll || selected>=std::min(count,scroll+10) || c.r[15].sd[0]!=selected ||
+        ld32(g+12)!=10 || ld32(g+24)!=unsigned(count) || ld16(g+1082)!=count ||
+        ld16(g+1084)!=1 || ld16(g+1086)!=0 || ld16(g+1090)!=std::min(count,10) ||
+        ld32(g+2144)!=unsigned(scroll) || !(ld16(g+1094)&0x100) ||
+        item_id<0 || item_id>=566 || ld16(l+20416+ordinal*2)!=item_id || !(ld8(g+58+ordinal)&1)) return false;
+    auto fingerprint=[](unsigned a,unsigned n) {
+        std::uint64_t h=14695981039346656037ull;
+        for (unsigned i=0;i<n;++i) h=(h^ld8(a+i))*1099511628211ull;
+        return h;
+    };
+    if (fingerprint(0x142f00,0x84)!=0x23744eb3295ad997ull ||
+        fingerprint(0x11f31c,0xb4)!=0x5b50e20197d1ea9cull) return false;
+    const Cpu saved=c;
+    const int identity=g_current, wait_id=t->wait_id;
+    g_recipe_call=true;
+    auto fatal=[&]() -> void {
+        halt("AT1 Items setter partial execution; cold restart required");
+        throw std::runtime_error("AT1 checked Items setter invariant failed");
+    };
+    try {
+        c.r[4].sd[0]=g; c.r[5].sd[0]=ordinal;
+        c.r[31].sd[0]=continuation; c.pc=0x142f00;
+        // This two-function, ten-row call graph has no syscall/IO and no other
+        // dependency. Reserve > its worst path: normal generated preempt stays
+        // untouched, and the caller's time/budget is charged, never replenished.
+        dispatch(c,0,0);
+        if (halted() || c.pc!=continuation || c.budget<0 || c.budget>=saved.budget ||
+            saved.budget-c.budget>192 || g_current!=identity || current()!=t ||
+            t->status!=kRun || t->wait!=kWaitNone || t->wait_id!=wait_id ||
+            c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
+            ld16(g+1088)!=ordinal || ld16(g+1092)!=scroll || ld32(g+2144)!=unsigned(scroll)) fatal();
+        for (int i=0;i<10;++i) if (ld8(g+48+i)!=(i==ordinal-scroll?0:255)) fatal();
+        const auto budget=c.budget;
+        c=saved; c.budget=budget; c.r[15].sd[0]=ordinal;
+        g_recipe_call=false;
+        return true;
+    } catch (...) {
+        // The original setter may already have written RAM: no pretend rollback.
+        halt("AT1 checked Items setter failed; cold restart required");
+        throw;
+    }
+}
+
 bool set_battle_pointer_focus(Cpu &c, std::uint32_t continuation,
                               std::uint32_t ring, int ordinal) {
     auto ram=[](std::uint32_t a,std::uint32_t n) {
@@ -1559,6 +1633,7 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
 
 
 

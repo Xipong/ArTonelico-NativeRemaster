@@ -19,6 +19,7 @@ from instrument_fastboot_units import plain_path, read_inputs
 
 ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 UNIT_SHA256 = {
+    'unit_0071.cpp': 'e44718855b43b5f703abe928de40c7d11d95526c46ced1ff2f830dcaa1a5e3c5',
     'unit_0005.cpp': '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
     'unit_0007.cpp': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6',
     'unit_0010.cpp': '1e8d3164c7e3be462823609f080ad5c6e70ba72e552fd7f4049e8a383d5407b7',
@@ -106,6 +107,12 @@ def transform_unit(name, text, *, desktop_modal=False):
             raise ValueError('exact native seam drift')
         call = (f'    ps2::at1_desktop_pointer::session().recipe_observe(c, ps2::at1_recipe_pointer::Seam::{seam}, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n' if desktop_modal else f'    ps2::at1_recipe_pointer::notify(c, ps2::at1_recipe_pointer::Seam::{seam});\n')
         text = text.replace(anchor, anchor + call, 1)
+    if name == 'unit_0071.cpp' and desktop_modal:
+        for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc):
+            anchor = f'L_{pc:08X}:\n'
+            if text.count(anchor) != 1:
+                raise ValueError('exact Items native seam drift')
+            text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n', 1)
     if name == 'unit_0007.cpp' and not desktop_modal:
         start, end = text.index('L_0011E830:'), text.index('L_0011E8C0:')
         body = text[start:end]
@@ -135,7 +142,7 @@ def instrument(folder, output, elf, *, desktop_modal=False):
     if desktop_modal:
         from instrument_pointer_units import DESKTOP_SOURCES
         adapter_sources = {n: sha((project/n).read_bytes()) for n in DESKTOP_SOURCES +
-                           ('native/at1_recipe_pointer.hpp', 'native/at1_recipe_pointer.cpp')}
+                           ('native/at1_recipe_pointer.hpp', 'native/at1_recipe_pointer.cpp', 'native/at1_items_pointer.hpp', 'native/at1_items_pointer.cpp')}
     receipt = {'format': 'at1-recipe-pointer-output-v1', 'elf': binding,
                'input': {n: sha(b) for n, b in files.items()},
                'output': {n: sha(b) for n, b in transformed.items()},
@@ -145,7 +152,7 @@ def instrument(folder, output, elf, *, desktop_modal=False):
                'original_setter_adapter_required': not desktop_modal,
                'runtime_setter_header': 'ps2/recipe_pointer_setter.hpp',
                'adapter_sources': adapter_sources,
-               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870']}
+               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc)] if desktop_modal else [])}
     if files != read_inputs(folder):
         raise ValueError('generated input changed during copy')
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -172,3 +179,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     receipt = instrument(args.input, args.output, args.elf, desktop_modal=args.desktop_modal)
     print(json.dumps({'hooks': receipt['hooks'], 'files': len(receipt['output']), 'default_inert': receipt['default_inert']}))
+

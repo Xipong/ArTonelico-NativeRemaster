@@ -3,11 +3,12 @@
 #include "at1_crafting_pointer.hpp"
 #include "at1_dialogue_pointer.hpp"
 #include "at1_recipe_pointer.hpp"
+#include "at1_items_pointer.hpp"
 #include "at1_battle_pointer.hpp"
 #include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, recipe, battle, pc_page, equipment };
+enum class Owner { none, main_menu, choice, dialogue, items, recipe, battle, pc_page, equipment };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -30,6 +31,7 @@ public:
     void frame_boundary(std::span<const std::uint8_t> ram);
     void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
+    void items_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     void recipe_observe(Cpu &, at1_recipe_pointer::Seam, std::span<const std::uint8_t> ram);
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
     void battle_observe(Cpu &, at1_battle_pointer::Seam, std::span<const std::uint8_t> ram);
@@ -64,6 +66,7 @@ private:
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};
         at1_dialogue_pointer::Snapshot dialogue{};
+        at1_items_pointer::Snapshot items{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
         at1_system_menu::PointerSnapshot pc{};
@@ -82,6 +85,11 @@ private:
     at1_dialogue_pointer::Bridge &dialogue_;
     at1_crafting_pointer::Bridge menu_{""};
     at1_pointer::Bridge choice_bridge_{""};
+    at1_items_pointer::Bridge items_{""};
+    at1_items_pointer::Snapshot items_collected_{}, items_presented_{};
+    at1_items_pointer::Binding items_identity_{};
+    bool items_collected_valid_{}, items_presented_valid_{}, items_pending_{};
+    std::uint64_t items_pending_frame_{};
     at1_recipe_pointer::Bridge recipe_{""};
     at1_recipe_pointer::Snapshot recipe_collected_{}, recipe_presented_{};
     at1_recipe_pointer::Binding recipe_identity_{};
@@ -130,5 +138,6 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+
 
 

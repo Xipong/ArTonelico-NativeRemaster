@@ -112,6 +112,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
         'void native_confirm(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==135){native_confirm(c,0,d);return;}')
     source=source.replace('if(c.r[4].w[0]!=21)', 'if(c.r[4].w[0]!=21 && c.r[4].w[0]!=16)')
     source+='namespace ps2::kernel { bool set_recipe_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected recipe setter in legacy fixture");} }\n'
+    source+='namespace ps2::kernel { bool set_items_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected Items setter in legacy fixture");} }\n'
     source+='namespace ps2::kernel { bool set_battle_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int){throw std::runtime_error("unexpected battle setter in legacy fixture");} }\n'
     source+='int native_dispatch_id=-1;\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=399)throw std::runtime_error("unselected main dispatcher");native_dispatch_id=c.r[4].w[0];c.pc=c.r[31].w[0];}\n'
     part,wrap=old.part,old.wrap
@@ -176,7 +177,8 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     ramfile=tmp_path/'ram.bin';ramfile.write_bytes(image)
     binary=tmp_path/'coordinator'
     checked([cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-unused-label','-Wno-unused-parameter','-pthread',*inc,
-             *[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp']],
+             *[ROOT/'native'/n for n in ['at1_pointer.cpp','at1_pointer_runtime.cpp','at1_crafting_pointer.cpp','at1_dialogue_pointer.cpp','at1_recipe_pointer.cpp','at1_items_pointer.cpp','at1_battle_pointer.cpp','at1_input_prompts.cpp','at1_desktop_pointer.cpp','at1_system_menu.cpp']],
              cpp,slices,'-o',binary])
     assert 'unified desktop coordinator PASS' in checked([binary,ramfile])
+
 
