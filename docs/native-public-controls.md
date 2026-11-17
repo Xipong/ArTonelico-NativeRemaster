@@ -64,3 +64,17 @@ fallback, complete/incomplete font setup, long UTF-8 labels, all 24 row hit
 regions, footer actions, and zero-size/reopen. Offscreen layout was inspected
 with a local test font; this is not Windows GDI or in-game visual acceptance,
 and does not claim a 1:1 recreation of the original game's battle typography.
+
+## Bounded public Settings panel
+
+The public root and PC Settings panel now keep their rendered width/height
+inside the available surface even when an error contains a very long Unicode
+path. Diagnostic text no longer controls the whole panel's width or scale.
+Short surfaces scroll the actionable rows around the current selection, show
+a range indicator, and prioritize the actual status and navigation hint over
+secondary explanatory text. Hit testing maps only the visible source rows;
+clipped footer text cannot act as an offscreen Apply or Cancel row.
+
+Close, reopen, and zero-sized output withdraw stale hit geometry. Text fitting
+is linear in input length instead of repeatedly decoding long paths. The
+original game System page and its settings transaction are unchanged.

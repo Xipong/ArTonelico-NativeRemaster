@@ -149,11 +149,18 @@ std::string fit_control_text(std::string text,int pixels) {
     if(ui_width(text)<=limit)return text;
     const std::string suffix="...";
     if(ui_width(suffix)>limit)return {};
-    while(!text.empty()&&ui_width(text)+ui_width(suffix)>limit){
-        auto last=text.size()-1;
-        while(last&&(static_cast<unsigned char>(text[last])&0xc0)==0x80)--last;
-        text.resize(last);
+    const int budget=limit-ui_width(suffix);
+    int used=0;std::size_t end=0;
+    // Linear in input length: long diagnostic paths must not repeatedly decode
+    // the entire string once per removed character.
+    for(const auto ch:unicode(text)){
+        const auto glyph=g_glyphs.find(ch);
+        const int advance=glyph==g_glyphs.end()?12:glyph->second.advance;
+        if(used+advance>budget)break;
+        used+=advance;++end;
+        while(end<text.size()&&(static_cast<unsigned char>(text[end])&0xc0)==0x80)++end;
     }
+    text.resize(end);
     return text+suffix;
 }
 constexpr int kVisibleRows = 11;  // lines of the keys page shown at once; the page scrolls
@@ -276,7 +283,7 @@ void Menu::open(bool root) {
     page_ = root ? Page::root : Page::main;
     capturing_ = false;
     defaults_armed_ = false;
-    top_ = 0;keys_shown_=0;
+    top_ = 0;keys_shown_=0;player_top_=0;player_shown_=0;entry_h_=0;
     selected_ = 0;  // always starts on Resume, so a second press of the key that opened it gives the game back
 }
 
@@ -342,8 +349,10 @@ bool Menu::select_at(int x, int y) {
         selected_ = now;
         return true;
     }
-    if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_ || y < entry_y_ || y >= entry_y_ + count() * entry_h_) return false;
-    const int now = (y - entry_y_) / entry_h_;
+    const bool player=page_==Page::root||page_==Page::settings;
+    const int visible=player?player_shown_:count();
+    if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_ || y < entry_y_ || y >= entry_y_ + visible * entry_h_) return false;
+    const int now = (player?player_top_:0)+(y - entry_y_) / entry_h_;
     if (now != selected_) quit_armed_ = false;
     selected_ = now;
     return true;
@@ -495,18 +504,52 @@ void Menu::draw_player(int window_width,int window_height,const Values &v,Pictur
         if(!v.settings_note.empty())foot.push_back(v.settings_note);
     }
     foot.push_back(v.confirm_key+": OK    "+v.cancel_key+ui(" / Esc: назад"," / Esc: back"));
+    if(window_width<=0||window_height<=0){out={};entry_h_=0;player_shown_=0;return;}
     int width=ui_width(title);
     for(const auto &line:rows)width=std::max(width,ui_width(line));
-    for(const auto &line:foot)width=std::max(width,ui_width(line));
-    const int pad=16,row=30,units_w=width+2*pad,units_h=2*pad+36+int(rows.size()+foot.size())*row;
-    const int s=std::clamp(std::min(window_width*94/100/units_w,window_height*94/100/units_h),1,4);
-    out.width=units_w*s;out.height=units_h*s;out.x=std::max(0,(window_width-out.width)/2);out.y=std::max(0,(window_height-out.height)/2);
+    // A path/error must not change the entire panel's scale or push controls
+    // offscreen. Fixed explanatory text still contributes to preferred width.
+    for(const auto &line:foot)if(line!=v.settings_note)width=std::max(width,ui_width(line));
+    constexpr int pad=16,row=30,header=2*pad+36;
+    const int preferred=std::clamp(width+2*pad,320,960);
+    const int full_height=header+int(rows.size()+foot.size())*row;
+    const int available_w=std::max(1,window_width*94/100),available_h=std::max(1,window_height*94/100);
+    const int s=std::clamp(std::min(available_w/preferred,available_h/full_height),1,4);
+    const int units_w=std::min(preferred,available_w/s),height=available_h/s;
+    const int reserve=foot.empty()?0:row;
+    if(units_w<160||height<header+row+reserve){out={};entry_h_=0;player_shown_=0;return;}
+    player_shown_=std::min(int(rows.size()),(height-header-reserve)/row);
+    if(selected_<player_top_)player_top_=selected_;
+    if(selected_>=player_top_+player_shown_)player_top_=selected_-player_shown_+1;
+    player_top_=std::clamp(player_top_,0,std::max(0,int(rows.size())-player_shown_));
+    const int foot_count=std::min(int(foot.size()),(height-header-player_shown_*row)/row);
+    std::vector<std::string> visible_foot;
+    if(foot_count==int(foot.size()))visible_foot=foot;
+    else {
+        // Keep the actual error/preview status and navigation hint before
+        // lower-priority explanatory lines when the surface is short.
+        const auto add=[&](const std::string &line){
+            if(int(visible_foot.size())<foot_count&&std::find(visible_foot.begin(),visible_foot.end(),line)==visible_foot.end())visible_foot.push_back(line);
+        };
+        if(!v.settings_note.empty())add(v.settings_note);
+        if(!foot.empty())add(foot.back());
+        for(const auto &line:foot)add(line);
+    }
+    const int units_h=header+(player_shown_+int(visible_foot.size()))*row;
+    out.width=units_w*s;out.height=units_h*s;out.x=(window_width-out.width)/2;out.y=(window_height-out.height)/2;
     out.rgba.assign(std::size_t(out.width)*out.height,kPanel);Canvas c{out};
     c.fill(0,0,out.width,s,kFrame);c.fill(0,out.height-s,out.width,s,kFrame);c.fill(0,0,s,out.height,kFrame);c.fill(out.width-s,0,s,out.height,kFrame);
-    c.ui_text(pad*s,pad*s,s,title,kTitle);int y=(pad+36)*s;
-    entry_x_=out.x+pad*s;entry_y_=out.y+y;entry_w_=out.width-2*pad*s;entry_h_=row*s;
-    for(int i=0;i<int(rows.size());++i){const bool lit=i==selected_;if(lit)c.fill(pad*s,y,entry_w_,entry_h_,kBar);c.ui_text(pad*s,y+2*s,s,rows[i],lit?kBarText:kText);y+=entry_h_;}
-    for(const auto &line:foot){c.ui_text(pad*s,y+2*s,s,line,kDim);y+=row*s;}
+    const int inner=units_w-2*pad;
+    const std::string position=player_shown_<int(rows.size())?
+        std::to_string(player_top_+1)+"-"+std::to_string(player_top_+player_shown_)+" / "+std::to_string(rows.size()):"";
+    const int position_width=position.empty()?0:ui_width(position)+24;
+    c.ui_text(pad*s,pad*s,s,fit_control_text(title,inner-(position.empty()?0:position_width+8)),kTitle);
+    if(!position.empty())c.ui_text((units_w-pad-position_width)*s,pad*s,s,fit_control_text(position,position_width),kDim);
+    int y=(pad+36)*s;
+    entry_x_=out.x+pad*s;entry_y_=out.y+y;entry_w_=inner*s;entry_h_=row*s;
+    for(int r=0;r<player_shown_;++r){const int i=player_top_+r;const bool lit=i==selected_;if(lit)c.fill(pad*s,y,entry_w_,entry_h_,kBar);c.ui_text(pad*s,y+2*s,s,fit_control_text(rows[i],inner),lit?kBarText:kText);y+=entry_h_;}
+    for(const auto &line:visible_foot){c.ui_text(pad*s,y+2*s,s,fit_control_text(line,inner),!v.settings_note.empty()&&line==v.settings_note?kTitle:kDim);y+=row*s;}
+
 }
 void Menu::draw_access(int window_width,int window_height,Picture &out) {
     const std::string line=ui("Настройки PC: щелчок / F1 / Guide","PC settings: click / F1 / Guide");

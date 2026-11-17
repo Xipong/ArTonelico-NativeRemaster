@@ -63,7 +63,7 @@ class Menu {
 public:
     bool is_open() const { return open_; }
     void open(bool root = false);
-    void close() { open_ = false; }
+    void close() { open_ = false; entry_h_ = 0; }
     void move(int delta);                      // up (-1) and down (+1), round at the ends
     Command choose();                          // Enter, Cross, a click: what the highlighted entry does (Quit asks once: the first time it only arms itself)
     Command side() const;                      // left and right: the entries that go through values (look, resolution), else none
@@ -102,6 +102,7 @@ private:
     void draw_public_keys(int window_width,int window_height,const Values &values,Picture &out);
     void draw_player(int window_width, int window_height, const Values &values, Picture &out);
     int rows_y_ = 0, footer_y_ = 0;
+    int player_top_=0,player_shown_=0;
     // where the last drawing put the entries, for the mouse
     int entry_x_ = 0, entry_y_ = 0, entry_w_ = 0, entry_h_ = 0;
 };
