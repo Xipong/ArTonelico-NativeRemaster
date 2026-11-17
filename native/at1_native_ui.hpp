@@ -220,7 +220,12 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
                 ++counts[ty*columns+tx];
     unsigned words=header+tiles*2;
     for(unsigned n:counts) words+=n;
-    std::vector<std::uint32_t> next(words);
+    const std::size_t final_words=std::size_t(words)+c.glyphs.size()*3+
+        atlas.size()*(high?1152u:72u);
+    if(final_words>700000) return false;
+    std::vector<std::uint32_t> next;
+    next.reserve(final_words);
+    next.resize(words);
     next[0]=columns;next[3]=c.glyph_opacity;
     if(high) next[4]=96;
     unsigned offset=header+tiles*2;

@@ -14,6 +14,10 @@ grid or source ownership.
   fingerprints **always** require full byte equality. This is a performance
   hint, never source identity or a replacement for content comparison.
 
+The final payload word count is known before packing; capacity is reserved once
+within the existing 700,000-word cap instead of repeatedly reallocating/copying
+the growing atlas.
+
 There is no persistent cross-frame cache: modified input, reused addresses and
 font reconfiguration cannot reuse stale bounds, equality or ownership evidence.
 The same payload cap and whole-family refusal rules remain in place.
