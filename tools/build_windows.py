@@ -143,6 +143,7 @@ SLICE_FORMATS = {'resource': 'at1-resource-aot-output-v1', 'audio': 'at1-audio-n
 SLICE_STEMS = {'resource': 'at1_native_resources', 'audio': 'at1_native_music'}
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
                'runtime/src/iop/native_lossless_music.hpp', 'runtime/src/iop/native_lossless_music.cpp',
+               'runtime/src/iop/native_lossless_reader.inc',
                'runtime/src/iop/native_lossless_game.hpp', 'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
