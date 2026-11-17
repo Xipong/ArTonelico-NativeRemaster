@@ -41,12 +41,33 @@ def track_metadata(member,h,length):
     if loop and aligned and (sb!=n+loop['begin']//32*36 or eb!=n+(loop['end']+31)//32*36):raise ValueError('loop byte/frame disagreement')
     return {'archive':0,'member':member,'sample_rate':48000,'channels':2,'frames':frames,'loop':loop,'header_bytes':n,'initial_history_nonzero':any(h[24:32]),'loop_geometry_supported':bool(aligned),'requires_loop_opt_in':bool(loop)}
 
+def music_hall_catalog(boot):
+    """Canonical 1-based catalog entry, NOT the compacted visible/unlocked row."""
+    if hashlib.sha256(boot).hexdigest()!=ELF_SHA256:raise ValueError('unsupported catalog executable')
+    ph=struct.unpack_from('<I',boot,28)[0];width,count=struct.unpack_from('<HH',boot,42)
+    data=None
+    for i in range(count):
+        typ,off,va,_,size,*_=struct.unpack_from('<8I',boot,ph+i*width)
+        if typ==1 and va<=0x8963d0 and 0x8963d0+99*16<=va+size:
+            data=boot[off+0x8963d0-va:off+0x8963d0-va+99*16];break
+    if data is None or len(data)!=99*16:raise ValueError('missing Music Hall catalog')
+    members=[struct.unpack_from('<i',data,i*16+4)[0] for i in range(99)]
+    if len(set(members))!=99 or not all(0<=m<121 for m in members):raise ValueError('unsupported Music Hall identity table')
+    return [{'catalog_entry':i+1,'archive':0,'member':member} for i,member in enumerate(members)]
+
+def hall_member(index,entry):
+    if type(entry) is not int or not 1<=entry<=99:raise ValueError('Music Hall catalog entry must be 1..99, not the visible unlocked row')
+    rows=[r for r in index.get('music_hall_catalog',[]) if r['catalog_entry']==entry]
+    if len(rows)!=1:raise ValueError('Music Hall catalog entry unavailable')
+    return rows[0]['member']
+
 def source_index(path):
     reader=PakReader(Path(path))
     try:
         if (reader.logical_bytes,reader.source_sha256)!=(ISO_BYTES,ISO_SHA256):raise ValueError('unsupported source image metadata')
         files=root_files(reader);off,size,isdir=files['SLPS_256.04']
-        if isdir or size!=9974324 or hashlib.sha256(reader.read(off,size)).hexdigest()!=ELF_SHA256:raise ValueError('unsupported embedded game executable')
+        if isdir or size!=9974324:raise ValueError('unsupported embedded game executable')
+        boot=reader.read(off,size);catalog=music_hall_catalog(boot)
         sound=directory(reader,files['SOUND']);stream=directory(reader,sound['STREAM']);base,size,isdir=stream['STREAM.AFS']
         if isdir or size<8:raise ValueError('invalid stream archive')
         head=reader.read(base,8);count=struct.unpack_from('<I',head,4)[0]
@@ -57,7 +78,7 @@ def source_index(path):
             first=reader.read(base+off,40);n=int.from_bytes(first[2:4],'big')+4
             if not 40<=n<=min(4096,length):raise ValueError('unsupported ADX header extent')
             rows.append(track_metadata(member,reader.read(base+off,n),length));end=off+length
-        return {'format':'at1-music-source-index-v1','boot_verified':True,'accessed_blocks_crc_verified':True,'whole_disc_hash_recomputed':False,'live_playback_qualified':False,'tracks':rows}
+        return {'format':'at1-music-source-index-v1','boot_verified':True,'accessed_blocks_crc_verified':True,'whole_disc_hash_recomputed':False,'live_playback_qualified':False,'music_hall_catalog':catalog,'tracks':rows}
     finally:reader.close()
 
 def template(index,member,name):
@@ -88,12 +109,16 @@ def check_report(index,report):
     return {'format':'at1-music-source-check-v1','metadata_matches':all(r['metadata_matches'] for r in results),'reported_pcm_fully_verified':report.get('pcm_fully_verified') is True,'live_playback_qualified':False,'tracks':results}
 
 def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--disc',required=True,type=Path);p.add_argument('--check',type=Path,help='JSON emitted by native --check-music-pack[-deep]');p.add_argument('--member',type=int);p.add_argument('--file',help='relative pack WAV/FLAC name for one-row manifest template')
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--disc',required=True,type=Path);p.add_argument('--check',type=Path,help='JSON emitted by native --check-music-pack[-deep]');p.add_argument('--member',type=int);p.add_argument('--hall-entry',type=int,help='1-based original Music Hall catalog entry, NOT the visible unlocked row');p.add_argument('--file',help='relative pack WAV/FLAC name for one-row manifest template')
     a=p.parse_args(argv)
     try:
-        if (a.member is None)!=(a.file is None) or a.check and a.member is not None:raise ValueError('use --member and --file together, or --check')
+        if a.member is not None and a.hall_entry is not None:raise ValueError('choose --member or --hall-entry, not both')
+        selected=a.member is not None or a.hall_entry is not None
+        if selected!=(a.file is not None) or a.check and selected:raise ValueError('use --member/--hall-entry and --file together, or --check')
         index=source_index(a.disc)
-        if a.member is not None:sys.stdout.write(template(index,a.member,a.file));return 0
+        if selected:
+            member=hall_member(index,a.hall_entry) if a.hall_entry is not None else a.member
+            sys.stdout.write(template(index,member,a.file));return 0
         if a.check:
             with a.check.open('rb') as f:data=f.read((1<<20)+1)
             if len(data)>1<<20:raise ValueError('report exceeds 1 MiB')

@@ -27,10 +27,20 @@ class MusicSourceIndex(unittest.TestCase):
   bad=copy.deepcopy(report);bad['tracks'][0]['member']=999;self.assertFalse(index.check_report(src,bad)['metadata_matches'])
   for bad in ({},dict(report,valid=False),dict(report,tracks=[row,row]),dict(report,tracks=[dict(row,member=True)])):
    with self.assertRaises(ValueError):index.check_report(src,bad)
+ def test_hall_catalog_selection(self):
+  src={'music_hall_catalog':[{'catalog_entry':1,'archive':0,'member':5},{'catalog_entry':2,'archive':0,'member':17}]}
+  self.assertEqual(index.hall_member(src,1),5);self.assertEqual(index.hall_member(src,2),17)
+  for entry in (0,100,-1,True,'1',3):
+   with self.assertRaises(ValueError):index.hall_member(src,entry)
+  with self.assertRaises(ValueError):index.music_hall_catalog(bytes(100))
  def test_actual_disc_and_native_template(self):
   if not os.environ.get('AT1_DISC_PAK'):self.skipTest('private disc required')
   src=index.source_index(os.environ['AT1_DISC_PAK']);self.assertEqual(len(src['tracks']),121);self.assertEqual(sum(bool(t['loop']) for t in src['tracks']),104);self.assertEqual(sum(t['initial_history_nonzero'] for t in src['tracks']),13);self.assertEqual(sum(bool(t['loop']) and t['loop_geometry_supported'] for t in src['tracks']),104)
+  self.assertEqual(len(src['music_hall_catalog']),99);self.assertEqual(index.hall_member(src,1),5)
+  self.assertEqual(len({r['member'] for r in src['music_hall_catalog']}),99)
   with tempfile.TemporaryDirectory() as folder:
+   result=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc',os.environ['AT1_DISC_PAK'],'--hall-entry','1','--file','HD/first.wav'],capture_output=True,text=True,timeout=30)
+   self.assertEqual(result.returncode,0,result.stderr);self.assertIn('0 5 \"HD/first.wav\"',result.stdout)
    folder=Path(folder);cpp=folder/'check.cpp';cpp.write_text('#include "native_lossless_game.hpp"\n#include <iostream>\nint main(int argc,char**argv){if(argc!=2)return 9;return ps2::iop::native_music::inspect_game_lossless_pack(argv[1],std::cout);}\n')
    runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=folder/'check'
    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-o',str(exe)],check=True,timeout=90)
