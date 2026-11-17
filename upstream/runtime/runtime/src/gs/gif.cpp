@@ -45,6 +45,7 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
             p.regs = q.d[1];
             p.loop = 0;
             p.reg = 0;
+            if constexpr (requires { sink.scene_tag(data, qwc); }) sink.scene_tag(data+std::size_t(i)*16,qwc-i);
             sink.tag(p, q);
             p.active = p.nloop != 0;
             // Replacement belongs at the real GIF consumer, AFTER the game has
@@ -163,6 +164,12 @@ struct GsSink {
     int path;
     const std::uint8_t *native_batch = nullptr;
     std::span<const at1::native_packets::Claim> native_claims{};
+    const at1_scene_provenance::Message *scene=nullptr;
+    const at1_scene_provenance::Claim *scene_claim=nullptr;
+    void scene_tag(const std::uint8_t *data,std::uint32_t remaining) {
+        scene_claim=nullptr;if(!scene||remaining<7)return;
+        for(unsigned i=0;i<scene->count;++i)if(data==scene->stream.data()+scene->claims[i].offset){scene_claim=&scene->claims[i];return;}
+    }
     bool native_packet(const std::uint8_t *data, std::uint32_t qwc) {
         // Only a sealed claim at this exact real tag boundary may draw. Claims
         // cannot be stolen by identical packets elsewhere in the same batch.
@@ -197,6 +204,12 @@ struct GsSink {
         return true;
     }
     void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
+        if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
+        const auto *claim=scene_claim;
+        const bool owned=scene&&claim&&data==scene->stream.data()+claim->offset+16&&
+            count==6&&nreg==6&&reg==0&&regs==0xffffffffff535316ull;
+        at1_scene_provenance::Scope observation(owned?claim:nullptr,scene?scene->serial:0);
+        scene_claim=nullptr;
         gs::write_packed_run(data, count, regs, nreg, reg);
     }
     void reglist(std::uint32_t reg, std::uint64_t value) {
@@ -440,6 +453,27 @@ void transfer_native(const at1::native_packets::Message &message) {
     if (gs::queue::role() != gs::queue::Role::Vu) scan(g_scan[3], message.packet.data(), message.qwc);
     gs::queue::post(gs::queue::kGifNative, 3, message.qwc, &message, sizeof message);
 }
+// Separate diagnostic envelope, never held or reconstructed. Unsupported
+// ownership falls back to the unchanged ordinary GIF bytes.
+void transfer_scene(const at1_scene_provenance::Message &m) {
+    if(!at1_scene_provenance::valid_message(m)) {if(m.qwc<=512)transfer(3,m.stream.data(),m.qwc);return;}
+    if(!hold_here()) {
+        scan(g_scan[3],m.stream.data(),m.qwc);
+        gs::queue::post(gs::queue::kGifScene,3,m.qwc,&m,sizeof m);return;
+    }
+    if(!native_ui_transfer_ready()||gs::external::selected()){transfer(3,m.stream.data(),m.qwc);return;}
+    std::uint32_t done=0;while(done<m.qwc)done+=packet_length(m.stream.data()+std::size_t(done)*16,m.qwc-done);
+    if(!gs::queue::active()){render_scene(m);return;}
+    if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],m.stream.data(),m.qwc);
+    gs::queue::post(gs::queue::kGifScene,3,m.qwc,&m,sizeof m);
+}
+void render_scene(const at1_scene_provenance::Message &m) {
+    if(!at1_scene_provenance::valid_message(m)||!native_ui_render_ready()||gs::external::selected()||!at1_scene_provenance::render_begin(m)) {
+        if(m.qwc<=512)render(3,m.stream.data(),m.qwc);
+        return;
+    }
+    GsSink sink{3};sink.scene=&m;walk(g_paths[3],m.stream.data(),m.qwc,sink);
+}
 bool native_packet_render_ready() {
     const auto &p=g_paths[3];
     return !g_paths[1].active && !g_paths[2].active && p.active &&
@@ -582,3 +616,4 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+

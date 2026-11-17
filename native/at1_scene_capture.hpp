@@ -44,6 +44,7 @@ inline std::uint64_t (*frame_number)() = nullptr; // set before EE startup
 inline Frame pending, retained;
 inline Stats stats;
 inline std::uint32_t pending_sp{}, pending_ra{};
+inline std::uint64_t pending_epoch{};
 inline bool active{}, have_retained{};
 struct SpritePending { unsigned stack{}, actor{}, component{}, index{}, packet{}, context{}; bool active{}; };
 inline SpritePending sprite_pending;
@@ -82,6 +83,7 @@ inline void begin(const Cpu &c) {
     if(g_watch_on || !range(c.r[29].w[0]-16u,16) || !source_matches()) {++stats.rejected;return;}
     pending={};sprite_pending={};pending.transaction=stats.begun;
     pending.source_frame=frame_number?frame_number():0;
+    pending_epoch=scratch_revision::snapshot80(0).epoch;
     pending_sp=c.r[29].w[0];pending_ra=c.r[31].w[0];
     for(unsigned i=0;i<kActors;++i){
         auto &actor=pending.actors[i];actor.source_address=load<std::uint32_t>(PS2_RAM+0xd11e20+i*4);
@@ -102,7 +104,7 @@ inline void sprite_begin(const Cpu &c) {
     if(sprite_pending.active)++pending.sprite_rejected;
     sprite_pending={};
     const unsigned sp=c.r[29].w[0], ptr=c.r[13].w[0], actor=c.r[20].w[0]-64u;
-    if(g_watch_on||!range(sp,352)||c.r[30].w[0]!=0xd01850||
+    if(g_watch_on||!pending_epoch||scratch_revision::snapshot80(0).epoch!=pending_epoch||!range(sp,352)||c.r[30].w[0]!=0xd01850||
        load<unsigned>(PS2_RAM+sp+296)!=0x1b5294||!range(actor,kActorBytes)||
        ptr<0x70000000u||ptr>0x70004000u-112u||(ptr&15)||
        (ptr&8191u)>8192-112||!source_matches()) {++pending.sprite_rejected;return;}
@@ -113,7 +115,7 @@ inline void sprite_begin(const Cpu &c) {
 inline void sprite_end(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed)||!active||!sprite_pending.active)return;
     const auto owner=sprite_pending;sprite_pending={};
-    if(g_watch_on||c.r[29].w[0]!=owner.stack||c.r[20].w[0]!=owner.actor+64||
+    if(g_watch_on||scratch_revision::snapshot80(0).epoch!=pending_epoch||c.r[29].w[0]!=owner.stack||c.r[20].w[0]!=owner.actor+64||
        c.r[30].w[0]!=owner.context||c.r[19].w[0]!=owner.component||c.r[12].w[0]!=owner.packet||
        load<unsigned>(PS2_RAM+owner.stack+296)!=0x1b5294||
        load<unsigned>(PS2_RAM+owner.stack+208)!=owner.index||
@@ -137,7 +139,7 @@ inline void end(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed)||!active)return;
     active=false;
     if(sprite_pending.active){++pending.sprite_rejected;sprite_pending={};}
-    if(g_watch_on || c.r[29].w[0]!=pending_sp-16u ||
+    if(g_watch_on || scratch_revision::snapshot80(0).epoch!=pending_epoch || c.r[29].w[0]!=pending_sp-16u ||
        load<std::uint32_t>(PS2_RAM+c.r[29].w[0]+8)!=pending_ra || !source_matches() ||
        (frame_number && frame_number()!=pending.source_frame)) {++stats.rejected;return;}
     pending.table_unchanged=true;pending.actor_positions_restored=true;

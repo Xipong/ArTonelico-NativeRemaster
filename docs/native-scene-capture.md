@@ -146,5 +146,7 @@ This establishes a source-grounded **actor → produced packet** observation, no
 allocation-generation identity, consumed-DMA identity, or GPU primitive identity.
 The report explicitly keeps `sprite_gpu_identity_proven=false`. There is no
 matching by pixel appearance, no packet rewrite, no positional lerp, and no
-interpolated presentation. The remaining transport must prove scratch revision,
-DMA ownership, GIF primitive assembly, batching and draw-order correspondence.
+interpolated presentation. The separate provenance diagnostic now checks scratch revisions, DMA ownership
+and exact packed-sprite GIF/GS assembly. GPU batching, complete draw-order
+coverage and generation/camera semantics still require proof; see
+`native-scene-provenance.md`.

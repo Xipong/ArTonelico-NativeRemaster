@@ -948,6 +948,7 @@ void transfer(const State &s, std::uint64_t dir) {
     if (s.count < needed) return;
     if (draw) {
         if (!trace::g_any || trace::draw(s, needed)) {
+            at1_scene_provenance::primitive(prim,s.queue,needed);
             if (cpu_raster()) raster::draw(s, s.queue, needed);
 #ifdef PS2_GPU
             if (gpu_on()) gpu::draw(s, s.queue, needed);
@@ -1759,6 +1760,10 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         }
         switch (h.type) {
         case queue::kGif: gif::render(static_cast<int>(h.arg0), payload, h.arg1); break;
+        case queue::kGifScene: {
+            if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::render_scene(m);}
+            break;
+        }
         case queue::kGifNative: {
             at1::native_packets::Message message; std::memcpy(&message,payload,sizeof message);
             gif::render_native(message); break;
@@ -2023,3 +2028,4 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+

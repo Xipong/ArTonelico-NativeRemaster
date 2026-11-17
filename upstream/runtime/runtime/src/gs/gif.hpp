@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include "at1_native_packets.hpp"
+#include "at1_scene_provenance.hpp"
 
 namespace ps2::state {
 class Stream;
@@ -18,6 +19,8 @@ void transfer(int path, const std::uint8_t *data, std::uint32_t qwc);
 void end_runaway_kick(std::uint32_t address);
 void render(int path, const std::uint8_t *data, std::uint32_t qwc);
 void render_reset();
+void transfer_scene(const at1_scene_provenance::Message &message);
+void render_scene(const at1_scene_provenance::Message &message);
 void transfer_native(const at1::native_packets::Message &message);
 void render_native(const at1::native_packets::Message &message);
 bool native_packet_render_ready();
@@ -39,3 +42,4 @@ bool native_ui_transfer_ready(); // GIF transfer owner (EE or VU)
 bool native_ui_render_ready();   // render owner only
 
 }
+
