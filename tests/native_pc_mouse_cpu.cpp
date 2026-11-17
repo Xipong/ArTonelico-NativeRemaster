@@ -5,6 +5,9 @@
 #include "../native/at1_desktop_pointer.cpp"
 #include <thread>
 #include <source_location>
+#ifdef AT1_PC_WHEEL_SDL
+#include "desktop_input.hpp"
+#endif
 
 namespace ps2 {
 std::uint64_t pc_frame=10;
@@ -104,6 +107,42 @@ int main() {
     // Real Apply and Back follow the same native host transaction, not raw pad RAM.
     draw();seal();click(5);update();check(page::host_take(request)&&request.command==page::Command::apply);
     check(page::host_complete(request,host,true));update();
+    // Wheel steps use the same displayed settings row, never Apply or Back.
+    for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
+        draw();seal();const auto &r=page::pointer_shown.bounds[row];
+        const int x=int(std::int64_t(r[0]+r[2])*65536/(8*640));
+        const int y=int(std::int64_t(r[1]+r[3])*65536/(8*448));
+        check(transport.wheel(ps2::pc_frame,x,y,step).owned);
+        check(transport.wheel(ps2::pc_frame,x,y,step).owned); // queue duplicate, consume one
+        update();const bool changed=page::host_take(request);check(changed==(row<5));
+        if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
+        update();check(!page::host_take(request));
+    }
+#ifdef AT1_PC_WHEEL_SDL
+    SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");check(SDL_Init(SDL_INIT_VIDEO)==0);
+    auto *window=SDL_CreateWindow("PC wheel test, no game",0,0,1280,896,0);check(window!=nullptr);
+    desktop_input::State state;state.bind(window);state.set_focus(true);
+    for(auto convention:{SDL_MOUSEWHEEL_NORMAL,SDL_MOUSEWHEEL_FLIPPED})for(int sign:{-1,1}){
+        state.publish_environment(false,false,true);
+        co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+        draw();seal();const auto &r=page::pointer_shown.bounds[0];
+        SDL_Event e{};e.type=SDL_MOUSEWHEEL;e.wheel.windowID=SDL_GetWindowID(window);
+        e.wheel.mouseX=(r[0]+r[2])/4;e.wheel.mouseY=(r[1]+r[3])/4;
+        e.wheel.y=sign;e.wheel.direction=convention;
+        state.handle(e,true,false,ps2::pc_frame);state.handle(e,true,false,ps2::pc_frame);
+        const auto sample=state.sample(ps2::pc_frame);
+        check(!sample.test(keymap::kWheelUp) && !sample.test(keymap::kWheelDown));
+        update();check(page::host_take(request)&&request.command==page::Command::resolution);
+        check(request.step==(convention==SDL_MOUSEWHEEL_FLIPPED?-sign:sign));
+        check(page::host_complete(request,host,true));update();update();check(!page::host_take(request));
+    }
+    // No native owner: existing user wheel bindings remain intact.
+    transport.clear();SDL_Event fallback{};fallback.type=SDL_MOUSEWHEEL;
+    fallback.wheel.windowID=SDL_GetWindowID(window);fallback.wheel.mouseX=500;fallback.wheel.mouseY=300;
+    fallback.wheel.y=1;state.handle(fallback,true,false,ps2::pc_frame);
+    check(state.sample(ps2::pc_frame).test(keymap::kWheelUp));
+    SDL_DestroyWindow(window);SDL_Quit();
+#endif
     // Refused or unacknowledged images never become clickable.
     draw();seal(false);check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
     draw();seal();

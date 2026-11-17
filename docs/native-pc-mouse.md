@@ -40,8 +40,7 @@ close or failed presentation revoke stale clicks. Refused clicks are not saved
 for later replay. If the native renderer/font/page admission fails, original
 keyboard/controller widgets remain available and no invisible mouse targets
 are published. The seventh root entry is now also clickable when its native label is actually
-shown. Unrelated game menus, hover selection, wheel navigation and click-to-move
-are not enabled.
+shown. Unrelated game menus, hover selection and click-to-move are not enabled.
 
 ## Verification
 
@@ -71,3 +70,21 @@ Source changes, focus/viewport changes and stale ACKs refuse the click as for th
 child page. Right click is not advertised at this root scope; original keyboard
 and controller input retain their original System handlers. Missing native font
 or renderer keeps the original PC label and keyboard/controller entrance.
+
+## Wheel adjustment
+
+Wheel over one of the five displayed value rows now adjusts that setting:
+semantic wheel-up steps forward and wheel-down steps backward. SDL FLIPPED
+conventions are normalized before the native queue. The fitted viewport and
+exact shown glyph bounds are reused; blank areas, Apply, Back and the root label
+never perform a wheel action. Only the PC child advertises wheel ownership;
+existing user wheel bindings remain available when no such owner is shown.
+
+Multiple queued wheel events produce at most one host transaction before a new
+presented image is admitted. Original pad input wins, and the normal source,
+geometry, focus, presentation and lifecycle guards apply to wheel commands too.
+
+The optional real SDL State path is enabled with `AT1_PC_WHEEL_SDL=1`,
+`SDL2_INCLUDE_DIR` and `SDL2_LIBRARY` when running `test_native_pc_mouse.py`.
+It drives actual SDL normal/flipped events through viewport normalization, the
+production queue and native settings consumer, including user-binding fallback.

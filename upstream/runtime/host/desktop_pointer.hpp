@@ -10,11 +10,11 @@
 
 namespace desktop_input {
 enum class SurfaceKind { none, dialogue, menu };
-enum class PointerAction { activate, cancel };
+enum class PointerAction { activate, cancel, increment, decrement };
 struct Surface {
     SurfaceKind kind{};
     std::uint64_t generation{}, frame{};
-    bool can_advance{}, can_cancel{};
+    bool can_advance{}, can_cancel{}, can_adjust{};
 };
 struct PointerCommand {
     PointerAction action{};
@@ -68,6 +68,16 @@ public:
         }
         return result;
     }
+    PointerResult wheel(std::uint64_t frame, int x, int y, int direction) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        // Only an explicitly admitted settings owner consumes wheel bindings.
+        if(surface_.kind!=SurfaceKind::menu || !surface_.can_adjust)return {};
+        PointerResult result{true,0,surface_.generation};
+        if(!fresh(frame) || !direction || x<0 || y<0 || x>=65536 || y>=65536)return result;
+        if(size_<commands_.size())commands_[size_++]={direction>0?PointerAction::increment:PointerAction::decrement,
+            surface_.generation,frame,x,y,surface_.frame};
+        return result;
+    }
     bool dialogue_current(std::uint64_t frame, std::uint64_t generation, bool cancel) {
         std::lock_guard<std::mutex> lock(mutex_);
         return fresh(frame) && surface_.generation == generation && surface_.kind == SurfaceKind::dialogue &&
@@ -99,3 +109,4 @@ private:
 };
 inline PointerBridge &pointer_bridge() { static PointerBridge bridge; return bridge; }
 } // namespace desktop_input
+

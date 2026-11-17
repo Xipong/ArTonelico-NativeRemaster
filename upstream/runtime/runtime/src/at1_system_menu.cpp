@@ -184,7 +184,7 @@ PageBinding pointer_binding{};
 std::uint64_t pointer_serial{}, pointer_surface{};
 bool pointer_pending_draw=false;
 void pointer_reset() { pointer_draw={}; pointer_shown={}; pointer_surface=0; pointer_pending_draw=false; }
-bool pointer_take(unsigned &, bool &);
+bool pointer_take(unsigned &, bool &, int * = nullptr);
 struct HostState { HostView view; std::uint64_t epoch, completed; bool accepted; };
 HostState view() {
     std::lock_guard lock(host_mutex);
@@ -372,12 +372,12 @@ bool update_page(Cpu &c, const PageBinding &b) {
         // Parent must restore preview before withdrawing availability/reset.
         root(owner, h, b); return true;
     }
-    bool mouse=false, cancel=false;unsigned row=0;
+    bool mouse=false, cancel=false;unsigned row=0;int mouse_step=1;
     const bool pointer_owner=pointer_shown.owner==owner && pointer_shown.header==h;
     if (pointer_owner && (result || read<std::uint32_t>(b.input+8))) {
         pointer_revoke();desktop_input::pointer_bridge().clear();
     }
-    if (pointer_owner && !result && !read<std::uint32_t>(b.input+8) && pointer_take(row,cancel)) {
+    if (pointer_owner && !result && !read<std::uint32_t>(b.input+8) && pointer_take(row,cancel,&mouse_step)) {
         mouse=true;result=cancel?2:1;
         if (!cancel) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
     }
@@ -385,7 +385,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
     else if (result == 1 && selected == 5) send(h, Command::apply, 1);
     else if (selected < 5) {
         const auto buttons = read<std::uint32_t>(b.input + 8);
-        const int step = (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;
+        const int step = mouse ? mouse_step : (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;
         constexpr Command commands[]{Command::resolution, Command::fullscreen, Command::fps,
                                      Command::cursor, Command::scale};
         if (step) send(h, commands[selected], step);
@@ -692,7 +692,7 @@ bool pointer_matches(const PointerSnapshot &p) {
         PS2_RAM+p.header+strings_offset+(p.root?9:i+1)*string_bytes))return false;
     return true;
 }
-bool pointer_take(unsigned &row,bool &cancel) {
+bool pointer_take(unsigned &row,bool &cancel,int *step) {
     auto &bridge=desktop_input::pointer_bridge();const auto env=bridge.environment();
     const auto frame=ps2::frame_count();const auto p=pointer_shown;
     if (!pointer_surface) return false;
@@ -706,10 +706,12 @@ bool pointer_take(unsigned &row,bool &cancel) {
         // Compare fixed-point intervals directly. The viewport was normalized by
         // State; quarter pixels preserve exact 80+3*x/4 wide glyph endpoints.
         for(unsigned i=0;i<(p.root?1u:7u);++i){const auto &r=p.bounds[i];
+            const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
+            if(adjustment && (p.root || i>=5))continue; // never scroll Apply/Back/root
             const std::int64_t x=std::int64_t(cmd.x)*640*4,y=std::int64_t(cmd.y)*448*4;
             if(x>=std::int64_t(r[0])*65536 && x<std::int64_t(r[2])*65536 &&
                y>=std::int64_t(r[1])*65536 && y<std::int64_t(r[3])*65536){
-                row=i;cancel=false;pointer_revoke();bridge.clear();return true;
+                row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
             }
         }
     }

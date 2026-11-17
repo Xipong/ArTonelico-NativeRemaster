@@ -145,7 +145,9 @@ public:
             SDL_GetMouseState(&x, &y); // local coordinates only, never global key/button state
 #endif
             if (!viewport(x, y, widescreen, nx, ny)) return;
-            const bool up = wheel_vertical(e.wheel) > 0;
+            const int direction=wheel_vertical(e.wheel);
+            if(pointer_bridge().wheel(frame,nx,ny,direction).owned)return;
+            const bool up = direction > 0;
             tap(up ? keymap::kWheelUp : keymap::kWheelDown);
         }
     }
@@ -217,4 +219,5 @@ inline std::uint16_t buttons(const keymap::Config &config, const Snapshot &state
     return result;
 }
 } // namespace desktop_input
+
 
