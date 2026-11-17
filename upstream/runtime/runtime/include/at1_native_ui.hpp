@@ -225,9 +225,28 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
 // Direct source-area filtering can sum per-glyph integrals only when actual
 // nonzero ink cells do not overlap. Prove that in exact 1/48 logical-pixel units;
 // ambiguous overlap retains the existing max-coverage dense-grid path.
+struct HighInkBounds { int x0=96,y0=96,x1=0,y1=0; };
+inline HighInkBounds high_ink_bounds(const HighGlyph &glyph) {
+    HighInkBounds ink;
+    // Only row extremes can affect a bounding box. Read packed alpha bytes,
+    // skipping the empty border without visiting every interior nibble.
+    for(int y=0;y<96;++y) {
+        const auto *row=glyph.data()+y*48;
+        int first=0;
+        while(first<48 && row[first]==0) ++first;
+        if(first==48) continue;
+        int last=47;
+        while(last>first && row[last]==0) --last;
+        const int left=first*2+((row[first]&15)==0);
+        const int right=last*2+((row[last]&240)!=0)+1;
+        ink.x0=std::min(ink.x0,left);ink.x1=std::max(ink.x1,right);
+        ink.y0=std::min(ink.y0,y);ink.y1=y+1;
+    }
+    return ink;
+}
 inline bool direct_high_coverage(const Canvas &c) {
     if(!c.glyph_mode || !high_glyphs(c) || !valid(c)) return false;
-    struct Bounds { int x0=96,y0=96,x1=0,y1=0; };
+    using Bounds = HighInkBounds;
     struct Cached { const HighGlyph *glyph; Bounds ink; };
     std::vector<Cached> cache;
     std::vector<Bounds> boxes;
@@ -236,12 +255,7 @@ inline bool direct_high_coverage(const Canvas &c) {
         const auto *glyph=q.glyph.high.get();
         auto it=std::find_if(cache.begin(),cache.end(),[&](const auto &v){return v.glyph==glyph;});
         if(it==cache.end()) {
-            Bounds ink;
-            for(int y=0;y<96;++y)for(int x=0;x<96;++x)
-                if(((*glyph)[y*48+x/2]>>((x&1)*4))&15) {
-                    ink.x0=std::min(ink.x0,x);ink.y0=std::min(ink.y0,y);
-                    ink.x1=std::max(ink.x1,x+1);ink.y1=std::max(ink.y1,y+1);
-                }
+            const auto ink=high_ink_bounds(*glyph);
             cache.push_back({glyph,ink});it=cache.end()-1;
         }
         const auto &ink=it->ink;
