@@ -39,7 +39,7 @@ class GameLoopAot(unittest.TestCase):
      manifest.write_text(f'AT1_LOSSLESS_MUSIC_V2\n0 17 "track.{fmt}" {start} {total} 37 {37+total}\n')
      for mode in [1,2,3]:
       for version in [3,4]:subprocess.run([str(exe),str(manifest),str(start),str(length),str(mode),str(version)],check=True,timeout=30)
-   for fault in [1,2,3,4,5,6,8]:
+   for fault in [1,2,3,4,5,6,8,9,10]:
     subprocess.run([str(exe),str(manifest),str(start),str(length),'1','4',str(fault)],check=True,timeout=30)
    # A valid album loop with different points must not bind to this ADX header.
    manifest.write_text(f'AT1_LOSSLESS_MUSIC_V2\n0 17 "track.wav" {start+32} {total} 37 {37+total}\n')

@@ -198,3 +198,18 @@ Negative cases cover changed header/geometry/cursor, mismatched album loop,
 stop/reset, default-off admission and a deliberately mutated original callback.
 This evidence does not establish actual device playback, gapless listening,
 retail track mapping, Dolby processing or arbitrary loop support.
+
+### Intro compressed-cursor guard
+
+The intro now checks its compressed source byte cursor against the admitted header
+size plus completed ADX blocks, just as loop-body decoding checks its loop base.
+A seek or corrupted cursor cannot be hidden by unchanged frame/publication counts.
+A mismatch revokes the binding before invoking the replacement provider; the
+original PCM, decoder predictor history and publication state remain untouched.
+
+Regression tests mutate the cursor before the first intro block and after one
+valid block. The pinned original completion/publication/callback fixture then
+continues through four repeats and compares full CPU/non-PCM RAM against the
+same original execution. Already published replacement PCM is not rolled back:
+a late rejection can have an audible seam, but subsequent jobs stay original.
+This does not qualify live gapless playback or arbitrary seeking.

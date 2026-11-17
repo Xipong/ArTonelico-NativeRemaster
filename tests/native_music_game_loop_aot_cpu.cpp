@@ -93,7 +93,10 @@ int main(int argc,char**argv){using namespace proof;using proof::ld32;using proo
     w(J+32,L+position*2);w(J+36,R+position*2);
     for(unsigned i=0;i<frames;++i){st16(L+(position+i)*2,777);st16(R+(position+i)*2,888);}
     c={};c.r[16].w[0]=D;c.r[29].w[0]=SP;c.budget=1000000;st64(SP+32,0x12345678);
-    if(replacing&&fault&&((segment==1&&offset==0)||(fault==5&&offset>0))) {
+    // Corrupt only the compressed intro cursor; frame counts remain plausible.
+    // Both baseline and replacing passes run the same original state afterward.
+    if((fault==9&&segment==0&&offset==0)||(fault==10&&segment==0&&offset==256))w(T+68,ld32(T+68)+1);
+    if(replacing&&fault&&fault!=9&&fault!=10&&((segment==1&&offset==0)||(fault==5&&offset>0))) {
      if(fault==1)w(D+40,start+32);
      if(fault==2)w(T+52,start+32);
      if(fault==3)invalidate_replacement_bindings();
@@ -104,7 +107,12 @@ int main(int argc,char**argv){using namespace proof;using proof::ld32;using proo
      return 0;
     }
     observe_loop(c,0x399688);
-    if(replacing){assert(replacement_stats().frames==published+frames);for(unsigned i=0;i<frames;++i){assert(load<std::int16_t>(L+(position+i)*2)==sample(begin+offset+i,false));assert(load<std::int16_t>(R+(position+i)*2)==sample(begin+offset+i,true));}}
+    const bool admitted=replacing&&fault!=9&&!(fault==10&&(segment||offset>=256));
+    if(replacing&&!admitted){
+     assert(replacement_stats().frames==(fault==10?256u:0u));
+     for(unsigned i=0;i<frames;++i){assert(load<std::int16_t>(L+(position+i)*2)==777);assert(load<std::int16_t>(R+(position+i)*2)==888);}
+    }
+    if(admitted){assert(replacement_stats().frames==published+frames);for(unsigned i=0;i<frames;++i){assert(load<std::int16_t>(L+(position+i)*2)==sample(begin+offset+i,false));assert(load<std::int16_t>(R+(position+i)*2)==sample(begin+offset+i,true));}}
     original_done::run(c,0x399688);
     // Exact original publication tail after both queue channels accepted PCM.
     c={};c.r[18].w[0]=T;c.r[19].w[0]=frames;c.r[23].w[0]=D;c.r[22].w[0]=2;c.r[2].w[0]=2;c.r[29].w[0]=SP;c.budget=1000000;st32(SP+32,frames/32*36);st64(SP+120,0x12345678);
@@ -117,7 +125,7 @@ int main(int argc,char**argv){using namespace proof;using proof::ld32;using proo
   }
   assert(snapshots==1&&restores==4);
   if(!pass){std::memcpy(reference.data(),g_ram,kRamSize);reference_cpu=c;}
-  else {assert(replacement_stats().frames==start+length*4);assert(!std::memcmp(&c,&reference_cpu,sizeof c));assert(!std::memcmp(g_ram,reference.data(),L));assert(!std::memcmp(g_ram+R+8192,reference.data()+R+8192,kRamSize-R-8192));}
+  else {assert(replacement_stats().frames==(fault==9?0u:fault==10?256u:start+length*4));assert(!std::memcmp(&c,&reference_cpu,sizeof c));assert(!std::memcmp(g_ram,reference.data(),L));assert(!std::memcmp(g_ram+R+8192,reference.data()+R+8192,kRamSize-R-8192));}
  }
  std::cout<<"original completion + publication + intro/repeat loop PCM equivalence PASS\n";
 }

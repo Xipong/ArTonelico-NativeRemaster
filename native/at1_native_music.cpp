@@ -785,7 +785,10 @@ LoopMapping LoopMapper::consume(const LoopCapture &e) {
      std::uint64_t(baseline)+published+frames>0xffffffffu||
      std::uint64_t(t[1])+std::uint64_t(j[2])*18>0xffffffffu||
      std::uint64_t(t[5])+std::uint64_t(j[2])*18>0xffffffffu||
-     (!intro&&t[5]!=std::uint64_t(start_byte)+std::uint64_t(segment/32)*36))return fail();
+     // The intro consumes compressed bytes too. A changed source byte cursor
+     // must not be hidden by still-plausible frame/publication counters.
+     t[5]!=(intro ? std::uint64_t(start_byte)-std::uint64_t(start/32)*36 : std::uint64_t(start_byte))+
+              std::uint64_t(segment/32)*36)return fail();
   pending=true;pending_frames=static_cast<std::uint32_t>(frames);pending_bytes=j[2]*18;
   before_bytes=t[1];before_source_bytes=t[5];
   return {true,cursor,pending_frames}; // mapping only; caller must enforce source binding and memory bounds
