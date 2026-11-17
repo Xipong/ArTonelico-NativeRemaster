@@ -2,7 +2,7 @@
 // Dormant source provenance, NOT scene ownership or presentation permission.
 // Configure only before/after EE execution. All operations are single-producer;
 // take() returns values, never a reference into RAM or mutable retained storage.
-#include "at1_hse_owner_epoch.hpp"
+#include "at1_hse_actor_session.hpp"
 #include "at1_hse_owner_layout.hpp"
 #include "at1_hse_source_signatures.hpp"
 #include "at1_hse_register_bridge.hpp"
@@ -17,12 +17,15 @@ struct Receipt {
  Inputs inputs{};std::array<std::uint32_t,3> output_xyz{};
  std::uint64_t draw_sequence{}; // observed call sequence, NEVER a simulation tick
 };
-inline at1::hse_owner_epoch::Ledger<> ledger;
+inline at1::hse_actor_session::Session<Receipt> session;
+// Transitional source-bridge names; all storage belongs to the native session.
+inline auto& ledger=session.ledger;
 inline const std::uint8_t* ram=nullptr;
 inline std::size_t ram_bytes{};
-inline bool enabled=false,have_receipt=false;
-inline std::uint64_t draw_sequence{};
-inline Receipt retained;
+inline bool enabled=false;
+inline auto& have_receipt=session.have_receipt;
+inline auto& draw_sequence=session.draw_sequence;
+inline auto& retained=session.retained;
 struct Reset {Ticket ticket{};std::uint32_t sp{};std::uint64_t ra{};};
 inline Reset reset;
 struct Draw {std::uint32_t owner{},sp{};std::uint64_t ra{};Ticket actor{};Inputs inputs{};bool admitted{};};
@@ -80,8 +83,7 @@ inline void draw_complete(const Cpu&c)noexcept{
 }
 inline void draw_abort(const Cpu&)noexcept{if(!valid())return;draw={};}
 inline bool take(Receipt&out)noexcept{
- if(!valid()||!have_receipt)return false;have_receipt=false;
- if(!ledger.owns(retained.actor))return false;
- out=retained;return true;
+ if(!valid())return false;
+ return session.take(out);
 }
 }
