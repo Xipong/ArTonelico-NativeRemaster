@@ -1,8 +1,10 @@
 #include "quickmenu.hpp"
+#include "../runtime/include/at1_utf8.hpp"
 
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <limits>
 
 namespace quickmenu {
 namespace {
@@ -118,18 +120,20 @@ std::map<char32_t,Glyph> g_glyphs;
 bool g_russian = false;
 std::u32string unicode(const std::string &s) {
     std::u32string result;
-    for(std::size_t i=0;i<s.size();) {
-        const auto c=static_cast<unsigned char>(s[i++]); char32_t cp=c; int n=0;
-        if(c>=0xc2&&c<=0xdf){cp=c&31;n=1;}else if(c>=0xe0&&c<=0xef){cp=c&15;n=2;}else if(c>=0xf0&&c<=0xf4){cp=c&7;n=3;}
-        else if(c>=128){result+=U'?';continue;}
-        bool ok=i+std::size_t(n)<=s.size();
-        for(int j=0;j<n&&ok;++j){const auto b=static_cast<unsigned char>(s[i++]);ok=(b&0xc0)==0x80;cp=(cp<<6)|(b&63);}
-        result+=ok?cp:U'?';
+    for(std::size_t at=0;at<s.size();) {
+        const auto scalar=at1::utf8::next(s,at);
+        result+=scalar.valid?scalar.value:U'?';at+=scalar.bytes;
     }
     return result;
 }
 int ui_width(const std::string &s) {
-    int width=0;for(auto ch:unicode(s)){const auto it=g_glyphs.find(ch);width+=it==g_glyphs.end()?12:it->second.advance;}return width;
+    int width=0;
+    for(auto ch:unicode(s)) {
+        const auto it=g_glyphs.find(ch);const int advance=it==g_glyphs.end()?12:it->second.advance;
+        if(advance>std::numeric_limits<int>::max()-width)return std::numeric_limits<int>::max();
+        width+=advance;
+    }
+    return width;
 }
 const char *ui(const char *ru,const char *en){return g_russian?ru:en;}
 std::string settings_action_label(const Values &v) {
@@ -145,7 +149,10 @@ std::string settings_action_hint(const Values &v) {
 // Fit complete UTF-8 characters by the real glyph advances. Reserve one tile
 // at the right edge because glyph ink can extend past its advance.
 std::string fit_control_text(std::string text,int pixels) {
-    const int limit=std::max(0,pixels-24);
+    const int limit=pixels<=24?0:pixels-24;
+    // Diagnostics may contain malformed bytes. Keep surrounding characters and
+    // make the measured/truncated string use the same valid byte boundaries.
+    if(!at1::utf8::valid(text))text=at1::utf8::sanitize(text);
     if(ui_width(text)<=limit)return text;
     const std::string suffix="...";
     if(ui_width(suffix)>limit)return {};
@@ -153,12 +160,12 @@ std::string fit_control_text(std::string text,int pixels) {
     int used=0;std::size_t end=0;
     // Linear in input length: long diagnostic paths must not repeatedly decode
     // the entire string once per removed character.
-    for(const auto ch:unicode(text)){
-        const auto glyph=g_glyphs.find(ch);
+    while(end<text.size()){
+        const auto scalar=at1::utf8::next(text,end);
+        const auto glyph=g_glyphs.find(scalar.value);
         const int advance=glyph==g_glyphs.end()?12:glyph->second.advance;
-        if(used+advance>budget)break;
-        used+=advance;++end;
-        while(end<text.size()&&(static_cast<unsigned char>(text[end])&0xc0)==0x80)++end;
+        if(advance>budget-used)break;
+        used+=advance;end+=scalar.bytes;
     }
     text.resize(end);
     return text+suffix;

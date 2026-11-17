@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class NativeUtf8(unittest.TestCase):
     def test_decoder_and_caption_consumer(self):
         with tempfile.TemporaryDirectory() as directory:
-            for name in ('native_utf8_cpu', 'native_label_utf8_cpu'):
+            for name in ('native_utf8_cpu', 'native_label_utf8_cpu', 'native_quickmenu_utf8_cpu'):
                 binary=Path(directory)/name
                 subprocess.run([*shlex.split(os.environ.get('CXX','g++')), '-std=c++20', '-O1',
                     '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',

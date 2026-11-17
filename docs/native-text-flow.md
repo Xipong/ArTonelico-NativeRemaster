@@ -44,3 +44,10 @@ limit. Its separate ASCII/Russian font and newline grammar checks still apply.
 Accepting valid Japanese or supplementary Unicode in the decoder does not claim
 that these glyphs exist in the caption font. `tests/test_native_utf8.py` exercises
 the shared decoder and that actual catalog consumer.
+
+The PC quick menu uses those same scalar boundaries for drawing, measurement
+and ellipsis fitting. It substitutes malformed diagnostic bytes before fitting,
+preserving adjacent ASCII/Cyrillic instead of consuming them as continuations.
+Widths below one tile produce an empty label, and truncation cannot split a
+multibyte character. The decoder tests also exercise the real controls page in
+its English fallback and configured Russian font modes.
