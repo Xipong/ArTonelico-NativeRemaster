@@ -22,6 +22,12 @@ struct MusicRow {
     bool operator==(const MusicRow &) const = default;
 };
 using MusicRows = MediaRows<MusicRow,99>;
+struct MovieRow {
+    std::uint16_t ordinal{};
+    std::uint32_t label{},track{},music{},sound{};
+    bool operator==(const MovieRow &) const = default;
+};
+using MovieRows = MediaRows<MovieRow,23>;
 
 inline std::optional<MusicRows> observe_music_rows(std::span<const std::uint8_t> ram,
                                                   std::uint32_t object) {
@@ -37,6 +43,26 @@ inline std::optional<MusicRows> observe_music_rows(std::span<const std::uint8_t>
         const auto label=memory.u32(0x8963d0+16*i),track=memory.u32(0x8963d4+16*i);
         if(!memory.range(label,1)||memory.u32(object+3332+8*row)!=label)return {};
         result.entries[row++]={static_cast<std::uint16_t>(i),label,track};
+    }
+    if(row!=count)return {};
+    return result;
+}
+
+inline std::optional<MovieRows> observe_movie_rows(std::span<const std::uint8_t> ram,
+                                                  std::uint32_t object) {
+    const SourceRamView memory(ram);
+    if(!memory.range(object,4000)||!memory.range(0xc3f887,23)||!memory.range(0x896a00,23*16))return {};
+    const auto count=memory.u32(object+3976);
+    if(!count||count>23)return {};
+    MovieRows result;result.count=count;
+    unsigned row=0;
+    for(unsigned i=0;i<23;++i)if(i==0||ram[0xc3f887+i]) {
+        if(row>=count||memory.u16(object+3928+2*row)!=i||memory.u16(object+3328+8*row)!=0||
+           memory.u16(object+3330+8*row)!=3)return {};
+        const auto label=memory.u32(0x896a00+16*i);
+        if(!memory.range(label,1)||memory.u32(object+3332+8*row)!=label)return {};
+        result.entries[row++]={static_cast<std::uint16_t>(i),label,memory.u32(0x896a04+16*i),
+            memory.u32(0x896a08+16*i),memory.u32(0x896a0c+16*i)};
     }
     if(row!=count)return {};
     return result;

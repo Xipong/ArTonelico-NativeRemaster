@@ -707,25 +707,15 @@ Coordinator::KeyboardMenuBinding Coordinator::movie_binding(std::span<const std:
     if(require_map) {
         if(movie_session_.child_pending()||!movie_mapped_||u16(ram,o+2)!=0||!movie_map(ram,true))return {};
         const auto g=o+1040,w=g+58;
-        if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=movie_count_||u16(ram,w+1024)!=movie_count_||u16(ram,w+1026)!=1||
-           u16(ram,w+1028)!=0||u16(ram,w+1030)>=movie_count_||u16(ram,g+1088)>=movie_count_||
+        if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=movie_rows_.count||u16(ram,w+1024)!=movie_rows_.count||u16(ram,w+1026)!=1||
+           u16(ram,w+1028)!=0||u16(ram,w+1030)>=movie_rows_.count||u16(ram,g+1088)>=movie_rows_.count||
            (u16(ram,w+1036)&0x700)!=0x700)return {};
     }
     return {o,movie_generation_,f.scope,parent.phase};
 }
 bool Coordinator::movie_map(std::span<const std::uint8_t> ram,bool verify) const {
-    const auto o=movie_session_.object();if(!o||!range(ram,o,4000)||!range(ram,0xc3f887,23)||!range(ram,0x896a00,23*16))return false;
-    const auto count=u32(ram,o+3976);if(!count||count>23||(verify&&count!=movie_count_))return false;
-    unsigned row=0;
-    for(unsigned i=0;i<23;++i)if(i==0||ram[0xc3f887+i]) {
-        if(row>=count||u16(ram,o+3928+2*row)!=i||u16(ram,o+3328+8*row)!=0||u16(ram,o+3330+8*row)!=3)return false;
-        const auto label=u32(ram,0x896a00+16*i),track=u32(ram,0x896a04+16*i);
-        if(!range(ram,label,1)||u32(ram,o+3332+8*row)!=label)return false;
-        if(verify&&(movie_indices_[row]!=i||movie_labels_[row]!=label||movie_tracks_[row]!=track||movie_music_[row]!=u32(ram,0x896a08+16*i)||movie_sounds_[row]!=u32(ram,0x896a0c+16*i)))return false;
-        ++row;
-    }
-    if(row!=count)return false;
-    return true;
+    const auto observed=::at1::source_ui::observe_movie_rows(ram,movie_session_.object());
+    return observed && (!verify || *observed==movie_rows_);
 }
 void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
@@ -747,12 +737,9 @@ void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
         if(b.object&&c.r[16].w[0]==b.object&&std::uint64_t(sp)+64==b.object&&
            (u32(ram,sp+8)==0x13cca4||u32(ram,sp+8)==0x13ccdc)) {
             movie_mapped_=false;revoke();
-            if(movie_map(ram,false)&&serial(movie_generation_)) {
-                movie_count_=u32(ram,movie_session_.object()+3976);
-                for(unsigned row=0;row<movie_count_;++row) {
-                    const auto index=u16(ram,movie_session_.object()+3928+2*row);
-                    movie_indices_[row]=index;movie_labels_[row]=u32(ram,0x896a00+16*index);movie_tracks_[row]=u32(ram,0x896a04+16*index);movie_music_[row]=u32(ram,0x896a08+16*index);movie_sounds_[row]=u32(ram,0x896a0c+16*index);
-                }
+            const auto observed=::at1::source_ui::observe_movie_rows(ram,movie_session_.object());
+            if(observed&&serial(movie_generation_)) {
+                movie_rows_=*observed;
                 movie_mapped_=true;
             }
         }

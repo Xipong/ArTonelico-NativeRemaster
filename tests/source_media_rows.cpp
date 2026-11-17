@@ -49,5 +49,31 @@ int main() {
     w32(object+4740,99);auto full=media::observe_music_rows(ram,object);
     assert(full&&full->count==99&&full->entries[98].ordinal==98);
     w32(object+4740,0);assert(!media::observe_music_rows(ram,object));
-    std::cout << "native media rows PASS: Music ordering, identities, compact map and malformed sources\n";
+    auto movie_fixture=[&] {
+        std::fill(ram.begin(),ram.end(),0);
+        w32(object+3976,2);ram[0xc3f887+22]=1;
+        unsigned row=0;
+        for(unsigned i:{0u,22u}) {
+            w16(object+3928+2*row,i);w16(object+3330+8*row,3);
+            w32(object+3332+8*row,0x20000+i);w32(0x896a00+16*i,0x20000+i);
+            w32(0x896a04+16*i,500+i);w32(0x896a08+16*i,600+i);w32(0x896a0c+16*i,700+i);++row;
+        }
+    };
+    movie_fixture();const auto movies=media::observe_movie_rows(ram,object);assert(movies&&movies->count==2);
+    assert((movies->entries[0]==media::MovieRow{0,0x20000,500,600,700})); // first movie is always present
+    assert((movies->entries[1]==media::MovieRow{22,0x20016,522,622,722}));
+    for(auto address:{0x896a04u,0x896a08u,0x896a0cu}) {
+        movie_fixture();w32(address+16*22,1234);auto changed_movie=media::observe_movie_rows(ram,object);
+        assert(changed_movie&&changed_movie!=movies); // video, music and sound identities all matter
+    }
+    movie_fixture();w16(object+3928,1);assert(!media::observe_movie_rows(ram,object));
+    movie_fixture();ram[0xc3f887+21]=1;assert(!media::observe_movie_rows(ram,object));
+    movie_fixture();ram[0xc3f887+22]=0;assert(!media::observe_movie_rows(ram,object));
+    movie_fixture();w16(object+3328,1);assert(!media::observe_movie_rows(ram,object));
+    movie_fixture();w32(0x896a00,0);assert(!media::observe_movie_rows(ram,object));
+    movie_fixture();w32(object+3976,24);assert(!media::observe_movie_rows(ram,object));
+    movie_fixture();assert(!media::observe_movie_rows({},object));
+    assert(!media::observe_movie_rows(ram,0));assert(!media::observe_movie_rows(ram,UINT32_MAX-8));
+    assert(!media::observe_movie_rows(std::span<const std::uint8_t>(ram.data(),0xc3f887+22),object));
+    std::cout << "native media rows PASS: Music/Movie ordering, identities, compact maps and malformed sources\n";
 }

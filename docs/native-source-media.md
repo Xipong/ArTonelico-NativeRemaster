@@ -5,6 +5,10 @@ typed native values. `observe_music_rows` returns the visible row count and
 each Music Hall row's original ordinal, label address and track ID. It validates
 the unlock list, compact indices and actual UI cell records together.
 
+`observe_movie_rows` returns each Movie Theater row's ordinal, label, video,
+music and sound IDs. The original always-available first row and the unlocked
+rows preserve their exact ordering; all three media IDs participate in identity.
+
 The desktop coordinator captures the returned values at the real initializer
 hook and compares later observations with that snapshot. The normal
 framework/lifetime/render-acknowledgement checks still own input admission.

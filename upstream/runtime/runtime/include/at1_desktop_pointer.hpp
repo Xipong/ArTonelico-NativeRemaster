@@ -256,11 +256,9 @@ private:
     GalleryBinding gallery_navigation_{};
     ::at1::input::DrawEvidenceBuffer<GalleryBinding,SourceDrawFrame> gallery_evidence_{};
     ::at1::source_ui::SourceModalSession movie_session_{};
-    std::uint32_t movie_count_{};
     std::uint64_t movie_generation_{},movie_parent_scope_{};
     bool movie_mapped_{};
-    std::array<std::uint16_t,23> movie_indices_{};
-    std::array<std::uint32_t,23> movie_labels_{},movie_tracks_{},movie_music_{},movie_sounds_{};
+    ::at1::source_ui::MovieRows movie_rows_{};
     KeyboardMenuBinding movie_navigation_{};
     ::at1::input::DrawEvidenceBuffer<KeyboardMenuBinding,std::uint32_t> movie_evidence_{};
     std::uint16_t shop_id_{};
