@@ -344,14 +344,25 @@ Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<co
 }
 Coordinator::KeyboardMenuBinding Coordinator::save_binding(std::span<const std::uint8_t> ram) const {
     const auto o=save_object_;
-    // Only source-bound Save/Load slot selection. Never authorize formatting,
-    // overwrite prompts, progress/error dialogs or unknown native modals.
+    // Slot navigation, or the one source-identified Save overwrite prompt.
+    // Other messages, formatting, I/O progress and alternate entry modes stay closed.
     if(!save_ready_ || !save_entry_stack_ || !save_loop_stack_ || framework_depth_ ||
        !range(ram,o,63104) || u32(ram,save_global_)!=o ||
-       (save_mode_!=2 && save_mode_!=3) || u16(ram,o+63078)!=save_mode_ || u16(ram,o+63076)!=2 || u16(ram,o+63090)>=12 ||
+       (save_mode_!=2 && save_mode_!=3) || u16(ram,o+63078)!=save_mode_ || u16(ram,o+63090)>=12 ||
        (u32(ram,o+63096)&2) || u32(ram,save_entry_stack_-(save_mode_==2?16:8))!=(save_mode_==2?0x2bf34cu:0x2bf33cu) ||
        u32(ram,save_loop_stack_+24)!=(save_mode_==2?0x30c438u:0x30c548u)) return {};
-    return {o,save_generation_,save_loop_stack_,save_mode_};
+    const auto phase=u16(ram,o+63076);
+    if(phase!=2) {
+        const auto w=o+308;
+        if(save_mode_!=3 || phase!=10 || u16(ram,o+63080)!=17 ||
+           u32(ram,w)!=0x417c30 || u32(ram,w+12)!=2 || u32(ram,w+16)!=1 || u32(ram,w+24)!=o+1388 ||
+           u16(ram,w+1052)!=2 || u16(ram,w+1054)!=1 || u16(ram,w+1058)>=2 ||
+           !(u16(ram,w+1064)&256) || !ram[w+1070] ||
+           u16(ram,o+1388)!=3 || u16(ram,o+1390)!=3 || u32(ram,o+1392)!=0xa80000-26056 ||
+           u16(ram,o+1396)!=3 || u16(ram,o+1398)!=3 || u32(ram,o+1400)!=0xa80000-26048) return {};
+    }
+    // A slot ACK cannot authenticate the overwrite popup, or vice versa.
+    return {o,save_generation_,save_loop_stack_,save_mode_|(phase<<8)};
 }
 void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
