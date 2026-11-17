@@ -1063,6 +1063,7 @@ def main() -> int:
             ('dialogue_pointer', args.dialogue_pointer_hooks, 'dialogue-pointer-hooks-receipt.json'),
             ('pointer', args.pointer_hooks, 'pointer-hooks-receipt.json'),
             ('recipe_pointer', args.recipe_pointer_hooks, 'recipe-pointer-hooks-receipt.json'),
+            ('menu_keyboard', args.pointer_hooks and args.dialogue_pointer_hooks, 'at1-menu-keyboard-instrumentation.json'),
             ('battle_pointer', args.battle_pointer_hooks, 'at1-battle-pointer-instrumentation.json'),
             ('ui_text', args.ui_text_hooks, 'at1-ui-instrumentation.json'),
             ('name_text', args.name_text_hooks, 'at1-name-instrumentation.json'),
@@ -1118,12 +1119,12 @@ def main() -> int:
             # transform in place or mutate a stage after the next snapshot.
             result = generated if index == len(transforms) - 1 else Path(os.environ['AGENT_OBJ_DIR']) / (mode + '-generated')
             raw_inputs = game_inputs(stage, runtime)
-            if mode in ('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer', 'battle_pointer'):
+            if mode in ('fastboot', 'pointer', 'dialogue_pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'):
                 # This helper owns its exact source/ELF binding and fresh-output
                 # checks. Preserve its returned receipt without guessing a CLI.
                 options = {'desktop_modal': True} if (mode=='pointer' and args.dialogue_pointer_hooks) or mode=='recipe_pointer' else {}
                 transformed = apply_api_transform(script, stage, result, elf, **options)
-                if mode in ('pointer', 'recipe_pointer'):
+                if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
                     receipt[mode + '_hooks']['staged_adapter_sources'] = validate_pointer_sources(runtime, transformed)
                 if mode == 'recipe_pointer':
                     receipt['recipe_pointer_hooks']['setter_sources'] = {
@@ -1137,7 +1138,7 @@ def main() -> int:
                     receipt['battle_pointer_hooks']['setter_sources'] = {
                         name: file_binding(runtime / name) for name in
                         ('runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp')}
-                if mode == 'battle_pointer':
+                if mode in ('battle_pointer', 'menu_keyboard'):
                     if json.loads((result / result_name).read_text()) != transformed:
                         raise ValueError('battle instrumenter receipt/return mismatch')
                 else:

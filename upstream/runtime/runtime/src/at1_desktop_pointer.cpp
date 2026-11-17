@@ -160,7 +160,7 @@ bool Coordinator::serial(std::uint64_t &v) {
     ++v; return true;
 }
 void Coordinator::revoke() {
-    at1_system_menu::navigation_revoke();main_navigation_={};choice_navigation_={};recipe_navigation_={};battle_navigation_={};
+    at1_system_menu::navigation_revoke();main_navigation_={};choice_navigation_={};recipe_navigation_={};battle_navigation_={};equipment_navigation_={};equipment_collected_={};equipment_collected_frame_=0;equipment_draw_scope_=0;
     // Release the previous publisher BEFORE another can acquire the shared queue.
     choice_.set_modal_owner(false);
     at1_system_menu::pointer_revoke();pc_presented_generation_=0;
@@ -186,6 +186,7 @@ void Coordinator::cancel() {
     enabled_=false; revoke(); owner_=Owner::none;
     choice_.cancel(); dialogue_.bind_boot({});
     menus_={}; menu_depth_=0; recipe_.reset(); recipe_identity_={};
+    framework_={};framework_depth_=0;equipment_object_=equipment_entry_stack_=0;equipment_ready_=false;
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
 }
 void Coordinator::set_environment(bool focus, bool external, bool wide, std::uint64_t revision) {
@@ -203,6 +204,79 @@ bool Coordinator::clock_ok(std::uint64_t f) const {
 at1_crafting_pointer::Binding Coordinator::main_menu_binding() const noexcept {
     return menu_depth_ ? menus_[menu_depth_-1].binding : at1_crafting_pointer::Binding{};
 }
+Coordinator::KeyboardMenuBinding Coordinator::keyboard_menu_binding(std::span<const std::uint8_t> ram) const {
+    const auto o=equipment_object_;
+    if (!equipment_ready_ || !o || !framework_depth_ || !range(ram,o,100368)) return {};
+    const auto &top=framework_[framework_depth_-1];
+    if (top.object!=o || !top.scope || u32(ram,o+8)!=o ||
+        u32(ram,o+12)!=0x30d89c || u32(ram,o+16)!=0x30daa8 ||
+        u32(ram,o+20)!=0x30daf4 || u32(ram,o+24)!=0x30dafc ||
+        u32(ram,o+28)!=8 || u16(ram,o)>=8 ||
+        !u32(ram,o+1032) || u32(ram,o+1032)>16) return {};
+    constexpr std::uint32_t init[]={0x30dde8,0x30e284,0x30e9b8,0x30f188,0x30f5f4,0x30fc38,0x310094,0x310340};
+    constexpr std::uint32_t input[]={0x30e0b4,0x30e668,0x30ebd8,0x30f31c,0x30f870,0x30fcbc,0x3101bc,0x310408};
+    for(unsigned i=0;i<8;++i)if(u32(ram,o+32+i*4)!=init[i] || u32(ram,o+432+i*4)!=input[i])return {};
+    return {o,equipment_generation_,top.scope};
+}
+void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
+    if(!enabled_)return;
+    constexpr std::uint32_t sites[][2]={{0x310588,0x3c0c0001},{0x3105ec,0x3c0f0001},
+        {0x310604,0x3c0c0001},{0x13cc38,0x27bdffd0},{0x13cd68,0x25efffff},
+        {0x30dafc,0x27bdffe0},{0x30dc90,0xdfb00000}};
+    const auto site=std::find_if(std::begin(sites),std::end(sites),[&](const auto &s){return s[0]==pc;});
+    if(site==std::end(sites) || u32(ram,pc)!=(*site)[1]){cancel();return;}
+    const auto sp=c.r[29].w[0];
+    if(pc==0x310588) {
+        equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;
+        // Only the actual Equipment dispatch from the native main-menu ID6.
+        // A source draw, reused address or other call site cannot create it.
+        if(menu_depth_ && sp>=100368 && !(sp&15) && c.r[31].w[0]==0x2bf3a4 &&
+           std::uint64_t(sp)+32==menus_[menu_depth_-1].stack && range(ram,sp-100368,100368)) {
+            if(!serial(equipment_generation_))return;
+            equipment_entry_stack_=sp;equipment_object_=sp-100368;
+        }
+    } else if(pc==0x3105ec) {
+        if(equipment_object_ && sp==equipment_object_ &&
+           u32(ram,sp+8)==sp && u32(ram,sp+24)==0x30dafc &&
+           u32(ram,equipment_entry_stack_-16)==0x2bf3a4) equipment_ready_=true;
+        else {equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;}
+    } else if(pc==0x310604) {
+        if(sp==equipment_object_){equipment_ready_=false;equipment_object_=equipment_entry_stack_=0;}
+    } else if(pc==0x13cc38) {
+        // Observe ALL native framework frames. Unknown nested modals block the
+        // equipment owner rather than inheriting its keyboard authorization.
+        const auto object=c.r[4].w[0];
+        if(framework_depth_==framework_.size() || (sp&15) || sp<48 ||
+           !range(ram,sp-48,48) || !range(ram,object,1036) ||
+           (framework_depth_ && sp>=framework_[framework_depth_-1].stack)) {cancel();return;}
+        if(!serial(framework_serial_))return;
+        framework_[framework_depth_++]={object,sp,framework_serial_};
+        revoke();
+    } else if(pc==0x13cd68) {
+        if(framework_depth_) {
+            const auto &top=framework_[framework_depth_-1];
+            if(top.object!=c.r[16].w[0] || std::uint64_t(sp)+48!=top.stack){cancel();return;}
+            framework_[--framework_depth_]={};revoke();
+        }
+    }
+    frame_boundary(ram);
+    if(pc==0x30dafc) {
+        equipment_draw_scope_=0;
+        const auto binding=keyboard_menu_binding(ram);
+        if(owner_==Owner::equipment && binding.object && c.r[5].w[0]==binding.object &&
+           c.r[31].w[0]==0x13cd50 && std::uint64_t(sp)+48==framework_[framework_depth_-1].stack) {
+            equipment_draw_scope_=binding.scope;equipment_draw_stack_=sp;
+        }
+    } else if(pc==0x30dc90) {
+        const auto binding=keyboard_menu_binding(ram);
+        if(owner_==Owner::equipment && binding.object && equipment_draw_scope_==binding.scope &&
+           c.r[17].w[0]==binding.object && std::uint64_t(sp)+32==equipment_draw_stack_ &&
+           u32(ram,sp+24)==0x13cd50) {
+            equipment_collected_=binding;equipment_collected_frame_=collection_token_;
+        }
+        equipment_draw_scope_=0;
+    }
+}
 void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collection) {
     const auto env=transport_.environment();
     if (env.published) set_environment(env.focused,env.external,env.widescreen,env.viewport_revision);
@@ -216,6 +290,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     if (start_collection && collection_token_!=frame+1) {
         collection_token_=frame+1; collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
         dialogue_.begin_frame(collection_token_);
+        equipment_collected_={};equipment_collected_frame_=0;
     }
     Owner next=Owner::none;
     std::uint32_t slot=0; std::uint64_t generation=0;
@@ -232,7 +307,9 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
          u32(ram,b.owner+0xcd224)!=battle_turn_)))) {
         revoke(); serial(epoch_); battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
     }
+    const auto equipment=keyboard_menu_binding(ram);
     if (at1_system_menu::pointer_live()) next=Owner::pc_page;
+    else if (equipment.object) next=Owner::equipment;
     else if(widescreen_) {
         // Keyboard admission needs the source lifetime and render ACK, not a
         // guessed screen-space hit map. Keep every wide pointer path closed.
@@ -296,6 +373,12 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         else {battle_navigation_={};desktop_input::keyboard_navigation().revoke();}
     }
+    if(next==Owner::equipment && equipment_navigation_.generation) {
+        const auto env=transport_.environment();
+        if(equipment_navigation_==equipment && desktop_input::keyboard_navigation().active(frame_,env))
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        else {equipment_navigation_={};desktop_input::keyboard_navigation().revoke();}
+    }
     if (next==Owner::dialogue) {
         if (slot!=dialogue_slot_ || generation!=dialogue_generation_) {
             revoke(); serial(epoch_);
@@ -342,6 +425,11 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                     int(std::int64_t(r[3])*65536/(448*16))}};
             }
             transport_.publish(surface);
+        } else if (owner_==Owner::equipment) {
+            if (!(s.equipment==keyboard_menu_binding(ram))) continue;
+            transport_.clear(); // source-owned keys only, never a fabricated equipment hit map
+            equipment_navigation_=s.equipment;
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if (owner_==Owner::battle) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
             if (!battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,s.battle)) {
@@ -761,6 +849,10 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     s.viewport_matches=viewport_matches;
     if(owner_==Owner::pc_page) {
         s.valid=at1_system_menu::pointer_collect(frame,viewport_,s.pc);
+    } else if (owner_==Owner::equipment) {
+        s.valid=equipment_collected_frame_==frame && equipment_collected_.object &&
+                equipment_collected_==keyboard_menu_binding(ram);
+        if(s.valid)s.equipment=equipment_collected_;
     } else if (owner_==Owner::main_menu) {
         s.valid=collected_valid_ && collected_.frame==frame && consumed_menu_!=collected_.binding.generation;
         if (s.valid) s.menu=collected_;
@@ -778,6 +870,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) { s.valid=true; s.dialogue=*draw; }
     }
     collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
+    equipment_collected_={};equipment_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     bool full=false;
     {

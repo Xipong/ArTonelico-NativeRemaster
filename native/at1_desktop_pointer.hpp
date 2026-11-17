@@ -7,7 +7,7 @@
 #include "at1_system_menu.hpp"
 
 namespace ps2::at1_desktop_pointer {
-enum class Owner { none, main_menu, choice, dialogue, recipe, battle, pc_page };
+enum class Owner { none, main_menu, choice, dialogue, recipe, battle, pc_page, equipment };
 // One EE-owned modal coordinator. ONLY on_frame_presented may run on render:
 // it queues an ACK, never reads RAM/Cpu or calls a semantic bridge.
 class Coordinator {
@@ -34,6 +34,7 @@ public:
     at1_recipe_pointer::Binding recipe_binding() const noexcept { return recipe_.binding(); }
     void battle_observe(Cpu &, at1_battle_pointer::Seam, std::span<const std::uint8_t> ram);
     at1_battle_pointer::Binding battle_binding() const noexcept { return battle_identity_; }
+    void menu_keyboard_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     std::uint32_t selector_pressed(Cpu &, std::span<std::uint8_t> ram, std::uint32_t original);
     void before_draw(Cpu &, std::span<const std::uint8_t> ram);
     void after_draw(Cpu &, std::span<const std::uint8_t> ram);
@@ -50,6 +51,12 @@ public:
     at1_crafting_pointer::Binding main_menu_binding() const noexcept;
 private:
     struct MenuFrame { std::uint32_t stack{}; at1_crafting_pointer::Binding binding{}; };
+    struct KeyboardMenuBinding {
+        std::uint32_t object{};
+        std::uint64_t generation{}, scope{};
+        bool operator==(const KeyboardMenuBinding &) const = default;
+    };
+    struct FrameworkFrame { std::uint32_t object{}, stack{}; std::uint64_t scope{}; };
     struct Submitted {
         std::uint64_t frame{}, epoch{};
         Owner owner{};
@@ -60,7 +67,9 @@ private:
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
         at1_system_menu::PointerSnapshot pc{};
+        KeyboardMenuBinding equipment{};
     };
+    KeyboardMenuBinding keyboard_menu_binding(std::span<const std::uint8_t>) const;
     bool clock_ok(std::uint64_t frame) const;
     void refresh(std::span<const std::uint8_t> ram, bool start_collection = true);
     void handoff(Owner next);
@@ -95,6 +104,13 @@ private:
     at1_recipe_pointer::Binding recipe_navigation_{};
     at1_battle_pointer::Binding battle_navigation_{};
     at1_crafting_pointer::Binding main_navigation_{}; // admitted lifetime, not highlight geometry
+    std::uint32_t equipment_object_{}, equipment_entry_stack_{};
+    bool equipment_ready_{};
+    std::uint64_t equipment_generation_{}, framework_serial_{}, equipment_collected_frame_{}, equipment_draw_scope_{};
+    std::uint32_t equipment_draw_stack_{};
+    KeyboardMenuBinding equipment_navigation_{}, equipment_collected_{};
+    std::array<FrameworkFrame,16> framework_{};
+    unsigned framework_depth_{};
     Owner owner_{};
     std::uint64_t viewport_{}, epoch_{}, frame_{}, last_submitted_{}, menu_serial_{};
     std::uint64_t menu_surface_{}, consumed_menu_{}, consumed_choice_{}, collection_token_{};

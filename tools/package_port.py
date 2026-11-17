@@ -1042,7 +1042,7 @@ def prepare(args):
             for name, source in setters.items():
                 check_binding(contained(args.runtime_source, name), source, 'battle pointer setter')
             provenance['battle_pointer_hooks'] = {'staged_module_sources': expected, 'setter_sources': setters}
-        for mode in ('text', 'ui_text', 'widescreen', 'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'battle_pointer'):
+        for mode in ('text', 'ui_text', 'widescreen', 'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'):
             if mode + '_hooks' in native:
                 validate_project_binding(args.project, native[mode + '_hooks']['script'], 'tools/instrument_' + mode + '_units.py')
         if 'ui_text_hooks' in native:

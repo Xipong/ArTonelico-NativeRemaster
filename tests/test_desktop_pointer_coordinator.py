@@ -20,6 +20,7 @@ GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_pointer_units as pointer
 import instrument_dialogue_pointer_units as dialogue
+import instrument_menu_keyboard_units as menu_keyboard
 
 
 def load(name, path):
@@ -78,14 +79,19 @@ def test_exact_composition_reversible_and_drift_refused(transformed,tmp_path):
 def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     cxx=os.environ.get('CXX') or shutil.which('clang++')
     if not cxx:pytest.skip('existing C++20 compiler unavailable')
-    _,out,_=transformed
+    _,original_out,_=transformed
+    out=tmp_path/'equipment'
+    menu_keyboard.instrument(original_out,out,ELF)
+    for name in menu_keyboard.UNIT_SHA256:
+        with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(original_out/name).read_text()+'\n')
+        with pytest.raises(ValueError): menu_keyboard.transform_unit(name,(out/name).read_text())
     runtime=PRIVATE/'runtime-desktop-v2'
     system=(runtime/'runtime/src/system.cpp').read_text()
     vblank=system[system.index('void vblank() {'):system.index('void idle(Cpu &c)')]
     assert vblank.index('++g_frames;') < vblank.index('g_options.on_vblank()')
     assert 'std::uint64_t frame_count() { return g_frames; }' in system
     assert 'std::uint64_t frames_run() { return g_frames; }' in system
-    inc=['-I'+str(ROOT/'native'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host')]
+    inc=['-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host')]
     checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),
              *[out/n for n in [*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256]]])
     old=load('desktop_dialogue_fixture',ROOT/'tests/test_native_dialogue_pointer.py')
@@ -141,6 +147,12 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
         fragment=re.sub(r'^    if \(ps2::at1_text::observe[^\n]+\n','',fragment,flags=re.M)
         source+=f'void hook_{pc:08X}(Cpu&c){{{fragment}}}\n'
     source+='void common_draw(Cpu&c){'+part((out/'unit_006F.cpp').read_text(),0x2bee10,0x2bee40)+'}\n'
+    for name,pcs in menu_keyboard.SITES.items():
+        unittext=(out/name).read_text()
+        for pc in pcs:
+            at=unittext.index(f'L_{pc:08X}:\n')
+            source+=f'void equipment_hook_{pc:08X}(Cpu&c){{'+''.join(unittext[at:].splitlines(True)[:3])+'}\n'
+    source+=wrap('equipment_selector_native',part((out/'unit_0070.cpp').read_text(),0x2c2178,0x2c21ac))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
