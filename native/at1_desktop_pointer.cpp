@@ -222,7 +222,7 @@ bool Coordinator::serial(std::uint64_t &v) {
 void Coordinator::revoke() {
     title_navigation_=title_collected_=title_draw_={};title_collected_frame_=0;
     extra_navigation_=extra_collected_=extra_draw_={};extra_collected_frame_=0;
-    music_navigation_=music_collected_=music_draw_={};music_collected_frame_=0;
+    music_navigation_=music_collected_=music_draw_={};music_collected_frame_=0;movie_navigation_=movie_collected_=movie_draw_={};movie_collected_frame_=0;
     at1_system_menu::navigation_revoke();items_navigation_={};main_navigation_={};choice_navigation_={};recipe_navigation_={};battle_navigation_={};save_navigation_={};save_collected_={};save_draw_={};save_collected_frame_=0;equipment_navigation_={};equipment_collected_={};equipment_collected_frame_=0;equipment_draw_scope_=0;equipment_draw_binding_={};
     // Release the previous publisher BEFORE another can acquire the shared queue.
     choice_.set_modal_owner(false);
@@ -261,7 +261,7 @@ void Coordinator::cancel() {
     menus_={}; menu_depth_=0; recipe_.reset(); recipe_identity_={};
     save_ready_=false;save_object_=save_global_=save_entry_stack_=save_loop_stack_=save_caller_=0;save_title_scope_=0;
     title_object_=title_entry_stack_=0;title_ready_=title_action_pending_=false;
-    extra_object_=extra_entry_stack_=0;extra_parent_scope_=cards_extra_scope_=0;extra_ready_=extra_pending_=false;music_object_=music_entry_stack_=0;music_parent_scope_=0;music_ready_=music_mapped_=false;
+    extra_object_=extra_entry_stack_=0;extra_parent_scope_=cards_extra_scope_=0;extra_ready_=extra_pending_=false;music_object_=music_entry_stack_=0;music_parent_scope_=0;music_ready_=music_mapped_=false;movie_object_=movie_entry_stack_=0;movie_parent_scope_=0;movie_ready_=movie_mapped_=movie_pending_=false;
     framework_={};framework_depth_=0;equipment_object_=equipment_entry_stack_=0;equipment_ready_=false;
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
 }
@@ -478,7 +478,7 @@ std::uint64_t Coordinator::extra_parent_scope(std::span<const std::uint8_t> ram,
     return f.scope;
 }
 Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std::uint8_t> ram,ExtraChild child) const {
-    const bool cards_child=child==ExtraChild::cards,music_child=child==ExtraChild::music,has_child=child!=ExtraChild::none;
+    const bool cards_child=child==ExtraChild::cards,music_child=child==ExtraChild::music,movie_child=child==ExtraChild::movie,has_child=child!=ExtraChild::none;
     const auto o=extra_object_,p=o+1452,w=p+28;
     if(!extra_ready_||(has_child?!extra_pending_:extra_pending_)||!o||
        (has_child?(framework_depth_<2||framework_depth_>(cards_child?4u:3u)):framework_depth_!=2)||!range(ram,o,2608)||
@@ -490,7 +490,7 @@ Coordinator::KeyboardMenuBinding Coordinator::extra_binding(std::span<const std:
     for(unsigned i=0;i<4;++i)if(u32(ram,o+12+i*4)!=cb[i])return {};
     if(u32(ram,o+32)!=0x2d41c8||u32(ram,o+432)!=0x2d429c||u32(ram,p)!=0x895e30||
        u32(ram,p+12)!=7||u32(ram,p+16)!=1||u32(ram,p+24)!=o+2532||u16(ram,w+1024)!=7||u16(ram,w+1026)!=1||
-       u16(ram,w+1028)!=0||u16(ram,w+1030)>=7||(cards_child&&u16(ram,w+1030)!=0)||(music_child&&u16(ram,w+1030)!=6)||(u16(ram,w+1036)&0x700)!=0x700)return {};
+       u16(ram,w+1028)!=0||u16(ram,w+1030)>=7||(cards_child&&u16(ram,w+1030)!=0)||(music_child&&u16(ram,w+1030)!=6)||(movie_child&&u16(ram,w+1030)!=5)||(u16(ram,w+1036)&0x700)!=0x700)return {};
     constexpr std::uint32_t labels[]={0xa398d0,0xa398e8,0xa39900,0xa39918,0xa39928,0xa39938,0xa79690};
     for(unsigned i=0;i<7;++i)if(u16(ram,o+2532+i*8)!=3||u16(ram,o+2534+i*8)!=3||u32(ram,o+2536+i*8)!=labels[i])return {};
     // Parent availability belongs to the immutable presentation identity.
@@ -570,6 +570,87 @@ void Coordinator::music_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
         music_draw_={};
     }
 }
+Coordinator::KeyboardMenuBinding Coordinator::movie_binding(std::span<const std::uint8_t> ram,bool require_map) const {
+    const auto o=movie_object_;const auto parent=extra_binding(ram,ExtraChild::movie);
+    if(!movie_ready_||!o||!parent.object||parent.scope!=movie_parent_scope_||framework_depth_!=3||
+       !range(ram,o,4000)||std::uint64_t(o)+4000!=movie_entry_stack_||std::uint64_t(movie_entry_stack_)+64!=parent.object||
+       u32(ram,movie_entry_stack_+8)!=0x13cd18||u32(ram,o+3984)!=0x2d434c)return {};
+    const auto &f=framework_[2];
+    if(f.object!=o||f.stack!=o||!f.scope||f.caller!=0x2d70a4||f.initial_stage!=0||u32(ram,o-16)!=0x2d70a4||
+       u16(ram,o)!=0||u32(ram,o+8)!=o||u32(ram,o+28)!=1||u32(ram,o+1032)!=1)return {};
+    constexpr std::uint32_t cb[]={0x2d6cd0,0x2d6d5c,0,0x2d6d64};
+    for(unsigned i=0;i<4;++i)if(u32(ram,o+12+4*i)!=cb[i])return {};
+    if(u32(ram,o+32)!=0x2d6dc4||u32(ram,o+432)!=0x2d6f10)return {};
+    if(require_map) {
+        if(movie_pending_||!movie_mapped_||u16(ram,o+2)!=0||!movie_map(ram,true))return {};
+        const auto g=o+1040,w=g+58;
+        if(u32(ram,g+28)!=1||u32(ram,g+36)!=o+3328||u32(ram,g)!=0x434ca0||u32(ram,g+12)!=10||u32(ram,g+24)!=movie_count_||u16(ram,w+1024)!=movie_count_||u16(ram,w+1026)!=1||
+           u16(ram,w+1028)!=0||u16(ram,w+1030)>=movie_count_||u16(ram,g+1088)>=movie_count_||
+           (u16(ram,w+1036)&0x700)!=0x700)return {};
+    }
+    return {o,movie_generation_,f.scope,parent.phase};
+}
+bool Coordinator::movie_map(std::span<const std::uint8_t> ram,bool verify) const {
+    const auto o=movie_object_;if(!o||!range(ram,o,4000)||!range(ram,0xc3f887,23)||!range(ram,0x896a00,23*16))return false;
+    const auto count=u32(ram,o+3976);if(!count||count>23||(verify&&count!=movie_count_))return false;
+    unsigned row=0;
+    for(unsigned i=0;i<23;++i)if(i==0||ram[0xc3f887+i]) {
+        if(row>=count||u16(ram,o+3928+2*row)!=i||u16(ram,o+3328+8*row)!=0||u16(ram,o+3330+8*row)!=3)return false;
+        const auto label=u32(ram,0x896a00+16*i),track=u32(ram,0x896a04+16*i);
+        if(!range(ram,label,1)||u32(ram,o+3332+8*row)!=label)return false;
+        if(verify&&(movie_indices_[row]!=i||movie_labels_[row]!=label||movie_tracks_[row]!=track||movie_music_[row]!=u32(ram,0x896a08+16*i)||movie_sounds_[row]!=u32(ram,0x896a0c+16*i)))return false;
+        ++row;
+    }
+    if(row!=count)return false;
+    return true;
+}
+void Coordinator::movie_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
+    const auto sp=c.r[29].w[0];
+    if(pc==0x2d7034) {
+        movie_ready_=movie_mapped_=movie_pending_=false;movie_object_=movie_entry_stack_=0;movie_parent_scope_=0;
+        const auto p=extra_binding(ram,ExtraChild::movie);
+        if(p.object&&framework_depth_==2&&std::uint64_t(sp)+64==p.object&&u32(ram,sp+8)==0x13cd18&&
+           c.r[31].w[0]==0x2d434c&&sp>=4000&&!(sp&15)&&range(ram,sp-4000,4000)&&serial(movie_generation_)) {
+            movie_object_=sp-4000;movie_entry_stack_=sp;movie_parent_scope_=p.scope;
+        }
+        revoke();
+    } else if(pc==0x2d7098) {
+        movie_ready_=movie_object_&&sp==movie_object_&&u32(ram,sp+3984)==0x2d434c&&u32(ram,sp+8)==sp;revoke();
+    } else if(pc==0x2d70ac) {
+        if(sp==movie_object_){movie_object_=movie_entry_stack_=0;movie_parent_scope_=0;movie_ready_=movie_mapped_=movie_pending_=false;revoke();}
+    } else if(pc==0x2d6f00) {
+        const auto b=movie_binding(ram,false);
+        // First framework entry and later phase reinitialization have distinct exact returns.
+        if(b.object&&c.r[16].w[0]==b.object&&std::uint64_t(sp)+64==b.object&&
+           (u32(ram,sp+8)==0x13cca4||u32(ram,sp+8)==0x13ccdc)) {
+            movie_mapped_=false;revoke();
+            if(movie_map(ram,false)&&serial(movie_generation_)) {
+                movie_count_=u32(ram,movie_object_+3976);
+                for(unsigned row=0;row<movie_count_;++row) {
+                    const auto index=u16(ram,movie_object_+3928+2*row);
+                    movie_indices_[row]=index;movie_labels_[row]=u32(ram,0x896a00+16*index);movie_tracks_[row]=u32(ram,0x896a04+16*index);movie_music_[row]=u32(ram,0x896a08+16*index);movie_sounds_[row]=u32(ram,0x896a0c+16*index);
+                }
+                movie_mapped_=true;
+            }
+        }
+    } else if(pc==0x2d6f30||pc==0x2d7018) {
+        // Suspend before the native media call, even when it does not enter another framework.
+        const auto b=movie_binding(ram,false);
+        if(b.object&&c.r[17].w[0]==b.object&&std::uint64_t(sp)+80==b.object&&u32(ram,sp+24)==0x13cd18) {
+            if(pc==0x2d6f30&&c.r[2].w[0]==1){movie_pending_=true;revoke();}
+            else if(pc==0x2d7018&&movie_pending_){movie_pending_=false;revoke();}
+        }
+    }
+    frame_boundary(ram);
+    if(pc==0x2d6d64) {
+        movie_draw_={};const auto b=movie_binding(ram);
+        if(owner_==Owner::movie_theater&&b.object&&c.r[5].w[0]==b.object&&c.r[31].w[0]==0x13cd50&&std::uint64_t(sp)+48==b.object){movie_draw_=b;movie_draw_stack_=sp;}
+    } else if(pc==0x2d6db0) {
+        const auto b=movie_binding(ram);
+        if(owner_==Owner::movie_theater&&b.object&&movie_draw_==b&&c.r[16].w[0]==b.object+1040&&std::uint64_t(sp)+32==movie_draw_stack_&&u32(ram,sp+16)==0x13cd50){movie_collected_=b;movie_collected_frame_=collection_token_;}
+        movie_draw_={};
+    }
+}
 void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,std::span<const std::uint8_t> ram) {
     const auto sp=c.r[29].w[0];
     if(pc==0x2d438c) {
@@ -584,7 +665,7 @@ void Coordinator::extra_observe(Cpu &c,std::uint32_t pc,std::span<const std::uin
         extra_ready_=extra_object_&&sp==extra_object_&&u32(ram,sp+2592)==0x2d3d0c&&u32(ram,sp+8)==sp;
         revoke();
     } else if(pc==0x2d43fc) {
-        if(sp==extra_object_){extra_object_=extra_entry_stack_=0;extra_parent_scope_=cards_extra_scope_=0;extra_ready_=extra_pending_=false;music_object_=music_entry_stack_=0;music_parent_scope_=0;music_ready_=music_mapped_=false;revoke();}
+        if(sp==extra_object_){extra_object_=extra_entry_stack_=0;extra_parent_scope_=cards_extra_scope_=0;extra_ready_=extra_pending_=false;music_object_=music_entry_stack_=0;music_parent_scope_=0;music_ready_=music_mapped_=false;movie_object_=movie_entry_stack_=0;movie_parent_scope_=0;movie_ready_=movie_mapped_=movie_pending_=false;revoke();}
     } else if(pc==0x2d42b4||pc==0x2d4378) {
         if(extra_object_&&c.r[16].w[0]==extra_object_&&std::uint64_t(sp)+64==extra_object_&&u32(ram,sp+8)==0x13cd18) {
             if(pc==0x2d42b4&&c.r[2].w[0]==1){extra_pending_=true;revoke();}
@@ -671,7 +752,7 @@ void Coordinator::save_observe(Cpu &c, std::uint32_t pc, std::span<const std::ui
 }
 void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<const std::uint8_t> ram) {
     if(!enabled_)return;
-    constexpr std::uint32_t sites[][2]={{0x2d6bdc,0x27bded60},{0x2d6c40,0x3a0202d},{0x2d6c54,0xdfbf1290},{0x2d6b44,0xdfb00000},{0x2d699c,0x27bdffe0},{0x2d69f0,0xdfb00000},{0x2d3db0,0x27bdf660},{0x2d3e54,0x3a0202d},{0x2d3e60,0xc04f36e},{0x2d3c18,0x240f0001},{0x2d3d9c,0xdfb00000},{0x2d3504,0x27bdffe0},{0x2d358c,0x8e0f0970},{0x310588,0x3c0c0001},{0x3105ec,0x3c0f0001},
+    constexpr std::uint32_t sites[][2]={{0x2d7034,0x27bdf060},{0x2d7098,0x3a0202d},{0x2d70ac,0xdfbf0f90},{0x2d6f00,0xdfb00000},{0x2d6d64,0x27bdffe0},{0x2d6db0,0xdfb00000},{0x2d6f30,0x240f0002},{0x2d7018,0x1c0102d},{0x2d6bdc,0x27bded60},{0x2d6c40,0x3a0202d},{0x2d6c54,0xdfbf1290},{0x2d6b44,0xdfb00000},{0x2d699c,0x27bdffe0},{0x2d69f0,0xdfb00000},{0x2d3db0,0x27bdf660},{0x2d3e54,0x3a0202d},{0x2d3e60,0xc04f36e},{0x2d3c18,0x240f0001},{0x2d3d9c,0xdfb00000},{0x2d3504,0x27bdffe0},{0x2d358c,0x8e0f0970},{0x310588,0x3c0c0001},{0x3105ec,0x3c0f0001},
         {0x310604,0x3c0c0001},{0x13cc38,0x27bdffd0},{0x13cd68,0x25efffff},
         {0x30dafc,0x27bdffe0},{0x30dc90,0xdfb00000},
         {0x2c3d34,0x3c0c0001},{0x2c3d98,0x03a0202d},{0x2c3e24,0x3c0c0001},
@@ -687,6 +768,7 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
         {0x2dbba8,0x27bdffe0},{0x2dbd68,0xdfb10008},{0x2d438c,0x27bdf5d0},{0x2d43e8,0x3a0202d},{0x2d43fc,0xdfbf0a20},{0x2d42b4,0x240f0002},{0x2d4378,0x1c0102d},{0x2d4168,0x27bdffe0},{0x2d41b4,0xdfb00000}};
     const auto site=std::find_if(std::begin(sites),std::end(sites),[&](const auto &s){return s[0]==pc;});
     if(site==std::end(sites) || u32(ram,pc)!=(*site)[1]){cancel();return;}
+    if(pc==0x2d7034||pc==0x2d7098||pc==0x2d70ac||pc==0x2d6f00||pc==0x2d6d64||pc==0x2d6db0||pc==0x2d6f30||pc==0x2d7018){movie_observe(c,pc,ram);return;}
     if(pc==0x2d6bdc||pc==0x2d6c40||pc==0x2d6c54||pc==0x2d6b44||pc==0x2d699c||pc==0x2d69f0){music_observe(c,pc,ram);return;}
     if(pc==0x2d438c || pc==0x2d43e8 || pc==0x2d43fc || pc==0x2d42b4 || pc==0x2d4378 || pc==0x2d4168 || pc==0x2d41b4){extra_observe(c,pc,ram);return;}
     if(pc==0x2d3db0 || pc==0x2d3e54 || pc==0x2d3e60 || pc==0x2d3c18 || pc==0x2d3d9c || pc==0x2d3504 || pc==0x2d358c) {title_observe(c,pc,ram);return;}
@@ -839,7 +921,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     if (start_collection && collection_token_!=frame+1) {
         collection_token_=frame+1; shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
         dialogue_.begin_frame(collection_token_);
-        save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;
+        save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;movie_collected_={};movie_collected_frame_=0;
     }
     Owner next=Owner::none;
     std::uint32_t slot=0; std::uint64_t generation=0;
@@ -863,6 +945,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     const auto title=title_binding(ram);
     const auto extra=extra_binding(ram);
     const auto music=music_binding(ram);
+    const auto movie=movie_binding(ram);
     const auto save=save_binding(ram);
     const auto equipment=keyboard_menu_binding(ram);
     if (at1_system_menu::pointer_live()) next=Owner::pc_page;
@@ -884,6 +967,7 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
     else if(extra_object_) {
         if(cards_extra_scope_&&keyboard_menu_owner_==Owner::cards&&equipment.object)next=Owner::cards;
         else if(music.object)next=Owner::music_hall;
+        else if(movie.object)next=Owner::movie_theater;
         else if(extra.object)next=Owner::title_extra;
     }
     else if(title_object_) {
@@ -943,6 +1027,11 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         if(music_navigation_==music && desktop_input::keyboard_navigation().active(frame_,env))
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         else {music_navigation_={};desktop_input::keyboard_navigation().revoke();}
+    }
+    if(next==Owner::movie_theater && movie_navigation_.generation) {
+        if(movie_navigation_==movie && desktop_input::keyboard_navigation().active(frame_,env))
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        else {movie_navigation_={};desktop_input::keyboard_navigation().revoke();}
     }
     if(next==Owner::title_extra && extra_navigation_.generation) {
         if(extra_navigation_==extra && desktop_input::keyboard_navigation().active(frame_,env))
@@ -1017,7 +1106,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         // Source keyboard ownership does not depend on a coordinate transform.
         // Pointer admission does: movie/mixed fallback may use another aspect.
         if (!s.viewport_matches && owner_!=Owner::main_menu &&
-            owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
+            owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && owner_!=Owner::movie_theater && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
         if (!s.viewport_matches) {
             transport_.clear();menu_.cancel();recipe_.cancel();items_.cancel();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
@@ -1026,6 +1115,10 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         if(owner_==Owner::music_hall) {
             if(!(s.music==music_binding(ram)))continue;
             transport_.clear();music_navigation_=s.music;
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        } else if(owner_==Owner::movie_theater) {
+            if(!(s.movie==movie_binding(ram)))continue;
+            transport_.clear();movie_navigation_=s.movie;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if(owner_==Owner::title_extra) {
             if(!(s.extra==extra_binding(ram)))continue;
@@ -1957,6 +2050,9 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     } else if(owner_==Owner::music_hall) {
         s.valid=music_collected_frame_==frame && music_collected_.object && music_collected_==music_binding(ram);
         if(s.valid)s.music=music_collected_;
+    } else if(owner_==Owner::movie_theater) {
+        s.valid=movie_collected_frame_==frame && movie_collected_.object && movie_collected_==movie_binding(ram);
+        if(s.valid)s.movie=movie_collected_;
     } else if(owner_==Owner::title_extra) {
         s.valid=extra_collected_frame_==frame && extra_collected_.object && extra_collected_==extra_binding(ram);
         if(s.valid)s.extra=extra_collected_;
@@ -2008,7 +2104,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         if (const auto *draw=dialogue_.completed(); draw && draw->frame==frame) { s.valid=true; s.dialogue=*draw; }
     }
     shop_confirm_collected_valid_=false;quantity_collected_valid_=false;shop_collected_valid_=false;item_target_collected_valid_=item_confirm_collected_valid_=item_tabs_collected_valid_=items_collected_valid_=collected_valid_=choice_collected_valid_=recipe_collected_valid_=battle_collected_valid_=false;
-    save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;
+    save_collected_={};save_collected_frame_=0;equipment_collected_={};equipment_collected_frame_=0;title_collected_={};title_collected_frame_=0;extra_collected_={};extra_collected_frame_=0;music_collected_={};music_collected_frame_=0;movie_collected_={};movie_collected_frame_=0;
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     bool full=false;
     {

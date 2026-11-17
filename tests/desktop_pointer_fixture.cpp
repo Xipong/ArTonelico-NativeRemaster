@@ -1,3 +1,12 @@
+void movie_owned_update(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void equipment_hook_002D7034(ps2::Cpu&);
+void equipment_hook_002D7098(ps2::Cpu&);
+void equipment_hook_002D70AC(ps2::Cpu&);
+void equipment_hook_002D6F00(ps2::Cpu&);
+void equipment_hook_002D6D64(ps2::Cpu&);
+void equipment_hook_002D6DB0(ps2::Cpu&);
+void equipment_hook_002D6F30(ps2::Cpu&);
+void equipment_hook_002D7018(ps2::Cpu&);
 void movie_theater_map(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void movie_theater_update(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void music_constructor(ps2::Cpu&,std::uint32_t,std::uint32_t);
@@ -14,6 +23,8 @@ void music_hall_update(ps2::Cpu&,std::uint32_t,std::uint32_t);
 extern int music_command;
 extern std::vector<std::pair<unsigned,int>> movie_calls;
 extern bool movie_capture;
+extern void(*movie_playback_probe)();
+unsigned movie_playback_checks=0;
 void equipment_hook_002D438C(ps2::Cpu&);
 void equipment_hook_002D43E8(ps2::Cpu&);
 void equipment_hook_002D43FC(ps2::Cpu&);
@@ -931,6 +942,49 @@ int main(int argc,char **argv){try{
    transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music focus return reused ACK");mp();
    c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D6C54(c);flush();check(co.owner()!=Owner::music_hall&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music exit lease");
    c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Music return lent Extra ACK");ep();
+  }
+  {constexpr unsigned ENTRY=E-64,O=ENTRY-4000,G=O+1040;
+   ps2::st16(E+2510,5);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
+   std::fill(ram.begin()+O-128,ram.begin()+O+4000,0);
+   c={};c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d435c;equipment_hook_002D7034(c);flush();check(co.owner()!=Owner::movie_theater,"Movie borrowed Music origin");
+   c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d434c;equipment_hook_002D7034(c);
+   ps2::st32(O+3984,0x2d434c);ps2::st32(O+8,O);ps2::st32(O+28,1);ps2::st32(O+1032,1);
+   constexpr unsigned cb[]={0x2d6cd0,0x2d6d5c,0,0x2d6d64};for(unsigned i=0;i<4;++i)ps2::st32(O+12+4*i,cb[i]);ps2::st32(O+32,0x2d6dc4);ps2::st32(O+432,0x2d6f10);
+   c={};c.r[29].w[0]=O;equipment_hook_002D7098(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=O;c.r[31].w[0]=0x2d70a4;equipment_hook_0013CC38(c);ps2::st32(O-16,0x2d70a4);
+   auto init_movie=[&](){
+    c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;movie_theater_map(c,0,0);
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_list_initialize(c,0,0);
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[5].w[0]=7;c.r[6].w[0]=ps2::ld32(O+3976);c.r[7].w[0]=1;c.r[8].w[0]=O+3328;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_constructor(c,0,0);
+    c={};c.budget=1000000;c.r[4].w[0]=G;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;music_selector_activate(c,0,0);
+    ps2::st32(G+2144,0);ps2::st16(G+1092,0);ps2::st16(G+1088,0);ps2::st16(G+58+1030,0);
+    c={};c.r[16].w[0]=O;c.r[29].w[0]=O-64;ps2::st32(O-56,0x13cca4);equipment_hook_002D6F00(c);flush();
+   };
+   std::fill(ram.begin()+0xc3f887,ram.begin()+0xc3f887+23,0);ram[0xc3f887+3]=1;ram[0xc3f887+14]=255;init_movie();
+   check(co.owner()==Owner::movie_theater&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie missing separate owner or early ACK");
+   auto mb=[&](){c={};c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002D6D64(c);};
+   auto me=[&](){c.r[16].w[0]=G;c.r[29].w[0]=O-80;ps2::st32(O-64,0x13cd50);equipment_hook_002D6DB0(c);};
+   auto mp=[&](){mb();me();submit();};
+   mb();submit();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie partial draw");mp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie complete ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Movie invented pointer");
+   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1040u,1052u,1068u,1076u,3328u,3332u,3928u,3976u,3984u}){const auto old=ps2::ld32(O+off);ps2::st32(O+off,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie source drift");ps2::st32(O+off,old);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie repair reused ACK");mp();}
+   for(unsigned off:{0u,4u,8u,12u}){const auto old=ps2::ld32(0x896a00+off);ps2::st32(0x896a00+off,old^1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie changed source command identity");ps2::st32(0x896a00+off,old);mp();}
+   // Simulate the exact selector/return seams while a media call is in progress.
+   c={};c.r[17].w[0]=O;c.r[29].w[0]=O-80;c.r[2].w[0]=1;ps2::st32(O-56,0x13cd18);equipment_hook_002D6F30(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie playback inherited list ACK");mp();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie hidden playback accepted list draw");
+   c={};c.r[17].w[0]=O;c.r[29].w[0]=O-80;ps2::st32(O-56,0x765432);equipment_hook_002D7018(c);mp();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie forged media return");
+   c={};c.r[17].w[0]=O;c.r[29].w[0]=O-80;ps2::st32(O-56,0x13cd18);equipment_hook_002D7018(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie return reused ACK");mp();
+   // Real transformed update executes both suspension and return hooks; endpoints capture only.
+   for(unsigned row=0;row<3;++row)for(unsigned button:{0u,0x10u,0x40u,0x2000u,0x4000u}){
+    init_movie();ps2::st16(G+1088,row);ps2::st16(G+58+1030,row);mp();ps2::st32(0xadea30,button);ps2::st32(0xadea28,button);movie_calls.clear();
+    c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd18;movie_playback_checks=0;movie_playback_probe=[](){++movie_playback_checks;check(co.owner()==Owner::none&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie real playback endpoint owns hidden list keys");};movie_capture=true;movie_owned_update(c,0,0);movie_capture=false;movie_playback_probe=nullptr;check(movie_playback_checks==(button==0x2000?1u:0u),"Movie playback observer boundary count");
+    check(c.pc==0x13cd18&&c.r[2].sw[0]==(button==0x4000?1:-1),"Movie owned native handler return");flush();if(button==0x2000)check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie actual media return reused ACK");
+    check((button==0x2000)==!movie_calls.empty(),"Movie owned command capture");
+   }
+   ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);init_movie();mp();
+   // Index zero remains available even when every unlock byte is zero.
+   ram[0xc3f887+3]=ram[0xc3f887+14]=0;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie availability drift");init_movie();check(ps2::ld32(O+3976)==1,"Movie first entry missing");mp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie always-available first entry lease");
+   c={};c.r[4].w[0]=O-1024;c.r[5].w[0]=0;c.r[29].w[0]=O-1024;c.r[31].w[0]=0x765432;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie unknown nested child");c.r[16].w[0]=O-1024;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie nested return reused ACK");mp();
+   transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus return reused ACK");mp();
+   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D70AC(c);flush();check(co.owner()!=Owner::movie_theater&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie destruction leaked lease");
+   c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie exit lent Extra ACK");ep();
   }
   transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra focus return ACK");ep();
   c.r[16].w[0]=E;c.r[29].w[0]=E-48;equipment_hook_0013CD68(c);c.r[29].w[0]=E;equipment_hook_002D43FC(c);flush();check(co.owner()!=Owner::title_extra&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Extra leaked lifetime");
