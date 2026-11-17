@@ -36,6 +36,8 @@ public:
     void before_instruction(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     // Direct recipe AOT seams; all run on EE. Shared 11e870 stays selector_pressed.
     void items_target_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    void shop_quantity_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
+    std::uint32_t shop_quantity_pressed(Cpu &, std::span<const std::uint8_t> ram, std::uint32_t original);
     void shop_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     void items_observe(Cpu &, std::uint32_t pc, std::span<const std::uint8_t> ram);
     void recipe_observe(Cpu &, at1_recipe_pointer::Seam, std::span<const std::uint8_t> ram);
@@ -76,6 +78,8 @@ private:
         at1_items_pointer::Snapshot items{};
         at1_shop_pointer::Snapshot shop{};
         bool shop_valid{};
+        at1_shop_pointer::QuantitySnapshot quantity{};
+        bool quantity_valid{};
         at1_items_categories::Snapshot item_tabs{};
         at1_items_confirmation::Snapshot item_confirm{};
         at1_items_target::Snapshot item_target{};
@@ -86,6 +90,7 @@ private:
         at1_system_menu::PointerSnapshot pc{};
         KeyboardMenuBinding equipment{}, save{}, title{}, extra{};
     };
+    at1_shop_pointer::Binding shop_quantity_binding(std::span<const std::uint8_t>) const;
     at1_shop_pointer::Binding shop_binding(std::span<const std::uint8_t>) const;
     KeyboardMenuBinding keyboard_menu_binding(std::span<const std::uint8_t>) const;
     std::uint64_t title_load_scope(std::span<const std::uint8_t>, std::uint32_t entry_stack) const;
@@ -123,6 +128,10 @@ private:
     bool item_tabs_collected_valid_{},item_tabs_presented_valid_{};
     struct ItemDeferred { int action{},x{},y{}; bool valid{}; };
     ItemDeferred items_deferred_{};
+    at1_shop_pointer::QuantityBridge quantity_{""};
+    at1_shop_pointer::QuantitySnapshot quantity_collected_{},quantity_presented_{},quantity_pending_{};
+    bool quantity_collected_valid_{},quantity_presented_valid_{};
+    std::uint32_t quantity_operand_{},quantity_stack_{};
     at1_shop_pointer::Bridge shop_{""};
     at1_shop_pointer::Snapshot shop_collected_{},shop_presented_{};
     at1_shop_pointer::Binding shop_identity_{};
@@ -197,6 +206,7 @@ private:
 };
 Coordinator &session();
 } // namespace ps2::at1_desktop_pointer
+
 
 
 

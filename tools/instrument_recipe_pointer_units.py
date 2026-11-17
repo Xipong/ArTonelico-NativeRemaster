@@ -26,10 +26,11 @@ UNIT_SHA256 = {
     'unit_0084.cpp': '827ad183af5e7ec78077bc62fc42d122dca4fae7f8ec827048f793c88b0b179f',
     'unit_0085.cpp': '296a749dd7d8e14e7b67bffdc9100b0cc7bfc04b20e971cb442f32ab9c22ce22',
 }
-TARGET_UNIT_SHA256 = {'unit_0077.cpp': 'd70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288', 'unit_0070.cpp': '5b0757d83695d3e2e153e7cba4c7d0f91f3e67c9a3c9aa90ceec57112c8725ba', 'unit_008A.cpp': '63b457cd709320491467f222e4b1a3130e812852436750a6e15ec3606f480b0d'}
+TARGET_UNIT_SHA256 = {'unit_0082.cpp': '0204c88621c6a6d7f6f464e7a82b821192a8304673200cc226dcaeab99af8b13', 'unit_0077.cpp': 'd70673137ea00cf15e4cd9c39f582ccc75d0916e9723a26d8c92912cae5d8288', 'unit_0070.cpp': '5b0757d83695d3e2e153e7cba4c7d0f91f3e67c9a3c9aa90ceec57112c8725ba', 'unit_008A.cpp': '63b457cd709320491467f222e4b1a3130e812852436750a6e15ec3606f480b0d'}
+QUANTITY_SITES = {'unit_0007.cpp': (0x11f7e4,0x11fa74), 'unit_0082.cpp': (0x30944c,0x309578)}
 SHOP_SITES = {'unit_0077.cpp': (0x2dc1f0,0x2dcc9c)}
 TARGET_SITES = {"unit_0070.cpp": (0x2c20cc, 0x2c22a4, 0x2c22d4, 0x2c1014), "unit_008A.cpp": (0x3285d8, 0x328628), "unit_0005.cpp": (0x11715c,)}
-TARGET_WORDS = {0x2dc1f0:0x27bdfff0,0x2dcc9c:0x27bdfff0,0x2c1014:0x0c044e2d,0x2c20cc:0x27bdffe0,0x2c22a4:0x27bdffe0,0x2c22d4:0xdfb00000,0x3285d8:0x00108400,0x328628:0x340cd6c0,0x11715c:0x100007a1}
+TARGET_WORDS = {0x30944c:0x27bdffe0,0x309578:0x0c044e2d,0x11f7e4:0x27bdfff0,0x11fa74:0xdfbf0008,0x2dc1f0:0x27bdfff0,0x2dcc9c:0x27bdfff0,0x2c1014:0x0c044e2d,0x2c20cc:0x27bdffe0,0x2c22a4:0x27bdffe0,0x2c22d4:0xdfb00000,0x3285d8:0x00108400,0x328628:0x340cd6c0,0x11715c:0x100007a1}
 SITES = {
     'unit_0005.cpp': [(0x117e68, 'row_rendered')],
     'unit_0010.cpp': [(0x142338, 'list_begin'), (0x142704, 'list_rendered')],
@@ -120,6 +121,17 @@ def transform_unit(name, text, *, desktop_modal=False):
                 raise ValueError('exact Items native seam drift')
             text = text.replace(anchor, anchor + f'    ps2::at1_desktop_pointer::session().items_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n', 1)
     if desktop_modal:
+        for pc in QUANTITY_SITES.get(name, ()):
+            anchor=f'L_{pc:08X}:\n'
+            if text.count(anchor)!=1:raise ValueError('exact Shop quantity seam drift')
+            text=text.replace(anchor,anchor+f'    ps2::at1_desktop_pointer::session().shop_quantity_observe(c, 0x{pc:x}u, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize));\n',1)
+        if name=='unit_0007.cpp':
+            a,b=text.index('L_0011F7E4:\n'),text.index('L_0011FA80:\n')
+            body=text[a:b]
+            for expr,count in [('ld32((c.r[15].w[0] - 5584u))',2),('ld32((c.r[14].w[0] + 8u))',4)]:
+                if body.count(expr)!=count:raise ValueError('exact numeric pressed operand drift')
+                body=body.replace(expr,'ps2::at1_desktop_pointer::session().shop_quantity_pressed(c, std::span<const std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), '+expr+')')
+            text=text[:a]+body+text[b:]
         for pc in SHOP_SITES.get(name, ()):
             anchor=f'L_{pc:08X}:\n'
             if text.count(anchor)!=1:raise ValueError('exact Shop source seam drift')
@@ -168,7 +180,7 @@ def instrument(folder, output, elf, *, desktop_modal=False):
                'original_setter_adapter_required': not desktop_modal,
                'runtime_setter_header': 'ps2/recipe_pointer_setter.hpp',
                'adapter_sources': adapter_sources,
-               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)] if desktop_modal else []) + ([f'PRE {pc:08X} shop' for rows in SHOP_SITES.values() for pc in rows] if desktop_modal else []) + ([f'PRE {pc:08X} items_target' for rows in TARGET_SITES.values() for pc in rows] if desktop_modal else [])}
+               'hooks': [f'PRE {pc:08X} {s}' for rows in SITES.values() for pc, s in rows] + ['READ 0011E870'] + ([f'PRE {pc:08X} items' for pc in (0x2c54a4, 0x2c4ca8, 0x2c54bc, 0x2c44cc, 0x2c479c, 0x2c4ad0)] if desktop_modal else []) + ([f'PRE {pc:08X} shop' for rows in SHOP_SITES.values() for pc in rows] if desktop_modal else []) + ([f'PRE {pc:08X} shop_quantity' for rows in QUANTITY_SITES.values() for pc in rows]+['READ original numeric pressed operands x6'] if desktop_modal else []) + ([f'PRE {pc:08X} items_target' for rows in TARGET_SITES.values() for pc in rows] if desktop_modal else [])}
     if files != read_inputs(folder):
         raise ValueError('generated input changed during copy')
     output.parent.mkdir(parents=True, exist_ok=True)

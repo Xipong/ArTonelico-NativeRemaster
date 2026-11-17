@@ -171,3 +171,65 @@ std::uint32_t Bridge::pressed_read(Ram ram,Binding live,Read read,std::uint32_t 
  return 0x2000;
 }
 } // namespace ps2::at1_shop_pointer
+
+namespace ps2::at1_shop_pointer {
+namespace {
+bool quantity_state(Ram r,Binding b,QuantitySnapshot &s) {
+ if(!b.active||!b.generation||!b.scope||!b.stack||(b.stack&15)||!b.owner||(b.owner&15)||
+    b.owner>0x2000000-73584||!fits(r,b.owner,73584)||(b.phase!=6&&b.phase!=13)||!fits(r,0x428490,480)||!fits(r,0x56e288,8)||!fits(r,0x412454,20)||!fits(r,0xa7a78c,4))return false;
+ const auto o=b.owner,q=o+73360,n=q+48;
+ if(u16(r,o)!=b.phase||u16(r,o+2)!=b.phase||(u32(r,o+4)&1)||u32(r,o+8)!=o||
+    u16(r,o+1038)!=b.shop_id||u32(r,o+28)!=17||u32(r,o+24)!=0x2dbba8||
+    u32(r,o+432+b.phase*4)!=(b.phase==6?0x2dc5e8u:0x2dcf9cu))return false;
+ const int count=int(u32(r,n+4)),low=int(u32(r,n+8)),high=int(u32(r,n+12));
+ if((u32(r,n)&5)!=5||!(u32(r,q+84)&0x10000)||!(u32(r,q+84)&0x20000)||
+    low<1||high>99||low>count||count>high||u32(r,n+16)!=1||s16(r,q+80)!=count||
+    r[q+40]!=128||s16(r,q+4)<0||s16(r,q+6)<0||s16(r,q+4)+286>640||s16(r,q+6)+55>448)return false;
+ if((u32(r,0xa7a78c)&0x7fffffff)||u32(r,0x56e288)!=0x3f800000||u32(r,0x56e28c)!=0x3f800000||s16(r,0x412454+10)!=15||s16(r,0x412454+12)!=22||s16(r,0x412454+16)||s16(r,0x412454+18))return false;
+ // Exact retail arrows and numeric highlight, not a fabricated full-screen hit area.
+ for(unsigned i:{1u,4u,5u}) {
+  const auto a=0x428490+i*48;
+  if(s16(r,a+8)||s16(r,a+4)!=(i==1?6:i==4?13:87)||s16(r,a+6)!=(i==1?11:18)||
+     u16(r,a+12)!=(i==1?11:i==4?0:3)||u32(r,a)!=(i==1?0x411570u:0x412454u))return false;
+ }
+ if(u32(r,0x4284c0+16)!=103||u32(r,0x4284c0+20)!=34||u32(r,0x428640))return false;
+ s.binding=b;std::copy_n(r.begin()+q,88,s.widget.begin());
+ s.item={u16(r,o+1044),u16(r,o+3312),u16(r,o+70750)};
+ if(s.item[0]>=566||s.item[2]<1||s.item[2]>566||s.item[1]>=s.item[2]||u16(r,o+63376+s.item[1]*2)!=s.item[0])return false;
+ const int x=s16(r,q+4),y=s16(r,q+6);
+ s.panel={x+6,y+11,x+109,y+45};s.decrement={x+13,y+18,x+28,y+40};s.increment={x+87,y+18,x+102,y+40};
+ return true;
+}
+bool quantity_identity(const QuantitySnapshot&a,const QuantitySnapshot&b){return a.binding==b.binding&&a.widget==b.widget&&a.item==b.item;}
+}
+bool quantity_matches(Ram r,const QuantitySnapshot&p){QuantitySnapshot s{};return quantity_state(r,p.binding,s)&&quantity_identity(p,s);}
+bool same_quantity(const QuantitySnapshot&a,const QuantitySnapshot&b){return quantity_identity(a,b)&&same_view(a.viewport,b.viewport);}
+void QuantityBridge::cancel(){drawing_=seen_=failed_=false;staged_={};}
+bool QuantityBridge::begin(Ram r,Binding b,std::uint64_t f,Viewport v,unsigned object,unsigned caller){
+ cancel();if(!supported_||!f||!viewport(v)||object!=b.owner+73360||caller!=0x2dbce0||!quantity_state(r,b,staged_))return false;
+ staged_.frame=f;staged_.viewport=v;drawing_=true;return true;
+}
+bool QuantityBridge::row(Ram r,unsigned sp,unsigned descriptor){
+ if(!drawing_||failed_)return false;
+ auto fail=[&]{failed_=true;return false;};
+ if(seen_||descriptor!=0x4284c0||!fits(r,sp,2320)||!quantity_matches(r,staged_)||
+    u32(r,sp+2216)!=0x1163f4||u32(r,sp+2256)!=0x11907c||u32(r,sp+2272)!=0x309578||
+    u32(r,sp+2232)!=staged_.binding.owner+73360||u32(r,sp+2312)!=0x2dbce0)return fail();
+ const auto p=sp+272;const int x=staged_.panel.left,y=staged_.panel.top;
+ if(u32(r,p)!=0x411570||u32(r,p+4)!=unsigned((x+1728)*16)||u32(r,p+8)!=unsigned((y+1824)*16)||
+    u32(r,p+12)!=103*16||u32(r,p+16)!=34*16)return fail();
+ seen_=true;return true;
+}
+bool QuantityBridge::finish(Ram r,unsigned sp,unsigned object,QuantitySnapshot&out){
+ out={};const bool was=drawing_;drawing_=false;
+ if(!was||failed_||!seen_||object!=staged_.binding.owner+73360||!fits(r,sp,32)||u32(r,sp+24)!=0x2dbce0||!quantity_matches(r,staged_))return false;
+ out=staged_;return true;
+}
+unsigned QuantityBridge::direction(Ram r,const QuantitySnapshot&p,double x,double y,int action,std::uint64_t revision)const{
+ if(!supported_||revision!=p.viewport.revision||!viewport(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!quantity_matches(r,p))return 0;
+ x=(x-p.viewport.left)*640/p.viewport.width;y=(y-p.viewport.top)*448/p.viewport.height;
+ const auto hit=[&](Rect a){return x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom;};
+ if(action)return hit(p.panel)?(action>0?0x20:0x80):0;
+ return hit(p.decrement)?0x80:hit(p.increment)?0x20:0;
+}
+}

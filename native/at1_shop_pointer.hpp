@@ -45,3 +45,27 @@ private:
  int armed_row_{-1},pending_row_{-1};
 };
 }
+
+namespace ps2::at1_shop_pointer {
+// Modal quantity adjustment only. This never accepts a purchase or sale.
+struct QuantitySnapshot {
+ Binding binding{};Viewport viewport{};std::uint64_t frame{};
+ std::array<std::uint8_t,88> widget{};
+ std::array<std::uint32_t,3> item{};
+ Rect panel{},decrement{},increment{};
+};
+bool quantity_matches(std::span<const std::uint8_t>,const QuantitySnapshot&);
+bool same_quantity(const QuantitySnapshot&,const QuantitySnapshot&);
+class QuantityBridge {
+public:
+ explicit QuantityBridge(std::string_view hash={}):supported_(hash==retail_sha256){}
+ void cancel();
+ bool begin(std::span<const std::uint8_t>,Binding,std::uint64_t,Viewport,unsigned object,unsigned caller);
+ bool row(std::span<const std::uint8_t>,unsigned stack,unsigned descriptor);
+ bool finish(std::span<const std::uint8_t>,unsigned stack,unsigned object,QuantitySnapshot&);
+ // action=0 click, +1 wheel up, -1 wheel down. Return source direction only.
+ unsigned direction(std::span<const std::uint8_t>,const QuantitySnapshot&,double x,double y,int action,std::uint64_t revision) const;
+private:
+ bool supported_{},drawing_{},seen_{},failed_{};QuantitySnapshot staged_{};
+};
+}
