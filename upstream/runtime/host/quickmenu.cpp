@@ -111,7 +111,7 @@ constexpr const char *kFont[95] = {
 constexpr int kEntries = 9;
 constexpr Command kCommands[kEntries] = {Command::resume, Command::settings, Command::save, Command::load, Command::look,
                                        Command::sharp_2d, Command::keys, Command::change_keys, Command::quit};
-constexpr Command kRoot[] = {Command::resume,Command::settings,Command::quit};
+constexpr Command kRoot[] = {Command::resume,Command::settings,Command::change_keys,Command::quit};
 constexpr Command kSettings[] = {Command::resolution,Command::fullscreen,Command::fps,Command::cursor,Command::scale,Command::apply,Command::cancel};
 constexpr const char *kKeys[kEntries] = {"F1", "", "F5", "F8", "F2", "", "", "", ""};
 std::map<char32_t,Glyph> g_glyphs;
@@ -231,7 +231,7 @@ bool configure_font(GlyphProvider provider) {
     g_glyphs=std::move(next);g_russian=true;return true;
 }
 int Menu::count() const {
-    return page_ == Page::keys ? key_rows_ + 2 : page_==Page::root ? 3 : page_==Page::settings ? 7 : kEntries;
+    return page_ == Page::keys ? key_rows_ + 2 : page_==Page::root ? int(std::size(kRoot)) : page_==Page::settings ? 7 : kEntries;
 }
 void Menu::leave_settings() { if(page_==Page::settings){page_=settings_parent_;selected_=1;quit_armed_=false;} }
 
@@ -248,8 +248,8 @@ void Menu::fit() {
 bool Menu::back() {
     if(page_==Page::settings){leave_settings();return true;}
     if (page_ != Page::keys) return false;
-    page_ = Page::main;
-    selected_ = main_selected_;
+    page_ = keys_parent_;
+    selected_ = keys_parent_selected_;
     capturing_ = false;
     defaults_armed_ = false;
     return true;
@@ -293,7 +293,8 @@ Command Menu::choose() {
     const Command c = page_==Page::root ? kRoot[selected_] : page_==Page::settings ? kSettings[selected_] : kCommands[selected_];
     if(c==Command::settings){settings_parent_=page_;page_=Page::settings;selected_=0;quit_armed_=false;return c;}
     if (c == Command::change_keys) {
-        main_selected_ = selected_;
+        keys_parent_ = page_;
+        keys_parent_selected_ = selected_;
         page_ = Page::keys;
         selected_ = 0;
         top_ = 0;
@@ -402,7 +403,7 @@ void Menu::draw_player(int window_width,int window_height,const Values &v,Pictur
     std::vector<std::string> rows,foot;
     const std::string title=settings?ui("Настройки PC - игра на паузе","PC settings - game paused"):"Ar tonelico - PC";
     if(!settings) {
-        rows={ui("К игре","Continue to game"),ui("Настройки","Settings"),quit_armed_?ui("Выйти? Подтвердите ещё раз","Quit? Confirm again"):ui("Выход","Exit")};
+        rows={ui("К игре","Continue to game"),ui("Настройки","Settings"),ui("Управление","Controls"),quit_armed_?ui("Выйти? Подтвердите ещё раз","Quit? Confirm again"):ui("Выход","Exit")};
         foot={ui("Это меню PC, не выбор New Game / Load.","This PC menu does not select New Game / Load."),
               ui("Далее используйте исходное меню игры.","Continue using the original game menu."),
               ui("Настройки доступны и во время игры.","Settings are also available during gameplay.")};

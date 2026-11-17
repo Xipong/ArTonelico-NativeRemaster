@@ -88,8 +88,8 @@ private:
     bool open_ = false;
     int selected_ = 0;
     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
-    enum class Page { main, keys, root, settings } page_ = Page::main, settings_parent_ = Page::main;
-    int main_selected_ = 0;    // the main page's highlight while the keys page is shown
+    enum class Page { main, keys, root, settings } page_ = Page::main, settings_parent_ = Page::main, keys_parent_ = Page::main;
+    int keys_parent_selected_ = 0; // restore the originating public/debug entry
     int key_rows_ = 0, top_ = 0;  // keys page: number of lines, first line shown
     int keys_shown_ = 0;       // lines the last drawing showed
     bool capturing_ = false;
