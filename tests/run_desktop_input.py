@@ -44,6 +44,8 @@ def main() -> int:
     # when this selected transport actually includes the extracted protocol.
     if '#include "native_input_protocol.hpp"' in (runtime / 'host/desktop_pointer.hpp').read_text():
         sources.append(runtime / 'host/native_input_protocol.hpp')
+    if '#include "native_input_coordinates.hpp"' in (runtime / 'host/desktop_input.hpp').read_text():
+        sources.append(runtime / 'host/native_input_coordinates.hpp')
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     flags = ['-std=c++20', '-O2', '-g0', '-static', '-municode', '-DSDL_MAIN_HANDLED', '-Wall', '-Wextra', '-Werror',
              '-I' + winpath(Path(__file__).resolve().parents[1] / 'native'), '-I' + winpath(runtime / 'host'), '-I' + winpath(runtime / 'runtime/include'), '-I' + winpath(sdl / 'include/SDL2')]

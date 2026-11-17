@@ -2,6 +2,7 @@
 
 #include "keymap.hpp"
 #include "desktop_pointer.hpp"
+#include "native_input_coordinates.hpp"
 #include "ps2/native_video.hpp"
 #include <SDL.h>
 #include <array>
@@ -202,10 +203,7 @@ private:
         int width = 0, height = 0;
         SDL_GetWindowSize(window_, &width, &height);
         const auto r = ps2::native_video::fit(width, height, widescreen);
-        if (!r.width || !r.height || x < r.x || y < r.y || x >= r.x + r.width || y >= r.y + r.height) return false;
-        nx = static_cast<int>(static_cast<std::int64_t>(x - r.x) * 65536 / r.width);
-        ny = static_cast<int>(static_cast<std::int64_t>(y - r.y) * 65536 / r.height);
-        return true;
+        return normalize_pointer({r.x, r.y, r.width, r.height}, x, y, nx, ny);
     }
     SDL_Window *window_{};
     Uint32 id_{};
