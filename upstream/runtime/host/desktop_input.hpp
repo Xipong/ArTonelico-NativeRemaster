@@ -3,6 +3,7 @@
 #include "keymap.hpp"
 #include "desktop_pointer.hpp"
 #include "native_input_coordinates.hpp"
+#include "native_button_state.hpp"
 #include "ps2/native_video.hpp"
 #include <SDL.h>
 #include <array>
@@ -106,7 +107,7 @@ public:
     }
     void suppress() {
         keyboard_navigation().revoke();
-        for (auto &s : slots_) { s.blocked = s.held; s.pulse = s.presented = false; }
+        for (auto &s : slots_) s.suppress();
         pointer_bridge().clear();
     }
     void handle(const SDL_Event &e, bool game_allowed, bool widescreen, std::uint64_t frame) {
@@ -137,7 +138,7 @@ public:
             if (!game_allowed) { press(input, false); return; }
             int x=0,y=0,nx=0,ny=0;
             if (!mouse_event_position(e,window_,x,y) || !viewport(x,y,widescreen,nx,ny)) { press(input, false); return; }
-            if (slots_[input].held) return; // duplicate DOWN is not another click
+            if (slots_[input].held()) return; // duplicate DOWN is not another click
             if (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT) {
                 const auto result = pointer_bridge().click(frame, nx, ny, e.button.button == SDL_BUTTON_RIGHT);
                 if (result.owned) {
@@ -172,32 +173,24 @@ public:
         if (!focused_) return out;
         for (int i = 1; i < kInputCount; ++i) {
             auto &s = slots_[i];
-            if (s.pulse && (i == kPointerConfirm || i == kPointerCancel) &&
-                !pointer_bridge().dialogue_current(frame, s.generation, i == kPointerCancel)) { s = {}; continue; }
-            // Window polling is faster than EE frames. Do NOT erase a DOWN/UP
-            // pair, nor overwrite its published press before a frame advances.
-            if (s.pulse && !s.presented) { s.presented = true; s.frame = frame; }
-            else if (s.pulse && s.frame != frame) s.pulse = s.presented = false;
-            if (!s.blocked && (s.held || s.pulse)) out.set(i);
+            if (s.pulse() && (i == kPointerConfirm || i == kPointerCancel) &&
+                !pointer_bridge().dialogue_current(frame, s.generation(), i == kPointerCancel)) { s = {}; continue; }
+            // Preserve a DOWN/UP pulse until a later game frame is sampled.
+            if (s.sample(frame)) out.set(i);
         }
         return out;
     }
 private:
-    struct Slot { bool held{}, pulse{}, presented{}, blocked{}; std::uint64_t frame{}, generation{}; };
     void press(int input, bool allowed) {
         if (input <= 0 || input >= kInputCount) return;
-        auto &s = slots_[input];
-        if (s.held) return;
-        s.held = true;
-        s.blocked = !allowed;
-        if (allowed) { s.pulse = true; s.presented = false; }
+        slots_[input].press(allowed);
     }
     void release(int input) {
         if (input <= 0 || input >= kInputCount) return;
-        slots_[input].held = slots_[input].blocked = false;
+        slots_[input].release();
     }
     void tap(int input, std::uint64_t generation = 0) {
-        slots_[input].pulse = true; slots_[input].presented = false; slots_[input].generation = generation;
+        slots_[input].tap(generation);
     }
     bool viewport(int x, int y, bool widescreen, int &nx, int &ny) const {
         int width = 0, height = 0;
@@ -211,7 +204,7 @@ private:
     std::array<int, 4> geometry_{};
     std::uint64_t viewport_revision_{};
     bool viewport_wide_{};
-    std::array<Slot, kInputCount> slots_{};
+    std::array<ButtonState, kInputCount> slots_{};
 };
 
 inline bool action_down(const keymap::Config &config, const Snapshot &state, int action) {
