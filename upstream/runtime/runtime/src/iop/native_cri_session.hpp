@@ -52,7 +52,7 @@ public:
     void shutdown_outputs();
     OutputState advance_outputs();
     std::size_t take_pcm(std::span<std::int16_t> stereo);
-    enum class SourceState { Idle, AwaitingStart, Playing, AwaitingControl, AwaitingStop };
+    enum class SourceState { Idle, AwaitingStart, Playing, AwaitingControl, AwaitingStop, Paused };
     // Bounded single-fill mono 48k source through the real queue/command protocol.
     // status_ee is an exclusive aligned 2176-byte EE status lease until stop ack.
     // All Session operations and that RAM lease require one serialized owner.
@@ -76,6 +76,11 @@ public:
     // transport command awaits ACK; no mutation. Refill remains allowed while
     // gain is pending. Stop is serialized after that ACK; reset drops the lease.
     bool set_source_volume(std::uint64_t token, std::uint32_t volume);
+    // Original opcode-2 run gate: pause keeps owned source queues intact.
+    // ACK is control acceptance, not instantaneous silence at the audio device.
+    // Already mixed output can drain. Equal 48-kHz PCM stereo is qualified;
+    // no stream recreation, global output stop or independent clock is used.
+    bool set_source_paused(std::uint64_t token, bool paused);
     void request_stop_source();
     SourceState source_state() const;
     std::array<std::uint32_t,2> queued_source_bytes();

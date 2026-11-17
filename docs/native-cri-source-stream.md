@@ -162,4 +162,37 @@ refilling anti-phase stereo. Settled peaks are 0, 5997 and 11997 for input +1200
 each setting checks 2048 output frames. Tests also cover start/control backpressure,
 invalid values, stale leases, refills during control and stop deferred behind gain.
 These are headless synthetic controls, not captured game fade semantics or device
-latency qualification. Pause/resume control remains unqualified.
+latency qualification. The separate pause gate is qualified below.
+
+## Native pause/resume gate
+
+`Session::set_source_paused(token, true/false)` now uses the original slot-1
+opcode 2 with operand 0/1. The pinned EE chain is `3A96B0 -> 3A96F0 -> 3A0D80 ->
+3B8BD0`: it changes the stream's requested run byte at +80. The producer at
+`3B7B78`/`3B7DAC` emits opcode 2 and copies the emitted requested byte to +81 (this is
+not the transport acknowledgement). In the original module, operand 0 invokes +26DC/+6290; operand 1 invokes
++265C/+6234. This gates this source, not a global output, and does not destroy or
+recreate its queue ownership. It is distinct from volume zero, route selection,
+source-rate opcode 4 and discard-processing opcode 8.
+
+Only one control packet may be outstanding. `AwaitingControl` resolves to
+`Paused` or `Playing` after the exact original acknowledgement. A redundant
+settled pause/resume is a no-op; commands during another pending control return
+false. Stop waits behind a pending pause/resume; gain updates while paused retain
+`Paused`. Refill can fill free queue capacity during pause, then applies ordinary
+backpressure. All operations stay on the existing serialized producer owner.
+
+**Acknowledged pause is not an instantaneous device mute.** Already mixed output
+frames drain before silence. On resume the original worker resets its local
+resampler counters; callers must not treat them as an absolute playback timeline.
+The equal-rate 48-kHz stereo source queue remains authoritative. No new game-time,
+loop or output-device takeover is enabled by this API.
+
+Actual pinned-module UBSan regression covers four pause timings, retained
+nonempty L/R queues, sustained pause silence after output drain, gain while
+paused, resume without missing/duplicated source frames, and stop serialized
+behind pause. Each case checks all 2048 distinct stereo frames in original order.
+The full source/session regression also retains continuous refill, stale leases,
+stop/reset and gain tests. These results qualify this isolated Session's
+48-kHz equal-rate gate, not the complete EE game clock adjustment or live music
+bus attribution.

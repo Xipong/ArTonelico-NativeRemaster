@@ -43,7 +43,7 @@ struct Session::Impl {
         std::array<std::uint32_t,2> buffer{},queue{};
         std::uint32_t channels=0,capacity=0,stream=0,transportBuffer=0,transportRecord=0;
         std::uint32_t statusEe=0,sequence=0,expectedAck=0;
-        bool stopRequested=false;
+        bool stopRequested=false,paused=false;
     } source;
     static std::uint32_t word(const std::uint8_t *p) {
         return std::uint32_t(p[0])|(std::uint32_t(p[1])<<8)|(std::uint32_t(p[2])<<16)|(std::uint32_t(p[3])<<24);
@@ -79,6 +79,16 @@ struct Session::Impl {
         put(packet.data()+2172,source.sequence+1); // publish last, only at a host safe point
         source.state=stop?SourceState::AwaitingStop:SourceState::AwaitingStart;
     }
+    void publish_control(std::uint32_t opcode,std::uint32_t value,unsigned value_offset) {
+        if(source.sequence>0x7ffffffcu)throw std::runtime_error("native source sequence exhausted");
+        auto packet=host->allocatedBuffer(source.transportBuffer,2176);
+        std::fill(packet.begin(),packet.begin()+2112,0);
+        put(packet.data(),1);put(packet.data()+16,opcode);
+        put(packet.data()+20,source.stream);put(packet.data()+value_offset,value);
+        source.expectedAck=source.sequence+2;
+        put(packet.data()+2172,source.sequence+1);
+        source.state=SourceState::AwaitingControl;
+    }
     void source_after_advance() {
         if(source.state!=SourceState::AwaitingStart && source.state!=SourceState::AwaitingControl && source.state!=SourceState::AwaitingStop)return;
         const auto ack=word(ram.data()+source.statusEe+2172);
@@ -86,7 +96,7 @@ struct Session::Impl {
         if(ack!=source.expectedAck)throw std::runtime_error("native source transport acknowledgement drift");
         source.sequence=ack;
         if(source.state==SourceState::AwaitingStart || source.state==SourceState::AwaitingControl) {
-            source.state=SourceState::Playing;
+            source.state=source.paused?SourceState::Paused:SourceState::Playing;
             if(source.stopRequested)publish_source(true);
             return;
         }
@@ -366,20 +376,24 @@ bool Session::set_source_volume(std::uint64_t token,std::uint32_t volume) {
     if(!ready() || source.state==SourceState::Idle || source.stopRequested || token!=source_serial_)
         throw std::logic_error("stale or unavailable source volume lease");
     if(volume>255)throw std::invalid_argument("native source volume must be 0..255");
-    if(source.state!=SourceState::Playing)return false;
+    if(source.state!=SourceState::Playing && source.state!=SourceState::Paused)return false;
     try {
-        if(source.sequence>0x7ffffffcu)throw std::runtime_error("native source sequence exhausted");
-        auto packet=impl_->host->allocatedBuffer(source.transportBuffer,2176);
-        std::fill(packet.begin(),packet.begin()+2112,0);
-        Impl::put(packet.data(),1);
-        // Pinned slot-1 opcode 5 invokes +2998 for every subchannel. It updates
-        // gain through +27e4 using each channel's existing pan; no PCM rewrite.
-        Impl::put(packet.data()+16,5);
-        Impl::put(packet.data()+20,source.stream);
-        Impl::put(packet.data()+28,volume);
-        source.expectedAck=source.sequence+2;
-        Impl::put(packet.data()+2172,source.sequence+1);
-        source.state=SourceState::AwaitingControl;
+        // Pinned opcode 5 updates both subchannels, retaining each one's pan.
+        impl_->publish_control(5,volume,28);
+        return true;
+    } catch(...) {impl_->failed=true;throw;}
+}
+bool Session::set_source_paused(std::uint64_t token,bool paused) {
+    auto &source=impl_->source;
+    if(!ready() || source.state==SourceState::Idle || source.stopRequested || token!=source_serial_)
+        throw std::logic_error("stale or unavailable source pause lease");
+    if(source.state!=SourceState::Playing && source.state!=SourceState::Paused)return false;
+    if(source.paused==paused)return true;
+    try {
+        // EE pause -> stream+80 -> slot-1 opcode 2. Zero gates the native
+        // source worker; one restarts its equal-rate resampler, not its queues.
+        impl_->publish_control(2,paused?0u:1u,24);
+        source.paused=paused;
         return true;
     } catch(...) {impl_->failed=true;throw;}
 }
@@ -387,7 +401,7 @@ void Session::request_stop_source() {
     if(!ready() || impl_->source.state==SourceState::Idle)throw std::logic_error("native PCM source is not active");
     try {
         impl_->source.stopRequested=true;
-        if(impl_->source.state==SourceState::Playing)impl_->publish_source(true);
+        if(impl_->source.state==SourceState::Playing || impl_->source.state==SourceState::Paused)impl_->publish_source(true);
     } catch(...) {impl_->failed=true;throw;}
 }
 void Session::request_stop_mono() { request_stop_source(); }

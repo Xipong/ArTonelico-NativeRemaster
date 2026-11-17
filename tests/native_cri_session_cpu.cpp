@@ -272,6 +272,47 @@ int main(int argc,char**argv) {
         clock+=6144u*64u;session->take_pcm(pcm);
     }
     assert(session->source_state()==Session::SourceState::Idle);
+    // Original opcode-2 pause/resume: preserve the unconsumed sample sequence.
+    for(unsigned delay: {0u,1u,3u,5u}) {
+        session->stop_output(0);session->start_output(0);session->take_pcm(pcm);
+        for(unsigned f=0;f<2048;++f){initial[2*f]=-1000-f;initial[2*f+1]=1000+f;}
+        std::vector<int16_t> heard;
+        auto step=[&] {
+            clock+=6144u*64u;const auto n=session->take_pcm(pcm);
+            for(std::size_t f=0;f<n;++f)if(pcm[2*f]||pcm[2*f+1]) {
+                assert(pcm[2*f]<0&&pcm[2*f+1]>0&&std::abs(int(pcm[2*f])+pcm[2*f+1])<=3);
+                heard.push_back(pcm[2*f]);
+            }
+        };
+        session->begin_stereo_pcm(initial,0x4000);const auto token=session->source_token();
+        assert(!session->set_source_paused(token,true));
+        for(unsigned n=0;n<64&&session->source_state()!=Session::SourceState::Playing;++n)step();
+        assert(session->source_state()==Session::SourceState::Playing);
+        for(unsigned n=0;n<delay;++n)step();
+        const auto no_op_calls=session->native_calls();
+        assert(session->set_source_paused(token,false));
+        assert(session->native_calls()==no_op_calls);
+        assert(session->set_source_paused(token,true));
+        assert(!session->set_source_paused(token,false)); // pending pause cannot be overwritten
+        for(unsigned n=0;n<64;++n)step();
+        assert(session->source_state()==Session::SourceState::Paused);
+        const auto paused_bytes=session->queued_source_bytes();const auto paused_count=heard.size();
+        assert(paused_bytes[0]>0&&paused_bytes[0]==paused_bytes[1]);
+        for(unsigned n=0;n<64;++n)step();
+        assert(session->queued_source_bytes()==paused_bytes&&heard.size()==paused_count);
+        assert(session->set_source_volume(token,255)); // gain ACK must retain Paused
+        for(unsigned n=0;n<64;++n)step();
+        assert(session->source_state()==Session::SourceState::Paused&&heard.size()==paused_count);
+        assert(session->set_source_paused(token,false));
+        for(unsigned n=0;n<128;++n)step();
+        assert(session->source_state()==Session::SourceState::Playing&&heard.size()==2048);
+        for(unsigned n=0;n<2048;++n)assert(heard[n]==initial[2*n]);
+        assert(session->set_source_paused(token,true));
+        session->request_stop_source(); // stop behind pending pause
+        for(unsigned n=0;n<64&&session->source_state()!=Session::SourceState::Idle;++n)step();
+        assert(session->source_state()==Session::SourceState::Idle);
+        std::cout<<"pause delay="<<delay<<" preserved="<<heard.size()<<" stereo frames, queued="<<paused_bytes[0]<<","<<paused_bytes[1]<<"\n";
+    }
     // Reset with an active source and pending command/audio completions.
     session->begin_stereo_pcm(stereo_pending,0x4000);
     clock+=6144u*512u;
