@@ -193,19 +193,30 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
         indices.push_back(unsigned(it-atlas.begin()));
         if (it == atlas.end()) atlas.push_back(&q.glyph);
     }
-    std::vector<std::uint32_t> next(header + columns*rows*2);
-    next[0] = columns; next[3] = c.glyph_opacity;
-    if(high) next[4] = 96;
-    for (unsigned ty=0;ty<rows;++ty) for (unsigned tx=0;tx<columns;++tx) {
-        const auto slot = header + (ty*columns+tx)*2;
-        next[slot] = unsigned(next.size());
-        for (unsigned i=0;i<c.glyphs.size();++i) {
-            const auto &q = c.glyphs[i];
-            if (unsigned(q.x) < (tx+1)*16 && unsigned(q.x+14) > tx*16 &&
-                unsigned(q.y) < (ty+1)*16 && unsigned(q.y+14) > ty*16) {
-                next.push_back(i); ++next[slot+1];
-            }
-        }
+    const unsigned tiles=columns*rows;
+    std::vector<unsigned> counts(tiles), cursors(tiles);
+    // A 14px quad intersects at most four 16px buckets. Build the same
+    // row-major lists by visiting only those buckets, not every page tile
+    // for every glyph. Quad iteration preserves original reference order.
+    for(const auto &q:c.glyphs)
+        for(unsigned ty=unsigned(q.y)/16;ty<=unsigned(q.y+13)/16;++ty)
+            for(unsigned tx=unsigned(q.x)/16;tx<=unsigned(q.x+13)/16;++tx)
+                ++counts[ty*columns+tx];
+    unsigned words=header+tiles*2;
+    for(unsigned n:counts) words+=n;
+    std::vector<std::uint32_t> next(words);
+    next[0]=columns;next[3]=c.glyph_opacity;
+    if(high) next[4]=96;
+    unsigned offset=header+tiles*2;
+    for(unsigned t=0;t<tiles;++t) {
+        next[header+t*2]=offset;next[header+t*2+1]=counts[t];
+        cursors[t]=offset;offset+=counts[t];
+    }
+    for(unsigned i=0;i<c.glyphs.size();++i) {
+        const auto &q=c.glyphs[i];
+        for(unsigned ty=unsigned(q.y)/16;ty<=unsigned(q.y+13)/16;++ty)
+            for(unsigned tx=unsigned(q.x)/16;tx<=unsigned(q.x+13)/16;++tx)
+                next[cursors[ty*columns+tx]++]=i;
     }
     next[1] = unsigned(next.size());
     for (unsigned i=0;i<c.glyphs.size();++i) {
