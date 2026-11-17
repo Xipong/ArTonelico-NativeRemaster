@@ -33,6 +33,9 @@ SCENE_OBSERVER_INPUTS = ('tools/instrument_battle_pointer_units.py', 'tools/inst
                          'tools/input_source_profiles.py')
 
 
+DISC_INPUTS = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
+
+
 EDIT_INPUTS = ('tools/edit_native_resources.py', 'tools/asset_filesystem.py')
 
 
@@ -43,10 +46,12 @@ def build_inputs(project):
     nodes = ast.walk(ast.parse(scene.read_bytes())) if scene.is_file() else ()
     observer = any((isinstance(node, ast.Import) and any(alias.name == 'instrument_battle_pointer_units' for alias in node.names))
                    or (isinstance(node, ast.ImportFrom) and node.module == 'instrument_battle_pointer_units') for node in nodes)
+    producer = Path(project) / 'tools/build_native_resources.py'
+    disc = producer.is_file() and b"_sibling('at1_iso_root.py')" in producer.read_bytes()
     edited = ((Path(project) / 'config/native-resource-package.json').exists() and
               selected_package(project)['format'] == 'at1-native-resources-edited-v1')
     return tuple(dict.fromkeys((*[name for name in BUILD_INPUTS if observer or name not in SCENE_OBSERVER_INPUTS],
-                                *(EDIT_INPUTS if edited else ()))))
+                                *(EDIT_INPUTS if edited else ()), *(DISC_INPUTS if disc else ()))))
 
 
 def uint(value, name, *, nonzero=False):
@@ -181,7 +186,7 @@ def package_binding(receipt, profile):
                      'asset_count', 'root_ordinal', 'root_name', 'root_sector', 'root_size',
                      'inner_elf_offset'),
            ('root_table_offset', 'rpk_bytes_read', 'assets', 'scope', 'producer_sha256',
-            'resource_profile_sha256', 'edit_provenance'), label='resource package receipt')
+            'resource_profile_sha256', 'edit_provenance', 'source_read'), label='resource package receipt')
     if receipt['format'] not in ('at1-native-font-resources-v1', 'at1-native-resources-v1', 'at1-native-resources-edited-v1'):
         raise ValueError('unsupported resource receipt format')
     for key in ('elf_sha256', 'pack_sha256', 'blob_sha256'):
@@ -198,6 +203,22 @@ def package_binding(receipt, profile):
     ar.safe_name(receipt['root_name'])
     if not receipt['root_name'].endswith('.fp') or receipt['root_size'] > MAX_PACKAGE_BYTES:
         raise ValueError('unsupported FP root name/size')
+    if 'source_read' in receipt:
+        source = receipt['source_read']
+        fields(source, ('format', 'iso_logical_offset', 'bytes_read',
+                        'boot_matches_verified_elf', 'accessed_block_crc_checked',
+                        'whole_disc_sha256_verified'), label='bounded native disc evidence')
+        if (source['format'] != 'at1-native-disc-bounded-read-v1'
+                or source['boot_matches_verified_elf'] is not True
+                or source['accessed_block_crc_checked'] is not True
+                or source['whole_disc_sha256_verified'] is not False):
+            raise ValueError('invalid bounded native disc verification scope')
+        uint(source['iso_logical_offset'], 'ISO logical offset')
+        uint(source['bytes_read'], 'bounded FP bytes', nonzero=True)
+        if (source['bytes_read'] != receipt['root_size']
+                or source['iso_logical_offset'] < receipt['root_sector'] * 2048
+                or source['iso_logical_offset'] % 2048):
+            raise ValueError('bounded native disc source extent mismatch')
     if receipt['inner_elf_offset'] % 4 or receipt['inner_elf_offset'] + count * 12 > profile['elf_size']:
         raise ValueError('resource member table bounds/alignment')
     if 'root_table_offset' in receipt:

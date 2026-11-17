@@ -100,9 +100,12 @@ def slice_source_tools(registry_bytes, resource_bytes=b'', instrumenter_bytes=b'
     """Dependency closure for current and legacy byte-bound source modules."""
     tim2 = ('tools/at1_tim2.py',) if b'from at1_tim2 import inspect_tim2' in registry_bytes else ()
     scene = scene_source_tools(instrumenter_bytes) if instrumenter_bytes else ()
+    disc = ()
     if read is not None:
+        if b"_sibling('at1_iso_root.py')" in read('tools/build_native_resources.py'):
+            disc = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
         scene = build_helper().composition_source_tools(scene, read)
-    return tuple(dict.fromkeys((*SLICE_TOOLS, *tim2, *resource_codec_tools(resource_bytes), *scene)))
+    return tuple(dict.fromkeys((*SLICE_TOOLS, *tim2, *resource_codec_tools(resource_bytes), *scene, *disc)))
 
 
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
@@ -1773,7 +1776,8 @@ def verify_archive(path: Path) -> dict:
             tool_inventory = SLICE_TOOLS
             if isinstance(tools,dict):
                 tool_inventory = (*SLICE_TOOLS, *(n for n in (
-                    'tools/at1_tim2.py', 'tools/at1_lzr.py', 'tools/instrument_scene_units.py') if n in tools),
+                    'tools/at1_tim2.py', 'tools/at1_lzr.py', 'tools/instrument_scene_units.py',
+                    'tools/at1_pak.py', 'tools/at1_iso_root.py') if n in tools),
                     *(resource_helper.SCENE_OBSERVER_INPUTS if 'tools/instrument_battle_pointer_units.py' in tools else ()))
             if manifest['kind']=='source' and 'tools/asset_registry.py' in names:
                 tool_inventory = slice_source_tools(archive.read('tools/asset_registry.py'),
@@ -1860,7 +1864,8 @@ def verify_archive(path: Path) -> dict:
                                        if (name != 'tools/instrument_scene_units.py' or name in tools)
                                        and (observer or name not in resource_helper.SCENE_OBSERVER_INPUTS))
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
-                                         for name in (*inputs,*edited_resource_tools(resource_manifest['package']),*selected)})
+                                         for name in (*inputs,*(name for name in resource_helper.DISC_INPUTS if name in tools),
+                                                      *edited_resource_tools(resource_manifest['package']),*selected)})
                     if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
                             or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
                             or hook.get('adapter_sources')!=adapters or manifest['files'].get(member)!=hook.get('receipt')):
