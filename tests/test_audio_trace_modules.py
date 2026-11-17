@@ -8,6 +8,12 @@ class TraceModules(unittest.TestCase):
     def test_exact_extraction(self):
         native=ROOT/'native'
         source=(native/'at1_native_music.cpp').read_text()
+        for name in ('at1_audio_replacement.inc','at1_audio_loop.inc'):
+            marker='#include \"'+name+'\"\n'
+            self.assertEqual(source.count(marker),1)
+            # The replacement include has a separator newline already present in its body.
+            marker += '\n' if name=='at1_audio_replacement.inc' else ''
+            source=source.replace(marker,(native/name).read_text(),1)
         read=(native/'at1_audio_guest_read.inc').read_text()
         trace=(native/'at1_audio_trace.inc').read_text()
         prefix='// Private shared RAM-only read. Included once by at1_native_music.cpp.\nnamespace {\n'

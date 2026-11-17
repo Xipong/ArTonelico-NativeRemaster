@@ -74,9 +74,12 @@ int main() {
         self.assertIn("'native/at1_audio_contract.hpp'",instrument)
         for name in ('build_windows.py','package_port.py'):
             text=(ROOT/'tools'/name).read_text()
-            self.assertIn("('at1_audio_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc')",text)
-        self.assertIn("('at1_audio_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc')",
-                      (ROOT/'tools/verify_ru_source_build.py').read_text())
+            for name in ('at1_audio_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
+                         'at1_audio_replacement.inc','at1_audio_loop.inc'):
+                self.assertIn(repr(name),text)
+        for name in ('at1_audio_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
+                     'at1_audio_replacement.inc','at1_audio_loop.inc'):
+            self.assertIn(repr(name),(ROOT/'tools/verify_ru_source_build.py').read_text())
 
     def test_actual_receipt_validator_rejects_missing_or_drifted_contract(self):
         import hashlib
@@ -89,7 +92,7 @@ int main() {
         def same_binding(actual,expected,message):
             if actual!=expected: raise ValueError(message)
         names=('at1_native_music.hpp','at1_native_music.cpp','at1_audio_contract.hpp',
-               'at1_audio_guest_read.inc','at1_audio_trace.inc')
+               'at1_audio_guest_read.inc','at1_audio_trace.inc','at1_audio_replacement.inc','at1_audio_loop.inc')
         mapping={'native/'+n:'runtime/'+('src/' if n.endswith('.cpp') else 'include/')+n for n in names}
         scope={'Path':Path,'json':json,'digest':digest,'file_binding':binding,
                'same_binding':same_binding,'resource_manifest_binding':lambda _: {},
