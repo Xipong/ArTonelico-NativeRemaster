@@ -231,7 +231,8 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){', 'void cards_fade(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==117){cards_fade(c,0,d);return;}')
     source+=wrap('cards_fade',part((out/'unit_0007.cpp').read_text(),0x11e530,0x11e560))
     source+='void unit_0072(Cpu&,std::uint32_t,std::uint32_t);void unit_007C(Cpu&,std::uint32_t,std::uint32_t);\n'
-    for unit_id in ['0021','0022','0076']:source+=f'void unit_{unit_id}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unselected Cards game-data edge");}}\n'
+    source+='void unit_0021(Cpu&,std::uint32_t,std::uint32_t);void unit_0022(Cpu&,std::uint32_t,std::uint32_t);\n'
+    for unit_id in ['0076']:source+=f'void unit_{unit_id}(Cpu&,std::uint32_t,std::uint32_t){{throw std::runtime_error("unselected Cards game-data edge");}}\n'
     for i,lo,hi in [(1,0x2c67a0,0x2c68c4),(2,0x2c6974,0x2c69fc),(3,0x2c6aac,0x2c6b34),(4,0x2c6be4,0x2c6c6c)]:source+=wrap('cards_child_'+str(i),part((out/'unit_0071.cpp').read_text(),lo,hi))
     card_source=(GENERATED/'unit_0072.cpp').read_bytes();assert hashlib.sha256(card_source).hexdigest()=='02876c302ea9d7eab3e5a9da0d24a49fbd7cf81db0bc4ab44940ca6b6dba3518'
     source+='void cards_detail_hide(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0072(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==15)cards_detail_hide(c,0,d);else throw std::runtime_error("unselected Cards detail edge");}\n'
@@ -342,6 +343,31 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
         ('grath_update','unit_0075.cpp',0x2d66f0,0x2d685c),
         ('grath_draw','unit_0075.cpp',0x2d663c,0x2d66b4),
     ]:source+=wrap(name,part((out/unit).read_text(),lo,hi))
+    # Reyvateil root: actual popup init/bind/update and complete draw/image path.
+    # Actor resources, statistic helpers and nested menu execution are capture-only.
+    source=source.replace('using namespace ps2;', 'using namespace ps2;\nbool reyv_capture=false;unsigned reyv_available=7,reyv_child_calls=0;\n',1)
+    grath_adapt('void unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){',
+        'void reyv_popup_draw(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_006F(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==276){reyv_popup_draw(c,0,d);return;}if(reyv_capture&&e==469){c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){',
+        'void unit_0071(Cpu&c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&(e==211||e==213||e==21)){c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',
+        'void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&(e==106||e==116)){c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){',
+        'void unit_0010(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==239){c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){',
+        'void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==124){++reyv_child_calls;c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){','void reyv_popup_fade(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_000F(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==158){reyv_popup_fade(c,0,d);return;}')
+    grath_adapt('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){','void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(reyv_capture&&e==81){st16(c.r[4].w[0]+2,0);st16(c.r[4].w[0]+6,15);c.pc=c.r[31].w[0];return;}if(reyv_capture&&e==98){c.pc=c.r[31].w[0];return;}')
+    grath_adapt('void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){','void unit_0004(Cpu &c,std::uint32_t e,std::uint32_t){if(reyv_capture&&(e==263||e==255)){c.pc=c.r[31].w[0];return;}')
+    source+=wrap('reyv_popup_draw',part((out/'unit_006F.cpp').read_text(),0x2bec78,0x2bee40))
+    source+=wrap('reyv_popup_fade',part(orig,0x13d27c,0x13d4bc))
+    source+='''
+void unit_0021(Cpu&c,std::uint32_t e,std::uint32_t){if(!reyv_capture)throw std::runtime_error("unselected Cards game-data edge");unsigned id=c.r[4].w[0],i=id==1?0:id==2?1:id==7?2:99;if(i==99)throw std::runtime_error("Reyvateil actor ID");if(e==377)c.r[2].w[0]=(reyv_available>>i)&1;else if(e==236)c.r[2].w[0]=0x1300000+256*id;else throw std::runtime_error("Reyvateil actor endpoint");c.pc=c.r[31].w[0];}
+void unit_0022(Cpu&c,std::uint32_t e,std::uint32_t){if(!reyv_capture||e!=374)throw std::runtime_error("Reyvateil stat endpoint");c.f[0]=0x3f800000;c.pc=c.r[31].w[0];}
+void unit_0075(Cpu&c,std::uint32_t e,std::uint32_t){if(!reyv_capture)throw std::runtime_error("Reyvateil helper capture");if(e==54||e==57){st32(c.r[5].w[0],e);st32(c.r[6].w[0],e+1);}else if(e==60||e==210)c.r[2].w[0]=7;else if(e!=222)throw std::runtime_error("Reyvateil local helper");c.pc=c.r[31].w[0];}
+'''
+    for name,lo,hi in [('reyv_initialize',0x2d4c8c,0x2d4dec),('reyv_update',0x2d4dec,0x2d4f18),('reyv_draw',0x2d4928,0x2d4b7c)]:
+        source+=wrap(name,part((out/'unit_0075.cpp').read_text(),lo,hi))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')

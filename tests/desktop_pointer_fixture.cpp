@@ -1,3 +1,11 @@
+void reyv_popup_draw(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void equipment_hook_002D5984(ps2::Cpu&);
+void equipment_hook_002D5A60(ps2::Cpu&);
+void equipment_hook_002D5A74(ps2::Cpu&);
+void equipment_hook_002D4928(ps2::Cpu&);
+void equipment_hook_002D4B60(ps2::Cpu&);
+extern bool reyv_capture;extern unsigned reyv_available,reyv_child_calls;
+void reyv_initialize(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_update(ps2::Cpu&,std::uint32_t,std::uint32_t);void reyv_draw(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void popup_size(ps2::Cpu&,unsigned,unsigned);
 void equipment_hook_002D685C(ps2::Cpu&);
 void equipment_hook_002D68C0(ps2::Cpu&);
@@ -1007,6 +1015,42 @@ int main(int argc,char **argv){try{
    transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus loss");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie focus return reused ACK");mp();
    c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D70AC(c);flush();check(co.owner()!=Owner::movie_theater&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie destruction leaked lease");
    c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Movie exit lent Extra ACK");ep();
+  }
+  {constexpr unsigned ENTRY=E-64,O=ENTRY-7168,P=O+1452,W=P+28,CTX=0x1110000;
+   ps2::st16(E+2510,1);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
+   std::fill(ram.begin()+O-512,ram.begin()+ENTRY,0);
+   c={};c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d433c;equipment_hook_002D5984(c);flush();check(co.owner()!=Owner::reyvateil,"Reyvateil borrowed Gallery origin");
+   c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2d430c;equipment_hook_002D5984(c);
+   ps2::st32(O+7152,0x2d430c);ps2::st32(O+8,O);ps2::st32(O+28,6);ps2::st32(O+1032,1);
+   constexpr unsigned cb[]={0x2d47e8,0x2d4920,0,0x2d4928},init[]={0x2d4c8c,0x2d4f18,0x2d5110,0x2d5280,0x2d55bc,0x2d56bc},update[]={0x2d4dec,0x2d4fe8,0x2d51dc,0x2d5490,0x2d5668,0x2d58a8};
+   for(unsigned i=0;i<4;++i)ps2::st32(O+12+4*i,cb[i]);for(unsigned i=0;i<6;++i){ps2::st32(O+32+4*i,init[i]);ps2::st32(O+432+4*i,update[i]);}
+   c={};c.r[29].w[0]=O;equipment_hook_002D5A60(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[31].w[0]=0x2d5a6c;equipment_hook_0013CC38(c);ps2::st32(O-16,0x2d5a6c);
+   auto initialize=[&](){reyv_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cca4;reyv_initialize(c,0,0);check(c.pc==0x13cca4,"Reyvateil initializer return");for(unsigned tick=0;tick<16;++tick){c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=P;c.r[29].w[0]=O-256;c.r[31].w[0]=0x765432;reyv_popup_draw(c,0,0);check(c.pc==0x765432,"Reyvateil opening draw return");}reyv_capture=false;};
+   auto sync=[&](){const auto row=ps2::ld16(W+1030);ps2::st32(O+7076,row);ps2::st32(O+7136,5);ps2::st32(0xc3ee20,302+row);ps2::st32(0xc3ee24,302+row);ps2::st32(0xc3ee28,128);ps2::st32(0xc3ee2c,0);ps2::st32(0xc3ee30,0x808080);ps2::st32(0xc3ee34,0);ps2::st32(0xc3ee38,0);};
+   reyv_available=7;initialize();sync();
+   // Authored template buffers and actor-stat records; resource loads remain captured.
+   ps2::st32(O+3660,0x1400000);ps2::st32(O+3760,0x1401000);ps2::st32(O+3860,0x1402000);
+   for(unsigned id:{1u,2u,7u})ps2::st8(0x1300000+256*id+73,5);
+   flush();check(co.owner()==Owner::reyvateil&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil separate lifetime");
+   auto rp=[&](bool ok=true,bool image=true){reyv_capture=gallery_capture=true;gallery_skip_image=!image;gallery_image_packets=0;c={};c.budget=1000000;c.r[4].w[0]=CTX;c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;reyv_draw(c,0,0);reyv_capture=gallery_capture=false;gallery_skip_image=false;check(c.pc==0x13cd50&&gallery_image_packets==(image?1u:0u),"Reyvateil actual image path");auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f,ok);flush();};
+   rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil actual image ACK");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Reyvateil invented pointer");
+   rp(false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil failed ACK");rp();rp(true,false);check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil skipped image");rp();
+   for(unsigned off:{0u,8u,12u,28u,32u,432u,1032u,1452u,1464u,1468u,1476u,2504u,2508u,2516u,2522u,2528u,3612u,3616u,3624u,3632u,7076u,7136u,7152u}){auto v=ps2::ld32(O+off);ps2::st32(O+off,v^(off==2516?256:1));flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil source drift");ps2::st32(O+off,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil repair inherited ACK");rp();}
+   for(unsigned address:{0xc3ee20u,0xc3ee24u,0xc3ee28u}){auto v=ps2::ld32(address);ps2::st32(address,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil image identity/visibility drift");ps2::st32(address,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil image repair reused ACK");rp();}
+   constexpr unsigned actor_ids[]={1,2,7};for(unsigned i=0;i<3;++i){const auto table=0x6f2028+4*actor_ids[i],record=O+3616+8*i,v=ps2::ld32(table);ps2::st32(table,v+4);ps2::st32(record,v+4);flush();rp();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil coordinated label-table drift");ps2::st32(table,v);ps2::st32(record,v);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil label repair reused ACK");rp();}
+   for(unsigned mask=0;mask<7;++mask){reyv_available=mask;initialize();sync();flush();check(co.owner()!=Owner::reyvateil,"Reyvateil sparse map reinterpreted");}
+   reyv_available=7;initialize();sync();flush();rp();
+   for(unsigned stage:{1u,2u,3u,4u,5u}){ps2::st16(O+2,stage);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil unqualified stage");ps2::st16(O+2,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil stage return reused ACK");rp();}
+   ps2::st32(0xadea28,32768);rp();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil root Square wrongly hidden");ps2::st32(0xadea28,0);
+   for(unsigned key:{64u,64u,16u,8192u,16384u}){
+    ps2::st16(0xadea42,0);ps2::st16(0xadea46,0);ps2::st32(0xadea30,key);ps2::st32(0xadea28,key);auto row=ps2::ld16(W+1030);reyv_child_calls=0;reyv_capture=gallery_capture=true;c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd18;reyv_update(c,0,0);reyv_capture=gallery_capture=false;
+    check(c.pc==0x13cd18&&c.r[2].sw[0]==(key==16384?1:-1),"Reyvateil original Cancel");if(key==64)check(ps2::ld16(W+1030)==row+1,"Reyvateil original Down");if(key==16)check(ps2::ld16(W+1030)==row-1,"Reyvateil original Up");check(reyv_child_calls==(key==8192?1u:0u),"Reyvateil original child dispatch");sync();flush();rp();
+   }
+   ps2::st32(0xadea30,0);ps2::st32(0xadea28,0);
+   transport.publish_environment({true,false,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil focus lost");transport.publish_environment({true,true,false,wide,wide?36u:35u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil focus return reused ACK");rp();
+   c={};c.r[4].w[0]=O;c.r[5].w[0]=1;c.r[29].w[0]=O-80;c.r[31].w[0]=0x2d4ee0;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil child retained root lease");c.r[16].w[0]=O;c.r[29].w[0]=O-128;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Reyvateil child return inherited ACK");rp();
+   c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002D5A74(c);flush();check(co.owner()!=Owner::reyvateil,"Reyvateil destroy retained lease");
+   c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D4378(c);flush();ep();
   }
   {constexpr unsigned ENTRY=E-64,O=ENTRY-27920,Q=O+1036,W=Q+4,L=O+2192,G=L+16;
    ps2::st16(E+2510,3);c={};c.r[16].w[0]=E;c.r[29].w[0]=ENTRY;c.r[2].w[0]=1;ps2::st32(ENTRY+8,0x13cd18);equipment_hook_002D42B4(c);
