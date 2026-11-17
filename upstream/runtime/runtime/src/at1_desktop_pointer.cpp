@@ -180,7 +180,7 @@ bool same_choice(const at1_pointer::Snapshot &a, const at1_pointer::Snapshot &b)
     return true;
 }
 bool same_menu(const at1_crafting_pointer::Snapshot &a, const at1_crafting_pointer::Snapshot &b) {
-    if (!(a.binding==b.binding) || a.count!=b.count || a.craft_guard!=b.craft_guard ||
+    if (!(a.binding==b.binding) || a.count!=b.count || a.craft_guard!=b.craft_guard || a.selector_flags!=b.selector_flags ||
         a.viewport.revision!=b.viewport.revision) return false;
     for (int i=0;i<a.count;++i) {
         const auto &x=a.items[i], &y=b.items[i];
@@ -229,6 +229,7 @@ void Coordinator::revoke() {
     at1_system_menu::pointer_revoke();pc_presented_generation_=0;
     dialogue_.deactivate();
     if (owner_!=Owner::none) transport_.clear();
+    main_cancel_pending_=false; main_cancel_image_={};
     menu_.cancel(); collected_valid_=presented_valid_=false;
     target_packet_proven_=false;item_target_.cancel();item_target_collected_valid_=item_target_presented_valid_=false;item_target_pending_=-1;
     item_confirm_.cancel();item_confirm_collected_valid_=item_confirm_presented_valid_=false;item_confirm_pending_=-1;
@@ -1108,6 +1109,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         if (!s.viewport_matches && owner_!=Owner::main_menu &&
             owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && owner_!=Owner::movie_theater && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
         if (!s.viewport_matches) {
+            main_cancel_pending_=false;main_cancel_image_={};
             transport_.clear();menu_.cancel();recipe_.cancel();items_.cancel();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
             battle_acked_={};battle_ack_slot_=0;
@@ -1257,11 +1259,12 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         } else if (owner_==Owner::main_menu) {
             if (!(s.menu.binding==main_menu_binding()) || consumed_menu_==s.menu.binding.generation) continue;
             if (!presented_valid_ || !same_menu(presented_,s.menu)) {
+                main_cancel_pending_=false;main_cancel_image_={};
                 transport_.clear();
                 if (!serial(menu_surface_)) return;
             }
             presented_=s.menu; presented_valid_=s.viewport_matches;
-            if (s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            if (s.viewport_matches) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,(s.menu.selector_flags&0x400)!=0});
             else transport_.clear();
             main_navigation_=s.menu.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -1877,7 +1880,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu&c,std::span<std::uint8_t> ram,st
 std::uint32_t Coordinator::selector_cancel_pressed(Cpu&c,std::span<std::uint8_t> ram,std::uint32_t original){return selector_operand(c,ram,original,true);}
 std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram, std::uint32_t original,bool cancelling) {
     frame_boundary(ram);
-    if(cancelling&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
+    if(cancelling&&owner_!=Owner::main_menu&&owner_!=Owner::shop&&owner_!=Owner::items_target&&owner_!=Owner::items_confirmation&&owner_!=Owner::items)return original;
     if(owner_==Owner::shop) {
         const bool cancel_pending=shop_confirm_pending_==-2||(shop_pending_&&shop_.cancel_pending());
         // Native input wins even if its confirm branch returns before the cancel read.
@@ -1995,17 +1998,44 @@ std::uint32_t Coordinator::selector_operand(Cpu &c, std::span<std::uint8_t> ram,
         return original;
     }
     const auto live=main_menu_binding();
+    // A native edge must discard a queued cancel before an early confirm return.
+    if (owner_==Owner::main_menu && (original || u32(ram,0xadea30) || u32(ram,0xadea28))) {
+        main_cancel_pending_=false; main_cancel_image_={}; menu_.cancel();
+        desktop_input::PointerCommand discarded{};
+        for(unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,discarded);++n) {}
+        return original;
+    }
     if (owner_!=Owner::main_menu || !presented_valid_ || consumed_menu_==live.generation ||
         c.r[4].w[0]!=live.menu+28 || c.r[31].w[0]!=0x2bec6c ||
-        std::uint64_t(c.r[29].w[0])+32!=live.menu || u32(ram,c.r[29].w[0]+16)!=0x2bf5b0) return original;
+        std::uint64_t(c.r[29].w[0])+32!=live.menu || u32(ram,c.r[29].w[0]+16)!=0x2bf5b0) {
+        main_cancel_pending_=false;main_cancel_image_={};return original;
+    }
     if (frame_<presented_.frame || frame_-presented_.frame>2) {
         // Retire only this obsolete click image. The separately authenticated
         // menu lifetime still owns a held keyboard direction and game repeat.
-        menu_.cancel();presented_valid_=false;transport_.clear();return original;
+        main_cancel_pending_=false;menu_.cancel();presented_valid_=false;transport_.clear();return original;
     }
+    const at1_crafting_pointer::SelectorCall cancel_call{0x11e830,c.r[4].w[0],c.r[29].w[0]+16,c.r[31].w[0]};
+    if (cancelling) {
+        if (!main_cancel_pending_) return original;
+        const auto image=main_cancel_image_;main_cancel_pending_=false;
+        const bool valid=frame_>=image.frame && frame_-image.frame<=2 &&
+            menu_.cancel_input({at1_pointer::EventKind::cancel,0,0,image.frame,viewport_},image,live,ram,cancel_call);
+        if(valid) consumed_menu_=live.generation;
+        revoke();
+        if(valid) at1_input_prompts::accepted_input(at1_input_prompts::Device::keyboard_mouse);
+        return valid?0x4000u:original;
+    }
+    if(main_cancel_pending_) return original;
     desktop_input::PointerCommand command{};
     for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
         menu_.cancel();
+        if(command.action==desktop_input::PointerAction::cancel) {
+            if(menu_.cancel_input({at1_pointer::EventKind::cancel,0,0,presented_.frame,viewport_},presented_,live,ram,cancel_call)) {
+                main_cancel_image_=presented_;main_cancel_pending_=true;transport_.clear();return original;
+            }
+            continue;
+        }
         if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||
             command.y<0 || command.y>=65536) continue;
         // Operand is after the native selector prologue (sp -= 16). Reconstruct

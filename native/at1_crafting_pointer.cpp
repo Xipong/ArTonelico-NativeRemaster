@@ -36,7 +36,7 @@ bool viewport_ok(Viewport v) {
 }
 bool same_surface(const Snapshot &a, const Snapshot &b) {
     if (!(a.binding == b.binding) || a.count != b.count || a.count < 1 || a.count > 8 ||
-        a.craft_guard != b.craft_guard || !same(a.native_bounds,b.native_bounds) ||
+        a.craft_guard != b.craft_guard || a.selector_flags != b.selector_flags || !same(a.native_bounds,b.native_bounds) ||
         a.viewport.left != b.viewport.left || a.viewport.top != b.viewport.top ||
         a.viewport.width != b.viewport.width || a.viewport.height != b.viewport.height ||
         a.viewport.revision != b.viewport.revision) return false;
@@ -93,7 +93,7 @@ bool layout(std::span<const std::uint8_t> r, Binding b, Rect bounds, Snapshot &s
     }
     if (j!=count || 50+count*26 > 448) return false;
     s.binding=b; s.native_bounds=bounds; s.count=int(count); s.selected=int(selected);
-    s.craft_guard=b.mode==0?0:r[0xd06070];
+    s.craft_guard=b.mode==0?0:r[0xd06070]; s.selector_flags=std::uint16_t(flags);
     for (unsigned i=0;i<count;++i) {
         const auto id=unsigned(ids[i]), source=titles[id-4];
         const auto a=n+1120+i*8;
@@ -131,6 +131,17 @@ bool Bridge::capture(std::span<const std::uint8_t> r, Binding b, DrawCapture d,
     if (!layout(r,b,bounds,s)) return false;
     s.frame=d.frame; s.viewport=v; out=s; return true;
 }
+bool Bridge::cancel_input(Event e, const Snapshot &s, Binding live,
+                          std::span<const std::uint8_t> r, SelectorCall call) const {
+    Snapshot now;
+    if (!enabled_ || e.kind!=EventKind::cancel || !s.frame || e.frame!=s.frame ||
+        e.viewport_revision!=s.viewport.revision || !(live==s.binding) ||
+        call.pc!=0x11e830 || call.return_pc!=0x2bec6c ||
+        std::uint64_t(call.stack)+16!=live.menu || std::uint64_t(live.menu)+28!=call.selector ||
+        !eq32(r,call.stack,0x2bf5b0) || !layout(r,live,s.native_bounds,now)) return false;
+    now.viewport=s.viewport;
+    return (now.selector_flags&0x400) && now.selected==s.selected && same_surface(now,s);
+}
 Action Bridge::handle(Event e, const Snapshot &s, Binding live, std::span<std::uint8_t> r,
                       SelectorCall call) {
     if (e.kind==EventKind::cancel) { cancel(); return {}; }
@@ -159,3 +170,4 @@ Action Bridge::handle(Event e, const Snapshot &s, Binding live, std::span<std::u
             call.selector,address,confirm?0x2000u:0u};
 }
 } // namespace ps2::at1_crafting_pointer
+

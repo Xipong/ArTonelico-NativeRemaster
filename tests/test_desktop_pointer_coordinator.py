@@ -142,8 +142,19 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source+=wrap('native_tails',tails.replace(line,'switch(c.r[15].w[0]){'+''.join(f'case 0x{a:08X}:goto L_{a:08X};' for a in targets)+'default:throw std::runtime_error("tail dispatch");}'))
     ordinary=part(orig,0x13fea0,0x13ffc4).replace('[[clang::musttail]] return unit_0010(c, 10u, depth);','goto L_00140028;')
     source+=wrap('native_ordinary',ordinary+part(g,0x140004,0x140064)+part(g,0x140184,0x1401f4))
-    source+=wrap('native_confirm',part((out/'unit_0007.cpp').read_text(),0x11e830,0x11efbc))
+    selector=part((out/'unit_0007.cpp').read_text(),0x11e830,0x11efbc)
+    # Production recipe-pointer pass adds this distinct cancel-read operand.
+    # The legacy fixture pipeline stops before that pass, so reproduce its exact seam.
+    cancel_read='    set32(c.r[15], ld32((c.r[15].w[0] - 5584u)));\n    c.r[15].d[0] = c.r[15].d[0] & 16384ull;'
+    assert selector.count(cancel_read)==1
+    selector=selector.replace(cancel_read,cancel_read.replace('ld32((c.r[15].w[0] - 5584u))','ps2::at1_desktop_pointer::session().selector_cancel_pressed(c, std::span<std::uint8_t>(ps2::PS2_RAM, ps2::kRamSize), ld32((c.r[15].w[0] - 5584u)))'))
+    source+=wrap('native_confirm',selector)
     source+=wrap('native_main_result',part((out/'unit_006F.cpp').read_text(),0x2bf5b0,0x2bf5dc))
+    # Actual result=2 branch and native cleanup/unwind; cleanup callees are explicit boundaries.
+    menu=(out/'unit_006F.cpp').read_text()
+    source+='void unit_0002(Cpu&,std::uint32_t,std::uint32_t);void unit_000A(Cpu&,std::uint32_t,std::uint32_t);\n'
+    source+=wrap('native_main_cancel',part(menu,0x2bf608,0x2bf610)+part(menu,0x2bf6ac,0x2bf6f8))
+    source+='int main_cleanup_count=0;\nvoid unit_0002(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=49)throw std::runtime_error("main cleanup");++main_cleanup_count;c.pc=c.r[31].w[0];}\nvoid unit_000A(Cpu&c,std::uint32_t e,std::uint32_t){if(e!=189&&e!=240)throw std::runtime_error("main cleanup resource");++main_cleanup_count;c.pc=c.r[31].w[0];}\n'
     # Direct-label hook + first native statement, and real common draw epilogue.
     for pc,(unit,_) in {**pointer.LABELS,**pointer.MENU_LABELS}.items():
         unittext=(out/unit).read_text();at=unittext.index(f'L_{pc:08X}:\n')

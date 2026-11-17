@@ -137,6 +137,7 @@ void hook_002BF4EC(ps2::Cpu&);void hook_002BF064(ps2::Cpu&);void hook_002BF544(p
 void hook_002BF5B0(ps2::Cpu&);void hook_002BF5DC(ps2::Cpu&);void hook_002BF6AC(ps2::Cpu&);void hook_002BF6CC(ps2::Cpu&);
 void hook_0018BDD0(ps2::Cpu&);void hook_00195D74(ps2::Cpu&);void common_draw(ps2::Cpu&);
 void native_confirm(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void native_main_cancel(ps2::Cpu&,std::uint32_t,std::uint32_t);extern int main_cleanup_count;
 void native_main_result(ps2::Cpu&,std::uint32_t,std::uint32_t);extern int native_dispatch_id;
 using ps2::at1_desktop_pointer::Owner;
 auto &co=ps2::at1_desktop_pointer::session();
@@ -1114,6 +1115,48 @@ int main(int argc,char **argv){try{
  c.r[16].w[0]=SHOP;c.r[29].w[0]=SHOP-48;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Shop framework exit kept lease");
  c.r[29].w[0]=SHOP;equipment_hook_002DD6C0(c);
  c.r[16].w[0]=PARENT;c.r[29].w[0]=PSTACK-48;equipment_hook_0013CD68(c);flush();
+ }
+ // Right click is an original cancel operand, never a host close or focus write.
+ for(bool wide:{false,true})for(unsigned mode:{0u,1u,2u}) {
+  transport.publish_environment({true,true,false,wide,wide?32u:31u});flush();
+  mf::fixture(mode);ps2::st16(mf::N+1058,0);start_menu(c,mf::N,mode);draw_menu(c);auto f=ps2::frame_count()+1;submit(f);ack(f);flush();
+  auto before=ps2::ld16(mf::N+1058);check(transport.click(f,60000,60000,true).buttons==0,"main cancel global pad");selector(c);
+  check(c.r[2].w[0]==2&&ps2::ld16(mf::N+1058)==before,"main right click original result/focus");
+  c.r[15].w[0]=2;c.r[22].w[0]=1;c.r[29].w[0]=mf::N;ps2::st64(mf::N+44848-8,0x22222220);main_cleanup_count=0;
+  native_main_cancel(c,0,0);flush();
+  check(c.pc==0x22222220&&c.r[29].w[0]==mf::N+44848&&main_cleanup_count==3&&co.owner()!=Owner::main_menu,"original main cleanup/unwind");
+ }
+ for(int fault=0;fault<9;++fault) {
+  transport.publish_environment({true,true,false,false,33});flush();mf::fixture();ps2::st16(mf::N+1058,0);start_menu(c);draw_menu(c);auto f=ps2::frame_count()+1;submit(f);ack(f,fault!=0);flush();
+  transport.click(f,60000,60000,true);
+  if(fault==1)transport.publish_environment({true,false,false,false,33});
+  if(fault==2)transport.publish_environment({true,true,false,false,34});
+  if(fault==3)clock_at(f+3);
+  if(fault==4)ps2::st16(mf::N+1064,0x300);
+  if(fault==5)ps2::st16(mf::N+1058,1);
+  if(fault==6)ps2::st32(mf::N+4,35);
+  if(fault==7){c.r[29].w[0]=mf::N;hook_002BF6AC(c);}
+  if(fault==8){ps2::st8(mf::N+28,1);ps2::st32(0xadea30,0x2000);c.r[4].w[0]=mf::N+28;c.r[29].w[0]=mf::N-16;c.r[31].w[0]=0x2bec6c;native_confirm(c,0,0);check(c.r[2].w[0]==3,"native disabled confirm precedence");ps2::st32(0xadea30,0);}
+  selector(c);check(c.r[2].w[0]!=2,"stale main right click escaped");
+  c.r[29].w[0]=mf::N;hook_002BF6AC(c);c.r[29].w[0]=mf::N;hook_002BF6CC(c);
+ }
+ // Invalidate after staging, before the separate original cancel-read seam.
+ for(int fault=0;fault<10;++fault) {
+  transport.publish_environment({true,true,false,false,35});flush();mf::fixture();ps2::st16(mf::N+1058,0);start_menu(c);draw_menu(c);
+  auto f=ps2::frame_count()+1;submit(f);ack(f);flush();transport.click(f,60000,60000,true);
+  c.r[4].w[0]=mf::N+28;c.r[29].w[0]=mf::N-32;c.r[31].w[0]=0x2bec6c;ps2::st32(mf::N-16,0x2bf5b0);
+  check(co.selector_pressed(c,ram,0)==0,"cancel forged confirm");
+  if(fault==0)ps2::st16(mf::N+1058,1);
+  if(fault==1)ps2::st16(mf::N+1064,0x300);
+  if(fault==2)transport.publish_environment({true,true,false,false,36});
+  if(fault==3)transport.publish_environment({true,false,false,false,35});
+  if(fault==4)clock_at(f+3);
+  if(fault==5)ps2::st32(mf::N+4,35);
+  if(fault==6||fault==7){if(fault==6)c.r[31].w[0]+=4;else c.r[29].w[0]-=4;check(co.selector_cancel_pressed(c,ram,0)==0,"wrong main cancel source");}
+  if(fault==8){draw_menu(c);clock_at(f+1);co.on_frame_submitted(ram,f+1,false);ack(f+1);flush();draw_menu(c);submit(f+2);ack(f+2);flush();}
+  if(fault==9){ps2::st8(mf::N+28,1);ps2::st32(0xadea30,0x2000);c.r[4].w[0]=mf::N+28;c.r[29].w[0]=mf::N-16;c.r[31].w[0]=0x2bec6c;native_confirm(c,0,0);check(c.r[2].w[0]==3,"staged native disabled confirm precedence");ps2::st32(0xadea30,0);}
+  selector(c);check(c.r[2].w[0]!=2,"post-stage main cancel replay");
+  c.r[29].w[0]=mf::N;hook_002BF6AC(c);c.r[29].w[0]=mf::N;hook_002BF6CC(c);
  }
  co.cancel();transport.publish({desktop_input::SurfaceKind::menu,999,38,false,false});ack(38,false);
  check(transport.click(38,100,100,false).generation==999,"retired ACK cleared another publisher");

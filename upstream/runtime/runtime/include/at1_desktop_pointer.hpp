@@ -217,6 +217,8 @@ private:
     unsigned framework_depth_{};
     Owner owner_{};
     std::uint64_t viewport_{}, epoch_{}, frame_{}, last_submitted_{}, menu_serial_{};
+    bool main_cancel_pending_{};
+    at1_crafting_pointer::Snapshot main_cancel_image_{};
     std::uint64_t menu_surface_{}, consumed_menu_{}, consumed_choice_{}, collection_token_{};
     at1_pointer::Snapshot choice_collected_{}, choice_presented_{};
     bool choice_collected_valid_{}, choice_presented_valid_{};
