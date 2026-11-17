@@ -149,3 +149,32 @@ remains PCM16 stereo/48 kHz; high-bit-depth/high-rate device output is not claim
 Tests exercise a nonzero window through original AOT completion for WAV and FLAC,
 including ring wraps and a partial final block, with all non-PCM guest state equal
 to original execution. This is not a live-game listening qualification.
+
+## Bounded decoded FLAC pages
+
+Each active FLAC reader lazily keeps two 4096-frame PCM16 stereo pages. They are
+shared by reads of that catalog track, not by guest handles or source clocks.
+Alternating cue cursors within those pages reuse the exact decoded samples instead
+of repeatedly seeking/decompressing the same FLAC range. Other offsets still use
+the checked native decoder. No interpolation, resampling, channel mixing or
+independent playback cursor is introduced.
+
+The catalog's four-reader cap also bounds retained page PCM to 128 KiB. Registration
+probes do not allocate pages. Reader eviction, clear/reload and explicit close free
+them. Each fill stays inside the selected V2 source window and playback loop end;
+unused album material after that end is not prefetched. WAV continues using its
+existing sequential stream buffer. Reads still run only on the serialized producer,
+not the audio device callback.
+
+A fill verifies the full prefetched range before caching it. Corruption in that
+range can therefore trigger original fallback earlier than a one-block read;
+caller PCM is never partially committed. Editing active source files remains
+unsupported: stop playback and reload the pack. The full PCM preflight bypasses
+these playback pages and still scans the entire selected window, including tail
+material after a loop end.
+
+The UBSan fixture checks 200 alternating reads without movement of the native
+FLAC decoder cursor, exact stereo samples, range limits, eviction and release.
+Existing WAV/FLAC parity, corrupted-frame fallback, source-window/loop and deep
+preflight tests remain the acceptance boundary. No measured live-game speedup or
+elimination of storage stalls is claimed.

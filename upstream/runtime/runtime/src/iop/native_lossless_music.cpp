@@ -40,8 +40,14 @@ struct Source {
     std::uintmax_t physical_bytes{};
     std::uint64_t used{};
     bool is_flac{};
+    // Allocate only for active FLAC readers (catalog caps them at four).
+    // Two pages keep independent cue cursors from repeatedly seeking one decoder.
+    static constexpr std::size_t cache_frames=4096;
+    struct PcmPage {std::uint64_t first{};std::size_t count{};std::array<drflac_int16,cache_frames*2> pcm;};
+    std::unique_ptr<std::array<PcmPage,2>> pcm_cache;
+    unsigned cache_next{};
     bool opened() const {return bool(flac)||file.is_open();}
-    void close() {next_read_offset.reset();flac.reset();if(file.is_open())file.close();file.clear();}
+    void close() {pcm_cache.reset();cache_next=0;next_read_offset.reset();flac.reset();if(file.is_open())file.close();file.clear();}
     bool remember(const std::filesystem::path &input) {
         std::error_code ec;path=std::filesystem::canonical(input,ec);if(ec)return false;
         physical_bytes=std::filesystem::file_size(path,ec);if(ec)return false;
@@ -105,6 +111,33 @@ struct Source {
             if(drflac_read_pcm_frames_s16(flac.get(),n,output+done*2)!=n ||
                !flac_position(at+done+n))return false;
             done+=n;
+        }
+        return true;
+    }
+    bool read_flac_cached(std::uint64_t at,drflac_int16* output,std::size_t count,std::uint64_t end) {
+        if(at<source_begin||end>frames||at>end||count>end-at)return false;
+        if(!pcm_cache)pcm_cache=std::make_unique<std::array<PcmPage,2>>();
+        while(count) {
+            PcmPage *page=nullptr;
+            for(unsigned i=0;i<2;++i) {
+                auto &candidate=(*pcm_cache)[i];
+                if(candidate.count&&at>=candidate.first&&at-candidate.first<candidate.count) {
+                    page=&candidate;cache_next=1-i;break;
+                }
+            }
+            if(!page) {
+                page=&(*pcm_cache)[cache_next];cache_next=1-cache_next;page->count=0;
+                page->first=at-(at-source_begin)%cache_frames;
+                const auto n=static_cast<std::size_t>(std::min<std::uint64_t>(cache_frames,end-page->first));
+                // No speculative read outside the selected source/loop domain.
+                // A corrupt fill is never marked valid or copied to caller PCM.
+                if(!read_flac(page->first,page->pcm.data(),n))return false;
+                page->count=n;
+            }
+            const auto offset=static_cast<std::size_t>(at-page->first);
+            const auto n=std::min(count,page->count-offset);
+            std::copy_n(page->pcm.data()+offset*2,n*2,output);
+            output+=n*2;at+=n;count-=n;
         }
         return true;
     }
@@ -309,7 +342,7 @@ bool LosslessMusicCatalog::replace(TrackKey track,std::uint64_t offset,std::span
         const auto count=static_cast<std::size_t>(std::min<std::uint64_t>(left.size()-done,end-frame));
         if(!count) return false;
         if(s.flac) {
-            if(!s.read_flac(s.source_begin+frame,decoded.data()+done*2,count)) return false;
+            if(!s.read_flac_cached(s.source_begin+frame,decoded.data()+done*2,count,s.source_begin+end)) return false;
         } else if(!s.read(s.data+(s.source_begin+frame)*4,raw.data()+done*4,count*4)) return false;
         done+=count;frame+=count;
         if(s.loop&&frame==s.loop->end) frame=s.loop->begin;
