@@ -12,6 +12,7 @@ import instrument_dialogue_pointer_units as dialogue
 import instrument_pointer_units as pointer
 import instrument_recipe_pointer_units as recipe
 import instrument_menu_keyboard_units as menu
+import instrument_ui_text_units as ui
 
 @pytest.mark.parametrize('with_recipe',[False,True])
 def test_exact_desktop_chain(tmp_path,with_recipe):
@@ -32,6 +33,24 @@ def test_exact_desktop_chain(tmp_path,with_recipe):
         assert transformed.count('.menu_keyboard_observe(')==len(sites)
         for text in [original+'\n',transformed]:
             with pytest.raises(ValueError):menu.transform_unit(name,text)
+    # Production applies menu keyboard before UI/System instrumentation. Help
+    # shares unit0073, but its complete pinned consumers end before System.
+    profile=ui.load_profile()
+    raw=PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
+    system_sources={f'unit_{unit}.cpp':(raw/f'unit_{unit}.cpp').read_text()
+                    for unit in ('0001','0005','0006','0007','0008','000C','0073','00B5')}
+    system_sources['unit_0073.cpp']=(tmp_path/'menu/unit_0073.cpp').read_text()
+    ui.validate_page_aot(profile,system_sources)
+    composed=ui.instrument_page(system_sources['unit_0073.cpp'],profile)
+    assert composed.count('.menu_keyboard_observe(')==len(menu.SITES['unit_0073.cpp'])
+    assert 'at1_system_menu::mouse_pressed' in composed
+    spans={item['name']:item for item in profile.menu_evidence['source_spans']}
+    for name in profile.menu_evidence['system_menu']['pc_page']['bodies']:
+        span=spans[name]
+        if span['unit']!='0073':continue
+        begin,end=(f'L_{int(span[key],16):08X}:\n' for key in ('begin','end'))
+        before=(raw/'unit_0073.cpp').read_text();after=system_sources['unit_0073.cpp']
+        assert before[before.index(begin):before.index(end)]==after[after.index(begin):after.index(end)]
     spec=importlib.util.spec_from_file_location('menu_build_binding',ROOT/'tools/build_windows.py')
     build=importlib.util.module_from_spec(spec);spec.loader.exec_module(build)
     runtime=tmp_path/'runtime'
@@ -39,4 +58,5 @@ def test_exact_desktop_chain(tmp_path,with_recipe):
         path=runtime/staged;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes((ROOT/public).read_bytes())
     assert build.validate_pointer_sources(runtime,result)
     code=(ROOT/'tools/build_windows.py').read_text()
+    assert code.index("('menu_keyboard', args.pointer_hooks and args.dialogue_pointer_hooks") < code.index("('ui_text', args.ui_text_hooks")
     assert code.index("('recipe_pointer', args.recipe_pointer_hooks") < code.index("('menu_keyboard', args.pointer_hooks and args.dialogue_pointer_hooks") < code.index("('battle_pointer', args.battle_pointer_hooks")

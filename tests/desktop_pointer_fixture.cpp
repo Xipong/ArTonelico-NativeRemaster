@@ -1,3 +1,11 @@
+void equipment_hook_002CD268(ps2::Cpu&);
+void equipment_hook_002CD280(ps2::Cpu&);
+void equipment_hook_002CD2FC(ps2::Cpu&);
+void equipment_hook_002CD308(ps2::Cpu&);
+void equipment_hook_002CCC08(ps2::Cpu&);
+void equipment_hook_002CCDFC(ps2::Cpu&);
+void help_root_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void help_child_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002CADA8(ps2::Cpu&);
 void equipment_hook_002CAD84(ps2::Cpu&);
 void equipment_hook_002CADC0(ps2::Cpu&);
@@ -540,6 +548,30 @@ int main(int argc,char **argv){try{
  ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song callback drift admitted");ps2::st32(O+432,0x2caaa0);present();
  draw();auto fail=ps2::frame_count()+1;clock_at(fail);co.on_frame_submitted(ram,fail,false);ack(fail,false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song failed present retained ACK");present();
  c.r[16].w[0]=O;c.r[29].w[0]=F-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002CADC0(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Song exit retained ACK");
+ }
+ // Help heap owner, tied to original allocation/dispatch rather than RAM shape.
+ for(bool wide:{false,true}){
+ transport.publish_environment({true,true,false,wide,wide?28u:27u});flush();
+ constexpr unsigned O=0x1600000,F=ES-16;
+ c={};c.r[29].w[0]=ES;c.r[31].w[0]=0x765432;equipment_hook_002CD268(c);c.r[29].w[0]=F;c.r[31].w[0]=0x2cd280;c.r[2].w[0]=O;ps2::st32(F+8,0x2bf404);equipment_hook_002CD280(c);flush();check(co.owner()!=Owner::help,"Help allocation without source entry admitted");
+ c.r[29].w[0]=ES;c.r[31].w[0]=0x2bf404;equipment_hook_002CD268(c);flush();check(co.owner()==Owner::none,"Help pending allocation exposed main owner");c.r[29].w[0]=F;c.r[31].w[0]=0x2cd280;c.r[2].w[0]=O;ps2::st32(F+8,0x2bf404);equipment_hook_002CD280(c);
+ std::fill(ram.begin()+O,ram.begin()+O+9840,0);ps2::st32(O+8,O);ps2::st32(O+12,0x2ccad0);ps2::st32(O+16,0x2ccbec);ps2::st32(O+20,0x2ccc00);ps2::st32(O+24,0x2ccc08);ps2::st32(O+28,2);ps2::st32(O+32,0x2cce10);ps2::st32(O+36,0x2ccf7c);ps2::st32(O+432,0x2ccecc);ps2::st32(O+436,0x2cd160);
+ c.r[29].w[0]=F;c.r[16].w[0]=O;equipment_hook_002CD2FC(c);c.r[4].w[0]=O;c.r[5].w[0]=0;c.r[29].w[0]=F;c.r[31].w[0]=0x2cd308;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();check(co.owner()==Owner::help&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help inherited ACK");
+ unsigned frame=F;
+ auto draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=frame-48;c.r[31].w[0]=0x13cd50;equipment_hook_002CCC08(c);ps2::st32(frame-64,0x13cd50);c.r[16].w[0]=O;equipment_hook_002CCDFC(c);};
+ auto present=[&](){draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
+ present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help root ACK missing");check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Help invented pointer");
+ for(unsigned button:{0u,0x4000u}){mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+O+7552);ps2::st32(0xadea30,button);c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=F-512;c.r[31].w[0]=0x765432;help_root_native(c,0,0);check(c.pc==0x765432&&c.r[2].sw[0]==(button?1:-1),"Help original root cancel");check(ps2::ld32(0xadea30)==button,"Help rewrote pad");}
+ ps2::st32(0xadea30,0);ps2::st16(O,1);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help unscoped child admitted");
+ c.r[4].w[0]=O;c.r[5].w[0]=1;c.r[29].w[0]=F-64;c.r[31].w[0]=0x2ccf34;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);ps2::st32(F-56,0x13cd18);ps2::st32(F-80,0x2ccf34);frame=F-64;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help child inherited ACK");present();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help child ACK missing");
+ ps2::st32(F-56,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help forged parent return admitted");ps2::st32(F-56,0x13cd18);present();
+ // Original entire child cancel: list selector, page selector, native hide/fade.
+ mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+O+1690);std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+O+8620);ps2::st32(O+1644,1);ps2::st32(O+3776,0);ps2::st16(O+2724,0);ps2::st16(O+9814,ps2::ld16(O+2720));ps2::st32(0xadea30,0x4000);
+ c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=F-512;c.r[31].w[0]=0x765432;help_child_native(c,0,0);check(c.pc==0x765432&&c.r[2].w[0]==0,"Help original child cancel");check(ps2::ld16(O+3806)==2&&ps2::ld16(O+3804)==1,"Help original child hide missing");ps2::st32(0xadea30,0);
+ c.r[16].w[0]=O;c.r[29].w[0]=F-112;equipment_hook_0013CD68(c);ps2::st16(O,0);ps2::st32(O+1032,1);frame=F;flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help parent return inherited ACK");present();
+ for(unsigned phase:{1u,2u,65535u}){ps2::st16(O,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help wrong root phase admitted");ps2::st16(O,0);present();}
+ transport.publish_environment({true,false,false,wide,wide?28u:27u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help focus loss retained ACK");transport.publish_environment({true,true,false,wide,wide?28u:27u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help focus regain inherited ACK");present();
+ c.r[16].w[0]=O;c.r[29].w[0]=F-48;equipment_hook_0013CD68(c);c.r[16].w[0]=O;c.r[29].w[0]=F;equipment_hook_002CD308(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Help free retained ACK");
  }
  // Shop is entered by a different native framework, never by main-menu ID.
  c.r[29].w[0]=mf::N;hook_002BF6AC(c);c.r[29].w[0]=mf::N;hook_002BF6CC(c);
