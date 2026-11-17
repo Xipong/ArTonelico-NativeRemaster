@@ -96,6 +96,7 @@ else()
         runtime/src/live_build.cpp
         runtime/src/vu_live.cpp
         runtime/src/ee_live.cpp
+        runtime/src/ipu/idct.cpp
         runtime/src/ipu/ipu.cpp
         runtime/src/gs/gs.cpp
         runtime/src/gs/gif.cpp
@@ -573,3 +574,7 @@ if(AT1_NATIVE_CRI_CONTROL)
 endif()
 
 
+
+
+# Preserve the exact rounding/order contract of the imported IPU transform.
+set_source_files_properties(runtime/src/ipu/idct.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
