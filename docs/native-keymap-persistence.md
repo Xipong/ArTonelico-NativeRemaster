@@ -1,0 +1,24 @@
+# Native key binding persistence
+
+The host controls editor writes `keys.ini` using a same-directory temporary
+file and atomic replacement, rather than truncating the existing file.
+Writes, flush, and close are checked. Failure removes the owned temporary file
+and leaves the original intact. Defaults are used only when the destination is
+absent, not when an existing file cannot be read.
+
+The existing text editor still preserves comments and unrelated settings. A
+content/existence snapshot is compared before creating the temporary file and
+again immediately before replacement. Detected external changes refuse saving.
+This is not a filesystem compare-and-swap: an uncooperative process writing in
+the final check/replace interval can still race. No automatic retry overwrites
+an observed external edit.
+
+Bindings remain usable for the current session if persistence fails. Controls
+shows `Not saved: session only.` and the log includes the reason. The file's
+reload timestamp is updated only after a successful replacement.
+
+Targeted tests execute production transaction code with short-write, EINTR,
+write/flush/rename failure injection; actual read/open failure and injected mid-read errors; external edits;
+missing-file defaults; nonregular destination refusal; and the extracted host
+save/feedback path. The Windows API branch is source-reviewed, not run here.
+These tests do not claim power-loss durability or multi-process locking.

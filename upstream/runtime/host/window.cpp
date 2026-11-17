@@ -57,6 +57,7 @@
 #include "ps2/native_pointer.hpp"
 #include "native_snapshot.hpp"
 #include "quickmenu.hpp"
+#include "keymap_file.hpp"
 #include "settings.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_font_raster.hpp"
@@ -834,24 +835,17 @@ void poll_port(int port) {
 }
 
 // keys.ini with some lines changed (`change` maps the file's text to the new text, e.g. with keymap::with_look), the other lines as they are
-void rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what) {
-    if (g_keys_path.empty()) return;
-    std::string text;
-    if (std::FILE *f = ps2::os::open(g_keys_path, "rb")) {
-        char buffer[4096];
-        std::size_t n;
-        while ((n = std::fread(buffer, 1, sizeof buffer, f)) > 0) text.append(buffer, n);
-        std::fclose(f);
-    } else {
-        text = at1_host_input::default_file_text();
-    }
-    text = change(text);
-    if (std::FILE *out = ps2::os::open(g_keys_path, "wb")) {
-        std::fwrite(text.data(), 1, text.size(), out);
-        std::fclose(out);
+bool rewrite_keys_file(const std::function<std::string(const std::string &)> &change, const char *what) {
+    if (g_keys_path.empty()) return false;
+    try {
+        keymap_file::rewrite(std::filesystem::absolute(std::filesystem::path(std::u8string(g_keys_path.begin(),g_keys_path.end()))),
+                             at1_host_input::default_file_text(),change);
         remember_keys_time();
-    } else {
-        std::fprintf(stderr, "[keys] cannot write %s: the %s is kept until the game closes\n", g_keys_path.c_str(), what);
+        return true;
+    } catch(const std::exception &error) {
+        std::fprintf(stderr,"[keys] cannot save %s (%s): %s; changes are session-only\n",
+                     g_keys_path.c_str(),what,error.what());
+        return false;
     }
 }
 
@@ -1266,9 +1260,9 @@ void set_notice(const std::string &text) {
 }
 
 // the lines of keys.ini for these buttons, written with the keys now in force (comments and every other line stay as they are)
-void write_key_lines(const std::vector<int> &actions) {
-    if (actions.empty()) return;
-    rewrite_keys_file(
+bool write_key_lines(const std::vector<int> &actions) {
+    if (actions.empty()) return true;
+    return rewrite_keys_file(
         [&](const std::string &text) {
             return at1_host_input::edited_file_text(text, g_keys, actions);
         },
@@ -1327,7 +1321,7 @@ bool capture_event(const SDL_Event &e) {
     } else {
         g_menu.stop_capture();
         g_key_note = message;
-        write_key_lines(changed);
+        if(!write_key_lines(changed))g_key_note="Not saved: session only. "+g_key_note;
         std::fprintf(stderr, "[menu] keys: %s\n", message.c_str());
     }
     menu_paint();
@@ -1376,8 +1370,9 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::key_defaults: {
         std::vector<int> changed;
         at1_host_input::restore(g_keys, changed);
-        write_key_lines(changed);
+        const bool saved=write_key_lines(changed);
         g_key_note = changed.empty() ? "These are the default keys already." : "The default keys are back.";
+        if(!saved)g_key_note="Not saved: session only. "+g_key_note;
         std::fprintf(stderr, "[menu] the default keys are back (%zu button%s changed)\n", changed.size(), changed.size() == 1 ? "" : "s");
         break;
     }
@@ -2674,15 +2669,3 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
-
-
-
-
-
-
-
-
-
-
-
-
