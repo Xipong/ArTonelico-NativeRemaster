@@ -194,6 +194,7 @@ SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_provider.hpp'] = 'runtime/include/at1_resource_provider.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_package.hpp'] = 'runtime/include/at1_resource_package.hpp'
+SLICE_NATIVE_SOURCES['native/at1_resource_package.cpp'] = 'runtime/src/at1_resource_package.cpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_capture.hpp'] = 'runtime/include/at1_scene_capture.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_epoch.hpp'] = 'runtime/include/at1_hse_owner_epoch.hpp'

@@ -54,7 +54,7 @@ hooks.instrument(raw,root/'generated',elf,binding)
     exe=tmp_path/'consumer' 
     command=['g++','-std=c++20','-O1','-g','-Wno-unused-label','-Wno-unused-variable','-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie',
        '-I'+str(tmp_path),'-I'+str(project/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(project/'generated'),'-I'+str(tmp_path),
-       str(ROOT/'tests/native_tim2_consumer_fixture.cpp'),str(project/'native/at1_native_resources.cpp'),
+       str(ROOT/'tests/native_tim2_consumer_fixture.cpp'),str(project/'native/at1_native_resources.cpp'),str(project/'native/at1_resource_package.cpp'),
        str(project/'native/at1_native_lzr.cpp'),str(project/'native/at1_native_strings.cpp'),str(project/'native/at1_native_memory.cpp'),'-o',str(exe)]
     compiled=subprocess.run(command,capture_output=True,text=True,timeout=180)
     (tmp_path/'compile.log').write_text(compiled.stdout+compiled.stderr)

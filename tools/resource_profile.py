@@ -22,7 +22,7 @@ MAX_ASSETS = 65536
 RAM_BYTES = 32 << 20
 BUILD_INPUTS = (
     'native/at1_resource_manifest.hpp', 'tools/build_native_resources.py',
-    'native/at1_resource_identity.hpp', 'native/at1_resource_provider.hpp', 'native/at1_resource_package.hpp',
+    'native/at1_resource_identity.hpp', 'native/at1_resource_provider.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/game_source_bindings.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_model_resource_units.py',
     'tools/instrument_scene_units.py',
@@ -50,7 +50,14 @@ def build_inputs(project):
     disc = producer.is_file() and b"_sibling('at1_iso_root.py')" in producer.read_bytes()
     edited = ((Path(project) / 'config/native-resource-package.json').exists() and
               selected_package(project)['format'] == 'at1-native-resources-edited-v1')
-    return tuple(dict.fromkeys((*[name for name in BUILD_INPUTS if observer or name not in SCENE_OBSERVER_INPUTS],
+    # Preserve a self-contained pre-split producer, but never excuse a missing
+    # implementation from a current split consumer.
+    owner = Path(project) / 'native/at1_native_resources.cpp'
+    split = ((Path(project) / 'native/at1_resource_package.cpp').exists() or
+             not owner.is_file() or b'bool Package::load(' not in owner.read_bytes())
+    return tuple(dict.fromkeys((*[name for name in BUILD_INPUTS
+                                 if (observer or name not in SCENE_OBSERVER_INPUTS) and
+                                 (split or name != 'native/at1_resource_package.cpp')],
                                 *(EDIT_INPUTS if edited else ()), *(DISC_INPUTS if disc else ()))))
 
 

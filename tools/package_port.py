@@ -62,7 +62,7 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
                       'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
+                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                       'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc')
 SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
@@ -1383,6 +1383,37 @@ def prepare(args):
                      'game_launched': False, 'deck_proton_tested': False}
 
 
+def archive_resource_package_split(archive, manifest, names):
+    """Follow retained split evidence; do not impose today's TU on old bundles.
+
+    PLAYER inventories are consistency evidence, not proof against someone
+    rewriting every provenance record. SOURCE also retains the actual consumer.
+    """
+    public = 'native/at1_resource_package.cpp'
+    staged = runtime_native_path('at1_resource_package.cpp')
+    provenance = manifest['provenance']
+    bound = verified_source_files(provenance['runtime_source'])
+    if (public in provenance.get('canonical_native_sources', {}) or staged in bound or
+            'upstream/runtime/' + staged in names):
+        return True
+    if manifest['kind'] == 'source':
+        cmake = 'upstream/runtime/CMakeLists.txt'
+        owner = 'upstream/runtime/runtime/src/at1_native_resources.cpp'
+        return ((cmake in names and staged.encode() in archive.read(cmake)) or
+                (owner in names and b'bool Package::load(' not in archive.read(owner)))
+    record = provenance.get('native_slices', {})
+    hook = record.get('resource', {}) if isinstance(record, dict) else {}
+    adapters = hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}
+    if isinstance(adapters, dict) and public in adapters:
+        return True
+    receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
+    if receipt in names:
+        transform = json.loads(archive.read(receipt))
+        adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
+        return isinstance(adapters, dict) and public in adapters
+    return False
+
+
 def archive_slice_native_files(archive, manifest, names):
     """Follow archived HSE dependencies, not today's producer-only roster.
 
@@ -1412,7 +1443,9 @@ def archive_slice_native_files(archive, manifest, names):
             transform = json.loads(archive.read(receipt))
             adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
             referenced = referenced or (isinstance(adapters, dict) and public in adapters)
-    return tuple(n for n in SLICE_NATIVE_FILES if n != name or referenced)
+    split = archive_resource_package_split(archive, manifest, names)
+    return tuple(n for n in SLICE_NATIVE_FILES if (n != name or referenced) and
+                 (n != 'at1_resource_package.cpp' or split))
 
 
 def verify_host_support(archive, manifest, names, required):
@@ -1916,7 +1949,9 @@ def verify_archive(path: Path) -> dict:
                         fail('native ADX SOURCE binding mismatch')
                 cmake = 'upstream/runtime/CMakeLists.txt'
                 if cmake in names and any(n.encode() not in archive.read(cmake) for n in
-                    ('runtime/src/at1_native_resources.cpp','runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp','runtime/src/at1_native_memory.cpp',
+                    ('runtime/src/at1_native_resources.cpp',
+                     *(('runtime/src/at1_resource_package.cpp',) if 'at1_resource_package.cpp' in archived_slice_files else ()),
+                     'runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp','runtime/src/at1_native_memory.cpp',
                      'runtime/src/at1_native_music.cpp','runtime/src/iop/native_adx.cpp',
                      'runtime/src/iop/native_lossless_music.cpp','runtime/src/iop/native_lossless_game.cpp')):
                     fail('native slice CMake consumer missing')
@@ -1955,6 +1990,7 @@ def verify_archive(path: Path) -> dict:
                         observer = 'tools/instrument_battle_pointer_units.py' in tools
                         inputs = tuple(name for name in resource_helper.BUILD_INPUTS
                                        if (name != 'tools/instrument_scene_units.py' or name in tools)
+                                       and (name != 'native/at1_resource_package.cpp' or 'at1_resource_package.cpp' in archived_slice_files)
                                        and (observer or name not in resource_helper.SCENE_OBSERVER_INPUTS))
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
                                          for name in (*inputs,*(name for name in resource_helper.DISC_INPUTS if name in tools),

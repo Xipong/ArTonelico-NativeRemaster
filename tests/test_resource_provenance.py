@@ -74,7 +74,7 @@ class ResourceProvenance(unittest.TestCase):
         built = subprocess.run([*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                                 *('-I' + str(p) for p in includes),
                                 str(ROOT / 'tests/resource_provenance_cpu.cpp'),
-                                str(gpu / 'at1_hd_textures.cpp'), str(ROOT / 'native/at1_native_resources.cpp'),
+                                str(gpu / 'at1_hd_textures.cpp'), str(ROOT / 'native/at1_native_resources.cpp'), str(ROOT / 'native/at1_resource_package.cpp'),
                                 '-o', str(binary)], capture_output=True, text=True, timeout=180)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
         env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
@@ -118,7 +118,7 @@ class ResourceProvenance(unittest.TestCase):
         binary = out / 'source-provenance'
         cmd = [*shlex.split(os.environ.get('CXX', 'clang++')), *flags,
                *('-I' + str(p) for p in includes), str(ROOT / 'tests/resource_provenance_cpu.cpp'),
-               str(gpu / 'at1_hd_textures.cpp'), str(ROOT / 'native/at1_native_resources.cpp'), '-o', str(binary)]
+               str(gpu / 'at1_hd_textures.cpp'), str(ROOT / 'native/at1_native_resources.cpp'), str(ROOT / 'native/at1_resource_package.cpp'), '-o', str(binary)]
         built = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
         self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
         env = {k: v for k, v in os.environ.items() if not k.startswith('PS2_')}
