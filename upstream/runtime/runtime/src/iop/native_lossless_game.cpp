@@ -39,7 +39,7 @@ int inspect_game_lossless_pack(const std::filesystem::path &manifest,std::ostrea
             all_pcm=all_pcm&&pcm_ok;
         }
         const char *reason=entry.key.archive!=0?"not_music_archive":entry.key.member>0x7fffffffu?"member_outside_game_range":
-            d.loop?(d.loop->begin&&!(d.loop->begin%32)&&!(d.loop->end%32)?"loop_requires_explicit_opt_in":"unsupported_loop_geometry"):(d.frame_count>0x7fffffffu)?"unsupported_frame_count":"requires_matching_live_game_header";
+            d.loop?(d.loop->begin&&!(d.loop->begin%32)?"loop_requires_explicit_opt_in":"unsupported_loop_geometry"):(d.frame_count>0x7fffffffu)?"unsupported_frame_count":"requires_matching_live_game_header";
         const bool candidate=entry.key.archive==0&&entry.key.member<=0x7fffffffu&&!d.loop&&d.frame_count<=0x7fffffffu;
         candidates+=candidate;
         if(comma)out<<',';

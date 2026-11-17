@@ -11,7 +11,8 @@ class MusicSourceIndex(unittest.TestCase):
   for at,v in [(40,32),(44,200),(48,96),(52,272)]:h[at:at+4]=v.to_bytes(4,'big')
   r=index.track_metadata(85,h,308);self.assertEqual(r['loop'],{'begin':32,'end':96});self.assertTrue(r['loop_geometry_supported'])
   h[12:16]=(129).to_bytes(4,'big');self.assertTrue(index.track_metadata(85,h,344)['loop_geometry_supported'])
-  h[47]^=1
+  h[48:52]=(97).to_bytes(4,'big');h[52:56]=(308).to_bytes(4,'big');self.assertTrue(index.track_metadata(85,h,344)['loop_geometry_supported'])
+  h[52:56]=(272).to_bytes(4,'big')
   with self.assertRaises(ValueError):index.track_metadata(85,h,344)
  def test_template_unicode_and_paths(self):
   s={'tracks':[index.track_metadata(0,self.fixture(),308)]}
@@ -28,12 +29,12 @@ class MusicSourceIndex(unittest.TestCase):
    with self.assertRaises(ValueError):index.check_report(src,bad)
  def test_actual_disc_and_native_template(self):
   if not os.environ.get('AT1_DISC_PAK'):self.skipTest('private disc required')
-  src=index.source_index(os.environ['AT1_DISC_PAK']);self.assertEqual(len(src['tracks']),121);self.assertEqual(sum(bool(t['loop']) for t in src['tracks']),104);self.assertEqual(sum(t['initial_history_nonzero'] for t in src['tracks']),13);self.assertEqual(sum(bool(t['loop']) and t['loop_geometry_supported'] for t in src['tracks']),32)
+  src=index.source_index(os.environ['AT1_DISC_PAK']);self.assertEqual(len(src['tracks']),121);self.assertEqual(sum(bool(t['loop']) for t in src['tracks']),104);self.assertEqual(sum(t['initial_history_nonzero'] for t in src['tracks']),13);self.assertEqual(sum(bool(t['loop']) and t['loop_geometry_supported'] for t in src['tracks']),104)
   with tempfile.TemporaryDirectory() as folder:
    folder=Path(folder);cpp=folder/'check.cpp';cpp.write_text('#include "native_lossless_game.hpp"\n#include <iostream>\nint main(int argc,char**argv){if(argc!=2)return 9;return ps2::iop::native_music::inspect_game_lossless_pack(argv[1],std::cout);}\n')
    runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=folder/'check'
    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-o',str(exe)],check=True,timeout=90)
-   for member in (32,85,120):
+   for member in (17,32,85,120):
     r=src['tracks'][member];frames=r['frames'];name='Музыка "HD".wav';wav=folder/name
     with wav.open('wb') as f:
      f.write(struct.pack('<4sI4s4sIHHIIHH4sI',b'RIFF',36+frames*4,b'WAVE',b'fmt ',16,1,2,48000,192000,4,16,b'data',frames*4));f.truncate(44+frames*4)

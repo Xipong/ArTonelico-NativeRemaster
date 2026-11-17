@@ -79,7 +79,7 @@ or explicitly set `music_pack=` in the chosen INI.
 - Archive 0, `sound/stream/stream.afs`, explicit matching member ID.
 - Actual successful StartAfs, one-shot transport reset, first positive ADX header
   parse, unique H→T→D→J ownership, and default native callbacks.
-- ADX encoding 3, 4-bit, 18-byte blocks, stereo48k, finite or strictly block-aligned looping v3/v4 header.
+- ADX encoding 3, 4-bit, 18-byte blocks, stereo48k, finite or strictly source-bound looping v3/v4 header.
 - Replacement is PCM16 stereo48k, **exactly the original frame count**, no
   implicit replacement loop. Explicit loops require the additional flag below. Decode jobs contain whole 32-frame ADX blocks; a final
   partial block replaces only the valid source tail. Header and decoded fields
@@ -185,10 +185,12 @@ Archive/member identity comes from the successful fresh StartAfs witness. Album
 window offsets are physical-file coordinates; loop points remain relative to the
 window. No points are inferred from file duration, filenames or musical content.
 
-Only positive starts and begin/end aligned to 32 frames are admitted. The exact
-full source length may include a partial-block post-loop tail; it is never rounded
-or substituted for the loop endpoint. See `native-adx-loop-tail.md` for the actual
-source-bound regression and remaining live qualification limits.
+Only positive starts aligned to 32 frames are admitted. The end is an exact
+visible-frame boundary; its compressed byte offset includes the final complete
+ADX block. A partial final job is accepted only when original completion would
+publish exactly the visible remainder, while padded PCM/history remain intact.
+The exact full source length is never rounded or substituted for the loop end.
+See `native-adx-partial-loop-end.md` for source-bound evidence and live limits.
 The mapper requires every decode completion/publication pair, intro callback,
 repeat transition and predictor-history restoration in order. Publication counters,
 owner chain, source offsets, callback identity and loop counts must agree before
@@ -301,6 +303,7 @@ A minimal synthetic 40-byte header reproduces the old rejection (RED), then pass
 the original AOT completion/ring/partial-tail comparison after the fix. No game
 header bytes or music are distributed with this regression. Real disc geometry
 and header-parser agreement are not live playback or listening qualification.
-Experimental loop replacement remains opt-in/default off: only 32 of the 104
-looped members even have 32-frame-aligned loop endpoints, and alignment alone
+Experimental loop replacement remains opt-in/default off: 32 of the 104
+looped members have aligned ends; the remaining 72 require the guarded partial-end
+contract documented above. Metadata eligibility alone
 is not sufficient qualification. This fix does not weaken those loop guards.

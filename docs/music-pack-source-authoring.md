@@ -13,8 +13,9 @@ python tools/music_pack_source_index.py --disc disc.at1pak > source-index.json
 ```
 
 The current supported disc contains 121 members: 17 finite and 104 looped.
-Only 32 looped members satisfy current experimental geometry requirements:
-positive, 32-frame-aligned loop endpoints and matching compressed byte offsets.
+All 104 looped members now satisfy the metadata-level experimental geometry:
+positive, 32-frame-aligned starts and exact visible ends. Compressed end offsets
+include the final complete ADX block, even when only part of its PCM is visible.
 The exact full source length may include a partial-block post-loop tail; do not
 round or discard that tail.
 This is not an invitation to enable loops: they remain opt-in and default off.
@@ -32,8 +33,8 @@ spaces and quotes are escaped for the native parser. The command does not create
 or resample your audio file. Use lossless material you are authorized to use.
 PCM24 files convert explicitly to the current PCM16 mixer; this is not 24-bit
 end-to-end playback. For a looped track, keep the source's post-loop tail when
-present: loop end is not necessarily file end. Unaligned unsupported loops are
-refused rather than generating an unusable manifest.
+present: loop end is not necessarily file end. Unaligned starts are refused; a partial end still needs the exact original
+visible-frame and compressed-byte contract. See `native-adx-partial-loop-end.md`.
 
 The manifest has one header. When combining templates, keep one header and merge
 only the track rows/comments, never duplicate identities. For album windows,

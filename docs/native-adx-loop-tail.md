@@ -1,5 +1,9 @@
 # Preserve exact post-loop tails without rejecting aligned loops
 
+This documents the earlier aligned-end baseline. Subsequent guarded partial-end
+support is described in `native-adx-partial-loop-end.md`; live qualification is
+still absent.
+
 The experimental mapper previously required the *full source frame count* to be
 a multiple of 32, even when the original loop never reaches its post-loop tail.
 The real source has 13 additional tracks with aligned loop endpoints but a

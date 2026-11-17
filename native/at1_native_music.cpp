@@ -762,13 +762,13 @@ LoopMapping LoopMapper::consume(const LoopCapture &e) {
      (e.header_version!=3&&e.header_version!=4) || e.header_bytes<(e.header_version==3?48u:60u) ||
      e.header_bytes>4096 || d[14]!=1 || d[20]!=0x12020403 ||
      d[16]!=48000 || d[17]!=32 || d[18]!=2 || d[19]!=18 ||
-     !d[2] || d[2]>=d[4] || d[4]>d[0] || d[2]%32 || d[4]%32 ||
+     !d[2] || d[2]>=d[4] || d[4]>d[0] || d[2]%32 ||
      std::uint64_t(e.header_bytes)+std::uint64_t(d[2]/32)*36!=d[3] ||
-     std::uint64_t(e.header_bytes)+std::uint64_t(d[4]/32)*36!=d[5] ||
+     std::uint64_t(e.header_bytes)+((std::uint64_t(d[4])+31)/32)*36!=d[5] ||
      t[0] || t[2] || t[4] || d[11])return fail();
   generation=e.generation;archive=e.archive;member=e.member;owners={e.h,e.t,e.d,e.j};
-  // The exact full source may have a partial-block post-loop tail. Only the
-  // reachable intro/body boundaries must align; total is never rounded.
+  // Start must be block aligned; end is an exact visible-frame boundary.
+  // Compressed end bytes include its final padded block; total is never rounded.
   total=d[0];start=d[2];end=d[4];start_byte=d[3];end_byte=d[5];baseline=d[10];
   phase=LoopMapPhase::Intro;return {};
  }
@@ -784,12 +784,14 @@ LoopMapping LoopMapper::consume(const LoopCapture &e) {
  if(e.pc==lm_pre){
   const bool intro=phase==LoopMapPhase::Intro;
   const auto limit=intro?start:end-start;
-  const std::uint64_t frames=std::uint64_t(j[2]/2)*32;
+  const std::uint64_t decoded=std::uint64_t(j[2]/2)*32;
+  const std::uint64_t available=segment<limit?limit-segment:0;
+  const auto frames=std::min(decoded,available);
   if((!intro&&phase!=LoopMapPhase::Body)||pending||!counters()||d[11]||
      t[2]!=cursor||t[4]!=segment||t[3]!=limit||segment>=limit||
      t[6]!=(intro?lm_intro:lm_repeat)||t[7]!=owners[0]||
-     j[0]!=3||j[1]!=2||!j[2]||(j[2]&1)||j[2]>j[3]||!frames||frames>8192||
-     frames>limit-segment||frames>d[9]||
+     j[0]!=3||j[1]!=2||!j[2]||(j[2]&1)||j[2]>j[3]||!frames||decoded>8192||
+     decoded>((available+31)/32)*32||frames!=std::min(decoded,std::uint64_t(d[9]))||
      std::uint64_t(baseline)+published+frames>0xffffffffu||
      std::uint64_t(t[1])+std::uint64_t(j[2])*18>0xffffffffu||
      std::uint64_t(t[5])+std::uint64_t(j[2])*18>0xffffffffu||

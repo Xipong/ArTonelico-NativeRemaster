@@ -37,8 +37,8 @@ def track_metadata(member,h,length):
             start,end=be(40,44),be(48,52);sb,eb=be(44,48),be(52,56)
             if not 0<=start<end<=frames or not n<=sb<eb<=length:raise ValueError('invalid loop bounds')
             loop={'begin':start,'end':end}
-    aligned=not loop or (loop['begin']>0 and not (loop['begin']%32 or loop['end']%32))
-    if loop and aligned and (sb!=n+loop['begin']//32*36 or eb!=n+loop['end']//32*36):raise ValueError('loop byte/frame disagreement')
+    aligned=not loop or (loop['begin']>0 and not loop['begin']%32)
+    if loop and aligned and (sb!=n+loop['begin']//32*36 or eb!=n+(loop['end']+31)//32*36):raise ValueError('loop byte/frame disagreement')
     return {'archive':0,'member':member,'sample_rate':48000,'channels':2,'frames':frames,'loop':loop,'header_bytes':n,'initial_history_nonzero':any(h[24:32]),'loop_geometry_supported':bool(aligned),'requires_loop_opt_in':bool(loop)}
 
 def source_index(path):
@@ -65,7 +65,7 @@ def template(index,member,name):
     tracks={r['member']:r for r in index['tracks']}
     if member not in tracks:raise ValueError('unknown member')
     r=tracks[member]
-    if not r['loop_geometry_supported']:raise ValueError('this source loop is not supported by the experimental aligned-loop path')
+    if not r['loop_geometry_supported']:raise ValueError('this source loop is not supported by the experimental source-bound loop path')
     loop=r['loop'];points=f"{loop['begin']} {loop['end']}" if loop else '- -'
     return f"AT1_LOSSLESS_MUSIC_V1\n# Stereo 48000 Hz; exactly {r['frames']} frames, including any post-loop tail.\n# PCM16 or PCM24 converted to mixer16. Loops remain default off.\n0 {member} {json.dumps(name,ensure_ascii=False)} {points}\n"
 
