@@ -68,3 +68,37 @@ whose exact bytes and hashes will be recorded; no consistency beyond the stated
 validation is promised. The editable directory and trusted baseline are never
 modified, and publication still refuses an existing output. Linux/WSL and
 compiled-admission/rebuild limitations above remain unchanged.
+
+## Bootstrap the shipped default baseline
+
+The shipped font blob normally has only an aggregate default binding, not an
+indexed edit receipt. Use the edit tool's separate recovery mode:
+
+```
+python tools/edit_native_resources.py --blob fonts.at1res \
+  --profile config/native-resource-profile.json --recover-default-elf boot.elf \
+  --output recovered-baseline
+```
+
+This accepts only the independently pinned reviewed profile, its exact default
+font blob and its exact ELF. A supplied changed profile cannot redefine those
+pins. It checks the existing loader/ELF binding, reads the actual root/member FP
+descriptors, compares each source ordinal/name/sector/size with the authenticated
+blob, and validates all index padding, extents, payload hashes and TIM2 envelopes.
+No RPK is opened and no compressed member is decompressed. Compressed hashes are
+inherited from the pinned blob, not newly measured against an RPK.
+
+The new directory contains only `recovered-baseline.json`, with a distinct
+baseline-only format and explicit recovery evidence. Pass that file as `--receipt`
+to the existing edit workflow, including `--from-directory`. Do not select it as
+`config/native-resource-package.json`: direct build/header/PLAYER selection of
+this wrapper is unsupported and rejected. Editing produces the already supported
+edited receipt and reviewed generated header. Its baseline receipt digest covers
+the complete recovered wrapper; retain it to preserve that history link.
+
+Recovery is deliberately not a general package importer and cannot bootstrap an
+arbitrary selected, modified or merely rehashed package. The evidence records
+content consistency, not authorship or a signed audit trail. All inputs remain
+unchanged, output must be new, and the same Linux/WSL publication and non-atomic
+input-capture limitations apply. Tests use private exact defaults read-only;
+no original asset bytes are included in the test sources or published changes.
