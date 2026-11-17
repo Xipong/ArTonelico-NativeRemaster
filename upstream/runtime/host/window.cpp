@@ -964,15 +964,17 @@ bool edit_player_setting(quickmenu::Command command, int step) {
     } catch (const std::exception &e) { g_settings.note = e.what(); return false; }
 }
 
-bool g_system_settings = false;
+bool g_system_settings = false, g_system_advanced = false;
 ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
     result.available = g_window && !ps2::external_gs_selected() && !g_menu.is_open();
     result.preview = g_settings.preview;
+    result.advanced = g_system_settings && g_system_advanced;
     result.widescreen = ps2::g_options.widescreen;
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
     result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;
+    result.present_mode=std::max(0,video.present_mode);result.frame_latency=std::max(0,video.frame_latency);
     // Keep the auto-revert deadline visible inside the original 30-glyph page,
     // not only in the debug overlay. Preserve errors (especially failed revert).
     if (g_settings.preview && (g_settings.note == "Preview: keep changes or cancel within 15 seconds." ||
@@ -991,7 +993,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
 }
 bool reset_system_settings() {
     if (g_system_settings && !g_settings.cancel(set_player_video)) return false;
-    g_system_settings = false;
+    g_system_settings = false;g_system_advanced=false;
     ps2::at1_system_menu::host_reset();
     return true;
 }
@@ -1016,11 +1018,28 @@ void service_system_settings() {
             case page::Command::scale: action=quickmenu::Command::scale; break;
             case page::Command::apply: action=quickmenu::Command::apply; break;
             case page::Command::cancel: action=quickmenu::Command::cancel; break;
+            case page::Command::advanced:case page::Command::basic:
+            case page::Command::present_mode:case page::Command::frame_latency:break;
             }
-            if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
+            const bool advanced_request=request.command==page::Command::advanced||request.command==page::Command::basic||
+                request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
+            if(advanced_request&&g_system_settings) {
+                if(g_settings.preview)g_settings.note="Keep or cancel the preview before editing.";
+                else {
+                    if(request.command==page::Command::advanced)g_system_advanced=true;
+                    else if(request.command==page::Command::basic)g_system_advanced=false;
+                    else if(g_system_advanced&&request.command==page::Command::present_mode)
+                        g_settings.draft.present_mode=host_settings::cycle(std::max(0,g_settings.draft.present_mode),request.step,{0,1,2,3,4});
+                    else if(g_system_advanced&&request.command==page::Command::frame_latency)
+                        g_settings.draft.frame_latency=host_settings::cycle(std::max(0,g_settings.draft.frame_latency),request.step,{0,1,2,3,4,5,6,7,8});
+                    else {g_settings.note="Open More settings first.";}
+                    accepted=request.command==page::Command::advanced||request.command==page::Command::basic||g_system_advanced;
+                    if(accepted)g_settings.note.clear();
+                }
+            } else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(action, request.step);
-                if (request.command==page::Command::begin) g_system_settings=accepted;
-                if (request.command==page::Command::cancel && accepted) g_system_settings=false;
+                if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;}
+                if (request.command==page::Command::cancel && accepted) {g_system_settings=false;g_system_advanced=false;}
             }
         }
         page::host_complete(request, system_settings_view(), accepted);
@@ -2221,6 +2240,12 @@ bool open_window(bool fullscreen) {
     fullscreen = video.fullscreen;
     g_settings.current.width=video.width;g_settings.current.height=video.height;g_settings.current.fullscreen=fullscreen;
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
+    const auto mode=ps2::os::env("PS2_PRESENT_MODE");
+    const auto found_mode=std::find(at1_player_settings::presentation_modes.begin(),at1_player_settings::presentation_modes.end(),mode);
+    g_settings.current.present_mode=found_mode==at1_player_settings::presentation_modes.end()?0:int(found_mode-at1_player_settings::presentation_modes.begin());
+    int latency=0;
+    if(const char* value=std::getenv("PS2_FRAME_LATENCY"))if(!host_presentation::parse_limit(value,latency)||latency>8)latency=0;
+    g_settings.current.frame_latency=latency;
     try {
         const auto handoff=ps2::os::env("PS2_PLAYER_SETTINGS");
         if(!handoff.empty()) {
@@ -2629,6 +2654,7 @@ int run_window(const std::function<int()> &emulate) {
     std::fflush(nullptr);
     std::_Exit(result);
 }
+
 
 
 

@@ -58,13 +58,19 @@ bool prepare(Cpu &, const Binding &);
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel
+    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel, advanced, basic, present_mode, frame_latency
 };
+inline constexpr std::array<Command,5> row_commands(bool advanced) {
+    return advanced?std::array{Command::cursor,Command::scale,Command::present_mode,Command::frame_latency,Command::basic}
+                   :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::advanced,Command::scale};
+}
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 struct HostView {
     bool available = false, preview = false;
     int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
     bool fullscreen = false;
+    bool advanced = false;
+    int present_mode = 0, frame_latency = 0;
     // Original game text owns its horizontal compensation in widescreen.
     // Native glyph pages use that same affine transform and exact coverage.
     bool widescreen = false;
@@ -112,7 +118,7 @@ struct RootTarget {
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    bool wide{}, root{};
+    bool wide{}, root{}, advanced{};
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
     std::array<std::array<std::uint8_t,61>,7> text{};
@@ -142,6 +148,7 @@ std::uint32_t mouse_level(Cpu &,const PageBinding &,std::uint32_t,unsigned);
 // Windows GDI family. Never substitute an individual missing character.
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);
 }
+
 
 
 

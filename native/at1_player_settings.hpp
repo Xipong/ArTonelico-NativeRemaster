@@ -29,6 +29,7 @@ namespace fs = std::filesystem;
 using Settings = std::map<std::string, std::string>;
 // Shared suggestions for every settings UI. Custom nonnegative rates remain
 // valid; 0 removes only the presentation cap, never the game/audio limiter.
+inline const std::vector<std::string> presentation_modes{"auto","fifo","mailbox","immediate","relaxed"};
 inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 0};
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
 inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","profile","width","height","scale","fullscreen","language","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
@@ -151,11 +152,16 @@ inline void atomic_ini(const fs::path &path,const Settings &values) {
 struct Video {
     int width=1920,height=1080,fps=60,cursor=0,scale=4;
     bool fullscreen=false;
+    int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
 };
 inline Settings video_patch(const Video &v) {
     require(v.width>0&&v.height>0&&v.fps>=0&&v.scale>=1&&v.scale<=6,"invalid video setting");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
-    return {{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"scale",std::to_string(v.scale)}};
+    require(v.present_mode>=-1&&v.present_mode<int(presentation_modes.size())&&v.frame_latency>=-1&&v.frame_latency<=8,"invalid presentation setting");
+    Settings patch{{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"scale",std::to_string(v.scale)}};
+    if(v.present_mode>=0)patch["present_mode"]=presentation_modes[std::size_t(v.present_mode)];
+    if(v.frame_latency>=0)patch["frame_latency"]=std::to_string(v.frame_latency);
+    return patch;
 }
 // Snapshot comparison prevents a menu opened earlier from replacing new settings.
 inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v) {
@@ -166,5 +172,6 @@ inline Settings save_video(const fs::path &path,const Settings &expected,const V
 }
 
 #endif // AT1_PLAYER_SETTINGS_HPP
+
 
 
