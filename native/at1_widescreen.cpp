@@ -69,6 +69,7 @@ constexpr Witness witnesses[] = {
     {0x1a24fc,0xc62000e8},{0x1a2500,0x46010002},
     {0xa77b70,0x3f800000},{0xa77b74,0x44800000},{0xa77b78,0xc3a00000},{0xa77b7c,0xc4800000},
     {0xa78814,0x44800000},{0xa78818,0xc4800000},
+    {0x10f784,0xfdae0008},{0x10f7bc,0xfdae0008},
     {0x1149ac,0xfdae0030},{0x114a00,0xfdae0040},
     {0x115c58,0xfd6e0030},{0x115c8c,0xfd6e0040},
     {0x11a110,0xfe6e0048},{0x11a1b0,0xfe710058},
@@ -336,6 +337,77 @@ bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
             pair.second!=std::uint32_t(centered_xyz((std::uint64_t(y+height)<<16)|ends[part]))) return false;
     }
     return true;
+}
+
+namespace {
+// The card is copied into a live grid; static atlas IDs cannot identify its
+// owner. Recover it from the original list wrapper, then authenticate the
+// entire bounded Items-target call chain. Mode 5 has an extra animated overlay
+// and deliberately does not qualify for this complete mode-0 composition.
+bool target_card_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
+    if (!stack_fits(sp,2560) || ld32(sp+2216)!=0x1163f4 ||
+        ld32(sp+2256)!=0x2c09b8 || ld32(sp+2464)!=0x2c18f4 ||
+        ld32(sp+2520)!=0x2c22d4 || ld32(sp+2544)!=0x327d34) return false;
+    const auto card=ld32(sp+2232);
+    if (!card || (card&15) || card>kRamSize-5360 || !ld8(card+13) ||
+        ld16(card+104)!=0 || static_cast<std::int16_t>(ld16(card+112))<0 ||
+        d<card+212 || d>=card+212+14*48 || (d-card-212)%48) return false;
+    static constexpr unsigned types[]{14,0,15,0,21,0,0,42,20,0,20,0,20,0};
+    // Refuse the whole new composition if the copied list no longer has the
+    // complete reviewed set, rather than upgrade only whichever rows still fit.
+    for (unsigned i=0;i<14;++i)
+        if (ld16(card+212+i*48+12)!=types[i]) return false;
+    if (ld32(card+212+14*48)!=0) return false;
+    const auto index=(d-card-212)/48;
+    return types[index]==type && ld16(d+12)==type &&
+        ld32(card+212)==0x411020 && ld16(card+224)==14 &&
+        ld32(card+228)==192 && ld32(card+232)==94;
+}
+}
+
+std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
+                                   std::uint64_t xyz) noexcept {
+    const auto sp=c.r[29].w[0];
+    // Type 0 -> 114a28(32) -> 1147e8(64). Preserve all older families and
+    // avoid double transforming the original frame/name decoration atlases.
+    if (compose_ui() && stack_fits(sp,2656) && ld32(sp+48)==0x114a70 &&
+        ld32(sp+80)==0x118b90) {
+        const auto d=ld32(sp+40);
+        if (target_card_descriptor(sp+96,d,0)) {
+            const auto expected=std::int64_t(ld32(d))+
+                std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
+            if (expected>0 && expected<=kRamSize-20 && sprite==expected)
+                return text_xyz(xyz);
+        }
+    }
+    return category_panel_xyz(c,sprite,xyz);
+}
+
+std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
+    const auto sp=c.r[29].w[0];
+    // Both right-aligned type20 and centred type21 retain the descriptor in
+    // their 64-byte alignment wrapper's saved r21, not the string-valued r21
+    // in the 4224-byte leaf. This does not admit other users of the font atlas.
+    if (compose_ui() && stack_fits(sp,6912) && ld32(sp+4216)==0x119a88 &&
+        ld32(sp+4336)==0x118248) {
+        const auto d=ld32(sp+4280);
+        const bool right=ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08;
+        const bool center=ld32(sp+4224)==0x11a848 && ld32(sp+4296)==0x11ba30;
+        if ((right && target_card_descriptor(sp+4352,d,20)) ||
+            (center && target_card_descriptor(sp+4352,d,21))) return text_xyz(xyz);
+    }
+    return list_number_xyz(c,xyz);
+}
+
+std::uint64_t Patch::party_bar_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
+    const auto sp=c.r[29].w[0];
+    // Full original mode-0 type42 ->124430(32)->124484(176)->10f6a4(48).
+    // Both foreground and background strips are covered; only final X changes.
+    if (!compose_ui() || !stack_fits(sp,2816) ||
+        (ld32(sp+32)!=0x1246d8 && ld32(sp+32)!=0x12487c) ||
+        ld32(sp+200)!=0x124458 || ld32(sp+240)!=0x118f84 ||
+        !target_card_descriptor(sp+256,ld32(sp+168),42)) return xyz;
+    return text_xyz(xyz);
 }
 
 void Patch::begin_list_capture() noexcept { list_endpoints_={}; }

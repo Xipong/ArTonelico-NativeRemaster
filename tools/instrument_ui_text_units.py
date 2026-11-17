@@ -514,6 +514,7 @@ def instrument_native_list(source):
     # The observer deliberately reads the resulting actual XYZ, not a second
     # independently guessed widescreen formula.
     if 'ps2::at1_widescreen::session().' in body:
+        body=body.replace('.party_panel_xyz(', '.panel_xyz(')
         body=body.replace('.category_panel_xyz(', '.panel_xyz(')
         for offset in (48,64):
             old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
@@ -533,6 +534,7 @@ def instrument_native_list(source):
         raise ValueError('System meter scaled-packet boundary drift')
     body=source[source.index(begin):source.index(end)]
     if 'ps2::at1_widescreen::session().' in body:
+        body=body.replace('.party_panel_xyz(', '.panel_xyz(')
         body=body.replace('.category_panel_xyz(', '.panel_xyz(')
         for offset in (48,64):
             old=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'

@@ -72,6 +72,9 @@ public:
     void begin_list_capture() noexcept;
     bool consume_list_row(std::uint32_t atlas, std::uint32_t x,
                           std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept;
+    std::uint64_t party_panel_xyz(const Cpu&, std::uint32_t sprite, std::uint64_t xyz) noexcept;
+    std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
+    std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 
