@@ -341,6 +341,38 @@ bool Patch::consume_category_row(std::uint32_t x,std::uint32_t y,
 }
 
 namespace {
+// The complete Shop mode-5 list, not an atlas-wide exception. Source
+// 142338 draws its prefix/rows through116420, but highlight tail through1163b0.
+bool shop_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noexcept {
+    constexpr unsigned base=0x429510;
+    if(!stack_fits(sp,2432)||d<base||d>=base+77*48||(d-base)%48)return false;
+    const bool tail=ld32(sp+2216)==0x1163f4;
+    const auto list_return=ld32(sp+(tail?2256:2280));
+    const auto frame=sp+2224+(tail?48:64);
+    if((tail && list_return!=0x1425fc) ||
+       (!tail && (ld32(sp+2216)!=0x116480 ||
+                  (list_return!=0x1425c8 && list_return!=0x142658 && list_return!=0x1426b8))) ||
+       ld32(frame+64)!=0x14278c || ld32(frame+96)!=0x2e62e4)return false;
+    const auto index=(d-base)/48;
+    if((tail && index<71) || (!tail && ((list_return==0x1425c8 && index>=6) ||
+       (list_return!=0x1425c8 && (index<6 || index>=71)))))return false;
+    const auto g=ld32(sp+2232);
+    if(g<0x100000+2224 || (g&15) || g>kRamSize-(73584-2224))return false;
+    const auto owner=g-2224; const auto phase=ld16(owner);
+    if((phase!=3 && phase!=10) || ld16(owner+2)!=phase || ld32(owner+8)!=owner ||
+       ld32(owner+24)!=0x2dbba8 || ld32(frame+112)!=(phase==3?0x2dbc14u:0x2dbc58u) ||
+       ld32(g)!=base || ld32(g+12)!=5 || ld32(g+16)!=6 || ld32(g+20)!=13 ||
+       ld32(g+28)!=13 || ld32(g+32)!=5 || ld32(g+40)!=4 || ld32(g+44)!=72)return false;
+    constexpr unsigned prefix[]{14,5,0,0,26,5};
+    constexpr unsigned row[]{5,0,0,0,15,15,20,15,20,20,15,0,5};
+    for(unsigned i=0;i<77;++i){
+        const auto expected=i<6?prefix[i]:i<71?row[(i-6)%13]:i==71?5u:11u;
+        if(ld16(base+i*48+12)!=expected)return false;
+    }
+    if(ld32(base+77*48)!=0 || ld32(base)!=0x411020 ||
+       ld32(base+16)!=289 || ld32(base+20)!=310 || ld16(d+12)!=type)return false;
+    return true;
+}
 // The card is copied into a live grid; static atlas IDs cannot identify its
 // owner. Recover it from the original list wrapper, then authenticate the
 // entire bounded Items-target call chain. Mode 5 has an extra animated overlay
@@ -369,6 +401,23 @@ bool target_card_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noex
 std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
                                    std::uint64_t xyz) noexcept {
     const auto sp=c.r[29].w[0];
+    if(compose_ui()) {
+        if(stack_fits(sp,2528) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118b90) {
+            const auto d=ld32(sp+40);
+            if(shop_descriptor(sp+96,d,0)) {
+                const auto expected=std::int64_t(ld32(d))+
+                    std::int64_t(static_cast<std::int16_t>(ld16(d+8)))*20;
+                if(expected>0&&expected<=kRamSize-20&&sprite==expected)return text_xyz(xyz);
+            }
+        }
+        const auto highlight=[&](unsigned bytes,unsigned desc,unsigned ra) {
+            if(!stack_fits(sp,bytes+2432)||ld32(sp+ra)!=0x11715c)return false;
+            const auto d=ld32(sp+desc);
+            return shop_descriptor(sp+bytes,d,11)&&ld32(d)==0x411570 &&
+                sprite>=0x411570&&sprite<0x411570+10*20&&(sprite-0x411570)%20==0;
+        };
+        if(highlight(320,280,312)||highlight(336,296,328)||highlight(224,184,216))return text_xyz(xyz);
+    }
     // Type14 nine-patch caps/fills and the preceding shadow use distinct
     // original frames. All endpoints retain the dynamic card descriptor.
     unsigned descriptor=0,frame_sp=0;
@@ -412,6 +461,9 @@ std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
 
 std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
     const auto sp=c.r[29].w[0];
+    if(compose_ui() && stack_fits(sp,4352+2432) && ld32(sp+4216)==0x119a88 &&
+       ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08 &&
+       ld32(sp+4336)==0x118248 && shop_descriptor(sp+4352,ld32(sp+4280),20))return text_xyz(xyz);
     // Both right-aligned type20 and centred type21 retain the descriptor in
     // their 64-byte alignment wrapper's saved r21, not the string-valued r21
     // in the 4224-byte leaf. This does not admit other users of the font atlas.
