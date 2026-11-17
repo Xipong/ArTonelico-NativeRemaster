@@ -1,10 +1,21 @@
 """Production PC producer + modal coordinator + present ACK + host transaction."""
 import os
+import importlib.util
 from pathlib import Path
 import shlex
 import subprocess
 import tempfile
 import unittest
+
+def _link_profile():
+    path=Path(__file__).with_name('native_input_link_profiles.py')
+    if not path.is_file() or path.is_symlink():
+        raise ValueError('native input link profile missing/symlink')
+    spec=importlib.util.spec_from_file_location('_native_pc_mouse_link_profile',path)
+    module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+    return module.PC_MOUSE_LINK_MODULES
+
+PC_MOUSE_LINK_MODULES = _link_profile()
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,9 +30,7 @@ class NativePcMouse(unittest.TestCase):
                        "-I" + str(ROOT / "upstream/runtime/runtime/include"),
                        "-I" + str(ROOT / "upstream/runtime/host"),
                        str(ROOT / "tests/native_pc_mouse_cpu.cpp")]
-            command += [str(ROOT / "native" / (name + ".cpp")) for name in (
-                "at1_pointer", "at1_pointer_runtime", "at1_dialogue_pointer",
-                "at1_crafting_pointer", "at1_recipe_pointer", "at1_items_pointer", "at1_items_categories", "at1_items_confirmation", "at1_items_target", "at1_shop_pointer", "at1_battle_pointer", "at1_input_prompts")]
+            command += [str(ROOT / "native" / (name + ".cpp")) for name in PC_MOUSE_LINK_MODULES]
             if os.environ.get("AT1_PC_WHEEL_SDL") == "1":
                 command += [str(ROOT / "upstream/runtime/host/keymap.cpp"), "-DAT1_PC_WHEEL_SDL", "-I" + os.environ["SDL2_INCLUDE_DIR"],
                             os.environ.get("SDL2_LIBRARY", "-lSDL2")]
