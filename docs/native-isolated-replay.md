@@ -167,3 +167,22 @@ equal resulting transform. The matrices are source-bound projection inputs for
 this sprite arm, not a complete camera model for backgrounds, other draw arms
 or a scene-cut classifier. The report exposes the owned bytes for gameplay
 validation. No two-frame render queue or presentation switch is enabled.
+
+### Presentation integration stop boundary
+
+Do not connect a midpoint to `present_again()` yet. The current `latest(Frame&)`
+owns one retained draw transaction, whereas one GPU frame may contain several.
+`bench_start()`/`verify_isolated_replay_impl()` own a single capture and dispose
+it after verification, not a pair with all source transactions. Presentation
+reads live scratch through `g_blit_group`; display commands alternate retained
+field regions. The async post path also owns surface handles and acknowledgement
+tokens. Replacing the live scratch or issuing an independent surface present
+would violate these ownership contracts even if the sprite transform is valid.
+
+Resumption requires a bounded transaction/submission history, two owned resource
+states within a shared memory budget, an owned-scratch presentation binding and
+integration with field history, async completion, resize/device-loss resets and
+exactly-once acknowledgements. Then use a real game trace for scene changes and
+camera/resource lifetime acceptance. Until then the original presentation is the
+only enabled path. Further isolated diagnostics are not a substitute for this
+integration or a working high-refresh game mode.

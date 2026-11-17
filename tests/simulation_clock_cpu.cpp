@@ -21,6 +21,26 @@ int main() {
     auto max = std::numeric_limits<unsigned long long>::max();
     assert(c.deadline(max - 100, 20000) == max - 100);
     assert(c.deadline(max - 50, 20000) == max - 50); // never wrap a deadline
+    // Reapplying unrelated settings must preserve the presentation deadline.
+    for (int fps : {30,60,120,144,165,200,240,360}) {
+        host_presentation::Boundary p;
+        p.configure(fps);
+        const auto start=host_presentation::Clock::time_point{};
+        const auto period=std::chrono::nanoseconds(std::int64_t(std::ceil(1e9/fps)));
+        assert(p.begin(start));
+        for(int i=1;i<10;++i){
+            p.configure(fps);
+            assert(!p.ready(start+period*i/10));
+            assert(!p.begin(start+period*i/10));
+        }
+        assert(p.begin(start+period));
+        p.configure(fps+1); // actual frequency change intentionally re-arms
+        assert(p.begin(start+period));
+        p.configure(0);
+        assert(p.begin(start+period));
+        p.configure(0);
+        assert(p.begin(start+period));
+    }
     // Exact same simulation sequence at every independent display rate.
     // Counter frequency 3 MHz gives integral 50/60 Hz periods.
     for (int source : {50, 60}) for (int display : {60, 120, 165, 200, 240}) {

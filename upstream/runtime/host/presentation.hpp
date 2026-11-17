@@ -38,7 +38,11 @@ class Boundary {
 public:
     void configure(int fps) {
         std::lock_guard lock(mutex_);
-        period_ = fps > 0 ? std::chrono::nanoseconds(std::int64_t(std::ceil(1e9 / fps))) : std::chrono::nanoseconds::zero();
+        const auto period = fps > 0 ? std::chrono::nanoseconds(std::int64_t(std::ceil(1e9 / fps))) : std::chrono::nanoseconds::zero();
+        // PC settings are reapplied for audio/input/video edits too. An
+        // unchanged limit must not grant an extra frame or shift cadence.
+        if (period == period_) return;
+        period_ = period;
         armed_ = false;
     }
     bool ready(Clock::time_point now = Clock::now()) const {
@@ -144,3 +148,4 @@ inline Boundary boundary;
 inline bool begin() { return boundary.begin(); }
 inline void completed(bool success) { boundary.completed(success); }
 }
+
