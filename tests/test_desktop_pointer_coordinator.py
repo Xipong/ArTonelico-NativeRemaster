@@ -207,6 +207,10 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source=source.replace('c.r[4].w[0]!=20)', 'c.r[4].w[0]!=20 && c.r[4].w[0]!=24)')
     source+=wrap('shop_buy_confirmation',part((out/'unit_0077.cpp').read_text(),0x2dc770,0x2dc810))
     source+=wrap('shop_sell_confirmation',part((out/'unit_0077.cpp').read_text(),0x2dd124,0x2dd1c4))
+    source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',
+        'void indexed_step(Cpu&,std::uint32_t,std::uint32_t);void indexed_move(Cpu&,std::uint32_t,std::uint32_t);void indexed_scroll(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==148){indexed_step(c,0,d);return;}if(e==153){indexed_move(c,0,d);return;}if(e==157){indexed_scroll(c,0,d);return;}')
+    for name,lo,hi in [('indexed_step',0x11efbc,0x11f238),('indexed_move',0x11f238,0x11f31c),('indexed_scroll',0x11f31c,0x11f3d0)]:source+=wrap(name,part((out/'unit_0007.cpp').read_text(),lo,hi))
+    source+=wrap('indexed_root_native',part((out/'unit_0071.cpp').read_text(),0x2c666c,0x2c66e4))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')

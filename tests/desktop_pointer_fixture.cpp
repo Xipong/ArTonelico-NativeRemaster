@@ -1,3 +1,9 @@
+void indexed_root_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
+void equipment_hook_002C6C6C(ps2::Cpu&);
+void equipment_hook_002C6CBC(ps2::Cpu&);
+void equipment_hook_002C6D48(ps2::Cpu&);
+void equipment_hook_002C6500(ps2::Cpu&);
+void equipment_hook_002C65AC(ps2::Cpu&);
 void shop_buy_confirmation(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void shop_sell_confirmation(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void shop_root_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
@@ -376,6 +382,47 @@ int main(int argc,char **argv){try{
  transport.publish_environment({true,true,false,wide,wide?16u:15u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save focus regain invented ACK");save_ack();
  c.r[29].w[0]=LOOP;equipment_hook_0030C34C(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save native loop exit kept lease");
  c.r[29].w[0]=ES-(mode==2?32:16);if(mode==2)equipment_hook_0030C4D4(c);else equipment_hook_0030C578(c);flush();
+ }
+ // Main ID9: only its phase0 root, never its recursive child framework.
+ for(bool wide:{false,true}){
+ transport.publish_environment({true,true,false,wide,wide?20u:19u});flush();
+ constexpr unsigned ENTRY=ES-16,O=ENTRY-32704,W=O+1524;
+ c={};c.r[4].w[0]=0;c.r[29].w[0]=ENTRY;c.r[31].w[0]=0x2c6d64;ps2::st32(ENTRY,0);equipment_hook_002C6C6C(c);flush();
+ check(co.owner()!=Owner::cards,"indexed menu unknown wrapper acquired owner");
+ ps2::st32(ENTRY,0x2bf3d4);c.r[29].w[0]=ENTRY;equipment_hook_002C6C6C(c);
+ std::fill(ram.begin()+O,ram.begin()+ENTRY,0);ps2::st32(ENTRY-16,0x2c6d64);
+ ps2::st32(O+8,O);ps2::st32(O+12,0x2c63d0);ps2::st32(O+16,0x2c64d8);ps2::st32(O+24,0x2c6500);ps2::st32(O+28,5);
+ constexpr unsigned ini[]={0x2c65c0,0x2c66e4,0x2c68c4,0x2c69fc,0x2c6b34};
+ constexpr unsigned inp[]={0x2c666c,0x2c67a0,0x2c6974,0x2c6aac,0x2c6be4};
+ for(unsigned i=0;i<5;++i){ps2::st32(O+32+i*4,ini[i]);ps2::st32(O+432+i*4,inp[i]);}
+ c.r[29].w[0]=O;equipment_hook_002C6CBC(c);c.r[4].w[0]=O;c.r[29].w[0]=O;equipment_hook_0013CC38(c);ps2::st32(O+1032,1);flush();
+ check(co.owner()==Owner::cards&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root inherited keyboard");
+ auto indexed_draw=[&](){c.r[5].w[0]=O;c.r[29].w[0]=O-48;c.r[31].w[0]=0x13cd50;equipment_hook_002C6500(c);
+  ps2::st32(O-80+16,0x13cd50);c.r[16].w[0]=O;c.r[17].w[0]=0xade9c0;equipment_hook_002C65AC(c);};
+ auto indexed_ack=[&](){indexed_draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
+ indexed_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root source ACK missing");
+ check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"indexed root invented pointer geometry");
+ // Original phase handler -> popup -> native selector. No recursive confirm branch is invoked.
+ for(unsigned button:{0u,0x10u,0x40u,0x4000u}){
+  mf::fixture();std::copy(ram.begin()+mf::N+28,ram.begin()+mf::N+28+1060,ram.begin()+W+28);
+  ps2::st32(W+1076,0x3f800000);ps2::st16(W+1052,4);ps2::st16(W+1054,1);ps2::st16(W+1064,0x5700);ps2::st16(W+1058,1);ps2::st32(0xadea30,button);
+  c={};c.budget=1000000;c.r[4].w[0]=O;c.r[29].w[0]=O-512;c.r[31].w[0]=0x765432;indexed_root_native(c,0,0);
+  check(c.pc==0x765432&&c.r[2].sw[0]==(button==0x4000?1:-1),"indexed root original cancel/result");
+  check(ps2::ld16(W+1058)==(button==0x10?0u:button==0x40?2u:1u),"indexed original root navigation");
+  check(ps2::ld32(0xadea30)==button,"indexed root rewrote pad");
+ }
+ ps2::st32(0xadea30,0);
+ for(unsigned phase:{1u,2u,3u,4u,65535u}){ps2::st16(O,phase);flush();check(co.owner()==Owner::none,"indexed recursive phase admitted");ps2::st16(O,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed root phase return reused ACK");indexed_ack();}
+ ps2::st32(O+32672,1);flush();check(co.owner()==Owner::none,"indexed alternate entry admitted");ps2::st32(O+32672,0);indexed_ack();
+ c.r[4].w[0]=O;c.r[29].w[0]=O-1024;equipment_hook_0013CC38(c);ps2::st32(O+1032,2);flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"recursive framework inherited root ACK");
+ indexed_ack();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"recursive same-object frame acquired fresh root ACK");
+ c.r[16].w[0]=O;c.r[29].w[0]=O-1072;equipment_hook_0013CD68(c);ps2::st32(O+1032,1);flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"recursive return invented root ACK");indexed_ack();
+ indexed_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed failed present retained lease");indexed_ack();
+ ps2::st32(O+432,0);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed callback drift retained lease");ps2::st32(O+432,inp[0]);indexed_ack();
+ c.r[16].w[0]=O;c.r[29].w[0]=O-48;equipment_hook_0013CD68(c);c.r[29].w[0]=O;equipment_hook_002C6D48(c);flush();
+ check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"indexed source teardown retained lease");
  }
  // Shop is entered by a different native framework, never by main-menu ID.
  c.r[29].w[0]=mf::N;hook_002BF6AC(c);c.r[29].w[0]=mf::N;hook_002BF6CC(c);
