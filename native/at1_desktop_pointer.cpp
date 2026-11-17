@@ -1351,7 +1351,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 if (!serial(menu_surface_)) return;
             }
             recipe_presented_=s.recipe; recipe_presented_valid_=s.viewport_matches && (!widescreen_ || s.list_packet_proven);
-            if (recipe_presented_valid_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,(s.recipe.selector_flags&0x400)!=0});
+            if (recipe_presented_valid_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,(s.recipe.selector_flags&0x400)!=0,true});
             else transport_.clear(); // source ACK admits keys, never guessed wide hits
             recipe_navigation_=s.recipe.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
@@ -1674,6 +1674,15 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         }
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
+            if(command.action==desktop_input::PointerAction::increment || command.action==desktop_input::PointerAction::decrement) {
+                const auto action=recipe_.scroll({at1_pointer::EventKind::move,double(command.x),double(command.y),recipe_presented_.frame,viewport_},
+                    command.action==desktop_input::PointerAction::increment?-1:1,recipe_presented_,b,ram,{0x3132e8,b.owner});
+                if(action.kind!=at1_pointer::ActionKind::focus)continue;
+                if(!kernel::scroll_recipe_pointer_focus(c,0x3132e8,b.owner,action.ordinal,action.recipe_id)){revoke();return;}
+                // The original clamp may shift rows. Require a fresh ACK before
+                // another pointer command, and never turn a wheel into crafting.
+                recipe_.cancel();recipe_presented_valid_=false;transport_.clear();return;
+            }
             if(command.action==desktop_input::PointerAction::cancel) {
                 // Exact source getter continuation and original 48-byte stage frame.
                 if(c.r[17].w[0]!=b.owner+0x28000 || c.r[28].w[0]!=0xa7ea70 ||

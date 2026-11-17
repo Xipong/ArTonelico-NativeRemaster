@@ -71,6 +71,8 @@ public:
     // presentation freshness, viewport revision and exclusive modal arbitration.
     Action handle(Event event, const Snapshot &presented, Binding live,
                   std::span<const std::uint8_t> ram, Update call);
+    Action scroll(Event event, int direction, const Snapshot &presented, Binding live,
+                  std::span<const std::uint8_t> ram, Update call);
     bool cancel_input(Event event, const Snapshot &presented, Binding live,
                       std::span<const std::uint8_t> ram, Update call);
     bool cancel_pending() const { return pending_row_==-2; }

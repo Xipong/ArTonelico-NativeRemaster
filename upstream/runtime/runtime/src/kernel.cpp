@@ -530,8 +530,8 @@ bool allocate_text_blob(Cpu &c, std::uint32_t continuation, std::uint32_t bytes,
     }
 }
 
-bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
-                              std::uint32_t owner, int ordinal, int recipe_id) {
+static bool recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
+                              std::uint32_t owner, int ordinal, int recipe_id, bool scrolling) {
     auto ram = [](std::uint32_t a, std::uint32_t n) {
         return a >= 0x100000 && a <= kRamSize && n <= kRamSize-a;
     };
@@ -556,7 +556,8 @@ bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
     const int selected=static_cast<std::int16_t>(ld16(g+1088));
     const int mode=static_cast<std::int16_t>(ld16(l+4));
     if ((mode!=3 && mode!=4) || count<1 || count>566 || ordinal<0 || ordinal>=count ||
-        scroll<0 || scroll>std::max(0,count-10) || ordinal<scroll || ordinal>=std::min(count,scroll+10) ||
+        scroll<0 || scroll>std::max(0,count-10) || (!scrolling && (ordinal<scroll || ordinal>=std::min(count,scroll+10))) ||
+        (scrolling && ordinal!=selected-1 && ordinal!=selected+1) ||
         selected<scroll || selected>=std::min(count,scroll+10) || c.r[15].sd[0]!=selected ||
         ld32(g+12)!=10 || ld32(g+24)!=unsigned(count) || ld16(g+1082)!=count ||
         ld16(g+1084)!=1 || ld16(g+1086)!=0 || ld16(g+1090)!=std::min(count,10) ||
@@ -569,6 +570,7 @@ bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
     };
     if (fingerprint(0x142f00,0x84)!=0x23744eb3295ad997ull ||
         fingerprint(0x11f31c,0xb4)!=0x5b50e20197d1ea9cull) return false;
+    const int next_scroll=ordinal<scroll ? ordinal : (ordinal>=scroll+std::min(count,10) ? ordinal-std::min(count,10)+1 : scroll);
     const Cpu saved=c;
     const int identity=g_current, wait_id=t->wait_id;
     g_recipe_call=true;
@@ -587,8 +589,8 @@ bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
             saved.budget-c.budget>192 || g_current!=identity || current()!=t ||
             t->status!=kRun || t->wait!=kWaitNone || t->wait_id!=wait_id ||
             c.r[29].w[0]!=sp || c.cop0[12]!=saved.cop0[12] ||
-            ld16(g+1088)!=ordinal || ld16(g+1092)!=scroll || ld32(g+2144)!=unsigned(scroll)) fatal();
-        for (int i=0;i<10;++i) if (ld8(g+48+i)!=(i==ordinal-scroll?0:255)) fatal();
+            ld16(g+1088)!=ordinal || ld16(g+1092)!=next_scroll || ld32(g+2144)!=unsigned(next_scroll)) fatal();
+        for (int i=0;i<10;++i) if (ld8(g+48+i)!=(i==ordinal-next_scroll?0:255)) fatal();
         const auto budget=c.budget;
         c=saved; c.budget=budget; c.r[15].sd[0]=ordinal;
         g_recipe_call=false;
@@ -598,6 +600,12 @@ bool set_recipe_pointer_focus(Cpu &c, std::uint32_t continuation,
         halt("AT1 checked recipe setter failed; cold restart required");
         throw;
     }
+}
+bool set_recipe_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
+    return recipe_pointer_focus(c,pc,owner,ordinal,id,false);
+}
+bool scroll_recipe_pointer_focus(Cpu &c,std::uint32_t pc,std::uint32_t owner,int ordinal,int id) {
+    return recipe_pointer_focus(c,pc,owner,ordinal,id,true);
 }
 
 static bool items_pointer_focus(Cpu &c, std::uint32_t continuation,

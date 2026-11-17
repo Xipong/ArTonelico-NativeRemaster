@@ -112,6 +112,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     source=source.replace('void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){',
         'void native_confirm(Cpu&,std::uint32_t,std::uint32_t);\nvoid unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==135){native_confirm(c,0,d);return;}')
     source=source.replace('if(c.r[4].w[0]!=21)', 'if(c.r[4].w[0]!=21 && c.r[4].w[0]!=16)')
+    source+='namespace ps2::kernel { bool scroll_recipe_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected recipe scroll in legacy fixture");} }\n'
     source+='namespace ps2::kernel { bool set_recipe_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected recipe setter in legacy fixture");} }\n'
     source+='namespace ps2::kernel { bool set_items_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,int,int){throw std::runtime_error("unexpected Items setter in legacy fixture");} }\n'
     source+='namespace ps2::kernel { bool set_shop_pointer_focus(Cpu&,std::uint32_t,std::uint32_t,std::uint32_t,int,int,bool){return false;} bool select_items_target(Cpu&,std::uint32_t,std::uint32_t,int){return false;} bool select_shop_confirmation(Cpu&,std::uint32_t,std::uint32_t,int){return false;}\nbool select_items_confirmation(Cpu&,std::uint32_t,int){throw std::runtime_error("unexpected Items confirmation setter");}\nbool select_items_category(Cpu&,std::uint32_t,int){throw std::runtime_error("unexpected category setter in legacy fixture");} }\n'

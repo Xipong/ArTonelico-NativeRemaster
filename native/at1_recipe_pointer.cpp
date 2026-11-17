@@ -185,6 +185,16 @@ Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     } else if (e.kind!=EventKind::move) return refuse();
     return a;
 }
+Action Bridge::scroll(Event e,int direction,const Snapshot &p,Binding live,Ram ram,Update c) {
+    cancel();
+    if(direction!=-1 && direction!=1)return {};
+    e.kind=EventKind::move;
+    if(handle(e,p,live,ram,c).kind!=ActionKind::focus)return {};
+    Snapshot now{};if(!state(ram,live,now))return {};
+    const int ordinal=now.selected+direction;
+    if(ordinal<0 || ordinal>=now.count || !(now.flags[ordinal]&1))return {};
+    return {ActionKind::focus,ordinal,now.ids[ordinal],0x142f00,live.owner+2416};
+}
 bool Bridge::cancel_input(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
     cancel();Snapshot now{};
     if(!supported_ || e.kind!=EventKind::cancel || live!=live_ || p.binding!=live || !live.active ||
