@@ -18,7 +18,7 @@ class OriginalSystemArrows(unittest.TestCase):
         if not generated or not elf.is_file():self.skipTest('exact private ELF/AOT required')
         profile=ui.load_profile();image=profile.validate(elf.read_bytes())
         page=ui.system_page_binding(profile,image)
-        sources={f'unit_{x}.cpp':(Path(generated)/f'unit_{x}.cpp').read_text() for x in ('0001','0004','0005','0006','0007','000C','0073','00B5')}
+        sources={f'unit_{x}.cpp':(Path(generated)/f'unit_{x}.cpp').read_text() for x in ('0001','0004','0005','0006','0007','0008','000C','0073','00B5')}
         ui.validate_page_aot(profile,sources)
         header=ui.system_page_prefix(page)
         helper=(ROOT/'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()

@@ -118,7 +118,15 @@ public:
             return;
         }
         if (e.type == SDL_KEYUP) { release(e.key.keysym.scancode); return; }
-        if (e.type == SDL_MOUSEBUTTONUP) { release(mouse_input(e.button.button)); return; }
+        if (e.type == SDL_MOUSEBUTTONUP) {
+            if(e.button.button==SDL_BUTTON_LEFT) {
+                int x=0,y=0,nx=0,ny=0;
+                if(game_allowed && focused_ && mouse_event_position(e,window_,x,y) && viewport(x,y,widescreen,nx,ny))
+                    pointer_bridge().drag(frame,nx,ny,true);
+                else pointer_bridge().cancel_drag();
+            }
+            release(mouse_input(e.button.button));return;
+        }
         if (!focused_) return;
         if (e.type == SDL_KEYDOWN) {
             if (!e.key.repeat && !keymap::is_reserved(e.key.keysym.scancode)) press(e.key.keysym.scancode, game_allowed);
@@ -139,6 +147,11 @@ public:
                 }
             }
             press(input, true);
+        } else if (e.type == SDL_MOUSEMOTION) {
+            int x=0,y=0,nx=0,ny=0;
+            if(game_allowed && (e.motion.state & SDL_BUTTON_LMASK) && mouse_event_position(e,window_,x,y) && viewport(x,y,widescreen,nx,ny))
+                pointer_bridge().drag(frame,nx,ny);
+            else pointer_bridge().cancel_drag();
         } else if (e.type == SDL_MOUSEWHEEL && game_allowed && e.wheel.y) {
             int x = 0, y = 0, nx = 0, ny = 0;
 #if SDL_VERSION_ATLEAST(2, 26, 0)
@@ -221,6 +234,7 @@ inline std::uint16_t buttons(const keymap::Config &config, const Snapshot &state
     return result;
 }
 } // namespace desktop_input
+
 
 
 

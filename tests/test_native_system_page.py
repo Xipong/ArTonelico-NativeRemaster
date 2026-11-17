@@ -56,7 +56,7 @@ class NativeSystemPageTests(unittest.TestCase):
         widget = ui.system_widget_binding(profile, image)
         page = ui.system_page_binding(profile, image)
         sources = {f'unit_{unit}.cpp': (Path(generated) / f'unit_{unit}.cpp').read_text()
-                   for unit in ('0001', '0005', '0006', '0007', '000C', '0073', '00B5')}
+                   for unit in ('0001', '0005', '0006', '0007', '0008', '000C', '0073', '00B5')}
         ui.validate_page_aot(profile, sources)
         # The widget runtime attachment/enter and selector are contiguous real
         # consumers. Their complete source digest is checked separately below.
@@ -199,6 +199,7 @@ class NativeSystemPageTests(unittest.TestCase):
             original_list = original_list.replace(ui.native_list_insertion(), '', 1)
             original_list = original_list.replace(ui.root_sprite_insertion(), '', 1)
             original_list = original_list.replace(ui.root_arrow_insertion(), '', 1)
+            original_list = original_list.replace(ui.root_meter_insertion(), '', 1)
             self.assertEqual(original_list, (folder / 'unit_0005.cpp').read_text())
 
 

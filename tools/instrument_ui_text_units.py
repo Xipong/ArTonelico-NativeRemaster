@@ -203,6 +203,7 @@ PAGE_BODY_NAMES = frozenset((
 
 
 def system_page_binding(profile, image):
+    def u16(address): return int.from_bytes(image.read(address,2),"little")
     evidence = profile.menu_evidence
     proof = evidence['system_menu']['pc_page']
     spans = {s['name']: s for s in evidence['source_spans']}
@@ -266,6 +267,15 @@ def system_page_binding(profile, image):
                                           for i in widgets['layout']['arrows'] for d in (0,1))),
         'root_arrow_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+(i+d)*48),20)
                                           for i in widgets['layout']['arrows'] for d in (0,1))),
+        'root_meter_indices': [22,31],
+        'root_meter_widgets': list(b''.join(image.read(widgets['widgets']+i*48,48) for i in (22,31))),
+        'root_meter_sprites': list(b''.join(image.read(image.u32(widgets['widgets']+i*48),180) for i in (22,31))),
+        'root_meter_layout': [component for i in (22,31) for component in (
+            image.u32(widgets['widgets']+i*48+16)-u16(image.u32(widgets['widgets']+i*48)+10)-u16(image.u32(widgets['widgets']+i*48)+50),
+            image.u32(widgets['widgets']+i*48+20)-u16(image.u32(widgets['widgets']+i*48)+12)-u16(image.u32(widgets['widgets']+i*48)+132),
+            u16(widgets['widgets']+(i+2)*48+4)-u16(widgets['widgets']+i*48+4)-u16(image.u32(widgets['widgets']+i*48)+10),
+            widgets['layout']['extent'])],
+        'settings': widgets['settings'],
     }
 
 
@@ -345,6 +355,19 @@ def page_glyph_original(source):
 
 
 def validate_page_aot(profile, sources):
+    # Exact original meter wrapper, initializer and nine-slice dispatch.
+    source=sources.get('unit_0005.cpp','');begin='L_00116D20:\n';end='L_00116DEC:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='f04b00e850fc07b13ffc36d02f137cb58ac665ca32348cd565ce612e695dafbb':
+        raise ValueError('System meter source boundary drift 0005:116d20')
+    source=sources.get('unit_0007.cpp','');begin='L_0011FBF0:\n';end='L_0011FC64:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='5be1dd6f4b6b3324c0a58067701a88b7d5fdf6b335c2445222e49501aeed838e':
+        raise ValueError('System meter source boundary drift 0007:11fbf0')
+    source=sources.get('unit_0007.cpp','');begin='L_0011FDD0:\n';end='L_0011FF10:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='e2b5cde7ed5a3f8c78f2b70b41d36e5c157bbfeaae28ffa276b24edd11aac8f8':
+        raise ValueError('System meter source boundary drift 0007:11fdd0')
+    source=sources.get('unit_0008.cpp','');begin='L_00120CEC:\n';end='L_00120F24:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='5f0e675a1f0d95ce149cbeb023b3aed96c5d9222102ea6764d134fde17c0ca10':
+        raise ValueError('System meter source boundary drift 0008:120cec')
     # Native flush/resume uses existing direct AOT entries. A body pin alone
     # does not authenticate the separate generated dispatch table.
     for unit, pc, entry in (('0001', 0x10694c, 259), ('0005', 0x1163e4, 137)):
@@ -411,6 +434,12 @@ def page_mouse_reads(source, inverse=False):
         if body.count(old)!=6:
             raise ValueError('System mouse pressed read count/form drift')
         body=body.replace(old,new)
+    for pc,setting in ((0x2cd694,4),(0x2cd74c,3)):
+        original=f'L_{pc:08X}:\n    set32(c.r[15], c.r[15].w[0] + 1u);'
+        replaced=f'L_{pc:08X}:\n    set32(c.r[15], ps2::at1_system_menu::mouse_level(c, at1_system_page_binding, c.r[15].w[0] + 1u, {setting}u));'
+        old,new=(replaced,original) if inverse else (original,replaced)
+        if body.count(old)!=1:raise ValueError('System absolute volume seam drift')
+        body=body.replace(old,new,1)
     return source[:a]+body+source[b:]
 
 
@@ -450,6 +479,10 @@ def root_sprite_insertion():
     return '    ps2::at1_system_menu::observe_root_sprite(c, at1_system_page_binding);\n'
 
 
+def root_meter_insertion():
+    return '    ps2::at1_system_menu::observe_root_meter(c, at1_system_page_binding);\n'
+
+
 def root_arrow_insertion():
     return '    ps2::at1_system_menu::observe_root_arrow(c, at1_system_page_binding);\n'
 
@@ -478,6 +511,10 @@ def instrument_native_list(source):
     if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='146cabf79bb5e904eaf25f6ee28d7de8ff1bb3ec61d93f8f07c6a3e9f859ad1e':
         raise ValueError('System flipped-arrow wrapper drift')
     source=source.replace('L_001147C8:\n','L_001147C8:\n'+root_arrow_insertion(),1)
+    begin,end='L_00114CCC:\n','L_00114F44:\n'
+    if source.count(begin)!=1 or source.count(end)!=1 or sha(source[source.index(begin):source.index(end)].encode())!='c9506452bc1bac44adba7670c0fb5cf22f60257d5a4c3f755a2cc0e07ac0ebb6':
+        raise ValueError('System meter scaled-packet producer drift')
+    source=source.replace('L_00114F18:\n','L_00114F18:\n'+root_meter_insertion(),1)
     return source.replace(label, label + native_list_insertion(), 1)
 
 

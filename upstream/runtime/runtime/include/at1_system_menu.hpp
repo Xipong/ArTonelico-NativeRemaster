@@ -94,13 +94,18 @@ struct PageBinding {
     std::array<std::uint32_t,12> root_arrow_indices{};
     std::array<std::uint8_t,576> root_arrow_widgets{};
     std::array<std::uint8_t,240> root_arrow_sprites{};
+    std::array<std::uint32_t,2> root_meter_indices{};
+    std::array<std::uint8_t,96> root_meter_widgets{};
+    std::array<std::uint8_t,360> root_meter_sprites{};
+    std::array<std::uint32_t,8> root_meter_layout{}; // central width/height, value origin delta, extent
+    std::uint32_t settings{};
 };
 // EE-owned immutable native PC glyph-row geometry. Only the common render
 // ACK coordinator may promote a collected image to an interactive surface.
 struct RootTarget {
     bool shown{};
     std::array<int,4> bounds16{}; // exact XYZ16 output, after source transforms
-    std::array<std::uint8_t,68> source{}; // widget + its original sprite descriptor
+    std::array<std::uint8_t,228> source{}; // widget + its original sprite descriptor
     std::uint64_t tex0{};
     bool operator==(const RootTarget &) const = default;
 };
@@ -108,7 +113,7 @@ struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
     bool wide{}, root{};
-    std::array<RootTarget,18> original{};
+    std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
     std::array<std::array<std::uint8_t,61>,7> text{};
 };
@@ -131,6 +136,8 @@ void release_page(Cpu &, const PageBinding &); // after original stack restorati
 int draw_native_list(Cpu &, const PageBinding &);
 void observe_root_sprite(Cpu &, const PageBinding &);
 void observe_root_arrow(Cpu &, const PageBinding &);
+void observe_root_meter(Cpu &, const PageBinding &);
+std::uint32_t mouse_level(Cpu &,const PageBinding &,std::uint32_t,unsigned);
 // Complete authenticated Rodin atlas when available; otherwise the bundled
 // Windows GDI family. Never substitute an individual missing character.
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &);

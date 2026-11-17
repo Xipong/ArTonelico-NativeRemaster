@@ -312,11 +312,22 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
         if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) { revoke(); continue; }
         if (owner_==Owner::pc_page) {
             if(pc_presented_generation_!=s.pc.generation) {
-                transport_.clear();if(!serial(menu_surface_))return;
+                if(!serial(menu_surface_))return;
             }
             if(!at1_system_menu::pointer_present(s.pc,menu_surface_)){revoke();continue;}
             pc_presented_generation_=s.pc.generation;
-            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!s.pc.root,!s.pc.root || std::any_of(s.pc.original.begin(),s.pc.original.end(),[](const auto &t){return t.shown;})});
+            desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!s.pc.root,
+                !s.pc.root || std::any_of(s.pc.original.begin(),s.pc.original.end(),[](const auto &t){return t.shown;})};
+            if(s.pc.root)for(unsigned i=0;i<2;++i)if(s.pc.original[18+i].shown) {
+                const auto &r=s.pc.original[18+i].bounds16;
+                surface.drag_owner=epoch_;
+                surface.drag_regions[i]={4+i,{
+                    int((std::int64_t(r[0])*65536+640*16-1)/(640*16)),
+                    int((std::int64_t(r[1])*65536+448*16-1)/(448*16)),
+                    int(std::int64_t(r[2])*65536/(640*16)),
+                    int(std::int64_t(r[3])*65536/(448*16))}};
+            }
+            transport_.publish(surface);
         } else if (owner_==Owner::battle) {
             if (!(s.battle.binding==battle_identity_) || consumed_battle_==s.battle.binding.generation) continue;
             if (!battle_presented_valid_ || !at1_battle_pointer::same_identity_surface(battle_presented_,s.battle)) {
@@ -771,5 +782,6 @@ Coordinator &session() {
     return coordinator;
 }
 } // namespace ps2::at1_desktop_pointer
+
 
 

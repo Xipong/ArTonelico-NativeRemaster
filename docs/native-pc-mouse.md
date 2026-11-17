@@ -147,3 +147,35 @@ original action handlers. It compares 72 mouse-arrow cases against actual pad
 input in 4:3 and widescreen, plus missing/transparent packets, changed visibility,
 stale source and non-replay. The targeted test passes ASan/UBSan; it is not a live
 Windows, Steam Deck or game-screen test. Volume-bar dragging is still separate.
+
+
+
+## Original System volume: native click and drag
+
+Both original volume controls now accept click-to-position and held left-button
+movement. This is not a simulated D-pad loop. The input chooses a value in
+0..100 and the scoped original volume handler retains its store, clamp and game
+feedback. Keyboard/controller input wins over a pending pointer gesture.
+
+The hit region comes from the actual central packet emitted by the original
+nine-slice background, authenticated through its widget, all nine descriptors,
+caller stack and source-pinned producer. The original fill interval is derived
+from the bound widget layout, not the changing fill width or a guessed screen
+rectangle. Only a fully open, fully opaque, successfully presented track is
+interactive. The narrow visible central strip is currently the admitted hit
+area; animated/opening tracks intentionally fall back to original controls.
+
+The SDL transport captures one source-owned target per physical press. Movement
+cannot switch volume rows; it clamps at the original endpoints. Release keeps
+the final position even when it races the next presentation. Focus loss,
+viewport change, foreign owner/geometry, missing button state, leaving the fitted
+viewport, source mutation or keyboard/controller input cancels capture. Ordinary
+mouse bindings and non-drag menu clicks retain their existing behavior.
+
+Validation: `test_system_volume.py` executes the original wrapper, nine-slice
+producer and volume handlers with the private ELF/AOT; 24 volume gestures and
+72 original arrow comparisons pass (9110 assertions) under ASan/UBSan in both
+4:3 and widescreen. `test_pointer_drag.py` covers capture transport and real SDL
+mouse events without a game. Existing System page, keyboard policy and host
+input lifecycle tests also pass. These are source/CPU/SDL fixtures, not live
+Windows/game/GPU acceptance; no interim game build was produced.
