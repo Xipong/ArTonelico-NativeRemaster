@@ -7,13 +7,15 @@ int main(int argc,char**argv){using namespace ps2;assert(argc==3);
  std::memcpy(ram.data()+0x100000,elf.data()+0x1000,9938616);
  std::ifstream f(argv[1],std::ios::binary);Bytes h{std::istreambuf_iterator<char>(f),{}};
  assert(h.size()==3168);gen::data_size=h.size();std::memcpy(&ram[0x200000],h.data(),h.size());
- Cpu c{};set32(c.r[29],0x1f00000);set32(c.r[31],0xdeadbeef);set32(c.r[4],0x10000);set32(c.r[5],0x11000);set32(c.r[6],0);set32(c.r[7],0x12000);c.budget=10000000;gen::unit_000A(c,225,0);assert(c.pc==0xdeadbeef);
+ Cpu c{};c.vu0.vf[0].w[3]=0x3f800000;set32(c.r[29],0x1f00000);set32(c.r[31],0xdeadbeef);set32(c.r[4],0x10000);set32(c.r[5],0x11000);set32(c.r[6],0);set32(c.r[7],0x12000);c.budget=10000000;gen::unit_000A(c,225,0);assert(c.pc==0xdeadbeef);
  constexpr unsigned object=0x13000,display=0xae0000-5696,packets=0x1800000;
- st32(object+8,0x10000);st32(object+48,0x3f800000);set32(c.r[4],object);set32(c.r[5],0);set32(c.r[31],0xdeadbeef);gen::unit_0009(c,141,0);
- // Exact subject0 slot IDs independently validated against ELF image names.
- for(unsigned i=0;i<32;++i)st16(object+52+i*2,i<5?2662+i:65535);
- for(unsigned i=116;i<=119;++i)st8(object+i,128);
- st32(object+140,0x3f800000);st32(object+144,0x3f800000);st16(object+14,224);st32(object+16,100);st32(object+136,0x3f800000);
+ set32(c.r[4],object);set32(c.r[31],0xdeadbeef);c.budget=1000000;gen::unit_0009(c,119,0);assert(c.pc==0xdeadbeef);
+ set32(c.r[4],object);set32(c.r[5],0);set32(c.r[6],0);set32(c.r[31],0xdeadbeef);gen::unit_0009(c,123,0);assert(c.pc==0xdeadbeef);
+ assert(ld32(object+8)==0x10000&&ld16(object+124)==0&&ld16(object+126)==0&&ld16(object+128)==0);
+ for(unsigned i=0;i<32;++i)assert(ld16(object+52+i*2)==(i<5?2662+i:65535));
+ for(unsigned i=116;i<=119;++i)assert(ld8(object+i)==128);
+ assert(ld32(object+140)==0x3f800000&&ld32(object+144)==0x3f800000);
+ st16(object+14,224);st32(object+16,100); // isolated presentation placement only
  auto render=[&](unsigned x){
   st16(object+12,x);st32(display,packets);st32(display+48,7);std::fill(ram.begin()+packets,ram.begin()+packets+65536,0);
   set32(c.r[4],object);set32(c.r[31],0xdeadbeef);c.budget=10000000;gen::draw(c,146,0);assert(c.pc==0xdeadbeef&&c.r[29].w[0]==0x1f00000);
@@ -22,7 +24,7 @@ int main(int argc,char**argv){using namespace ps2;assert(argc==3);
  };
  const auto a=render(320),b=render(322),reference=render(321);Bytes mid;
  using namespace at1::owned_hse_translation;
- const Identity key{1,1,1,object,0x126328,0,0,0};
+ const Identity key{gen::actor_generation,1,1,object,0x126328,0,0,0};
  auto frame=[&](Bytes bytes,unsigned tick,unsigned time,unsigned ack){return Frame{key,tick,time,ack,std::move(bytes)};};
  Pair pair;assert(!pair.push(frame(a,1,100000000,1)));assert(pair.push(frame(b,2,116666666,2)));
  assert(pair.sample(108333333,mid)&&mid==reference);
@@ -47,6 +49,14 @@ int main(int argc,char**argv){using namespace ps2;assert(argc==3);
    case 16:{for(unsigned off:{64u,96u}){unsigned x;std::memcpy(&x,next.bytes.data()+112+off,4);++x;std::memcpy(next.bytes.data()+112+off,&x,4);}break;}}
   assert(!pair.push(std::move(next)));assert(!pair.sample(108333333,mid)&&mid==owned);
  }
+ // Same address/cel/resources after original reinitialization must not bridge lifetimes.
+ pair.reset();assert(!pair.push(frame(a,1,100000000,1)));
+ set32(c.r[4],object);set32(c.r[31],0xdeadbeef);c.budget=1000000;gen::unit_0009(c,119,0);
+ assert(gen::actor_generation==2&&ld32(object+8)==0&&ld16(object+124)==65535);
+ set32(c.r[4],object);set32(c.r[5],0);set32(c.r[6],0);set32(c.r[31],0xdeadbeef);gen::unit_0009(c,123,0);
+ st16(object+14,224);st32(object+16,100);
+ auto reused=frame(render(322),2,116666666,2);reused.identity.actor_generation=gen::actor_generation;
+ assert(!pair.push(std::move(reused))&&!pair.sample(108333333,mid));
  std::cout<<"owned HSE source-time pair: real middle draw exact, 17 lifecycle/state refusals PASS\n";
  // No live invocation, GPU upload, resource lifetime, camera or cel-transition proof.
  std::cout<<"actual B01 cel0: 13 packets, owned midpoint equals original draw at middle X; changed state/UV/layout refused PASS\n";

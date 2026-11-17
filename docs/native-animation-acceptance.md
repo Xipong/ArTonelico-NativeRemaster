@@ -101,3 +101,21 @@ helper. Source ownership, live resource lifetime/ACK and full camera snapshots
 remain mandatory integration gates. A numeric generation supplied by a caller
 is a contract, not independent evidence. Until those gates are wired and checked,
 the normal game presentation remains solely responsible for the visible frame.
+
+## Original actor reset and binding boundary
+
+The packet fixture now runs original `125c00..125e80` initialization and binding
+statements instead of manually setting alpha, scales and texture slots. The
+architectural VU VF0 constant is initialized explicitly. Descriptor lookup is
+an isolated boundary returning the already parsed real HSE descriptor; slot IDs
+are read by the original binding code from the pinned ELF. It checks all 32
+slots, the five real image IDs and refusal slots, default channels/scales and
+original animation reset fields.
+
+A fixture-local generation callback advances only after the original initializer
+returns to its saved caller. Reinitializing the same actor address then binding
+the same subject is explicitly tested: the owned pair refuses the changed
+lifetime, even though the subsequent cel and resource identity match. This is
+source lifecycle evidence, not an installed runtime hook or proof of all other
+creation/destruction paths. Production texture/state services and packet flush
+remain outside the fixture; 13 primitive records are not a complete GS stream.
