@@ -1,0 +1,48 @@
+# Real ADX source through the original scheduler and native mixer
+
+This optional private-input proof replaces the authored decoded PCM in the
+completed-job publication fixture with actual original ADX execution. It selects
+a real `STREAM.AFS` member with nonzero initial predictor history, reads its first
+64 stereo ADX blocks privately, and decodes eight consecutive 256-frame jobs.
+The current verified disc selects member 0.
+
+The original 16-slot scheduler executes a job in slot 15, including its armed to
+working to completed transitions. Original stereo ADX code writes directly into
+spans leased from the original per-channel circular queues. Predictor history is
+carried across jobs. Coefficients come from the separately pinned original
+coefficient-builder/cosine path for the actual 500 Hz / 48 kHz source profile;
+source total frames are retained rather than replaced with the test prefix size.
+
+Each decoded sample is compared with an independent integer ADX oracle using
+actual header seeds, block scales, clipping and signed-floor prediction. Original
+full publication then commits those decoded spans and releases the completed job.
+The original producer, local descriptor queues, slot-0 bridge, slot-1 controls,
+actual native IRX ACKs and mixer follow the already qualified path. The complete
+2048-frame expected mixer window must match, with zero-only samples outside it.
+This includes genuine leading/internal musical silence: anchoring only on the
+first nonzero output would incorrectly discard real frames that quantize to zero.
+The match does not measure onset latency or independently time leading silence.
+
+Three negative runs are required: zeroing real initial history fails raw decoded
+PCM comparison; omitting publication fails frame accounting; dropping transport
+DMA fails the ACK check. No original media or generated code is committed. Disc
+prefix, expected PCM, extracted original source and IRX are temporary private
+inputs. There is no game build or released audio file.
+
+Run `test_music_real_output.py` with `AT1_GENERATED`, `AT1_ELF`, `AT1_MODULES_FP`
+and `AT1_DISC_PAK`. The main native IRX integration harness uses UBSan. The existing
+coefficient helper uses ASan/UBSan; in traced environments use
+`ASAN_OPTIONS=detect_leaks=0` because LeakSanitizer cannot inspect a ptraced process.
+
+## Remaining qualification boundary
+
+The fixture explicitly arranges the job slot, publication-owner state and source
+leases, loading real source bytes and header history. It does not prove the full
+AFS read/start caller or automatic live scheduling. Completed-job status comes
+from the actual scheduler, while its parent decoder-owner bookkeeping is still
+prepared by the harness. Setup RPCs, cache/serialized lock adapters, DMA copy and
+completion-status adapters and separately invoked transport pumps remain explicit.
+This is not hardware SIF timing, device/listening validation, complete-track/loop
+qualification, save-state qualification, or an HD-pack takeover. Production
+replacement code, original fallback, shared ownership and loop defaults are
+unchanged.
