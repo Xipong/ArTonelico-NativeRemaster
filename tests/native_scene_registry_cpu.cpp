@@ -17,6 +17,7 @@ void watch_hit(unsigned,unsigned,const char*){throw std::runtime_error("unexpect
 std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected device short");}
 std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected device word read");}
 void slow_st8(unsigned,std::uint8_t){throw std::runtime_error("unexpected device byte");}
+void slow_st32(unsigned,std::uint32_t){throw std::runtime_error("unexpected device word write");}
 void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("unexpected device word");}
 void slow_st128(unsigned,const Reg128&){throw std::runtime_error("unexpected device vector");}
 inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
