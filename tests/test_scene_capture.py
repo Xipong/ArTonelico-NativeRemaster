@@ -98,7 +98,19 @@ def test_scene_capture_delivery():
     name='native/at1_scene_capture.hpp'
     assert build.SLICE_NATIVE_SOURCES[name]=='runtime/include/at1_scene_capture.hpp'
     assert 'at1_scene_capture.hpp' in package.SLICE_NATIVE_FILES
-    assert "(13 if mode=='resource' else 37)" in (ROOT/'tools/package_port.py').read_text()
+    import instrument_model_resource_units as model
+    base = {'00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
+              '00127F08', '00128728', '001B248C', '001B24B0',
+              '003D5BB8', '003D70DC', '003D7158', '003D7178'}
+    current = base | {'0010694C', '00126790', '00125C00', '001DB6E8'} | {
+        f'{pc:08X}' for rows in model.SITES.values() for pc in rows}
+    assert package.RESOURCE_CURRENT_HOOK_PCS == current
+    assert package.resource_hook_roster(dict.fromkeys(current, 'recorded hook'))
+    assert not package.resource_hook_roster(dict.fromkeys(base, 'missing HSE/model hooks'))
+    removed = current - {'00102298'}
+    assert not package.resource_hook_roster(dict.fromkeys(removed, 'recorded hook'))
+    assert not package.resource_hook_roster(dict.fromkeys(removed | {'0010229C'}, 'wrong PC, same count'))
+    assert not package.resource_hook_roster(list(current))
     assert (ROOT/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_scene_capture.hpp').read_bytes()
     assert profiles.adapter_sources(ROOT)[name]==hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
     module='tools/instrument_scene_units.py'

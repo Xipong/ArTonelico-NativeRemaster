@@ -43,11 +43,21 @@ def rejects(transform, mode='resource'):
                           for x in ast.walk(n.test))]
     assert len(candidates) == 1
     condition = candidates[0]
-    return eval(compile(ast.Expression(condition), '<actual archive verifier condition>', 'eval'), {
+    context = {
         'mode': mode, 'transform': transform, 'hook': {'script': {'sha256': 'script'}},
         'adapters': {'native/example': 'digest'},
         'provenance': {'accepted_elf_sha256': 'elf'}, 'previous': None,
-    })
+    }
+    # Execute the actual local helper and its exact PC constants as well as the
+    # verifier condition; a count-only substitute would miss unknown seams.
+    roster = [node for node in module.body
+              if (isinstance(node, ast.Assign) and any(isinstance(target, ast.Name)
+                  and target.id == 'RESOURCE_CURRENT_HOOK_PCS'
+                  for target in node.targets))
+              or (isinstance(node, ast.FunctionDef) and node.name == 'resource_hook_roster')]
+    assert len(roster) == 2
+    exec(compile(ast.Module(body=roster, type_ignores=[]), '<actual archive hook roster>', 'exec'), context)
+    return eval(compile(ast.Expression(condition), '<actual archive verifier condition>', 'eval'), context)
 
 
 def receipt():
@@ -62,10 +72,27 @@ def test_actual_producer_count_matches_player_verifier():
     assert not rejects(current)
 
 
-def test_historical_thirteen_hook_receipt_is_not_current_policy():
+def test_arbitrary_thirteen_hook_receipt_is_not_current_policy():
     old = receipt()
     old['hooks'] = dict(list(old['hooks'].items())[:13])
     assert rejects(old)
+
+
+def test_dropping_all_hse_model_hooks_is_refused_after_receipt_digest_recomputed():
+    # Those 13 PCs were once mistaken for the full producer inventory. A
+    # current receipt cannot discard all HSE/model seams, even when rehashed.
+    changed = receipt()
+    retained = (
+        '00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
+        '00127F08', '00128728', '001B248C', '001B24B0',
+        '003D5BB8', '003D70DC', '003D7158', '003D7178',
+    )
+    changed['hooks'] = {pc: changed['hooks'][pc] for pc in retained}
+    assert len(changed['hooks']) == 13
+    encoded = json.dumps(changed).encode()
+    rebound = {'size': len(encoded), 'sha256': hashlib.sha256(encoded).hexdigest()}
+    assert rebound['size'] and len(rebound['sha256']) == 64
+    assert rejects(json.loads(encoded))
 
 
 def test_missing_hook_stays_refused_after_receipt_digest_recomputed():
@@ -77,6 +104,18 @@ def test_missing_hook_stays_refused_after_receipt_digest_recomputed():
         rebound = {'size': len(encoded), 'sha256': hashlib.sha256(encoded).hexdigest()}
         assert rebound['size'] and len(rebound['sha256']) == 64
         assert rejects(json.loads(encoded))
+
+
+def test_same_count_with_unknown_hook_is_refused():
+    current = receipt()
+    for key in current['hooks']:
+        changed = copy.deepcopy(current)
+        del changed['hooks'][key]
+        changed['hooks']['0010229C'] = 'unknown seam'
+        assert len(changed['hooks']) == 27
+        assert rejects(changed)
+    current['hooks'] = list(current['hooks'])
+    assert rejects(current)
 
 
 def test_audio_count_and_other_receipt_guards_unchanged():

@@ -23,11 +23,11 @@ def fail(message):raise ValueError(message)
 def binding(data):return {'size':len(data),'sha256':hashlib.sha256(data).hexdigest()}
 
 def builder():
-    tree=ast.parse((ROOT/'tools/build_windows.py').read_text());scope={'Path':Path,'json':json,'file_binding':lambda p:binding(p.read_bytes())}
+    tree=ast.parse((ROOT/'tools/build_windows.py').read_text());scope={'Path':Path,'ast':ast,'json':json,'file_binding':lambda p:binding(p.read_bytes())}
     for n in tree.body:
-        if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('TEXTURE_LABEL_TOOLS','TEXTURE_LABEL_PROFILE','TEXTURE_LABEL_RECEIPT') for t in n.targets):
+        if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id in ('TEXTURE_LABEL_TOOLS','TEXTURE_LABEL_PROFILE','TEXTURE_LABEL_RECEIPT','COMPOSITION_IMPORTS','TEXTURE_LABEL_OPTIONAL_TOOLS') for t in n.targets):
             exec(compile(ast.Module(body=[n],type_ignores=[]),'constants','exec'),scope)
-    functions('build_windows.py',('texture_label_tools','texture_label_source_files'),scope)
+    functions('build_windows.py',('composition_source_tools','texture_label_tools','texture_label_source_files'),scope)
     scope['TEXTURE_LABEL_NATIVE_SOURCES']={}
     return types.SimpleNamespace(**scope)
 

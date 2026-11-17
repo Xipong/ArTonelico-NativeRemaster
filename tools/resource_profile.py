@@ -7,6 +7,7 @@ and rebuilding; runtime never trusts a digest supplied alongside an unknown blob
 """
 from __future__ import annotations
 import argparse
+import ast
 import json
 from pathlib import Path
 import re
@@ -25,8 +26,21 @@ BUILD_INPUTS = (
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/game_source_bindings.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_model_resource_units.py',
     'tools/instrument_scene_units.py',
+    'tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
     'config/native-resource-profile.json',
 )
+SCENE_OBSERVER_INPUTS = ('tools/instrument_battle_pointer_units.py', 'tools/instrument_fastboot_units.py',
+                         'tools/input_source_profiles.py')
+
+
+def build_inputs(project):
+    # The extracted scene helper existed before it consumed the battle inverse.
+    # A self-contained historical copy retains its original receipt inventory.
+    scene = Path(project) / 'tools/instrument_scene_units.py'
+    nodes = ast.walk(ast.parse(scene.read_bytes())) if scene.is_file() else ()
+    observer = any((isinstance(node, ast.Import) and any(alias.name == 'instrument_battle_pointer_units' for alias in node.names))
+                   or (isinstance(node, ast.ImportFrom) and node.module == 'instrument_battle_pointer_units') for node in nodes)
+    return tuple(name for name in BUILD_INPUTS if observer or name not in SCENE_OBSERVER_INPUTS)
 
 
 def uint(value, name, *, nonzero=False):
@@ -326,7 +340,7 @@ def adapter_sources(project):
     """Single build/instrument/export dependency inventory for the real loader."""
     project = Path(project)
     sources = validate_manifest(project)
-    for name in (*BUILD_INPUTS, 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
+    for name in (*build_inputs(project), 'native/at1_native_resources.hpp', 'native/at1_native_resources.cpp',
                  'native/at1_native_lzr.hpp', 'native/at1_native_lzr.cpp',
                  'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
                  'native/at1_native_memory.hpp', 'native/at1_native_memory.cpp',

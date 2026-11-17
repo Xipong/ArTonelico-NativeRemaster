@@ -116,8 +116,7 @@ def enable_label_export(test, stages):
     for public, mirror in mappings.items():
         ep.put(test.project, public, (ROOT/public).read_bytes())
         ep.put(test.runtime, mirror, (ROOT/public).read_bytes())
-    for name in (*build.TEXTURE_LABEL_TOOLS, *port.NAME_SOURCE_TOOLS,
-                 'tools/instrument_ui_text_units.py', build.UI_PROFILE_SOURCE, build.UI_PROFILE_VALIDATOR):
+    for name in build.texture_label_source_files(ROOT):
         ep.put(test.project, name, (ROOT/name).read_bytes())
     native = native_record(stages, labels=True, runtime=test.runtime)
     test.native_receipt.update(native)

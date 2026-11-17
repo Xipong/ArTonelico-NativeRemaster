@@ -6,6 +6,7 @@ llvm-mingw. Build objects stay in agent-storage; only the bound runtime is kept.
 """
 from __future__ import annotations
 import argparse
+import ast
 
 import hashlib
 import importlib.util
@@ -96,6 +97,74 @@ TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
                        'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                        'tools/extract_texture_localization.py', TEXTURE_LABEL_PROFILE)
+# Known composition helpers only. Read the bundled consumer bytes: historical
+# self-contained producers must not acquire today's lazy-import dependencies.
+COMPOSITION_IMPORTS = {
+    'instrument_scene_units': ('instrument_battle_pointer_units',),
+    'instrument_texture_label_units': ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_widescreen_units', 'instrument_hse_dma_units'),
+    'instrument_hse_dma_units': ('instrument_hse_owner_units',),
+    'instrument_name_text_units': ('compile_native_text_overlay', 'compile_native_ui_text', 'instrument_text_units',
+                                 'instrument_recipe_pointer_units', 'instrument_widescreen_units', 'instrument_ui_text_units'),
+    'instrument_ui_text_units': ('compile_native_text_overlay', 'instrument_text_units', 'game_source_bindings',
+                               'instrument_battle_pointer_units', 'instrument_pointer_units', 'instrument_recipe_pointer_units', 'instrument_widescreen_units'),
+    'instrument_recipe_pointer_units': ('instrument_fastboot_units', 'instrument_pointer_units', 'instrument_dialogue_pointer_units', 'instrument_widescreen_units'),
+    'instrument_pointer_units': ('instrument_dialogue_pointer_units',),
+    'instrument_dialogue_pointer_units': ('instrument_fastboot_units',),
+    # Scene uses observer_original on unit_000A, which replays the raw observer
+    # producer. The selector's recipe dependency is owned by the UI path above.
+    'instrument_battle_pointer_units': ('instrument_fastboot_units',),
+    'instrument_text_units': ('compile_native_text_overlay',),
+    'compile_native_ui_text': ('compile_native_text_overlay',),
+    'compile_native_text_overlay': ('artonelico_resources',),
+    'artonelico_resources': (),
+}
+TEXTURE_LABEL_OPTIONAL_TOOLS = (
+    'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
+    'tools/instrument_ui_text_units.py', 'tools/instrument_name_text_units.py', 'tools/game_source_bindings.py',
+    'config/game-bindings/slps-25604-ui.json', 'tools/instrument_recipe_pointer_units.py',
+    'tools/instrument_pointer_units.py', 'tools/instrument_dialogue_pointer_units.py',
+    'tools/instrument_widescreen_units.py', 'tools/instrument_battle_pointer_units.py',
+    'tools/instrument_fastboot_units.py', 'tools/input_source_profiles.py',
+    'tools/instrument_hse_dma_units.py', 'tools/instrument_hse_owner_units.py',
+)
+
+
+def composition_source_tools(roots, read):
+    """Exact known import closure; read may return b'' for an absent ZIP member."""
+    result = dict.fromkeys(roots)
+    pending = list(result)
+    for name in pending:
+        stem = Path(name).stem
+        if name != 'tools/' + stem + '.py' or stem not in COMPOSITION_IMPORTS:
+            continue
+        try:
+            tree = ast.parse(read(name))
+        except (SyntaxError, ValueError):
+            continue
+        imports = set()
+        siblings = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                imports.add(node.module)
+            elif isinstance(node, ast.Import):
+                imports.update(alias.name for alias in node.names)
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr == 'with_name' and len(node.args) == 1
+                  and isinstance(node.args[0], ast.Constant)):
+                siblings.add(node.args[0].value)
+        dependencies = ['tools/' + module + '.py' for module in COMPOSITION_IMPORTS[stem] if module in imports]
+        if stem in ('instrument_pointer_units', 'instrument_recipe_pointer_units', 'instrument_battle_pointer_units') and (
+                'input_source_profiles' in imports or 'input_source_profiles.py' in siblings):
+            dependencies.append('tools/input_source_profiles.py')
+        if stem == 'artonelico_resources' and 'at1_lzr.py' in siblings:
+            dependencies.append('tools/at1_lzr.py')
+        if stem == 'instrument_ui_text_units' and 'game_source_bindings' in imports:
+            dependencies.append('config/game-bindings/slps-25604-ui.json')
+        for dependency in dependencies:
+            if dependency not in result:
+                result[dependency] = None
+                pending.append(dependency)
+    return tuple(result)
 
 BATTLE_NATIVE_SOURCES = _INPUT_SOURCE_PROFILES.staged_sources('battle_module')
 
@@ -446,26 +515,23 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
     return {'format': 'at1-native-slices-v1', **result}
 
 
-def texture_label_tools(resource_bytes: bytes) -> tuple:
+def texture_label_tools(resource_bytes: bytes, read=None) -> tuple:
     """Bind the exact dependency closure, retaining legacy standalone sources."""
     extra = ('tools/at1_lzr.py',) if b"Path(__file__).with_name('at1_lzr.py')" in resource_bytes else ()
-    return (*TEXTURE_LABEL_TOOLS, *extra)
+    roots = (*TEXTURE_LABEL_TOOLS, *extra)
+    return composition_source_tools(roots, read) if read is not None else roots
 
 
 def texture_label_source_files(project: Path) -> dict:
+    def read(name):
+        path = project / name
+        if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
+            raise ValueError('texture-label source missing/symlink: ' + name)
+        return path.read_bytes()
     result = {}
-    for name in TEXTURE_LABEL_TOOLS:
+    for name in texture_label_tools(read('tools/artonelico_resources.py'), read):
         path = project / name
-        if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
-            raise ValueError('texture-label source missing/symlink: ' + name)
-        result[name] = file_binding(path)
-    # The resource module above was validated/bound before inspecting its closure.
-    for name in texture_label_tools((project / 'tools/artonelico_resources.py').read_bytes()):
-        if name in result:
-            continue
-        path = project / name
-        if not path.is_file() or any(p.is_symlink() for p in (path, *path.parents)):
-            raise ValueError('texture-label source missing/symlink: ' + name)
+        read(name)
         result[name] = file_binding(path)
     profile = json.loads((project / TEXTURE_LABEL_PROFILE).read_text())
     if profile.get('format') != 'at1-texture-label-binding-v1':

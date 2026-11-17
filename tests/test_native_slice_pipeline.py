@@ -153,7 +153,8 @@ def test_actual_builder_executes_last_stages_without_global_include(game_cache,t
     cache=game_cache; runtime=cache['runtime']
     shutil.copytree(R/'runtime/include',runtime/'runtime/include',dirs_exist_ok=True)
     sources={**build.TEXT_NATIVE_SOURCES,**build.RU_NATIVE_SOURCES,**build.SYSTEM_NATIVE_SOURCES,**build.NAME_NATIVE_SOURCES,
-             **build.BATTLE_NATIVE_SOURCES,**build.DESKTOP_NATIVE_SOURCES,**build.SLICE_NATIVE_SOURCES,
+             **build.BATTLE_NATIVE_SOURCES,**build.DESKTOP_NATIVE_SOURCES,**build.RECIPE_DESKTOP_NATIVE_SOURCES,
+             **build.SLICE_NATIVE_SOURCES,
              **build.TEXTURE_LABEL_NATIVE_SOURCES,
              **build.GAME_DATA_NATIVE_SOURCES}
     for public,staged in sources.items():
@@ -207,8 +208,9 @@ def export_fixture(composed):
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
             ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())
         slice_tools = port.slice_source_tools((ROOT/'tools/asset_registry.py').read_bytes(),
-            (ROOT/'tools/artonelico_resources.py').read_bytes(), (ROOT/'tools/instrument_resource_units.py').read_bytes())
-        for n in (*slice_tools, *build.TEXTURE_LABEL_TOOLS, 'tools/input_source_profiles.py'): ep.put(test.project,n,(ROOT/n).read_bytes())
+            (ROOT/'tools/artonelico_resources.py').read_bytes(), (ROOT/'tools/instrument_resource_units.py').read_bytes(),
+            lambda name: (ROOT/name).read_bytes())
+        for n in (*slice_tools, *build.texture_label_source_files(ROOT), 'tools/input_source_profiles.py'): ep.put(test.project,n,(ROOT/n).read_bytes())
         for n in (*port.ADX_SOURCES,'host/main.cpp','host/music_capture_file.hpp','runtime/src/system.cpp'):
             ep.put(test.runtime,n,(R/n).read_bytes())
         ep.put(test.runtime,'CMakeLists.txt',(R/'CMakeLists.txt').read_bytes())
