@@ -24,7 +24,7 @@ int main(int argc,char**argv){
  prepare_battle_captions();assert(battle.commands_ready);
  for(unsigned i=0;i<10;++i){
   Label l;l.text=at1::battle_commands::captions[i];l.preferred=l.minimum=24;l.width=256;l.height=40;l.align=1;
-  Canvas source;int baseline=-1;assert(outline_a(l,state.faces,source,&baseline));
+  Canvas source;int baseline=-1;assert(outline_a(l,state.faces,source,&baseline,true));
   const int stride=int(source.width)*4,rows=int(source.height)*4;int top=rows,bottom=-1;
   for(int y=0;y<rows;++y)for(int x=0;x<stride;++x)if(source.rgba[y*stride+x]>>24){top=std::min(top,y);bottom=std::max(bottom,y);}
   const int h=((bottom-top+1)*2+2)/3,old_y=(92-h)/2,new_y=69-(2*(baseline-top)+1)/3,shift=new_y-old_y;
@@ -44,4 +44,5 @@ int main(int argc,char**argv){
   std::cout<<i<<" baseline_thirds="<<new_y*3+2*(baseline-top)<<" shift_dense="<<shift<<'\n';
  }
  std::cout<<"PASS actual production font preparation, ten common bearing baselines, exact Y-only translation, bounds/fallback\n";
+ return 0;
 }

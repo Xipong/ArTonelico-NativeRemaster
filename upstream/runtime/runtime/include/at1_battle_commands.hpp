@@ -9,7 +9,7 @@ namespace at1::battle_commands {
 // Match the text actually present in the shipped localized AT_RING_MOJI atlas.
 // The recipe's longer descriptions are not the atlas's visible captions.
 inline constexpr std::u32string_view captions[]{U"Атака",U"Навык",U"Защита",U"Предмет",U"Петь",U"Сменить",U"Исполнить",U"Отход",U"Отмена",U"Ждать"};
-// Render supplies the exact Rodin outline-A em24/4x contour/effects. Reduce
+// Render supplies verified Rodin em24/4x glyphs with the command profile. Reduce
 // the complete styled image uniformly to em16, never squeeze the horizontal.
 // No mutable guest widget, panel size, anchor, texture UV or battle state edit.
 template<class Render>

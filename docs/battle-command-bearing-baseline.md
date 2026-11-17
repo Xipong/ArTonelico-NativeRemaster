@@ -35,7 +35,9 @@ within one third of a dense pixel of the target. No text is stretched or shifted
 horizontally. Font outlines, colour gradients, italic shear, logical canvas size,
 source UVs, original widget origin and input behavior are unchanged.
 
-The actual dense-pixel Y shifts for captions 0..9 are:
+At the initial bearing-baseline checkpoint (before the separate command palette
+profile removed the menu-title shadow), the dense-pixel Y shifts for captions
+0..9 were:
 `0, 0, +1, +6, 0, -1, 0, +1, -1, +3`.
 All ten, including the descenders in the item/defence/wait captions, remain inside
 x=4..359 and y=4..87 of the 364x92 raster. Invalid baseline metadata, missing runtime-provider metadata,

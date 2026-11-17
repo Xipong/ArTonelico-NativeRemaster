@@ -143,7 +143,7 @@ std::uint32_t over(std::uint32_t dst, std::array<int,3> rgb, unsigned a) {
     for (unsigned c=0; c<3; ++c) out |= ((unsigned(rgb[c])*a+(dst>>(c*8)&255)*remainder+alpha/2)/alpha) << (c*8);
     return out;
 }
-bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canvas, int *baseline=nullptr) {
+bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canvas, int *baseline=nullptr, bool battle_palette=false) {
     if(baseline) *baseline=-1;
     for (int em=l.preferred; em>=l.minimum; --em) {
         const auto face=std::find_if(faces.begin(),faces.end(),[&](const auto &f){return f.em==unsigned(em);});
@@ -189,11 +189,20 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
         canvas.rgba.assign(std::size_t(cw)*ch,0);
         for (int y=0;y<h;++y) for (int x=0;x<w;++x) {
             const auto i=std::size_t(y)*w+x;
-            auto pixel=over(0,{2,6,14},(unsigned(shade[i])*64+127)/255);
+            // Battle commands have a flat blue-violet body and translucent
+            // white outline in all ten original AT_RING_MOJI rows. Keep this
+            // separate from the accepted gradient/shadow menu-title profile.
+            auto pixel=std::uint32_t{};
+            if(battle_palette) {
+                pixel=over(0,{255,255,255},(unsigned(rim[i])*175+127)/255);
+                pixel=over(pixel,{81,81,120},ink[i]);
+            } else {
+            pixel=over(0,{2,6,14},(unsigned(shade[i])*64+127)/255);
             pixel=over(pixel,{33,46,89},(unsigned(dark[i])*64+127)/255);
             pixel=over(pixel,{212,219,242},rim[i]);
             const double t=std::clamp(double(y-16)/std::max(1,bh-1),0.,1.);
             pixel=over(pixel,{int(std::nearbyint(106*(1-t)+48*t)),int(std::nearbyint(119*(1-t)+62*t)),int(std::nearbyint(145*(1-t)+102*t))},ink[i]);
+            }
             // Exactly once, after layered alpha composition: straight RGB and
             // native GS alpha0..128. No /128 blend on a 0..255 opacity.
             pixel=(pixel&0xffffffu)|((((pixel>>24)*128+127)/255)<<24);
@@ -225,7 +234,7 @@ void prepare_battle_captions() {
         Label l;l.text=at1::battle_commands::captions[i];l.preferred=l.minimum=24;
         l.width=256;l.height=40;l.align=1;
         ui::Canvas source;int baseline=-1;
-        if(!outline_a(l,state.faces,source,&baseline) || baseline<0)return;
+        if(!outline_a(l,state.faces,source,&baseline,true) || baseline<0)return;
         const auto render=[&](std::u32string_view text,ui::Canvas &canvas){
             if(text!=at1::battle_commands::captions[i])return false;
             canvas=std::move(source);return true;
