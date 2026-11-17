@@ -160,7 +160,7 @@ bool Coordinator::serial(std::uint64_t &v) {
     ++v; return true;
 }
 void Coordinator::revoke() {
-    at1_system_menu::navigation_revoke();main_navigation_={};
+    at1_system_menu::navigation_revoke();main_navigation_={};choice_navigation_={};
     // Release the previous publisher BEFORE another can acquire the shared queue.
     choice_.set_modal_owner(false);
     at1_system_menu::pointer_revoke();pc_presented_generation_=0;
@@ -233,7 +233,12 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         revoke(); serial(epoch_); battle_identity_={}; battle_setup_sp_=battle_setup_owner_=0;
     }
     if (at1_system_menu::pointer_live()) next=Owner::pc_page;
-    else if(widescreen_) { handoff(Owner::none);return; } // other sources retain their existing wide refusal
+    else if(widescreen_) {
+        // Keyboard admission needs the source lifetime and render ACK, not a
+        // guessed screen-space hit map. Keep every wide pointer path closed.
+        if (!recipe.active && menu_depth_ && main_menu_binding().active) next=Owner::main_menu;
+        else { handoff(Owner::none);return; }
+    }
     else if (recipe.active) next=Owner::recipe;
     else if (menu_depth_) {
         if (main_menu_binding().active) next=Owner::main_menu;
@@ -267,6 +272,12 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
         if(main_navigation_==main_menu_binding() && desktop_input::keyboard_navigation().active(frame_,env))
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         else {main_navigation_={};desktop_input::keyboard_navigation().revoke();}
+    }
+    if(next==Owner::choice && choice_navigation_.generation) {
+        const auto env=transport_.environment();
+        if(choice_navigation_==choice_.binding() && desktop_input::keyboard_navigation().active(frame_,env))
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        else {choice_navigation_={};desktop_input::keyboard_navigation().revoke();}
     }
     if (next==Owner::dialogue) {
         if (slot!=dialogue_slot_ || generation!=dialogue_generation_) {
@@ -323,6 +334,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             }
             choice_presented_=s.choice; choice_presented_valid_=true;
             transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            choice_navigation_=s.choice.binding;
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if (owner_==Owner::dialogue) {
             dialogue_.publish_presented(ram,s.dialogue,frame_);
         } else if (owner_==Owner::main_menu) {
@@ -332,7 +345,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 if (!serial(menu_surface_)) return;
             }
             presented_=s.menu; presented_valid_=true;
-            transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            if (!widescreen_) transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            else transport_.clear(); // no authenticated wide hit geometry
             main_navigation_=s.menu.binding;
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         }
@@ -620,8 +634,10 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram,
         const auto binding=choice_.binding();
         if (!choice_presented_valid_ || c.r[4].w[0]!=choice_presented_.menu+28 ||
             consumed_choice_==binding.generation) return original;
-        if (!(binding==choice_presented_.binding) || frame_<choice_presented_.frame ||
-            frame_-choice_presented_.frame>2) { revoke(); return original; }
+        if (!(binding==choice_presented_.binding)) { revoke(); return original; }
+        if (frame_<choice_presented_.frame || frame_-choice_presented_.frame>2) {
+            choice_bridge_.cancel();choice_presented_valid_=false;transport_.clear();return original;
+        }
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
             choice_bridge_.cancel();
@@ -639,6 +655,7 @@ std::uint32_t Coordinator::selector_pressed(Cpu &c, std::span<std::uint8_t> ram,
         return original;
     }
     const auto live=main_menu_binding();
+    if (widescreen_) return original; // keyboard-only owner; never interpret wide coordinates
     if (owner_!=Owner::main_menu || !presented_valid_ || consumed_menu_==live.generation ||
         c.r[4].w[0]!=live.menu+28 || c.r[31].w[0]!=0x2bec6c ||
         std::uint64_t(c.r[29].w[0])+32!=live.menu || u32(ram,c.r[29].w[0]+16)!=0x2bf5b0) return original;

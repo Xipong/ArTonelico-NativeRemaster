@@ -90,6 +90,7 @@ private:
     std::uint32_t battle_setup_sp_{}, battle_setup_owner_{}, battle_turn_{};
     bool attempted_{}, enabled_{}, available_{}, widescreen_{};
     std::uint64_t pc_presented_generation_{};
+    at1_pointer::Binding choice_navigation_{};
     at1_crafting_pointer::Binding main_navigation_{}; // admitted lifetime, not highlight geometry
     Owner owner_{};
     std::uint64_t viewport_{}, epoch_{}, frame_{}, last_submitted_{}, menu_serial_{};
