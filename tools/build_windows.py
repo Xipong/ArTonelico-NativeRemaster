@@ -70,6 +70,7 @@ DESKTOP_NATIVE_SOURCES['native/at1_ui_owner.hpp'] = 'runtime/include/at1_ui_owne
 DESKTOP_NATIVE_SOURCES['native/at1_source_menu_registry.hpp'] = 'runtime/include/at1_source_menu_registry.hpp'
 DESKTOP_NATIVE_SOURCES['native/at1_bounded_jsonl_sink.hpp'] = 'runtime/include/at1_bounded_jsonl_sink.hpp'
 DESKTOP_NATIVE_SOURCES['native/at1_source_title_session.hpp'] = 'runtime/include/at1_source_title_session.hpp'
+DESKTOP_NATIVE_SOURCES['native/at1_title_source.hpp'] = 'runtime/include/at1_title_source.hpp'
 
 
 # Recipe's desktop producer also binds the Shop source adapter. Keep this

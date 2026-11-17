@@ -69,6 +69,7 @@ DESKTOP_SOURCES = EVD_SOURCES + tuple('native/'+n+ext for n in
 DESKTOP_SOURCES += ('native/at1_source_ui.hpp', 'native/at1_ui_owner.hpp', 'native/at1_source_menu_registry.hpp')
 DESKTOP_SOURCES += ('native/at1_bounded_jsonl_sink.hpp',)
 DESKTOP_SOURCES += ('native/at1_source_title_session.hpp',)
+DESKTOP_SOURCES += ('native/at1_title_source.hpp',)
 
 
 
