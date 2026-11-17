@@ -191,6 +191,17 @@ void write_trace_json(std::ostream &out) {
         out << ",\"silence_frames\":"; number(e.clock.silence_frames);
         out << ",\"dry_events\":"; number(e.clock.dry_events);
         out << ",\"source_position_frames\":"; number(e.clock.source_position_frames);
+        out << ",\"adma\":{\"valid\":" << (e.clock.adma_valid ? "true" : "false");
+        out << ",\"epoch\":"; number(e.clock.adma_epoch);
+        out << ",\"iop_cycles\":"; number(e.clock.adma_iop_cycles);
+        out << ",\"output_frames\":"; number(e.clock.spu_output_frames);
+        out << ",\"sink_frames\":"; number(e.clock.spu_sink_frames);
+        const auto array = [&](const auto &values) {out.put('[');number(values[0]);out.put(',');number(values[1]);out.put(']');};
+        out << ",\"accepted\":"; array(e.clock.adma_accepted);
+        out << ",\"consumed\":"; array(e.clock.adma_consumed);
+        out << ",\"queued\":"; array(e.clock.adma_queued);
+        out << ",\"padding\":"; array(e.clock.adma_padding);
+        out << ",\"discarded\":"; array(e.clock.adma_discarded);out.put('}');
         out << "},\"budget\":"; number(e.budget); out << ",\"cri_tick_raw\":"; number(e.cri_tick_raw);
         out << ",\"registers_u32\":[";
         for (unsigned i=0;i<32;++i) { if(i) out.put(','); number(e.registers[i]); }

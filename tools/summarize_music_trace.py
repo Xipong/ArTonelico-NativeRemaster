@@ -82,12 +82,30 @@ def track_timelines(events, loss):
         valid_clock = clock.get('timeline_valid') and clock.get('pipe_valid') and all(
             type(clock.get(k)) is int and 0 <= clock[k] <= 0xffffffffffffffff for k in fields)
         current_clock = {k: clock[k] for k in fields} if valid_clock else None
+        adma = clock.get('adma')
+        if current_clock is not None and isinstance(adma, dict):
+            scalar = ('epoch', 'iop_cycles', 'output_frames', 'sink_frames')
+            arrays = ('accepted', 'consumed', 'queued', 'padding', 'discarded')
+            valid_adma = adma.get('valid') and all(type(adma.get(k)) is int and 0 <= adma[k] <= 0xffffffffffffffff for k in scalar)
+            valid_adma = valid_adma and all(isinstance(adma.get(k), list) and len(adma[k]) == 2 and
+                all(type(v) is int and 0 <= v <= 0xffffffffffffffff for v in adma[k]) for k in arrays)
+            if valid_adma:
+                current_clock['adma'] = {k: adma[k] for k in scalar+arrays}
+                if any(adma['accepted'][c]+adma['padding'][c]-adma['consumed'][c]-adma['discarded'][c] != adma['queued'][c] for c in range(2)):
+                    issue(row, 'adma_queue_accounting_mismatch')
+            else: issue(row, 'adma_clock_unavailable_or_invalidated')
         if not valid_clock: issue(row, 'missing_host_clock')
         last = row['last_time']
         if last and time[0]*last[1] < last[0]*time[1]:
             issue(row, 'original_time_rewind_requires_loop_or_reset_evidence')
         old_clock = row['last_clock']
         if old_clock and current_clock:
+            if 'adma' in old_clock and 'adma' in current_clock:
+                a,b=old_clock['adma'],current_clock['adma']
+                if a['epoch'] != b['epoch']: issue(row, 'adma_epoch_changed')
+                elif any(b[k] < a[k] for k in ('iop_cycles','output_frames','sink_frames')) or any(
+                    b[k][c] < a[k][c] for k in ('accepted','consumed','padding','discarded') for c in range(2)):
+                    issue(row, 'adma_clock_discontinuity')
             if any(current_clock[k] < old_clock[k] for k in fields): issue(row, 'host_clock_discontinuity')
             if any(current_clock[k] > old_clock[k] for k in ('dropped_frames', 'silence_frames', 'dry_events')):
                 issue(row, 'host_drop_or_underrun')

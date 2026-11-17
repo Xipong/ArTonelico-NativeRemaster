@@ -105,3 +105,48 @@ Use a short start/pause/resume/volume/stop sequence and exit normally. Existing
 capture limits and explicit loss counters still apply; this does not silently
 turn on capture in ordinary launches. Do not infer successful playback from
 synthetic summary tests or from a clean metadata-only trace.
+
+## Opt-in production ADMA/output witness
+
+The same `AT1_NATIVE_MUSIC_TRACE=1` switch now enables scalar instrumentation in
+the actual SPU2 input and output path. Each retained original game event includes
+`clock.adma`, so its game identity/control observations, EE clock, IOP input
+consumption and host queue observation share a bounded trace record. No separate
+PCM recording, game-data export, network access or device callback file I/O is
+introduced. Ordinary launches take disabled branches only; there is no diagnostic
+allocation, locking or per-sample work while disabled.
+
+The witness records, per core:
+
+- `accepted`: real ADMA payload frames copied into the owned input queue;
+- `padding`: alignment silence inserted when starting an empty input ring;
+- `consumed`: input frames removed by the actual scalar/SSE2 mixer consumer;
+- `discarded`: queued frames cleared by disabling ADMA;
+- `queued`: the resulting queue depth.
+
+Within one valid epoch, `accepted + padding - consumed - discarded == queued`.
+Padding is intentionally separate: counting it as decoded music would shift the
+inferred source position. `output_frames` counts complete SPU2 mixed batches;
+`sink_frames` counts frames passed to an installed sink. `iop_cycles` is the
+original IOP scheduler coordinate, not an invented EE or wall-time conversion.
+Neither counter proves that a physical audio device has played those frames.
+
+Reset creates a new epoch. Save-state loading invalidates the witness, including
+failed/partial load attempts: restored queue contents have no observed ingestion
+baseline. Restart capture for an uninterrupted run after loading. A counter
+exhaustion or missed producer update also invalidates the witness rather than
+wrapping or hiding a gap. The observer uses fixed storage and nonblocking lock
+attempts; contention never stalls playback. Snapshot contention yields an invalid
+snapshot; a lost producer update remains sticky until explicit reconfiguration.
+
+The local summary checks epoch changes, monotonic counters and queue accounting.
+It still never authorizes replacement. These counters describe shared cores,
+not isolated music. Matching a decoded track to a specific native queue/ADMA span
+and validating live loop/pause transitions remains necessary before takeover.
+
+Checks use the real production `spu2.cpp` DMA, tick, sink and state paths, comparing
+existing PCM, saved state and DMA/IRQ schedules with the scalar reference. They
+also cover padding, ADMA-off discard, load invalidation, disabled operation,
+counter overflow, contention and bounded production JSON export. This is
+synthetic production-path evidence, not a captured retail playthrough; the CRI
+module itself is unchanged by this diagnostic slice.

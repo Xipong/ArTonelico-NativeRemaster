@@ -42,7 +42,7 @@ class MusicClock(unittest.TestCase):
         spec=importlib.util.spec_from_file_location('summary',P/'tools/summarize_music_trace.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         result=module.summarize({'format':'at1-adxt-passive-v1','events':[],
-            'observed':0,'retained':0,'loss':{}})
+            'observed':0,'retained':0,'loss':{},'elf_sha256':module.ELF_SHA256})
         self.assertEqual(len(result['missing_hooks']),10)
         self.assertEqual(result['pipe_snapshots'],0)
         self.assertNotIn('raw_hex',str(result))

@@ -17,8 +17,12 @@ ps2::Cpu c{};
 std::uint64_t clock_calls{};
 ClockSnapshot probe() noexcept {
     ++clock_calls;
-    return {clock_calls * 6144, clock_calls / 800, 1000 + clock_calls,
+    ClockSnapshot result{clock_calls * 6144, clock_calls / 800, 1000 + clock_calls,
             7, 800 + clock_calls, 9, 3, 700 + clock_calls, true, true};
+    result.adma_valid=true;result.adma_epoch=2;result.adma_iop_cycles=clock_calls*768;
+    result.spu_output_frames=32;result.spu_sink_frames=32;
+    result.adma_accepted={256,512};result.adma_consumed={32,32};result.adma_queued={224,480};
+    return result;
 }
 std::vector<std::uint8_t> expected_ram;
 void require(bool b,const char *s) { if(!b) throw std::runtime_error(s); }

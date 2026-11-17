@@ -39,6 +39,16 @@ class Timelines(unittest.TestCase):
   e[-1]['clock']['ee_ticks']=1;e[-1]['clock']['silence_frames']=5
   issues=self.trace(e,loss={'control_capacity_dropped':1})['track_timelines'][0]['issues']
   for issue in ['control_events_lost','original_time_rewind_requires_loop_or_reset_evidence','host_clock_discontinuity','host_drop_or_underrun']:self.assertIn(issue,issues)
+ def test_adma_epoch_accounting_and_fail_closed(self):
+  e=self.start()+[self.event(0x3a7e0c,3),self.event(0x3a7e0c,4)]
+  a={'valid':True,'epoch':1,'iop_cycles':100,'output_frames':32,'sink_frames':32,
+     'accepted':[256,0],'consumed':[32,0],'queued':[448,0],'padding':[224,0],'discarded':[0,0]}
+  e[-2]['clock']['adma']=a;e[-1]['clock']['adma']={**a,'epoch':2,'queued':[449,0]}
+  row=self.trace(e)['track_timelines'][0]
+  self.assertIn('adma_epoch_changed',row['issues']);self.assertIn('adma_queue_accounting_mismatch',row['issues'])
+  self.assertEqual(row['first_clock']['adma']['padding'],[224,0]);self.assertFalse(row['replacement_allowed'])
+  e[-1]['clock']['adma']={'valid':False}
+  self.assertIn('adma_clock_unavailable_or_invalidated',self.trace(e)['track_timelines'][0]['issues'])
  def test_invalid_clock_time_and_order(self):
   e=self.start()+[self.event(0x3a7e0c,3,time_outputs=[1,0]),self.event(0x3a7e0c,4,clock={})]
   issues=self.trace(e)['track_timelines'][0]['issues'];self.assertIn('invalid_time_outputs',issues);self.assertIn('missing_host_clock',issues)

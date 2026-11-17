@@ -55,6 +55,10 @@ def consume(mode, raw):
     for e in es:
         clock = e['clock']
         assert clock['timeline_valid'] and clock['pipe_valid']
+        assert clock['adma']['valid'] and clock['adma']['epoch'] == 2
+        assert clock['adma']['accepted'] == [256,512] and clock['adma']['consumed'] == [32,32]
+        assert clock['adma']['queued'] == [224,480] and clock['adma']['padding'] == [0,0]
+        assert clock['adma']['sink_frames'] == 32
         assert clock['ee_ticks'] % 6144 == 0
         assert clock['accepted_frames'] - clock['played_frames'] == 200
         assert clock['played_frames'] - clock['source_position_frames'] == 100

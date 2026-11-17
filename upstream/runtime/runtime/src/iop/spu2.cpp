@@ -9,6 +9,7 @@
 #include "ps2/os.hpp"
 
 #include "ps2/state.hpp"
+#include "ps2/audio_clock.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -496,6 +497,7 @@ void feed_input(int core) {
             copied += count;
         }
         k.input_count += frames;
+        audio_clock::accepted(core,frames,k.input_count,kernel::now());
         t.madr += chunk;
         t.bytes -= chunk;
         // The channel's address register moves on with each piece the chip takes in, as on the console, where the chip asks for the
@@ -665,6 +667,8 @@ void write_rings(int core, const std::int16_t (*rings)[kBatch]) {
 
 void tick() {
     const cost::Timer time_it(cost::kSpuTick);
+    const bool capture_audio=audio_clock::enabled();
+    const auto input_before=capture_audio?std::array<std::uint64_t,2>{g_cores[0].input_count,g_cores[1].input_count}:std::array<std::uint64_t,2>{};
     std::int16_t out[kBatch * 2];
     std::int32_t sum[2][kBatch][2] = {}, wet[2][kBatch][2] = {}, echo[2][kBatch][2] = {};
     std::int16_t rings[2][8][kBatch] = {};
@@ -724,6 +728,9 @@ void tick() {
     g_chip_wav.write(out, kBatch);
     g_out_wav.write(out, kBatch);
     if (g_sink) g_sink(out, kBatch);
+    if(capture_audio)audio_clock::output(g_next_tick,kBatch,
+        {input_before[0]-g_cores[0].input_count,input_before[1]-g_cores[1].input_count},
+        {g_cores[0].input_count,g_cores[1].input_count},bool(g_sink));
     feed_input(0);
     feed_input(1);
     g_next_tick += kBatch * kCyclesPerSample;
@@ -903,7 +910,7 @@ void write_core(int core, std::uint32_t off, std::uint32_t value) {
         break;
     case 0x1B0:
         k.admas = static_cast<std::uint16_t>(value);
-        if (!value) k.input_count = k.input_read = 0;
+        if (!value) {k.input_count = k.input_read = 0;audio_clock::rebase(core,0,kernel::now());}
         break;
     case 0x340:
         for (int i = 0; i < 16; ++i) k.voices[i].end = false;
@@ -954,6 +961,7 @@ void write_global(std::uint32_t off, std::uint32_t value) {
 }
 
 void reset() {
+    audio_clock::discontinuity();
     kernel::register_job(kernel::kJobSpuTick, [](const kernel::Job &) { tick(); });
     std::fill(g_ram.begin(), g_ram.end(), 0);
     for (Core &k : g_cores) k = Core{};
@@ -1032,7 +1040,7 @@ void dma(int core, std::uint32_t madr, std::uint32_t words, bool to_spu, int cha
         static const bool trace_adma = std::getenv("PS2_TRACE_ADMA") != nullptr;  // porting work: when each ADMA block starts, and the blocks
         if (trace_adma) std::fprintf(stderr, "[adma] core %d dma of %u bytes from 0x%06X at %.4f s, %u frames already waiting, %zu transfers queued\n", core, words * 4, madr,
                                                         g_first_tick ? static_cast<double>(kernel::now() - g_first_tick) / 36864000.0 : 0.0, k.input_count, k.transfers.size());
-        if (words && !k.input_count && k.transfers.empty()) align_input(k);
+        if (words && !k.input_count && k.transfers.empty()) {align_input(k);audio_clock::rebase(core,k.input_count,kernel::now());}
         k.transfers.push_back(Transfer{madr, words * 4, channel});
         feed_input(core);
         return;
@@ -1107,6 +1115,7 @@ void dump_audio(const char *) {
 namespace ps2::iop::spu2 {
 
 void state(ps2::state::Stream &s) {
+    if(s.loading())audio_clock::discontinuity(true);
     s.tag("spu2");
     // Preserve the old counted RAM-vector framing and every following POD.
     // Counted non-addressable trailer: g01 carried Gaussian history; g02 also
@@ -1162,4 +1171,5 @@ void state(ps2::state::Stream &s) {
 }
 
 }
+
 

@@ -21,6 +21,9 @@ struct ClockSnapshot {
     std::uint64_t accepted_frames{}, dropped_frames{}, played_frames{}, silence_frames{}, dry_events{};
     std::uint64_t source_position_frames{};
     bool timeline_valid{}, pipe_valid{};
+    std::uint64_t adma_epoch{}, adma_iop_cycles{}, spu_output_frames{}, spu_sink_frames{};
+    std::array<std::uint64_t,2> adma_accepted{},adma_consumed{},adma_queued{},adma_padding{},adma_discarded{};
+    bool adma_valid{};
 };
 using ClockProbe = ClockSnapshot (*)() noexcept;
 struct Event {

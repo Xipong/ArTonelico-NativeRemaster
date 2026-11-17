@@ -14,6 +14,7 @@
 #include "at1_native_resources.hpp"
 #include "at1_native_music.hpp"
 #include "ps2/native_lossless_game.hpp"
+#include "ps2/audio_clock.hpp"
 #include <iostream>
 #include "music_capture_file.hpp"
 #include "at1_desktop_pointer.hpp"
@@ -963,11 +964,18 @@ int main(int argc, char **argv) {
 #ifdef PS2_WINDOW
                 clock = music_trace_pipe_clock();
 #endif
+                const auto adma=ps2::audio_clock::snapshot();
+                clock.adma_valid=adma.valid;clock.adma_epoch=adma.epoch;
+                clock.adma_iop_cycles=adma.iop_cycles;
+                clock.spu_output_frames=adma.output_frames;clock.spu_sink_frames=adma.sink_frames;
+                clock.adma_accepted=adma.accepted;clock.adma_consumed=adma.consumed;clock.adma_queued=adma.queued;
+                clock.adma_padding=adma.padding;clock.adma_discarded=adma.discarded;
                 clock.timeline_valid = true;
                 clock.ee_ticks = ps2::now();
                 clock.video_frame = ps2::frame_count();
                 return clock;
             })) return 2;
+            ps2::audio_clock::configure(true);
             music_trace.path = path;
         }
         ps2::at1_battle_pointer::set_hooks({
@@ -1086,4 +1094,5 @@ int main(int argc, char **argv) {
     }
     return emulate();
 }
+
 
