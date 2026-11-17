@@ -160,6 +160,9 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
     // 119060 -> 1163b0 -> 116588 selects these resources BEFORE the existing
     // final-XYZ seams. Type 25's 123bd8 uses both unscaled caps and scaled fill;
     // admit the actual records, not just each descriptor's first sprite.
+    // Main-menu template 417c30 also uses type 25: three cap/fill/cap
+    // groups must follow its type-15 text (13233c -> 131c2c). Restrict to
+    // these nine records; adjacent atlas entries are intentionally excluded.
     // This is NOT a texture-ID, screen-position or global GS-sprite heuristic.
     const auto records = [sprite](std::uint32_t first, std::uint32_t last) {
         return sprite >= first && sprite <= last && (sprite-first)%20 == 0;
@@ -167,7 +170,10 @@ std::uint64_t Patch::panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept
     const bool selected = records(0x410dd0, 0x410e84) || // nine-patch + fill
                           records(0x410d80, 0x410da8) || // name-frame caps/fill
                           records(0x40ff80, 0x410c50) || // native name images
-                          records(0x410d2c, 0x410d54);   // ordinary tails
+                          records(0x410d2c, 0x410d54) || // ordinary tails
+                          records(0x412220, 0x412248) || // menu third layer
+                          records(0x412270, 0x412298) || // menu normal caps/fill
+                          records(0x4122c0, 0x4122e8);   // menu selected caps/fill
     if (!selected || !compose_ui()) return xyz;
     ++frame_ui_;
     return centered_xyz(xyz);
