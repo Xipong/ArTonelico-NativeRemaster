@@ -24,6 +24,9 @@ return p;}
 int main(){
  auto initial=run({});assert(initial.environment.at(L"PS2_AUDIO_STRETCH")==L"1"&&initial.environment.at(L"PS2_NO_BEEP")==L"0");
  assert(initial.environment.at(L"PS2_AUDIO_BACKGROUND")==L"play"&&initial.environment.at(L"PS2_AUDIO_BUFFER")==L"1024");
+ assert(initial.environment.at(L"PS2_AUDIO_DEVICE").empty());
+ auto named=run({{L"audio_device",L"Наушники USB"}});assert(named.environment.at(L"PS2_AUDIO_DEVICE")==L"Наушники USB");
+ bool bad_device=false;try{run({{L"audio_device",L"bad\nname"}});}catch(...){bad_device=true;}assert(bad_device);
  auto background=run({{L"background_audio",L"mute"},{L"audio_buffer",L"512"}});
  assert(background.environment.at(L"PS2_AUDIO_BACKGROUND")==L"mute"&&background.environment.at(L"PS2_AUDIO_BUFFER")==L"512");
  for(auto invalid:{L"0",L"4096",L"512x"}){bool bad=false;try{run({{L"audio_buffer",invalid}});}catch(...){bad=true;}assert(bad);}

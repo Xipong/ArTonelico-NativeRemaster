@@ -689,6 +689,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--non-interactive: direct nonmodal launch (any CLI invocation is direct unless --frontend).\n"
     "--game-data DIR : boot.elf + disc.at1pak (default autodetect EXE/game-data); or --iso PATH\n"
     "--textures PATH --user-data PATH --config PATH\n"
+    "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
     "--background-audio play|mute : default play; mute only final output while unfocused\n"
     "--audio-buffer 256|512|1024|2048 : requested output frames on next launch; default 1024\n"
     "--audio-mode adaptive|direct : default adaptive; direct disables host time-stretch and notice tones, not game effects\n"
@@ -722,7 +723,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     W root = executable_dir(), config;
     std::set<W> seen;
     const Settings keys{{L"--iso", L"iso"}, {L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
-        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
+        {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},

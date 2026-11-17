@@ -19,7 +19,7 @@ enum Id { play_id = 100, settings_id, exit_id, main_status,
     profile_id = 200, width_id, height_id, scale_id, fullscreen_id, language_id,
     fps_id, cursor_id, speed_id, source_id, source_path_id, source_browse_id,
     data_id, data_browse_id, textures_id, textures_browse_id, settings_status,
-    music_id, music_browse_id, music_original_id, audio_mode_id, present_mode_id, frame_latency_id,
+    music_id, music_browse_id, music_original_id, audio_mode_id, audio_device_id, audio_default_id, present_mode_id, frame_latency_id,
     save_id = IDOK, cancel_id = IDCANCEL };
 const std::vector<W> profiles{L"desktop-fhd", L"desktop-qhd", L"desktop-4k", L"steam-deck", L"custom"};
 const std::vector<W> present_modes{L"auto",L"fifo",L"mailbox",L"immediate",L"relaxed"};
@@ -58,7 +58,7 @@ struct App {
     void scroll_settings(int target) {
         if (!settings) return;
         RECT r{}; GetClientRect(settings, &r);
-        int extent = px(1142), limit = std::max(0, extent - int(r.bottom));
+        int extent = px(1272), limit = std::max(0, extent - int(r.bottom));
         target = std::clamp(target, 0, limit);
         int delta = scroll_y - target; scroll_y = target;
         if (delta) ScrollWindowEx(settings, 0, delta, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN | SW_INVALIDATE | SW_ERASE);
@@ -179,8 +179,12 @@ struct App {
         label(settings, L"Очередь кадров", 528, 881, 284);
         combo(settings, {L"Авто",L"1",L"2",L"3",L"4",L"5",L"6",L"7",L"8"}, frame_latency_id, 528, 912, 284);
         label(settings, L"При следующем запуске. Неподдерживаемый режим использует fallback backend.\nЭто не гарантия задержки, VRR или новых кадров анимации.", 28, 958, 784, 48);
-        control(settings, L"STATIC", L"Изменения применяются только после «Сохранить». Отмена ничего не записывает.", SS_LEFT, settings_status, 28, 1020, 784, 50);
-        button(settings, L"&Сохранить", save_id, 472, 1080, 164, true); button(settings, L"&Отмена", cancel_id, 650, 1080, 162);
+        label(settings, L"Аудиовыход · точное имя; пусто = системный по умолчанию", 28, 1020, 780);
+        edit(settings, value(s,L"audio_device"), audio_device_id, 28, 1049, 654);
+        button(settings,L"Системный",audio_default_id,696,1044,116);
+        label(settings,L"Имена: ArTonelico.exe --list-audio-devices. Применится при следующем запуске.\nЕсли выбранный выход исчез, звук не перенаправляется на другой автоматически.",28,1088,784,48);
+        control(settings, L"STATIC", L"Изменения применяются только после «Сохранить». Отмена ничего не записывает.", SS_LEFT, settings_status, 28, 1150, 784, 50);
+        button(settings, L"&Сохранить", save_id, 472, 1210, 164, true); button(settings, L"&Отмена", cancel_id, 650, 1210, 162);
         choose(settings, present_mode_id, index_of(present_modes,value(s,L"present_mode",L"auto")));
         choose(settings, frame_latency_id, index_of({L"0",L"1",L"2",L"3",L"4",L"5",L"6",L"7",L"8"},value(s,L"frame_latency",L"0")));
         choose(settings, audio_mode_id, value(s, L"audio_mode", L"adaptive") == L"direct");
@@ -191,7 +195,7 @@ struct App {
         set(settings, fps_id, value(s, L"fps_limit", L"60"));
         const W iso = value(s, L"iso"), game = value(s, L"game_data");
         choose(settings, source_id, !game.empty() ? 1 : !iso.empty() ? 2 : 0); set(settings, source_path_id, !game.empty() ? game : iso);
-        source_mode(); populating = false; size(settings, 840, 1142);
+        source_mode(); populating = false; size(settings, 840, 1272);
     }
     void source_mode() {
         bool automatic = selected(settings, source_id) == 0;
@@ -216,6 +220,8 @@ struct App {
         next[L"no_limit"] = selected(settings, speed_id) == 1 ? L"1" : L"0";
         int cursor = selected(settings, cursor_id); if (cursor < 0 || cursor >= int(cursors.size())) throw std::runtime_error("select cursor scale");
         next[L"cursor_scale"] = cursors[size_t(cursor)];
+        next[L"audio_device"]=text(settings,audio_device_id);
+        (void)at1_player_settings::audio_environment(next);
         at1_player_settings::apply_audio_selection(next, music_changed, text(settings, music_id), selected(settings, audio_mode_id) == 1);
         next[L"textures"] = text(settings, textures_id); next[L"user_data"] = text(settings, data_id);
         next[L"iso"] = next[L"game_data"] = L"";
@@ -307,6 +313,7 @@ LRESULT CALLBACK window_proc(HWND w, UINT message, WPARAM wp, LPARAM lp) {
             else if (id == profile_id && notification == CBN_SELCHANGE) app->preset();
             else if (!app->populating && ((notification == EN_CHANGE && (id == width_id || id == height_id)) || (id == scale_id && notification == CBN_SELCHANGE))) choose(w, profile_id, 4);
             else if (id == music_id && notification == EN_CHANGE && !app->populating) app->music_changed = true;
+            else if (id == audio_default_id) { set(w,audio_device_id,L""); }
             else if (id == music_original_id) { app->music_changed = true; set(w, music_id, L""); }
             else if (id == music_browse_id) {
                 W path = app->browse(false, true);

@@ -121,6 +121,7 @@ std::string disc_serial(const std::string &path) {
 
 int usage() {
     std::fprintf(stderr,
+                 "audio outputs: ArTonelico.exe --list-audio-devices\n"
                  "pack check: ArTonelico.exe --check-music-pack[-deep] manifest.txt\n"
                  "usage: ps2run [elf] [--arg text]... [--frames n] [--ntsc] [--misses file]\n"
                  "              [--disc disc.at1pak|image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
@@ -620,6 +621,14 @@ int main(int argc, char **argv) {
         argv = utf8_argv.data();
     }
 #endif
+    if (argc >= 2 && std::string_view(argv[1]) == "--list-audio-devices") {
+        if(argc!=2){std::fputs("usage: ArTonelico.exe --list-audio-devices\n",stderr);return 2;}
+#ifdef PS2_WINDOW
+        return list_audio_outputs(std::cout);
+#else
+        std::fputs("audio output inventory requires the window/audio build\n",stderr);return 2;
+#endif
+    }
     // Pack diagnostics need no disc, translated game, SDL or audio device.
     if (argc >= 2 && (std::string_view(argv[1]) == "--check-music-pack" || std::string_view(argv[1]) == "--check-music-pack-deep")) {
         if (argc != 3) { std::fputs("usage: ArTonelico.exe --check-music-pack[-deep] manifest.txt\n", stderr); return 2; }

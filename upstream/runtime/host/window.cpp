@@ -1,4 +1,5 @@
 #include "window.hpp"
+#include <ostream>
 #include "at1_native_music.hpp"
 #include "big_stack_thread.hpp"
 #include "audio_output_device.hpp"
@@ -2120,14 +2121,44 @@ void audio_callback(void *, Uint8 *stream, int length) {
 // joins an in-flight callback; no SDL audio lock is held while closing it.
 struct AudioOutputOps {
     bool missing_reported=false;
+    std::string requested_name; // owned UTF-8; window owner only, never callback
+    static bool enumerate(std::vector<std::string>& names) {
+        names.clear();const int count=SDL_GetNumAudioDevices(0);
+        if(count<0||count>4096)return false;
+        for(int i=0;i<count;++i) {
+            const char* value=SDL_GetAudioDeviceName(i,0);if(!value)return false;
+            std::string copy(value); // SDL owns/invalidate its returned pointer
+            try{at1_player_settings::valid_audio_device(copy);}catch(...){return false;}
+            if(copy.empty())return false;names.push_back(std::move(copy));
+        }
+        return true;
+    }
     std::uint16_t buffer_frames=1024; // frozen startup request; hotplug keeps it
     std::uint32_t open() {
         SDL_AudioSpec want{},have{};want.freq=48000;want.format=AUDIO_S16SYS;
         want.channels=2;want.samples=buffer_frames;want.callback=audio_callback;
-        const auto id=SDL_OpenAudioDevice(nullptr,0,&want,&have,0);
+        if(!requested_name.empty()) {
+            std::vector<std::string> names;
+            bool valid=true;try{at1_player_settings::valid_audio_device(requested_name);}catch(...){valid=false;}
+            const bool listed=valid&&enumerate(names);
+            const auto matches=std::count(names.begin(),names.end(),requested_name);
+            if(!listed||matches!=1) {
+                if(!missing_reported)std::fprintf(stderr,"[audio] selected output is invalid, unavailable or ambiguous; staying silent, not switching to default\n");
+                missing_reported=true;return 0;
+            }
+        }
+        const auto id=SDL_OpenAudioDevice(requested_name.empty()?nullptr:requested_name.c_str(),0,&want,&have,0);
         if(!id) {
-            if(!missing_reported)std::fprintf(stderr,"[audio] output unavailable, game stays clock-paced; retrying default device: %s\n",SDL_GetError());
+            if(!missing_reported)std::fprintf(stderr,"[audio] output unavailable, game stays clock-paced; retrying configured output: %s\n",SDL_GetError());
             missing_reported=true;return 0;
+        }
+        if(!requested_name.empty()) {
+            std::vector<std::string> names;
+            if(!enumerate(names)||std::count(names.begin(),names.end(),requested_name)!=1) {
+                SDL_CloseAudioDevice(id); // still paused: no callback/source consumed
+                if(!missing_reported)std::fprintf(stderr,"[audio] selected output changed during open; staying silent and retrying\n");
+                missing_reported=true;return 0;
+            }
         }
         if(have.freq!=want.freq||have.format!=want.format||have.channels!=want.channels) {
             SDL_CloseAudioDevice(id);
@@ -2136,7 +2167,9 @@ struct AudioOutputOps {
         }
         missing_reported=false;
         SDL_AudioSpec device{};char *name=nullptr;
-        if(SDL_GetDefaultAudioInfo(&name,&device,0)==0)
+        if(!requested_name.empty())
+            std::fprintf(stderr,"[audio] selected output %s (%s); callback PCM16 stereo 48000 Hz, %u requested frames\n",requested_name.c_str(),or_unknown(SDL_GetCurrentAudioDriver()),unsigned(buffer_frames));
+        else if(SDL_GetDefaultAudioInfo(&name,&device,0)==0)
             std::fprintf(stderr,"[audio] default output %s (%s): %d Hz, %d channels; callback PCM16 stereo 48000 Hz\n",or_unknown(name),or_unknown(SDL_GetCurrentAudioDriver()),device.freq,device.channels);
         else std::fprintf(stderr,"[audio] default output connected (%s); callback PCM16 stereo 48000 Hz\n",or_unknown(SDL_GetCurrentAudioDriver()));
         SDL_free(name);
@@ -2207,6 +2240,34 @@ void finish_audio() {
 }
 
 void poll_input() { poll(); }
+
+// Standalone startup-only inventory. No game, device open, microphone or provider
+// configuration; preserve an already-initialized audio subsystem for test callers.
+int list_audio_outputs(std::ostream& out) {
+    const auto json=[&](const char* value) {
+        out<<'"';
+        for(const unsigned char ch:std::string(value?value:"")) {
+            if(ch=='"'||ch=='\\')out<<'\\'<<char(ch);
+            else if(ch<32) {constexpr char hex[]="0123456789abcdef";out<<"\\u00"<<hex[ch>>4]<<hex[ch&15];}
+            else out<<char(ch);
+        }
+        out<<'"';
+    };
+    const bool initialized=SDL_WasInit(SDL_INIT_AUDIO)!=0;
+    if(!initialized&&SDL_InitSubSystem(SDL_INIT_AUDIO)!=0) {
+        out<<"{\"format\":\"at1-audio-outputs-v1\",\"error\":";json(SDL_GetError());out<<"}\n";return 1;
+    }
+    std::vector<std::string> names;const bool listed=AudioOutputOps::enumerate(names);
+    out<<"{\"format\":\"at1-audio-outputs-v1\",\"default_request\":\"\",\"enumeration_available\":"<<(listed?"true":"false")<<",\"devices\":[";
+    bool comma=false;if(listed)for(const auto& name:names) {
+        if(comma)out<<',';comma=true;out<<"{\"name\":";json(name.c_str());
+        out<<",\"unique\":"<<(std::count(names.begin(),names.end(),name)==1?"true":"false")<<'}';
+    }
+    out<<"]}\n";
+    if(!initialized)SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    return 0;
+}
+
 
 // Diagnostic only: native CPU/GPU readback on the SDL/render owner. A failed
 // adapter/path is visible and never replaced with stale/zero-filled pixels.
@@ -2409,6 +2470,7 @@ bool open_window(bool fullscreen) {
                                                       : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
     ps2::set_audio_sink(queue_audio);
     g_audio_ops.buffer_frames=static_cast<std::uint16_t>(g_settings.current.audio_buffer);
+    g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");
     g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
     g_audio.start(SDL_GetTicks64(),g_audio_ops);
     for (int i = 0; i < SDL_NumJoysticks(); ++i)

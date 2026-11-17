@@ -33,8 +33,8 @@ inline const std::vector<std::string> presentation_modes{"auto","fifo","mailbox"
 inline const std::vector<int> audio_buffers{256,512,1024,2048};
 inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 0};
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","background_audio","audio_buffer","profile","width","height","scale","fullscreen","language","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","background_audio","audio_buffer","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
+inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","fullscreen","language","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
 // Shared by the Unicode native frontend and portable settings tests. An
 // untouched field preserves absence (including inherited environment packs).
 // Work on the dialog candidate; Save owns persistence and Cancel never calls it.
@@ -45,6 +45,29 @@ inline void apply_audio_selection(std::map<std::basic_string<Char>,std::basic_st
     if(pack_changed)values[text("music_pack")]=pack_path;
     values[text("audio_mode")]=text(direct?"direct":"adaptive");
 }
+inline void valid_utf8(const std::string &s);
+// Exact enumerated device names, never driver-specific paths/network endpoints.
+// Empty explicitly requests SDL's default. Bound and validate both frontend
+// UTF-16 and canonical UTF-8 before persistence/environment construction.
+template<class Char> inline void valid_audio_device(const std::basic_string<Char>& name) {
+    require(name.size()<=1024,"audio_device name is too long");
+    require(name.empty()||(name.front()!=Char(' ')&&name.back()!=Char(' ')),"audio_device must not have surrounding spaces");
+    for(const auto ch:name)require(std::uint32_t(ch)>=32&&std::uint32_t(ch)!=127,"audio_device contains a control character");
+    if constexpr(sizeof(Char)==1)valid_utf8(std::string(name.begin(),name.end()));
+    else {
+        std::size_t bytes=0;
+        for(std::size_t i=0;i<name.size();++i) {
+            std::uint32_t cp=std::uint32_t(name[i]);
+            if constexpr(sizeof(Char)==2)if(cp>=0xd800&&cp<=0xdbff) {
+                require(++i<name.size(),"audio_device contains invalid UTF-16");const auto low=std::uint32_t(name[i]);
+                require(low>=0xdc00&&low<=0xdfff,"audio_device contains invalid UTF-16");cp=0x10000+((cp-0xd800)<<10)+(low-0xdc00);
+            }
+            require(cp<=0x10ffff&&!(cp>=0xd800&&cp<=0xdfff),"audio_device contains invalid Unicode");
+            bytes+=cp<128?1:cp<2048?2:cp<65536?3:4;
+        }
+        require(bytes<=1024,"audio_device UTF-8 name is too long");
+    }
+}
 // Native output policy; buffer is requested at the next device startup, not a
 // guarantee of hardware latency. Existing source/game clocks are independent.
 template<class Char>
@@ -53,10 +76,11 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environme
     using Text=std::basic_string<Char>;
     const auto text=[](const char*p){Text out;while(*p)out.push_back(Char(*p++));return out;};
     const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
-    const auto background=read("background_audio","play"),buffer=read("audio_buffer","1024");
+    const auto background=read("background_audio","play"),buffer=read("audio_buffer","1024"),device=read("audio_device","");
+    valid_audio_device(device);
     require(background==text("play")||background==text("mute"),"background_audio must be play or mute");
     require(buffer==text("256")||buffer==text("512")||buffer==text("1024")||buffer==text("2048"),"audio_buffer must be 256, 512, 1024 or 2048 frames");
-    return {{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer}};
+    return {{text("PS2_AUDIO_BACKGROUND"),background},{text("PS2_AUDIO_BUFFER"),buffer},{text("PS2_AUDIO_DEVICE"),device}};
 }
 // Canonical advanced presentation configuration, shared by native launcher/GUI.
 // Auto adds no override: the backend keeps its supported-mode/default policy.

@@ -1,5 +1,6 @@
 #include "audio_output_device.hpp"
 #include "stretch.hpp"
+#include "at1_player_settings.hpp"
 #include <SDL.h>
 #include <algorithm>
 #include <atomic>

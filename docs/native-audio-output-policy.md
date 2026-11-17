@@ -154,3 +154,44 @@ Direct/Adaptive background gate/focus return, close/reopen and stale-PCM rejecti
 actual host-route/settings save/cancel/recovery tests; and the original source-bound
 System lifecycle plus presented-PC third-view mouse/wheel/lease tests. No physical
 Windows focus/replug, subjective listening or live-game acceptance is claimed.
+
+## Named output (next launch)
+
+The optional native Windows frontend (`ArTonelicoLauncher.exe --frontend`) has a
+Unicode audio-output name field and a System default reset button. Save applies
+on next launch; Cancel leaves the saved choice untouched. It is not an output
+selector inside the original System menu. Obtain exact names without a game/disc:
+
+```
+ArTonelico.exe --list-audio-devices
+ArTonelicoLauncher.exe --audio-device "Headphones (USB Audio)"
+```
+
+The runtime inventory emits UTF-8 JSON `at1-audio-outputs-v1`, with each playback
+name and a `unique` flag. It never enumerates capture devices or opens playback.
+`enumeration_available:false` means explicit selection is unavailable on that
+backend, not necessarily that system-default playback is unavailable. The same
+choice persists as `audio_device` in launcher INI; empty means system default
+and clears an inherited `PS2_AUDIO_DEVICE` selection. CLI overrides INI. Graphics,
+mode, background and buffer edits preserve the device choice.
+
+A nonempty choice must exactly match one enumerated UTF-8 name. Invalid Unicode,
+control characters, surrounding ASCII spaces and names over 1024 UTF-8 bytes
+are rejected. Duplicate or unavailable names remain silent and retry through
+existing hotplug recovery: they never silently switch to another device or the
+speakers. Enumeration is checked again before the newly opened, paused device
+can start. The empty default request preserves the previous SDL default behavior,
+including backends without named enumeration. The callback does no enumeration
+or string access; selection and device ownership remain on the SDL owner thread.
+
+Names are SDL/OS friendly names, not stable hardware IDs. Renaming a device needs
+an updated setting; identical names cannot be disambiguated. An OS reusing a name
+for different hardware is not detectable here. No exclusive-output or physical
+route guarantee is made. Targeted tests exercise the production adapter/inventory
+with real SDL dummy callbacks and injected enumeration, Unicode, duplicate names,
+mid-open changes, missing/reappearing selection and default behavior. Physical
+Windows device selection and frontend layout remain unqualified.
+For safety, an inventory containing any malformed or INI-unrepresentable device
+name is rejected as a whole, including an unrelated device with surrounding
+ASCII spaces or a name beyond the limit. Named selection then stays silent;
+explicit system-default selection remains available.
