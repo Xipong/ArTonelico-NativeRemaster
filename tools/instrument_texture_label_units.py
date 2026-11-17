@@ -53,11 +53,10 @@ def dispatch_guard(source, unit, pc, entry):
     if source.count(marker) != 1 or len(entries) != 4096 or entries[(pc - 0x100000 - int(unit, 16) * 0x4000) // 4] != entry:
         raise ValueError('label real AOT flush/resume dispatch drift')
 
-def validate_complete_consumers(sources, elf):
-    """Authenticate current canonical predecessors, not an r3 output whitelist."""
+def name_list_original(source, elf):
+    """Recover a pinned original through exact current name/UI/desktop owners."""
     import instrument_ui_text_units as ui
     import instrument_name_text_units as names
-    source = sources['unit_0005.cpp']
     prefix = '#include "at1_name_text.hpp"\n'
     first = '    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n'
     next_pass = '    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n'
@@ -73,16 +72,33 @@ def validate_complete_consumers(sources, elf):
     if not original.startswith(page_prefix) or original.count(insertion) != 1:
         raise ValueError('label complete UI predecessor drift; regenerate from CURRENT UI producer')
     predecessor = ui.native_list_original(original[len(page_prefix):])
-    if not names.reviewed_predecessor(predecessor) or page_prefix + ui.instrument_native_list(predecessor) != original:
+    raw = names.reviewed_original(predecessor)
+    if page_prefix + ui.instrument_native_list(predecessor) != original:
         raise ValueError('label complete UI/name predecessor drift')
     rebuilt = prefix + original.replace('L_00116588:\n','L_00116588:\n'+first,1).replace('L_00117640:\n','L_00117640:\n'+next_pass,1)
     if rebuilt != source:
         raise ValueError('label canonical name round-trip drift')
+    return raw
+
+
+def validate_complete_consumers(sources, elf):
+    """Authenticate current canonical predecessors, not an r3 output whitelist."""
+    raw = name_list_original(sources['unit_0005.cpp'], elf)
     # This unit is pristine in the canonical preceding text/UI/name/wide/audio
     # producers. Pin the complete original dispatch, body and all other cases.
     import instrument_widescreen_units as wide
     if sha(wide.composition_original('unit_0006.cpp',sources['unit_0006.cpp']).encode()) != '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934':
         raise ValueError('label complete original type0 consumer drift')
+    return raw
+
+
+def validate_packet_original(raw):
+    # This is the existing ORIGINAL packet pin used by the UI owner, not a
+    # newly accepted output hash. The caller must first inverse/replay the
+    # complete name/UI/desktop unit; its original full-unit pin also remains.
+    begin, end = 'L_001147E8:\n', 'L_00114A28:\n'
+    if raw.count(begin)!=1 or raw.count(end)!=1 or sha(raw[raw.index(begin):raw.index(end)].encode()) != 'a5692f1b0b809a0dd764889fb0e979dc41e356ff51f6926f4d03c2d531fd7912':
+        raise ValueError('caption original packet body drift')
 
 
 def packet_validation_body(source):
@@ -110,18 +126,32 @@ def packet_validation_body(source):
 
 
 def flush_validation_source(source):
+    """Validation view only; the resource-owned HSE callbacks stay in output."""
+    if 'at1_hse_dma_hooks' not in source:
+        return source
     import instrument_hse_dma_units as dma
-    return dma.inverse(source, 'unit_0001.cpp') if source.startswith(dma.HEADER) else source
+    # This owner pins the original flush body and replays both begin/complete
+    # insertions exactly. Presence of a header or callback alone grants nothing.
+    return dma.inverse(source, 'unit_0001.cpp')
 
 
-def validate_aot(sources, p):
+def validate_aot(sources, p, elf):
     if any('at1_texture_labels::draw' in sources[n] for n in (UNIT, 'unit_0005.cpp')): raise ValueError('native labels already instrumented')
+    raw = validate_complete_consumers(sources, elf)
+    original_flush = flush_validation_source(sources['unit_0001.cpp'])
     for s in p['aot_spans']:
-        text = sources[f"unit_{s['unit']}.cpp"]
-        if s['name'] == 'packet_flush': text = flush_validation_source(text)
+        text = original_flush if s['unit'] == '0001' else sources[f"unit_{s['unit']}.cpp"]
         begin, end = (f"L_{int(s[k], 16):08X}:\n" for k in ('begin', 'end'))
         if text.count(begin) != 1 or text.count(end) != 1: raise ValueError('missing label AOT span')
-        body = packet_validation_body(text) if s['name'] == 'sprite_packet' else text[text.index(begin):text.index(end)]
+        body = text[text.index(begin):text.index(end)]
+        if s['name'] == 'sprite_packet':
+            if (s['unit'], begin, end) != ('0005', 'L_001147E8:\n', 'L_00114A28:\n'):
+                raise ValueError('caption original packet span drift')
+            # Authenticate the complete current producer chain and the raw
+            # packet, then retain the historical profile pin on its exact
+            # wide/UI validation view. Neither view changes emitted source.
+            validate_packet_original(raw)
+            body = packet_validation_body(text)
         if sha(body.encode()) != s['sha256']: raise ValueError('native label complete AOT consumer drift: ' + s['name'])
     dispatch_guard(sources['unit_0001.cpp'], '0001', 0x10694c, 259)
     dispatch_guard(sources[UNIT], '0006', 0x118b58, 43)
@@ -133,8 +163,7 @@ def snapshot(folder, elf, binding_path=PROFILE):
     elf_reader(Path(elf).read_bytes(), p)
     files = inventory(Path(folder))
     sources = {n: (Path(folder) / n).read_text() for n in files if n.endswith('.cpp')}
-    validate_complete_consumers(sources, Path(elf).read_bytes())
-    validate_aot(sources, p)
+    validate_aot(sources, p, Path(elf).read_bytes())
     return {'format': 'at1-texture-label-unit-input-v1', 'elf_sha256': p['elf_sha256'], 'profile_sha256': digest, 'files': files}
 
 def initializer(raw):
@@ -167,13 +196,18 @@ def prefix(elf, p, digest):
     lines += ['};', 'constexpr ps2::at1_texture_labels::Binding at1_texture_label_binding{' + f"0x{p['global_pointer']}u," + initializer(bytes.fromhex(p['elf_sha256'])) + ',' + initializer(bytes.fromhex(digest)) + ',at1_label_sources,at1_label_guards,' + ('true' if p.get('shared_title_layout',{}).get('id') == 1 else 'false') + '};', '}']
     return '\n'.join(lines) + '\n'
 
-def instrument_packet(source):
+def instrument_packet(source, elf=None):
     begin, end = 'L_001147E8:\n', 'L_00114A28:\n'
     if source.count(begin)!=1 or source.count(end)!=1 or PACKET_INSERTION in source:
         raise ValueError('caption packet consumer missing/already instrumented')
     body=packet_validation_body(source)
     if sha(body.encode())!='1df2930d27dea03904d84656ae2de88a3a51adc32f9f6ccece6c31406ef61e4d':
         raise ValueError('caption original packet body drift')
+    if elf is not None:
+        # Keep the leaf packet contract for current wide/UI and historical
+        # fixtures; the full pipeline additionally authenticates every owner
+        # of the name/UI/desktop unit against its original and ELF binding.
+        validate_packet_original(name_list_original(source, elf))
     return source.replace('L_00114A04:\n','L_00114A04:\n'+PACKET_INSERTION,1)
 
 LIFETIME_HASHES = {1075392: '6c7448e7e5a6727f009d2df2b70a54d28125825fe27cb7ea3bad0e64f0e1838f', 1075724: '0e570172c8f8db47394c32bf9d88f8fca2e16eaeb04285d2bc6c56fa38f1f2ed'}
@@ -216,7 +250,8 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     centered = files['unit_0005.cpp'].decode()
     label = 'L_00116690:\n'
     if centered.count(label) != 1: raise ValueError('native centered label seam drift')
-    files['unit_0005.cpp'] = (prefix(Path(elf).read_bytes(), p, digest) + instrument_packet(centered.replace(label, label + CENTER_INSERTION, 1))).encode()
+    centered = instrument_packet(centered, Path(elf).read_bytes())
+    files['unit_0005.cpp'] = (prefix(Path(elf).read_bytes(), p, digest) + centered.replace(label, label + CENTER_INSERTION, 1)).encode()
     files['unit_0001.cpp'] = instrument_flush(files['unit_0001.cpp'].decode()).encode()
     root = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-texture-label-unit-output-v1', 'input': current,
