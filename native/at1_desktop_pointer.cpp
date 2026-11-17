@@ -160,7 +160,7 @@ bool Coordinator::serial(std::uint64_t &v) {
     ++v; return true;
 }
 void Coordinator::revoke() {
-    at1_system_menu::navigation_revoke();main_navigation_={};choice_navigation_={};
+    at1_system_menu::navigation_revoke();main_navigation_={};choice_navigation_={};recipe_navigation_={};battle_navigation_={};
     // Release the previous publisher BEFORE another can acquire the shared queue.
     choice_.set_modal_owner(false);
     at1_system_menu::pointer_revoke();pc_presented_generation_=0;
@@ -279,6 +279,18 @@ void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collecti
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         else {choice_navigation_={};desktop_input::keyboard_navigation().revoke();}
     }
+    if(next==Owner::recipe && recipe_navigation_.generation) {
+        const auto env=transport_.environment();
+        if(recipe_navigation_==recipe_.binding() && desktop_input::keyboard_navigation().active(frame_,env))
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        else {recipe_navigation_={};desktop_input::keyboard_navigation().revoke();}
+    }
+    if(next==Owner::battle && battle_navigation_.generation) {
+        const auto env=transport_.environment();
+        if(battle_navigation_==battle_identity_ && desktop_input::keyboard_navigation().active(frame_,env))
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
+        else {battle_navigation_={};desktop_input::keyboard_navigation().revoke();}
+    }
     if (next==Owner::dialogue) {
         if (slot!=dialogue_slot_ || generation!=dialogue_generation_) {
             revoke(); serial(epoch_);
@@ -316,6 +328,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             battle_acked_[battle_ack_slot_]=s.battle;
             battle_ack_slot_=(battle_ack_slot_+1)%battle_acked_.size();
             transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            battle_navigation_=s.battle.binding;
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if (owner_==Owner::recipe) {
             if (!(s.recipe.binding==recipe_.binding()) || consumed_recipe_==s.recipe.binding.generation) continue;
             if (!recipe_presented_valid_ || !at1_recipe_pointer::same_surface(recipe_presented_,s.recipe)) {
@@ -324,6 +338,8 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             }
             recipe_presented_=s.recipe; recipe_presented_valid_=true;
             transport_.publish({desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,false});
+            recipe_navigation_=s.recipe.binding;
+            desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if (owner_==Owner::choice) {
             if (!(s.choice.binding==choice_.binding()) || consumed_choice_==s.choice.binding.generation) continue;
             // Runtime supplies only native lifetime. Its old same-clock queue is
@@ -583,9 +599,13 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
     } else if (seam==Seam::before_mapping) {
         // A pending pulse belongs to ONE update evaluation, not the next frame.
         recipe_.cancel(); recipe_pending_=false;
-        if (!recipe_presented_valid_ || consumed_recipe_==b.generation ||
-            c.r[19].w[0]!=b.owner || frame_<recipe_presented_.frame ||
-            frame_-recipe_presented_.frame>2 || u32(ram,0xadea30) || u32(ram,0xadea28)) { revoke(); return; }
+        if (consumed_recipe_==b.generation || c.r[19].w[0]!=b.owner) { revoke(); return; }
+        if (!recipe_presented_valid_ || frame_<recipe_presented_.frame ||
+            frame_-recipe_presented_.frame>2 || u32(ram,0xadea30) || u32(ram,0xadea28)) {
+            // Native pad/keyboard wins this evaluation. Retire pointer geometry
+            // and queued clicks, not the authenticated keyboard source lifetime.
+            recipe_presented_valid_=false;transport_.clear();return;
+        }
         desktop_input::PointerCommand command{};
         for (unsigned n=0;n!=16 && transport_.take(frame_,menu_surface_,command);++n) {
             if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>=65536 ||

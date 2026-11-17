@@ -10,8 +10,8 @@ Source-owner changes, menu exit/recursion, focus loss, viewport changes and an
 explicit host revocation retire the lease. A fresh acknowledgement is required
 to rearm it. Gameplay and controller mappings outside the admitted menu remain
 unchanged. Widescreen admits the same source-owned keyboard lease, but never
-publishes a pointer surface: text and panel geometry have different wide coverage,
-so a guessed inverse transform would target the wrong rows. Other wide surfaces
+publishes a pointer surface: the actual menu text/panel packet mapping has not yet been certified,
+so no inverse transform is guessed. Other wide surfaces
 retain their existing refusal. Native game input remains the fallback.
 
 Verification uses the production coordinator and exact-retail transformed AOT,
@@ -39,3 +39,18 @@ The coordinator fixture exercises 120 advancing frames for each admitted owner,
 original selector operands, fresh-ACK requirements and teardown. The host's
 existing remapped direction policy is reused, not replaced with synthetic D-pad
 press/release sequences or global pad-RAM writes.
+
+## Recipe list and battle command/target stages
+
+Recipe keyboard ownership follows the authenticated allocation/stage generation;
+battle ownership additionally follows actor, native turn and command/target
+stage. Each requires its own successful source-render acknowledgement. Native
+input arbitration or expiry of a recipe pointer image cancels pointer work only,
+so holding a remapped direction no longer repeatedly revokes keyboard ownership.
+Native exits, actor resets, focus/context changes and failed presentations still
+retire the keyboard lease. Wide recipe/battle remain on their original fallback.
+
+Focused production coordinator/kernel fixtures cover 120 advancing frames in
+recipe, battle command and battle target, focus loss/regain, native exit/reset,
+original input operands and existing pointer guard matrices. These are bounded
+CPU/source tests, not a full playthrough or proof for unobserved game menus.

@@ -222,6 +222,18 @@ class RecipeTests(unittest.TestCase):
         self.instrumenter.elf_binding(self.elf)
         names=['unit_0005.cpp','unit_0006.cpp','unit_0007.cpp','unit_0008.cpp','unit_0010.cpp','unit_0084.cpp','unit_0086.cpp','unit_0022.cpp','unit_0075.cpp']
         src={n:(GENERATED/n).read_text() for n in names}
+        # The current text transform adds a reviewed safe-area observer to this
+        # otherwise unchanged unit. Reuse its exact inverse and whole-unit pin,
+        # rather than accepting a raw-directory label or weakening the hash.
+        spec = importlib.util.spec_from_file_location('recipe_dialogue_source', PROJECT/'tools/instrument_dialogue_pointer_units.py')
+        canonical = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(canonical)
+        src['unit_0010.cpp'] = canonical.original_unit('unit_0010.cpp', src['unit_0010.cpp'])
+        raw_choice = src['unit_0022.cpp']
+        if raw_choice.startswith(canonical.TEXT_INCLUDE):
+            seam = 'L_0018BDD0:\n    if (ps2::at1_text::observe(c, 0x0018BDD0u)) return;\n    set32(c.r[29], c.r[29].w[0] - 80u);\n'
+            self.assertEqual(raw_choice.count(seam), 1, 'exact EVD text observation seam')
+            src['unit_0022.cpp'] = raw_choice[len(canonical.TEXT_INCLUDE):].replace(seam, 'L_0018BDD0:\n    set32(c.r[29], c.r[29].w[0] - 80u);\n', 1)
         hashes=dict(self.instrumenter.UNIT_SHA256, **{
             'unit_0006.cpp':'1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934',
             'unit_0008.cpp':'a83d52803315076f17d341923b2a6d2c9a44f2e7b81ad9cfee3adc287c77bbdc',
@@ -324,3 +336,4 @@ void unit_000F(Cpu &c,unsigned e,unsigned) {if(e!=124) throw std::runtime_error(
 
 if __name__=='__main__':
     unittest.main(verbosity=2)
+
