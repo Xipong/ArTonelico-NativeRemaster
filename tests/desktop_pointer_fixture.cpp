@@ -1,3 +1,10 @@
+void equipment_hook_0030C4E8(ps2::Cpu&);
+void equipment_hook_0030C0F0(ps2::Cpu&);
+void equipment_hook_0030C314(ps2::Cpu&);
+void equipment_hook_0030C334(ps2::Cpu&);
+void equipment_hook_0030C34C(ps2::Cpu&);
+void equipment_hook_0030C578(ps2::Cpu&);
+void save_slots_native(ps2::Cpu&,std::uint32_t,std::uint32_t);
 void equipment_hook_002C3D34(ps2::Cpu&);
 void equipment_hook_002C3D98(ps2::Cpu&);
 void equipment_hook_002C3E24(ps2::Cpu&);
@@ -300,6 +307,51 @@ int main(int argc,char **argv){try{
  check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"status framework exit kept lease");
  c.r[29].w[0]=SO;equipment_hook_002C3E24(c);
  (void)SW;
+ }
+ // Save has its own source loop, not the submenu framework. Phase2 only.
+ for(bool wide:{false,true}){
+ transport.publish_environment({true,true,false,wide,wide?16u:15u});flush();
+ constexpr unsigned GP=0xb00000,SAVE=0xd178c0,LOOP=ES-48;
+ c={};c.r[29].w[0]=ES;c.r[31].w[0]=0x2bf34c;c.r[28].w[0]=GP;equipment_hook_0030C4E8(c);flush();
+ check(co.owner()!=Owner::save_slots,"wrong Save caller acquired ownership");
+ c.r[29].w[0]=ES;c.r[31].w[0]=0x2bf33c;equipment_hook_0030C4E8(c);
+ std::fill(ram.begin()+SAVE,ram.begin()+SAVE+63104,0);ps2::st32(GP-20544,SAVE);
+ ps2::st32(ES-8,0x2bf33c);ps2::st32(LOOP+24,0x30c548);
+ ps2::st16(SAVE+63078,3);ps2::st16(SAVE+63076,2);
+ c.r[29].w[0]=LOOP;equipment_hook_0030C0F0(c);flush();
+ check(co.owner()==Owner::save_slots&&!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save inherited keyboard");
+ auto save_draw=[&](){c.r[29].w[0]=LOOP;c.r[28].w[0]=GP;c.r[18].w[0]=0xade9c0;equipment_hook_0030C314(c);equipment_hook_0030C334(c);};
+ auto save_ack=[&](){save_draw();auto f=ps2::frame_count()+1;clock_at(f);co.on_frame_submitted(ram,f,false);ack(f);flush();};
+ save_ack();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save slot ACK missing");
+ check(!transport.click(ps2::frame_count(),10000,10000,false).owned,"Save invented pointer geometry");
+ ps2::st32(GP-20544,SAVE+16);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"mutated Save singleton kept lease");
+ ps2::st32(GP-20544,SAVE);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"restored Save singleton reused ACK");save_ack();
+ c.r[4].w[0]=0x1600000;c.r[29].w[0]=ES-1024;equipment_hook_0013CC38(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save leaked to unknown modal");
+ c.r[16].w[0]=0x1600000;c.r[29].w[0]=ES-1072;equipment_hook_0013CD68(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save unknown modal return invented ACK");save_ack();
+ save_draw();submit(ps2::frame_count()+1);ack(ps2::frame_count(),false);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save failed presentation retained lease");save_ack();
+ // Original 12-slot native input handler, including real busy getter/setter.
+ // Confirm returns a native result only; no save writer or filesystem is invoked.
+ for(unsigned selected=0;selected<12;++selected)for(unsigned button:{0x10u,0x40u,0x2000u,0x4000u}){
+  ps2::st16(SAVE+63090,selected);ps2::st16(SAVE+63078,3);ps2::st16(SAVE+63076,2);ps2::st16(SAVE+63040,0);
+  ps2::st32(0xadea30,button);ps2::st16(0xadea40,0);ps2::st16(0xadea44,0);
+  c={};c.r[28].w[0]=GP;c.r[29].w[0]=ES-1024;c.r[31].w[0]=0x765432;c.budget=1000000;
+  save_slots_native(c,0,0);
+  unsigned expected=button==0x10?(selected+11)%12:button==0x40?(selected+1)%12:selected;
+  check(c.pc==0x765432&&ps2::ld16(SAVE+63090)==expected,"Save original slot selection");
+  check(c.r[2].w[0]==(button==0x2000?1u:button==0x4000?2u:0u),"Save original confirm/cancel result");
+  check(ps2::ld32(0xadea30)==button,"Save rewrote native pad");
+ }
+ ps2::st32(0xadea30,0);
+ for(unsigned i=0;i<120;++i){clock_at(ps2::frame_count()+1);flush();check(desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save held keyboard expired");}
+ for(unsigned phase:{0u,1u,3u,5u,14u,65535u}){
+  ps2::st16(SAVE+63076,phase);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save unknown phase inherited lease");
+  ps2::st16(SAVE+63076,2);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save return invented ACK");save_ack();
+ }
+ ps2::st16(SAVE+63078,2);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Load borrowed Save lease");ps2::st16(SAVE+63078,3);save_ack();
+ transport.publish_environment({true,false,false,wide,wide?16u:15u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save focus loss kept lease");
+ transport.publish_environment({true,true,false,wide,wide?16u:15u});flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save focus regain invented ACK");save_ack();
+ c.r[29].w[0]=LOOP;equipment_hook_0030C34C(c);flush();check(!desktop_input::keyboard_navigation().active(ps2::frame_count(),transport.environment()),"Save native loop exit kept lease");
+ c.r[29].w[0]=ES-16;equipment_hook_0030C578(c);flush();
  }
  co.cancel();transport.publish({desktop_input::SurfaceKind::menu,999,38,false,false});ack(38,false);
  check(transport.click(38,100,100,false).generation==999,"retired ACK cleared another publisher");

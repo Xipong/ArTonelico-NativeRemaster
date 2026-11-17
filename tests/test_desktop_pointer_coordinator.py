@@ -94,7 +94,7 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     assert 'std::uint64_t frames_run() { return g_frames; }' in system
     inc=['-I'+str(ROOT/'upstream/runtime/host'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime/'runtime/include'),'-I'+str(runtime/'host')]
     checked([cxx,'-std=c++20','-fsyntax-only',*inc,'-I'+str(out),
-             *[out/n for n in [*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256]]])
+             *[out/n for n in dict.fromkeys([*pointer.UNIT_SHA256,*dialogue.UNIT_SHA256,*menu_keyboard.UNIT_SHA256])]])
     old=load('desktop_dialogue_fixture',ROOT/'tests/test_native_dialogue_pointer.py')
     craft=load('desktop_menu_fixture',ROOT/'tests/test_native_crafting_pointer.py')
     evd=load('desktop_evd_fixture',ROOT/'tests/test_native_pointer.py')
@@ -166,6 +166,16 @@ def test_actual_cpu_modal_lifetimes_and_presented_mailbox(transformed,tmp_path):
     assert hashlib.sha256(tail).hexdigest()=='e44718855b43b5f703abe928de40c7d11d95526c46ced1ff2f830dcaa1a5e3c5'
     tabs+='\n'+part(tail.decode(),0x2c4000,0x2c401c)
     source+=wrap('status_tabs_native',tabs)
+    slot_source=(GENERATED/'unit_0082.cpp').read_bytes()
+    assert hashlib.sha256(slot_source).hexdigest()=='0204c88621c6a6d7f6f464e7a82b821192a8304673200cc226dcaeab99af8b13'
+    source=source.replace('void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){',
+        'void unit_000C(Cpu &c,std::uint32_t e,std::uint32_t d){if(e==327){if(c.r[4].w[0]!=5)throw std::runtime_error("unexpected slot preview");c.pc=c.r[31].w[0];return;}')
+    source=source.replace('c.r[4].w[0]!=16)', 'c.r[4].w[0]!=16 && c.r[4].w[0]!=17 && c.r[4].w[0]!=18)')
+    source+='void save_timer(Cpu&,std::uint32_t,std::uint32_t);void save_busy(Cpu&,std::uint32_t,std::uint32_t);void save_set(Cpu&,std::uint32_t,std::uint32_t);void save_get(Cpu&,std::uint32_t,std::uint32_t);\n'
+    source+='void unit_0083(Cpu&c,std::uint32_t e,std::uint32_t d){if(e==151)save_timer(c,0,d);else if(e==153)save_busy(c,0,d);else if(e==187)save_set(c,0,d);else if(e==188)save_get(c,0,d);else throw std::runtime_error("unselected Save native edge");}\n'
+    unit=(out/'unit_0083.cpp').read_text()
+    for name,lo,hi in [('save_timer',0x30cac0,0x30cadc),('save_busy',0x30cadc,0x30caf8),('save_set',0x30cf34,0x30cf4c),('save_get',0x30cf4c,0x30cf60)]:source+=wrap(name,part(unit,lo,hi))
+    source+=wrap('save_slots_native',part(slot_source.decode(),0x30bd4c,0x30bfb0))
     slices=tmp_path/'actual-slices.cpp';slices.write_text(source)
     harness=old.HARNESS[:old.HARNESS.index('int main(')]
     harness=harness.replace('desktop_input::PointerBridge transport;','auto &transport=desktop_input::pointer_bridge();')
