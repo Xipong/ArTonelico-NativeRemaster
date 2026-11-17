@@ -39,9 +39,21 @@ Image Image::load(std::span<const std::uint8_t> data) {
     const auto shoff = read<std::uint32_t>(data, 32);
     const auto phentsize = read<std::uint16_t>(data, 42), phnum = read<std::uint16_t>(data, 44);
     const auto shentsize = read<std::uint16_t>(data, 46), shnum = read<std::uint16_t>(data, 48);
+    const auto extent = [&](std::uint64_t offset, std::uint64_t size) {
+        if (offset > data.size() || size > data.size() - offset)
+            throw std::runtime_error("ELF table outside the file");
+    };
+    if (phnum) {
+        if (phentsize < 32) throw std::runtime_error("invalid ELF program header size");
+        extent(phoff, std::uint64_t(phnum) * phentsize);
+    }
+    if (shoff && shnum) {
+        if (shentsize < 40) throw std::runtime_error("invalid ELF section header size");
+        extent(shoff, std::uint64_t(shnum) * shentsize);
+    }
 
     for (std::uint32_t i = 0; i < phnum; ++i) {
-        const std::size_t ph = phoff + i * phentsize;
+        const std::size_t ph = std::size_t(phoff) + std::size_t(i) * phentsize;
         if (read<std::uint32_t>(data, ph) != 1) continue;
         const auto offset = read<std::uint32_t>(data, ph + 4), vaddr = read<std::uint32_t>(data, ph + 8);
         const auto filesz = read<std::uint32_t>(data, ph + 16), memsz = read<std::uint32_t>(data, ph + 20);
@@ -76,10 +88,13 @@ Image Image::load(std::span<const std::uint8_t> data) {
 
     const auto shstrndx = read<std::uint16_t>(data, 50);
     for (std::uint32_t i = 0; shoff && i < shnum; ++i) {
-        const std::size_t sh = shoff + i * shentsize;
+        const std::size_t sh = std::size_t(shoff) + std::size_t(i) * shentsize;
         if (read<std::uint32_t>(data, sh + 4) == 1 && shstrndx < shnum) {
-            const std::size_t name = read<std::uint32_t>(data, shoff + shstrndx * shentsize + 16) + read<std::uint32_t>(data, sh);
-            if (name + 6 <= data.size() && std::memcmp(data.data() + name, ".text", 6) == 0) {
+            const std::size_t strings = std::size_t(shoff) + std::size_t(shstrndx) * shentsize;
+            const auto offset = read<std::uint32_t>(data, strings + 16), size = read<std::uint32_t>(data, strings + 20);
+            extent(offset, size);
+            const auto name = read<std::uint32_t>(data, sh);
+            if (name <= size && size - name >= 6 && std::memcmp(data.data() + offset + name, ".text", 6) == 0) {
                 const auto address = read<std::uint32_t>(data, sh + 12), size = read<std::uint32_t>(data, sh + 20);
                 image.text_ = {address, address + size};
             }
@@ -87,11 +102,19 @@ Image Image::load(std::span<const std::uint8_t> data) {
         if (read<std::uint32_t>(data, sh + 4) != 2) continue;
         const auto symoff = read<std::uint32_t>(data, sh + 16), symsize = read<std::uint32_t>(data, sh + 20);
         const auto link = read<std::uint32_t>(data, sh + 24);
-        const auto stroff = read<std::uint32_t>(data, shoff + link * shentsize + 16);
-        for (std::size_t s = symoff; s + 16 <= symoff + symsize; s += 16) {
+        extent(symoff, symsize);
+        if (link >= shnum || symsize % 16) throw std::runtime_error("invalid ELF symbol table");
+        const std::size_t strings = std::size_t(shoff) + std::size_t(link) * shentsize;
+        const auto stroff = read<std::uint32_t>(data, strings + 16), strsize = read<std::uint32_t>(data, strings + 20);
+        extent(stroff, strsize);
+        for (std::size_t s = symoff; s < std::size_t(symoff) + symsize; s += 16) {
             const auto name = read<std::uint32_t>(data, s), value = read<std::uint32_t>(data, s + 4);
             if ((data[s + 12] & 15u) != 2u || !value) continue;
-            image.symbols_[value] = reinterpret_cast<const char *>(data.data() + stroff + name);
+            if (name >= strsize) throw std::runtime_error("ELF symbol name outside string table");
+            const auto *begin = reinterpret_cast<const char *>(data.data() + stroff + name);
+            const auto *end = static_cast<const char *>(std::memchr(begin, 0, strsize - name));
+            if (!end) throw std::runtime_error("unterminated ELF symbol name");
+            image.symbols_[value] = std::string(begin, end);
         }
     }
     return image;
