@@ -11,7 +11,7 @@ def test_hse_bulk_invalidation(tmp_path):
     header='#include "at1_bulk_write_epoch.hpp"\n'+header
     header=once(header,'inline ranges::Pending pending;','inline ranges::Pending pending;\ninline std::uint64_t bulk_stamp=0;')
     header=once(header,'pending.cancel();identity={};','pending.cancel();bulk_stamp=0;identity={};')
-    header=once(header,'if(!owner::enabled){cancel();return false;}','if(!owner::enabled||!at1_bulk_write_epoch::unchanged(bulk_stamp)){cancel();return false;}')
+    header=once(header,'if(!observation::enabled()){cancel();return false;}','if(!observation::enabled()||!at1_bulk_write_epoch::unchanged(bulk_stamp)){cancel();return false;}')
     header=once(header,'active=pending.begin(identity);if(active)valid();','active=pending.begin(identity);bulk_stamp=at1_bulk_write_epoch::snapshot();if(active)valid();')
     (tmp_path/'at1_hse_dma_hooks.hpp').write_text(header)
     s=(tmp_path/'dma-hooks.cpp').read_text()
