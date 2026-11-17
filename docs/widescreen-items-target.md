@@ -58,7 +58,9 @@ The fixtures supply the outer Items/grid caller frames; original producers
 execute the inner frame and packet arithmetic. This does not prove a live
 screen capture. No generated retail source or game assets are committed.
 
-Mouse admission is deliberately separate and remains disabled for widescreen
-Items targets until immutable per-frame emitted geometry, presentation ACK,
-actual aspect, viewport revision and original target selection are integrated.
-This rendering change does not bypass that gate.
+Mouse admission is deliberately separate. The subsequent
+[widescreen target adapter](native-items-target-wide.md) requires immutable
+per-frame emitted geometry, completed-card/grid witnesses, presentation ACK,
+actual aspect and viewport revision before original target selection. This
+rendering transform alone does not bypass that gate.
+

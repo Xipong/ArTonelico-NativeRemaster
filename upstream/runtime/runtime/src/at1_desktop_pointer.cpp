@@ -224,7 +224,7 @@ void Coordinator::revoke() {
     dialogue_.deactivate();
     if (owner_!=Owner::none) transport_.clear();
     menu_.cancel(); collected_valid_=presented_valid_=false;
-    item_target_.cancel();item_target_collected_valid_=item_target_presented_valid_=false;item_target_pending_=-1;
+    target_packet_proven_=false;item_target_.cancel();item_target_collected_valid_=item_target_presented_valid_=false;item_target_pending_=-1;
     item_confirm_.cancel();item_confirm_collected_valid_=item_confirm_presented_valid_=false;item_confirm_pending_=-1;
     category_packet_proven_=false;item_tabs_.cancel(); item_tabs_collected_valid_=item_tabs_presented_valid_=false;items_deferred_={};
     items_packet_proven_=recipe_packet_proven_=false;
@@ -756,7 +756,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             desktop_input::keyboard_navigation().publish(frame_,viewport_);
         } else if(owner_==Owner::items_target) {
             if(s.item_target.binding!=item_target_.binding()||!at1_items_target::active(ram,item_target_.binding()))continue;
-            const bool pointer=s.viewport_matches&&!widescreen_;
+            const bool pointer=s.viewport_matches&&(!widescreen_||s.target_packet_proven);
             if(pointer!=item_target_presented_valid_||(pointer&&!at1_items_target::same_surface(item_target_presented_,s.item_target))){
                 transport_.clear();item_target_pending_=-1;if(!serial(menu_surface_))return;
             }
@@ -1138,18 +1138,32 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
     const auto b=item_target_.binding();
     if(pc==0x2c22a4){
         if(u32(ram,pc)!=0x27bdffe0){cancel();return;}
-        item_target_collected_valid_=false;
-        item_target_.begin(ram,collection_token_,{0,0,65536,65536,viewport_},c.r[5].w[0],c.r[31].w[0]);return;
+        item_target_collected_valid_=false;target_packet_proven_=false;
+        const bool began=item_target_.begin(ram,collection_token_,{widescreen_?8192.0:0.0,0,widescreen_?49152.0:65536.0,65536,viewport_},c.r[5].w[0],c.r[31].w[0]);
+        if(widescreen_)at1_widescreen::session().begin_party_capture(began?c.r[5].w[0]:0);return;
     }
     if(pc==0x11715c){
         if(u32(ram,pc)!=0x100007a1){cancel();return;}
         const auto descriptor=c.r[21].w[0],base=b.owner+1584+16+212;
-        if(descriptor>=base&&(descriptor-base)%5360==0&&(descriptor-base)/5360<8)item_target_.row(ram,sp,descriptor);
+        if(descriptor>=base&&(descriptor-base)%5360==0&&(descriptor-base)/5360<8){
+            const bool captured=item_target_.row(ram,sp,descriptor);
+            if(widescreen_){const auto p=sp+416;
+                if(captured)at1_widescreen::session().consume_party_frame(descriptor-212,u32(ram,p+4),u32(ram,p+8),u32(ram,p+12),u32(ram,p+16));
+                else at1_widescreen::session().begin_party_capture(0);
+            }
+        }
         return;
+    }
+    if(pc==0x2c1014){
+        if(u32(ram,pc)!=0x0c044e2d){cancel();return;}
+        if(widescreen_)at1_widescreen::session().seal_party_card(c);return;
     }
     if(pc==0x2c22d4){
         if(u32(ram,pc)!=0xdfb00000){cancel();return;}
-        item_target_collected_valid_=item_target_.finish(ram,sp,c.r[16].w[0],item_target_collected_);return;
+        item_target_collected_valid_=item_target_.finish(ram,sp,c.r[16].w[0],item_target_collected_);
+        if(widescreen_){unsigned visible=0;if(item_target_collected_valid_)for(unsigned i=0;i<8;++i)if(item_target_collected_.cards[i].visible&&item_target_collected_.cards[i].actor>=0)visible|=1u<<i;
+            target_packet_proven_=at1_widescreen::session().consume_party_grid(c.r[16].w[0],visible);
+        }return;
     }
     if(pc!=0x2c20cc)return;
     if(u32(ram,pc)!=0x27bdffe0){cancel();return;}
@@ -1425,7 +1439,7 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
         if (s.valid) s.battle=battle_collected_;
     } else if(owner_==Owner::items_target) {
         s.valid=item_target_collected_valid_&&item_target_collected_.frame==frame&&at1_items_target::active(ram,item_target_.binding());
-        if(s.valid)s.item_target=item_target_collected_;
+        if(s.valid){s.item_target=item_target_collected_;s.target_packet_proven=target_packet_proven_;}
 
     } else if(owner_==Owner::items_confirmation) {
         s.valid=item_confirm_collected_valid_&&item_confirm_collected_.frame==frame&&at1_items_confirmation::active(ram,items_.binding());

@@ -18,7 +18,7 @@ class TargetInstrumentation(unittest.TestCase):
   raw=Path(os.environ['AT1_SYSTEM_MENU_GENERATED']);text=(raw/'unit_0070.cpp').read_text();out=recipe.transform_unit('unit_0070.cpp',text,desktop_modal=True)
   self.assertEqual(menu.original_unit('unit_0070.cpp',out),text)
   composed=menu.transform_unit('unit_0070.cpp',out)
-  self.assertEqual(composed.count('.items_target_observe('),3)
+  self.assertEqual(composed.count('.items_target_observe('),4)
   self.assertEqual(composed.count('.menu_keyboard_observe('),len(menu.SITES['unit_0070.cpp']))
   for bad in (out.replace('0x2c20ccu','0x2c20d0u'),out.replace('items_target_observe','items_observe',1),out+'\n'):
    with self.assertRaises(ValueError):menu.transform_unit('unit_0070.cpp',bad)

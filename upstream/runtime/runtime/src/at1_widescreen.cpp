@@ -129,6 +129,7 @@ bool Patch::replace_2d_six_words(Cpu &c) {
 
 bool Patch::begin_frame(std::uint64_t id) noexcept {
     active_frame_ = frame_ui_ = frame_movies_ = 0;
+    begin_party_capture(0);
     begin_list_capture();
     begin_category_capture();
     if (!enabled_ || !id || id <= last_frame_) return false;
@@ -368,6 +369,32 @@ bool target_card_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noex
 std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
                                    std::uint64_t xyz) noexcept {
     const auto sp=c.r[29].w[0];
+    // Type14 nine-patch caps/fills and the preceding shadow use distinct
+    // original frames. All endpoints retain the dynamic card descriptor.
+    unsigned descriptor=0,frame_sp=0;
+    const auto family=[&](unsigned bytes,unsigned desc,unsigned ra,unsigned caller){
+        if(!stack_fits(sp,bytes)||ld32(sp+ra)!=caller)return false;
+        const auto d=ld32(sp+desc);
+        if(!target_card_descriptor(sp+bytes,d,14))return false;
+        descriptor=d;frame_sp=sp+bytes;return true;
+    };
+    if(compose_ui() && (family(320,280,312,0x11715c)||
+        family(336,296,328,0x11715c)||family(224,184,216,0x11715c)||
+        (stack_fits(sp,112)&&ld32(sp+64)==0x115928&&
+         family(112,40,96,0x117140)))) {
+        const auto card=ld32(frame_sp+2232);
+        const auto result=category_panel_xyz(c,sprite,xyz);
+        if(sprite>=0x411020&&sprite<=0x411020+9*20&&(sprite-0x411020)%20==0&&
+           descriptor==card+212&&party_grid_&&card>=party_grid_+16&&
+           (card-party_grid_-16)%5360==0&&(card-party_grid_-16)/5360<8){
+            if(party_recording_&&party_recording_!=card)party_failed_=true;
+            party_recording_=card;
+            auto &pair=party_endpoints_[(sprite-0x411020)/20];
+            pair.first=pair.second;pair.second=std::uint32_t(result);
+            pair.count=std::min(pair.count+1,3u);
+        }
+        return result;
+    }
     // Type 0 -> 114a28(32) -> 1147e8(64). Preserve all older families and
     // avoid double transforming the original frame/name decoration atlases.
     if (compose_ui() && stack_fits(sp,2656) && ld32(sp+48)==0x114a70 &&
@@ -408,6 +435,59 @@ std::uint64_t Patch::party_bar_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
         ld32(sp+200)!=0x124458 || ld32(sp+240)!=0x118f84 ||
         !target_card_descriptor(sp+256,ld32(sp+168),42)) return xyz;
     return text_xyz(xyz);
+}
+
+void Patch::begin_party_capture(std::uint32_t grid) noexcept {
+    party_endpoints_={};party_grid_=grid;party_recording_=party_frames_=party_sealed_=0;party_failed_=false;
+    if(!grid||(grid&15)||grid>kRamSize-53056){party_grid_=0;party_failed_=true;}
+}
+bool Patch::consume_party_frame(std::uint32_t card,std::uint32_t x,std::uint32_t y,
+                                std::uint32_t width,std::uint32_t height) noexcept {
+    const auto pairs=party_endpoints_;party_endpoints_={};
+    const auto recording=party_recording_;party_recording_=0;
+    auto fail=[&]{party_failed_=true;return false;};
+    if(!compose_ui()||party_failed_||!party_grid_||recording!=card||card<party_grid_+16||
+       (card-party_grid_-16)%5360||(card-party_grid_-16)/5360>=8||
+       width!=192*16||height!=94*16||x>65535-width||y>65535-height)return fail();
+    const unsigned index=(card-party_grid_-16)/5360,bit=1u<<index;
+    if(party_frames_&bit)return fail();
+    constexpr unsigned atlas=0x411020;
+    const unsigned left=ld16(atlas+10)*16,right=ld16(atlas+50)*16;
+    const unsigned top=ld16(atlas+12)*16,bottom=ld16(atlas+132)*16;
+    const int shadowx=static_cast<std::int16_t>(ld16(atlas+196))*16,shadowy=static_cast<std::int16_t>(ld16(atlas+198))*16;
+    if(!left||!right||!top||!bottom||left+right>=width||top+bottom>=height||
+       std::int64_t(x)-shadowx<0||std::int64_t(y)-shadowy<0||
+       std::int64_t(x)+width+shadowx>65535||std::int64_t(y)+height+shadowy>65535||
+       std::int64_t(width)+2*shadowx<=0||std::int64_t(height)+2*shadowy<=0)return fail();
+    const unsigned xs[]{x,x+left,x+width-right,x+width},ys[]{y,y+top,y+height-bottom,y+height};
+    for(unsigned part=0;part<10;++part){
+        if(part==4){if(pairs[part].count)return fail();continue;} // original type14 suppresses centre
+        unsigned x0,y0,x1,y1;
+        if(part==9){x0=std::int64_t(x)-shadowx;y0=std::int64_t(y)-shadowy;x1=std::int64_t(x)+width+shadowx;y1=std::int64_t(y)+height+shadowy;}
+        else {x0=xs[part%3];x1=xs[part%3+1];y0=ys[part/3];y1=ys[part/3+1];}
+        if(pairs[part].count!=2||pairs[part].first!=std::uint32_t(centered_xyz((std::uint64_t(y0)<<16)|x0))||
+           pairs[part].second!=std::uint32_t(centered_xyz((std::uint64_t(y1)<<16)|x1)))return fail();
+    }
+    party_frames_|=bit;return true;
+}
+bool Patch::seal_party_card(const Cpu&c) noexcept {
+    const auto sp=c.r[29].w[0],card=c.r[17].w[0];
+    auto fail=[&]{party_failed_=true;return false;};
+    if(!compose_ui()||party_failed_||!party_grid_||!stack_fits(sp,280)||
+       ld32(sp+192)!=0x2c18f4||ld32(sp+248)!=0x2c22d4||ld32(sp+272)!=0x327d34||
+       card<party_grid_+16||(card-party_grid_-16)%5360||(card-party_grid_-16)/5360>=8)return fail();
+    static constexpr unsigned types[]{14,0,15,0,21,0,0,42,20,0,20,0,20,0};
+    if(!ld8(card+13)||ld16(card+104)||static_cast<std::int16_t>(ld16(card+112))<0||
+       ld32(card+212)!=0x411020||ld32(card+228)!=192||ld32(card+232)!=94||ld32(card+212+14*48))return fail();
+    for(unsigned i=0;i<14;++i)if(ld16(card+212+i*48+12)!=types[i])return fail();
+    const auto bit=1u<<((card-party_grid_-16)/5360);
+    if(!(party_frames_&bit)||(party_sealed_&bit)||party_recording_)return fail();
+    party_sealed_|=bit;return true;
+}
+bool Patch::consume_party_grid(std::uint32_t grid,std::uint32_t visible_mask) noexcept {
+    const bool result=compose_ui()&&!party_failed_&&grid==party_grid_&&visible_mask&&
+        !(visible_mask&~255u)&&party_frames_==visible_mask&&party_sealed_==visible_mask&&!party_recording_;
+    begin_party_capture(0);return result;
 }
 
 void Patch::begin_list_capture() noexcept { list_endpoints_={}; }
@@ -472,5 +552,6 @@ void Patch::movie_packet() noexcept {
 
 Patch &session() noexcept { static Patch instance; return instance; }
 } // namespace ps2::at1_widescreen
+
 
 

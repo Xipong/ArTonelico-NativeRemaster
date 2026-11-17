@@ -75,6 +75,7 @@ private:
         at1_items_categories::Snapshot item_tabs{};
         at1_items_confirmation::Snapshot item_confirm{};
         at1_items_target::Snapshot item_target{};
+        bool target_packet_proven{};
         bool items_list_valid{},items_tabs_valid{},category_packet_proven{};
         at1_recipe_pointer::Snapshot recipe{};
         at1_battle_pointer::Snapshot battle{};
@@ -100,6 +101,7 @@ private:
     at1_items_target::Snapshot item_target_collected_{},item_target_presented_{};
     bool item_target_collected_valid_{},item_target_presented_valid_{};
     int item_target_pending_{-1};
+    bool target_packet_proven_{};
     at1_items_confirmation::Bridge item_confirm_{""};
     at1_items_confirmation::Snapshot item_confirm_collected_{},item_confirm_presented_{};
     bool item_confirm_collected_valid_{},item_confirm_presented_valid_{};

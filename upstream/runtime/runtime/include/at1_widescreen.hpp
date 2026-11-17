@@ -72,6 +72,12 @@ public:
     void begin_list_capture() noexcept;
     bool consume_list_row(std::uint32_t atlas, std::uint32_t x,
                           std::uint32_t y, std::uint32_t width, std::uint32_t height) noexcept;
+    // Exact type14 emitted frame proof, sealed only after the complete card draw.
+    void begin_party_capture(std::uint32_t grid) noexcept;
+    bool consume_party_frame(std::uint32_t card,std::uint32_t x,std::uint32_t y,
+                             std::uint32_t width,std::uint32_t height) noexcept;
+    bool seal_party_card(const Cpu&) noexcept;
+    bool consume_party_grid(std::uint32_t grid,std::uint32_t visible_mask) noexcept;
     std::uint64_t party_panel_xyz(const Cpu&, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
@@ -89,6 +95,9 @@ public:
 
 private:
     struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
+    std::array<EndpointPair,10> party_endpoints_{};
+    std::uint32_t party_grid_{},party_recording_{},party_frames_{},party_sealed_{};
+    bool party_failed_{};
     std::array<EndpointPair,9> list_endpoints_{};
     std::array<EndpointPair,3> category_endpoints_{};
     bool enabled_{};
@@ -100,5 +109,6 @@ private:
 // One instance shared by host startup and direct generated-label hooks.
 Patch &session() noexcept;
 } // namespace ps2::at1_widescreen
+
 
 
