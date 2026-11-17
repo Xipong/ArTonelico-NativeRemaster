@@ -32,3 +32,8 @@ external deletion, and missing-to-new transitions refuse saving. Detected stale
 content forces a reload on the next PC-menu open/focus-return even if its mtime
 is unchanged. A successful load or save advances the baseline; an I/O failure
 does not.
+
+POSIX writes permit at most 16 retries for consecutive EINTR failures. A
+successful short write resets the counter; a persistent signal storm fails
+safely instead of blocking the UI. The atomic-file regression covers both
+a transient interruption and a persistent storm with a bounded process timeout.

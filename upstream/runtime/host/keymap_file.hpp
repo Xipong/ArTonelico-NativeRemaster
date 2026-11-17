@@ -66,12 +66,12 @@ inline void commit(const fs::path &path,const Snapshot &expected,const std::stri
     const int output=::mkstemp(mutable_name.data());
     require(output>=0,"cannot create temporary keys.ini");
     temporary=mutable_name.data();
-    bool written=true;
+    bool written=true;unsigned interruptions=0;
     for(std::size_t offset=0;offset<bytes.size();) {
         const auto count=::write(output,bytes.data()+offset,bytes.size()-offset);
-        if(count<0&&errno==EINTR)continue;
+        if(count<0&&errno==EINTR&&interruptions++<16)continue;
         if(count<=0){written=false;break;}
-        offset+=std::size_t(count);
+        offset+=std::size_t(count);interruptions=0;
     }
     written=written&&::fsync(output)==0;
     const bool closed=::close(output)==0;

@@ -27,6 +27,7 @@ int fault_ferror(std::FILE *file){return read_fault?1:std::ferror(file);}
 ssize_t fault_write(int fd,const void *bytes,size_t count){
     if(write_fault==1){errno=ENOSPC;return -1;}
     if(write_fault==2){write_fault=0;errno=EINTR;return -1;}
+    if(write_fault==3){errno=EINTR;return -1;}
     return ::write(fd,bytes,std::min(count,size_t(3))); // exercise short writes
 }
 int fault_fsync(int fd){if(sync_fault){errno=EIO;return -1;}if(sync_edit){std::ofstream out(external_path);out<<"late external edit";}return ::fsync(fd);}
@@ -52,6 +53,7 @@ int main(int argc,char **argv){
     sync_fault=true;failed();sync_fault=false;
     rename_fault=true;failed();rename_fault=false;
     close_fault=true;failed();close_fault=false;
+    write_fault=3;failed();write_fault=0; // persistent interruption must not hang
     write_fault=2;keymap_file::rewrite(path,"DEFAULT",change);
     assert(keymap_file::read(path).bytes=="; comment preserved\r\ncross=Space\r\nlook=2\r\n");
     put(original);bool conflict=false;
@@ -78,4 +80,4 @@ int main(int argc,char **argv){
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',
                     '-fno-sanitize-recover=all','-I'+str(ROOT/'upstream/runtime/host'),str(source),'-o',str(exe)],check=True)
     folder=tmp_path/'data';folder.mkdir()
-    subprocess.run([str(exe),str(folder)],check=True)
+    subprocess.run([str(exe),str(folder)],check=True,timeout=10)

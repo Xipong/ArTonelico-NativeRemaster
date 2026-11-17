@@ -19,3 +19,12 @@ write/flush/close/rename failures, original byte preservation and temporary
 file cleanup under ASan/UBSan. Windows close-result handling is source-reviewed,
 not a Windows filesystem acceptance test. This does not add a cross-process
 lock or promise directory durability after sudden power loss.
+
+An opened transaction now rechecks its expected settings after flushing and
+closing the temporary file, immediately before replacement. An external edit
+observed during that flush refuses Keep, preserves the external file, and
+restores the preview through the existing rollback owner. The regression injects
+the edit at the actual POSIX fsync boundary. The final check/replace interval
+remains non-atomic against an uncooperative external writer; this is not a
+cross-process lock or filesystem CAS. Windows code follows the same placement
+but this focused test does not qualify Windows filesystem behavior.

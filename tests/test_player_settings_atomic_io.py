@@ -54,3 +54,45 @@ int main(int argc,char**argv){assert(argc==2);namespace fs=std::filesystem;const
     subprocess.run(['g++','-std=c++20','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie',str(cpp),'-o',str(exe)],check=True)
     data=tmp_path/'data';data.mkdir()
     subprocess.run([str(exe),str(data)],check=True,timeout=10)
+
+
+def test_late_external_edit_refuses_keep_and_restores_preview(tmp_path):
+    header=(ROOT/'native/at1_player_settings.hpp').read_text()
+    (tmp_path/'at1_player_settings.hpp').write_text(header.replace('::fsync(', '::fixture_fsync('))
+    (tmp_path/'settings.hpp').write_text((ROOT/'upstream/runtime/host/settings.hpp').read_text())
+    source=r'''
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
+#include <cassert>
+std::filesystem::path path;
+bool edit_during_flush=false;
+const std::string external="[launcher]\r\nfps_limit=165\r\nlanguage=japanese\r\n";
+int fixture_fsync(int fd){
+    if(edit_during_flush){std::ofstream out(path,std::ios::binary);out<<external;}
+    return ::fsync(fd);
+}
+#include "settings.hpp"
+int main(int argc,char**argv){
+    assert(argc==2);path=argv[1];host_settings::Session session;session.path=path;
+    at1_player_settings::atomic_ini(path,at1_player_settings::video_patch(session.current));
+    session.edit();const auto expected=session.expected;session.draft.fps=120;
+    int live=60;
+    auto setter=[&](const host_settings::Video&v,std::string&){live=v.fps;return true;};
+    assert(session.apply(100,setter)&&live==120);
+    edit_during_flush=true;
+    assert(!session.apply(101,setter));
+    assert(!session.preview&&live==60&&session.current.fps==60);
+    assert(session.note.find("Not saved: player settings changed externally")==0);
+    assert(session.expected==expected);
+    std::ifstream in(path,std::ios::binary);const std::string actual{std::istreambuf_iterator<char>(in),{}};
+    assert(actual==external);
+    for(const auto& entry:std::filesystem::directory_iterator(path.parent_path()))
+        assert(entry.path().filename().string().find(".new-")==std::string::npos);
+}
+'''
+    cpp=tmp_path/'late.cpp';cpp.write_text(source);exe=tmp_path/'late'
+    subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                    '-fno-sanitize-recover=all','-no-pie',str(cpp),'-o',str(exe)],check=True)
+    data=tmp_path/'data';data.mkdir()
+    subprocess.run([str(exe),str(data/'player.ini')],check=True,timeout=10)
