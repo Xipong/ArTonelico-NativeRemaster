@@ -56,6 +56,7 @@ WORDS.update({
     0x1db800: 0x27bdffe0,
     0x128728: 0x25ce0001,
     0x1e2704: 0x27bdfff0,
+    0x1e2730: 0x8defea30,
 })
 INCLUDE = '#include "at1_battle_pointer.hpp"\n'
 SESSION = 'ps2::at1_battle_pointer'
@@ -124,6 +125,11 @@ def transform_unit(name, text):
             raise ValueError('exact target confirm operand drift')
         body = body.replace(operand, f'{SESSION}::scoped_read(c, {operand})')
         text = text[:lo]+body+text[hi:]
+        lo, hi = text.index('L_001E2730:\n'), text.index('L_001E2750:\n')
+        body = text[lo:hi]
+        if body.count(operand) != 1:
+            raise ValueError('exact target cancel operand drift')
+        text = text[:lo]+body.replace(operand, f'{SESSION}::scoped_cancel_read(c, {operand})')+text[hi:]
     return INCLUDE + text
 
 
@@ -174,3 +180,4 @@ if __name__ == '__main__':
     args = parser.parse_args()
     receipt = instrument(args.input, args.output, args.elf)
     print(json.dumps({'hooks':receipt['hooks'], 'files':len(receipt['output']), 'default_inert':True}))
+
