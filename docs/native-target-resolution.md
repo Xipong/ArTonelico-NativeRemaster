@@ -44,6 +44,18 @@ cost `4 MiB × S²`. Those figures exclude caches, transient work and the surfac
 The automatic lane logs any clamp to the highest permitted grid, including
 limits preventing the 100% target. Buffer limits do not guarantee free memory.
 
+## Windows retail check at QHD
+
+Windows x64 `25e4b47` (RX 6800 XT, DX12) cold-booted the component install without ISO. Three launches used the identical card and controller script. At forest frame 8000, independent captures read both the GS buffer before the final blit and the actual submitted 2560×1440 drawable. Changing only render percentage produced:
+
+| Target | Captured GS | Captured drawable | Logical 640×448 pixels with >8 channel levels of variation among GS samples |
+|---|---:|---:|---:|
+| 50% | 1280×896 | 2560×1440 | 93,838 |
+| 100% | 2560×1792 | 2560×1440 | 133,955 |
+| 125% | 3200×2240 | 2560×1440 | 144,169 |
+
+The final wide viewport was (0,0,2560,1440) in all three captures. Compared with 100%, the 50% and 125% final frames differed by more than two RGB levels in 865,909 and 44,980 pixels respectively. This is a pixel readback, not an FPS benchmark: readback itself stalls the renderer. Subsample variation in a textured retail scene is not exclusively edge coverage; the independent flat-colour triangle test below isolates that case. At frame 12140 the 100% build also displayed the full Russian focus-loss rollback message in the in-game menu.
+
 ## Coverage resolve, not MSAA
 
 The display kernel keeps the GS samples. The blit integrates their exact pixel
