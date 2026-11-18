@@ -42,8 +42,8 @@ C++20, warnings-as-errors and UBSan. Synthetic fixtures cover exact PCM values
 fields, malformed chunks, late I/O failure, missing IDs, duplicate registration,
 finite EOF and all-or-nothing fallback. No game/music assets are committed.
 
-PCM24/float, sample-rate conversion, replacement
-pack UI, live device listening, save-state integration and whole-game validation
+Float sources, sample-rate conversion, live device listening,
+save-state integration and whole-game validation
 are not provided by this source module. Integration evidence belongs to its real
 lifecycle consumer; a passing source unit test is not evidence of game playback.
 
@@ -53,15 +53,15 @@ lifecycle consumer; a passing source unit test is not evidence of game playback.
 The format is deliberately dependency-free, with decimal IDs and frame positions:
 
 ```text
-AT1_LOSSLESS_MUSIC_V1
-# archive member relative-file loop-begin loop-end
-7 17 "music/battle.wav" 48000 480000
-7 18 "music/victory.wav" - -
+AT1_LOSSLESS_MUSIC_V3
+# archive member relative-file loop-begin loop-end source-begin source-end
+7 17 "music/battle.wav" 48000 480000 - -
+7 18 "music/victory.wav" - - - -
 ```
 
 The example IDs/loop values are illustrative, not verified game mappings. Rows
 may be comments beginning `#` or empty; LF and CRLF are supported. An optional
-UTF-8 BOM at the start of the V1/V2 header is accepted for Windows editors.
+UTF-8 BOM at the start of the V3 header is accepted for Windows editors.
 Filenames are strictly validated UTF-8 on all platforms, including Linux. Quote filenames
 with spaces. Both `-` tokens mean no loop. Files must exist beneath the manifest's
 directory after canonical/symlink resolution; absolute paths and parent traversal
@@ -81,8 +81,9 @@ same manifest, metadata, revision invalidation, frame-offset and loop contracts
 as WAV, so the existing lossless streamer/Session consumer needs no format branch.
 Detection uses file magic, not the filename extension. Ogg FLAC is not enabled.
 
-Only 16-bit stereo 48000-Hz input is accepted. 24-bit, mono, alternate sample
-rates and unspecified total frame counts are rejected, not silently converted.
+Only PCM16/24 stereo 48000-Hz input is accepted. Mono, alternate sample
+rates and unspecified total frame counts are rejected. PCM24 follows the
+explicit mixer16 conversion described below.
 Registration probes the first physical frame with CRC checking; setup work is
 bounded rather than decoding every full track. Playback decodes requested chunks
 and verifies physical frame numbers, size, format and exact sample position.
@@ -95,7 +96,7 @@ not a claim that its recording has higher source quality.
 The FFmpeg-generated synthetic FLAC acceptance test compares exact planar samples
 against the corresponding WAV across sequential/random seeks and repeated loops,
 including the maximal 64-bit playback offset. It rejects malformed/truncated/
-CRC-corrupted input, 24-bit sources, mono and 44100-Hz sources, and checks failure
+CRC-corrupted input, mono and 44100-Hz sources, and checks failure
 does not mutate catalog revision. Tests generate fixtures locally; none are game
 assets. Live-game listening and Dolby certification remain unverified.
 
@@ -121,30 +122,30 @@ Windows. The optional `load_manifest(..., error)` output gives a line-numbered
 reason while preserving the prior catalog/revision on failure. `tracks()` returns
 I/O-free metadata snapshots for the runtime's `--check-music-pack` diagnostic.
 
-## Sample-aligned album windows (V2)
+## Sample-aligned album windows
 
 An HD source can contain extra silence, intro or outro without physically cutting
-or transcoding it. Use the V2 manifest, which appends two required fields to every
-row: physical `source-begin source-end` in stereo sample frames, end-exclusive.
-Use `- -` for the whole file. V1 remains unchanged.
+or transcoding it. Every V3 row includes physical `source-begin source-end`
+in stereo sample frames, end-exclusive. Use `- -` for the whole file.
+Older V1/V2 manifests are rejected; regenerate them with the current authoring tool.
 
 ```text
-AT1_LOSSLESS_MUSIC_V2
+AT1_LOSSLESS_MUSIC_V3
 0 17 "album/song.flac" - - 48000 2880000
 ```
 
 This illustrative row selects 2,832,000 frames starting one second into the file.
 It is not a verified game member mapping. The admitted original game header must
 still match that exact window length and 48 kHz rate. Loop coordinates, when used
-by the standalone native source, are relative to the selected window. Game ADX loop replacement remains disabled by default. The separately opt-in
-[source-bound loop path](native-lossless-game.md#experimental-source-bound-loops-disabled-by-default)
-requires exact original loop points and block-aligned geometry, including V2 rows.
+by the native source, are relative to the selected window. The
+[source-bound loop path](native-lossless-game.md#source-bound-loop-packs)
+requires exact original loop points and validated geometry for every configured pack.
 
 The game PCM hook reads `source-begin + original logical frame offset`; both
 channels use the same integer position. No second player, new clock, stretching,
 normalization, resampling or zero padding is introduced. Original pause, stop,
 gain, rings and final-tail bookkeeping are unchanged. A failed read retains the
-original decoded PCM, and an invalid V2 load preserves the previous catalog.
+original decoded PCM, and an invalid V3 load preserves the previous catalog.
 
 A matching duration alone does not align an album arrangement with the game.
 Choose the offset from a verified source/cue comparison; unrelated edits or tempo
@@ -167,7 +168,7 @@ independent playback cursor is introduced.
 
 The catalog's four-reader cap also bounds retained page PCM to 128 KiB. Registration
 probes do not allocate pages. Reader eviction, clear/reload and explicit close free
-them. Each fill stays inside the selected V2 source window and playback loop end;
+them. Each fill stays inside the selected source window and playback loop end;
 unused album material after that end is not prefetched. WAV continues using its
 existing sequential stream buffer. Reads still run only on the serialized producer,
 not the audio device callback.
@@ -204,7 +205,7 @@ playback clock. Quantization discards eight source bits: this is **not lossless
 The checker reports `source_bits`, `mixer_bits:16` and `precision_conversion` for
 each track, including deep preflight. Full decode verification does not establish
 lossless end-to-end output, correct game binding, loop qualification or subjective
-quality. Existing experimental game-loop replacement remains default off.
+quality. Game-loop replacement always uses the exact source-bound admission contract.
 
 WAV/FLAC24 share the bounded source-window, cache and transactional original-PCM
 fallback. Tests cover signed extrema, even/odd half-way rounding, opposite/identical
@@ -216,9 +217,9 @@ proofs are not live Windows/game listening qualification.
 
 ## V3 pack policy for source-bound loops
 
-V3 uses the same columns as V2 and opts the selected pack in to source-bound
-loop replacement. Use `- -` for the source window when the entire WAV or FLAC
-matches the retail cue's full length. For example, an authored whole-file
+V3 is the only supported manifest format. Finite and looping cues use one
+source-bound provider without a separate loop-enable flag. Use `- -` for the
+source window when the entire WAV or FLAC matches the retail cue's full length. For example, an authored whole-file
 replacement for `wm_orika02.adx` uses this row:
 
 ```text
