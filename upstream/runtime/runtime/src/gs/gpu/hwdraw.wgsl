@@ -1,11 +1,7 @@
-// Hardware drawing trial: the graphics chip's triangles and sprites drawn by the card's fixed-function rasterizer.
-// The vertex stage places the corners (GS pixel x,y is the centre of pixel x,y here, hence the + 0.5), the fixed-function part covers the pixels
-// and interpolates colour, texture coordinates, fog and depth linearly in screen space (the chip does the same, w is 1 everywhere), and the
-// fragment stage does what the chip does to ONE pixel after that (gs.wgsl, plot()): texture read, texture function, fog, alpha test.
-// Blending, the depth test and the colour write mask are the card's own (render pipeline state), chosen per run by hw.cpp from the
-// chip's ALPHA/TEST/ZBUF/FRAME registers. Textures come from the decoded copy (`decode` in gs.wgsl) in `decoded`, or, with DIRECT, are read
-// straight from graphics memory by this shader (the same swizzle and palette rules as gs.wgsl: addr, convert, expand16).
-// Rules used are the ones in gs.wgsl; nothing here comes from another emulator.
+// Native PC raster: continuous geometry and exact source texture semantics.
+// Depth, alpha tests, blend factors and color masks follow the ordered scene
+// commands. Texture inputs are canonical VRAM, authenticated RGBA8 assets,
+// or an owned framebuffer snapshot for proven identity feedback.
 
 struct VIn {
     @location(0) pos: vec2<f32>,
@@ -25,22 +21,20 @@ struct VOut {
 }
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
-@group(0) @binding(1) var<storage, read> decoded: array<u32>;
-@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, PC scene physical height or legacy depth-load setup, PC scene VRAM stride
+@group(0) @binding(1) var<storage, read> scene_arena: array<u32>;
+@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, physical height, canonical VRAM sample stride
 @group(0) @binding(3) var<storage, read> vram: array<u32>;  // read-only GS texture inputs
 @group(0) @binding(4) var<storage, read> tables: array<u32>;  // the swizzle tables of gs.wgsl
 @group(0) @binding(5) var<storage, read> clut: array<u32>;  // the palettes, 512 entries per slot
-@group(0) @binding(6) var src_tex: texture_2d<f32>;  // the picture another target holds, when a shape's texture IS that picture (setup word 41 bit 0)
+@group(0) @binding(6) var src_tex: texture_2d<f32>;  // owned snapshot of the current scene (setup word 41 bit 3)
 
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
-override PROBE: u32 = 0u;  // PS2_GPU_HW_PROBE (measuring aid, wrong picture): 1 = nearest sampling only
-override DIRECT: bool = false;  // textures are read from graphics memory here instead of from `decoded`
 override PABE_PASS: u32 = 0u; // 0 unchanged, 1 alpha bit7 set, 2 clear
 override PC_SCENE_RGBA8: bool = false; // on this pipeline binding 1 is the current submit arena
 override BMODE: u32 = 0u;  // 0 the card blends the colour as it is, 1 the colour is moved down by whole levels (rounding), 2 / 3 the colour is the product floor / ceil(Cs * C)
 override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
 override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
-override RND: f32 = 0.0;  // BMODE 1: the shift, in levels of the result (PS2_GPU_HW_ROUND, 0 = off)
+override RND: f32 = 0.0;  // BMODE 1: the exact blend rounding offset, in channel levels
 override DEPTH_ONLY: bool = false;  // the second draw of a shape whose depth write depends on its alpha test: depth only, discards what failed
 
 const STRIDE: u32 = 48u;
@@ -57,7 +51,7 @@ const CLUT_ENTRIES: u32 = 512u;
 @vertex
 fn vs(v: VIn) -> VOut {
     var o: VOut;
-    let p = (v.pos + select(0.5, 0.0, view.w > 0.0)) / view.xy;
+    let p = v.pos / view.xy;
     o.pos = vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, v.z, 1.0);
     o.col = v.col;
     o.st = v.st;
@@ -160,35 +154,10 @@ fn raw_axes(t: Tex, ax: Axis, ay: Axis) -> u32 {
     return (vram[((a & 0x3FFFFFu) >> 2u) * max(1u, u32(view.w))] >> shift) & f.mask;
 }
 
-// A texel of a picture the card holds (hw.cpp: same base address, same width, a format whose texel can be rebuilt from the four channels). The channels are
-// the raw texel as graphics memory would hold it: 32-bit colour as it is; 16-bit colour cut to 5/5/5/1 bits (what the chip stores, so a picture that was
-// blended in 8 bits reads as the chip would read it); then the usual convert() of the texture's own format (24-bit: texture alpha, 16-bit: expand16).
-fn target_raw(t: Tex, x: i32, y: i32) -> u32 {
-    let p = min(vec2<i32>(x, y), vec2<i32>(textureDimensions(src_tex)) - vec2<i32>(1, 1));  // only reached past the edge with PS2_GPU_HW_OVERSHOOT=1
-    let c = vec4<u32>(clamp(textureLoad(src_tex, p, 0) * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
-    if (t.tpsm == 0x02u || t.tpsm == 0x0Au) {
-        return ((c.x >> 3u) & 31u) | (((c.y >> 3u) & 31u) << 5u) | (((c.z >> 3u) & 31u) << 10u) | ((c.w >> 7u) << 15u);
-    }
-    // indices in the top byte of a 32-bit picture: its alpha channel (8 bits, the low or the high nibble), as raw_axes reads them from memory
-    if (t.tpsm == 0x1Bu) {
-        return c.w;
-    }
-    if (t.tpsm == 0x24u) {
-        return c.w & 15u;
-    }
-    if (t.tpsm == 0x2Cu) {
-        return c.w >> 4u;
-    }
+// Identity feedback reads the same physical sample from the owned snapshot.
+fn target_raw(x: i32, y: i32) -> u32 {
+    let c = vec4<u32>(clamp(textureLoad(src_tex, vec2<i32>(x, y), 0) * 255.0 + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
     return c.x | (c.y << 8u) | (c.z << 16u) | (c.w << 24u);
-}
-
-// edge_mem (setup word 41 bit 1): a texel past the picture's edge is read from graphics memory (the card path made sure memory is current there), not clamped to the edge
-fn target_texel(t: Tex, x: u32, y: u32, edge_mem: bool) -> vec4<f32> {
-    let d = textureDimensions(src_tex);
-    if (edge_mem && (x >= d.x || y >= d.y)) {
-        return texel_axes(t, axis_x(t, x), axis_y(t, y));
-    }
-    return unpack(convert(t, target_raw(t, i32(x), i32(y))));
 }
 
 fn texel_axes(t: Tex, ax: Axis, ay: Axis) -> vec4<f32> {
@@ -273,7 +242,7 @@ struct Shaded {
     awrite: f32,
 }
 
-// Use the compatibility HD sampler's address and filter rules on the same
+// Use the native HD sampler's address and filter rules on the same
 // packed 8-word descriptor. The host admits only its lossless RGBA8 format
 // and proves that all payload words belong to the current immutable arena.
 fn pc_hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
@@ -304,20 +273,20 @@ fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
     let x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
     let y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
     let xy = vec2<u32>(clamp(vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(t.size) - 1));
-    return unpack(decoded[t.at + xy.y * t.size.x + xy.x]);
+    return unpack(scene_arena[t.at + xy.y * t.size.x + xy.x]);
 }
 
 fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
     let h = setups[b + 42u];
-    let size = vec2<u32>(decoded[h + 1u], decoded[h + 2u]);
-    let origin = vec2<i32>(i32(decoded[h + 3u]), i32(decoded[h + 4u]));
-    let base = vec2<u32>(decoded[h + 5u], decoded[h + 6u]);
+    let size = vec2<u32>(scene_arena[h + 1u], scene_arena[h + 2u]);
+    let origin = vec2<i32>(i32(scene_arena[h + 3u]), i32(scene_arena[h + 4u]));
+    let base = vec2<u32>(scene_arena[h + 5u], scene_arena[h + 6u]);
     let scale = vec2<i32>(size / base);
     let exp = vec2<u32>(setups[b + 15u] & 255u, setups[b + 15u] >> 8u);
     let modes = setups[b + 7u];
     let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
     let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
-    let t = SceneTexture(decoded[h], size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
+    let t = SceneTexture(scene_arena[h], size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
                          mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
     let p = (uv - vec2<f32>(origin)) * vec2<f32>(scale);
     if (!linear) { return pc_hd_tap(t, vec2<i32>(floor(p))); }
@@ -334,15 +303,12 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
 }
 
 fn shade(in: VOut) -> Shaded {
-    if (DEPTH_ONLY && PROBE == 3u) {  // measuring aid (wrong picture): the depth draw does nothing, so what is left is the cost of the triangles themselves
-        var none: Shaded;
-        return none;
-    }
+
     let b = in.si * STRIDE;
     let flags = setups[b];
     let modes = setups[b + 7u];
     let scan_mask = (modes >> 28u) & 3u;
-    if (scan_mask >= 2u && view.w > 0.0) {
+    if (scan_mask >= 2u) {
         // Use the logical GS row containing the physical pixel centre. An
         // odd render height does not preserve parity of physical rows.
         let row = ((2u * u32(in.pos.y) + 1u) * u32(view.y)) / (2u * u32(view.z));
@@ -352,7 +318,7 @@ fn shade(in: VOut) -> Shaded {
     var g = i32(in.col.y + 0.001);
     var bl = i32(in.col.z + 0.001);
     var a = i32(in.col.w + 0.001);
-    if ((flags & F_TME) != 0u && PROBE != 4u) {  // PROBE 4 (wrong picture): no texture at all, the cost of the rest
+    if ((flags & F_TME) != 0u) {
         let tw = setups[b + 15u] & 0xFFu;
         let th = setups[b + 15u] >> 8u;
         var u: f32;
@@ -368,7 +334,6 @@ fn shade(in: VOut) -> Shaded {
             u = in.st.x / q * f32(1u << tw);
             vv = in.st.y / q * f32(1u << th);
         }
-        let dec = setups[b + 24u];
         let mu = (modes >> 24u) & 3u;
         let mv = (modes >> 26u) & 3u;
         let minu = setups[b + 18u] & 0xFFFFu;
@@ -377,22 +342,17 @@ fn shade(in: VOut) -> Shaded {
         let maxv = setups[b + 19u] >> 16u;
         let sw = i32(1u << tw);
         let sh = i32(1u << th);
-        var tex: Tex;
-        if (DIRECT) {
-            tex = load_tex(b);
-        }
+        let tex = load_tex(b);
         let source = setups[b + 41u];
-        let from_target = DIRECT && (source & 1u) != 0u;
-        let edge_mem = (source & 2u) != 0u;
         var t: vec4<f32>;
-        if (DIRECT && (source & 8u) != 0u) {
+        if ((source & 8u) != 0u) {
             // CPU admission proves identity point UVs into this owned scene.
             // The snapshot has the exact target extent: keep its native sample,
             // rather than quantizing through a logical GS texel coordinate.
-            t = unpack(convert(tex, target_raw(tex, i32(in.pos.x), i32(in.pos.y))));
+            t = unpack(convert(tex, target_raw(i32(in.pos.x), i32(in.pos.y))));
         } else if (PC_SCENE_RGBA8) {
             t = pc_hd_sample(b, vec2<f32>(u,vv), (flags & F_BILINEAR) != 0u);
-        } else if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
+        } else if ((flags & F_BILINEAR) == 0u) {
             var xy = vec2<i32>(floor(vec2<f32>(u, vv)));
             if ((source & 4u) != 0u) {
                 let bounds = vec2<u32>(setups[b + 42u], setups[b + 43u]);
@@ -400,13 +360,7 @@ fn shade(in: VOut) -> Shaded {
             }
             let x = u32(wrap_coord(xy.x, sw, mu, minu, maxu));
             let y = u32(wrap_coord(xy.y, sh, mv, minv, maxv));
-            if (from_target) {
-                t = target_texel(tex, x, y, edge_mem);
-            } else if (DIRECT) {
-                t = texel_axes(tex, axis_x(tex, x), axis_y(tex, y));
-            } else {
-                t = unpack(decoded[dec + (y << tw) + x]);
-            }
+            t = texel_axes(tex, axis_x(tex, x), axis_y(tex, y));
         } else {
             let uu = u - 0.5;
             let vf = vv - 0.5;
@@ -422,27 +376,17 @@ fn shade(in: VOut) -> Shaded {
             var t10: vec4<f32>;
             var t01: vec4<f32>;
             var t11: vec4<f32>;
-            if (from_target) {
-                t00 = target_texel(tex, xa, ya, edge_mem);
-                t10 = target_texel(tex, xb, ya, edge_mem);
-                t01 = target_texel(tex, xa, yb, edge_mem);
-                t11 = target_texel(tex, xb, yb, edge_mem);
-            } else if (DIRECT) {
-                let axa = axis_x(tex, xa);
-                let axb = axis_x(tex, xb);
-                let aya = axis_y(tex, ya);
-                let ayb = axis_y(tex, yb);
-                let c = convert4(tex, vec4<u32>(raw_axes(tex, axa, aya), raw_axes(tex, axb, aya), raw_axes(tex, axa, ayb), raw_axes(tex, axb, ayb)));
-                t00 = unpack(c.x);
-                t10 = unpack(c.y);
-                t01 = unpack(c.z);
-                t11 = unpack(c.w);
-            } else {
-                t00 = unpack(decoded[dec + (ya << tw) + xa]);
-                t10 = unpack(decoded[dec + (ya << tw) + xb]);
-                t01 = unpack(decoded[dec + (yb << tw) + xa]);
-                t11 = unpack(decoded[dec + (yb << tw) + xb]);
-            }
+            let axa = axis_x(tex, xa);
+            let axb = axis_x(tex, xb);
+            let aya = axis_y(tex, ya);
+            let ayb = axis_y(tex, yb);
+            let c = convert4(tex, vec4<u32>(raw_axes(tex, axa, aya), raw_axes(tex, axb, aya), raw_axes(tex, axa, ayb), raw_axes(tex, axb, ayb)));
+            t00 = unpack(c.x);
+            t10 = unpack(c.y);
+            t01 = unpack(c.z);
+            t11 = unpack(c.w);
+
+
             let top = mix(t00, t10, fx);
             let bottom = mix(t01, t11, fx);
             t = floor(clamp(mix(top, bottom, fy) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
@@ -604,21 +548,3 @@ fn fs_dual(in: VOut) -> DualOut {
     return o;
 }
 //DUAL_END
-
-// ---- the depth of a target loaded from graphics memory. A depth texture cannot be written by a compute shader, so a full-screen
-// triangle (cut to the wanted rectangle by the scissor) writes the depth the chip's memory holds, 24 bits as the card's float (exact: 24 bits fit in a float).
-// The format words of the depth buffer (base, pages per row, table, bits, mask) are in the setup record whose number is in view.z (a float, exact below 2^24).
-@vertex
-fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
-    let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
-    return vec4<f32>(p * 2.0 - vec2<f32>(1.0, 1.0), 0.0, 1.0);
-}
-
-@fragment
-fn fs_load_z(@builtin(position) pos: vec4<f32>) -> @builtin(frag_depth) f32 {
-    let b = u32(view.z + 0.5) * STRIDE;
-    var t: Tex;
-    t.tf = Fmt(setups[b + 35u], setups[b + 36u], setups[b + 37u], setups[b + 38u], setups[b + 39u]);
-    let raw = raw_axes(t, axis_x(t, u32(pos.x)), axis_y(t, u32(pos.y)));
-    return f32(raw & 0xFFFFFFu) / 16777216.0;
-}

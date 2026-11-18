@@ -73,7 +73,7 @@ def main():
                'alpha':{'src_factor':'one','dst_factor':'zero','operation':'add'}}
         target={'format':'rgba8unorm','write_mask':7}
         if gate==1:target['blend']=blend
-        return device.create_render_pipeline(layout=pl,vertex={'module':module,'entry_point':'vs','buffers':[{'array_stride':48,'step_mode':'vertex','attributes':attrs}]},fragment={'module':module,'entry_point':'fs','constants':{'DIRECT':True,'PABE_PASS':gate,'BMODE':2 if gate==1 else 0,'BFAC':1},'targets':[target]},primitive={'topology':'triangle-list','cull_mode':'none'},depth_stencil={'format':'depth32float','depth_write_enabled':True,'depth_compare':compare})
+        return device.create_render_pipeline(layout=pl,vertex={'module':module,'entry_point':'vs','buffers':[{'array_stride':48,'step_mode':'vertex','attributes':attrs}]},fragment={'module':module,'entry_point':'fs','constants':{'PABE_PASS':gate,'BMODE':2 if gate==1 else 0,'BFAC':1},'targets':[target]},primitive={'topology':'triangle-list','cull_mode':'none'},depth_stencil={'format':'depth32float','depth_write_enabled':True,'depth_compare':compare})
     vertices=device.create_buffer_with_data(data=(work/'vertices.bin').read_bytes(),usage=wgpu.BufferUsage.VERTEX)
     report=[]
     for width,height in [(1280,896),(1365,767)]:
