@@ -29,6 +29,7 @@ public:
                draft.widescreen!=current.widescreen || draft.present_mode!=current.present_mode ||
                draft.frame_latency!=current.frame_latency || draft.audio_buffer!=current.audio_buffer ||
                draft.language!=current.language || draft.wall_textures!=current.wall_textures ||
+               draft.soundtrack!=current.soundtrack ||
                (draft.audio_device_known && (!current.audio_device_known || draft.audio_device!=current.audio_device));
     }
     bool apply(std::uint32_t now,const Setter &set) {
@@ -86,7 +87,7 @@ private:
         note=render_pending(current)||current.widescreen!=boot.widescreen||current.present_mode!=boot.present_mode||
              current.frame_latency!=boot.frame_latency||current.audio_buffer!=boot.audio_buffer||
              current.audio_device!=boot.audio_device||current.language!=boot.language||
-             current.wall_textures!=boot.wall_textures
+             current.wall_textures!=boot.wall_textures||current.soundtrack!=boot.soundtrack
              ? "Saved. Restart to apply." : "Settings saved.";
         return true;
     }

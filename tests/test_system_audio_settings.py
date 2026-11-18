@@ -112,6 +112,31 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device.empty());assert(g_settings.note=="Names unavailable: default only");
  assert(run(page::Command::cancel));assert(g_settings.current.audio_device=="Speakers");
  assert(page::row_commands(false,true)[3]==page::Command::audio_output);
+ // Real menu transaction: invalid/missing pack restores ordinary Audio,
+ // a valid installed pack saves only its cold choice, and custom paths survive.
+ using soundtrack=at1_player_settings::Soundtrack;
+ assert(run(page::Command::begin)&&run(page::Command::audio));
+ assert(page::row_commands(false,true)[4]==page::Command::basic);
+ assert(!run(page::Command::soundtrack)&&g_settings.note=="Soundtrack pack unavailable");
+ assert(run(page::Command::cancel));
+ values=at1_player_settings::read_player(g_settings.path);
+ values["music_pack"]="music/Музыка.txt";
+ at1_player_settings::atomic_ini(g_settings.path,values);
+ g_settings.boot.soundtrack=g_settings.current.soundtrack=soundtrack::original;
+ assert(run(page::Command::begin)&&!run(page::Command::soundtrack));
+ assert(run(page::Command::audio)&&page::row_commands(false,true,false,true)[4]==page::Command::soundtrack);
+ assert(run(page::Command::soundtrack)&&g_settings.draft.soundtrack==soundtrack::installed&&g_settings.restart_only());
+ assert(run(page::Command::cancel)&&at1_player_settings::read_player(g_settings.path)==values);
+ assert(run(page::Command::begin)&&run(page::Command::audio)&&run(page::Command::soundtrack));
+ const auto before_soundtrack=setter_calls;
+ assert(run(page::Command::apply)&&setter_calls==before_soundtrack&&!g_settings.preview);
+ values=at1_player_settings::read_player(g_settings.path);
+ assert(values.at("soundtrack")=="installed"&&values.at("music_pack")=="music/Музыка.txt");
+ assert(g_settings.note=="Saved. Restart to apply."&&g_settings.boot.soundtrack==soundtrack::original);
+ g_settings.boot.soundtrack=g_settings.current.soundtrack=at1_player_settings::soundtrack(values.at("soundtrack"));
+ assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::audio));
+ assert(run(page::Command::soundtrack)&&run(page::Command::apply)&&setter_calls==before_soundtrack);
+ assert(at1_player_settings::read_player(g_settings.path).at("soundtrack")=="original");
  // No output device is required to edit/commit the request.
  g_pipe=nullptr;std::string error;assert(setter(g_settings.current,error));
 }

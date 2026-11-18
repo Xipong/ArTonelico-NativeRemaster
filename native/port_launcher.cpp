@@ -226,6 +226,7 @@ uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
     require(n >= lo, std::string(name) + " outside supported range"); return n;
 }
 int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s, uint64_t(lo), uint64_t(hi), name)); }
+using MusicPackCheck = bool (*)(const fs::path &);
 struct Diagnostics {
     W frames, snapshot, scene_capture, present_dir;
     std::vector<W> presses;
@@ -233,6 +234,8 @@ struct Diagnostics {
     bool silent = false;
     bool no_limit = false;
     bool textures_override = false;
+    bool music_pack_override = false;
+    MusicPackCheck check_music_pack = nullptr;
 };
 void validate_press(const W &s) {
     const char *format = "invalid --press: expected frame:button[+button][:frames]";
@@ -351,6 +354,19 @@ W installed_wall_textures(const W &root, const W &player_data) {
     } catch (const std::exception &) {
         return {}; // optional content never prevents ordinary stock boot
     }
+}
+
+W installed_music_pack(const W &root, const W &player_data, MusicPackCheck check) {
+    try {
+        const W pack = join(root, L"music-pack");
+        const W manifest = join(pack, L"manifest.txt");
+        if (within(pack, player_data) || within(player_data, pack)) return {};
+        no_reparse(manifest);
+        if (file(manifest) && check(fs::path(manifest))) return manifest;
+    } catch (const std::exception &) {
+        // A missing or unreadable optional pack leaves the original soundtrack.
+    }
+    return {};
 }
 
 Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
@@ -487,6 +503,16 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             require(!within(pack_dir, p.data) && !within(p.data, pack_dir),
                     "music_pack directory and user-data must not overlap");
             p.environment[L"AT1_LOSSLESS_MUSIC"] = manifest;
+        }
+    }
+    const W soundtrack = settings.count(L"soundtrack") ? settings[L"soundtrack"] : L"original";
+    require(soundtrack == L"original" || soundtrack == L"installed", "soundtrack must be original or installed");
+    if (diagnostics.check_music_pack && !diagnostics.music_pack_override &&
+        (!settings.count(L"music_pack") || settings[L"music_pack"].empty())) {
+        const W manifest = installed_music_pack(root, p.data, diagnostics.check_music_pack);
+        if (!manifest.empty()) {
+            p.environment[L"PS2_PLAYER_SOUNDTRACK"] = soundtrack;
+            p.environment[L"AT1_LOSSLESS_MUSIC"] = soundtrack == L"installed" ? manifest : L"";
         }
     }
     if (p.renderer == L"pcsx2") {
@@ -944,7 +970,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
 #ifndef ARTONELICO_LAUNCHER_NO_MAIN
 DWORD main(const std::vector<W> &args, bool &noninteractive
 #ifdef AT1_EMBEDDED_PLAYER
-           , GameMain run_game
+           , GameMain run_game, MusicPackCheck check_music_pack
 #endif
 ) {
     bool force_frontend = std::find(args.begin(), args.end(), L"--frontend") != args.end();
@@ -1015,6 +1041,13 @@ DWORD main(const std::vector<W> &args, bool &noninteractive
     Settings settings = store.merge(defaults, cli);
     if (no_hd) settings[L"textures"] = L"";
     diagnostics.textures_override = no_hd || cli.count(L"textures");
+#ifdef AT1_EMBEDDED_PLAYER
+    diagnostics.check_music_pack = check_music_pack;
+    // A documented advanced environment setting is also an explicit source
+    // unless a saved/CLI music_pack setting already controls it.
+    diagnostics.music_pack_override = cli.count(L"music_pack") ||
+        (!settings.count(L"music_pack") && GetEnvironmentVariableW(L"AT1_LOSSLESS_MUSIC", nullptr, 0) > 1);
+#endif
 #ifndef AT1_EMBEDDED_PLAYER
     if (!noninteractive) {
         if (diagnostics.no_limit) { settings[L"no_limit"] = L"1"; diagnostics.no_limit = false; }
@@ -1040,7 +1073,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive
 }
 
 #ifdef AT1_EMBEDDED_PLAYER
-int embedded_start(GameMain run_game) {
+int embedded_start(GameMain run_game, MusicPackCheck check_music_pack) {
     bool show_startup_error = false;
     try {
         int argc = 0;
@@ -1053,7 +1086,7 @@ int embedded_start(GameMain run_game) {
                                 args[1] == L"--check-music-pack-deep"))
             return invoke_game(args, run_game);
         bool noninteractive = true;
-        return static_cast<int>(main(args, noninteractive, run_game));
+        return static_cast<int>(main(args, noninteractive, run_game, check_music_pack));
     } catch (const std::exception &error) {
         output("{\"ok\":false,\"launched\":false,\"error\":" + json(std::string(error.what())) + "}\n");
         if (show_startup_error)

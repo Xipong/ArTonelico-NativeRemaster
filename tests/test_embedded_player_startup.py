@@ -20,10 +20,11 @@ CALLBACK = r"""
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <initializer_list>
 
 namespace port {
-int embedded_start(int(*)(int,char**));
+int embedded_start(int(*)(int,char**), bool(*)(const std::filesystem::path &));
 void complete_embedded_window(int) noexcept;
 }
 bool had_console = false;
@@ -69,7 +70,7 @@ int main() {
             std::_Exit(result);
         }
         return result;
-    });
+    }, nullptr);
 }
 """
 

@@ -1077,13 +1077,20 @@ static int run_game(int argc, char **argv) {
 
 
 #if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
-namespace port { int embedded_start(int (*run_game)(int, char **)); }
+namespace port {
+int embedded_start(int (*run_game)(int, char **), bool (*check_music_pack)(const std::filesystem::path &));
+}
 int main() {
     return port::embedded_start(+[](int argc, char **argv) {
 #ifdef PS2_WINDOW
         struct FlushLog { ~FlushLog() { g_log.stop(); } } flush_log;
 #endif
         return run_game(argc, argv);
+    }, +[](const std::filesystem::path &manifest) {
+        // Share the normal read-only catalog and candidate checks. Full PCM
+        // verification remains opt-in; playback authenticates each live cue.
+        std::ostringstream report;
+        return ps2::iop::native_music::inspect_game_lossless_pack(manifest, report) == 0;
     });
 }
 #else

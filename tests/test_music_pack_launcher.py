@@ -8,7 +8,7 @@ class MusicPackLauncher(unittest.TestCase):
     def test_plan_environment_and_ini(self):
         source=(ROOT/'native/port_launcher.cpp').read_text()
         plan=source[source.index('    // Explicit pack overrides inherited environment.'):source.index('    if (p.renderer == L"pcsx2") {\n        p.environment.insert')]
-        environment=source[source.index('std::vector<wchar_t> environment('):source.index('void mkdir_owned(')]
+        environment=source[source.index('bool replaced_environment('):source.index('void mkdir_owned(')]
         lower=source[source.index('W lower('):source.index('W absolute(')]
         self.assertIn('{L"--music-pack", L"music_pack"}',source)
         self.assertIn('--music-pack FILE',source)
@@ -20,6 +20,8 @@ class MusicPackLauncher(unittest.TestCase):
 using W=std::wstring;using Settings=std::map<W,W>;
 void require(bool b,const std::string&s){if(!b)throw std::runtime_error(s);}
 struct Plan{W data=L"C:\\game\\user-data";Settings environment;};
+struct Diagnostics{bool check_music_pack=false,music_pack_override=false;};
+W installed_music_pack(const W&,const W&,bool check){return check?L"C:\\game\\music-pack\\manifest.txt":L"";}
 // Explicit Win32 boundaries: path normalization/reparse detection are already
 // implemented by the launcher; this fixture exercises their plan consumers.
 namespace fs {struct path{W value;path(const W&v):value(v){}path parent_path()const{return path(value.substr(0,value.rfind(L'\\')));}W wstring()const{return value;}};}
@@ -31,7 +33,7 @@ std::vector<wchar_t> inherited;bool freed=false;
 wchar_t* GetEnvironmentStringsW(){return inherited.data();}
 void FreeEnvironmentStringsW(wchar_t*p){assert(p==inherited.data());freed=true;}
 '''+lower+environment+r'''
-Plan run(Settings settings){Plan p;const W root=L"C:\\game";
+Plan run(Settings settings,const Diagnostics& diagnostics={}){Plan p;const W root=L"C:\\game";
 '''+plan+r'''
 return p;}
 Settings child(const Plan&p){inherited.clear();freed=false;
@@ -49,6 +51,11 @@ int main(){
  auto absolute=child(run({{L"music_pack",L"D:\\music pack\\manifest.txt"}}));
  assert(absolute.at(L"at1_lossless_music")==L"D:\\music pack\\manifest.txt");
  assert(child(run({{L"music_pack",L""}})).at(L"at1_lossless_music").empty());
+ const auto original=child(run({}, {true,false}));
+ assert(original.at(L"ps2_player_soundtrack")==L"original"&&original.at(L"at1_lossless_music").empty());
+ const auto installed=child(run({{L"soundtrack",L"installed"}}, {true,false}));
+ assert(installed.at(L"ps2_player_soundtrack")==L"installed"&&installed.at(L"at1_lossless_music").ends_with(L"music-pack\\manifest.txt"));
+ assert(!child(run({{L"soundtrack",L"installed"}}, {true,true})).count(L"ps2_player_soundtrack"));
  for(auto value:{L"music\\missing.txt",L"music\\folder",L"junction\\manifest.txt",L"user-data\\manifest.txt",L"manifest.txt"}){
   bool rejected=false;try{run({{L"music_pack",value}});}catch(...){rejected=true;}assert(rejected);
  }

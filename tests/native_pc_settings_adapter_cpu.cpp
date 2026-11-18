@@ -51,6 +51,8 @@ int main() {
     auto walls=more;walls.walls_available=true;views.push_back(walls);
     walls.next_installed_walls=walls.walls_pending=true;views.push_back(walls);
     auto audio=host;audio.audio=true;audio.audio_mode=1;audio.audio_background=1;views.push_back(audio);
+    audio.soundtrack_available=true;views.push_back(audio);
+    audio.next_installed_soundtrack=audio.soundtrack_pending=true;views.push_back(audio);
     auto display=host;display.advanced=display.audio=true;display.next_widescreen=true;
     display.aspect_pending=display.render_pending=true;display.render_percent=150;views.push_back(display);
     display.save_for_restart=true;views.push_back(display);
@@ -76,7 +78,7 @@ int main() {
         const bool adjust=!candidate.preview && !candidate.recovery &&
             (candidate.advanced&&candidate.audio?(selected<2||selected==3):
              candidate.advanced?(selected<4&&(selected!=1||candidate.walls_available)):
-             candidate.audio?selected<4:selected<3);
+             candidate.audio?(selected<4||(selected==4&&candidate.soundtrack_available)):selected<3);
         assert(half(left+8)==(adjust?0:0xffff) && half(right+8)==half(left+8));
         assert(half(left+4)+21==half(accent+4) && half(right+4)==half(accent+4)+326);
         // These exact encoded source strings also feed the native Cyrillic

@@ -47,6 +47,17 @@ int main() {
     std::u32string walls_ru;
     assert(model::russian_line(2,page.rows[1],walls_ru) && walls_ru==U"> Стены: установленные *");
     fits(walls);
+    model::View sound;
+    sound.audio=true;
+    assert(model::build(sound,4).rows[4]=="> Basic settings");
+    sound.soundtrack_available=true;
+    page=model::build(sound,4);
+    assert(page.rows[4]=="> Soundtrack: Original"&&page.note=="Soundtrack: next launch");
+    sound.next_installed_soundtrack=sound.soundtrack_pending=true;
+    page=model::build(sound,4);
+    assert(page.rows[4]=="> Soundtrack: Installed *");
+    assert(model::russian_line(5,page.rows[4],walls_ru)&&walls_ru==U"> Музыка: установленная *");
+    fits(sound);
     view.frame_latency=8;page=model::build(view,3);
     assert(page.rows[3]=="> Queue (restart): 8 frames" && page.note=="Lower may reduce input delay");
     view.audio=true;view.audio_mode=1;view.audio_background=1;view.audio_output_default=false;

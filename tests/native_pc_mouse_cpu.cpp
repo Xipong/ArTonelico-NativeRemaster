@@ -168,6 +168,21 @@ int main() {
         const bool changed=page::host_take(request);check(changed==(row<4));
         if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
     }
+    draw();seal();
+    host.soundtrack_available=true;page::host_publish(host);check(!page::pointer_live());
+    const auto soundtrack=at1::pc_settings::build(host,4);
+    page::string(h,5,soundtrack.rows[4].c_str());
+    draw();seal();click(4);update();
+    check(page::host_take(request)&&request.command==page::Command::soundtrack);
+    check(page::host_complete(request,host,true));update();
+    draw();seal();
+    const auto &soundtrack_row=page::pointer_shown.bounds[4];
+    const int sx=int(std::int64_t(soundtrack_row[0]+soundtrack_row[2])*65536/(8*640));
+    const int sy=int(std::int64_t(soundtrack_row[1]+soundtrack_row[3])*65536/(8*448));
+    check(transport.wheel(ps2::pc_frame,sx,sy,-1).owned);update();
+    check(page::host_take(request)&&request.command==page::Command::soundtrack&&request.step==-1);
+    check(page::host_complete(request,host,true));update();
+    host.soundtrack_available=false;page::host_publish(host);page::string(h,5,audio[4]);
     draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::basic);
     host.audio=false;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);

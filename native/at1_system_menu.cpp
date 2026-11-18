@@ -384,7 +384,7 @@ void create_child(std::uint32_t h, const PageBinding &b) {
     clone_wide_chrome(h,b);
 }
 bool child_adjustable(const HostView &v, unsigned selected, bool waiting) {
-    const auto commands = row_commands(v.advanced,v.audio,v.walls_available);
+    const auto commands = row_commands(v.advanced,v.audio,v.walls_available,v.soundtrack_available);
     return !waiting && !v.preview && !v.recovery && selected < commands.size() && !navigation_command(commands[selected]);
 }
 bool child_chrome_at(std::uint32_t h,unsigned slot,Plate p,bool arrow) {
@@ -630,7 +630,7 @@ bool update_page(Cpu &c, const PageBinding &b) {
     else if (selected < 5) {
         const auto buttons = read<std::uint32_t>(b.input + 8);
         const int step = mouse ? mouse_step : (buttons & 128) ? -1 : (buttons & 32) || result == 1 ? 1 : 0;
-        const auto commands=row_commands(state.view.advanced,state.view.audio,state.view.walls_available);
+        const auto commands=row_commands(state.view.advanced,state.view.audio,state.view.walls_available,state.view.soundtrack_available);
         const auto command=commands[selected];
         if (step && (!navigation_command(command)||result==1)) send(h, command, step);
     }
@@ -935,6 +935,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
     pointer.epoch=capture_view.epoch;pointer.wide=capture_view.view.widescreen;pointer.advanced=!is_root&&capture_view.view.advanced;pointer.audio=!is_root&&capture_view.view.audio;
     pointer.walls_available=!is_root&&capture_view.view.walls_available;
+    pointer.soundtrack_available=!is_root&&capture_view.view.soundtrack_available;
     pointer.frame=ps2::frame_count()+1;
     pointer.viewport=desktop_input::pointer_bridge().environment().viewport_revision;
     if(is_root && root_draw.snapshot.owner==owner && root_draw.snapshot.header==h &&
@@ -1002,7 +1003,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     if (c.r[31].d[0] != b.native_list_resume) return 1;
     const auto submit = ui::submitter.load();
     if (!submit || !submit(canvas)) { pointer_pending_draw=false;return refuse(11); }
-    const bool same=pointer_draw.advanced==pointer.advanced && pointer_draw.audio==pointer.audio && pointer_draw.walls_available==pointer.walls_available && pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
+    const bool same=pointer_draw.advanced==pointer.advanced && pointer_draw.audio==pointer.audio && pointer_draw.walls_available==pointer.walls_available && pointer_draw.soundtrack_available==pointer.soundtrack_available &&
+        pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
         pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide &&
         pointer_draw.bounds==pointer.bounds && pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row &&
         pointer_draw.text==pointer.text && pointer_draw.original==pointer.original;
@@ -1026,7 +1028,7 @@ void release_page(Cpu &c, const PageBinding &b) {
 bool pointer_live() {
     const auto &p=pointer_draw;const auto state=view();
     return p.generation && state.view.available && state.epoch==p.epoch &&
-        state.view.widescreen==p.wide && (p.root||(state.view.advanced==p.advanced&&state.view.audio==p.audio&&state.view.walls_available==p.walls_available)) && header(p.owner,pointer_binding)==p.header &&
+        state.view.widescreen==p.wide && (p.root||(state.view.advanced==p.advanced&&state.view.audio==p.audio&&state.view.walls_available==p.walls_available&&state.view.soundtrack_available==p.soundtrack_available)) && header(p.owner,pointer_binding)==p.header &&
         read<std::uint32_t>(p.header+12)==(p.root?1u:2u) &&
         read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset);
 }
@@ -1086,7 +1088,7 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
             }
         for(unsigned i=0;i<(p.root?1u:7u);++i){const auto &r=p.bounds[i];
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
-            if(adjustment && (p.root || i>=5 || navigation_command(row_commands(p.advanced,p.audio,p.walls_available)[i])))continue; // never scroll Apply/Back/page navigation
+            if(adjustment && (p.root || i>=5 || navigation_command(row_commands(p.advanced,p.audio,p.walls_available,p.soundtrack_available)[i])))continue; // never scroll Apply/Back/page navigation
             if(within(r)){
                 row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
             }

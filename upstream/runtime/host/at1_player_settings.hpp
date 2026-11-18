@@ -43,8 +43,8 @@ template<class Char> inline int parse_render_percent(std::basic_string_view<Char
     return std::find(render_percentages.begin(),render_percentages.end(),value)!=render_percentages.end()?value:0;
 }
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","render_percent","widescreen","fullscreen","language","wall_textures","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","render_percent","fullscreen","user_data","language","wall_textures","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
+inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
 // Shared by the Unicode native frontend and portable settings tests. An
 // untouched field preserves absence (including inherited environment packs).
 // Work on the dialog candidate; Save owns persistence and Cancel never calls it.
@@ -219,6 +219,12 @@ inline WallTextures wall_textures(std::string_view name) {
     if (name == "installed") return WallTextures::installed;
     return WallTextures::unavailable;
 }
+enum class Soundtrack { unavailable, original, installed };
+inline Soundtrack soundtrack(std::string_view name) {
+    if (name == "original") return Soundtrack::original;
+    if (name == "installed") return Soundtrack::installed;
+    return Soundtrack::unavailable;
+}
 struct Video {
     int width=1920,height=1080,fps=60,cursor=0,scale=4;
     bool fullscreen=false;
@@ -231,6 +237,7 @@ struct Video {
     int audio_background=-1,audio_buffer=-1; // unknown, else play/mute and requested frames
     Language language=Language::unspecified;
     WallTextures wall_textures=WallTextures::unavailable;
+    Soundtrack soundtrack=Soundtrack::unavailable;
     bool operator==(const Video &) const = default;
 };
 inline Settings video_patch(const Video &v) {
@@ -255,6 +262,8 @@ inline Settings video_patch(const Video &v) {
         patch["language"]=v.language==Language::russian_opening?"ru-opening":"japanese";
     if (v.wall_textures != WallTextures::unavailable)
         patch["wall_textures"] = v.wall_textures == WallTextures::installed ? "installed" : "original";
+    if (v.soundtrack != Soundtrack::unavailable)
+        patch["soundtrack"] = v.soundtrack == Soundtrack::installed ? "installed" : "original";
     return patch;
 }
 // Snapshot comparison prevents a menu opened earlier from replacing new settings.
@@ -268,6 +277,7 @@ inline Settings save_video(const fs::path &path,const Settings &expected,const V
     if(previous&&v.widescreen==previous->widescreen)patch.erase("widescreen");
     if(previous&&v.language==previous->language)patch.erase("language");
     if(previous&&v.wall_textures==previous->wall_textures)patch.erase("wall_textures");
+    if(previous&&v.soundtrack==previous->soundtrack)patch.erase("soundtrack");
     for(const auto &[k,value]:patch)next[k]=value;
     atomic_ini(path,next,&expected);return next;
 }
