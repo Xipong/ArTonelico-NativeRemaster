@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import ntpath
 import os
 from pathlib import Path
 import re
@@ -31,6 +32,27 @@ def boot_source(root: Path, game_data: Path | None = None) -> Path:
 
 def source_plan_matches(plan: dict) -> bool:
     return plan.get('source_kind') == 'game-data'
+
+
+def installed_source_args(override: Path | None) -> list[str]:
+    # A bundled-install test must not tell the launcher where its own data is.
+    return ['--game-data', winpath(override)] if override is not None else []
+
+
+def _windows_path(value: str) -> str:
+    return ntpath.normcase(ntpath.normpath(value))
+
+
+def planned_files_match(plan: dict, source: str) -> bool:
+    return source_plan_matches(plan) and all(
+        isinstance(plan.get(key), str) and
+        _windows_path(plan[key]) == _windows_path(ntpath.join(source, name))
+        for key, name in [('boot_elf', 'boot.elf'), ('disc_layout', 'disc.at1layout')])
+
+
+def mounted_from(text: str, source: str) -> bool:
+    mounted = re.findall(r'^\[disc\] (.+): [0-9]+ installed files, [0-9]+ compatibility sectors\s*$', text, re.M)
+    return bool(mounted) and all(_windows_path(p) == _windows_path(ntpath.join(source, 'disc.at1layout')) for p in mounted)
 
 
 def external_hd_disabled(plan: dict, text: str) -> bool:
@@ -117,7 +139,7 @@ def main() -> int:
     out = Path(os.environ['AGENT_OUT_DIR'])
     data = Path(os.environ['AGENT_RUN_DIR']) / 'isolated-user-data'
     data.mkdir()
-    native = [winpath(launcher), '--non-interactive', '--game-data', winpath(source),
+    native = [winpath(launcher), '--non-interactive', *installed_source_args(source if a.game_data is not None else None),
               '--profile', 'custom', '--width', str(a.width), '--height', str(a.height),
               '--user-data', winpath(data)]
     if a.render_percent is not None:
@@ -145,7 +167,7 @@ def main() -> int:
             'stderr': planned.stderr[-2000:]}, ensure_ascii=False)) from error
     if planned.returncode or not plan.get('ok') or plan.get('launched'):
         raise RuntimeError('public dry-run failed: ' + planned.stdout[-2000:])
-    if not source_plan_matches(plan):
+    if not planned_files_match(plan, winpath(source)):
         raise RuntimeError('public dry-run chose a different boot source: ' + planned.stdout[-2000:])
     renderer = plan.get('renderer')
     if renderer not in ('native', 'pcsx2'):
@@ -195,7 +217,7 @@ def main() -> int:
     pace = [line for line in text.splitlines() if '[pace]' in line]
     ok = accepted(private, public, text, a.frames, snapshot.is_file(), result.returncode, renderer, a.language,
                   presentation_required=renderer=='native')
-    if not source_plan_matches(public):
+    if not source_plan_matches(public) or not mounted_from(text, winpath(source)):
         ok = False
     if a.no_hd and not external_hd_disabled(plan, text):
         ok = False
@@ -207,7 +229,7 @@ def main() -> int:
             capture = {'file': 'last-frame.png', 'size': list(im.size), 'domain': 'native GPU display_frame' if renderer == 'native' else 'actual GS internal frame before display aspect-fit'}
     report = {'scope': 'real public native launcher -> cold boot -> private HWND -> paced frame; dummy audio',
               'boot_source': {'kind': 'game-data', 'path': str(source),
-                              'inside_player': source.is_relative_to(root)},
+                              'inside_player': source.is_relative_to(root), 'explicit_override': a.game_data is not None},
               'renderer': renderer, 'language': a.language,
               'hd_disabled': a.no_hd,
               'presentation_statistics': presentation_statistics(text),

@@ -30,6 +30,21 @@ def test_self_contained_probe_chooses_bundled_game_data_without_an_iso(tmp_path)
     assert not module.source_plan_matches({'source_kind':'iso'})
 
 
+def test_bundled_launch_requires_default_discovery_and_actual_mount(monkeypatch):
+    root=r'C:\PC Install\game-data'
+    monkeypatch.setattr(module,'winpath',lambda path:root)
+    assert module.installed_source_args(None)==[]
+    assert module.installed_source_args(Path('external'))==['--game-data',root]
+    plan={'source_kind':'game-data','disc_layout':root+r'\disc.at1layout','boot_elf':root+r'\boot.elf'}
+    assert module.planned_files_match(plan,root)
+    for key in ('boot_elf','disc_layout'):
+        assert not module.planned_files_match(dict(plan,**{key:plan[key].replace('PC Install','Other')}),root)
+    mount='[disc] '+plan['disc_layout']+': 118 installed files, 1847248 compatibility sectors\n'
+    assert module.mounted_from(mount,root)
+    assert not module.mounted_from('',root)
+    assert not module.mounted_from(mount+mount.replace('PC Install','Other'),root)
+
+
 def test_missing_bundled_data_does_not_discover_or_fall_back_to_an_iso(tmp_path):
     iso=tmp_path/'old.iso';iso.write_bytes(b'fixture')
     with pytest.raises(ValueError,match='no ISO fallback'):module.boot_source(tmp_path)
