@@ -1,3 +1,7 @@
+"""Required codec/resource closure cannot be downgraded by missing metadata.
+
+The selector is tested independently; partial records are not valid archives.
+"""
 import json
 from pathlib import Path
 import sys
@@ -23,10 +27,10 @@ def test_codec_archive_dependency_evidence():
         if evidence=='receipt':files['diagnostics/build/'+package.SLICE_RECEIPTS['audio']]=json.dumps({'adapter_sources':{public:'a'*64}}).encode()
         return package.archive_slice_native_files(Archive(files),m,set(files))
     for kind in ('source','player'):
-        assert 'at1_audio_codec.hpp' not in roster(kind)
+        assert 'at1_audio_codec.hpp' in roster(kind)
         for evidence in ('canonical','runtime','file'):
             assert 'at1_audio_codec.hpp' in roster(kind,evidence)
-    assert 'at1_audio_codec.hpp' not in roster('source','comment')
+    assert 'at1_audio_codec.hpp' in roster('source','comment')
     assert 'at1_audio_codec.hpp' in roster('source','source')
     for evidence in ('hook','receipt'):
         assert 'at1_audio_codec.hpp' in roster('player',evidence)
@@ -40,8 +44,8 @@ def test_resource_file_and_audio_codec_dependencies_coexist():
         'native_slices':{}}}
     roster=set(package.archive_slice_native_files(Archive({}),manifest,set()))
     assert {'at1_audio_codec.hpp','at1_resource_file.hpp','at1_resource_file.cpp'}<=roster
-    # Dropping one feature's evidence does not drop the other feature's closure.
+    # Metadata removal cannot downgrade either mandatory dependency.
     del manifest['provenance']['canonical_native_sources']['native/at1_audio_codec.hpp']
     roster=set(package.archive_slice_native_files(Archive({}),manifest,set()))
-    assert 'at1_audio_codec.hpp' not in roster
+    assert 'at1_audio_codec.hpp' in roster
     assert {'at1_resource_file.hpp','at1_resource_file.cpp'}<=roster

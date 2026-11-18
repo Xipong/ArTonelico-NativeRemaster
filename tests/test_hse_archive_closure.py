@@ -14,7 +14,7 @@ class Archive:
     def read(self, name): return self.files[name]
 
 @pytest.mark.parametrize('kind', ['source', 'player'])
-@pytest.mark.parametrize('signal', ['legacy', 'canonical', 'runtime', 'member', 'include', 'hook', 'receipt'])
+@pytest.mark.parametrize('signal', ['missing', 'canonical', 'runtime', 'member', 'include', 'hook', 'receipt'])
 def test_archived_hse_dependency_cannot_drop_a_retained_requirement(monkeypatch, kind, signal):
     canonical, bound, files = {}, {}, {}
     provenance = {'canonical_native_sources': canonical, 'runtime_source': {},
@@ -28,18 +28,18 @@ def test_archived_hse_dependency_cannot_drop_a_retained_requirement(monkeypatch,
     elif signal == 'hook': provenance['native_slices']['resource']['adapter_sources'][PUBLIC] = 'a'*64
     elif signal == 'receipt': files[RECEIPT] = json.dumps({'adapter_sources': {PUBLIC: 'a'*64}}).encode()
     selected = port.archive_slice_native_files(Archive(files), manifest, set(files))
-    expected = signal in {'canonical', 'runtime', 'member'} or (kind == 'source' and signal == 'include') or (kind == 'player' and signal in {'hook', 'receipt'})
-    assert (NAME in selected) == expected
+    # Omitting or weakening every historic signal still cannot select a partial profile.
+    assert NAME in selected
     assert tuple(n for n in selected if n != NAME) == tuple(n for n in port.SLICE_NATIVE_FILES if n != NAME)
 
 
-def test_current_producer_always_includes_helper_and_legacy_source_ignores_unused_project_copy(monkeypatch):
+def test_current_producer_and_archive_require_helper_with_no_metadata(monkeypatch):
     assert NAME in port.SLICE_NATIVE_FILES
     assert port.build_helper().SLICE_NATIVE_SOURCES[PUBLIC] == STAGED
     monkeypatch.setattr(port, 'verified_source_files', lambda _: {})
     manifest = {'kind': 'source', 'provenance': {'runtime_source': {}, 'canonical_native_sources': {}}}
     files = {PUBLIC: b'current unused project helper', OWNER: b'/* #include "at1_hse_source_adapter.hpp" */\n'}
-    assert NAME not in port.archive_slice_native_files(Archive(files), manifest, set(files))
+    assert NAME in port.archive_slice_native_files(Archive(files), manifest, set(files))
 
 
 def _drop_bound_header(identity):
@@ -104,5 +104,5 @@ def test_current_hse_archive_omission_and_drift(export_fixture, player):
         bad = test.root/'hse-bad.zip'
         with zipfile.ZipFile(bad, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for name, content in files.items(): archive.writestr(name, content)
-        with pytest.raises(ValueError, match='native slice'):
+        with pytest.raises(ValueError, match='native (?:slice|source|profile|producer)'):
             port.verify_archive(bad)
