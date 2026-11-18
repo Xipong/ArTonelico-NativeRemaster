@@ -51,11 +51,12 @@ The PC shader also applies SCANMSK to the logical GS row under each physical
 pixel center. It is not a filter on the final image. A sprite that only
 overwrites alternate rows cannot initialize a new exact scene.
 
-For CT24 additive blending with a fixed source factor up to 128, PABE uses
-two mutually exclusive passes per shape. The shaded alpha before FBA decides
-whether the sample blends or replaces RGB. Processing both gates before the
-next shape preserves depth ordering; other PABE blend or alpha-failure
-configurations still fall back.
+For CT24 and CT32 additive or subtractive blending with a fixed source factor
+up to 128, PABE uses two mutually exclusive passes per shape. The shaded alpha
+before FBA decides whether the sample blends or replaces RGB. In CT32 both
+passes respect the alpha write mask and store raw alpha with FBA applied.
+Processing both gates before the next shape preserves depth ordering; other
+PABE blend or alpha-failure configurations still fall back.
 
 Untextured lines and points are rasterized as their discrete GS cells.
 The exact scene snaps each cell's boundaries to the corresponding PC pixel

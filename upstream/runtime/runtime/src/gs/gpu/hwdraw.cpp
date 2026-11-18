@@ -592,9 +592,10 @@ Look classify(const std::uint32_t *s, bool decodable, bool scene = false) {
         return l;
     }
     if (flags & 1024u) {
-        // Narrow exact-scene route. CT24 has no alpha writes; keep multi-pass
-        // alpha failure/depth combinations outside this first admission.
-        if (!scene || fpsm != 1 || !(flags & 8u) ||
+        // CT24 has no alpha writes. In CT32 each exclusive gate writes
+        // the same raw/FBA alpha if enabled by the frame mask. Alpha-failure
+        // modes requiring further passes are not covered by this pairing.
+        if (!scene || fpsm > 1 || !(flags & 8u) ||
             ((flags & 64u) && ((modes >> 4) & 3u))) {
             l.why = "per-pixel alpha blend"; return l;
         }
@@ -653,9 +654,12 @@ Look classify(const std::uint32_t *s, bool decodable, bool scene = false) {
         if (!blend_of(s, l, scene)) return l;
         if (!l.blend) l.alpha_out = false;  // a plain write (A = B = Cs...) uses no factor: the stored alpha is the raw one
     }
-    if (l.pabe_pass && (!l.fix || l.premul != 1 || l.src != kOne ||
-                        l.dst != kOne || l.op != 0 || s[9] > 128)) {
-        l.ok = false; l.why = "PABE requires exact FIX additive scene blend"; return l;
+    // Fixed-factor Cs*C+Cd and Cd-Cs*C use the shader's integer floor
+    // and ceil respectively. Their alpha output is independent of blending.
+    if (l.pabe_pass && (!l.fix || l.src != kOne || l.dst != kOne || s[9] > 128 ||
+                        !((l.premul == 1 && l.op == 0) ||
+                          (l.premul == 2 && l.op == 2)))) {
+        l.ok = false; l.why = "PABE requires exact FIX additive or subtractive scene blend"; return l;
     }
     if (((l.alpha_out && l.blend) || keep_alpha) && (l.mask & 8u)) {  // the blend uses the shape alpha as its factor (a/128 here, the stored alpha is a/255), or a failed test keeps the old alpha: dual-source blending or a draw of its own writes the alpha channel
         l.alpha_two = true;
