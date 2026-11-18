@@ -65,9 +65,9 @@ int main(int argc,char**argv){
     assert(s.apply(21000,setter));assert(s.cancel(setter));
     assert(s.draft.width==3440&&s.draft.height==1440&&s.current.width==3440);
     host_settings::Video remembered;remembered.width=1920;remembered.height=1080;
-    remembered.fps=170;remembered.cursor=150;remembered.scale=4;
+    remembered.fps=170;remembered.cursor=150;remembered.render_percent=125;
     const auto resized=host_settings::windowed_restore(remembered,false,1600,1000);
-    assert(resized.width==1600&&resized.height==1000&&resized.fps==170&&resized.cursor==150&&resized.scale==4);
+    assert(resized.width==1600&&resized.height==1000&&resized.fps==170&&resized.cursor==150&&resized.render_percent==125);
     const auto leave=host_settings::windowed_restore(resized,true,3840,2160);
     assert(leave.width==1600&&leave.height==1000); // don't remember desktop-fullscreen size
     assert(host_settings::windowed_restore(resized,false,0,1000).width==1600);

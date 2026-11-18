@@ -134,7 +134,6 @@ int main() {
     }
     for(const auto cursor:{0,100,150,200}) {view.cursor=cursor;fits(view);}
     view.audio=true;
-    for(int scale=1;scale<=6;++scale) {view.scale=scale;fits(view);}
     for(bool wide:{false,true})for(bool pending:{false,true})for(const int percent:{50,75,100,125,150,200}){
         view.next_widescreen=wide;view.aspect_pending=pending;view.render_pending=pending;view.render_percent=percent;fits(view);
     }
