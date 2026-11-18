@@ -68,6 +68,29 @@ production guards. The test checks XYZ, unchanged stretched-sprite UVs, packet
 counts, 4:3/inactive/movie gates, foreign callers, copied descriptors and a
 mutated list. The `30bc29e` adapter fails the new test on its XYZ endpoints.
 
-Windows rebuild and matched-frame visual acceptance remain separate. Keep the
-existing gate (both right-edge distances within 2 px; interior NCC >0.9), then
-use ring and target selection in the same session.
+## Windows QHD result
+
+Correct endpoints alone did not fix the artwork: the old nearest sampler snapped
+to whole guest pixels after the horizontal contraction, dropping atlas columns
+from digits and labels. The GPU now samples the authored columns of 3:4-contracted,
+point-filtered atlas sprites at internal sample centers. This does not rewind the
+camera, rescale the presented image, or change battle input. In the captured
+frame 55 of the 80 status primitives qualify for this sampling rule; no primitive
+outside the status group qualifies. `tests/test_battle_hud_texel_grid.py` checks
+this against the original frame trace and exercises refusals without game data.
+
+Windows build `c13ed11` completed the 28,002-frame route at 100% scale with no
+failed presents. Sample raster: 2560×1792; final viewport: 2560×1440. On frame
+27999, the two wide panel edges are **99 and 400 px** from the right (classic:
+99 and 399; old wide: 132 and 532). Interior correlation with classic is
+**0.97702** (old wide: 0.19454), passing the unchanged >0.9 threshold. This
+is not pixel equality between aspect ratios; live MP and the scene behind the
+HUD can differ. On a separate run of the same executable in 4:3 the *whole*
+QHD drawables at 26000 and 27999 matched their pre-fix references pixel for pixel.
+The accelerated capture is a geometry check, not an audio or frame-rate benchmark.
+
+To repeat the visual check with three private replay archives, use
+`python tests/measure_battle_status.py CLASSIC.zip OLD_WIDE.zip NEW_WIDE.zip`.
+Each contains `27999.png` from the presented drawable, not a raw GS snapshot.
+The production desktop coordinator's command/target tests are separate from this
+pad-driven visual replay.
