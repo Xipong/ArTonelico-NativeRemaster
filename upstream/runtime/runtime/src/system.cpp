@@ -5,7 +5,6 @@
 #include "vu_micro.hpp"
 #include "gs/gs.hpp"
 #include "gs/readback_profile.hpp"
-#include "gs/external.hpp"
 #include "gs/queue.hpp"
 #include "hw.hpp"
 #include "iop/iop.hpp"
@@ -580,8 +579,6 @@ void machine_state(state::Stream &s) {
         throw std::runtime_error("title-opening skip requires process cold boot; memory cards unchanged");
     }
     if (at1_text::state_requires_cold_boot() || at1_widescreen::session().enabled()) throw std::runtime_error("native text/projection state requires process cold boot; memory cards unchanged");
-    // Refuse BEFORE a load mutates EE/RAM/IOP or a save can serialize stale native VRAM.
-    if (gs::external::selected()) throw std::runtime_error("external GS savestates are unsupported (cold boot only; memory cards unchanged)");
     char magic[8];
     std::memcpy(magic, kStateMagic, sizeof magic);
     s.bytes(magic, sizeof magic);
@@ -1070,10 +1067,10 @@ void start_vu_thread() { gs::queue::vu().start(32u << 20); }
 void drain_vu_thread() {
     if (gs::queue::role() != gs::queue::Role::Emulation || !gs::queue::vu_active()) return;
     // An empty input ring can still have the VU's final output batch unpublished.
-    // Both external shutdown and an explicitly requested native tail capture
-    // need an acknowledged fence even when the input ring already looks empty.
+    // An explicitly requested native tail capture needs an acknowledged fence
+    // even when the input ring already looks empty.
     static const bool native_tail = !os::env("PS2_NATIVE_SNAPSHOT").empty();
-    if (!gs::external::selected() && !native_tail && gs::queue::vu().empty()) return;
+    if (!native_tail && gs::queue::vu().empty()) return;
     sync_vu_thread();
 }
 
