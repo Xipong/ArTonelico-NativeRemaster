@@ -11,7 +11,7 @@ def module(name):
 class CaptionBuildInputs(unittest.TestCase):
     def test_builder_and_exporter_inventory(self):
         b=module('build_windows');p=module('package_port')
-        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp'):
+        for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_caption_transport.hpp'):
             self.assertIn(header,p.TEXTURE_LABEL_NATIVE_FILES)
             self.assertEqual(b.TEXTURE_LABEL_NATIVE_SOURCES['native/'+header],'runtime/include/'+header)
 
@@ -26,7 +26,7 @@ class CaptionBuildInputs(unittest.TestCase):
             (runtime/'CMakeLists.txt').write_text('runtime/src/at1_system_menu.cpp\nruntime/src/at1_texture_labels.cpp\n')
             b.__file__=str(project/'tools/build_windows.py')
             accepted=b.validate_native_sources(runtime,texture_label_hooks=True)
-            for header in ('at1_battle_names.hpp','at1_battle_commands.hpp'):
+            for header in ('at1_battle_names.hpp','at1_battle_commands.hpp','at1_caption_transport.hpp'):
                 self.assertIn('native/'+header,accepted)
                 path=runtime/'runtime/include'/header;original=path.read_bytes()
                 path.unlink()

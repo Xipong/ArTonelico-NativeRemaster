@@ -164,14 +164,9 @@ def compile_explorer_peer(work: Path, out: Path) -> Path:
 
 def launch(exe: Path, work: Path, std: Path, args: list[str], environment: dict, timeout: int):
     config_path = work / "launch.json"
-    broker = work / "launch.ps1"
-    if not broker.exists():
-        broker.write_text((PROJECT / "tools/windows_private_launch.ps1").read_text().replace(
-            "new Win32Exception(Marshal.GetLastWin32Error(),operation)",
-            'new Win32Exception(Marshal.GetLastWin32Error(),operation+" error "+Marshal.GetLastWin32Error())'))
     command = ["/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
                "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-               "-File", builder.winpath(broker),
+               "-File", builder.winpath(PROJECT / "tools/windows_private_launch.ps1"),
                "-Config", builder.winpath(config_path)]
     settings = dict(executable=builder.winpath(exe), cwd=builder.winpath(work), timeout_seconds=timeout,
                     environment=environment, log=builder.winpath(std),
