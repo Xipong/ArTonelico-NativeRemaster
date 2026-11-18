@@ -67,9 +67,12 @@ int main() {
         self.assertEqual(scope['SLICE_NATIVE_SOURCES']['native/at1_audio_contract.hpp'],
                          'runtime/include/at1_audio_contract.hpp')
         tree=ast.parse((ROOT/'tools/package_port.py').read_text())
-        files=next(n.value for n in tree.body if isinstance(n,ast.Assign) and
-                   isinstance(n.targets[0],ast.Name) and n.targets[0].id=='SLICE_NATIVE_FILES')
-        self.assertIn('at1_audio_contract.hpp',ast.literal_eval(files))
+        package_scope={}
+        for node in tree.body:
+            if (isinstance(node,ast.Assign) and isinstance(node.targets[0],ast.Name) and
+                node.targets[0].id in ('SLICE_OPTIONAL_GROUPS','SLICE_NATIVE_FILES')):
+                exec(compile(ast.Module(body=[node],type_ignores=[]),'package-manifest','exec'),package_scope)
+        self.assertIn('at1_audio_contract.hpp',package_scope['SLICE_NATIVE_FILES'])
         instrument=(ROOT/'tools/instrument_audio_units.py').read_text()
         self.assertIn("'native/at1_audio_contract.hpp'",instrument)
         for tool in ('build_windows.py','package_port.py'):
@@ -88,7 +91,7 @@ int main() {
         binding=lambda p:{'size':Path(p).stat().st_size,'sha256':digest(p)}
         def same_binding(actual,expected,message):
             if actual!=expected: raise ValueError(message)
-        names=('at1_native_music.hpp','at1_native_music.cpp','at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
+        names=('at1_native_music.hpp','at1_native_music.cpp','at1_audio_contract.hpp','at1_audio_codec.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                'at1_audio_guest_read.inc','at1_audio_trace.inc','at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc')
         mapping={'native/'+n:'runtime/'+('src/' if n.endswith('.cpp') else 'include/')+n for n in names}
         scope={'Path':Path,'json':json,'digest':digest,'file_binding':binding,
