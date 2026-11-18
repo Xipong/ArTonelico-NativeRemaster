@@ -8,6 +8,29 @@ no drawable and still uses legacy scale. No `PS2_OUTPUT_WIDTH` or
 SDL client size, while the renderer receives the **actual drawable pixels**
 through the existing surface attach/resize API. Black bars do not count.
 
+## Exact PC scene and GS compatibility
+
+For a supported scene, the PC renderer rasterizes the draws again into an
+independent color/depth target sized to the active viewport and render
+percentage. At 2560×1440 widescreen the scene target is 2560×1440 at 100%
+and 3200×1800 at 125%. These are independent render samples, not the result
+of resizing the GS picture. The GS grid below still services guest VRAM and
+provides the fallback when a complete PC scene cannot be presented.
+
+The PC path accepts eligible sprite-only widescreen pictures as well as
+triangle scenes. A complete clear, a supported non-clear draw and the game's
+queued non-movie widescreen decision are required for sprite-only promotion.
+When scanout selects the previous framebuffer, that picture must still own its
+color data and both source boundaries must permit the promotion. Clear-only,
+unknown-aspect and known movie pictures do not gain a sprite-only path. Format,
+texture feedback, aliasing and display-layout fallbacks still apply.
+
+Use `PS2_GPU_SCENE_LOG=1` (optionally with
+`PS2_GPU_SCENE_LOG_FRAMES=first,last`) to distinguish a sealed PC scene from
+fallback. A drawable capture alone cannot distinguish them. The historical
+readbacks below measure the GS compatibility lane or buffer; neither a marked
+scene nor game-wide coverage can be inferred from its dimensions alone.
+
 ## Cold raster grid, live output rectangle
 
 At device startup, fit the drawable to the current 16:9 or 4:3 policy. Multiply
@@ -80,7 +103,7 @@ the existing bounded fallback. Without any reduction, ordinary enlargement
 still uses the chosen presentation look. The optional image-space edge filter
 is separate from the supersample resolve.
 
-No independent scene framebuffer, replacement VFX or change to guest camera,
+The GS compatibility resolve does not introduce replacement VFX or change guest camera,
 texture sampling, blend/depth, pixel-art or deinterlace rules is introduced.
 Low-resolution art and video remain limited by their source detail. The new
 filter operates after compositing, preserves existing previous/current field

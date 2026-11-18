@@ -101,8 +101,10 @@ struct SceneCanvas {
 };
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi);
-struct ScenePicture { std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0; };
-ScenePicture scene_picture(const LiveDisplay &d);
+struct ScenePicture { std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0, sprites = 0, canvases = 0; };
+// Sprite-only promotion requires the queued source's non-movie decision.
+// Default false preserves old callers, headless probes and unknown ownership.
+ScenePicture scene_picture(const LiveDisplay &d, bool non_movie_source = false);
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes);
 void scene_reset();
 bool live_init(Context &ctx);                  // after the device exists; false: the painter draws everything

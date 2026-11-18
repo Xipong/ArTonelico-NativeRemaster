@@ -63,9 +63,9 @@ void report_raster(const DisplaySource&,native_video::Rect){}
 constexpr std::uint32_t kBlitScene=0x40000000u;
 bool g_pc_scene=false;
 namespace hw { void scene_reset(){} }
-bool scene_ready=false;
-bool seal_pc_scene(const DisplaySource&,native_video::Rect,std::uint32_t (&blit)[8],std::uint64_t){
-    if (!scene_ready) return false;
+bool scene_ready=false, scene_requires_non_movie=false;
+bool seal_pc_scene(const DisplaySource&,native_video::Rect,std::uint32_t (&blit)[8],std::uint64_t,bool non_movie_source){
+    if (!scene_ready || (scene_requires_non_movie && !non_movie_source)) return false;
     blit[0]=3200;blit[1]=1800;blit[2]=0;blit[3]=3200;blit[4]=0;blit[7]|=kBlitScene;
     return true;
 }
@@ -207,6 +207,16 @@ int main(){
               (post::g_blit[7]&kBlitScene)&&g_field==pc_field,"repeat keeps the sealed PC source and never uses another field");
         present(src,603,1);
         check(!g_picture.pc_scene&&g_picture.blit[1]==1792&&!(g_picture.blit[7]&kBlitScene),"unowned next source replaces the PC picture with canonical GS scanout");
+        scene_ready=scene_requires_non_movie=true;
+        g_options.widescreen=true;
+        present(src,604,-1);
+        check(!g_picture.pc_scene,"inherited host widescreen is not a non-movie source decision");
+        present(src,605,0);
+        check(!g_picture.pc_scene,"4:3 source decision cannot promote sprite-only picture");
+        g_options.widescreen=false;
+        present(src,606,1);
+        check(g_picture.pc_scene && (g_picture.blit[7]&kBlitScene),"queued widescreen source promotes independently of host aspect");
+        scene_ready=scene_requires_non_movie=false;
         set_scheduled_presentation(false);count=acks.size();
         present(src,0,1);
         check(g_picture.capture_frame==ee_frame&&acks.size()==count,"inline capture stamps EE vblank without minting a pointer ACK");

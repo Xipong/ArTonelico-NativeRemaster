@@ -2917,6 +2917,8 @@ struct Scene {
     bool on = false, valid = false, depth = false;
     std::uint32_t width = 0, height = 0, logical_w = 0, logical_h = 0;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, triangles = 0, rgba8_draws = 0;
+    std::uint32_t sprites = 0, canvases = 0;
+    bool non_movie_source = false;
     Pg color_pages, depth_pages;
     std::unique_ptr<Gen> gen;
     const char *reason = "no full clear";
@@ -2938,6 +2940,8 @@ struct DeferredScene {
     Pg color_pages;
     std::uint64_t boundary = 0;
     std::uint32_t fbp = 0, fbw = 0, triangles = 0, rgba8_draws = 0;
+    std::uint32_t sprites = 0, canvases = 0;
+    bool non_movie_source = false;
 } SD;
 
 std::uint32_t add_p(std::initializer_list<std::uint32_t> values) {
@@ -4032,7 +4036,8 @@ bool scene_init(Context &ctx) {
 static void scene_reset_work() {
     using namespace live;
     scene_refuse("no full clear");
-    SC.triangles = SC.rgba8_draws = 0;
+    SC.triangles = SC.rgba8_draws = SC.sprites = SC.canvases = 0;
+    SC.non_movie_source = false;
     std::fill_n(SC.culprit, 6, 0u);
     SC.boundary = 0;
     SC.scanning_current = false;
@@ -4051,7 +4056,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         if (SD.gen) LV.retired.push_back(std::move(SD.gen));
         SC.width = width; SC.height = height; SC.logical_w = logical_w; SC.logical_h = logical_h;
         SD.boundary = 0;
-    } else if (SC.valid && SC.triangles && SC.boundary && !SC.scanning_current) {
+    } else if (SC.valid && (SC.triangles || (SC.non_movie_source && (SC.sprites || SC.canvases))) && SC.boundary && !SC.scanning_current) {
         // The prior deferred image might already be referenced by a copy op
         // in this submit. Swap ownership, not contents; the next draw clears
         // it only after that copy has been encoded in queue order.
@@ -4062,6 +4067,8 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         SD.fbw = SC.fbw;
         SD.triangles = SC.triangles;
         SD.rgba8_draws = SC.rgba8_draws;
+        SD.sprites = SC.sprites; SD.canvases = SC.canvases;
+        SD.non_movie_source = SC.non_movie_source;
     } else {
         SD.boundary = 0;
     }
@@ -4149,6 +4156,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     op.canvas_group = group;
     wgpuTextureAddRef(SC.canvas_scratch);
     op.canvas_scratch = SC.canvas_scratch;
+    ++SC.canvases; // only a successfully owned, nonempty native draw qualifies
     return {x0, y0, width, height, SC.logical_w, SC.logical_h};
 }
 
@@ -4190,7 +4198,8 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.depth = (s[0] & 512u) && !(s[0] & 32u);
         SC.color_pages = scene_pages(b.fbp,b.fbw,b.fpsm,view);
         SC.depth_pages = SC.depth ? scene_pages(b.zbp,b.fbw,b.zpsm,view) : Pg{};
-        SC.triangles = SC.rgba8_draws = 0;
+        SC.triangles = SC.rgba8_draws = SC.sprites = SC.canvases = 0;
+        SC.non_movie_source = false;
         SC.valid = opened = true;
     }
     if (mipmapped) { scene_refuse("mipmaps"); return; }
@@ -4279,7 +4288,15 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         run.counts.push_back(static_cast<std::uint8_t>(count));
         run.vertices += count;
         ++run.shapes;
-        SC.triangles += triangle;
+        // Every full overwrite retires prior detail evidence. The opening
+        // clear itself is a sprite, but a clear-only frame is not a PC scene.
+        if (full_clear(r, s, l)) {
+            SC.triangles = SC.sprites = SC.canvases = SC.rgba8_draws = 0;
+            rgba8_draws = 0;
+        } else {
+            SC.triangles += triangle;
+            SC.sprites += !triangle;
+        }
         rgba8_draws += l.scene_rgba8;
     }
     if (LV.runs.size() != r0) {
@@ -4291,14 +4308,20 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
     }
 }
 
-ScenePicture scene_picture(const LiveDisplay &d) {
+ScenePicture scene_picture(const LiveDisplay &d, bool non_movie_source) {
     using namespace live;
     const bool layout = !d.overlay && !d.halved && !d.dbx && !d.dby && d.width == SC.logical_w && d.height == SC.logical_h &&
                         d.psm <= 1; // CT24/32 scanout shares RGB; alpha is not displayed
     const bool matches = layout && d.fbp == SC.fbp && d.fbw == SC.fbw;
+    non_movie_source = non_movie_source && d.source_frame != 0;
     const bool deferred = layout && SD.gen && SD.boundary && d.source_frame > SD.boundary && d.source_frame - SD.boundary == 1 &&
-                          d.fbp == SD.fbp && d.fbw == SD.fbw;
-    const bool current = SC.valid && SC.triangles && matches;
+                          d.fbp == SD.fbp && d.fbw == SD.fbw &&
+                          (SD.triangles || (non_movie_source && SD.non_movie_source && (SD.sprites || SD.canvases)));
+    // This is the queued source's existing non-movie widescreen decision,
+    // never the live host aspect preference. Unknown/4:3/movie sources retain
+    // the old triangle requirement; a deferred sprite scene needs BOTH stamps.
+    const bool current = SC.valid && (SC.triangles || (non_movie_source && (SC.sprites || SC.canvases))) && matches;
+    SC.non_movie_source = non_movie_source;
     SC.boundary = d.source_frame;
     SC.scanning_current = matches;
     SC.selection = current ? SC.gen.get() : deferred ? SD.gen.get() : nullptr;
@@ -4314,15 +4337,18 @@ ScenePicture scene_picture(const LiveDisplay &d) {
     const bool in_window = window[0] && d.source_frame >= window[0] && d.source_frame <= window[1];
     if (log && ((in_window && window_budget) || (!in_window && budget))) {
         --(in_window ? window_budget : budget);
-        std::fprintf(stderr, "[pc-scene] frame %llu %s: scan=%x/%u/%02x %ux%u+%u,%u field=%u overlay=%u candidate=%x/%u/%02x valid=%u triangles=%u deferred=%x@%llu logical=%ux%u pc=%ux%u rgba8=%u detail=%x,%x,%x,%x,%x,%x\n",
-                     static_cast<unsigned long long>(d.source_frame), current ? "current" : deferred ? "deferred" : !SC.valid ? SC.reason : !matches ? "scanout mismatch" : "no guest triangles",
+        std::fprintf(stderr, "[pc-scene] frame %llu %s: scan=%x/%u/%02x %ux%u+%u,%u field=%u overlay=%u candidate=%x/%u/%02x valid=%u triangles=%u deferred=%x@%llu logical=%ux%u pc=%ux%u rgba8=%u sprites=%u canvases=%u detail=%x,%x,%x,%x,%x,%x\n",
+                     static_cast<unsigned long long>(d.source_frame), current ? "current" : deferred ? "deferred" : !SC.valid ? SC.reason : !matches ? "scanout mismatch" : "no eligible scene content",
                      d.fbp,d.fbw,d.psm,d.width,d.height,d.dbx,d.dby,d.halved,d.overlay,
                      SC.fbp,SC.fbw,SC.fpsm,SC.valid,SC.triangles,SD.fbp,static_cast<unsigned long long>(SD.boundary),SC.logical_w,SC.logical_h,SC.width,SC.height,
                      current ? SC.rgba8_draws : deferred ? SD.rgba8_draws : 0u,
+                     current ? SC.sprites : deferred ? SD.sprites : 0u,
+                     current ? SC.canvases : deferred ? SD.canvases : 0u,
                      SC.culprit[0],SC.culprit[1],SC.culprit[2],SC.culprit[3],SC.culprit[4],SC.culprit[5]);
     }
     return ready ? ScenePicture{SC.width, SC.height, current ? SC.triangles : SD.triangles,
-                                current ? SC.rgba8_draws : SD.rgba8_draws} : ScenePicture{};
+                                current ? SC.rgba8_draws : SD.rgba8_draws,
+                                current ? SC.sprites : SD.sprites, current ? SC.canvases : SD.canvases} : ScenePicture{};
 }
 
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {
@@ -5338,7 +5364,7 @@ bool scene_init(Context &) { return false; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
 void scene_batch(const LiveBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) {}
 void scene_writer(std::uint64_t, std::uint64_t) {}
-ScenePicture scene_picture(const LiveDisplay &) { return {}; }
+ScenePicture scene_picture(const LiveDisplay &, bool) { return {}; }
 void scene_seal(WGPUBuffer, std::uint32_t) {}
 void scene_reset() {}
 bool live_on() { return false; }
