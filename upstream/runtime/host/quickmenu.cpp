@@ -508,10 +508,9 @@ void Menu::draw_player(int window_width,int window_height,const Values &v,Pictur
               ui("Настройки доступны и во время игры.","Settings are also available during gameplay.")};
     } else {
         const auto &d=v.video;
-        const std::string raster=d.render_percent?std::to_string(d.render_percent)+"%"+
+        const std::string raster=std::to_string(d.render_percent)+"%"+
             (d.render_percent>100?ui(" (цель суперсэмпл.)"," (supersample target)"):
-             d.render_percent<100?ui(" (апскейл)"," (upscale)"):ui(" (по области вывода)"," (fitted output)")):
-            std::to_string(d.scale)+ui("x (старый режим)","x (legacy)");
+             d.render_percent<100?ui(" (апскейл)"," (upscale)"):ui(" (по области вывода)"," (fitted output)"));
         rows={std::string(ui("Размер окна: < ","Window size: < "))+std::to_string(d.width)+" x "+std::to_string(d.height)+" >",
               std::string(ui("Режим: < ","Mode: < "))+(d.fullscreen?ui("Полный экран без рамки","Borderless desktop fullscreen"):ui("Оконный","Windowed"))+" >",
               std::string(ui("Лимит вывода FPS: < ","Output FPS cap: < "))+(d.fps?std::to_string(d.fps):ui("Без лимита","Unlimited"))+" >",

@@ -323,11 +323,11 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         for (const auto &note : note_translations)
             if (source == note.source) return append(note.key, note.default_text);
         constexpr auto prefix = "Revert in "sv, suffix = " s: keep / cancel"sv;
-        if (source.size() > prefix.size() + suffix.size() && source.starts_with(prefix) && source.ends_with(suffix)) {
+        if (source.size() >= prefix.size() + suffix.size() && source.starts_with(prefix) && source.ends_with(suffix)) {
             const auto seconds = source.substr(prefix.size(), source.size() - prefix.size() - suffix.size());
             // Keep unrelated host diagnostics separate from countdown state.
             unsigned value = 0;
-            if (seconds.size() > 2) return false;
+            if (seconds.empty() || seconds.size() > 2) return false;
             for (const char ch : seconds) {
                 if (ch < '0' || ch > '9') return false;
                 value = value * 10 + unsigned(ch - '0');
