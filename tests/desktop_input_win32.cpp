@@ -233,29 +233,27 @@ void snapshot_cases(const std::filesystem::path &folder) {
     const auto reader = [&](std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uint32_t &h) {
         called = true; w = h = 2; pixels = {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff}; return true;
     };
-    check(native_snapshot::capture(target, false, reader, error, width, height) && called && width == 2 && height == 2,
+    check(native_snapshot::capture(target, reader, error, width, height) && called && width == 2 && height == 2,
           "snapshot_native_adapter_writes_exclusive_UTF8_P6");
     const auto read = [&] { std::ifstream in(path, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
     const auto bytes = read();
     const std::string expected = std::string("P6\n2 2\n255\n") + std::string("\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff",12);
     check(bytes == expected, "snapshot_exact_P6_RGB_channel_order_and_payload");
-    check(!native_snapshot::capture(target, false, reader, error, width, height) && read() == bytes,
+    check(!native_snapshot::capture(target, reader, error, width, height) && read() == bytes,
           "snapshot_never_overwrites_existing_target");
     called = false;
-    check(!native_snapshot::capture(target + ".external", true, reader, error, width, height) && !called &&
-          !std::filesystem::exists(path.native()+L".external"), "snapshot_external_GS_refused_without_fake_readback");
-    check(!native_snapshot::capture("relative.ppm", false, reader, error, width, height) && !called,
+    check(!native_snapshot::capture("relative.ppm", reader, error, width, height) && !called,
           "snapshot_relative_path_rejected_before_adapter");
     auto absent = folder / L"absent-parent" / L"frame.ppm"; const auto au8 = absent.u8string();
-    check(!native_snapshot::capture(std::string(au8.begin(),au8.end()), false, reader, error, width, height) && !called,
+    check(!native_snapshot::capture(std::string(au8.begin(),au8.end()), reader, error, width, height) && !called,
           "snapshot_missing_parent_rejected_without_mkdir");
-    check(!native_snapshot::capture(std::string("C:\\invalid-")+char(0xff)+".ppm", false, reader, error, width, height) && !called,
+    check(!native_snapshot::capture(std::string("C:\\invalid-")+char(0xff)+".ppm", reader, error, width, height) && !called,
           "snapshot_invalid_UTF8_refused");
     const auto fail = [](std::vector<std::uint32_t> &, std::uint32_t &, std::uint32_t &) { return false; };
-    check(!native_snapshot::capture(target+".adapter-fail", false, fail, error, width, height) &&
+    check(!native_snapshot::capture(target+".adapter-fail", fail, error, width, height) &&
           !std::filesystem::exists(path.native()+L".adapter-fail"), "snapshot_adapter_failure_does_not_create_zero_image");
     const auto empty = [](std::vector<std::uint32_t> &, std::uint32_t &, std::uint32_t &) { return true; };
-    check(!native_snapshot::capture(target+".empty", false, empty, error, width, height) &&
+    check(!native_snapshot::capture(target+".empty", empty, error, width, height) &&
           !std::filesystem::exists(path.native()+L".empty"), "snapshot_empty_success_refused");
 }
 int worker(const wchar_t *report) {

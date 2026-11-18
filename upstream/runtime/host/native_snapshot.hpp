@@ -90,17 +90,16 @@ inline bool write_ppm(const std::filesystem::path &path, const std::vector<std::
     return ok;
 }
 // Call on the SDL/render owner only, after EE join and queue drain and BEFORE
-// graphics teardown. display_frame is synchronous native CPU/GPU readback;
+// graphics teardown. display_frame is synchronous native GPU readback;
 // copy_frame is async/previous-frame and is deliberately not used here.
 template<class ReadFrame>
-bool capture(const std::string &utf8, bool external, ReadFrame read_frame, std::string &error,
+bool capture(const std::string &utf8, ReadFrame read_frame, std::string &error,
              std::uint32_t &width, std::uint32_t &height) {
-    if (external) { error = "PS2_NATIVE_SNAPSHOT is unsupported for PCSX2 external GS; no fallback image"; return false; }
     std::filesystem::path path;
     if (!path_for(utf8, path, error)) return false;
     std::vector<std::uint32_t> pixels;
     width = height = 0;
-    if (!read_frame(pixels, width, height)) { error = "native display_frame CPU/GPU readback failed (no image written)"; return false; }
+    if (!read_frame(pixels, width, height)) { error = "native display_frame GPU readback failed (no image written)"; return false; }
     return write_ppm(path, pixels, width, height, error);
 }
 } // namespace native_snapshot

@@ -71,7 +71,6 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "ps2/os.hpp"
 #include "ps2/video.hpp"
 #include "ps2/native_video.hpp"
-#include "ps2/external_gs.hpp"
 #include "stretch.hpp"
 #ifdef PS2_GPU
 #include "../runtime/src/gs/gpu/gpu.hpp"  // retained presentation/deadline owner
@@ -95,8 +94,6 @@ SDL_Window *g_window = nullptr;
 #ifdef __APPLE__
 SDL_MetalView g_metal_view = nullptr;
 #endif
-SDL_Renderer *g_renderer = nullptr;
-SDL_Texture *g_texture = nullptr;
 ps2sound::OutputDeviceRecovery g_audio;
 void recover_audio_device();
 void audio_device_event(const SDL_AudioDeviceEvent&);
@@ -105,14 +102,10 @@ ps2sound::SoundPipe *g_pipe = nullptr;  // the game's sound: pushed by the emula
 SDL_GameController *g_pads[2] = {};
 // PS2_PAD_LOG=1 prints every change of what the two controller ports send to the game, and every rumble request
 bool g_pad_log = false;
-std::uint32_t g_tex_w = 0, g_tex_h = 0;
 host_simulation::Clock g_simulation_clock;
-std::vector<std::uint32_t> g_pixels;
 bool g_gpu_present = false;
-// Native threaded backends ingest source pictures independently of presentation.
-// External GS and frame-bound one-thread/capture routes keep their own owner.
-bool g_scheduled_sdl = false, g_scheduled_gpu = false;
-host_presentation::LatestPicture g_sdl_picture;
+// Threaded native rendering ingests source pictures independently of presentation.
+bool g_scheduled_gpu = false;
 
 // Where the window thread is in its own loop ("asking the system for events", "drawing") and since when. Always on: two stores per
 // step. The Linux watchdog prints it when no frame comes, so a window thread that is stuck in one call names the call (docs/linux.md,
@@ -173,8 +166,6 @@ std::atomic<bool> g_menu_hold{false};
 std::string g_key_note;  // the keys page's message line: what the last change did
 bool g_menu_redraw = false;  // show the picture again: the panel changed while the game sends none
 quickmenu::Picture g_menu_picture;
-SDL_Texture *g_menu_texture = nullptr;  // the panel for the SDL renderer (PS2_SDL_RENDERER=1)
-int g_menu_texture_w = 0, g_menu_texture_h = 0;
 Uint32 g_menu_opened_ticks = 0;
 int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
 
@@ -195,16 +186,6 @@ void refresh_title() {
     SDL_SetWindowTitle(g_window, title.c_str());
 }
 
-bool create_renderer() {
-    g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_ACCELERATED);
-    if (!g_renderer) g_renderer = SDL_CreateRenderer(g_window, -1, SDL_RENDERER_SOFTWARE);
-    if (!g_renderer) {
-        std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
-        return false;
-    }
-    return true;
-}
-
 #ifdef __APPLE__
 void destroy_metal_view() {
     if (!g_metal_view) return;
@@ -214,10 +195,7 @@ void destroy_metal_view() {
 #endif
 
 bool attach_gpu() {
-    if (const char *forced = std::getenv("PS2_SDL_RENDERER")) {
-        std::fprintf(stderr, "[window] WebGPU attach bypassed: PS2_SDL_RENDERER='%s'\n", forced);
-        return false;
-    }
+
     SDL_SysWMinfo info;
     SDL_VERSION(&info.version);
     if (!SDL_GetWindowWMInfo(g_window, &info)) {
@@ -874,12 +852,7 @@ bool rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
 // F2: the next look (step -1: the one before, from the quick menu). The title says which one, and the choice goes into keys.ini (the
 // other lines of the file stay as they are).
 void cycle_look(int step = 1) {
-    if (ps2::external_gs_selected()) {
-        g_notice_text = "PCSX2 GS: native picture-look filters unavailable";
-        g_notice_until = SDL_GetTicks() + 4000;
-        refresh_title();
-        return;
-    }
+
     g_look = (g_look + step + keymap::kLookCount) % keymap::kLookCount;
     g_keys.look = g_look;
     ps2::set_video_options(static_cast<std::uint32_t>(g_look));
@@ -935,7 +908,6 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     // boot-specialized GS sample grid is part of the preview.
     g_live_video.widescreen=before.widescreen;
     g_live_video.render_percent=before.render_percent;
-    g_live_video.scale=before.scale;
     std::fprintf(stderr,"[settings] host window %dx%d fullscreen=%d present_cap=%d cursor=%d; EE/audio speed unchanged\n",
         target.width,target.height,int(target.fullscreen),target.fps,target.cursor);
     return true;
@@ -991,7 +963,7 @@ bool edit_player_setting(quickmenu::Command command, int step) {
         }
         else if (command == Command::cursor) g_settings.draft.cursor = host_settings::cycle(g_settings.draft.cursor, step, {0,100,150,200});
         else if (command == Command::render_percent || command == Command::aspect) {
-            if (g_settings.path.empty() || ps2::external_gs_selected()) { g_settings.note = "Native video settings unavailable."; return false; }
+            if (g_settings.path.empty()) { g_settings.note = "Native video settings unavailable."; return false; }
             if(command==Command::aspect)g_settings.draft.widescreen=!g_settings.draft.widescreen;
             else host_settings::step_render(g_settings.draft,g_settings.current,step);
         } else return false;
@@ -1028,7 +1000,7 @@ void load_pc_settings_text(const std::filesystem::path &settings_path) {
 bool g_system_settings = false, g_system_advanced = false, g_system_audio = false;
 ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
-    result.available = g_window && !ps2::external_gs_selected() && !g_menu.is_open();
+    result.available = g_window && !g_menu.is_open();
     result.preview = g_settings.preview;
     result.recovery = g_settings.recovery;
     result.save_for_restart = g_system_settings && g_settings.restart_only();
@@ -1053,7 +1025,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.render_percent=video.render_percent;
     result.render_pending=g_settings.render_pending(video);
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
-    result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
+    result.fps=video.fps; result.cursor=video.cursor;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
     result.audio_output_default=video.audio_device.empty();
     // The original text widget is ASCII-only: display a safe preview, never use
     // it as identity. Unicode names remain exact in the host settings snapshot.
@@ -1203,8 +1175,7 @@ void toggle_fullscreen() {
 
 void window_pixels(int &w, int &h) {
     w = h = 0;
-    if (g_renderer) SDL_GetRendererOutputSize(g_renderer, &w, &h);
-    else SDL_GetWindowSizeInPixels(g_window, &w, &h);
+    SDL_GetWindowSizeInPixels(g_window, &w, &h);
 }
 
 // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
@@ -1213,7 +1184,7 @@ void menu_paint(bool show_again = true) {
     g_overlay_on = g_menu.is_open() || !g_note_text.empty() || g_player_access;
     if (!g_overlay_on) {
 #ifdef PS2_GPU
-        if (g_gpu_present && !ps2::external_gs_selected()) ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
+        if (g_gpu_present) ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
 #endif
         return;
     }
@@ -1249,7 +1220,6 @@ void menu_paint(bool show_again = true) {
         quickmenu::Menu::draw_access(w,h,g_menu_picture);
     }
     const quickmenu::Picture &p = g_menu_picture;
-    if (ps2::external_gs_selected()) return; // the selected external presenter owns the HWND
 #ifdef PS2_GPU
     if (g_gpu_present) {
         ps2::gs::gpu::set_overlay(p.rgba.data(), static_cast<std::uint32_t>(p.width), static_cast<std::uint32_t>(p.height), static_cast<std::uint32_t>(p.x),
@@ -1257,66 +1227,21 @@ void menu_paint(bool show_again = true) {
         return;
     }
 #endif
-    if (!g_renderer) return;
-    if (!g_menu_texture || g_menu_texture_w != p.width || g_menu_texture_h != p.height) {
-        if (g_menu_texture) SDL_DestroyTexture(g_menu_texture);
-        // ABGR8888 is a packed format: red in the low byte of the 32-bit value, as the panel is made
-        g_menu_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, p.width, p.height);
-        if (g_menu_texture) SDL_SetTextureBlendMode(g_menu_texture, SDL_BLENDMODE_BLEND);
-        g_menu_texture_w = p.width;
-        g_menu_texture_h = p.height;
-    }
-    if (g_menu_texture) SDL_UpdateTexture(g_menu_texture, nullptr, p.rgba.data(), p.width * 4);
-}
-
-// the SDL renderer: the panel on top of the game's picture, in window pixels (the game's picture is drawn with a logical size)
-void draw_menu_sdl() {
-    if (!g_overlay_on || !g_menu_texture) return;
-    int lw = 0, lh = 0;
-    SDL_RenderGetLogicalSize(g_renderer, &lw, &lh);
-    SDL_RenderSetLogicalSize(g_renderer, 0, 0);
-    const SDL_Rect place{g_menu_picture.x, g_menu_picture.y, g_menu_picture.width, g_menu_picture.height};
-    SDL_RenderCopy(g_renderer, g_menu_texture, nullptr, &place);
-    if (lw && lh) SDL_RenderSetLogicalSize(g_renderer, lw, lh);
 }
 
 // the last picture once more, with the panel as it is now: the game sends no new ones while it waits
 void menu_show_again() {
-    if (ps2::external_gs_selected()) { g_menu_redraw=false; return; } // no timer-only external presents
 #ifdef PS2_GPU
     if (g_gpu_present) {
-        if (g_scheduled_gpu) return; // serviced once by the deadline pump, never menu polling
+        if (g_scheduled_gpu) return;
         g_menu_redraw = !ps2::gs::gpu::present_again();
         return;
     }
 #endif
-    if (!g_renderer || !g_texture) { g_menu_redraw=false; return; }
-    const auto retire = [](std::uint64_t frame, bool success) { ps2::native_pointer_presented(frame, success); };
-    if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) {
-        if (g_scheduled_sdl) g_sdl_picture.completed(false, retire);
-        return;
-    }
-    if (!host_presentation::boundary.ready()) return;
-    int output_w = 0, output_h = 0;
-    if (SDL_GetRendererOutputSize(g_renderer, &output_w, &output_h)!=0 || output_w<=0 || output_h<=0) return;
-    const auto fitted = ps2::native_video::fit(output_w, output_h, ps2::g_options.widescreen);
-    const SDL_Rect destination{fitted.x, fitted.y, fitted.width, fitted.height};
-    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
-    if (SDL_RenderClear(g_renderer)!=0 || destination.w<=0 || destination.h<=0 ||
-        SDL_RenderCopy(g_renderer, g_texture, nullptr, &destination)!=0) {
-        host_presentation::completed(false);
-        if (g_scheduled_sdl) g_sdl_picture.completed(false, retire);
-        return;
-    }
-    draw_menu_sdl();
-    if (!host_presentation::begin()) return;
-    SDL_RenderPresent(g_renderer);
-    g_menu_redraw=false;
-    host_presentation::completed(true); // completed native call, not scanout/new animation
-    if (g_scheduled_sdl) g_sdl_picture.completed(ps2::g_options.sync_pictures, retire);
+    g_menu_redraw = false;
 }
 
-void service_sdl_presentation() {
+void service_gpu_presentation() {
 #ifdef PS2_GPU
     if (g_scheduled_gpu) {
         if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) {
@@ -1329,12 +1254,11 @@ void service_sdl_presentation() {
         return;
     }
 #endif
-    if (g_scheduled_sdl && g_sdl_picture.available() && host_presentation::boundary.ready()) menu_show_again();
 }
 
 int presentation_wait_timeout() {
     if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) return 4;
-    bool available = g_scheduled_sdl && g_sdl_picture.available();
+    bool available = false;
 #ifdef PS2_GPU
     if (g_scheduled_gpu) available = ps2::gs::gpu::scheduled_picture_available();
 #endif
@@ -1342,12 +1266,7 @@ int presentation_wait_timeout() {
 }
 
 void open_menu(const char *why, bool root=false) {
-    if (ps2::external_gs_selected()) {
-        g_notice_text = "PCSX2 GS: native quick menu unavailable (F11 fullscreen; F5/F8 savestates unsupported)";
-        g_notice_until = SDL_GetTicks() + 6000;
-        refresh_title();
-        return; // do not hold EE for an invisible wgpu/SDL overlay
-    }
+
     if (g_menu.is_open()) return;
     if (!reset_system_settings()) return;
     reload_keys_if_changed();
@@ -1725,7 +1644,7 @@ void poll() {
     window_stage("window thread: starting a pass of poll()");
     at1_host_input::publish(g_keys);
     g_desktop.set_focus(g_window && SDL_GetKeyboardFocus() == g_window);
-    if(g_player_root_pending&&ps2::picture_frame() && !ps2::external_gs_selected()) {
+    if(g_player_root_pending&&ps2::picture_frame()) {
         g_player_root_pending=false;open_menu("public in-window PC root",true);
     }
     const bool reverted=g_settings.tick(SDL_GetTicks(),g_desktop.focused(),set_player_video);
@@ -1733,7 +1652,7 @@ void poll() {
     const int remaining=g_settings.remaining(SDL_GetTicks());
     if(g_menu.is_open()&&(reverted||remaining!=g_preview_seconds)){g_preview_seconds=remaining;menu_paint();}
 
-    g_desktop.publish_environment(ps2::external_gs_selected(), ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked());
+    g_desktop.publish_environment(false, ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked());
     if (!g_script.empty()) play_pad_script();
     ps2::quick_watchdog();
     take_key_card_answer();
@@ -1813,56 +1732,13 @@ void poll() {
     poll_port(1);
     g_cursor.update(g_window);
     show_notice();
-    if (g_menu_redraw && !g_scheduled_sdl && !g_scheduled_gpu) menu_show_again();
+    if (g_menu_redraw && !g_scheduled_gpu) menu_show_again();
     if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)
         std::fprintf(stderr, "[hitch] reading the controllers and the notice took %.1f ms%s", ps2::hitch::ms_since(after_events), "\n");
 }
 
-void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
-    const auto frame=ps2::picture_frame(); // immutable kPresent token, NOT frames_run()
-    const auto failed=[&] { host_presentation::completed(false); if(frame)ps2::native_pointer_presented(frame,false); };
-    if (!g_window || !g_renderer || !rgba || !w || !h ||
-        (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) { failed(); return; }
-    if (!g_scheduled_sdl && !host_presentation::boundary.ready()) { host_presentation::begin(); failed(); return; }
-    if (!g_texture || w != g_tex_w || h != g_tex_h) {
-        if (g_scheduled_sdl) g_sdl_picture.clear(ps2::native_pointer_presented);
-        if (g_texture) SDL_DestroyTexture(g_texture);
-        g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, static_cast<int>(w), static_cast<int>(h));
-        SDL_RenderSetLogicalSize(g_renderer, 0, 0); // destination is in drawable pixels, as in the GPU path
-        g_tex_w = w;
-        g_tex_h = h;
-    }
-    if (!g_texture || SDL_UpdateTexture(g_texture, nullptr, rgba, static_cast<int>(w * 4))!=0) {
-        if (g_scheduled_sdl) g_sdl_picture.clear(ps2::native_pointer_presented);
-        failed(); return;
-    }
-    if (g_scheduled_sdl) {
-        // SDL owns an exact-current copy now; the queue may advance immediately.
-        // Do not cap source ingestion or delay its render-queue fence for a slot.
-        g_sdl_picture.replace(frame, ps2::native_pointer_presented);
-        return;
-    }
-    int output_w = 0, output_h = 0;
-    if (SDL_GetRendererOutputSize(g_renderer, &output_w, &output_h)!=0 || output_w<=0 || output_h<=0) { failed(); return; }
-    const auto fitted = ps2::native_video::fit(output_w, output_h, ps2::g_options.widescreen);
-    const SDL_Rect destination{fitted.x, fitted.y, fitted.width, fitted.height};
-    SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
-    if (SDL_RenderClear(g_renderer)!=0 || destination.w<=0 || destination.h<=0 ||
-        SDL_RenderCopy(g_renderer, g_texture, nullptr, &destination)!=0) { failed(); return; }
-    draw_menu_sdl();
-    if (!host_presentation::begin()) { failed(); return; }
-    SDL_RenderPresent(g_renderer); // SDL2 has a void result: completed native calls, not scanout/animation FPS
-    host_presentation::completed(true);
-    if(frame)ps2::native_pointer_presented(frame,ps2::g_options.sync_pictures);
-}
-
 void present() {
-    if (g_gpu_present) {
-        ps2::present_frame();
-        return;
-    }
-    std::uint32_t w = 0, h = 0;
-    if (ps2::display_frame(g_pixels, w, h)) show_pixels(g_pixels.data(), w, h);
+    ps2::present_frame();
 }
 
 double audio_seconds() { return static_cast<double>(SDL_GetPerformanceCounter()) / static_cast<double>(SDL_GetPerformanceFrequency()); }
@@ -2008,8 +1884,7 @@ void show_speed() {
     char frame[160] = "present dt n/a";
     if (gaps) std::snprintf(frame,sizeof frame,"present dt %.1f ms; recent %zu median/p95/p99/max %.1f/%.1f/%.1f/%.1f",(current.interval_ms-seen.interval_ms)/gaps,current.recent_intervals,current.median_ms,current.p95_ms,current.p99_ms,current.max_ms);
     char title[384],present_rate[64];
-    if(ps2::external_gs_selected())std::snprintf(present_rate,sizeof present_rate,"present n/a (external GS)");
-    else std::snprintf(present_rate,sizeof present_rate,"present %.1f FPS",double(current.presents-seen.presents)/seconds);
+    std::snprintf(present_rate,sizeof present_rate,"present %.1f FPS",double(current.presents-seen.presents)/seconds);
     const double queued = queued_ms();
     char stretched[40] = "";
     if (g_pipe && g_pipe->tempo() < 0.995) std::snprintf(stretched, sizeof stretched, ", stretched x%.1f", 1.0 / g_pipe->tempo());
@@ -2245,7 +2120,6 @@ void audio_callback(void *, Uint8 *stream, int length) {
     g_pipe->render(reinterpret_cast<std::int16_t *>(stream), static_cast<std::size_t>(length) / 4, audio_seconds(), mix_beep);
 }
 
-
 // All operations below run on the window/emulation owner. SDL_CloseAudioDevice
 // joins an in-flight callback; no SDL audio lock is held while closing it.
 struct AudioOutputOps {
@@ -2314,7 +2188,6 @@ void audio_device_event(const SDL_AudioDeviceEvent&e) {
     if(e.type==SDL_AUDIODEVICEREMOVED)g_audio.removed(e.which,e.iscapture!=0,SDL_GetTicks64(),g_audio_ops);
     else if(e.type==SDL_AUDIODEVICEADDED)g_audio.added(e.iscapture!=0,SDL_GetTicks64());
 }
-
 
 void write_audio_dumps() {
     static std::vector<std::int16_t> chunk;
@@ -2420,7 +2293,6 @@ int list_audio_outputs(std::ostream& out) {
     return 0;
 }
 
-
 // Diagnostic only: native CPU/GPU readback on the SDL/render owner. A failed
 // adapter/path is visible and never replaced with stale/zero-filled pixels.
 bool write_closing_native_snapshot() {
@@ -2430,7 +2302,7 @@ bool write_closing_native_snapshot() {
     std::string error;
     bool ok = false;
     try {
-        ok = native_snapshot::capture(target, ps2::external_gs_selected(), ps2::display_frame, error, width, height);
+        ok = native_snapshot::capture(target, ps2::display_frame, error, width, height);
     } catch (const std::exception &e) { error = e.what(); }
     if (ok) std::fprintf(stderr, "[native-snapshot] wrote P6 %ux%u from native display_frame: %s\n", width, height, target.c_str());
     else std::fprintf(stderr, "[native-snapshot] ERROR: %s; target=%s\n", error.c_str(), target.c_str());
@@ -2533,25 +2405,16 @@ bool open_window(bool fullscreen) {
         if (!g_look_forced) std::fprintf(stderr, "[video] PS2_LOOK=%s is not crisp, crisp_edges, soft, soft_edges, sharp, sharp_edges or 0 to 5, ignored\n", word.c_str());
     }
     load_keys();
-    // Only a legacy launch uses keys.ini's integer scale fallback. The native
-    // launcher supplies a percentage or an explicit legacy scale, never both.
-    if (!ps2::native_video::render_percent(std::getenv("PS2_RENDER_PERCENT"),g_settings.current.render_percent)) {
+    // Resolution is expressed in physical output pixels for every launch.
+    if (ps2::os::env("PS2_RENDER_PERCENT").empty()) ps2::os::set_env("PS2_RENDER_PERCENT", "100");
+    if (!ps2::native_video::render_percent(std::getenv("PS2_RENDER_PERCENT"),g_settings.current.render_percent) ||
+        !g_settings.current.render_percent) {
         std::fprintf(stderr,"[video] PS2_RENDER_PERCENT must be 50, 75, 100, 125, 150 or 200\n");return false;
-    }
-    const bool percentage=g_settings.current.render_percent!=0;
-    if (!percentage && !std::getenv("PS2_SCALE") && g_keys.scale >= 1 && g_keys.scale <= ps2::native_video::kMaxScale) {
-        ps2::os::set_env("PS2_SCALE", std::to_string(g_keys.scale));
-        std::fprintf(stderr, "[video] internal scale %dx from %s (scale = %d)\n", g_keys.scale, g_keys_path.c_str(), g_keys.scale);
     }
     // The picture pace (ps2/pace.hpp): the 'pace' line of keys.ini, unless PS2_PACE is set. The runtime reads it at boot, after this.
     if (!g_keys.pace.empty() && ps2::os::env("PS2_PACE").empty()) {
         ps2::os::set_env("PS2_PACE", g_keys.pace);
         ps2::os::set_env("PS2_PACE_FROM", g_keys_path);
-    }
-    g_settings.current.scale=0;
-    if (!percentage && !ps2::native_video::scale(std::getenv("PS2_SCALE"), g_settings.current.scale)) {
-        std::fprintf(stderr, "[video] PS2_SCALE must be a decimal integer in 1..%d; no silent clamp\n", ps2::native_video::kMaxScale);
-        return false;
     }
     g_settings.draft=g_settings.current;g_live_video=g_settings.current;
     // the 2D art filter the same way: PS2_SHARP_2D, else the 'sharp_2d' line of keys.ini, else sharp (gpu.cpp reads it at its start)
@@ -2561,7 +2424,7 @@ bool open_window(bool fullscreen) {
     g_sharp_next = g_sharp_locked ? g_sharp_now : (g_keys.sharp_2d >= 0 ? g_keys.sharp_2d : g_sharp_now);
     Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI | (fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0u);
 #ifdef __APPLE__
-    if (!std::getenv("PS2_SDL_RENDERER")) flags |= SDL_WINDOW_METAL;
+    flags |= SDL_WINDOW_METAL;
 #endif
     g_game_title = ps2::os::env("PS2_WINDOW_TITLE");
     const std::string initial_title = g_game_title.empty() ? g_speed_title : g_game_title + "   |   " + g_speed_title;
@@ -2573,8 +2436,7 @@ bool open_window(bool fullscreen) {
     int actual_w = 0, actual_h = 0, pixels_w = 0, pixels_h = 0;
     SDL_GetWindowSize(g_window, &actual_w, &actual_h);
     SDL_GetWindowSizeInPixels(g_window, &pixels_w, &pixels_h);
-    const auto raster=percentage?std::to_string(g_settings.current.render_percent)+"% of fitted output":
-                                 std::to_string(g_settings.current.scale)+"x legacy GS scale";
+    const auto raster=std::to_string(g_settings.current.render_percent)+"% of fitted output";
     std::fprintf(stderr, "[video] requested SDL client %dx%d; actual client %dx%d, drawable %dx%d; %s; raster request %s\n",
                  video.width, video.height, actual_w, actual_h, pixels_w, pixels_h,
                  fullscreen ? "borderless desktop fullscreen (desktop mode, not a mode switch)" : "windowed", raster.c_str());
@@ -2774,37 +2636,20 @@ static void report_presentation_statistics() {
 int run_window(const std::function<int()> &emulate) {
     ps2::at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run);
     const bool want_native_snapshot = !ps2::os::env("PS2_NATIVE_SNAPSHOT").empty();
-    const bool external = ps2::external_gs_selected();
-    if (g_settings.boot.render_percent && external) {
-        std::fprintf(stderr, "[video] PS2_RENDER_PERCENT requires the native GPU presenter\n");
-        return 1;
-    }
     g_gpu_present = attach_gpu();
-    if (g_settings.boot.render_percent && !g_gpu_present) {
-        std::fprintf(stderr, "[video] PS2_RENDER_PERCENT cannot attach native GPU drawable; refusing fallback\n");
+    if (!g_gpu_present) {
+        std::fprintf(stderr, "[video] cannot attach the required native GPU drawable\n");
         return 1;
     }
-    // Forced SDL, missing WMInfo and unsupported targets still initialize GS.
-    // On the attached route gs::init is idempotent, so no second GPU startup.
-    ps2::init_graphics();
-    if (external && !g_gpu_present) {
-        std::fprintf(stderr, "[external-gs] cannot attach SDL Win32 HWND; refusing SDL/wgpu fallback\n");
-        return 1;
-    }
-    std::fprintf(stderr, "[window] %s\n", external ? "presenting through standalone PCSX2 GS" : g_gpu_present ? "presenting through WebGPU" : "presenting through SDL");
-    if (!g_gpu_present && !create_renderer()) return 1;
-    // The asynchronous readback returns an older image without its frame token.
-    // SDL pointer ACKs require exact-current pixels; never ACK latest EE for an
-    // older readback. This affects display transfer, not EE/SPU clock/pacing.
-    if (!g_gpu_present) ps2::g_options.sync_pictures = true;
+    ps2::init_graphics(); // idempotent after native window attachment
+    std::fprintf(stderr, "[window] presenting through the native WebGPU renderer\n");
     const bool threads = !std::getenv("PS2_ONE_THREAD") && !std::getenv("PS2_TIME") && ps2::g_options.frames_dir.empty();
-    g_scheduled_sdl = threads && !g_gpu_present;
 #ifdef PS2_GPU
-    g_scheduled_gpu = threads && g_gpu_present && !external;
+    g_scheduled_gpu = threads;
     ps2::gs::gpu::set_scheduled_presentation(g_scheduled_gpu);
 #endif
     std::fprintf(stderr, "[present] scheduling=%s; repeats are native presents, not new game pictures\n",
-                 g_scheduled_gpu ? "independent WebGPU deadline" : g_scheduled_sdl ? "independent SDL deadline" : "source-bound backend/capture");
+                 g_scheduled_gpu ? "independent WebGPU deadline" : "source-bound capture");
     if (!threads) {
         ps2::g_options.on_vblank = on_vblank;
         // The game runs on this thread, so while it waits for a live translation (15 to 35 s) it must still take the window's messages, or
@@ -2860,12 +2705,12 @@ int run_window(const std::function<int()> &emulate) {
         result = emulate();
         // The extra diagnostic present passes through the VU outbox and forces
         // its final held render batch to publish before the owner drains it.
-        if (want_native_snapshot && !external) ps2::post_present();
-        if (external || want_native_snapshot) ps2::drain_vu_thread();
+        if (want_native_snapshot) ps2::post_present();
+        if (want_native_snapshot) ps2::drain_vu_thread();
         done.store(true);
         ps2::wake_render_thread();
     });
-    const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> copy = show_pixels, none;
+    const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> no_readback;
     while (!done.load()) {
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
             const auto p0 = WaitLog::Clock::now();
@@ -2880,9 +2725,9 @@ int run_window(const std::function<int()> &emulate) {
         // The source queue always advances, including while the cap is closed.
         // A short queue budget near the deadline prevents a continuous producer
         // from starving the native presenter. No EE/audio pacing moves here.
-        const double budget = (g_scheduled_sdl || g_scheduled_gpu) ? host_presentation::boundary.work_budget_ms(8.0) : 8.0;
-        const bool idle = ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, budget) == ps2::Rendered::idle;
-        service_sdl_presentation(); // also runs with zero new source pictures/menu hold
+        const double budget = g_scheduled_gpu ? host_presentation::boundary.work_budget_ms(8.0) : 8.0;
+        const bool idle = ps2::render_pending(true, no_readback, show_speed, budget) == ps2::Rendered::idle;
+        service_gpu_presentation(); // also runs with zero new source pictures/menu hold
         const auto t1 = WaitLog::Clock::now();
         if (idle) {
             window_stage("waiting for source work or the native presentation deadline");
@@ -2896,18 +2741,14 @@ int run_window(const std::function<int()> &emulate) {
         }
     }
     emulation.join();
-    if (want_native_snapshot && !external) {
-        while (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, {}, 1000.0) != ps2::Rendered::idle) {}
+    if (want_native_snapshot) {
+        while (ps2::render_pending(true, no_readback, {}, 1000.0) != ps2::Rendered::idle) {}
     }
-    if (g_scheduled_sdl) g_sdl_picture.clear(ps2::native_pointer_presented);
 #ifdef PS2_GPU
     if (g_scheduled_gpu) ps2::gs::gpu::set_scheduled_presentation(false); // drain before stats/SDL teardown
 #endif
     if (!write_closing_native_snapshot() && result == 0) result = 1;
-    if (external) {
-        while (ps2::render_pending(true, {}, {}, 1000.0) != ps2::Rendered::idle) {}
-        ps2::shutdown_graphics(); // GSclose on the owner, before SDL destroys the HWND
-    }
+
     ps2::flush_memory_card();
     finish_audio();
     report_presentation_statistics();

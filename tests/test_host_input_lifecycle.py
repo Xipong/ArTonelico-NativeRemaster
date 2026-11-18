@@ -46,7 +46,7 @@ class HostInputLifecycle(unittest.TestCase):
         self.assertIn("g_port_gate[port].deliver(game_allowed, at1_host_input::neutral(pressed, lx, ly, rx, ry), physical_select)", window)
         self.assertIn("at1_host_input::neutral(pressed, lx, ly, rx, ry)", window)
         self.assertIn("g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked()", window)
-        self.assertIn("g_desktop.publish_environment(ps2::external_gs_selected(), ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked())", window)
+        self.assertIn("g_desktop.publish_environment(false, ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked())", window)
         self.assertIn("(g_desktop.focused() || !g_script.empty())", window)
 
 
