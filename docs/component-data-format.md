@@ -21,7 +21,7 @@ The producer needs room for one logical disc plus small indexes and filesystem o
 
 The importer preserves component bytes unchanged. Gap files preserve filesystem metadata, padding and any other bytes not covered by named file extents. There is no second ISO or PAK in the output. Native PLAYER export uses [source-named RPK files and the exact byte-range sidecar](installed-rpk-assets.md) rather than including a physical `assets/RPK.BIN`. Separately the export replaces the physical retail `STREAM.AFS` file with [named ADX tracks and its compatibility sidecar](installed-stream-audio.md). Neither conversion modifies the import.
 
-Place the resulting `game-data` beside the Windows launcher or pass `ArTonelicoLauncher.exe --game-data <directory>`. The runtime reads those files directly. ISO and AT1PAK01 are inputs only to the offline importer; neither is a game launch or PLAYER packaging option.
+Place the resulting `game-data` beside the Windows launcher or pass `ArTonelico.exe --game-data <directory>`. The runtime reads those files directly. ISO and AT1PAK01 are inputs only to the offline importer; neither is a game launch or PLAYER packaging option.
 
 ## Index and offline admission
 
