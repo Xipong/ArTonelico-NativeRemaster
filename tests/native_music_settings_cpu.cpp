@@ -4,31 +4,32 @@
 using namespace at1_player_settings;
 int main(int argc,char**argv){
  assert(argc==2);const auto file=fs::path(argv[1])/"player-settings.ini";
- Settings original{{"profile","desktop-fhd"}};
- auto candidate=original;apply_audio_selection(candidate,false,std::string{},false);
- assert(!candidate.count("music_pack")&&candidate.at("audio_mode")=="adaptive");
- atomic_ini(file,candidate);assert(read_player(file)==candidate);
- // Unicode and spaces are persisted as UTF-8, not an ANSI path or a filename stem.
+ // The installed soundtrack path is canonical UTF-8, not an ANSI path or a
+ // filename stem. Selecting the original soundtrack keeps the installed pack.
  const std::string path="music-pack/Музыка 音楽/album manifest.txt";
- apply_audio_selection(candidate,true,path,true);atomic_ini(file,candidate);
- const auto saved=read_player(file);assert(saved.at("music_pack")==path&&saved.at("audio_mode")=="direct");
- auto canceled=saved;apply_audio_selection(canceled,true,std::string{},false);
- assert(read_player(file)==saved); // staged dialog cancellation never writes
- auto untouched=saved;apply_audio_selection(untouched,false,std::string{},true);
- assert(untouched==saved); // canceled picker/untouched field does not erase the pack
- // Saving unrelated in-game video controls keeps launcher audio keys intact.
- Video video;video.width=2560;video.height=1440;video.fps=120;video.scale=6;
+ Settings original{{"profile","custom"},{"music_pack",path},{"audio_mode","direct"},{"soundtrack","installed"}};
+ atomic_ini(file,original);const auto saved=read_player(file);assert(saved==original);
+ // Unknown snapshots preserve audio/asset settings on unrelated video saves.
+ Video video;video.width=2560;video.height=1440;video.fps=120;video.render_percent=150;
  const auto with_video=save_video(file,saved,video);
- assert(with_video.at("music_pack")==path&&with_video.at("audio_mode")=="direct");
- candidate=with_video;apply_audio_selection(candidate,true,std::string{},false);
- atomic_ini(file,candidate);const auto reset=read_player(file);
- assert(reset.count("music_pack")&&reset.at("music_pack").empty()&&reset.at("audio_mode")=="adaptive");
- // The exact same selection helper handles the Win32 UTF-16 control strings.
- std::map<std::wstring,std::wstring> wide;
- const std::wstring wide_path=L"C:\\Музыка 音楽\\album manifest.txt";
- apply_audio_selection(wide,true,wide_path,true);
- assert(wide.at(L"music_pack")==wide_path&&wide.at(L"audio_mode")==L"direct");
- apply_audio_selection(wide,false,std::wstring{},false);assert(wide.at(L"music_pack")==wide_path);
+ assert(with_video.at("music_pack")==path&&with_video.at("audio_mode")=="direct"&&with_video.at("soundtrack")=="installed");
+ // An unapplied draft is local; changing soundtrack/audio controls must not
+ // erase the pack or write until the canonical save boundary is reached.
+ auto draft=video;draft.audio_mode=0;draft.soundtrack=Soundtrack::original;
+ const auto staged=video_patch(draft);
+ assert(staged.at("audio_mode")=="adaptive"&&staged.at("soundtrack")=="original"&&!staged.count("music_pack"));
+ assert(read_player(file)==with_video);
+ const auto original_soundtrack=save_video(file,with_video,draft,&video);
+ assert(original_soundtrack.at("music_pack")==path&&original_soundtrack.at("audio_mode")=="adaptive"&&original_soundtrack.at("soundtrack")=="original");
+ assert(soundtrack(original_soundtrack.at("soundtrack"))==Soundtrack::original);
+ auto installed=draft;installed.soundtrack=Soundtrack::installed;
+ const auto selected=save_video(file,original_soundtrack,installed,&draft);
+ assert(selected.at("soundtrack")=="installed"&&selected.at("music_pack")==path);
+ assert(soundtrack(selected.at("soundtrack"))==Soundtrack::installed);
+ // A menu opened before another writer selects a pack cannot overwrite it.
+ auto concurrent=selected;concurrent["music_pack"]="music-pack/other/manifest.txt";atomic_ini(file,concurrent);
+ bool refused=false;try{(void)save_video(file,selected,draft,&installed);}catch(const std::exception&){refused=true;}
+ assert(refused&&read_player(file)==concurrent);
  assert(!player_keys.count("music_loops")&&!player_keys.count("AT1_LOSSLESS_GAME_LOOPS"));
- std::cout<<"native music selection, UTF-8 persistence, cancel/reset and video-save preservation PASS\n";
+ std::cout<<"native soundtrack selection, UTF-8 persistence, canceled draft, unrelated saves and concurrent pack change PASS\n";
 }
