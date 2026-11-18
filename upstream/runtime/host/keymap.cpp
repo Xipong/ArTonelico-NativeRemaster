@@ -1,7 +1,6 @@
 #include "keymap.hpp"
 
 #include "ps2/pace.hpp"
-#include "ps2/native_video.hpp"
 
 #include <SDL.h>
 
@@ -160,7 +159,6 @@ std::string with_line(const std::string &file_text, const std::string &name, con
 
 std::string with_look(const std::string &file_text, int look) { return with_line(file_text, "look", std::string("look = ") + look_word(look)); }
 
-std::string with_scale(const std::string &file_text, int scale) { return with_line(file_text, "scale", "scale = " + std::to_string(scale)); }
 
 const char *sharp_2d_word(int sharp) {
     static const char *const kWords[] = {"soft", "sharp", "sharpest"};
@@ -303,13 +301,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else config.look = found;
             continue;
         }
-        if (name == "scale") {
-            const std::string &v = value; // preserve signs: squash("-1") would turn it into a valid "1"
-            int parsed = 1;
-            if (ps2::native_video::scale(v.c_str(), parsed)) config.scale = parsed;
-            else bad("scale is an integer from 1 to 6, ignored");
-            continue;
-        }
+
         if (name == "sharp2d") {
             const std::string v = squash(value);
             int found = -1;
