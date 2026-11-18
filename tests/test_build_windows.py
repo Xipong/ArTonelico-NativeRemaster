@@ -1856,3 +1856,13 @@ def test_portable_raw_reuse_rejects_identity_drift(tmp_path, monkeypatch, mutati
     if mutation is None:assert fresh_raw_generated(tmp_path/'unavailable-history')==raw
     else:
         with pytest.raises(AssertionError):fresh_raw_generated(tmp_path/'unavailable-history')
+
+
+def test_alternate_battle_flush_receipts_match_their_version():
+    hooks = {pc: 'unit_0001.cpp' for pc in ('001069D0', '001068C0', '00106A90', '00106320')}
+    hooks.update({'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp'})
+    for version, admitted, rejected in ((1, '00106B6C', '00106BF4'), (2, '00106BF4', '00106B6C')):
+        fmt = f'at1-texture-label-unit-output-v{version}'
+        assert module.valid_texture_label_hooks({'format': fmt, 'hooks': {**hooks, admitted: 'unit_0001.cpp'}})
+        assert not module.valid_texture_label_hooks({'format': fmt, 'hooks': {**hooks, rejected: 'unit_0001.cpp'}})
+    assert not module.valid_texture_label_hooks({'format': 'unknown', 'hooks': hooks})

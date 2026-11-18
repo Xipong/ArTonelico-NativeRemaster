@@ -266,7 +266,7 @@ def instrument(folder, output, elf, binding, binding_path=PROFILE):
     files['unit_0005.cpp'] = (prefix(Path(elf).read_bytes(), p, digest) + centered.replace(label, label + CENTER_INSERTION, 1)).encode()
     files['unit_0001.cpp'] = instrument_flush(files['unit_0001.cpp'].decode()).encode()
     root = Path(__file__).resolve().parents[1]
-    receipt = {'format': 'at1-texture-label-unit-output-v1', 'input': current,
+    receipt = {'format': 'at1-texture-label-unit-output-v2', 'input': current,
         'instrumenter_sha256': sha(Path(__file__).read_bytes()), 'profile_sha256': digest,
         'module_sources': {n: sha((root / n).read_bytes()) for n in ('native/at1_texture_labels.cpp','native/at1_texture_labels.hpp','native/at1_native_ui.hpp','native/at1_native_packets.hpp','native/at1_battle_names.hpp','native/at1_battle_commands.hpp','native/at1_rodin_pc_font.hpp','native/at1_utf8.hpp')},
         'hooks': {'00118B58': UNIT, '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp', '00106BF4': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}, 'source_sprites': [s['sprite'] for s in p['labels']],

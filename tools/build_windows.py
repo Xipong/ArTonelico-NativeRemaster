@@ -561,6 +561,17 @@ def texture_label_source_files(project: Path) -> dict:
     return result
 
 
+def valid_texture_label_hooks(record):
+    # The second GIF flush moved to its post-DMA join in v2.
+    alternate = {'at1-texture-label-unit-output-v1': '00106B6C',
+                 'at1-texture-label-unit-output-v2': '00106BF4'}.get(record.get('format'))
+    return alternate is not None and record.get('hooks') == {
+        '00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp',
+        '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp',
+        alternate: 'unit_0001.cpp', '00106320': 'unit_0001.cpp',
+    }
+
+
 def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
                                    project: Path | None = None) -> dict:
     """Optional AOT producer; staging the cold-state module does not enable it."""
@@ -585,13 +596,12 @@ def validate_texture_label_receipt(generated: Path, runtime: Path, native: dict,
                  'texture-label generated receipt')
     record = json.loads(path.read_text())
     profile = json.loads((project / TEXTURE_LABEL_PROFILE).read_text())
-    if (record.get('format') != 'at1-texture-label-unit-output-v1'
+    if (not valid_texture_label_hooks(record)
             or record.get('instrumenter_sha256') != script['sha256']
             or record.get('profile_sha256') != sources[TEXTURE_LABEL_PROFILE]['sha256']
             or record.get('input', {}).get('profile_sha256') != sources[TEXTURE_LABEL_PROFILE]['sha256']
             or record.get('input', {}).get('elf_sha256') != native.get('elf_sha256')
-            or native.get('elf_sha256') != profile.get('elf_sha256')
-            or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}):
+            or native.get('elf_sha256') != profile.get('elf_sha256')):
         raise ValueError('texture-label producer format/profile/ELF/hooks drift')
     mappings = {**TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
     canonical = native.get('canonical_native_sources', {})

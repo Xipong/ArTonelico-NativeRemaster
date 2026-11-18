@@ -2053,12 +2053,11 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
             profile_sha = sources[builder.TEXTURE_LABEL_PROFILE]['sha256']
             inputs = record.get('input', {}).get('files')
             outputs = record.get('files')
-            if (record.get('format') != 'at1-texture-label-unit-output-v1'
+            if (not builder.valid_texture_label_hooks(record)
                     or record.get('instrumenter_sha256') != hooks['script']['sha256']
                     or record.get('module_sources') != expected or record.get('profile_sha256') != profile_sha
                     or record.get('input', {}).get('profile_sha256') != profile_sha
                     or record.get('input', {}).get('elf_sha256') != provenance.get('accepted_elf_sha256')
-                    or record.get('hooks') != {'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp', '00106B6C': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'}
                     or not isinstance(inputs, dict) or not inputs or not isinstance(outputs, dict)
                     or set(inputs) != set(outputs) or (previous is not None and inputs != previous)):
                 fail('texture-label archive transform/profile/chain mismatch')
