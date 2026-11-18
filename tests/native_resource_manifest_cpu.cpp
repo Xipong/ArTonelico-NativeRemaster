@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 #include <type_traits>
@@ -125,6 +126,20 @@ void session_cases(const std::filesystem::path &root,const PackageCase &test,boo
     check(cpu.budget==finish_before.budget-std::int32_t((asset.decoded_size+15)/16) && cpu.pc==finish_before.pc,
           "completion changed PC or lost copy timing accounting");
     check(!session.finish(cpu),"completed frame was handled again");
+    // Restored/exhausted CPU budgets must stay exhausted after native copying.
+    // In particular, signed underflow must not wrap into a positive timeslice.
+    for (const auto budget : {std::numeric_limits<std::int32_t>::min(),
+                              std::numeric_limits<std::int32_t>::min()+1,
+                              std::int32_t(-1), std::int32_t(0), std::int32_t(1)}) {
+        cpu=request(asset.logical_name);
+        check(session.prepare(cpu)==asset.decoded_size,"budget regression prepare failed");
+        completion(cpu);cpu.budget=budget;
+        const auto expected=std::max(std::int64_t(budget)-std::int64_t((asset.decoded_size+15)/16),
+                                    std::int64_t(std::numeric_limits<std::int32_t>::min()));
+        check(session.finish(cpu) && !session.pending_count(),"budget regression finish failed");
+        check(cpu.budget==expected,"native resource copy budget underflowed");
+    }
+
     Session restored;check(restored.configure(file,kElfSha256,error,test.binding),"restore configure failed");
     state::Reader reader(saved.out.data(),saved.out.size());reader.set_version(12);restored.state(reader);
     cpu=request(asset.logical_name);completion(cpu);

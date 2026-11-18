@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <stdexcept>
 
 namespace ps2::at1_native_resources {
@@ -171,7 +172,10 @@ bool Session::finish(Cpu &c) {
     scene_registry_revision::written(dest,unsigned(data.size()));
     std::memcpy(PS2_RAM+dest,data.data(),data.size());
     st32(p.out,std::uint32_t(data.size()));
-    c.budget -= std::int32_t((data.size()+15)/16); // bounded native copy accounting, no clock reset
+    // Preserve an exhausted timeslice, including a restored near-minimum budget.
+    // Widen before charging: signed wrap could otherwise grant a positive slice.
+    const auto budget=std::int64_t(c.budget)-std::int64_t((data.size()+15)/16);
+    c.budget=std::int32_t(std::max(budget,std::int64_t(std::numeric_limits<std::int32_t>::min())));
     *it={}; // Guest allocation survives package/session changes; original free owns it.
     return true;
 }
