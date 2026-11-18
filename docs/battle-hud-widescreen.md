@@ -92,5 +92,4 @@ The accelerated capture is a geometry check, not an audio or frame-rate benchmar
 To repeat the visual check with three private replay archives, use
 `python tests/measure_battle_status.py CLASSIC.zip OLD_WIDE.zip NEW_WIDE.zip`.
 Each contains `27999.png` from the presented drawable, not a raw GS snapshot.
-The production desktop coordinator's command/target tests are separate from this
-pad-driven visual replay.
+The `c1576d5` PLAYER archive (SHA-256 `b6606adafdf273ffb37fe37fda4de093634495bdea9108d309a2c6d4f80e8307`) was also exercised from a fresh relocated install at 16:9, using only its own launcher, EXE and game-data. The entire frame 27999 matched the accepted `c13ed11` wide capture (0 differing pixels; panel NCC 0.977015). On that same run a controller Confirm at frame 28200 wrote enemy ID 0 and committed count 1 via return `1d1584`. At frame 28500 the original battle allocation `1531d60` had turn 1 and enemy 0's base HP was 149955. These are read-only watch/exit observations, not a loaded state or a mouse-input test.
