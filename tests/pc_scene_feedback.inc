@@ -1,0 +1,28 @@
+int main(){using namespace live;unsigned checks=0;auto check=[&](bool v){assert(v);++checks;};
+std::array<unsigned,80>s{};std::array<unsigned,112>r{};
+auto reset=[&]{SC=Scene{};SD=DeferredScene{};LV={};LV.cap_bytes=1ull<<30;SC.width=2557;SC.height=1439;SC.logical_w=640;SC.logical_h=448;
+s={};r={};s[0]=s[40]=2048;s[3]=s[43]=1;s[10]=s[50]=639u<<16;s[11]=s[51]=447u<<16;
+s[40]|=2|16;s[52]=64;s[53]=10;s[54]=1;s[55]=10|(9<<8);
+for(int i=0;i<4;++i){auto*q=r.data()+28*i;q[0]=i==0?0:1;q[1]=1;q[6]=std::bit_cast<unsigned>(640.f);q[7]=std::bit_cast<unsigned>(448.f);q[18]=std::bit_cast<unsigned>(640.f*16);q[19]=std::bit_cast<unsigned>(448.f*16);}
+};
+auto run=[&](unsigned count){LiveBatch b{};b.prims=r.data();b.prim_count=count;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;scene_batch(b,false,~0u,{});};
+reset();run(3);check(SC.valid);check(LV.ops.size()==5); // clear draw, copy, feedback draw, fresh copy, feedback draw
+for(unsigned i=0;i<5;++i){check(LV.ops[i].kind==(i%2?LOp::Copy:LOp::Draw));if(i%2){check(LV.ops[i].rect[2]==2557&&LV.ops[i].rect[3]==1439);}else{check(LV.ops[i].clear==(i==0));check((LV.ops[i].src!=nullptr)==(i!=0));check(LV.ops[i].run_count==1);}}
+check(LV.setups.size()==4*48);check(LV.setups[2*48+41]==8&&LV.setups[3*48+41]==8);check(LV.setups[48+41]==0);
+auto*tex=s.data()+40;auto*shape=r.data()+28;
+check(scene_identity_feedback(tex,shape,false));check(!scene_identity_feedback(tex,shape,true));
+for(unsigned word:{12u,13u,14u}){auto v=tex[word];++tex[word];check(!scene_identity_feedback(tex,shape,false));tex[word]=v;}
+for(unsigned flag:{16384u}){tex[0]|=flag;check(!scene_identity_feedback(tex,shape,false));tex[0]&=~flag;}
+for(unsigned flag:{0x200u,0x400u}){shape[1]|=flag;check(!scene_identity_feedback(tex,shape,false));shape[1]&=~flag;}
+shape[18]=std::bit_cast<unsigned>(639.f*16);check(!scene_identity_feedback(tex,shape,false));shape[18]=std::bit_cast<unsigned>(640.f*16);
+tex[7]=2u<<24;check(!scene_identity_feedback(tex,shape,false));tex[7]=0;
+// A late unsupported feedback must roll back ALL this batch's queued ops,
+// including its already-planned snapshots. No half-valid scene survives.
+reset();r[3*28+18]=std::bit_cast<unsigned>(639.f*16);run(4);check(!SC.valid);check(LV.ops.empty()&&LV.vertices.empty()&&LV.runs.empty()&&LV.setups.empty());
+reset();LV.cap_bytes=1;run(2);check(!SC.valid&&LV.ops.empty());
+reset();s[50]=100|(200u<<16);s[51]=50|(99u<<16);run(2);check(SC.valid&&LV.ops.size()==3);
+check(LV.ops[1].rect[0]==scene_edge(100,2557,640)&&LV.ops[1].rect[1]==scene_edge(50,1439,448));
+check(LV.ops[1].rect[2]==scene_edge(201,2557,640)-scene_edge(100,2557,640));
+check(LV.ops[1].rect[3]==scene_edge(100,1439,448)-scene_edge(50,1439,448));
+std::printf("PASS scene identity feedback %u checks\n",checks);
+}

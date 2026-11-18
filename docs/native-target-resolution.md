@@ -65,6 +65,13 @@ textured primitives and unsupported interpolants/depth remain on the original
 path. The offscreen probe checks line/point coverage and color on both QHD
 and a 2557×1439 target.
 
+Identity point-sampled feedback sprites may read the same owned CT24/CT32
+scene. The renderer snapshots the exact PC pixels in the draw's scissor
+before each read, after all earlier draws. This preserves subpixel detail
+and successive effects see each other's writes. Transformed UVs, bilinear
+sampling, other render targets, unproven aliases and unsupported texture
+formats still use the compatibility path. Movie admission is unchanged.
+
 ## Cold raster grid, live output rectangle
 
 At device startup, fit the drawable to the current 16:9 or 4:3 policy. Multiply

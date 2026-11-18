@@ -385,7 +385,12 @@ fn shade(in: VOut) -> Shaded {
         let from_target = DIRECT && (source & 1u) != 0u;
         let edge_mem = (source & 2u) != 0u;
         var t: vec4<f32>;
-        if (PC_SCENE_RGBA8) {
+        if (DIRECT && (source & 8u) != 0u) {
+            // CPU admission proves identity point UVs into this owned scene.
+            // The snapshot has the exact target extent: keep its native sample,
+            // rather than quantizing through a logical GS texel coordinate.
+            t = unpack(convert(tex, target_raw(tex, i32(in.pos.x), i32(in.pos.y))));
+        } else if (PC_SCENE_RGBA8) {
             t = pc_hd_sample(b, vec2<f32>(u,vv), (flags & F_BILINEAR) != 0u);
         } else if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
             var xy = vec2<i32>(floor(vec2<f32>(u, vv)));

@@ -2863,9 +2863,13 @@ Rect unite(Rect a, const Rect &b) {
     return a;
 }
 
+// Live reservations include scene shadows retained by queued/deferred generations.
+std::uint64_t g_scene_shadow_bytes = 0;
+
 // The GPU objects of one size of one target. Work that is already in the list keeps pointing at the Gen it was made for when the target grows.
 struct Gen {
     int w = 0, h = 0;
+    std::uint64_t scene_shadow_bytes = 0;
     std::uint64_t id = 0;  // never reused, so a cached bind group can name the picture it samples
     WGPUTexture color = nullptr, depth = nullptr;
     WGPUTextureView color_view = nullptr, depth_view = nullptr;
@@ -2880,6 +2884,7 @@ struct Gen {
     };
     SrcGroup src_groups[4];  // render bind groups whose texture is another picture or the shadow copy, most recent first
     ~Gen() {
+        g_scene_shadow_bytes -= scene_shadow_bytes;
         for (SrcGroup &s : src_groups)
             if (s.group) memlog::del_group(s.group);
         if (shadow_view) wgpuTextureViewRelease(shadow_view);
@@ -3142,7 +3147,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     return g;
 }
 
-void make_shadow(Gen &g) {
+void make_shadow(Gen &g, bool scene = false) {
     if (g.shadow) return;
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension = WGPUTextureDimension_2D;
@@ -3152,8 +3157,12 @@ void make_shadow(Gen &g) {
     td.format = WGPUTextureFormat_RGBA8Unorm;
     td.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
     g.shadow = memlog::new_texture(g_gpu.ctx->device, &td);
-    g.shadow_view = wgpuTextureCreateView(g.shadow, nullptr);
-    LV.bytes += static_cast<std::uint64_t>(g.w) * g.h * 4;
+    if (g.shadow) g.shadow_view = wgpuTextureCreateView(g.shadow, nullptr);
+    if (g.shadow) {
+        const auto bytes = static_cast<std::uint64_t>(g.w) * g.h * 4;
+        if (scene) g_scene_shadow_bytes += g.scene_shadow_bytes = bytes;
+        else LV.bytes += bytes;
+    }
 }
 
 // Cached bind groups that sample picture `id` are dropped (the picture is going away; a cached group would keep its texture alive).
@@ -4068,6 +4077,26 @@ void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si) {
     }
 }
 
+// Only an identity point sprite can read the exact owned scene here. No
+// downconverted GS shadow, transformed UVs, unknown alias, or cross-target
+// ownership is inferred. Each admitted draw snapshots the current PC pixels.
+bool scene_identity_feedback(const std::uint32_t *s, const std::uint32_t *r, bool replacement) {
+    if (replacement || !SC.valid || !SC.gen || SC.fpsm > 1 ||
+        (r[1] & 255u) != 1 || (r[1] & (0x200u | 0x400u)) ||
+        (s[0] & (2u | 16u | 16384u)) != (2u | 16u) ||
+        s[12] != SC.fbp || s[13] != SC.fbw || s[14] != SC.fpsm)
+        return false;
+    const unsigned tw = s[15] & 255u, th = s[15] >> 8;
+    if (tw > 11 || th > 11 || ((s[7] >> 24) & 3u) > 1 || ((s[7] >> 26) & 3u) > 1)
+        return false;
+    const float x = f(r[4]), y = f(r[5]), w = f(r[6]), h = f(r[7]);
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(w) || !std::isfinite(h) ||
+        x < 0 || y < 0 || w <= 0 || h <= 0 || x+w > SC.logical_w || y+h > SC.logical_h ||
+        x+w > (1u << tw) || y+h > (1u << th)) return false;
+    return f(r[15]) == x*16 && f(r[16]) == y*16 &&
+           f(r[18]) == (x+w)*16 && f(r[19]) == (y+h)*16;
+}
+
 // Real scene feedback is not sampled from a downconverted PC picture. The
 // canonical CT24 target does not write the high lane read by AT1's T8H/T4H.
 bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<const std::uint32_t> rgba8) {
@@ -4361,10 +4390,20 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
     if ((SC.color_pages & SC.depth_pages).any()) { scene_refuse("color/depth alias"); return; }
     if (!SC.gen) SC.gen = make_gen(SC.width, SC.height, SC.logical_w, SC.logical_h);
 
-    const auto v0 = LV.vertices.size(), s0 = LV.setups.size(), r0 = LV.runs.size();
+    const auto v0 = LV.vertices.size(), s0 = LV.setups.size(), r0 = LV.runs.size(), o0 = LV.ops.size();
     const auto fail = [&](const char *why) {
-        LV.vertices.resize(v0); LV.setups.resize(s0); LV.runs.resize(r0);
+        LV.vertices.resize(v0); LV.setups.resize(s0); LV.runs.resize(r0); LV.ops.resize(o0);
         scene_refuse(why);
+    };
+    std::size_t pending = r0;
+    const auto emit = [&](bool feedback) {
+        if (pending == LV.runs.size()) return;
+        LOp &o = push_op(LOp::Draw, SC.gen.get());
+        o.scene = true; o.clear = opened;
+        o.src = feedback ? SC.gen.get() : nullptr;
+        o.run_first = static_cast<std::uint32_t>(pending);
+        o.run_count = static_cast<std::uint32_t>(LV.runs.size() - pending);
+        pending = LV.runs.size(); opened = false;
     };
     const std::uint32_t base = s0 / kHwSetup;
     std::uint32_t rgba8_draws = 0;
@@ -4397,7 +4436,9 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool triangle = (r[1] & 3u) == 0;
         if ((l.ztest || l.zwrite) && (!SC.depth || SC.zbp != b.zbp || SC.zpsm != b.zpsm)) return fail("unowned depth");
         if ((l.ztest || l.zwrite) && (r[24] > s[23] || (triangle && (r[24] + double(f(r[25])) > s[23] || r[24] + double(f(r[26])) > s[23])))) return fail("clamped depth");
-        if ((s[0] & 2u) && !scene_texture_ok(s, r, rgba8)) return fail("render-target feedback or unknown texture bounds");
+        const bool feedback = scene_identity_feedback(s, r, !rgba8.empty());
+        if ((s[0] & 2u) && !feedback && !scene_texture_ok(s, r, rgba8))
+            return fail("render-target feedback or unknown texture bounds");
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
             *xy = scene_edge(std::min(a & 65535u, n), target, n);
@@ -4408,9 +4449,23 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         axis(s[10], SC.logical_w, SC.width, sc, sc + 2);
         axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
         if (!sc[2] || !sc[3]) continue;
+        if (feedback) {
+            if (!SC.gen->shadow) {
+                const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
+                if (LV.bytes > LV.cap_bytes || g_scene_shadow_bytes > LV.cap_bytes - LV.bytes ||
+                    bytes > LV.cap_bytes - LV.bytes - g_scene_shadow_bytes)
+                    return fail("scene feedback memory budget");
+                make_shadow(*SC.gen, true);
+            }
+            if (!SC.gen->shadow || !SC.gen->shadow_view) return fail("scene feedback allocation");
+            emit(false); // all earlier draws must execute before the snapshot
+            LOp &copy = push_op(LOp::Copy, SC.gen.get());
+            // Identity sampling cannot leave this physical draw scissor.
+            std::memcpy(copy.rect, sc, sizeof sc);
+        }
         const bool atlas_bounds = scene_indexed_point_sprite(s, r, l.scene_rgba8);
         std::uint32_t si = base + r[0];
-        if (atlas_bounds) {
+        if (atlas_bounds || feedback) {
             // The original GS setup can be shared by different atlas tiles.
             si = static_cast<std::uint32_t>(LV.setups.size() / kHwSetup);
             LV.setups.resize(LV.setups.size() + kHwSetup, 0);
@@ -4418,14 +4473,16 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         auto *w = LV.setups.data() + std::size_t(si) * kHwSetup;
         std::memcpy(w, s, kSetupWords * 4);
         w[40] = l.alpha_out ? 1u : 0u;
-        if (atlas_bounds) {
+        if (feedback) {
+            w[41] = 8u; // exact physical sample from the preceding owned snapshot
+        } else if (atlas_bounds) {
             w[41] = 4u; // original indexed sprite footprint in words 42 and 43
             w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]), (r[1] & 0x400u) != 0);
             w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]), false);
         } else {
             w[42] = record; // PC_SCENE_RGBA8 reads the descriptor from the submit arena
         }
-        if (LV.runs.size() == r0 || !(LV.runs.back().look == l) || std::memcmp(LV.runs.back().scissor, sc, sizeof sc)) {
+        if (LV.runs.size() == pending || !(LV.runs.back().look == l) || std::memcmp(LV.runs.back().scissor, sc, sizeof sc)) {
             Run &run = LV.runs.emplace_back();
             run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
             run.look = l;
@@ -4457,13 +4514,11 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
             SC.sprites += !triangle;
         }
         rgba8_draws += l.scene_rgba8;
+        if (feedback) emit(true); // snapshot cannot be reused by a later self-read
     }
     if (LV.runs.size() != r0) {
         SC.rgba8_draws += rgba8_draws;
-        LOp &o = push_op(LOp::Draw, SC.gen.get());
-        o.scene = true; o.clear = opened;
-        o.run_first = static_cast<std::uint32_t>(r0);
-        o.run_count = static_cast<std::uint32_t>(LV.runs.size() - r0);
+        emit(false);
     }
 }
 
