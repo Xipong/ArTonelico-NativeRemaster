@@ -22,8 +22,7 @@ if(WIN32)
 endif()
 
 if(EMSCRIPTEN)
-    add_compile_options(-msimd128 -mtail-call -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -pthread)
-    add_link_options(-msimd128 -mtail-call -fwasm-exceptions -sWASM_LEGACY_EXCEPTIONS=0 -pthread)
+    message(FATAL_ERROR "Ar tonelico uses the native desktop player; the browser runtime is retired")
 endif()
 
 if(NOT EMSCRIPTEN)
@@ -112,9 +111,7 @@ else()
         runtime/src/ipu/ipu.cpp
         runtime/src/gs/gs.cpp
         runtime/src/gs/gif.cpp
-        runtime/src/gs/external.cpp
         runtime/src/gs/queue.cpp
-        runtime/src/gs/raster.cpp
         runtime/src/iop/cpu.cpp
         runtime/src/iop/kernel.cpp
         runtime/src/iop/libs.cpp
@@ -195,6 +192,9 @@ if(NOT EMSCRIPTEN)
 endif()
 
 set(PS2_WGPU_DIR "${CMAKE_SOURCE_DIR}/third_party/wgpu-native" CACHE PATH "wgpu-native release folder")
+if(PS2_GENERATED AND NOT EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
+    message(FATAL_ERROR "The native player requires wgpu-native; software rendering is retired")
+endif()
 if(EMSCRIPTEN OR EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
     set(PS2_GS_WGSL "${CMAKE_BINARY_DIR}/gs_wgsl.cpp")
     add_custom_command(OUTPUT "${PS2_GS_WGSL}"
@@ -204,8 +204,7 @@ if(EMSCRIPTEN OR EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
     add_custom_command(OUTPUT "${PS2_BLIT_WGSL}"
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
         DEPENDS runtime/src/gs/gpu/blit.wgsl cmake/embed.cmake)
-    # The experimental hardware drawing path (hwdraw*, hwcache*, hwstat*): off unless PS2_GPU_HW=1 is set. The browser build
-    # compiles the three files as empty stubs and embeds none of its shaders.
+    # Native hardware drawing and target caches used by the desktop renderer.
     set(PS2_HW_SOURCES runtime/src/gs/gpu/hwdraw.cpp runtime/src/gs/gpu/hwstat.cpp runtime/src/gs/gpu/hwcache.cpp)
     if(NOT EMSCRIPTEN)
         set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
@@ -242,12 +241,7 @@ if(EMSCRIPTEN OR EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
             target_link_libraries(ps2runtime ${PS2_API} "-framework Metal" "-framework QuartzCore" "-framework Foundation" "-framework CoreFoundation" "-framework IOKit" "-framework IOSurface" objc)
         endif()
     endif()
-    # the GS's mipmapping in the software reference and the draw program, no game data (docs/mipmap.md): ninja ps2mipmaptest
-    if(NOT EMSCRIPTEN)
-        add_executable(ps2mipmaptest EXCLUDE_FROM_ALL tests/mipmap.cpp)
-        target_include_directories(ps2mipmaptest PRIVATE runtime/src)
-        target_link_libraries(ps2mipmaptest PRIVATE ps2runtime)
-    endif()
+
 endif()
 
 # Differential test of the experimental card path (hwdraw.cpp) against the painter: ninja ps2hwalpha. Links the runtime (the draw path is the game's own).
@@ -500,35 +494,17 @@ if(PS2_GENERATED)
         target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
     endif()
 
-    if(EMSCRIPTEN)
-        set(PS2_WEB_ELF "" CACHE FILEPATH "Game executable preloaded as /game/core.elf")
-        set(PS2_WEB_BOOT_FILE "" CACHE FILEPATH "Text file holding the argv[0] the game sees, preloaded as /game/boot.txt")
-        set(PS2_WEB_PATCHES "" CACHE FILEPATH "Patch list the runtime writes into memory, preloaded as /game/patches.txt")
-        add_executable(ps2web host/web.cpp)
-        if(PS2_WEB_BOOT_FILE)
-            target_link_options(ps2web PRIVATE "SHELL:--preload-file \"${PS2_WEB_BOOT_FILE}@/game/boot.txt\"")
-        endif()
-        if(PS2_WEB_PATCHES)
-            target_link_options(ps2web PRIVATE "SHELL:--preload-file \"${PS2_WEB_PATCHES}@/game/patches.txt\"")
-        endif()
-        target_link_libraries(ps2web PRIVATE ps2game ps2runtime)
-        target_link_options(ps2web PRIVATE --profiling-funcs -sJSPI -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=268435456 -sPTHREAD_POOL_SIZE=2 -sALLOW_TABLE_GROWTH=1 -lidbfs.js -sSTACK_SIZE=16777216 -sENVIRONMENT=web
-            -sEXPORTED_FUNCTIONS=_main,_ps2web_pad,_ps2web_pad_connected,_ps2web_resize,_ps2web_gpu_ms,_ps2web_frames,_ps2web_primitives,_ps2web_audio_ring,_ps2web_audio_queued_ms,_ps2web_idle_ms,_ps2web_vu_interpreted,_ps2web_quick_state,_ps2web_video_options,_ps2web_stream
-            -sEXPORTED_RUNTIME_METHODS=callMain,addRunDependency,removeRunDependency,HEAPU8,ENV
-            --shell-file ${CMAKE_SOURCE_DIR}/web/shell.html --preload-file ${PS2_WEB_ELF}@/game/core.elf)
-        set_target_properties(ps2web PROPERTIES SUFFIX ".html" LINK_DEPENDS ${CMAKE_SOURCE_DIR}/web/shell.html)
-        return()
-    endif()
-
     add_executable(ps2run host/main.cpp host/crash.cpp)  # crash.cpp: the lines a crash writes to the log
     target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
     if(WIN32)
-        set(PS2_EMBEDDED_PLAYER_SOURCE "" CACHE FILEPATH "Source of the embedded Ar tonelico Windows entry")
-        if(PS2_EMBEDDED_PLAYER_SOURCE)
-            target_sources(ps2run PRIVATE "${PS2_EMBEDDED_PLAYER_SOURCE}")
-            target_compile_definitions(ps2run PRIVATE AT1_EMBEDDED_PLAYER)
-            target_link_libraries(ps2run PRIVATE bcrypt shell32 user32)
+        set(PS2_EMBEDDED_PLAYER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../native/port_launcher.cpp"
+            CACHE FILEPATH "Source of the embedded Ar tonelico Windows entry")
+        if(NOT EXISTS "${PS2_EMBEDDED_PLAYER_SOURCE}")
+            message(FATAL_ERROR "The native Windows player requires its embedded entrypoint source")
         endif()
+        target_sources(ps2run PRIVATE "${PS2_EMBEDDED_PLAYER_SOURCE}")
+        target_compile_definitions(ps2run PRIVATE AT1_EMBEDDED_PLAYER)
+        target_link_libraries(ps2run PRIVATE bcrypt shell32 user32)
     endif()
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
         target_sources(ps2run PRIVATE host/profile.cpp)
@@ -539,21 +515,13 @@ if(PS2_GENERATED)
         target_link_libraries(ps2run PRIVATE winmm)
     endif()
     if(WIN32)
-        # The main thread of a headless run (and the window thread) get 1 MB on Windows, 8 MB on Linux; the emulation thread's own
-        # size is set in host/big_stack_thread.hpp. Untested on Windows (no Windows build on the Linux PC): the llvm-mingw linker
-        # (lld) takes --stack,<bytes> as the stack reserve of the executable.
-        # PS2_WIN_SMALL_STACK=ON (scripts/wine-bench.sh build --small-stack) builds the old way, with Windows' default 1 MB stacks, to
-        # check that the test bench still sees the stack overflow of public issue 42 (docs/wine-bench.md).
-        option(PS2_WIN_SMALL_STACK "Windows: no big stacks (the behaviour before lane boot-stack), only for the test bench" OFF)
-        if(PS2_WIN_SMALL_STACK)
-            target_compile_definitions(ps2run PRIVATE PS2_SMALL_STACK)
-        else()
-            target_link_options(ps2run PRIVATE -Wl,--stack,16777216)
-        endif()
+        # Keep the production stack reserve; the former overflow-reproduction
+        # configuration is not a second player build.
+        target_link_options(ps2run PRIVATE -Wl,--stack,16777216)
         list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/third_party/sdl2")
         set(SDL2_NO_MWINDOWS ON)
     endif()
-    find_package(SDL2 QUIET)
+    find_package(SDL2 REQUIRED)
     if(SDL2_FOUND AND NOT EMSCRIPTEN)
         target_sources(ps2run PRIVATE host/window.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
         target_compile_definitions(ps2run PRIVATE PS2_WINDOW)
