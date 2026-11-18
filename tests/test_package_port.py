@@ -196,16 +196,10 @@ class ExportTests(unittest.TestCase):
         return subprocess.check_output(['git', '-c', 'init.defaultBranch=fixture', '-C', str(root), *args], stderr=subprocess.PIPE)
 
     def bind_source(self, root, label):
-        revision = self.git(root, 'rev-parse', 'HEAD').decode().strip()
-        changed = set(self.git(root, 'diff', '--name-only', '-z', 'HEAD').decode().split('\0')) - {''}
-        changed |= set(self.git(root, 'ls-files', '--others', '--exclude-standard', '-z').decode().split('\0')) - {''}
-        diff = self.git(root, 'diff', '--binary', 'HEAD')
-        patch = put(self.project, 'patches/' + label + '.patch', diff)
-        cfg = {'base_revision': revision, 'files': {n: port.digest(root / n) for n in sorted(changed)},
-               'diff_sha256': hashlib.sha256(diff).hexdigest(),
-               'patches': [{'path': 'patches/' + label + '.patch', 'sha256': port.digest(patch)}]}
-        json_put(self.project, 'config/' + label + '.json', cfg)
-        return {'revision': revision, 'modified_files': cfg['files'], 'diff_sha256': cfg['diff_sha256'], 'patches': cfg['patches']}
+        helper = port.build_helper().source_tree_binding()
+        snapshot = helper.capture(root)
+        json_put(self.project, 'config/' + label + '.json', snapshot)
+        return helper.validate(root, snapshot)
 
     def rebind_runtime_receipt(self):
         """Refresh Git/source evidence, never silently refresh feature stamps."""
@@ -235,6 +229,7 @@ class ExportTests(unittest.TestCase):
     def call(self, *extra, source=False, success=True):
         command = [sys.executable, '-B', str(PROJECT / 'tools/package_port.py'), '--source-only' if source else '--player',
                    '--project', str(self.project), '--runtime-source', str(self.runtime),
+                   '--runtime-binding', str(self.project / 'config/runtime-text-binding.json'),
                    '--destination', str(self.destination)]
         if not source:
             for flag, value in [('runtime-build', self.nb),

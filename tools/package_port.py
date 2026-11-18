@@ -303,35 +303,8 @@ def git(root: Path, *args: str) -> bytes:
     return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE)
 
 
-def source_identity(root: Path, binding_path: Path, project: Path) -> dict:
-    cfg = load_json(binding_path)
-    if cfg.get('format') == 'at1-source-tree-v1':
-        return build_helper().source_tree_binding().validate(root, binding_path)
-    revision = cfg.get('base_revision', '')
-    if not re.fullmatch('[0-9a-f]{40}', revision) or git(root, 'rev-parse', 'HEAD').decode().strip() != revision:
-        fail('source binding revision drift: ' + str(root))
-    files = cfg.get('files')
-    if not isinstance(files, dict) or not files:
-        fail('missing source binding files')
-    for name, expected in files.items():
-        path = contained(root, name)
-        if not isinstance(expected, str) or not SHA.fullmatch(expected) or digest(path) != expected:
-            fail('source binding content drift: ' + name)
-    changed = set(git(root, 'diff', '--relative', '--name-only', '-z', 'HEAD', '--', '.').decode().split('\0')) - {''}
-    changed |= set(git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', '.').decode().split('\0')) - {''}
-    diff = hashlib.sha256(git(root, 'diff', '--relative', '--binary', 'HEAD', '--', '.')).hexdigest()
-    if changed != set(files) or cfg.get('diff_sha256') != diff:
-        fail('source binding path/diff drift: ' + str(root))
-    patches = cfg.get('patches', [])
-    if not isinstance(patches, list) or not patches:
-        fail('missing reviewed source patches')
-    for item in patches:
-        if not isinstance(item, dict) or set(item) != {'path', 'sha256'}:
-            fail('invalid source patch binding')
-        path = contained(project, item['path'])
-        if digest(path) != item.get('sha256'):
-            fail('source patch drift: ' + item['path'])
-    return {'revision': revision, 'modified_files': files, 'diff_sha256': diff, 'patches': patches}
+def source_identity(root: Path, binding_path: Path | None, project: Path) -> dict:
+    return build_helper().source_identity(root, binding_path)
 
 
 def build_helper():
@@ -951,8 +924,7 @@ def included_upstream_source(name: str) -> bool:
 
 
 def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str):
-    names = set(git(root, 'ls-tree', '-r', '--name-only', '-z', 'HEAD').decode().split('\0')) - {''}
-    names |= set(verified_source_files(identity))
+    names = set(verified_source_files(identity))
     for name in sorted(names):
         safe_name(name)
         if not included_upstream_source(name):
@@ -963,7 +935,7 @@ def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str):
 
 
 def add_project_sources(payload: Payload, project: Path, *, exclude=()):
-    roots = {'tools', 'tests', 'native', 'src', 'patches', 'config', 'docs', 'localization', 'third_party'}
+    roots = {'tools', 'tests', 'native', 'src', 'config', 'docs', 'localization', 'third_party'}
     paths = sorted(project.rglob('*'))
     import_dirs = {path.parent for path in paths if path.name.casefold() in (COMPONENT_LAYOUT, 'disc.at1pak')}
     import_dirs.discard(project)
@@ -1508,9 +1480,8 @@ def prepare(args):
             for name in (*cursor_files, 'assets/cursors/at1-crystal.svg'):
                 payload.file(args.project, name)
             contained(args.project, 'tools/build_input_cursor.py')
-    source_bindings = [('runtime_binding', args.runtime_binding)]
-    for label, path in source_bindings:
-        provenance[label] = binding(path)
+    if args.runtime_binding is not None:
+        provenance['runtime_binding'] = binding(args.runtime_binding)
     validate_fonts(args.project, payload)
     validate_defaults(args.project)
     provenance['canonical_launcher_defaults'] = binding(contained(args.project, 'config/launcher-defaults.ini'))
@@ -2868,7 +2839,6 @@ def main(argv=None) -> int:
                 if getattr(args, key) is None:
                     fail('required --' + key.replace('_', '-'))
             args.project = args.project.resolve(strict=True)
-            args.runtime_binding = args.runtime_binding or args.project / 'config/runtime-text-binding.json'
             for key in required:
                 if key != 'destination':
                     path = getattr(args, key)

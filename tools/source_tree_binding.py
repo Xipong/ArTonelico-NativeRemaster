@@ -2,7 +2,7 @@
 """Capture/check an exact source subtree inside a Git worktree, without writes.
 
 The snapshot covers the current source files, including nonignored untracked
-files. It identifies content; it does not replace review or legacy patch gates.
+files. It identifies the complete content consumed by the native build.
 """
 from __future__ import annotations
 

@@ -691,35 +691,14 @@ def mapped_windows_command(build: Path, commands: list[list[str]]) -> list[str]:
 
 
 def source_identity(runtime: Path, binding_path: Path | None) -> dict:
+    """Bind the complete current source tree; partial patch receipts are retired."""
+    helper = source_tree_binding()
     if binding_path is not None:
-        binding = json.loads(binding_path.read_text())
-        if binding.get('format') == 'at1-source-tree-v1':
-            return source_tree_binding().validate(runtime, binding_path)
-    revision = subprocess.check_output(['git', '-C', str(runtime), 'rev-parse', 'HEAD'], text=True).strip()
-    diff = subprocess.check_output(['git', '-C', str(runtime), 'diff', '--relative', '--binary', 'HEAD', '--', '.'])
-    changed = set(subprocess.check_output(['git', '-C', str(runtime), 'diff', '--relative', '--name-only', '-z', 'HEAD', '--', '.']).decode().split('\0')) - {''}
-    changed |= set(subprocess.check_output(['git', '-C', str(runtime), 'ls-files', '--others', '--exclude-standard', '-z', '--', '.']).decode().split('\0')) - {''}
-    if not changed and binding_path is None:
-        prefix = subprocess.check_output(['git', '-C', str(runtime), 'rev-parse', '--show-prefix'], text=True).strip()
-        if prefix:
-            # Vendored sources are already committed in the parent project.
-            # Bind their full scoped inventory, independently of sibling edits.
-            helper = source_tree_binding()
-            return helper.validate(runtime, helper.capture(runtime))
-        return {'revision': revision, 'modified_files': {}, 'diff_sha256': hashlib.sha256(diff).hexdigest()}
-    if binding_path is None:
+        return helper.validate(runtime, binding_path)
+    changed = subprocess.check_output(['git', '-C', str(runtime), 'status', '--porcelain', '--untracked-files=all', '--', '.'])
+    if changed:
         raise ValueError('runtime source is modified; supply its explicit reviewed --source-binding')
-    binding = json.loads(binding_path.read_text())
-    if binding.get('base_revision') != revision or set(binding.get('files', {})) != changed:
-        raise ValueError('runtime source binding revision/path drift')
-    for name, expected in binding['files'].items():
-        relative = Path(name)
-        if relative.is_absolute() or '..' in relative.parts or digest(runtime / relative) != expected:
-            raise ValueError('runtime source binding content drift: ' + name)
-    if hashlib.sha256(diff).hexdigest() != binding.get('diff_sha256'):
-        raise ValueError('runtime patch diff drift')
-    return {'revision': revision, 'modified_files': binding['files'], 'diff_sha256': binding['diff_sha256'],
-            'patches': binding.get('patches', [])}
+    return helper.validate(runtime, helper.capture(runtime))
 
 
 def source_tree_binding():
