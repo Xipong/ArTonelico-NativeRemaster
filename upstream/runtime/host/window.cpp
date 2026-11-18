@@ -1652,7 +1652,7 @@ void poll() {
     const int remaining=g_settings.remaining(SDL_GetTicks());
     if(g_menu.is_open()&&(reverted||remaining!=g_preview_seconds)){g_preview_seconds=remaining;menu_paint();}
 
-    g_desktop.publish_environment(false, ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked());
+    g_desktop.publish_environment(ps2::g_options.widescreen, !g_menu.is_open() && !g_port_gate[0].blocked());
     if (!g_script.empty()) play_pad_script();
     ps2::quick_watchdog();
     take_key_card_answer();

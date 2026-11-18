@@ -1,6 +1,6 @@
 #pragma once
 // Native input transport values only: no SDL, guest addresses, queues or policy.
-// Enum ordinals, aggregate field order and defaults are part of the existing ABI.
+// Host and native consumers share this value protocol and are rebuilt together.
 #include <array>
 #include <cstdint>
 
@@ -29,7 +29,7 @@ struct PointerCommand {
 };
 struct PointerResult { bool owned{}; std::uint16_t buttons{}; std::uint64_t generation{}; };
 struct HostEnvironment {
-    bool published{}, focused{}, external{}, widescreen{};
+    bool published{}, focused{}, widescreen{};
     std::uint64_t viewport_revision{};
 };
 

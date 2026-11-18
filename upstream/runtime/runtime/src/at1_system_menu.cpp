@@ -519,7 +519,7 @@ void navigation_renew(std::uint32_t owner,std::uint32_t h,const PageBinding &b,b
        (n.phase==2&&(state.view.advanced!=n.advanced||state.view.audio!=n.audio)) ||
        read<std::uint32_t>(h+12)!=n.phase || read<std::uint32_t>(owner)!=h+(n.phase==1?root_offset:child_offset) ||
        read<std::uint64_t>(h+24) || ps2::frame_count()!=ps2::frames_run() || g_watch_on ||
-       !env.published || !env.focused || env.external || env.viewport_revision!=n.viewport || env.widescreen!=n.wide) {
+       !env.published || !env.focused || env.viewport_revision!=n.viewport || env.widescreen!=n.wide) {
         navigation_reset();return;
     }
     desktop_input::keyboard_navigation().publish(ps2::frame_count(),n.viewport);
@@ -530,7 +530,7 @@ std::uint32_t mouse_pressed(Cpu &c,const PageBinding &b,std::uint32_t original,s
     const auto p=mouse_adjustment;
     const auto env=desktop_input::pointer_bridge().environment();
     if(!p.mask)return original;
-    if(original || g_watch_on || !env.published || !env.focused || env.external ||
+    if(original || g_watch_on || !env.published || !env.focused ||
        env.viewport_revision!=p.viewport || env.widescreen!=p.wide ||
        (tested_mask!=32 && tested_mask!=128) ||
        c.r[16].d[0]!=p.owner || c.r[29].d[0]+32!=p.owner ||
@@ -552,7 +552,7 @@ std::uint32_t mouse_level(Cpu &c,const PageBinding &b,std::uint32_t original,uns
     if(p.level<0)return original;
     const auto env=desktop_input::pointer_bridge().environment();RootTarget now;
     if(p.level>100 || p.row<3 || p.row>4 || setting!=(p.row==3?4u:3u) ||
-       g_watch_on || !env.published || !env.focused || env.external || env.viewport_revision!=p.viewport ||
+       g_watch_on || !env.published || !env.focused || env.viewport_revision!=p.viewport ||
        env.widescreen!=p.wide || c.r[13].d[0]!=b.settings || c.r[16].d[0]!=p.owner ||
        c.r[29].d[0]+32!=p.owner || c.r[28].d[0]!=b.global_pointer ||
        read<std::uint64_t>(p.owner-16)!=b.update_caller || header(p.owner,b)!=p.header ||
@@ -1096,7 +1096,7 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
     auto &bridge=desktop_input::pointer_bridge();const auto env=bridge.environment();
     const auto frame=ps2::frame_count();const auto p=pointer_shown;
     if (!pointer_surface) return false;
-    if (frame!=ps2::frames_run() || !pointer_matches(p) || !env.focused || env.external ||
+    if (frame!=ps2::frames_run() || !pointer_matches(p) || !env.focused ||
         env.widescreen!=p.wide || env.viewport_revision!=p.viewport || frame<p.frame || frame-p.frame>2) {
         pointer_revoke();bridge.clear();return false; // never replay a refused click later
     }
