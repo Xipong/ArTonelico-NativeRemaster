@@ -1,7 +1,7 @@
-"""Real Windows launcher tests; synthetic child only, no game, HWND or file picker.
+"""Real Windows launcher tests; synthetic in-process callback only, no game, HWND or file picker.
 
 agent-storage run --task at-launcher-tests --keep out/launcher-tests.json -- \
-  agent-python -B tests/test_port_launcher.py --launcher <private EXE> [--real-game-data <own component directory>]
+  agent-python -B tests/test_port_launcher.py [--player <private EXE>] [--real-game-data <own component directory>]
 The test-only build pins a generated ELF hash at compile time. Production has no
 runtime source-check override and must reject the same synthetic boot.elf.
 """
@@ -17,10 +17,11 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('build_launcher', PROJECT / 'tools/build_launcher.py')
+spec = importlib.util.spec_from_file_location('windows_toolchain', PROJECT / 'tools/windows_toolchain.py')
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 ELF = bytearray(b'\0' * 512)
@@ -58,82 +59,53 @@ def native_json(exe, *args, env=None, cwd=None):
     return result, payload
 
 
-class LauncherTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not os.environ.get('AGENT_OUT_DIR'):
-            raise RuntimeError('use agent-storage run')
-        cls.source_hashes = {name: builder.digest(PROJECT / name) for name in [*builder.SOURCE_BINDINGS, 'native/at1_player_settings.hpp']}
-        cls.temp = tempfile.TemporaryDirectory(prefix='launcher-', dir=os.environ['AGENT_OUT_DIR'])
-        cls.root = Path(cls.temp.name)
-        # agent-storage retained outputs deliberately normalize permissions.
-        # Execute a private byte-identical copy, not chmod a settled artifact.
-        cls.production = cls.root / 'production-launcher.exe'
-        shutil.copy2(OPTIONS.launcher.resolve(strict=True), cls.production)
-        cls.production.chmod(0o755)
-        cls.fixture = cls.root / 'portable путь 空間'
-        (cls.fixture / 'gs/resources/shaders').mkdir(parents=True)
-        (cls.fixture / 'gs/pcsx2gs.dll').write_bytes(b'synthetic; never loaded')
-        (cls.fixture / 'config').mkdir()
-        shutil.copy2(PROJECT / 'config/launcher-defaults.ini', cls.fixture / 'config/launcher-defaults.ini')
-        # Retain the explicitly supported legacy GS lane; native defaults and
-        # its distinct payload/environment contract are exercised separately.
-        defaults = cls.fixture / 'config/launcher-defaults.ini'
-        defaults.write_text(defaults.read_text(encoding='utf-8').replace('renderer=native', 'renderer=pcsx2'), encoding='utf-8')
-        for font in ['mplusrounded1c/MPLUSRounded1c-Medium.ttf', 'ptserifcaption/PT_Serif-Caption-Web-Regular.ttf']:
-            target = cls.fixture / 'assets/fonts' / font
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(PROJECT / 'assets/fonts' / font, target)
-        cls.text_source = cls.fixture / 'text source 源'
-        cls.text_source.mkdir()
-        (cls.text_source / 'SLPS_256.04').write_bytes(ELF)
-        (cls.text_source / 'RPK.BIN').write_bytes(b'synthetic source; never consumed by runtime')
-        cls.text_package = cls.fixture / 'optional пакет.at1ru'
-        cls.text_package.write_bytes(b'synthetic package; fake child observes environment only')
-        cls.ru_story = cls.fixture / 'localization/ru-opening/opening.at1ru'
-        cls.ru_ui = cls.fixture / 'localization/ru-opening/basic-ui.at1ui'
-        cls.ru_story.parent.mkdir(parents=True)
-        for target in [cls.ru_story, cls.ru_ui]:
-            target.write_bytes(b'synthetic package; fake child observes environment only')
-        cls.ui_package = cls.fixture / 'optional UI пакет.at1ui'
-        cls.ui_package.write_bytes(b'synthetic UI package; fake child observes environment only')
-        cls.bundle = make_bundle(cls.fixture / 'game-data')
-        cls.exe = cls.fixture / 'ArTonelicoLauncher.exe'
-        cls.winenv = builder.windows_env(cls.root)
-        compile_cmd = [str(OPTIONS.cxx), *builder.FLAGS,
-                       '-DARTONELICO_TEST_SOURCE_SHA256="' + SYNTHETIC_HASH + '"',
-                       *(builder.winpath(PROJECT / name) for name in builder.SOURCES), *builder.LIBRARIES,
-                       '-o', builder.winpath(cls.exe)]
-        result = run(compile_cmd, env=cls.winenv)
-        if result.returncode:
-            raise AssertionError(result.stdout + result.stderr)
-        cls.exe.chmod(0o755)
-        child_source = cls.root / 'fake_child.cpp'
-        include = builder.winpath(PROJECT / 'native/port_launcher.cpp').replace('\\', '/')
-        child_source.write_text('#define ARTONELICO_LAUNCHER_NO_MAIN\n#include <memory>\n#include "' + include + '"\n' + r'''
+SOURCE_BINDINGS = ('native/port_launcher.cpp', 'native/at1_player_settings.hpp',
+                   'native/at1_battle_text.hpp', 'config/launcher-defaults.ini')
+LIBRARIES = ('-lbcrypt', '-lshell32', '-luser32')
+EXPECTED_ELF = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
+CALLBACK_SOURCE = r"""
+#define AT1_EMBEDDED_PLAYER
+#include <memory>
+#include "@LAUNCHER_SOURCE@"
 port::W env_value(const wchar_t *name) {
     DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
     if (!n) return L"";
     port::W value(n, L'\0'); GetEnvironmentVariableW(name, value.data(), n); value.resize(n - 1); return value;
 }
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+int observe_game(int argc, char **argv) {
+    std::vector<port::W> args;
+    for (int i = 0; i < argc; ++i) args.push_back(port::wide(argv[i]));
+    port::W cwd(32768, L'\0'); DWORD n = GetCurrentDirectoryW(DWORD(cwd.size()), cwd.data()); cwd.resize(n);
+    std::string out = "{\"cwd\":" + port::json(cwd) + ",\"argv\":[";
+    bool first = true;
+    for (auto &arg : args) { if (!first) out += ','; first = false; out += port::json(arg); }
+    out += "],\"environment\":{"; first = true;
+    for (auto key : {L"PS2_GS", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
+                    L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
+                    L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
+                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER",
+                    L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
+                    L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
+                    L"PS2_AT1_NATIVE_BATTLE_NAMES", L"PS2_AT1_NATIVE_BATTLE_COMMANDS",
+                    L"TEMP", L"TMP", L"SteamAppId", L"SDL_GAMECONTROLLERCONFIG"}) {
+        if (!first) out += ','; first = false; out += port::json(port::W(key)) + ':' + port::json(env_value(key));
+    }
+    port::output(out + "}}\n");
+    auto marker = port::join(cwd, L"callback-marker.txt");
+    port::Handle f(CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    return f.h == INVALID_HANDLE_VALUE ? 41 : 37;
+}
+
+int main() {
     int argc = 0; auto argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     std::vector<port::W> args(argv, argv + argc); LocalFree(argv);
     if (args.size() == 3 && (args[1] == L"--atomic-save" || args[1] == L"--atomic-save-locked")) {
         try {
             std::unique_ptr<port::Reader> lock;
             if (args[1] == L"--atomic-save-locked") lock = std::make_unique<port::Reader>(args[2]);
-            port::atomic_ini(args[2], {{L"fps_limit", L"144"}, {L"cursor_scale", L"150"}});
+            at1_player_settings::atomic_ini(port::fs::path(args[2]), {{"fps_limit", "144"}, {"cursor_scale", "150"}});
             port::output("{\"ok\":true}\n"); return 0;
         } catch (const std::exception &e) { port::output("{\"ok\":false,\"error\":" + port::json(std::string(e.what())) + "}\n"); return 2; }
-    }
-    if (args.size() == 3 && args[1] == L"--process-error") {
-        STARTUPINFOW si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};
-        port::W cmd = port::quote(args[2]);
-        BOOL ok = CreateProcessW(args[2].c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
-        DWORD error = GetLastError();
-        if (ok) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return 99; }
-        port::output(std::to_string(error)); return 0;
     }
     if (args.size() == 2 && args[1] == L"--test-desktop-mode") {
         DEVMODEW mode{}; mode.dmSize = sizeof(mode);
@@ -149,38 +121,67 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         for (int i = 0; ok && i < count; ++i) ok = parsed[i] == cases[i];
         LocalFree(parsed); port::output(ok ? "quoting PASS\n" : "quoting FAIL\n"); return ok ? 0 : 9;
     }
-    port::W cwd(32768, L'\0'); DWORD n = GetCurrentDirectoryW(DWORD(cwd.size()), cwd.data()); cwd.resize(n);
-    std::string out = "{\"cwd\":" + port::json(cwd) + ",\"argv\":[";
-    bool first = true;
-    for (auto &arg : args) { if (!first) out += ','; first = false; out += port::json(arg); }
-    out += "],\"environment\":{"; first = true;
-    for (auto key : {L"PS2_GS", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
-                    L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
-                    L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
-                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER",
-                    L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
-                    L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
-                    L"PS2_AT1_NATIVE_BATTLE_NAMES", L"PS2_AT1_NATIVE_BATTLE_COMMANDS",
-                    L"TEMP", L"TMP", L"SteamAppId", L"SDL_GAMECONTROLLERCONFIG"}) {
-        if (!first) out += ','; first = false; out += port::json(port::W(key)) + ':' + port::json(env_value(key));
-    }
-    port::output(out + "}}\n");
-    auto marker = port::join(cwd, L"fake-child-marker.txt");
-    port::Handle f(CreateFileW(marker.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
-    return f.h == INVALID_HANDLE_VALUE ? 41 : 37;
+    return port::embedded_start(observe_game, nullptr);
 }
-''', encoding='utf-8')
-        cls.child = cls.fixture / 'ArTonelico.exe'
-        # The observer needs only the referenced production quote/JSON helpers,
-        # not an extra copy of the launcher's unused launch implementation.
-        child_flags = [*builder.FLAGS, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
-        result = run([str(OPTIONS.cxx), *child_flags, builder.winpath(child_source), *builder.LIBRARIES,
-                      '-o', builder.winpath(cls.child)], env=cls.winenv)
-        if result.returncode:
-            raise AssertionError(result.stdout + result.stderr)
-        cls.child.chmod(0o755)
-        if cls.source_hashes != {name: builder.digest(PROJECT / name) for name in [*builder.SOURCE_BINDINGS, 'native/at1_player_settings.hpp']}:
-            raise AssertionError('launcher sources changed during fixture compilation')
+"""
+
+
+class LauncherTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        global OPTIONS
+        if OPTIONS is None:
+            OPTIONS = SimpleNamespace(player=None, cxx=builder.DEFAULT_CXX, real_game_data=None)
+        if not Path(OPTIONS.cxx).is_file() or (os.name != 'nt' and not shutil.which('wslpath')):
+            raise unittest.SkipTest('requires an existing Windows compiler and native Windows/WSL execution')
+        if not os.environ.get('AGENT_OUT_DIR'):
+            raise RuntimeError('use agent-storage run')
+        cls.source_hashes = {name: builder.digest(PROJECT / name) for name in SOURCE_BINDINGS}
+        cls.temp = tempfile.TemporaryDirectory(prefix='embedded-player-', dir=os.environ['AGENT_OUT_DIR'])
+        cls.root = Path(cls.temp.name)
+        cls.production = cls.root / 'production-player.exe'
+        cls.fixture = cls.root / 'portable путь 空間'
+        (cls.fixture / 'config').mkdir(parents=True)
+        shutil.copy2(PROJECT / 'config/launcher-defaults.ini', cls.fixture / 'config/launcher-defaults.ini')
+        for font in ['mplusrounded1c/MPLUSRounded1c-Medium.ttf', 'ptserifcaption/PT_Serif-Caption-Web-Regular.ttf']:
+            target = cls.fixture / 'assets/fonts' / font
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b'synthetic font; callback does not rasterize glyphs')
+        cls.text_source = cls.fixture / 'text source 源'
+        cls.text_source.mkdir()
+        (cls.text_source / 'SLPS_256.04').write_bytes(ELF)
+        (cls.text_source / 'RPK.BIN').write_bytes(b'synthetic source; never consumed by runtime')
+        cls.text_package = cls.fixture / 'optional пакет.at1ru'
+        cls.text_package.write_bytes(b'synthetic package; embedded callback observes environment only')
+        cls.ru_story = cls.fixture / 'localization/ru-opening/opening.at1ru'
+        cls.ru_ui = cls.fixture / 'localization/ru-opening/basic-ui.at1ui'
+        cls.ru_story.parent.mkdir(parents=True)
+        for target in [cls.ru_story, cls.ru_ui]:
+            target.write_bytes(b'synthetic package; embedded callback observes environment only')
+        cls.ui_package = cls.fixture / 'optional UI пакет.at1ui'
+        cls.ui_package.write_bytes(b'synthetic UI package; embedded callback observes environment only')
+        cls.bundle = make_bundle(cls.fixture / 'game-data')
+        cls.exe = cls.fixture / 'ArTonelico.exe'
+        cls.winenv = builder.windows_env(cls.root)
+        cls.winenv.setdefault('WSLENV', '')
+        source = cls.root / 'embedded_callback.cpp'
+        include = builder.winpath(PROJECT / 'native/port_launcher.cpp').replace('\\', '/')
+        source.write_text(CALLBACK_SOURCE.replace('@LAUNCHER_SOURCE@', include), encoding='utf-8')
+        def compile_fixture(target, synthetic):
+            flags = ['-DARTONELICO_TEST_SOURCE_SHA256="' + SYNTHETIC_HASH + '"'] if synthetic else []
+            result = run([str(OPTIONS.cxx), *builder.FLAGS, *flags,
+                          builder.winpath(source), *LIBRARIES, '-o', builder.winpath(target)], env=cls.winenv)
+            if result.returncode:
+                raise AssertionError(result.stdout + result.stderr)
+            target.chmod(0o755)
+        compile_fixture(cls.exe, True)
+        if getattr(OPTIONS, 'player', None) is not None:
+            shutil.copy2(OPTIONS.player.resolve(strict=True), cls.production)
+            cls.production.chmod(0o755)
+        else:
+            compile_fixture(cls.production, False)
+        if cls.source_hashes != {name: builder.digest(PROJECT / name) for name in SOURCE_BINDINGS}:
+            raise AssertionError('player sources changed during fixture compilation')
 
     @classmethod
     def tearDownClass(cls):
@@ -191,12 +192,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     def call(self, *args, production=False, env=None):
         return native_json(self.production if production else self.exe, *args,
-                           env=env or self.winenv, cwd='/mnt/c/Users/Cosmi')
+                           env=env or self.winenv, cwd=self.root)
 
     def test_steam_deck_default_and_explicit_override(self):
         env = self.winenv.copy()
         env['WSLENV'] += ':SteamDeck'
-        monitor = run([self.child, '--test-desktop-mode'], env=env)
+        monitor = run([self.exe, '--test-desktop-mode'], env=env)
         self.assertEqual(monitor.returncode, 0)
         w, h = monitor.stdout.strip().split()
         for marker, args, expected in [('1', [], ('1280', '800', '1')),
@@ -205,7 +206,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                        ('11', [], (w, h, '1')),
                                        ('1', ['--profile', 'desktop-qhd'], ('2560', '1440', '0'))]:
             env['SteamDeck'] = marker
-            r, payload = self.call('--dry-run', '--renderer', 'native', *args, env=env)
+            r, payload = self.call('--dry-run', *args, env=env)
             self.assertEqual(r.returncode, 0, payload)
             self.assertEqual(tuple(payload['environment'][k] for k in
                                    ('PS2_WINDOW_WIDTH', 'PS2_WINDOW_HEIGHT', 'PS2_FULLSCREEN')), expected)
@@ -214,9 +215,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         # Entire root is synthetic and private; no game or HWND can be created.
         root = self.root / 'ordinary-player'
         root.mkdir()
-        exe = root / 'ArTonelicoLauncher.exe'; shutil.copy2(self.exe, exe); exe.chmod(0o755)
-        shutil.copy2(self.child, root / 'ArTonelico.exe')
-        (root / 'ArTonelico.exe').chmod(0o755)
+        exe = root / 'ArTonelico.exe'; shutil.copy2(self.exe, exe); exe.chmod(0o755)
         make_bundle(root / 'game-data')
         env = self.winenv.copy()
         env['PS2_PLAYER_MENU'] = '1'
@@ -241,11 +240,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         env = self.winenv.copy()
         env['PS2_PLAYER_MENU'] = '1'
         env['WSLENV'] += ':PS2_PLAYER_MENU'
-        for renderer, extension in [('native', '.ppm'), ('pcsx2', '.bmp')]:
+        for extension in ['.ppm']:
             for diagnostics in [[], ['--frames', '1'], ['--press', '0:start'],
                                 ['--snapshot', builder.winpath(data / ('closing' + extension))]]:
-                with self.subTest(renderer=renderer, diagnostics=diagnostics):
-                    result, payload = self.call('--dry-run', '--renderer', renderer,
+                with self.subTest(diagnostics=diagnostics):
+                    result, payload = self.call('--dry-run',
                                                 '--user-data', builder.winpath(data), *diagnostics, env=env)
                     self.assertEqual(result.returncode, 0, payload)
                     self.assertFalse(payload['launched'])
@@ -258,7 +257,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         data = self.root / 'atomic-player'; data.mkdir()
         target = data / 'player-settings.ini'
         def save(mode='--atomic-save'):
-            result = run([self.child, mode, builder.winpath(target.parent) + '\\' + target.name], env=self.winenv)
+            result = run([self.exe, mode, builder.winpath(target.parent) + '\\' + target.name], env=self.winenv)
             return result, json.loads(result.stdout)
         result, payload = save()
         self.assertEqual(result.returncode, 0, payload)
@@ -284,7 +283,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     def test_fps_cursor_and_saved_speed_reach_actual_child(self):
         config = self.root / 'presentation.ini'
-        config.write_text('[launcher]\nrenderer=native\nfps_limit=144\ncursor_scale=150\nno_limit=1\n', encoding='utf-8')
+        config.write_text('[launcher]\nfps_limit=144\ncursor_scale=150\nno_limit=1\n', encoding='utf-8')
         before = config.read_bytes()
         env = self.winenv.copy()
         for key in ('PS2_PRESENT_FPS', 'PS2_CURSOR_SCALE'):
@@ -405,17 +404,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         anchor = self.root / 'player-anchor'; anchor.mkdir()
         selected = self.root / 'chosen player'; selected.mkdir()
         config = self.root / 'player-defaults.ini'
-        config.write_text('[launcher]\nrenderer=native\nuser_data=' + builder.winpath(anchor) + '\n', encoding='utf-8')
+        config.write_text('[launcher]\nuser_data=' + builder.winpath(anchor) + '\n', encoding='utf-8')
         (anchor / 'player-location.ini').write_text('[launcher]\nuser_data=' + builder.winpath(selected) + '\n', encoding='utf-8')
         prefs = selected / 'player-settings.ini'
-        prefs.write_text('[launcher]\nprofile=custom\nwidth=1600\nheight=1000\nscale=3\nfullscreen=1\nfps_limit=165\ncursor_scale=200\nno_limit=1\n', encoding='utf-8')
+        prefs.write_text('[launcher]\nprofile=custom\nwidth=1600\nheight=1000\nrender_percent=150\nfullscreen=1\nfps_limit=165\ncursor_scale=200\nno_limit=1\n', encoding='utf-8')
         card = selected / 'card.ps2'; card.write_bytes(b'isolated-card-sentinel')
         before = {p: p.read_bytes() for p in (config, prefs, card, anchor / 'player-location.ini')}
         result, payload = self.call('--dry-run', '--config', builder.winpath(config))
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['user_data'], builder.winpath(selected))
         e = payload['environment']
-        self.assertEqual([e[k] for k in ('PS2_WINDOW_WIDTH','PS2_WINDOW_HEIGHT','PS2_SCALE','PS2_PRESENT_FPS','PS2_CURSOR_SCALE','PS2_NO_LIMIT')], ['1600','1000','3','165','200','1'])
+        self.assertEqual([e[k] for k in ('PS2_WINDOW_WIDTH','PS2_WINDOW_HEIGHT','PS2_RENDER_PERCENT','PS2_PRESENT_FPS','PS2_CURSOR_SCALE','PS2_NO_LIMIT')], ['1600','1000','150','165','200','1'])
         result, payload = self.call('--dry-run', '--config', builder.winpath(config), '--profile', 'desktop-fhd', '--fps-limit', '30', '--cursor-scale', 'auto')
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual((payload['environment']['PS2_WINDOW_WIDTH'], payload['environment']['PS2_PRESENT_FPS']), ('1920', '30'))
@@ -472,10 +471,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['renderer'], 'native')
         self.assertEqual(payload['language'], 'japanese')
-        self.assertFalse(any(key.startswith('PS2_AT1_') for key in payload['environment']))
+        self.assertNotIn('PS2_AT1_TEXT_PACKAGE', payload['environment'])
+        self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_NUMBERS'], '1')
         self.assertEqual(payload['environment']['PS2_PC_DEFAULT_CARD'], '1')
-        self.assertEqual(payload['environment']['PS2_GS'], 'gpu')
-        self.assertEqual(payload['environment']['PS2_GS_BACKEND'], '')
+        self.assertNotIn('PS2_GS', payload['environment'])
+        self.assertNotIn('PS2_GS_BACKEND', payload['environment'])
         self.assertEqual(payload['environment']['PS2_NO_LIMIT'], '0')
         self.assertNotIn('PS2_PCSX2_GS_DLL', payload['environment'])
         self.assertNotIn('PS2_NATIVE_TEXTURES', payload['environment'])
@@ -488,10 +488,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         textures.mkdir(parents=True)
         for source in ('cli', 'ini'):
             with self.subTest(source=source):
-                args = ['--renderer', 'native', '--textures', builder.winpath(textures)]
+                args = ['--textures', builder.winpath(textures)]
                 if source == 'ini':
                     config = self.root / 'native-hd.ini'
-                    config.write_text('[launcher]\nrenderer=native\ntextures=' + builder.winpath(textures) + '\n', encoding='utf-8')
+                    config.write_text('[launcher]\ntextures=' + builder.winpath(textures) + '\n', encoding='utf-8')
                     args = ['--config', builder.winpath(config)]
                 result, payload = self.call('--dry-run', *args)
                 self.assertEqual(result.returncode, 0, payload)
@@ -500,10 +500,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 self.assertNotIn('PS2_PCSX2_GS_TEXTURES', payload['environment'])
                 self.assertNotIn('PS2_PCSX2_GS_DLL', payload['environment'])
                 self.assertFalse((self.fixture / 'user-data').exists())
-        result, payload = self.call('--dry-run', '--renderer', 'native', '--textures', builder.winpath(textures / 'absent'))
+        result, payload = self.call('--dry-run', '--textures', builder.winpath(textures / 'absent'))
         self.assertEqual(result.returncode, 2)
         self.assertIn('existing directory', payload['error'])
-        result, payload = self.call('--dry-run', '--renderer', 'native', '--textures', builder.winpath(textures), '--user-data', builder.winpath(textures / 'data'))
+        result, payload = self.call('--dry-run', '--textures', builder.winpath(textures), '--user-data', builder.winpath(textures / 'data'))
         self.assertEqual(result.returncode, 2)
         self.assertIn('must not overlap', payload['error'])
 
@@ -516,7 +516,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         for enabled in (True, False):
             with self.subTest(enabled=enabled):
                 data = self.root / ('native-hd-enabled' if enabled else 'native-hd-disabled')
-                args = ['--renderer', 'native', '--user-data', builder.winpath(data)]
+                args = ['--user-data', builder.winpath(data)]
                 if enabled: args += ['--textures', builder.winpath(textures)]
                 result, payload = self.call(*args, env=env)
                 self.assertEqual(result.returncode, 37, payload)
@@ -525,7 +525,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 self.assertEqual(observed['PS2_NATIVE_TEXTURES'], builder.winpath(textures) if enabled else '')
                 self.assertEqual(observed['PS2_PCSX2_GS_TEXTURES'], '')
                 self.assertEqual(observed['PS2_PCSX2_GS_DLL'], '')
-                self.assertEqual(observed['PS2_GS'], 'gpu')
+                self.assertEqual(observed['PS2_GS'], '')
 
     def test_no_hd_overrides_ini_without_editing_it_or_leaking_inherited_pack(self):
         config = self.root / 'no-hd.ini'
@@ -534,9 +534,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         for key in ('PS2_NATIVE_TEXTURES', 'PS2_PCSX2_GS_TEXTURES'):
             env[key] = 'intentional-inherited-pack'
             env['WSLENV'] += ':' + key
-        for renderer in ('native', 'pcsx2'):
+        for renderer in ('native',):
             with self.subTest(renderer=renderer):
-                config.write_text('[launcher]\nrenderer=' + renderer + '\ntextures=' + builder.winpath(textures) + '\n', encoding='utf-8')
+                config.write_text('[launcher]\ntextures=' + builder.winpath(textures) + '\n', encoding='utf-8')
                 before = config.read_bytes()
                 args = ['--config', builder.winpath(config), '--no-hd']
                 result, payload = self.call('--dry-run', *args, env=env)
@@ -568,7 +568,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     def test_no_limit_is_explicit_per_run_and_reaches_native_child(self):
         config = self.root / 'no-limit.ini'
-        config.write_text('[launcher]\nrenderer=native\n', encoding='utf-8')
+        config.write_text('[launcher]\n', encoding='utf-8')
         before = config.read_bytes()
         env = self.winenv.copy()
         env['PS2_NO_LIMIT'] = '1'
@@ -591,10 +591,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertEqual(result.returncode, 2)
         self.assertIn('duplicate argument', payload['error'])
 
+    def test_retired_renderer_scale_and_frontend_options_are_rejected(self):
+        for args in [('--renderer', 'native'), ('--renderer', 'pcsx2'), ('--scale', '4'), ('--frontend',)]:
+            with self.subTest(args=args):
+                result, payload = self.call('--dry-run', *args)
+                self.assertEqual(result.returncode, 2, payload)
+                self.assertFalse(payload['launched'])
+                self.assertFalse((self.fixture / 'user-data').exists())
+
     def test_native_snapshot_contract_and_explicit_options(self):
         data = self.root / 'native snapshots'; data.mkdir()
         shot = data / 'closing.ppm'
-        result, payload = self.call('--dry-run', '--renderer', 'native', '--user-data', builder.winpath(data), '--snapshot', builder.winpath(shot))
+        result, payload = self.call('--dry-run', '--user-data', builder.winpath(data), '--snapshot', builder.winpath(shot))
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['environment']['PS2_NATIVE_SNAPSHOT'], builder.winpath(shot))
         self.assertNotIn('PS2_PCSX2_GS_SNAPSHOT', payload['environment'])
@@ -607,7 +615,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                     '--frames', '1200', '--press', '600:start:6', '--silent', production=True)
         self.assertEqual(result.returncode, 2)
         self.assertIn('source-mismatch', payload['error'])
-        self.assertIn(builder.EXPECTED_ELF, payload['error'])
+        self.assertIn(EXPECTED_ELF, payload['error'])
         self.assertIn(SYNTHETIC_HASH, payload['error'])
         self.assertFalse(payload['launched'])
         result, payload = self.call('--validate', '--accept-sha256', SYNTHETIC_HASH, production=True)
@@ -616,7 +624,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
 
     def test_custom_positive_int32_dimensions_above_8k_plan_only(self):
         for width, height in [('15360', '8640'), ('2147483647', '2147483647'), ('1', '1')]:
-            result, payload = self.call('--dry-run', '--profile', 'custom', '--width', width, '--height', height, '--scale', '6')
+            result, payload = self.call('--dry-run', '--profile', 'custom', '--width', width, '--height', height, '--render-percent', '100')
             self.assertEqual(result.returncode, 0, payload)
             self.assertEqual(payload['environment']['PS2_WINDOW_WIDTH'], width)
             self.assertEqual(payload['environment']['PS2_WINDOW_HEIGHT'], height)
@@ -624,7 +632,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         for key, value in [('--width', '0'), ('--height', '-1'), ('--width', '2147483648'), ('--height', '1x')]:
             args = {'--width': '15360', '--height': '8640'}
             args[key] = value
-            result, payload = self.call('--dry-run', '--profile', 'custom', '--width', args['--width'], '--height', args['--height'], '--scale', '6')
+            result, payload = self.call('--dry-run', '--profile', 'custom', '--width', args['--width'], '--height', args['--height'], '--render-percent', '100')
             self.assertEqual(result.returncode, 2, payload)
             self.assertIn(key[2:], payload['error'])
         self.assertFalse((self.fixture / 'user-data').exists())
@@ -632,7 +640,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     def test_diagnostic_plans_formats_and_no_mutation(self):
         data = self.root / 'diagnostic планы 空'
         data.mkdir()
-        snapshot = data / 'closing кадр.bmp'
+        snapshot = data / 'closing кадр.ppm'
         common = ['--user-data', builder.winpath(data), '--frames', '1200', '--press', '0:start',
                   '--press', '900:cross+lup:12', '--snapshot', builder.winpath(snapshot), '--silent']
         before = sorted(p.relative_to(data).as_posix() for p in data.rglob('*'))
@@ -642,7 +650,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             self.assertFalse(payload['launched'])
             self.assertEqual(sorted(p.relative_to(data).as_posix() for p in data.rglob('*')), before)
         self.assertEqual(payload['argv'][-6:], ['--frames', '1200', '--press', '0:start', '--press', '900:cross+lup:12'])
-        self.assertEqual(payload['environment']['PS2_PCSX2_GS_SNAPSHOT'], builder.winpath(snapshot))
+        self.assertEqual(payload['environment']['PS2_NATIVE_SNAPSHOT'], builder.winpath(snapshot))
         self.assertEqual(payload['environment']['SDL_AUDIODRIVER'], 'dummy')
         self.assertEqual(payload['environment']['PS2_NO_LIMIT'], '0')
         # uint64 is checked without float/int32 truncation; never launch this bound.
@@ -670,12 +678,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     def test_snapshot_boundaries_reject_before_launch_mutation(self):
         data = self.root / 'capture owned'
         data.mkdir()
-        existing = data / 'existing.bmp'
+        existing = data / 'existing.ppm'
         existing.write_bytes(b'existing image must survive')
-        for target, fragment in [(existing, 'overwrite'), (data / 'nested/closing.bmp', 'existing parent'),
-                                 (data / 'closing.png', '.bmp'), (self.bundle / 'disc.at1layout', 'inside user-data'),
-                                 (self.root / 'outside.bmp', 'inside user-data'),
-                                 (data / '../escape.bmp', 'inside user-data')]:
+        for target, fragment in [(existing, 'overwrite'), (data / 'nested/closing.ppm', 'existing parent'),
+                                 (data / 'closing.png', '.ppm'), (self.bundle / 'disc.at1layout', 'inside user-data'),
+                                 (self.root / 'outside.ppm', 'inside user-data'),
+                                 (data / '../escape.ppm', 'inside user-data')]:
             with self.subTest(target=target):
                 before = {p.relative_to(data).as_posix(): p.read_bytes() for p in data.rglob('*') if p.is_file()}
                 result, payload = self.call('--user-data', builder.winpath(data), '--frames', '1200', '--snapshot', builder.winpath(target))
@@ -686,16 +694,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         textures = self.root / 'snapshot pack/SLUS-21445/replacements'
         textures.mkdir(parents=True)
         result, payload = self.call('--dry-run', '--user-data', builder.winpath(data), '--textures', builder.winpath(textures),
-                                    '--snapshot', builder.winpath(textures / 'closing.bmp'))
+                                    '--snapshot', builder.winpath(textures / 'closing.ppm'))
         self.assertEqual(result.returncode, 2, payload)
-        self.assertFalse((textures / 'closing.bmp').exists())
+        self.assertFalse((textures / 'closing.ppm').exists())
 
     def test_explicit_native_diagnostics_fake_child_exit_and_existing_card(self):
         data = self.root / 'capture child данные'
         data.mkdir()
         card = data / 'card.ps2'
         card.write_bytes(b'existing card sentinel')
-        snapshot = data / 'closing кадр.bmp'
+        snapshot = data / 'closing кадр.ppm'
         result, payload = self.call('--user-data', builder.winpath(data), '--frames', '1200', '--press', '600:start',
                                     '--press', '900:cross+square:8', '--snapshot', builder.winpath(snapshot), '--silent')
         self.assertEqual(result.returncode, 37, payload)
@@ -703,12 +711,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
         observed = json.loads(log.read_text(encoding='utf-8'))
         self.assertEqual(observed['argv'][-6:], ['--frames', '1200', '--press', '600:start', '--press', '900:cross+square:8'])
-        self.assertEqual(observed['environment']['PS2_PCSX2_GS_SNAPSHOT'], builder.winpath(snapshot))
+        self.assertEqual(observed['environment']['PS2_NATIVE_SNAPSHOT'], builder.winpath(snapshot))
         self.assertEqual(observed['environment']['SDL_AUDIODRIVER'], 'dummy')
         self.assertEqual(observed['environment']['PS2_WINDOW_TITLE'], 'Ar tonelico')
         self.assertEqual(observed['environment']['PS2_NO_LIMIT'], '0')
         self.assertEqual(card.read_bytes(), b'existing card sentinel')
-        self.assertTrue((data / 'fake-child-marker.txt').exists())
+        self.assertTrue((data / 'callback-marker.txt').exists())
         self.assertFalse(snapshot.exists())  # This child observes API only; it is not a GS capture.
 
     def text_args(self, **overrides):
@@ -824,7 +832,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                     self.assertEqual(observed['PS2_AT1_TEXT_PROPORTIONAL'], '1' if name == 'primary' else '0')
         result, payload = self.call('--dry-run', env=env)
         self.assertEqual(result.returncode, 0, payload)
-        self.assertFalse(any(key.startswith('PS2_AT1_') for key in payload['environment']))
+        self.assertNotIn('PS2_AT1_TEXT_PACKAGE', payload['environment'])
+        self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_NUMBERS'], '1')
 
     def test_ru_opening_cli_ini_font_and_pure_validation(self):
         config = self.root / 'external RU настройки.ini'
@@ -837,7 +846,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                       '--text-mode', 'present', '--text-proportional', '1'),
                      ('--language', 'ru-opening', '--text-font-profile', 'pt-serif-caption')]:
             with self.subTest(args=args):
-                result, payload = self.call('--dry-run', '--renderer', 'native', '--user-data', builder.winpath(data), *args)
+                result, payload = self.call('--dry-run', '--user-data', builder.winpath(data), *args)
                 self.assertEqual(result.returncode, 0, payload)
                 self.assertEqual(payload['language'], 'ru-opening')
                 env = payload['environment']
@@ -862,7 +871,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         data = self.root / 'saved-language-user-data'
         data.mkdir()
         settings = data / 'player-settings.ini'
-        args = ('--dry-run', '--renderer', 'native', '--user-data', builder.winpath(data))
+        args = ('--dry-run', '--user-data', builder.winpath(data))
         result, payload = self.call(*args, '--text-font-profile', 'pt-serif-caption', '--language', 'ru-opening')
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['environment']['PS2_PLAYER_RU_AVAILABLE'], '1')
@@ -950,7 +959,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 result, payload = self.call('--dry-run')
                 self.assertEqual(result.returncode, 0, payload)
                 self.assertEqual(payload['language'], 'japanese')
-                self.assertFalse(any(key.startswith('PS2_AT1_') for key in payload['environment']))
+                self.assertNotIn('PS2_AT1_TEXT_PACKAGE', payload['environment'])
+                self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_NUMBERS'], '1')
             finally:
                 saved.rename(target)
         self.assertFalse((self.fixture / 'user-data').exists())
@@ -959,7 +969,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         bundled = self.ru_ui.parent / 'menu.at1labels'
         custom = self.fixture / 'caption русский.at1labels'
         key = 'PS2_AT1_NATIVE_LABELS'
-        args = ['--dry-run', '--renderer', 'native', '--language', 'ru-opening']
+        args = ['--dry-run', '--language', 'ru-opening']
         self.assertFalse(bundled.exists())
         result, payload = self.call(*args)
         self.assertEqual(result.returncode, 0, payload)
@@ -968,7 +978,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         custom.write_bytes(b'custom caption catalog')
         try:
             config = self.root / 'native-labels.ini'
-            config.write_text('[launcher]\nrenderer=native\nlanguage=ru-opening\nnative_labels_package=' + custom.name + '\n', encoding='utf-8')
+            config.write_text('[launcher]\nlanguage=ru-opening\nnative_labels_package=' + custom.name + '\n', encoding='utf-8')
             for extra, expected in [([], bundled), (['--native-labels-package', custom.name], custom)]:
                 result, payload = self.call(*args, *extra)
                 self.assertEqual(result.returncode, 0, payload)
@@ -976,14 +986,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             result, payload = self.call('--dry-run', '--config', builder.winpath(config))
             self.assertEqual(result.returncode, 0, payload)
             self.assertEqual(payload['environment'][key], builder.winpath(custom))
-            for renderer, language in [('native', 'japanese'), ('pcsx2', 'ru-opening')]:
-                result, payload = self.call('--dry-run', '--renderer', renderer, '--language', language)
+            for language in ['japanese']:
+                result, payload = self.call('--dry-run', '--language', language)
                 self.assertEqual(result.returncode, 0, payload)
                 self.assertNotIn(key, payload['environment'])
-                result, payload = self.call('--dry-run', '--renderer', renderer, '--language', language,
+                result, payload = self.call('--dry-run', '--language', language,
                                             '--native-labels-package', custom.name)
                 self.assertEqual(result.returncode, 2, payload)
-                self.assertIn('requires renderer=native and language=ru-opening', payload['error'])
+                self.assertIn('requires language=ru-opening', payload['error'])
             data = self.root / 'caption-private-data'
             data.mkdir()
             writable = data / 'menu.at1labels'
@@ -1013,7 +1023,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         try:
             for language in ['japanese', 'ru-opening']:
                 data = self.root / ('native-label-child-' + language)
-                result, payload = self.call('--renderer', 'native', '--language', language,
+                result, payload = self.call('--language', language,
                                             '--user-data', builder.winpath(data), env=env)
                 self.assertEqual(result.returncode, 37, payload)
                 log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
@@ -1025,7 +1035,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     def test_native_battle_caption_cli_ini_prerequisites(self):
         bundled = self.ru_ui.parent / 'menu.at1labels'
         keys = ['PS2_AT1_NATIVE_BATTLE_NAMES', 'PS2_AT1_NATIVE_BATTLE_COMMANDS']
-        args = ['--dry-run', '--renderer', 'native', '--language', 'ru-opening']
+        args = ['--dry-run', '--language', 'ru-opening']
         self.assertFalse(bundled.exists())
         for option in ['--native-battle-names', '--native-battle-commands']:
             result, payload = self.call(*args, option, '1')
@@ -1044,12 +1054,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 for value in ['2', '-1', 'yes', '']:
                     result, payload = self.call(*args, option, value)
                     self.assertEqual(result.returncode, 2, payload)
-                for renderer, language in [('pcsx2', 'ru-opening'), ('native', 'japanese')]:
-                    result, payload = self.call('--dry-run', '--renderer', renderer, '--language', language, option, '1')
+                for language in ['japanese']:
+                    result, payload = self.call('--dry-run', '--language', language, option, '1')
                     self.assertEqual(result.returncode, 2, payload)
-                    self.assertIn('requires renderer=native and language=ru-opening', payload['error'])
+                    self.assertIn('requires language=ru-opening', payload['error'])
             config = self.root / 'battle-caption.ini'
-            config.write_text('[launcher]\nrenderer=native\nlanguage=ru-opening\nnative_battle_names=1\nnative_battle_commands=1\n', encoding='utf-8')
+            config.write_text('[launcher]\nlanguage=ru-opening\nnative_battle_names=1\nnative_battle_commands=1\n', encoding='utf-8')
             result, payload = self.call('--dry-run', '--config', builder.winpath(config))
             self.assertEqual(result.returncode, 0, payload)
             for key in keys: self.assertEqual(payload['environment'][key], '1')
@@ -1067,7 +1077,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         custom = self.root / 'Новые подписи.at1text'
         custom.write_bytes('\ufeffAT1BATTLE1\r\nheading.commands\tВарианты\r\nstat.mp\tМП\r\n'.encode())
         try:
-            args = ['--dry-run', '--renderer', 'native', '--language', 'ru-opening']
+            args = ['--dry-run', '--language', 'ru-opening']
             result, payload = self.call(*args)
             self.assertEqual(result.returncode, 0, payload)
             self.assertEqual(payload['environment']['PS2_AT1_BATTLE_TEXT'], builder.winpath(table))
@@ -1088,7 +1098,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             result, payload = self.call(*args)
             self.assertEqual(result.returncode, 2, payload)
             self.assertIn('battle text line 2', payload['error'])
-            result, payload = self.call('--dry-run', '--renderer', 'native', '--language', 'japanese')
+            result, payload = self.call('--dry-run', '--language', 'japanese')
             self.assertEqual(result.returncode, 0, payload)
             self.assertNotIn('PS2_AT1_BATTLE_TEXT', payload['environment'])
         finally:
@@ -1108,7 +1118,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             for mode in ['default', 'explicit', 'disabled']:
                 data = self.root / ('battle-caption-child-' + mode)
                 extra = [] if mode == 'default' else ['--native-battle-names', '1' if mode == 'explicit' else '0', '--native-battle-commands', '1' if mode == 'explicit' else '0']
-                result, payload = self.call('--renderer', 'native', '--language', 'ru-opening', '--user-data', builder.winpath(data), *extra, env=env)
+                result, payload = self.call('--language', 'ru-opening', '--user-data', builder.winpath(data), *extra, env=env)
                 self.assertEqual(result.returncode, 37, payload)
                 log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
                 observed = json.loads(log.read_text(encoding='utf-8'))['environment']
@@ -1178,7 +1188,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             env.update(hostile)
             env['WSLENV'] += ':' + ':'.join(hostile)
             result, payload = native_json(relocated / self.exe.name, '--language', 'ru-opening',
-                                          '--renderer', 'native', '--user-data', data.name, env=env, cwd='/mnt/c/Users/Cosmi')
+                                          '--user-data', data.name, env=env, cwd=self.root)
             self.assertEqual(result.returncode, 37, payload)
             log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
             observed = json.loads(log.read_text(encoding='utf-8'))
@@ -1192,7 +1202,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             self.assertEqual(child_env['PS2_AT1_TEXT_FONT_PROFILE'], 'mplus-rounded-medium')
             self.assertEqual(child_env['PS2_AT1_TEXT_FONT'], builder.winpath(relocated / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'))
             self.assertEqual(child_env['PS2_NO_LIMIT'], '0')
-            self.assertTrue((data / 'fake-child-marker.txt').is_file())
+            self.assertTrue((data / 'callback-marker.txt').is_file())
             self.assertFalse((self.fixture / data.name).exists())
         finally:
             hidden.rename(original)
@@ -1202,7 +1212,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         outside.mkdir()
         sentinel = outside / 'sentinel.txt'
         sentinel.write_bytes(b'must not be touched')
-        for name in ['data', 'card.ps2', 'cache', 'logs', 'tmp']:
+        for name in ['data', 'card.ps2', 'logs', 'tmp']:
             data = self.root / ('guard-' + name.replace('.', '-'))
             if name == 'data':
                 os.symlink(outside, data, target_is_directory=True)
@@ -1224,20 +1234,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     def test_native_display_render_handoff(self):
         data = self.root / 'display contract'; data.mkdir()
         saved = data / 'player-settings.ini'
-        args = ('--dry-run', '--renderer', 'native', '--user-data', builder.winpath(data))
+        args = ('--dry-run', '--user-data', builder.winpath(data))
         for case, language in [('desktop-fhd', 'japanese'), ('desktop-4k', 'ru-opening')]:
             result, plan = self.call(*args, '--profile', case, '--language', language)
             self.assertEqual(result.returncode, 0, plan)
             self.assertEqual(plan['environment']['PS2_RENDER_PERCENT'], '100')
             self.assertNotIn('PS2_SCALE', plan['environment'])
-            self.assertNotIn('--widescreen', plan['argv'])
-        saved.write_text('[launcher]\nprofile=custom\nwidth=1600\nheight=900\nscale=4\nwidescreen=1\n', encoding='utf-8')
+            self.assertIn('--widescreen', plan['argv'])
+        saved.write_text('[launcher]\nprofile=custom\nwidth=1600\nheight=900\nrender_percent=125\nwidescreen=1\n', encoding='utf-8')
         original = saved.read_bytes()
         result, plan = self.call(*args)
         self.assertEqual(result.returncode, 0, plan)
         self.assertIn('--widescreen', plan['argv'])
-        self.assertEqual(plan['environment']['PS2_SCALE'], '4')
-        self.assertNotIn('PS2_RENDER_PERCENT', plan['environment'])
+        self.assertEqual(plan['environment']['PS2_RENDER_PERCENT'], '125')
+        self.assertNotIn('PS2_SCALE', plan['environment'])
         for percent in ('50','75','100','125','150','200'):
             result, plan = self.call(*args, '--render-percent', percent, '--widescreen', '0')
             self.assertEqual(result.returncode, 0, plan)
@@ -1246,7 +1256,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             self.assertNotIn('PS2_SCALE', plan['environment'])
             self.assertNotIn('--widescreen', plan['argv'])
         self.assertEqual(saved.read_bytes(), original)
-        for invalid in [('--render-percent','99'), ('--render-percent','050'), ('--render-percent','100','--scale','4')]:
+        for invalid in [('--render-percent','99'), ('--render-percent','050')]:
             result, plan = self.call(*args, *invalid)
             self.assertEqual(result.returncode, 2, plan)
             self.assertIn('render_percent', plan['error'])
@@ -1254,27 +1264,27 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     def test_profiles_ini_hd_and_no_windows_dry_run(self):
         textures = self.root / 'SLUS-21445/replacements'
         textures.mkdir(parents=True, exist_ok=True)
-        for profile, expected in [('steam-deck', ('1280', '800', '2', '1')),
-                                  ('desktop-fhd', ('1920', '1080', '4', '0')),
-                                  ('desktop-qhd', ('2560', '1440', '6', '0')),
-                                  ('desktop-4k', ('3840', '2160', '6', '0'))]:
+        for profile, expected in [('steam-deck', ('1280', '800', '100', '1')),
+                                  ('desktop-fhd', ('1920', '1080', '100', '0')),
+                                  ('desktop-qhd', ('2560', '1440', '100', '0')),
+                                  ('desktop-4k', ('3840', '2160', '100', '0'))]:
             with self.subTest(profile=profile):
                 result, payload = self.call('--dry-run', '--profile', profile, '--textures', builder.winpath(textures))
                 self.assertEqual(result.returncode, 0, payload)
                 env = payload['environment']
-                self.assertEqual(tuple(env[x] for x in ['PS2_WINDOW_WIDTH', 'PS2_WINDOW_HEIGHT', 'PS2_SCALE', 'PS2_FULLSCREEN']), expected)
-                self.assertEqual(env['PS2_PCSX2_GS_TEXTURES'], builder.winpath(textures))
-                self.assertNotIn('--widescreen', payload['argv'])
+                self.assertEqual(tuple(env[x] for x in ['PS2_WINDOW_WIDTH', 'PS2_WINDOW_HEIGHT', 'PS2_RENDER_PERCENT', 'PS2_FULLSCREEN']), expected)
+                self.assertEqual(env['PS2_NATIVE_TEXTURES'], builder.winpath(textures))
+                self.assertIn('--widescreen', payload['argv'])
                 self.assertNotIn('--elf', payload['argv'])
                 self.assertFalse((self.fixture / 'user-data').exists())
         config = self.root / 'профиль.ini'
-        config.write_text('\ufeff[launcher]\nprofile=custom\nwidth=1600\nheight=900\nscale=3\n', encoding='utf-8')
+        config.write_text('\ufeff[launcher]\nprofile=custom\nwidth=1600\nheight=900\nrender_percent=150\n', encoding='utf-8')
         result, payload = native_json(self.exe, '--dry-run', '--config', builder.winpath(config), env=self.winenv)
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(payload['environment']['PS2_WINDOW_WIDTH'], '1600')
-        result, payload = self.call('--dry-run', '--profile', 'custom', '--width', '1600', '--height', '900', '--scale', '7')
+        result, payload = self.call('--dry-run', '--profile', 'custom', '--width', '1600', '--height', '900', '--render-percent', '99')
         self.assertEqual(result.returncode, 2)
-        self.assertIn('scale outside', payload['error'])
+        self.assertIn('render_percent', payload['error'])
 
     def test_missing_input_payload_paths_and_overflow_no_windows(self):
         result, payload = native_json(self.exe, '--validate', '--game-data', 'absent directory', env=self.winenv)
@@ -1290,11 +1300,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         # Same synthetic source validates even with no game payload; dry-run must refuse it.
         isolated = self.root / 'without payload'
         isolated.mkdir(exist_ok=True)
-        shutil.copy2(self.exe, isolated / self.exe.name)
+        shutil.copy2(self.exe, isolated / 'diagnostic.exe')
         source = ('--game-data', builder.winpath(self.bundle))
-        result, payload = native_json(isolated / self.exe.name, '--validate', *source, env=self.winenv)
+        result, payload = native_json(isolated / 'diagnostic.exe', '--validate', *source, env=self.winenv)
         self.assertEqual(result.returncode, 0, payload)
-        result, payload = native_json(isolated / self.exe.name, '--dry-run', *source, env=self.winenv)
+        result, payload = native_json(isolated / 'diagnostic.exe', '--dry-run', *source, env=self.winenv)
         self.assertEqual(result.returncode, 2)
         self.assertIn('payload missing', payload['error'])
         self.assertFalse((isolated / 'user-data').exists())
@@ -1302,69 +1312,51 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertEqual(result.returncode, 2)
         self.assertIn('game-data and user-data must not overlap', payload['error'])
 
-    def test_invalid_child_reports_actual_win32_error(self):
-        isolated = self.root / 'bad child'
-        (isolated / 'gs/resources/shaders').mkdir(parents=True)
-        shutil.copy2(self.exe, isolated / self.exe.name)
-        (isolated / 'gs/pcsx2gs.dll').write_bytes(b'not loaded')
-        (isolated / 'ArTonelico.exe').write_bytes(b'not a PE executable')
-        result, payload = native_json(isolated / self.exe.name, '--game-data', builder.winpath(self.bundle), env=self.winenv)
-        self.assertEqual(result.returncode, 2)
-        control = run([self.child, '--process-error', builder.winpath(isolated / 'ArTonelico.exe')], env=self.winenv)
-        self.assertEqual(control.returncode, 0, control.stderr)
-        self.assertTrue(control.stdout.isdigit(), control.stdout)
-        self.assertIn('CreateProcessW failed, Win32 ' + control.stdout, payload['error'])
-        self.assertFalse(payload['launched'])
-
     def test_windows_argv_quoting_edge_cases(self):
-        result = run([self.child, '--quote-self-test'], env=self.winenv)
+        result = run([self.exe, '--quote-self-test'], env=self.winenv)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('quoting PASS', result.stdout)
 
-    def test_native_fake_child_env_cwd_exit_data_and_relocation(self):
+    def test_embedded_callback_environment_cwd_exit_and_relocation(self):
         relocated = self.root / 'relocated пробел 日本'
         shutil.copytree(self.fixture, relocated)
-        shutil.rmtree(self.fixture / 'gs')
-        try:
-            data = relocated / 'own data данные'
-            env = self.winenv.copy()
-            hostile = {'PS2_NO_LIMIT': '1', 'PS2_VU_CXX': 'C:\\unbundled-sdk\\clang++.exe', 'PS2_PAD_SCRIPT': 'fake',
-                       'PS2_PC_DEFAULT_CARD': '1',
-                       'PS2_EE_LIVE': 'sdk-enabled', 'PS2_GS_BACKEND': 'wrong', 'SDL_AUDIODRIVER': 'dummy',
-                       'PS2_PCSX2_GS_SNAPSHOT': 'C:\\unowned.bmp', 'PS2_WINDOW_TITLE': 'hostile', 'DOD_TEST': '1', 'SDL_VIDEODRIVER': 'dummy',
-                       'SteamAppId': 'synthetic-boundary-only', 'SDL_GAMECONTROLLERCONFIG': 'synthetic-preserve'}
-            env.update(hostile)
-            env['WSLENV'] += ':' + ':'.join(hostile)
-            result, payload = native_json(relocated / self.exe.name,
-                '--user-data', 'own data данные', '--profile', 'steam-deck', env=env, cwd='/mnt/c/Users/Cosmi')
-            self.assertEqual(result.returncode, 37, payload)
-            self.assertEqual(payload['child_exit_code'], 37)
-            log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
-            observed = json.loads(log.read_text(encoding='utf-8'))
-            self.assertEqual(observed['cwd'], builder.winpath(data))
-            self.assertEqual(observed['argv'], [builder.winpath(relocated / 'ArTonelico.exe'), builder.winpath(relocated / 'game-data/boot.elf'),
-                '--disc', builder.winpath(relocated / 'game-data/disc.at1layout'),
-                '--window', '--memcard', builder.winpath(data / 'card.ps2'), '--game-dir', builder.winpath(data), '--no-record'])
-            child_env = observed['environment']
-            self.assertEqual(child_env['PS2_EE_LIVE'], '0')
-            self.assertEqual(child_env['PS2_VU_LIVE'], '0')
-            self.assertEqual(child_env['PS2_GS_BACKEND'], 'pcsx2')
-            self.assertEqual(child_env['PS2_PCSX2_GS_DLL'], builder.winpath(relocated / 'gs/pcsx2gs.dll'))
-            self.assertEqual(child_env['PS2_PCSX2_GS_CACHE'], builder.winpath(data / 'cache/gs'))
-            self.assertEqual(child_env['TEMP'], builder.winpath(data / 'tmp'))
-            self.assertEqual(child_env['PS2_NO_LIMIT'], '0')
-            self.assertEqual(child_env['PS2_PC_DEFAULT_CARD'], '')
-            for key in ('PS2_VU_CXX', 'PS2_PAD_SCRIPT', 'PS2_PCSX2_GS_SNAPSHOT', 'DOD_TEST', 'SDL_AUDIODRIVER', 'SDL_VIDEODRIVER'):
-                self.assertEqual(child_env[key], '')
-            self.assertEqual(child_env['PS2_WINDOW_TITLE'], 'Ar tonelico')
-            self.assertEqual(child_env['SteamAppId'], hostile['SteamAppId'])
-            self.assertEqual(child_env['SDL_GAMECONTROLLERCONFIG'], hostile['SDL_GAMECONTROLLERCONFIG'])
-            self.assertTrue((data / 'fake-child-marker.txt').is_file())
-            self.assertFalse((self.fixture / 'own data данные').exists())
-            # No writes outside explicitly selected data in relocated payload.
-            self.assertEqual({p.relative_to(relocated).as_posix() for p in relocated.rglob('*') if p.is_file() and p.parts[-1] == 'fake-child-marker.txt'}, {'own data данные/fake-child-marker.txt'})
-        finally:
-            shutil.copytree(relocated / 'gs', self.fixture / 'gs')
+        data = relocated / 'own data данные'
+        env = self.winenv.copy()
+        hostile = {'PS2_NO_LIMIT': '1', 'PS2_VU_CXX': 'C:\\unbundled-sdk\\clang++.exe', 'PS2_PAD_SCRIPT': 'fake',
+                   'PS2_PC_DEFAULT_CARD': '1',
+                   'PS2_EE_LIVE': 'sdk-enabled', 'PS2_GS_BACKEND': 'wrong', 'SDL_AUDIODRIVER': 'dummy',
+                   'PS2_PCSX2_GS_SNAPSHOT': 'C:\\unowned.ppm', 'PS2_WINDOW_TITLE': 'hostile', 'DOD_TEST': '1', 'SDL_VIDEODRIVER': 'dummy',
+                   'SteamAppId': 'synthetic-boundary-only', 'SDL_GAMECONTROLLERCONFIG': 'synthetic-preserve'}
+        env.update(hostile)
+        env['WSLENV'] += ':' + ':'.join(hostile)
+        result, payload = native_json(relocated / self.exe.name,
+            '--user-data', 'own data данные', '--profile', 'steam-deck', env=env, cwd=self.root)
+        self.assertEqual(result.returncode, 37, payload)
+        self.assertEqual(payload['child_exit_code'], 37)
+        log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
+        observed = json.loads(log.read_text(encoding='utf-8'))
+        self.assertEqual(observed['cwd'], builder.winpath(data))
+        self.assertEqual(observed['argv'], [builder.winpath(relocated / 'ArTonelico.exe'), builder.winpath(relocated / 'game-data/boot.elf'),
+            '--disc', builder.winpath(relocated / 'game-data/disc.at1layout'),
+            '--window', '--memcard', builder.winpath(data / 'card.ps2'), '--game-dir', builder.winpath(data), '--no-record', '--widescreen'])
+        child_env = observed['environment']
+        self.assertEqual(child_env['PS2_EE_LIVE'], '0')
+        self.assertEqual(child_env['PS2_VU_LIVE'], '0')
+        self.assertEqual(child_env['PS2_GS_BACKEND'], '')
+        self.assertEqual(child_env['PS2_PCSX2_GS_DLL'], '')
+        self.assertEqual(child_env['PS2_PCSX2_GS_CACHE'], '')
+        self.assertEqual(child_env['TEMP'], builder.winpath(data / 'tmp'))
+        self.assertEqual(child_env['PS2_NO_LIMIT'], '0')
+        self.assertEqual(child_env['PS2_PC_DEFAULT_CARD'], '1')
+        for key in ('PS2_VU_CXX', 'PS2_PAD_SCRIPT', 'PS2_PCSX2_GS_SNAPSHOT', 'DOD_TEST', 'SDL_AUDIODRIVER', 'SDL_VIDEODRIVER'):
+            self.assertEqual(child_env[key], '')
+        self.assertEqual(child_env['PS2_WINDOW_TITLE'], 'Ar tonelico')
+        self.assertEqual(child_env['SteamAppId'], hostile['SteamAppId'])
+        self.assertEqual(child_env['SDL_GAMECONTROLLERCONFIG'], hostile['SDL_GAMECONTROLLERCONFIG'])
+        self.assertTrue((data / 'callback-marker.txt').is_file())
+        self.assertFalse((self.fixture / 'own data данные').exists())
+        # No writes outside explicitly selected data in relocated payload.
+        self.assertEqual({p.relative_to(relocated).as_posix() for p in relocated.rglob('*') if p.is_file() and p.parts[-1] == 'callback-marker.txt'}, {'own data данные/callback-marker.txt'})
 
     def test_real_component_source_readonly_guard_once(self):
         real_game_data = getattr(OPTIONS, 'real_game_data', None)
@@ -1378,14 +1370,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         result, payload = self.call('--validate', '--game-data', builder.winpath(source), production=True)
         self.assertEqual(result.returncode, 0, payload)
         self.assertEqual(stat(), before)
-        self.assertEqual(payload['elf_sha256'], builder.EXPECTED_ELF)
+        self.assertEqual(payload['elf_sha256'], EXPECTED_ELF)
         self.assertFalse(payload['launched'])
         RESULTS.append({'real_component_data_readonly': {'result': payload, 'size_mtime_mode_unchanged': True}})
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--launcher', required=True, type=Path)
+    parser.add_argument('--player', type=Path, help='optional production player used for read-only source rejection')
     parser.add_argument('--real-game-data', type=Path)
     parser.add_argument('--cxx', type=Path, default=builder.DEFAULT_CXX)
     parser.add_argument('--case', action='append', help='exact LauncherTests method; repeat to run only affected cases')
@@ -1394,8 +1386,8 @@ if __name__ == '__main__':
              else unittest.defaultTestLoader.loadTestsFromTestCase(LauncherTests))
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     receipt = {'schema': 1, 'tests_run': result.testsRun, 'failures': len(result.failures), 'errors': len(result.errors),
-               'skipped': len(result.skipped), 'launcher': {'path': str(OPTIONS.launcher), 'sha256': builder.digest(OPTIONS.launcher)},
-               'source_files': {name: builder.digest(PROJECT / name) for name in [*builder.SOURCE_BINDINGS, 'native/at1_player_settings.hpp', 'tests/test_port_launcher.py']},
+               'skipped': len(result.skipped), 'player': {'path': str(OPTIONS.player), 'sha256': builder.digest(OPTIONS.player)} if OPTIONS.player else {'private_production_fixture': True},
+               'source_files': {name: builder.digest(PROJECT / name) for name in [*SOURCE_BINDINGS, 'tests/test_port_launcher.py']},
                'evidence': RESULTS, 'game_launched': False, 'windows_created': False,
                'deck_proton_tested': False}
     if os.environ.get('AGENT_OUT_DIR'):
