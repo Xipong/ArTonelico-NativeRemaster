@@ -285,12 +285,13 @@ class ExportTests(unittest.TestCase):
         self.assertEqual({p.relative_to(self.root).as_posix() for p in self.root.rglob('*')} - before, {self.destination.name})
         with zipfile.ZipFile(self.destination) as archive:
             names = set(archive.namelist())
-            self.assertTrue({*port.RUNTIME_FILES, 'ArTonelicoLauncher.exe', *port.FONT_FILES, 'NOTICES.md'} <= names)
+            self.assertTrue({*port.RUNTIME_FILES, *port.FONT_FILES, 'NOTICES.md'} <= names)
             self.assertNotIn('gs/pcsx2gs.pdb', names)
             self.assertFalse(any(Path(n).suffix.lower() in {'.at1ru', '.at1ui'} for n in names))
             manifest = json.loads(archive.read('package-manifest.json'))
             self.assertEqual(manifest['dependencies']['ArTonelico.exe']['resolutions']['imports:sdl2.dll'], 'SDL2.dll')
-            self.assertIn('DX12-only', manifest['dependencies']['gs/pcsx2gs.dll']['resolutions']['delay_imports:dxcompiler.dll'])
+            self.assertFalse(any(n.startswith('gs/') for n in names))
+            self.assertNotIn('ArTonelicoLauncher.exe', names)
             self.assertNotIn('/historical/', archive.read('package-manifest.json').decode())
         verified = subprocess.run([sys.executable, '-B', str(PROJECT / 'tools/package_port.py'), '--verify', str(self.destination)], capture_output=True, text=True)
         self.assertEqual(verified.returncode, 0, verified.stdout + verified.stderr)
@@ -314,9 +315,9 @@ class ExportTests(unittest.TestCase):
         (self.project/'native/at1_desktop_pointer.cpp').write_text('changed canonical adapter\n')
         self.refused('canonical native/runtime source mismatch', source=True)
 
-    def test_missing_root_launcher_refused(self):
-        (self.lb / 'ArTonelicoLauncher.exe').unlink()
-        self.refused('ArTonelicoLauncher.exe')
+    def test_missing_embedded_player_refused(self):
+        (self.nb / 'ArTonelico.exe').unlink()
+        self.refused('ArTonelico.exe')
 
     def test_tampered_font_refused(self):
         put(self.project, port.FONT_FILES[1], b'tampered')
@@ -364,17 +365,6 @@ class ExportTests(unittest.TestCase):
                 put(self.project, name, 'changed transform source\n')
                 self.refused(name + ' content/receipt drift')
                 del self.native_receipt[mode + '_hooks']
-
-    def test_missing_required_gs_resource_even_if_receipt_rewritten_refused(self):
-        name = GS_RESOURCES[-1]
-        (self.gb / name).unlink()
-        del self.gs_receipt['payload'][name]
-        json_put(self.gb, 'build-receipt.json', self.gs_receipt)
-        self.refused('required payload inventory mismatch')
-
-    def test_extra_gs_resource_not_bound_refused(self):
-        put(self.gb, 'resources/shaders/unbound.fx', b'unbound')
-        self.refused('GS resource inventory drift')
 
     def test_existing_destination_preserved(self):
         put(self.root, self.destination.name, b'user existing archive')
@@ -448,7 +438,7 @@ class ExportTests(unittest.TestCase):
                 self.assertIn('upstream/runtime/' + port.runtime_native_path(name), names)
             self.assertIn('localization/RU_OPENING.md', names)
             self.assertIn(b'separately supplied translation kit', archive.read('SOURCE-BUILD.md'))
-            self.assertIn('upstream/gs/' + GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp', names)
+            self.assertFalse(any(n.startswith('upstream/gs/') for n in names))
             self.assertNotIn('localization/workbook.json', names)
             self.assertFalse(any(Path(n).suffix in port.FORBIDDEN_SUFFIXES for n in names))
             self.assertFalse(any('/shadercache/' in n or n.startswith('private/') for n in names))
@@ -484,20 +474,20 @@ class ExportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'archive content hash mismatch'):
             port.verify_archive(replacement)
 
-    def test_archive_missing_root_launcher_even_if_manifest_rewritten_refused(self):
+    def test_archive_missing_embedded_player_even_if_manifest_rewritten_refused(self):
         self.call()
         replacement = self.root / 'missing.zip'
         with zipfile.ZipFile(self.destination) as original, zipfile.ZipFile(replacement, 'w') as changed:
             for info in original.infolist():
-                if info.filename == 'ArTonelicoLauncher.exe':
+                if info.filename == 'ArTonelico.exe':
                     continue
                 data = original.read(info)
                 if info.filename == 'package-manifest.json':
                     manifest = json.loads(data)
-                    del manifest['files']['ArTonelicoLauncher.exe']
+                    del manifest['files']['ArTonelico.exe']
                     data = json.dumps(manifest).encode()
                 changed.writestr(info, data)
-        with self.assertRaisesRegex(ValueError, 'required archive inventory missing'):
+        with self.assertRaisesRegex(ValueError, 'embedded Windows startup archive inventory mismatch'):
             port.verify_archive(replacement)
 
     def test_personalized_ini_is_archive_only_and_paths_are_not_read_or_copied(self):
@@ -511,11 +501,11 @@ class ExportTests(unittest.TestCase):
             data = archive.read('config/launcher-defaults.ini')
             self.assertNotIn(b'iso=', data)
             self.assertIn(('textures=' + textures + '\n').encode(), data)
-            self.assertIn(b'renderer=native\n', data)
+            self.assertNotIn(b'renderer=', data)
             self.assertFalse(any(Path(n).suffix.lower() == '.iso' or 'SLUS-21445' in n for n in archive.namelist()))
             manifest = json.loads(archive.read('package-manifest.json'))
             self.assertEqual(manifest['files']['config/launcher-defaults.ini']['sha256'], hashlib.sha256(data).hexdigest())
-            self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures', 'renderer'])
+            self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures'])
 
     def test_personalized_native_hd_does_not_select_external_gs(self):
         self.hd_sources()
@@ -524,7 +514,7 @@ class ExportTests(unittest.TestCase):
         original = (self.project / 'config/launcher-defaults.ini').read_bytes()
         pack_before = {p.relative_to(texture.parent).as_posix(): p.read_bytes()
                        for p in texture.parent.rglob('*') if p.is_file()}
-        result = self.call('--textures', textures, '--renderer', 'native')
+        result = self.call('--textures', textures)
         self.assertEqual((self.project / 'config/launcher-defaults.ini').read_bytes(), original)
         self.assertEqual(result['provenance']['native_hd'], self.hd_stamp())
         self.assertEqual(result['provenance']['producer_receipts']['runtime'], port.binding(self.nb / 'build-receipt.json'))
@@ -532,7 +522,7 @@ class ExportTests(unittest.TestCase):
             data = archive.read('config/launcher-defaults.ini')
             ini = configparser.ConfigParser(interpolation=None)
             ini.read_string(data.decode())
-            self.assertEqual(ini['launcher']['renderer'], 'native')
+            self.assertNotIn('renderer', ini['launcher'])
             self.assertEqual(ini['launcher']['textures'], textures)
             self.assertNotIn(b'renderer=pcsx2', data)
             self.assertFalse(any('SLUS-21445' in n or n.endswith('.png') for n in archive.namelist()))
@@ -542,7 +532,7 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(manifest['files']['config/launcher-defaults.ini']['sha256'], hashlib.sha256(data).hexdigest())
         self.assertEqual({p.relative_to(texture.parent).as_posix(): p.read_bytes()
                           for p in texture.parent.rglob('*') if p.is_file()}, pack_before)
-        self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures', 'renderer'])
+        self.assertEqual(result['provenance']['personalized_ini_keys'], ['textures'])
         self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
 
     def test_source_retains_optional_native_irx_dependency(self):
@@ -692,11 +682,11 @@ class ExportTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, error):
                     port.verify_archive(replacement)
 
-    def test_legacy_no_hd_exports_remain_valid_but_cannot_request_native_textures(self):
-        result = self.call('--textures', 'Z:/not present/replacements', '--renderer', 'native', success=False)
+    def test_unbound_hd_textures_cannot_be_requested(self):
+        result = self.call('--textures', 'Z:/not present/replacements', success=False)
         self.assertIn('native HD textures require a native HD runtime', result['error'])
         self.assertFalse(self.destination.exists())
-        for source, extra in ((False, ()), (False, ('--renderer', 'native')), (True, ())):
+        for source, extra in ((False, ()), (True, ())):
             with self.subTest(source=source, extra=extra):
                 result = self.call(*extra, source=source)
                 self.assertNotIn('native_hd', result['provenance'])
@@ -818,9 +808,8 @@ class ExportTests(unittest.TestCase):
         result = self.call('--textures', 'own-textures', source=True, success=False)
         self.assertIn('PLAYER-only', result['error'])
         self.assertFalse(self.destination.exists())
-        result=self.call('--renderer','native',source=True,success=False)
-        self.assertIn('PLAYER-only',result['error'])
-        self.assertFalse(self.destination.exists())
+        with self.assertRaises(SystemExit):
+            port.parser().parse_args(['--source-only', '--renderer', 'native'])
 
     def test_ru_player_explicit_pair_exact_paths_hashes_and_japanese_defaults(self):
         original = (self.project / 'config/launcher-defaults.ini').read_bytes()
@@ -1097,8 +1086,8 @@ class ExportTests(unittest.TestCase):
                 receipt=port.binding(receipt),
                 staged_module_sources={port.runtime_native_path(Path(n).name): value
                                        for n, value in record['module_sources'].items()})
-            self.native_receipt['canonical_native_sources'] = {
-                'native/' + n: port.digest(self.project / 'native' / n) for n in port.SYSTEM_NATIVE_FILES}
+            self.native_receipt['canonical_native_sources'].update({
+                'native/' + n: port.digest(self.project / 'native' / n) for n in port.SYSTEM_NATIVE_FILES})
         self.rebind_runtime_receipt()
 
     def test_system_pair_is_optional_for_legacy_ru_even_with_new_public_sources(self):
@@ -1113,7 +1102,7 @@ class ExportTests(unittest.TestCase):
             with self.subTest(source=source):
                 result = self.call(source=source)
                 self.assertEqual(set(result['provenance']['canonical_native_sources']),
-                                 {'native/' + n for n in (*port.TEXT_NATIVE_FILES, *port.RU_NATIVE_FILES)})
+                                 {'native/' + n for n in (*port.TEXT_NATIVE_FILES, *port.RU_NATIVE_FILES, 'at1_player_settings.hpp')})
                 self.assertNotIn('system_menu_hooks', result['provenance'])
                 self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
                 self.destination.unlink()
@@ -1126,7 +1115,7 @@ class ExportTests(unittest.TestCase):
         for source in (False, True):
             result = self.call(source=source)
             self.assertEqual(set(result['provenance']['canonical_native_sources']),
-                             {'native/' + n for n in (*port.TEXT_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES)})
+                             {'native/' + n for n in (*port.TEXT_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, 'at1_player_settings.hpp')})
             self.assertNotIn('system_menu_hooks', result['provenance'])
             self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
             self.destination.unlink()
@@ -1401,7 +1390,7 @@ class ExportTests(unittest.TestCase):
             with self.subTest(legacy_source=source):
                 result = self.call(source=source)
                 self.assertEqual(set(result['provenance']['canonical_native_sources']),
-                                 {'native/' + n for n in (*port.TEXT_NATIVE_FILES, *port.RU_NATIVE_FILES)})
+                                 {'native/' + n for n in (*port.TEXT_NATIVE_FILES, *port.RU_NATIVE_FILES, 'at1_player_settings.hpp')})
                 self.assertNotIn('name_text_hooks', result['provenance'])
                 self.assertTrue(port.verify_archive(self.destination)['membership_crc_sha256_verified'])
                 self.destination.unlink()
@@ -1573,15 +1562,14 @@ module.main()
 
     def direct_source_args(self):
         return port.parser().parse_args(['--source-only', '--project', str(self.project),
-            '--runtime-source', str(self.runtime), '--gs-source', str(self.gs),
+            '--runtime-source', str(self.runtime),
             '--runtime-binding', str(self.project / 'config/runtime-text-binding.json'),
-            '--gs-binding', str(self.project / 'config/gs-portable-source-binding.json'),
             '--destination', str(self.destination)])
 
     def direct_ru_player_args(self):
         args = self.direct_source_args()
         args.player, args.source_only = True, False
-        for key, value in (('runtime_build', self.nb), ('gs_build', self.gb), ('launcher_build', self.lb),
+        for key, value in (('runtime_build', self.nb),
                            ('mingw_root', self.mingw), ('sdl_root', self.sdl), ('wgpu_notices', self.notices)):
             setattr(args, key, value)
         for (key, *_), path in zip(port.RU_PACKAGES, self.ru_inputs):
