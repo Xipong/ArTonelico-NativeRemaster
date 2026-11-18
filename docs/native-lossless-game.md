@@ -15,6 +15,10 @@ its own folder, separate from user-data.
 
 Use the Audio page in the game's PC Settings to select Adaptive or Direct output, a device, a buffer size, and background audio behavior. These settings persist in `user-data/player-settings.ini`.
 
+Place your compatible pack at `music-pack/manifest.txt` beside `ArTonelico.exe`.
+In **PC Settings → Audio settings**, set **Soundtrack** to **Installed** and
+choose **Save for restart**. Restart to apply the change. **Original** restores the original music after a restart.
+
 For an authored replacement pack, pass its manifest to the game executable.
 
 ```powershell

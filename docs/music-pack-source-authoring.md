@@ -46,15 +46,13 @@ python3 tools/music_pack_source_index.py --game-data "/path/to/PLAYER/game-data"
   --cue wm_orika02 --file "My Orica recording.flac" --enable-loops > ./music-pack/manifest.txt
 ```
 
-## Check and launch
+## Check the pack
 
 Run the game's native checker against the pack, then compare its result with
-the installed source metadata. If redirecting output in Windows PowerShell 5,
-use `Out-File -Encoding utf8` to save the native checker JSON or manifest.
+the installed source metadata. This PowerShell command saves the check as UTF-8.
 
 ```powershell
-.\ArTonelico.exe --check-music-pack-deep "music-pack\manifest.txt" > pack-check.json
-.\ArTonelicoLauncher.exe --music-pack "music-pack\manifest.txt"
+& .\ArTonelico.exe --check-music-pack-deep "music-pack\manifest.txt" | Out-File -Encoding utf8 pack-check.json
 ```
 
 ```sh
@@ -68,3 +66,21 @@ cue transitions and repeats. The
 game admits each replacement against the actual cue start, ADX header and
 queue state. It falls back to the original cue if the binding fails. See
 [the playback contract](native-lossless-game.md) for details.
+
+## Select the installed pack in game
+
+Copy the complete `music-pack/` folder beside `ArTonelico.exe` with its manifest
+at `music-pack/manifest.txt`. Launch the game and open **Options → PC Settings**
+from the title screen or **System → PC Settings** while playing. In **Audio
+settings**, a compatible pack adds the **Soundtrack** row. Change **Original**
+to **Installed**, choose **Save for restart**, and reopen the game. Use
+**Original** and the same save and restart steps to restore the original music.
+
+## Start a test with an explicit manifest
+
+This command selects a manifest for one run. Relative paths start from the
+folder containing `ArTonelico.exe`.
+
+```powershell
+.\ArTonelico.exe --music-pack "music-pack\manifest.txt"
+```

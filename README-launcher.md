@@ -94,6 +94,10 @@ INI читается как UTF-8, допускается UTF-8 BOM. Секци�
 
 Распакуйте папку `Q38-Wall-Textures/` рядом с `ArTonelico.exe`. В ней должны остаться `manifest.json` и три файла DDS в `replacements/`. При запуске игра проверяет эти текстуры и показывает строку **PC Settings → Game & display settings → Advanced display → Wall textures**. Начальное значение — **Original**. Выберите **Installed**, затем **Save for restart** и перезапустите игру. Для возврата выберите **Original** и снова перезапустите. Строка доступна при корректном наборе стен и пустом внешнем пути `textures=`. Набор меняет только три текстуры стен и ограды Q38.
 
+### Необязательный музыкальный пакет
+
+Поместите свой совместимый пакет WAV или FLAC в `music-pack/` рядом с `ArTonelico.exe`, сохранив файл `music-pack/manifest.txt`. После проверки пакета в **PC Settings → Audio settings** появится строка **Soundtrack**. Выберите **Installed**, подтвердите **Save for restart** и перезапустите игру. Чтобы вернуть музыку игры, выберите **Original**, сохраните и снова перезапустите. Подготовка манифеста описана в `docs/music-pack-source-authoring.md` внутри SOURCE.
+
 ## Профили и CLI
 
 | `--profile` | Запрошенный клиент | Окно |
