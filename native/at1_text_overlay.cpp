@@ -176,7 +176,7 @@ void retire(Active &value){if(value.used)at1_ui_text::unbind_external(value.gene
 std::array<Pending,16> pending{}; std::array<Active,16> active{}; std::uint64_t generation{};
 struct Selection {bool used{};std::size_t target{};Active source{};std::uint32_t sp{};};
 Selection selected;
-constexpr std::uint32_t kLayoutCapacity=4096,kLayoutStride=4112;
+constexpr std::uint32_t kLayoutStride=4112;
 struct Slot {
     std::uint64_t generation{};std::uint32_t pointer{};bool metric{};
     std::uint16_t d{},h{},v{};Bytes layout;

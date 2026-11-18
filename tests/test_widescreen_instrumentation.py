@@ -27,7 +27,10 @@ def put_sources(folder):
     (folder / 'unit_0028.cpp').write_text('#include "units.hpp"\nvoid unit2() {\nL_001A24E0:\n' +
         wide.PREFIX_2D + wide.SIX_2D + wide.TAIL_2D + '    c.pc = 2;\nL_001A2558:\n}\n')
     # Minimal invented statement fixtures, NOT copied retail function bodies.
-    for unit in ('0005', '000C'):
+    (folder / 'unit_0003.cpp').write_text(
+        '#include "units.hpp"\nL_0010F6A4:\n'
+        + '    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n' * 3 + 'L_0010F7E0:\n')
+    for unit in ('0005', '0006', '000C'):
         text = '#include "units.hpp"\n'
         regions = {}
         for _, owner, lo, hi, base, offset, _ in wide.VALUE_SITES:
@@ -35,7 +38,13 @@ def put_sources(folder):
                 regions.setdefault((lo, hi), []).append(
                     f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n')
         for (lo, hi), lines in regions.items():
+            if unit == '0006':
+                lines.append('    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n')
             text += f'L_{lo:08X}:\n' + ''.join(lines) + f'L_{hi:08X}:\n'
+        if unit == '0005':
+            text += ('L_00114490:\nL_0011449C:\n'
+                     '    st64((c.r[13].w[0] + 48u), c.r[15].d[0]);\n'
+                     '    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\nL_00114720:\n')
         if unit == '000C':
             for _, src in wide.FALLBACK_SITES:
                 text += (f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
@@ -64,7 +73,8 @@ def synthetic_elf(tmp_path_factory):
 @pytest.fixture
 def bound(tmp_path, synthetic_elf, monkeypatch):
     elf, digest = synthetic_elf
-    # Only the synthetic ELF hash is substituted; production word/statement gates run.
+    # Pin the invented ELF and complete units, then run the real binding,
+    # statement and mutation gates. Retail tests below use unmodified pins.
     monkeypatch.setattr(wide, 'ELF_SHA256', digest)
     source = put_sources(tmp_path / 'raw')
     monkeypatch.setattr(wide, 'COMPOSITION_UNITS', {n: wide.sha((source/n).read_bytes()) for n in wide.COMPOSITION_UNITS})
@@ -91,7 +101,12 @@ def test_exact_transform_preserves_every_other_byte_and_continues_after_six_word
     assert {n: wide.sha((output / n).read_bytes()) for n in before} == result['files']
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
     assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS}
-    assert len(result['hooks']) == 13
+    assert set(result['hooks']) == {
+        '003424C0', '001A24E8', '0010F784', '0010F7BC',
+        '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
+        '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
+        '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
+    }
     text3 = (output / 'unit_0090.cpp').read_text()
     assert wide.DIV_1 + wide.CALL_3D + wide.DIV_2 in text3
     assert text3.count(wide.CALL_3D) == 1
@@ -333,7 +348,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     assert 'PASS production inline session hooks' in actual.stdout
 
 
-@pytest.mark.parametrize('unit', ['0005', '0008', '000C', '0013'])
+@pytest.mark.parametrize('unit', ['0003', '0005', '0006', '0008', '000C', '0013'])
 def test_composition_complete_unit_drift_is_refused_even_after_fresh_snapshot(bound, unit):
     source, elf, _ = bound
     p = source / f'unit_{unit}.cpp'
@@ -442,9 +457,6 @@ void native_tiles(Cpu&,std::uint32_t,std::uint32_t);
 void native_movie(Cpu&,std::uint32_t,std::uint32_t);
 namespace ps2 {
 void breakpoint(Cpu&,std::uint32_t){throw std::runtime_error("breakpoint");}
-std::uint8_t slow_ld8(std::uint32_t){throw std::runtime_error("slow ld8");}
-std::uint16_t slow_ld16(std::uint32_t){throw std::runtime_error("slow ld16");}
-void slow_st16(std::uint32_t,std::uint16_t){throw std::runtime_error("slow st16");}
 }
 extern int movie_mode,movie_calls;
 extern bool split_frames;extern std::uint64_t submit_frame;
