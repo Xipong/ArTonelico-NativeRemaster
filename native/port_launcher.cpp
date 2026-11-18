@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <bcrypt.h>
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -152,27 +153,36 @@ struct Reader {
         return data;
     }
 };
-std::string hash_boot_elf(Reader &reader) {
-    require(reader.size >= 52 && reader.size <= 64u * 1024 * 1024, "boot.elf size outside supported bounds (52 bytes..64 MiB)");
-    auto header = reader.read(0, 52);
-    require(std::memcmp(header.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && header[18] == 8 && header[19] == 0, "boot.elf is not a little-endian MIPS ELF32");
-    BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE hash = nullptr;
-    require(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0, "CNG SHA256 unavailable");
-    NTSTATUS status = BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0);
-    if (status != 0) { BCryptCloseAlgorithmProvider(alg, 0); fail("CNG hash creation failed"); }
+std::string hash_input_sha256(Reader &reader) {
+    struct CngHash {
+        BCRYPT_ALG_HANDLE alg = nullptr;
+        BCRYPT_HASH_HANDLE hash = nullptr;
+        ~CngHash() {
+            if (hash) BCryptDestroyHash(hash);
+            if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+        }
+    } digest;
+    require(BCryptOpenAlgorithmProvider(&digest.alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) == 0, "CNG SHA256 unavailable");
+    NTSTATUS status = BCryptCreateHash(digest.alg, &digest.hash, nullptr, 0, nullptr, 0, 0);
+    require(status == 0, "CNG hash creation failed");
     for (uint64_t at = 0; at < reader.size;) {
         auto data = reader.read(at, uint32_t(std::min<uint64_t>(65536, reader.size - at)));
-        status = BCryptHashData(hash, data.data(), ULONG(data.size()), 0);
+        status = BCryptHashData(digest.hash, data.data(), ULONG(data.size()), 0);
         if (status != 0) break;
         at += uint32_t(data.size());
     }
     unsigned char value[32]{};
-    if (status == 0) status = BCryptFinishHash(hash, value, 32, 0);
-    BCryptDestroyHash(hash); BCryptCloseAlgorithmProvider(alg, 0);
+    if (status == 0) status = BCryptFinishHash(digest.hash, value, 32, 0);
     require(status == 0, "CNG hashing failed");
     std::string out; const char *hex = "0123456789abcdef";
     for (auto c : value) { out += hex[c >> 4]; out += hex[c & 15]; }
     return out;
+}
+std::string hash_boot_elf(Reader &reader) {
+    require(reader.size >= 52 && reader.size <= 64u * 1024 * 1024, "boot.elf size outside supported bounds (52 bytes..64 MiB)");
+    auto header = reader.read(0, 52);
+    require(std::memcmp(header.data(), "\x7f" "ELF\x01\x01\x01", 7) == 0 && header[18] == 8 && header[19] == 0, "boot.elf is not a little-endian MIPS ELF32");
+    return hash_input_sha256(reader);
 }
 // Microsoft C/C++ argv quoting, including embedded quotes and terminal backslashes.
 W quote(const W &s) {
@@ -222,6 +232,7 @@ struct Diagnostics {
     std::set<uint64_t> present_frames;
     bool silent = false;
     bool no_limit = false;
+    bool textures_override = false;
 };
 void validate_press(const W &s) {
     const char *format = "invalid --press: expected frame:button[+button][:frames]";
@@ -297,6 +308,49 @@ DesktopDisplay desktop_display() {
         !mode.dmPelsHeight || mode.dmPelsHeight > INT32_MAX)
         return {};
     return {static_cast<int>(mode.dmPelsWidth), static_cast<int>(mode.dmPelsHeight), true, false};
+}
+
+W installed_wall_textures(const W &root, const W &player_data) {
+    // The reviewed pack contains three lossless 1024² RGBA8 derivatives of
+    // the Japanese Q38 wall and railing textures. Restrict auto-discovery to
+    // this exact set; an explicit --textures path remains the advanced route.
+    struct Wall { const wchar_t *name; const char *sha256; };
+    constexpr std::array walls{
+        Wall{L"94267fbc865d69a-2d95cb0f088b0fa7-0000221b.dds",
+             "3fb2a6aac9ff92d66bd210eea35fb744be15d17c766f2d8a35062fb7647d78ac"},
+        Wall{L"30436e07a974b473-2d95cb0f088b0fa7-0000221b.dds",
+             "6680bfda5030625ec8c6dac96802c7686010f6c757f388b53f9002af59af3381"},
+        Wall{L"25bded2d9a186ef0-2d95cb0f088b0fa7-00002213.dds",
+             "0c0c904ea1cbc6876beedb7578a8de8d49447c58fcb3f4b979b85351b6db9116"},
+    };
+    constexpr uint64_t dds_bytes = 128 + 1024 * 1024 * 4;
+    try {
+        const W pack = join(root, L"Q38-Wall-Textures");
+        const W replacements = join(pack, L"replacements");
+        const W manifest = join(pack, L"manifest.json");
+        if (within(pack, player_data) || within(player_data, pack) ||
+            replacements.find_first_of(L";\r\n") != W::npos) return {};
+        no_reparse(replacements);
+        no_reparse(manifest);
+        if (!directory(replacements) || !file(manifest)) return {};
+        std::size_t files = 0;
+        for (const auto &entry : fs::directory_iterator(fs::path(replacements))) {
+            const auto name = entry.path().filename().wstring();
+            if (++files > walls.size() ||
+                std::none_of(walls.begin(), walls.end(), [&](const auto &wall) { return name == wall.name; }))
+                return {};
+        }
+        if (files != walls.size()) return {};
+        for (const auto &wall : walls) {
+            const W path = join(replacements, wall.name);
+            no_reparse(path);
+            Reader input(path);
+            if (input.size != dds_bytes || hash_input_sha256(input) != wall.sha256) return {};
+        }
+        return replacements;
+    } catch (const std::exception &) {
+        return {}; // optional content never prevents ordinary stock boot
+    }
 }
 
 Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
@@ -384,6 +438,15 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         // legacy startup overlay/banner; the runtime's F1 debug menu stays available.
         {L"PS2_PLAYER_MENU", L"0"}};
     p.environment[L"PS2_PLAYER_LANGUAGE"] = p.language;
+    const W walls = settings.count(L"wall_textures") ? settings[L"wall_textures"] : L"original";
+    require(walls == L"original" || walls == L"installed", "wall_textures must be original or installed");
+    if (p.renderer == L"native" && p.textures.empty() && !diagnostics.textures_override) {
+        const W installed = installed_wall_textures(root, p.data);
+        if (!installed.empty()) {
+            p.environment[L"PS2_PLAYER_WALL_TEXTURES"] = walls;
+            if (walls == L"installed") p.textures = installed;
+        }
+    }
     const auto bundled_ru_file = [&](const W &relative) {
         try {
             const auto path = join(root, relative);
@@ -855,7 +918,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
     "--profile auto|desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
     "--renderer native|pcsx2 (default native; native HD uses the own WGPU renderer)\n"
-    "--no-hd : disable external HD for this run, overriding INI textures; Russian bitmap UI stays enabled; conflicts with --textures\n"
+    "--no-hd : use original artwork for this run, overriding optional walls and INI textures; Russian bitmap UI stays enabled\n"
     "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
     "--widescreen 0|1 (source-bound projection core, experimental) --skip-opening 0|1 (title opening only)\n"
     "--width 1..2147483647 --height 1..2147483647 (custom only) --fullscreen 0|1\n"
@@ -951,6 +1014,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive
     PlayerStore store(root, defaults, cli);
     Settings settings = store.merge(defaults, cli);
     if (no_hd) settings[L"textures"] = L"";
+    diagnostics.textures_override = no_hd || cli.count(L"textures");
 #ifndef AT1_EMBEDDED_PLAYER
     if (!noninteractive) {
         if (diagnostics.no_limit) { settings[L"no_limit"] = L"1"; diagnostics.no_limit = false; }

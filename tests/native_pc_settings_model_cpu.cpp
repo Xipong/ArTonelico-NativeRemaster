@@ -37,6 +37,16 @@ int main() {
     const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Game & display settings","  Mode (restart): Relaxed",
         "> Queue (restart): Auto","  Basic settings","  Preview for 15 s","  Back / cancel"}};
     assert(page.rows==advanced && page.note=="Auto: backend queue depth");
+    auto walls=view;
+    walls.walls_available=true;
+    page=model::build(walls,1);
+    assert(page.rows[1]=="> Wall textures: Original" && page.note=="Wall textures: next launch");
+    walls.next_installed_walls=true;walls.walls_pending=true;
+    page=model::build(walls,1);
+    assert(page.rows[1]=="> Wall textures: Installed *");
+    std::u32string walls_ru;
+    assert(model::russian_line(2,page.rows[1],walls_ru) && walls_ru==U"> Стены: установленные *");
+    fits(walls);
     view.frame_latency=8;page=model::build(view,3);
     assert(page.rows[3]=="> Queue (restart): 8 frames" && page.note=="Lower may reduce input delay");
     view.audio=true;view.audio_mode=1;view.audio_background=1;view.audio_output_default=false;

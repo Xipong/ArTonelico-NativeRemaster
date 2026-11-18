@@ -132,6 +132,20 @@ int main() {
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }
+    draw();seal();
+    host.walls_available=true;page::host_publish(host);check(!page::pointer_live());
+    const auto walls=at1::pc_settings::build(host,1);
+    page::string(h,2,walls.rows[1].c_str());
+    draw();seal();click(1);update();
+    check(page::host_take(request)&&request.command==page::Command::wall_textures);
+    check(page::host_complete(request,host,true));update();
+    draw();seal();
+    const auto &wall_row=page::pointer_shown.bounds[1];
+    const int wx=int(std::int64_t(wall_row[0]+wall_row[2])*65536/(8*640));
+    const int wy=int(std::int64_t(wall_row[1]+wall_row[3])*65536/(8*448));
+    check(transport.wheel(ps2::pc_frame,wx,wy,-1).owned);update();
+    check(page::host_take(request)&&request.command==page::Command::wall_textures&&request.step==-1);
+    check(page::host_complete(request,host,true));update();
     draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::basic);
     host.advanced=false;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);

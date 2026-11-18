@@ -1016,6 +1016,10 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.next_russian=video.language==at1_player_settings::Language::russian_opening;
     result.language_pending=video.language!=g_settings.boot.language;
     result.russian_available=g_settings.russian_available;
+    using WallTextures = at1_player_settings::WallTextures;
+    result.walls_available = video.wall_textures != WallTextures::unavailable && !g_settings.path.empty();
+    result.next_installed_walls = video.wall_textures == WallTextures::installed;
+    result.walls_pending = video.wall_textures != g_settings.boot.wall_textures;
     result.render_percent=video.render_percent;
     result.render_pending=g_settings.render_pending(video);
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
@@ -1078,18 +1082,30 @@ void service_system_settings() {
             case page::Command::advanced:case page::Command::basic:case page::Command::display:
             case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
             case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
-            case page::Command::language:break;
+            case page::Command::language:case page::Command::wall_textures:break;
             }
             const bool page_request=page::navigation_command(request.command);
             const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
             const bool audio_field=request.command==page::Command::audio_mode||request.command==page::Command::background_audio||request.command==page::Command::audio_buffer||request.command==page::Command::audio_output;
             const bool language_field=request.command==page::Command::language;
-            if((page_request||advanced_field||audio_field||language_field)&&g_system_settings) {
+            const bool walls_field = request.command == page::Command::wall_textures;
+            if((page_request||advanced_field||audio_field||language_field||walls_field)&&g_system_settings) {
                 if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else if(page_request) {
                     g_system_advanced=request.command==page::Command::advanced||request.command==page::Command::display;
                     g_system_audio=request.command==page::Command::audio||request.command==page::Command::display;
                     accepted=true;g_settings.note.clear();
+                } else if (walls_field) {
+                    using WallTextures = at1_player_settings::WallTextures;
+                    auto &walls = g_settings.draft.wall_textures;
+                    if (!g_system_advanced || g_system_audio) g_settings.note = "Open Advanced display first.";
+                    else if (g_settings.path.empty() || walls == WallTextures::unavailable)
+                        g_settings.note = "Wall textures unavailable";
+                    else {
+                        walls = walls == WallTextures::original ? WallTextures::installed : WallTextures::original;
+                        accepted = true;
+                        g_settings.note.clear();
+                    }
                 } else if(language_field) {
                     if(!(g_system_advanced&&g_system_audio))g_settings.note="Open game and display first.";
                     else if(g_settings.path.empty() || g_settings.draft.language==at1_player_settings::Language::unspecified)
@@ -2421,6 +2437,7 @@ bool open_window(bool fullscreen) {
     g_settings.current.widescreen=ps2::g_options.widescreen;
     g_settings.current.language=at1_player_settings::language(ps2::os::env("PS2_PLAYER_LANGUAGE"));
     g_settings.russian_available=ps2::os::env("PS2_PLAYER_RU_AVAILABLE")=="1";
+    g_settings.current.wall_textures = at1_player_settings::wall_textures(ps2::os::env("PS2_PLAYER_WALL_TEXTURES"));
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
     g_settings.current.audio_mode=ps2::os::env("PS2_AUDIO_STRETCH")=="0"?1:0;
     g_settings.current.audio_device=ps2::os::env("PS2_AUDIO_DEVICE");

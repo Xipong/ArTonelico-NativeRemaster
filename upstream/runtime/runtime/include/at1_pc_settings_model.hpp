@@ -16,6 +16,7 @@ struct HostView {
     int render_percent = 0;
     bool next_widescreen = false, aspect_pending = false, render_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
+    bool walls_available = false, next_installed_walls = false, walls_pending = false;
     bool fullscreen = false;
     bool advanced = false, audio = false;
     int present_mode = 0, frame_latency = 0;
@@ -72,7 +73,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==4)return "Return to display settings";
     } else if(view.advanced) {
         if(selected==0)return view.cursor?"Size also follows display DPI":"Auto: window size and DPI";
-        if(selected==1)return "Display and language";
+        if(selected==1)return view.walls_available?"Wall textures: next launch":"Display and language";
         if(selected==2) {
             constexpr const char *modes[]{"Auto: choose a supported mode","FIFO: wait for display sync",
                 "Mailbox: keep the latest frame","Immediate: tearing possible","Relaxed: late frames may tear"};
@@ -101,7 +102,10 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     if(view.advanced) {
         if(view.cursor)std::snprintf(rows[0].data(),128,"Cursor size: %d%%",view.cursor);
         else std::snprintf(rows[0].data(),128,"Cursor size: Auto");
-        std::snprintf(rows[1].data(),128,"Game & display settings");
+        if (view.walls_available)
+            std::snprintf(rows[1].data(),128,"Wall textures: %s%s",view.next_installed_walls?"Installed":"Original",
+                          view.walls_pending?" *":"");
+        else std::snprintf(rows[1].data(),128,"Game & display settings");
         constexpr const char* modes[]{"Auto","FIFO","Mailbox","Immediate","Relaxed"};
         const auto mode=view.present_mode;
         std::snprintf(rows[2].data(),128,"Mode (restart): %s",mode>=0&&mode<5?modes[mode]:"INVALID");
@@ -178,6 +182,9 @@ inline constexpr LocalizedNote note_translations[]{
     {"Language unavailable",U"Выбор языка недоступен"},
     {"Open game and display first.",U"Откройте настройки игры"},
     {"Language: next launch",U"Язык меняется при запуске"},
+    {"Wall textures: next launch",U"Стены меняются при запуске"},
+    {"Wall textures unavailable",U"Текстуры стен недоступны"},
+    {"Open Advanced display first.",U"Откройте расширенные настройки"},
     {"Russian package unavailable",U"Русский пакет недоступен"},
     {"Window live; raster at boot",U"Окно сразу; рендер при запуске"},
     {"Saved. Restart to apply.",U"Сохранено. Нужен перезапуск."},
@@ -253,6 +260,15 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
     if(body=="Display settings"){out+=U"Настройки изображения";return true;}
     if(body=="Game & display settings"){out+=U"Настройки игры и экрана";return true;}
     if(body=="Advanced display"){out+=U"Расширенные параметры";return true;}
+    if (body.starts_with("Wall textures: ")) {
+        const bool pending = body.ends_with(" *");
+        const auto selected = body.substr(15, body.size() - 15 - (pending ? 2 : 0));
+        if (selected == "Installed") out += U"Стены: установленные";
+        else if (selected == "Original") out += U"Стены: оригинальные";
+        else return false;
+        if (pending) out += U" *";
+        return true;
+    }
     if(body.starts_with("Language: ")) {
         const bool pending=body.ends_with(" *");
         const auto selected=body.substr(10,body.size()-10-(pending?2:0));
