@@ -13,8 +13,6 @@ ROOT=Path(__file__).resolve().parents[1]
 RUNTIME=ROOT/'upstream/runtime/runtime'
 parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--work-dir',type=Path,required=True)
 args=parser.parse_args();work=args.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
-gpu=(RUNTIME/'src/gs/gpu/gpu.cpp').read_text();start=gpu.index('namespace native_rt_nearest {')
-(work/'rt_axis.inc').write_text('#include <cstdint>\n#include <numeric>\n#include <initializer_list>\n'+gpu[start:gpu.index('// end native_rt_nearest',start)])
 gs=(RUNTIME/'src/gs/gs.cpp').read_text();start=gs.index('std::uint32_t g_off32[')
 mem='#include "gs/gs.hpp"\n#include <algorithm>\n#include <cstring>\nnamespace ps2::gs {\nalignas(64) std::uint8_t g_memory[kMemorySize];\n'
 mem+=gs[start:gs.index('void raise(std::uint32_t bit)',start)]
