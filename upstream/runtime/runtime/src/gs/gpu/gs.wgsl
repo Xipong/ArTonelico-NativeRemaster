@@ -1950,3 +1950,109 @@ fn native_ui(@builtin(global_invocation_id) gid: vec3<u32>) {
     // CT24 locate/store masks only RGB; the stored high byte is untouched.
     write_sample(prm(11u), prm(0u), prm(1u), x, y, k, blended);
 }
+
+
+// Ordered canvas composition on the independent PC scene attachment.
+// Use a separate output texture so destination reads and writes stay disjoint.
+@group(1) @binding(0) var pc_scene_color: texture_2d<f32>;
+@group(1) @binding(1) var pc_scene_ui: texture_storage_2d<rgba8unorm, write>;
+
+// Integrate each glyph directly on the 96-sample source grid when the producer
+// proved its ink bounds disjoint. Clip to each spatial tile so a glyph listed
+// in two tiles contributes only the area owned by each tile.
+fn pc_scene_high_coverage(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
+    let first = vec2<u32>(floor(lo / 16.0));
+    let end = vec2<u32>(ceil(hi / 16.0));
+    let base = prm(6u);
+    let atlas_scale = 96.0 / 14.0;
+    var sum = 0.0;
+    for (var ty = first.y; ty < end.y; ty += 1u) {
+        for (var tx = first.x; tx < end.x; tx += 1u) {
+            let tile_origin = vec2<f32>(f32(tx), f32(ty)) * 16.0;
+            let tile_lo = max(lo, tile_origin);
+            let tile_hi = min(hi, tile_origin + 16.0);
+            let tile = 5u + (ty * data[base] + tx) * 2u;
+            let refs = data[base + tile];
+            let count = data[base + tile + 1u];
+            for (var i = 0u; i < count; i += 1u) {
+                let q = base + data[base + 1u] + data[base + refs + i] * 3u;
+                let origin = vec2<f32>(f32(data[q]), f32(data[q + 1u]));
+                let lower = clamp((tile_lo - origin) * atlas_scale, vec2<f32>(0.0), vec2<f32>(96.0));
+                let upper = clamp((tile_hi - origin) * atlas_scale, vec2<f32>(0.0), vec2<f32>(96.0));
+                if (any(upper <= lower)) { continue; }
+                let begin = vec2<u32>(floor(lower));
+                let finish = vec2<u32>(ceil(upper));
+                let ink = base + data[base + 2u] + data[q + 2u] * 1152u;
+                for (var sy = begin.y; sy < finish.y; sy += 1u) {
+                    let wy = min(upper.y, f32(sy + 1u)) - max(lower.y, f32(sy));
+                    for (var sx = begin.x; sx < finish.x; sx += 1u) {
+                        let wx = min(upper.x, f32(sx + 1u)) - max(lower.x, f32(sx));
+                        let nibble = sy * 96u + sx;
+                        let a = (data[ink + nibble / 8u] >> ((nibble % 8u) * 4u)) & 15u;
+                        sum += f32(a) * wx * wy;
+                    }
+                }
+            }
+        }
+    }
+    return sum * f32(data[base + 3u]) / (15.0 * atlas_scale * atlas_scale);
+}
+
+fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
+    let mode = prm(13u);
+    let wide = mode == 3u || mode == 5u || mode == 7u;
+    let origin = vec2<f32>(select(f32(prm(2u)), 80.0 + 0.75 * f32(prm(16u)), wide), f32(prm(3u)));
+    let inverse_scale = vec2<f32>(f32(prm(17u)), f32(prm(18u))) / vec2<f32>(textureDimensions(pc_scene_color));
+    let inverse_affine = vec2<f32>(select(1.0, 4.0 / 3.0, wide), 1.0);
+    let width = select(prm(4u), prm(15u), wide);
+    let extent = vec2<f32>(f32(width), f32(prm(5u)));
+    let lo = clamp((vec2<f32>(sample) * inverse_scale - origin) * inverse_affine, vec2<f32>(0.0), extent);
+    let hi = clamp((vec2<f32>(sample + 1u) * inverse_scale - origin) * inverse_affine, vec2<f32>(0.0), extent);
+    if (any(hi <= lo)) { return vec4<u32>(0u); }
+    let pixel_area = inverse_scale.x * inverse_scale.y * inverse_affine.x;
+    if (mode >= 6u) {
+        let a = u32(clamp(floor(pc_scene_high_coverage(lo, hi) / pixel_area + 0.5), 0.0, 128.0));
+        return vec4<u32>(255u, 255u, 255u, a);
+    }
+
+    let density = prm(12u);
+    let lower = lo * f32(density);
+    let upper = hi * f32(density);
+    let begin = vec2<u32>(floor(lower));
+    let finish = vec2<u32>(ceil(upper));
+    var rgb = vec3<f32>(0.0);
+    var alpha = 0.0;
+    for (var sy = begin.y; sy < finish.y; sy += 1u) {
+        let wy = min(upper.y, f32(sy + 1u)) - max(lower.y, f32(sy));
+        for (var sx = begin.x; sx < finish.x; sx += 1u) {
+            let wx = min(upper.x, f32(sx + 1u)) - max(lower.x, f32(sx));
+            let p = vec2<u32>(sx, sy);
+            var src: u32;
+            if (mode >= 2u) {
+                src = native_ui_glyph_at(p / density, p % density);
+            } else {
+                src = data[prm(6u) + sy * width * density + sx];
+            }
+            let a = f32(src >> 24u) * wx * wy;
+            alpha += a;
+            rgb += vec3<f32>(f32(src & 255u), f32((src >> 8u) & 255u), f32((src >> 16u) & 255u)) * a;
+        }
+    }
+    let a = u32(clamp(floor(alpha / (pixel_area * f32(density * density)) + 0.5), 0.0, 128.0));
+    if (a == 0u) { return vec4<u32>(0u); }
+    return vec4<u32>(vec3<u32>(clamp(floor(rgb / alpha + 0.5), vec3<f32>(0.0), vec3<f32>(255.0))), a);
+}
+
+@compute @workgroup_size(8, 8)
+fn pc_scene_canvas(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (any(gid.xy >= vec2<u32>(prm(21u), prm(22u)))) { return; }
+    let p = gid.xy + vec2<u32>(prm(19u), prm(20u));
+    let src = pc_scene_canvas_source(p);
+    let dst = vec4<u32>(round(textureLoad(pc_scene_color, vec2<i32>(p), 0) * 255.0));
+    var out = dst;
+    if (src.a != 0u) {
+        let rgb = vec3<i32>(dst.rgb) + (((vec3<i32>(src.rgb) - vec3<i32>(dst.rgb)) * i32(src.a)) >> vec3<u32>(7u));
+        out = vec4<u32>(vec3<u32>(rgb), select(src.a, dst.a, prm(11u) == PSMCT24));
+    }
+    textureStore(pc_scene_ui, vec2<i32>(gid.xy), vec4<f32>(out) / 255.0);
+}

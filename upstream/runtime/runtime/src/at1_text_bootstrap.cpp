@@ -89,6 +89,8 @@ bool configure_from_environment(const std::string &program, bool from_disc,
     if (!requested()) return true;
     try {
         const auto package = absolute_setting("PS2_AT1_TEXT_PACKAGE");
+        const auto edits = os::env("PS2_AT1_TEXT_EDITS").empty() ? std::filesystem::path{}
+                                                               : absolute_setting("PS2_AT1_TEXT_EDITS");
         const auto ui_name = os::env("PS2_AT1_UI_PACKAGE");
         const auto ui_package = ui_name.empty() ? std::filesystem::path{} : absolute_setting("PS2_AT1_UI_PACKAGE");
         const auto mode_name = os::env("PS2_AT1_TEXT_MODE");
@@ -115,10 +117,10 @@ bool configure_from_environment(const std::string &program, bool from_disc,
             // Never trust a pre-extracted copy in place of the actual boot ELF
             // or the loaded ISO's RPK; the core validates all hashes/bytes.
             const auto rpk = disc_rpk_source();
-            if (!configure(package, boot_elf, rpk, mode, font, error)) return false;
+            if (!configure(package, boot_elf, rpk, mode, font, error, edits)) return false;
         } else {
             const auto source = absolute_setting("PS2_AT1_TEXT_SOURCE");
-            if (!configure(package, os::path(program), source / "RPK.BIN", mode, font, error)) return false;
+            if (!configure(package, os::path(program), source / "RPK.BIN", mode, font, error, edits)) return false;
         }
         if (!ui_package.empty()) {
             const bool ready = from_disc ? at1_ui_text::configure(ui_package, boot_elf, mode, font, error)

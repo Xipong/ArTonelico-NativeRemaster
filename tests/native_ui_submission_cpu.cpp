@@ -12,16 +12,16 @@
 namespace ps2::gs::gpu {
 #include "native_ui_submit_types.inc"
 Mode g_mode = Mode::primary;
-bool g_device = true, g_live = false, g_dec_on = true, g_native_ui_dense = true;
+bool g_device = true, g_live = false, g_pc_scene = false, g_dec_on = true, g_native_ui_dense = true;
 bool g_native_ui_stream = true, g_native_ui_glyphs = true, g_native_ui_affine = true, g_native_ui_high = true, g_native_ui_direct = true;
 std::array<bool, kPipelines> g_pipelines;
 unsigned g_scale = 1;
 std::vector<std::string> events;
-struct Written { unsigned bp, bw, psm; int x0, y0, x1, y1; };
+struct Written { unsigned bp, bw, psm; int x0, y0, x1, y1; std::uint64_t lo, hi; };
 Written bounds{};
 void flush_all() { events.push_back("flush"); }
 Written pages(unsigned bp, unsigned bw, unsigned psm, int x0, int y0, int x1, int y1) {
-    return bounds = {bp, bw, psm, x0, y0, x1, y1};
+    return bounds = {bp, bw, psm, x0, y0, x1, y1, 16, 32};
 }
 void hd_written(Written, unsigned) { events.push_back("hd"); }
 void mark_rendered(Written) { events.push_back("rendered"); }
@@ -30,6 +30,22 @@ namespace hwcache {
 bool g_on = true;
 constexpr unsigned kDraw = 1;
 void write_region(unsigned, unsigned, unsigned, int, int, int, int, unsigned) { events.push_back("hwcache"); }
+}
+namespace hw {
+struct SceneCanvas { std::uint32_t x{}, y{}, width{}, height{}, logical_w{}, logical_h{}; };
+SceneCanvas next_scene{};
+void live_position(unsigned pos) {
+    if (pos != g_commands.size()) throw std::runtime_error("scene command ordering");
+    events.push_back("scene-pos");
+}
+SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
+                         std::uint32_t offset, std::uint64_t lo, std::uint64_t hi) {
+    if (offset != g_param_records.size() * kParamStride || lo != 16 || hi != 32)
+        throw std::runtime_error("scene parameter ownership");
+    events.push_back("scene-canvas");
+    return next_scene;
+}
+void scene_writer(std::uint64_t, std::uint64_t) { events.push_back("scene-writer"); }
 }
 #include "native_ui_submit_functions.inc"
 }
@@ -44,6 +60,20 @@ int main() {
         state.ctx[0].frame = 2ull << 16;
         state.ctx[0].xyoffset = (1728 * 16ull) | ((1824 * 16ull) << 32);
         state.ctx[0].scissor = 127ull << 16 | 63ull << 48;
+        g_pc_scene = true;
+        hw::next_scene = {5, 6, 7, 8, 640, 448};
+        auto scene_input = native_ui_samples::grid(1, 3);
+        check(draw_native_ui(state, scene_input));
+        const auto &scene_params = g_param_records.back();
+        check(scene_params[13] == 0 && scene_params[17] == 640 && scene_params[18] == 448 &&
+              scene_params[19] == 5 && scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8);
+        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hwcache"}));
+        events.clear();
+        hw::next_scene = {};
+        check(draw_native_ui(state, scene_input));
+        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "hd", "rendered", "decode", "hwcache"}));
+        g_pc_scene = false;
+        g_arena.clear(); g_commands.clear(); g_param_records.clear();
         for (unsigned scale : {1u, 2u, 3u, 4u, 5u, 6u}) for (unsigned density : {1u, 2u, 4u}) {
             g_scale = scale;
             auto c = native_ui_samples::grid(density, 0);

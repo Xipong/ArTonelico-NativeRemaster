@@ -213,3 +213,19 @@ truncation and unchanged caller PCM. Pinned original AOT completion tests admit
 nonzero low bits from WAV/FLAC24 album windows, match expected converted PCM and
 all original non-PCM state through partial tails and ring wraps. These component
 proofs are not live Windows/game listening qualification.
+
+## V3 pack policy for source-bound loops
+
+V3 uses the same columns as V2 and opts the selected pack in to source-bound
+loop replacement. Use `- -` for the source window when the entire WAV or FLAC
+matches the retail cue's full length. For example, an authored whole-file
+replacement for `wm_orika02.adx` uses this row:
+
+```text
+AT1_LOSSLESS_MUSIC_V3
+0 85 "wm_orika02.flac" 114848 2418848 - -
+```
+
+The game still verifies the actual ADX header and binds the original
+completion, queue and repeat callbacks before it substitutes PCM. See the
+[installed cue tool](music-pack-source-authoring.md) to generate the manifest.

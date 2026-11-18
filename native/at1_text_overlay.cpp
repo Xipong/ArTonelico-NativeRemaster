@@ -6,14 +6,17 @@
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
 #include "at1_story_controls.hpp"
+#include "at1_utf8.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 #include "ps2/text_guest_heap.hpp"
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -246,6 +249,134 @@ void validate_target(Target &c,const Bytes &font) {
         require(owned||found,"unsupported target glyph");i+=2;
     }
 }
+
+// A loose UTF-8 file may replace text runs in the authenticated binary
+// package. Commands and any glyphs outside the editing alphabet are anchors.
+struct EditPunctuation { char32_t scalar; std::uint16_t pair; };
+constexpr EditPunctuation edit_punctuation[] = {
+    {U'　',0x8140}, {U'‘',0x8165}, {U'’',0x8166}, {U'“',0x8167}, {U'”',0x8168},
+    {U'―',0x815c}, {U'×',0x817e}, {U'○',0x819b},
+    {U'«',0x8167}, {U'»',0x8168}, {U'„',0x8167}, {U'–',0x815c}, {U'—',0x815c},
+};
+bool editable_pair(std::uint16_t pair) {
+    return translated_glyph_scalar(pair) ||
+           std::any_of(std::begin(edit_punctuation), std::end(edit_punctuation),
+                       [pair](const auto &entry) { return entry.pair == pair; });
+}
+Bytes encode_edit(std::string_view text) {
+    require(!text.empty() && text.size() <= 4096,"translation must contain 1 to 4096 UTF-8 bytes");
+    Bytes result;
+    for (std::size_t offset=0;offset<text.size();) {
+        const auto decoded=::at1::utf8::next(text,offset);
+        require(decoded.valid,"invalid UTF-8 translation");
+        offset+=decoded.bytes;
+        auto scalar=decoded.value;
+        if(scalar==U'\\') {
+            require(offset<text.size() && (text[offset]=='\\' || text[offset]=='n'),
+                    "expected \\n or \\\\ escape");
+            scalar=text[offset++]=='n'?U'\u2028':U'\\';
+        }
+        if(scalar==U'\u2028') {
+            result.insert(result.end(),{'C','R'});
+            continue;
+        }
+        auto pair=translated_glyph_cp932(scalar);
+        for(const auto &entry:edit_punctuation)if(entry.scalar==scalar)pair=entry.pair;
+        if(!pair)throw std::runtime_error("unsupported translation character (Unicode decimal "+std::to_string(scalar)+")");
+        result.push_back(std::uint8_t(pair>>8));
+        result.push_back(std::uint8_t(pair));
+    }
+    return result;
+}
+struct TextEdit { std::size_t line; Bytes bytes; };
+using RecordEdits = std::map<unsigned,TextEdit>;
+using StoryEdits = std::map<std::string,RecordEdits>;
+std::runtime_error edit_error(std::size_t line,const std::string &what) {
+    return std::runtime_error("dialogue edits line "+std::to_string(line)+": "+what);
+}
+StoryEdits read_edits(const std::filesystem::path &path,const Hash &package_hash) {
+    StoryEdits result;
+    const auto file=read_file(path,4u<<20);
+    require(!file.empty(),"dialogue edits file is empty");
+    std::string_view text(reinterpret_cast<const char*>(file.data()),file.size());
+    if(text.starts_with("\xef\xbb\xbf"))text.remove_prefix(3);
+    require(!text.empty() && text.find('\0')==std::string_view::npos && ::at1::utf8::valid(text),
+            "dialogue edits file must be UTF-8 text");
+    constexpr std::string_view magic="AT1TEXT1\t";
+    for(std::size_t line=1;!text.empty();++line) {
+        const auto end=text.find('\n');
+        auto row=text.substr(0,end);
+        text=end==std::string_view::npos?std::string_view{}:text.substr(end+1);
+        if(row.ends_with('\r'))row.remove_suffix(1);
+        try {
+            if(line==1) {
+                require(row.starts_with(magic) && row.size()==magic.size()+64,"invalid AT1TEXT1 header");
+                const auto digest=row.substr(magic.size());
+                require(digest.find_first_not_of("0123456789abcdef")==std::string_view::npos &&
+                        unhex(digest.data())==package_hash,"dialogue edits do not match this .at1ru package");
+                continue;
+            }
+            if(row.empty() || row.starts_with('#'))continue;
+            const auto tab=row.find('\t');
+            require(tab>0 && tab<=64,"expected event identity followed by a tab");
+            const auto id=row.substr(0,tab);
+            row.remove_prefix(tab+1);
+            const auto second=row.find('\t');
+            require(second>0 && second<=4,"expected part number followed by a tab");
+            unsigned part{};
+            const auto field=row.substr(0,second);
+            const auto parsed=std::from_chars(field.data(),field.data()+field.size(),part);
+            require(parsed.ec==std::errc{} && parsed.ptr==field.data()+field.size() &&
+                    (field.size()==1 || field.front()!='0'),"invalid part number");
+            auto replacement=encode_edit(row.substr(second+1));
+            require(result[std::string(id)].emplace(part,TextEdit{line,std::move(replacement)}).second,"duplicate dialogue part");
+        } catch(const std::exception &e) { throw edit_error(line,e.what()); }
+    }
+    return result;
+}
+unsigned apply_edits(Target &target,const RecordEdits &edits,const Bytes &font) {
+    Bytes edited;
+    const auto &original=target.replacement;
+    auto pair_at=[&](std::size_t at) { return std::uint16_t(original[at]*256+original[at+1]); };
+    auto mutable_at=[&](std::size_t at) {
+        return at+1<original.size() && original[at]>=0x80 && editable_pair(pair_at(at));
+    };
+    unsigned part=0, changed=0;
+    std::size_t first_changed_line=0;
+    auto edit=edits.begin();
+    for(std::size_t at=0;at+1<original.size();) {
+        const auto start=at;
+        if(mutable_at(at)) {
+            do { at+=2; } while(mutable_at(at));
+            if(edit!=edits.end() && edit->first==part) {
+                const auto &bytes=edit->second.bytes;
+                constexpr std::array<std::uint8_t,2> newline{'C','R'};
+                if(target.is_choice() && std::search(bytes.begin(),bytes.end(),newline.begin(),newline.end())!=bytes.end())
+                    throw edit_error(edit->second.line,"choice text cannot add line breaks");
+                if(!std::equal(bytes.begin(),bytes.end(),original.begin()+start,original.begin()+at)) {
+                    if(!changed)first_changed_line=edit->second.line;
+                    ++changed;
+                }
+                edited.insert(edited.end(),bytes.begin(),bytes.end());
+                ++edit;
+            } else edited.insert(edited.end(),original.begin()+start,original.begin()+at);
+            ++part;
+        } else {
+            at+=original[at]>=0x80?2:control(original,at,target.version);
+            edited.insert(edited.end(),original.begin()+start,original.begin()+at);
+        }
+    }
+    if(edit!=edits.end())throw edit_error(edit->second.line,"part number is absent in this package record");
+    if(changed) {
+        try {
+            require(edited.size()<4096,"edited text exceeds native target size");
+            edited.push_back(0);
+            target.replacement=std::move(edited);
+            validate_target(target,font);
+        } catch(const std::exception &e) { throw edit_error(first_changed_line,e.what()); }
+    }
+    return changed;
+}
 bool guest_binding(const Cpu &c) {
     if(c.r[28].w[0]!=0xa7ea70 || ld32(0x195d74)!=0x27bdfed0 || ld32(0x196014)!=0x24020001 || ld32(0x13f444)!=0x27bdffe0 || ld32(0x13f2e8)!=0xae300040 || ld32(0x131440)!=0x27bdffe0 || ld32(0x58de80)!=0x644ef0 || ld32(0x58dea8)!=0x6460c0)return false;
     // Native 130adc uses this live table: don't assume an ELF snapshot if RAM drifted.
@@ -445,12 +576,18 @@ bool rasterize_russian(char32_t c,const NativeFontConfig &font,Tile &out,std::st
 }
 bool rasterize_russian(char32_t c,Tile &out,std::string &error){return rasterize_russian(c,NativeFontConfig{{},"Arial",400,22,20},out,error);}
 
-bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,const SourceReader &rpk,Mode mode,const NativeFontConfig &font,std::string &error) {
+bool configure(const std::filesystem::path &package,std::span<const std::uint8_t> elf,const SourceReader &rpk,Mode mode,
+               const NativeFontConfig &font,std::string &error,const std::filesystem::path &edit_path) {
     error.clear();if(attempted){error="configure is cold-boot/process-once; hot toggle refused";return false;}attempted=true;
     try {
         require(mode==Mode::observe_only||mode==Mode::present,"unknown presentation mode");
         auto bytes=read_file(package,64u<<20);require(bytes.size()>=140,"package too short");
         require(hash(bytes.data(),bytes.size()-32)==[&]{Hash h;std::copy(bytes.end()-32,bytes.end(),h.begin());return h;}(),"package checksum drift");
+        StoryEdits edits;
+        if(!edit_path.empty()) {
+            try { edits=read_edits(edit_path,hash(bytes.data(),bytes.size())); }
+            catch(const std::exception &e) { throw std::runtime_error(std::string("editable translation: ")+e.what()); }
+        }
         Reader r{bytes};auto magic=r.take(8);
         require(std::memcmp(magic.data(),"AT1RU01\0",8)!=0,"V1 raw-mutation packages retired; recompile typed overlay as V2");
         const bool v3=std::memcmp(magic.data(),"AT1RU03\0",8)==0;
@@ -464,6 +601,7 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
             static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-binding_started).count()),
             static_cast<unsigned long long>(rpk.size));
         Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();require(count<=4096,"target count bound");
+        unsigned edited_parts=0,edited_records=0;
         next.font=Bytes(elf_bytes.begin()+0x545ef0,elf_bytes.begin()+0x545ef0+4558);
         for(unsigned ti=0;ti<count;++ti){
             Target t;t.version=v3?3:2;t.event=r.u32();t.ordinal=r.u32();t.offset=r.u32();t.source_length=r.u32();auto len=r.u32(),evdlen=r.u32();auto evdhash=r.sha(),sourcehash=r.sha();
@@ -481,13 +619,21 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
                     require(actual==t.evd,"actual RPK EVD source drift");
                 }
                 require(found,"event number absent from ELF index");validate_target(t,next.font);
-                require(next.blob.size()+len+32<=(4u<<20),"session text blob bound");
+                if(auto edit=edits.find(t.id());edit!=edits.end()) {
+                    const auto changed=apply_edits(t,edit->second,next.font);
+                    edited_parts+=changed;
+                    edited_records+=changed!=0;
+                    edits.erase(edit);
+                }
+                require(next.blob.size()+t.replacement.size()+32<=(4u<<20),"session text blob bound");
                 t.blob_offset=std::uint32_t(next.blob.size());next.blob.insert(next.blob.end(),t.replacement.begin(),t.replacement.end());
                 next.blob.resize((next.blob.size()+16+15)&~std::size_t(15),0); // NUL + >=16 readable zero padding per string
                 next.targets.push_back(std::move(t));
             }catch(const std::exception &e){throw std::runtime_error(t.id()+": "+e.what());}
         }
         require(r.p+32==bytes.size(),"package EOF/trailing bytes");
+        if(!edits.empty())throw edit_error(edits.begin()->second.begin()->second.line,
+                                          "record absent from package: "+edits.begin()->first);
         next.virtual_ascii=std::any_of(next.targets.begin(),next.targets.end(),[](const auto &t){return t.virtual_ascii;});
         if(count&&mode==Mode::present){
             require(!font.file.empty(),"production V2 requires an explicit private bundled TTF, not implicit Arial");
@@ -502,10 +648,12 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         if(count&&mode==Mode::present&&font.proportional){Tile ignored;std::string why;
             require(rasterize_russian(U' ',font,ignored,why,&next.blank),why.c_str());
             require(next.blob.size()+5*kLayoutStride<=(4u<<20),"canonical plus five derived buffers exceed heap blob bound");}
+        if(!edit_path.empty())std::fprintf(stderr,"[at1-text-edits] edited_parts=%u edited_records=%u\n",edited_parts,edited_records);
         config=std::move(next);cold_only=count!=0;return true;
     }catch(const std::exception &e){error=e.what();return false;}
 }
-bool configure(const std::filesystem::path &p,const std::filesystem::path &e,const std::filesystem::path &r,Mode m,const NativeFontConfig &font,std::string &why){
+bool configure(const std::filesystem::path &p,const std::filesystem::path &e,const std::filesystem::path &r,Mode m,
+               const NativeFontConfig &font,std::string &why,const std::filesystem::path &edit_path){
     why.clear();if(attempted){why="configure is cold-boot/process-once; hot toggle refused";return false;}
     try{
         auto elf=read_file(e,16u<<20);
@@ -517,8 +665,12 @@ bool configure(const std::filesystem::path &p,const std::filesystem::path &e,con
             file->read(reinterpret_cast<char*>(bytes.data()),std::streamsize(bytes.size()));
             return bool(*file);
         }};
-        return configure(p,elf,reader,m,font,why);
+        return configure(p,elf,reader,m,font,why,edit_path);
     }catch(const std::exception &error){attempted=true;why=error.what();return false;}
+}
+bool configure(const std::filesystem::path &p, const std::filesystem::path &e,
+               const std::filesystem::path &r, Mode mode, const NativeFontConfig &font, std::string &why) {
+    return configure(p, e, r, mode, font, why, {});
 }
 bool configure(const std::filesystem::path &p,const std::filesystem::path &e,const std::filesystem::path &r,Mode m,std::string &why){return configure(p,e,r,m,NativeFontConfig{},why);}
 bool state_requires_cold_boot(){return cold_only||at1_ui_text::state_requires_cold_boot()||at1_name_text::state_requires_cold_boot();}

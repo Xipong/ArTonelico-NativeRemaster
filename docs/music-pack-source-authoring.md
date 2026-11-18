@@ -1,63 +1,70 @@
-# Author an HD music pack against your actual game source
+# Author a WAV or FLAC music pack from the installed game
 
-The standard-library-only `tools/music_pack_source_index.py` reads your private
-`disc.at1pak` without extracting audio or changing the game. It verifies the
-embedded boot executable against the supported profile, archive bounds, ADX
-metadata and CRCs of accessed blocks. It does not recompute the complete image
-hash or certify live playback. Outputs contain metadata only.
+Run these commands from the source checkout with Python 3. Point
+`--game-data` at the PLAYER's installed `game-data` directory. Older imports can
+use `--disc /path/to/disc.at1pak` in its place.
 
-## List exact source requirements
+## Find a cue and its original timing
 
 ```sh
-python tools/music_pack_source_index.py --disc disc.at1pak > source-index.json
+python3 tools/music_pack_source_index.py --game-data "/path/to/PLAYER/game-data" > source-index.json
 ```
 
-The current supported disc contains 121 members: 17 finite and 104 looped.
-All 104 looped members now satisfy the metadata-level experimental geometry:
-positive, 32-frame-aligned starts and exact visible ends. Compressed end offsets
-include the final complete ADX block, even when only part of its PCM is visible.
-The exact full source length may include a partial-block post-loop tail; do not
-round or discard that tail.
-This is not an invitation to enable loops: they remain opt-in and default off.
-Unsupported/mismatched tracks retain original playback.
+The report maps 121 original ADX filenames to the exact campaign stream member
+IDs, rates and frame counts. It includes loop points for 104 cues and the
+original 99-entry Music Hall mapping. It verifies the boot ELF and the original
+stream table. It reads the ADX headers and, with `--disc`, checks the CRCs of
+accessed AT1PAK blocks. It exports metadata only.
 
-## Create a one-track manifest without guessing loop points
+## Prepare your replacements
+
+Export stereo 48 kHz WAV or FLAC with 16-bit or packed 24-bit integer samples.
+Use the reported full frame count, including any post-loop tail. The mixer
+converts 24-bit sources to PCM16. Put the pack in a separate directory from the
+game's user data.
+
+To replace several cues, give each file the same basename as its original ADX
+cue. For example, use `wm_orika02.flac` for `wm_orika02.adx`. The command below
+matches the filenames in the top level of the pack, copies the exact source
+loop points into the manifest, and opts this pack in to source-bound loops.
+Unmatched WAV/FLAC files and multiple files for the same cue are reported as
+errors. Cues left out of the pack use their original audio.
 
 ```sh
-python tools/music_pack_source_index.py --disc disc.at1pak --member 120 --file "HD/track.wav" > manifest.txt
+python3 tools/music_pack_source_index.py --game-data "/path/to/PLAYER/game-data" \
+  --pack-dir ./music-pack --enable-loops > ./music-pack/manifest.txt
 ```
 
-The template gives exact frame count, stereo/48 kHz requirements and source loop
-points. Paths must be relative, stay inside the pack and name WAV/FLAC. Unicode,
-spaces and quotes are escaped for the native parser. The command does not create
-or resample your audio file. Use lossless material you are authorized to use.
-PCM24 files convert explicitly to the current PCM16 mixer; this is not 24-bit
-end-to-end playback. For a looped track, keep the source's post-loop tail when
-present: loop end is not necessarily file end. Unaligned starts are refused; a partial end still needs the exact original
-visible-frame and compressed-byte contract. See `native-adx-partial-loop-end.md`.
-
-The manifest has one header. When combining templates, keep one header and merge
-only the track rows/comments, never duplicate identities. For album windows,
-use the existing V2 manifest support; the report compares its logical window
-length and relative loop points, not the entire album duration.
-
-## Validate the actual pack, then compare source metadata
+For a single cue, name the replacement file explicitly. Save the manifest in
+the folder containing the replacement file. `--member` and `--hall-entry` are
+also available. Use `--source-begin` for an exact-length window into a larger album
+file. Omitting `--enable-loops` writes a V1 or V2 pack with finite-cue
+replacement enabled by default.
 
 ```sh
-ArTonelico.exe --check-music-pack-deep manifest.txt > pack-check.json
-python tools/music_pack_source_index.py --disc disc.at1pak --check pack-check.json
+python3 tools/music_pack_source_index.py --game-data "/path/to/PLAYER/game-data" \
+  --cue wm_orika02 --file "My Orica recording.flac" --enable-loops > ./music-pack/manifest.txt
 ```
 
-A native checker exit code 3 can mean a valid pack has no ordinary finite-track
-candidates (for example, only experimental loops). Its JSON must still say
-`valid: true` before source comparison accepts it. Source comparison returns 0
-for matching metadata, 3 for track mismatches and 2 for invalid input. It reports
-wrong identity, duration, sample rate, channels, loop points or unsupported source
-geometry separately. The native report must be regenerated after changing files.
+## Check and launch
 
-`reported_pcm_fully_verified` repeats the supplied native checker's result; the
-Python tool does not decode your replacement audio. A matching metadata result
-is not game binding, waveform/phase alignment, live scheduling or listening
-qualification. An HD recording can have identical duration and still be the
-wrong edit or phase. It needs its own alignment/listening work; these checks
-never enable experimental playback or alter pack/game settings.
+Run the game's native checker against the pack, then compare its result with
+the installed source metadata. If redirecting output in Windows PowerShell 5,
+use `Out-File -Encoding utf8` to save the native checker JSON or manifest.
+
+```powershell
+.\ArTonelico.exe --check-music-pack-deep "music-pack\manifest.txt" > pack-check.json
+.\ArTonelicoLauncher.exe --music-pack "music-pack\manifest.txt"
+```
+
+```sh
+python3 tools/music_pack_source_index.py --game-data "/path/to/PLAYER/game-data" --check pack-check.json
+```
+
+The native checker verifies WAV/FLAC metadata and decodes the selected PCM
+windows. The source comparison checks identities, rate, channels, full length
+and loop points. Check musical alignment and loop seams by listening through
+cue transitions and repeats. The
+game admits each replacement against the actual cue start, ADX header and
+queue state. It falls back to the original cue if the binding fails. See
+[the playback contract](native-lossless-game.md) for details.

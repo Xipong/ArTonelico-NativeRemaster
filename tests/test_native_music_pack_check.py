@@ -12,8 +12,8 @@ class PackCheck(unittest.TestCase):
    with wave.open(str(folder/filename),'wb') as f:
     f.setnchannels(2);f.setsampwidth(2);f.setframerate(48000);f.writeframes(struct.pack('<hh',1234,-1234)*64)
    manifest=folder/'pack.txt'
-   def check(rows,code):
-    manifest.write_text('AT1_LOSSLESS_MUSIC_V1\n'+rows+'\n',encoding='utf8')
+   def check(rows,code,version=1):
+    manifest.write_text(f'AT1_LOSSLESS_MUSIC_V{version}\n'+rows+'\n',encoding='utf8')
     result=subprocess.run([str(exe),str(manifest)],text=True,capture_output=True)
     self.assertEqual(result.returncode,code,result.stderr);report=json.loads(result.stdout)
     for field in ['game_binding_verified','pcm_fully_verified','playback_qualified']:self.assertFalse(report[field])
@@ -27,6 +27,16 @@ class PackCheck(unittest.TestCase):
    report=check('0 17 "source24.wav" - -',0)
    self.assertEqual(report['tracks'][0]['source_bits'],24);self.assertEqual(report['tracks'][0]['mixer_bits'],16);self.assertTrue(report['tracks'][0]['precision_conversion'])
    report=check(f'0 17 "{filename}" 0 64',3);self.assertEqual(report['tracks'][0]['reason'],'unsupported_loop_geometry')
+   report=check(f'0 17 "{filename}" 32 64 - -',3,version=2)
+   self.assertFalse(report['source_bound_loops_enabled'])
+   self.assertEqual(report['tracks'][0]['reason'],'loop_requires_explicit_opt_in')
+   report=check(f'0 17 "{filename}" 32 64 - -',0,version=3)
+   self.assertTrue(report['source_bound_loops_enabled'])
+   self.assertTrue(report['tracks'][0]['candidate'])
+   report=check(f'0 17 "{filename}" 1 64 - -',3,version=3)
+   self.assertTrue(report['source_bound_loops_enabled'])
+   self.assertEqual(report['tracks'][0]['reason'],'unsupported_loop_geometry')
+   self.assertIn('V2/V3',check(good,2,version=3)['error'])
    report=check(f'1 17 "{filename}" - -',3);self.assertEqual(report['tracks'][0]['reason'],'not_music_archive')
    report=check(good+'\n'+good,2);self.assertIn('line 3: duplicate',report['error'])
    report=check('0 17 "missing.wav" - -',2);self.assertIn('line 2: source file is missing',report['error'])
@@ -38,7 +48,7 @@ class PackCheck(unittest.TestCase):
    self.assertEqual(report['tracks'][0]['frames'],33);self.assertTrue(report['tracks'][0]['candidate'])
  def test_cli_before_disc_and_window(self):
   text=(ROOT/'upstream/runtime/host/main.cpp').read_text();position=text.index('== "--check-music-pack"')
-  self.assertLess(position,text.index('const bool from_disc'))
+  self.assertLess(position,text.index('const std::string program = argv[1];'))
   self.assertIn('#include "ps2/native_lossless_game.hpp"',text)
   self.assertNotIn('#include "iop/native_lossless_game.hpp"',text)
 if __name__=='__main__':unittest.main()

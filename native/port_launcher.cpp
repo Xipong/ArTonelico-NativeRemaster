@@ -410,15 +410,29 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         p.environment[env] = L"1";
     }
     bool text_enabled = settings.count(L"text_package") && !settings[L"text_package"].empty();
+    const auto &edits_setting=settings[L"text_edits"];
+    const bool explicit_edits=!edits_setting.empty() && edits_setting!=L"off";
     if (!text_enabled) {
         for (auto key : {L"ui_text_package", L"text_source", L"text_mode", L"text_font_profile", L"text_proportional"})
             require(!settings.count(key) || settings[key].empty(), "text option requires text_package: " + utf8(key));
+        require(!explicit_edits,"text_edits requires text_package");
     } else {
         require(settings.count(L"text_mode") && (settings[L"text_mode"] == L"present" || settings[L"text_mode"] == L"observe"), "text_mode must explicitly be present or observe");
         W package = join(root, settings[L"text_package"]);
         no_reparse(package);
         require(file(package), "text_package must be an existing file");
         require(!within(package, p.data), "text_package must be outside user-data");
+        if(explicit_edits || (p.language==L"ru-opening" && edits_setting!=L"off")) {
+            const W edits=join(root,explicit_edits?edits_setting:L"localization/ru-opening/opening.at1text");
+            no_reparse(edits);
+            const DWORD attributes=GetFileAttributesW(edits.c_str());
+            const DWORD error=attributes==INVALID_FILE_ATTRIBUTES?GetLastError():ERROR_SUCCESS;
+            if(explicit_edits || (error!=ERROR_FILE_NOT_FOUND && error!=ERROR_PATH_NOT_FOUND)) {
+                require(file(edits),"text_edits must be an existing accessible UTF-8 file");
+                require(!within(edits,p.data),"text_edits must be outside user-data");
+                p.environment[L"PS2_AT1_TEXT_EDITS"]=edits;
+            }
+        }
         if (settings.count(L"ui_text_package") && !settings[L"ui_text_package"].empty()) {
             W ui = join(root, settings[L"ui_text_package"]);
             no_reparse(ui);
@@ -621,6 +635,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--render-percent 50|75|100|125|150|200 (native; default 100) OR legacy --scale 1..6\n"
     "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
+    "--text-edits FILE|off : ru-opening reads localization/ru-opening/opening.at1text by default\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
     "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
     "--native-labels-package FILE : optional editable heading catalog; native + ru-opening only; bundled menu.at1labels used when present\n"
@@ -643,7 +658,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
-        {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
+        {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
         {L"--native-battle-names", L"native_battle_names"}, {L"--native-battle-commands", L"native_battle_commands"},
         {L"--renderer", L"renderer"}, {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};

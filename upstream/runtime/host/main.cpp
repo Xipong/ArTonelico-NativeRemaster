@@ -875,11 +875,11 @@ int main(int argc, char **argv) {
         } lossless_exit;
         if (const auto manifest = ps2::os::env("AT1_LOSSLESS_MUSIC"); !manifest.empty()) {
             try {
+                const bool legacy_loop_override = ps2::os::env("AT1_LOSSLESS_GAME_LOOPS") == "1";
                 const bool enabled = ps2::iop::native_music::configure_game_lossless(
-                    verified_loaded_elf_sha256, ps2::os::path(manifest), ps2::os::env("AT1_LOSSLESS_GAME_LOOPS")=="1");
-                std::fprintf(stderr, "[at1-music] lossless pack %s; stereo48k exact-length tracks; source-bound loops %s (not live-qualified)\n",
-                    enabled ? "configured (per-track admission required)" : "rejected, original fallback",
-                    ps2::os::env("AT1_LOSSLESS_GAME_LOOPS")=="1"?"explicitly enabled":"disabled");
+                    verified_loaded_elf_sha256, ps2::os::path(manifest), legacy_loop_override);
+                std::fprintf(stderr, "[at1-music] lossless pack %s; source-bound loops require a V3 manifest or the explicit loop override\n",
+                    enabled ? "configured (per-track admission required)" : "rejected, original fallback");
             } catch (const std::exception &e) {
                 ps2::iop::native_music::disable_game_lossless();
                 std::fprintf(stderr, "[at1-music] lossless pack error, original fallback: %s\n", e.what());

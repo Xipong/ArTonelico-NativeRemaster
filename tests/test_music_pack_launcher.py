@@ -9,7 +9,7 @@ class MusicPackLauncher(unittest.TestCase):
         source=(ROOT/'native/port_launcher.cpp').read_text()
         plan=source[source.index('    // Explicit pack overrides inherited environment.'):source.index('    if (p.renderer == L"pcsx2") {\n        p.environment.insert')]
         environment=source[source.index('std::vector<wchar_t> environment('):source.index('void mkdir_owned(')]
-        lower=source[source.index('W lower('):source.index('W trim(')]
+        lower=source[source.index('W lower('):source.index('W absolute(')]
         self.assertIn('{L"--music-pack", L"music_pack"}',source)
         self.assertIn('--music-pack FILE',source)
         harness=r'''

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse,hashlib,json,struct,sys
 from pathlib import Path,PurePosixPath
 from extract_native_audio_modules import PakReader,root_files,SECTOR,ISO_BYTES,ISO_SHA256,ELF_SHA256
+import install_stream_audio as stream_audio
 
 def directory(reader,extent):
     off,size,isdir=extent
@@ -61,44 +62,168 @@ def hall_member(index,entry):
     if len(rows)!=1:raise ValueError('Music Hall catalog entry unavailable')
     return rows[0]['member']
 
-def source_index(path):
-    reader=PakReader(Path(path))
-    try:
-        if (reader.logical_bytes,reader.source_sha256)!=(ISO_BYTES,ISO_SHA256):raise ValueError('unsupported source image metadata')
-        files=root_files(reader);off,size,isdir=files['SLPS_256.04']
-        if isdir or size!=9974324:raise ValueError('unsupported embedded game executable')
-        boot=reader.read(off,size);catalog=music_hall_catalog(boot)
-        sound=directory(reader,files['SOUND']);stream=directory(reader,sound['STREAM']);base,size,isdir=stream['STREAM.AFS']
-        if isdir or size<8:raise ValueError('invalid stream archive')
-        head=reader.read(base,8);count=struct.unpack_from('<I',head,4)[0]
-        if head[:4]!=b'AFS\0' or count!=121 or 8+count*8>size:raise ValueError('unsupported stream archive table')
-        rows=[];end=8+count*8
-        for member,(off,length) in enumerate(struct.iter_unpack('<II',reader.read(base+8,count*8))):
-            if off<end or off>size or length>size-off or length<40:raise ValueError('overlapping/truncated stream member')
-            first=reader.read(base+off,40);n=int.from_bytes(first[2:4],'big')+4
-            if not 40<=n<=min(4096,length):raise ValueError('unsupported ADX header extent')
-            rows.append(track_metadata(member,reader.read(base+off,n),length));end=off+length
-        return {'format':'at1-music-source-index-v1','boot_verified':True,'accessed_blocks_crc_verified':True,'whole_disc_hash_recomputed':False,'live_playback_qualified':False,'music_hall_catalog':catalog,'tracks':rows}
-    finally:reader.close()
+def file_read(stream, offset, size):
+    stream.seek(offset)
+    return stream_audio.exact(stream, size)
 
-def template(index,member,name,source_begin=None):
-    if not isinstance(name,str) or not name or len(name.encode('utf-8'))>2048 or any(ord(c)<32 for c in name) or '\\' in name or ':' in name or PurePosixPath(name).is_absolute() or '..' in PurePosixPath(name).parts or PurePosixPath(name).suffix.lower() not in ('.wav','.flac'):raise ValueError('file must be a relative WAV/FLAC path inside the pack; no parent traversal')
-    tracks={r['member']:r for r in index['tracks']}
-    if member not in tracks:raise ValueError('unknown member')
-    r=tracks[member]
-    if not r['loop_geometry_supported']:raise ValueError('this source loop is not supported by the experimental source-bound loop path')
-    loop=r['loop'];points=f"{loop['begin']} {loop['end']}" if loop else '- -'
-    version=1;window='';note=''
+
+def archive_members(read):
+    """Authenticate the logical AFS' compact metadata without reading PCM payloads."""
+    first = read(0, stream_audio.SECTOR)
+    extents, _, _ = stream_audio.header_info(first)
+    complement = bytearray(first)
+    cursor = len(first)
+    for offset, length in extents:
+        if offset > cursor:
+            complement.extend(read(cursor, offset - cursor))
+        cursor = offset + length
+    complement.extend(read(cursor, stream_audio.ARCHIVE_BYTES - cursor))
+    return stream_audio.from_complement(bytes(complement))
+
+
+def cue_metadata(member, name, length, read):
+    first = read(0, 40)
+    header_size = int.from_bytes(first[2:4], 'big') + 4
+    if not 40 <= header_size <= min(4096, length):
+        raise ValueError(f'unsupported ADX header extent for {name}')
+    header = first if header_size == 40 else read(0, header_size)
+    return track_metadata(member, header, length) | {'cue': name}
+
+
+def archive_tracks(read):
+    return [cue_metadata(member, name, length, lambda at, size: read(offset + at, size))
+            for member, (offset, length, name) in enumerate(archive_members(read))]
+
+
+def index_report(catalog, rows, source, crc_verified):
+    return {'format': 'at1-music-source-index-v1', 'input': source, 'boot_verified': True,
+            'archive_table_verified': True, 'accessed_blocks_crc_verified': crc_verified,
+            'whole_disc_hash_recomputed': False, 'live_playback_qualified': False,
+            'music_hall_catalog': catalog, 'tracks': rows}
+
+
+def source_index(path):
+    reader = PakReader(Path(path))
+    try:
+        if (reader.logical_bytes, reader.source_sha256) != (ISO_BYTES, ISO_SHA256):
+            raise ValueError('unsupported source image metadata')
+        files = root_files(reader)
+        off, size, isdir = files['SLPS_256.04']
+        if isdir or size != 9974324:
+            raise ValueError('unsupported embedded game executable')
+        catalog = music_hall_catalog(reader.read(off, size))
+        sound = directory(reader, files['SOUND'])
+        stream = directory(reader, sound['STREAM'])
+        base, size, isdir = stream['STREAM.AFS']
+        if isdir or size != stream_audio.ARCHIVE_BYTES:
+            raise ValueError('invalid stream archive extent')
+        rows = archive_tracks(lambda at, length: reader.read(base + at, length))
+        return index_report(catalog, rows, 'disc-at1pak', True)
+    finally:
+        reader.close()
+
+
+def installed_source_index(root):
+    """Read the installed boot ELF and named split tracks or original component AFS."""
+    root = Path(root)
+    with (root / 'boot.elf').open('rb') as boot:
+        data = boot.read(9974325)
+    if len(data) != 9974324:
+        raise ValueError('unsupported installed boot executable')
+    catalog = music_hall_catalog(data)
+    archive = root / stream_audio.COMPONENT_PATH
+    if archive.is_dir():
+        with (archive / stream_audio.COMPAT_FILE).open('rb') as layout:
+            members = stream_audio.from_complement(layout.read(stream_audio.COMPAT_BYTES + 1))
+        rows = []
+        for member, (_, length, name) in enumerate(members):
+            path = archive / name
+            if not path.is_file() or path.stat().st_size != length:
+                raise ValueError(f'missing or incorrectly sized installed cue {name}')
+            with path.open('rb') as track:
+                rows.append(cue_metadata(member, name, length,
+                                         lambda offset, size: file_read(track, offset, size)))
+        return index_report(catalog, rows, 'installed-split', False)
+    with archive.open('rb') as stream:
+        if stream.seek(0, 2) != stream_audio.ARCHIVE_BYTES:
+            raise ValueError('unsupported installed STREAM.AFS size')
+        rows = archive_tracks(lambda offset, size: file_read(stream, offset, size))
+    return index_report(catalog, rows, 'installed-archive', False)
+
+
+def cue_member(index, name):
+    stem = name.casefold()
+    if stem.endswith('.adx'):
+        stem = stem[:-4]
+    for track in index['tracks']:
+        if Path(track['cue']).stem.casefold() == stem:
+            return track['member']
+    raise ValueError(f'unknown original cue {name!r}; see the indexed cue names')
+
+
+def manifest_header(version):
+    policy = ('Source-bound loop replacement is enabled for this pack.'
+              if version == 3 else 'Source-bound loop replacement is disabled by default.')
+    return f"AT1_LOSSLESS_MUSIC_V{version}\n# PCM16 or PCM24, stereo 48000 Hz. {policy}\n"
+
+
+def manifest_row(track, name, version, source_begin=None):
+    if not isinstance(name, str):
+        raise ValueError('replacement path must be a UTF-8 filename')
+    path = PurePosixPath(name)
+    if (not name or len(name.encode('utf-8')) > 2048 or any(ord(c) < 32 for c in name)
+            or '\\' in name or ':' in name or path.is_absolute() or '..' in path.parts
+            or path.suffix.lower() not in ('.wav', '.flac')):
+        raise ValueError('file must be a relative WAV/FLAC path inside the pack; no parent traversal')
+    if not track['loop_geometry_supported']:
+        raise ValueError('this source loop is not supported by the source-bound loop path')
+    loop = track['loop']
+    points = f"{loop['begin']} {loop['end']}" if loop else '- -'
+    frames = track['frames']
+    note = f"# {track.get('cue', 'ADX source')}: exactly {frames} logical frames, including any post-loop tail.\n"
+    window = ' - -' if version >= 2 else ''
     if source_begin is not None:
-        if type(source_begin) is not int or not 0<=source_begin<=(1<<64)-1-r['frames']:raise ValueError('source begin must be an unsigned frame offset with a representable full source window')
-        version=2;window=f" {source_begin} {source_begin+r['frames']}"
-        note=f"# Physical file window [{source_begin}, {source_begin+r['frames']}); loop points below stay relative to that window.\n"
-    return f"AT1_LOSSLESS_MUSIC_V{version}\n# Stereo 48000 Hz; exactly {r['frames']} logical frames, including any post-loop tail.\n# PCM16 or PCM24 converted to mixer16. Loops remain default off.\n{note}0 {member} {json.dumps(name,ensure_ascii=False)} {points}{window}\n"
+        if type(source_begin) is not int or not 0 <= source_begin <= (1 << 64) - 1 - frames:
+            raise ValueError('source begin must be an unsigned frame offset with a representable full source window')
+        source_end = source_begin + frames
+        window = f" {source_begin} {source_end}"
+        note += f"# Physical file window [{source_begin}, {source_end}); loop points stay relative to that window.\n"
+    return f"{note}0 {track['member']} {json.dumps(name, ensure_ascii=False)} {points}{window}\n"
+
+
+def template(index, member, name, source_begin=None, *, enable_loops=False):
+    tracks = {row['member']: row for row in index['tracks']}
+    if member not in tracks:
+        raise ValueError('unknown member')
+    version = 3 if enable_loops else (2 if source_begin is not None else 1)
+    return manifest_header(version) + manifest_row(tracks[member], name, version, source_begin)
+
+
+def named_pack(index, directory, *, enable_loops=False):
+    """Map each supplied WAV/FLAC basename to the exact verified ADX cue."""
+    tracks = {row['member']: row for row in index['tracks']}
+    files = {}
+    root = directory.resolve()
+    for path in sorted(root.iterdir()):
+        if path.suffix.lower() not in ('.wav', '.flac'):
+            continue
+        if not path.is_file() or path.resolve().parent != root:
+            raise ValueError(f'replacement must be a regular file within the pack: {path.name}')
+        member = cue_member(index, path.stem)
+        if member in files:
+            raise ValueError(f"multiple files match original cue {tracks[member]['cue']}")
+        files[member] = path.name
+    if not files:
+        raise ValueError('pack contains no named WAV or FLAC files')
+    version = 3 if enable_loops else 1
+    return manifest_header(version) + ''.join(manifest_row(tracks[member], files[member], version)
+                                               for member in sorted(files))
 
 
 def check_report(index,report):
     if not isinstance(report,dict) or report.get('format')!='at1-music-pack-check-v1' or report.get('valid') is not True or not isinstance(report.get('tracks'),list) or not report['tracks'] or len(report['tracks'])>4096:raise ValueError('expected valid native --check-music-pack JSON report with tracks')
     source={(r['archive'],r['member']):r for r in index['tracks']};seen=set();results=[]
+    source_bound_loops = report.get('source_bound_loops_enabled') is True
     for r in report['tracks']:
         if not isinstance(r,dict) or any(type(r.get(k)) is not int for k in ('archive','member','frames','sample_rate','channels')):raise ValueError('invalid report track')
         key=(r['archive'],r['member'])
@@ -111,27 +236,63 @@ def check_report(index,report):
             for k in ('frames','sample_rate','channels','loop'):
                 if r.get(k)!=s[k]:errors.append(k+'_mismatch')
             if not s['loop_geometry_supported']:errors.append('unsupported_source_loop_geometry')
-        results.append({'archive':key[0],'member':key[1],'metadata_matches':not errors,'errors':errors,'requires_loop_opt_in':bool(s and s['loop'])})
-    return {'format':'at1-music-source-check-v1','metadata_matches':all(r['metadata_matches'] for r in results),'reported_pcm_fully_verified':report.get('pcm_fully_verified') is True,'live_playback_qualified':False,'tracks':results}
+        results.append({'archive':key[0],'member':key[1],'cue':s.get('cue') if s else None,
+                        'metadata_matches':not errors,'errors':errors,
+                        'requires_loop_opt_in':bool(s and s['loop'] and not source_bound_loops)})
+    return {'format':'at1-music-source-check-v1','metadata_matches':all(r['metadata_matches'] for r in results),
+            'reported_pcm_fully_verified':report.get('pcm_fully_verified') is True,
+            'source_bound_loops_enabled':source_bound_loops,'live_playback_qualified':False,'tracks':results}
 
 def main(argv=None):
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--disc',required=True,type=Path);p.add_argument('--check',type=Path,help='JSON emitted by native --check-music-pack[-deep]');p.add_argument('--member',type=int);p.add_argument('--hall-entry',type=int,help='1-based original Music Hall catalog entry, NOT the visible unlocked row');p.add_argument('--file',help='relative pack WAV/FLAC name for one-row manifest template')
-    p.add_argument('--source-begin',type=int,help='explicit physical PCM frame offset in the HD file; creates a V2 window of exact original length')
-    a=p.parse_args(argv)
+    parser = argparse.ArgumentParser(description=__doc__)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument('--disc', type=Path, help='original imported disc.at1pak')
+    inputs.add_argument('--game-data', type=Path, help='installed PLAYER game-data directory')
+    operation = parser.add_mutually_exclusive_group()
+    operation.add_argument('--check', type=Path, help='JSON emitted by native --check-music-pack[-deep]')
+    operation.add_argument('--member', type=int)
+    operation.add_argument('--hall-entry', type=int, help='1-based original catalog entry, distinct from a visible unlocked row')
+    operation.add_argument('--cue', help='original installed ADX filename or basename')
+    operation.add_argument('--pack-dir', type=Path, help='folder of WAV/FLAC replacements named after their ADX cues')
+    parser.add_argument('--file', help='relative pack WAV/FLAC name for a one-row manifest')
+    parser.add_argument('--source-begin', type=int, help='physical PCM frame offset for an exact source window')
+    parser.add_argument('--enable-loops', action='store_true', help='write a V3 manifest that opts in to source-bound loops')
+    args = parser.parse_args(argv)
     try:
-        if a.member is not None and a.hall_entry is not None:raise ValueError('choose --member or --hall-entry, not both')
-        selected=a.member is not None or a.hall_entry is not None
-        if selected!=(a.file is not None) or a.check and selected:raise ValueError('use --member/--hall-entry and --file together, or --check')
-        if a.source_begin is not None and not selected:raise ValueError('--source-begin requires --member/--hall-entry and --file')
-        index=source_index(a.disc)
+        selected = args.member is not None or args.hall_entry is not None or args.cue is not None
+        if selected != (args.file is not None):
+            raise ValueError('use --member/--hall-entry/--cue and --file together')
+        if args.source_begin is not None and not selected:
+            raise ValueError('--source-begin requires --member/--hall-entry or --cue with --file')
+        if args.enable_loops and not (selected or args.pack_dir is not None):
+            raise ValueError('--enable-loops requires a manifest authoring operation')
+        index = installed_source_index(args.game_data) if args.game_data else source_index(args.disc)
         if selected:
-            member=hall_member(index,a.hall_entry) if a.hall_entry is not None else a.member
-            sys.stdout.write(template(index,member,a.file,a.source_begin));return 0
-        if a.check:
-            with a.check.open('rb') as f:data=f.read((1<<20)+1)
-            if len(data)>1<<20:raise ValueError('report exceeds 1 MiB')
-            result=check_report(index,json.loads(data));print(json.dumps(result,ensure_ascii=False));return 0 if result['metadata_matches'] else 3
-        print(json.dumps(index,ensure_ascii=False));return 0
-    except (ValueError,KeyError,OSError,UnicodeError,struct.error) as e:
-        print(f'music source check failed: {e}',file=sys.stderr);return 2
-if __name__=='__main__':raise SystemExit(main())
+            member = args.member
+            if args.hall_entry is not None:
+                member = hall_member(index, args.hall_entry)
+            if args.cue is not None:
+                member = cue_member(index, args.cue)
+            sys.stdout.write(template(index, member, args.file, args.source_begin,
+                                      enable_loops=args.enable_loops))
+            return 0
+        if args.pack_dir is not None:
+            sys.stdout.write(named_pack(index, args.pack_dir, enable_loops=args.enable_loops))
+            return 0
+        if args.check:
+            with args.check.open('rb') as file:
+                data = file.read((1 << 20) + 1)
+            if len(data) > 1 << 20:
+                raise ValueError('report exceeds 1 MiB')
+            result = check_report(index, json.loads(data))
+            print(json.dumps(result, ensure_ascii=False))
+            return 0 if result['metadata_matches'] else 3
+        print(json.dumps(index, ensure_ascii=False))
+        return 0
+    except (ValueError, KeyError, OSError, UnicodeError, struct.error) as error:
+        print(f'music source check failed: {error}', file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

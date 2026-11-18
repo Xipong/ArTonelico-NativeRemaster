@@ -32,3 +32,29 @@ Run with `AT1_ELF` and `AT1_SYSTEM_MENU_GENERATED` pointing to the exact private
 retail inputs; use `CXX='g++ -mavx2'` and `ASAN_OPTIONS=detect_leaks=0` where
 LeakSanitizer is unavailable. Both runners enable ASan and UBSan. Unknown source
 hashes, jump-table edges, I/O accesses and unexpected service calls fail closed.
+
+## Native campaign effect state
+
+The resource AOT stage now installs native handlers at three existing
+continuations. At `0x327DA0`, the original item-definition lookup supplies
+the two effect records and C++ builds the HP range from them. At `0x184FF4`,
+the original actor lookup supplies the save-backed record and C++ applies HP
+or MP changes, including the retail form-specific limits and the actor's live
+maximum. At `0x31ABE0`, C++ applies and bounds nonpositive changes to the
+inventory quantity byte. The original callers still select the item and
+targets, draw RNG values, decide whether the item had an effect, and schedule
+sounds and animations. Item grants still run their original campaign event
+logic. The native handlers add no persistent state or save fields.
+
+The producer checks the exact retail ELF, the source bodies and the generated
+entry mappings. The original statements remain reachable for debugger watch
+mode, short cycle budgets, other stats, and inputs outside the handlers'
+direct RAM bounds.
+
+`tests/test_native_item_effects.py` runs both the original and instrumented
+single-target and whole-party healing callers on the retail ELF. It compares
+32 MiB of RAM, the GPRs, HI/LO, return PC, remaining guest cycles, and the
+sound and animation service calls under ASan and UBSan. The same test covers
+direct HP and MP updates, signed overflow and quantity clamp behavior, plus
+fallbacks. The existing mouse fixture also accepts `AT1_NATIVE_ITEM_EFFECTS=1`
+to exercise the production effect hooks after the checked pointer selector.

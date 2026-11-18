@@ -193,7 +193,12 @@ def stage_ru_sources(runtime):
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / public, target)
-    return {public: module.digest(ROOT / public) for public in sources}
+    support = module.host_support_sources(runtime)
+    for public, staged in support.items():
+        target = runtime / staged
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(ROOT / public, target)
+    return {public: module.digest(ROOT / public) for public in sources | support}
 
 
 def stage_name_sources(runtime):
@@ -573,8 +578,9 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
-                        result['module_sources']['native/at1_native_ui.hpp'] = module.digest(ROOT/'native/at1_native_ui.hpp')
-                        result['module_sources']['native/at1_text_layout.hpp'] = module.digest(ROOT/'native/at1_text_layout.hpp')
+                        for name in ('at1_native_ui.hpp', 'at1_text_layout.hpp', 'at1_pc_settings_model.hpp'):
+                            public = 'native/' + name
+                            result['module_sources'][public] = module.digest(ROOT / public)
                         result['source_profile'] = module.ui_source_profile(ROOT)
                         result['input'] = {'profile_id': result['source_profile']['id'],
                                            'profile_sha256': result['source_profile']['sha256']}
@@ -1709,8 +1715,9 @@ def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources
     argv += ['--text-hooks', '--ui-text-hooks']
     if mode == 'name_text':
         argv += ['--name-text-hooks']
-    with pytest.raises(ValueError, match=('UI' if mode=='ui_text' else 'Name')+' module source binding drift'):
+    with pytest.raises(ValueError, match=('UI' if mode=='ui_text' else 'Name')+' module source binding drift') as error:
         module.main()
+    assert source in str(error.value)
     assert 'build' not in events and not destination.exists()
     assert json.loads((out/'build-receipt.json').read_text())['status'] == 'failed'
 

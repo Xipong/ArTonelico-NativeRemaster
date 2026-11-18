@@ -45,6 +45,8 @@ if(NOT EMSCRIPTEN)
     target_compile_options(vurecomp PRIVATE -Wall -Wextra)
 endif()
 
+add_subdirectory(engine)
+
 if(PS2_RUNTIME_LIB AND NOT EMSCRIPTEN)
     set(PS2_PREBUILT ON)
     set(PS2_API INTERFACE)
@@ -54,6 +56,7 @@ else()
     set(PS2_PREBUILT OFF)
     set(PS2_API PUBLIC)
     add_library(ps2runtime STATIC
+        $<TARGET_OBJECTS:at1_engine_objects>
         runtime/src/memory.cpp
         runtime/src/os.cpp
         runtime/src/dispatch.cpp
@@ -72,6 +75,7 @@ else()
         runtime/src/at1_encounter_gauge.cpp
         runtime/src/at1_fastboot.cpp
         runtime/src/at1_native_resources.cpp
+        runtime/src/at1_event_script.cpp
         runtime/src/at1_resource_package.cpp
         runtime/src/at1_resource_file.cpp
         runtime/src/at1_native_lzr.cpp
@@ -151,7 +155,7 @@ if(NOT WIN32 AND NOT EMSCRIPTEN)
 endif()
 target_include_directories(ps2runtime ${PS2_API} "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include")
 if(NOT PS2_RUNTIME_LIB)
-    target_include_directories(ps2runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host")
+    target_include_directories(ps2runtime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/host" "${CMAKE_CURRENT_SOURCE_DIR}/engine/include")
 endif()
 if(WIN32)
     target_link_libraries(ps2runtime ${PS2_API} gdi32 bcrypt)

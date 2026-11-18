@@ -2,6 +2,7 @@
 import copy
 from datetime import date
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -371,6 +372,52 @@ class TranslationWorkbookTests(unittest.TestCase):
                                  "--workbook", str(out), "--out", str(self.root / "no-catalog.json")], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "no-catalog.json").exists())
+
+
+@unittest.skipUnless(os.environ.get("AT1_INSTALLED_GAME_DATA"), "set AT1_INSTALLED_GAME_DATA for the retail source check")
+class InstalledWorkbookTests(unittest.TestCase):
+    def test_all_installed_events_and_native_package_beyond_opening(self):
+        from export_native_text_edits import export_edits
+
+        installed = os.environ["AT1_INSTALLED_GAME_DATA"]
+        with tempfile.TemporaryDirectory(prefix="at1-installed-workbook-") as temp:
+            source, workbook, overlay, package = [Path(temp) / name for name in
+                                                   ("retail-catalog.json", "translate.xlsx", "edit.json", "event-377.at1ru")]
+
+            def tool(name, *args):
+                result = subprocess.run([sys.executable, "-B", str(ROOT / "tools" / name), *map(str, args)],
+                                        capture_output=True, text=True, timeout=180)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return json.loads(result.stdout)
+
+            receipt = tool("translation_workbook.py", "export-installed", "--game-data", installed,
+                           "--catalog-out", source, "--out", workbook)
+            self.assertEqual(receipt["records"], 25346)
+            self.assertEqual(receipt["text_segment_rows"], 37101)
+            self.assertEqual(at.file_digest(source), "5638d3e85e96e155e94bb962d2510c02e588a1c77b2298c0b68421117146f12c")
+
+            # Exercise a real non-opening EVD without publishing test prose.
+            record = "Event/377.evd:dialogue/0"
+            changed = {}
+            wb = load_workbook(workbook)
+            try:
+                for row in wb[tw.TRANSLATION].iter_rows(min_row=2):
+                    if row[11].value == f"{record}#text/0":
+                        set_string(row[1], "Не открывается.")
+                        changed[0] = row[0].value
+                    if row[11].value == f"{record}#text/2":
+                        set_string(row[1], "Наглухо заперто.")
+                        changed[1] = row[0].value
+                self.assertEqual(len(changed), 2)
+                wb.save(workbook)
+            finally:
+                wb.close()
+            tool("translation_workbook.py", "import", "--catalog", source, "--workbook", workbook, "--out", overlay)
+            tool("compile_native_text_overlay.py", "--version", 3, "--installed-game-data", installed,
+                 "--catalog", source, "--overlay", overlay, "--output", package)
+            edits = export_edits(package.read_bytes()).splitlines()
+            self.assertEqual([row for row in edits if row.startswith("Event/")],
+                             [f"{record}\t0\tНе открывается.", f"{record}\t1\tНаглухо заперто."])
 
 
 if __name__ == "__main__":

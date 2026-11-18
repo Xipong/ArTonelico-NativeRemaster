@@ -43,6 +43,7 @@ public:
     bool verify_pcm(TrackKey, std::uint64_t *frames_verified=nullptr);
     // Transactional manifest load; relative files must remain under its directory.
     bool load_manifest(const std::filesystem::path&, std::string *error=nullptr);
+    bool source_bound_loops_enabled() const;
     std::vector<TrackEntry> tracks() const; // metadata snapshots; no file I/O
     // Snapshot of validated metadata, without file I/O or a shared mutable cursor.
     // Registration and reads still require the same serialized owner. A later

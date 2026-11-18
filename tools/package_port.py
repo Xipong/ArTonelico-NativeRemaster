@@ -79,6 +79,12 @@ NATIVE_LABEL_BOUNDS = {b'AT1LBL1\0': (76, 64 << 10), b'AT1LBL2\0': (80, 16 << 20
 BATTLE_NATIVE_FILES = ('at1_battle_pointer.hpp', 'at1_battle_pointer.cpp')
 COMPONENT_NATIVE_FILES = ('at1_game_data_layout.hpp', 'at1_game_data_layout.cpp')
 COMPONENT_CONSUMERS = ('CMakeLists.txt', 'host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp')
+SLICE_OPTIONAL_GROUPS = (
+    ('at1_item_effects.hpp',),
+    ('at1_event_vm.hpp',),
+    ('at1_event_script.hpp', 'at1_event_script.cpp'),
+)
+SLICE_OPTIONAL_FILES = {name for group in SLICE_OPTIONAL_GROUPS for name in group}
 SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'at1_native_lzr.hpp', 'at1_native_lzr.cpp',
                       'at1_native_strings.hpp', 'at1_native_strings.cpp',
                       'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_provenance.hpp',
@@ -86,7 +92,8 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
                       'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
                       'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp','at1_audio_codec.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
-                      'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc')
+                      'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
+                      *(name for group in SLICE_OPTIONAL_GROUPS for name in group))
 SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
@@ -150,15 +157,29 @@ RESOURCE_CURRENT_HOOK_PCS = frozenset({
 })
 
 
-def resource_hook_roster(hooks):
-    # Require every current seam, including HSE/model callbacks. The old
-    # count-only 13 guard was stale, not a historical producer contract.
-    return isinstance(hooks, dict) and set(hooks) == RESOURCE_CURRENT_HOOK_PCS
+RESOURCE_OPTIONAL_HOOK_PCS = {
+    'at1_item_effects.hpp': {'00184FF4', '0031ABE0', '00327DA0'},
+    'at1_event_script.hpp': {'00195D4C', '00195DA0'},
+    'at1_event_vm.hpp': {'00194FD0', '00195040'},
+}
+
+
+def resource_hook_roster(hooks, archived_slice_files=()):
+    expected = set(RESOURCE_CURRENT_HOOK_PCS)
+    for module, markers in RESOURCE_OPTIONAL_HOOK_PCS.items():
+        if module in archived_slice_files:
+            expected.update(markers)
+    return isinstance(hooks, dict) and set(hooks) == expected
 
 
 RESOURCE_ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 RESOURCE_BLOB = {'size': 159008, 'sha256': 'b743513dafc1b53a23cd0bc374d7ff2d274bd7a60b595c70ac8589c5878d0071'}
 TEXTURE_LOCALE_MANIFEST = 'localization/ru-opening/texture-localization.json'
+BUNDLED_ART_DIR = 'HD-Art'
+BUNDLED_ART_MANIFEST = BUNDLED_ART_DIR + '/manifest.json'
+BUNDLED_ART_FORMAT = 'at1-optional-hd-art-v1'
+BUNDLED_ART_TOOL = 'tools/index_hd_pack.py'
+BUNDLED_ART_MANIFEST_LIMIT = 4 << 20
 HD_NATIVE_SOURCES = {
     **{'native/' + name: 'runtime/src/gs/gpu/' + name for name in
        ('at1_hd_textures.hpp', 'at1_hd_textures.cpp', 'at1_hd_gpu.inc', 'at1_hd_xxhash.h', 'at1_dds_file.hpp', 'at1_dds.hpp')},
@@ -183,10 +204,13 @@ RU_PACKAGES = (
 SYSTEM_DLLS = set(('advapi32 bcrypt bcryptprimitives combase comdlg32 d3d11 d3d12 d3dcompiler_47 dxgi gdi32 '
                    'imm32 kernel32 msvcrt ntdll ole32 oleaut32 opengl32 rpcrt4 setupapi shell32 user32 userenv '
                    'version winmm ws2_32').split())
+RU_OPENING_EDITS = 'localization/ru-opening/opening.at1text'
+RU_OPENING_EDITS_LIMIT = 4 << 20
+RU_OPENING_EDITS_DOC = 'localization/EDITABLE_DIALOGUE.md'
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
                    '.json', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
 FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
-                      '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1ui', '.at1labels', '.at1layout', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
+                      '.pyc', '.csv', '.tsv', '.xlsx', '.at1ovl', '.at1ru', '.at1text', '.at1ui', '.at1labels', '.at1layout', '.at1res', '.dds', '.zip', '.bin', '.idx', '.ps2'}
 SHA = re.compile(r'[0-9a-f]{64}\Z')
 
 
@@ -537,6 +561,8 @@ def validate_defaults(project: Path):
     if (cfg['launcher'].get('language', 'japanese') != 'japanese'
             or cfg['launcher'].get('text_package', '') or cfg['launcher'].get('ui_text_package', '')):
         fail('launcher defaults must keep japanese language and empty text/UI packages')
+    if cfg['launcher'].get('text_edits', ''):
+        fail('launcher defaults must keep text_edits empty')
     if 'game_data' in cfg['launcher']:
         fail('launcher defaults must use game-data autodetection; use launcher --game-data DIR for an override')
     # Includes future optional translation paths: no source/workspace absolute defaults.
@@ -600,7 +626,20 @@ def validate_ru_options(args) -> bool:
         fail('--ru-opening-package and --ru-ui-package must be supplied together')
     if getattr(args, 'native_labels_package', None) is not None and not (args.player and all(present)):
         fail('--native-labels-package is PLAYER-only and requires both RU packages')
+    if getattr(args, 'ru_opening_edits', None) is not None and not (args.player and all(present)):
+        fail('--ru-opening-edits is PLAYER-only and requires both RU packages')
     return all(present)
+
+
+def validate_ru_opening_edits(content, baseline_sha):
+    if len(content) > RU_OPENING_EDITS_LIMIT:
+        fail('RU opening edits size bound')
+    text = content.decode('utf-8-sig')
+    if '\x00' in text:
+        fail('RU opening edits must be UTF-8 text without NUL')
+    header = text.split('\n', 1)[0].removesuffix('\r')
+    if header != 'AT1TEXT1\t' + baseline_sha:
+        fail('RU opening edits baseline package SHA mismatch')
 
 
 def ru_package(path: Path, magic: bytes, limit: int) -> Path:
@@ -717,12 +756,17 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
     slices = any(runtime_native_path(n) in verified_source_files(runtime)
                  or (args.runtime_source/runtime_native_path(n)).exists()
                  or (args.runtime_source/runtime_native_path(n)).is_symlink() for n in SLICE_NATIVE_FILES)
+    optional_slices = {n for group in SLICE_OPTIONAL_GROUPS if any(
+        runtime_native_path(member) in bound_files or (args.runtime_source / runtime_native_path(member)).exists()
+        or (args.runtime_source / runtime_native_path(member)).is_symlink() for member in group)
+        for n in group}
+    slice_names = tuple(n for n in SLICE_NATIVE_FILES if n not in SLICE_OPTIONAL_FILES or n in optional_slices)
     names = (*TEXT_NATIVE_FILES, *(RU_NATIVE_FILES if ru_runtime else ()),
              *(TEXTURE_LABEL_NATIVE_FILES if labels_runtime else ()),
              *(SYSTEM_NATIVE_FILES if system_runtime else ()),
              *(NAME_NATIVE_FILES if name_runtime else ()), *(BATTLE_NATIVE_FILES if battle_runtime else ()),
              *(COMPONENT_NATIVE_FILES if component_runtime else ()), *split_readers,
-             *(SLICE_NATIVE_FILES if slices else ()))
+             *(slice_names if slices else ()))
     if any((args.runtime_source / n).exists() or (args.runtime_source / n).is_symlink()
            for n in ('host/at1_player_settings.hpp', 'host/settings.hpp')):
         names += ('at1_player_settings.hpp',)
@@ -752,7 +796,7 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
     if slices:
         build_helper().resource_profile(args.project).validate_manifest(args.project)
         cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
-        for name in (*ADX_SOURCES, *(runtime_native_path(n) for n in SLICE_NATIVE_FILES)):
+        for name in (*ADX_SOURCES, *(runtime_native_path(n) for n in slice_names)):
             path = contained(args.runtime_source, name)
             if digest(path)!=verified_source_files(runtime).get(name) or (name.endswith('.cpp') and name not in cmake):
                 fail('native slice runtime binding/CMake consumer missing: '+name)
@@ -1252,6 +1296,91 @@ def add_texture_localization(payload,provenance,args,native,canonical):
         'elf_sha256':RESOURCE_ELF_SHA,'files':files,'coverage_verified':False}
 
 
+def bundled_art_inventory(raw, dds_format):
+    if not 1 <= len(raw) <= BUNDLED_ART_MANIFEST_LIMIT:
+        fail('bundled HD art manifest size bound')
+    doc = decode_json(raw, BUNDLED_ART_MANIFEST)
+    rows = doc.get('entries')
+    if doc.get('format') != BUNDLED_ART_FORMAT or not isinstance(rows, list) or not 1 <= len(rows) <= 4096:
+        fail('bundled HD art format/inventory')
+    inventory = {}
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get('key'), str):
+            fail('bundled HD art key missing')
+        filename = row['key'] + '.dds'
+        if dds_format.parse_name(filename)['lookup_name'] != row['key']:
+            fail('bundled HD art alias: ' + filename)
+        relative = 'replacements/' + filename
+        size, digest_hex = row.get('size'), row.get('sha256')
+        if (row.get('path') != relative or relative in inventory or not isinstance(size, list) or len(size) != 2
+                or any(type(n) is not int or not 1 <= n <= 8192 for n in size)
+                or not isinstance(digest_hex, str) or not SHA.fullmatch(digest_hex)):
+            fail('bundled HD art path, digest or dimensions: ' + filename)
+        width, height = size
+        dds_bytes = 128 + ((width + 3) // 4) * ((height + 3) // 4) * 16
+        inventory[relative] = ({'size': dds_bytes, 'sha256': digest_hex}, (width, height))
+    if sum(binding['size'] for binding, _ in inventory.values()) > 512 << 20:
+        fail('bundled HD art total byte bound')
+    return inventory
+
+
+def validate_bundled_dds(header, size, dimensions, dds_format):
+    dds = dds_format.read_dds(header, size)
+    if dds['fourcc'] != 'DXT5' or (dds['width'], dds['height']) != dimensions or dds['mip_levels'] != 1:
+        fail('bundled HD art accepts single-level BC3 with manifest dimensions')
+
+
+def add_bundled_art(payload, provenance, root):
+    path = contained(root, 'manifest.json')
+    with path.open('rb') as stream:
+        raw = stream.read(BUNDLED_ART_MANIFEST_LIMIT + 1)
+    dds_format = _installed_format_helper(BUNDLED_ART_TOOL)
+    inventory = bundled_art_inventory(raw, dds_format)
+    replacements = root / 'replacements'
+    expected = {root / name for name in inventory}
+    if replacements.is_symlink() or not replacements.is_dir() or set(replacements.iterdir()) != expected:
+        fail('bundled HD art replacement inventory mismatch')
+    payload.add(BUNDLED_ART_MANIFEST, raw)
+    files = {BUNDLED_ART_MANIFEST: payload.inventory[BUNDLED_ART_MANIFEST]}
+    for relative, (expected_binding, dimensions) in inventory.items():
+        path = contained(root, relative)
+        with path.open('rb') as stream:
+            validate_bundled_dds(stream.read(128), path.stat().st_size, dimensions, dds_format)
+        member = BUNDLED_ART_DIR + '/' + relative
+        payload.file(root, relative, member)
+        if payload.inventory[member] != expected_binding:
+            fail('bundled HD art content/receipt drift: ' + relative)
+        files[member] = payload.inventory[member]
+    provenance['bundled_art'] = {'format': BUNDLED_ART_FORMAT, 'files': files}
+
+
+def verify_bundled_art(archive, manifest, names, launcher):
+    record = manifest['provenance'].get('bundled_art')
+    prefix = BUNDLED_ART_DIR + '/'
+    members = {name for name in names if name.casefold() == BUNDLED_ART_DIR.casefold()
+               or name.casefold().startswith(prefix.casefold())}
+    if record is None and not members:
+        return
+    if (manifest['kind'] != 'player' or launcher.get('textures') != BUNDLED_ART_DIR or launcher.get('renderer') != 'native'
+            or manifest['provenance'].get('accepted_elf_sha256') != RESOURCE_ELF_SHA
+            or 'native_hd' not in manifest['provenance'] or BUNDLED_ART_MANIFEST not in members):
+        fail('bundled HD art requires a native retail PLAYER with relative defaults')
+    dds_format = _installed_format_helper(BUNDLED_ART_TOOL)
+    with archive.open(BUNDLED_ART_MANIFEST) as stream:
+        inventory = bundled_art_inventory(stream.read(BUNDLED_ART_MANIFEST_LIMIT + 1), dds_format)
+    if members != {BUNDLED_ART_MANIFEST, *(prefix + path for path in inventory)}:
+        fail('bundled HD art archive inventory mismatch')
+    files = {name: manifest['files'][name] for name in members}
+    if record != {'format': BUNDLED_ART_FORMAT, 'files': files}:
+        fail('bundled HD art manifest/provenance mismatch')
+    for relative, (expected_binding, dimensions) in inventory.items():
+        member = prefix + relative
+        if files[member] != expected_binding:
+            fail('bundled HD art archive content/receipt drift: ' + relative)
+        with archive.open(member) as stream:
+            validate_bundled_dds(stream.read(128), archive.getinfo(member).file_size, dimensions, dds_format)
+
+
 def prepare(args):
     native_only = getattr(args, 'native_only', False)
     if type(native_only) is not bool:
@@ -1262,6 +1391,14 @@ def prepare(args):
         if any(getattr(args, key, None) is not None for key in ('gs_source', 'gs_binding', 'gs_build')):
             fail('native-only does not accept external GS inputs')
     ru_requested = validate_ru_options(args)
+    bundled_art = getattr(args, 'bundled_art', None)
+    if bundled_art is not None:
+        if not args.player or args.textures is not None or getattr(args, 'renderer', None) not in (None, 'native'):
+            fail('--bundled-art requires native PLAYER without --textures override')
+        bundled_art = bundled_art.absolute()
+        if not bundled_art.is_dir() or any(p.is_symlink() for p in (bundled_art, *bundled_art.parents)):
+            fail('--bundled-art requires a real non-symlink directory')
+    textures = BUNDLED_ART_DIR if bundled_art is not None else args.textures
     native_resources = getattr(args, 'native_resources', None)
     resource_layout = getattr(args, 'native_resources_layout', 'blob')
     if resource_layout not in ('blob','directory') or (resource_layout=='directory' and (native_resources is None or not args.player)):
@@ -1353,12 +1490,12 @@ def prepare(args):
     validate_fonts(args.project, payload)
     validate_defaults(args.project)
     provenance['canonical_launcher_defaults'] = binding(contained(args.project, 'config/launcher-defaults.ini'))
-    renderer = 'native' if native_only or component_data else getattr(args, 'renderer', None)
+    renderer = 'native' if native_only or component_data or bundled_art is not None else getattr(args, 'renderer', None)
     for name in READER_FILES:
-        if name == 'config/launcher-defaults.ini' and args.player and (args.textures is not None or renderer is not None):
-            payload.add(name, player_defaults(args.project, args.textures, renderer))
-            provenance['personalized_ini_keys'] = ['textures'] if args.textures is not None else []
-            if args.textures is not None or renderer is not None:
+        if name == 'config/launcher-defaults.ini' and args.player and (textures is not None or renderer is not None):
+            payload.add(name, player_defaults(args.project, textures, renderer))
+            provenance['personalized_ini_keys'] = ['textures'] if textures is not None else []
+            if textures is not None or renderer is not None:
                 provenance['personalized_ini_keys'].append('renderer')
         else:
             payload.file(args.project, name)
@@ -1408,7 +1545,8 @@ def prepare(args):
                 fail('native slices producer/generated binding mismatch')
             if native.get('resource_manifest') != provenance['resource_manifest']:
                 fail('native resource manifest producer binding mismatch')
-            if any(native.get('canonical_native_sources', {}).get('native/'+n)!=canonical_sources['native/'+n] for n in SLICE_NATIVE_FILES):
+            if any(native.get('canonical_native_sources', {}).get('native/'+n)!=canonical_sources['native/'+n]
+                   for n in SLICE_NATIVE_FILES if 'native/'+n in canonical_sources):
                 fail('native slices canonical producer mismatch')
             provenance['native_slices'] = slices
             for mode, filename in SLICE_RECEIPTS.items():
@@ -1420,6 +1558,10 @@ def prepare(args):
             if native.get('native_hd') != expected_hd:
                 fail('native HD producer receipt/source mismatch')
             provenance['native_hd'] = expected_hd
+        if bundled_art is not None:
+            if elf_hash != RESOURCE_ELF_SHA or 'native_hd' not in provenance:
+                fail('--bundled-art requires a native HD runtime and the exact retail ELF')
+            add_bundled_art(payload, provenance, bundled_art)
         if 'name_text_hooks' in native:
             provenance['name_text_hooks'] = validate_name_hooks(args, native, runtime, canonical_sources)
         if 'battle_pointer_hooks' in native:
@@ -1538,6 +1680,16 @@ def prepare(args):
             for key, name, magic, limit in RU_PACKAGES:
                 payload.add(name, ru_package(getattr(args, key), magic, limit))
             provenance['ru_player_packages'] = {name: payload.inventory[name] for _, name, *_ in RU_PACKAGES}
+            if getattr(args, 'ru_opening_edits', None) is not None:
+                path = args.ru_opening_edits.absolute()
+                if any(p.is_symlink() for p in (path, *path.parents)) or not path.is_file():
+                    fail('RU opening edits must be a regular non-symlink file')
+                with path.open('rb') as stream:
+                    content = stream.read(RU_OPENING_EDITS_LIMIT + 1)
+                validate_ru_opening_edits(content, payload.inventory[RU_PACKAGES[0][1]]['sha256'])
+                payload.add(RU_OPENING_EDITS, content)
+                payload.file(args.project, RU_OPENING_EDITS_DOC)
+                provenance['ru_opening_edits'] = payload.inventory[RU_OPENING_EDITS]
         if getattr(args, 'native_labels_package', None) is not None:
             if not labels:
                 fail('native labels package requires texture_label_hooks producer')
@@ -1709,7 +1861,24 @@ def archive_slice_native_files(archive, manifest, names):
     split = archive_resource_package_split(archive, manifest, names)
     codec = archive_audio_codec_split(archive, manifest, names)
     file_split = archive_resource_file_split(archive, manifest, names)
+    adapters = set()
+    if manifest['kind'] == 'player':
+        hook = provenance.get('native_slices', {}).get('resource', {})
+        if isinstance(hook, dict) and isinstance(hook.get('adapter_sources'), dict):
+            adapters.update(hook['adapter_sources'])
+        receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
+        if receipt in names:
+            transform = json.loads(archive.read(receipt))
+            if isinstance(transform.get('adapter_sources'), dict):
+                adapters.update(transform['adapter_sources'])
+    source_consumers = ('upstream/runtime/CMakeLists.txt', 'tools/instrument_resource_units.py')
+    consumers = [archive.read(owner) for owner in source_consumers if owner in names]
+    optional = {entry for group in SLICE_OPTIONAL_GROUPS if any(
+        'native/' + n in canonical or 'native/' + n in names or runtime_native_path(n) in bound
+        or 'upstream/runtime/' + runtime_native_path(n) in names or 'native/' + n in adapters
+        or any(n.encode() in consumer for consumer in consumers) for n in group) for entry in group}
     return tuple(n for n in SLICE_NATIVE_FILES if (n != name or referenced) and
+                 (n not in SLICE_OPTIONAL_FILES or n in optional) and
                  (n != 'at1_resource_package.cpp' or split) and
                  (n != 'at1_audio_codec.hpp' or codec) and
                  (n not in ('at1_resource_file.hpp','at1_resource_file.cpp') or file_split))
@@ -1988,6 +2157,8 @@ def verify_archive(path: Path) -> dict:
             raise ValueError('invalid archive launcher defaults') from error
         if 'iso' in launcher or 'iso' in provenance.get('personalized_ini_keys', []):
             fail('retired ISO archive launcher defaults; use imported component data')
+        if launcher.get('text_edits', ''):
+            fail('archive launcher defaults must keep text_edits empty')
         if 'game_data' in launcher:
             fail('retired game_data archive launcher override; use launcher --game-data DIR')
         native_only = manifest.get('native_only', False)
@@ -2066,6 +2237,7 @@ def verify_archive(path: Path) -> dict:
             if game_record['files']['game-data/boot.elf']['sha256'] != manifest['provenance'].get('accepted_elf_sha256'):
                 fail('game-data archive boot ELF/runtime mismatch')
             component_extents, source_sha, split_components = verify_component_game_data(archive, manifest, game_record, data_names, launcher)
+        verify_bundled_art(archive, manifest, names, launcher)
         required = {*FONT_FILES, *READER_FILES, 'NOTICES.md', 'licenses/runtime/LICENSE'}
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
@@ -2156,6 +2328,15 @@ def verify_archive(path: Path) -> dict:
                     with archive.open(name) as stream:
                         if stream.read(len(magic)) != magic:
                             fail('RU package magic mismatch: ' + name)
+            edits = manifest['provenance'].get('ru_opening_edits')
+            if edits is not None or RU_OPENING_EDITS in names:
+                if (not ru_names <= names or RU_OPENING_EDITS not in names
+                        or edits is None or edits != manifest['files'].get(RU_OPENING_EDITS)):
+                    fail('RU opening edits binding or baseline package missing')
+                required.add(RU_OPENING_EDITS_DOC)
+                with archive.open(RU_OPENING_EDITS) as stream:
+                    validate_ru_opening_edits(stream.read(RU_OPENING_EDITS_LIMIT + 1),
+                                              manifest['files'][RU_PACKAGES[0][1]]['sha256'])
             bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             refuse_retired_pak_sources((*bound, *canonical))
@@ -2181,8 +2362,12 @@ def verify_archive(path: Path) -> dict:
                 fail('component game-data archive launcher producer binding missing')
         else:
             required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt'}
-            if 'tools/package_port.py' in names and b'RESOURCE_DIRECTORY_FORMAT =' in archive.read('tools/package_port.py'):
-                required.update(RESOURCE_DIRECTORY_TOOLS)
+            if 'tools/package_port.py' in names:
+                exporter = archive.read('tools/package_port.py')
+                if b'RESOURCE_DIRECTORY_FORMAT =' in exporter:
+                    required.update(RESOURCE_DIRECTORY_TOOLS)
+                if b'BUNDLED_ART_FORMAT =' in exporter:
+                    required.add(BUNDLED_ART_TOOL)
             consumers = ('tools/build_windows.py', 'tools/instrument_pointer_units.py',
                          'tools/instrument_recipe_pointer_units.py', 'tools/instrument_battle_pointer_units.py')
             if any(input_profile_dependency(archive.read(n)) for n in consumers if n in names):
@@ -2435,6 +2620,8 @@ def verify_archive(path: Path) -> dict:
                                        if (name != 'tools/instrument_scene_units.py' or name in tools)
                                        and (name != 'native/at1_resource_package.cpp' or 'at1_resource_package.cpp' in archived_slice_files)
                                        and (name not in ('native/at1_resource_file.hpp','native/at1_resource_file.cpp') or name.removeprefix('native/') in archived_slice_files)
+                                       and (name.removeprefix('native/') not in SLICE_OPTIONAL_FILES
+                                            or name.removeprefix('native/') in archived_slice_files)
                                        and (observer or name not in resource_helper.SCENE_OBSERVER_INPUTS))
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
                                          for name in (*inputs,*(name for name in resource_helper.DISC_INPUTS if name in tools),
@@ -2449,7 +2636,7 @@ def verify_archive(path: Path) -> dict:
                             or transform.get('instrumenter_sha256')!=hook['script']['sha256']
                             or transform.get('adapter_sources')!=adapters
                             or transform.get('input',{}).get('elf_sha256')!=provenance.get('accepted_elf_sha256')
-                            or (not resource_hook_roster(transform.get('hooks')) if mode=='resource'
+                            or (not resource_hook_roster(transform.get('hooks'), archived_slice_files) if mode=='resource'
                                 else len(transform.get('hooks',{}))!=37)
                             or (previous is not None and transform.get('input',{}).get('files')!=previous)):
                         fail('native slice archive transform receipt mismatch: '+mode)
@@ -2559,7 +2746,7 @@ def export(args) -> dict:
     for root in (args.project, args.runtime_source, args.gs_source, args.runtime_build, args.gs_build, args.launcher_build,
                  getattr(args, 'game_data', None),
                  getattr(args, 'native_resources', None), getattr(args, 'texture_localization', None),
-                 getattr(args, 'loose_resources', None),
+                 getattr(args, 'loose_resources', None), getattr(args, 'bundled_art', None),
                  args.wgpu_notices, args.sdl_root, args.mingw_root):
         if root is not None and destination.resolve().is_relative_to(root.resolve()):
             fail('destination must be outside input trees')
@@ -2642,10 +2829,13 @@ def parser():
     p.add_argument('--native-resources-layout', choices=('blob','directory'), default='blob', help='PLAYER resource storage; compiled binding unchanged')
     p.add_argument('--native-resources', type=Path, help='optional imported fonts.at1res directory, separately bound native-resource asset; PLAYER only')
     p.add_argument('--texture-localization', type=Path, help='optional native RU texture-localization.json + textures/*.dds; PLAYER only, not coverage certification')
+    p.add_argument('--bundled-art', type=Path,
+                   help='native PLAYER: validated HD art manifest and DDS, selected by relative textures=HD-Art; conflicts with --textures')
     p.add_argument('--textures', help='PLAYER only: texture path in archived INI; NEVER reads/copies the pack')
     p.add_argument('--renderer', choices=['native', 'pcsx2'], help='PLAYER only: explicit archived renderer; use native with --textures for own WGPU HD')
     p.add_argument('--ru-opening-package', type=Path, help='PLAYER only: explicit AT1RU03 package; requires --ru-ui-package')
     p.add_argument('--ru-ui-package', type=Path, help='PLAYER only: explicit AT1UI01 package; requires --ru-opening-package')
+    p.add_argument('--ru-opening-edits', type=Path, help='PLAYER only: UTF-8 AT1TEXT1 editable replacements bound to --ru-opening-package')
     p.add_argument('--native-labels-package', type=Path,
                    help='optional compiled .at1labels, PLAYER with both RU packages and texture_label_hooks producer; no font file required')
     p.add_argument('--destination', type=Path, help='new ZIP outside all input directories; parent must exist')
@@ -2660,6 +2850,8 @@ def main(argv=None) -> int:
         if not args.player and (args.textures is not None or args.renderer is not None or args.game_data is not None):
             fail('--textures/--renderer/--game-data are PLAYER-only, never SOURCE customization')
         validate_ru_options(args)
+        if args.bundled_art is not None and not args.player:
+            fail('--bundled-art is PLAYER-only')
         if args.verify:
             if args.native_only:
                 fail('--native-only selects an export, not a verifier override')

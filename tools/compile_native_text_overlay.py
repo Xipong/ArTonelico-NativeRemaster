@@ -203,7 +203,7 @@ def font_pairs(elf):
     return pairs
 
 
-def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True):
+def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True, events=None):
     if version not in (1, 2, 3):
         raise ValueError("package version")
     if source.binding != BINDING or catalog.get('binding') != BINDING:
@@ -211,24 +211,32 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True):
     exact_keys(catalog, ('format', 'binding', 'resources', 'records', 'excluded'), 'catalog')
     if catalog['format'] != resources.CATALOG_FORMAT:
         raise ValueError('catalog format')
-    ids = [r['id'] for r in catalog['records']]
-    if len(ids) != len(set(ids)):
+    rows = {r['id']: r for r in catalog['records']}
+    if len(rows) != len(catalog['records']):
         raise ValueError('duplicate catalog record ID')
-    names = [r['name'] for r in catalog['resources']]
-    if len(names) != len(set(names)):
+    entries = {r['name']: r for r in catalog['resources']}
+    if len(entries) != len(catalog['resources']):
         raise ValueError('duplicate catalog resource ID')
     exact_keys(overlay, ('format', 'binding', 'targets'), 'typed overlay')
-    compiled = resources.compile_overlay(catalog, overlay)
-    if len(compiled['targets']) > (1 if version == 1 else 4096):
-        raise ValueError('V1 admits at most ONE dialogue; V2 target bound is 4096')
+    targets = resources.compile_overlay(catalog, overlay)['targets']
+    if events is not None:
+        names = {f'Event/{event}.evd' for event in events}
+        targets = {key: value for key, value in targets.items() if value['resource'] in names}
+        missing = names - {value['resource'] for value in targets.values()}
+        if missing:
+            raise ValueError('no translated rows for requested event(s): ' + ', '.join(sorted(missing)))
+    if len(targets) > (1 if version == 1 else 4096):
+        raise ValueError('V1 admits one dialogue; V2/V3 packages admit up to 4096 targets')
     out = bytearray(V1_MAGIC if version == 1 else V3_MAGIC if version == 3 else MAGIC)
     for k in ('elf_sha256', 'rpk_sha256', 'index_sha256'):
         out += bytes.fromhex(BINDING[k])
     count_offset = len(out)
     out += struct.pack('<I', 0)
     emitted = 0
-    for key, target in compiled['targets'].items():
-        row = next(r for r in catalog['records'] if r['id'] == key)
+    pairs = None
+    source_entries = {entry.name: entry for entry in source.entries}
+    for key, target in targets.items():
+        row = rows[key]
         exact_keys(row, ('id', 'resource', 'record', 'kind', 'resource_sha256', 'source_sha256',
                          'header_words', 'text_offset', 'raw_hex', 'source_text', 'display_nfkc', 'segments'),
                    'selected catalog record')
@@ -246,7 +254,7 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True):
             ordinal = 0x80000000 | (group << 16) | option
             expected_kind = 'choice'
         name = 'Event/%d.evd' % event
-        entry = next((e for e in source.entries if e.name == name), None)
+        entry = source_entries.get(name)
         if entry is None:
             raise ValueError('source event missing')
         raw = source.read(entry)
@@ -263,7 +271,7 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True):
                 or row['header_words'] != list(record.metadata) or row['source_text'] != record.text
                 or row['segments'] != resources.text_segments(record.text)):
             raise ValueError('catalog record/source bytes drift')
-        resource = next(r for r in catalog['resources'] if r['name'] == name)
+        resource = entries.get(name)
         if resource != {'name': name, 'sha256': resources.digest(raw), 'size': entry.size,
                         'sector': entry.sector, 'records': len(evd.records),
                         'command_sha256': [resources.digest(b) for b in evd.command_blocks]}:
@@ -275,8 +283,9 @@ def compile_package(source, catalog, overlay, version=2, *, virtual_ascii=True):
         try:
             # Dialogue and generation-bound UI choices share the private glyph
             # domain; original EVD/FontList pairs are never rewritten.
-            target_raw = lower(row['segments'], target['segments'], font_pairs(source.executable.read_bytes()), version,
-                               virtual_ascii=virtual_ascii)
+            if pairs is None:
+                pairs = font_pairs(source.executable.read_bytes())
+            target_raw = lower(row['segments'], target['segments'], pairs, version, virtual_ascii=virtual_ascii)
         except (ValueError, UnicodeError) as exc:
             raise ValueError(key + ': ' + str(exc)) from exc
         if version == 1 and len(target_raw) > len(record.raw):
@@ -299,14 +308,23 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--version', type=int, choices=(1, 2, 3), default=2, help='V1 archival; V2 dialogue; V3 adds exact native choice identities')
     p.add_argument('--legacy-fullwidth-ascii', action='store_true', help='V2 compatibility output for older loaders; default uses collision-free private ASCII glyphs')
-    p.add_argument('--source', type=Path, required=True)
+    sources = p.add_mutually_exclusive_group(required=True)
+    sources.add_argument('--source', type=Path, help='Read-only extracted disc root')
+    sources.add_argument('--installed-game-data', type=Path,
+                         help='Native PLAYER game-data with boot.elf and assets/rpk (Linux/WSL)')
     p.add_argument('--catalog', type=Path, required=True)
     p.add_argument('--overlay', type=Path, required=True)
+    p.add_argument('--event', type=int, action='append', help='Compile selected event number(s) from a larger overlay')
     p.add_argument('--output', type=Path, required=True)
     a = p.parse_args()
+    if a.event is not None and any(not 0 <= event <= 0x7fffffff for event in a.event):
+        p.error('--event must be in 0..2147483647')
     if a.output.exists():
         p.error('refusing existing output')
-    blob = compile_package(resources.Source(a.source), load_json(a.catalog), load_json(a.overlay), a.version, virtual_ascii=not a.legacy_fullwidth_ascii)
+    source = (resources.InstalledSource(a.installed_game_data) if a.installed_game_data
+              else resources.Source(a.source))
+    blob = compile_package(source, load_json(a.catalog), load_json(a.overlay), a.version,
+                           virtual_ascii=not a.legacy_fullwidth_ascii, events=a.event)
     a.output.parent.mkdir(parents=True, exist_ok=True)
     with a.output.open('xb') as f:
         f.write(blob)

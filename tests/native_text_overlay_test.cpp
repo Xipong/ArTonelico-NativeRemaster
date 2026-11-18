@@ -164,5 +164,26 @@ int main(int argc,char **argv){try{
         if(mode=="empty"){check(config.targets.empty(),"empty target");Cpu c{};for(auto pc:{0x195d74u,0x196014u,0x13f444u,0x13f2e8u,0x131440u})nochange(c,pc);check(!state_requires_cold_boot(),"empty cold gate");std::cout<<"empty configured no-op PASS\n";return 0;}
         check(state_requires_cold_boot(),"startup/save/reset cold gate");if(mode=="configured-prop")proportional_contracts(true);else source_contracts(true);check(!configure({},{},{},Mode::observe_only,error),"hot reconfigure admitted");return 0;
     }
+    if(mode=="story-edits"){
+        check(argc==6,"story-edits PACKAGE ELF RPK EDITS");
+        std::string error;
+        const bool ready=configure(std::filesystem::u8path(argv[2]),std::filesystem::u8path(argv[3]),
+                                   std::filesystem::u8path(argv[4]),Mode::observe_only,NativeFontConfig{},error,
+                                   std::filesystem::u8path(argv[5]));
+        if(!ready) {
+            check(config.targets.empty()&&config.blob.empty(),"failed edit published partial text");
+            std::cerr<<error<<'\n';
+            return 2;
+        }
+        for(const auto &t:config.targets) {
+            check(std::equal(t.replacement.begin(),t.replacement.end(),config.blob.begin()+t.blob_offset),
+                  "editable target differs from immutable arena bytes");
+            constexpr char hex[]="0123456789abcdef";
+            std::cout<<t.id()<<'\t';
+            for(const auto byte:t.replacement)std::cout<<hex[byte>>4]<<hex[byte&15];
+            std::cout<<'\n';
+        }
+        return 0;
+    }
     throw std::runtime_error("unknown mode");
 }catch(const std::exception &e){std::cerr<<"FAIL "<<e.what()<<"\n";return 1;}}

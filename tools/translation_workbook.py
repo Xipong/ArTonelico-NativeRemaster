@@ -445,10 +445,22 @@ def main(argv=None) -> int:
         command.add_argument("--out", type=Path, required=True, help="New file outside project source")
         if name == "import":
             command.add_argument("--workbook", type=Path, required=True)
+    command = sub.add_parser("export-installed", help="Export the full event workbook from a native PLAYER install (Linux/WSL)")
+    command.add_argument("--game-data", type=Path, required=True, help="Native game-data with boot.elf and assets/rpk")
+    command.add_argument("--catalog-out", type=Path, required=True, help="New source catalog JSON required for later import")
+    command.add_argument("--out", type=Path, required=True, help="New translation workbook XLSX")
     args = parser.parse_args(argv)
     try:
-        result = (export_workbook(args.catalog, args.out) if args.command == "export"
-                  else import_workbook(args.catalog, args.workbook, args.out))
+        if args.command == "export-installed":
+            catalog_out = at.new_output(args.catalog_out, args.game_data)
+            workbook_out = at.new_output(args.out, args.game_data)
+            if catalog_out.suffix.lower() != ".json" or workbook_out.suffix.lower() != ".xlsx":
+                raise at.FormatError("Expected .json catalog and .xlsx workbook outputs")
+            at.save_json(catalog_out, at.InstalledSource(args.game_data).catalog())
+            result = export_workbook(catalog_out, workbook_out) | {"catalog": str(catalog_out)}
+        else:
+            result = (export_workbook(args.catalog, args.out) if args.command == "export"
+                      else import_workbook(args.catalog, args.workbook, args.out))
         print(json.dumps(result, ensure_ascii=False))
         return 0
     except (at.FormatError, OSError, ValueError, KeyError, TypeError, zipfile.BadZipFile, ET.ParseError) as exc:

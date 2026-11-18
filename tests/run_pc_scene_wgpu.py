@@ -18,6 +18,62 @@ G = R / 'src/gs/gpu'
 REGS = 'attr xyoffset scissor tex0 tex1 clamp alpha test frame zbuf texa pabe fba colclamp scanmsk'.split()
 
 
+def check_native_canvases(base, actual, w, h):
+    """Independent physical-sample integral and ordered straight-alpha blend."""
+    expected = base.copy()
+    sx, sy = 640 / w, 448 / h
+    area = sx * sy
+
+    def blend(x, y, rgb, alpha):
+        dst = expected[y, x, :3].astype(np.int32)
+        expected[y, x, :3] = dst + ((np.asarray(rgb) - dst) * alpha // 128)
+
+    def overlap(lo, hi, start, end):
+        return max(0, min(hi, end) - max(lo, start))
+
+    def box_pixels(left, top, right, bottom):
+        for y in range(int(top / sy), min(h, int(np.ceil(bottom / sy)))):
+            for x in range(int(left / sx), min(w, int(np.ceil(right / sx)))):
+                yield x, y
+
+    for x, y in box_pixels(149, 11, 153, 15):
+        if not (150 <= (x + 0.5) * sx < 153 and 12 <= (y + 0.5) * sy < 15):
+            continue
+        color = np.zeros(3, dtype=np.float64)
+        alpha = 0.0
+        for iy in range(16):
+            wy = overlap(y * sy, (y + 1) * sy, 11 + iy / 4, 11 + (iy + 1) / 4)
+            if not wy:
+                continue
+            for ix in range(16):
+                wx = overlap(x * sx, (x + 1) * sx, 149 + ix / 4, 149 + (ix + 1) / 4)
+                opacity = 0 if (ix + iy) % 3 == 0 else 128 if ix % 2 else 73
+                weight = wx * wy * opacity
+                color += np.array([ix * 9, iy * 13, 227]) * weight
+                alpha += weight
+        if alpha:
+            blend(x, y, np.floor(color / alpha + 0.5).astype(int), int(alpha / area + 0.5))
+
+    ink = {}
+    for gx, gy in ((5, 4), (7, 18)):
+        left, right = 80 + 0.75 * (89 + gx), 80 + 0.75 * (89 + gx + 14)
+        top, bottom = 8 + gy, 8 + gy + 14
+        for x, y in box_pixels(left, top, right, bottom):
+            coverage = overlap(x * sx, (x + 1) * sx, left, right) * overlap(y * sy, (y + 1) * sy, top, bottom)
+            ink[x, y] = ink.get((x, y), 0) + coverage
+    for (x, y), coverage in ink.items():
+        blend(x, y, [255] * 3, int(coverage * 97 / area + 0.5))
+
+    changes = np.any(expected != base, axis=2)
+    assert np.count_nonzero(changes) > 1000
+    assert np.array_equal(actual[~changes], base[~changes]), "canvas touched pixels beyond its owned coverage"
+    error = np.abs(actual[changes].astype(np.int16) - expected[changes])
+    # Fractional coverage at half-alpha ties can differ by one opacity step
+    # under f32 and the signed /128 multiply can map that to two color levels.
+    assert int(np.max(error)) <= 2, (int(np.max(error)), np.count_nonzero(error > 2))
+    return int(np.count_nonzero(changes)), int(np.max(error))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('trace', type=Path, help='private native.log with the complete retail battle draw trace for frame 27998')
@@ -73,7 +129,11 @@ def main():
         proc = subprocess.run([POWERSHELL,'-NoProfile','-NonInteractive','-Command', script+'; exit $LASTEXITCODE'], env=env, capture_output=True, text=True, timeout=120)
         print(proc.stdout+proc.stderr, flush=True)
         assert proc.returncode == 0 and f'PASS retail draw replay {w}x{h}' in proc.stdout and 'Validation Error' not in proc.stderr
-        raster = np.fromfile(f'{dst}-raw.rgba',np.uint8).reshape(h,(w+63)//64*64,4)[:,:w,:3]
+        shape = (h, (w + 63) // 64 * 64, 4)
+        raster = np.fromfile(f'{dst}-raw.rgba', np.uint8).reshape(shape)[:, :w]
+        baseline = np.fromfile(f'{dst}-base.rgba', np.uint8).reshape(shape)[:, :w]
+        canvas_pixels, canvas_error = check_native_canvases(baseline, raster, w, h)
+        raster = raster[:, :, :3]
         screen = np.fromfile(f'{dst}-screen.rgba',np.uint8).reshape(1440,2560,4)[...,:3]
         # Baseline negative control: replication of a 640x448 framebuffer
         # cannot have different pixels within a single guest pixel footprint.
@@ -85,7 +145,7 @@ def main():
         assert split > 500
         error = float(np.max(np.abs(screen - reduce_axis(reduce_axis(raster,2560,1),1440,0))))
         assert error <= 1.001, error
-        report['cases'].append({'percent':pct, 'extent':[w,h], 'same_guest_pixel_neighbor_changes':split, 'resolve_max_lsb':error, 'native':proc.stdout.splitlines()})
+        report['cases'].append({'percent':pct, 'extent':[w,h], 'same_guest_pixel_neighbor_changes':split, 'resolve_max_lsb':error, 'canvas_pixels':canvas_pixels, 'canvas_max_lsb':canvas_error, 'native':proc.stdout.splitlines()})
     print(json.dumps(report,indent=2))
 
 

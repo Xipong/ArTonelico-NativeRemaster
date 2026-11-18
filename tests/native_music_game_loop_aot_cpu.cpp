@@ -62,12 +62,13 @@ void loop_call(Cpu&c,unsigned target,unsigned){
 }
 }
 int main(int argc,char**argv){using namespace proof;using proof::ld32;using proof::st16;using proof::st32;using proof::st64;
- assert(argc==6||argc==7);const unsigned fault=argc==7?std::stoul(argv[6]):0;manifest=argv[1];const unsigned start=std::stoul(argv[2]),length=std::stoul(argv[3]),mode=std::stoul(argv[4]),version=std::stoul(argv[5]);
+ assert(argc==6||argc==7);const bool manifest_policy_only=argc==7&&std::string_view(argv[6])=="--manifest-policy";
+ const unsigned fault=argc==7&&!manifest_policy_only?std::stoul(argv[6]):0;manifest=argv[1];const unsigned start=std::stoul(argv[2]),length=std::stoul(argv[3]),mode=std::stoul(argv[4]),version=std::stoul(argv[5]);
  const unsigned total=start+length,header=64;
  std::vector<std::uint8_t> reference(kRamSize);Cpu reference_cpu{};
  for(unsigned pass=0;pass<2;++pass){
   Context context;setup(context,header,version,false,total); // finite header must reject loop pack
-  ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest,fault!=8);
+  ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest,fault!=8&&!manifest_policy_only);
   st16(D+36,1);w(D+40,start);w(D+44,header+start/32*36);w(D+48,total);w(D+52,header+total/32*36);
   const auto off=version==3?22u:34u;g_ram[HEAD+off+1]=1;
   be(HEAD+off+6,start);be(HEAD+off+10,header+start/32*36);be(HEAD+off+14,total);be(HEAD+off+18,header+total/32*36);

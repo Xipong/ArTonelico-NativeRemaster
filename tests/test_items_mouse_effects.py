@@ -1,5 +1,5 @@
 """Actual target draw -> presented ACK -> checked mover -> original selector/actor consumer."""
-import os,shlex,subprocess,tempfile
+import os,shlex,subprocess,sys,tempfile
 from pathlib import Path
 import test_items_target as source
 import test_native_items_pointer as old
@@ -19,7 +19,14 @@ def main():
  bodies+=old.wrap('grid_input',old.part(g,0x2c20cc,0x2c22a4).replace('L_002C20CC:\n','L_002C20CC:\nco.items_target_observe(c,0x2c20cc,ram());\n'))
  import re
  import test_items_original_effects as effect
- _,decl,dispatchers,effect_bodies=effect.source_parts()
+ native_header=''
+ transform=None
+ if os.environ.get('AT1_NATIVE_ITEM_EFFECTS')=='1':
+  sys.path.insert(0,str(ROOT/'tools'))
+  import instrument_resource_units as hooks
+  transform=lambda name,body:hooks.instrument_item_effects(body,name) if name in hooks.ITEM_EFFECT_HOOKS else body
+  native_header='#include "at1_item_effects.hpp"\n'
+ _,decl,dispatchers,effect_bodies=effect.source_parts(transform)
  dispatchers=re.sub(r'void unit_0089[^\n]+\n','',dispatchers)
  prefix=prefix.replace('int frames=0',decl+'int frames=0')
  prefix=re.sub(r'void unit_0089[^\n]+', 'void unit_0089(Cpu&c,unsigned e,unsigned d){if(e==317){original_327d80(c,0,d);return;}if(e==320){++effects;last_actor=ld32(T+54928);original_327dfc(c,0,d);return;}check(e==276||e==288,"target label boundary");c.pc=c.r[31].w[0];}',prefix)
@@ -50,8 +57,10 @@ int main(int argc,char**argv){try{
  std::cout<<"production mouse ACK -> original selector -> original effect/HP/inventory PASS; isolated RAM\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
+ if transform is not None:
+  support=support.replace('original effect/HP/inventory', 'native effect/HP/inventory')
  with tempfile.TemporaryDirectory() as d:
-  d=Path(d);p=d/'desktop.cpp';p.write_text('#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support);exe=d/'desktop'
+  d=Path(d);p=d/'desktop.cpp';p.write_text(native_header+'#include "desktop_pointer.hpp"\n#include "at1_desktop_pointer.hpp"\n#include AT1_KERNEL_CPP\n#include "ps2/generated.hpp"\n#include <fstream>\n#include <iostream>\n#include <cstring>\n#include <vector>\n#include <thread>\n'+f+prefix+bodies+support);exe=d/'desktop'
   modules=('at1_pointer','at1_pointer_runtime','at1_crafting_pointer','at1_dialogue_pointer','at1_recipe_pointer','at1_items_pointer','at1_items_categories','at1_items_confirmation','at1_items_target','at1_shop_pointer','at1_battle_pointer','at1_input_prompts','at1_desktop_pointer','at1_system_menu','at1_widescreen')
   subprocess.run([*shlex.split(os.environ.get('CXX','g++ -mavx2')),'-std=c++20','-O1','-g','-Wno-attributes','-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(ROOT/'upstream/runtime/host'),'-DAT1_KERNEL_CPP="'+str(ROOT/'upstream/runtime/runtime/src/kernel.cpp')+'"',str(p),*[str(ROOT/'native'/(n+'.cpp')) for n in modules],'-Wl,--gc-sections','-o',str(exe)],check=True,timeout=240)
   subprocess.run([str(exe),os.environ['AT1_ELF']],check=True,timeout=30)

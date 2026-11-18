@@ -284,6 +284,10 @@ void read_exact_bytes(std::uint64_t offset, void *out, std::size_t size) {
     if (got != size) throw std::runtime_error("[disc] short exact byte read");
 }
 
+std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) {
+    return g_native_layout ? g_native_layout->named_resource(name, limit, output) : 0;
+}
+
 bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink) {
     if (!g_native_layout) return false;
     const cost::Timer time_it(cost::kDisc);

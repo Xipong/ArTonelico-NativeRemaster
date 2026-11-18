@@ -4,11 +4,11 @@
 
 ## Что получает игрок
 
-Распакуйте PLAYER в новую папку, например `C:\Games\Ar tonelico`. В корне находятся `ArTonelicoLauncher.exe`, `ArTonelico.exe`, runtime DLL, `README-launcher.md`, `NOTICES.md`, `package-manifest.json`; рядом `config`, `assets/fonts`, `assets/cursors` и `licenses`; в двухрендерном пакете также `gs`. Для запуска нужна папка `game-data` с `boot.elf`, `disc.at1layout`, `manifest.json` и файлами компонентов. Если архив содержит только runtime, укажите импортированную папку через `--game-data`.
+Распакуйте `PLAYER.zip` целиком в новую папку, например `C:\Games\Ar tonelico`. Для переноса сохранения между сборками скопируйте `user-data/card.ps2` после закрытия обеих копий игры. В корне находятся `ArTonelicoLauncher.exe`, `ArTonelico.exe`, runtime DLL, `README-launcher.md`, `NOTICES.md`, `package-manifest.json`; рядом `config`, `assets/fonts`, `assets/cursors` и `licenses`; в двухрендерном пакете также `gs`. Для запуска нужна папка `game-data` с `boot.elf`, `disc.at1layout`, `manifest.json` и файлами компонентов. Если архив содержит только runtime, укажите импортированную папку через `--game-data`.
 
 Для запуска не нужны Python, WSL, компиляторы или соседний проект. Нужны Windows x64 10/11, поддерживаемый GPU/драйвер и готовая папка компонентов. Приложенные шрифты не устанавливаются в систему. Профили окна/рендера и необязательный внешний HD-пак описаны в README. [Steam Deck / Proton](steam-deck.md) — отдельная необязательная ветка.
 
-Исходный ISO, старый PAK и HD-пак не копируются в архив. Явный `--game-data` включает индекс и отдельные импортированные файлы. Без него PLAYER содержит runtime, но не игровые данные. Карты, кэши, логи, SDK, `.pdb/.map`, `build-cache/*.a` и рабочий переводческий набор в архив не входят. **PLAYER EXE содержит перекомпилированный игровой код. SOURCE не содержит импортированных игровых данных, RU runtime-пакетов, сгенерированного игрового C++ и `libps2game.a`.**
+Исходный ISO, старый PAK и внешний пак, указанный через `--textures`, хранятся отдельно. Для поставки с подготовленным набором `HD-Art/` используйте `--bundled-art`. Явный `--game-data` включает индекс и отдельные импортированные файлы. Без него PLAYER содержит runtime, но не игровые данные. Карты, кэши, логи, SDK, `.pdb/.map`, `build-cache/*.a` и рабочий переводческий набор в архив не входят. **PLAYER EXE содержит перекомпилированный игровой код. SOURCE не содержит импортированных игровых данных, RU runtime-пакетов, сгенерированного игрового C++ и `libps2game.a`.**
 
 ### Проверка запуска после распаковки
 
@@ -23,6 +23,8 @@
 ```text
 localization/ru-opening/opening.at1ru     # AT1RU03, сценарный начальный блок
 localization/ru-opening/basic-ui.at1ui    # AT1UI01, выбранный базовый UI
+# С отдельным --ru-opening-edits:
+localization/ru-opening/opening.at1text   # редактируемый UTF-8 текст, привязанный к AT1RU03
 # Только с отдельным --native-labels-package:
 localization/ru-opening/menu.at1labels    # source-bound native menu captions
 ```
@@ -94,6 +96,8 @@ Native-only SOURCE содержит `upstream/runtime`, но не `upstream/gs` 
 
 ## CLI сопровождающего
 
+`--ru-opening-edits` принимает UTF-8 `.at1text`, созданный `tools/export_native_text_edits.py` для точного файла `--ru-opening-package`. `.at1text` и инструкция по редактированию входят в PLAYER только при этом флаге.
+
 Python 3.10+ stdlib и Git уже должны быть установлены. Все пути входов явные; SDK directories ниже используются **только для копирования лицензий**, не как runtime path. Пример из корня проекта в рабочем окружении сопровождающего:
 
 ```bash
@@ -127,6 +131,7 @@ RELEASE=/absolute/new-release-directory
 - `--check` вместе с `--player`/`--source-only` выполняет preflight, пишет только JSON в stdout и не создаёт архив. Можно выполнять без storage wrapper; destination всё равно должен быть новым, в существующей папке вне всех input trees.
 - `--project` переопределяет корень проекта; по умолчанию это родитель `tools/`.
 - Необязательный `--textures 'D:\HD\SLUS-21445\replacements'` записывает путь в INI внутри PLAYER, не копируя HD-пак. Путь к текстурам не меняет рендерер: используется native WGPU. Без нативных HD-модулей экспорт откажет, а не выберет внешний GS. Без персонализации используется `renderer=native`. Сам INI в исходниках не меняется.
+- `--bundled-art /path/to/HD-Art` добавляет `manifest.json` и перечисленные в нём DDS в `HD-Art/`. Архив связывает SHA-256 каждого файла и включает `textures=HD-Art` в INI. Флаг рассчитан на retail PLAYER с нативным HD и используется без `--textures`. Для запуска с обычными текстурами добавьте `--no-hd`.
 - Для RU PLAYER добавьте **оба** `--ru-opening-package /private/opening.at1ru --ru-ui-package /private/basic-ui.at1ui`; оба файла читаются и копируются. Требуются обычные файлы без symlinks, точные 8-байтные magic `AT1RU03\0` / `AT1UI01\0` и размер от 8 байт до 64 / 32 MiB соответственно. Полную структуру, checksum и исходную привязку проверяют компиляторы пакетов и runtime; экспортёр проверяет форматный префикс, границы и целостность ZIP, **не заявляет проверку семантики перевода**. Отдельный флаг без пары и любые RU-входы для SOURCE отвергаются. SHA/размер обоих файлов входят в inventory и `provenance.ru_player_packages`; повторное хэширование после ZIP ловит дрейф входов.
 - Для самодостаточного PLAYER передайте `--game-data /private/imported-directory`, полученный через `tools/build_component_data.py`. Экспортёр сверяет содержимое компонентов, полный логический SHA-256 и SHA-256 ELF со сборкой. В SOURCE данные не добавляются. [Формат и импорт](component-data-format.md).
 - Bindings по умолчанию: `config/runtime-text-binding.json` и, только для двухрендерного пакета, `config/gs-portable-source-binding.json`; доступны `--runtime-binding` и `--gs-binding` соответственно.

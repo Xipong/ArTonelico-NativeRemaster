@@ -2,6 +2,33 @@
 
 [`tools/translation_workbook.py`](../tools/translation_workbook.py) создаёт обычную переводческую книгу и импортирует её в source-bound Unicode overlay. **Переводчику не нужны hex, CP932, padding, cache ID и редактирование JSON.** Нужны только русский текст и, при необходимости, заметки о контексте.
 
+## Выгрузка из установленной игры
+
+Команда `export-installed` в Linux или WSL создаёт книгу и исходный JSON-каталог прямо из папки `game-data`. Нужны собственные `boot.elf` и `assets/rpk` установленной игры, Python 3 и `openpyxl`. Команда проверяет совместимость японского retail и читает оригинальные EVD по именам. Для результата укажите новые пути за пределами игры и дерева SOURCE.
+
+```bash
+python3 tools/translation_workbook.py export-installed \
+  --game-data "$PLAYER/game-data" \
+  --catalog-out "$WORK/retail-catalog.json" \
+  --out "$WORK/retail-ja-ru.xlsx"
+```
+
+Выгрузка охватывает все 976 событий, включая реплики и варианты выбора за пределами русского пролога. Сохраните JSON-каталог рядом с книгой для последующего импорта. Каталог совпадает с каталогом из исходных ELF/RPK. Для выгрузки только каталога можно использовать `tools/artonelico_resources.py catalog --installed-game-data "$PLAYER/game-data" --out "$WORK/retail-catalog.json"`.
+
+После заполнения нужных реплик импортируйте книгу в overlay и соберите пакет из той же установки.
+
+```bash
+python3 tools/translation_workbook.py import --catalog "$WORK/retail-catalog.json" \
+  --workbook "$WORK/retail-ja-ru.xlsx" --out "$WORK/story.overlay.json"
+python3 tools/compile_native_text_overlay.py --version 3 \
+  --installed-game-data "$PLAYER/game-data" --catalog "$WORK/retail-catalog.json" \
+  --overlay "$WORK/story.overlay.json" --output "$WORK/story.at1ru"
+```
+
+Подключите результат через `--language japanese --text-package "$WORK/story.at1ru" --text-mode present`. При необходимости выгрузите для него [редактируемый файл](EDITABLE_DIALOGUE.md). Один пакет V3 вмещает до 4 096 записей и 64 МиБ. Ограничение пула runtime составляет 4 МиБ. Часть исходных управляющих команд пока не поддерживается компилятором.
+
+Для проверки отдельных событий из большой книги задайте в команде компиляции `--event 377` или передайте `--event` несколько раз с нужными номерами. Для одновременной загрузки полного корпуса понадобится расширить формат пакета и обработку оставшихся команд.
+
 ## Готовая рабочая книга
 
 ```text

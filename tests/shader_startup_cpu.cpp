@@ -159,6 +159,7 @@ WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *) { re
 WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice, const WGPUBindGroupDescriptor *) { return reinterpret_cast<WGPUBindGroup>(15); }
 void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) {}
 void wgpuPipelineLayoutRelease(WGPUPipelineLayout) {}
+void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
 // GCC's sanitizer/vtable retention keeps the unused mip-worker thunk; fail if
 // it is ever executed rather than linking a native shader compiler for this test.
 WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *) { std::abort(); }

@@ -45,6 +45,7 @@
 // hwcache:: functions, each behind a test of the switch).
 // ============================================================================================================================================================
 #include "hwdraw.hpp"
+#include "at1_native_ui_bridge.hpp"
 #ifndef __EMSCRIPTEN__
 
 #include "ps2/os.hpp"
@@ -1878,7 +1879,8 @@ struct Gpu {
     WGPUPipelineLayout render_pl = nullptr;
     WGPUShaderModule render_module = nullptr;
     WGPUComputePipeline load = nullptr, store = nullptr, store_z = nullptr, display = nullptr;  // display: the picture of a target into the display buffer
-    WGPUBindGroupLayout store_z_layout = nullptr;
+    WGPUBindGroupLayout store_z_layout = nullptr, scene_canvas_layout = nullptr;
+    WGPUComputePipeline scene_canvas = nullptr;
     std::map<std::uint32_t, WGPURenderPipeline> pipelines;
     std::map<std::uint64_t, WGPUBindGroup> groups;  // (target drawn on << 32 | target sampled or ~0) -> render bind group
     WGPUTexture dummy = nullptr;
@@ -2859,7 +2861,7 @@ struct Tgt {
 };
 
 struct LOp {
-    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy, SceneSeal } kind = Load;
+    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy, SceneSeal, SceneCanvas } kind = Load;
     std::uint32_t after = 0;  // number of compute commands of the submit that run before it
     Gen *g = nullptr;
     Gen *src = nullptr;       // Draw: the picture the shapes marked in setup word 41 sample (g itself: its shadow copy), or none
@@ -2867,6 +2869,8 @@ struct LOp {
     std::uint32_t rect[4] = {};  // LoadZ, Copy: x, y, width, height
     bool scene = false, clear = false;
     WGPUBuffer pixels = nullptr; // SceneSeal: immutable picture owned by presentation
+    WGPUBindGroup canvas_group = nullptr; // SceneCanvas: color source and private write attachment
+    WGPUTexture canvas_scratch = nullptr;
 };
 
 struct Stats {
@@ -2915,6 +2919,9 @@ struct Scene {
     std::uint64_t boundary = 0;
     bool scanning_current = false;
     Gen *selection = nullptr;
+    WGPUTexture canvas_scratch = nullptr;
+    WGPUTextureView canvas_view = nullptr;
+    std::uint32_t canvas_w = 0, canvas_h = 0;
 } SC;
 
 // AT1's DISPLAY alternates between the two CT24 buffers: at a source
@@ -3051,6 +3058,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     td.sampleCount = 1;
     td.format = WGPUTextureFormat_RGBA8Unorm;
     td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_StorageBinding | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopySrc;
+    if (logical_w) td.usage |= WGPUTextureUsage_CopyDst;
     g->color = memlog::new_texture(c.device, &td);
     td.format = WGPUTextureFormat_Depth32Float;
     td.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_TextureBinding;
@@ -3924,6 +3932,42 @@ std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t l
 
 } // namespace live
 
+static void make_scene_canvas_pipeline(Context &ctx) {
+    WGPUBindGroupLayoutEntry src = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    src.binding = 0;
+    src.visibility = WGPUShaderStage_Compute;
+    src.texture.sampleType = WGPUTextureSampleType_UnfilterableFloat;
+    src.texture.viewDimension = WGPUTextureViewDimension_2D;
+    WGPUBindGroupLayoutEntry dst = WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT;
+    dst.binding = 1;
+    dst.visibility = WGPUShaderStage_Compute;
+    dst.storageTexture.access = WGPUStorageTextureAccess_WriteOnly;
+    dst.storageTexture.format = WGPUTextureFormat_RGBA8Unorm;
+    dst.storageTexture.viewDimension = WGPUTextureViewDimension_2D;
+    g_gpu.scene_canvas_layout = make_layout(ctx, {src, dst});
+    if (!g_gpu.scene_canvas_layout) return;
+
+    const WGPUBindGroupLayout groups[] = {ctx.layout, g_gpu.scene_canvas_layout};
+    auto layout_desc = WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;
+    layout_desc.bindGroupLayoutCount = std::size(groups);
+    layout_desc.bindGroupLayouts = groups;
+    const auto layout = wgpuDeviceCreatePipelineLayout(ctx.device, &layout_desc);
+    auto source = WGPU_SHADER_SOURCE_WGSL_INIT;
+    source.code = sv(ctx.gs_shader);
+    auto mod_desc = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
+    mod_desc.nextInChain = &source.chain;
+    const auto module = wgpuDeviceCreateShaderModule(ctx.device, &mod_desc);
+    if (layout && module) {
+        auto desc = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
+        desc.layout = layout;
+        desc.compute.module = module;
+        desc.compute.entryPoint = sv("pc_scene_canvas");
+        g_gpu.scene_canvas = wgpuDeviceCreateComputePipeline(ctx.device, &desc);
+    }
+    if (module) wgpuShaderModuleRelease(module);
+    if (layout) wgpuPipelineLayoutRelease(layout);
+}
+
 bool scene_init(Context &ctx) {
     using namespace live;
     LV.ctx = ctx;
@@ -3932,6 +3976,7 @@ bool scene_init(Context &ctx) {
     g_linear = true;
     g_dual = want_dual(ctx.device);
     if (!build_layouts(ctx, true)) return false;
+    make_scene_canvas_pipeline(ctx);
     LV.dummy_buf = make_buffer(ctx, 256, WGPUBufferUsage_Storage);
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension = WGPUTextureDimension_2D;
@@ -3992,6 +4037,78 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi) {
         SC.culprit[1] = static_cast<std::uint32_t>(hi);
         scene_refuse("local-memory write");
     }
+}
+
+SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
+                         std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi) {
+    using namespace live;
+    // The compatibility write can also invalidate an older completed buffer.
+    if (SD.boundary && (pages_bytes(lo, hi) & SD.color_pages).any()) SD.boundary = 0;
+    // Pages below the owned color extent can alias depth or another target.
+    if (!SC.valid || !SC.gen || !g_gpu.scene_canvas || SC.width < SC.logical_w || SC.height < SC.logical_h ||
+        std::uint32_t(canvas.y) + canvas.height > SC.logical_h ||
+        target.bp != SC.fbp || target.bw != SC.fbw || target.psm != SC.fpsm) return {};
+
+    // Include partially covered edge samples, and apply the original scissor
+    // using the same center test as the surrounding scene draws.
+    const auto axis = [](std::uint32_t start, std::uint32_t end, std::uint32_t left, std::uint32_t right,
+                         std::uint32_t logical, std::uint32_t physical) {
+        const auto floor_sample = std::uint32_t(std::uint64_t(start) * physical / logical);
+        const auto ceil_sample = std::uint32_t((std::uint64_t(end) * physical + logical - 1) / logical);
+        return std::pair{std::max(floor_sample, scene_edge(std::min(left, logical), physical, logical)),
+                         std::min(ceil_sample, scene_edge(std::min(right + 1, logical), physical, logical))};
+    };
+    const auto x = std::uint32_t(at1::native_ui::target_x(canvas));
+    const auto y = std::uint32_t(canvas.y);
+    const auto [x0, x1] = axis(x, x + at1::native_ui::target_width(canvas), target.left, target.right, SC.logical_w, SC.width);
+    const auto [y0, y1] = axis(y, y + canvas.height, target.top, target.bottom, SC.logical_h, SC.height);
+    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0, SC.logical_w, SC.logical_h};
+    const auto width = x1 - x0, height = y1 - y0;
+    auto &ctx = LV.ctx;
+    if (width > SC.canvas_w || height > SC.canvas_h) {
+        auto td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+        td.dimension = WGPUTextureDimension_2D;
+        td.size = {std::max(width, SC.canvas_w), std::max(height, SC.canvas_h), 1};
+        td.mipLevelCount = td.sampleCount = 1;
+        td.format = WGPUTextureFormat_RGBA8Unorm;
+        td.usage = WGPUTextureUsage_StorageBinding | WGPUTextureUsage_CopySrc;
+        const auto scratch = memlog::new_texture(ctx.device, &td);
+        const auto view = scratch ? wgpuTextureCreateView(scratch, nullptr) : nullptr;
+        if (!view) {
+            if (scratch) memlog::del_texture(scratch);
+            return {};
+        }
+        if (SC.canvas_view) wgpuTextureViewRelease(SC.canvas_view);
+        if (SC.canvas_scratch) memlog::del_texture(SC.canvas_scratch);
+        SC.canvas_scratch = scratch;
+        SC.canvas_view = view;
+        SC.canvas_w = td.size.width;
+        SC.canvas_h = td.size.height;
+    }
+    // The group retains this scratch generation if another canvas grows it
+    // before submission. Hold the texture separately for the ordered copy.
+    WGPUBindGroupEntry entries[] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+    entries[0].binding = 0;
+    entries[0].textureView = SC.gen->color_view;
+    entries[1].binding = 1;
+    entries[1].textureView = SC.canvas_view;
+    auto desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+    desc.layout = g_gpu.scene_canvas_layout;
+    desc.entryCount = std::size(entries);
+    desc.entries = entries;
+    const auto group = memlog::new_group(ctx.device, &desc);
+    if (!group) return {};
+
+    auto &op = push_op(LOp::SceneCanvas, SC.gen.get());
+    op.param = param_offset;
+    op.rect[0] = x0;
+    op.rect[1] = y0;
+    op.rect[2] = width;
+    op.rect[3] = height;
+    op.canvas_group = group;
+    wgpuTextureAddRef(SC.canvas_scratch);
+    op.canvas_scratch = SC.canvas_scratch;
+    return {x0, y0, width, height, SC.logical_w, SC.logical_h};
 }
 
 void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
@@ -4618,7 +4735,8 @@ std::vector<WGPUBuffer> g_temp_buffers;
 // Off by default: on an Intel laptop it saved no measurable time.
 const bool g_share_pass = os::env("PS2_GPU_HW_SHARE") == "1";
 
-WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass) {
+WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass,
+                                       WGPUBindGroup scene_data) {
     using namespace live;
     Tm tm(6);
     Context &c = *g_gpu.ctx;
@@ -4688,6 +4806,23 @@ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, W
             from.origin = {op.rect[0], op.rect[1], 0};
             to.texture = op.g->shadow;
             to.origin = from.origin;
+            const WGPUExtent3D size = {op.rect[2], op.rect[3], 1};
+            wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
+            break;
+        }
+        case LOp::SceneCanvas: {
+            close();
+            open();
+            wgpuComputePassEncoderSetPipeline(cp, g_gpu.scene_canvas);
+            wgpuComputePassEncoderSetBindGroup(cp, 0, scene_data, 1, &op.param);
+            wgpuComputePassEncoderSetBindGroup(cp, 1, op.canvas_group, 0, nullptr);
+            wgpuComputePassEncoderDispatchWorkgroups(cp, (op.rect[2] + 7) / 8, (op.rect[3] + 7) / 8, 1);
+            close();
+            auto from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            auto to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            from.texture = op.canvas_scratch;
+            to.texture = op.g->color;
+            to.origin = {op.rect[0], op.rect[1], 0};
             const WGPUExtent3D size = {op.rect[2], op.rect[3], 1};
             wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
             break;
@@ -4857,6 +4992,11 @@ void live_submitted() {
         stage_map(g_stage[g_stage_now]);
         g_stage_now = -1;
         g_stage_copy = false;
+    }
+    for (const auto &op : LV.ops) {
+        if (op.kind != LOp::SceneCanvas) continue;
+        memlog::del_group(op.canvas_group);
+        wgpuTextureRelease(op.canvas_scratch);
     }
     LV.ops.clear();
     LV.cursor = 0;

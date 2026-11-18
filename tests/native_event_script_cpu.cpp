@@ -1,0 +1,187 @@
+#include "at1_event_script.hpp"
+#include "ps2/disc.hpp"
+#include "ps2/generated.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{};
+alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
+bool g_watch_on = false;
+std::uint32_t g_watch_base = 0, g_watch_end = 0;
+void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("watch"); }
+#define LOAD(N, T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected IO load"); }
+LOAD(8, std::uint8_t) LOAD(16, std::uint16_t) LOAD(32, std::uint32_t) LOAD(64, std::uint64_t)
+#undef LOAD
+#define STORE(N, T) void slow_st##N(std::uint32_t, T) { throw std::runtime_error("unexpected IO store"); }
+STORE(8, std::uint8_t) STORE(16, std::uint16_t) STORE(32, std::uint32_t) STORE(64, std::uint64_t)
+#undef STORE
+bool preempt(Cpu &) { throw std::runtime_error("unexpected preemption"); }
+} // namespace ps2
+
+namespace {
+using namespace ps2;
+constexpr unsigned raw = 0x1001000, descriptor = 0x1201000, records = 0x1301000, frame = 0x1401000;
+constexpr unsigned capacity = 400, record_bytes = 24, descriptor_bytes = 818, frame_bytes = 304;
+constexpr unsigned guard = 16, return_pc = 0x195dd0, event_count = 976;
+std::string current_path;
+std::vector<std::uint8_t> payload;
+
+void check(bool result, const char *message) {
+    if (!result) throw std::runtime_error(message);
+}
+
+void seed(std::uint32_t start, unsigned bytes) {
+    for (unsigned i = 0; i < bytes + guard * 2; ++i)
+        g_ram[start - guard + i] = static_cast<std::uint8_t>(0xa5 + i * 17);
+}
+
+Cpu prepare() {
+    seed(raw, payload.size());
+    seed(descriptor, descriptor_bytes);
+    seed(records, capacity * record_bytes);
+    seed(frame, frame_bytes);
+    st32(descriptor + 4, records);
+    std::memcpy(g_ram + frame, current_path.c_str(), current_path.size() + 1);
+    Cpu cpu{};
+    cpu.r[16].w[0] = raw;
+    cpu.r[18].w[0] = descriptor;
+    cpu.r[29].w[0] = frame;
+    cpu.pc = return_pc;
+    cpu.budget = 10'000'000;
+    return cpu;
+}
+
+void original_parser(Cpu &);
+
+struct Snapshot {
+    std::vector<std::uint8_t> data;
+    explicit Snapshot(std::uint32_t start, unsigned size)
+        : data(g_ram + start - guard, g_ram + start + size + guard) {}
+    void compare(std::uint32_t start, const char *region) const {
+        const auto miss = std::mismatch(data.begin(), data.end(), g_ram + start - guard);
+        if (miss.first != data.end()) {
+            const auto offset = (miss.first - data.begin()) - guard;
+            throw std::runtime_error(std::string(region) + " byte mismatch at offset " +
+                                     std::to_string(offset) + " expected " +
+                                     std::to_string(*miss.first) + " got " + std::to_string(*miss.second));
+        }
+    }
+};
+
+struct Counts {
+    std::uint64_t file_bytes = 0, lines = 0, stream_words = 0, groups = 0, choices = 0;
+    unsigned max_lines = 0, max_groups = 0, max_options = 0;
+} counts;
+
+void compare_event(const std::filesystem::path &root, unsigned id) {
+    current_path = "Event/" + std::to_string(id) + ".evd";
+    std::ifstream input(root / (std::to_string(id) + ".evd"), std::ios::binary);
+    if (!input) throw std::runtime_error("missing installed event");
+    payload.assign(std::istreambuf_iterator<char>(input), {});
+    check(payload.size() >= 16 && payload.size() < (1u << 20), "invalid fixture extent");
+
+    auto query = prepare();
+    query.pc = 0x195d4c;
+    query.r[4].d[0] = id;
+    query.r[31].w[0] = return_pc;
+    check(at1_event::size(query), "native size query returned fallback");
+    check(query.r[2].d[0] == payload.size() && query.pc == return_pc, "native size/return ABI drift");
+
+    auto original = prepare();
+    // Original file reader and memcpy have completed when 0x195dd0 runs.
+    std::memcpy(g_ram + raw, payload.data(), payload.size());
+    original_parser(original);
+    check(original.pc == 0x196014, "original parser did not reach the continuation");
+    check(original.r[17].w[0] == raw + payload.size(), "original parser did not consume the complete EVD");
+
+    Snapshot bytes(raw, payload.size()), desc(descriptor, descriptor_bytes);
+    Snapshot lines(records, capacity * record_bytes), stack(frame, frame_bytes);
+    auto native = prepare();
+    check(at1_event::load(native), "native event path returned fallback");
+    bytes.compare(raw, "raw source");
+    desc.compare(descriptor, "descriptor");
+    lines.compare(records, "dialogue record storage");
+    stack.compare(frame, "caller stack");
+
+    counts.file_bytes += payload.size();
+    const auto line_count = ld32(descriptor);
+    const unsigned group_count = ld16(descriptor + 816);
+    counts.lines += line_count;
+    counts.groups += group_count;
+    counts.max_lines = std::max(counts.max_lines, line_count);
+    counts.max_groups = std::max(counts.max_groups, group_count);
+    for (auto field : {8u, 12u}) {
+        const auto start = ld32(descriptor + field);
+        check(start >= raw + 4 && start <= raw + payload.size(), "command pointer outside raw source");
+        const auto words = ld32(start - 4);
+        check(words <= (raw + payload.size() - start) / 4, "command extent outside raw source");
+        counts.stream_words += words;
+    }
+    for (unsigned group = 0; group < group_count; ++group) {
+        unsigned options = 0;
+        while (options < 10 && ld32(descriptor + 16 + (group * 10 + options) * 4)) ++options;
+        check(options < 10, "missing choice terminator");
+        counts.choices += options;
+        counts.max_options = std::max(counts.max_options, options);
+    }
+}
+
+void malformed_cases() {
+    current_path = "Event/0.evd";
+    for (const auto &bad : std::vector<std::vector<std::uint8_t>>{
+             {0, 0, 0}, {0xff, 0xff, 0xff, 0xff}, std::vector<std::uint8_t>(17),
+             {0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0}}) {
+        payload = bad;
+        auto cpu = prepare();
+        Snapshot bytes(raw, payload.size()), desc(descriptor, descriptor_bytes);
+        Snapshot lines(records, capacity * record_bytes), stack(frame, frame_bytes);
+        bool rejected = false;
+        try { (void)at1_event::load(cpu); }
+        catch (const std::runtime_error &) { rejected = true; }
+        check(rejected, "malformed EVD accepted");
+        bytes.compare(raw, "malformed raw source");
+        desc.compare(descriptor, "malformed descriptor");
+        lines.compare(records, "malformed record storage");
+        stack.compare(frame, "malformed caller stack");
+    }
+    payload.assign(16, 0);
+    auto cpu = prepare();
+    Snapshot bytes(raw, payload.size()), desc(descriptor, descriptor_bytes);
+    Snapshot lines(records, capacity * record_bytes), stack(frame, frame_bytes);
+    cpu.r[16].w[0] = frame;
+    check(!at1_event::load(cpu), "overlapping frame and payload accepted");
+    bytes.compare(raw, "refused raw source");
+    desc.compare(descriptor, "refused descriptor");
+    lines.compare(records, "refused record storage");
+    stack.compare(frame, "refused caller stack");
+}
+
+} // namespace
+
+std::uint32_t ps2::disc::named_resource(std::string_view path, std::size_t limit,
+                                        std::vector<std::uint8_t> *output) {
+    if (path != current_path || payload.empty() || payload.size() > limit) return 0;
+    if (output) *output = payload;
+    return static_cast<std::uint32_t>(payload.size());
+}
+
+int main(int argc, char **argv) {
+    try {
+        check(argc == 2, "expected installed Event directory");
+        for (unsigned id = 0; id < event_count; ++id) compare_event(argv[1], id);
+        malformed_cases();
+        std::cout << "EVD differential PASS files=" << event_count << " bytes=" << counts.file_bytes
+                  << " dialogues=" << counts.lines << " stream_words=" << counts.stream_words
+                  << " choice_groups=" << counts.groups << " choices=" << counts.choices
+                  << " max_dialogues=" << counts.max_lines << " max_groups=" << counts.max_groups
+                  << " max_choices=" << counts.max_options << '\n';
+    } catch (const std::exception &error) {
+        std::cerr << current_path << ": " << error.what() << '\n';
+        return 1;
+    }
+}

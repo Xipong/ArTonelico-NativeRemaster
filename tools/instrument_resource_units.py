@@ -45,6 +45,105 @@ from instrument_scene_units import (
 )
 
 
+ITEM_EFFECT_HOOKS = {
+    'unit_0021.cpp': (0x184FF4, 116, 'apply_vital_delta(c, depth)'),
+    'unit_0086.cpp': (0x31ABE0, 307, 'consume_inventory_delta(c)'),
+    'unit_0089.cpp': (0x327DA0, 318, 'healing_range(c)'),
+}
+# The replaced endpoints, their inlined calls and the actual Items callers.
+ITEM_EFFECT_BODIES = (
+    ('unit_0021.cpp', 0x184FC4, 0x185120,
+     'd09c371ca611d17d1dd1673d56d0ec978e236e4b8fb0a64e77dc357d6f7ff6fc',
+     'b7d3d2e76a96819c35327ff6b69d788497c6af868bb74fbbbfac07d7b43d5d3b'),
+    ('unit_0021.cpp', 0x18496C, 0x184A64,
+     '55a093ed2754db35dcb42ab50501f9abb19f95a5777cb01da4a4a1c9f66599e4',
+     '114c952dca39f5b4e9badb704916113be8a7e61ae12af02f31a9bd0a149f9533'),
+    ('unit_0021.cpp', 0x184E40, 0x184E70,
+     '73e03d75be58a033fcbca2abf885c90de4b603f1cc15e4d38653909f7687525d',
+     '7228727ba535e62ea3326b7509cfb0437073ddf0531916d9b54384c9ab925b62'),
+    ('unit_0021.cpp', 0x185CF0, 0x185D18,
+     '764e5d1f4a677050ed508d2faf7a69a175831a05c7855fdce74e8d8ba49ebce1',
+     '3395a364642996964da7e357e87a22c59fc429566062edc67ee98690aaf0bfe5'),
+    ('unit_0086.cpp', 0x31ABA0, 0x31ACA0,
+     '4285d7d6df7dab5d3887e1818ea37058879ee0b5c7d3c5996aefc75d77d0b5b6',
+     'd05dcdec771fbc5a97dd510086697e98757063aaecd6bb0f7417e424f40bb44c'),
+    ('unit_0089.cpp', 0x327D80, 0x327DFC,
+     'bd95eb4175aee0767a585e1b5e7c73951b2de8349a03539e3554c1971d3bb0af',
+     'edf1716a73e96b58f3c5960f4efee74bef56620946b41a70e6a48ae37e5d05fb'),
+    ('unit_0089.cpp', 0x327DFC, 0x327F84,
+     'edd67c3ccad6a099d29061d9f40e0b475ae299903df32ad53fa1d885565d5e78',
+     'b722c3bee838ec8515677cc6527fc285b173deb35586c94a144a876d31fc1762'),
+    ('unit_008A.cpp', 0x32818C, 0x328370,
+     'ad596dfb016f0f204b5b982f8278f1cc234dde3b3fb221d593ede54740676f8e',
+     'bf91f27e749dc5c2d9fbf61506d7d3bb7b665e1e40d29ce295e574bed26d6037'),
+)
+
+
+def validate_item_effects(files, image):
+    for name, lo, hi, source_sha, code_sha in ITEM_EFFECT_BODIES:
+        if (sha(block(files[name].decode(), lo, hi).encode()) != source_sha or
+                sha(image.read(lo, hi - lo)) != code_sha):
+            raise ValueError(f'native item effects body drift at {lo:08X}')
+    for name, (pc, entry, _) in ITEM_EFFECT_HOOKS.items():
+        label = f'L_{pc:08X}:\n'.encode()
+        if sum(data.count(label) for name_, data in files.items() if name_.endswith('.cpp')) != 1:
+            raise ValueError(f'duplicate or missing native item effects label in {name}')
+        if files[name].count(f'case {entry}u: goto L_{pc:08X};'.encode()) != 1:
+            raise ValueError(f'native item effects direct entry drift in {name}')
+
+
+def instrument_item_effects(text, name):
+    pc, _, call = ITEM_EFFECT_HOOKS[name]
+    label = f'L_{pc:08X}:\n'
+    if text.count(label) != 1 or 'at1_item_effects' in text:
+        raise ValueError(f'native item effects transform drift in {name}')
+    hook = f'    if (ps2::at1_item_effects::{call}) return;\n'
+    return '#include "at1_item_effects.hpp"\n' + text.replace(label, label + hook, 1)
+
+
+EVENT_VM_OWNER = 'unit_0025.cpp'
+EVENT_VM_BODIES = (
+    (0x194FD0, 0x195040, 165, 'substitute_variables',
+     'af4051c3b23db9ac757189fdb6826fb87576d9f1a0898d1e7dbddcb0cf693321',
+     'ea6db6992fca051d8eca0ed9998406c85f3a866e7421d34407e43ba4a684fa1f'),
+    (0x195040, 0x195100, 167, 'link_labels',
+     'e9ac87c902db1f96e0436fb4ed875e5436c1e28fbe832f8fed5e73b3c208ca9c',
+     '3034d961e45d16cf4635a1c412776962a8a25f02f058fb33178ced9899640949'),
+)
+EVENT_VM_CALLERS = {
+    0x195324: 0x0c0653f4,
+    0x195b08: 0x0c065410,
+    0x195ba0: 0x0c065410,
+    0x1960fc: 0x0c065410,
+}
+
+
+def validate_event_vm(files, image):
+    source = files[EVENT_VM_OWNER].decode()
+    for lo, hi, entry, _, source_sha, code_sha in EVENT_VM_BODIES:
+        if (sha(block(source, lo, hi).encode()) != source_sha or
+                sha(image.read(lo, hi - lo)) != code_sha or
+                source.count(f'case {entry}u: goto L_{lo:08X};') != 1):
+            raise ValueError(f'native Event VM body or direct entry drift at {lo:08X}')
+        label = f'L_{lo:08X}:\n'.encode()
+        if sum(data.count(label) for name, data in files.items() if name.endswith('.cpp')) != 1:
+            raise ValueError(f'duplicate or missing native Event VM label at {lo:08X}')
+    for pc, word in EVENT_VM_CALLERS.items():
+        if image.u32(pc) != word:
+            raise ValueError(f'native Event VM caller drift at {pc:08X}')
+
+
+def instrument_event_vm(text):
+    if 'at1_event_vm' in text:
+        raise ValueError('duplicate native Event VM instrumentation')
+    for pc, _, _, name, _, _ in EVENT_VM_BODIES:
+        label = f'L_{pc:08X}:\n'
+        if text.count(label) != 1:
+            raise ValueError(f'native Event VM transform drift at {pc:08X}')
+        text = text.replace(label, label + f'    if (ps2::at1_event_vm::{name}(c)) return;\n', 1)
+    return '#include "at1_event_vm.hpp"\n' + text
+
+
 def validate(files, elf):
     if profiles.load_profile()!=PROFILE:
         raise ValueError('resource profile changed; reload instrumenter')
@@ -54,9 +153,18 @@ def validate(files, elf):
     for pc, word in WORDS.items():
         if image.u32(pc)!=word:
             raise ValueError('resource ELF instruction binding')
-    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks', b'at1_hse_dma_hooks', b'at1_model_resource_hooks'))
+    if RECEIPT in files or any(any(marker in b for marker in (b'at1_native_resources', b'at1_native_lzr', b'at1_native_strings', b'at1_native_memory', b'at1_item_effects', b'at1_event_vm', b'at1_scene_registry', b'at1_scene_capture', b'at1_hse_owner_hooks', b'at1_hse_dma_hooks', b'at1_model_resource_hooks'))
                               for n,b in files.items() if n.endswith(('.cpp','.hpp'))):
         raise ValueError('already resource-instrumented')
+    validate_item_effects(files, image)
+    validate_event_vm(files, image)
+    event_source = files['unit_0025.cpp'].decode()
+    for lo, hi, digest in (
+        (0x195d4c, 0x195d74, 'cf760ff391493e21319de72e48611a16a19386eea89f536dd68fc9eb5923c414'),
+        (0x195da0, 0x196014, '01a61f35a09247d09fb5f1a4569a1b950f5d21cd4ef5ccb080c79d92f968b192'),
+    ):
+        if sha(block(event_source, lo, hi).encode()) != digest:
+            raise ValueError('retail event loader source drift')
     text = files[OWNER].decode('utf-8')
     if (sha(block(text,LOADER['loader_start'],LOADER['loader_end']).encode())!=LOADER_SHA256 or
             sha(block(text,LOADER['allocator_start'],LOADER['allocator_end']).encode())!=ALLOCATOR_SHA256):
@@ -147,6 +255,10 @@ def validate(files, elf):
         hse_owner={f'{v[0]:08X}': {'aot_sha256':v[2], 'elf_sha256':v[3]} for v in hse_owner.SPANS.values()},
         hse_dma={f'{v[0]:08X}': {'aot_sha256':v[2], 'elf_sha256':v[3]} for v in hse_dma.SPANS.values()},
         scene_registry={f'{pc:08X}': {'aot_sha256': v[3], 'elf_sha256': v[4]} for pc, v in SCENE_QUERIES.items()},
+        event_vm={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
+                  for lo, _, _, _, aot, code in EVENT_VM_BODIES},
+        item_effects={f'{lo:08X}': {'aot_sha256': aot, 'elf_sha256': code}
+                      for _, lo, _, aot, code in ITEM_EFFECT_BODIES},
         resource_profile_sha256=sha(profiles.DEFAULT_PROFILE.read_bytes()))
 
 
@@ -205,8 +317,18 @@ def instrument(folder, output, elf, binding=None):
         transformed[owner]=hse_owner.instrument(transformed[owner].decode(),owner).encode()
     for owner in hse_dma.OWNERS:
         transformed[owner]=hse_dma.instrument(transformed[owner].decode(),owner).encode()
+    event_owner = 'unit_0025.cpp'
+    event_source = transformed[event_owner].decode()
+    for pc, transfer in ((0x195d4c, 'if (ps2::at1_event::size(c)) return;'),
+                         (0x195da0, 'if (ps2::at1_event::load(c)) goto L_00196014;')):
+        label = f'L_{pc:08X}:\n'
+        event_source = event_source.replace(label, label + '    ' + transfer + '\n', 1)
+    transformed[event_owner] = ('#include "at1_event_script.hpp"\n' + event_source).encode()
+    transformed[EVENT_VM_OWNER] = instrument_event_vm(transformed[EVENT_VM_OWNER].decode()).encode()
     for owner in model_resource.SPANS:
         transformed[owner]=model_resource.instrument(transformed[owner].decode(),owner).encode()
+    for name in ITEM_EFFECT_HOOKS:
+        transformed[name] = instrument_item_effects(transformed[name].decode(), name).encode()
     receipt=dict(format='at1-resource-aot-output-v1',input=actual,
         instrumenter_sha256=sha(Path(__file__).read_bytes()),
         adapter_sources=adapter_sources,
@@ -217,17 +339,21 @@ def instrument(folder, output, elf, binding=None):
                '001DB6E8':'dormant bounded HSE wrapper scope, no live presentation',
                f"{LOADER['loader_start']:08X}":'handled pre-prologue or unchanged original fallthrough',
                f"{LOADER['continuation']:08X}":'actual guest allocator completion -> original epilogue '+f"{LOADER['epilogue']:08X}",
+               '00195D4C':'named PC event file size for the original campaign allocator',
+               '00195DA0':'load named PC event and publish native dialogue, choices and command streams',
                '001037F0':'bounded native LZR tokens with original CPU/cycle state -> 001039AC or unchanged token boundary',
                **{f'{pc:08X}':'native live scene actor registry query; original lifecycle and resumed loops retained' for pc in SCENE_QUERIES},
                '00127F08':'opt-in actor packed sprite producer ownership begin; no guest mutation',
                '00128728':'opt-in owned sprite packet/transform evidence; not GPU identity',
                '001B248C':'opt-in immutable scene evidence begin; unchanged guest draw',
                '001B24B0':'opt-in immutable scene evidence end; no replay/interpolation',
+               **{f'{pc:08X}': 'native Event VM '+name for pc, _, _, name, _, _ in EVENT_VM_BODIES},
+               **{f'{pc:08X}': 'native campaign item effects: '+call for pc, _, call in ITEM_EFFECT_HOOKS.values()},
                '003D5BB8':'bounded native memset blocks; original terminal/preemption continuation',
                **{f'{pc:08X}':'bounded native strlen nonzero chunks; original terminal/preemption continuation' for pc in STRLEN_LOOPS}},
         allocator={'pc':f"{LOADER['allocator_start']:08X}",'unit':allocator_unit,
                    'entry':LOADER['allocator_entry'],'continuation':f"{LOADER['continuation']:08X}"},
-        scope='manifest-bound logical TIM2, general LZR tokens, live scene actor queries and native strlen/memset loops; original allocation, preemption, GS and raw .lzr ownership retained')
+        scope='manifest-bound logical TIM2, general LZR tokens, live scene actor queries, item effect state, event stream preparation and native strlen/memset loops; original allocation, preemption, GS and raw .lzr ownership retained')
     if profiles.adapter_sources(project)!=adapter_sources:
         raise ValueError('resource manifest/source changed while binding')
     if files!=read_inputs(folder):

@@ -33,6 +33,14 @@ class MusicSourceIndex(unittest.TestCase):
   row=index.track_metadata(0,self.fixture(),308);src={'tracks':[row]};report={'format':'at1-music-pack-check-v1','valid':True,'tracks':[row]}
   self.assertTrue(index.check_report(src,report)['metadata_matches'])
   self.assertFalse(index.check_report(src,report)['live_playback_qualified'])
+  looped=dict(row,loop={'begin':32,'end':96},cue='cue.adx')
+  legacy=dict(report,tracks=[looped])
+  v3=dict(legacy,source_bound_loops_enabled=True)
+  self.assertTrue(index.check_report({'tracks':[looped]},legacy)['tracks'][0]['requires_loop_opt_in'])
+  result=index.check_report({'tracks':[looped]},v3)
+  self.assertTrue(result['source_bound_loops_enabled'])
+  self.assertFalse(result['tracks'][0]['requires_loop_opt_in'])
+  self.assertEqual(result['tracks'][0]['cue'],'cue.adx')
   bad=copy.deepcopy(report);bad['tracks'][0]['frames']+=1;self.assertEqual(index.check_report(src,bad)['tracks'][0]['errors'],['frames_mismatch'])
   bad=copy.deepcopy(report);bad['tracks'][0]['member']=999;self.assertFalse(index.check_report(src,bad)['metadata_matches'])
   for bad in ({},dict(report,valid=False),dict(report,tracks=[row,row]),dict(report,tracks=[dict(row,member=True)])):
@@ -43,6 +51,46 @@ class MusicSourceIndex(unittest.TestCase):
   for entry in (0,100,-1,True,'1',3):
    with self.assertRaises(ValueError):index.hall_member(src,entry)
   with self.assertRaises(ValueError):index.music_hall_catalog(bytes(100))
+ def test_bulk_named_pack_and_loop_policy(self):
+  finite=index.track_metadata(0,self.fixture(),308)|{'cue':'cue_a.adx'}
+  looped=copy.deepcopy(finite)|{'member':7,'cue':'Cue_B.adx','loop':{'begin':32,'end':96}}
+  source={'tracks':[looped,finite]}
+  self.assertEqual(index.cue_member(source,'CUE_b.ADX'),7)
+  self.assertIn('0 7 "album.flac" 32 96 47 175',
+                index.template(source,7,'album.flac',47,enable_loops=True))
+  with tempfile.TemporaryDirectory() as temporary:
+   folder=Path(temporary)
+   for filename in ('Cue_B.FLAC','cue_a.wav','README.txt'):
+    (folder/filename).touch()
+   expected=['0 0 "cue_a.wav" - - - -','0 7 "Cue_B.FLAC" 32 96 - -']
+   text=index.named_pack(source,folder,enable_loops=True)
+   self.assertTrue(text.startswith('AT1_LOSSLESS_MUSIC_V3\n'))
+   self.assertEqual([row for row in text.splitlines() if row.startswith('0 ')],expected)
+   self.assertTrue(index.named_pack(source,folder).startswith('AT1_LOSSLESS_MUSIC_V1\n'))
+   (folder/'cue_a.flac').touch()
+   with self.assertRaisesRegex(ValueError,'multiple files'):
+    index.named_pack(source,folder)
+   (folder/'cue_a.flac').unlink()
+   (folder/'unknown.wav').touch()
+   with self.assertRaisesRegex(ValueError,'unknown original cue'):
+    index.named_pack(source,folder)
+ def test_installed_and_disc_index_parity(self):
+  if not all(os.environ.get(key) for key in ('AT1_DISC_PAK','AT1_INSTALLED_GAME_DATA')):
+   self.skipTest('private disc and installed game-data required')
+  disc=index.source_index(os.environ['AT1_DISC_PAK'])
+  installed=index.installed_source_index(os.environ['AT1_INSTALLED_GAME_DATA'])
+  self.assertTrue(installed['archive_table_verified'])
+  self.assertFalse(installed['accessed_blocks_crc_verified'])
+  self.assertEqual(installed['tracks'],disc['tracks'])
+  self.assertEqual(installed['music_hall_catalog'],disc['music_hall_catalog'])
+  cue=installed['tracks'][85]['cue']
+  outcome=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),
+                          '--game-data',os.environ['AT1_INSTALLED_GAME_DATA'],
+                          '--cue',cue,'--file','track.flac','--enable-loops'],
+                         capture_output=True,text=True,timeout=30)
+  self.assertEqual(outcome.returncode,0,outcome.stderr)
+  self.assertTrue(outcome.stdout.startswith('AT1_LOSSLESS_MUSIC_V3\n'))
+  self.assertIn('0 85 "track.flac" 114848 2418848 - -',outcome.stdout)
  def test_actual_disc_and_native_template(self):
   if not os.environ.get('AT1_DISC_PAK'):self.skipTest('private disc required')
   src=index.source_index(os.environ['AT1_DISC_PAK']);self.assertEqual(len(src['tracks']),121);self.assertEqual(sum(bool(t['loop']) for t in src['tracks']),104);self.assertEqual(sum(t['initial_history_nonzero'] for t in src['tracks']),13);self.assertEqual(sum(bool(t['loop']) and t['loop_geometry_supported'] for t in src['tracks']),104)

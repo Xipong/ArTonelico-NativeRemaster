@@ -5,6 +5,8 @@
 namespace ps2::iop::native_music {
 // Call only while EE execution is stopped. Explicit opt-in manifest. Registers
 // a source provider, not another player/device/SIF server. Failure disables it.
+// V3 manifests opt in to source-bound loops. The explicit override also allows
+// loops for older manifests; the exact live source admission is unchanged.
 bool configure_game_lossless(std::string_view verified_boot_sha256,const std::filesystem::path &manifest, bool enable_source_bound_loops=false);
 void disable_game_lossless();
 // Independent read-only catalog check, no game/device/provider state changes.

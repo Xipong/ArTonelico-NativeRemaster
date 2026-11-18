@@ -5,6 +5,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ps2::disc {
@@ -31,6 +32,8 @@ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe prob
 void close();
 bool is_open();
 bool is_native_data();
+// Named PC assets; null output queries size. Zero indicates an unavailable member.
+std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output);
 // Resolve SYSTEM.CNF without loading a second ELF buffer.
 bool read_boot_program(std::string &program, std::string &why);
 bool read(std::uint32_t sector, std::uint32_t count, void *out);

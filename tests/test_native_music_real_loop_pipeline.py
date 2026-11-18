@@ -8,6 +8,7 @@ import test_native_music_game_aot as finite
 import test_native_music_game_loop_aot as game
 import test_native_music_loop_aot as loops
 from adx_original_history import extract_history
+import music_pack_source_index as music_source
 from extract_native_audio_modules import PakReader,root_files,ELF_SHA256,ISO_BYTES,ISO_SHA256,SECTOR
 
 def subdirectory(reader,extent):
@@ -62,7 +63,7 @@ class RealPipeline(unittest.TestCase):
   with tempfile.TemporaryDirectory() as tmp:
    tmp=Path(tmp);(tmp/'native_adx_real_aot.inc').write_text('namespace original_block {using namespace ps2;void run(Cpu&c){'+body+'L_003C06AC: return;}}\n')
    exe=tmp/'real';subprocess.run(['g++','-std=c++20','-O2','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_adx_real_loop_cpu.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),str(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_music.cpp'),'-o',str(exe)],check=True,timeout=90)
-   result=subprocess.run([str(exe),str(elf),str(tmp/'private-reference.wav')],input='\n'.join(records)+'\n',text=True,capture_output=True,check=True,timeout=180)
+   result=subprocess.run([str(exe),str(elf),str(tmp/'wm_orika02.wav')],input='\n'.join(records)+'\n',text=True,capture_output=True,check=True,timeout=180)
    report=json.loads(result.stdout);self.assertEqual(report['blocks'],75797);self.assertTrue(report['full_cpu_and_ram_equal']);self.assertTrue(report['saved_history_seam_equal']);self.assertEqual(report['catalog_seam_wraps'],3);print(json.dumps(report))
    # Continue in the same private temporary directory; never retain reference PCM.
    raw=Path(os.environ['AT1_GENERATED']);original=finite.RANGES
@@ -85,12 +86,12 @@ class RealPipeline(unittest.TestCase):
    fixture='#include <fstream>\n'+fixture
    fixture=fixture.replace('const unsigned total=start+length,header=64;',f'const unsigned total=start+length,header={header_bytes};')
    fixture=fixture.replace('  Context context;setup(context,header,version,false,total);',f'  Context context;setup(context,header,version,false,{frames});')
-   marker='  ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest,fault!=8);'
+   marker='  ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest,fault!=8&&!manifest_policy_only);'
    fixture=fixture.replace(marker,marker+'\n  {std::ifstream h(std::filesystem::path(manifest).parent_path()/"private-header.bin",std::ios::binary);h.read((char*)g_ram+HEAD,header);assert(unsigned(h.gcount())==header);}')
    fixture=fixture.replace('st16(D+36,1);',f'st16(D+36,1);st16(D+38,{int.from_bytes(raw_header[38:40],"big")});w(D+32,{int.from_bytes(raw_header[32:34],"big",signed=True)});')
    fixture=fixture.replace('.w[0]=17;','.w[0]=85;')
    marker=' std::vector<std::uint8_t> reference(kRamSize);Cpu reference_cpu{};'
-   fixture=fixture.replace(marker,marker+f'\n {{std::ifstream w(std::filesystem::path(manifest).parent_path()/"private-reference.wav",std::ios::binary);w.seekg(44);real_pcm.resize({frames}*2);w.read((char*)real_pcm.data(),real_pcm.size()*2);assert(std::size_t(w.gcount())==real_pcm.size()*2);}}')
+   fixture=fixture.replace(marker,marker+f'\n {{std::ifstream w(std::filesystem::path(manifest).parent_path()/"wm_orika02.wav",std::ios::binary);w.seekg(44);real_pcm.resize({frames}*2);w.read((char*)real_pcm.data(),real_pcm.size()*2);assert(std::size_t(w.gcount())==real_pcm.size()*2);}}')
    fixture=fixture.replace('st16(L+(position+i)*2,777);st16(R+(position+i)*2,888);','st16(L+(position+i)*2,sample(begin+offset+i,false));st16(R+(position+i)*2,sample(begin+offset+i,true));')
    fixture=fixture.replace('==777','==sample(begin+offset+i,false)').replace('==888','==sample(begin+offset+i,true)')
    marker='   if(segment==0)original_intro::run(c);else original_repeat::run(c);'
@@ -99,13 +100,18 @@ class RealPipeline(unittest.TestCase):
    cpp=tmp/'pipeline.cpp';cpp.write_text(fixture);exe=tmp/'pipeline';runtime=ROOT/'upstream/runtime/runtime/src/iop'
    cmd=['g++','-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
-   (tmp/'private-header.bin').write_bytes(raw_header);manifest=tmp/'manifest.txt';manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 85 "private-reference.wav" {start} {end}\n')
+   (tmp/'private-header.bin').write_bytes(raw_header)
+   manifest=tmp/'manifest.txt'
+   source=music_source.source_index(os.environ['AT1_DISC_PAK'])
+   manifest.write_text(music_source.named_pack(source,tmp,enable_loops=True))
+   subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4','--manifest-policy'],check=True,timeout=180)
+   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 85 "wm_orika02.wav" {start} {end}\n')
    for fault in [0,6,8,9,10]:
     subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4',str(fault)],check=True,timeout=180)
 
    # Valid files with wrong explicit identity or loop points must never admit.
    for key,point in [(84,start),(85,start+32)]:
-    manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 {key} "private-reference.wav" {point} {end}\n')
+    manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 {key} "wm_orika02.wav" {point} {end}\n')
     subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4','7'],check=True,timeout=30)
 
 if __name__=='__main__':unittest.main()

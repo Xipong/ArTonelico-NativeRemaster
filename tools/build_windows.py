@@ -192,12 +192,16 @@ SLICE_NATIVE_SOURCES['native/at1_audio_replacement.inc'] = 'runtime/include/at1_
 SLICE_NATIVE_SOURCES['native/at1_audio_loop.inc'] = 'runtime/include/at1_audio_loop.inc'
 SLICE_NATIVE_SOURCES['native/at1_audio_adx.inc'] = 'runtime/include/at1_audio_adx.inc'
 SLICE_NATIVE_SOURCES['native/at1_resource_manifest.hpp'] = 'runtime/include/at1_resource_manifest.hpp'
+for ext, folder in (('hpp', 'include'), ('cpp', 'src')):
+    SLICE_NATIVE_SOURCES[f'native/at1_event_script.{ext}'] = f'runtime/{folder}/at1_event_script.{ext}'
 SLICE_NATIVE_SOURCES['native/at1_resource_identity.hpp'] = 'runtime/include/at1_resource_identity.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_provider.hpp'] = 'runtime/include/at1_resource_provider.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_package.hpp'] = 'runtime/include/at1_resource_package.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_package.cpp'] = 'runtime/src/at1_resource_package.cpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_file.hpp'] = 'runtime/include/at1_resource_file.hpp'
 SLICE_NATIVE_SOURCES['native/at1_resource_file.cpp'] = 'runtime/src/at1_resource_file.cpp'
+SLICE_NATIVE_SOURCES['native/at1_event_vm.hpp'] = 'runtime/include/at1_event_vm.hpp'
+SLICE_NATIVE_SOURCES['native/at1_item_effects.hpp'] = 'runtime/include/at1_item_effects.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_registry.hpp'] = 'runtime/include/at1_scene_registry.hpp'
 SLICE_NATIVE_SOURCES['native/at1_scene_capture.hpp'] = 'runtime/include/at1_scene_capture.hpp'
 SLICE_NATIVE_SOURCES['native/at1_hse_owner_epoch.hpp'] = 'runtime/include/at1_hse_owner_epoch.hpp'
@@ -239,7 +243,7 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 HOST_SUPPORT_HEADERS = {
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
-    'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp'),
+    'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_text_overlay.cpp'),
 }
 
 

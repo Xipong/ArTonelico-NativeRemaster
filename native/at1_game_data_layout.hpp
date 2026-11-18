@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ps2::at1::data {
@@ -30,6 +31,7 @@ public:
     // Ordinals select the validated held files, without crossing extents.
     std::vector<Component> components() const;
     void read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size);
+    std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const;
     // Exact logical read or exception. Failure may have filled part of out.
     std::size_t read(std::uint64_t offset, void *out, std::size_t size);
 

@@ -20,6 +20,7 @@ WORKSPACE = Path('/home/xipong/agent-work-main')
 sys.path.insert(0, str(PROJECT / 'tools'))
 import artonelico_resources as ar
 import compile_native_text_overlay as comp
+import export_native_text_edits as editor
 import instrument_text_units as ins
 PRIVATE = WORKSPACE / 'builds/ArTonelicoNative/private'
 WCXX = os.environ.get('WINDOWS_CXX', '')
@@ -234,12 +235,63 @@ class NativeOverlayTests(unittest.TestCase):
         command([cls.cxx, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', *cls.includes,
                  PROJECT / 'tests/native_text_overlay_test.cpp', PROJECT / 'native/at1_font_raster.cpp', PROJECT / 'native/at1_ui_text.cpp', PROJECT / 'native/at1_name_text.cpp', PROJECT / 'native/at1_story_controls.cpp', '-o', cls.lexe])
         cls.generated = PRIVATE / 'generated/retail-2f0a3fe2-port-ipu1'
-        cls.binding = ins.snapshot(cls.generated, cls.source.executable)
 
     def lowered(self, text, version=2):
         overlay = copy.deepcopy(self.overlay)
         overlay['targets'][self.id]['segments'][0]['text'] = text
         return comp.compile_package(self.source, self.catalog, overlay, version)
+
+    def test_installed_editable_story_roundtrip_and_runtime_publication(self):
+        story = PROJECT / 'localization/ru-opening/opening.at1ru'
+        shipped = story.with_suffix('.at1text')
+        payload = story.read_bytes()
+        self.assertEqual(shipped.read_text(encoding='utf-8'), editor.export_edits(payload))
+        original = {}
+        offset = editor.PACKAGE_HEADER.size
+        for _ in range(editor.PACKAGE_HEADER.unpack_from(payload)[-1]):
+            event, ordinal, _, _, text_size, evd_size, _, _ = editor.ROW_HEADER.unpack_from(payload, offset)
+            offset += editor.ROW_HEADER.size + evd_size
+            record = f'choice/{(ordinal >> 16) & 0x7fff}/{ordinal & 0xffff}' if ordinal & 0x80000000 else f'dialogue/{ordinal}'
+            original[f'Event/{event}.evd:{record}'] = payload[offset:offset+text_size].hex()
+            offset += text_size
+        self.assertEqual(len(original), 1404)
+        args = [self.lexe, 'story-edits', story, self.source.executable, self.source.rpk]
+        base = command([*args, shipped])
+        self.assertIn('edited_parts=0 edited_records=0', base.stderr)
+        self.assertEqual(dict(row.split('\t') for row in base.stdout.splitlines()), original)
+
+        dialogue = 'Event/57.evd:dialogue/3'
+        choice = 'Event/57.evd:choice/0/0'
+        header = shipped.read_text(encoding='utf-8').split('\n', 1)[0]
+        edited = self.out / 'opening-edited.at1text'
+        edited.write_bytes(f'\ufeff{header}\r\n{choice}\t0\tЕщё!\r\n{dialogue}\t0\tЁж\\nидёт…\r\n'.encode())
+        applied = command([*args, edited])
+        self.assertIn('edited_parts=2 edited_records=2', applied.stderr)
+        actual = dict(row.split('\t') for row in applied.stdout.splitlines())
+        self.assertEqual(actual.pop(choice), ('Ещё'.encode('cp932') + comp.VIRTUAL_ASCII['!'] + b'\0').hex())
+        self.assertEqual(bytes.fromhex(actual.pop(dialogue)),
+                         'Ёж'.encode('cp932') + b'CR' + 'идёт'.encode('cp932') + comp.VIRTUAL_PUNCTUATION['…']
+                         + bytes.fromhex(original.pop(dialogue))[len('Пока MP не закончились, нажми кнопку')*2:])
+        original.pop(choice)
+        self.assertEqual(actual, original)
+
+        for row, message in [
+            (f'{choice}\t0\tЕщё\\nда', 'choice text cannot add line breaks'),
+            (f'{choice}\t0\tЕщё\n{choice}\t0\tДа', 'duplicate dialogue part'),
+            (f'{choice}\t0\t🚀', 'unsupported translation character'),
+            (f'{dialogue}\t0\t' + 'Ё'*256, 'native uint8 glyph capacity'),
+            (f'{choice}\t99\tДа', 'part number is absent'),
+            ('Event/999.evd:dialogue/0\t0\tДа', 'record absent from package'),
+        ]:
+            with self.subTest(message=message):
+                edited.write_text(f'{header}\n{row}\n', encoding='utf-8')
+                result = subprocess.run(list(map(str, [*args, edited])), text=True, capture_output=True, timeout=60)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn(message, result.stderr)
+        edited.write_bytes(b'AT1TEXT1\t' + b'0'*64 + b'\n')
+        result = subprocess.run(list(map(str, [*args, edited])), text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('do not match this .at1ru package', result.stderr)
 
     def test_source_bound_first_scene_smoke(self):
         self.assertEqual(self.source.binding, comp.BINDING)
@@ -439,17 +491,18 @@ class NativeOverlayTests(unittest.TestCase):
         self.assertIn('contracts PASS; real_gdi=0', r.stdout)
 
     def test_real_generated_direct_label_instrumentation(self):
+        binding = ins.snapshot(self.generated, self.source.executable)
         output = self.out/'instrumented'
-        result = ins.instrument(self.generated, output, self.source.executable, self.binding)
+        result = ins.instrument(self.generated, output, self.source.executable, binding)
         self.assertEqual(len(result['hooks']), 9)
-        changed = [n for n, h in result['files'].items() if h != self.binding['files'][n]]
+        changed = [n for n, h in result['files'].items() if h != binding['files'][n]]
         self.assertEqual(len(changed), 5)
         for pc, name in result['hooks'].items():
             text = (output/name).read_text()
             self.assertIn(f'L_{pc}:\n    if (ps2::at1_text::observe(c, 0x{pc}u)) return;\n', text)
-        self.assertEqual(ins.inventory(self.generated), self.binding['files'])
+        self.assertEqual(ins.inventory(self.generated), binding['files'])
         with self.assertRaisesRegex(ValueError, 'existing output'):
-            ins.instrument(self.generated, output, self.source.executable, self.binding)
+            ins.instrument(self.generated, output, self.source.executable, binding)
         # Compile the three actual guarded units, not only string match a fake fixture.
         for name in changed:
             command([self.cxx, '-std=c++20', '-fsyntax-only', '-Wno-unused-label', '-Wno-unused-variable',

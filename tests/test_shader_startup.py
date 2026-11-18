@@ -33,7 +33,7 @@ def integration_source() -> str:
     init = between(gs, 'static void init_for_window(', 'void render_reset() {')
     attach = between(gs, 'bool attach_window(int kind,', 'void resize_window(')
     host_attach = between(host, 'bool attach_gpu() {', 'std::uint8_t axis(')
-    prefix = host.split('int run_window(const std::function<int()> &emulate) {', 1)[1].split('    const bool external =', 1)[0]
+    prefix = host.split('int run_window(const std::function<int()> &emulate) {', 1)[1].split('    if (!g_gpu_present && !create_renderer())', 1)[0]
     wrappers = '\n'.join(line for line in system.splitlines()
                          if line.startswith(('bool attach_window(const WindowTarget &', 'void init_graphics()')))
     return r'''
@@ -53,7 +53,16 @@ int subsystem = 1;
 void *hinstance = reinterpret_cast<void *>(10), *hwnd = reinterpret_cast<void *>(11);
 void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
 }
-namespace ps2 { Options g_options; }
+namespace at1::native_packets {
+void reset() { throw std::runtime_error("startup must register, not execute, the packet reset callback"); }
+}
+namespace ps2 {
+Options g_options;
+bool external_gs_selected() { return fake::external; }
+}
+namespace ps2::at1_scene_capture {
+void configure(bool, decltype(&ps2::frames_run)) {}
+}
 namespace ps2::at1_system_menu {
 bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &) {
     throw std::runtime_error("startup must register, not execute, the glyph callback");
@@ -61,6 +70,9 @@ bool rasterize_pc_glyph(char32_t, ::at1::native_ui::Glyph &) {
 }
 namespace ps2::gs {
 void build_tables() { ++fake::tables; }
+bool consume_native_packet(std::uint64_t, std::span<const std::uint8_t, 80>) {
+    throw std::runtime_error("startup must register, not execute, the packet callback");
+}
 bool submit_native_ui(const ::at1::native_ui::Canvas &) {
     throw std::runtime_error("startup must register, not execute, the canvas callback");
 }
@@ -113,8 +125,10 @@ void SDL_GetWindowSizeInPixels(void *, int *w, int *h) { *w = 1920; *h = 1080; }
 const char *SDL_GetError() { return "fake WMInfo unavailable"; }
 void *g_window = reinterpret_cast<void *>(1);
 bool g_gpu_present = false;
-''' + host_attach + '\nvoid host_startup() {\n' + prefix + r'''
+struct { struct { unsigned render_percent = 0; } boot; } g_settings;
+''' + host_attach + '\nint host_startup() {\n' + prefix + r'''
     (void)want_native_snapshot;
+    return 0;
 }
 int main(int argc, char **argv) {
     using fake::check;
@@ -132,7 +146,7 @@ int main(int argc, char **argv) {
         else if (mode == "headless") fake::expect_target = false;
         else if (mode != "native") return 3;
         if (mode == "headless") ps2::init_graphics();
-        else host_startup();
+        else check(host_startup() == 0, "host startup returned early");
         ps2::init_graphics(); ps2::gs::init(); // repeated/lazy calls must be inert
         if (fake::external) {
             check(fake::validations == 1 && fake::opens == 1 && g_gpu_present, "external startup ownership changed");
@@ -148,6 +162,10 @@ int main(int argc, char **argv) {
               "native canvas callback registration does not follow successful primary GPU startup");
         check(::at1::native_ui::rasterizer.load() == (native_ink ? ps2::at1_system_menu::rasterize_pc_glyph : nullptr),
               "native font callback registration does not follow successful primary GPU startup");
+        check(::at1::native_ui::packet_consumer::consume.load() == (native_ink ? ps2::gs::consume_native_packet : nullptr),
+              "native packet callback registration does not follow successful primary GPU startup");
+        check(::at1::native_ui::packet_consumer::invalidate_claims.load() == (native_ink ? ::at1::native_packets::reset : nullptr),
+              "native packet reset registration does not follow successful primary GPU startup");
         std::printf("graphics startup integration CPU: PASS (%s; %d assertions)\n", mode.c_str(), fake::checks);
         return 0;
     } catch (const std::exception &e) {

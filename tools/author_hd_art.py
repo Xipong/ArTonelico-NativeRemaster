@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Export and author a DDS replacement for the native PC texture consumer."""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+from pathlib import Path
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+from PIL import Image
+
+from build_texture_localization import encode_bc3
+from extract_texture_localization import ELF_SHA256, decode_tm2, preview_rgba, sha
+from index_hd_pack import PALETTED, parse_name, read_dds
+
+
+# The renderer's compressed per-submit arena is at most 32 MiB and also needs
+# room for other submission data. This bound leaves its fixed 1 MiB reserve.
+MAX_AXIS = 8192
+MAX_BC3_BYTES = 31 << 20
+NATIVE_FORMATS = {"BC1_UNORM", "BC2_UNORM", "BC3_UNORM"}
+PROJECT = Path(__file__).resolve().parents[1]
+WITNESS_FORMAT = "at1-texture-source-key-witness-v1"
+
+
+def read_bounded(path, maximum):
+    with path.open("rb") as stream:
+        data = stream.read(maximum + 1)
+    if len(data) > maximum:
+        raise ValueError(f"input exceeds {maximum} bytes: {path}")
+    return data
+
+
+def unique_match(rows, description, predicate):
+    matches = [row for row in rows if predicate(row)]
+    if len(matches) != 1:
+        raise ValueError(f"expected exactly one {description}, found {len(matches)}")
+    return matches[0]
+
+
+def checked_key(name):
+    key = parse_name(name)
+    if key["psm"] not in PALETTED | {0} or max(key["tw"], key["th"]) > 10:
+        raise ValueError("unsupported native GS replacement key")
+    return key
+
+
+def catalog_source(catalog_path, identity):
+    catalog = read_bounded(catalog_path, 32 << 20)
+    inventory = json.loads(catalog)
+    if (inventory["format"] != "at1-texture-source-inventory-v1" or
+            inventory["elf_sha256"] != ELF_SHA256):
+        raise ValueError("unsupported source catalog or retail binding")
+    row = unique_match(inventory["entries"], f"decoded TIM2 entry for {identity}", lambda row:
+        row.get("status") == "decoded" and identity in (row["id"], row["member_name"] or row["root_name"])
+        and Path(row["source_tm2"]).suffix.lower() == ".tm2")
+    directory = catalog_path.resolve(strict=True).parent
+    original = (directory / row["source_tm2"]).resolve(strict=True)
+    if not original.is_relative_to(directory):
+        raise ValueError("source catalog TIM2 path escapes its directory")
+    data = read_bounded(original, 8 << 20)
+    return row, original, data, catalog, directory
+
+
+def read_source(args):
+    if args.dds:
+        if args.asset or args.witness:
+            raise ValueError("--asset and --witness are for --catalog")
+        original = args.dds.resolve(strict=True)
+        data = read_bounded(original, 128 << 20)
+        key = checked_key(original.name)
+        metadata = read_dds(data[:148], len(data))
+        if metadata["color_format"] not in NATIVE_FORMATS or metadata["alpha_mode"] in (2, 4):
+            raise ValueError("unsupported native BC1/BC2/BC3 source DDS")
+        check_size((metadata["width"], metadata["height"]), key)
+        with Image.open(io.BytesIO(data), formats=["DDS"]) as image:
+            source = image.convert("RGBA")
+        provenance = {"kind": "existing-dds", "filename": original.name, "sha256": sha(data)}
+        roots = [original.parent]
+        roots.extend(parent.parent for parent in original.parents if parent.name.lower() == "replacements")
+        return source, key, provenance, roots
+
+    if not args.asset or not args.witness:
+        raise ValueError("--catalog requires --asset and --witness")
+    row, _, data, catalog, directory = catalog_source(args.catalog, args.asset)
+    digest = sha(data)
+    witness = read_bounded(args.witness, 32 << 20)
+    parsed_witness = json.loads(witness)
+    if parsed_witness["format"] != WITNESS_FORMAT:
+        raise ValueError("unsupported native source witness format")
+    proof = unique_match(parsed_witness["rows"], "source-key witness",
+                         lambda item: item["id"] == row["id"])
+    if proof["source_sha256"] != digest or row["decoded_sha256"] != digest:
+        raise ValueError("TIM2 bytes differ from catalog or source-key witness")
+    key = checked_key(proof["key"] + ".dds")
+    if key["region_width"] or key["region_height"]:
+        raise ValueError("a full TIM2 export cannot author a cropped source key")
+    if len(data) < 64 or data[4] not in (3, 4) or data[32] != 0:
+        raise ValueError("unsupported TIM2 version or picture format")
+    source, metadata = decode_tm2(data)
+    if source.size != (key["source_width"], key["source_height"]):
+        raise ValueError("TIM2 dimensions differ from the witnessed GS source")
+    psm = key["psm"]
+    formats = {4: {0x14, 0x24, 0x2c}, 5: {0x13, 0x1b}}
+    if psm not in formats[metadata["image_type"]]:
+        raise ValueError("witness format differs from the indexed TIM2 bit depth")
+    provenance = {"kind": "retail-tim2", "name": row["member_name"] or row["root_name"],
+                  "id": row["id"], "sha256": digest, "catalog_sha256": sha(catalog),
+                  "witness_sha256": sha(witness), "method": parsed_witness.get("method"),
+                  "actual_game_draw_observed": proof.get("actual_game_draw_observed") is True}
+    return source, key, provenance, [directory]
+
+
+def check_size(size, key):
+    width, height = size
+    sw, sh = key["source_width"], key["source_height"]
+    if (not 1 <= width <= MAX_AXIS or not 1 <= height <= MAX_AXIS or
+            ((width + 3) // 4) * ((height + 3) // 4) * 16 > MAX_BC3_BYTES):
+        raise ValueError("image exceeds native HD dimension or submission bounds")
+    if width % sw or height % sh or width // sw != height // sh:
+        raise ValueError(f"image needs a uniform positive integer scale of the GS source {sw}x{sh}")
+
+
+def read_png(path, size, *, mask=False):
+    data = read_bounded(path, 128 << 20)
+    with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
+        if image.size != size or getattr(image, "n_frames", 1) != 1:
+            raise ValueError(f"PNG must be a single image of {size[0]}x{size[1]}: {path}")
+        if mask and image.mode != "L":
+            raise ValueError("alpha mask must be an 8-bit grayscale PNG containing raw GS values")
+        return image.copy() if mask else image.convert("RGB"), sha(data)
+
+
+def render_master(source, size, args):
+    alpha = source.getchannel("A").resize(size, Image.Resampling.NEAREST)
+    inputs = {}
+    if args.master:
+        rgb, inputs["master_sha256"] = read_png(args.master, size)
+        method = "imported-png"
+    else:
+        kernel = Image.Resampling.NEAREST if args.nearest else Image.Resampling.LANCZOS
+        # Pillow resamples RGBA in premultiplied space for the Lanczos path.
+        rgb = source.resize(size, kernel).convert("RGB")
+        method = "nearest" if args.nearest else "lanczos-rgb-nearest-alpha"
+    if args.alpha_mask:
+        alpha, inputs["alpha_mask_sha256"] = read_png(args.alpha_mask, size, mask=True)
+    rgb.putalpha(alpha)
+    return rgb, method, inputs
+
+
+def build(args):
+    source, key, provenance, protected = read_source(args)
+    output = args.output.resolve()
+    if any(output.is_relative_to(root) for root in protected):
+        raise ValueError("output must be outside the existing texture pack or source catalog")
+
+    base = {"format": "at1-hd-art-v1", "source": provenance,
+            "original_size": list(source.size), "key": key["lookup_name"],
+            "gs_source_size": [key["source_width"], key["source_height"]]}
+    if args.action == "export":
+        output.mkdir()
+        source.convert("RGB").save(output / "source-rgb.png")
+        source.getchannel("A").save(output / "source-alpha-raw.png")
+        preview_rgba(source).save(output / "source-preview.png")
+        report = base
+    else:
+        if args.scale < 1:
+            raise ValueError("--scale must be a positive integer")
+        size = (source.width * args.scale, source.height * args.scale)
+        check_size(size, key)
+        if size[0] % 4 or size[1] % 4:
+            raise ValueError("BC3 authoring requires dimensions divisible by four")
+        master, method, inputs = render_master(source, size, args)
+        data = encode_bc3(master)
+        metadata = read_dds(data[:148], len(data))
+        with Image.open(io.BytesIO(data), formats=["DDS"]) as image:
+            decoded = image.convert("RGBA")
+        path = f"replacements/{key['lookup_name']}.dds"
+        report = {**base, "method": method, **inputs, "size": list(size),
+                  "alpha": "authored-raw-mask" if args.alpha_mask else "nearest-original-raw",
+                  "master_alpha_range": list(master.getchannel("A").getextrema()),
+                  "dds_alpha_range": list(decoded.getchannel("A").getextrema()),
+                  "dds": path, "dds_format": metadata["color_format"], "dds_sha256": sha(data)}
+        output.mkdir()
+        preview_rgba(decoded).save(output / "replacement-preview.png")
+        # Publish the DDS last so a failed export cannot leave an indexed partial file.
+        pending = output / ".pending"
+        pending.write_bytes(data)
+        (output / "replacements").mkdir()
+        (output / "art-receipt.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        pending.rename(output / path)
+        return report
+
+    (output / "art-receipt.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return report
+
+
+def generate_witness(args):
+    row, original, data, _, directory = catalog_source(args.catalog, args.asset)
+    if sha(data) != row["decoded_sha256"]:
+        raise ValueError("TIM2 bytes differ from catalog")
+    if len(data) < 64 or data[4] not in (3, 4) or data[32] != 0:
+        raise ValueError("unsupported TIM2 version or picture format")
+    _, metadata = decode_tm2(data)
+    psm = (int(metadata["tex0"], 16) >> 20) & 63
+    runtime = PROJECT / "upstream/runtime/runtime"
+    gpu = runtime / "src/gs/gpu"
+    helper = PROJECT / "tools/texture_localization_variants_cpu.cpp"
+    flags = ["-std=c++20", "-O1", "-DPS2_GPU", "-ffp-contract=off", "-pthread",
+             "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+             "-Wno-missing-field-initializers"]
+    includes = (gpu, runtime / "src", runtime / "include", PROJECT / "tests", args.wgpu_include)
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PS2_")}
+    env["PS2_GPU_SUBMIT_THREAD"] = "0"
+    output = args.output.resolve()
+    if output.is_relative_to(directory) or output.exists():
+        raise ValueError("witness must be a fresh file outside the source catalog")
+    with tempfile.TemporaryDirectory(prefix="at1-art-probe-") as tmp:
+        temp = Path(tmp)
+        binary = temp / "texture-key"
+        subprocess.run([args.cxx, *flags, *("-I" + str(path) for path in includes),
+                        str(helper), str(gpu / "at1_hd_textures.cpp"), "-o", str(binary)],
+                       check=True, timeout=180)
+        textures = temp / "textures"
+        textures.mkdir()
+        # Enable upload tracking with one valid CT32 sentinel. The indexed
+        # probe cannot match it, leaving native hash generation independent.
+        (textures / "0-00000000.dds").write_bytes(encode_bc3(Image.new("RGBA", (4, 4))))
+        run = subprocess.run([str(binary), str(original), f"{psm:x}", str(textures)],
+                             env=env, text=True, capture_output=True, check=False, timeout=30)
+        if run.returncode:
+            raise ValueError(f"native texture probe failed: {run.stderr.strip()}")
+        match = re.search(r"^SOURCE_UPLOAD_KEY (\S+) indexed_match=0 ", run.stdout, re.MULTILINE)
+        if not match:
+            raise ValueError("native texture probe did not produce a key")
+    key = checked_key(match[1] + ".dds")
+    report = {"format": WITNESS_FORMAT,
+              "method": "native CPU upload and CLUT probe, full-level TIM2 with no mipmaps",
+              "rows": [{"id": row["id"], "source_sha256": sha(data),
+                        "key": key["lookup_name"], "actual_game_draw_observed": False}]}
+    with output.open("x", encoding="utf-8") as stream:
+        json.dump(report, stream, indent=2)
+        stream.write("\n")
+    return report
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    subcommands = parser.add_subparsers(dest="action", required=True)
+    for action in ("export", "build"):
+        command = subcommands.add_parser(action)
+        source = command.add_mutually_exclusive_group(required=True)
+        source.add_argument("--catalog", type=Path, help="catalog.json from extract_texture_localization.py")
+        source.add_argument("--dds", type=Path, help="existing keyed replacement DDS")
+        command.add_argument("--asset", help="exact catalog member name or rNNNN-mN ID")
+        command.add_argument("--witness", type=Path, help="native texture source-key witness")
+        command.add_argument("--output", type=Path, required=True, help="new directory under an existing parent")
+        if action == "build":
+            command.add_argument("--scale", type=int, required=True, help="scale relative to selected input")
+            artist = command.add_mutually_exclusive_group()
+            artist.add_argument("--master", type=Path, help="RGB artwork PNG at the requested output size")
+            artist.add_argument("--nearest", action="store_true", help="nearest instead of Lanczos RGB")
+            command.add_argument("--alpha-mask", type=Path, help="optional grayscale PNG of raw GS alpha")
+    witness = subcommands.add_parser("witness", help="derive a full-level key with the native CPU probe on Linux/WSL")
+    witness.add_argument("--catalog", type=Path, required=True)
+    witness.add_argument("--asset", required=True)
+    witness.add_argument("--output", type=Path, required=True)
+    witness.add_argument("--cxx", default="clang++")
+    witness.add_argument("--wgpu-include", type=Path, default=PROJECT / "tests/vendor/wgpu-native/include")
+
+    args = parser.parse_args(argv)
+    try:
+        report = generate_witness(args) if args.action == "witness" else build(args)
+        print(json.dumps(report, indent=2))
+    except (KeyError, OSError, TypeError, ValueError, subprocess.SubprocessError) as exc:
+        print(f"hd art: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

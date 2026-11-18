@@ -14,6 +14,14 @@ int main(int argc, char **argv) {
     for (std::size_t i=0;i<files.size();++i) {
         const auto &f=files[i];
         if (f.path != "assets/RPK.BIN") continue;
+        std::vector<std::uint8_t> event;
+        const auto size = layout.named_resource("Event/1.evd", 1u << 20, nullptr);
+        if (!size || layout.named_resource("Event/1.evd", size, &event) != size || event.size() != size) return 1;
+        std::ifstream expected(std::filesystem::path(argv[1]).parent_path() / "assets/rpk/Event/1.evd", std::ios::binary);
+        const std::vector<std::uint8_t> disk{std::istreambuf_iterator<char>(expected), {}};
+        if (disk != event || layout.named_resource("../Event/1.evd", size, &event) != 0 || disk != event) return 1;
+        try { layout.named_resource("Event/1.evd", size-1, &event); return 1; }
+        catch (const std::runtime_error &) { if (disk != event) return 1; }
         std::array<char,4097> oracle{}, named{}, logical{};
         for (unsigned j=0;j<257;++j) {
             auto at=(f.size-oracle.size())*j/256;

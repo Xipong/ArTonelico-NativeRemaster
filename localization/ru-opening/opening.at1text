@@ -1,0 +1,2064 @@
+AT1TEXT1	9228a1c25d1b9adcf929d88595ecbedb386e7f5ffb2a7a5f4d1c0985e6d166b7
+# Русский пролог. Изменяйте текст после второго знака табуляции.
+# Слева указаны ID реплики или варианта выбора и номер части (с 0).
+# Для дополнительного переноса в реплике введите \n, для обратной косой черты — \\.
+# Управляющие команды и имеющиеся переносы сохраняются из opening.at1ru.
+# Удаление строки возвращает исходный перевод этой части. Изменения видны после перезапуска.
+Event/57.evd:dialogue/0	0	Я немного… устала, кажется.
+Event/57.evd:dialogue/1	0	Когда запас MP упадёт до 0, я не смогу петь дальше, так что следи за оставшимися MP.
+Event/57.evd:dialogue/2	0	Иначе песенная магия сработает самопроизвольно…
+Event/57.evd:dialogue/3	0	Пока MP не закончились, нажми кнопку
+Event/57.evd:dialogue/3	1	, а затем
+Event/57.evd:dialogue/3	2	выбери “Исполнить песню” или “Сменить песню”.
+Event/57.evd:dialogue/4	0	Пока рейватель не поёт, MP постепенно восстанавливаются.
+Event/57.evd:dialogue/5	0	Во время боя не забывайте
+Event/57.evd:dialogue/5	1	давать рейвателю передышку.
+Event/57.evd:choice/0/0	0	Да
+Event/57.evd:choice/0/1	0	Нет
+Event/42.evd:dialogue/0	0	Лайнер.
+Event/42.evd:dialogue/1	0	Что?
+Event/42.evd:dialogue/2	0	Если пойдём дальше, в Немо доберёмся уже глубокой ночью.
+Event/42.evd:dialogue/3	0	Может, разобьём здесь лагерь и поспим? Я пока схожу за дровами.
+Event/42.evd:dialogue/4	0	Лайнер. Спасибо тебе за сегодня.
+Event/42.evd:dialogue/5	0	Ты чего это вдруг?..
+Event/42.evd:dialogue/6	0	Да так. Вспомнил, что толком тебя не поблагодарил.
+Event/42.evd:dialogue/7	0	У тебя ведь тоже какая-то цель есть? Расскажешь, если это не слишком личное?
+Event/42.evd:dialogue/8	0	Если я чем-то могу помочь ― помогу.
+Event/42.evd:dialogue/9	0	……Да ничего тут личного нет… Я пришёл из верхнего мира.
+Event/42.evd:dialogue/10	0	Из верхнего мира? Из Платины? Значит, ты из Апостолов Элемии…
+Event/42.evd:dialogue/11	0	Д-да. Точнее, я один из тех, кого называют рыцарями Элемии.
+Event/42.evd:dialogue/12	0	Рыцарь Элемии?! Да вы же мастера боя.
+Event/42.evd:dialogue/13	0	…А ты хорошо осведомлён.
+Event/42.evd:dialogue/14	0	Ну… я же искатель приключений.
+Event/42.evd:dialogue/15	0	…Ладно, неважно.
+Event/42.evd:dialogue/16	0	Кое-что случилось, и теперь мне нужно найти драгоценный камень, который называют гимн-кристаллом.
+Event/42.evd:dialogue/17	0	Это тот самый “бесценный самоцвет”? …Ну и задачка тебе досталась.
+Event/42.evd:dialogue/18	0	Из всех гимн-кристаллов мне нужен тот, что называется Парджа.
+Event/42.evd:dialogue/19	0	…Точно, у меня же кулон есть.
+Event/42.evd:dialogue/20	0	Ничего себе! …Никогда такого кулона не видел…
+Event/42.evd:dialogue/21	0	Ничего похожего по форме не встречал?
+Event/42.evd:dialogue/22	0	Нет, ничего на ум не приходит.
+Event/42.evd:dialogue/23	0	Слушай… Я помогу тебе искать этот кристалл. Надо же отплатить за еду и ночлег.
+Event/42.evd:dialogue/24	0	Правда?! Вот спасибо.
+Event/42.evd:dialogue/25	0	Тогда давай сегодня пораньше спать. Завтра доберёмся до Немо и первым делом начнём собирать сведения.
+Event/42.evd:dialogue/26	0	С такой-то редкостью хлопот точно не оберёшься.
+Event/42.evd:dialogue/27	0	Гимн-кристалл… Давно я этого слова не слышал.
+Event/42.evd:dialogue/28	0	Сколько воспоминаний…
+Event/42.evd:dialogue/29	0	…
+Event/42.evd:dialogue/30	0	Миша… жди меня.
+Event/42.evd:dialogue/31	0	На следующее утро.
+Event/42.evd:choice/0/0	0	Да
+Event/42.evd:choice/0/1	0	Нет
+Event/42.evd:choice/1/0	0	Я справлюсь!
+Event/42.evd:choice/1/1	0	Вернуться
+Event/0.evd:dialogue/0	0	Пожалуй, это самое разумное предположение.
+Event/0.evd:dialogue/1	0	Добавлю лишь, что противник нам достался весьма непростой.
+Event/0.evd:dialogue/2	0	Госпожа Шурелия, что будем делать?
+Event/0.evd:dialogue/3	0	В любом случае это необходимо проверить. Направимся к силовому разъёму.
+Event/0.evd:dialogue/4	0	И ещё… Вы пока лишь ученики рыцарей, без боевого опыта. Прошу вас, ни в коем случае не рискуйте понапрасну.
+Event/0.evd:dialogue/5	0	Аятанэ, прошу вас, проводите нас.
+Event/0.evd:dialogue/6	0	Слушаюсь.
+Event/0.evd:choice/0/0	0	Да
+Event/0.evd:choice/0/1	0	Нет
+Event/6.evd:dialogue/0	0	Хм…?
+Event/6.evd:dialogue/1	0	Это… носовой платок…
+Event/6.evd:dialogue/2	0	Предмет “Носовой платок”
+Event/6.evd:dialogue/2	1	получен!
+Event/6.evd:dialogue/3	0	Точно. За мной ведь
+Event/6.evd:dialogue/3	1	ухаживала какая-то девушка.
+Event/6.evd:dialogue/4	0	Наверное, она отсюда…
+Event/6.evd:choice/0/0	0	Да
+Event/6.evd:choice/0/1	0	Нет
+Event/48.evd:dialogue/0	0	Это… гармония стала ещё сильнее? Меня так и переполняет сила!
+Event/48.evd:dialogue/1	0	Повышение уровня гармонии даёт различные преимущества.
+Event/48.evd:dialogue/2	0	Сила атаки отряда увеличивается, а рейватель поёт быстрее.
+Event/48.evd:dialogue/3	0	Кроме того, некоторые умения доступны только при высоком уровне гармонии.
+Event/48.evd:dialogue/4	0	Действуйте с рейвателем в унисон, чтобы повышать уровень гармонии.
+Event/48.evd:choice/0/0	0	Да
+Event/48.evd:choice/0/1	0	Нет
+Event/21.evd:dialogue/0	0	Извините, дедушка.
+Event/21.evd:dialogue/0	1	Я хотел бы научиться
+Event/21.evd:dialogue/0	2	грасмелку…
+Event/21.evd:dialogue/1	0	Грасмелку!!
+Event/21.evd:dialogue/2	0	Д-да… Грасмелку…
+Event/21.evd:dialogue/3	0	Конечно!
+Event/21.evd:dialogue/3	1	Научу всему, чему пожелаешь!
+Event/21.evd:dialogue/4	0	Есть курс на год, на пять лет,
+Event/21.evd:dialogue/4	1	на десять лет и… на один день. Какой выбираешь?
+Event/21.evd:dialogue/5	0	На один день.
+Event/21.evd:dialogue/6	0	…Тц.
+Event/21.evd:dialogue/7	0	…Тц.
+Event/21.evd:dialogue/8	0	…?
+Event/21.evd:dialogue/9	0	Что ж, пройдём
+Event/21.evd:dialogue/9	1	однодневный курс. Темп
+Event/21.evd:dialogue/9	2	будет быстрым, так что приготовься.
+Event/21.evd:dialogue/10	0	Для начала ― что такое грасмелк…
+Event/21.evd:dialogue/11	0	Если просто, это наука о том,
+Event/21.evd:dialogue/11	1	как соединять разные вещи
+Event/21.evd:dialogue/11	2	и создавать из них новые.
+Event/21.evd:dialogue/12	0	Это и без объяснений
+Event/21.evd:dialogue/12	1	понятно, верно?
+Event/21.evd:dialogue/13	0	С помощью грасмелка, соединяя
+Event/21.evd:dialogue/13	1	разные вещи, можно создавать
+Event/21.evd:dialogue/13	2	что угодно ― от лекарств до бомб.
+Event/21.evd:dialogue/14	0	Вот как…
+Event/21.evd:dialogue/15	0	Теперь о том, как это делается.
+Event/21.evd:dialogue/15	1	Сегодня я, так и быть,
+Event/21.evd:dialogue/15	2	объясню всё по шагам.
+Event/21.evd:dialogue/16	0	Сначала ― где можно заниматься грасмелком.
+Event/21.evd:dialogue/17	0	Грасмелком можно заниматься
+Event/21.evd:dialogue/17	1	только в гостинице
+Event/21.evd:dialogue/17	2	или в лагере.
+Event/21.evd:dialogue/18	0	У точки сохранения, как на рисунке, меню “Лагерь” открывается так: 
+Event/21.evd:dialogue/18	1	 ― нажми эту кнопку.
+Event/21.evd:dialogue/19	0	В меню гостиницы или лагеря
+Event/21.evd:dialogue/19	1	выбери “Грасмелк”.
+Event/21.evd:dialogue/20	0	Итак, на практике мы создадим
+Event/21.evd:dialogue/20	1	“Лечилку C”.
+Event/21.evd:dialogue/21	0	Чтобы синтезировать предмет, нужна соответствующая “карта рецепта”.
+Event/21.evd:dialogue/22	0	Вот так выглядит
+Event/21.evd:dialogue/22	1	“карта рецепта”. Их можно купить в магазинах или отыскать в руинах.
+Event/21.evd:dialogue/23	0	Для сегодняшнего занятия
+Event/21.evd:dialogue/23	1	я приготовил её сам.
+Event/21.evd:dialogue/23	2	Держи, она твоя.
+Event/21.evd:dialogue/24	0	Карта рецепта
+Event/21.evd:dialogue/24	1	“Синтез C: Лечилка C”
+Event/21.evd:dialogue/24	2	получена!
+Event/21.evd:dialogue/25	0	Если у тебя есть карта рецепта, соответствующий предмет
+Event/21.evd:dialogue/25	1	появится в списке грасмелка.
+Event/21.evd:dialogue/26	0	А теперь наконец
+Event/21.evd:dialogue/26	1	приступим к синтезу!
+Event/21.evd:dialogue/27	0	Сперва выбери предмет, который хочешь создать.
+Event/21.evd:dialogue/28	0	Сейчас это “Лечилка C”, так что выбирай её.
+Event/21.evd:dialogue/28	1	 ― нажми эту кнопку.
+Event/21.evd:dialogue/29	0	Теперь проверим материалы.
+Event/21.evd:dialogue/30	0	Если материалов не хватает, придётся добыть их у врагов
+Event/21.evd:dialogue/30	1	или купить. Без них ничего не сделаешь.
+Event/21.evd:dialogue/31	0	На этот раз я специально приготовил для тебя материалы.
+Event/21.evd:dialogue/32	0	Предмет “Синий камень”
+Event/21.evd:dialogue/32	1	получен!
+Event/21.evd:dialogue/33	0	Кристалл грасно
+Event/21.evd:dialogue/33	1	“Песенный бонус 10%”
+Event/21.evd:dialogue/33	2	получен!
+Event/21.evd:dialogue/34	0	Теперь можно
+Event/21.evd:dialogue/34	1	продолжить синтез.
+Event/21.evd:dialogue/35	0	Если среди материалов есть
+Event/21.evd:dialogue/35	1	кристалл грасно, выбери,
+Event/21.evd:dialogue/35	2	какой именно будешь использовать.
+Event/21.evd:dialogue/36	0	Показатель “Качество” у кристалла грасно сильно влияет
+Event/21.evd:dialogue/36	1	на качество готового предмета.
+Event/21.evd:dialogue/37	0	Вот и хорошо, выбор сделан.
+Event/21.evd:dialogue/37	1	Осталось решить,
+Event/21.evd:dialogue/37	2	сколько предметов создать.
+Event/21.evd:dialogue/38	0	Теперь осталось только
+Event/21.evd:dialogue/38	1	создать сам предмет!
+Event/21.evd:dialogue/38	2	Ну, попробуй.
+Event/21.evd:dialogue/39	0	Получилось!
+Event/21.evd:dialogue/40	0	О, превосходно!!
+Event/21.evd:dialogue/41	0	Вот и готова
+Event/21.evd:dialogue/41	1	твоя “Лечилка C”.
+Event/21.evd:dialogue/42	0	А теперь ― домашнее задание!
+Event/21.evd:dialogue/43	0	Домашнее задание?!
+Event/21.evd:dialogue/44	0	Именно! Я учу
+Event/21.evd:dialogue/44	1	только на практике!
+Event/21.evd:dialogue/45	0	Теперь тебе предстоит создать “Мессо”.
+Event/21.evd:dialogue/46	0	Для “Мессо” понадобятся
+Event/21.evd:dialogue/46	1	“Красный камень” и
+Event/21.evd:dialogue/46	2	кристалл грасно.
+Event/21.evd:dialogue/47	0	Я их для тебя приготовил.
+Event/21.evd:dialogue/48	0	Предмет “Красный камень” и
+Event/21.evd:dialogue/48	1	кристалл грасно “Песенный бонус 10%” получены!
+Event/21.evd:dialogue/49	0	Карта рецепта
+Event/21.evd:dialogue/49	1	“Синтез C: Мессо”
+Event/21.evd:dialogue/49	2	получена!
+Event/21.evd:dialogue/50	0	Для грасмелка нужно сосредоточиться, поэтому заниматься им можно только в гостинице или лагере.
+Event/21.evd:dialogue/51	0	А теперь остановись, к примеру, в гостинице и создай его!
+Event/21.evd:dialogue/52	0	Если всё получится как надо,
+Event/21.evd:dialogue/52	1	можешь так и улизнуть ―
+Event/21.evd:dialogue/52	2	я не возражаю.
+Event/21.evd:dialogue/53	0	Справишься как следует ―
+Event/21.evd:dialogue/53	1	получишь роскошный приз.
+Event/21.evd:dialogue/54	0	Если что-то будет непонятно,
+Event/21.evd:dialogue/54	1	приходи снова.
+Event/21.evd:dialogue/54	2	Объясню столько раз, сколько понадобится.
+Event/21.evd:dialogue/55	0	В справку добавлен раздел “Грасмелк”.
+Event/21.evd:dialogue/56	0	Посмотреть подробное объяснение?
+Event/21.evd:dialogue/57	0	Чтобы заняться грасмелком, выберите “Грасмелк” в меню гостиницы или лагеря.
+Event/21.evd:dialogue/58	0	Появится список предметов, рецепты которых вам известны.
+Event/21.evd:dialogue/59	0	Выберите предмет, который хотите создать. На экране появятся необходимые для грасмелка материалы.
+Event/21.evd:dialogue/60	0	Для некоторых предметов нужны кристаллы грасно.
+Event/21.evd:dialogue/61	0	Если используется кристалл грасно, готовый предмет получает его качество.
+Event/21.evd:dialogue/62	0	Затем выберите количество предметов, которые хотите создать с помощью грасмелка.
+Event/21.evd:dialogue/63	0	Укажите количество кнопками влево и вправо. Когда вы подтвердите все параметры, начнётся синтез.
+Event/21.evd:dialogue/64	0	Готово! Созданный предмет добавлен в раздел “Предметы” главного меню.
+Event/21.evd:dialogue/65	0	Если вы создали предмет другого качества, нужно выбрать, какое качество оставить.
+Event/21.evd:dialogue/66	0	Если выбрать “Смешать”, созданные предметы добавятся к тем, что уже были у вас.
+Event/21.evd:dialogue/67	0	Однако качество при этом усредняется. Будьте внимательны, если хотите сохранить предметы высокого качества.
+Event/21.evd:dialogue/68	0	Разумеется, если материалов не хватает, заняться грасмелком не получится.
+Event/21.evd:dialogue/69	0	Материалы можно купить в магазинах, добыть у врагов и получить другими способами.
+Event/21.evd:dialogue/70	0	С помощью грасмелка можно создавать предметы мощнее тех, что продаются в магазинах.
+Event/21.evd:dialogue/71	0	Освойте его, и он поможет вам в путешествии.
+Event/21.evd:dialogue/72	0	Краткую версию этой справки можно в любой момент открыть в разделе “Справка” меню.
+Event/21.evd:choice/0/0	0	Да
+Event/21.evd:choice/0/1	0	Нет
+Event/2.evd:choice/0/0	0	Да
+Event/2.evd:choice/0/1	0	Нет
+Event/47.evd:dialogue/0	0	Ч-что это?
+Event/47.evd:dialogue/1	0	Это… гармония.
+Event/47.evd:dialogue/1	1	Так ты
+Event/47.evd:dialogue/1	2	рейватель?!
+Event/47.evd:dialogue/2	0	………
+Event/47.evd:dialogue/3	0	Тогда всё просто.
+Event/47.evd:dialogue/3	1	Мне нужна твоя помощь.
+Event/47.evd:dialogue/4	0	…От моей силы
+Event/47.evd:dialogue/4	1	никакого толку.
+Event/47.evd:dialogue/5	0	Всё будет хорошо.
+Event/47.evd:dialogue/5	1	Тебе нужно только петь!
+Event/47.evd:dialogue/6	0	Я всего лишь
+Event/47.evd:dialogue/6	1	рейватель класса D.
+Event/47.evd:dialogue/6	2	И песен я почти не знаю…
+Event/47.evd:dialogue/7	0	Класса?.. Ладно, это неважно. Просто попробуй спеть, как обычно.
+Event/47.evd:dialogue/8	0	…Не могу, я… не знаю… Что мне делать?
+Event/47.evd:dialogue/9	0	Что?! Д-да просто спой какую-нибудь песню! Помощнее!
+Event/47.evd:dialogue/10	0	…Какую песню мне петь? …Выбери.
+Event/47.evd:dialogue/11	0	Когда внизу справа появится подсказка, нажми кнопку
+Event/47.evd:dialogue/11	1	 ― так ты сможешь дать мне команду.
+Event/47.evd:choice/0/0	0	Да
+Event/47.evd:choice/0/1	0	Нет
+Event/10.evd:dialogue/0	0	Так вот какие деревни в нижнем мире… Совсем не как в Платине.
+Event/10.evd:dialogue/1	0	Жизнь здесь, похоже, так и кипит.
+Event/10.evd:dialogue/2	0	……
+Event/10.evd:dialogue/3	0	Ладно, надо тут
+Event/10.evd:dialogue/3	1	всё осмотреть.
+Event/10.evd:choice/0/0	0	Да
+Event/10.evd:choice/0/1	0	Нет
+Event/22.evd:dialogue/0	0	Добро пожаловать!
+Event/22.evd:dialogue/0	1	Чем могу помочь?
+Event/22.evd:dialogue/1	0	Слушай, хотел спросить: в этой гостинице можно заниматься грасмелком?
+Event/22.evd:dialogue/2	0	Да, конечно!
+Event/22.evd:dialogue/2	1	…А разве бывают гостиницы, где это запрещено?
+Event/22.evd:dialogue/3	0	…Н-не знаю…
+Event/22.evd:dialogue/4	0	Без грасмелка в быту не обойтись, так что в гостинице
+Event/22.evd:dialogue/4	1	им заниматься ― обычное дело.
+Event/22.evd:dialogue/5	0	(Вот это да… Удивительный всё-таки этот нижний мир.)
+Event/22.evd:dialogue/6	0	Постойте, так вы
+Event/22.evd:dialogue/6	1	впервые пробуете грасмелк?!
+Event/22.evd:dialogue/7	0	Ну да…
+Event/22.evd:dialogue/7	1	Вроде того.
+Event/22.evd:dialogue/8	0	Понятно!
+Event/22.evd:dialogue/8	1	Тогда я немного объясню.
+Event/22.evd:dialogue/9	0	Теперь в меню гостиницы или лагеря
+Event/22.evd:dialogue/9	1	появится пункт “Грасмелк”.
+Event/22.evd:dialogue/10	0	Выберите его,
+Event/22.evd:dialogue/10	1	и сможете заняться грасмелком.
+Event/22.evd:dialogue/11	0	Попробуйте!
+Event/22.evd:choice/0/0	0	Да
+Event/22.evd:choice/0/1	0	Нет
+Event/34.evd:dialogue/0	0	Значит, интересуешься грасмелком. Хорошо, хорошо, научу тебя.
+Event/34.evd:dialogue/1	0	Для начала ― что такое грасмелк…
+Event/34.evd:dialogue/2	0	Проще говоря, это наука о том, как соединять одни вещи с другими и создавать новые.
+Event/34.evd:dialogue/3	0	Впрочем, это ты и без меня понимаешь, верно?
+Event/34.evd:dialogue/4	0	Так, соединяя вещи, с помощью грасмелка можно создавать что угодно ― от лекарств до бомб.
+Event/34.evd:dialogue/5	0	Вот как…
+Event/34.evd:dialogue/6	0	А теперь ― как создавать предметы. На этот раз, так и быть, объясню с картинками.
+Event/34.evd:dialogue/7	0	Сперва о том, где можно заниматься грасмелком.
+Event/34.evd:dialogue/8	0	Грасмелком можно заниматься только в гостинице или лагере.
+Event/34.evd:dialogue/9	0	Меню “Лагерь” откроется, если нажать кнопку ○ у точки сохранения, как на картинке.
+Event/34.evd:dialogue/10	0	В меню гостиницы или лагеря выбери “Грасмелк”.
+Event/34.evd:dialogue/11	0	Затем откроется экран выбора карты рецепта.
+Event/34.evd:dialogue/12	0	Здесь выбери предмет, который хочешь создать.
+Event/34.evd:dialogue/13	0	Сейчас это “Лечилка C”, так что выбирай вот это.
+Event/34.evd:dialogue/14	0	Теперь проверим материалы.
+Event/34.evd:dialogue/15	0	Если материалов нет, придётся добыть их, побеждая врагов, или купить. Без материалов ничего не создашь.
+Event/34.evd:dialogue/16	0	Как закончишь, пора приступать к синтезу!
+Event/34.evd:dialogue/17	0	Ух, как же интересно, что получится!
+Event/34.evd:dialogue/18	0	И… готово!
+Event/34.evd:dialogue/19	0	Вот и “Лечилка C” готова.
+Event/34.evd:dialogue/20	0	А теперь ― домашнее задание!
+Event/34.evd:dialogue/21	0	Домашнее задание?!
+Event/34.evd:dialogue/22	0	Именно! У меня учатся только на практике!
+Event/34.evd:dialogue/23	0	Сейчас ты сам создашь “Лечилку C”.
+Event/34.evd:dialogue/24	0	Чтобы создать “Лечилку C”, нужны “Красный камень” и кристалл грасно.
+Event/34.evd:dialogue/25	0	Я их для тебя приготовил.
+Event/34.evd:dialogue/26	0	Получены предметы “Красный камень” и “Кристалл грасно”!
+Event/34.evd:dialogue/27	0	Получена карта рецепта “Карта A067”!
+Event/34.evd:dialogue/28	0	Грасмелком можно заниматься только там, где можно сосредоточиться, ― в гостинице или лагере.
+Event/34.evd:dialogue/29	0	А теперь остановись, например, в гостинице на ночь и создай предмет!
+Event/34.evd:dialogue/30	0	Если всё получится, можешь и улизнуть потихоньку ― я не против.
+Event/34.evd:dialogue/31	0	Но если принесёшь мне созданный предмет, получишь награду.
+Event/34.evd:dialogue/32	0	Если что-то будет непонятно, приходи снова. Объясню сколько угодно раз.
+Event/34.evd:dialogue/33	0	В справку добавлен раздел “Грасмелк 1”.
+Event/34.evd:dialogue/34	0	Этот раздел справки можно в любой момент открыть из меню.
+Event/34.evd:choice/0/0	0	Да
+Event/34.evd:choice/0/1	0	Нет
+Event/34.evd:choice/1/0	0	Я справлюсь!
+Event/34.evd:choice/1/1	0	Вернуться назад
+Event/44.evd:dialogue/0	0	Ух ты… Так вот он, Немо. Настоящий большой город.
+Event/44.evd:dialogue/1	0	Ну что! Давай-ка я покажу тебе город.
+Event/44.evd:dialogue/2	0	Выбирай, куда хочешь.
+Event/44.evd:choice/0/0	0	Да
+Event/44.evd:choice/0/1	0	Нет
+Event/52.evd:dialogue/0	0	Теперь выбери “Петь”, а потом укажи, какую песню мне спеть.
+Event/52.evd:choice/0/0	0	Да
+Event/52.evd:choice/0/1	0	Нет
+Event/15.evd:dialogue/0	0	Чего нам на улице стоять? Пойдём в гостиницу, там и поговорим.
+Event/15.evd:dialogue/1	0	Слушай…
+Event/15.evd:dialogue/1	1	Почему ты мне
+Event/15.evd:dialogue/1	2	так помогаешь?
+Event/15.evd:dialogue/2	0	Мы ведь даже по имени друг друга не знаем…
+Event/15.evd:dialogue/3	0	Ах да,
+Event/15.evd:dialogue/3	1	и правда.
+Event/15.evd:dialogue/3	2	Меня зовут Джек.
+Event/15.evd:dialogue/4	0	Лайнер Барсерт.
+Event/15.evd:dialogue/4	1	Рад знакомству.
+Event/15.evd:dialogue/5	0	Да не из доброты
+Event/15.evd:dialogue/5	1	я тебе помогаю.
+Event/15.evd:dialogue/6	0	Просто мне “синие звери” тоже жизнь портят.
+Event/15.evd:dialogue/7	0	С тех пор как они появились
+Event/15.evd:dialogue/7	1	в лесу Челло, я никак
+Event/15.evd:dialogue/7	2	не могу вернуться в Немо.
+Event/15.evd:dialogue/8	0	…Немо…?
+Event/15.evd:dialogue/9	0	Город так называется.
+Event/15.evd:dialogue/9	1	В любом случае, сначала надо
+Event/15.evd:dialogue/9	2	прикончить “синих зверей”.
+Event/15.evd:dialogue/10	0	Как подготовимся, сразу
+Event/15.evd:dialogue/10	1	отправимся в лес Челло.
+Event/15.evd:dialogue/11	0	Джек присоединился к отряду!
+Event/15.evd:dialogue/12	0	На карте мира
+Event/15.evd:dialogue/12	1	теперь доступен
+Event/15.evd:dialogue/12	2	лес Челло!
+Event/15.evd:choice/0/0	0	Да
+Event/15.evd:choice/0/1	0	Нет
+Event/11.evd:dialogue/0	0	Для начала расспрошу жителей деревни.
+Event/11.evd:dialogue/1	0	Сейчас надо сосредоточиться на изучении грасмелка.
+Event/11.evd:choice/0/0	0	Да
+Event/11.evd:choice/0/1	0	Нет
+Event/56.evd:dialogue/0	0	Песня… изменилась?!
+Event/56.evd:dialogue/1	0	Во мне есть такая сила…
+Event/56.evd:dialogue/2	0	Если накопить достаточно силы, сама песенная магия станет мощнее.
+Event/56.evd:dialogue/3	0	Усиленная песенная магия обладает ещё большей мощью.
+Event/56.evd:dialogue/4	0	Чем больше силы вы накопите, тем зрелищнее будет песенная магия, когда вы её примените.
+Event/56.evd:dialogue/5	0	Может, пора уже
+Event/56.evd:dialogue/5	1	исполнить песню?
+Event/56.evd:dialogue/6	0	Да… пожалуй.
+Event/56.evd:dialogue/7	0	Чтобы применить песенную магию, нажми кнопку
+Event/56.evd:dialogue/7	1	 и выбери “Исполнить песню”.
+Event/56.evd:choice/0/0	0	Да
+Event/56.evd:choice/0/1	0	Нет
+Event/13.evd:dialogue/0	0	О, добро пожаловать.
+Event/13.evd:dialogue/0	1	Незнакомое лицо.
+Event/13.evd:dialogue/0	2	…Путешественник?
+Event/13.evd:dialogue/1	0	Нет. Вообще-то мой воздушный корабль недавно разбился в лесу.
+Event/13.evd:dialogue/1	1	Вот и не знаю, что делать.
+Event/13.evd:dialogue/2	0	Воздушный корабль?!
+Event/13.evd:dialogue/2	1	Так это твой корабль был!
+Event/13.evd:dialogue/3	0	Тогда поторопись в лес Виола.
+Event/13.evd:dialogue/4	0	…А? В чём дело?
+Event/13.evd:dialogue/5	0	Только что дошёл слух: этот
+Event/13.evd:dialogue/5	1	корабль собираются продать Тэнпе, чтобы выручить деньги.
+Event/13.evd:dialogue/6	0	Ч-что?!
+Event/13.evd:dialogue/7	0	Ты ещё можешь успеть.
+Event/13.evd:dialogue/7	1	Скорее отправляйся
+Event/13.evd:dialogue/7	2	в лес Виола.
+Event/13.evd:choice/0/0	0	Да
+Event/13.evd:choice/0/1	0	Нет
+Event/39.evd:dialogue/0	0	Монстр не в той стороне! Надо скорее его догнать!
+Event/39.evd:choice/0/0	0	Да
+Event/39.evd:choice/0/1	0	Нет
+Event/39.evd:choice/1/0	0	Я справлюсь!
+Event/39.evd:choice/1/1	0	Вернуться
+Event/25.evd:dialogue/0	0	Простите, профессор Почома.
+Event/25.evd:dialogue/1	0	Вы не знаете кого-нибудь поблизости, кто мог бы починить воздушный корабль?
+Event/25.evd:dialogue/2	0	Воздушный корабль!
+Event/25.evd:dialogue/2	1	Да его грасмелком починить можно!
+Event/25.evd:dialogue/3	0	С помощью грасмелка
+Event/25.evd:dialogue/3	1	даже воздушный корабль можно починить?..
+Event/25.evd:dialogue/4	0	Конечно!
+Event/25.evd:dialogue/4	1	И ты со временем научишься.
+Event/25.evd:dialogue/5	0	Д-да уж…
+Event/25.evd:choice/0/0	0	Да
+Event/25.evd:choice/0/1	0	Нет
+Event/31.evd:dialogue/0	0	Говорят, в лесу Челло недавно появились синие звери и нападают на людей. Страшно-то как…
+Event/31.evd:dialogue/1	0	Говорят, синие звери роются в чужих вещах и всё подряд уносят.
+Event/31.evd:dialogue/2	0	Похоже, синих зверей из леса Челло ни мечом, ни выстрелами не одолеть.
+Event/31.evd:dialogue/3	0	Говорят, на рынке под открытым небом есть карта рецепта того, чем можно победить синих зверей.
+Event/31.evd:dialogue/4	0	Кажется, она называется “Карта A067”?..
+Event/31.evd:dialogue/5	0	Собираюсь пройти через лес Челло.
+Event/31.evd:dialogue/6	0	Вот и решил купить здесь “Карту A067”, чтобы защититься от синих зверей.
+Event/31.evd:dialogue/7	0	Как же хорошо, что я мерк.
+Event/31.evd:dialogue/8	0	Говорят, старичок с рынка под открытым небом ― знаменитый мерк.
+Event/31.evd:dialogue/9	0	Вот уж не скажешь по виду.
+Event/31.evd:dialogue/10	0	Из-за синих зверей, что завелись в лесу Челло, я тут застрял.
+Event/31.evd:dialogue/11	0	Говорят, они у путников поклажу отбирают. Для торговца хуже врага не придумаешь.
+Event/31.evd:dialogue/12	0	Говорят, синих зверей, о которых сейчас все толкуют, можно победить бомбами, которые делают мерки.
+Event/31.evd:choice/0/0	0	Да
+Event/31.evd:choice/0/1	0	Нет
+Event/31.evd:choice/1/0	0	Я справлюсь!
+Event/31.evd:choice/1/1	0	Вернуться назад
+Event/14.evd:dialogue/0	0	Стойте! Подождите!!
+Event/14.evd:dialogue/1	0	…Ты ещё кто такой?
+Event/14.evd:dialogue/2	0	Подождите, не продавайте этот корабль!
+Event/14.evd:dialogue/2	1	Он мой!
+Event/14.evd:dialogue/3	0	Как тебя зовут?
+Event/14.evd:dialogue/4	0	Лайнер.
+Event/14.evd:dialogue/4	1	Лайнер Барсерт!
+Event/14.evd:dialogue/5	0	!!
+Event/14.evd:dialogue/5	1	Лайнер, говоришь…?!
+Event/14.evd:dialogue/6	0	Что ж, Лайнер.
+Event/14.evd:dialogue/6	1	Покажи доказательство того,
+Event/14.evd:dialogue/6	2	что корабль твой.
+Event/14.evd:dialogue/7	0	Доказательство?!
+Event/14.evd:dialogue/7	1	Опять то же самое…
+Event/14.evd:dialogue/8	0	Что, здесь без доказательств
+Event/14.evd:dialogue/8	1	мне никто не поверит,
+Event/14.evd:dialogue/8	2	что это мой корабль?!
+Event/14.evd:dialogue/9	0	Разумеется.
+Event/14.evd:dialogue/9	1	Без доказательств
+Event/14.evd:dialogue/9	2	это собственность деревни.
+Event/14.evd:dialogue/10	0	Мы продадим его Тэнпе, чтобы она лучше охраняла
+Event/14.evd:dialogue/10	1	нашу деревню.
+Event/14.evd:dialogue/11	0	…Тэнпе… говоришь?
+Event/14.evd:dialogue/11	1	Что это значит?!
+Event/14.evd:dialogue/12	0	Деревня Карулу заключила с Тэнпой договор об охране
+Event/14.evd:dialogue/12	1	наших жителей.
+Event/14.evd:dialogue/13	0	Мы можем жить, не боясь
+Event/14.evd:dialogue/13	1	чудовищ снаружи, только потому, что нас защищает Тэнпа.
+Event/14.evd:dialogue/14	0	Но в последнее время
+Event/14.evd:dialogue/14	1	у деревни туго с деньгами…
+Event/14.evd:dialogue/15	0	Платить Тэнпе сколько положено
+Event/14.evd:dialogue/15	1	мы не можем, и жители живут в страхе перед чудовищами.
+Event/14.evd:dialogue/16	0	И поэтому… вы решили
+Event/14.evd:dialogue/16	1	продать чужое имущество
+Event/14.evd:dialogue/16	2	и заработать на этом?
+Event/14.evd:dialogue/17	0	…А ты…
+Event/14.evd:dialogue/18	0	Кто здесь?!
+Event/14.evd:dialogue/19	0	Простой странник.
+Event/14.evd:dialogue/19	1	Услышал, что вы тут творите,
+Event/14.evd:dialogue/19	2	и не смог промолчать.
+Event/14.evd:dialogue/20	0	Дед, у тебя ведь тоже нет
+Event/14.evd:dialogue/20	1	доказательств, что корабль твой.
+Event/14.evd:dialogue/21	0	Это земля деревни.
+Event/14.evd:dialogue/21	1	Если владельца установить нельзя, имущество принадлежит деревне!
+Event/14.evd:dialogue/22	0	Ну пожалуйста! Поверьте мне!
+Event/14.evd:dialogue/22	1	Если я его лишусь, то…
+Event/14.evd:dialogue/22	2	даже не знаю, что буду делать…
+Event/14.evd:dialogue/23	0	…
+Event/14.evd:dialogue/24	0	Прошу вас!
+Event/14.evd:dialogue/25	0	Тогда… вместо Тэнпы
+Event/14.evd:dialogue/25	1	разберись с чудовищами ты.
+Event/14.evd:dialogue/26	0	…Ч-что, я?!
+Event/14.evd:dialogue/27	0	Сейчас жители деревни
+Event/14.evd:dialogue/27	1	живут в страхе перед чудовищами,
+Event/14.evd:dialogue/27	2	которых называют “синими зверями”.
+Event/14.evd:dialogue/28	0	Вообще-то это работа Тэнпы: у нас с ней договор об охране деревни…
+Event/14.evd:dialogue/29	0	Но мы не можем заплатить сполна,
+Event/14.evd:dialogue/29	1	вот нас толком и не охраняют…
+Event/14.evd:dialogue/30	0	Победишь этих чудовищ ― корабль твой.
+Event/14.evd:dialogue/31	0	Хорошо.
+Event/14.evd:dialogue/31	1	Я берусь.
+Event/14.evd:dialogue/32	0	Э-эй!
+Event/14.evd:dialogue/33	0	Договорились.
+Event/14.evd:dialogue/33	1	Покончишь с “синими зверями” ―
+Event/14.evd:dialogue/33	2	приходи снова.
+Event/14.evd:dialogue/34	0	“Синие звери” водятся в лесу Челло. Надеюсь на тебя.
+Event/14.evd:dialogue/35	0	Слушай…
+Event/14.evd:dialogue/35	1	Стоило ли так поспешно
+Event/14.evd:dialogue/35	2	соглашаться?
+Event/14.evd:dialogue/36	0	Ничего не поделаешь. Этот корабль для меня слишком важен.
+Event/14.evd:dialogue/37	0	Кстати,
+Event/14.evd:dialogue/37	1	ты кто…
+Event/14.evd:dialogue/38	0	Ах да, я ведь ещё
+Event/14.evd:dialogue/38	1	не представился.
+Event/14.evd:dialogue/38	2	Меня зовут Джек.
+Event/14.evd:dialogue/39	0	Путешествую, берусь за разную работу. В общем, я простой
+Event/14.evd:dialogue/39	1	охотник за сокровищами.
+Event/14.evd:dialogue/40	0	Я Лайнер.
+Event/14.evd:dialogue/40	1	Рад знакомству, Джек.
+Event/14.evd:dialogue/41	0	Взаимно.
+Event/14.evd:dialogue/42	0	Но что это за компания
+Event/14.evd:dialogue/42	1	такая ― Тэнпа?
+Event/14.evd:dialogue/42	2	Что-то не даёт мне покоя…
+Event/14.evd:dialogue/43	0	Нечистая на руку компания: изводит рейвателей работой и дерёт с людей кучу денег за охрану.
+Event/14.evd:dialogue/44	0	А вообще, это огромная компания,
+Event/14.evd:dialogue/44	1	которая занимается всем подряд:
+Event/14.evd:dialogue/44	2	от промышленности до армии…
+Event/14.evd:dialogue/45	0	Особенно в последнее время жестокое обращение Тэнпы с рейвателями
+Event/14.evd:dialogue/45	1	у всех на слуху.
+Event/14.evd:dialogue/46	0	…Вот как…
+Event/14.evd:dialogue/46	1	Так плохо обращаться
+Event/14.evd:dialogue/46	2	с рейвателями…
+Event/14.evd:dialogue/47	0	Да уж, в Платине такое
+Event/14.evd:dialogue/47	1	сложно представить…
+Event/14.evd:dialogue/47	2	А в нижнем мире это обычное дело.
+Event/14.evd:dialogue/48	0	…!!
+Event/14.evd:dialogue/49	0	Слушай, Джек…
+Event/14.evd:dialogue/49	1	Откуда ты знаешь, что я из Платины?
+Event/14.evd:dialogue/50	0	…А?
+Event/14.evd:dialogue/51	0	А, ну… так ведь!
+Event/14.evd:dialogue/51	1	Ты даже о Тэнпе
+Event/14.evd:dialogue/51	2	ничего не знаешь!
+Event/14.evd:dialogue/52	0	И потом ― корабль!
+Event/14.evd:dialogue/52	1	Таких в наших краях
+Event/14.evd:dialogue/52	2	сроду не видали! Ха-ха-ха!
+Event/14.evd:dialogue/53	0	…
+Event/14.evd:dialogue/54	0	Ну что! Ты же “синих зверей”
+Event/14.evd:dialogue/54	1	собирался прикончить?
+Event/14.evd:dialogue/55	0	Да брось ты забивать голову
+Event/14.evd:dialogue/55	1	такими пустяками! Вернёмся в деревню
+Event/14.evd:dialogue/55	2	и подготовимся к охоте!
+Event/14.evd:dialogue/56	0	Д-да…
+Event/14.evd:dialogue/57	0	Джек присоединился к отряду!
+Event/14.evd:choice/0/0	0	Да
+Event/14.evd:choice/0/1	0	Нет
+Event/24.evd:dialogue/0	0	О-о!
+Event/24.evd:dialogue/0	1	Наконец-то ты справился!
+Event/24.evd:dialogue/1	0	Ну как!
+Event/24.evd:dialogue/1	1	Так сойдёт?
+Event/24.evd:dialogue/2	0	Да! Зачёт!
+Event/24.evd:dialogue/3	0	Теперь и ты мерк.
+Event/24.evd:dialogue/3	1	Синтез любых предметов
+Event/24.evd:dialogue/3	2	строится на тех же основах.
+Event/24.evd:dialogue/4	0	Если хватит терпения,
+Event/24.evd:dialogue/4	1	со временем сможешь создать даже самый сложный предмет.
+Event/24.evd:dialogue/5	0	Слушай, кстати,
+Event/24.evd:dialogue/5	1	а что там за приз?
+Event/24.evd:dialogue/6	0	Ах да, да! Совсем забыл!
+Event/24.evd:dialogue/7	0	Эй, Нарл!
+Event/24.evd:dialogue/8	0	Да-да, что такое?
+Event/24.evd:dialogue/9	0	Я отдам тебе свою дорогую внучку,
+Event/24.evd:dialogue/9	1	Нарл.
+Event/24.evd:dialogue/10	0	…Чего?
+Event/24.evd:dialogue/11	0	А?
+Event/24.evd:dialogue/12	0	Что-о-о?!!
+Event/24.evd:dialogue/13	0	Дедушка-а-а!!!!
+Event/24.evd:dialogue/14	0	Я-я же пошутил! Эх, молодёжь нынче даже тонкую шутку
+Event/24.evd:dialogue/14	1	от серьёзных слов отличить не может.
+Event/24.evd:dialogue/15	0	Так что?! Чего ты хотел?!
+Event/24.evd:dialogue/16	0	Подай нашему гостю ту самую
+Event/24.evd:dialogue/16	1	награду.
+Event/24.evd:dialogue/17	0	Значит… грасмелк
+Event/24.evd:dialogue/17	1	вы уже освоили в совершенстве!
+Event/24.evd:dialogue/17	2	Поздравляю!
+Event/24.evd:dialogue/18	0	Подождите немного.
+Event/24.evd:dialogue/19	0	Та-да-да-дам! Вот ваш приз! Поздравляю!
+Event/24.evd:dialogue/20	0	“Синий камень”:
+Event/24.evd:dialogue/20	1	получено 10 шт.!
+Event/24.evd:dialogue/21	0	“Красный камень”:
+Event/24.evd:dialogue/21	1	получено 10 шт.!
+Event/24.evd:dialogue/22	0	К-камни?!
+Event/24.evd:dialogue/23	0	Это важные
+Event/24.evd:dialogue/23	1	базовые материалы для грасмелка.
+Event/24.evd:dialogue/24	0	И дальше старайтесь
+Event/24.evd:dialogue/24	1	создавать новые предметы!
+Event/24.evd:dialogue/25	0	Не думал, что ты и вправду освоишь грасмелк.
+Event/24.evd:dialogue/25	1	Ну ты даёшь…
+Event/24.evd:dialogue/26	0	Так вот что имелось в виду, когда мне говорили, что ты толковый…
+Event/24.evd:dialogue/27	0	…Тебе говорили?!
+Event/24.evd:dialogue/27	1	Значит, ты всё-таки слышал обо мне
+Event/24.evd:dialogue/27	2	от кого-то ещё?!
+Event/24.evd:dialogue/28	0	Н-нет, нет!
+Event/24.evd:dialogue/28	1	Говорю же, ничего я не слышал!
+Event/24.evd:dialogue/29	0	Лучше вот что: если ты возьмёшь с собой “Мессо”,
+Event/24.evd:dialogue/29	1	наши шансы на победу здорово вырастут.
+Event/24.evd:dialogue/30	0	…Рассчитываю на тебя.
+Event/24.evd:dialogue/31	0	Кстати, Джек,
+Event/24.evd:dialogue/31	1	а у тебя всё?
+Event/24.evd:dialogue/32	0	…А? Ты о чём?
+Event/24.evd:dialogue/33	0	Ну, с той девушкой…
+Event/24.evd:dialogue/33	1	Нарл, кажется?
+Event/24.evd:dialogue/34	0	…
+Event/24.evd:dialogue/34	1	Забудь об этом.
+Event/24.evd:dialogue/35	0	…Она тебе отказала?
+Event/24.evd:dialogue/36	0	Не напоминай!
+Event/24.evd:dialogue/37	0	Да уж… Не повезло тебе.
+Event/24.evd:dialogue/38	0	Эй! Давай лучше
+Event/24.evd:dialogue/38	1	поскорее в лес Челло!
+Event/24.evd:dialogue/39	0	Джек присоединился к отряду!
+Event/24.evd:choice/0/0	0	Да
+Event/24.evd:choice/0/1	0	Нет
+Event/49.evd:dialogue/0	0	Чёрт! Гармония прервалась?! Похоже, слишком много ударов пропустил…
+Event/49.evd:dialogue/1	0	Если синяя и красная шкалы в центре экрана почти пусты, при получении вражеского удара
+Event/49.evd:dialogue/2	0	уровень гармонии может снизиться.
+Event/49.evd:dialogue/3	0	При снижении уровня гармонии полученные ранее бонусы теряются.
+Event/49.evd:dialogue/4	0	Старайтесь сражаться так, чтобы уровень гармонии не снижался.
+Event/49.evd:choice/0/0	0	Да
+Event/49.evd:choice/0/1	0	Нет
+Event/54.evd:dialogue/0	0	Красная магия ― это песни для атаки на врагов.
+Event/54.evd:dialogue/1	0	Чем больше силы накопится до исполнения, тем сильнее будет эффект.
+Event/54.evd:dialogue/2	0	Тогда попробую спеть.
+Event/54.evd:choice/0/0	0	Да
+Event/54.evd:choice/0/1	0	Нет
+Event/32.evd:dialogue/0	0	Ой, а вы, оказывается, мерк?
+Event/32.evd:dialogue/1	0	А? Мерк?..
+Event/32.evd:dialogue/2	0	Вы ведь купили карту рецепта? А такими картами только мерки пользуются…
+Event/32.evd:dialogue/3	0	Так ты мерк!
+Event/32.evd:dialogue/4	0	Нет, а кто такой… “мерк”?
+Event/32.evd:dialogue/5	0	…
+Event/32.evd:dialogue/6	0	…
+Event/32.evd:dialogue/7	0	Ты чего?! Ты не знаешь, кто такие мерки?! Те, кто занимается грасмелком! Грасмелком!
+Event/32.evd:dialogue/8	0	Грасмелк?.. Где-то я уже это слышал…
+Event/32.evd:dialogue/9	0	Грасмелк ― это технология, которая позволяет соединять одни вещи с другими и создавать новые.
+Event/32.evd:dialogue/10	0	Если интересно, попросите дедушку вас научить.
+Event/32.evd:dialogue/11	0	По нему и не скажешь, а в своё время он был знаменитым
+Event/32.evd:dialogue/11	1	мерком!
+Event/32.evd:dialogue/12	0	Грасмелк!!
+Event/32.evd:dialogue/13	0	Знаменитый мерк…
+Event/32.evd:dialogue/14	0	А-а! Т-так вот кто это! Да ведь это сам профессор Почома, знаменитый мерк!
+Event/32.evd:dialogue/15	0	Профессор Почома?..
+Event/32.evd:dialogue/16	0	Что такое? Интересуешься грасмелком?
+Event/32.evd:dialogue/17	0	Если интересно, подходи ко мне.
+Event/32.evd:dialogue/18	0	Я всё равно без дела сижу… Научу тебя бесплатно.
+Event/32.evd:dialogue/19	0	Ну ты везунчик! Сам профессор Почома будет учить тебя грасмелку!
+Event/32.evd:dialogue/20	0	А, да…
+Event/32.evd:dialogue/21	0	…Ты чего? Похоже, даже не понял, как тебе повезло.
+Event/32.evd:dialogue/22	0	В общем, настоятельно советую поучиться у профессора Почомы.
+Event/32.evd:dialogue/23	0	Хотя эту науку можно и самому освоить.
+Event/32.evd:choice/0/0	0	Да
+Event/32.evd:choice/0/1	0	Нет
+Event/32.evd:choice/1/0	0	Я справлюсь!
+Event/32.evd:choice/1/1	0	Вернуться назад
+Event/17.evd:dialogue/0	0	Гр-р-р…
+Event/17.evd:dialogue/1	0	Вот они!!
+Event/17.evd:dialogue/2	0	…Ну и что? Мы ведь ещё
+Event/17.evd:dialogue/2	1	совсем не подготовились!
+Event/17.evd:dialogue/3	0	Отступаем…
+Event/17.evd:dialogue/4	0	Без хорошего плана
+Event/17.evd:dialogue/4	1	тут не обойтись.
+Event/17.evd:dialogue/4	2	Иначе нам их не одолеть.
+Event/17.evd:dialogue/5	0	В общем, давай сначала
+Event/17.evd:dialogue/5	1	вернёмся в гостиницу.
+Event/17.evd:choice/0/0	0	Да
+Event/17.evd:choice/0/1	0	Нет
+Event/53.evd:dialogue/0	0	…Ты ещё не выбрал, что мне петь. Выбери скорее.
+Event/53.evd:choice/0/0	0	Да
+Event/53.evd:choice/0/1	0	Нет
+Event/7.evd:choice/0/0	0	Да
+Event/7.evd:choice/0/1	0	Нет
+Event/58.evd:dialogue/0	0	Да… мне уже немного тяжело…
+Event/58.evd:dialogue/1	0	Если запас MP упадёт до 0, я и правда больше не смогу петь…
+Event/58.evd:dialogue/2	0	Иначе песенная магия сработает самопроизвольно…
+Event/58.evd:dialogue/3	0	Пока MP не закончились, нажми кнопку
+Event/58.evd:dialogue/3	1	, а затем
+Event/58.evd:dialogue/3	2	выбери “Исполнить песню” или “Сменить песню”.
+Event/58.evd:dialogue/4	0	Пока рейватель не поёт, MP постепенно восстанавливаются.
+Event/58.evd:dialogue/5	0	Во время боя не забывайте
+Event/58.evd:dialogue/5	1	давать рейвателю передышку.
+Event/58.evd:choice/0/0	0	Да
+Event/58.evd:choice/0/1	0	Нет
+Event/19.evd:dialogue/0	0	Ну и задачка…
+Event/19.evd:dialogue/0	1	Надо же, меч их не берёт…
+Event/19.evd:dialogue/1	0	Думаю, этому зверю
+Event/19.evd:dialogue/1	1	обычные удары нипочём.
+Event/19.evd:dialogue/2	0	Но мои пули немного ему навредили. Значит, может быть,
+Event/19.evd:dialogue/2	1	он уязвим к огненному урону.
+Event/19.evd:dialogue/3	0	…К огненному урону?
+Event/19.evd:dialogue/4	0	Огненные шары, мои пули,
+Event/19.evd:dialogue/4	1	бомбы… Всё, что при ударе выделяет тепло.
+Event/19.evd:dialogue/5	0	Только вот у тебя,
+Event/19.evd:dialogue/5	1	судя по всему, такого оружия
+Event/19.evd:dialogue/5	2	при себе нет.
+Event/19.evd:dialogue/6	0	Да… Ничего такого
+Event/19.evd:dialogue/6	1	у меня с собой нет.
+Event/19.evd:dialogue/7	0	Но, может, если собраться с духом
+Event/19.evd:dialogue/7	1	и ударить посильнее, мы их всё-таки одолеем?
+Event/19.evd:dialogue/8	0	Ну ты и дурень!
+Event/19.evd:dialogue/8	1	Я тебе уже который раз говорю:
+Event/19.evd:dialogue/8	2	ничего не выйдет.
+Event/19.evd:dialogue/9	0	Пока не попробуешь ― не узнаешь, верно?
+Event/19.evd:dialogue/10	0	Так ты ведь только что пробовал!
+Event/19.evd:dialogue/11	0	Если в бою от тебя толку не будет, это всё равно что
+Event/19.evd:dialogue/11	1	мне одному идти на охоту!
+Event/19.evd:dialogue/12	0	Ты только мешать будешь,
+Event/19.evd:dialogue/12	1	так что давай без этого.
+Event/19.evd:dialogue/13	0	Нет, ну…
+Event/19.evd:dialogue/13	1	А если ещё поднажать?!
+Event/19.evd:dialogue/14	0	Да что за глупости…
+Event/19.evd:dialogue/14	1	Извини, но я с тобой
+Event/19.evd:dialogue/14	2	больше не связываюсь.
+Event/19.evd:dialogue/15	0	Эй, ты чего?!
+Event/19.evd:dialogue/15	1	Погоди!
+Event/19.evd:dialogue/16	0	…Судя по тому, что мне рассказывали,
+Event/19.evd:dialogue/16	1	ты должен был оказаться
+Event/19.evd:dialogue/16	2	немного посообразительнее…
+Event/19.evd:dialogue/17	0	…Что? Рассказывали?!
+Event/19.evd:dialogue/17	1	Значит, тебе всё-таки
+Event/19.evd:dialogue/17	2	кто-то обо мне рассказал?
+Event/19.evd:dialogue/18	0	…!!
+Event/19.evd:dialogue/18	1	Н-нет, не рассказывали!
+Event/19.evd:dialogue/18	2	Ничего не рассказывали!
+Event/19.evd:dialogue/19	0	…?
+Event/19.evd:dialogue/20	0	В любом случае, без корабля мне никак нельзя. Я должен его вернуть.
+Event/19.evd:dialogue/21	0	Если силой не выходит,
+Event/19.evd:dialogue/21	1	подскажи, как я могу
+Event/19.evd:dialogue/21	2	хоть немного помочь!
+Event/19.evd:dialogue/22	0	Знаешь такую технологию ―
+Event/19.evd:dialogue/22	1	грасмелк?
+Event/19.evd:dialogue/23	0	Освоишь её ― сможешь делать бомбы, лекарства
+Event/19.evd:dialogue/23	1	и вообще всё что угодно.
+Event/19.evd:dialogue/24	0	Хорошо, так и поступим!
+Event/19.evd:dialogue/25	0	Постой! Так ты знаешь, что такое грасмелк?!
+Event/19.evd:dialogue/26	0	Нет, не знаю!
+Event/19.evd:dialogue/27	0	…Что?! Ну ты даёшь…
+Event/19.evd:dialogue/27	1	Это ведь не так-то просто
+Event/19.evd:dialogue/27	2	освоить, понимаешь?
+Event/19.evd:dialogue/28	0	И всё равно я должен
+Event/19.evd:dialogue/28	1	этому научиться.
+Event/19.evd:dialogue/29	0	…
+Event/19.evd:dialogue/30	0	Хотя, знаешь…
+Event/19.evd:dialogue/30	1	Я и сам не настолько в этом разбираюсь, чтобы тебя учить…
+Event/19.evd:dialogue/31	0	А… Кстати о грасмелке: у нас в деревне сейчас как раз живёт профессор Почома.
+Event/19.evd:dialogue/32	0	Ч-что-о-о?!!
+Event/19.evd:dialogue/33	0	…Профессор Почома?
+Event/19.evd:dialogue/34	0	Ты даже профессора Почому
+Event/19.evd:dialogue/34	1	не знаешь?! Это прославленный
+Event/19.evd:dialogue/34	2	учитель грасмелка.
+Event/19.evd:dialogue/35	0	Говорят, все его ученики без исключения стали знаменитыми мастерами грасмелка!
+Event/19.evd:dialogue/36	0	Правда?!
+Event/19.evd:dialogue/36	1	Давай скорее к нему!
+Event/19.evd:dialogue/36	2	Где он?!
+Event/19.evd:dialogue/37	0	Вот только… Он в кафе, которое стоит на вершине столба.
+Event/19.evd:dialogue/38	0	На вершине столба?!
+Event/19.evd:dialogue/38	1	Тьфу… Вот ещё хлопоты…
+Event/19.evd:dialogue/38	2	Лайнер, сходи-ка ты один.
+Event/19.evd:dialogue/39	0	Говорят, он недавно
+Event/19.evd:dialogue/39	1	переехал сюда с кем-то из внуков.
+Event/19.evd:dialogue/40	0	Хотелось, мол, места с красивым видом ― вот и открыли кафе на самой вершине столба…
+Event/19.evd:dialogue/41	0	Как там торговля-то пойдёт?
+Event/19.evd:dialogue/41	1	Не понять мне этих
+Event/19.evd:dialogue/41	2	городских ребят.
+Event/19.evd:dialogue/42	0	Погоди-ка!
+Event/19.evd:dialogue/42	1	А кто с ним приехал?..
+Event/19.evd:dialogue/43	0	Девушка. Уже на выданье.
+Event/19.evd:dialogue/44	0	Лайнер!
+Event/19.evd:dialogue/44	1	Пошли скорее!
+Event/19.evd:dialogue/45	0	…А?
+Event/19.evd:dialogue/45	1	Ты же только что говорил, чтобы я один шёл…
+Event/19.evd:dialogue/46	0	Внучку я беру на себя.
+Event/19.evd:dialogue/46	1	А ты как следует учись
+Event/19.evd:dialogue/46	2	у деда грасмелку.
+Event/19.evd:dialogue/47	0	А-а, ну ладно…
+Event/19.evd:dialogue/48	0	Рынок под открытым небом
+Event/19.evd:dialogue/48	1	“Страж башни”
+Event/19.evd:dialogue/48	2	теперь доступен!
+Event/19.evd:dialogue/49	0	Перемещаться между этими местами можно через карту города.
+Event/19.evd:choice/0/0	0	Да
+Event/19.evd:choice/0/1	0	Нет
+Event/38.evd:dialogue/0	0	Вот он!
+Event/38.evd:dialogue/1	0	Чёрт!
+Event/38.evd:dialogue/1	1	Не уйдёшь!!
+Event/38.evd:choice/0/0	0	Да
+Event/38.evd:choice/0/1	0	Нет
+Event/38.evd:choice/1/0	0	Я справлюсь!
+Event/38.evd:choice/1/1	0	Вернуться
+Event/18.evd:dialogue/0	0	Гр-р-р…
+Event/18.evd:dialogue/1	0	Я же сказал: сначала
+Event/18.evd:dialogue/1	1	надо подготовиться!
+Event/18.evd:dialogue/1	2	Отступаем!
+Event/18.evd:dialogue/2	0	Без хорошего плана
+Event/18.evd:dialogue/2	1	тут не обойтись.
+Event/18.evd:dialogue/2	2	Иначе нам их не одолеть.
+Event/18.evd:dialogue/3	0	В общем, давай сначала
+Event/18.evd:dialogue/3	1	вернёмся в гостиницу.
+Event/18.evd:choice/0/0	0	Да
+Event/18.evd:choice/0/1	0	Нет
+Event/9.evd:choice/0/0	0	Да
+Event/9.evd:choice/0/1	0	Нет
+Event/26.evd:dialogue/0	0	Добро пожаловать!
+Event/26.evd:dialogue/1	0	Кстати, вы ведь уже освоили грасмелк, верно?
+Event/26.evd:dialogue/2	0	У нас в магазине тоже продаются карты рецептов.
+Event/26.evd:dialogue/3	0	Полезных рецептов хоть отбавляй ― для лечения и не только,
+Event/26.evd:dialogue/3	1	так что обязательно
+Event/26.evd:dialogue/3	2	посмотрите!
+Event/26.evd:dialogue/4	0	В справку добавлен раздел “Карты рецептов”.
+Event/26.evd:dialogue/5	0	Посмотреть подробное объяснение?
+Event/26.evd:dialogue/6	0	Чтобы создать предмет с помощью грасмелка, нужно знать его рецепт.
+Event/26.evd:dialogue/7	0	Чтобы выучить рецепт предмета, получите соответствующую карту рецепта.
+Event/26.evd:dialogue/8	0	Карты рецептов можно купить в магазинах, найти в сундуках в Башне и не только.
+Event/26.evd:dialogue/9	0	Если вы знаете рецепт предмета, он появится в списке предметов, даже если его у вас ещё никогда не было.
+Event/26.evd:dialogue/10	0	Среди карт рецептов встречаются и рецепты редких предметов, которые нельзя получить обычным способом.
+Event/26.evd:dialogue/11	0	Если найдёте такой рецепт, обязательно попробуйте создать предмет по нему.
+Event/26.evd:dialogue/12	0	Соберёте все предметы ― и, быть может, станете мастером грасмелка?..
+Event/26.evd:dialogue/13	0	Краткая версия этого объяснения
+Event/26.evd:dialogue/13	1	находится в справке главного меню,
+Event/26.evd:dialogue/13	2	в разделе “Как играть”.
+Event/26.evd:dialogue/13	3	Там её можно прочитать.
+Event/26.evd:choice/0/0	0	Да
+Event/26.evd:choice/0/1	0	Нет
+Event/60.evd:dialogue/0	0	Эта сила…
+Event/60.evd:dialogue/1	0	Хех, удача повернулась ко мне лицом.
+Event/60.evd:choice/0/0	0	Да
+Event/60.evd:choice/0/1	0	Нет
+Event/43.evd:choice/0/0	0	Да
+Event/43.evd:choice/0/1	0	Нет
+Event/1.evd:dialogue/2	0	Давным-давно. Так давно, что даже шестерни времени позабыли о собственных зубьях, ―
+Event/1.evd:dialogue/3	0	этот мир дважды погибал.
+Event/1.evd:dialogue/4	0	В первый раз ― от рук людей,
+Event/1.evd:dialogue/5	0	во второй ― от рук сотворённой жизни…
+Event/1.evd:dialogue/6	0	И вторая великая катастрофа навеки изменила судьбу мира.
+Event/1.evd:dialogue/7	0	Она породила в нём новую, непрошеную жизнь.
+Event/1.evd:dialogue/8	0	Вирусные формы жизни.
+Event/1.evd:dialogue/9	0	Эти существа, запрограммированные Башней, обычно таились в её недрах в виде данных ―
+Event/1.evd:dialogue/10	0	но порой обретали плоть в реальном мире и нападали на людей.
+Event/1.evd:dialogue/11	0	Дни проходили в страхе перед вирусами, в ожидании новых нападений.
+Event/1.evd:dialogue/12	0	Но и в эту тьму людям явился луч света.
+Event/1.evd:dialogue/13	0	В мир явились святая дева песни ― рейватель ― и легендарный драгоценный камень ― гимн-кристалл.
+Event/1.evd:dialogue/14	0	Силой кристалла святая дева ослабляла вирусов.
+Event/1.evd:dialogue/15	0	И наконец ей удалось запечатать ту, которую называли Матерью вирусов.
+Event/1.evd:dialogue/16	0	После этого мир ненадолго обрёл покой.
+Event/1.evd:dialogue/17	0	Святая дева, запечатавшая вируса, и её спутники остались в Башне, чтобы не допустить его возвращения.
+Event/1.evd:dialogue/18	0	Люди чтили их, называя Апостолами Элемии.
+Event/1.evd:dialogue/19	0	А их пристанище со временем стало городом.
+Event/1.evd:dialogue/20	0	Небесным городом Платиной ―
+Event/1.evd:dialogue/21	0	под защитой Платины и Апостолов Элемии мир вновь наполнился дыханием жизни.
+Event/1.evd:dialogue/22	0	Но теперь над этим миром нависла третья угроза ―
+Event/1.evd:dialogue/23	0	AD 3770. “Алтарь Апостолов”
+Event/1.evd:dialogue/24	0	…Что это… Что здесь происходит?!
+Event/1.evd:dialogue/25	0	Докладываю!
+Event/1.evd:dialogue/25	1	На Алтаре Апостолов
+Event/1.evd:dialogue/25	2	развёртывается вирус!
+Event/1.evd:dialogue/26	0	Тип неизвестен, ранг неизвестен,
+Event/1.evd:dialogue/26	1	все характеристики неизвестны!
+Event/1.evd:dialogue/27	0	…Вирус нового типа?!
+Event/1.evd:dialogue/27	1	Но эти толчки…
+Event/1.evd:dialogue/27	2	Дело явно нешуточное!
+Event/1.evd:dialogue/28	0	Отец!!
+Event/1.evd:dialogue/29	0	Отец!
+Event/1.evd:dialogue/29	1	Правда, что появился
+Event/1.evd:dialogue/29	2	новый вид вируса?!
+Event/1.evd:dialogue/30	0	Болван!
+Event/1.evd:dialogue/30	1	При посторонних называй меня главнокомандующим!
+Event/1.evd:dialogue/31	0	Сейчас не время
+Event/1.evd:dialogue/31	1	об этом говорить!
+Event/1.evd:dialogue/31	2	Так что там за противник?
+Event/1.evd:dialogue/32	0	Никаких данных ― ни о типе,
+Event/1.evd:dialogue/32	1	ни о ранге. Совершенно неизвестный вирус.
+Event/1.evd:dialogue/33	0	…Понятно.
+Event/1.evd:dialogue/33	1	Тем интереснее будет
+Event/1.evd:dialogue/33	2	его одолеть.
+Event/1.evd:dialogue/34	0	Ну что ж!
+Event/1.evd:dialogue/34	1	Пора немного размяться!
+Event/1.evd:dialogue/35	0	Стоять, Лайнер!
+Event/1.evd:dialogue/36	0	Кто тебе позволил?
+Event/1.evd:dialogue/37	0	…А?
+Event/1.evd:dialogue/38	0	Кто приказал тебе
+Event/1.evd:dialogue/38	1	идти с ним сражаться?!
+Event/1.evd:dialogue/38	2	Никакой самодеятельности!
+Event/1.evd:dialogue/39	0	Пока мы тут препираемся,
+Event/1.evd:dialogue/39	1	вирус всю Платину разнесёт!
+Event/1.evd:dialogue/40	0	Кому ты служишь, рыцарь?!
+Event/1.evd:dialogue/40	1	Отвечай, Лайнер!
+Event/1.evd:dialogue/41	0	…Госпоже Шурелии.
+Event/1.evd:dialogue/42	0	Тогда приказы госпожи Шурелии
+Event/1.evd:dialogue/42	1	должны определять твои действия.
+Event/1.evd:dialogue/42	2	В этом твой долг.
+Event/1.evd:dialogue/43	0	Для того ты и стал рыцарем Элемии,
+Event/1.evd:dialogue/43	1	разве не так?!
+Event/1.evd:dialogue/44	0	…
+Event/1.evd:dialogue/45	0	Леард.
+Event/1.evd:dialogue/45	1	Какова обстановка на Алтаре Апостолов?
+Event/1.evd:dialogue/46	0	Госпожа Шурелия!
+Event/1.evd:dialogue/47	0	В настоящее время
+Event/1.evd:dialogue/47	1	Алтарь Апостолов
+Event/1.evd:dialogue/47	2	занят вирусом.
+Event/1.evd:dialogue/48	0	Ни о типе, ни о возможностях вируса
+Event/1.evd:dialogue/48	1	пока ничего выяснить
+Event/1.evd:dialogue/48	2	не удалось.
+Event/1.evd:dialogue/49	0	Понятно.
+Event/1.evd:dialogue/49	1	Я отправлюсь на разведку.
+Event/1.evd:dialogue/49	2	Лайнер, следуйте за мной.
+Event/1.evd:dialogue/50	0	Да! Конечно!
+Event/1.evd:dialogue/51	0	Ну что, отец, видел?
+Event/1.evd:dialogue/51	1	На меня рассчитывают!
+Event/1.evd:dialogue/51	2	Теперь понял?
+Event/1.evd:dialogue/52	0	…
+Event/1.evd:dialogue/53	0	Итак, мы отправляемся. Леард, прошу вас позаботиться
+Event/1.evd:dialogue/53	1	о безопасности города.
+Event/1.evd:dialogue/54	0	Есть! Положитесь на меня.
+Event/1.evd:dialogue/54	1	Госпожа Шурелия, будьте осторожны.
+Event/1.evd:dialogue/55	0	Лайнер.
+Event/1.evd:dialogue/56	0	Вряд ли от тебя там
+Event/1.evd:dialogue/56	1	будет много проку… Но хоть под ногами не путайся.
+Event/1.evd:dialogue/57	0	…Ещё бы!
+Event/1.evd:dialogue/57	1	Я обязательно
+Event/1.evd:dialogue/57	2	одолею этого вируса!
+Event/1.evd:dialogue/58	0	Хм… Долго ещё ты будешь размахивать мечом, словно малый ребёнок, Лайнер…
+Event/1.evd:dialogue/59	0	Ч-что это за тварь?!
+Event/1.evd:dialogue/60	0	…Да уж, такого вируса
+Event/1.evd:dialogue/60	1	я ещё не видел.
+Event/1.evd:dialogue/61	0	…Опять вылез с Алтаря Апостолов!
+Event/1.evd:dialogue/61	1	Что это вообще за место?
+Event/1.evd:dialogue/62	0	Хватит пустых разговоров.
+Event/1.evd:dialogue/62	1	Всем приготовиться к бою!
+Event/1.evd:dialogue/63	0	Отлично!
+Event/1.evd:dialogue/63	1	Быстро с ним разберёмся!
+Event/1.evd:dialogue/64	0	Подождите, Лайнер.
+Event/1.evd:dialogue/64	1	Сначала я проведу анализ.
+Event/1.evd:dialogue/66	0	…Действительно… Ни с одним из прежних образцов
+Event/1.evd:dialogue/66	1	совпадений нет.
+Event/1.evd:dialogue/67	0	Модель поведения, свойства ―
+Event/1.evd:dialogue/67	1	ничего не известно… В этом бою
+Event/1.evd:dialogue/67	2	может произойти что угодно.
+Event/1.evd:dialogue/68	0	Но ведь он всё равно
+Event/1.evd:dialogue/68	1	остаётся вирусом!
+Event/1.evd:dialogue/68	2	Кто первым ударит, тот и победит!
+Event/1.evd:dialogue/69	0	Лайнер! Не бросайся вперёд один. Слушай приказы госпожи Шурелии.
+Event/1.evd:dialogue/70	0	Госпожа Шурелия!
+Event/1.evd:dialogue/71	0	…Пусть это и опасно,
+Event/1.evd:dialogue/71	1	но оставаться в бездействии мы не можем.
+Event/1.evd:dialogue/72	0	Будем сражаться песней, как обычно,
+Event/1.evd:dialogue/72	1	и наблюдать за противником.
+Event/1.evd:dialogue/72	2	Оба ― прикрывайте меня!
+Event/1.evd:dialogue/73	0	Он… стал прозрачным?!
+Event/1.evd:dialogue/73	1	Что же это такое…
+Event/1.evd:dialogue/74	0	Да какая разница!
+Event/1.evd:dialogue/74	1	Получай!!
+Event/1.evd:dialogue/75	0	Прошёл насквозь?!
+Event/1.evd:dialogue/75	1	Удары совсем на него не действуют!
+Event/1.evd:dialogue/76	0	Этот приём… Неужели…!!
+Event/1.evd:dialogue/77	0	А-а-ах!!
+Event/1.evd:dialogue/78	0	Ух…
+Event/1.evd:dialogue/79	0	Так он нас
+Event/1.evd:dialogue/79	1	просто перебьёт!
+Event/1.evd:dialogue/80	0	…Лайнер, Аятанэ.
+Event/1.evd:dialogue/80	1	Пока отступаем.
+Event/1.evd:dialogue/81	0	Что?!
+Event/1.evd:dialogue/82	0	Считаю это разумным решением.
+Event/1.evd:dialogue/82	1	Вернёмся.
+Event/1.evd:dialogue/83	0	Да погодите вы!
+Event/1.evd:dialogue/83	1	Мы же рыцари Элемии! Наша работа ― уничтожать вирусов!
+Event/1.evd:dialogue/84	0	А вы хотите бросить всё
+Event/1.evd:dialogue/84	1	и сбежать, когда дело настолько плохо?!
+Event/1.evd:dialogue/85	0	Лайнер! Как ты разговариваешь с госпожой Шурелией?!
+Event/1.evd:dialogue/86	0	Ничего страшного.
+Event/1.evd:dialogue/86	1	Лайнер, скажите лучше:
+Event/1.evd:dialogue/87	0	если мы здесь погибнем,
+Event/1.evd:dialogue/87	1	кто защитит эту землю?
+Event/1.evd:dialogue/88	0	Но…!!
+Event/1.evd:dialogue/89	0	Я прекрасно понимаю ваши чувства.
+Event/1.evd:dialogue/89	1	Однако умение трезво оценивать обстановку тоже важно для рыцаря.
+Event/1.evd:dialogue/90	0	Мы отступаем.
+Event/1.evd:dialogue/90	1	Это приказ!
+Event/1.evd:dialogue/91	0	Слушаюсь…
+Event/1.evd:dialogue/92	0	А-а-а!!
+Event/1.evd:dialogue/93	0	Ух!!
+Event/1.evd:dialogue/94	0	А-а-ах!!
+Event/1.evd:dialogue/95	0	Небо…
+Event/1.evd:dialogue/96	0	Неспокойно…
+Event/1.evd:dialogue/97	0	Госпожа Шурелия! Что это?!
+Event/1.evd:dialogue/98	0	Похоже, силовые линии во всей округе повреждены.
+Event/1.evd:dialogue/99	0	Вероятно, работа всех городских систем Платины полностью парализована… Сопротивляться вирусу
+Event/1.evd:dialogue/99	1	мы уже не сможем.
+Event/1.evd:dialogue/100	0	Не может быть…
+Event/1.evd:dialogue/100	1	Такого ведь ещё ни разу…!!
+Event/1.evd:dialogue/101	0	Такого не было… со времён двух великих катастроф глубокой древности…
+Event/1.evd:dialogue/102	0	Немедленно возвращаемся в Платину. Нужно созвать экстренное совещание.
+Event/1.evd:dialogue/103	0	Догнал нас.
+Event/1.evd:dialogue/104	0	Плохо дело!!
+Event/1.evd:dialogue/105	0	Аятанэ!!
+Event/1.evd:dialogue/106	0	Чуть не попались.
+Event/1.evd:dialogue/106	1	Ну же, скорее! Пока есть время!
+Event/1.evd:dialogue/107	0	А ты, Аятанэ?!
+Event/1.evd:dialogue/108	0	Я ещё немного побуду здесь.
+Event/1.evd:dialogue/109	0	Но… тогда вы…!
+Event/1.evd:dialogue/110	0	Времени нет!
+Event/1.evd:dialogue/111	0	Госпожа Шурелия, Лайнер…
+Event/1.evd:dialogue/111	1	простите!
+Event/1.evd:dialogue/112	0	Аятанэ!!
+Event/1.evd:dialogue/113	0	Аятанэ-э-э!!!
+Event/1.evd:dialogue/114	0	…Лайнер.
+Event/1.evd:dialogue/114	1	И здесь мы долго не продержимся.
+Event/1.evd:dialogue/114	2	Скорее в Платину…
+Event/1.evd:dialogue/115	0	Вы предлагаете бросить Аятанэ
+Event/1.evd:dialogue/115	1	и уйти?!
+Event/1.evd:dialogue/115	2	Но как же…
+Event/1.evd:dialogue/116	0	Да, оставить Аятанэ
+Event/1.evd:dialogue/116	1	и идти дальше тяжело…
+Event/1.evd:dialogue/117	0	Однако, оставаясь здесь,
+Event/1.evd:dialogue/117	1	мы ничего не добьёмся.
+Event/1.evd:dialogue/118	0	Если мы вернёмся в Платину и разработаем план действий, то в итоге сможем спасти и Аятанэ.
+Event/1.evd:dialogue/119	0	…
+Event/1.evd:dialogue/120	0	Лайнер.
+Event/1.evd:dialogue/121	0	Аятанэ… Жди меня!
+Event/1.evd:dialogue/122	0	!!
+Event/1.evd:dialogue/123	0	Ч-что?!
+Event/1.evd:dialogue/124	0	Проклятье! Опять!
+Event/1.evd:dialogue/125	0	Ах ты!!
+Event/1.evd:dialogue/126	0	Лайнер, теперь удары на этого вируса не подействуют!
+Event/1.evd:dialogue/127	0	Лайнер!
+Event/1.evd:dialogue/127	1	Пока отступаем!
+Event/1.evd:dialogue/128	0	Проклятье…
+Event/1.evd:dialogue/128	1	А как же Аятанэ…
+Event/1.evd:dialogue/129	0	Мы тоже в опасности…
+Event/1.evd:dialogue/129	1	Если он перекроет тот проход,
+Event/1.evd:dialogue/129	2	мы не сможем вернуться в Платину…
+Event/1.evd:dialogue/130	0	Госпожа Шурелия, вам совсем не жаль Аятанэ?! Как вы можете быть так спокойны?!
+Event/1.evd:dialogue/131	0	Я администратор…
+Event/1.evd:dialogue/131	1	Мне нельзя действовать,
+Event/1.evd:dialogue/131	2	поддавшись личным чувствам.
+Event/1.evd:dialogue/132	0	…
+Event/1.evd:dialogue/133	0	Лайнер… Успокойтесь
+Event/1.evd:dialogue/133	1	и выслушайте меня.
+Event/1.evd:dialogue/134	0	Обычными способами этого вируса не уничтожить.
+Event/1.evd:dialogue/135	0	Он способен превращаться в сгусток энергии и мгновенно перемещаться внутри Башни. Поэтому ни стены, ни удары его не остановят.
+Event/1.evd:dialogue/136	0	…Значит, мы ничего не можем ему противопоставить…
+Event/1.evd:dialogue/137	0	…Есть один способ.
+Event/1.evd:dialogue/138	0	Правда?!
+Event/1.evd:dialogue/138	1	Какой же?!
+Event/1.evd:dialogue/139	0	Тот легендарный кристалл…
+Event/1.evd:dialogue/140	0	Гимн-кристалл ―
+Event/1.evd:dialogue/140	1	вот чем нужно воспользоваться.
+Event/1.evd:dialogue/141	0	Гимн-кристалл!
+Event/1.evd:dialogue/141	1	…С которым легендарная святая дева
+Event/1.evd:dialogue/141	2	спасла мир…
+Event/1.evd:dialogue/142	0	Да. Причём нам нужен
+Event/1.evd:dialogue/142	1	кристалл определённого вида ― “Парджа”.
+Event/1.evd:dialogue/143	0	Гимн-кристалл
+Event/1.evd:dialogue/143	1	“Парджа”…
+Event/1.evd:dialogue/144	0	Но сейчас этого кристалла
+Event/1.evd:dialogue/144	1	в Платине
+Event/1.evd:dialogue/144	2	нет.
+Event/1.evd:dialogue/145	0	Говорят, он находится на парящем материке Крылья Хоруса, на несколько тысяч стонов ниже нас.
+Event/1.evd:dialogue/146	0	В нижнем мире…!
+Event/1.evd:dialogue/146	1	Но разве нам не запрещено туда спускаться?!
+Event/1.evd:dialogue/147	0	Лайнер.
+Event/1.evd:dialogue/147	1	Я хочу обратиться к вам с просьбой,
+Event/1.evd:dialogue/147	2	хотя понимаю, как многого прошу.
+Event/1.evd:dialogue/148	0	Спуститесь на Крылья Хоруса
+Event/1.evd:dialogue/148	1	и найдите “Парджу”…
+Event/1.evd:dialogue/149	0	За этой дверью ―
+Event/1.evd:dialogue/149	1	запечатанный воздушный корабль. Отправляйтесь на нём к Крыльям Хоруса.
+Event/1.evd:dialogue/150	0	Что?!
+Event/1.evd:dialogue/150	1	Но воздушный корабль…
+Event/1.evd:dialogue/151	0	Сейчас чрезвычайная ситуация…
+Event/1.evd:dialogue/151	1	В порядке исключения я разрешаю его использовать.
+Event/1.evd:dialogue/152	0	Н-но это…
+Event/1.evd:dialogue/152	1	Так внезапно… Вы же просите невозможного!
+Event/1.evd:dialogue/153	0	Мир стоит на краю гибели! Ещё немного ― и катастрофа повторится в третий раз…
+Event/1.evd:dialogue/154	0	Госпожа… Шурелия…
+Event/1.evd:dialogue/155	0	…П-простите.
+Event/1.evd:dialogue/155	1	Я не должна была кричать…
+Event/1.evd:dialogue/156	0	Просто… с этим заданием справится не каждый.
+Event/1.evd:dialogue/157	0	Именно вам, Лайнер,
+Event/1.evd:dialogue/157	1	я и хочу его доверить…
+Event/1.evd:dialogue/158	0	…Да.
+Event/1.evd:dialogue/158	1	Я понял.
+Event/1.evd:dialogue/159	0	А вы, госпожа Шурелия…
+Event/1.evd:dialogue/160	0	Я… администратор.
+Event/1.evd:dialogue/161	0	Пока вирус бесчинствует здесь, я не могу уйти.
+Event/1.evd:dialogue/162	0	Но как же!
+Event/1.evd:dialogue/162	1	Я не могу вас здесь оставить!
+Event/1.evd:dialogue/163	0	Со мной… всё будет в порядке.
+Event/1.evd:dialogue/164	0	Ну же, скорее!
+Event/1.evd:dialogue/164	1	У нас нет
+Event/1.evd:dialogue/164	2	ни мгновения!
+Event/1.evd:dialogue/165	0	Так вот он… Запечатанный воздушный корабль!
+Event/1.evd:dialogue/166	0	Лайнер…
+Event/1.evd:dialogue/166	1	Возьмите…
+Event/1.evd:dialogue/167	0	Это…
+Event/1.evd:dialogue/168	0	Здесь хранится
+Event/1.evd:dialogue/168	1	объёмная схема “Парджи”.
+Event/1.evd:dialogue/169	0	Она поможет вам
+Event/1.evd:dialogue/169	1	в пути.
+Event/1.evd:dialogue/170	0	Предмет
+Event/1.evd:dialogue/170	1	“Гимн-брошь”
+Event/1.evd:dialogue/170	2	получен!
+Event/1.evd:dialogue/171	0	…Лайнер.
+Event/1.evd:dialogue/172	0	А…?
+Event/1.evd:dialogue/173	0	Прошу… Кристалл…
+Event/1.evd:dialogue/174	0	Этот мир…
+Event/1.evd:dialogue/175	0	…Я могу положиться… только на вас!
+Event/1.evd:dialogue/176	0	…
+Event/1.evd:dialogue/177	0	Госпожа Шурелия…
+Event/1.evd:dialogue/177	1	Я обязательно вернусь с “Парджей”!
+Event/1.evd:dialogue/178	0	А до тех пор…
+Event/1.evd:dialogue/178	1	Держитесь!
+Event/1.evd:dialogue/179	0	…
+Event/1.evd:dialogue/180	0	Сначала разверну вокруг цели резонансное поле.
+Event/1.evd:dialogue/181	0	Как только будет достигнута критическая точка, исполню песню. Итак, приготовиться к бою!
+Event/1.evd:choice/0/0	0	Да
+Event/1.evd:choice/0/1	0	Нет
+Event/29.evd:dialogue/0	0	Лайнер.
+Event/29.evd:dialogue/1	0	Что?
+Event/29.evd:dialogue/2	0	Если пойдём дальше, в Немо
+Event/29.evd:dialogue/2	1	доберёмся только глубокой ночью.
+Event/29.evd:dialogue/3	0	Может, разобьём здесь лагерь и выспимся?
+Event/29.evd:dialogue/3	1	А я пока дров поищу.
+Event/29.evd:dialogue/4	0	Джек, спасибо тебе.
+Event/29.evd:dialogue/5	0	Т-ты чего это вдруг?..
+Event/29.evd:dialogue/6	0	Благодаря тебе я наконец вижу, как двигаться дальше.
+Event/29.evd:dialogue/7	0	Да ничего я особо и не сделал.
+Event/29.evd:dialogue/8	0	Может быть… Но одному мне всё равно было бы не по себе. И в этом ты меня тоже выручил.
+Event/29.evd:dialogue/9	0	Кстати, а ты куда
+Event/29.evd:dialogue/9	1	так торопишься?
+Event/29.evd:dialogue/10	0	…
+Event/29.evd:dialogue/10	1	А, да…
+Event/29.evd:dialogue/11	0	Если не хочешь рассказывать,
+Event/29.evd:dialogue/11	1	можешь и не рассказывать.
+Event/29.evd:dialogue/12	0	Нет…
+Event/29.evd:dialogue/12	1	Просто…
+Event/29.evd:dialogue/13	0	Что?..
+Event/29.evd:dialogue/13	1	Так ты всё-таки
+Event/29.evd:dialogue/13	2	Апостол Элемии!
+Event/29.evd:dialogue/14	0	Говорю же, это правда.
+Event/29.evd:dialogue/14	1	И на том воздушном корабле я действительно
+Event/29.evd:dialogue/14	2	сюда прилетел…
+Event/29.evd:dialogue/15	0	Ладно, ладно!
+Event/29.evd:dialogue/15	1	Зря я тебе тогда не поверил…
+Event/29.evd:dialogue/16	0	Ну и что же понадобилось здесь
+Event/29.evd:dialogue/16	1	почтенному Апостолу Элемии, которому полагается быть на вершине Башни?
+Event/29.evd:dialogue/17	0	Мне нужно найти гимн-кристалл под названием “Парджа” и доставить его обратно.
+Event/29.evd:dialogue/18	0	Гимн-кристалл ― это
+Event/29.evd:dialogue/18	1	тот самый… драгоценный камень, которым легендарная святая
+Event/29.evd:dialogue/18	2	спасла мир?!
+Event/29.evd:dialogue/19	0	Да.
+Event/29.evd:dialogue/20	0	…Вот он.
+Event/29.evd:dialogue/21	0	Ч-что это такое?..
+Event/29.evd:dialogue/21	1	Ничего себе…
+Event/29.evd:dialogue/22	0	Это “Парджа”.
+Event/29.evd:dialogue/22	1	…Ничего о ней не знаешь?
+Event/29.evd:dialogue/23	0	Нет, я ведь гимн-кристаллов никогда не видел. Но и задание же тебе досталось.
+Event/29.evd:dialogue/24	0	…Да.
+Event/29.evd:dialogue/25	0	Только с кораблём в таком состоянии, даже если кристалл найдёшь,
+Event/29.evd:dialogue/25	1	наверх не вернёшься.
+Event/29.evd:dialogue/26	0	Как-нибудь починю и вернусь.
+Event/29.evd:dialogue/26	1	Интересно, в Немо найдётся
+Event/29.evd:dialogue/26	2	инженер, который его починит?..
+Event/29.evd:dialogue/27	0	Может, и найдётся…
+Event/29.evd:dialogue/27	1	Но я таких не знаю.
+Event/29.evd:dialogue/28	0	В таких технологиях Тэнпа, конечно, впереди всех. Но к Тэнпе
+Event/29.evd:dialogue/28	1	ни за что не обращайся.
+Event/29.evd:dialogue/29	0	…Д-да…
+Event/29.evd:dialogue/30	0	…
+Event/29.evd:dialogue/31	0	Слушай, а тогда
+Event/29.evd:dialogue/31	1	можно по Башне наверх подняться?
+Event/29.evd:dialogue/32	0	По Башне подняться?!
+Event/29.evd:dialogue/33	0	…Всё-таки не получится, да?..
+Event/29.evd:dialogue/34	0	Нет, ну… Вообще-то можно.
+Event/29.evd:dialogue/35	0	В Башне есть ведущая до самого верха
+Event/29.evd:dialogue/35	1	лестница.
+Event/29.evd:dialogue/36	0	Но так просто
+Event/29.evd:dialogue/36	1	до конца не поднимешься.
+Event/29.evd:dialogue/36	2	На пути есть преграда.
+Event/29.evd:dialogue/37	0	Что за преграда?..
+Event/29.evd:dialogue/38	0	Город народа теру.
+Event/29.evd:dialogue/38	1	На полпути к вершине Башни живёт народ
+Event/29.evd:dialogue/38	2	теру.
+Event/29.evd:dialogue/39	0	Они людей не любят.
+Event/29.evd:dialogue/39	1	Выстроили огромные ворота и людей
+Event/29.evd:dialogue/39	2	наверх не пропускают.
+Event/29.evd:dialogue/40	0	Понятно…
+Event/29.evd:dialogue/40	1	Значит, всё-таки не получится.
+Event/29.evd:dialogue/41	0	…
+Event/29.evd:dialogue/42	0	Но прежде чем об этом думать…
+Event/29.evd:dialogue/42	1	Надо сначала “Парджу”
+Event/29.evd:dialogue/42	2	найти…
+Event/29.evd:dialogue/43	0	Прости, но с этим
+Event/29.evd:dialogue/43	1	я тебе не помогу.
+Event/29.evd:dialogue/43	2	Придётся искать сведения в Немо.
+Event/29.evd:dialogue/44	0	Понятно…
+Event/29.evd:dialogue/45	0	Ладно, ночь уже на дворе.
+Event/29.evd:dialogue/45	1	Пора спать.
+Event/29.evd:dialogue/46	0	…Да.
+Event/29.evd:dialogue/47	0	Слушай, Лайнер…
+Event/29.evd:dialogue/47	1	Ты…
+Event/29.evd:dialogue/48	0	…А?
+Event/29.evd:dialogue/49	0	…Нет, ничего.
+Event/29.evd:dialogue/50	0	…?
+Event/29.evd:dialogue/51	0	Лайнер Барсерт, значит… Чего только в жизни не бывает.
+Event/29.evd:dialogue/52	0	…
+Event/29.evd:dialogue/53	0	…Может, он что-то
+Event/29.evd:dialogue/53	1	и знает.
+Event/29.evd:dialogue/53	2	Попробую ненавязчиво расспросить.
+Event/29.evd:dialogue/54	0	…Жди меня, Миша.
+Event/29.evd:dialogue/55	0	Отец!
+Event/29.evd:dialogue/55	1	Почему Аятанэ прошёл,
+Event/29.evd:dialogue/55	2	а меня одного не приняли?!
+Event/29.evd:dialogue/56	0	…
+Event/29.evd:dialogue/57	0	Я что, где-то оплошал?!
+Event/29.evd:dialogue/58	0	…Главнокомандующий. Лайнер соответствует всем критериям отбора
+Event/29.evd:dialogue/58	1	в рыцари Элемии.
+Event/29.evd:dialogue/59	0	Причин для отказа
+Event/29.evd:dialogue/59	1	я не вижу…
+Event/29.evd:dialogue/60	0	Лайнер. Ты не можешь вечно
+Event/29.evd:dialogue/60	1	забавляться с мечом.
+Event/29.evd:dialogue/61	0	Так вот… в чём
+Event/29.evd:dialogue/61	1	было дело…
+Event/29.evd:dialogue/61	2	Опять ты за своё!
+Event/29.evd:dialogue/62	0	Ты уже достаточно взрослый.
+Event/29.evd:dialogue/62	1	Хватит размахивать мечом! Пора взяться за перо!
+Event/29.evd:dialogue/63	0	Стань мужчиной, достойным сменить меня и править Платиной!
+Event/29.evd:dialogue/64	0	Хватит решать всё
+Event/29.evd:dialogue/64	1	за меня…
+Event/29.evd:dialogue/65	0	Ты всегда действуешь исподтишка! Да кто после такого тебя
+Event/29.evd:dialogue/65	1	слушать станет?!
+Event/29.evd:dialogue/66	0	Думаешь, такими способами заставишь меня в политику
+Event/29.evd:dialogue/66	1	податься? Я своего
+Event/29.evd:dialogue/66	2	решения ни за что не изменю!
+Event/29.evd:dialogue/67	0	…Главнокомандующий.
+Event/29.evd:dialogue/67	1	Человека нельзя
+Event/29.evd:dialogue/67	2	переубедить таким способом.
+Event/29.evd:dialogue/68	0	Тем более Лайнер своими трудами, своими силами стал
+Event/29.evd:dialogue/68	1	рыцарем Элемии.
+Event/29.evd:dialogue/69	0	Каковы бы ни были ваши причины, лишать его
+Event/29.evd:dialogue/69	1	этого звания недопустимо.
+Event/29.evd:dialogue/70	0	…
+Event/29.evd:dialogue/71	0	Хм. …Ради госпожи Шурелии на этот раз
+Event/29.evd:dialogue/71	1	я тебя приму.
+Event/29.evd:dialogue/72	0	Но рано или поздно в политику
+Event/29.evd:dialogue/72	1	тебе придётся прийти.
+Event/29.evd:dialogue/73	0	…
+Event/29.evd:dialogue/74	0	…айнер!
+Event/29.evd:dialogue/74	1	Эй, Лайнер!
+Event/29.evd:dialogue/75	0	…А?
+Event/29.evd:dialogue/76	0	Тебя по утрам не добудишься?
+Event/29.evd:dialogue/76	1	Ну же, пора идти.
+Event/29.evd:dialogue/76	2	Собирайся.
+Event/29.evd:dialogue/77	0	…А, да…
+Event/29.evd:dialogue/78	0	(Неприятный сон…
+Event/29.evd:dialogue/78	1	И всё же… Госпожа Шурелия… Аятанэ… Как они там?..)
+Event/29.evd:dialogue/79	0	Ещё немного пройдём ―
+Event/29.evd:dialogue/79	1	и будем в городе-аэропорту Немо.
+Event/29.evd:dialogue/79	2	Когда придём, покажу тебе город.
+Event/29.evd:dialogue/80	0	Ах да… Когда придём в город,
+Event/29.evd:dialogue/80	1	о том, что ты Апостол Элемии,
+Event/29.evd:dialogue/80	2	помалкивай.
+Event/29.evd:dialogue/81	0	В нашем мире вы вроде богов. Прознают, кто ты, ― ещё используют тебя в каком-нибудь грязном деле.
+Event/29.evd:choice/0/0	0	Да
+Event/29.evd:choice/0/1	0	Нет
+Event/27.evd:dialogue/0	0	Ну что, готов?!
+Event/27.evd:dialogue/1	0	Да, хоть сейчас!
+Event/27.evd:dialogue/2	0	Ещё раз: этому зверю
+Event/27.evd:dialogue/2	1	можно нанести только
+Event/27.evd:dialogue/2	2	огненный урон.
+Event/27.evd:dialogue/3	0	Моя пушка наносит огненный урон, так что сгодится, а твой
+Event/27.evd:dialogue/3	1	меч ― нет.
+Event/27.evd:dialogue/4	0	Старайся почаще использовать “Мессо”
+Event/27.evd:dialogue/4	1	в бою.
+Event/27.evd:dialogue/5	0	Справились!
+Event/27.evd:dialogue/6	0	Да…
+Event/27.evd:dialogue/6	1	Теперь воздушный корабль
+Event/27.evd:dialogue/6	2	мне вернут!
+Event/27.evd:dialogue/7	0	Ну,
+Event/27.evd:dialogue/7	1	идём в лес Виола!
+Event/27.evd:choice/0/0	0	Да
+Event/27.evd:choice/0/1	0	Нет
+Event/50.evd:dialogue/0	0	?!
+Event/50.evd:dialogue/0	1	Что-то там шумят.
+Event/50.evd:dialogue/1	0	Это… страж Башни, A.B.R.?! Почему
+Event/50.evd:dialogue/1	1	он нападает на людей?!
+Event/50.evd:dialogue/2	0	Не до того сейчас,
+Event/50.evd:dialogue/2	1	скорее спасать людей!
+Event/50.evd:dialogue/3	0	!!
+Event/50.evd:dialogue/4	0	Нет…
+Event/50.evd:dialogue/5	0	Это же та девушка!
+Event/50.evd:dialogue/6	0	Ч-что это?
+Event/50.evd:dialogue/7	0	Это… гармония.
+Event/50.evd:dialogue/7	1	Так ты
+Event/50.evd:dialogue/7	2	рейватель?!
+Event/50.evd:dialogue/8	0	………
+Event/50.evd:dialogue/9	0	Тогда всё просто.
+Event/50.evd:dialogue/9	1	Мне нужна твоя помощь.
+Event/50.evd:dialogue/10	0	…От моей силы
+Event/50.evd:dialogue/10	1	никакого толку.
+Event/50.evd:dialogue/11	0	Всё будет хорошо.
+Event/50.evd:dialogue/11	1	Тебе нужно только петь!
+Event/50.evd:dialogue/12	0	Я всего лишь
+Event/50.evd:dialogue/12	1	рейватель класса D.
+Event/50.evd:dialogue/12	2	И песен я почти не знаю…
+Event/50.evd:dialogue/13	0	Класса?.. Ладно, это неважно. Просто попробуй спеть, как обычно.
+Event/50.evd:dialogue/14	0	Сейчас он нападёт!
+Event/50.evd:dialogue/15	0	Не может быть…
+Event/50.evd:dialogue/16	0	Что это было?..
+Event/50.evd:dialogue/16	1	Просто невероятно.
+Event/50.evd:dialogue/17	0	Это случаем не один
+Event/50.evd:dialogue/17	1	из Апостолов Элемии?
+Event/50.evd:dialogue/18	0	Думаешь? По-моему, от нас
+Event/50.evd:dialogue/18	1	они не так уж отличаются.
+Event/50.evd:dialogue/19	0	Вот те на…
+Event/50.evd:dialogue/19	1	Эй, Лайнер!
+Event/50.evd:dialogue/19	2	Ну ты и разошёлся.
+Event/50.evd:dialogue/20	0	Я же только что сказал:
+Event/50.evd:dialogue/20	1	“Не выдавай себя”, а теперь
+Event/50.evd:dialogue/20	2	всё и так очевидно!
+Event/50.evd:dialogue/21	0	А что мне оставалось? Сам видел, что тут творилось.
+Event/50.evd:dialogue/22	0	…Ну и ну.
+Event/50.evd:dialogue/22	1	Теперь, что бы ни случилось,
+Event/50.evd:dialogue/22	2	я ни при чём… Ясно?
+Event/50.evd:dialogue/23	0	Благодаря тебе мы всё-таки
+Event/50.evd:dialogue/23	1	победили. Спасибо.
+Event/50.evd:dialogue/24	0	Я ведь ничего не сделала…
+Event/50.evd:dialogue/24	1	Скорее, я тебе только
+Event/50.evd:dialogue/24	2	мешала, наверное…
+Event/50.evd:dialogue/25	0	Ничего подобного.
+Event/50.evd:dialogue/25	1	Именно благодаря тебе
+Event/50.evd:dialogue/25	2	мы его и одолели.
+Event/50.evd:dialogue/26	0	Обычно мне бы с ним
+Event/50.evd:dialogue/26	1	пришлось повозиться.
+Event/50.evd:dialogue/26	2	Так что это твоя заслуга.
+Event/50.evd:dialogue/27	0	………
+Event/50.evd:dialogue/28	0	Благодарю вас. Вы уберегли город от опасности.
+Event/50.evd:dialogue/29	0	Тебя, кажется, Лайнером…
+Event/50.evd:dialogue/29	1	зовут, верно?
+Event/50.evd:dialogue/29	2	Мы встречались в деревне Карулу.
+Event/50.evd:dialogue/30	0	О, так вы знакомы?
+Event/50.evd:dialogue/31	0	Д-да…
+Event/50.evd:dialogue/31	1	Правда, в деревне Карулу
+Event/50.evd:dialogue/31	2	мы виделись всего раз.
+Event/50.evd:dialogue/32	0	Ты спас Орику,
+Event/50.evd:dialogue/32	1	когда ей грозила опасность. Я тебе
+Event/50.evd:dialogue/32	2	безмерно благодарен.
+Event/50.evd:dialogue/33	0	Если вы не против, не зайдёте
+Event/50.evd:dialogue/33	1	в церковь, которой мы служим?
+Event/50.evd:dialogue/34	0	Хочу вас отблагодарить…
+Event/50.evd:dialogue/34	1	Да и есть кое-кто,
+Event/50.evd:dialogue/34	2	с кем я хотел бы тебя познакомить, Лайнер.
+Event/50.evd:dialogue/35	0	Хорошо.
+Event/50.evd:dialogue/35	1	Тогда ненадолго заглянем.
+Event/50.evd:dialogue/36	0	………
+Event/50.evd:dialogue/37	0	Теперь можно посетить церковь Эль-Элемии!
+Event/50.evd:dialogue/38	0	В церковь Эль-Элемии
+Event/50.evd:dialogue/38	1	можно попасть через карту города.
+Event/50.evd:dialogue/39	0	…Не могу, я… не знаю… Что мне делать?
+Event/50.evd:dialogue/40	0	Что?! Д-да просто спой какую-нибудь песню! Помощнее!
+Event/50.evd:dialogue/41	0	…Какую песню мне петь? …Выбери.
+Event/50.evd:dialogue/42	0	Когда внизу справа появится подсказка, нажми кнопку
+Event/50.evd:dialogue/42	1	 ― так ты сможешь дать мне команду.
+Event/50.evd:dialogue/43	0	Нет. Сначала дай мне команду.
+Event/50.evd:dialogue/43	1	 ― этой кнопкой открывается меню команд.
+Event/50.evd:dialogue/44	0	Теперь выбери “Петь”, а потом укажи, какую песню мне спеть.
+Event/50.evd:dialogue/45	0	…Ты ещё не выбрал, что мне петь. Выбери скорее.
+Event/50.evd:dialogue/46	0	Красная магия ― это песни для атаки на врагов.
+Event/50.evd:dialogue/47	0	Чем больше силы накопится до исполнения, тем сильнее будет эффект.
+Event/50.evd:dialogue/48	0	Тогда я начну петь.
+Event/50.evd:dialogue/49	0	Синяя магия ― это песни, которые помогают всему отряду.
+Event/50.evd:dialogue/50	0	Пока я пою, они могут восстанавливать HP и повышать характеристики.
+Event/50.evd:dialogue/51	0	Тогда я начну петь.
+Event/50.evd:dialogue/52	0	Песня… изменилась?!
+Event/50.evd:dialogue/53	0	Во мне есть такая сила…
+Event/50.evd:dialogue/54	0	Всё уже готово?
+Event/50.evd:dialogue/55	0	Да… Думаю, уже можно исполнить в любой момент.
+Event/50.evd:dialogue/56	0	Чтобы применить песенную магию, нажми кнопку
+Event/50.evd:dialogue/56	1	 и выбери “Исполнить песню”.
+Event/50.evd:dialogue/57	0	Я немного… устала, кажется.
+Event/50.evd:dialogue/58	0	Когда запас MP упадёт до 0, песня сработает самопроизвольно, так что следи за оставшимися MP.
+Event/50.evd:dialogue/59	0	Кажется… я уже на пределе.
+Event/50.evd:dialogue/60	0	Когда запас MP упадёт до 0, песня сработает самопроизвольно, так что следи за оставшимися MP.
+Event/50.evd:dialogue/61	0	Больше… не могу…
+Event/50.evd:dialogue/62	0	В справку добавлены разделы “Гармония”,
+Event/50.evd:dialogue/62	1	“Песенная магия в бою”
+Event/50.evd:dialogue/62	2	и “Синяя магия”.
+Event/50.evd:dialogue/63	0	Чтобы прочитать эти разделы,
+Event/50.evd:dialogue/63	1	откройте в меню справки
+Event/50.evd:dialogue/63	2	“Как играть”.
+Event/50.evd:choice/0/0	0	Да
+Event/50.evd:choice/0/1	0	Нет
+Event/12.evd:dialogue/0	0	Ах ты дрянь!
+Event/12.evd:dialogue/1	0	Ай!
+Event/12.evd:dialogue/2	0	Из-за того, что ты
+Event/12.evd:dialogue/2	1	копалась, основной отряд
+Event/12.evd:dialogue/2	2	ушёл без нас!
+Event/12.evd:dialogue/3	0	Господин командир, не ругайте её так!
+Event/12.evd:dialogue/4	0	Эта девушка
+Event/12.evd:dialogue/4	1	защищала мою дочь
+Event/12.evd:dialogue/4	2	от чудовищ…
+Event/12.evd:dialogue/5	0	…Это правда?
+Event/12.evd:dialogue/6	0	Д-да…
+Event/12.evd:dialogue/7	0	Дура набитая!
+Event/12.evd:dialogue/7	1	Сколько раз тебе говорить:
+Event/12.evd:dialogue/7	2	ничего не делай без приказа!
+Event/12.evd:dialogue/8	0	Да эта деревня нам
+Event/12.evd:dialogue/8	1	почти ничего не платит!
+Event/12.evd:dialogue/9	0	Не смей делать больше,
+Event/12.evd:dialogue/9	1	чем тебе велено!
+Event/12.evd:dialogue/10	0	П-простите…
+Event/12.evd:dialogue/11	0	Думаешь, извинилась ― и всё?!
+Event/12.evd:dialogue/12	0	Ух!
+Event/12.evd:dialogue/13	0	Ах он!!
+Event/12.evd:dialogue/14	0	Ты! Что ты творишь?!
+Event/12.evd:dialogue/15	0	А ты ещё кто такой?
+Event/12.evd:dialogue/16	0	Я командир войск церкви Эль-Элемии,
+Event/12.evd:dialogue/16	1	Радольф.
+Event/12.evd:dialogue/17	0	Командир церковных войск, говоришь…?
+Event/12.evd:dialogue/18	0	Церковники вздумали учить Тэнпу, как ей вести дела?!
+Event/12.evd:dialogue/18	1	Много вы о себе возомнили.
+Event/12.evd:dialogue/19	0	Это внутреннее дело Тэнпы. Вам, церковникам,
+Event/12.evd:dialogue/19	1	нечего читать нам нотации!
+Event/12.evd:dialogue/20	0	Ни Тэнпа, ни церковь тут ни при чём!
+Event/12.evd:dialogue/21	0	Ч-что вам надо…
+Event/12.evd:dialogue/22	0	Или ты прекратишь её бить, или я сам тебя накажу!
+Event/12.evd:dialogue/23	0	Ч-чёрт…
+Event/12.evd:dialogue/23	1	Больше мы этой деревне
+Event/12.evd:dialogue/23	2	ни за что не поможем!
+Event/12.evd:dialogue/24	0	Эй! Ты тоже идёшь со мной!
+Event/12.evd:dialogue/24	1	Живо!
+Event/12.evd:dialogue/25	0	Ай!
+Event/12.evd:dialogue/26	0	Ну и дела!
+Event/12.evd:dialogue/26	1	Вот за это я и не люблю Тэнпу.
+Event/12.evd:dialogue/27	0	В последнее время Тэнпа
+Event/12.evd:dialogue/27	1	совсем перешла все границы.
+Event/12.evd:dialogue/28	0	Да. Особенно в обращении с рейвателями.
+Event/12.evd:dialogue/29	0	……
+Event/12.evd:dialogue/30	0	…Испугалась?
+Event/12.evd:dialogue/31	0	Нет… Ничего…
+Event/12.evd:dialogue/32	0	Пока служишь в Тэнпе,
+Event/12.evd:dialogue/32	1	подобного обращения
+Event/12.evd:dialogue/32	2	вряд ли избежишь.
+Event/12.evd:dialogue/33	0	Но в церкви ты в безопасности. Во всяком случае, пока я
+Event/12.evd:dialogue/33	1	жив.
+Event/12.evd:dialogue/34	0	…
+Event/12.evd:dialogue/35	0	Эта девушка…
+Event/12.evd:dialogue/36	0	Точно. Это она.
+Event/12.evd:dialogue/37	0	Эй, постой.
+Event/12.evd:dialogue/38	0	!
+Event/12.evd:dialogue/39	0	Это не твоё?
+Event/12.evd:dialogue/40	0	Орика, это твоё?
+Event/12.evd:dialogue/41	0	Так тебя зовут Орика. А я Лайнер.
+Event/12.evd:dialogue/41	1	Рад познакомиться!
+Event/12.evd:dialogue/42	0	…
+Event/12.evd:dialogue/43	0	Нет.
+Event/12.evd:dialogue/43	1	Это не моё…
+Event/12.evd:dialogue/44	0	И потом… кто ты?
+Event/12.evd:dialogue/45	0	Что такое?
+Event/12.evd:dialogue/45	1	Разве вы не знакомы?
+Event/12.evd:dialogue/46	0	…Я его не знаю.
+Event/12.evd:dialogue/47	0	Что?!
+Event/12.evd:dialogue/47	1	А, постой…
+Event/12.evd:dialogue/48	0	Что происходит?
+Event/12.evd:dialogue/48	1	Я был уверен,
+Event/12.evd:dialogue/48	2	что это она…
+Event/12.evd:dialogue/49	0	Ладно. Сейчас важнее
+Event/12.evd:dialogue/49	1	разобраться с кораблём и кристаллом…
+Event/12.evd:dialogue/50	0	Тут, похоже, людно.
+Event/12.evd:dialogue/50	1	Может, удастся
+Event/12.evd:dialogue/50	2	что-нибудь разузнать. Пойду посмотрю.
+Event/12.evd:dialogue/51	0	Магазин “Дешевле некуда”
+Event/12.evd:dialogue/51	1	и гостиница “Под башней”
+Event/12.evd:dialogue/51	2	теперь доступны!
+Event/12.evd:dialogue/52	0	Перемещаться между этими местами можно через карту города.
+Event/12.evd:choice/0/0	0	Да
+Event/12.evd:choice/0/1	0	Нет
+Event/8.evd:dialogue/0	0	Орика!
+Event/8.evd:dialogue/1	0	Командир Радольф…
+Event/8.evd:dialogue/2	0	Я тебя искал.
+Event/8.evd:dialogue/2	1	Где ты была?
+Event/8.evd:dialogue/3	0	Простите.
+Event/8.evd:dialogue/4	0	Ну ладно.
+Event/8.evd:dialogue/4	1	Хорошо, что ты нашлась.
+Event/8.evd:dialogue/5	0	М-м?
+Event/8.evd:dialogue/5	1	Что-то случилось?
+Event/8.evd:dialogue/6	0	Нет. Ничего.
+Event/8.evd:dialogue/7	0	Ничего особенного не нашли.
+Event/8.evd:dialogue/7	1	Ничего не поделаешь ― вернёмся
+Event/8.evd:dialogue/7	2	в деревню Карулу.
+Event/8.evd:dialogue/8	0	Так, поисковая операция завершена.
+Event/8.evd:dialogue/8	1	Возвращаемся в деревню Карулу. Завтра утром
+Event/8.evd:dialogue/8	2	вернёмся в церковь.
+Event/8.evd:dialogue/9	0	Священнослужители, не забывайте
+Event/8.evd:dialogue/9	1	заботиться о своих напарницах-рейвателях.
+Event/8.evd:dialogue/10	0	И в этот раз им снова пришлось
+Event/8.evd:dialogue/10	1	много петь. Наверняка совсем вымотались.
+Event/8.evd:dialogue/11	0	Знаю, знаю.
+Event/8.evd:dialogue/11	1	Я всегда о ней
+Event/8.evd:dialogue/11	2	как следует забочусь.
+Event/8.evd:dialogue/12	0	Ну да… Врёшь ты всё!
+Event/8.evd:dialogue/13	0	Недавно я ведь сама
+Event/8.evd:dialogue/13	1	с ног валилась, а ты: “Не могу заснуть, спой мне колыбельную”…
+Event/8.evd:dialogue/14	0	Ах ты! Ну и дурочка!
+Event/8.evd:dialogue/14	1	Не говори сейчас
+Event/8.evd:dialogue/14	2	о таком!
+Event/8.evd:dialogue/15	0	Что?! Так она тебе ещё и
+Event/8.evd:dialogue/15	1	колыбельные поёт?!
+Event/8.evd:dialogue/15	2	…Вот везёт…
+Event/8.evd:dialogue/16	0	Так, вот вернёмся ―
+Event/8.evd:dialogue/16	1	тогда и наговоритесь.
+Event/8.evd:dialogue/16	2	Всё, идём.
+Event/8.evd:dialogue/17	0	…
+Event/8.evd:dialogue/18	0	Командир…
+Event/8.evd:dialogue/19	0	Что такое, Орика?
+Event/8.evd:dialogue/20	0	Я… Когда же
+Event/8.evd:dialogue/20	1	у меня будет
+Event/8.evd:dialogue/20	2	напарник?
+Event/8.evd:dialogue/21	0	Ну… Вообще-то это решает священник, так что мне трудно сказать…
+Event/8.evd:dialogue/22	0	Ты не волнуйся так.
+Event/8.evd:dialogue/22	1	Скоро и тебе его назначат.
+Event/8.evd:dialogue/23	0	Да… Хотелось бы…
+Event/8.evd:dialogue/23	1	Я уже столько лет
+Event/8.evd:dialogue/23	2	совсем одна…
+Event/8.evd:dialogue/24	0	…
+Event/8.evd:dialogue/25	0	Мне не назначают
+Event/8.evd:dialogue/25	1	напарника потому, что я
+Event/8.evd:dialogue/25	2	и правда такая слабая?
+Event/8.evd:dialogue/26	0	Я же рейватель,
+Event/8.evd:dialogue/26	1	а творить песенную магию
+Event/8.evd:dialogue/26	2	совсем не могу…?
+Event/8.evd:dialogue/27	0	Нет, что ты.
+Event/8.evd:dialogue/27	1	Наверняка у священника
+Event/8.evd:dialogue/27	2	есть свои соображения.
+Event/8.evd:dialogue/28	0	Ну, ты ведь тоже устала, Орика.
+Event/8.evd:dialogue/28	1	Давай отдохнём в деревне.
+Event/8.evd:dialogue/29	0	…Хорошо.
+Event/8.evd:dialogue/30	0	…!!
+Event/8.evd:dialogue/30	1	…Хуже не придумаешь…
+Event/8.evd:dialogue/31	0	Даже если я найду “Парджу”,
+Event/8.evd:dialogue/31	1	теперь мне не вернуться в Платину…
+Event/8.evd:dialogue/32	0	…Проклятье…
+Event/8.evd:dialogue/32	1	Что же мне делать…
+Event/8.evd:dialogue/33	0	Ого…
+Event/8.evd:dialogue/33	1	Вот это крушение! Не зря о нём вся деревня судачит.
+Event/8.evd:dialogue/34	0	Ты кто…
+Event/8.evd:dialogue/35	0	Ого, так тут ещё
+Event/8.evd:dialogue/35	1	остались люди из церкви.
+Event/8.evd:dialogue/35	2	Прошу прощения…
+Event/8.evd:dialogue/36	0	Погоди, я никакого отношения к церкви не имею.
+Event/8.evd:dialogue/37	0	А, так ты не из них.
+Event/8.evd:dialogue/37	1	С этой твоей бронёй поди разберись…
+Event/8.evd:dialogue/37	2	Не пугай так.
+Event/8.evd:dialogue/38	0	Да уж, знатно эта штука грохнулась.
+Event/8.evd:dialogue/39	0	Кто бы ни был за штурвалом,
+Event/8.evd:dialogue/39	1	пилот из него, видать, был никудышный.
+Event/8.evd:dialogue/40	0	Чт…
+Event/8.evd:dialogue/41	0	Ну что ж, тогда…
+Event/8.evd:dialogue/41	1	Детали, за которые можно выручить деньжат,
+Event/8.evd:dialogue/41	2	я, пожалуй, позаимствую.
+Event/8.evd:dialogue/42	0	Эй, погоди!
+Event/8.evd:dialogue/43	0	М-м… А этот материал…
+Event/8.evd:dialogue/43	1	Этот воздушный корабль… Неужели…
+Event/8.evd:dialogue/44	0	Эй! Ты меня слышишь?!
+Event/8.evd:dialogue/45	0	Да чего тебе?
+Event/8.evd:dialogue/45	1	Я тут сосредоточиться пытаюсь…
+Event/8.evd:dialogue/45	2	А ты расшумелся!
+Event/8.evd:dialogue/46	0	Не ройся в моём корабле без спросу!
+Event/8.evd:dialogue/47	0	…В твоём корабле, говоришь?
+Event/8.evd:dialogue/47	1	И чем ты можешь
+Event/8.evd:dialogue/47	2	это доказать?
+Event/8.evd:dialogue/48	0	Н-ничем, но…
+Event/8.evd:dialogue/48	1	Это же тот корабль, на котором я
+Event/8.evd:dialogue/48	2	только что сюда прилетел!
+Event/8.evd:dialogue/49	0	…Не очень-то ты умный.
+Event/8.evd:dialogue/50	0	Он же весь вдребезги! Ты бы не выжил, будь ты на борту.
+Event/8.evd:dialogue/51	0	…То есть ты хочешь сказать,
+Event/8.evd:dialogue/51	1	что я вру?!
+Event/8.evd:dialogue/52	0	Ладно. Пойду пока обратно.
+Event/8.evd:dialogue/52	1	С тобой тут такой шум,
+Event/8.evd:dialogue/52	2	что сосредоточиться невозможно.
+Event/8.evd:dialogue/53	0	Вот уйдёшь ―
+Event/8.evd:dialogue/53	1	тогда я ещё загляну.
+Event/8.evd:dialogue/54	0	Эй!
+Event/8.evd:dialogue/55	0	…Что это вообще за тип?
+Event/8.evd:dialogue/56	0	Слышал я, что внизу народ грубый. Похоже, так и есть.
+Event/8.evd:dialogue/57	0	…Вот только дела мои плохи.
+Event/8.evd:dialogue/57	1	Для начала, как ни крути, придётся
+Event/8.evd:dialogue/57	2	найти какой-нибудь город или деревню.
+Event/8.evd:choice/0/0	0	Да
+Event/8.evd:choice/0/1	0	Нет
+Event/3.evd:dialogue/0	0	Тихо здесь.
+Event/3.evd:dialogue/1	0	Да, полный покой.
+Event/3.evd:dialogue/2	0	Это…
+Event/3.evd:dialogue/3	0	Это… ELMA…
+Event/3.evd:dialogue/4	0	ELMA? Так зовут того вируса?
+Event/3.evd:dialogue/5	0	Нет. ELMA ― это страж Башни, которого я создала.
+Event/3.evd:dialogue/6	0	Просто этот вирус невероятно на него похож.
+Event/3.evd:dialogue/7	0	Страж? Неужели…
+Event/3.evd:dialogue/8	0	Вполне возможно.
+Event/3.evd:dialogue/9	0	Вирусы гнездятся в бинарном информационном поле Башни.
+Event/3.evd:dialogue/10	0	Если они заразят данные стража, это неизбежный результат.
+Event/3.evd:dialogue/11	0	Это только в теории.
+Event/3.evd:dialogue/12	0	Не может быть, чтобы стража госпожи Шурелии так легко захватили!
+Event/3.evd:dialogue/13	0	Разговоры окончены.
+Event/3.evd:dialogue/14	0	Он приближается!
+Event/3.evd:dialogue/15	0	Я подготовлю песню. Прошу вас прикрыть меня!
+Event/3.evd:dialogue/16	0	Слушаюсь.
+Event/3.evd:dialogue/17	0	Ха! Сейчас я тебе покажу всю силу рыцарей Элемии.
+Event/3.evd:dialogue/18	0	Не теряйте бдительности. У вас ещё почти нет боевого опыта.
+Event/3.evd:dialogue/19	0	Да знаю я. Вперёд!
+Event/3.evd:dialogue/20	0	Что?!
+Event/3.evd:dialogue/21	0	Песня госпожи Шурелии…
+Event/3.evd:dialogue/22	0	…
+Event/3.evd:dialogue/23	0	А-а-ах!!
+Event/3.evd:dialogue/24	0	Он может нападать даже в таком состоянии?!!
+Event/3.evd:dialogue/25	0	Прокля-атье!!
+Event/3.evd:dialogue/26	0	Да что же это…
+Event/3.evd:dialogue/27	0	Мы ничего не можем сделать…
+Event/3.evd:dialogue/28	0	Давайте пока отступим.
+Event/3.evd:dialogue/29	0	Отступим?
+Event/3.evd:dialogue/30	0	Похоже, этот вирус способен переходить из бинарного поля в реальный мир и обратно.
+Event/3.evd:dialogue/31	0	Бинарное поле ― мир без материальной формы, где существуют лишь энергетические сущности.
+Event/3.evd:dialogue/32	0	Поэтому он может попасть куда угодно, лишь бы туда вела силовая линия.
+Event/3.evd:dialogue/33	0	Сейчас нам этого вируса не одолеть.
+Event/3.evd:dialogue/34	0	К тому же для вас, только что ставших рыцарями, это слишком тяжёлый противник.
+Event/3.evd:dialogue/34	1	Сейчас разумнее отступить.
+Event/3.evd:dialogue/35	0	Скорее, пока можем!
+Event/3.evd:dialogue/36	0	Я временно перекрою силовой разъём. Скорее наружу!
+Event/3.evd:dialogue/37	0	Хорошо. Лайнер.
+Event/3.evd:dialogue/38	0	Я понял. Я прикрою отход.
+Event/3.evd:dialogue/39	0	Шлюз переборки A7. Для авторизации сделайте шаг вперёд.
+Event/3.evd:dialogue/40	0	Моё имя ― Аятанэ Мититака! Запечатываю силовой разъём!
+Event/3.evd:dialogue/42	0	Код подтверждён.
+Event/3.evd:dialogue/43	0	До закрытия переборки ― 25 секунд. Текущий режим: дальнейший проход через шлюз запрещён.
+Event/3.evd:dialogue/44	0	Это должно выиграть нам немного времени.
+Event/3.evd:dialogue/45	0	Не уверена.
+Event/3.evd:dialogue/46	0	Думаете, энергетическую сущность остановит закрытая дверь?
+Event/3.evd:dialogue/47	0	Тогда что же нам делать…
+Event/3.evd:dialogue/48	0	Остаётся лишь уничтожить его.
+Event/3.evd:dialogue/49	0	Но как его уничтожить, если наши удары не действуют?
+Event/3.evd:dialogue/50	0	Один способ всё же есть.
+Event/3.evd:dialogue/51	0	Какой?
+Event/3.evd:dialogue/52	0	Гимн-кристалл.
+Event/3.evd:dialogue/53	0	Да. Чтобы одолеть этого вируса, нужно лишить его возможности бежать в бинарное поле.
+Event/3.evd:dialogue/54	0	Кристалл, в котором заключена эта сила, ― гимн-кристалл “Парджа”.
+Event/3.evd:dialogue/55	0	Значит, стоит принести этот кристалл, и…!
+Event/3.evd:dialogue/56	0	К сожалению, сейчас в Платине гимн-кристалла “Парджа” нет.
+Event/3.evd:dialogue/57	0	…Говорят, он хранится в одном из комплексов нижнего мира, на Крыльях Хоруса.
+Event/3.evd:dialogue/58	0	Крылья Хоруса?! …Тот парящий материк, где под ногами настоящая “почва”…
+Event/3.evd:dialogue/59	0	Плохо дело! Он идёт сюда.
+Event/3.evd:dialogue/60	0	Нам нужно скорее уходить.
+Event/3.evd:dialogue/61	0	…
+Event/3.evd:dialogue/62	0	Лайнер! Что вы делаете?! Скорее…
+Event/3.evd:dialogue/63	0	Госпожа Шурелия! Вы не одолжите мне воздушный корабль из Гатера?!
+Event/3.evd:dialogue/64	0	Лайнер?!
+Event/3.evd:dialogue/65	0	Лайнер… Вы…
+Event/3.evd:dialogue/66	0	Я отправлюсь на Крылья Хоруса и найду гимн-кристалл “Парджа”!
+Event/3.evd:dialogue/67	0	А вы ждите меня в Платине!
+Event/3.evd:dialogue/68	0	Ч-что вы такое говорите…
+Event/3.evd:dialogue/69	0	…
+Event/3.evd:dialogue/70	0	Госпожа Шурелия!! Прошу вас!
+Event/3.evd:dialogue/71	0	Я… хочу спасти Платину… Всех вас.
+Event/3.evd:dialogue/72	0	Госпожа Шурелия… Давайте поддержим решимость Лайнера.
+Event/3.evd:dialogue/73	0	…Хорошо.
+Event/3.evd:dialogue/74	0	Лайнер Барсерт. Приказываю вам отыскать гимн-кристалл “Парджа”.
+Event/3.evd:dialogue/75	0	Воздушный корабль в Гатере поступает в ваше распоряжение.
+Event/3.evd:dialogue/76	0	И ещё…
+Event/3.evd:dialogue/77	0	Возьмите этот кулон… В нём записана объёмная схема “Парджи”.
+Event/3.evd:dialogue/78	0	Госпожа Шурелия… Спасибо!
+Event/3.evd:dialogue/79	0	Получена “Гимн-брошь”.
+Event/3.evd:dialogue/80	0	Госпожа Шурелия! Нужно спешить… Он уже…!!
+Event/3.evd:dialogue/81	0	…
+Event/3.evd:dialogue/82	0	Госпожа Шурелия-а! Аятанэ-э!
+Event/3.evd:dialogue/83	0	Ждите сувениров!
+Event/3.evd:dialogue/84	0	…
+Event/3.evd:dialogue/85	0	…Будем ждать.
+Event/3.evd:dialogue/86	0	Чёрт!! Догнал-таки!
+Event/3.evd:dialogue/87	0	Проклятье! Неужели это конец…
+Event/3.evd:choice/0/0	0	Да
+Event/3.evd:choice/0/1	0	Нет
+Event/46.evd:dialogue/0	0	Красивый вид, правда?
+Event/46.evd:dialogue/0	1	Самый большой парк в Немо.
+Event/46.evd:dialogue/1	0	Говорят, всем своим развитием
+Event/46.evd:dialogue/1	1	наш мир обязан грасмелку…
+Event/46.evd:dialogue/2	0	Поэтому здесь в память об этом поставили “песенный камень” ― говорят, именно с него и начался грасмелк.
+Event/46.evd:dialogue/3	0	Впрочем, я в этом
+Event/46.evd:dialogue/3	1	не особо разбираюсь.
+Event/46.evd:dialogue/4	0	Но вот что!
+Event/46.evd:dialogue/4	1	Всё это неважно!
+Event/46.evd:dialogue/5	0	Куда важнее то, что этот парк ―
+Event/46.evd:dialogue/5	1	идеальное место для свиданий!
+Event/46.evd:dialogue/6	0	Скоро и ты, Лайнер,
+Event/46.evd:dialogue/6	1	наверняка станешь сюда частенько наведываться.
+Event/46.evd:choice/0/0	0	Да
+Event/46.evd:choice/0/1	0	Нет
+Event/59.evd:dialogue/0	0	Больше… не могу…
+Event/59.evd:choice/0/0	0	Да
+Event/59.evd:choice/0/1	0	Нет
+Event/37.evd:dialogue/0	0	Я нашёл Джека где-то здесь…
+Event/37.evd:dialogue/1	0	Тогда поищем в округе.
+Event/37.evd:dialogue/2	0	Ладно, давай разделимся.
+Event/37.evd:dialogue/3	0	………
+Event/37.evd:dialogue/4	0	……
+Event/37.evd:dialogue/5	0	…
+Event/37.evd:dialogue/6	0	Никак не найдём.
+Event/37.evd:dialogue/7	0	Чёрт! Я ведь наконец нашёл зацепку.
+Event/37.evd:dialogue/8	0	Без неё всё, что я делал до сих пор, пойдёт насмарку.
+Event/37.evd:dialogue/9	0	Вот как. Ладно, поищем ещё немного.
+Event/37.evd:dialogue/10	0	Точно? У тебя ведь тоже есть какое-то срочное дело?
+Event/37.evd:dialogue/11	0	Есть, конечно. Но я не могу бросить человека в беде, даже ради своего дела.
+Event/37.evd:dialogue/12	0	Ты… и правда хороший парень.
+Event/37.evd:dialogue/13	0	Джек! Это он! Один из тех монстров, что окружили тебя, когда ты лежал без сознания.
+Event/37.evd:dialogue/14	0	За ним!
+Event/37.evd:dialogue/15	0	Ладно.
+Event/37.evd:choice/0/0	0	Да
+Event/37.evd:choice/0/1	0	Нет
+Event/37.evd:choice/1/0	0	Я справлюсь!
+Event/37.evd:choice/1/1	0	Вернуться
+Event/33.evd:dialogue/0	0	Лайнер, тебе точно не нужны уроки грасмелка у профессора Почомы?
+Event/33.evd:dialogue/1	0	Понятно. Что ж, может, и самому освоить неплохо.
+Event/33.evd:dialogue/2	0	Тогда уж извини, но не поможешь мне с поисками в лесу Челло?
+Event/33.evd:dialogue/3	0	Тогда поговори с профессором Почомой.
+Event/33.evd:choice/0/0	0	Да
+Event/33.evd:choice/0/1	0	Нет
+Event/33.evd:choice/1/0	0	Я справлюсь!
+Event/33.evd:choice/1/1	0	Вернуться назад
+Event/28.evd:dialogue/0	0	Как и обещали, синих зверей
+Event/28.evd:dialogue/0	1	мы победили!
+Event/28.evd:dialogue/1	0	Н-неужели!
+Event/28.evd:dialogue/1	1	Это правда?!
+Event/28.evd:dialogue/2	0	Ага. Не веришь ― сходи в лес Челло и проверь.
+Event/28.evd:dialogue/3	0	Теперь всё в порядке, да?
+Event/28.evd:dialogue/3	1	Верни мне воздушный корабль.
+Event/28.evd:dialogue/4	0	…Да, разумеется.
+Event/28.evd:dialogue/5	0	Ура!
+Event/28.evd:dialogue/5	1	Как же хорошо… Как же я рад…
+Event/28.evd:dialogue/6	0	Это вы нас
+Event/28.evd:dialogue/6	1	очень выручили.
+Event/28.evd:dialogue/7	0	Тэнпа без денег
+Event/28.evd:dialogue/7	1	и пальцем не пошевелит,
+Event/28.evd:dialogue/7	2	а для бедной деревни такие порядки ― беда.
+Event/28.evd:dialogue/8	0	Раньше Тэнпа такой
+Event/28.evd:dialogue/8	1	не была.
+Event/28.evd:dialogue/8	2	Это была компания для простых людей.
+Event/28.evd:dialogue/9	0	Что же стряслось, отчего всё так
+Event/28.evd:dialogue/9	1	изменилось?..
+Event/28.evd:dialogue/10	0	…
+Event/28.evd:dialogue/11	0	Ох,
+Event/28.evd:dialogue/11	1	что-то я
+Event/28.evd:dialogue/11	2	разворчался.
+Event/28.evd:dialogue/12	0	В благодарность за вашу помощь я готов сделать всё, что в моих силах. Только скажите.
+Event/28.evd:dialogue/13	0	Правда?!
+Event/28.evd:dialogue/13	1	Тогда этот воздушный корабль
+Event/28.evd:dialogue/13	2	сможешь починить?
+Event/28.evd:dialogue/14	0	…Воздушный корабль…
+Event/28.evd:dialogue/14	1	Прости, в деревне Карулу
+Event/28.evd:dialogue/14	2	нет мастеров с такими познаниями.
+Event/28.evd:dialogue/15	0	В большом городе… Да,
+Event/28.evd:dialogue/15	1	в городе-аэропорту Немо, возможно, найдётся тот, кто сумеет его починить.
+Event/28.evd:dialogue/16	0	…Город-аэропорт… Немо…
+Event/28.evd:dialogue/17	0	Если из деревни Карулу через лес Челло
+Event/28.evd:dialogue/17	1	выйти на другую сторону,
+Event/28.evd:dialogue/17	2	попадёшь в город-аэропорт Немо.
+Event/28.evd:dialogue/18	0	Это самый большой город в нашем мире. Говорят, там нет ничего невозможного.
+Event/28.evd:dialogue/19	0	…Правда?!
+Event/28.evd:dialogue/19	1	Спасибо! Попробую туда сходить.
+Event/28.evd:dialogue/20	0	В нашей бедной деревушке
+Event/28.evd:dialogue/20	1	и отблагодарить-то вас толком нечем… Но, если не против, возьмите это.
+Event/28.evd:dialogue/21	0	Кристалл грасно
+Event/28.evd:dialogue/21	1	“Небольшая прибавка к защите”
+Event/28.evd:dialogue/21	2	получен!
+Event/28.evd:dialogue/22	0	Ты уверен?!
+Event/28.evd:dialogue/22	1	Можно мне взять такую вещь?
+Event/28.evd:dialogue/23	0	Да, бери.
+Event/28.evd:dialogue/23	1	А воздушный корабль здесь
+Event/28.evd:dialogue/23	2	можешь спокойно оставить.
+Event/28.evd:dialogue/24	0	Пока он снова не заработает,
+Event/28.evd:dialogue/24	1	мы за ним
+Event/28.evd:dialogue/24	2	присмотрим.
+Event/28.evd:dialogue/25	0	Спасибо!
+Event/28.evd:dialogue/25	1	Очень выручил.
+Event/28.evd:dialogue/26	0	Ну… Всё-таки благополучно
+Event/28.evd:dialogue/26	1	его вернули.
+Event/28.evd:dialogue/27	0	Слушай, Джек, ты ведь тоже в Немо
+Event/28.evd:dialogue/27	1	возвращаешься, да?
+Event/28.evd:dialogue/28	0	Ага.
+Event/28.evd:dialogue/28	1	Теперь наконец-то смогу вернуться в Немо.
+Event/28.evd:dialogue/29	0	Интересно, в Немо и правда всё
+Event/28.evd:dialogue/29	1	найти можно?..
+Event/28.evd:dialogue/30	0	Ага. Это центр нашего мира.
+Event/28.evd:dialogue/30	1	Чего в том городе нет,
+Event/28.evd:dialogue/30	2	того и нигде не найдёшь.
+Event/28.evd:dialogue/31	0	…Вот как.
+Event/28.evd:dialogue/32	0	Сходим?
+Event/28.evd:dialogue/33	0	Да, пожалуй.
+Event/28.evd:dialogue/33	1	Может, там и о кристалле
+Event/28.evd:dialogue/33	2	что-нибудь узнаю…
+Event/28.evd:dialogue/34	0	Ну всё! Решено.
+Event/28.evd:dialogue/34	1	Тогда пройдём через лес Челло и отправимся в Немо.
+Event/28.evd:choice/0/0	0	Да
+Event/28.evd:choice/0/1	0	Нет
+Event/5.evd:dialogue/0	0	Где Орика?
+Event/5.evd:dialogue/1	0	Кто знает?
+Event/5.evd:dialogue/1	1	И правда, её что-то не видно.
+Event/5.evd:dialogue/2	0	Куда она подевалась… Ну что за дела.
+Event/5.evd:dialogue/3	0	М-м…
+Event/5.evd:dialogue/4	0	Ух… М-м-м…
+Event/5.evd:dialogue/5	0	Где я…?
+Event/5.evd:dialogue/6	0	Никогда не видел этого места…
+Event/5.evd:dialogue/7	0	Ай!
+Event/5.evd:dialogue/8	0	Чёрт, всё тело болит.
+Event/5.evd:dialogue/9	0	…Точно, я ведь потерпел крушение. Куда же
+Event/5.evd:dialogue/9	1	упал воздушный корабль…?
+Event/5.evd:dialogue/10	0	Раз его не видно…
+Event/5.evd:dialogue/10	1	Похоже, меня далеко отбросило.
+Event/5.evd:dialogue/11	0	И всё-таки…
+Event/5.evd:dialogue/11	1	Ну и влип же я…
+Event/5.evd:dialogue/12	0	На Алтаре Апостолов появился вирус… Я сел на воздушный корабль…
+Event/5.evd:dialogue/13	0	Так вот он… Запечатанный воздушный корабль!
+Event/5.evd:dialogue/14	0	Лайнер…
+Event/5.evd:dialogue/14	1	Возьмите…
+Event/5.evd:dialogue/15	0	Это…
+Event/5.evd:dialogue/16	0	Здесь хранится
+Event/5.evd:dialogue/16	1	объёмная схема “Парджи”.
+Event/5.evd:dialogue/17	0	Она поможет вам
+Event/5.evd:dialogue/17	1	в пути.
+Event/5.evd:dialogue/18	0	Гимн-брошь!!
+Event/5.evd:dialogue/19	0	Вот она!
+Event/5.evd:dialogue/20	0	Ч-что это?!
+Event/5.evd:dialogue/21	0	Так вот он…
+Event/5.evd:dialogue/21	1	Гимн-кристалл
+Event/5.evd:dialogue/21	2	“Парджа”…
+Event/5.evd:dialogue/22	0	Госпожа Шурелия…
+Event/5.evd:dialogue/22	1	Я обязательно вернусь с ним!
+Event/5.evd:dialogue/23	0	Так вот они, Крылья Хоруса…
+Event/5.evd:dialogue/24	0	…
+Event/5.evd:dialogue/25	0	Нужно найти воздушный корабль.
+Event/5.evd:dialogue/25	1	Надеюсь, он не слишком
+Event/5.evd:dialogue/25	2	сильно пострадал…
+Event/5.evd:dialogue/26	0	Добавлена справка “Встречи с врагами”.
+Event/5.evd:dialogue/27	0	Эту справку можно найти
+Event/5.evd:dialogue/27	1	в меню справки, в разделе “Как играть”.
+Event/5.evd:choice/0/0	0	Да
+Event/5.evd:choice/0/1	0	Нет
+Event/20.evd:dialogue/0	0	Добро пожа-аловать!
+Event/20.evd:dialogue/0	1	Рады видеть вас
+Event/20.evd:dialogue/0	2	в “Страже башни”!
+Event/20.evd:dialogue/1	0	Так это ты к нам
+Event/20.evd:dialogue/1	1	из большого города приехала?
+Event/20.evd:dialogue/2	0	Ой-ой! Откуда вы
+Event/20.evd:dialogue/2	1	об этом знаете?!
+Event/20.evd:dialogue/3	0	Да я о тебе
+Event/20.evd:dialogue/3	1	всё-всё знаю.
+Event/20.evd:dialogue/3	2	Какая милая девушка. Как тебя зовут?
+Event/20.evd:dialogue/4	0	А, ну… Меня зовут Нарл.
+Event/20.evd:dialogue/5	0	Нарл… Красиво звучит.
+Event/20.evd:dialogue/5	1	Словно любовное зелье ―
+Event/20.evd:dialogue/5	2	так и кружит голову.
+Event/20.evd:dialogue/6	0	Ну что вы! Вы меня совсем смущаете…
+Event/20.evd:dialogue/7	0	А… А… Апчхи!!
+Event/20.evd:dialogue/8	0	…
+Event/20.evd:dialogue/9	0	Эй, Лайнер!
+Event/20.evd:dialogue/9	1	Ты чего стоишь?
+Event/20.evd:dialogue/10	0	Хватит рот разевать! Иди к деду, пусть он тебя грасмелку учит.
+Event/20.evd:dialogue/11	0	А, да…
+Event/20.evd:dialogue/12	0	Слушай, я слышал, твой дедушка ― знаменитый мастер грасмелка. Это правда?
+Event/20.evd:dialogue/13	0	Да, правда-а.
+Event/20.evd:dialogue/13	1	По нему, конечно, не скажешь, но когда-то он был знаменитостью.
+Event/20.evd:dialogue/14	0	А сейчас он ещё
+Event/20.evd:dialogue/14	1	учит грасмелку?
+Event/20.evd:dialogue/15	0	Думаю, с радостью поучит.
+Event/20.evd:dialogue/15	1	В последнее время он, похоже,
+Event/20.evd:dialogue/15	2	совсем от скуки мается.
+Event/20.evd:dialogue/16	0	Ты у дедушки
+Event/20.evd:dialogue/16	1	сам спроси.
+Event/20.evd:dialogue/17	0	Ага, хорошо.
+Event/20.evd:dialogue/18	0	Джек покинул отряд.
+Event/20.evd:choice/0/0	0	Да
+Event/20.evd:choice/0/1	0	Нет
+Event/16.evd:dialogue/0	0	Гр-р-р…
+Event/16.evd:dialogue/1	0	!!
+Event/16.evd:dialogue/1	1	Вот они…
+Event/16.evd:dialogue/1	2	Так это и есть синие звери!
+Event/16.evd:dialogue/2	0	Ну что, давай
+Event/16.evd:dialogue/2	1	поскорее с ними разберёмся!
+Event/16.evd:dialogue/3	0	Что?!
+Event/16.evd:dialogue/3	1	На него удары мечом
+Event/16.evd:dialogue/3	2	не действуют?!
+Event/16.evd:dialogue/4	0	…Тьфу… теперь понятно.
+Event/16.evd:dialogue/4	1	Неудивительно, что жители
+Event/16.evd:dialogue/4	2	ничего с ними сделать не могут.
+Event/16.evd:dialogue/5	0	Мои пули тоже
+Event/16.evd:dialogue/5	1	берут их хуже обычного.
+Event/16.evd:dialogue/5	2	Лучше пока отступить.
+Event/16.evd:dialogue/6	0	И они тоже удрали…
+Event/16.evd:dialogue/7	0	За ними!
+Event/16.evd:dialogue/8	0	Ты что, дурень?
+Event/16.evd:dialogue/8	1	Только что выяснил, что твой меч их не берёт!
+Event/16.evd:dialogue/9	0	…Да, верно.
+Event/16.evd:dialogue/10	0	И всё-таки, чудовища, которых не берёт меч… Нижний мир ―
+Event/16.evd:dialogue/10	1	страшное место…
+Event/16.evd:dialogue/11	0	Я таких тоже впервые вижу, но в нижнем мире опасных тварей хоть отбавляй.
+Event/16.evd:dialogue/12	0	Так или иначе, надо вернуться в деревню и придумать план. Пойдём в гостиницу.
+Event/16.evd:choice/0/0	0	Да
+Event/16.evd:choice/0/1	0	Нет
+Event/41.evd:dialogue/0	0	Наконец-то загнали его в угол.
+Event/41.evd:dialogue/1	0	Ну всё, сдавайся.
+Event/41.evd:dialogue/2	0	Р-р-р-р-р…
+Event/41.evd:dialogue/3	0	С-слушай, Джек. Мы ведь так ни к чему и не подготовились…
+Event/41.evd:dialogue/4	0	Мы спешим! Некогда было готовиться.
+Event/41.evd:dialogue/5	0	Но, может, стоило узнать его слабые места и как следует подготовиться?..
+Event/41.evd:dialogue/6	0	…Ну и что? Вернёмся?
+Event/41.evd:dialogue/7	0	Ничего не поделаешь. Пока отступим!
+Event/41.evd:dialogue/8	0	Получен “Обрывок бумаги”!
+Event/41.evd:dialogue/9	0	К-кое-как справились…
+Event/41.evd:dialogue/10	0	А мы, оказывается… довольно сильные?!
+Event/41.evd:dialogue/11	0	Кто знает… Ну что, нашёл свою пропажу?
+Event/41.evd:dialogue/12	0	Нашёл. Вот он.
+Event/41.evd:dialogue/13	0	…Обрывок бумаги?.. Ты что, всё своё состояние на это потратил?
+Event/41.evd:dialogue/14	0	Обрывок бумаги?! Как бы не так! Ты хоть знаешь, во сколько он мне обошёлся?!
+Event/41.evd:dialogue/15	0	Да уж… ну ты и дурак.
+Event/41.evd:dialogue/16	0	Погоди! Здесь вообще-то записаны важнейшие секретные сведения!!
+Event/41.evd:dialogue/17	0	Ага, да-да.
+Event/41.evd:dialogue/18	0	Да послушай ты!
+Event/41.evd:dialogue/19	0	Вся усталость разом навалилась. Пойдём уже в Немо.
+Event/41.evd:choice/0/0	0	Да
+Event/41.evd:choice/0/1	0	Нет
+Event/41.evd:choice/1/0	0	Я справлюсь!
+Event/41.evd:choice/1/1	0	Вернуться
+Event/51.evd:dialogue/0	0	Нет. Сначала дай мне команду.
+Event/51.evd:dialogue/0	1	 ― этой кнопкой открывается меню команд…
+Event/51.evd:choice/0/0	0	Да
+Event/51.evd:choice/0/1	0	Нет
+Event/36.evd:dialogue/0	0	О-о! Наконец-то ты создал предмет с помощью грасмелка!
+Event/36.evd:dialogue/1	0	Ну как? По-моему, здорово вышло!
+Event/36.evd:dialogue/2	0	Угу! Сдал!
+Event/36.evd:dialogue/3	0	Теперь и ты мерк. Все остальные предметы создаются по тому же принципу.
+Event/36.evd:dialogue/4	0	Было бы терпение ― и научишься создавать даже самые сложные предметы.
+Event/36.evd:dialogue/5	0	Слушай, а что там за приз?
+Event/36.evd:dialogue/6	0	О, верно, верно!
+Event/36.evd:dialogue/7	0	Эй, Нарл!
+Event/36.evd:dialogue/8	0	Да-да, что такое?
+Event/36.evd:dialogue/9	0	Отдам-ка я тебе свою ненаглядную внучку, Нарл.
+Event/36.evd:dialogue/10	0	…Чего?
+Event/36.evd:dialogue/11	0	А?
+Event/36.evd:dialogue/12	0	Де-е-едушка!!!!
+Event/36.evd:dialogue/13	0	Да шучу я, шучу! Эх, молодёжь нынче даже хорошую шутку от серьёзного разговора не отличит.
+Event/36.evd:dialogue/14	0	Так что?! Чего тебе?
+Event/36.evd:dialogue/15	0	Вручи нашему гостю ту самую вещь.
+Event/36.evd:dialogue/16	0	Значит… вам удалось создать предмет с помощью грасмелка! Поздравляю!
+Event/36.evd:dialogue/17	0	Подождите немного.
+Event/36.evd:dialogue/18	0	Та-да-дам! Ваш приз! Поздравляю!
+Event/36.evd:dialogue/19	0	Получено: “Синий камень” × 10!
+Event/36.evd:dialogue/20	0	Получено: “Красный камень” × 10!
+Event/36.evd:dialogue/21	0	К… камни?!
+Event/36.evd:dialogue/22	0	Это важнейшие исходные материалы для грасмелка.
+Event/36.evd:dialogue/23	0	И дальше старайтесь создавать новые предметы!
+Event/36.evd:choice/0/0	0	Да
+Event/36.evd:choice/0/1	0	Нет
+Event/36.evd:choice/1/0	0	Я справлюсь!
+Event/36.evd:choice/1/1	0	Вернуться
+Event/35.evd:dialogue/0	0	Что такое? Хочешь расспросить о грасмелке?
+Event/35.evd:dialogue/1	0	Хорошо, хорошо, научу тебя.
+Event/35.evd:dialogue/2	0	Сперва о том, где можно заниматься грасмелком.
+Event/35.evd:dialogue/3	0	Грасмелком можно заниматься только в гостинице или лагере.
+Event/35.evd:dialogue/4	0	Меню “Лагерь” откроется, если нажать кнопку ○ у точки сохранения, как на картинке.
+Event/35.evd:dialogue/5	0	В меню гостиницы или лагеря выбери “Грасмелк”.
+Event/35.evd:dialogue/6	0	Затем откроется экран выбора карты рецепта.
+Event/35.evd:dialogue/7	0	Здесь выбери предмет, который хочешь создать.
+Event/35.evd:dialogue/8	0	Сейчас это “Лечилка C”, так что выбирай вот это.
+Event/35.evd:dialogue/9	0	Теперь проверим материалы.
+Event/35.evd:dialogue/10	0	Если материалов нет, придётся добыть их, побеждая врагов, или купить. Без материалов ничего не создашь.
+Event/35.evd:dialogue/11	0	Как закончишь, пора приступать к синтезу!
+Event/35.evd:dialogue/12	0	Ух, как же интересно, что получится!
+Event/35.evd:dialogue/13	0	И… готово!
+Event/35.evd:dialogue/14	0	Вот и “Лечилка C” готова.
+Event/35.evd:dialogue/15	0	Если снова что-то будет непонятно, приходи в любое время.
+Event/35.evd:dialogue/16	0	Ну что ж…
+Event/35.evd:choice/0/0	0	Да
+Event/35.evd:choice/0/1	0	Нет
+Event/35.evd:choice/1/0	0	Я справлюсь!
+Event/35.evd:choice/1/1	0	Вернуться назад
+Event/4.evd:choice/0/0	0	Да
+Event/4.evd:choice/0/1	0	Нет
+Event/40.evd:dialogue/0	0	Джек! Вон там!
+Event/40.evd:dialogue/1	0	Тьфу! Ну и шустрая тварь.
+Event/40.evd:dialogue/2	0	Не уйдёшь!!
+Event/40.evd:choice/0/0	0	Да
+Event/40.evd:choice/0/1	0	Нет
+Event/40.evd:choice/1/0	0	Я справлюсь!
+Event/40.evd:choice/1/1	0	Вернуться
+Event/30.evd:dialogue/0	0	Эй! Ты в порядке?
+Event/30.evd:dialogue/1	0	…
+Event/30.evd:dialogue/2	0	Что случилось?
+Event/30.evd:dialogue/2	1	Держись.
+Event/30.evd:dialogue/3	0	Ух…
+Event/30.evd:dialogue/4	0	Е…
+Event/30.evd:dialogue/5	0	Есть хочу…
+Event/30.evd:dialogue/6	0	Чего? Ну ты и
+Event/30.evd:dialogue/6	1	переполошил меня…
+Event/30.evd:dialogue/7	0	У-у… Е-еды…
+Event/30.evd:dialogue/8	0	…Ладно уж… Отведу тебя в ту деревню.
+Event/30.evd:dialogue/9	0	В лавке на том столбе, наверное, найдётся, чем тебя накормить…
+Event/30.evd:dialogue/10	0	Ух, как же вкусно было! Словно заново родился.
+Event/30.evd:dialogue/11	0	…Ничего себе… Все пять порций
+Event/30.evd:dialogue/11	1	съел…
+Event/30.evd:dialogue/12	0	Эй, ты столько съел…
+Event/30.evd:dialogue/12	1	Тебе плохо не станет?
+Event/30.evd:dialogue/13	0	Всё нормально. Я же три дня ничего не ел и не пил!
+Event/30.evd:dialogue/14	0	А ты, я смотрю, хороший человек.
+Event/30.evd:dialogue/15	0	Совсем незнакомого мужика взял да накормил за свой счёт.
+Event/30.evd:dialogue/16	0	Быть не может!
+Event/30.evd:dialogue/17	0	Дедушка! Сегодня он у нас
+Event/30.evd:dialogue/17	1	гость…
+Event/30.evd:dialogue/18	0	Хотя, конечно, обычно незнакомых людей сразу на пять порций не угощают…
+Event/30.evd:dialogue/19	0	Ха-ха-ха! Вот именно!
+Event/30.evd:dialogue/20	0	Нет, я серьёзно: в наше время таких людей, как ты, днём с огнём не сыщешь.
+Event/30.evd:dialogue/21	0	Я Джек. А ты?
+Event/30.evd:dialogue/22	0	Я Лайнер.
+Event/30.evd:dialogue/23	0	Кстати, почему ты там лежал?
+Event/30.evd:dialogue/24	0	Покупку тут одну крупную сделал ― вот и кончились деньги.
+Event/30.evd:dialogue/25	0	Думал, в лесу найдётся что-нибудь съедобное… Да свалился раньше, чем успел найти.
+Event/30.evd:dialogue/26	0	Ну, зато у меня наконец-то
+Event/30.evd:dialogue/26	1	появилась зацепка…
+Event/30.evd:dialogue/27	0	М? Что такое?
+Event/30.evd:dialogue/28	0	…
+Event/30.evd:dialogue/29	0	А-а-а-а!! Вещь, на которую я все свои сбережения спустил…
+Event/30.evd:dialogue/30	0	Нет её! Нигде нет! Куда же я её дел?..
+Event/30.evd:dialogue/31	0	Может, кто-то украл? Или ты её где-нибудь выронил?
+Event/30.evd:dialogue/32	0	О-очень может быть…
+Event/30.evd:dialogue/33	0	Кстати, когда я тебя нашёл, вокруг синие звери крутились.
+Event/30.evd:dialogue/34	0	Точно! Это они!
+Event/30.evd:dialogue/35	0	Синие звери?..
+Event/30.evd:dialogue/36	0	Прости, Лайнер, не сходишь со мной?
+Event/30.evd:dialogue/37	0	Не могу вспомнить, где именно я свалился.
+Event/30.evd:dialogue/38	0	Постойте-ка! Пожалуйста!
+Event/30.evd:dialogue/39	0	А-а! Ну и напугала!!
+Event/30.evd:dialogue/40	0	Когда я сюда приехала, о синих зверях уже вся деревня говорила.
+Event/30.evd:dialogue/41	0	Говорят, на них ни мечи, ни выстрелы почти не действуют.
+Event/30.evd:dialogue/42	0	Может, стоит ещё у местных порасспрашивать.
+Event/30.evd:dialogue/43	0	Вот как… Ладно.
+Event/30.evd:dialogue/43	1	Спасибо тебе.
+Event/30.evd:dialogue/44	0	Джек присоединился к отряду!
+Event/30.evd:choice/0/0	0	Да
+Event/30.evd:choice/0/1	0	Нет
+Event/30.evd:choice/1/0	0	Я справлюсь!
+Event/30.evd:choice/1/1	0	Вернуться назад
+Event/55.evd:dialogue/0	0	Синяя магия ― это песни, которые помогают всему отряду.
+Event/55.evd:dialogue/1	0	Пока я пою, они могут восстанавливать здоровье и повышать характеристики.
+Event/55.evd:dialogue/2	0	Тогда попробую спеть.
+Event/55.evd:choice/0/0	0	Да
+Event/55.evd:choice/0/1	0	Нет
+Event/23.evd:dialogue/0	0	Что такое? Хочешь расспросить о грасмелке?
+Event/23.evd:dialogue/1	0	Хорошо, хорошо.
+Event/23.evd:dialogue/1	1	Снова возьмём “Лечилку C”
+Event/23.evd:dialogue/1	2	и разберём всё на её примере.
+Event/23.evd:dialogue/2	0	Сперва выбери предмет, который хочешь создать.
+Event/23.evd:dialogue/3	0	Сейчас это “Лечилка C”, так что выбирай вот это.
+Event/23.evd:dialogue/3	1	Попробуй нажать кнопку ○.
+Event/23.evd:dialogue/4	0	Теперь проверим материалы.
+Event/23.evd:dialogue/5	0	Если материалов нет, придётся добыть их, побеждая врагов,
+Event/23.evd:dialogue/5	1	или купить. Без материалов ничего не создашь.
+Event/23.evd:dialogue/6	0	На этот раз я, так и быть, приготовил для тебя материалы.
+Event/23.evd:dialogue/7	0	Предмет “Синий камень”
+Event/23.evd:dialogue/7	1	получен!
+Event/23.evd:dialogue/8	0	Кристалл грасно
+Event/23.evd:dialogue/8	1	“Песенный бонус 10%”
+Event/23.evd:dialogue/8	2	получен!
+Event/23.evd:dialogue/9	0	Вот теперь можно
+Event/23.evd:dialogue/9	1	продолжить синтез.
+Event/23.evd:dialogue/10	0	Если среди материалов есть кристалл грасно,
+Event/23.evd:dialogue/10	1	нужно решить, какой именно кристалл
+Event/23.evd:dialogue/10	2	ты будешь использовать.
+Event/23.evd:dialogue/11	0	Значение “Качество” у кристалла грасно сильно
+Event/23.evd:dialogue/11	1	влияет на качество предмета.
+Event/23.evd:dialogue/12	0	Хорошо, выбор сделан.
+Event/23.evd:dialogue/12	1	И наконец,
+Event/23.evd:dialogue/12	2	реши, сколько штук будешь создавать.
+Event/23.evd:dialogue/13	0	Теперь осталось только
+Event/23.evd:dialogue/13	1	создать предмет!
+Event/23.evd:dialogue/13	2	Давай, попробуй.
+Event/23.evd:dialogue/14	0	Получилось!
+Event/23.evd:dialogue/15	0	О-о, превосходно!!
+Event/23.evd:dialogue/16	0	Вот и “Лечилка C”
+Event/23.evd:dialogue/16	1	готова.
+Event/23.evd:dialogue/17	0	Если снова что-то будет непонятно,
+Event/23.evd:dialogue/17	1	приходи в любое время.
+Event/23.evd:dialogue/18	0	Ну что ж…
+Event/23.evd:dialogue/19	0	Так, посмотрим, что у тебя получилось?
+Event/23.evd:dialogue/20	0	Эй!
+Event/23.evd:dialogue/21	0	Буль-буль… Ух! Да, вполне неплохо!
+Event/23.evd:dialogue/22	0	Ах да. Если для грасмелка нужны кристаллы грасно, старайся брать кристаллы как можно более высокого качества.
+Event/23.evd:dialogue/23	0	Из кристаллов грасно высокого качества получаются и предметы высокого качества.
+Event/23.evd:dialogue/24	0	Хорошенько это запомни.
+Event/23.evd:dialogue/25	0	А ведь эту “Лечилку C” я сам сделал…
+Event/23.evd:dialogue/26	0	Эх ты! Материалы-то мои! Что плохого в том, что я сам и воспользовался?!
+Event/23.evd:dialogue/27	0	Эх…
+Event/23.evd:choice/0/0	0	Да
+Event/23.evd:choice/0/1	0	Нет
+Event/45.evd:choice/0/0	0	Да
+Event/45.evd:choice/0/1	0	Нет

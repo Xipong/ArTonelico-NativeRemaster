@@ -7,12 +7,11 @@ predictor history, scheduling, gain, pause, stop and transport continue running.
 
 ## Enable
 
-Create an `AT1_LOSSLESS_MUSIC_V1` manifest as described in
-[native-lossless-music-source.md](native-lossless-music-source.md), with explicit
-archive/member IDs and relative WAV or FLAC files (PCM16/24, stereo, 48000 Hz; source24 is rounded to the existing PCM16 mixer). Copy/edit
-[the example](../config/music-pack.example.txt); its member ID and filename are
-illustrative, not a verified game track mapping. Keep the pack in its own folder,
-separate from user-data.
+Generate a manifest from the original cue names in your installed game using
+[the music pack authoring tool](music-pack-source-authoring.md). The format
+also supports explicit archive/member IDs and optional windows into album
+files. WAV and FLAC sources use PCM16/24 stereo at 48000 Hz. Keep the pack in
+its own folder, separate from user-data.
 
 Open the native Windows launcher's optional settings window explicitly:
 
@@ -33,7 +32,7 @@ Both selections persist in `player-settings.ini` and survive in-game video-setti
 saves. They apply on the next game launch, not by replacing a running music stream.
 Path validation is shared with the actual launcher; source format/header admission
 still happens in the game. A chosen manifest is not proof of qualified playback.
-The experimental loop flag is deliberately not exposed or enabled by this GUI.
+Choosing a V3 manifest enables guarded source-bound loop replacement for that pack.
 
 Alternatively launch from PowerShell without setting an environment variable:
 
@@ -81,7 +80,7 @@ or explicitly set `music_pack=` in the chosen INI.
   parse, unique H→T→D→J ownership, and default native callbacks.
 - ADX encoding 3, 4-bit, 18-byte blocks, stereo48k, finite or strictly source-bound looping v3/v4 header.
 - Replacement is PCM16 stereo48k, **exactly the original frame count**, no
-  implicit replacement loop. Explicit loops require the additional flag below. Decode jobs contain whole 32-frame ADX blocks; a final
+  implicit replacement loop. Explicit loops require a V3 manifest or the legacy override below. Decode jobs contain whole 32-frame ADX blocks; a final
   partial block replaces only the valid source tail. Header and decoded fields
   must agree; the original completion still owns padding and publication.
 - Baseline is captured at header acceptance, not guessed from first arbitrary
@@ -131,12 +130,12 @@ separate permissive validator. Invalid manifests report the failing line and a
 reason. Validation never replaces the running game's configured catalog/provider.
 
 The JSON lists archive/member IDs, frame count, rate/channels and optional loop
-points. `candidate` means only that the source fits the default finite hook's
-format constraints. The real game must still provide a matching fresh track
-identity/header and exact duration before any PCM is replaced. Looped sources report `loop_requires_explicit_opt_in` or
-`unsupported_loop_geometry`; other archives and unsupported lengths are also
-explicitly marked. Do not remove a track's real loop metadata just to hide
-that warning.
+points. `source_bound_loops_enabled` is true for V3 packs. `candidate` means the
+source fits the format constraints under the manifest's policy. The game must
+still observe a matching fresh cue, header and frame count before replacing
+PCM. Looped V1/V2 entries report `loop_requires_explicit_opt_in`. Sources
+outside the loop geometry, permitted archives or frame limits carry the
+corresponding reason.
 
 Exit codes: `0` valid catalog with at least one candidate, `2` invalid catalog,
 `3` valid catalog but no currently supported candidate. `game_binding_verified`,
@@ -167,18 +166,24 @@ synthetic audio and never publish the private ELF/generated instruction bodies.
 This is evidence for the real completion consumer, not a live-game listening
 test or an album-track mapping. The separate loop contract is described below.
 
-## Experimental source-bound loops (disabled by default)
+## Source-bound loop packs
 
-Only explicitly authored, verified pack loop points may be used. Ordinary
-`--music-pack` does **not** enable game loop replacement. To test the narrow path:
+The V3 header opts the selected pack in to guarded loop replacement. Its track
+rows use V2 fields, with `- -` in the last two columns for a whole file.
+Generate one with `music_pack_source_index.py --enable-loops` and select it
+through the normal `--music-pack` option. Playback starts through the
+original campaign cue. To test loops on an older V1 or V2 manifest, use the
+legacy process override:
 
 ```powershell
 $env:AT1_LOSSLESS_GAME_LOOPS = '1'
 .\ArTonelicoLauncher.exe --music-pack "music-pack\manifest.txt"
 ```
 
-Unset the variable to return to default finite-only admission. Any value other
-than exactly `1` keeps loops disabled. This is **not live-game qualified**.
+Remove the override to return to the manifest's policy. V1 and V2 default to
+finite-only admission. V3 opts in without an environment variable. Pinned
+controller fixtures cover repeat scheduling. Device output and seam listening
+remain separate checks.
 A loop row's frame count, begin and end must exactly match the observed original
 ADX header and parsed fields, including the original compressed byte offsets.
 Archive/member identity comes from the successful fresh StartAfs witness. Album
@@ -271,7 +276,8 @@ Each track reports `pcm_verified` and `verified_prefix_frames`, a successfully
 read prefix rounded down to the last complete check chunk, not an exact corrupt
 sample offset. Exit 4 means a PCM read/decode failed; 2 means invalid manifest;
 0 means valid with ordinary candidate tracks; 3 means no ordinary candidates.
-A successful loop-only pack can therefore report PCM verified and still exit 3.
+A loop-only V1/V2 pack can report verified PCM and exit 3. A loop-only V3
+pack can exit 0 if its loop geometry is eligible.
 
 This catches late FLAC truncation/CRC failures before gameplay, but is not a
 content checksum, a permanent guarantee against later file changes, an audible
@@ -303,7 +309,7 @@ A minimal synthetic 40-byte header reproduces the old rejection (RED), then pass
 the original AOT completion/ring/partial-tail comparison after the fix. No game
 header bytes or music are distributed with this regression. Real disc geometry
 and header-parser agreement are not live playback or listening qualification.
-Experimental loop replacement remains opt-in/default off: 32 of the 104
+Source-bound loop replacement remains opt-in: 32 of the 104
 looped members have aligned ends; the remaining 72 require the guarded partial-end
 contract documented above. Metadata eligibility alone
 is not sufficient qualification. This fix does not weaken those loop guards.

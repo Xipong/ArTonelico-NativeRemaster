@@ -294,6 +294,7 @@ struct Layout::State {
         }
     };
     std::vector<Extent> extents;
+    installed_rpk::Bank<Handle> *named_bank = nullptr; // owned by an extent
 #endif
 };
 
@@ -373,6 +374,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                         auto pinned = std::make_shared<SafeRoot>(split_path);
                         auto open = [pinned](std::string_view n) { return pinned->file(fs::path(n)); };
                         auto bank = std::make_unique<installed_rpk::Bank<Handle>>(open, rpk_file_info, read_file);
+                        candidate->named_bank = bank.get();
                         candidate->extents.push_back({row.end, std::string(row.name), Handle(invalid_handle), {}, std::move(bank)});
                         end = row.end;
                         continue;
@@ -438,6 +440,14 @@ std::vector<Layout::Component> Layout::components() const {
     }
 #endif
     return result;
+}
+
+std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const {
+    const std::lock_guard lock(mutex_);
+#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+    if (state_ && state_->named_bank) return state_->named_bank->named(name, limit, output);
+#endif
+    return 0;
 }
 
 void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {

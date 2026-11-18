@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -91,11 +92,26 @@ public:
             fail("invalid complete range geometry");
 
         for (auto &member : members_) {
+            named_.emplace(member.path, static_cast<std::size_t>(&member - members_.data()));
             const auto file = open_(member.path);
             member.info = inspect_(file);
             if (member.info.size != member.end - member.offset)
                 throw std::runtime_error("installed RPK member size mismatch: " + member.path);
         }
+    }
+
+    std::uint32_t named(std::string_view path, std::size_t limit, std::vector<std::uint8_t> *output) const {
+        const auto found = named_.find(path);
+        if (found == named_.end()) return 0;
+        const auto &member = members_[found->second];
+        const auto size = member.end - member.offset;
+        if (size > limit) fail("named resource exceeds consumer limit");
+        if (output) {
+            std::vector<std::uint8_t> bytes(size);
+            read_member(member, 0, reinterpret_cast<char *>(bytes.data()), size);
+            *output = std::move(bytes);
+        }
+        return size;
     }
 
     std::size_t read(std::uint64_t offset, void *out, std::size_t bytes) const {
@@ -116,12 +132,7 @@ public:
                 std::memcpy(dest, compatibility_.data() + gap_end - left, n);
             } else {
                 n = std::min<std::size_t>(bytes, member->end - offset);
-                const auto file = open_(member->path);
-                if (inspect_(file) != member->info)
-                    throw std::runtime_error("installed RPK member changed since admission: " + member->path);
-                read_file_(file, offset - start, dest, n);
-                if (inspect_(file) != member->info)
-                    throw std::runtime_error("installed RPK member changed while reading: " + member->path);
+                read_member(*member, offset - member->offset, dest, n);
                 if (offset + n == member->end) ++member;
             }
             dest += n;
@@ -153,6 +164,15 @@ private:
         std::string path;
         FileInfo info;
     };
+    void read_member(const Member &member, std::uint64_t offset, char *dest, std::size_t size) const {
+        const auto file = open_(member.path);
+        if (inspect_(file) != member.info)
+            throw std::runtime_error("installed RPK member changed since admission: " + member.path);
+        read_file_(file, offset, dest, size);
+        if (inspect_(file) != member.info)
+            throw std::runtime_error("installed RPK member changed while reading: " + member.path);
+    }
+    std::map<std::string, std::size_t, std::less<>> named_;
     OpenFile open_;
     InspectFile inspect_;
     ReadFile read_file_;

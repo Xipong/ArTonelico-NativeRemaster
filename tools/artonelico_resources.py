@@ -11,6 +11,7 @@ import argparse
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import re
 import struct
@@ -380,6 +381,16 @@ def validate_segments(source: list[dict], target: list[dict]) -> list[dict]:
     return cleaned
 
 
+def source_binding(serial, elf, archive_sha256, entries):
+    canonical_index = [[e.name, e.sector, e.size] for e in entries]
+    return {
+        "serial": serial,
+        "elf_sha256": digest(elf),
+        "rpk_sha256": archive_sha256,
+        "index_sha256": digest(json.dumps(canonical_index, separators=(",", ":")).encode("ascii")),
+    }
+
+
 class Source:
     def __init__(self, root: Path, elf_only: bool = False):
         self.root = root.resolve()
@@ -395,13 +406,7 @@ class Source:
         id_bytes = id_path.read_bytes() if id_path.is_file() and not elf_only else None
         expected = read_id(id_bytes, size) if id_bytes is not None else None
         self.entries = read_elf_index(elf, size, expected)
-        canonical_index = [[e.name, e.sector, e.size] for e in self.entries]
-        self.binding = {
-            "serial": self.executable.name,
-            "elf_sha256": digest(elf),
-            "rpk_sha256": file_digest(self.rpk),
-            "index_sha256": digest(json.dumps(canonical_index, separators=(",", ":")).encode("ascii")),
-        }
+        self.binding = source_binding(self.executable.name, elf, file_digest(self.rpk), self.entries)
         self.id_sha256 = digest(id_bytes) if id_bytes is not None else None
 
     def read(self, entry: Entry) -> bytes:
@@ -443,6 +448,43 @@ class Source:
         return {"format": CATALOG_FORMAT, "binding": self.binding,
                 "resources": resources, "records": records,
                 "excluded": ["ELF embedded strings", "image text", "font mapping", "VM opcode semantics"]}
+
+
+class InstalledSource(Source):
+    '''Use the verified named files from native PLAYER without extracting a disc.'''
+
+    def __init__(self, root: Path):
+        import install_rpk_assets as installed
+        from asset_filesystem import directory_fd, regular_at
+
+        self.root = root.absolute()
+        self.executable = self.root / "boot.elf"
+        self.asset_root = self.root / installed.PHYSICAL_PATH
+        game = directory_fd(self.root)
+        try:
+            with regular_at(game, "boot.elf") as stream:
+                elf = stream.read(installed.ELF_BYTES + 1)
+        finally:
+            os.close(game)
+        if len(elf) != installed.ELF_BYTES or digest(elf) != installed.ELF_SHA256:
+            raise FormatError("Installed boot.elf does not match the Japanese retail source")
+        self.entries = read_elf_index(elf, installed.ARCHIVE_BYTES)
+        receipt = installed.validate(self.asset_root)
+        self.binding = source_binding("SLPS_256.04", elf, receipt["archive_sha256"], self.entries)
+        self.file_hashes = {item["path"]: item["sha256"] for item in receipt["files"]}
+
+    def read(self, entry: Entry) -> bytes:
+        from asset_filesystem import directory_fd, regular_at
+
+        root = directory_fd(self.asset_root)
+        try:
+            with regular_at(root, entry.name) as stream:
+                value = stream.read(entry.size + 1)
+        finally:
+            os.close(root)
+        if len(value) != entry.size or digest(value) != self.file_hashes[entry.name]:
+            raise FormatError(f"Installed resource changed after source validation: {entry.name}")
+        return value
 
 
 def compile_overlay(catalog: dict, overlay: dict) -> dict:
@@ -608,7 +650,11 @@ def main(argv=None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     for name in ("index", "extract", "extract-fp", "catalog", "asset-catalog", "roundtrip", "validate-overlay", "rebuild-evd"):
         p = sub.add_parser(name)
-        p.add_argument("--root", type=Path, required=True, help="Read-only extracted disc root")
+        inputs = p.add_mutually_exclusive_group(required=True)
+        inputs.add_argument("--root", type=Path, help="Read-only extracted disc root")
+        if name in ("catalog", "validate-overlay"):
+            inputs.add_argument("--installed-game-data", type=Path,
+                                help="Native PLAYER game-data with boot.elf and assets/rpk (Linux/WSL)")
         p.add_argument("--out", type=Path, required=True)
         p.add_argument("--elf-only", action="store_true", help="Discover index without RPK.ID")
         if name == "asset-catalog":
@@ -634,7 +680,8 @@ def main(argv=None) -> int:
     p.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        out = new_output(args.out, getattr(args, "root", None))
+        installed = getattr(args, "installed_game_data", None)
+        out = new_output(args.out, installed or getattr(args, "root", None))
         if args.command == "compare":
             comparison = compare_catalogs(load_json(args.left), load_json(args.right))
             save_json(out, comparison)
@@ -648,7 +695,7 @@ def main(argv=None) -> int:
             save_json(out, {"format": OVERLAY_FORMAT, "binding": catalog["binding"], "targets": {}})
             print(json.dumps({"output": str(out), "targets": 0}))
             return 0
-        source = Source(args.root, args.elf_only)
+        source = InstalledSource(installed) if installed is not None else Source(args.root, args.elf_only)
         if args.command == "index":
             save_json(out, {"binding": source.binding, "id_sha256": source.id_sha256,
                             "entries": [vars(e) for e in source.entries]})

@@ -858,6 +858,29 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertFalse(data.exists())
         self.assertEqual({p: p.read_bytes() for p in before}, before)
 
+    def test_ru_opening_editable_dialogue_file_and_explicit_selection(self):
+        bundled = self.ru_story.with_suffix('.at1text')
+        custom = self.root / 'Свои реплики.at1text'
+        bundled.write_text('bundled test sidecar', encoding='utf-8')
+        custom.write_text('custom test sidecar', encoding='utf-8')
+        try:
+            for extra, expected in [((), bundled), (('--text-edits', 'off'), None),
+                                    (('--text-edits', builder.winpath(custom)), custom)]:
+                with self.subTest(extra=extra):
+                    result, payload = self.call('--dry-run', '--language', 'ru-opening', *extra)
+                    self.assertEqual(result.returncode, 0, payload)
+                    value = payload['environment'].get('PS2_AT1_TEXT_EDITS')
+                    self.assertEqual(value, builder.winpath(expected) if expected else None)
+            result, payload = self.call('--dry-run', '--language', 'ru-opening', '--text-edits', 'missing.at1text')
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn('text_edits', payload['error'])
+            result, payload = self.call('--dry-run', '--text-edits', builder.winpath(custom))
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn('text_edits requires text_package', payload['error'])
+        finally:
+            bundled.unlink()
+            custom.unlink()
+
     def test_ru_opening_conflicts_invalid_language_and_cli_precedence(self):
         for args, fragment in [(['--text-package', self.text_package.name], 'conflicts with custom text_package'),
                                (['--ui-text-package', self.ui_package.name], 'conflicts with custom ui_text_package'),

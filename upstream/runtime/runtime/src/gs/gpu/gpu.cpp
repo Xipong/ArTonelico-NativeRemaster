@@ -2597,7 +2597,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     std::uint32_t command_index = 0;
     for (const Command &c : g_commands) {
         if (card_work && hw::live_before(command_index)) {  // the card's work that goes before this command (the order of the command stream)
-            pass = hw::live_encode(enc, command_index, pass);  // may go on in this compute pass or end it
+            pass = hw::live_encode(enc, command_index, pass, g_group);  // may go on in this compute pass or end it
             if (!pass) pass = wgpuCommandEncoderBeginComputePass(enc, &cd);
             current = kPipelines;
         }
@@ -2618,7 +2618,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wt::Scope s(wt::kDispatch);
         wgpuComputePassEncoderDispatchWorkgroups(pass, c.x, c.y, 1);
     }
-    if (card_work) pass = hw::live_encode(enc, ~0u, pass);
+    if (card_work) pass = hw::live_encode(enc, ~0u, pass, g_group);
     if (pass) {
         wt::Scope s(wt::kEndPass);
         wgpuComputePassEncoderEnd(pass);
@@ -4300,19 +4300,28 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     // Source-over with zero alpha is a true no-op, including CT32 alpha and
     // CT24's physical high byte. Never clear the previous framebuffer here.
     if (compact && !stream.count) return true;
-    const auto &payload = canvas.glyph_mode ? glyph_words : compact ? stream.words : canvas.rgba;
     const auto x = at1::native_ui::target_x(canvas);
     const auto width = at1::native_ui::target_width(canvas);
-    const auto count = compact ? stream.count : width * canvas.height;
     flush_all(); // retire preceding uploads/batch BEFORE our independent canvas
+    const auto written = pages(target.bp, target.bw, target.psm, x, canvas.y,
+        x + int(width) - 1, canvas.y + int(canvas.height) - 1);
+    hw::SceneCanvas scene;
+    if (g_pc_scene) {
+        hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+        scene = hw::scene_canvas(target, canvas, static_cast<std::uint32_t>(g_param_records.size() * kParamStride), written.lo, written.hi);
+        if (!scene.logical_w) hw::scene_writer(written.lo, written.hi);
+        // Direct access to dense pixels for output-area sampling. Both
+        // renderers share this one source payload and parameter record.
+        if (scene.width) compact = false;
+    }
+    const auto &payload = canvas.glyph_mode ? glyph_words : compact ? stream.words : canvas.rgba;
+    const auto count = compact ? stream.count : width * canvas.height;
     const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size() * 4);
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
-        canvas.raster_scale, direct_high ? (canvas.wide_pc ? 7u : 6u) : at1::native_ui::high_glyphs(canvas) ? (canvas.wide_pc ? 5u : 4u) : canvas.wide_pc ? 3u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x)});
+        canvas.raster_scale, direct_high ? (canvas.wide_pc ? 7u : 6u) : at1::native_ui::high_glyphs(canvas) ? (canvas.wide_pc ? 5u : 4u) : canvas.wide_pc ? 3u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
+        scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
-    const auto written = pages(target.bp, target.bw, target.psm, x, canvas.y,
-        x + int(width) - 1, canvas.y + int(canvas.height) - 1);
-    if (g_pc_scene) hw::scene_writer(written.lo, written.hi);
     hd_written(written, target.psm);
     mark_rendered(written);
     if (g_dec_on) stamp_pages(written, true);

@@ -10,6 +10,9 @@
 #include <utility>
 #include <vector>
 
+namespace at1::native_ui { struct Canvas; }
+namespace ps2::gs::gpu::native_ui_bridge { struct Target; }
+
 namespace ps2::gs::gpu::hw {
 
 bool enabled();  // PS2_GPU_HW=1
@@ -88,6 +91,12 @@ bool scene_init(Context &ctx);
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h);
 void scene_batch(const LiveBatch &b, bool unsupported_sampling);
 void scene_writer(std::uint64_t lo, std::uint64_t hi);
+// Output clip in physical samples and the logical viewport that maps to them.
+struct SceneCanvas {
+    std::uint32_t x = 0, y = 0, width = 0, height = 0, logical_w = 0, logical_h = 0;
+};
+SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
+                         std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi);
 struct ScenePicture { std::uint32_t width = 0, height = 0, triangles = 0; };
 ScenePicture scene_picture(const LiveDisplay &d);
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes);
@@ -118,7 +127,8 @@ void live_prepare();                           // submit: the data of the card's
 // submit: encode the card's work that goes before compute command `upto`. `pass` is the caller's open compute pass (or null): the card's own compute work (loads,
 // write-backs) goes into it instead of a pass of its own. Returns the compute pass that is open afterwards (the same, another one, or null after a render pass);
 // the caller goes on with it or begins a new one.
-WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass);
+WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass,
+                                       WGPUBindGroup scene_data = nullptr);
 void live_submitted();                         // submit: the work is handed over
 void live_stats();
 // PS2_GPU_HW_TIME=1: the window thread's time in wgpu's finish and submit, split by submits with and without card work. live_clock is 0 when the switch is off.

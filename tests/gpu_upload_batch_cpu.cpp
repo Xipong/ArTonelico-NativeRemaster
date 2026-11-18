@@ -586,6 +586,8 @@ bool live_pending() { return false; } bool live_before(std::uint32_t) { return f
 bool scene_init(Context &) { fake::forbidden(); return false; }
 void scene_batch(const LiveBatch &, bool) { fake::forbidden(); }
 void scene_writer(std::uint64_t, std::uint64_t) { fake::forbidden(); }
+SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
+                         std::uint32_t, std::uint64_t, std::uint64_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { fake::forbidden(); }
 ScenePicture scene_picture(const LiveDisplay &) { fake::forbidden(); return {}; }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
@@ -596,7 +598,7 @@ void live_state_loaded() { fake::forbidden(); }
 void live_reader(std::uint64_t, std::uint64_t) { fake::forbidden(); }
 void live_writer(std::uint64_t, std::uint64_t) { fake::forbidden(); }
 void live_prepare() { fake::forbidden(); } void live_submitted() { fake::forbidden(); }
-WGPUComputePassEncoder live_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder) { fake::forbidden(); return nullptr; }
+WGPUComputePassEncoder live_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder, WGPUBindGroup) { fake::forbidden(); return nullptr; }
 std::uint64_t live_clock() { return 0; }
 void live_wgpu_time(bool, std::uint64_t, std::uint64_t, std::uint64_t) { fake::forbidden(); }
 void memlog_report(void *, void *, std::uint64_t) { fake::forbidden(); }
