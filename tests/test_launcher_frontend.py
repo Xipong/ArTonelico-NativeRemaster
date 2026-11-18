@@ -114,12 +114,20 @@ def capture(u, hwnd, target):
     dc = u.GetWindowDC(hwnd); memory = g.CreateCompatibleDC(dc); bitmap = g.CreateCompatibleBitmap(dc, width, height)
     old = g.SelectObject(memory, bitmap)
     try:
-        assert u.PrintWindow(hwnd, memory, 2), 'PrintWindow failed'
         info = struct.pack('<IiiHHIIiiII', 40, width, -height, 1, 32, 0, width*height*4, 0, 0, 0, 0)
         raw = C.create_string_buffer(width*height*4); header = C.create_string_buffer(info)
-        assert g.GetDIBits(memory, bitmap, 0, height, raw, header, 0) == height
-        data = raw.raw
-        assert len(set(data[0::4])) > 16, 'blank window capture'
+        # DWM cannot always supply hidden-desktop client pixels. Plain
+        # PrintWindow asks Win32 to paint the controls into the provided DC.
+        for flags in (0, 2):
+            if not u.PrintWindow(hwnd, memory, flags):
+                continue
+            assert g.GetDIBits(memory, bitmap, 0, height, raw, header, 0) == height
+            data = raw.raw
+            client_samples = data[width * 4 * 55:width * 4 * min(300, height):4]
+            if len(set(client_samples)) > 16:
+                break
+        else:
+            raise AssertionError('blank window client capture')
         target.write_bytes(struct.pack('<2sIHHI', b'BM', 54+len(data), 0, 0, 54) + info + data)
         return {'width': width, 'height': height, 'sha256': hashlib.sha256(target.read_bytes()).hexdigest()}
     finally:
@@ -298,6 +306,8 @@ def worker(args):
         saved(s)
         legacy = settings_file.read_bytes()
         assert b'profile=auto' in legacy and b'scale=3' in legacy and b'render_percent=' not in legacy
+        assert proc.poll() is None, 'legacy Save unexpectedly closed the launcher'
+        main = await_window('AT1RemasterMain')
         s = settings(main)
         select(s, 203, 2)
         saved(s)
