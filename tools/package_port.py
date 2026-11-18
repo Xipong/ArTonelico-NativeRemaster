@@ -530,10 +530,9 @@ def player_defaults(project: Path, textures: str | None, renderer: str | None = 
             fail('canonical INI must have one explicit textures entry')
     if renderer not in (None, 'native', 'pcsx2'):
         fail('renderer must be native or pcsx2')
-    selected_renderer = renderer if renderer is not None else ('pcsx2' if textures is not None else None)
+    selected_renderer = renderer if renderer is not None else ('native' if textures is not None else None)
     if selected_renderer is not None:
-        # Preserve the legacy --textures-only export, but allow an explicit
-        # native-HD archive without silently switching it to the external GS.
+        # An asset path must not silently change which renderer executes the game.
         text, count = re.subn(r'^\s*renderer\s*=[^\r\n]*$', 'renderer='+selected_renderer, text, flags=re.M)
         if count == 0:
             text += '\nrenderer='+selected_renderer+'\n'
@@ -730,7 +729,7 @@ def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=
              or (args.runtime_source / name).is_symlink()
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
     if (getattr(args, 'textures', None) is not None and not hd
-            and (getattr(args, 'renderer', None) == 'native' or component_data)):
+            and getattr(args, 'renderer', None) != 'pcsx2'):
         fail('native HD textures require a native HD runtime')
     if hd:
         for public, mirror in HD_NATIVE_SOURCES.items():

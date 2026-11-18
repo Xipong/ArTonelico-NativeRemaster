@@ -485,13 +485,15 @@ class ExportTests(unittest.TestCase):
     def test_personalized_ini_is_archive_only_and_paths_are_not_read_or_copied(self):
         textures = 'Z:\\не существует\\SLUS-21445\\replacements'
         original = (self.project / 'config/launcher-defaults.ini').read_bytes()
+        self.assertIn('native HD textures require a native HD runtime', self.call('--textures', textures, success=False)['error'])
+        self.hd_sources()
         result = self.call('--textures', textures)
         self.assertEqual((self.project / 'config/launcher-defaults.ini').read_bytes(), original)
         with zipfile.ZipFile(self.destination) as archive:
             data = archive.read('config/launcher-defaults.ini')
             self.assertNotIn(b'iso=', data)
             self.assertIn(('textures=' + textures + '\n').encode(), data)
-            self.assertIn(b'renderer=pcsx2\n', data)
+            self.assertIn(b'renderer=native\n', data)
             self.assertFalse(any(Path(n).suffix.lower() == '.iso' or 'SLUS-21445' in n for n in archive.namelist()))
             manifest = json.loads(archive.read('package-manifest.json'))
             self.assertEqual(manifest['files']['config/launcher-defaults.ini']['sha256'], hashlib.sha256(data).hexdigest())
@@ -787,6 +789,7 @@ class ExportTests(unittest.TestCase):
         self.refused('missing xxHash BSD notice', source=True)
 
     def test_personalized_ini_rejects_newline_injection(self):
+        self.hd_sources()
         for value in ['textures\nprofile=steam-deck', 'textures\rprofile=oops', 'x\u2028key=value', ' textures', 'textures ', '']:
             with self.subTest(value=value):
                 result = self.call('--textures', value, success=False)
