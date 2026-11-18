@@ -40,7 +40,7 @@ def track_metadata(member,h,length):
             loop={'begin':start,'end':end}
     aligned=not loop or (loop['begin']>0 and not loop['begin']%32)
     if loop and aligned and (sb!=n+loop['begin']//32*36 or eb!=n+(loop['end']+31)//32*36):raise ValueError('loop byte/frame disagreement')
-    return {'archive':0,'member':member,'sample_rate':48000,'channels':2,'frames':frames,'loop':loop,'header_bytes':n,'initial_history_nonzero':any(h[24:32]),'loop_geometry_supported':bool(aligned),'requires_loop_opt_in':bool(loop)}
+    return {'archive':0,'member':member,'sample_rate':48000,'channels':2,'frames':frames,'loop':loop,'header_bytes':n,'initial_history_nonzero':any(h[24:32]),'loop_geometry_supported':bool(aligned)}
 
 def music_hall_catalog(boot):
     """Canonical 1-based catalog entry, NOT the compacted visible/unlocked row."""
@@ -161,13 +161,11 @@ def cue_member(index, name):
     raise ValueError(f'unknown original cue {name!r}; see the indexed cue names')
 
 
-def manifest_header(version):
-    policy = ('Source-bound loop replacement is enabled for this pack.'
-              if version == 3 else 'Source-bound loop replacement is disabled by default.')
-    return f"AT1_LOSSLESS_MUSIC_V{version}\n# PCM16 or PCM24, stereo 48000 Hz. {policy}\n"
+def manifest_header():
+    return "AT1_LOSSLESS_MUSIC_V3\n# PCM16 or PCM24, stereo 48000 Hz. Source-bound loops use exact game timing.\n"
 
 
-def manifest_row(track, name, version, source_begin=None):
+def manifest_row(track, name, source_begin=None):
     if not isinstance(name, str):
         raise ValueError('replacement path must be a UTF-8 filename')
     path = PurePosixPath(name)
@@ -181,7 +179,7 @@ def manifest_row(track, name, version, source_begin=None):
     points = f"{loop['begin']} {loop['end']}" if loop else '- -'
     frames = track['frames']
     note = f"# {track.get('cue', 'ADX source')}: exactly {frames} logical frames, including any post-loop tail.\n"
-    window = ' - -' if version >= 2 else ''
+    window = ' - -'
     if source_begin is not None:
         if type(source_begin) is not int or not 0 <= source_begin <= (1 << 64) - 1 - frames:
             raise ValueError('source begin must be an unsigned frame offset with a representable full source window')
@@ -191,15 +189,14 @@ def manifest_row(track, name, version, source_begin=None):
     return f"{note}0 {track['member']} {json.dumps(name, ensure_ascii=False)} {points}{window}\n"
 
 
-def template(index, member, name, source_begin=None, *, enable_loops=False):
+def template(index, member, name, source_begin=None):
     tracks = {row['member']: row for row in index['tracks']}
     if member not in tracks:
         raise ValueError('unknown member')
-    version = 3 if enable_loops else (2 if source_begin is not None else 1)
-    return manifest_header(version) + manifest_row(tracks[member], name, version, source_begin)
+    return manifest_header() + manifest_row(tracks[member], name, source_begin)
 
 
-def named_pack(index, directory, *, enable_loops=False):
+def named_pack(index, directory):
     """Map each supplied WAV/FLAC basename to the exact verified ADX cue."""
     tracks = {row['member']: row for row in index['tracks']}
     files = {}
@@ -215,15 +212,15 @@ def named_pack(index, directory, *, enable_loops=False):
         files[member] = path.name
     if not files:
         raise ValueError('pack contains no named WAV or FLAC files')
-    version = 3 if enable_loops else 1
-    return manifest_header(version) + ''.join(manifest_row(tracks[member], files[member], version)
+    return manifest_header() + ''.join(manifest_row(tracks[member], files[member])
                                                for member in sorted(files))
 
 
 def check_report(index,report):
     if not isinstance(report,dict) or report.get('format')!='at1-music-pack-check-v1' or report.get('valid') is not True or not isinstance(report.get('tracks'),list) or not report['tracks'] or len(report['tracks'])>4096:raise ValueError('expected valid native --check-music-pack JSON report with tracks')
     source={(r['archive'],r['member']):r for r in index['tracks']};seen=set();results=[]
-    source_bound_loops = report.get('source_bound_loops_enabled') is True
+    if report.get('source_bound_loops_enabled') is not True:
+        raise ValueError('expected a current native music checker report with source-bound loops enabled')
     for r in report['tracks']:
         if not isinstance(r,dict) or any(type(r.get(k)) is not int for k in ('archive','member','frames','sample_rate','channels')):raise ValueError('invalid report track')
         key=(r['archive'],r['member'])
@@ -237,11 +234,10 @@ def check_report(index,report):
                 if r.get(k)!=s[k]:errors.append(k+'_mismatch')
             if not s['loop_geometry_supported']:errors.append('unsupported_source_loop_geometry')
         results.append({'archive':key[0],'member':key[1],'cue':s.get('cue') if s else None,
-                        'metadata_matches':not errors,'errors':errors,
-                        'requires_loop_opt_in':bool(s and s['loop'] and not source_bound_loops)})
+                        'metadata_matches':not errors,'errors':errors})
     return {'format':'at1-music-source-check-v1','metadata_matches':all(r['metadata_matches'] for r in results),
             'reported_pcm_fully_verified':report.get('pcm_fully_verified') is True,
-            'source_bound_loops_enabled':source_bound_loops,'live_playback_qualified':False,'tracks':results}
+            'source_bound_loops_enabled':True,'live_playback_qualified':False,'tracks':results}
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -256,7 +252,6 @@ def main(argv=None):
     operation.add_argument('--pack-dir', type=Path, help='folder of WAV/FLAC replacements named after their ADX cues')
     parser.add_argument('--file', help='relative pack WAV/FLAC name for a one-row manifest')
     parser.add_argument('--source-begin', type=int, help='physical PCM frame offset for an exact source window')
-    parser.add_argument('--enable-loops', action='store_true', help='write a V3 manifest that opts in to source-bound loops')
     args = parser.parse_args(argv)
     try:
         selected = args.member is not None or args.hall_entry is not None or args.cue is not None
@@ -264,8 +259,6 @@ def main(argv=None):
             raise ValueError('use --member/--hall-entry/--cue and --file together')
         if args.source_begin is not None and not selected:
             raise ValueError('--source-begin requires --member/--hall-entry or --cue with --file')
-        if args.enable_loops and not (selected or args.pack_dir is not None):
-            raise ValueError('--enable-loops requires a manifest authoring operation')
         index = installed_source_index(args.game_data) if args.game_data else source_index(args.disc)
         if selected:
             member = args.member
@@ -273,11 +266,10 @@ def main(argv=None):
                 member = hall_member(index, args.hall_entry)
             if args.cue is not None:
                 member = cue_member(index, args.cue)
-            sys.stdout.write(template(index, member, args.file, args.source_begin,
-                                      enable_loops=args.enable_loops))
+            sys.stdout.write(template(index, member, args.file, args.source_begin))
             return 0
         if args.pack_dir is not None:
-            sys.stdout.write(named_pack(index, args.pack_dir, enable_loops=args.enable_loops))
+            sys.stdout.write(named_pack(index, args.pack_dir))
             return 0
         if args.check:
             with args.check.open('rb') as file:

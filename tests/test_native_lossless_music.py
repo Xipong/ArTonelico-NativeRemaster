@@ -39,7 +39,7 @@ class LosslessMusicTest(unittest.TestCase):
                 ((rejected if n<=42 else late)/f'truncated{i}.flac').write_bytes(data[:n])
             bad=bytearray(data);bad[-20]^=0x55;(late/'corrupt.flac').write_bytes(bad)
             bad=bytearray(data);bad[len(data)//2]^=0x55;(late/'corrupt-middle.flac').write_bytes(bad)
-            (folder/'music.txt').write_text('AT1_LOSSLESS_MUSIC_V1\n1 2 "source.flac" 51 317\n')
+            (folder/'music.txt').write_text('AT1_LOSSLESS_MUSIC_V3\n1 2 "source.flac" 51 317 - -\n')
             binary=folder/'flac_source'
             subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror',
                 '-fsanitize=undefined','-fno-sanitize-recover=all','-I',str(runtime),

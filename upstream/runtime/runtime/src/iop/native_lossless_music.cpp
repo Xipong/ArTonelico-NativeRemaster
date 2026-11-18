@@ -42,7 +42,6 @@ std::int16_t pcm24(const unsigned char* p) {
 struct LosslessMusicCatalog::Impl {
     std::map<std::uint64_t,Source> sources;
     std::uint64_t clock{};
-    bool source_bound_loops{};
     std::size_t open_count() const {std::size_t n=0;for(const auto &[key,s]:sources){(void)key;n+=s.opened();}return n;}
     bool activate(Source &s) {
         if(!s.opened()) {
@@ -74,11 +73,10 @@ std::vector<TrackEntry> LosslessMusicCatalog::tracks() const {
         {48000,2,s.playback_frames,s.loop,static_cast<std::uint16_t>(s.source_bits)}});
     return result;
 }
-bool LosslessMusicCatalog::source_bound_loops_enabled() const { return impl_->source_bound_loops; }
 void LosslessMusicCatalog::clear() {
     if(revision_==std::numeric_limits<std::uint64_t>::max())
         throw std::overflow_error("lossless catalog revision exhausted");
-    impl_->sources.clear();impl_->source_bound_loops=false;++revision_;
+    impl_->sources.clear();++revision_;
 }
 bool LosslessMusicCatalog::add(TrackKey track,const std::filesystem::path& path,std::optional<FrameLoop> loop,std::optional<SourceWindow> window) {
     if(revision_==std::numeric_limits<std::uint64_t>::max()||impl_->sources.contains(key(track))) return false;

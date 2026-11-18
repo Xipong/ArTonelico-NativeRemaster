@@ -116,17 +116,17 @@ class RealEndPipeline(unittest.TestCase):
    cpp=tmp/'pipeline.cpp';cpp.write_text(fixture);exe=tmp/'pipeline';runtime=ROOT/'upstream/runtime/runtime/src/iop'
    cmd=['g++','-std=c++20','-O1','-Wno-unused-label','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(ROOT/'tests'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(ROOT/'native/at1_native_music.cpp'),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),'-o',str(exe)]
    subprocess.run(cmd,check=True,timeout=90)
-   (tmp/'private-header.bin').write_bytes(raw_header);manifest=tmp/'manifest.txt';manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 17 "private-reference.wav" {start} {end}\n')
+   (tmp/'private-header.bin').write_bytes(raw_header);manifest=tmp/'manifest.txt';manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "private-reference.wav" {start} {end} - -\n')
    for mode in (1,2,3):
     subprocess.run([str(exe),str(manifest),str(start),str(end-start),str(mode),'4','0'],check=True,timeout=180)
    for fault in (6,8,9,10,11,12):
     subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4',str(fault)],check=True,timeout=180)
    for key,point in [(16,start),(17,start+32)]:
-    manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 {key} "private-reference.wav" {point} {end}\n')
+    manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 {key} "private-reference.wav" {point} {end} - -\n')
     subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4','7'],check=True,timeout=30)
-   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V2\n0 17 "private-reference.wav" {start} {end} 0 {frames-8}\n')
+   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "private-reference.wav" {start} {end} 0 {frames-8}\n')
    subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4','7'],check=True,timeout=30)
-   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 17 "private-reference.wav" {start} {end}\n')
+   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "private-reference.wav" {start} {end} - -\n')
    header_copy=bytearray(raw_header);header_copy[12:16]=(frames-8).to_bytes(4,'big');(tmp/'private-header.bin').write_bytes(header_copy)
    subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4','7'],check=True,timeout=30)
 

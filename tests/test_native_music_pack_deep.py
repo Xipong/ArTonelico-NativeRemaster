@@ -12,7 +12,7 @@ class DeepPackCheck(unittest.TestCase):
    with wave.open(str(folder/'source.wav'),'wb') as f:
     f.setnchannels(2);f.setsampwidth(2);f.setframerate(48000);f.writeframes(pcm)
    manifest=folder/'pack.txt'
-   def check(row,deep,code,header='V1'):
+   def check(row,deep,code,header='V3'):
     manifest.write_text('AT1_LOSSLESS_MUSIC_'+header+'\n'+row+'\n',encoding='utf8')
     result=subprocess.run([str(exe),str(manifest)]+(['deep'] if deep else []),text=True,capture_output=True,timeout=20)
     self.assertEqual(result.returncode,code,result.stderr);report=json.loads(result.stdout)
@@ -20,29 +20,29 @@ class DeepPackCheck(unittest.TestCase):
     self.assertEqual(report.get('active_readers_after_probe',0),0)
     self.assertEqual(report['deep_pcm_requested'],deep)
     return report
-   r=check('0 17 "source.wav" - -',True,0)
+   r=check('0 17 "source.wav" - - - -',True,0)
    self.assertTrue(r['pcm_fully_verified']);self.assertEqual(r['tracks'][0]['verified_prefix_frames'],20033)
-   self.assertFalse(check('0 17 "source.wav" - -',False,0)['pcm_fully_verified'])
-   r=check('0 17 "source.wav" 32 128 100 1000',True,0,'V2')
+   self.assertFalse(check('0 17 "source.wav" - - - -',False,0)['pcm_fully_verified'])
+   r=check('0 17 "source.wav" 32 128 100 1000',True,0,'V3')
    self.assertTrue(r['pcm_fully_verified']);self.assertEqual(r['tracks'][0]['verified_prefix_frames'],900)
-   self.assertFalse(check('0 17 "missing.wav" - -',True,2)['pcm_fully_verified'])
+   self.assertFalse(check('0 17 "missing.wav" - - - -',True,2)['pcm_fully_verified'])
    if not shutil.which('ffmpeg'):self.skipTest('FFmpeg synthetic FLAC encoder unavailable')
    subprocess.run(['ffmpeg','-nostdin','-v','error','-i',str(folder/'source.wav'),'-c:a','flac','-frame_size','1024',str(folder/'source.flac')],check=True,timeout=30)
-   r=check('0 17 "source.flac" - -',True,0)
+   r=check('0 17 "source.flac" - - - -',True,0)
    self.assertTrue(r['pcm_fully_verified']);self.assertEqual(r['tracks'][0]['verified_prefix_frames'],20033)
    data=(folder/'source.flac').read_bytes()
    for name,damaged in [('short.flac',data[:-30]),('crc.flac',data[:-20]+bytes([data[-20]^0x55])+data[-19:])]:
     (folder/name).write_bytes(damaged)
     # Header-only probe accepts the file; deep scan rejects late corruption.
-    self.assertTrue(check(f'0 17 "{name}" - -',False,0)['valid'])
-    r=check(f'0 17 "{name}" - -',True,4)
+    self.assertTrue(check(f'0 17 "{name}" - - - -',False,0)['valid'])
+    r=check(f'0 17 "{name}" - - - -',True,4)
     self.assertTrue(r['valid']);self.assertFalse(r['pcm_fully_verified'])
     self.assertLess(r['tracks'][0]['verified_prefix_frames'],20033)
     # A short loop cannot hide damaged source tail from preflight.
-    r=check(f'0 17 "{name}" 32 128',True,4)
+    r=check(f'0 17 "{name}" 32 128 - -',True,4)
     self.assertFalse(r['pcm_fully_verified'])
     # A deliberately selected safe source window excludes unrelated tail.
-    r=check(f'0 17 "{name}" - - 100 500',True,0,'V2')
+    r=check(f'0 17 "{name}" - - 100 500',True,0,'V3')
     self.assertTrue(r['pcm_fully_verified']);self.assertEqual(r['tracks'][0]['verified_prefix_frames'],400)
  def test_cli_opt_in(self):
   text=(ROOT/'upstream/runtime/host/main.cpp').read_text()

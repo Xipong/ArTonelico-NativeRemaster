@@ -60,19 +60,24 @@ int main(int argc,char** argv) {
     assert(c.add(key,p));assert(!c.replace({7,18},0,l,r));
     const auto manifest=p.parent_path()/"music.txt";
     auto config=[&](const std::string& text) {std::ofstream f(manifest);f<<text;};
-    config("AT1_LOSSLESS_MUSIC_V1\r\n7 17 \"synthetic.wav\" 2 5\r\n");
+    config("AT1_LOSSLESS_MUSIC_V3\r\n7 17 \"synthetic.wav\" 2 5 - -\r\n");
     const auto before_load=c.revision();assert(c.load_manifest(manifest));assert(c.revision()==before_load+1);
     assert(view.describe(key)->loop&&view.describe(key)->loop->end==5);
     assert(c.replace(key,3,l,r));assert(l[0]==300);
-    for(const auto& row: {"7 17 \"../synthetic.wav\" - -", "7 17 \"/etc/passwd\" - -",
-        "4294967296 17 \"synthetic.wav\" - -", "-1 17 \"synthetic.wav\" - -",
-        "7 17 \"synthetic.wav\" - 5", "7 17 \"synthetic.wav\" 2 99", "7 17 \"missing.wav\" - -",
-        "7 17 \"synthetic.wav\" - - extra", "7 17 \"synthetic.wav\" - -\n7 17 \"synthetic.wav\" - -"}) {
-        config(std::string("AT1_LOSSLESS_MUSIC_V1\n")+row+"\n");const auto before_failed=c.revision();assert(!c.load_manifest(manifest));assert(c.revision()==before_failed);
+    for(const auto& row: {"7 17 \"../synthetic.wav\" - - - -", "7 17 \"/etc/passwd\" - - - -",
+        "4294967296 17 \"synthetic.wav\" - - - -", "-1 17 \"synthetic.wav\" - - - -",
+        "7 17 \"synthetic.wav\" - 5 - -", "7 17 \"synthetic.wav\" 2 99 - -", "7 17 \"missing.wav\" - - - -",
+        "7 17 \"synthetic.wav\" - - - - extra", "7 17 \"synthetic.wav\" - - - -\n7 17 \"synthetic.wav\" - - - -"}) {
+        config(std::string("AT1_LOSSLESS_MUSIC_V3\n")+row+"\n");const auto before_failed=c.revision();assert(!c.load_manifest(manifest));assert(c.revision()==before_failed);
         assert(c.replace(key,3,l,r)&&l[0]==300); // failed loads preserve active catalog
     }
-    config("AT1_LOSSLESS_MUSIC_V1\n");assert(!c.load_manifest(manifest));
-    // V2 source windows preserve logical sample positions without rewriting files.
+    for (const auto* version : {"AT1_LOSSLESS_MUSIC_V1", "AT1_LOSSLESS_MUSIC_V2"}) {
+        config(std::string(version)+"\n7 17 \"synthetic.wav\" - - - -\n");
+        const auto revision=c.revision();assert(!c.load_manifest(manifest));assert(c.revision()==revision);
+        assert(c.replace(key,3,l,r)&&l[0]==300);
+    }
+    config("AT1_LOSSLESS_MUSIC_V3\n");assert(!c.load_manifest(manifest));
+    // Source windows preserve logical sample positions without rewriting files.
     LosslessMusicCatalog sliced;
     assert(sliced.add(key,p,{},SourceWindow{2,7}));
     assert(sliced.describe(key)->frame_count==5);
@@ -84,20 +89,20 @@ int main(int argc,char** argv) {
     assert(!sliced.add({0,1},p,{},SourceWindow{7,9}));
     assert(!sliced.add({0,1},p,{},SourceWindow{7,7}));
     assert(!sliced.add({0,1},p,{},SourceWindow{0,UINT64_MAX}));
-    config("AT1_LOSSLESS_MUSIC_V2\n7 17 \"synthetic.wav\" - - 2 7\n");
+    config("AT1_LOSSLESS_MUSIC_V3\n7 17 \"synthetic.wav\" - - 2 7\n");
     assert(sliced.load_manifest(manifest)&&sliced.replace(key,0,sl,sr)&&sl[0]==200);
     for(const auto& tail:{"- - 2 -","- - 2 9","- - 2 2","- - -1 8","- - 0 18446744073709551616","- - 2 7 extra","- -","0 6 2 7"}) {
-        config(std::string("AT1_LOSSLESS_MUSIC_V2\n7 17 \"synthetic.wav\" ")+tail+"\n");
+        config(std::string("AT1_LOSSLESS_MUSIC_V3\n7 17 \"synthetic.wav\" ")+tail+"\n");
         assert(!sliced.load_manifest(manifest));assert(sliced.replace(key,0,sl,sr)&&sl[0]==200);
     }
-    config("AT1_LOSSLESS_MUSIC_V2\n7 17 \"synthetic.wav\" 1 4 2 7\n");
+    config("AT1_LOSSLESS_MUSIC_V3\n7 17 \"synthetic.wav\" 1 4 2 7\n");
     assert(sliced.load_manifest(manifest));assert(sliced.replace(key,3,sl,sr));
     const int sw[]={500,300,400,500,300};for(int i=0;i<5;++i)assert(sl[i]==sw[i]&&sr[i]==-sw[i]);
     const auto nested=p.parent_path()/"pack";std::filesystem::create_directory(nested);
     std::error_code symlink_error;
     std::filesystem::create_symlink(p,nested/"escape.wav",symlink_error);
     if(!symlink_error) {
-        { std::ofstream f(nested/"music.txt");f<<"AT1_LOSSLESS_MUSIC_V1\n7 17 \"escape.wav\" - -\n"; }
+        { std::ofstream f(nested/"music.txt");f<<"AT1_LOSSLESS_MUSIC_V3\n7 17 \"escape.wav\" - - - -\n"; }
         assert(!c.load_manifest(nested/"music.txt"));
     }
     LosslessMusicCatalog many;

@@ -103,15 +103,15 @@ class RealPipeline(unittest.TestCase):
    (tmp/'private-header.bin').write_bytes(raw_header)
    manifest=tmp/'manifest.txt'
    source=music_source.source_index(os.environ['AT1_DISC_PAK'])
-   manifest.write_text(music_source.named_pack(source,tmp,enable_loops=True))
+   manifest.write_text(music_source.named_pack(source,tmp))
    subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4'],check=True,timeout=180)
-   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 85 "wm_orika02.wav" {start} {end}\n')
+   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 85 "wm_orika02.wav" {start} {end} - -\n')
    for fault in [0,6,8,9,10]:
     subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4',str(fault)],check=True,timeout=180)
 
    # Valid files with wrong explicit identity or loop points must never admit.
    for key,point in [(84,start),(85,start+32)]:
-    manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 {key} "wm_orika02.wav" {point} {end}\n')
+    manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 {key} "wm_orika02.wav" {point} {end} - -\n')
     subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4','7'],check=True,timeout=30)
 
 if __name__=='__main__':unittest.main()

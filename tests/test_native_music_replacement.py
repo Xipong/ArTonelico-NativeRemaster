@@ -26,12 +26,12 @@ class Replacement(unittest.TestCase):
                 wav.setnchannels(2);wav.setsampwidth(2);wav.setframerate(48000)
                 wav.writeframes(struct.pack('<hh',1000,-1000)*64)
             manifest=temp/'manifest.txt'
-            manifest.write_text('AT1_LOSSLESS_MUSIC_V1\n0 17 "track.wav" - -\n')
+            manifest.write_text('AT1_LOSSLESS_MUSIC_V3\n0 17 "track.wav" - - - -\n')
             with wave.open(str(temp/'long.wav'),'wb') as wav:
                 wav.setnchannels(2);wav.setsampwidth(2);wav.setframerate(48000)
                 wav.writeframes(struct.pack('<hh',1000,-1000)*128)
-            mismatch=temp/'mismatch.txt';mismatch.write_text('AT1_LOSSLESS_MUSIC_V1\n0 17 "long.wav" - -\n')
-            loop=temp/'loop.txt';loop.write_text('AT1_LOSSLESS_MUSIC_V1\n0 17 "track.wav" 0 64\n')
+            mismatch=temp/'mismatch.txt';mismatch.write_text('AT1_LOSSLESS_MUSIC_V3\n0 17 "long.wav" - - - -\n')
+            loop=temp/'loop.txt';loop.write_text('AT1_LOSSLESS_MUSIC_V3\n0 17 "track.wav" 0 64 - -\n')
             subprocess.run([str(exe),str(manifest),str(mismatch),str(loop)],check=True,timeout=20)
     def test_instrumentation_receipt(self):
         import sys

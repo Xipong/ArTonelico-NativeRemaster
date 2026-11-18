@@ -53,11 +53,8 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
     if(status!=ManifestLine::line)return fail("manifest header is empty, unreadable or oversized");
     ++line_number;
     if(line.starts_with("\xef\xbb\xbf"))line.erase(0,3);
-    const bool source_bound_loops=line=="AT1_LOSSLESS_MUSIC_V3";
-    const bool has_windows=source_bound_loops||line=="AT1_LOSSLESS_MUSIC_V2";
-    if(!has_windows&&line!="AT1_LOSSLESS_MUSIC_V1")return fail("expected AT1_LOSSLESS_MUSIC_V1, V2 or V3 header (UTF-8, optional BOM)");
+    if(line!="AT1_LOSSLESS_MUSIC_V3")return fail("expected AT1_LOSSLESS_MUSIC_V3 header (UTF-8, optional BOM); regenerate old packs with music_pack_source_index.py");
     LosslessMusicCatalog pending;
-    pending.impl_->source_bound_loops=source_bound_loops;
     std::size_t count=0;
     auto number=[](const std::string& text,auto& out) {
         const auto result=std::from_chars(text.data(),text.data()+text.size(),out);
@@ -70,11 +67,10 @@ bool LosslessMusicCatalog::load_manifest(const std::filesystem::path& manifest,s
         if(++count>4096)return fail("manifest exceeds 4096 tracks");
         std::istringstream fields(line);
         std::string a,m,name,begin,end,source_begin,source_end,extra;
-        if(!(fields>>a>>m>>std::quoted(name)>>begin>>end)||
-           (has_windows&&!(fields>>source_begin>>source_end))||(fields>>extra))
-            return fail("expected archive member quoted-relative-path loop-begin loop-end; V2/V3 additionally require source-begin source-end");
+        if(!(fields>>a>>m>>std::quoted(name)>>begin>>end>>source_begin>>source_end)||(fields>>extra))
+            return fail("expected archive member quoted-relative-path loop-begin loop-end source-begin source-end");
         std::optional<SourceWindow> window;
-        if(has_windows&&(source_begin!="-"||source_end!="-")) {
+        if(source_begin!="-"||source_end!="-") {
             SourceWindow range{};
             if(!number(source_begin,range.begin)||!number(source_end,range.end))return fail("source window must be unsigned frame numbers or both dash markers");
             window=range;
