@@ -730,15 +730,7 @@ def source_tree_binding():
     return helper
 
 
-# This sole path-only receipt was produced immediately before cache support, with
-# unchanged compiler/generated files. Do not admit arbitrary unbound old caches.
-KNOWN_FRESH_LEGACY_RECEIPT = 'b8028329906bd317230449f3070d47c9dc27a35f760d970649f6d0799774558c'
-# Admission-time pin, established while this compiler was known unchanged since
-# that build; explicitly NOT a digest recorded by the original producer.
-KNOWN_FRESH_LEGACY_COMPILER = 'a8b7a614eeadd9105f814be3701a7f312cda4cea51751b75b408c16100c94e85'
 CPP_SUFFIXES = {'.cpp', '.cc', '.cxx', '.h', '.hh', '.hpp', '.hxx', '.inc', '.inl'}
-LEGACY_FLAGS = ['-DPS2_GPU', '-I$GENERATED', '-I$RUNTIME_INCLUDE', '-ffp-contract=off',
-                '-O3', '-DNDEBUG', '-std=gnu++20', '-Wno-unused-label', '-Wno-unused-variable']
 WINDOWS_TARGET = 'x86_64-w64-windows-gnu'
 
 
@@ -926,21 +918,13 @@ def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
         if prior_receipt.get('compiler') != str(compiler):
             raise ValueError('compiler path drift')
         compiler_hash = digest(compiler)
-        legacy = 'compiler_sha256' not in prior_receipt
-        if legacy and allow_cpp_delta:
-            raise ValueError('partial cache requires recorded compiler, generated inputs and compile contract')
-        if legacy:
-            if receipt_hash != KNOWN_FRESH_LEGACY_RECEIPT:
-                raise ValueError('missing compiler digest; only the pinned known-fresh legacy receipt is supported')
-            if compiler_hash != KNOWN_FRESH_LEGACY_COMPILER:
-                raise ValueError('legacy compiler digest drift from known-fresh admission pin')
-            compiler_verification = 'known-fresh-legacy-admission-pin (no original compiler digest)'
-        else:
-            if prior_receipt['compiler_sha256'] != compiler_hash:
-                raise ValueError('compiler digest drift')
-            if prior_receipt.get('compiler_target') != compile_binding.get('target'):
-                raise ValueError('compiler target binding drift')
-            compiler_verification = 'path-and-sha256'
+        if 'compiler_sha256' not in prior_receipt:
+            raise ValueError('retired path-only cache receipt; rebuild with the native PC profile')
+        if prior_receipt['compiler_sha256'] != compiler_hash:
+            raise ValueError('compiler digest drift')
+        if prior_receipt.get('compiler_target') != compile_binding.get('target'):
+            raise ValueError('compiler target binding drift')
+        compiler_verification = 'path-and-sha256'
         source = prior_receipt.get('runtime_source', {})
         if prior_receipt.get('runtime_revision') != source.get('revision'):
             raise ValueError('original runtime revision binding drift')
@@ -968,25 +952,15 @@ def validate_game_cache(prior: Path, runtime: Path, elf: Path, generated: Path,
         else:
             same_binding(current['generated_files'], original['generated_files'], 'generated source/header file set or bytes')
             same_binding(current['runtime_headers'], original['runtime_headers'], 'original compile-time runtime header closure')
-        if not legacy:
-            same_binding(original, prior_receipt.get('game_inputs', {}), 'recorded game input binding')
-            valid_compile = compile_binding == prior_receipt.get('game_compile')
-        else:
-            expected_units = {name for name in current['generated_files']
-                              if '/' not in name and name.endswith('.cpp')}
-            # This recipe has no repeated/overriding flags: CMake versions may
-            # place -std before or after target options without changing it.
-            valid_compile = (compile_binding.get('target') == WINDOWS_TARGET
-                             and set(compile_binding.get('units', {})) == expected_units
-                             and all(len(flags) == len(LEGACY_FLAGS) and set(flags) == set(LEGACY_FLAGS)
-                                     for flags in compile_binding['units'].values()))
+        same_binding(original, prior_receipt.get('game_inputs', {}), 'recorded game input binding')
+        valid_compile = compile_binding == prior_receipt.get('game_compile')
         if not valid_compile:
             raise ValueError('generated game compile flags/target drift')
         origin = prior_receipt.get('game_cache', {}).get('origin', {
             'receipt_sha256': receipt_hash,
             'compiler_binding': compiler_verification,
-            'generated_binding': 'known-fresh-legacy-files' if legacy else 'recorded-sha256',
-            'compile_binding': 'known-fresh-legacy-recipe' if legacy else 'recorded-cmake-compile-commands',
+            'generated_binding': 'recorded-sha256',
+            'compile_binding': 'recorded-cmake-compile-commands',
             'runtime_header_binding': 'original-git-base-plus-modified-file-hashes',
         })
         return {'archive': archive, 'archive_binding': archive_binding, 'inputs': current,

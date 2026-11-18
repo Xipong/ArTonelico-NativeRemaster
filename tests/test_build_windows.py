@@ -434,46 +434,12 @@ def test_cache_rejects_real_compile_contract_changes(game_cache, change):
         admit(game_cache)
 
 
-def test_legacy_is_explicitly_pinned_and_carries_weaker_origin_provenance(game_cache, monkeypatch):
-    cache = game_cache
-    del cache['receipt']['compiler_sha256']
-    del cache['receipt']['game_inputs']
-    del cache['receipt']['game_compile']
-    save_receipt(cache)
-    with pytest.raises(ValueError, match='only the pinned known-fresh legacy'):
-        admit(cache)
-    monkeypatch.setattr(module, 'KNOWN_FRESH_LEGACY_RECEIPT', module.digest(cache['prior'] / 'build-receipt.json'))
-    monkeypatch.setattr(module, 'KNOWN_FRESH_LEGACY_COMPILER', module.digest(cache['compiler']))
-    result = admit(cache)
-    assert 'no original compiler digest' in result['provenance']['origin']['compiler_binding']
-    assert result['provenance']['origin']['generated_binding'] == 'known-fresh-legacy-files'
-    assert result['provenance']['origin']['compile_binding'] == 'known-fresh-legacy-recipe'
-    # A later modern receipt must retain the root legacy origin, not relabel it.
-    cache['receipt']['compiler_sha256'] = module.digest(cache['compiler'])
-    cache['receipt']['game_inputs'] = result['inputs']
-    cache['receipt']['game_compile'] = cache['compile']
-    cache['receipt']['game_cache'] = result['provenance']
-    save_receipt(cache)
-    assert admit(cache)['provenance']['origin'] == result['provenance']['origin']
-
-
-@pytest.mark.parametrize('change', ['compiler', 'flags', 'generated', 'header'])
-def test_known_legacy_rejects_later_drift(game_cache, monkeypatch, change):
-    cache = game_cache
-    del cache['receipt']['compiler_sha256']
-    save_receipt(cache)
-    monkeypatch.setattr(module, 'KNOWN_FRESH_LEGACY_RECEIPT', module.digest(cache['prior'] / 'build-receipt.json'))
-    monkeypatch.setattr(module, 'KNOWN_FRESH_LEGACY_COMPILER', module.digest(cache['compiler']))
-    if change == 'compiler':
-        cache['compiler'].write_bytes(b'tampered compiler at same path')
-    elif change == 'flags':
-        cache['compile']['units']['unit.cpp'].append('-ffast-math')
-    elif change == 'generated':
-        (cache['generated'] / 'extra.cpp').write_text('// extra TU\n')
-    else:
-        (cache['runtime'] / 'runtime/include/ps2/detail/abi.hpp').write_text('// changed ABI\n')
-    with pytest.raises(ValueError, match='drift'):
-        admit(cache)
+@pytest.mark.parametrize('patch', [False, True])
+def test_path_only_cache_receipts_are_retired(game_cache, patch):
+    del game_cache['receipt']['compiler_sha256']
+    save_receipt(game_cache)
+    with pytest.raises(ValueError, match='retired path-only cache receipt'):
+        admit(game_cache, patch=patch)
 
 
 @pytest.mark.parametrize('directive,message', [
