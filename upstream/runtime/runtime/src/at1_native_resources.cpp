@@ -13,6 +13,30 @@ bool ram(std::uint32_t p,std::uint32_t n) { return p && p<kRamSize && n<=kRamSiz
 bool overlap(std::uint32_t a,std::uint32_t an,std::uint32_t b,std::uint32_t bn) {
     return std::uint64_t(a)<std::uint64_t(b)+bn && std::uint64_t(b)<std::uint64_t(a)+an;
 }
+// These retail originals are an independent opt-in, not data supplied by the
+// primary (possibly edited) package manifest or by an installed JSON receipt.
+struct LooseBinding { PackageBinding package; std::string_view index_sha256; };
+constexpr LooseBinding loose[] = {
+    {{kResourceLoader.elf_sha256,
+      "bb4beb74d937886a6838fc6cd873bcc2b2316df85e71d42d91666a1b569443e0",
+      "d36f26989d9e97b7c802f0f4fdde8a861f47928dde9f84d5f09126535aa20e3f",
+      765216u, 23u, 2355u, 613647u, 567296u, 3140888u, "fpack/battle.fp"},
+     "5c8e324f75723c1d662ede91cea4958883b990aae6ecadb98619fd8dad0d8389"},
+    {{kResourceLoader.elf_sha256,
+      "16a1e949a8e2e91fada9a43d4211943ddfbc3490f1c3e8fea7d1dbb23dfdbb8a",
+      "47ab83c93bb39b6809575354d40c9b4497a009a14eb75820244dc13844dbe4c4",
+      335680u, 6u, 2240u, 603196u, 135168u, 3187968u, "fpack/title.fp"},
+     "8234a0c2913d3bfed00824dbd5025faad47a0c53b18c4a6eb44c901b7f6e2eae"},
+};
+constexpr std::uint32_t texture_return = 0x0010cad0u;
+bool owned_texture_call(const Cpu &c) {
+    // The original wrapper 0x10caa8 passes descriptor+40, its own stack as
+    // out-size, and takes ownership of the decoded TIM2. Do not intercept
+    // other callers or the separate cached/raw/borrowed routes.
+    return c.r[31].d[0]==texture_return && c.r[5].d[0]==c.r[29].d[0] &&
+           ram(c.r[17].w[0],41) && c.r[4].d[0]==std::uint64_t(c.r[17].w[0])+40 &&
+           ld32(texture_return-8)==0x0c0408a6u && ld32(texture_return-4)==0x03a0282du;
+}
 }
 std::size_t Session::pending_count() const {
     return std::count_if(pending_.begin(),pending_.end(),[](auto &p){return p.frame!=0;});
@@ -20,41 +44,69 @@ std::size_t Session::pending_count() const {
 bool Session::configure(const std::filesystem::path &path,std::string_view boot,std::string &error,
                         const PackageBinding &binding) {
     if(pending_count()) throw std::runtime_error("AT1RES configure with pending guest allocation");
-    package_=Package{}; active_=false; error.clear();
+    static_assert(package_count==1+std::size(loose));
+    packages_={}; installed_=active_=0; error.clear();
     std::atomic_store(&at1::resources::source_catalog, std::shared_ptr<const at1::resources::SourceCatalog>{});
     if(boot!=kResourceLoader.elf_sha256 || boot!=binding.elf_sha256) {
         error="AT1RES unsupported actual boot ELF binding"; return false;
     }
     try {
         auto b=read_package_file(path,binding);
-        active_=package_.load_owned(std::move(b),error,binding);
+        if (packages_[0].load_owned(std::move(b),error,binding)) installed_=1;
         // Optional evidence allocation cannot disable a valid native load.
-        if (active_) try {
-            std::atomic_store(&at1::resources::source_catalog, package_.source_catalog());
+        if (installed_) try {
+            std::atomic_store(&at1::resources::source_catalog, packages_[0].source_catalog());
         } catch (const std::bad_alloc &) {}
-        return active_;
-    } catch(const std::exception &e) { error=e.what(); return false; }
+    } catch(const std::exception &e) { error=e.what(); }
+    for (std::size_t i=0; i<std::size(loose); ++i) try {
+        const auto &pin=loose[i];
+        const auto base=path.parent_path()/"assets"/"loose-resources";
+        for (const auto &directory : {base, base/"fpack"})
+            if (!std::filesystem::is_directory(std::filesystem::symlink_status(directory)))
+                throw std::runtime_error("AT1RES optional loose root unavailable");
+        const auto directory=base/pin.package.root_name;
+        auto bytes=read_loose_package_file(directory,pin.package,pin.index_sha256);
+        std::string ignored;
+        if (packages_[i+1].load_owned(std::move(bytes),ignored,pin.package)) installed_|=1u<<(i+1);
+        else packages_[i+1]=Package{};
+    } catch(const std::exception &) { /* Missing/invalid optional root: original AOT. */ }
+    reset();
+    if (ready()) error.clear();
+    return ready();
 }
-void Session::reset() { pending_={}; active_=package_.ready(); }
+void Session::reset() { pending_={}; active_=installed_; }
+std::array<char,64> Session::state_binding(std::uint32_t mask) const {
+    std::array<char,64> result{};
+    if (mask==1) {
+        const auto digest=packages_[0].digest();
+        std::copy(digest.begin(),digest.end(),result.begin()); // unchanged primary-only v12
+    } else if (mask) {
+        std::array<std::uint8_t,64*package_count> ordered{};
+        for (std::size_t i=0; i<package_count; ++i) if (mask&(1u<<i)) {
+            const auto digest=packages_[i].digest();
+            std::copy(digest.begin(),digest.end(),ordered.begin()+i*64);
+        }
+        const auto digest=package_sha256(ordered);
+        std::copy(digest.begin(),digest.end(),result.begin());
+    }
+    return result;
+}
 void Session::state(ps2::state::Stream &s) {
     if(s.version()<12) {
         if(s.loading()) { pending_={}; active_=false; }
         return;
     }
     s.tag("at1res");
-    std::uint32_t active=ready()?1u:0u;
+    std::uint32_t active=active_;
     s.pod(active);
-    std::array<char,64> blob{};
-    if(active) std::copy(package_.digest().begin(),package_.digest().end(),blob.begin());
+    auto blob=state_binding(active_);
     s.pod(blob);
     auto pending=pending_;
     for(auto &p:pending) {
         s.pod(p.frame); s.pod(p.name); s.pod(p.out);
         s.pod(p.caller); s.pod(p.ordinal); s.pod(p.name_size);
     }
-    if(active>1 || (active && (!package_.ready() ||
-       std::string_view(blob.data(),blob.size())!=package_.digest())) ||
-       (!active && blob!=std::array<char,64>{}))
+    if((active&~installed_) || blob!=state_binding(active))
         throw std::runtime_error("AT1RES state requires exact verified boot package");
     for(std::size_t i=0;i<pending.size();++i) {
         const auto &p=pending[i];
@@ -63,16 +115,19 @@ void Session::state(ps2::state::Stream &s) {
                 throw std::runtime_error("AT1RES malformed empty pending state");
             continue;
         }
-        if(!active || p.ordinal>=package_.assets().size() || p.frame<kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes ||
+        const auto slot=p.ordinal/kMaximumResourceCount, ordinal=p.ordinal%kMaximumResourceCount;
+        if(slot>=package_count || !(active&(1u<<slot)) || ordinal>=packages_[slot].assets().size() ||
+           (slot && (p.caller!=texture_return || p.out!=std::uint64_t(p.frame)+kResourceLoader.frame_bytes)) ||
+           p.frame<kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes ||
            !ram(p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) || (p.frame&15) || (p.out&3) ||
-           !ram(p.out,4) || p.name_size!=package_.assets()[p.ordinal].logical_name.size()+1 ||
+           !ram(p.out,4) || p.name_size!=packages_[slot].assets()[ordinal].logical_name.size()+1 ||
            !ram(p.name,p.name_size) || overlap(p.out,4,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||
            overlap(p.name,p.name_size,p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) || overlap(p.name,p.name_size,p.out,4))
             throw std::runtime_error("AT1RES malformed pending state");
         for(std::size_t j=0;j<i;++j) if(pending[j].frame==p.frame)
             throw std::runtime_error("AT1RES duplicate pending state");
     }
-    if(s.loading()) { pending_=pending; active_=active!=0; }
+    if(s.loading()) { pending_=pending; active_=active; }
 }
 std::uint32_t Session::prepare(Cpu &c) {
     if(!ready()) return 0;
@@ -99,16 +154,22 @@ std::uint32_t Session::prepare(Cpu &c) {
     const auto size=static_cast<std::uint32_t>(end-(PS2_RAM+n)+1);
     if (overlap(n,size,sp-kResourceLoader.stack_guard_bytes,kResourceLoader.stack_guard_bytes) ||
         overlap(n,size,out,4)) return 0;
-    if (const auto *a=resources().find(std::string_view(reinterpret_cast<const char*>(PS2_RAM+n),size-1))) {
-        *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],a->ordinal,size};
-        return a->decoded_size;
+    const auto name=std::string_view(reinterpret_cast<const char*>(PS2_RAM+n),size-1);
+    for (std::uint32_t i=0; i<package_count; ++i) {
+        if (!(active_&(1u<<i)) || (i && !owned_texture_call(c))) continue;
+        if (const auto *a=ResourceProviderView::bind(packages_[i]).find(name)) {
+            *empty={sp-kResourceLoader.frame_bytes,n,out,c.r[31].w[0],i*kMaximumResourceCount+a->ordinal,size};
+            return a->decoded_size;
+        }
     }
     return 0;
 }
 bool Session::finish(Cpu &c) {
     auto it=std::find_if(pending_.begin(),pending_.end(),[&](auto &p){return p.frame==c.r[29].w[0];});
     if(it==pending_.end()) return false;
-    const auto p=*it; const auto data=resources().payload(p.ordinal); const auto dest=c.r[2].w[0];
+    const auto p=*it;
+    const auto data=ResourceProviderView::bind(packages_[p.ordinal/kMaximumResourceCount]).payload(p.ordinal%kMaximumResourceCount);
+    const auto dest=c.r[2].w[0];
     if(data.empty() || c.r[17].w[0]!=p.name || c.r[18].w[0]!=p.out ||
        ld32(p.frame+kResourceLoader.saved_caller_offset)!=p.caller || (dest&15) || !ram(dest,std::uint32_t(data.size())) ||
        dest<kResourceLoader.minimum_allocation || overlap(dest,data.size(),p.frame-(kResourceLoader.stack_guard_bytes-kResourceLoader.frame_bytes),kResourceLoader.stack_guard_bytes) ||

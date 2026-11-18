@@ -12,6 +12,7 @@
 #include <vector>
 
 namespace ps2::at1_native_resources {
+std::string package_sha256(std::span<const std::uint8_t> bytes);
 class Package {
 public:
     // The descriptor is a reviewed build input. Never read an untrusted hash

@@ -330,12 +330,16 @@ def _read_layout(raw):
     return extents, inventory
 
 
-def _verify_roster(root, tree, top=True):
+def _verify_roster(root, tree, parent=()):
     wanted = set(tree)
     with os.scandir(root) as entries:
         for entry in entries:
             kind = entry.stat(follow_symlinks=False).st_mode
-            if top and entry.name in ('fonts.at1res', 'fonts.at1res.d'):
+            if parent == ('assets',) and entry.name == 'loose-resources':
+                if not stat.S_ISDIR(kind):
+                    raise ValueError('loose resource adjunct must be a real directory')
+                continue  # separate installed resource inventory; never a logical disc extent
+            if not parent and entry.name in ('fonts.at1res', 'fonts.at1res.d'):
                 # The resource exporter may install fonts.at1res as either
                 # a bound blob or a loose directory at the same canonical path.
                 # Never traverse either adjunct or accept a symlink here.
@@ -354,7 +358,7 @@ def _verify_roster(root, tree, top=True):
             else:
                 fd = os.open(entry.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
                 try:
-                    _verify_roster(fd, children, False)
+                    _verify_roster(fd, children, (*parent, entry.name))
                 finally:
                     os.close(fd)
     if wanted:

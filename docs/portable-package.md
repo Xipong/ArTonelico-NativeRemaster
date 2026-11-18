@@ -145,6 +145,16 @@ reviewed-wgpu-notices/
 
 Берите тексты из соответствующих pinned upstream/dependency sources, не из фикстур теста и не из произвольной иной версии. Экспортёр требует три непустых обязательных файла, включает весь каталог и связывает SHA256 каждого; он **не проводит юридическую экспертизу полноты NOTICE**. Отсутствие notices — явный blocker, а не причина выпустить ZIP без лицензий. Для SOURCE этот внешний бинарный licensing input не нужен: wgpu binary/devel SDK не поставляется.
 
+### Отдельные текстуры титула и боя
+
+Для частного PLAYER можно вынести 29 оригинальных TIM2 в `game-data/assets/loose-resources`:
+
+```sh
+python tools/export_loose_resources.py --elf "$DATA/boot.elf" --rpk "$DATA/assets/RPK.BIN" --output "$STAGE/loose-resources"
+```
+
+Добавь `--loose-resources "$STAGE/loose-resources"` к вызову упаковщика с `--player --game-data "$DATA"`. `$STAGE` — существующая папка, `loose-resources` — новый каталог. Имена, размеры и байты проверяются при упаковке и при проверке ZIP. В SOURCE эти игровые данные не входят. Файлы содержат исходную графику, не увеличенные копии. Если отдельный ресурс не принят во время игры, загрузчик использует оригинал из RPK.
+
 ## Что именно связывается и проверяется
 
 1. Git HEAD runtime/GS равен `base_revision`; точный набор dirty/untracked source paths, SHA256 каждого, `git diff --binary HEAD` и project patch files равны reviewed binding. Все относительные пути проверяются **до чтения**: запрещены traversal, drive/ADS, Windows alias names, symlinks и case collisions в архиве.

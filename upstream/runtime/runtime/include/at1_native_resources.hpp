@@ -39,17 +39,18 @@ public:
     // Unknown frame => false, leaving original continuation exactly unchanged.
     // After allocation any alias/ABI drift is fatal, never a second allocation.
     bool finish(Cpu &cpu);
-    bool ready() const { return active_ && package_.ready(); }
+    bool ready() const { return active_ != 0; }
     std::size_t pending_count() const;
 private:
     struct Pending {
         std::uint32_t frame{}, name{}, out{}, caller{}, ordinal{}, name_size{};
     };
-    // Keep the concrete, reviewed package and its existing configuration/state
-    // owner; the read interface permits no backend replacement during a load.
-    ResourceProviderView resources() const { return ResourceProviderView::bind(package_); }
-    Package package_;
-    bool active_{};
+    // Slot 0 is the existing manifest-selected package. Optional originals
+    // have stable slots; a pending frame never stores a host pointer.
+    static constexpr std::size_t package_count = 3;
+    std::array<Package, package_count> packages_;
+    std::array<char,64> state_binding(std::uint32_t mask) const;
+    std::uint32_t installed_{}, active_{};
     std::array<Pending, 64> pending_{};
 };
 Session &session();

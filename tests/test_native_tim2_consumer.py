@@ -43,26 +43,34 @@ hooks.instrument(raw,root/'generated',elf,binding)
 (root/'source-binding.json').write_text(json.dumps(binding,indent=2))
 ''')
     subprocess.run([sys.executable,str(script),str(project),str(elf),str(disc),str(reference),str(raw)],check=True,capture_output=True,text=True,timeout=120)
-    bindings=slices(project/'generated',tmp_path/'tim2_consumer_slices.hpp')
+    exe=compile_consumer(tmp_path,project/'native',project/'generated')
+    damaged=bytearray((project/'edited/fonts.at1res').read_bytes());damaged[-1]^=1
+    (project/'corrupt.at1res').write_bytes(damaged)
+    for mode,expected in (('handled',project/'edited.tm2'),('unwind',project/'edited.tm2'),('fallback',reference),('old-binding',reference),('corrupt',reference)):
+        source=project/('original.at1res' if mode=='old-binding' else 'corrupt.at1res' if mode=='corrupt' else 'edited/fonts.at1res')
+        run_consumer(exe,mode,elf,source,project/'original.fp',expected)
+
+def compile_consumer(tmp_path,native,generated):
+    bindings=slices(generated,tmp_path/'tim2_consumer_slices.hpp')
     (tmp_path/'source-slices.json').write_text(json.dumps(bindings,indent=2))
     runtime_header=(ROOT/'upstream/runtime/runtime/include/ps2/generated.hpp').read_text()
     helpers=re.search(r'^inline void set32\([^\n]+\n',runtime_header,re.M)[0]
     helpers+=re.search(r'^inline constexpr std::uint32_t kMaxDepth = [^\n]+\n',runtime_header,re.M)[0]
     (tmp_path/'tim2_generated_boundary.hpp').write_text('#pragma once\n#include "ps2/cpu.hpp"\n#include "ps2/memory.hpp"\n#include "ps2/mmi.hpp"\nnamespace ps2 {\n'+helpers+
         'void call(Cpu&,std::uint32_t,std::uint32_t);void dispatch(Cpu&,std::uint32_t,std::uint32_t); bool preempt(Cpu&); void breakpoint(Cpu&,std::uint32_t); std::uint32_t mfc0(Cpu&,std::uint32_t,std::uint32_t); void set_interrupts(Cpu&,bool); }\n')
-    (tmp_path/'units.hpp').write_text((project/'generated/units.hpp').read_text().replace('"ps2/generated.hpp"','"tim2_generated_boundary.hpp"'))
+    (tmp_path/'units.hpp').write_text((generated/'units.hpp').read_text().replace('"ps2/generated.hpp"','"tim2_generated_boundary.hpp"'))
     exe=tmp_path/'consumer' 
     command=['g++','-std=c++20','-O1','-g','-Wno-unused-label','-Wno-unused-variable','-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie',
-       '-I'+str(tmp_path),'-I'+str(project/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(project/'generated'),'-I'+str(tmp_path),
-       str(ROOT/'tests/native_tim2_consumer_fixture.cpp'),str(project/'native/at1_native_resources.cpp'),str(project/'native/at1_resource_package.cpp'), str(project/'native/at1_resource_file.cpp'),
-       str(project/'native/at1_native_lzr.cpp'),str(project/'native/at1_native_strings.cpp'),str(project/'native/at1_native_memory.cpp'),'-o',str(exe)]
+       '-I'+str(tmp_path),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(generated),
+       str(ROOT/'tests/native_tim2_consumer_fixture.cpp'),str(native/'at1_native_resources.cpp'),str(native/'at1_resource_package.cpp'),str(native/'at1_resource_file.cpp'),
+       str(native/'at1_native_lzr.cpp'),str(native/'at1_native_strings.cpp'),str(native/'at1_native_memory.cpp'),'-o',str(exe)]
     compiled=subprocess.run(command,capture_output=True,text=True,timeout=180)
     (tmp_path/'compile.log').write_text(compiled.stdout+compiled.stderr)
     assert compiled.returncode==0,compiled.stderr
-    damaged=bytearray((project/'edited/fonts.at1res').read_bytes());damaged[-1]^=1
-    (project/'corrupt.at1res').write_bytes(damaged)
-    for mode,expected in (('handled',project/'edited.tm2'),('unwind',project/'edited.tm2'),('fallback',reference),('old-binding',reference),('corrupt',reference)):
-        source=project/('original.at1res' if mode=='old-binding' else 'corrupt.at1res' if mode=='corrupt' else 'edited/fonts.at1res')
-        result=subprocess.run([str(exe),mode,str(elf),str(source),str(project/'original.fp'),str(expected)],capture_output=True,text=True,timeout=60)
-        assert result.returncode==0,result.stdout+result.stderr
-        assert 'ACTUAL_TIM2_CONSUMER PASS' in result.stdout
+    return exe
+
+def run_consumer(exe,*args):
+    result=subprocess.run([str(exe),*map(str,args)],capture_output=True,text=True,timeout=60)
+    assert result.returncode==0,result.stdout+result.stderr
+    assert 'ACTUAL_TIM2_CONSUMER PASS' in result.stdout
+    return result.stdout

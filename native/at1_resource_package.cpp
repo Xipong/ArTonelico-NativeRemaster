@@ -117,6 +117,7 @@ std::string name(std::span<const std::uint8_t> b, std::size_t p) {
     throw std::runtime_error("AT1RES unterminated name");
 }
 }
+std::string package_sha256(std::span<const std::uint8_t> bytes) { return hex(sha256(bytes)); }
 bool Package::load(std::span<const std::uint8_t> b, std::string &error,
                    const PackageBinding &binding) {
     return load_impl(b,error,binding,nullptr);
@@ -134,7 +135,7 @@ bool Package::load_impl(std::span<const std::uint8_t> b, std::string &error,
         // metadata-driven allocation or exposure. Generic bounds remain required
         // even when a producer has mistakenly bound a malformed package.
         if (binding.blob_bytes < header_bytes || binding.blob_bytes > kMaximumResourceBytes ||
-            b.size() != binding.blob_bytes || hex(sha256(b)) != binding.blob_sha256)
+            b.size() != binding.blob_bytes || package_sha256(b) != binding.blob_sha256)
             throw std::runtime_error("AT1RES size/SHA-256 binding");
         const auto count=u32(b,12), payload_start=u32(b,24);
         if (!count || count>kMaximumResourceCount || count!=binding.asset_count ||

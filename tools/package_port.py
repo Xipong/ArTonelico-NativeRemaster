@@ -998,6 +998,20 @@ def component_launcher_record(record):
             and record.get('requires') == COMPONENT_BOOT_FILES)
 
 
+LOOSE_PREFIX = 'game-data/assets/loose-resources/'
+# Ordered path, size and content identity of the two retail roots plus indexes
+# and exporter receipt. Independent of ZIP order, compression and host paths.
+LOOSE_INVENTORY = 'f3649ee46e65ca4c0d9e5d5553e20bf686fe3c7894958b4e30c2aa8f5d65177c'
+
+
+def loose_inventory(files):
+    rows = sorted((name[len(LOOSE_PREFIX):], item['size'], item['sha256'])
+                  for name, item in files.items() if name.startswith(LOOSE_PREFIX))
+    if hashlib.sha256(json.dumps(rows, separators=(',', ':')).encode('ascii')).hexdigest() != LOOSE_INVENTORY:
+        fail('loose title/battle resource inventory mismatch')
+    return LOOSE_INVENTORY
+
+
 def add_component_data(payload: Payload, provenance: dict, root: Path, project: Path, elf_sha256: str):
     record = validate_component_data_dir(root, project)
     logical = record.get('logical_bytes')
@@ -1146,6 +1160,9 @@ def prepare(args):
         fail('--texture-localization is PLAYER-only')
     game_data = getattr(args, 'game_data', None)
     component_data = game_data is not None
+    loose = getattr(args, 'loose_resources', None)
+    if loose is not None and not (args.player and component_data):
+        fail('--loose-resources requires a component PLAYER')
     if component_data:
         if not args.player or getattr(args, 'renderer', None) not in (None, 'native'):
             fail('--game-data is native PLAYER-only')
@@ -1392,6 +1409,11 @@ def prepare(args):
                 fail('native game-data producer/source support missing')
         if component_data:
             add_component_data(payload, provenance, game_data, args.project, native['elf_sha256'])
+        if loose is not None:
+            if native['elf_sha256'] != RESOURCE_ELF_SHA or 'native_slices' not in provenance:
+                fail('loose resources require the retail resource hook')
+            payload.tree(loose, LOOSE_PREFIX[:-1])
+            provenance['loose_resources'] = loose_inventory(payload.inventory)
         provenance['project_build_inputs'] = {'build_driver': {k: native['build_driver'][k] for k in ('size', 'sha256')},
                                               'launcher_sources': sources}
         if ru_requested:
@@ -1831,6 +1853,13 @@ def verify_archive(path: Path) -> dict:
         if component_data and 'game-data' in folded:
             fail('component game-data archive root is not a directory')
         data_names = {n for n in names if n.casefold().startswith('game-data/')}
+        loose_names = {n for n in data_names if n.startswith(LOOSE_PREFIX)}
+        if loose_names or 'loose_resources' in provenance:
+            if (not component_data or kind != 'player' or 'native_slices' not in provenance
+                    or provenance.get('accepted_elf_sha256') != RESOURCE_ELF_SHA
+                    or provenance.get('loose_resources') != loose_inventory(manifest['files'])):
+                fail('loose resources require a retail component PLAYER and exact source inventory')
+            data_names -= loose_names
         resource = manifest['provenance'].get('native_resources')
         resource_name = 'game-data/fonts.at1res'
         directory_names = {n for n in names if n.startswith(resource_name+'/')}
@@ -2346,6 +2375,7 @@ def export(args) -> dict:
     for root in (args.project, args.runtime_source, args.gs_source, args.runtime_build, args.gs_build, args.launcher_build,
                  getattr(args, 'game_data', None),
                  getattr(args, 'native_resources', None), getattr(args, 'texture_localization', None),
+                 getattr(args, 'loose_resources', None),
                  args.wgpu_notices, args.sdl_root, args.mingw_root):
         if root is not None and destination.resolve().is_relative_to(root.resolve()):
             fail('destination must be outside input trees')
@@ -2421,6 +2451,7 @@ def parser():
     p.add_argument('--sdl-root', type=Path, help='existing SDL2 devel root, for SDL.h license only')
     p.add_argument('--wgpu-notices', type=Path, help='reviewed LICENSE.MIT, LICENSE.APACHE, NOTICE plus third-party notices')
     p.add_argument('--game-data', type=Path, help='native PLAYER only: bundle a validated component directory containing disc.at1layout')
+    p.add_argument('--loose-resources', type=Path, help='PLAYER: directory produced by export_loose_resources.py from the retail title/battle roots')
     p.add_argument('--native-resources-layout', choices=('blob','directory'), default='blob', help='PLAYER resource storage; compiled binding unchanged')
     p.add_argument('--native-resources', type=Path, help='optional imported fonts.at1res directory, separately bound native-resource asset; PLAYER only')
     p.add_argument('--texture-localization', type=Path, help='optional native RU texture-localization.json + textures/*.dds; PLAYER only, not coverage certification')

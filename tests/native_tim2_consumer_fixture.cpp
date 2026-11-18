@@ -35,7 +35,8 @@ bool preempt(Cpu &c){c.budget+=20000000;return false;}
 }
 static unsigned io_reads{},allocations{},frees{},captures{};
 static bool forbid_io{},capture_caller{};
-static std::vector<std::uint8_t> font_pack,expected_capture;
+static std::vector<std::uint8_t> original_pack,expected_capture;
+static std::string root_name="fpack/battle.fp";
 static unsigned captured_pointer{},captured_size{},alloc_size{},consumer_entries{},consumer_completed{};
 static constexpr unsigned descriptor=0xADEAE0+785*320;
 static void witness(Cpu &c,unsigned pc){
@@ -56,9 +57,9 @@ void unit_0001(Cpu &c,std::uint32_t entry,std::uint32_t){
     // 10257c/102a1c/1039c4/1037bc and allocation/free execute unchanged AOT.
     if(entry!=104u)throw std::runtime_error("unexecuted cache/IO entry");
     ++io_reads;check(!forbid_io,"handled path attempted original disc/cache IO");
-    check(std::string(reinterpret_cast<char*>(g_ram+c.r[4].w[0]))=="fpack/battle.fp","unexpected FP IO");
-    std::copy(font_pack.begin(),font_pack.end(),g_ram+0x1100000);
-    st32(c.r[5].w[0],0);st32(c.r[6].w[0],font_pack.size());
+    check(std::string(reinterpret_cast<char*>(g_ram+c.r[4].w[0]))==root_name,"unexpected FP IO");
+    std::copy(original_pack.begin(),original_pack.end(),g_ram+0x1100000);
+    st32(c.r[5].w[0],0);st32(c.r[6].w[0],original_pack.size());
     set32(c.r[2],0x1100000);c.budget-=7;c.pc=c.r[31].w[0];
 }
 }
@@ -87,33 +88,60 @@ static void check_restored(const Cpu &before,const Cpu &after){
 }
 
 int main(int argc,char **argv){try{
-    check(argc==6,"MODE ELF BLOB FP EXPECTED");const std::string mode=argv[1];
+    check(argc==6 || argc==8,"MODE ELF BLOB FP EXPECTED [ROOT NAME]");const std::string mode=argv[1];
+    const std::string name=argc==8?argv[7]:"res/TIM/battle/AT_BATTLE.tm2";
+    if(argc==8)root_name=argv[6];
     auto elf=read(std::filesystem::u8path(argv[2]),16<<20);
     auto blobpath=std::filesystem::u8path(argv[3]);
-    font_pack=read(std::filesystem::u8path(argv[4]),128<<20);
+    original_pack=read(std::filesystem::u8path(argv[4]),128<<20);
     expected_capture=read(std::filesystem::u8path(argv[5]),16<<20);
     setup(elf);std::string error;
-    const bool handled=mode=="handled" || mode=="unwind";
-    if(handled)check(session().configure(blobpath,kElfSha256,error),error.c_str());
+    const bool handled=mode=="handled" || mode=="unwind" || mode=="loose" || mode=="loose-unwind";
+    if(handled || mode=="loose-fallback" || mode=="loose-reference")check(session().configure(blobpath,kElfSha256,error),error.c_str());
     else if(mode=="old-binding" || mode=="corrupt") check(!session().configure(blobpath,kElfSha256,error),"invalid binding admitted");
     else check(!session().configure(blobpath.string()+".missing",kElfSha256,error),"missing admission");
     forbid_io=handled;
+    // Empty watch interval: observe no writes but force the original LZR AOT
+    // token path for the independent payload reference.
+    g_watch_on=mode=="loose-reference";
     // Controlled descriptor storage/heap fixture. The actual wrapper sets flags=3;
     // actual TIM2 handlers create deferred image/CLUT descriptors, no fake success.
     std::memset(g_ram+descriptor,0,320);
-    const char*name="res/TIM/battle/AT_BATTLE.tm2";
-    std::memcpy(g_ram+descriptor+40,name,std::strlen(name)+1);
+    std::memcpy(g_ram+descriptor+40,name.c_str(),name.size()+1);
     st32(descriptor,0xffffffffu);st32(descriptor+4,0xffffffffu);
     auto &c=g_cpu;c.r[4].sd[0]=descriptor;c.r[29].sd[0]=0x1800000;
     c.r[31].sd[0]=0xface000;c.pc=0x10CAA8;c.budget=20000000;
     for(unsigned i=16;i<=23;++i){c.r[i].d[0]=0x1234000000000000ull+i;c.r[i].d[1]=0xaabb000000000000ull+i;}
     const auto before=c;
-    if(mode=="unwind") {
+    if(mode=="loose" || mode=="loose-unwind") {
+        Cpu probe{};probe.r[4].w[0]=descriptor+40;probe.r[17].w[0]=descriptor;
+        probe.r[5].w[0]=probe.r[29].w[0]=0x1800000;
+        check(!session().prepare(probe),"loose resource accepted non-owning caller");
+        probe.r[31].w[0]=0x10cad0;
+        const auto original=ld32(0x10cac8);st32(0x10cac8,0);
+        check(!session().prepare(probe),"loose resource accepted changed wrapper");
+        st32(0x10cac8,original);
+        std::memcpy(g_ram+descriptor+40+name.size(),".lzr",5);
+        check(!session().prepare(probe),"loose resource accepted borrowed .lzr");
+        std::memcpy(g_ram+descriptor+40,name.c_str(),name.size()+1);
+    }
+    if(mode=="unwind" || mode=="loose-unwind") {
         sliced_dispatch(c,kMaxDepth-1);
         check(c.pc==0x100388 && !allocations && session().pending_count()==1,"actual pending allocation unwind");
         bool rejected=false;
         try {session().configure(blobpath,kElfSha256,error);}catch(const std::runtime_error&){rejected=true;}
         check(rejected && session().pending_count()==1,"pending reconfigure not refused");
+        if(mode=="loose-unwind") {
+            state::Writer w;w.set_version(12);session().state(w);
+            Session unavailable;
+            bool refused=false;
+            try {state::Reader r(w.out.data(),w.out.size());r.set_version(12);unavailable.state(r);}
+            catch (const std::runtime_error &) {refused=true;}
+            check(refused,"loose pending state accepted without exact installed roots");
+            session().reset();
+            state::Reader r(w.out.data(),w.out.size());r.set_version(12);session().state(r);
+            check(session().pending_count()==1,"loose pending frame not restored");
+        }
     }
     resume(c);check_restored(before,c);
     check(consumer_entries==1 && consumer_completed==1,"actual TIM2 consumer not completed");
@@ -136,5 +164,6 @@ int main(int argc,char **argv){try{
     c.r[4].sd[0]=785;c.r[31].sd[0]=0xface000;c.pc=0x10D0B0;const auto before_free=c;resume(c);check_restored(before_free,c);
     check(frees==1 && ld32(descriptor+84)==0 && ld16(descriptor+82)==0,"source owner destructor/free");
     check(ld32(0x8fb808)==0xe00008 && ld32(0xe0000c)==0x100001,"heap restoration");
-    std::cout<<"ACTUAL_TIM2_CONSUMER PASS mode="<<mode<<" GPU=NOT_RUN scene=NOT_RUN\n";return 0;
+    std::cout<<"ACTUAL_TIM2_CONSUMER PASS mode="<<mode<<" name="<<name<<" fp_reads="<<io_reads
+             <<" size="<<expected_capture.size()<<" alloc/free="<<allocations<<'/'<<frees<<" GPU=NOT_RUN scene=NOT_RUN\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
