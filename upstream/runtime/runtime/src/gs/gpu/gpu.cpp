@@ -9,6 +9,7 @@
 #include "setup.hpp"
 #include "tiles.hpp"
 #include "at1_hd_textures.hpp"
+#include "at1_battle_materials.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "replacement_stream.hpp"
 #include "ps2/hitch.hpp"
@@ -597,6 +598,7 @@ struct Batch {
     Shapes &prims = g_shapes;
     std::vector<std::uint32_t> setups;
     std::vector<at1::hd::Request> hd; // raw source registers, not clamped setup fields
+    std::vector<unsigned> battle_caption; // same setup index, exact sprite UV selector
     std::vector<std::uint32_t> mips;  // kMipWords per setup, the same index as `setups` (make_mip)
     bool any_mip = false;             // a setup of the batch has mipmap words that are not zero: the table goes to the chip
     std::uint32_t setup_serial = 0;  // the cache serial of the setup that is the last one of `setups`; 0: none (see draw)
@@ -1758,6 +1760,7 @@ void reset_batch() {
     b.prims.clear();
     b.setups.clear();
     b.hd.clear();
+    b.battle_caption.clear();
     b.mips.clear();
     b.any_mip = false;
     b.setup_serial = 0;
@@ -2056,7 +2059,9 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     const Range pal_range_of_upload = op.range;
     queue_pre(op);
     hd_bind_sources();
-    g_hd.upload(op.rec, std::span<const std::uint8_t>(bytes, n));
+    const auto uploaded = std::span<const std::uint8_t>(bytes, n);
+    g_hd.upload(op.rec, uploaded);
+    if (g_battle_probe.tracking()) g_battle_probe.upload(op.rec, uploaded);
     if (g_dec_on) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre, as hwcache below
     if (g_live) hw::pal_upload(im.dbp, im.dbw, im.dpsm, im.dsax, im.dsay, im.rrw, im.done, pixels, static_cast<std::uint32_t>(lead_bits), im.bpp, bytes, size, pal_range_of_upload.lo, pal_range_of_upload.hi);
     if (hwcache::g_on)  // after queue_pre: a batch that reads this memory was flushed by it and saw the old numbers
@@ -4158,6 +4163,8 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_native_ui_stream = shader_text.empty() || shader_text.find("fn native_ui_stream_pixel(") != std::string::npos;
     const bool exact_rt_enabled = g_native_rt_exact;
     const bool hd_enabled = g_hd.enabled();
+    battle::active = m == Mode::primary && shader_text.empty() && !hw::enabled() &&
+        !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
     if (hd_enabled && (!has_hd || hw::enabled())) {
         std::fprintf(stderr, "[native-hd] HD requires the native compute painter and its HAS_HD shader\n"); std::exit(EXIT_FAILURE);
     }
@@ -4191,7 +4198,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         set(has_fma, "EXPLICIT_FMA", explicit_fma ? 1.0 : 0.0);
         set(has_sharp, "SHARP", static_cast<double>(sharp));
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
-        set(has_hd, "HAS_HD", hd_enabled ? 1.0 : 0.0);
+        set(has_hd, "HAS_HD", hd_enabled || battle::active ? 1.0 : 0.0);
         set(has_exact_rt, "HAS_EXACT_RT", exact_rt_enabled && !mip ? 1.0 : 0.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
@@ -4573,19 +4580,27 @@ void draw(const State &st, const Vertex *v, int count) {
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
     const std::size_t setups = b.setups.size() / kSetupWords;
+    const bool track_texture = hd_tracking();
+    const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
+    const bool track_battle = g_battle_probe.tracking();
+    const auto caption = track_battle && prim == 6 && fst && (flags & 2u) && count >= 2
+        ? battle::caption(request.tex0, v[0].u, v[0].v, v[1].u, v[1].v)
+        : battle::no_caption;
+    const bool same_caption = !track_battle || (!b.battle_caption.empty() && b.battle_caption.back()==caption);
     std::uint32_t setup_index;
-    if (setups && b.setup_serial == cache.serial) {
+    if (setups && b.setup_serial == cache.serial && same_caption) {
         // the setup words did not change since the shape that wrote the last entry (the cache is only rebuilt in the block at the top)
         setup_index = static_cast<std::uint32_t>(setups - 1);
     } else {
         if (setups && std::memcmp(b.setups.data() + (setups - 1) * kSetupWords, setup, kSetupWords * 4) == 0 &&
             std::memcmp(b.mips.data() + (setups - 1) * kMipWords, cache.mip, kMipWords * 4) == 0 &&
-            (!g_hd.tracking() || (!b.hd.empty() && hd_same(b.hd.back(), hd_request(st, attr))))) {
+            same_caption && (!track_texture || (!b.hd.empty() && hd_same(b.hd.back(), request)))) {
             setup_index = static_cast<std::uint32_t>(setups - 1);
         } else {
             setup_index = static_cast<std::uint32_t>(setups);
             b.setups.insert(b.setups.end(), setup, setup + kSetupWords);
-            if (g_hd.tracking()) b.hd.push_back(hd_request(st, attr));
+            if (track_texture) b.hd.push_back(request);
+            if (track_battle) b.battle_caption.push_back(caption);
             b.mips.insert(b.mips.end(), cache.mip, cache.mip + kMipWords);
             if (cache.mip[0]) {
                 b.any_mip = true;
@@ -4741,12 +4756,13 @@ void local_copy(const State &s) {
     mark_rendered(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
                         static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
                         (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1));
-    if (g_hd.enabled()) {
+    if (hd_tracking()) {
         const std::uint32_t from[7] = {std::uint32_t(buf)&16383u,std::uint32_t(buf>>16)&63u,std::uint32_t(buf>>24)&63u,
                                       std::uint32_t(pos)&2047u,std::uint32_t(pos>>16)&2047u,w,h};
         const std::uint32_t to[8] = {std::uint32_t(buf>>32)&16383u,std::uint32_t(buf>>48)&63u,std::uint32_t(buf>>56)&63u,
                                     std::uint32_t(pos>>32)&2047u,std::uint32_t(pos>>48)&2047u,w,h,std::uint32_t(pos>>59)&3u};
-        g_hd.local_copy(from,to);
+        if (g_hd.tracking()) g_hd.local_copy(from,to);
+        if (g_battle_probe.tracking()) g_battle_probe.local_copy(from,to);
     }
     if (g_dec_on)
         stamp_pages(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
@@ -4790,6 +4806,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
     queue_pre(op);
     g_hd.palette_load(op.rec);
+    if (g_battle_probe.tracking()) g_battle_probe.palette_load(op.rec);
     if (g_dec_on) id_clut(op.rec);
     remember_current_clut(op.rec);  // after queue_pre flushed any pending source writer
     if (g_live) hw::pal_clut(g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, psm == PSMT8 || psm == PSMT8H);  // after queue_pre (a pending batch that overwrites the palette was flushed by it)
@@ -5030,7 +5047,8 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     if (stat::g_on) stat::state_loaded();
     if (hwcache::g_on) hwcache::state_loaded();
     dec_reset();  // memory and palette are new: nothing kept is valid
-    g_hd.reset(); // states retain native pixels, but do not certify uploaded-only HD sources
+    g_hd.reset(); // states retain native pixels, but do not certify uploaded-only source materials
+    g_battle_probe.reset();
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
     // A page counts as drawn by the GS when its samples differ within a texel; one that is the same in all of them was uploaded (or

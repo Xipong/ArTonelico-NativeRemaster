@@ -15,6 +15,16 @@ class CaptionBuildInputs(unittest.TestCase):
             self.assertIn(header,p.TEXTURE_LABEL_NATIVE_FILES)
             self.assertEqual(b.TEXTURE_LABEL_NATIVE_SOURCES['native/'+header],'runtime/include/'+header)
 
+    def test_material_support_header_follows_gpu_consumer(self):
+        b=module('build_windows')
+        with tempfile.TemporaryDirectory() as tmp:
+            runtime=Path(tmp)
+            consumer=runtime/'runtime/src/gs/gpu/gpu.cpp'
+            consumer.parent.mkdir(parents=True)
+            consumer.write_text('#include "at1_battle_materials.hpp"\n')
+            self.assertEqual(b.host_support_sources(runtime),
+                             {'native/at1_battle_materials.hpp':'runtime/include/at1_battle_materials.hpp'})
+
     def test_actual_build_admission_rejects_missing_or_drifted_header(self):
         b=module('build_windows')
         with tempfile.TemporaryDirectory() as tmp:

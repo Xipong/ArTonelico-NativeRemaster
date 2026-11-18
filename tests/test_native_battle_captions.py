@@ -25,7 +25,7 @@ class BattleCaptions(unittest.TestCase):
 
     def test_preparation(self):
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ('native_battle_names_tests.cpp','native_battle_commands_tests.cpp'):
+            for name in ('native_battle_names_tests.cpp','native_battle_commands_tests.cpp','native_battle_materials_cpu.cpp'):
                 binary=Path(tmp)/name.removesuffix('.cpp')
                 self.build(name,binary)
                 subprocess.run([str(binary)],check=True,timeout=60)
@@ -42,6 +42,33 @@ class BattleCaptions(unittest.TestCase):
                 for flag in ('PS2_AT1_NATIVE_BATTLE_NAMES','PS2_AT1_NATIVE_BATTLE_COMMANDS'):
                     env[flag]='1' if mode=='enabled' or mode==('commands' if flag.endswith('COMMANDS') else 'names') else '0'
                 subprocess.run([str(binary),elf,catalog,mode],env=env,check=True,timeout=90)
+
+    def test_authenticated_materials(self):
+        elf=os.environ.get('AT1_ELF'); catalog=os.environ.get('AT1_LABEL_CATALOG')
+        if not elf or not catalog:
+            self.skipTest('AT1_ELF + AT1_LABEL_CATALOG required for real battle materials')
+        with tempfile.TemporaryDirectory() as tmp:
+            binary=Path(tmp)/'battle-materials'
+            self.build('native_battle_caption_consumer.cpp',binary,True)
+            env=dict(os.environ)
+            for family in ('NAMES','COMMANDS','HEADINGS','STATS'):
+                env[f'PS2_AT1_NATIVE_BATTLE_{family}']='1'
+            blank=subprocess.check_output([str(binary),elf,catalog,'material-jpn'],env=env,text=True)
+            self.assertEqual(blank.strip(),'0')
+            table=ROOT/'localization/ru-opening/battle.at1text'
+            env['PS2_AT1_BATTLE_TEXT']=str(table)
+            default=subprocess.check_output([str(binary),elf,catalog,'material-ru'],env=env,text=True).splitlines()
+            self.assertEqual(len(default),21)
+            edited=Path(tmp)/'edited.at1text'
+            edits={'battle.command.attack':'Удар','battle.name.lyner':'Лайнёр'}
+            text=[f'{key}\t{edits[key]}' if key in edits else line
+                  for line in table.read_text(encoding='utf-8').splitlines()
+                  for key in (line.split('\t',1)[0],)]
+            edited.write_text('\n'.join(text)+'\n',encoding='utf-8')
+            env['PS2_AT1_BATTLE_TEXT']=str(edited)
+            modified=subprocess.check_output([str(binary),elf,catalog,'material-ru'],env=env,text=True).splitlines()
+            self.assertEqual(len(modified),21)
+            self.assertEqual([i for i,pair in enumerate(zip(default, modified)) if pair[0]!=pair[1]],[0,10])
 
     def test_installed_editable_table(self):
         with tempfile.TemporaryDirectory() as tmp:

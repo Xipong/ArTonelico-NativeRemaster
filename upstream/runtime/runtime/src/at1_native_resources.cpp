@@ -1,4 +1,5 @@
 #include "at1_native_resources.hpp"
+#include "at1_battle_materials.hpp"
 #include "at1_resource_file.hpp"
 #include "ps2/state.hpp"
 #include "ps2/memory.hpp"
@@ -47,6 +48,8 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
     if(pending_count()) throw std::runtime_error("AT1RES configure with pending guest allocation");
     static_assert(package_count==1+std::size(loose));
     packages_={}; installed_=active_=0; error.clear();
+    auto &battle_sources=::at1::battle_materials::sources;
+    std::atomic_store(&battle_sources, std::shared_ptr<const at1::resources::SourceCatalog>{});
     std::atomic_store(&at1::resources::source_catalog, std::shared_ptr<const at1::resources::SourceCatalog>{});
     if(boot!=kResourceLoader.elf_sha256 || boot!=binding.elf_sha256) {
         error="AT1RES unsupported actual boot ELF binding"; return false;
@@ -71,6 +74,24 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
         if (packages_[i+1].load_owned(std::move(bytes),ignored,pin.package)) installed_|=1u<<(i+1);
         else packages_[i+1]=Package{};
     } catch(const std::exception &) { /* Missing/invalid optional root: original AOT. */ }
+    if (installed_ & 2u) try {
+        const auto &battle = packages_[1];
+        auto catalog = std::make_shared<at1::resources::SourceCatalog>();
+        catalog->package_sha256 = battle.digest();
+        catalog->root_ordinal = loose[0].package.root_ordinal;
+        catalog->root_sector = loose[0].package.root_sector;
+        catalog->member_table_offset = loose[0].package.member_table_offset;
+        for (const auto &sheet : ::at1::battle_materials::sheets) {
+            const auto *asset = battle.find(sheet.path);
+            if (!asset) continue;
+            const auto bytes = battle.payload(asset->ordinal);
+            catalog->assets.push_back({asset->asset_id, asset->source_container, asset->source_name,
+                                       asset->ordinal, asset->sector, asset->compressed_size,
+                                       {bytes.begin(), bytes.end()}});
+        }
+        if (catalog->assets.size() == ::at1::battle_materials::sheets.size())
+            std::atomic_store(&battle_sources, std::shared_ptr<const at1::resources::SourceCatalog>(std::move(catalog)));
+    } catch (const std::bad_alloc &) { /* Optional evidence cannot disable retail resource delivery. */ }
     reset();
     if (ready()) error.clear();
     return ready();

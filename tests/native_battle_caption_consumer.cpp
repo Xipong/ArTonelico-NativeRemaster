@@ -35,6 +35,28 @@ int main(int argc,char**argv){
  put(ctx,std::uint32_t(0x1600000));put(ctx+4,std::uint32_t(0x1600000));put(0x56e288,0x3f800000u);put(0x56e28c,0x3f800000u);put(0xa7a778,0x80808080u);
  put(sp+2216,std::uint64_t(0x1163f4));put(sp+2256,std::uint64_t(0x11907c));
  const std::string mode=argv[3];
+ if (mode.starts_with("material-")) {
+  namespace bm = at1::battle_materials;
+  bm::active = mode=="material-ru";
+  std::atomic_store(&bm::sources,std::make_shared<const at1::resources::SourceCatalog>());
+  prepare_battle_captions();
+  const auto materials=std::atomic_load(&bm::materials);
+  if (!bm::active) {
+   assert(!materials);std::cout << "0\n";return 0;
+  }
+  assert(materials);
+  for (unsigned i=0;i<bm::slots.size();++i) {
+   const auto *canvas=materials->find(i);assert(canvas);
+   bool opaque=false;std::uint64_t hash=14695981039346656037ull;
+   for (auto pixel:canvas->rgba) {
+    assert((pixel>>24)<=128);
+    opaque|=(pixel>>24)!=0;
+    hash=(hash^pixel)*1099511628211ull;
+   }
+   assert(opaque);std::cout << hash << '\n';
+  }
+  return 0;
+ }
  unsigned count=0;
  for(const auto widget:{0x4a39a8u,0x4a2da8u,0x4a2f58u}){
   const bool command=widget==0x4a39a8;const unsigned n=command?10:8;

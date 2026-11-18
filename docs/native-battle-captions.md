@@ -56,3 +56,31 @@ The consumer fixture covers all 26 widget/row combinations, independent flags,
 flush/resume, rejected submission, changed sources/stack/widget, invalid index,
 watch mode, exhausted budget, alpha bounds, and no guest RAM/CPU mutations.
 This is not live battle, full AOT execution, GPU, or game-save acceptance.
+
+## Native battle sprite materials
+
+With the installed Russian text table and the authenticated caption font, the
+native renderer prepares battle labels as transient RGBA8 materials. The
+existing text file and keys also control these rendered sprites. The game
+loads the text at startup.
+
+The authenticated loose resources from \`fpack/battle.fp\` supply the three
+original sheets. Each original command, name, heading, or stat sprite is
+identified by its exact fixed-point UV bounds and by its original indexed
+image and latched palette. The two raster paths use the same generated
+material for the admitted sprite, with its original geometry, scissor,
+tint, alpha tests, blending, and draw order. Other sprites continue to read
+their original image and palette. Missing or unverified source evidence leaves
+the original sprite in place.
+
+The mode needs the loose retail battle resources already supplied by the
+component-data PLAYER. It uses the bundled Unicode caption face and the
+existing \`battle.at1text\` file. It needs no replacement image files or optional
+HD pack. Japanese uses the regular original sprite path.
+
+The asset-backed test in \`tests/test_native_battle_captions.py\` exercises the
+material dimensions and alpha, the original-language path, and the effect of
+editing two UTF-8 rows. For a rendering acceptance run, capture the actual
+displayed first ring and party HUD. A \`prepared\` line from the renderer means
+it submitted a candidate material. Compare the displayed region to verify
+that the renderer preserved the sprite placement and drew the edited word.

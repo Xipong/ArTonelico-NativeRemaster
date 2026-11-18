@@ -7,11 +7,14 @@ at1::hd::Location hd_locate(std::uint32_t psm, std::uint32_t bp, std::uint32_t b
     const auto a=f[0]+((x>>pws)+(y>>phs)*f[1])*8192u+(n>>nbit);
     return {(a&0x3fffffu)>>2,(f[3]>>11)+(a&((f[3]>>8)&3u))*8u+(n&nbit)*4u,f[4]};
 }
-at1::hd::Consumer g_hd(hd_locate);
+at1::hd::Consumer g_hd(hd_locate), g_battle_probe(hd_locate);
+namespace battle = ::at1::battle_materials;
+bool hd_tracking() { return g_hd.tracking() || g_battle_probe.tracking(); }
 void hd_bind_sources() {
     static const bool trace=os::env("PS2_AT1_SOURCE_TRACE")=="1";
     // No extra shadow/scan for ordinary no-pack or GS-key-only configurations.
     g_hd.bind_sources(trace || g_hd.source_keys()?std::atomic_load(&at1::resources::source_catalog):nullptr);
+    if (battle::active) g_battle_probe.bind_sources(std::atomic_load(&battle::sources));
 }
 at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
     const auto &c=st.ctx[(attr>>9)&1u];
@@ -21,9 +24,20 @@ at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
 bool hd_same(const at1::hd::Request &a,const at1::hd::Request &b) {
     return a.tex0==b.tex0 && a.texa==b.texa && a.clamp==b.clamp && a.slot==b.slot && a.mipmapped==b.mipmapped;
 }
-std::uint64_t g_hd_submit=0, g_hd_generation=0;
+std::uint64_t g_hd_submit=~0ull, g_hd_generation=0;
 std::size_t g_hd_submit_bytes=0;
 std::unordered_map<std::string,std::uint32_t> g_hd_payload;
+std::array<std::uint32_t,battle::slots.size()> g_battle_payload;
+std::array<std::uint64_t,battle::slots.size()> g_battle_hits{}, g_battle_misses{};
+
+std::uint32_t material_payload(std::span<const std::uint32_t> words) {
+    const auto bytes=words.size_bytes();
+    const auto limit=std::min<std::uint64_t>({32u<<20,g_video_limits.maxStorageBufferBindingSize/2,g_video_limits.maxBufferSize/2});
+    if (g_hd_submit_bytes+bytes>limit || (g_arena.size()+g_shapes.words.size())*4+bytes+(1u<<20)>limit) return ~0u;
+    const auto at=arena_append(words.data(),bytes);
+    g_hd_submit_bytes+=bytes;
+    return at;
+}
 // Masks describe all physical word bits a source key may read / a raster may write.
 // Ordinary T4/T8 keys can stream complete raw blocks, not just pixel index bits.
 std::uint32_t hd_read_mask(std::uint32_t psm) {
@@ -44,10 +58,13 @@ std::array<std::uint64_t,3> g_source_draws{}; // unresolved, unique package cont
 std::uint32_t g_source_messages=0;
 std::uint32_t plan_hd(std::uint32_t prims) try {
     hd_bind_sources();
-    if (!g_hd.tracking()) return ~0u;
+    if (!hd_tracking()) return ~0u;
     auto &b=g_batch;
-    if (b.hd.size()!=b.setups.size()/kSetupWords) return ~0u;
-    if (g_hd_submit!=g_serial) { g_hd_submit=g_serial; g_hd_submit_bytes=0; g_hd_payload.clear(); }
+    if (b.hd.size()!=b.setups.size()/kSetupWords ||
+        (!b.battle_caption.empty() && b.hd.size()!=b.battle_caption.size())) return ~0u;
+    if (g_hd_submit!=g_serial) {
+        g_hd_submit=g_serial; g_hd_submit_bytes=0; g_hd_payload.clear(); g_battle_payload.fill(~0u);
+    }
     // A configure/disable/reconfigure cycle can choose new bytes for the SAME
     // exact key. Keep prior arena allocations alive but never alias their payload.
     if (g_hd_generation!=g_hd.generation()) { g_hd_generation=g_hd.generation(); g_hd_payload.clear(); }
@@ -57,9 +74,15 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
     const auto fb=pages(b.fbp,b.fbw,b.fpsm,b.minx,b.miny,b.maxx,b.maxy);
     const auto z=pages(b.zbp,b.fbw,b.zpsm,b.minx,b.miny,b.maxx,b.maxy);
     bool any=false;
+    const auto captions = !b.battle_caption.empty() ? std::atomic_load(&battle::materials) : nullptr;
+    const bool other_textures = g_hd.tracking();
+    if (!captions && !other_textures) return ~0u;
     for (std::size_t i=0;i<b.hd.size();++i) {
         const auto *w=b.setups.data()+i*kSetupWords;
         if (!(w[0]&2u)) continue;
+        const auto slot = captions ? b.battle_caption[i] : battle::no_caption;
+        const auto *canvas = captions ? captions->find(slot) : nullptr;
+        if (!canvas && !other_textures) continue;
         const auto &r=b.hd[i];
         const auto sr=ps2::gs::gpu::replacement::source_region(r.tex0,r.clamp);
         const auto sw=sr.width?sr.width:1u<<((r.tex0>>26)&15u), sh=sr.height?sr.height:1u<<((r.tex0>>30)&15u);
@@ -72,6 +95,33 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         if (unsafe(used) || unsafe(fb) || (b.zwrite && unsafe(z)) ||
             (used.overlaps(fb.lo,fb.hi) && (read_mask&hd_write_mask(b.fpsm))) ||
             (b.zwrite && used.overlaps(z.lo,z.hi) && (read_mask&hd_write_mask(b.zpsm)))) { g_hd.refuse(); continue; }
+        if (canvas) {
+            // Match the complete original base image even if the draw uses
+            // restricted CLAMP. Original wrapping/filtering stays in the draw.
+            auto source_request = r;
+            source_request.clamp = 0;
+            const auto source = g_battle_probe.source_match(source_request);
+            if (source.status == at1::hd::SourceMatch::Status::unique_package_content &&
+                battle::owns(slot, *source.asset)) {
+                auto &at = g_battle_payload[slot];
+                if (at == ~0u) at = material_payload(canvas->rgba);
+                if (at != ~0u) {
+                    const auto &rect = battle::slots[slot];
+                    table[i] = {at, canvas->width*canvas->raster_scale, canvas->height*canvas->raster_scale,
+                                rect.x, rect.y, rect.width, rect.height, 4u};
+                    any = true;
+                    if (++g_battle_hits[slot] == 1)
+                        std::fprintf(stderr, "[at1-battle-material] prepared slot=%u frame=%llu original=%s tex0=%016llx\n",
+                            slot, static_cast<unsigned long long>(frame_count()), source.asset->original_name.c_str(),
+                            static_cast<unsigned long long>(r.tex0));
+                    continue;
+                }
+            } else if (++g_battle_misses[slot] == 1) {
+                std::fprintf(stderr, "[at1-battle-material] unresolved slot=%u frame=%llu tex0=%016llx\n",
+                    slot, static_cast<unsigned long long>(frame_count()), static_cast<unsigned long long>(r.tex0));
+            }
+        }
+        if (!other_textures) continue;
         const auto source=g_hd.source_match(r);
         if (source.status==at1::hd::SourceMatch::Status::unique_package_content) {
             provenance[i]=1;
@@ -91,22 +141,25 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
         std::uint32_t at;
         if (found!=g_hd_payload.end()) at=found->second;
         else {
-            const auto bytes=im->blocks.size()*4;
-            const auto limit=std::min<std::uint64_t>({32u<<20,g_video_limits.maxStorageBufferBindingSize/2,g_video_limits.maxBufferSize/2});
-            if (g_hd_submit_bytes+bytes>limit || (g_arena.size()+g_shapes.words.size())*4+bytes+(1u<<20)>limit) { g_hd.refuse(); continue; }
-            at=arena_append(im->blocks.data(),bytes); g_hd_submit_bytes+=bytes;
+            at=material_payload(im->blocks);
+            if (at==~0u) { g_hd.refuse(); continue; }
             g_hd_payload.emplace(im->key,at);
         }
         table[i]={at,im->width,im->height,sr.x,sr.y,sw,sh,im->format}; any=true;
+        provenance[i] |= 4u;
     }
-    for (std::uint32_t i=0;i<prims;++i) ++g_source_draws[provenance[b.prims[i*kPrimWords]]];
+    for (std::uint32_t i=0;i<prims;++i) ++g_source_draws[provenance[b.prims[i*kPrimWords]] & 3u];
     if (!any) return ~0u;
     std::uint64_t draws=0;
-    for (std::uint32_t i=0;i<prims;++i) if (table[b.prims[i*kPrimWords]][0]!=~0u) ++draws;
+    for (std::uint32_t i=0;i<prims;++i) if (provenance[b.prims[i*kPrimWords]] & 4u) ++draws;
     const auto at=arena_append(table.data(),table.size()*sizeof(table[0]));
     g_hd.count_draw(draws); // dispatched replacement primitives, not pixel coverage/GPU completion
     return at;
 } catch (const std::bad_alloc &) {
     g_hd.refuse(); return ~0u; // evidence/replacement allocation is not needed by GS
 }
-void hd_written(const Range &r,std::uint32_t psm) { g_hd.invalidate(r.lo,r.hi,hd_write_mask(psm)); }
+void hd_written(const Range &r,std::uint32_t psm) {
+    const auto mask = hd_write_mask(psm);
+    g_hd.invalidate(r.lo,r.hi,mask);
+    if (g_battle_probe.tracking()) g_battle_probe.invalidate(r.lo,r.hi,mask);
+}
