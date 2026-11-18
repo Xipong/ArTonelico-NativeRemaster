@@ -10,6 +10,8 @@
 #include "tiles.hpp"
 #include "at1_hd_textures.hpp"
 #include "at1_battle_materials.hpp"
+#include "at1_battle_numbers.hpp"
+#include "at1_battle_glyphs.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "replacement_stream.hpp"
 #include "ps2/hitch.hpp"
@@ -1806,7 +1808,8 @@ void flush_batch() {
         b.key = ~0ull;
         return;
     }
-    const std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
+    std::uint32_t prims = static_cast<std::uint32_t>(b.prims.size() / kPrimWords);
+    const std::uint32_t hd_offset = plan_hd(prims,&prims);
     if (g_live) {  // the card takes the batch, or the painter does and the card's pictures are told what it reads and writes
         static_assert(sizeof(Range) == 16, "the card path reads the texture ranges as pairs of 64-bit numbers");
         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
@@ -1834,7 +1837,6 @@ void flush_batch() {
     // over (and waking the helper) costs more than building it (the God of War ship fight ends about 100 batches a frame after one shape).
     tiles::Job *const job = streamed ? streamed
                             : tiles_to_helper() && prims >= tiles::kMinJob && tiles::backlog() < tiles::kMaxBacklog ? tiles::start(b.prims.data(), prims) : nullptr;
-    const std::uint32_t hd_offset = plan_hd(prims);
     plan_decodes(prims);
     const std::uint32_t prim_offset = static_cast<std::uint32_t>(b.prims.begin);  // the records stay where draw() wrote them (g_shapes, kept by commit() below); place_shapes adds the arena's size at submit
     const std::uint32_t setup_offset = arena_append(b.setups.data(), b.setups.size() * 4);
@@ -4163,8 +4165,10 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_native_ui_stream = shader_text.empty() || shader_text.find("fn native_ui_stream_pixel(") != std::string::npos;
     const bool exact_rt_enabled = g_native_rt_exact;
     const bool hd_enabled = g_hd.enabled();
-    battle::active = m == Mode::primary && shader_text.empty() && !hw::enabled() &&
+    const bool native_materials = m == Mode::primary && shader_text.empty() && !hw::enabled();
+    battle::active = native_materials &&
         !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
+    battle_numbers::active = native_materials && os::env("PS2_AT1_NATIVE_BATTLE_NUMBERS")=="1";
     if (hd_enabled && (!has_hd || hw::enabled())) {
         std::fprintf(stderr, "[native-hd] HD requires the native compute painter and its HAS_HD shader\n"); std::exit(EXIT_FAILURE);
     }
@@ -4198,7 +4202,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         set(has_fma, "EXPLICIT_FMA", explicit_fma ? 1.0 : 0.0);
         set(has_sharp, "SHARP", static_cast<double>(sharp));
         set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
-        set(has_hd, "HAS_HD", hd_enabled || battle::active ? 1.0 : 0.0);
+        set(has_hd, "HAS_HD", hd_enabled || battle::active || battle_numbers::active ? 1.0 : 0.0);
         set(has_exact_rt, "HAS_EXACT_RT", exact_rt_enabled && !mip ? 1.0 : 0.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
@@ -5054,6 +5058,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     dec_reset();  // memory and palette are new: nothing kept is valid
     g_hd.reset(); // states retain native pixels, but do not certify uploaded-only source materials
     g_battle_probe.reset();
+    battle_numbers::pending.reset();
     const std::size_t words = kMemorySize / 4;
     const std::uint32_t from = scale * scale, to = g_scale * g_scale;
     // A page counts as drawn by the GS when its samples differ within a texel; one that is the same in all of them was uploaded (or

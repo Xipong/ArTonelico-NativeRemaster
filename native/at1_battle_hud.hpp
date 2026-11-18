@@ -104,12 +104,27 @@ inline bool panel(std::uint32_t sp, std::uint32_t sprite) noexcept {
     return sprite==frame_atlas+20*corner && frame(sp+96);
 }
 
-inline bool number(std::uint32_t sp) noexcept {
+inline bool number_frame(std::uint32_t sp) noexcept {
     // 119a94(4224) -> 119a54(16) -> 11a870(64) -> 11b958(48).
-    using namespace detail;
-    return stack(sp,4352+2376) && ld64(sp+4216)==0x119a88 && ld64(sp+4224)==0x11a8f4 &&
-           ld64(sp+4296)==0x11ba08 && ld64(sp+4336)==0x118248 &&
-           owns(sp+4352,ld32(sp+4280),20);
+    return detail::stack(sp,4352+2376) && ld64(sp+4216)==0x119a88 && ld64(sp+4224)==0x11a8f4 &&
+           ld64(sp+4296)==0x11ba08 && ld64(sp+4336)==0x118248;
+}
+inline bool number(std::uint32_t sp) noexcept {
+    return number_frame(sp) && detail::owns(sp+4352,ld32(sp+4280),20);
+}
+inline bool burst_number(std::uint32_t sp) noexcept {
+    constexpr unsigned base=0x4a2c28;
+    if (!number_frame(sp) || ld32(sp+4280)!=base+5*48) return false;
+    const auto parent=sp+4352;
+    if (ld64(parent+2216)!=0x1163f4 || ld64(parent+2256)!=0x11907c ||
+        ld64(parent+2272)!=0x2f5034 || ld64(parent+2304)!=0x2f58b8 || ld32(base+6*48)) return false;
+    constexpr std::array burst_rows{
+        detail::Row{0x49d698,5}, detail::Row{0x49d6ac,5}, detail::Row{0x49d670,0},
+        detail::Row{0x49d684,0}, detail::Row{0x49d7a0,0}, detail::Row{0x49d6d8,20},
+    };
+    for (unsigned i=0; i<burst_rows.size(); ++i)
+        if (ld32(base+i*48)!=burst_rows[i].source || ld16(base+i*48+12)!=burst_rows[i].type) return false;
+    return true;
 }
 
 inline bool bar(std::uint32_t sp) noexcept {

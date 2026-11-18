@@ -1,0 +1,144 @@
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <charconv>
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <span>
+#include <string_view>
+
+namespace at1::battle_numbers {
+inline constexpr unsigned max_digits = 6, max_glyphs = 2*max_digits+1;
+inline constexpr unsigned max_width=160, max_height=22;
+enum class Kind : unsigned { stats, burst };
+struct Number {
+    std::array<char,max_digits> chars{};
+    unsigned size{};
+    std::string_view text() const { return {chars.data(),size}; }
+};
+inline std::optional<Number> format(std::int32_t value) {
+    if (value < 0) return {};
+    Number result;
+    const auto [end,error] = std::to_chars(result.chars.data(), result.chars.data()+result.chars.size(), value);
+    if (error != std::errc{}) return {};
+    result.size = unsigned(end-result.chars.data());
+    return result;
+}
+
+struct Glyph { unsigned u{}, v{}, width{}, height{}; };
+constexpr Glyph glyph(Kind kind,char c) {
+    const unsigned index=unsigned(c-'0');
+    if (kind==Kind::burst) {
+        if (c=='%') return {190,0,21,22};
+        return index<10 ? Glyph{19*index,0,19,22} : Glyph{};
+    }
+    if (c=='/') return {210,71,9,14};
+    return index<10 ? Glyph{183+9*(index%7),58+13*(index/7),9,13} : Glyph{};
+}
+// Origins and scale are the live GS 12.4 coordinates relative to XYOFFSET.
+// The stock formatter independently right-aligns the two stat fields.
+// The percentage glyph has the original suffix position and glyph advance.
+struct Field { Number number; int x{}, y{}, step{}; };
+struct Row {
+    Field current, maximum;
+    Kind kind{};
+    unsigned serial{};
+    unsigned height() const { return kind==Kind::burst ? 22u : 14u; }
+    int delimiter_x() const { return current.x+int(current.number.size*(kind==Kind::burst ? 19u : 9u)+1)*current.step; }
+    int end_x() const {
+        return kind==Kind::burst ? delimiter_x()+21*current.step :
+            maximum.x+int(maximum.number.size*9)*current.step;
+    }
+    unsigned glyphs() const { return current.number.size+1+maximum.number.size; }
+    unsigned width() const { return unsigned((end_x()-current.x)/current.step); }
+    char scalar(unsigned i) const {
+        if (i<current.number.size) return current.number.chars[i];
+        if (i==current.number.size) return kind==Kind::burst ? '%' : '/';
+        return maximum.number.chars[i-current.number.size-1];
+    }
+    int x(unsigned i) const {
+        if (i<current.number.size) return current.x+int(i*(kind==Kind::burst ? 19u : 9u))*current.step;
+        if (i==current.number.size) return delimiter_x();
+        return maximum.x+int((i-current.number.size-1)*9)*current.step;
+    }
+    // The sign packet is emitted before the percentage digits, although it
+    // reads after the value. The renderer checks stock order independently.
+    unsigned storage_position(unsigned i) const {
+        return kind==Kind::burst ? (i==0 ? current.number.size : i-1) : i;
+    }
+};
+inline bool valid(Field field) {
+    return field.number.size && field.number.size<=max_digits &&
+        field.x>=0 && field.x<16*640 && field.y>=0 && field.y<16*448 &&
+        (field.step==12 || field.step==16);
+}
+inline std::optional<Row> pair(Field current, Field maximum) {
+    if (!valid(current) || !valid(maximum) || current.step!=maximum.step || current.y!=maximum.y) return {};
+    Row row{current,maximum};
+    const int current_right=current.x+int(current.number.size*9)*current.step;
+    if (row.end_x()!=current_right+45*current.step || row.end_x()>16*640 ||
+        row.width()>max_width || current.y>16*(448-row.height()) || maximum.x<row.delimiter_x()) return {};
+    return row;
+}
+inline std::optional<Row> percentage(Field value) {
+    if (!valid(value) || value.step!=16) return {};
+    Row row{value,{},Kind::burst};
+    if (row.end_x()>16*640 || row.width()>max_width || value.y>16*(448-row.height())) return {};
+    return row;
+}
+
+// Compose the semantic string before drawing. Original slash and digits may
+// have overlapping cells, but only rows with disjoint nonzero ink combine.
+template<class Pixel>
+bool paint(const Row &row,Pixel pixel,std::span<std::uint32_t> out) {
+    const unsigned width=row.width(), height=row.height();
+    if (out.size()!=std::size_t(width)*height) return false;
+    std::fill(out.begin(),out.end(),0);
+    for (unsigned i=0; i<row.glyphs(); ++i) {
+        const auto bounds=glyph(row.kind,row.scalar(i));
+        const auto left=unsigned((row.x(i)-row.current.x)/row.current.step);
+        if (!bounds.width || left+bounds.width>width || bounds.height>height) return false;
+        for (unsigned y=0; y<bounds.height; ++y)
+            for (unsigned x=0; x<bounds.width; ++x) {
+                const auto color=pixel(bounds.u+x,bounds.v+y);
+                if (!(color>>24)) continue;
+                auto &dest=out[y*width+left+x];
+                if ((color>>24)>128 || (dest>>24)) return false;
+                dest=color;
+            }
+    }
+    return true;
+}
+
+// Only the original live formatter may publish rows. The graphics owner must
+// check every original sprite against the complete row before replacing it.
+inline std::atomic_bool active{false};
+class Pending {
+public:
+    static constexpr unsigned capacity = 32;
+    using Rows = std::array<Row,capacity>;
+    void publish(Row row) {
+        std::lock_guard guard(mutex_);
+        row.serial=++serial_;
+        // Rendering can trail the EE. Multiple versions for a card must remain
+        // available until the exact old glyph set has been checked or evicted.
+        rows_[serial_%capacity]=row;
+    }
+    Rows snapshot() {
+        std::lock_guard guard(mutex_);
+        return rows_;
+    }
+    void reset() {
+        std::lock_guard guard(mutex_);
+        rows_={};
+    }
+private:
+    std::mutex mutex_;
+    Rows rows_;
+    unsigned serial_{};
+};
+inline Pending pending;
+}

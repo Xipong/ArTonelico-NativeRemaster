@@ -245,7 +245,8 @@ HOST_SUPPORT_HEADERS = {
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_text_overlay.cpp'),
     'at1_battle_text.hpp': ('runtime/src/at1_texture_labels.cpp',),
-    'at1_battle_glyphs.hpp': ('runtime/src/at1_texture_labels.cpp',),
+    'at1_battle_numbers.hpp': ('runtime/src/at1_widescreen.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
+    'at1_battle_glyphs.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/gs/gpu/gpu.cpp'),
     'at1_battle_materials.hpp': ('runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_native_resources.cpp',
                                  'runtime/src/gs/gpu/gpu.cpp'),
 }
