@@ -44,6 +44,12 @@ cost `4 MiB × S²`. Those figures exclude caches, transient work and the surfac
 The automatic lane logs any clamp to the highest permitted grid, including
 limits preventing the 100% target. Buffer limits do not guarantee free memory.
 
+## Shipped PLAYER: independent QHD readback
+
+The Windows EXE extracted from `ae0d970` PLAYER (SHA-256 `71ebe4103bbbbcbeea6c2deb3069967276a1b660eb05935f518044d833020eed`) read a saved 2560×1440/16:9/100% configuration. Neither resolution nor render scale was passed on its command line. At forest frames 8000 and 8620, pre-blit readbacks were 2560×1792 and the final full-window viewport was 2560×1440. At frame 8620, 142,525 original pixel footprints had an internal channel range greater than eight levels *before* presentation. The final PNG was byte-identical to the separately built first-save candidate on the same route.
+
+For a negative control, the candidate rendered the same scene with an explicit 1× grid (640×448) to the same QHD window. At frame 8620, that enlargement differed from the 100% output in 2,211,115 pixels by more than two levels in at least one RGB channel. At 125% the raster was 3200×2240; the QHD result differed from 100% in 70,018 pixels at the same threshold. Both controls used saved settings, not command-line scale overrides. These are measurements of rendering, not proof of higher-resolution source artwork.
+
 ## Windows retail check at QHD
 
 Windows x64 `25e4b47` (RX 6800 XT, DX12) cold-booted the component install without ISO. Three launches used the identical card and controller script. At forest frame 8000, independent captures read both the GS buffer before the final blit and the actual submitted 2560×1440 drawable. Changing only render percentage produced:
