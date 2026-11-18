@@ -1213,7 +1213,7 @@ void retire_native_texture(const at1::native_ui::Canvas &canvas) {
     const auto &t = canvas.texture_tail;
     g_state.q = 1.0f; // original REGLIST tag boundary
     write(0x00, 0x156);
-    write(0x06, t.tex0); // admission requires CLD=0: no palette read after draw
+    write(0x06, t.tex0); // native admission proved any palette read disjoint from the canvas
     write(0x01, t.rgbaq);
     write(0x03, t.uv0);
     write(0x0d, t.xyz0);

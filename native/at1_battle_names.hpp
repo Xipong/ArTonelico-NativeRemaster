@@ -2,6 +2,7 @@
 #include "at1_native_ui.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -24,23 +25,27 @@ inline std::uint8_t sample(const std::vector<std::uint8_t> &body,int bw,int bh,i
 // lookup must return an exact Rodin em24/4x glyph with y,width,height,alpha.
 // Caller owns font provenance and ELF/source guards. False means ORIGINAL draw.
 template<class Lookup>
-bool render(unsigned index, Lookup lookup, native_ui::Canvas &out) {
-    if(index>=8) return false;
+bool render(unsigned index, std::span<const std::u32string_view, std::size(names)> captions,
+            Lookup lookup, native_ui::Canvas &out) {
+    if(index>=captions.size()) return false;
     int bw=0,top=4096,bottom=-4096;
     // One vertical font envelope for the complete battle-name family.
     // Per-word ink centering moves the same baseline when a name contains
     // descenders/accents. Retain original glyph bearings and a shared baseline.
-    for(auto text:names) for(auto c:text) {
+    for(auto text:captions) for(auto c:text) {
+        if(c==U' ') continue;
         const auto *g=lookup(c);
         if(!g || !g->width || !g->height || g->width>384 || g->height>384 ||
            g->alpha.size()!=std::size_t(g->width)*g->height || g->y < -384 || g->y>384) return false;
         top=std::min(top,g->y);bottom=std::max(bottom,g->y+int(g->height));
     }
-    for(auto c:names[index]) bw+=int(lookup(c)->width)+4;
+    constexpr int space_width=20; // dense source pixels, before uniform reduction
+    for(auto c:captions[index]) bw+=(c==U' '?space_width:int(lookup(c)->width))+4;
     bw-=4;const int bh=bottom-top;
     if(bw<=0 || bw>2048 || bh<=0 || bh>768) return false;
     std::vector<std::uint8_t> body(std::size_t(bw)*bh);int pen=0;
-    for(auto c:names[index]) {
+    for(auto c:captions[index]) {
+        if(c==U' ') { pen+=space_width+4;continue; }
         const auto *g=lookup(c);
         for(unsigned y=0;y<g->height;++y) for(unsigned x=0;x<g->width;++x)
             body[std::size_t(int(y)+g->y-top)*bw+pen+x]=g->alpha[std::size_t(y)*g->width+x];
@@ -75,6 +80,10 @@ bool render(unsigned index, Lookup lookup, native_ui::Canvas &out) {
         canvas.rgba[std::size_t(y+oy)*cw+x+ox]=shade*0x010101u|(((alpha*128+127)/255)<<24);
     }
     out=std::move(canvas);return true;
+}
+template<class Lookup>
+bool render(unsigned index, Lookup lookup, native_ui::Canvas &out) {
+    return render(index,std::span{names},std::move(lookup),out);
 }
 }
 

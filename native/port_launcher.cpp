@@ -15,6 +15,7 @@
 #include <vector>
 #include "at1_launcher_frontend.hpp"
 #include "at1_player_settings.hpp"
+#include "at1_battle_text.hpp"
 
 namespace port {
 using Bytes = std::vector<unsigned char>;
@@ -397,11 +398,33 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             p.environment[L"PS2_AT1_NATIVE_LABELS"] = labels;
         }
     }
-    // Battle captions are independent explicit opt-ins. Inherited PS2_* never
-    // authorizes them; the sanitized child receives only this validated plan.
+    const auto &battle_text=settings[L"battle_text"];
+    const bool explicit_battle_text=!battle_text.empty() && battle_text!=L"off";
+    const bool localized_native=p.renderer==L"native" && p.language==L"ru-opening";
+    require(!explicit_battle_text || localized_native,"battle_text requires renderer=native and language=ru-opening");
+    bool battle_text_active=false;
+    if(localized_native && battle_text!=L"off") {
+        const W captions=join(root,explicit_battle_text?battle_text:L"localization/ru-opening/battle.at1text");
+        no_reparse(captions);
+        const DWORD attributes=GetFileAttributesW(captions.c_str());
+        const DWORD error=attributes==INVALID_FILE_ATTRIBUTES?GetLastError():ERROR_SUCCESS;
+        if(explicit_battle_text || (error!=ERROR_FILE_NOT_FOUND && error!=ERROR_PATH_NOT_FOUND)) {
+            require(file(captions),"battle_text must be an existing accessible UTF-8 file");
+            require(!within(captions,p.data),"battle_text must be outside user-data");
+            require(p.environment.count(L"PS2_AT1_NATIVE_LABELS")!=0,"battle_text requires the native caption catalog (menu.at1labels)");
+            const auto words=at1::battle_text::load(fs::path(captions));
+            p.environment[L"PS2_AT1_BATTLE_TEXT"]=captions;
+            battle_text_active=true;
+            if(std::any_of(words.headings.begin(),words.headings.end(),[](const auto &text){return !text.empty();}))
+                p.environment[L"PS2_AT1_NATIVE_BATTLE_HEADINGS"]=L"1";
+            if(std::any_of(words.stats.begin(),words.stats.end(),[](const auto &text){return !text.empty();}))
+                p.environment[L"PS2_AT1_NATIVE_BATTLE_STATS"]=L"1";
+        }
+    }
+    // Explicit group values override the installed text table's defaults.
     for (const auto &[key, env] : Settings{{L"native_battle_names", L"PS2_AT1_NATIVE_BATTLE_NAMES"},
                                          {L"native_battle_commands", L"PS2_AT1_NATIVE_BATTLE_COMMANDS"}}) {
-        const bool enabled = settings.count(key) && number(settings[key], 0, 1, utf8(key).c_str()) != 0;
+        const bool enabled = settings.count(key) ? number(settings[key], 0, 1, utf8(key).c_str()) != 0 : battle_text_active;
         if (!enabled) continue;
         require(p.renderer == L"native" && p.language == L"ru-opening",
                 utf8(key) + " requires renderer=native and language=ru-opening");
@@ -639,7 +662,8 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
     "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
     "--native-labels-package FILE : optional editable heading catalog; native + ru-opening only; bundled menu.at1labels used when present\n"
-    "--native-battle-names 0|1 --native-battle-commands 0|1 : default 0; native + ru-opening + caption catalog required\n"
+    "--battle-text FILE|off : native ru-opening reads localization/ru-opening/battle.at1text by default\n"
+    "--native-battle-names 0|1 --native-battle-commands 0|1 : override battle text table defaults\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
     "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
     "--snapshot PATH : new .ppm (native) or .bmp (pcsx2) inside user-data, existing parent; no overwrite\n"
@@ -660,7 +684,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
-        {L"--native-battle-names", L"native_battle_names"}, {L"--native-battle-commands", L"native_battle_commands"},
+        {L"--native-battle-names", L"native_battle_names"}, {L"--native-battle-commands", L"native_battle_commands"}, {L"--battle-text", L"battle_text"},
         {L"--renderer", L"renderer"}, {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};
     for (size_t i = 1; i < args.size(); ++i) {
         W arg = args[i]; require(arg == L"--press" || seen.insert(arg).second, "duplicate argument: " + utf8(arg));

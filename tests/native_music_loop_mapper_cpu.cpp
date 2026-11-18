@@ -14,7 +14,7 @@ LoopMapping block(LoopMapper &m,LoopCapture &e,unsigned frames=32){auto&t=e.t_va
  auto mapped=m.consume(e);assert(mapped.candidate&&mapped.frames==visible&&mapped.source_frame==t[2]);
  e.pc=0x3a1d44;t[0]+=visible;t[1]+=frames/32*36;t[2]+=visible;t[4]+=visible;t[5]+=frames/32*36;d[10]+=visible;m.consume(e);
  assert(m.phase!=LoopMapPhase::Rejected);return mapped;}
-void intro(LoopMapper&m,LoopCapture&e){m.consume(e);e.t_values={0,64,0,64,0,64,0x3aa980,e.h};block(m,e);block(m,e);
+void intro(LoopMapper&m,LoopCapture&e){m.consume(e);e.t_values={0,0,0,64,0,0,0x3aa980,e.h};block(m,e);block(m,e);
  e.pc=0x3aa980;e.current_history_hash=901;m.consume(e);assert(m.phase==LoopMapPhase::IntroTransition);
  e.pc=0x3aaa08;e.t_values[3]=e.d_values[4]-e.d_values[2];e.t_values[4]=0;e.t_values[5]=136;e.saved_history_hash=901;m.consume(e);assert(m.phase==LoopMapPhase::Body);
  e.t_values[6]=0x3aaa38;}
@@ -24,16 +24,16 @@ void wrap(LoopMapper&m,LoopCapture&e){while(e.t_values[4]<e.t_values[3])block(m,
  e.pc=0x3aabb0;++e.h_values[2];m.consume(e);assert(m.phase==LoopMapPhase::Body);}
 int main(){
  // An intro seek must fail before any replacement PCM can be admitted.
- for(unsigned changed : {0u, 65u, 100u, 0xffffffffu}) {
+ for(unsigned changed : {1u, 64u, 100u, 0xffffffffu}) {
    LoopMapper guard;auto bad=header();guard.consume(bad);
-   bad.pc=0x399688;bad.t_values={0,64,0,64,0,changed,0x3aa980,bad.h};
+   bad.pc=0x399688;bad.t_values={0,0,0,64,0,changed,0x3aa980,bad.h};
    bad.j_values={3,2,2,2,0,0};bad.d_values[9]=256;
    assert(!guard.consume(bad).candidate && guard.phase==LoopMapPhase::Rejected);
  }
  // The same guard holds after a correctly published intro block.
  {
    LoopMapper guard;auto bad=header();guard.consume(bad);
-   bad.t_values={0,64,0,64,0,64,0x3aa980,bad.h};block(guard,bad);
+   bad.t_values={0,0,0,64,0,0,0x3aa980,bad.h};block(guard,bad);
    ++bad.t_values[5];bad.pc=0x399688;
    assert(!guard.consume(bad).candidate && guard.phase==LoopMapPhase::Rejected);
  }

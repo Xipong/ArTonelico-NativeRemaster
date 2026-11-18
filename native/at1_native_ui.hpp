@@ -102,7 +102,7 @@ inline bool valid_texture_tail(const Canvas &c) {
     constexpr std::uint64_t uv_mask = 0x3fff3fffull;
     const unsigned x0 = unsigned(t.xyz0) & 65535u, y0 = unsigned(t.xyz0 >> 16) & 65535u;
     const unsigned x1 = unsigned(t.xyz1) & 65535u, y1 = unsigned(t.xyz1 >> 16) & 65535u;
-    return !c.sprite_state && !c.glyph_mode && !(t.tex0 >> 61) && alpha && alpha <= 128 &&
+    return !c.sprite_state && !c.glyph_mode && (t.tex0 >> 61) <= 1u && alpha && alpha <= 128 &&
         !(t.uv0 & ~uv_mask) && !(t.uv1 & ~uv_mask) &&
         x0 >= 1728*16 && y0 >= 1824*16 && x0 < x1 && y0 < y1 &&
         x1 <= (1728+2048)*16 && y1 <= (1824+2048)*16 &&

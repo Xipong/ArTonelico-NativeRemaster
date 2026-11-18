@@ -38,6 +38,7 @@ ArTonelico/
     opening.at1text               # редактируемые реплики и варианты выбора (UTF-8)
     basic-ui.at1ui                # базовые UI-подстановки; нужен только для ru-opening
     menu.at1labels                # необязательные native menu captions со своим шрифтовым атласом
+    battle.at1text                # редактируемые подписи боя (UTF-8)
     texture-localization.json     # каталог русских bitmap-замен
     textures/*.dds               # комплектные русские надписи
   README-launcher.md
@@ -53,15 +54,11 @@ ArTonelico/
 
 В сборке с native caption hooks файл `localization/ru-opening/menu.at1labels` подключается при **`--renderer native --language ru-opening`**. Это отдельный от диалогового шрифта каталог: выбранный для заголовков Rodin / оформление A не заменяет шрифт всех диалогов. Без файла остаются прежние sprites; японский и внешний PCSX2-режимы не включают этот каталог, даже если он лежит рядом.
 
-Боевые имена и команды включаются отдельно и по умолчанию выключены:
+В сборке с `localization/ru-opening/battle.at1text` режим «Русский пролог» рисует боевые подписи из этого текстового файла. Для правок откройте его в Блокноте, измените подпись после табуляции, сохраните UTF-8 и перезапустите игру. Для игры используется шрифтовый атлас из `menu.at1labels`. Редактировать картинки или пересобирать каталог шрифта для изменения подписи не требуется.
 
-```text
-ArTonelicoLauncher.exe --renderer native --language ru-opening --native-battle-names 1 --native-battle-commands 1
-```
+Для проверки своей копии запустите `ArTonelicoLauncher.exe --language ru-opening --battle-text FILE`. Ключ `--battle-text off` отключает текстовый файл. Отдельно отключить имена или команды можно через `--native-battle-names 0` или `--native-battle-commands 0`. Если подпись не помещается в свою область, игра оставляет исходный спрайт и сообщает её ID в журнале. [Список подписей и формат файла](docs/native-battle-captions.md)
 
-В `[launcher]` базового INI те же переключатели: `native_battle_names=1` и `native_battle_commands=1`. CLI `0` отменяет соответствующий INI opt-in. Нужен существующий `menu.at1labels` или явный `--native-labels-package`; без каталога запуск с включёнными переключателями завершается понятной ошибкой. Японский язык и PCSX2 несовместимы с включёнными переключателями. Переменные `PS2_AT1_NATIVE_BATTLE_*` из внешнего окружения launcher удаляет, поэтому используйте CLI/INI, а не `set`. Это экспериментальные source-bound captions: HP/MP не заменяются; несовпадающие индексы/контекст и отказ renderer сохраняют исходную отрисовку. Статические CPU-проверки не заменяют игровую/GPU-проверку. Настройки не добавляются в меню игрока.
-
-Для собственного скомпилированного каталога используйте `--native-labels-package FILE` либо `native_labels_package=...` в базовом INI. Путь считается от EXE; файл должен находиться вне `user-data`, без symlink/junction. Этот явный параметр требует `renderer=native` и `language=ru-opening`. Редактируются исходные JSON recipes, после компиляции нужен новый процесс игры; hot reload и загрузка runtime savestate для активных native captions не поддерживаются. Обычные игровые сохранения на карте памяти не меняют формат.
+Для собственного каталога заголовков меню используйте `--native-labels-package FILE` либо `native_labels_package=...` в базовом INI. Относительные пути считаются от EXE. Файлы задаются вне `user-data`. Обычные игровые сохранения на карте памяти совместимы.
 
 ## Отключение HD без изменения INI
 

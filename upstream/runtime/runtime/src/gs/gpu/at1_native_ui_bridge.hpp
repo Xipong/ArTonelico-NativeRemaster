@@ -22,10 +22,6 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     if ((canvas.sprite_state || canvas.textured_state) && ((c.alpha & 255u) != 0x44u || state.pabe || c.fba ||
         (c.test & 0x4001u) || !(c.zbuf & (1ull << 32)) ||
         ((c.test & (1u << 16)) && ((c.test >> 17) & 3u) != 1u))) return refuse("source-blend-depth-state");
-    // The owned caption canvas does not sample the previous atlas. Its tail
-    // requires CLD=0 (valid_texture_tail), so the exact TEX0 write can retire
-    // after raster without a palette read or CBP side effect. Requiring the
-    // previous TEX0 to match would leave the first label in the old font.
 
     const auto psm = std::uint32_t(c.frame >> 24) & 63;
     if (psm != PSMCT32 && psm != PSMCT24) return refuse("framebuffer-format");
@@ -42,6 +38,26 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     const auto last_page = (canvas.y + canvas.height - 1) / 32 * bw + (x + width - 1) / 64;
     if (next.left > next.right || next.top > next.bottom) return refuse("empty-scissor");
     if (std::uint64_t(next.bp) * 256 + (last_page + 1) * 8192 > kMemorySize) return refuse("framebuffer-wrap");
+    // Native glyphs do not read the original palette. For CLD=1, the
+    // identical TEX0 write can retire after the canvas only when the CT32
+    // CSM1 palette footprint is disjoint from every page the canvas writes.
+    // The 16x16 palette is contained in the first page relative to CBP.
+    if (canvas.textured_state && (canvas.texture_tail.tex0 >> 61) == 1u) {
+        const auto tex0 = canvas.texture_tail.tex0;
+        const auto tex_psm = (tex0 >> 20) & 63u;
+        if ((tex_psm != PSMT8 && tex_psm != PSMT8H) || ((tex0 >> 51) & 31u))
+            return refuse("source-clut-layout");
+        const std::uint64_t clut_start = ((tex0 >> 37) & 0x3fffu) * 256;
+        const std::uint64_t clut_end = clut_start + 8192;
+        if (clut_end > kMemorySize) return refuse("source-clut-wrap");
+        const unsigned left = std::max(unsigned(x),next.left), right = std::min(unsigned(x)+width-1,next.right);
+        const unsigned top = std::max(unsigned(canvas.y),next.top), bottom = std::min(unsigned(canvas.y)+canvas.height-1,next.bottom);
+        if (left<=right && top<=bottom) for (unsigned row=top/32; row<=bottom/32; ++row) {
+            const auto first = std::uint64_t(next.bp)*256 + std::uint64_t(row*bw+left/64)*8192;
+            const auto end = first + std::uint64_t(right/64-left/64+1)*8192;
+            if (first<clut_end && clut_start<end) return refuse("source-clut-alias");
+        }
+    }
     for (auto pixel : canvas.rgba) if ((pixel >> 24) > 128) return refuse("opacity-domain");
     out = next; return true;
 }

@@ -1030,6 +1030,43 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         finally:
             bundled.unlink(missing_ok=True)
 
+    def test_editable_battle_table_launch_plan(self):
+        directory = self.ru_story.parent
+        table, label_catalog = directory / 'battle.at1text', directory / 'menu.at1labels'
+        label_catalog.write_bytes(b'synthetic caption catalog')
+        table.write_bytes('AT1BATTLE1\nbattle.command.attack\tУдар\nbattle.name.lyner\tЛайнёр\n'.encode())
+        custom = self.root / 'Новые подписи.at1text'
+        custom.write_bytes('\ufeffAT1BATTLE1\r\nheading.commands\tВарианты\r\nstat.mp\tМП\r\n'.encode())
+        try:
+            args = ['--dry-run', '--renderer', 'native', '--language', 'ru-opening']
+            result, payload = self.call(*args)
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertEqual(payload['environment']['PS2_AT1_BATTLE_TEXT'], builder.winpath(table))
+            self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_NAMES'], '1')
+            self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_COMMANDS'], '1')
+            self.assertNotIn('PS2_AT1_NATIVE_BATTLE_HEADINGS', payload['environment'])
+            result, payload = self.call(*args, '--battle-text', builder.winpath(custom), '--native-battle-names', '0')
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertEqual(payload['environment']['PS2_AT1_BATTLE_TEXT'], builder.winpath(custom))
+            self.assertNotIn('PS2_AT1_NATIVE_BATTLE_NAMES', payload['environment'])
+            self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_HEADINGS'], '1')
+            self.assertEqual(payload['environment']['PS2_AT1_NATIVE_BATTLE_STATS'], '1')
+            result, payload = self.call(*args, '--battle-text', 'off')
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertNotIn('PS2_AT1_BATTLE_TEXT', payload['environment'])
+            self.assertNotIn('PS2_AT1_NATIVE_BATTLE_COMMANDS', payload['environment'])
+            table.write_bytes(b'AT1BATTLE1\nbattle.command.unknown\tInvalid\n')
+            result, payload = self.call(*args)
+            self.assertEqual(result.returncode, 2, payload)
+            self.assertIn('battle text line 2', payload['error'])
+            result, payload = self.call('--dry-run', '--renderer', 'native', '--language', 'japanese')
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertNotIn('PS2_AT1_BATTLE_TEXT', payload['environment'])
+        finally:
+            custom.unlink()
+            table.unlink()
+            label_catalog.unlink()
+
     def test_native_battle_caption_actual_child_inherited_isolation(self):
         bundled = self.ru_ui.parent / 'menu.at1labels'
         keys = ['PS2_AT1_NATIVE_BATTLE_NAMES', 'PS2_AT1_NATIVE_BATTLE_COMMANDS']

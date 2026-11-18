@@ -27,6 +27,8 @@ localization/ru-opening/basic-ui.at1ui    # AT1UI01, выбранный базо
 localization/ru-opening/opening.at1text   # редактируемый UTF-8 текст, привязанный к AT1RU03
 # Только с отдельным --native-labels-package:
 localization/ru-opening/menu.at1labels    # source-bound native menu captions
+# С отдельным --ru-battle-text:
+localization/ru-opening/battle.at1text    # редактируемые команды, имена и заголовки боя
 ```
 
 Наличие пакетов **не включает русский автоматически**: portable INI остаётся `language=japanese` (либо без ключа с тем же default), `text_package`/`ui_text_package` пусты. Для осознанного выбора запустите `ArTonelicoLauncher.exe --language ru-opening`; лаунчер использует оба фиксированных пути выше. Без флагов экспорта пакеты не ищутся и не подхватываются из приватных папок. Отдельный `Launch-Russian.cmd` экспортёр не создаёт.
@@ -96,7 +98,7 @@ Native-only SOURCE содержит `upstream/runtime`, но не `upstream/gs` 
 
 ## CLI сопровождающего
 
-`--ru-opening-edits` принимает UTF-8 `.at1text`, созданный `tools/export_native_text_edits.py` для точного файла `--ru-opening-package`. `.at1text` и инструкция по редактированию входят в PLAYER только при этом флаге.
+`--ru-opening-edits` принимает UTF-8 `.at1text`, созданный `tools/export_native_text_edits.py` для точного файла `--ru-opening-package`. Файл реплик и инструкция по редактированию входят в PLAYER при этом флаге. `--ru-battle-text` добавляет отдельный файл боевых подписей и требует `--native-labels-package` вместе с обоими RU-пакетами.
 
 Python 3.10+ stdlib и Git уже должны быть установлены. Все пути входов явные; SDK directories ниже используются **только для копирования лицензий**, не как runtime path. Пример из корня проекта в рабочем окружении сопровождающего:
 

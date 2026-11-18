@@ -73,7 +73,7 @@ int main(){using namespace proof;unsigned cases=0;
   for(unsigned i=0;i<4;++i)st16(J+40+i*2,100+i);for(unsigned i=0;i<3;++i)st16(J+52+i*2,200+i);
   auto cpu=[](){Cpu c{};c.r[4].w[0]=H;c.r[29].w[0]=0x80000;c.r[31].w[0]=0xdead;c.budget=100000;return c;};
   shadow={};st32(D+24,start+length);st16(D+36,1);st32(D+52,startByte+length/32*36);
-  st32(D+136,9999-start);st32(T+44,0);st32(T+64,0);st32(T+52,0);st32(T+60,start);st32(T+68,64);st32(T+48,64);st32(T+72,0x3aa980);st32(T+76,H);
+  st32(D+136,9999-start);st32(T+44,0);st32(T+64,0);st32(T+52,0);st32(T+60,start);st32(T+68,0);st32(T+48,0);st32(T+72,0x3aa980);st32(T+76,H);
   auto head=capture(0x3a1608);head.header_bytes=64;head.header_version=3;head.header_hash=42;shadow.consume(head);assert(shadow.phase==LoopMapPhase::Intro);
   publish(start);
   auto c=cpu();original_intro::run(c);assert(shadow.phase==LoopMapPhase::Body);assert(c.pc==0xdead&&c.r[29].w[0]==0x80000);

@@ -1,0 +1,29 @@
+AT1BATTLE1
+# Изменяйте русский текст справа от табуляции. Сохраняйте ID слева.
+# Сохраните файл в UTF-8 и перезапустите игру в режиме «Русский пролог».
+# AT_RING_MOJI: команды кольца
+battle.command.attack	Атака
+battle.command.skill	Навык
+battle.command.defend	Защита
+battle.command.item	Предмет
+battle.command.sing	Петь
+battle.command.change_song	Сменить
+battle.command.execute_song	Исполнить
+battle.command.retreat	Отход
+battle.command.cancel	Отмена
+battle.command.wait	Ждать
+# AT_BATTLE: имена в HUD боя
+battle.name.lyner	Лайнер
+battle.name.orica	Орика
+battle.name.misha	Миша
+battle.name.jack	Джек
+battle.name.krusche	Круше
+battle.name.radolf	Радольф
+battle.name.ayatane	Аятанэ
+battle.name.shurelia	Шурелия
+# AT_BATTLE: подписи характеристик
+stat.hp	HP
+stat.mp	MP
+# AT_BATTLE2: заголовки панели боя
+heading.reyvateil	Рейватель
+heading.commands	Команды

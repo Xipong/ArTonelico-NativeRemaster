@@ -16,7 +16,7 @@ LoopMapping LoopMapper::consume(const LoopCapture &e) {
      !d[2] || d[2]>=d[4] || d[4]>d[0] || d[2]%32 ||
      std::uint64_t(e.header_bytes)+std::uint64_t(d[2]/32)*36!=d[3] ||
      std::uint64_t(e.header_bytes)+((std::uint64_t(d[4])+31)/32)*36!=d[5] ||
-     t[0] || t[2] || t[4] || d[11])return fail();
+     t[0] || t[1] || t[2] || t[4] || t[5] || d[11])return fail();
   generation=e.generation;archive=e.archive;member=e.member;owners={e.h,e.t,e.d,e.j};
   // Start must be block aligned; end is an exact visible-frame boundary.
   // Compressed end bytes include its final padded block; total is never rounded.
@@ -46,10 +46,9 @@ LoopMapping LoopMapper::consume(const LoopCapture &e) {
      std::uint64_t(baseline)+published+frames>0xffffffffu||
      std::uint64_t(t[1])+std::uint64_t(j[2])*18>0xffffffffu||
      std::uint64_t(t[5])+std::uint64_t(j[2])*18>0xffffffffu||
-     // The intro consumes compressed bytes too. A changed source byte cursor
-     // must not be hidden by still-plausible frame/publication counters.
-     t[5]!=(intro ? std::uint64_t(start_byte)-std::uint64_t(start/32)*36 : std::uint64_t(start_byte))+
-              std::uint64_t(segment/32)*36)return fail();
+     // Retail StartAfs clears T+68. Intro publication counts payload bytes
+     // from zero; the intro callback switches T+68 to the ADX loop byte offset.
+     t[5]!=(intro ? 0u : start_byte)+std::uint64_t(segment/32)*36)return fail();
   pending=true;pending_frames=static_cast<std::uint32_t>(frames);pending_bytes=j[2]*18;
   before_bytes=t[1];before_source_bytes=t[5];
   return {true,cursor,pending_frames}; // mapping only; caller must enforce source binding and memory bounds

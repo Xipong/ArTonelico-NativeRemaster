@@ -1,61 +1,31 @@
-# Guarded native battle captions (opt-in)
+# Редактирование подписей боя
 
-This slice replaces only fixed character-name and ring-command sprites through
-existing kind-0 `118b58` native caption hooks. It does not replace battle logic,
-health bars, digits, frame art, ring movement, saves, or input.
+Откройте `localization/ru-opening/battle.at1text` в Блокноте или другом редакторе UTF-8. Меняйте текст справа от табуляции, сохраняйте файл и перезапускайте игру в режиме «Русский пролог». ID слева связывает подпись с её местом в игре. После изменения текста шрифт, контур и размещение применяет сама игра.
 
-## Enable after a cold boot
+В комплектной таблице 22 подписи.
 
-Keep the existing `PS2_AT1_NATIVE_LABELS` path to the verified Rodin v2 catalog.
-Set either or both flags to exactly `1`:
+| Исходный атлас | Подписи | ID |
+| --- | --- | --- |
+| `AT_RING_MOJI` | 10 команд кольца | `battle.command.*` |
+| `AT_BATTLE` | 8 имён персонажей и подписи HP/MP | `battle.name.*`, `stat.hp`, `stat.mp` |
+| `AT_BATTLE2` | «Рейватель» и «Команды» | `heading.reyvateil`, `heading.commands` |
 
-- `PS2_AT1_NATIVE_BATTLE_NAMES=1`: eight fixed names, original 64×18 slots.
-- `PS2_AT1_NATIVE_BATTLE_COMMANDS=1`: ten commands, original 91×23 slots.
-
-### Windows launcher
-
-This requires a newly rebuilt **runtime and launcher** containing this slice.
-An old PLAYER cannot enable it merely by copying the catalog or setting an
-inherited environment variable. The launcher intentionally removes inherited
-`PS2_*` variables; use the explicit launcher options instead.
-
-From the rebuilt portable folder in PowerShell, first inspect without launching:
+Для отдельной копии таблицы можно указать путь при запуске.
 
 ```powershell
-& .\ArTonelicoLauncher.exe --dry-run --renderer native --language ru-opening --native-battle-names 1 --native-battle-commands 1 --native-labels-package 'localization/ru-opening/menu.at1labels'
+.\ArTonelicoLauncher.exe --language ru-opening --battle-text "D:\Мой перевод\battle.at1text"
 ```
 
-The JSON plan must contain `PS2_AT1_NATIVE_LABELS` and both requested battle flags
-with value `1`. Then cold-start the actual game:
+Файл также задаётся параметром `battle_text` в `config/launcher-defaults.ini`. Значение `off` отключает таблицу. Параметры `--native-battle-names 0` и `--native-battle-commands 0` отключают соответствующие группы. Для текста используются нативный рендерер и комплектный `menu.at1labels`.
 
-```powershell
-& .\ArTonelicoLauncher.exe --non-interactive --renderer native --language ru-opening --native-battle-names 1 --native-battle-commands 1 --native-labels-package 'localization/ru-opening/menu.at1labels'
-```
+## Формат
 
-Use `--native-battle-commands 0` to test only names. To disable both, supply `0`
-for both options. Base INI equivalents are `native_battle_names=1` and
-`native_battle_commands=1` in `[launcher]`. Explicit opt-ins require the native
-renderer, Russian mode and an accessible catalog. They do not alter saves.
+- Сохраните заголовок `AT1BATTLE1` в первой строке.
+- В каждой записи между ID и подписью должна остаться одна табуляция. Поддерживаются печатные ASCII-символы и русские буквы, включая `Ё` и `ё`. Подпись состоит из одной строки длиной до 40 символов.
+- Строки с `#` в начале и пустые строки пропускаются. В своей копии можно оставить только нужные записи. Имена и команды без правок используют базовый текст. Заголовки панели и подписи характеристик включаются, когда в таблице указана хотя бы одна строка соответствующей группы.
+- Сохраняйте UTF-8 с BOM или без него. Некорректная запись вызывает ошибку с номером строки. Если текст не помещается в свою игровую область, runtime оставляет прежнюю подпись и выводит её ID в журнале.
 
-Required files are the complete newly rebuilt portable folder, existing legal
-game data (`game-data/boot.elf`, `disc.at1pak`, manifest and font resources), and
-the verified `localization/ru-opening/menu.at1labels` with its embedded Rodin
-faces. Native caption hooks must be included by the build. No separate Rodin OTF
-is needed. Source changes and CPU tests are **not** a distributed Windows build;
-no release or live battle verification is implied by these commands.
-
-Absent flags retain the original sprites. Existing catalogs, binding profile
-hashes, and menu-heading layouts remain compatible. No new font download or
-lookalike is used. Missing em24 Rodin faces or any preparation failure retain
-original sprites for the entire affected group, not a mixed-font partial set.
-
-Names use the separate straight, compact grayscale style with dark outline at
-uniform 13/24 scaling of the embedded em24 contour. This is an artistic proposal
-for better coexistence with the HP artwork, **not** a claim of identical outlines
-to the original HP atlas. Commands reduce the accepted outline-A style uniformly
-to em16, including its effects, using premultiplied area sampling. They use the
-actual atlas wording `Сменить` and `Исполнить`, not the longer manifest descriptions
-that do not appear in the supplied localized atlas. No horizontal squeezing.
+Отдельные изображения рамок, иконок, шкал и цифр продолжают рисоваться по исходным игровым правилам. Сопоставление проверяет реальный источник, владельца и геометрию пакета отрисовки.
 
 ## Source-bound admission and fallback
 
@@ -86,4 +56,3 @@ The consumer fixture covers all 26 widget/row combinations, independent flags,
 flush/resume, rejected submission, changed sources/stack/widget, invalid index,
 watch mode, exhausted budget, alpha bounds, and no guest RAM/CPU mutations.
 This is not live battle, full AOT execution, GPU, or game-save acceptance.
-Real battle review remains required before enabling either flag by default.

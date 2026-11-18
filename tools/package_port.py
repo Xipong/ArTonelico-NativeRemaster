@@ -207,6 +207,16 @@ SYSTEM_DLLS = set(('advapi32 bcrypt bcryptprimitives combase comdlg32 d3d11 d3d1
 RU_OPENING_EDITS = 'localization/ru-opening/opening.at1text'
 RU_OPENING_EDITS_LIMIT = 4 << 20
 RU_OPENING_EDITS_DOC = 'localization/EDITABLE_DIALOGUE.md'
+RU_BATTLE_TEXT = 'localization/ru-opening/battle.at1text'
+RU_BATTLE_TEXT_HEADER = 'native/at1_battle_text.hpp'
+RU_BATTLE_TEXT_DOC = 'docs/native-battle-captions.md'
+RU_BATTLE_TEXT_LIMIT = 16 << 10
+RU_BATTLE_TEXT_IDS = {
+    *('battle.command.' + name for name in ('attack', 'skill', 'defend', 'item', 'sing', 'change_song',
+        'execute_song', 'retreat', 'cancel', 'wait')),
+    *('battle.name.' + name for name in ('lyner', 'orica', 'misha', 'jack', 'krusche', 'radolf', 'ayatane', 'shurelia')),
+    'heading.reyvateil', 'heading.commands', 'stat.hp', 'stat.mp',
+}
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
                    '.json', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
 FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
@@ -561,8 +571,8 @@ def validate_defaults(project: Path):
     if (cfg['launcher'].get('language', 'japanese') != 'japanese'
             or cfg['launcher'].get('text_package', '') or cfg['launcher'].get('ui_text_package', '')):
         fail('launcher defaults must keep japanese language and empty text/UI packages')
-    if cfg['launcher'].get('text_edits', ''):
-        fail('launcher defaults must keep text_edits empty')
+    if any(cfg['launcher'].get(key, '') for key in ('text_edits', 'battle_text')):
+        fail('launcher defaults must keep text_edits and battle_text empty')
     if 'game_data' in cfg['launcher']:
         fail('launcher defaults must use game-data autodetection; use launcher --game-data DIR for an override')
     # Includes future optional translation paths: no source/workspace absolute defaults.
@@ -628,7 +638,29 @@ def validate_ru_options(args) -> bool:
         fail('--native-labels-package is PLAYER-only and requires both RU packages')
     if getattr(args, 'ru_opening_edits', None) is not None and not (args.player and all(present)):
         fail('--ru-opening-edits is PLAYER-only and requires both RU packages')
+    if getattr(args, 'ru_battle_text', None) is not None and (not args.player or not all(present)
+            or getattr(args, 'native_labels_package', None) is None or getattr(args, 'renderer', None) not in (None, 'native')):
+        fail('--ru-battle-text is native PLAYER-only and requires both RU packages and --native-labels-package')
     return all(present)
+
+
+def validate_ru_battle_text(content):
+    if not 1 <= len(content) <= RU_BATTLE_TEXT_LIMIT:
+        fail('RU battle text size bound')
+    rows = [row.removesuffix('\r') for row in content.decode('utf-8-sig').split('\n')]
+    if rows[0] != 'AT1BATTLE1' or any('\x00' in row for row in rows):
+        fail('RU battle text requires AT1BATTLE1 UTF-8 text')
+    found = set()
+    for line, row in enumerate(rows[1:], 2):
+        if not row or row.startswith('#'):
+            continue
+        label, separator, text = row.partition('\t')
+        if not separator or label not in RU_BATTLE_TEXT_IDS or label in found:
+            fail(f'RU battle text line {line}: invalid or repeated label ID')
+        if (not 1 <= len(text) <= 40 or not text.strip(' ')
+                or any(not (' ' <= c <= '~' or 'А' <= c <= 'я' or c in 'Ёё') for c in text)):
+            fail(f'RU battle text line {line}: caption must be 1–40 printable ASCII/Russian characters')
+        found.add(label)
 
 
 def validate_ru_opening_edits(content, baseline_sha):
@@ -1698,6 +1730,19 @@ def prepare(args):
             provenance['native_labels_package'] = {
                 'format': 'at1-native-label-package-v1', 'file': payload.inventory[TEXTURE_LABEL_PACKAGE],
                 'producer': labels['source_files']['tools/build_native_labels.py']}
+        if getattr(args, 'ru_battle_text', None) is not None:
+            parser_sha = canonical_sources.get(RU_BATTLE_TEXT_HEADER)
+            if not parser_sha or sources.get(RU_BATTLE_TEXT_HEADER) != parser_sha:
+                fail('RU battle text requires a bound runtime and launcher parser')
+            path = args.ru_battle_text.absolute()
+            if any(p.is_symlink() for p in (path, *path.parents)) or not path.is_file():
+                fail('RU battle text must be a regular non-symlink file')
+            with path.open('rb') as stream:
+                content = stream.read(RU_BATTLE_TEXT_LIMIT + 1)
+            validate_ru_battle_text(content)
+            payload.add(RU_BATTLE_TEXT, content)
+            payload.file(args.project, RU_BATTLE_TEXT_DOC)
+            provenance['ru_battle_text'] = payload.inventory[RU_BATTLE_TEXT]
         dependencies = inventory_dependencies(payload, args.gs_source)
     else:
         if any('native/' + n in canonical_sources for n in NAME_NATIVE_FILES):
@@ -2147,6 +2192,8 @@ def verify_archive(path: Path) -> dict:
         component_data = isinstance(game_record, dict) and game_record.get('format') == COMPONENT_FORMAT
         if 'native_game_data' in provenance or ('game_data' in provenance and not component_data):
             fail('retired game-data archive format; expected AT1LAY01 component data')
+        if kind == 'source' and (RU_BATTLE_TEXT in names or 'ru_battle_text' in provenance):
+            fail('RU battle text is PLAYER-only')
         if kind == 'player' and any(PurePosixPath(name).suffix.casefold() in RETIRED_DISC_SUFFIXES for name in names):
             fail('retired PAK/ISO archive member; import with build_component_data.py')
         cfg = configparser.ConfigParser(interpolation=None, strict=True)
@@ -2157,8 +2204,8 @@ def verify_archive(path: Path) -> dict:
             raise ValueError('invalid archive launcher defaults') from error
         if 'iso' in launcher or 'iso' in provenance.get('personalized_ini_keys', []):
             fail('retired ISO archive launcher defaults; use imported component data')
-        if launcher.get('text_edits', ''):
-            fail('archive launcher defaults must keep text_edits empty')
+        if any(launcher.get(key, '') for key in ('text_edits', 'battle_text')):
+            fail('archive launcher defaults must keep text_edits and battle_text empty')
         if 'game_data' in launcher:
             fail('retired game_data archive launcher override; use launcher --game-data DIR')
         native_only = manifest.get('native_only', False)
@@ -2337,6 +2384,20 @@ def verify_archive(path: Path) -> dict:
                 with archive.open(RU_OPENING_EDITS) as stream:
                     validate_ru_opening_edits(stream.read(RU_OPENING_EDITS_LIMIT + 1),
                                               manifest['files'][RU_PACKAGES[0][1]]['sha256'])
+            battle = provenance.get('ru_battle_text')
+            if battle is not None or RU_BATTLE_TEXT in names:
+                parser_sha = provenance.get('canonical_native_sources', {}).get(RU_BATTLE_TEXT_HEADER)
+                launcher_sources = provenance.get('project_build_inputs', {}).get('launcher_sources', {})
+                runtime_sources = verified_source_files(provenance['runtime_source'])
+                if (not {RU_BATTLE_TEXT, TEXTURE_LABEL_PACKAGE, *ru_names} <= names
+                        or battle is None or battle != manifest['files'].get(RU_BATTLE_TEXT)
+                        or not isinstance(parser_sha, str) or not SHA.fullmatch(parser_sha)
+                        or launcher_sources.get(RU_BATTLE_TEXT_HEADER) != parser_sha
+                        or runtime_sources.get('runtime/include/at1_battle_text.hpp') != parser_sha):
+                    fail('RU battle text is missing its runtime/launcher parser or caption package binding')
+                required.add(RU_BATTLE_TEXT_DOC)
+                with archive.open(RU_BATTLE_TEXT) as stream:
+                    validate_ru_battle_text(stream.read(RU_BATTLE_TEXT_LIMIT + 1))
             bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             refuse_retired_pak_sources((*bound, *canonical))
@@ -2602,6 +2663,8 @@ def verify_archive(path: Path) -> dict:
                         if 'at1_audio_codec.hpp' in archived_slice_files:
                             adapters['native/at1_audio_codec.hpp'] = canonical['native/at1_audio_codec.hpp']
                     if mode=='resource':
+                        for name in SLICE_OPTIONAL_FILES.intersection(archived_slice_files):
+                            adapters['native/' + name] = canonical['native/' + name]
                         adapters['native/at1_scene_registry.hpp'] = canonical['native/at1_scene_registry.hpp']
                         adapters['native/at1_scene_capture.hpp'] = canonical['native/at1_scene_capture.hpp']
                         adapters['native/at1_scene_provenance.hpp'] = canonical['native/at1_scene_provenance.hpp']
@@ -2836,6 +2899,7 @@ def parser():
     p.add_argument('--ru-opening-package', type=Path, help='PLAYER only: explicit AT1RU03 package; requires --ru-ui-package')
     p.add_argument('--ru-ui-package', type=Path, help='PLAYER only: explicit AT1UI01 package; requires --ru-opening-package')
     p.add_argument('--ru-opening-edits', type=Path, help='PLAYER only: UTF-8 AT1TEXT1 editable replacements bound to --ru-opening-package')
+    p.add_argument('--ru-battle-text', type=Path, help='native PLAYER: editable AT1BATTLE1 text, requires --native-labels-package and both RU packages')
     p.add_argument('--native-labels-package', type=Path,
                    help='optional compiled .at1labels, PLAYER with both RU packages and texture_label_hooks producer; no font file required')
     p.add_argument('--destination', type=Path, help='new ZIP outside all input directories; parent must exist')

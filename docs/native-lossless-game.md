@@ -242,10 +242,11 @@ stereo frame positions are unchanged; see [precision conversion](native-lossless
 
 ### Intro compressed-cursor guard
 
-The intro now checks its compressed source byte cursor against the admitted header
-size plus completed ADX blocks, just as loop-body decoding checks its loop base.
-A seek or corrupted cursor cannot be hidden by unchanged frame/publication counts.
-A mismatch revokes the binding before invoking the replacement provider; the
+The original transport clears its compressed cursor at start. During the intro
+it counts published ADX payload blocks from zero. At the intro-to-loop
+transition it sets the cursor to the absolute ADX loop byte offset. The guarded
+mapper checks the corresponding coordinate on each decode job. A cursor mismatch
+revokes the binding before invoking the replacement provider; the
 original PCM, decoder predictor history and publication state remain untouched.
 
 Regression tests mutate the cursor before the first intro block and after one

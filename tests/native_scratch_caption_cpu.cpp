@@ -28,7 +28,14 @@ inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v)
 }
 namespace ps2::at1_widescreen {
 // Projection is a controlled boundary; both AOT bodies call the same owner.
-unsigned shift=0;struct Session { std::uint64_t panel_xyz(unsigned,std::uint64_t v){return v+shift;} };
+unsigned shift=0;
+bool wide_party=false;
+struct Session {
+    std::uint64_t panel_xyz(unsigned sprite,std::uint64_t v) {
+        return wide_party && at1_battle_hud::panel(0x1800000u-96,sprite)
+            ? at1_battle_hud::right_xyz(v) : v+shift;
+    }
+};
 Session &session(){static Session s;return s;}
 }
 namespace ps2::ee::live { bool enabled=false;bool has_loaded_libraries(){return enabled;} }
@@ -164,6 +171,55 @@ int main(int argc,char**argv){try{
    check(at1::native_packets::take(claim.token,std::span<const std::uint8_t,80>(gif::last_message.packet.data()+claim.offset,80),canvas));check(at1::native_ui::valid(canvas));}
   ++accepted;claims+=26;
  }
+ // Real sprite production for the separate heading and HP/MP labels, plus
+ // the same party-name producer under the admitted fractional aspect path.
+ struct Extra { unsigned widget, width, height, caller; bool party; };
+ for(const auto &e : {Extra{0x4a3a38,83,40,0x1e6eb0,false}, Extra{0x4a2dd8,26,14,0x2b8d70,true},
+                      Extra{0x4a2f88,26,14,0x2b8d70,true}, Extra{0x4a30a8,28,14,0x2b8d70,true},
+                      Extra{0x4a2da8,64,18,0x2b8d70,true}, Extra{0x4a2f58,64,18,0x2b8d70,true}}) {
+  for(bool wide : {false,true}) {
+   if(wide && !e.party) continue;
+   ++cases; at1::native_packets::reset(); ee::live::enabled=false; at1_widescreen::wide_party=wide;
+   const auto base=kScratchpadBase+8192;
+   put(ctx,base);put(ctx+4,base);put(ctx+48,0u);put(ctx+64,1u);put(ctx+100,0);
+   put(outer+2272,std::uint64_t(e.caller));
+   put(outer+2296,std::uint64_t(0x2b9264));put(outer+2368,std::uint64_t(0x1cf4a0));
+   put(e.widget+8,std::uint16_t(0));
+   const unsigned sprite=ld32(e.widget),slot=0xadeae0+unsigned(ld16(sprite))*320;
+   put(slot,std::int32_t(64));put(slot+16,std::uint16_t(0));put(slot+26,std::uint16_t(64));put(slot+32,0x123400ull);
+   put(outer-16,std::uint64_t(0x118b90));put(at1_texture_label_binding.global_pointer-17172,100u);
+   Cpu c{};c.budget=100000;c.r[28].d[0]=at1_texture_label_binding.global_pointer;
+   c.r[29].d[0]=outer-32;c.r[31].d[0]=0x114a70;c.r[21].d[0]=e.widget;c.r[23].d[0]=ctx;
+   c.r[22].d[0]=(1728+519)*16;c.r[30].d[0]=(1824+350)*16;c.r[4].d[0]=ctx;c.r[5].d[0]=sprite;
+   auto x0=c.r[6].d[0]=c.r[22].sd[0]+std::int16_t(ld16(e.widget+4))*16;
+   const auto y0=c.r[7].d[0]=c.r[30].sd[0]+std::int16_t(ld16(e.widget+6))*16;
+   auto x1=x0+e.width*16;
+   if(wide){x0=at1_battle_hud::right_xyz(x0);x1=at1_battle_hud::right_xyz(x1);}
+   std::memcpy(before.data(),g_ram,kRamSize);std::memcpy(before_spr.data(),g_spr,kScratchpadSize);
+   auto original=c;caption_aot::run_original(original);
+   std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(expected_spr.data(),g_spr,kScratchpadSize);
+   std::memcpy(g_ram,before.data(),kRamSize);std::memcpy(g_spr,before_spr.data(),kScratchpadSize);scratch_revision::invalidate();
+   auto native=c;caption_aot::run_native(native);
+   check(!std::memcmp(&original,&native,sizeof c));check(!std::memcmp(expected.data(),g_ram,kRamSize));
+   check(!std::memcmp(expected_spr.data(),g_spr,kScratchpadSize));check(ld32(ctx+48)==5);
+   native.r[4].d[0]=ctx;native.r[31].d[0]=0x123456;const auto prev=gif::native_deliveries;
+   caption_aot::unit_0001(native,259,0);
+   check(gif::native_deliveries==prev+1 && gif::last_message.claim_count==1);
+   at1::native_ui::Canvas canvas;const auto claim=gif::last_message.claims[0];check(claim.offset==0);
+   check(at1::native_packets::take(claim.token,std::span<const std::uint8_t,80>(gif::last_message.packet.data(),80),canvas));
+   check(at1::native_ui::valid(canvas) && canvas.textured_state);
+   check(canvas.x==int(x0/16)-1728 && canvas.width==(x1+15)/16-x0/16 &&
+         canvas.y==int(y0/16)-1824 && canvas.height==e.height);
+   check(std::any_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto p){return p>>24;}));
+   if(!e.party) {
+    const auto mid=canvas.rgba.begin()+canvas.width*16*20;
+    check(std::any_of(canvas.rgba.begin(),mid,[](auto p){return p>>24;}));
+    check(std::any_of(mid,canvas.rgba.end(),[](auto p){return p>>24;}));
+   }
+   ++accepted;++claims;
+  }
+ }
+ at1_widescreen::wide_party=false;
  if(argc==4){std::ofstream out(argv[3],std::ios::binary);auto word=[&](unsigned v){out.write(reinterpret_cast<const char*>(&v),4);};word(unsigned(captures.size()));for(const auto&v:captures){word(v.x);word(v.y);word(v.width);word(v.height);word(v.raster_scale);for(auto p:v.rgba)word(p);}check(bool(out));}
  std::cout<<"PASS "<<checks<<" checks "<<cases<<" cases "<<accepted<<" native DMA sidecars / "<<claims<<" claims; actual retail producer/flush and actual deliver; guest bytes unchanged\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

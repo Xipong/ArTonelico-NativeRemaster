@@ -2,7 +2,9 @@
 #include "ps2/ee_live.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_commands.hpp"
+#include "at1_battle_hud.hpp"
 #include "at1_battle_names.hpp"
+#include "at1_battle_text.hpp"
 #include "at1_caption_geometry.hpp"
 #include "at1_rodin_pc_font.hpp"
 #include "at1_utf8.hpp"
@@ -142,7 +144,9 @@ std::uint32_t over(std::uint32_t dst, std::array<int,3> rgb, unsigned a) {
     for (unsigned c=0; c<3; ++c) out |= ((unsigned(rgb[c])*a+(dst>>(c*8)&255)*remainder+alpha/2)/alpha) << (c*8);
     return out;
 }
-bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canvas, int *baseline=nullptr, bool battle_palette=false) {
+enum class CaptionStyle { menu, command, heading, stat };
+bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canvas,
+               int *baseline=nullptr, CaptionStyle style=CaptionStyle::menu) {
     if(baseline) *baseline=-1;
     for (int em=l.preferred; em>=l.minimum; --em) {
         const auto face=std::find_if(faces.begin(),faces.end(),[&](const auto &f){return f.em==unsigned(em);});
@@ -192,9 +196,16 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             // white outline in all ten original AT_RING_MOJI rows. Keep this
             // separate from the accepted gradient/shadow menu-title profile.
             auto pixel=std::uint32_t{};
-            if(battle_palette) {
+            if (style == CaptionStyle::command) {
                 pixel=over(0,{255,255,255},(unsigned(rim[i])*175+127)/255);
                 pixel=over(pixel,{81,81,120},ink[i]);
+            } else if (style == CaptionStyle::heading) {
+                pixel=over(0,{0,0,0},(unsigned(shade[i])*95+127)/255);
+                pixel=over(pixel,{132,70,254},rim[i]);
+                pixel=over(pixel,{248,231,255},ink[i]);
+            } else if (style == CaptionStyle::stat) {
+                pixel=over(0,{50,50,50},rim[i]);
+                pixel=over(pixel,{255,255,255},ink[i]);
             } else {
             pixel=over(0,{2,6,14},(unsigned(shade[i])*64+127)/255);
             pixel=over(pixel,{33,46,89},(unsigned(dark[i])*64+127)/255);
@@ -213,32 +224,93 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
     return false;
 }
 
-// Supplementary battle captions reuse only verified em24 Rodin glyph assets.
-// Existing catalogs/profile hashes and all original menu layouts stay valid.
-struct BattleCaptions { bool attempted{}, commands_ready{}, names_ready{}; std::array<Label,10> commands; std::array<Label,8> names; } battle;
+// Supplementary battle captions share the authenticated native font catalog.
+struct BattleCaptions {
+    bool attempted{}, commands_ready{}, names_ready{};
+    std::array<Label,10> commands;
+    std::array<Label,8> names;
+    Label headings;
+    std::array<Label,2> stats;
+} battle;
+
+bool paint_battle_label(std::u32string_view text, int width, int height, CaptionStyle style, ui::Canvas &canvas) {
+    Label label;
+    label.text = text;
+    label.width = width;
+    label.height = height;
+    label.align = style == CaptionStyle::stat ? 1 : 0;
+    for (auto face = state.faces.rbegin(); face != state.faces.rend(); ++face) {
+        if (face->em > 24) continue;
+        label.preferred = label.minimum = int(face->em);
+        if (outline_a(label,state.faces,canvas,nullptr,style)) return true;
+    }
+    return false;
+}
+bool paint_battle_headings(std::u32string_view reyvateil, std::u32string_view commands, ui::Canvas &canvas) {
+    constexpr unsigned width = 83, height = 40, scale = 4;
+    ui::Canvas top, bottom;
+    if (!paint_battle_label(reyvateil,width,20,CaptionStyle::heading,top) ||
+        !paint_battle_label(commands,68,20,CaptionStyle::heading,bottom)) return false;
+    canvas = {0,0,width,height,{},scale};
+    canvas.rgba.assign(std::size_t(width) * height * scale * scale,0);
+    std::copy(top.rgba.begin(),top.rgba.end(),canvas.rgba.begin());
+    for (unsigned y=0; y<bottom.height*scale; ++y)
+        std::copy_n(bottom.rgba.data()+y*bottom.width*scale,bottom.width*scale,
+                    canvas.rgba.data()+(top.height*scale+y)*width*scale);
+    return true;
+}
+at1::battle_text::Table battle_words;
 void prepare_battle_captions() {
     if(battle.attempted || !state.ready) return;
     battle.attempted=true;
     const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==24;});
     if(face==state.faces.end())return;
-    if(os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1") {
-        battle.names_ready=true;
-        for(unsigned i=0;i<8;++i) if(!at1::battle_names::render(i,[&](char32_t c){return glyph(*face,c);},battle.names[i].prepared)) {
-            battle.names_ready=false;break;
+    const auto path=os::env("PS2_AT1_BATTLE_TEXT");
+    if(!path.empty()) {
+        try { battle_words=at1::battle_text::load(os::path(path)); }
+        catch(const std::exception &e) {
+            std::fprintf(stderr,"[at1-battle-text] %s; original sprites retained\n",e.what());return;
         }
+        std::fprintf(stderr,"[at1-battle-text] loaded editable captions\n");
+    }
+    const auto warn_fit=[](std::string_view id) {
+        std::fprintf(stderr,"[at1-battle-text] %.*s does not fit its game slot; original sprite retained\n",
+                     int(id.size()),id.data());
+    };
+    if(os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1") {
+        std::array<std::u32string_view,std::size(at1::battle_names::names)> names;
+        for(unsigned i=0;i<names.size();++i)
+            names[i]=at1::battle_text::text_or(battle_words.names[i],at1::battle_names::names[i]);
+        battle.names_ready=true;
+        for(unsigned i=0;i<names.size();++i)
+            if(!at1::battle_names::render(i,names,[&](char32_t c){return glyph(*face,c);},battle.names[i].prepared))
+                warn_fit(at1::battle_text::name_ids[i]);
     }
     if(battle.names_ready)for(auto &l:battle.names)l.preset=1;
+    if (os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS")=="1") {
+        const auto first = at1::battle_text::text_or(battle_words.headings[0],U"Рейватель");
+        const auto second = at1::battle_text::text_or(battle_words.headings[1],U"Команды");
+        if (paint_battle_headings(first,second,battle.headings.prepared)) battle.headings.preset = 1;
+        else warn_fit("battle headings");
+    }
+    if (os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1") {
+        constexpr std::u32string_view labels[] = {U"HP",U"MP"};
+        for (unsigned i=0; i<2; ++i) {
+            const auto text = at1::battle_text::text_or(battle_words.stats[i],labels[i]);
+            if (paint_battle_label(text,i==0 ? 26 : 28,14,CaptionStyle::stat,battle.stats[i].prepared))
+                battle.stats[i].preset = 1;
+            else warn_fit(at1::battle_text::stat_ids[i]);
+        }
+    }
     if(os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")!="1")return;
     for(unsigned i=0;i<10;++i) {
-        Label l;l.text=at1::battle_commands::captions[i];l.preferred=l.minimum=24;
+        Label l;l.text=at1::battle_text::text_or(battle_words.commands[i],at1::battle_commands::captions[i]);l.preferred=l.minimum=24;
         l.width=256;l.height=40;l.align=1;
         ui::Canvas source;int baseline=-1;
-        if(!outline_a(l,state.faces,source,&baseline,true) || baseline<0)return;
-        const auto render=[&](std::u32string_view text,ui::Canvas &canvas){
-            if(text!=at1::battle_commands::captions[i])return false;
-            canvas=std::move(source);return true;
-        };
-        if(!at1::battle_commands::prepare(i,render,battle.commands[i].prepared,baseline))return;
+        const auto render=[&](std::u32string_view,ui::Canvas &canvas){canvas=std::move(source);return true;};
+        if(!outline_a(l,state.faces,source,&baseline,CaptionStyle::command) || baseline<0 ||
+           !at1::battle_commands::prepare(l.text,render,battle.commands[i].prepared,baseline))
+            warn_fit(at1::battle_text::command_ids[i]);
     }
     for(auto &l:battle.commands)l.preset=1;
     battle.commands_ready=true;
@@ -325,6 +397,72 @@ bool battle_name_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam
         std::equal(caller.begin(),caller.end(),PS2_RAM+0x2b8bb4) &&
         read<std::uint64_t>(sp+2216)==0x1163f4 && read<std::uint64_t>(sp+2256)==0x11907c &&
         read<std::uint64_t>(sp+2272)==0x2b8d70 && read<std::uint64_t>(sp+2296)==0x2b9264;
+}
+
+constexpr std::uint32_t battle_heading_widget = 0x4a3a38;
+constexpr std::uint32_t battle_heading_sprite = 0x49e118;
+bool battle_heading_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
+    if (!battle.headings.preset || seam!=0x118b58 || widget!=battle_heading_widget || !span(sp,2280)) return false;
+    // Retail 1e6e54..1e6eb0 selects the separate song-panel list at 4a3a08.
+    std::uint32_t hash = 2166136261u;
+    for (std::uint32_t p=0x1e6e54; p<0x1e6eb0; ++p) hash=(hash^PS2_RAM[p])*16777619u;
+    return hash==0x59a07df0u && read<std::uint64_t>(sp+2216)==0x1163f4 &&
+        read<std::uint64_t>(sp+2256)==0x11907c && read<std::uint64_t>(sp+2272)==0x1e6eb0 &&
+        read<std::uint32_t>(0x4a3a08)==0x49e12c && read<std::uint32_t>(0x4a3a68)==0x49e140 &&
+        read<std::uint32_t>(0x4a3a98)==0 && read<std::int16_t>(widget+4)==7 &&
+        read<std::int16_t>(widget+6)==-20;
+}
+
+int battle_stat_source(std::uint32_t widget,std::uint32_t sp,std::uint32_t seam) {
+    const int index = widget==0x4a2dd8 || widget==0x4a2f88 ? 0 : widget==0x4a30a8 ? 1 : -1;
+    if (index<0 || !battle.stats[unsigned(index)].preset || seam!=0x118b58 ||
+        !at1_battle_hud::detail::owns(sp,widget,0)) return -1;
+    if (read<std::int16_t>(widget+4)!=(index==0 ? 4 : 3) ||
+        read<std::int16_t>(widget+6)!=(index==0 ? 30 : 54)) return -1;
+    return index;
+}
+
+bool caption_texels(std::uint32_t sprite,const ui::TextureTail &tail,
+                    std::uint16_t texture,unsigned x,unsigned y,unsigned width,unsigned height) {
+    const std::array<std::uint16_t,10> descriptor{
+        texture, std::uint16_t(x), std::uint16_t(y), std::uint16_t(x+width-1),
+        std::uint16_t(y+height-1), std::uint16_t(width), std::uint16_t(height), 0, 0, 0};
+    for (unsigned i=0; i<descriptor.size(); ++i)
+        if (read<std::uint16_t>(sprite+i*2)!=descriptor[i]) return false;
+    const auto uv = [](unsigned u,unsigned v) {
+        return std::uint64_t(u*16+8) | (std::uint64_t(v*16+8)<<16);
+    };
+    return tail.uv0==uv(x,y) && tail.uv1==uv(x+width,y+height);
+}
+
+// The corrected party HUD keeps the retail right-edge anchor and emits
+// fractional GS endpoints. Integrate the owned source canvas into that exact
+// footprint, without moving the half-covered edge or reading hidden RGB.
+void place_wide_caption(ui::Canvas &canvas,std::uint32_t x0) {
+    const unsigned source_stride = canvas.width*4;
+    const unsigned offset = x0%16;
+    const unsigned width = (offset + source_stride*3 + 15)/16;
+    const unsigned stride = width*4;
+    std::vector<std::uint32_t> pixels(std::size_t(stride)*canvas.height*4);
+    for (unsigned y=0; y<canvas.height*4; ++y) for (unsigned x=0; x<stride; ++x) {
+        const int lo = int(x*4) - int(offset), hi = lo+4;
+        unsigned alpha = 0;
+        std::array<unsigned,3> rgb{};
+        for (int i=std::max(lo,0)/3; i<(std::max(hi,0)+2)/3 && unsigned(i)<source_stride; ++i) {
+            const unsigned weight = unsigned(std::max(0,std::min(hi,(i+1)*3)-std::max(lo,i*3)));
+            const auto c = canvas.rgba[y*source_stride+unsigned(i)];
+            const auto a = (c>>24)*weight;
+            alpha += a;
+            for (unsigned k=0; k<3; ++k) rgb[k] += ((c>>(8*k))&255)*a;
+        }
+        const auto opacity = (alpha+2)/4;
+        if (!opacity) continue;
+        pixels[y*stride+x] = opacity<<24;
+        for (unsigned k=0; k<3; ++k) pixels[y*stride+x] |= ((rgb[k]+alpha/2)/alpha)<<(8*k);
+    }
+    canvas.width=width;
+    canvas.x=int(x0/16)-1728;
+    canvas.rgba=std::move(pixels);
 }
 
 struct Positioned { ui::Glyph glyph; int x{}, y{}, line{}; };
@@ -520,10 +658,13 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     const auto widget = c.r[21].w[0], context = c.r[23].w[0], sp = c.r[29].w[0];
     const bool command=battle_command_source(widget,sp,seam);
     const bool name=battle_name_source(widget,sp,seam);
-    const bool supplementary=command || name;
+    const bool heading=battle_heading_source(widget,sp,seam);
+    const int stat=battle_stat_source(widget,sp,seam);
+    const bool supplementary=command || name || heading || stat>=0;
     static const bool menu_titles=os::env("PS2_AT1_NATIVE_MENU_TITLES")=="1";
     if (prepared && !supplementary && !menu_titles) return 0;
-    const auto active_table=command ? 0x49de30u : name ? 0x49d970u : table;
+    const auto active_table=command ? 0x49de30u : name ? 0x49d970u : heading ? battle_heading_sprite :
+                            stat==0 ? 0x49da10u : stat==1 ? 0x49da24u : table;
     // The original 2224-byte 116588 frame is still alive; kind0 has decoded its
     // current animation/origin/tint. Saved RA belongs to the original list.
     if (c.r[28].d[0] != b.global_pointer || c.r[21].d[0] != widget || c.r[23].d[0] != context || c.r[29].d[0] != sp ||
@@ -534,13 +675,17 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
         read<std::uint16_t>(widget + 10) != 0 || read<std::uint32_t>(widget + 12) != (seam == 0x116690 ? 1u : 0u) ||
         read<std::uint32_t>(0x56e288) != 0x3f800000 || read<std::uint32_t>(0x56e28c) != 0x3f800000) return 0;
     const auto index = read<std::int16_t>(widget + 8);
-    if (index < 0 || index > (command ? 9 : name ? 7 : 19)) return 0;
+    const int last = command ? 9 : name ? 7 : heading || stat>=0 ? 0 : 19;
+    if (index<0 || index>last) return 0;
     const auto sprite = active_table + unsigned(index) * 20;
+    if (heading && !caption_texels(sprite,tail,786,38,63,83,40)) return 0;
+    if (stat>=0 && !caption_texels(sprite,tail,785,stat==0 ? 192 : 218,85,stat==0 ? 26 : 28,14)) return 0;
     const Label *row=nullptr;
     const Source *source=nullptr;
     if(supplementary) {
         if(!resident(b))return 0;
-        row=command ? &battle.commands[unsigned(index)] : &battle.names[unsigned(index)];
+        row=command ? &battle.commands[unsigned(index)] : name ? &battle.names[unsigned(index)] :
+            heading ? &battle.headings : &battle.stats[unsigned(stat)];
     } else {
         const auto found=std::find_if(state.labels.begin(),state.labels.end(),[&](const auto &l){return l.sprite==sprite;});
         if(found==state.labels.end())return 0;
@@ -573,28 +718,39 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     const auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) - (seam == 0x116690 ? (row->layout ? row->width : ps2::load<std::int16_t>(source->bytes.data()+10)) / 2 : 0)) * 16;
     const auto fy = c.r[30].sd[0] + std::int64_t(read<std::int16_t>(widget + 6)) * 16;
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return 0;
-    // The native caption geometry is certified only when the existing wide
-    // projection left this sprite unchanged. Never silently undo panel_xyz.
+    // Use the final packet's bounds. The party status list can carry its
+    // authenticated right-anchored 3/4 transform at this point.
     const auto original_width=read<std::int16_t>(sprite+10);
     const auto original_height=read<std::int16_t>(sprite+12);
     const auto packet_x=c.r[22].sd[0]+(std::int64_t(read<std::int16_t>(widget+4))-
         (seam==0x116690 ? original_width/2 : 0))*16;
     const auto packet_y=c.r[30].sd[0]+std::int64_t(read<std::int16_t>(widget+6))*16;
+    const auto actual_x0 = tail.xyz0&0xffff;
+    const auto actual_x1 = tail.xyz1&0xffff;
+    const auto right = packet_x + original_width*16;
+    const bool wide_party = (name || stat>=0) && packet_x>=1728*16 && right<=65535 &&
+        sp>=96 && at1_battle_hud::panel(sp-96,sprite) && actual_x0!=std::uint64_t(packet_x) &&
+        actual_x0==at1_battle_hud::right_xyz(std::uint64_t(packet_x)) &&
+        actual_x1==at1_battle_hud::right_xyz(std::uint64_t(right));
     static const bool geometry_trace=os::env("PS2_AT1_TEXT_GEOMETRY_TRACE")=="1";
     static at1::caption_geometry::Trace trace;
     const auto geometry=[&](at1::caption_geometry::Result result) {
         if(!geometry_trace)return;
         using GeometrySource=at1::caption_geometry::Source;
-        const auto source=command?GeometrySource::battle_command:name?GeometrySource::battle_name:GeometrySource::menu;
-        trace.write(stderr,{source,result,widget,sprite,index,
-            row->preset?int(row->prepared.width):row->width,row->preset?int(row->prepared.height):row->height,
-            packet_x,packet_y,packet_x+original_width*16,packet_y+original_height*16,
-            std::int64_t(tail.xyz0&0xffff),std::int64_t((tail.xyz0>>16)&0xffff),
-            std::int64_t(tail.xyz1&0xffff),std::int64_t((tail.xyz1>>16)&0xffff),fx,fy});
+        const auto source = command ? GeometrySource::battle_command : name ? GeometrySource::battle_name :
+            heading ? GeometrySource::battle_heading : stat>=0 ? GeometrySource::battle_stat : GeometrySource::menu;
+        const int prepared_width = row->preset ? int(row->prepared.width) : row->width;
+        const int canvas_width = wide_party ? int((actual_x1+15)/16-actual_x0/16) : prepared_width;
+        const auto canvas_x = wide_party ? std::int64_t(actual_x0/16*16) : fx;
+        trace.write(stderr,{source,result,widget,sprite,stat>=0 ? stat : index,
+            canvas_width,row->preset?int(row->prepared.height):row->height,
+            packet_x,packet_y,right,packet_y+original_height*16,
+            std::int64_t(actual_x0),std::int64_t((tail.xyz0>>16)&0xffff),
+            std::int64_t(actual_x1),std::int64_t((tail.xyz1>>16)&0xffff),canvas_x,fy});
     };
     if(original_width<=0 || original_height<=0 || packet_x<0 || packet_y<0 ||
-       (tail.xyz0&0xffff)!=std::uint64_t(packet_x) || ((tail.xyz0>>16)&0xffff)!=std::uint64_t(packet_y) ||
-       (tail.xyz1&0xffff)!=std::uint64_t(packet_x+original_width*16) ||
+       (!wide_party && (actual_x0!=std::uint64_t(packet_x) || actual_x1!=std::uint64_t(right))) ||
+       ((tail.xyz0>>16)&0xffff)!=std::uint64_t(packet_y) ||
        ((tail.xyz1>>16)&0xffff)!=std::uint64_t(packet_y+original_height*16)) {
         geometry(at1::caption_geometry::Result::packet_mismatch);return 0;
     }
@@ -605,6 +761,7 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
         if (row->prepared.rgba.empty()) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return 0; }
         const auto x=canvas.x,y=canvas.y; canvas=row->prepared; canvas.x=x; canvas.y=y;
     } else if (!layout(*row, caption_font.raster, caption_font.em, canvas)) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return 0; }
+    if (wide_party) place_wide_caption(canvas,std::uint32_t(actual_x0));
     geometry(at1::caption_geometry::Result::prepared);
     for (auto &pixel : canvas.rgba) {
         const auto a = (pixel >> 24) * (rgba >> 24) / 128;
@@ -632,6 +789,8 @@ bool draw_packet(Cpu &c, const Binding &b) {
     prepare_catalog(b);
     static const bool requested = os::env("PS2_AT1_NATIVE_BATTLE_NAMES")=="1" ||
                                   os::env("PS2_AT1_NATIVE_BATTLE_COMMANDS")=="1" ||
+                                  os::env("PS2_AT1_NATIVE_BATTLE_HEADINGS")=="1" ||
+                                  os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1" ||
                                   os::env("PS2_AT1_NATIVE_MENU_TITLES")=="1";
     if (!requested) return false;
     // Downstream of the actual 1147e8 resource owners, natural capacity flush
@@ -660,7 +819,7 @@ bool draw_packet(Cpu &c, const Binding &b) {
     const int index=read<std::int16_t>(unsigned(widget)+8);
     if(index<0 || std::uint64_t(read<std::uint32_t>(unsigned(widget)))+unsigned(index)*20!=sprite)return false;
     ui::TextureTail tail{word(24),word(32),word(40),word(56),word(48),word(64)};
-    if((tail.tex0>>61) || tail.rgbaq!=read<std::uint64_t>(0xa7a778))return false;
+    if((tail.tex0>>61)>1u || tail.rgbaq!=read<std::uint64_t>(0xa7a778))return false;
     Cpu source=c;source.r[29].d[0]=sp+96;source.r[21].d[0]=widget;
     const unsigned seam=read<std::uint32_t>(unsigned(widget)+12) ? 0x116690 : 0x118b58;
     source.r[31].d[0]=seam;

@@ -20,7 +20,8 @@ FLAGS = ['-std=c++20', '-O2', '-g0', '-static', '-municode', '-mwindows', '-Wall
          '-DUNICODE', '-D_UNICODE', '-DWINVER=0x0A00', '-D_WIN32_WINNT=0x0A00', '-Wl,--no-insert-timestamp']
 LIBRARIES = ['-lbcrypt', '-lshell32', '-lcomdlg32', '-luser32', '-lgdi32', '-lole32', '-luuid']
 SOURCES = ['native/port_launcher.cpp', 'native/at1_launcher_frontend.cpp']
-SOURCE_BINDINGS = [*SOURCES, 'native/at1_launcher_frontend.hpp', 'native/at1_player_settings.hpp', 'tools/build_launcher.py', 'config/launcher-defaults.ini']
+SOURCE_BINDINGS = [*SOURCES, 'native/at1_launcher_frontend.hpp', 'native/at1_player_settings.hpp', 'native/at1_battle_text.hpp',
+                   'native/at1_utf8.hpp', 'tools/build_launcher.py', 'config/launcher-defaults.ini']
 
 
 def digest(path: Path) -> str:
@@ -155,6 +156,9 @@ def main() -> int:
                                  'requires': 'renderer=native and language=ru-opening',
                                  'absence': 'original sprite fallback; no implicit dialogue font adoption',
                                  'validation': 'existing non-reparse file outside user-data; format/source/font validation in runtime'},
+               'battle_text': {'bundled_optional': 'localization/ru-opening/battle.at1text', 'setting': 'battle_text',
+                               'option': '--battle-text FILE|off', 'environment': 'PS2_AT1_BATTLE_TEXT',
+                               'requires': 'native renderer, ru-opening and compatible native caption catalog'},
                'reparse_guard': 'checks all components below canonical drive/UNC share root; permits root mappings only',
                'runtime_dependency': 'Windows x64 OS DLLs only; no compiler/WSL/SDK needed by launcher'}
     receipt_path = out / 'launcher-build.json'

@@ -13,10 +13,10 @@ inline constexpr std::u32string_view captions[]{U"Атака",U"Навык",U"З
 // the complete styled image uniformly to em16, never squeeze the horizontal.
 // No mutable guest widget, panel size, anchor, texture UV or battle state edit.
 template<class Render>
-bool prepare(unsigned index, Render render, native_ui::Canvas &out, int source_baseline=-1) {
-    if(index>=10 || source_baseline < -1) return false;
+bool prepare(std::u32string_view caption, Render render, native_ui::Canvas &out, int source_baseline=-1) {
+    if(caption.empty() || source_baseline < -1) return false;
     native_ui::Canvas source;
-    if(!render(captions[index],source) || source.raster_scale!=4 || source.glyph_mode ||
+    if(!render(caption,source) || source.raster_scale!=4 || source.glyph_mode ||
        source.width>512 || source.height>128 || !source.width || !source.height ||
        source.rgba.size()!=std::size_t(source.width)*source.height*16) return false;
     const int stride=int(source.width)*4,rows=int(source.height)*4;
@@ -64,6 +64,10 @@ bool prepare(unsigned index, Render render, native_ui::Canvas &out, int source_b
         canvas.rgba[std::size_t(y+oy)*cw+x+ox]=p;
     }
     out=std::move(canvas);return true;
+}
+template<class Render>
+bool prepare(unsigned index, Render render, native_ui::Canvas &out, int source_baseline=-1) {
+    return index<std::size(captions) && prepare(captions[index],std::move(render),out,source_baseline);
 }
 }
 

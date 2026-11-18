@@ -20,7 +20,8 @@ class BattleCaptions(unittest.TestCase):
         if os.environ.get('AT1_SANITIZE')=='1':
             command+=['-fsanitize=address,undefined','-fno-sanitize-recover=all']
         command+=[str(ROOT/'tests'/name),'-o',str(binary)]
-        subprocess.run(command,check=True,capture_output=True,text=True,timeout=120)
+        result=subprocess.run(command,capture_output=True,text=True,timeout=120)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
 
     def test_preparation(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -41,5 +42,12 @@ class BattleCaptions(unittest.TestCase):
                 for flag in ('PS2_AT1_NATIVE_BATTLE_NAMES','PS2_AT1_NATIVE_BATTLE_COMMANDS'):
                     env[flag]='1' if mode=='enabled' or mode==('commands' if flag.endswith('COMMANDS') else 'names') else '0'
                 subprocess.run([str(binary),elf,catalog,mode],env=env,check=True,timeout=90)
+
+    def test_installed_editable_table(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary=Path(tmp)/'battle-text'
+            self.build('native_battle_text_cpu.cpp',binary)
+            subprocess.run([str(binary),str(ROOT/'localization/ru-opening/battle.at1text')],
+                           check=True,timeout=30)
 
 if __name__=='__main__':unittest.main()

@@ -4,7 +4,7 @@
 #include <cstdio>
 
 namespace at1::caption_geometry {
-enum class Source : unsigned { menu, battle_name, battle_command };
+enum class Source : unsigned { menu, battle_name, battle_command, battle_heading, battle_stat };
 enum class Result : unsigned { packet_mismatch, layout_refused, prepared };
 struct Record {
     Source source{}; Result result{};
@@ -30,7 +30,9 @@ struct Trace {
         const Key key{r.source,r.result,r.widget,r.sprite};
         for (unsigned i=0;i<count;++i) if (seen[i]==key) return false;
         seen[count++]=key;
-        const char *source=r.source==Source::battle_name?"battle-name":r.source==Source::battle_command?"battle-command":"menu";
+        const char *source=r.source==Source::battle_name ? "battle-name" :
+            r.source==Source::battle_command ? "battle-command" : r.source==Source::battle_heading ? "battle-heading" :
+            r.source==Source::battle_stat ? "battle-stat" : "menu";
         const char *result=r.result==Result::packet_mismatch?"packet-mismatch":r.result==Result::layout_refused?"layout-refused":"prepared";
         const double ew=double(r.expected_x1)-double(r.expected_x0),eh=double(r.expected_y1)-double(r.expected_y0);
         // Zero means undefined ratio for a degenerate source, not a transform.

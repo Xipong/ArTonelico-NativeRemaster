@@ -244,6 +244,7 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 HOST_SUPPORT_HEADERS = {
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_text_overlay.cpp'),
+    'at1_battle_text.hpp': ('runtime/src/at1_texture_labels.cpp',),
 }
 
 

@@ -82,7 +82,7 @@ int main(int argc,char**argv){using namespace proof;using proof::ld32;using proo
   if(fault==6||fault==7||fault==8){assert(!replacement_stats().headers);return 0;}
   assert(replacement_stats().headers==1);
   replacing=pass!=0;skip_post=fault==5;
-  w(T+60,start);w(T+68,header);w(T+48,header);w(T+72,0x3aa980);w(T+76,H);
+  w(T+60,start);w(T+68,0);w(T+48,0);w(T+72,0x3aa980);w(T+76,H);
   w(H+20,Q);w(Q,V);w(V+24,0x100);w(V+32,0x104);w(V+20,0x108);g_ram[H+2]=mode;g_ram[H+108]=1;w(H+80,64);
   w(D+64,2048);w(D+68,4096);snapshots=restores=resets=consumed=acquired=queuePosition=0;calls.clear();
   unsigned published=0;

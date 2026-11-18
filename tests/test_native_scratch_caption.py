@@ -40,7 +40,9 @@ def test_native_scratch_caption():
         (out/'at1_texture_labels.hpp').write_text(h)
         cmd=['g++','-std=c++20','-O1','-g','-Wall','-Wextra','-Werror','-Wno-unused-label','-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-I'+str(out),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_scratch_caption_cpu.cpp'),'-o',str(out/'test')]
         built=subprocess.run(cmd,capture_output=True,text=True,timeout=90);assert built.returncode==0,built.stdout+built.stderr
-        env=dict(os.environ,PS2_AT1_NATIVE_BATTLE_COMMANDS='1',PS2_AT1_NATIVE_BATTLE_NAMES='1',ASAN_OPTIONS='detect_leaks=0:halt_on_error=1')
+        env=dict(os.environ, PS2_AT1_NATIVE_BATTLE_COMMANDS='1', PS2_AT1_NATIVE_BATTLE_NAMES='1',
+                 PS2_AT1_NATIVE_BATTLE_HEADINGS='1', PS2_AT1_NATIVE_BATTLE_STATS='1',
+                 ASAN_OPTIONS='detect_leaks=0:halt_on_error=1')
         args=[str(out/'test'),str(elf),catalog]
         if target:=os.environ.get('AT1_CAPTURE_CANVASES'):args.append(target)
         run=subprocess.run(args,capture_output=True,text=True,env=env,timeout=90);assert run.returncode==0,run.stdout+run.stderr
