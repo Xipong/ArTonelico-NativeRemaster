@@ -23,7 +23,7 @@ def proposal():
             ast.parse(after,filename=str(path))  # proposal syntax only, not integration acceptance
         result.extend(difflib.unified_diff(before.splitlines(True),after.splitlines(True),fromfile='a/'+label,tofile='b/'+label,n=3))
     edit(R/'CMakeLists.txt',[
-        ('        runtime/src/at1_fastboot.cpp\n','        runtime/src/at1_fastboot.cpp\n        runtime/src/at1_native_resources.cpp\n')], 'runtime/CMakeLists.txt')
+        ('        runtime/src/at1_fastboot.cpp\n','        runtime/src/at1_fastboot.cpp\n        runtime/src/at1_native_resources.cpp\n        runtime/src/at1_resource_package.cpp\n        runtime/src/at1_resource_file.cpp\n')], 'runtime/CMakeLists.txt')
     edit(R/'host/main.cpp',[
         ('#include "at1_fastboot.hpp"\n','#include "at1_fastboot.hpp"\n#include "at1_native_resources.hpp"\n'),
         ('        ps2::at1_battle_pointer::set_hooks({\n', '''        // supports_elf above hashes the SAME loaded buffer. Optional fonts
@@ -38,7 +38,7 @@ def proposal():
         ps2::at1_battle_pointer::set_hooks({
 ''')], 'runtime/host/main.cpp')
     edit(P/'tools/build_windows.py',[
-        ('GAME_DATA_NATIVE_SOURCES = {\n','RESOURCE_NATIVE_SOURCES = {\n    "native/" + name: "runtime/" + ("src/" if name.endswith(".cpp") else "include/") + name\n    for name in ("at1_native_resources.hpp", "at1_native_resources.cpp")}\nGAME_DATA_NATIVE_SOURCES = {\n'),
+        ('GAME_DATA_NATIVE_SOURCES = {\n','RESOURCE_NATIVE_SOURCES = {\n    "native/" + name: "runtime/" + ("src/" if name.endswith(".cpp") else "include/") + name\n    for name in ("at1_native_resources.hpp", "at1_native_resources.cpp", "at1_resource_package.hpp", "at1_resource_package.cpp", "at1_resource_file.hpp", "at1_resource_file.cpp")}\nGAME_DATA_NATIVE_SOURCES = {\n'),
         ('    settings = any((runtime / name).exists() or (runtime / name).is_symlink()\n',
          '    resources = any((runtime / name).exists() or (runtime / name).is_symlink()\n                    for name in RESOURCE_NATIVE_SOURCES.values())\n    settings = any((runtime / name).exists() or (runtime / name).is_symlink()\n'),
         ('    if not ru and not hd and not battle and not game_data and not settings:\n',

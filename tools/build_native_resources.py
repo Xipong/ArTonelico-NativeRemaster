@@ -17,6 +17,18 @@ import resource_profile as rp
 import asset_registry as registry
 import fnmatch
 
+# Exact adjacent modules, including for standalone spec import callers.
+import importlib.util as _import_util
+
+def _sibling(filename):
+    spec = _import_util.spec_from_file_location('_resource_' + filename[:-3], Path(__file__).with_name(filename))
+    module = _import_util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+_pak = _sibling('at1_pak.py')
+_iso = _sibling('at1_iso_root.py')
+
 PROFILE = rp.load_profile()
 LEGACY = PROFILE['default_package']
 ELF_SHA256 = PROFILE['elf_sha256']
@@ -125,51 +137,84 @@ def encode_package(members, pack, references, *, root, root_ordinal, table_offse
         scope='verbatim TIM2 through existing guest allocation; GS consumers unchanged')
 
 
-def build(elf, rpk, references, *, root_name=None, includes=()):
+def build(elf, rpk, references, *, root_name=None, includes=(), native_disc=None):
     data = bound_elf(elf)
-    source = plain(rpk)
+    if (rpk is None) == (native_disc is None):
+        raise ValueError('exactly one RPK or native disc source required')
+    source = plain(native_disc if native_disc is not None else rpk)
     before = source.stat()
-    legacy = root_name is None and not includes
-    if legacy:
-        # Preserve original bounded source read and exact default binary binding.
-        root = ar.read_fp_index(data, ROOT_TABLE_OFFSET, 1, before.st_size)[0]
-        if (root.name, root.sector, root.size) != (LEGACY['root_name'], ROOT_SECTOR, ROOT_SIZE):
-            raise ValueError('root FP binding drift')
-        members = ar.read_fp_index(data, INNER_TABLE_OFFSET, LEGACY['asset_count'], ROOT_SIZE)
-        root_ordinal, table_offset = ROOT_ORDINAL, INNER_TABLE_OFFSET
-    else:
-        roots = ar.read_elf_index(data, before.st_size)
-        chosen = [row for row in registry.fp_tables(data, roots, PROFILE)
-                  if row[1].name == (root_name or LEGACY['root_name'])]
-        if len(chosen) != 1:
-            raise ValueError('FP root missing from source-bound descriptors')
-        root_ordinal, root, _, table_offset, members = chosen[0]
-    if root.size > MAX_BLOB_SIZE:
-        raise ValueError('FP source exceeds bounded import size')
-    selected = [(i, member) for i, member in enumerate(members)
-                if any(fnmatch.fnmatchcase(member.name, pattern)
-                       for pattern in (includes or ('*.tm2.lzr',)))]
-    if not selected:
-        raise ValueError('no selected native TIM2 resources')
-    with source.open('rb') as stream:
-        stream.seek(root.offset)
-        pack = stream.read(root.size)
-    if len(pack) != root.size or (legacy and sha(pack) != PACK_SHA256):
-        raise ValueError('FP bounded source length/SHA-256 drift')
-    blob, receipt = encode_package([member for _, member in selected], pack, references,
-        root=root, root_ordinal=root_ordinal, table_offset=table_offset,
-        member_ordinals=[i for i, _ in selected])
-    if legacy:
-        if sha(blob) != BLOB_SHA256:
-            raise ValueError('deterministic legacy blob binding drift')
-        receipt['format'] = LEGACY['format']
-    after = source.stat()
-    if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
-        raise ValueError('RPK changed during bounded read')
-    return blob, receipt
+    reader = None
+    try:
+        rpk_start, rpk_size = 0, before.st_size
+        if native_disc is not None:
+            reader = _pak.PakReader(source)
+            files = _iso.root_files(reader)
+            boot_start, boot_size, directory = files.get('SLPS_256.04', (0, 0, True))
+            if directory or boot_size != len(data) or reader.read(boot_start, boot_size) != data:
+                raise ValueError('native disc boot mismatch')
+            rpk_start, rpk_size, directory = files.get('RPK.BIN', (0, 0, True))
+            if directory or not rpk_size:
+                raise ValueError('native disc RPK missing or invalid')
+
+        legacy = root_name is None and not includes
+        if legacy:
+            # Preserve original bounded source read and exact default binary binding.
+            root = ar.read_fp_index(data, ROOT_TABLE_OFFSET, 1, rpk_size)[0]
+            if (root.name, root.sector, root.size) != (LEGACY['root_name'], ROOT_SECTOR, ROOT_SIZE):
+                raise ValueError('root FP binding drift')
+            members = ar.read_fp_index(data, INNER_TABLE_OFFSET, LEGACY['asset_count'], ROOT_SIZE)
+            root_ordinal, table_offset = ROOT_ORDINAL, INNER_TABLE_OFFSET
+        else:
+            roots = ar.read_elf_index(data, rpk_size)
+            chosen = [row for row in registry.fp_tables(data, roots, PROFILE)
+                      if row[1].name == (root_name or LEGACY['root_name'])]
+            if len(chosen) != 1:
+                raise ValueError('FP root missing from source-bound descriptors')
+            root_ordinal, root, _, table_offset, members = chosen[0]
+        if root.size > MAX_BLOB_SIZE:
+            raise ValueError('FP source exceeds bounded import size')
+        selected = [(i, member) for i, member in enumerate(members)
+                    if any(fnmatch.fnmatchcase(member.name, pattern)
+                           for pattern in (includes or ('*.tm2.lzr',)))]
+        if not selected:
+            raise ValueError('no selected native TIM2 resources')
+        if reader is None:
+            with source.open('rb') as stream:
+                stream.seek(root.offset)
+                pack = stream.read(root.size)
+        else:
+            if root.offset > rpk_size or root.size > rpk_size - root.offset:
+                raise ValueError('FP extent outside native disc RPK')
+            pack = reader.read(rpk_start + root.offset, root.size)
+        if len(pack) != root.size or (legacy and sha(pack) != PACK_SHA256):
+            raise ValueError('FP bounded source length/SHA-256 drift')
+        blob, receipt = encode_package([member for _, member in selected], pack, references,
+            root=root, root_ordinal=root_ordinal, table_offset=table_offset,
+            member_ordinals=[i for i, _ in selected])
+        if legacy:
+            if sha(blob) != BLOB_SHA256:
+                raise ValueError('deterministic legacy blob binding drift')
+            receipt['format'] = LEGACY['format']
+        after = source.stat()
+        if (before.st_size, before.st_mtime_ns, before.st_ino) != (after.st_size, after.st_mtime_ns, after.st_ino):
+            raise ValueError('RPK changed during bounded read')
+        if reader is not None:
+            receipt['source_read'] = {
+                'format': 'at1-native-disc-bounded-read-v1',
+                'iso_logical_offset': rpk_start + root.offset,
+                'bytes_read': len(pack),
+                'boot_matches_verified_elf': True,
+                'accessed_block_crc_checked': True,
+                'whole_disc_sha256_verified': False,
+            }
+        return blob, receipt
+
+    finally:
+        if reader is not None:
+            reader.close()
 
 
-def produce(elf, rpk, references, output, receipt, *, root_name=None, includes=(), manifest_header=None):
+def produce(elf, rpk, references, output, receipt, *, root_name=None, includes=(), manifest_header=None, native_disc=None):
     output, receipt = plain(output), plain(receipt)
     if output == receipt or output.exists() or receipt.exists():
         raise ValueError('fresh distinct output/receipt required')
@@ -184,7 +229,7 @@ def produce(elf, rpk, references, output, receipt, *, root_name=None, includes=(
     profile_bytes = rp.DEFAULT_PROFILE.read_bytes()
     if rp.load_profile() != PROFILE:
         raise ValueError('resource profile changed after producer import')
-    blob, evidence = build(elf, rpk, references, root_name=root_name, includes=includes)
+    blob, evidence = build(elf, rpk, references, root_name=root_name, includes=includes, native_disc=native_disc)
     evidence['producer_sha256'] = sha(Path(__file__).read_bytes())
     evidence['resource_profile_sha256'] = sha(profile_bytes)
     generated_header = rp.manifest_header(evidence, PROFILE) if header else None
@@ -209,14 +254,17 @@ def produce(elf, rpk, references, output, receipt, *, root_name=None, includes=(
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    for name in ('elf', 'rpk', 'references', 'output', 'receipt'):
+    for name in ('elf', 'references', 'output', 'receipt'):
         p.add_argument('--' + name, type=Path, required=True)
+    source = p.add_mutually_exclusive_group(required=True)
+    source.add_argument('--rpk', type=Path)
+    source.add_argument('--native-disc', type=Path, help='AT1PAK01 containing verified boot and RPK')
     p.add_argument('--root-name', help='Exact FP container in source-bound ELF descriptors')
     p.add_argument('--include', action='append', default=[], help='Member glob; default *.tm2.lzr')
     p.add_argument('--manifest-header', type=Path, help='Fresh generated at1_resource_manifest.hpp')
     a = p.parse_args()
     print(json.dumps(produce(a.elf, a.rpk, a.references, a.output, a.receipt,
-        root_name=a.root_name, includes=a.include, manifest_header=a.manifest_header)))
+        root_name=a.root_name, includes=a.include, manifest_header=a.manifest_header, native_disc=a.native_disc)))
 
 
 if __name__ == '__main__':

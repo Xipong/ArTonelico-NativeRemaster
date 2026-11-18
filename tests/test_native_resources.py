@@ -112,7 +112,7 @@ class NativeResourcesTests(unittest.TestCase):
         bindings=slices(cls.generated,cls.obj/'native_resources_slices.hpp')
         cls.receipt=dict(scope='actual instrumented AOT caller/loader/allocator/free; controlled interrupt/cache-IO boundaries; no game boot',
             elf_sha256=producer.ELF_SHA256,blob_sha256=sha(cls.blob),aot_input=cls.snapshot,
-            sources={str(p.relative_to(P)):sha(p) for p in [P/'native/at1_native_resources.hpp',P/'native/at1_native_resources.cpp',P/'native/at1_native_lzr.hpp',P/'native/at1_native_lzr.cpp',P/'tools/build_native_resources.py',P/'tools/instrument_resource_units.py',Path(__file__),P/'tests/native_resources_fixture.cpp']},
+            sources={str(p.relative_to(P)):sha(p) for p in [P/'native/at1_native_resources.hpp',P/'native/at1_native_resources.cpp',P/'native/at1_resource_package.cpp',P/'native/at1_resource_file.cpp',P/'native/at1_resource_file.hpp',P/'native/at1_native_lzr.hpp',P/'native/at1_native_lzr.cpp',P/'tools/build_native_resources.py',P/'tools/instrument_resource_units.py',Path(__file__),P/'tests/native_resources_fixture.cpp']},
             original_aot_slices=bindings,
             runtime_headers={str(p.relative_to(R)):sha(p) for p in (R/'include/ps2').glob('*.hpp') if p.name in ('cpu.hpp','generated.hpp','memory.hpp','mmi.hpp','fpu.hpp','vu.hpp')},
             platforms={})
@@ -122,14 +122,14 @@ class NativeResourcesTests(unittest.TestCase):
         exe=cls.obj/'native-resources'
         args=[compiler,'-std=c++20','-O1','-g0','-Wno-unused-label','-Wno-unused-variable',
             '-I'+str(P/'native'),'-I'+str(R/'include'),'-I'+str(cls.generated),'-I'+str(cls.obj),
-            P/'tests/native_resources_fixture.cpp',P/'native/at1_native_resources.cpp',P/'native/at1_native_lzr.cpp','-o',exe]
+            P/'tests/native_resources_fixture.cpp',P/'native/at1_native_resources.cpp',P/'native/at1_resource_package.cpp',P/'native/at1_resource_file.cpp',P/'native/at1_native_lzr.cpp','-o',exe]
         run(args);cls.binaries.append(('linux',exe,False))
         cls.receipt['platforms']['linux']={'compiler':run([compiler,'--version']).splitlines()[0],'binary_sha256':sha(exe),'cases':{}}
         if os.environ.get('WINDOWS_CXX'):
             exe=cls.obj/'native-resources.exe';compiler=Path(os.environ['WINDOWS_CXX'])
             args=[compiler,'-std=c++20','-O1','-g0','-static','-Wno-unused-label','-Wno-unused-variable',
                 '-I'+winpath(P/'native'),'-I'+winpath(R/'include'),'-I'+winpath(cls.generated),'-I'+winpath(cls.obj),
-                winpath(P/'tests/native_resources_fixture.cpp'),winpath(P/'native/at1_native_resources.cpp'),winpath(P/'native/at1_native_lzr.cpp'),'-o',winpath(exe)]
+                winpath(P/'tests/native_resources_fixture.cpp'),winpath(P/'native/at1_native_resources.cpp'),winpath(P/'native/at1_resource_package.cpp'),winpath(P/'native/at1_resource_file.cpp'),winpath(P/'native/at1_native_lzr.cpp'),'-o',winpath(exe)]
             run(args);cls.binaries.append(('windows',exe,True))
             cls.receipt['platforms']['windows']={'compiler':run([compiler,'--version']).splitlines()[0],'binary_sha256':sha(exe),'cases':{}}
         for platform,binary,_ in cls.binaries:

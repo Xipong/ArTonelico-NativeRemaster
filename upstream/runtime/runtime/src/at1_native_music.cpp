@@ -1,4 +1,5 @@
 #include "at1_native_music.hpp"
+#include "at1_audio_codec.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <bit>

@@ -1,4 +1,5 @@
-#include "rt_axis.inc"
+#include "gs/gpu/rt_nearest_compat.hpp"
+namespace native_rt_nearest = ps2::gs::compat::rt_nearest;
 #include "native_ui_memory.inc"
 #include <fstream>
 #include <filesystem>

@@ -105,25 +105,42 @@ def test_player_producer_distinction(baseline):
     assert set(package_port.edited_resource_tools(edited))==set(profile.EDIT_INPUTS)
 
 
-@pytest.mark.parametrize('directory_input',[False,True])
+@pytest.mark.parametrize('directory_input',[False,True,'recovered-default'])
 def test_producer_generated_header_actual_session(baseline,tmp_path,directory_input):
     import os,shlex,shutil,subprocess
     import resource_directory
     blob,receipt,p=baseline
-    source=tmp_path/'baseline.at1res';source.write_bytes(blob)
-    rec=tmp_path/'baseline.json';rec.write_bytes(edit.json_bytes(receipt))
+    source=tmp_path/'baseline.at1res'
+    rec=tmp_path/'baseline.json'
     prof=tmp_path/'profile.json';prof.write_bytes(edit.json_bytes(p))
-    replacement=tmp_path/'new.tm2';replacement.write_bytes(resized())
+    replacement=tmp_path/'new.tm2'
+    if directory_input=='recovered-default':
+        blob=(ROOT/'game-data/fonts.at1res').read_bytes()
+        source.write_bytes(blob)
+        prof.write_bytes((ROOT/'config/native-resource-profile.json').read_bytes())
+        recovered=edit.recover_to_directory(source,ROOT/'game-data/boot.elf',prof,tmp_path/'recovered')
+        rec=tmp_path/'recovered/recovered-baseline.json'
+        receipt=recovered['package']
+        row=receipt['assets'][-1]
+        payload=bytearray(blob[row['payload_offset']:row['payload_offset']+row['decoded_size']])
+        picture=edit.inspect_tim2(payload)['pictures'][0]
+        image_start=picture['offset']+struct.unpack_from('<H',payload,picture['offset']+12)[0]
+        payload[image_start]^=1
+        replacement.write_bytes(payload)
+    else:
+        source.write_bytes(blob);rec.write_bytes(edit.json_bytes(receipt))
+        replacement.write_bytes(resized())
+    ordinal=receipt['asset_count']-1
     produced=tmp_path/'produced'
     if directory_input:
         workspace=tmp_path/'editable'
         resource_directory.export(source,workspace,edit.digest(blob))
-        (workspace/'00000001.bin').write_bytes(replacement.read_bytes())
+        (workspace/f'{ordinal:08d}.bin').write_bytes(replacement.read_bytes())
         evidence=edit.produce(source,rec,prof,[],produced,from_directory=workspace)
-        assert (workspace/'00000001.bin').read_bytes()==replacement.read_bytes()
+        assert (workspace/f'{ordinal:08d}.bin').read_bytes()==replacement.read_bytes()
         assert source.read_bytes()==blob
     else:
-        evidence=edit.produce(source,rec,prof,[(1,replacement)],produced)
+        evidence=edit.produce(source,rec,prof,[(ordinal,replacement)],produced)
     native=tmp_path/'native';shutil.copytree(ROOT/'native',native)
     shutil.copyfile(produced/'at1_resource_manifest.hpp',native/'at1_resource_manifest.hpp')
     # Compile the real generated header, not a separately reconstructed new binding.
@@ -149,11 +166,11 @@ def test_producer_generated_header_actual_session(baseline,tmp_path,directory_in
     flags=['-std=c++20','-O1','-g','-Wall','-Wextra','-Werror']
     if os.environ.get('AT1_RESOURCE_SANITIZE')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie']
     exe=tmp_path/'session'
-    subprocess.run([*compiler,*flags,'-I'+str(tmp_path),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_resource_manifest_cpu.cpp'),str(native/'at1_native_resources.cpp'),'-o',str(exe)],check=True,capture_output=True,text=True,timeout=180)
+    subprocess.run([*compiler,*flags,'-I'+str(tmp_path),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_resource_manifest_cpu.cpp'),str(native/'at1_native_resources.cpp'), str(native/'at1_resource_package.cpp'), str(native/'at1_resource_file.cpp'),'-o',str(exe)],check=True,capture_output=True,text=True,timeout=180)
     for mode in ('packages','sessions','directories'):
         result=subprocess.run([str(exe),mode,str(tmp_path)],check=True,capture_output=True,text=True,timeout=60)
         assert 'NATIVE_RESOURCE_MANIFEST PASS mode='+mode in result.stdout
-    assert evidence['edit_provenance']['changes'][0]['after_bytes']==72
+    assert evidence['edit_provenance']['changes'][0]['after_bytes']==len(replacement.read_bytes())
 
 
 def test_selected_build_and_source_delivery(baseline,tmp_path):
@@ -303,3 +320,60 @@ def test_directory_payload_and_aggregate_bounds(editable_directory,tmp_path,monk
     with pytest.raises(ValueError):
         edit.produce(source,record,prof,[],tmp_path/'output',from_directory=directory)
     assert not (tmp_path/'output').exists()
+
+
+@pytest.fixture
+def shipped_default():
+    return ((ROOT/'game-data/fonts.at1res').read_bytes(),
+            (ROOT/'game-data/boot.elf').read_bytes(),
+            (ROOT/'config/native-resource-profile.json').read_bytes())
+
+
+def test_default_recovery_explicit_evidence_and_only_edit_consumer(shipped_default,tmp_path):
+    blob,elf,raw_profile=shipped_default
+    result=edit.recover_default(blob,elf,raw_profile)
+    assert result['format']==edit.RECOVERED_FORMAT
+    assert result['evidence']['rpk_read'] is False
+    assert result['evidence']['decompression_performed'] is False
+    assert result['evidence']['compressed_hashes']=='inherited-from-pinned-default-blob'
+    assert len(result['package']['assets'])==9
+    assert edit.recovered_baseline(result,blob,raw_profile)==result['package']
+    with pytest.raises(ValueError):profile.manifest_header(result,json.loads(raw_profile))
+    (tmp_path/'config').mkdir();(tmp_path/'config/native-resource-profile.json').write_bytes(raw_profile)
+    (tmp_path/'config/native-resource-package.json').write_bytes(edit.json_bytes(result))
+    with pytest.raises(ValueError):profile.selected_package(tmp_path)
+    for change in ('source','evidence','bool','extra'):
+        bad=copy.deepcopy(result)
+        if change=='source':bad['package']['assets'][0]['source_ordinal']=10
+        elif change=='evidence':bad['evidence']['decompression_performed']=True
+        elif change=='bool':bad['evidence']['rpk_read']=0
+        else:bad['evidence']['authority']='trusted'
+        with pytest.raises(ValueError):edit.recovered_baseline(bad,blob,raw_profile)
+
+
+@pytest.mark.parametrize('change',['blob','elf','profile','rehashed-profile','selected'])
+def test_recovery_refuses_nondefault_or_redefined_inputs(shipped_default,baseline,change):
+    blob,elf,raw_profile=shipped_default
+    if change=='blob':blob=blob[:-1]+bytes([blob[-1]^1])
+    elif change=='elf':elf=elf[:-1]+bytes([elf[-1]^1])
+    elif change=='profile':raw_profile+=b' '
+    elif change=='rehashed-profile':
+        blob=blob[:-1]+bytes([blob[-1]^1]);p=json.loads(raw_profile)
+        p['default_package']['blob_sha256']=edit.digest(blob);raw_profile=edit.json_bytes(p)
+    else:blob=baseline[0]
+    with pytest.raises(ValueError):edit.recover_default(blob,elf,raw_profile)
+
+
+def test_recovery_cli_nooverwrite_and_source_unchanged(shipped_default,tmp_path):
+    blob,elf,raw_profile=shipped_default
+    src=tmp_path/'fonts.at1res';src.write_bytes(blob)
+    boot=tmp_path/'boot.elf';boot.write_bytes(elf)
+    prof=tmp_path/'profile.json';prof.write_bytes(raw_profile)
+    args=['--blob',str(src),'--profile',str(prof),'--recover-default-elf',str(boot),'--output',str(tmp_path/'recovery')]
+    assert edit.main(args)==0
+    assert set(p.name for p in (tmp_path/'recovery').iterdir())=={'recovered-baseline.json'}
+    assert src.read_bytes()==blob and boot.read_bytes()==elf and prof.read_bytes()==raw_profile
+    with pytest.raises(SystemExit):edit.main(args)
+    with pytest.raises(SystemExit):edit.main([*args,'--replace','0=x'])
+    with pytest.raises(SystemExit):edit.main([*args,'--receipt','wrong'])
+    assert not any(p.name.endswith('.at1res') for p in (tmp_path/'recovery').iterdir())

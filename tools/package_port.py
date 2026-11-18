@@ -76,7 +76,7 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
                       'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
+                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp','at1_audio_codec.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                       'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc')
 SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
@@ -114,9 +114,12 @@ def slice_source_tools(registry_bytes, resource_bytes=b'', instrumenter_bytes=b'
     """Dependency closure for current and legacy byte-bound source modules."""
     tim2 = ('tools/at1_tim2.py',) if b'from at1_tim2 import inspect_tim2' in registry_bytes else ()
     scene = scene_source_tools(instrumenter_bytes) if instrumenter_bytes else ()
+    disc = ()
     if read is not None:
+        if b"_sibling('at1_iso_root.py')" in read('tools/build_native_resources.py'):
+            disc = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
         scene = build_helper().composition_source_tools(scene, read)
-    return tuple(dict.fromkeys((*SLICE_TOOLS, *tim2, *resource_codec_tools(resource_bytes), *scene)))
+    return tuple(dict.fromkeys((*SLICE_TOOLS, *tim2, *resource_codec_tools(resource_bytes), *scene, *disc)))
 
 
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
@@ -288,6 +291,69 @@ def build_helper():
     helper = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(helper)
     return helper
+
+
+RESOURCE_DIRECTORY_TOOLS = ('tools/resource_directory.py', 'tools/asset_filesystem.py')
+RESOURCE_DIRECTORY_FORMAT = 'at1-native-resources-directory-v1'
+
+
+def resource_directory_helper():
+    spec = importlib.util.spec_from_file_location('_at1_export_resource_directory', Path(__file__).with_name('resource_directory.py'))
+    helper = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(helper)
+    return helper
+
+
+def verify_resource_directory(archive, names, selected, resource, files):
+    """Bounded captured index/ordinal bytes, then the same compiled blob identity.
+
+    This is self-consistency with the build receipt, not signer authentication.
+    No archived Python is executed and no extraction paths are opened.
+    """
+    helper = resource_directory_helper()
+    prefix = 'game-data/fonts.at1res/'
+    size, count = selected.get('blob_bytes'), selected.get('asset_count')
+    if (type(size) is not int or not 128 <= size <= helper.MAX_BYTES
+            or type(count) is not int or not 1 <= count <= helper.MAX_COUNT):
+        fail('native resource directory bounds')
+    index_size = 128 + count * 224
+    if index_size > size:
+        fail('native resource directory index bounds')
+    expected = {prefix + 'index.at1res', *(prefix + f'{i:08d}.bin' for i in range(count))}
+    actual = {n for n in names if n.startswith(prefix)}
+    if actual != expected or prefix[:-1] in names:
+        fail('native resource directory inventory mismatch')
+    if resource.get('files') != {n:files.get(n) for n in expected}:
+        fail('native resource directory file bindings')
+    tools = resource.get('layout_tools')
+    if (not isinstance(tools,dict) or set(tools) != set(RESOURCE_DIRECTORY_TOOLS)
+            or any(not isinstance(v,dict) or set(v)!={'size','sha256'}
+                   or type(v['size']) is not int or v['size']<=0
+                   or not isinstance(v['sha256'],str) or not SHA.fullmatch(v['sha256']) for v in tools.values())):
+        fail('native resource directory tool bindings')
+    def read(name, length):
+        if archive.getinfo(name).file_size != length:
+            fail('native resource directory member length')
+        with archive.open(name) as stream:
+            data=stream.read(length+1)
+        if len(data)!=length:
+            fail('native resource directory short read')
+        return data
+    index=read(prefix+'index.at1res',index_size)
+    if struct.unpack_from('<8s6I',index) != (b'AT1RES01',1,count,224,128,index_size,size):
+        fail('native resource directory index geometry')
+    chunks=[index]; end=index_size
+    for i in range(count):
+        row=128+224*i
+        ordinal=struct.unpack_from('<I',index,row+128)[0]
+        length,offset=struct.unpack_from('<II',index,row+140)
+        if ordinal!=i or offset!=end or not 16<=length<=helper.MAX_ASSET or length>size-end:
+            fail('native resource directory extent bounds')
+        chunks.append(read(prefix+f'{i:08d}.bin',length));end+=length
+    if end!=size:
+        fail('native resource directory payload end')
+    helper.split_bytes(b''.join(chunks),selected['blob_sha256'])
+    return expected
 
 
 def verified_source_files(identity: dict) -> dict:
@@ -1071,6 +1137,9 @@ def prepare(args):
             fail('native-only does not accept external GS inputs')
     ru_requested = validate_ru_options(args)
     native_resources = getattr(args, 'native_resources', None)
+    resource_layout = getattr(args, 'native_resources_layout', 'blob')
+    if resource_layout not in ('blob','directory') or (resource_layout=='directory' and (native_resources is None or not args.player)):
+        fail('directory resource layout requires PLAYER --native-resources')
     if native_resources is not None and not args.player:
         fail('--native-resources is PLAYER-only; original fonts never enter SOURCE')
     if getattr(args,'texture_localization',None) is not None and not args.player:
@@ -1289,9 +1358,27 @@ def prepare(args):
             blob = contained(native_resources, 'fonts.at1res')
             blob_binding = {'size': selected['blob_bytes'], 'sha256': selected['blob_sha256']}
             check_binding(blob, blob_binding, 'selected native resource blob')
-            payload.file(native_resources, 'fonts.at1res', 'game-data/fonts.at1res')
-            provenance['native_resources'] = {'format': 'at1-native-resources-v1', 'elf_sha256': selected['elf_sha256'],
+            resource = {'format': 'at1-native-resources-v1', 'elf_sha256': selected['elf_sha256'],
                 'blob': blob_binding, 'producer': binding(contained(args.project, resource_producer_tool(selected)))}
+            if resource_layout == 'directory':
+                # Capture once after bounded stat; split rechecks exact selected hash.
+                helper=resource_directory_helper()
+                if not 128 <= selected['blob_bytes'] <= helper.MAX_BYTES:
+                    fail('native resource directory blob bounds')
+                with blob.open('rb') as stream: data=stream.read(selected['blob_bytes']+1)
+                if len(data)!=selected['blob_bytes']:
+                    fail('native resource directory changed read')
+                rows=helper.split_bytes(data,selected['blob_sha256'])
+                layout_tools={n:binding(contained(args.project,n)) for n in RESOURCE_DIRECTORY_TOOLS}
+                for name,value in layout_tools.items():
+                    if value!=binding(Path(__file__).with_name(Path(name).name)):
+                        fail('native resource directory exporter helper drift: '+name)
+                resource.update(format=RESOURCE_DIRECTORY_FORMAT,layout_tools=layout_tools)
+                for name,value in rows: payload.add('game-data/fonts.at1res/'+name,value)
+                resource['files']={n:payload.inventory[n] for n in payload.inventory if n.startswith('game-data/fonts.at1res/')}
+            else:
+                payload.file(native_resources, 'fonts.at1res', 'game-data/fonts.at1res')
+            provenance['native_resources'] = resource
         component_runtime = 'native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
         if component_runtime or 'game_data' in launcher:
             if (not component_launcher_record(launcher.get('game_data'))
@@ -1367,6 +1454,89 @@ def prepare(args):
                      'game_launched': False, 'deck_proton_tested': False}
 
 
+def archive_resource_package_split(archive, manifest, names):
+    """Follow retained split evidence; do not impose today's TU on old bundles.
+
+    PLAYER inventories are consistency evidence, not proof against someone
+    rewriting every provenance record. SOURCE also retains the actual consumer.
+    """
+    public = 'native/at1_resource_package.cpp'
+    staged = runtime_native_path('at1_resource_package.cpp')
+    provenance = manifest['provenance']
+    bound = verified_source_files(provenance['runtime_source'])
+    if (public in provenance.get('canonical_native_sources', {}) or staged in bound or
+            'upstream/runtime/' + staged in names):
+        return True
+    if manifest['kind'] == 'source':
+        cmake = 'upstream/runtime/CMakeLists.txt'
+        owner = 'upstream/runtime/runtime/src/at1_native_resources.cpp'
+        return ((cmake in names and staged.encode() in archive.read(cmake)) or
+                (owner in names and b'bool Package::load(' not in archive.read(owner)))
+    record = provenance.get('native_slices', {})
+    hook = record.get('resource', {}) if isinstance(record, dict) else {}
+    adapters = hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}
+    if isinstance(adapters, dict) and public in adapters:
+        return True
+    receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
+    if receipt in names:
+        transform = json.loads(archive.read(receipt))
+        adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
+        return isinstance(adapters, dict) and public in adapters
+    return False
+
+
+def archive_audio_codec_split(archive, manifest, names):
+    """Historical packages keep their self-contained codec; retained evidence wins."""
+    name = 'at1_audio_codec.hpp'
+    public, staged = 'native/' + name, runtime_native_path(name)
+    provenance = manifest['provenance']
+    if (public in provenance.get('canonical_native_sources', {}) or
+        staged in verified_source_files(provenance['runtime_source']) or
+        'upstream/runtime/' + staged in names):
+        return True
+    if manifest['kind'] == 'source':
+        owner = 'upstream/runtime/runtime/src/at1_native_music.cpp'
+        return owner in names and build_helper().includes_native_header(archive.read(owner), name)
+    record = provenance.get('native_slices', {})
+    hook = record.get('audio', {}) if isinstance(record, dict) else {}
+    adapters = hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}
+    if isinstance(adapters, dict) and public in adapters:
+        return True
+    receipt = 'diagnostics/build/' + SLICE_RECEIPTS['audio']
+    if receipt in names:
+        transform = json.loads(archive.read(receipt))
+        adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
+        return isinstance(adapters, dict) and public in adapters
+    return False
+
+
+def archive_resource_file_split(archive, manifest, names):
+    """Require the transport pair only when retained consumers declare it."""
+    provenance = manifest['provenance']
+    canonical = provenance.get('canonical_native_sources', {})
+    bound = verified_source_files(provenance['runtime_source'])
+    for suffix in ('.hpp', '.cpp'):
+        name = 'at1_resource_file' + suffix
+        if ('native/' + name in canonical or runtime_native_path(name) in bound or
+                'upstream/runtime/' + runtime_native_path(name) in names):
+            return True
+    if manifest['kind'] == 'source':
+        cmake = 'upstream/runtime/CMakeLists.txt'
+        owner = 'upstream/runtime/runtime/src/at1_native_resources.cpp'
+        return ((cmake in names and b'runtime/src/at1_resource_file.cpp' in archive.read(cmake)) or
+                (owner in names and (b'at1_resource_file.hpp' in archive.read(owner) or
+                                    b'read_package_file(' in archive.read(owner))))
+    record = provenance.get('native_slices', {})
+    hook = record.get('resource', {}) if isinstance(record, dict) else {}
+    maps = [hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}]
+    receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
+    if receipt in names:
+        maps.append(json.loads(archive.read(receipt)).get('adapter_sources', {}))
+    return any(isinstance(adapters, dict) and any('native/at1_resource_file' + ext in adapters
+               for ext in ('.hpp', '.cpp')) for adapters in maps)
+
+
+
 def archive_slice_native_files(archive, manifest, names):
     """Follow archived HSE dependencies, not today's producer-only roster.
 
@@ -1396,7 +1566,13 @@ def archive_slice_native_files(archive, manifest, names):
             transform = json.loads(archive.read(receipt))
             adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
             referenced = referenced or (isinstance(adapters, dict) and public in adapters)
-    return tuple(n for n in SLICE_NATIVE_FILES if n != name or referenced)
+    split = archive_resource_package_split(archive, manifest, names)
+    codec = archive_audio_codec_split(archive, manifest, names)
+    file_split = archive_resource_file_split(archive, manifest, names)
+    return tuple(n for n in SLICE_NATIVE_FILES if (n != name or referenced) and
+                 (n != 'at1_resource_package.cpp' or split) and
+                 (n != 'at1_audio_codec.hpp' or codec) and
+                 (n not in ('at1_resource_file.hpp','at1_resource_file.cpp') or file_split))
 
 
 def verify_host_support(archive, manifest, names, required):
@@ -1657,19 +1833,26 @@ def verify_archive(path: Path) -> dict:
         data_names = {n for n in names if n.casefold().startswith('game-data/')}
         resource = manifest['provenance'].get('native_resources')
         resource_name = 'game-data/fonts.at1res'
-        if resource is not None or resource_name in names:
+        directory_names = {n for n in names if n.startswith(resource_name+'/')}
+        if resource is not None or resource_name in names or directory_names:
             selected = manifest['provenance'].get('resource_manifest', {}).get('package', {})
             selected_blob = {'size': selected.get('blob_bytes'), 'sha256': selected.get('blob_sha256')}
+            directory=isinstance(resource,dict) and resource.get('format')==RESOURCE_DIRECTORY_FORMAT
+            expected_fields={'format','elf_sha256','blob','producer'} | ({'files','layout_tools'} if directory else set())
             if (manifest['kind']!='player' or not isinstance(resource,dict)
-                    or set(resource)!={'format','elf_sha256','blob','producer'}
-                    or resource.get('format')!='at1-native-resources-v1'
+                    or set(resource)!=expected_fields
+                    or resource.get('format') not in ('at1-native-resources-v1',RESOURCE_DIRECTORY_FORMAT)
                     or resource.get('elf_sha256')!=selected.get('elf_sha256')
                     or manifest['provenance'].get('accepted_elf_sha256')!=selected.get('elf_sha256')
-                    or resource.get('blob')!=selected_blob or manifest['files'].get(resource_name)!=selected_blob
+                    or resource.get('blob')!=selected_blob
+                    or (not directory and (directory_names or manifest['files'].get(resource_name)!=selected_blob))
                     or resource.get('producer')!=manifest['provenance'].get('native_slice_tools',{}).get(resource_producer_tool(selected))
                     or 'native_slices' not in manifest['provenance']):
                 fail('native resource archive binding/inventory mismatch')
-            data_names.discard(resource_name)  # optional asset, not part of the disc importer
+            if directory:
+                data_names -= verify_resource_directory(archive,names,selected,resource,manifest['files'])
+            else:
+                data_names.discard(resource_name)  # optional asset outside the disc layout
         if game_record is not None or data_names:
             if (kind != 'player' or not isinstance(game_record, dict)
                     or set(game_record) != {'format', 'logical_bytes', 'files', 'producer_sources'}
@@ -1798,6 +1981,8 @@ def verify_archive(path: Path) -> dict:
                 fail('component game-data archive launcher producer binding missing')
         else:
             required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt'}
+            if 'tools/package_port.py' in names and b'RESOURCE_DIRECTORY_FORMAT =' in archive.read('tools/package_port.py'):
+                required.update(RESOURCE_DIRECTORY_TOOLS)
             consumers = ('tools/build_windows.py', 'tools/instrument_pointer_units.py',
                          'tools/instrument_recipe_pointer_units.py', 'tools/instrument_battle_pointer_units.py')
             if any(input_profile_dependency(archive.read(n)) for n in consumers if n in names):
@@ -1955,7 +2140,8 @@ def verify_archive(path: Path) -> dict:
             tool_inventory = SLICE_TOOLS
             if isinstance(tools,dict):
                 tool_inventory = (*SLICE_TOOLS, *(n for n in (
-                    'tools/at1_tim2.py', 'tools/at1_lzr.py', 'tools/instrument_scene_units.py') if n in tools),
+                    'tools/at1_tim2.py', 'tools/at1_lzr.py', 'tools/instrument_scene_units.py',
+                    'tools/at1_pak.py', 'tools/at1_iso_root.py') if n in tools),
                     *(resource_helper.SCENE_OBSERVER_INPUTS if 'tools/instrument_battle_pointer_units.py' in tools else ()))
             if manifest['kind']=='source' and 'tools/asset_registry.py' in names:
                 tool_inventory = slice_source_tools(archive.read('tools/asset_registry.py'),
@@ -2001,7 +2187,10 @@ def verify_archive(path: Path) -> dict:
                         fail('native ADX SOURCE binding mismatch')
                 cmake = 'upstream/runtime/CMakeLists.txt'
                 if cmake in names and any(n.encode() not in archive.read(cmake) for n in
-                    ('runtime/src/at1_native_resources.cpp','runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp','runtime/src/at1_native_memory.cpp',
+                    ('runtime/src/at1_native_resources.cpp',
+                     *(('runtime/src/at1_resource_package.cpp',) if 'at1_resource_package.cpp' in archived_slice_files else ()),
+                     *(('runtime/src/at1_resource_file.cpp',) if 'at1_resource_file.cpp' in archived_slice_files else ()),
+                     'runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp','runtime/src/at1_native_memory.cpp',
                      'runtime/src/at1_native_music.cpp','runtime/src/iop/native_adx.cpp',
                      'runtime/src/iop/native_lossless_music.cpp','runtime/src/iop/native_lossless_game.cpp')):
                     fail('native slice CMake consumer missing')
@@ -2023,6 +2212,8 @@ def verify_archive(path: Path) -> dict:
                         for name in ('at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
                                      'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'):
                             adapters['native/'+name] = canonical['native/'+name]
+                        if 'at1_audio_codec.hpp' in archived_slice_files:
+                            adapters['native/at1_audio_codec.hpp'] = canonical['native/at1_audio_codec.hpp']
                     if mode=='resource':
                         adapters['native/at1_scene_registry.hpp'] = canonical['native/at1_scene_registry.hpp']
                         adapters['native/at1_scene_capture.hpp'] = canonical['native/at1_scene_capture.hpp']
@@ -2040,9 +2231,12 @@ def verify_archive(path: Path) -> dict:
                         observer = 'tools/instrument_battle_pointer_units.py' in tools
                         inputs = tuple(name for name in resource_helper.BUILD_INPUTS
                                        if (name != 'tools/instrument_scene_units.py' or name in tools)
+                                       and (name != 'native/at1_resource_package.cpp' or 'at1_resource_package.cpp' in archived_slice_files)
+                                       and (name not in ('native/at1_resource_file.hpp','native/at1_resource_file.cpp') or name.removeprefix('native/') in archived_slice_files)
                                        and (observer or name not in resource_helper.SCENE_OBSERVER_INPUTS))
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
-                                         for name in (*inputs,*edited_resource_tools(resource_manifest['package']),*selected)})
+                                         for name in (*inputs,*(name for name in resource_helper.DISC_INPUTS if name in tools),
+                                                      *edited_resource_tools(resource_manifest['package']),*selected)})
                     if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
                             or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
                             or hook.get('adapter_sources')!=adapters or manifest['files'].get(member)!=hook.get('receipt')):
@@ -2227,6 +2421,7 @@ def parser():
     p.add_argument('--sdl-root', type=Path, help='existing SDL2 devel root, for SDL.h license only')
     p.add_argument('--wgpu-notices', type=Path, help='reviewed LICENSE.MIT, LICENSE.APACHE, NOTICE plus third-party notices')
     p.add_argument('--game-data', type=Path, help='native PLAYER only: bundle a validated component directory containing disc.at1layout')
+    p.add_argument('--native-resources-layout', choices=('blob','directory'), default='blob', help='PLAYER resource storage; compiled binding unchanged')
     p.add_argument('--native-resources', type=Path, help='optional imported fonts.at1res directory, separately bound native-resource asset; PLAYER only')
     p.add_argument('--texture-localization', type=Path, help='optional native RU texture-localization.json + textures/*.dds; PLAYER only, not coverage certification')
     p.add_argument('--textures', help='PLAYER only: texture path in archived INI; NEVER reads/copies the pack')
