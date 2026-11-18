@@ -26,6 +26,7 @@ namespace iop {constexpr unsigned kRamSize=2u<<20;std::uint8_t ram[kRamSize]{};u
 namespace disc {
 constexpr unsigned kSector=2048;bool native=false,observing=false;unsigned reads=0;
 void check(){if(observing)assert(!at1_bulk_write_epoch::snapshot());}
+template<class Sink>bool read_native_movie(unsigned,unsigned,Sink){return false;}
 template<class Sink>bool read_native_bytes(std::uint64_t,std::size_t bytes,Sink sink){if(!native)return false;check();std::vector<std::uint8_t>data(bytes,0x5a);auto first=std::min<std::size_t>(700,bytes);sink(0,data.data(),first);sink(first,data.data()+first,bytes-first);++reads;return true;}
 void read(unsigned,unsigned count,void*out){check();std::memset(out,0x5a,count*kSector);++reads;}
 }

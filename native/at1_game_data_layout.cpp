@@ -1,5 +1,6 @@
 #include "at1_game_data_layout.hpp"
 #include "at1_model_sha256.hpp"
+#include "at1_installed_stream.hpp"
 
 #include <algorithm>
 #include <array>
@@ -61,7 +62,7 @@ private:
 };
 
 #ifdef _WIN32
-Handle checked_handle(const fs::path &path, bool directory) {
+Handle checked_handle(const fs::path &path, bool directory, bool *either_kind = nullptr) {
     // Open the final object itself, not the target of a junction/symlink.
     // No delete sharing: a validated directory cannot be swapped out while
     // opening a descendant by name. Keep these handles until admission ends.
@@ -74,8 +75,9 @@ Handle checked_handle(const fs::path &path, bool directory) {
     BY_HANDLE_FILE_INFORMATION info{};
     if (!handle || GetFileType(handle.get()) != FILE_TYPE_DISK ||
         !GetFileInformationByHandle(handle.get(), &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
-        bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory)
+        (!either_kind && bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != directory))
         fail(directory ? "missing, unsafe or unreadable directory" : "missing, unsafe or unreadable regular file");
+    if (either_kind) *either_kind = bool(info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY);
     return handle;
 }
 
@@ -108,14 +110,14 @@ public:
         }
     }
 
-    Handle file(const fs::path &name) const {
+    Handle file(const fs::path &name, bool *either_kind = nullptr) const {
         std::vector<Handle> directories;
         auto path = path_;
         for (const auto &part : name.parent_path()) {
             path /= part;
             directories.push_back(checked_handle(path, true));
         }
-        return checked_handle(path / name.filename(), false);
+        return checked_handle(path / name.filename(), false, either_kind);
     }
 private:
     fs::path path_;
@@ -156,7 +158,7 @@ public:
         }
     }
 
-    Handle file(const fs::path &name) const {
+    Handle file(const fs::path &name, bool *either_kind = nullptr) const {
         auto directory = root_.get();
         Handle child(invalid_handle);
         for (const auto &part : name.parent_path()) {
@@ -166,6 +168,11 @@ public:
         // O_NONBLOCK prevents a crafted FIFO from blocking before fstat.
         Handle handle(openat(directory, name.filename().c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
         if (!handle) fail("missing, unsafe or unreadable regular file");
+        if (either_kind) {
+            struct stat info{};
+            if (fstat(handle.get(), &info) || !(S_ISREG(info.st_mode) || S_ISDIR(info.st_mode))) fail("invalid stream backing");
+            *either_kind = S_ISDIR(info.st_mode);
+        }
         return handle;
     }
 private:
@@ -260,6 +267,11 @@ struct Layout::State {
         std::uint64_t end;
         std::string name;
         Handle file;
+        std::unique_ptr<installed_stream::Bank<Handle>> bank;
+        void read(std::uint64_t at, char *out, std::size_t size) const {
+            if (bank) bank->read(at, out, size);
+            else read_file(file, at, out, size);
+        }
     };
     std::vector<Extent> extents;
 #endif
@@ -298,7 +310,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 
         // Validate the complete index before opening component files. Store
         // views into bounded index storage, and fold only ASCII for collisions.
-        struct Row { std::uint64_t end; std::string_view name; std::string key; };
+        struct Row { std::uint64_t end; std::string_view name, sha; std::string key; };
         std::vector<Row> rows;
         std::uint64_t end = 0;
         while (!text.empty()) {
@@ -309,7 +321,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                 fail("unordered, noncontiguous or out-of-bounds extent");
             check_sha(sha);
             end += size;
-            rows.push_back({end, name, path_key(name)});
+            rows.push_back({end, name, sha, path_key(name)});
         }
         if (end != candidate->logical) fail("extents do not cover logical disc");
         struct Node { std::string_view spelling; bool directory; };
@@ -331,9 +343,24 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         end = 0;
         for (const auto &row : rows) {
             try {
-                auto part = root.file(fs::path(row.name));
-                if (file_size(part) != row.end - end) fail("component file size mismatch");
-                candidate->extents.push_back({row.end, std::string(row.name), std::move(part)});
+                bool directory = false;
+                const bool stream = installed_stream::matches_component(row.name, end, row.end - end, row.sha);
+                auto part = root.file(fs::path(row.name), stream ? &directory : nullptr);
+                std::unique_ptr<installed_stream::Bank<Handle>> bank;
+                if (directory) {
+                    auto child = [&](std::string_view name) {
+#ifdef _WIN32
+                        // The directory handle prevents rename/deletion during admission.
+                        return root.file(fs::path(row.name) / fs::path(name));
+#else
+                        Handle h(openat(part.get(), std::string(name).c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK));
+                        if (!h) fail("missing or unsafe installed track");
+                        return h;
+#endif
+                    };
+                    bank = std::make_unique<installed_stream::Bank<Handle>>(child, file_size, read_file);
+                } else if (file_size(part) != row.end - end) fail("component file size mismatch");
+                candidate->extents.push_back({row.end, std::string(row.name), std::move(part), std::move(bank)});
             } catch (const std::exception &error) {
                 fail(std::string(row.name) + ": " + error.what());
             }
@@ -385,7 +412,7 @@ void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out
     const auto &extent = state_->extents[ordinal];
     const auto length = extent.end - (ordinal ? state_->extents[ordinal - 1].end : 0);
     if (offset > length || size > length - offset || (size && !out)) fail("read outside named component");
-    if (size) read_file(extent.file, offset, static_cast<char *>(out), size);
+    if (size) extent.read(offset, static_cast<char *>(out), size);
 #else
     (void)ordinal;
     (void)offset;
@@ -409,7 +436,7 @@ std::size_t Layout::read(std::uint64_t offset, void *out, std::size_t size) {
     std::size_t left = size;
     while (left) {
         const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(left, extent->end - offset));
-        read_file(extent->file, offset - start, dst, n);
+        extent->read(offset - start, dst, n);
         left -= n;
         dst += n;
         offset += n;

@@ -34,7 +34,10 @@ fn vs(@builtin(vertex_index) i: u32) -> VertexOut {
 fn texel(base: u32, x: i32, y: i32) -> vec4<f32> {
     let cx = u32(clamp(x, 0, i32(blit.width) - 1));
     let cy = u32(clamp(y, 0, i32(blit.height) - 1));
-    return unpack4x8unorm(pixels[base + cy * blit.width + cx]);
+    // A sealed PC attachment uses the aligned copy pitch; ordinary GS fields
+    // remain tightly packed and use previous for deinterlacing as before.
+    let stride = select(blit.width, blit.previous, (blit.options & 0x40000000u) != 0u);
+    return unpack4x8unorm(pixels[base + cy * stride + cx]);
 }
 
 // Three ways to enlarge the picture to the window (bit 2 below). Sharp (the default of bit 1 = 0): every PS2 pixel stays a hard square and only

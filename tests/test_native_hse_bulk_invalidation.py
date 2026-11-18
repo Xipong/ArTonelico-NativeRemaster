@@ -30,6 +30,7 @@ def test_hse_bulk_invalidation(tmp_path):
 namespace ps2 {inline constexpr unsigned kRamSize=32u<<20;inline void watch_span(unsigned,unsigned,const char*){}}
 namespace fixture_bulk {
 namespace disc {constexpr unsigned kSector=2048;inline unsigned destination=0;
+template<class Sink>bool read_native_movie(unsigned,unsigned,Sink){return false;}
 template<class Sink>bool read_native_bytes(std::uint64_t,std::size_t bytes,Sink sink){assert(!ps2::at1_bulk_write_epoch::snapshot());std::vector<std::uint8_t> same(ps2::ram.begin()+destination,ps2::ram.begin()+destination+bytes);sink(0,same.data(),same.size());return true;}
 void read(unsigned,unsigned,void*){throw std::runtime_error("unexpected buffered fixture path");}}
 '''+body+r'''

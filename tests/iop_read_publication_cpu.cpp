@@ -94,6 +94,7 @@ bool is_native_data() { return true; }
 // This fixture exercises the retained staging and routing contract. The real
 // native transfer fixture links disc.cpp/Layout instead of this controlled source.
 bool read_native_bytes(std::uint64_t, std::size_t, const ByteSink &) { return false; }
+bool read_native_movie(std::uint32_t, std::uint32_t, const ByteSink &) { return false; }
 std::optional<Entry> find(const std::string &path) {
     return path == "cdrom0:DATA.BIN" ? std::optional<Entry>{{31, ps2::iop::kRamSize + 37, false}} : std::nullopt;
 }

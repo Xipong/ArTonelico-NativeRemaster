@@ -77,10 +77,13 @@ void read_to_ee(std::uint32_t sector, std::uint32_t count, std::uint32_t dst) {
     const auto bytes = static_cast<std::size_t>(count) * disc::kSector;
     const auto admitted = std::min<std::size_t>(bytes, ps2::kRamSize - at);
     const ps2::at1_bulk_write_epoch::Write mutation(admitted != 0);
-    if (!disc::read_native_bytes(std::uint64_t{sector} * disc::kSector, bytes,
-            [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
-                if (offset < admitted) std::memcpy(ps2::g_ram + at + offset, data, std::min(n, admitted - offset));
-            })) {
+    const auto publish = [at, admitted](std::size_t offset, const std::uint8_t *data, std::size_t n) {
+        if (offset < admitted) std::memcpy(ps2::g_ram + at + offset, data, std::min(n, admitted - offset));
+    };
+    // The retail SFD reader still supplies LSN packets. Resolve their movie
+    // payload to held, named files without changing the RPC/job/decoder ABI.
+    if (!disc::read_native_movie(sector, count, publish) &&
+        !disc::read_native_bytes(std::uint64_t{sector} * disc::kSector, bytes, publish)) {
         std::vector<std::uint8_t> data(bytes);
         disc::read(sector, count, data.data());
         if (admitted) std::memcpy(ps2::g_ram + at, data.data(), admitted);

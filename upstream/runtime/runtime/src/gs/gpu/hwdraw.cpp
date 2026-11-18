@@ -560,7 +560,7 @@ bool blend_of(const std::uint32_t *s, Look &l) {
     return true;
 }
 
-Look classify(const std::uint32_t *s, bool decodable) {
+Look classify(const std::uint32_t *s, bool decodable, bool scene = false) {
     Look l;
     const std::uint32_t flags = s[0], modes = s[7], fpsm = s[3];
     if (flags & 128u) { l.why = "destination alpha test"; return l; }
@@ -568,7 +568,7 @@ Look classify(const std::uint32_t *s, bool decodable) {
     if ((modes >> 28) & 3u) { l.why = "scan mask"; return l; }
     if (fpsm != 0 && fpsm != 1 && fpsm != 2 && fpsm != 0x0A) { l.why = "frame format"; return l; }
     const bool zte = flags & 512u;
-    if (zte && s[6] != 0x31) { l.why = "depth format"; return l; }
+    if (zte && s[6] != 0x31 && !(scene && (s[6] == 0x32 || s[6] == 0x3A))) { l.why = "depth format"; return l; }
     if ((flags & 2u) && !decodable) { l.why = "texture window or size"; return l; }
     l.mask = 0;
     if (fpsm <= 1) {
@@ -2109,7 +2109,7 @@ WGPUBindGroupLayout make_layout(Context &c, std::initializer_list<WGPUBindGroupL
 }
 
 // The layouts, the sync pipelines and the draw shader module (shared by the replay and by the running game).
-bool build_layouts(Context &c) {
+bool build_layouts(Context &c, bool scene = false) {
     Gpu &G = g_gpu;
     // layouts and pipelines
     WGPUBindGroupLayoutEntry rl[7];
@@ -2152,6 +2152,7 @@ bool build_layouts(Context &c) {
         return wgpuDeviceCreatePipelineLayout(c.device, &d);
     };
     G.render_pl = pipeline_layout({G.render_layout});
+    if (!scene) {
     const std::string sync_source = std::string(c.gs_shader) + kHwSyncShader;
     WGPUShaderSourceWGSL ws = WGPU_SHADER_SOURCE_WGSL_INIT;
     ws.code = WGPUStringView{sync_source.data(), sync_source.size()};
@@ -2172,6 +2173,8 @@ bool build_layouts(Context &c) {
         p = wgpuDeviceCreateComputePipeline(c.device, &d);
         if (!p) return false;
     }
+    wgpuShaderModuleRelease(sync_module);
+    }
     WGPUShaderSourceWGSL rs = WGPU_SHADER_SOURCE_WGSL_INIT;
     std::string hw_source = kHwShader;  // the dual-source entry point needs the device feature: without it that block is cut out
     if (g_dual) hw_source = "enable dual_source_blending;\n" + hw_source;
@@ -2180,7 +2183,7 @@ bool build_layouts(Context &c) {
     WGPUShaderModuleDescriptor rmd = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     rmd.nextInChain = &rs.chain;
     G.render_module = wgpuDeviceCreateShaderModule(c.device, &rmd);
-    return true;
+    return G.render_module != nullptr;
 }
 
 bool build_gpu(Context &c) {
@@ -2856,12 +2859,14 @@ struct Tgt {
 };
 
 struct LOp {
-    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy } kind = Load;
+    enum Kind { Load, Store, StoreZ, LoadZ, Draw, Display, Copy, SceneSeal } kind = Load;
     std::uint32_t after = 0;  // number of compute commands of the submit that run before it
     Gen *g = nullptr;
     Gen *src = nullptr;       // Draw: the picture the shapes marked in setup word 41 sample (g itself: its shadow copy), or none
     std::uint32_t param = 0, x = 0, y = 0, run_first = 0, run_count = 0;
     std::uint32_t rect[4] = {};  // LoadZ, Copy: x, y, width, height
+    bool scene = false, clear = false;
+    WGPUBuffer pixels = nullptr; // SceneSeal: immutable picture owned by presentation
 };
 
 struct Stats {
@@ -2898,6 +2903,15 @@ struct Live {
     std::map<std::uint64_t, std::pair<int, std::uint64_t>> heights;  // (fbp, fbw, fpsm) -> the tallest picture seen and when ("height memory")
     Stats st;
 } LV;
+
+struct Scene {
+    bool on = false, valid = false, depth = false;
+    std::uint32_t width = 0, height = 0, logical_w = 0, logical_h = 0;
+    std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, triangles = 0;
+    Pg color_pages, depth_pages;
+    std::unique_ptr<Gen> gen;
+    const char *reason = "no full clear";
+} SC;
 
 std::uint32_t add_p(std::initializer_list<std::uint32_t> values) {
     std::array<std::uint32_t, 64> r{};
@@ -3009,7 +3023,7 @@ void forget_depth(Tgt &t) {
 }
 
 // ---- the GPU objects of a target
-std::unique_ptr<Gen> make_gen(int w, int h) {
+std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::uint32_t logical_h = 0) {
     Context &c = *g_gpu.ctx;
     Gpu &G = g_gpu;
     auto g = std::make_unique<Gen>();
@@ -3029,8 +3043,10 @@ std::unique_ptr<Gen> make_gen(int w, int h) {
     g->color_view = wgpuTextureCreateView(g->color, nullptr);
     g->depth_view = wgpuTextureCreateView(g->depth, nullptr);
     g->view_buf = make_buffer(c, 16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
-    const float wh[4] = {static_cast<float>(w), static_cast<float>(h), 0, 0};
+    const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
+                         0, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
     wgpuQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
+    if (logical_w) return g;
     WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
     WGPUBindGroupEntry te = WGPU_BIND_GROUP_ENTRY_INIT;
     te.binding = 0;
@@ -3833,6 +3849,219 @@ bool batch(const LiveBatch &b) {
 
 }  // namespace live
 
+namespace live {
+
+void scene_refuse(const char *reason) { SC.valid = false; SC.reason = reason; }
+
+Pg scene_pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, const Rect &r) {
+    Pg p;
+    pages_of(bp, bw, psm, r.x0, r.y0, r.x1, r.y1, p);
+    if (bp & 31u) p |= (p << 1) | (p >> 511); // a non-page-aligned base straddles pages
+    return p;
+}
+
+void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si) {
+    if ((r[1] & 3u) == 0) {
+        for (int k = 0; k < 3; ++k) {
+            const double dz = k == 0 ? 0.0 : f(r[24 + k]);
+            corner(LV.vertices, f(r[4 + 2*k]), f(r[5 + 2*k]), r[24] + dz, r[12+k], f(r[15 + 3*k]), f(r[16 + 3*k]), f(r[17 + 3*k]), float((r[11] >> (8*k)) & 255u), si);
+        }
+    } else {
+        const float x0 = f(r[4]), y0 = f(r[5]), x1 = x0 + f(r[6]), y1 = y0 + f(r[7]);
+        const float s0 = f(r[15]), t0 = f(r[16]), s1 = f(r[18]), t1 = f(r[19]), q = f(r[20]), fog = float((r[11] >> 8) & 255u);
+        const auto v = [&](float x, float y, float s, float t) { corner(LV.vertices, x, y, r[24], r[13], s, t, q, fog, si); };
+        v(x0,y0,s0,t0); v(x1,y0,s1,t0); v(x0,y1,s0,t1);
+        v(x1,y0,s1,t0); v(x1,y1,s1,t1); v(x0,y1,s0,t1);
+    }
+}
+
+// Real scene feedback is not sampled from a downconverted PC picture. The
+// canonical CT24 target does not write the high lane read by AT1's T8H/T4H.
+bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r) {
+    if (!(s[0] & 2u)) return true;
+    const bool upper = s[14] == 0x1Bu || s[14] == 0x24u || s[14] == 0x2Cu;
+    if ((r[1] & 0x200u) || ((r[1] & 0x100u) && !upper)) return false;
+    UsedTex u;
+    const auto vertex = [&](int k, float q) {
+        const double x = f(r[15 + 3*k]), y = f(r[16 + 3*k]);
+        const double tx = (s[0] & 16u) ? x / 16.0 : x * (1u << (s[15] & 255u)) / q;
+        const double ty = (s[0] & 16u) ? y / 16.0 : y * (1u << (s[15] >> 8)) / q;
+        if (!std::isfinite(tx) || !std::isfinite(ty) || std::abs(tx) > 1048576 || std::abs(ty) > 1048576) { u.bad = true; return; }
+        u.any = true;
+        u.u0 = std::min(u.u0, tx); u.u1 = std::max(u.u1, tx);
+        u.v0 = std::min(u.v0, ty); u.v1 = std::max(u.v1, ty);
+    };
+    const bool sprite = (r[1] & 3u) == 1;
+    if (!(s[0] & 16u) && !sprite && (f(r[17]) <= 0 || f(r[20]) <= 0 || f(r[23]) <= 0)) u.bad = true;
+    const float q = f(r[20]) == 0 ? 1.0f : f(r[20]);
+    vertex(0, sprite ? q : f(r[17])); vertex(1, q);
+    if (!sprite) vertex(2, f(r[23]));
+    Rect footprint;
+    if (!used_rect(s, u, footprint)) footprint.add(0, 0, (1u << (s[15] & 255u)) - 1, (1u << (s[15] >> 8)) - 1);
+    const Pg pages = scene_pages(s[12], s[13], s[14], footprint);
+    return !(pages & SC.depth_pages).any() && ((upper && SC.fpsm == 1) || !(pages & SC.color_pages).any());
+}
+
+// First PC sample whose center is on or after a logical scissor edge.
+std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t logical) {
+    return static_cast<std::uint32_t>((2ull * edge * size + logical - 1) / (2ull * logical));
+}
+
+} // namespace live
+
+bool scene_init(Context &ctx) {
+    using namespace live;
+    LV.ctx = ctx;
+    g_gpu.ctx = &LV.ctx;
+    g_direct = true;
+    g_linear = true;
+    g_dual = want_dual(ctx.device);
+    if (!build_layouts(ctx, true)) return false;
+    LV.dummy_buf = make_buffer(ctx, 256, WGPUBufferUsage_Storage);
+    WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
+    td.dimension = WGPUTextureDimension_2D;
+    td.size = {1, 1, 1};
+    td.mipLevelCount = td.sampleCount = 1;
+    td.format = WGPUTextureFormat_RGBA8Unorm;
+    td.usage = WGPUTextureUsage_TextureBinding;
+    LV.dummy_tex = memlog::new_texture(ctx.device, &td);
+    LV.dummy_view = wgpuTextureCreateView(LV.dummy_tex, nullptr);
+    return SC.on = LV.dummy_buf && LV.dummy_tex && LV.dummy_view;
+}
+
+void scene_reset() { live::scene_refuse("no full clear"); }
+
+void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h) {
+    using namespace live;
+    if (SC.width != width || SC.height != height || SC.logical_w != logical_w || SC.logical_h != logical_h) {
+        if (SC.gen) LV.retired.push_back(std::move(SC.gen));
+        SC.width = width; SC.height = height; SC.logical_w = logical_w; SC.logical_h = logical_h;
+    }
+    scene_reset();
+}
+
+void scene_writer(std::uint64_t lo, std::uint64_t hi) {
+    using namespace live;
+    if (SC.valid && hi > lo && (pages_bytes(lo, hi) & (SC.color_pages | SC.depth_pages)).any()) scene_refuse("local-memory write");
+}
+
+void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
+    using namespace live;
+    if (!SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !b.prim_count) return;
+    Rect view, bounds;
+    view.add(0, 0, SC.logical_w - 1, SC.logical_h - 1);
+    bounds.add(b.minx, b.miny, b.maxx, b.maxy);
+    const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
+    if (SC.valid && !same) {
+        Pg writes = scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
+        if (b.zwrite) writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
+        if ((writes & (SC.color_pages | SC.depth_pages)).any()) scene_refuse("aliased draw target");
+    }
+    if (b.fbw * 64u != SC.logical_w || b.fpsm > 1 || !inter(bounds, view)) return;
+    const auto setup = [&](const std::uint32_t *r) { return b.setups + r[0] * kSetupWords; };
+    const auto full_clear = [&](const std::uint32_t *r, const std::uint32_t *s, const Look &l) {
+        return (r[1] & 3u) == 1 && !(s[0] & (2u | 4u | 8u | 64u)) && l.ztest == 0 &&
+               l.mask == (b.fpsm ? 7u : 15u) && !(s[10] & 65535u) && !(s[11] & 65535u) &&
+               (s[10] >> 16) >= SC.logical_w - 1 && (s[11] >> 16) >= SC.logical_h - 1 &&
+               f(r[4]) <= 0 && f(r[5]) <= 0 && f(r[4]) + f(r[6]) >= SC.logical_w && f(r[5]) + f(r[7]) >= SC.logical_h;
+    };
+    bool opened = false;
+    std::uint32_t first = 0;
+    if (!same || !SC.valid) {
+        for (; first < b.prim_count; ++first) {
+            const auto *r = b.prims + first * kPrimWords;
+            const auto *s = setup(r);
+            const Look l = classify(s, true, true);
+            if (l.ok && !l.skip && full_clear(r, s, l)) break;
+        }
+        if (first == b.prim_count) return;
+        const auto *s = setup(b.prims + first * kPrimWords);
+        SC.fbp = b.fbp; SC.fbw = b.fbw; SC.fpsm = b.fpsm;
+        SC.zbp = b.zbp; SC.zpsm = b.zpsm;
+        SC.depth = (s[0] & 512u) && !(s[0] & 32u);
+        SC.color_pages = scene_pages(b.fbp,b.fbw,b.fpsm,view);
+        SC.depth_pages = SC.depth ? scene_pages(b.zbp,b.fbw,b.zpsm,view) : Pg{};
+        SC.triangles = 0;
+        SC.valid = opened = true;
+    }
+    if (unsupported_sampling) { scene_refuse("mipmaps or replacement textures"); return; }
+    if ((SC.color_pages & SC.depth_pages).any()) { scene_refuse("color/depth alias"); return; }
+    if (!SC.gen) SC.gen = make_gen(SC.width, SC.height, SC.logical_w, SC.logical_h);
+
+    const auto v0 = LV.vertices.size(), s0 = LV.setups.size(), r0 = LV.runs.size();
+    const auto fail = [&](const char *why) {
+        LV.vertices.resize(v0); LV.setups.resize(s0); LV.runs.resize(r0);
+        scene_refuse(why);
+    };
+    const std::uint32_t base = s0 / kHwSetup;
+    LV.setups.resize(s0 + static_cast<std::size_t>(b.setup_count) * kHwSetup, 0);
+    for (std::uint32_t i = first; i < b.prim_count; ++i) {
+        const auto *r = b.prims + i * kPrimWords;
+        const auto *s = setup(r);
+        const Look l = classify(s, decodable_of(s), true);
+        if (!l.ok) return fail(l.why);
+        if (l.skip) continue;
+        if ((r[1] & 255u) > 1) return fail("line or point");
+        const bool triangle = (r[1] & 3u) == 0;
+        if ((l.ztest || l.zwrite) && (!SC.depth || SC.zbp != b.zbp || SC.zpsm != b.zpsm)) return fail("unowned depth");
+        if ((l.ztest || l.zwrite) && (r[24] > s[23] || (triangle && (r[24] + double(f(r[25])) > s[23] || r[24] + double(f(r[26])) > s[23])))) return fail("clamped depth");
+        if (!scene_texture_ok(s, r)) return fail("render-target feedback");
+        if (!pipelines_ok(l)) return fail("pipeline unavailable");
+        const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
+            *xy = scene_edge(std::min(a & 65535u, n), target, n);
+            const auto end = scene_edge(std::min((a >> 16) + 1, n), target, n);
+            *wh = end > *xy ? end - *xy : 0;
+        };
+        std::uint32_t sc[4];
+        axis(s[10], SC.logical_w, SC.width, sc, sc + 2);
+        axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
+        if (!sc[2] || !sc[3]) continue;
+        auto *w = LV.setups.data() + s0 + r[0] * kHwSetup;
+        std::memcpy(w, s, kSetupWords * 4);
+        w[40] = l.alpha_out ? 1u : 0u;
+        if (LV.runs.size() == r0 || !(LV.runs.back().look == l) || std::memcmp(LV.runs.back().scissor, sc, sizeof sc)) {
+            Run &run = LV.runs.emplace_back();
+            run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
+            run.look = l;
+            std::memcpy(run.scissor, sc, sizeof sc);
+        }
+        scene_shape_vertices(r, base + r[0]);
+        Run &run = LV.runs.back();
+        const auto count = triangle ? 3u : 6u;
+        run.counts.push_back(static_cast<std::uint8_t>(count));
+        run.vertices += count;
+        ++run.shapes;
+        SC.triangles += triangle;
+    }
+    if (LV.runs.size() != r0) {
+        LOp &o = push_op(LOp::Draw, SC.gen.get());
+        o.scene = true; o.clear = opened;
+        o.run_first = static_cast<std::uint32_t>(r0);
+        o.run_count = static_cast<std::uint32_t>(LV.runs.size() - r0);
+    }
+}
+
+ScenePicture scene_picture(const LiveDisplay &d) {
+    using namespace live;
+    const bool matches = !d.overlay && !d.halved && !d.dbx && !d.dby && d.width == SC.logical_w && d.height == SC.logical_h &&
+                         d.fbp == SC.fbp && d.fbw == SC.fbw && d.psm <= 1; // CT24/32 scanout shares RGB; alpha is not displayed
+    if (SC.valid && SC.triangles && matches) return {SC.width, SC.height, SC.triangles};
+    static const bool log = os::env("PS2_GPU_SCENE_LOG") == "1";
+    static unsigned budget = 24;
+    if (log && budget) {
+        --budget;
+        std::fprintf(stderr, "[pc-scene] fallback: %s\n", !SC.valid ? SC.reason : !matches ? "unsupported scanout or target mismatch" : "no guest triangles");
+    }
+    return {};
+}
+
+void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {
+    using namespace live;
+    LOp &op = push_op(LOp::SceneSeal, SC.gen.get());
+    op.pixels = pixels;
+    op.x = pitch_bytes;
+}
+
 bool live_on() { return live::LV.on; }
 void live_position(std::uint32_t commands) { live::LV.at = commands; }
 
@@ -4110,7 +4339,7 @@ void pal_state(const std::uint32_t *words, std::size_t count) {
     }
 }
 
-bool live_pending() { return live::LV.on && live::LV.cursor < live::LV.ops.size(); }
+bool live_pending() { return (live::LV.on || live::SC.on) && live::LV.cursor < live::LV.ops.size(); }
 bool live_before(std::uint32_t command) { return live::LV.cursor < live::LV.ops.size() && live::LV.ops[live::LV.cursor].after <= command; }
 
 // ---------------------------------------------------------------- uploads through a ring of persistent staging buffers
@@ -4209,11 +4438,12 @@ void live_prepare() {
         buf = make_buffer(c, cap, usage);
         return true;
     };
-    bool changed = !LV.group;
+    bool changed = LV.on && !LV.group;
     changed |= grow(LV.vbuf, LV.vcap, LV.vertices.size() * sizeof(Vtx), static_cast<WGPUBufferUsage>(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst));
     changed |= grow(LV.sbuf, LV.scap, LV.setups.size() * 4, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst));
-    changed |= grow(LV.pbuf, LV.pcap, LV.params.size() * 256, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst));
-    if (changed) {
+    if (LV.on) changed |= grow(LV.pbuf, LV.pcap, LV.params.size() * 256, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst));
+    if (changed) ++LV.render_gen;
+    if (LV.on && changed) {
         if (LV.group) memlog::del_group(LV.group);
         WGPUBindGroupEntry e[8] = {};
         WGPUBuffer buffers[8] = {c.vram, c.tables, LV.pbuf, LV.sbuf, c.clut, c.scratch, c.cache, LV.dummy_buf};
@@ -4228,7 +4458,6 @@ void live_prepare() {
         d.entryCount = 8;
         d.entries = e;
         LV.group = memlog::new_group(c.device, &d);
-        ++LV.render_gen;
     }
     const std::uint64_t vb = LV.vertices.size() * sizeof(Vtx), sb = LV.setups.size() * 4, pb = LV.params.size() * 256;
     if (!os::env("PS2_GPU_HW_WATCH").empty()) {  // the test aid of watch_word: a hash of the bytes this submit sends, to compare runs
@@ -4243,7 +4472,7 @@ void live_prepare() {
                      static_cast<unsigned long long>(pb), static_cast<unsigned long long>(hash(LV.params.data(), pb)));
     }
     if (g_memlog) memlog::S.upload_bytes += vb + sb + pb, memlog::S.sub_upload += vb + sb + pb;
-    if (!stage_write(vb, sb, pb)) {  // the old way (PS2_GPU_HW_STAGE=0, or a staging buffer could not be had): one queue write per kind
+    if (!LV.on || !stage_write(vb, sb, pb)) {  // PC scene uses its ordered submit; legacy can stage the uploads
         if (vb) wgpuQueueWriteBuffer(c.queue, LV.vbuf, 0, LV.vertices.data(), vb);
         if (sb) wgpuQueueWriteBuffer(c.queue, LV.sbuf, 0, LV.setups.data(), sb);
         if (pb) wgpuQueueWriteBuffer(c.queue, LV.pbuf, 0, LV.params.data(), pb);
@@ -4393,16 +4622,29 @@ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, W
             wgpuCommandEncoderCopyTextureToTexture(enc, &from, &to, &size);
             break;
         }
+        case LOp::SceneSeal: {
+            close();
+            WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+            from.texture = op.g->color;
+            WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+            to.buffer = op.pixels;
+            to.layout.bytesPerRow = op.x;
+            to.layout.rowsPerImage = static_cast<std::uint32_t>(op.g->h);
+            const WGPUExtent3D size = {static_cast<std::uint32_t>(op.g->w), static_cast<std::uint32_t>(op.g->h), 1};
+            wgpuCommandEncoderCopyTextureToBuffer(enc, &from, &to, &size);
+            break;
+        }
         case LOp::Draw: {
             close();
             Gen &g = *op.g;
             WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
             color.view = g.color_view;
-            color.loadOp = WGPULoadOp_Load;
+            color.loadOp = op.clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
             color.storeOp = WGPUStoreOp_Store;
             WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
             depth.view = g.depth_view;
-            depth.depthLoadOp = WGPULoadOp_Load;
+            depth.depthLoadOp = op.clear ? WGPULoadOp_Clear : WGPULoadOp_Load;
+            depth.depthClearValue = 0.0f;
             depth.depthStoreOp = WGPUStoreOp_Store;
             WGPURenderPassDescriptor rd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
             rd.colorAttachmentCount = 1;
@@ -4447,7 +4689,7 @@ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, W
                     if (r.look.two_pass) draw(true, false, first, vertices);
                 };
                 static const bool one_by_one = os::env("PS2_GPU_HW_ONE_DRAW") == "1";  // a test aid: one draw call per shape
-                if (one_by_one) {
+                if (one_by_one || (op.scene && split_draws(r.look))) {
                     std::uint32_t at = r.first_vertex;
                     for (std::uint32_t sh = 0; sh < r.shapes; ++sh) piece(at, r.counts[sh]), at += r.counts[sh];
                 } else if (r.cuts.empty()) {
@@ -4465,7 +4707,7 @@ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, W
                     piece(first, at - first);
                 }
             }
-            if (g_merge_passes && LV.cursor < LV.ops.size() && LV.ops[LV.cursor].kind == LOp::Draw && LV.ops[LV.cursor].g == op.g && LV.ops[LV.cursor].src == op.src && LV.ops[LV.cursor].after == cur_op->after) {
+            if (g_merge_passes && LV.cursor < LV.ops.size() && LV.ops[LV.cursor].kind == LOp::Draw && !LV.ops[LV.cursor].clear && LV.ops[LV.cursor].g == op.g && LV.ops[LV.cursor].src == op.src && LV.ops[LV.cursor].after == cur_op->after) {
                 cur_op = &LV.ops[LV.cursor++];
                 continue;
             }
@@ -4530,7 +4772,7 @@ void watch_word() {
 
 void live_submitted() {
     using namespace live;
-    if (!LV.on) return;
+    if (!LV.on && !SC.on) return;
     Tm tm(7);
     watch_word();
     if (g_log) {  // what comes before each draw (PS2_GPU_HW_LOG=1): the previous op's kind, and for a draw whether it is on the same picture and at the same point
@@ -4798,6 +5040,13 @@ DiffResult &diff_result() {
 }
 void run(Context &, std::vector<Sub> &, unsigned, void (*)(), void (*)(const char *)) {}
 bool live_init(Context &) { return false; }
+bool scene_init(Context &) { return false; }
+void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
+void scene_batch(const LiveBatch &, bool) {}
+void scene_writer(std::uint64_t, std::uint64_t) {}
+ScenePicture scene_picture(const LiveDisplay &) { return {}; }
+void scene_seal(WGPUBuffer, std::uint32_t) {}
+void scene_reset() {}
 bool live_on() { return false; }
 void live_position(std::uint32_t) {}
 int live_route(const std::uint32_t *) { return 0; }

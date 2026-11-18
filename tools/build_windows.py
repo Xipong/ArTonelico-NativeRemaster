@@ -229,6 +229,7 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/nativ
                'runtime/src/iop/native_music_replacement.hpp',
                'runtime/src/iop/native_lossless_game.hpp', 'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
 GAME_DATA_NATIVE_SOURCES = {
+    'native/at1_installed_stream.hpp': 'runtime/include/at1_installed_stream.hpp',
     'native/at1_game_data_layout.hpp': 'runtime/include/at1_game_data_layout.hpp',
     'native/at1_game_data_layout.cpp': 'runtime/src/at1_game_data_layout.cpp',
 }

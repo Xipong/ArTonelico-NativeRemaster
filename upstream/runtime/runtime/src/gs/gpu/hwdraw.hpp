@@ -81,6 +81,16 @@ struct LiveDisplay {
     std::uint32_t fbp, fbw, psm, dbx, dby, width, height, scratch_at;
     bool halved, overlay;
 };
+// Presentation-only raster: the canonical painter still executes every GS
+// command. Only a complete, clear-owned sequence may replace scanout.
+bool scene_init(Context &ctx);
+void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h);
+void scene_batch(const LiveBatch &b, bool unsupported_sampling);
+void scene_writer(std::uint64_t lo, std::uint64_t hi);
+struct ScenePicture { std::uint32_t width = 0, height = 0, triangles = 0; };
+ScenePicture scene_picture(const LiveDisplay &d);
+void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes);
+void scene_reset();
 bool live_init(Context &ctx);                  // after the device exists; false: the painter draws everything
 bool live_on();
 void live_position(std::uint32_t commands);   // compute commands queued so far in this submit: gpu.cpp says it before every call below

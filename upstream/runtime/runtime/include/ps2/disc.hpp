@@ -45,6 +45,11 @@ using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data
 // Native source/allocation errors throw before the first callback. The sink
 // owns publication policy and may use each pointer only during this call.
 bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink);
+// EE movie transport: translate the guest's sector packet through the pinned
+// installed movie catalog, then read file-relative bytes on its held handles.
+// Returns false without I/O if the packet intersects no admitted movie.
+// Mixed packets preserve exact neighboring bytes and publish only on success.
+bool read_native_movie(std::uint32_t sector, std::uint32_t count, const ByteSink &sink);
 // File-relative reads select a single held component, not the LBA reader.
 void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::size_t size);
 bool read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink);

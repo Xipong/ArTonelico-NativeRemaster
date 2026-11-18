@@ -60,6 +60,15 @@ void flush_all(){pending_guest_batch=false;}
 std::uint32_t display_params(const DisplaySource&,std::uint32_t){return 0;}
 void push_display(const DisplaySource&,std::uint32_t,std::uint32_t){++computes;}
 void report_raster(const DisplaySource&,native_video::Rect){}
+constexpr std::uint32_t kBlitScene=0x40000000u;
+bool g_pc_scene=false;
+namespace hw { void scene_reset(){} }
+bool scene_ready=false;
+bool seal_pc_scene(const DisplaySource&,native_video::Rect,std::uint32_t (&blit)[8]){
+    if (!scene_ready) return false;
+    blit[0]=3200;blit[1]=1800;blit[2]=0;blit[3]=3200;blit[4]=0;blit[7]|=kBlitScene;
+    return true;
+}
 void configure_surface(){++reconfigures;}
 struct PresentLog {
     using Clock=std::chrono::steady_clock;
@@ -190,6 +199,14 @@ int main(){
               post::g_blit[7]==0x80000003u&&g_picture.blit[7]==0x80000000u&&g_field==held_field,
               "resize/looks change output resolve without rerasterizing or advancing held field");
         check(g_picture.capture_frame==601,"scheduled capture keeps the queued source frame across redraws");
+        g_pc_scene=scene_ready=true;
+        present(src,602,1);
+        const auto pc_field=g_field;
+        scene_ready=false; // next source's unowned candidate is not part of the retained picture
+        check(g_picture.pc_scene&&present_again()&&post::g_blit[1]==1800&&post::g_blit[4]==0&&
+              (post::g_blit[7]&kBlitScene)&&g_field==pc_field,"repeat keeps the sealed PC source and never uses another field");
+        present(src,603,1);
+        check(!g_picture.pc_scene&&g_picture.blit[1]==1792&&!(g_picture.blit[7]&kBlitScene),"unowned next source replaces the PC picture with canonical GS scanout");
         set_scheduled_presentation(false);count=acks.size();
         present(src,0,1);
         check(g_picture.capture_frame==ee_frame&&acks.size()==count,"inline capture stamps EE vblank without minting a pointer ACK");

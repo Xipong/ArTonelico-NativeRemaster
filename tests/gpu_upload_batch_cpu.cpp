@@ -583,6 +583,13 @@ bool g_memlog = false;
 bool enabled() { return fake::hardware_enabled; } bool match() { return false; }
 bool left_out(const std::uint32_t *, const std::uint32_t *) { fake::forbidden(); return false; }
 bool live_pending() { return false; } bool live_before(std::uint32_t) { return false; }
+bool scene_init(Context &) { fake::forbidden(); return false; }
+void scene_batch(const LiveBatch &, bool) { fake::forbidden(); }
+void scene_writer(std::uint64_t, std::uint64_t) { fake::forbidden(); }
+void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { fake::forbidden(); }
+ScenePicture scene_picture(const LiveDisplay &) { fake::forbidden(); return {}; }
+void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
+void scene_reset() { fake::forbidden(); }
 void live_position(std::uint32_t) { fake::forbidden(); }
 void pal_state(const std::uint32_t *, std::size_t) { fake::forbidden(); }
 void live_state_loaded() { fake::forbidden(); }

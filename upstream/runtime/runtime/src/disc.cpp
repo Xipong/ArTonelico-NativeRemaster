@@ -32,6 +32,8 @@ std::map<std::string, Entry> g_index;
 std::map<std::string, Entry> g_index1;
 std::map<std::string, Entry, std::less<>> g_files;
 std::map<std::uint32_t, Entry> g_file_extents;
+// In logical order, but each entry selects one validated, held named file.
+std::vector<Entry> g_movies;
 std::uint64_t g_mount = 0;
 bool g_walking_layer1 = false;
 bool g_indexed = false;  // the reads while the file system is being read are not the game's
@@ -63,6 +65,7 @@ std::string guest_name(std::string_view path) {
 }
 
 void index_components(const at1::data::Layout &layout) {
+    const bool retail = layout.matches_retail_index();
     std::set<std::string, std::less<>> directories;
     std::size_t ordinal = 0, gaps = 0;
     for (const auto &part : layout.components()) {
@@ -79,6 +82,8 @@ void index_components(const at1::data::Layout &layout) {
         if (!g_files.emplace(name, file).second)
             throw std::runtime_error("duplicate installed guest file: " + name);
         g_file_extents.emplace(file.sector, file);
+        if (retail && name.starts_with("MOVIE/") && name.ends_with(".SFD"))
+            g_movies.push_back(file);
         for (auto slash = name.rfind('/'); slash != std::string::npos; slash = name.rfind('/')) {
             name.resize(slash);
             directories.insert(name);
@@ -88,7 +93,7 @@ void index_components(const at1::data::Layout &layout) {
         throw std::runtime_error("missing installed SYSTEM.CNF, boot.elf or assets/RPK.BIN");
     for (const auto &name : directories)
         if (g_files.contains(name)) throw std::runtime_error("installed guest file aliases a directory: " + name);
-    if (layout.matches_retail_index()) {
+    if (retail) {
         // The guest stat/CDVD APIs expose original directory sizes and LBAs,
         // not OS directory sizes. Only this pinned import has these values.
         static constexpr struct { const char *name; std::uint32_t sector, bytes; } catalog[]{
@@ -182,6 +187,7 @@ void close() {
     g_index1.clear();
     g_files.clear();
     g_file_extents.clear();
+    g_movies.clear();
     g_size = 0;
     g_layer1 = 0;
     g_indexed = false;
@@ -365,6 +371,41 @@ bool read_native_file(const Entry &file, std::uint64_t offset, std::size_t size,
     auto bytes = size ? std::make_unique_for_overwrite<std::uint8_t[]>(size) : nullptr;
     read_native_file(file, offset, bytes.get(), size);
     if (size) sink(0, bytes.get(), size);
+    return true;
+}
+
+bool read_native_movie(std::uint32_t sector, std::uint32_t count, const ByteSink &sink) {
+    if (!count || g_movies.empty()) return false;
+    const auto start = [](const Entry &file) { return std::uint64_t{file.sector} * kSector; };
+    const auto begin = std::uint64_t{sector} * kSector;
+    const auto size = std::uint64_t{count} * kSector;
+    const auto end = begin + size;
+    auto movie = std::upper_bound(g_movies.begin(), g_movies.end(), begin,
+        [&](std::uint64_t at, const Entry &file) { return at < start(file) + file.size; });
+    if (movie == g_movies.end() || start(*movie) >= end) return false;
+    if (end > g_size || size > std::numeric_limits<std::size_t>::max() || !sink)
+        throw std::runtime_error("[disc] movie packet outside mounted disc or missing sink");
+    const auto bytes = static_cast<std::size_t>(size);
+    const auto first = start(*movie);
+    if (begin >= first && end <= first + movie->size)
+        return read_native_file(*movie, begin - first, bytes, sink);
+
+    // Even a packet straddling an EOF, gap or another title publishes exactly
+    // once. Only non-movie bytes use the old logical view; never zero-pad EOF.
+    auto staged = std::make_unique_for_overwrite<std::uint8_t[]>(bytes);
+    auto at = begin;
+    for (; movie != g_movies.end() && start(*movie) < end; ++movie) {
+        const auto file_begin = start(*movie);
+        if (at < file_begin) {
+            read_exact_bytes(at, staged.get() + (at - begin), static_cast<std::size_t>(file_begin - at));
+            at = file_begin;
+        }
+        const auto stop = std::min(end, file_begin + movie->size);
+        read_native_file(*movie, at - file_begin, staged.get() + (at - begin), static_cast<std::size_t>(stop - at));
+        at = stop;
+    }
+    if (at < end) read_exact_bytes(at, staged.get() + (at - begin), static_cast<std::size_t>(end - at));
+    sink(0, staged.get(), bytes);
     return true;
 }
 

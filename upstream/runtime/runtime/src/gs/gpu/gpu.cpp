@@ -69,6 +69,7 @@ namespace {
 // scratch. Only the render owner replaces this tuple, AFTER post::drain().
 struct RetainedPicture {
     bool available = false, widescreen = false;
+    bool pc_scene = false;
     std::uint64_t frame = 0;
 #ifndef __EMSCRIPTEN__
     std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
@@ -160,6 +161,12 @@ std::uint32_t g_surface_width = 0, g_surface_height = 0;
 WGPURenderPipeline g_blit = nullptr;
 WGPUBindGroup g_blit_group = nullptr;
 WGPUBuffer g_blit_params = nullptr;
+constexpr std::uint32_t kBlitScene = 0x40000000u; // previous is the row pitch, not another field
+bool g_pc_scene = false;
+WGPUBindGroupLayout g_blit_layout = nullptr;
+WGPUBindGroup g_scene_group = nullptr;
+WGPUBuffer g_scene_pixels = nullptr;
+std::uint64_t g_scene_capacity = 0;
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
 // sit in a storage buffer like everything else here (no texture: the same code on every backend and in the browser build).
 struct Overlay {
@@ -1841,6 +1848,12 @@ void flush_batch() {
     const std::uint32_t list_offset = tile_offset + lists.tiles * 2 + 2;
     std::uint32_t snapshot_lo, snapshot_hi;
     const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);
+    if (g_pc_scene) {
+        hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+        const hw::LiveBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
+                               b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count()};
+        hw::scene_batch(lb, hd_offset != 0xFFFFFFFFu || b.any_mip);
+    }
     const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, lists.tiles, list_offset, snapshot_lo, snapshot_hi, 1u, 0u, mip_offset, hd_offset});
     note_raster(prims, lists.tiles, lists.total, snapshot);
     if (stat::g_on) {
@@ -1955,6 +1968,8 @@ void emit_pre() {
             hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
             for (std::size_t k = i; k < j; ++k) clut ? hw::live_reader(g_pre[k].range.lo, g_pre[k].range.hi) : hw::live_writer(g_pre[k].range.lo, g_pre[k].range.hi);
         }
+        if (g_pc_scene && !clut)
+            for (std::size_t k = i; k < j; ++k) hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi);
         const std::size_t before = g_commands.size();
         if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
         else dispatch_linear(kUpload, total, push_params({offset, count, total}));
@@ -2486,7 +2501,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         post::g_blit_pending = false;
     };
     if (g_commands.empty() && !present_view && !readback.source
-        && !(g_live && hw::live_pending())
+        && !((g_live || g_pc_scene) && hw::live_pending())
         ) {
         write_blit();
         return;
@@ -2512,7 +2527,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         return;
     }
     ensure_capacity();
-    const bool card_work = g_live && hw::live_pending();
+    const bool card_work = (g_live || g_pc_scene) && hw::live_pending();
     if (card_work) hw::live_prepare();
     if (ps2::hitch::on()) {
         for (const Command &c : g_commands) {
@@ -2523,7 +2538,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ++g_hitch_now.submits;
     }
     // the submit thread takes the writes, finish, submit and present (post above); a present only with its surface texture (present())
-    const bool async = post::enabled() && !g_live && !hwcache::g_on && !ps2::hitch::on() && !g_bench.configured && !hw::g_memlog
+    const bool async = post::enabled() && !g_live && !card_work && !hwcache::g_on && !ps2::hitch::on() && !g_bench.configured && !hw::g_memlog
         && (!present_view || post::g_present_texture);
     rb::add(profile, rb::submit_posted, async ? 1 : 0);
     post::g_presented_async = false;
@@ -2633,7 +2648,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuRenderPassEncoderSetViewport(rp, static_cast<float>(rect.x), static_cast<float>(rect.y),
                                         static_cast<float>(rect.width), static_cast<float>(rect.height), 0.0f, 1.0f);
         wgpuRenderPassEncoderSetPipeline(rp, g_blit);
-        wgpuRenderPassEncoderSetBindGroup(rp, 0, g_blit_group, 0, nullptr);
+        wgpuRenderPassEncoderSetBindGroup(rp, 0, g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
         if (g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
             // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
@@ -2703,7 +2718,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     rb::elapsed(profile, rb::finish_submit_ns, finish_from);
     if (wt::g_on) --wt::g_calls[wt::kSubmit];
-    if (g_live) hw::live_submitted();
+    if (g_live || card_work) hw::live_submitted();
     hw::memlog_tick(g_instance, g_queue, frame_count());  // PS2_GPU_HW_MEMLOG=<n>
     if (measure) {
         wt::Scope s(wt::kCopy);
@@ -4234,6 +4249,17 @@ bool init(Mode m, const SurfaceTarget *target) {
         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_scratch, g_cache, g_layout, {}, kUpload, kLoadClut, kRaster, kDecode, kSnapshot, g_scale, nullptr, bytes_of_vram(), kGsShader};
         g_live = hw::live_init(hc);
     }
+    if (g_render_percent && !hw::enabled() && !hwcache::g_on && !g_bench.configured && !g_profile_out &&
+        os::env("PS2_GPU_PC_SCENE") != "0" && shader_text.empty()) {
+        hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_scratch, g_cache, g_layout, {}, kUpload, kLoadClut, kRaster, kDecode, kSnapshot, g_scale, nullptr, bytes_of_vram(), kGsShader};
+        g_pc_scene = hw::scene_init(hc);
+        if (g_pc_scene) {
+            const auto rect = native_video::fit(static_cast<int>(target->width), static_cast<int>(target->height), g_options.widescreen);
+            const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
+            if (size.width <= g_video_limits.maxTextureDimension2D && size.height <= g_video_limits.maxTextureDimension2D)
+                hw::scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight);
+        }
+    }
     g_mode = m;
     g_current_mode = m;
     return true;
@@ -4286,6 +4312,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
     const auto written = pages(target.bp, target.bw, target.psm, x, canvas.y,
         x + int(width) - 1, canvas.y + int(canvas.height) - 1);
+    if (g_pc_scene) hw::scene_writer(written.lo, written.hi);
     hd_written(written, target.psm);
     mark_rendered(written);
     if (g_dec_on) stamp_pages(written, true);
@@ -4681,6 +4708,12 @@ void local_copy(const State &s) {
     const std::uint64_t buf = s.bitbltbuf, pos = s.trxpos, reg = s.trxreg;
     const std::uint32_t w = static_cast<std::uint32_t>(reg) & 0xFFFu, h = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
     if (!w || !h) return;
+    if (g_pc_scene) {
+        const int dx = static_cast<int>(pos >> 32) & 0x7FF, dy = static_cast<int>(pos >> 48) & 0x7FF;
+        const Range to = pages(std::uint32_t(buf >> 32) & 0x3FFFu, std::uint32_t(buf >> 48) & 0x3Fu, std::uint32_t(buf >> 56) & 0x3Fu,
+                               dx, dy, dx + static_cast<int>(w) - 1, dy + static_cast<int>(h) - 1);
+        hw::scene_writer(to.lo, to.hi);
+    }
     if (g_live) {  // the copy reads the source rectangle and overwrites the destination rectangle
         const int sx = static_cast<int>(pos) & 0x7FF, sy = static_cast<int>(pos >> 16) & 0x7FF, dx = static_cast<int>(pos >> 32) & 0x7FF, dy = static_cast<int>(pos >> 48) & 0x7FF;
         const Range from = pages(static_cast<std::uint32_t>(buf) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, static_cast<std::uint32_t>(buf >> 24) & 0x3Fu, sx, sy, sx + static_cast<int>(w) - 1, sy + static_cast<int>(h) - 1);
@@ -5013,6 +5046,7 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     if (clut.size() >= kClutEntries) wgpuQueueWriteBuffer(g_queue, g_clut, static_cast<std::uint64_t>(g_clut_slot) * kClutEntries * 4, clut.data(), kClutEntries * 4);
     if (g_live) hw::pal_state(from == to && to == 1 && vram.size() == words ? vram.data() : nullptr, vram.size());
     if (g_live) hw::live_state_loaded();  // memory is the truth: the card's pictures are dropped, nothing is written back
+    if (g_pc_scene) hw::scene_reset();
     wait_idle();
 }
 
@@ -5243,7 +5277,8 @@ bool attach_surface(const SurfaceTarget &target) {
     bd.entryCount = 2;
     bd.entries = be;
     g_blit_group = wgpuDeviceCreateBindGroup(g_device, &bd);
-    wgpuBindGroupLayoutRelease(layout);
+    if (g_blit_layout) wgpuBindGroupLayoutRelease(g_blit_layout);
+    g_blit_layout = layout;
     if (!g_blit) std::fprintf(stderr, "[gpu] surface attach refused: blit pipeline creation failed\n");
     return g_blit ? true : surface_attach_failed();
 }
@@ -5391,6 +5426,55 @@ static void report_raster(const DisplaySource &src, native_video::Rect rect) {
                  key[0] < goal.width || key[1] < goal.height ? "; current grid below target" : "");
 }
 
+bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8]) {
+    if (!g_pc_scene) return false;
+    const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
+    const std::uint64_t pitch = (std::uint64_t(size.width) * 4 + 255) & ~255ull;
+    const std::uint64_t limit = std::min(g_video_limits.maxBufferSize, g_video_limits.maxStorageBufferBindingSize);
+    const bool fits = size.width && size.height && size.width <= g_video_limits.maxTextureDimension2D &&
+                      size.height <= g_video_limits.maxTextureDimension2D && pitch <= limit / size.height;
+    const auto scene = hw::scene_picture({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, 0, src.halved, src.overlay.active});
+    bool sealed = false;
+    if (fits && scene.width == size.width && scene.height == size.height && g_blit_layout) {
+        const auto bytes = pitch * size.height;
+        if (bytes > g_scene_capacity) {
+            if (g_scene_group) wgpuBindGroupRelease(g_scene_group);
+            if (g_scene_pixels) wgpuBufferRelease(g_scene_pixels);
+            g_scene_pixels = make_buffer(bytes, WGPUBufferUsage_CopyDst | WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
+            WGPUBindGroupEntry entries[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
+            entries[0].buffer = g_scene_pixels;
+            entries[0].size = bytes;
+            entries[1].binding = 1;
+            entries[1].buffer = g_blit_params;
+            entries[1].size = 32;
+            WGPUBindGroupDescriptor desc = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
+            desc.layout = g_blit_layout;
+            desc.entryCount = 2;
+            desc.entries = entries;
+            g_scene_group = g_scene_pixels ? wgpuDeviceCreateBindGroup(g_device, &desc) : nullptr;
+            g_scene_capacity = g_scene_group ? bytes : 0;
+        }
+        if (g_scene_group) {
+            hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
+            hw::scene_seal(g_scene_pixels, static_cast<std::uint32_t>(pitch));
+            blit[0] = scene.width; blit[1] = scene.height; blit[2] = 0;
+            blit[3] = static_cast<std::uint32_t>(pitch / 4); blit[4] = 0; blit[7] |= kBlitScene;
+            sealed = true;
+            static unsigned budget = 8;
+            if (budget) {
+                --budget;
+                std::fprintf(stderr, "[pc-scene] raster %ux%u -> %dx%d, %u guest triangles\n", scene.width, scene.height, rect.width, rect.height, scene.triangles);
+            }
+        }
+    }
+    // Only source ingest ends a sequence; a timer repeat uses the sealed copy,
+    // never the mutable color/depth attachments. Resize takes effect next source.
+    const bool logical = !src.halved && !src.overlay.active && !src.dbx && !src.dby && src.width && src.width == src.fbw * 64u && src.height && src.height <= 2048;
+    hw::scene_extent(fits ? size.width : 0, fits ? size.height : 0,
+                     logical ? src.width : native_video::kAt1RasterWidth, logical ? src.height : native_video::kAt1RasterHeight);
+    return sealed;
+}
+
 bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override) {
     require_live_device();
     if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
@@ -5409,10 +5493,11 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     push_display(src, current, param);
     const bool widescreen = aspect_override < 0 ? g_options.widescreen : aspect_override != 0;
     const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), widescreen);
-    report_raster(src, rect);
-    const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u,
+    std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u,
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
+    g_picture.pc_scene = seal_pc_scene(src, rect, blit);
+    if (!g_picture.pc_scene) report_raster(src, rect);
     post::drain();  // the last picture is presented before this one's acquire
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
     post::g_blit_pending = true;
@@ -5650,6 +5735,7 @@ void suspend_presentation() {
 void reset_presentation() {
     suspend_presentation();
     g_picture = {};
+    if (g_pc_scene) hw::scene_reset();
     g_field = g_last_width = g_last_height = 0;
     g_have_previous = false;
     post::g_blit_pending = false;
@@ -5683,7 +5769,7 @@ bool present_again() {
     std::memcpy(post::g_blit, g_picture.blit, sizeof post::g_blit);
     post::g_blit[5] = static_cast<std::uint32_t>(rect.width);
     post::g_blit[6] = static_cast<std::uint32_t>(rect.height);
-    post::g_blit[7] = native_video::presentation_options(ps2::video_options(), g_render_percent != 0); // live look on enlargement
+    post::g_blit[7] = native_video::presentation_options(ps2::video_options(), g_render_percent != 0) | (g_picture.pc_scene ? kBlitScene : 0u); // live look on enlargement
     post::g_blit_pending = true;
     const auto frame = g_pending_present_frame.exchange(0); // only this attempt may ACK it
     start_present(frame);

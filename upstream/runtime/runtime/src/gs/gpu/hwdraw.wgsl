@@ -26,8 +26,8 @@ struct VOut {
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
 @group(0) @binding(1) var<storage, read> decoded: array<u32>;
-@group(0) @binding(2) var<uniform> view: vec4<f32>;  // target width and height in pixels
-@group(0) @binding(3) var<storage, read> vram: array<u32>;  // graphics memory (the render passes never write it; scale 1 only)
+@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, depth-load setup, PC scene VRAM stride (0 on legacy)
+@group(0) @binding(3) var<storage, read> vram: array<u32>;  // read-only GS texture inputs
 @group(0) @binding(4) var<storage, read> tables: array<u32>;  // the swizzle tables of gs.wgsl
 @group(0) @binding(5) var<storage, read> clut: array<u32>;  // the palettes, 512 entries per slot
 @group(0) @binding(6) var src_tex: texture_2d<f32>;  // the picture another target holds, when a shape's texture IS that picture (setup word 41 bit 0)
@@ -55,7 +55,8 @@ const CLUT_ENTRIES: u32 = 512u;
 @vertex
 fn vs(v: VIn) -> VOut {
     var o: VOut;
-    o.pos = vec4<f32>((v.pos.x + 0.5) / view.x * 2.0 - 1.0, 1.0 - (v.pos.y + 0.5) / view.y * 2.0, v.z, 1.0);
+    let p = (v.pos + select(0.5, 0.0, view.w > 0.0)) / view.xy;
+    o.pos = vec4<f32>(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, v.z, 1.0);
     o.col = v.col;
     o.st = v.st;
     o.fog = v.fog;
@@ -154,7 +155,7 @@ fn raw_axes(t: Tex, ax: Axis, ay: Axis) -> u32 {
     let nbit = (f.bits >> 10u) & 1u;
     let a = ax.page + ay.page + (n >> nbit);
     let shift = (f.bits >> 11u) + (a & ((f.bits >> 8u) & 3u)) * 8u + (n & nbit) * 4u;
-    return (vram[(a & 0x3FFFFFu) >> 2u] >> shift) & f.mask;
+    return (vram[((a & 0x3FFFFFu) >> 2u) * max(1u, u32(view.w))] >> shift) & f.mask;
 }
 
 // A texel of a picture the card holds (hw.cpp: same base address, same width, a format whose texel can be rebuilt from the four channels). The channels are
