@@ -55,6 +55,20 @@ def mounted_from(text: str, source: str) -> bool:
     return bool(mounted) and all(_windows_path(p) == _windows_path(ntpath.join(source, 'disc.at1layout')) for p in mounted)
 
 
+def first_save_ready(card: Path, windows_name: str, text: str) -> bool:
+    """Check the actual card mounted on a clean PC boot; a dry-run flag alone isn't evidence."""
+    if card.is_symlink() or not card.is_file() or card.stat().st_size != 16384 * 528:
+        return False
+    with card.open('rb') as f:
+        if not f.read(40).startswith(b'Sony PS2 Memory Card Format 1.2.0.0'):
+            return False
+    for event in ('created an empty formatted PC card', 'card in slot 1'):
+        paths = re.findall(r'^\[mc\] ' + event + r': ([^\r\n]+)\r?$', text, re.M)
+        if not paths or any(_windows_path(path) != _windows_path(windows_name) for path in paths):
+            return False
+    return True
+
+
 def external_hd_disabled(plan: dict, text: str) -> bool:
     """A locale-only replacement index is not an external HD pack."""
     env = plan.get('environment', {})
@@ -108,6 +122,7 @@ def main() -> int:
     p.add_argument('--timeout', type=int, default=150)
     p.add_argument('--route', action='store_true', help='explicit bounded controller route through the first battle, up to 30000 frames')
     p.add_argument('--renderer', choices=['native', 'pcsx2'], help='explicit override; otherwise read actual public dry-run plan')
+    p.add_argument('--check-first-save', action='store_true', help='require native initialization and mounting of a fresh default save file (use a route that reaches the card)')
     p.add_argument('--language', choices=['japanese', 'ru-opening'], default='japanese')
     p.add_argument('--no-hd', action='store_true', help='exercise launcher HD disable override against configured INI')
     p.add_argument('--fps-limit', type=int, help='explicit native presentation-cap consumer smoke')
@@ -172,6 +187,8 @@ def main() -> int:
     renderer = plan.get('renderer')
     if renderer not in ('native', 'pcsx2'):
         raise RuntimeError('unknown renderer from public plan')
+    if a.check_first_save and (renderer != 'native' or any(data.iterdir())):
+        raise RuntimeError('first-save check requires a native plan and an empty isolated player directory after dry-run')
     snapshot = data / ('closing.ppm' if renderer == 'native' else 'closing.bmp')
     native += ['--frames', str(a.frames), '--snapshot', winpath(snapshot), '--silent']
     for press in a.press:
@@ -219,6 +236,11 @@ def main() -> int:
                   presentation_required=renderer=='native')
     if not source_plan_matches(public) or not mounted_from(text, winpath(source)):
         ok = False
+    fresh_save = None
+    if a.check_first_save:
+        card = data / 'card.ps2'
+        fresh_save = first_save_ready(card, winpath(card), text)
+        ok = ok and fresh_save
     if a.no_hd and not external_hd_disabled(plan, text):
         ok = False
     capture = None
@@ -231,6 +253,7 @@ def main() -> int:
               'boot_source': {'kind': 'game-data', 'path': str(source),
                               'inside_player': source.is_relative_to(root), 'explicit_override': a.game_data is not None},
               'renderer': renderer, 'language': a.language,
+              'first_save_ready': fresh_save,
               'hd_disabled': a.no_hd,
               'presentation_statistics': presentation_statistics(text),
               'root': str(root), 'launcher_sha256': hashlib.sha256(launcher.read_bytes()).hexdigest(),

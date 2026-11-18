@@ -51,6 +51,23 @@ def test_missing_bundled_data_does_not_discover_or_fall_back_to_an_iso(tmp_path)
     with pytest.raises(ValueError,match='game-data directory required'):module.boot_source(tmp_path,iso)
 
 
+def test_fresh_save_needs_valid_backing_and_matching_runtime_mount(tmp_path):
+    card = tmp_path / 'card.ps2'
+    win = r'C:\New Player\user-data\card.ps2'
+    made = f'[mc] created an empty formatted PC card: {win}\r\n'
+    mount = f'[mc] card in slot 1: {win}\r\n'
+    assert not module.first_save_ready(card, win, made + mount)
+    with card.open('wb') as f:
+        f.truncate(16384 * 528)
+    assert not module.first_save_ready(card, win, made + mount)
+    with card.open('r+b') as f:
+        f.write(b'Sony PS2 Memory Card Format 1.2.0.0')
+    assert module.first_save_ready(card, win, made + mount)
+    for log in (made, mount, made + mount.replace('New Player', 'Old Player'),
+                made + mount.replace('card.ps2', 'card.ps2 (new, unformatted)')):
+        assert not module.first_save_ready(card, win, log)
+
+
 def test_bundled_probe_requires_layout_not_pak(tmp_path):
     data=tmp_path/'game-data';data.mkdir()
     (data/'boot.elf').write_bytes(b'fixture')

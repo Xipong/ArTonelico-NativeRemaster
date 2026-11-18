@@ -446,6 +446,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             {L"PS2_AT1_TEXT_FONT", font}, {L"PS2_AT1_TEXT_PROPORTIONAL", proportional}});
     }
     p.args = {p.runner, p.boot_elf, L"--disc", p.disc_layout, L"--window", L"--memcard", p.card, L"--game-dir", p.data, L"--no-record"};
+    if (p.renderer == L"native") p.environment[L"PS2_PC_DEFAULT_CARD"] = L"1";
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
     if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }

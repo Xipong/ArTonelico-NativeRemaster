@@ -68,10 +68,16 @@ inline bool set_env(const char *name, const std::string &value) {
 // Returns false (and why, if asked) when the move did not happen. Defined in runtime/src/os.cpp.
 bool move_replacing(const std::string &from, const std::string &to, std::string *why = nullptr);
 
+#ifndef __EMSCRIPTEN__
+// Same-directory durable publication of a new file, never over an existing directory entry (including a dangling link).
+bool create_file_once(const std::filesystem::path &target, const void *data, std::size_t size, std::string &why);
+// Check the leaf and every ancestor below the volume root, without following symlinks/reparse points.
+bool path_without_links(const std::filesystem::path &target);
+#endif
+
 // Holds a lock file for as long as this object lives (in practice: the whole run), so that two runs of the program never use the
 // same memory card at the same time; each would write its own card over the other's saves. On Windows the file is opened with no
-// sharing and is deleted when it is closed, which the system also does when the program crashes or is killed; elsewhere it is an
-// flock(), which ends with the process too, and the empty file stays.
+// sharing; elsewhere it is an flock(). A Windows no-links lock is removed on normal release; a crash can leave its unlocked file.
 class FileLock {
 public:
     FileLock() = default;
@@ -79,12 +85,15 @@ public:
     FileLock &operator=(const FileLock &) = delete;
     ~FileLock() { release(); }
     // false when another run holds it (or the file cannot be made: then `why` says so and `busy` is false)
-    bool take(const std::string &file, bool &busy, std::string &why);
+    bool take(const std::string &file, bool &busy, std::string &why, bool no_links = false);
     void release();
     bool held() const { return handle_ != -1; }
 
 private:
     std::intptr_t handle_ = -1;
+#ifdef _WIN32
+    bool remove_on_release_ = false;
+#endif
 };
 
 // Replaces the file `target` (a UTF-8 path) with `size` bytes from `data` so that the file is always whole, the old one or the

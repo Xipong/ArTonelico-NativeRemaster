@@ -10,10 +10,12 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
 #include <cstdio>
+#include <limits>
 
 namespace ps2::os {
 
@@ -60,30 +62,140 @@ bool move_replacing(const std::string &from, const std::string &to, std::string 
 #endif
 }
 
-bool FileLock::take(const std::string &file, bool &busy, std::string &why) {
+#ifndef __EMSCRIPTEN__
+bool path_without_links(const std::filesystem::path &target) {
+    namespace fs = std::filesystem;
+    std::error_code error;
+    fs::path at = fs::absolute(target, error).lexically_normal();
+    if (error) return false;
+    fs::path root = at.root_path();
+#ifdef _WIN32
+    // The first component below a UNC server is the share (volume) root.
+    if (at.root_name().native().starts_with(L"\\\\")) {
+        const fs::path tail = at.relative_path();
+        if (tail.empty()) return false;
+        root /= *tail.begin();
+    }
+#endif
+    for (; !at.empty() && at != root; at = at.parent_path()) {
+#ifdef _WIN32
+        const DWORD attrs = GetFileAttributesW(at.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES) {
+            if (attrs & FILE_ATTRIBUTE_REPARSE_POINT) return false;
+        } else {
+            const DWORD code = GetLastError();
+            if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND) return false;
+        }
+#else
+        const auto status = fs::symlink_status(at, error);
+        if (fs::is_symlink(status) || (error && error != std::errc::no_such_file_or_directory)) return false;
+#endif
+    }
+    return true;
+}
+
+bool create_file_once(const std::filesystem::path &target, const void *data, std::size_t size, std::string &why) {
+    namespace fs = std::filesystem;
+    // Never reuse the ordinary save .tmp file. Only this invocation owns its staging file.
+    fs::path temp = target;
+    temp += ".pc-init-";
+#ifdef _WIN32
+    if (size > std::numeric_limits<DWORD>::max()) { why = "image too large"; return false; }
+    temp += std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+    const HANDLE h = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { why = system_message(GetLastError()); return false; }
+    DWORD written = 0;
+    const bool written_all = WriteFile(h, data, static_cast<DWORD>(size), &written, nullptr) && written == size && FlushFileBuffers(h);
+    const bool ok = CloseHandle(h) && written_all;
+#else
+    temp += "XXXXXX";
+    std::string temp_name = temp.native();
+    const int fd = mkstemp(temp_name.data());
+    if (fd < 0) { why = std::strerror(errno); return false; }
+    temp = temp_name;
+    const auto *next = static_cast<const std::uint8_t *>(data);
+    while (size) {
+        const ssize_t n = ::write(fd, next, size);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        next += n;
+        size -= static_cast<std::size_t>(n);
+    }
+    const bool synced = !size && fsync(fd) == 0;
+    const bool ok = ::close(fd) == 0 && synced;
+#endif
+    bool published = false;
+    if (!ok) why = "cannot write and sync the new card image";
+    else {
+        if (!env("PS2_TEST_CUT_BEFORE_RENAME").empty()) std::_Exit(3);
+#ifdef _WIN32
+        // Deliberately omit REPLACE_EXISTING and COPY_ALLOWED.
+        if (MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) return true;
+        why = system_message(GetLastError());
+#else
+        // link() installs the already synced image, atomically failing if any entry won the name.
+        published = ::link(temp.c_str(), target.c_str()) == 0;
+        if (!published) why = std::strerror(errno);
+#endif
+    }
+    std::error_code error;
+    fs::remove(temp, error);
+#ifndef _WIN32
+    if (published) {
+        const fs::path folder = target.parent_path();
+        const int dir = ::open(folder.empty() ? "." : folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (dir >= 0) { fsync(dir); ::close(dir); }
+    }
+#endif
+    return published;
+}
+#endif
+
+bool FileLock::take(const std::string &file, bool &busy, std::string &why, bool no_links) {
     release();
     busy = false;
 #ifdef _WIN32
-    const HANDLE h = CreateFileW(path(file).c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS,
-                                 FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    const HANDLE h = CreateFileW(path(file).c_str(), GENERIC_READ | GENERIC_WRITE | (no_links ? DELETE : 0), 0, nullptr, OPEN_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL | (no_links ? FILE_FLAG_OPEN_REPARSE_POINT : FILE_FLAG_DELETE_ON_CLOSE), nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD code = GetLastError();
         busy = code == ERROR_SHARING_VIOLATION;
         why = system_message(code);
         return false;
     }
+    if (no_links) {
+        FILE_ATTRIBUTE_TAG_INFO attrs{};
+        if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &attrs, sizeof attrs) ||
+            (attrs.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            why = "cannot use the lock as a regular, non-reparse file";
+            CloseHandle(h);
+            return false;
+        }
+        // Do not mark it delete-pending while it is held. A legacy runner must get a sharing violation, not access denied
+        // (which it interprets as a filesystem that cannot lock, and may then mount the card without a lock).
+        remove_on_release_ = true;
+    }
     handle_ = reinterpret_cast<std::intptr_t>(h);
     return true;
 #elif defined(__EMSCRIPTEN__)
     (void)file;
     (void)why;
+    (void)no_links;
     handle_ = 0;  // one page, one run: nothing to lock against
     return true;
 #else
-    const int fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    const int fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | (no_links ? O_NOFOLLOW : 0), 0644);
     if (fd < 0) {
         why = std::strerror(errno);
         return false;
+    }
+    if (no_links) {
+        struct stat info{};
+        if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1) {
+            why = "cannot use the lock as a regular, unlinked file";
+            ::close(fd);
+            return false;
+        }
     }
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         busy = errno == EWOULDBLOCK;
@@ -91,8 +203,10 @@ bool FileLock::take(const std::string &file, bool &busy, std::string &why) {
         ::close(fd);
         return false;
     }
-    const std::string text = std::to_string(getpid()) + "\n";
-    if (ftruncate(fd, 0) == 0 && ::write(fd, text.data(), text.size()) < 0) {}
+    if (!no_links) {
+        const std::string text = std::to_string(getpid()) + "\n";
+        if (ftruncate(fd, 0) == 0 && ::write(fd, text.data(), text.size()) < 0) {}
+    }
     handle_ = fd;
     return true;
 #endif
@@ -101,7 +215,13 @@ bool FileLock::take(const std::string &file, bool &busy, std::string &why) {
 void FileLock::release() {
     if (handle_ == -1) return;
 #ifdef _WIN32
-    CloseHandle(reinterpret_cast<HANDLE>(handle_));
+    const auto h = reinterpret_cast<HANDLE>(handle_);
+    if (remove_on_release_) {
+        FILE_DISPOSITION_INFO disposition{TRUE};
+        SetFileInformationByHandle(h, FileDispositionInfo, &disposition, sizeof disposition);
+        remove_on_release_ = false;
+    }
+    CloseHandle(h);
 #elif !defined(__EMSCRIPTEN__)
     ::close(static_cast<int>(handle_));
 #endif

@@ -152,7 +152,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     for (auto key : {L"PS2_GS", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
                     L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
                     L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
-                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER",
+                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER",
                     L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
                     L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
                     L"PS2_AT1_NATIVE_BATTLE_NAMES", L"PS2_AT1_NATIVE_BATTLE_COMMANDS",
@@ -451,6 +451,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertEqual(payload['renderer'], 'native')
         self.assertEqual(payload['language'], 'japanese')
         self.assertFalse(any(key.startswith('PS2_AT1_') for key in payload['environment']))
+        self.assertEqual(payload['environment']['PS2_PC_DEFAULT_CARD'], '1')
         self.assertEqual(payload['environment']['PS2_GS'], 'gpu')
         self.assertEqual(payload['environment']['PS2_GS_BACKEND'], '')
         self.assertEqual(payload['environment']['PS2_NO_LIMIT'], '0')
@@ -1217,6 +1218,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             data = relocated / 'own data данные'
             env = self.winenv.copy()
             hostile = {'PS2_NO_LIMIT': '1', 'PS2_VU_CXX': 'C:\\unbundled-sdk\\clang++.exe', 'PS2_PAD_SCRIPT': 'fake',
+                       'PS2_PC_DEFAULT_CARD': '1',
                        'PS2_EE_LIVE': 'sdk-enabled', 'PS2_GS_BACKEND': 'wrong', 'SDL_AUDIODRIVER': 'dummy',
                        'PS2_PCSX2_GS_SNAPSHOT': 'C:\\unowned.bmp', 'PS2_WINDOW_TITLE': 'hostile', 'DOD_TEST': '1', 'SDL_VIDEODRIVER': 'dummy',
                        'SteamAppId': 'synthetic-boundary-only', 'SDL_GAMECONTROLLERCONFIG': 'synthetic-preserve'}
@@ -1240,6 +1242,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             self.assertEqual(child_env['PS2_PCSX2_GS_CACHE'], builder.winpath(data / 'cache/gs'))
             self.assertEqual(child_env['TEMP'], builder.winpath(data / 'tmp'))
             self.assertEqual(child_env['PS2_NO_LIMIT'], '0')
+            self.assertEqual(child_env['PS2_PC_DEFAULT_CARD'], '')
             for key in ('PS2_VU_CXX', 'PS2_PAD_SCRIPT', 'PS2_PCSX2_GS_SNAPSHOT', 'DOD_TEST', 'SDL_AUDIODRIVER', 'SDL_VIDEODRIVER'):
                 self.assertEqual(child_env[key], '')
             self.assertEqual(child_env['PS2_WINDOW_TITLE'], 'Ar tonelico')

@@ -14,6 +14,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -128,10 +129,121 @@ int child(const char *mode, const fs::path &p) {
 #endif
 }
 
+// Guest-side filesystem observer using the actual SIO2 card packets, not card_image() or a raw image patch. It walks the
+// superblock, indirect FAT, FAT and directory, appends a file to the initially empty root, and follows the links on readback.
+Bytes card_packet(Bytes in, unsigned output) {
+    using ps2::iop::sio2::write;
+    write(0x1F808268, 0xC);
+    write(0x1F808200, 2 | (static_cast<unsigned>(in.size()) << 8) | (output << 18));
+    for (auto byte : in) write(0x1F808260, byte);
+    Bytes out(output);
+    for (auto &byte : out) byte = ps2::iop::sio2::read(0x1F808264);
+    const auto ack = in[1] == 0x22 || in[1] == 0x23 ? output - 2 : 2;
+    if (out[ack] != 0x2B || out.back() != 0x55) throw std::runtime_error("SIO2: no memory card acknowledgment");
+    return out;
+}
+
+Bytes card_page(unsigned page, Bytes bytes = {}) {
+    if (page >= 16384) throw std::runtime_error("page out of range");
+    const bool writing = !bytes.empty();
+    card_packet({0x81, static_cast<std::uint8_t>(writing ? 0x22 : 0x23), static_cast<std::uint8_t>(page),
+                 static_cast<std::uint8_t>(page >> 8), 0, 0, 0, 0, 0}, 9);
+    if (writing) {
+        bytes.resize(528);
+        ps2::iop::sio2::page_ecc(bytes.data(), bytes.data() + 512);
+    }
+    for (unsigned pos = 0; pos < 528; pos += 128) {
+        const auto n = static_cast<std::uint8_t>(std::min(128u, 528 - pos));
+        if (writing) {
+            Bytes in{0x81, 0x42, n};
+            in.insert(in.end(), bytes.begin() + pos, bytes.begin() + pos + n);
+            std::uint8_t sum = 0;
+            for (unsigned i = pos; i < pos + n; ++i) sum ^= bytes[i];
+            in.insert(in.end(), {sum, 0, 0});
+            card_packet(std::move(in), n + 6);
+        } else {
+            const Bytes out = card_packet({0x81, 0x43, n}, n + 6);
+            std::uint8_t sum = 0;
+            for (unsigned i = 0; i < n; ++i) sum ^= out[4 + i];
+            if (sum != out[4 + n]) throw std::runtime_error("SIO2: wrong read checksum");
+            bytes.insert(bytes.end(), out.begin() + 4, out.begin() + 4 + n);
+        }
+    }
+    bytes.resize(512);
+    return bytes;
+}
+
+bool card_fs(bool save) {
+    const auto word = [](const Bytes &p, unsigned at) {
+        std::uint32_t w = 0;
+        for (unsigned i = 0; i < 4; ++i) w |= static_cast<std::uint32_t>(p.at(at + i)) << (8 * i);
+        return w;
+    };
+    const auto put = [](Bytes &p, unsigned at, std::uint32_t w) {
+        for (unsigned i = 0; i < 4; ++i) p.at(at + i) = static_cast<std::uint8_t>(w >> (8 * i));
+    };
+    const Bytes super = card_page(0);
+    if (std::memcmp(super.data(), "Sony PS2 Memory Card Format ", 28) || word(super, 40) != 0x00020200) return false;
+    const unsigned alloc = word(super, 52), root = word(super, 60), end = word(super, 56);
+    if (alloc >= 8192 || end < 3 || end > 8192 - alloc || root >= 128) return false;
+    const unsigned indirect = word(super, 80);
+    if (!indirect || indirect >= alloc) return false;
+    const unsigned fat_cluster = word(card_page(2 * indirect), 0);
+    if (!fat_cluster || fat_cluster >= alloc) return false;
+    const unsigned fat = 2 * fat_cluster;
+    Bytes entries = card_page(fat), dot = card_page(2 * (alloc + root));
+    const Bytes payload = pattern(512, 77);
+    constexpr char name[] = "PC-SAVE-TEST";
+    if (save) {
+        if (word(dot, 4) != 2 || word(entries, 4 * root) != 0xFFFFFFFF) return false;
+        unsigned free[2] = {}, count = 0;
+        for (unsigned i = 0; i < std::min(end, 128u) && count < 2; ++i)
+            if (word(entries, i * 4) == 0x7FFFFFFF) free[count++] = i;
+        if (count != 2) return false;
+        Bytes file(512, 0);
+        put(file, 0, 0x8497);  // exists, regular file, read/write/execute
+        put(file, 4, static_cast<std::uint32_t>(payload.size()));
+        put(file, 16, free[1]);
+        std::memcpy(file.data() + 64, name, sizeof name);
+        put(dot, 4, 3);
+        put(entries, 4 * root, 0x80000000 | free[0]);
+        for (unsigned n : free) put(entries, 4 * n, 0xFFFFFFFF);
+        card_page(fat, entries);
+        card_page(2 * (alloc + root), dot);
+        card_page(2 * (alloc + free[0]), file);
+        card_page(2 * (alloc + free[1]), payload);
+        ps2::flush_memory_card(false);
+        return true;
+    }
+    const std::uint32_t next = word(entries, 4 * root);
+    if (word(dot, 4) != 3 || !(next & 0x80000000) || (next & 0x7FFFFFFF) >= std::min(end, 128u)) return false;
+    const Bytes file = card_page(2 * (alloc + (next & 0x7FFFFFFF)));
+    const unsigned cluster = word(file, 16);
+    return (word(file, 0) & 0x8010) == 0x8010 && word(file, 4) == payload.size() &&
+           !std::memcmp(file.data() + 64, name, sizeof name) && cluster < std::min(end, 128u) &&
+           word(entries, 4 * cluster) == 0xFFFFFFFF && card_page(2 * (alloc + cluster)) == payload;
+}
+
 // The child: put the card file in slot 1 (as the runner does at boot), let the test switch of sio2.cpp change page 4000 at frame 0
 // as if the game had saved, then end the run the usual way (the card file is written) or as after a crash.
 int run_child(const std::string &mode, const std::string &card) {
     ps2::g_options.memcard_path = card;
+    if (mode.starts_with("pc-card-")) {
+        ps2::g_options.game_dir = ps2::os::utf8(ps2::os::path(card).parent_path());
+        ps2::os::set_env("PS2_PC_DEFAULT_CARD", mode == "pc-card-legacy" ? "0" : "1");
+        if (mode == "pc-card-cut") ps2::os::set_env("PS2_TEST_CUT_BEFORE_RENAME", "1");
+        ps2::iop::sio2::reset();
+        Bytes image;
+        const bool present = ps2::iop::sio2::card_image(image, true);
+        if (mode == "pc-card-none") return present ? 1 : 0;
+        if (!present) return 1;
+        if (mode == "pc-card-blank" || mode == "pc-card-legacy") return image == Bytes(kCardBytes, 0xFF) ? 0 : 1;
+        if (mode == "pc-card-save" || mode == "pc-card-read") {
+            try { return card_fs(mode == "pc-card-save") ? 0 : 1; }
+            catch (const std::exception &e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
+        }
+        return whole(image) && image[0] == 'S' ? 0 : 1;
+    }
     ps2::os::set_env("PS2_TEST_CARD_DIRTY", mode == "raw-card" ? "0,raw" : "0");
     if (mode == "cut-card" || mode == "cut-file") ps2::os::set_env("PS2_TEST_CUT_BEFORE_RENAME", "1");
     if (mode == "cut-file") {
@@ -425,6 +537,74 @@ void file_cases() {
     check(!fs::exists(dir / "state.p2s.tmp"), "normal write: no temporary file is left");
 }
 
+void pc_card_cases() {
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2";
+        check(child("pc-card-init", card) == 0 && whole(read_file(card)), "PC: new default is formatted and published on first mount");
+        check(child("pc-card-save", card) == 0 && child("pc-card-read", card) == 0, "PC: SIO2 guest filesystem save, close, relaunch and read");
+        const Bytes saved = read_file(card);
+        check(child("pc-card-init", card) == 0 && read_file(card) == saved, "PC: mounting an existing save cannot seed over it");
+    }
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", custom = dir / "custom.ps2";
+        check(child("pc-card-legacy", card) == 0 && !fs::exists(card), "PC: plain --memcard behavior is unchanged");
+        check(child("pc-card-blank", custom) == 0 && !fs::exists(custom), "PC: opt-in does not seed a non-default path");
+        const Bytes blank(kCardBytes, 0xFF);
+        write_file(card, blank);
+        check(child("pc-card-blank", card) == 0 && read_file(card) == blank, "PC: existing erased card is not seeded");
+        write_file(card, {});
+        check(child("pc-card-blank", card) == 0 && fs::file_size(card) == 0, "PC: existing zero-byte card is not seeded");
+        const Bytes good = valid_card(79);
+        fs::create_directory(dir / "card.backups");
+        write_file(dir / "card.backups/card_test.ps2", good);
+        write_file(card, {1, 2, 3});
+        check(child("pc-card-init", card) == 0 && read_file(card) == good, "PC: existing damage follows normal backup recovery");
+        const auto damaged = files_starting(dir, "card.damaged-");
+        check(damaged.size() == 1 && read_file(damaged.front()) == Bytes({1, 2, 3}), "PC: damaged original is kept");
+    }
+    for (const char *name : {"card.backups", "card.crash.ps2", "card.fresh.ps2", "card.ps2.tmp", "card.damaged-observed.ps2"}) {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", artifact = dir / name;
+        const Bytes old{10, 20, 30};
+        write_file(artifact, old);
+        check(child("pc-card-none", card) == 0 && !fs::exists(card) && read_file(artifact) == old,
+              std::string("PC: missing card + ") + name + " neither seeds nor changes recovery evidence");
+    }
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2";
+        ps2::os::FileLock owner;
+        bool busy = false;
+        std::string why;
+        check(owner.take(ps2::os::utf8(dir / "card.ps2.lock"), busy, why, true) &&
+              child("pc-card-none", card) == 0 && !fs::exists(card), "PC: second process cannot seed while card lock is held");
+        owner.release();
+        check(child("pc-card-cut", card) == 3 && !fs::exists(card), "PC: cut before publish leaves no partial default card");
+        const auto staged = files_starting(dir, "card.ps2.pc-init-");
+        check(staged.size() == 1 && whole(read_file(staged.front())), "PC: interrupted staging file is whole but not the live card");
+        check(child("pc-card-init", card) == 0 && staged.size() == 1 && read_file(card) == read_file(staged.front()),
+              "PC: relaunch safely seeds after an interrupted first launch");
+        const Bytes winning{1, 9, 3};
+        write_file(card, winning);
+        check(!ps2::os::create_file_once(card, "lost race", 9, why) && read_file(card) == winning &&
+              files_starting(dir, "card.ps2.pc-init-") == staged, "PC: publication fails rather than replacing a concurrent winner");
+    }
+    {
+        const fs::path dir = fresh_folder(), card = dir / "card.ps2", other = dir / "other";
+        std::error_code ec;
+        fs::create_symlink(other, card, ec);
+        if (!ec) {
+            std::string why;
+            check(child("pc-card-none", card) == 0 && !ps2::os::create_file_once(card, "no", 2, why) &&
+                  fs::is_symlink(fs::symlink_status(card)) && !fs::exists(other), "PC: dangling symlink is not a missing entry");
+            const Bytes linked = valid_card(80);
+            write_file(other, linked);
+            check(child("pc-card-none", card) == 0 && read_file(other) == linked, "PC: existing card symlink is not used or changed");
+            fs::remove(card);
+            fs::create_symlink(other, dir / "card.ps2.lock");
+            check(child("pc-card-none", card) == 0 && read_file(other) == linked && !fs::exists(card), "PC: lock symlink target is untouched");
+        } else std::fprintf(stderr, "SKIP: cannot create card symlink: %s\n", ec.message().c_str());
+    }
+}
+
 void game_folders() {
     auto &options = ps2::g_options;
     const fs::path base = fs::absolute(g_work).lexically_normal();
@@ -449,13 +629,14 @@ int main(int argc, char **argv) {
 #ifdef _WIN32
     if (g_self.size() < 4 || g_self.substr(g_self.size() - 4) != ".exe") g_self += ".exe";
 #endif
-    g_work = argc > 1 ? fs::path(argv[1]) : fs::temp_directory_path() / "ps2savetest";
+    g_work = argc > 1 ? fs::absolute(argv[1]) : fs::temp_directory_path() / "ps2savetest";
     std::error_code error;
     fs::remove_all(g_work, error);
     fs::create_directories(g_work);
     game_folders();
     card_cases();
     guard_cases();
+    pc_card_cases();
     file_cases();
     std::printf("save files: %d of %d checks passed, %d failed\n", checks - failed, checks, failed);
     if (!failed) fs::remove_all(g_work, error);

@@ -497,6 +497,74 @@ bool restore_backup(const std::string &named, bool empty, std::vector<std::uint8
 #endif
 }
 
+#ifndef __EMSCRIPTEN__
+// The fixed 8 MB PS2 filesystem layout documented in scripts/mcformat.py ([mymc] format and [ps2sdk mcman] mcman_format2).
+// Only the superblock, indirect FAT, FAT and two root directory entries are written. All other pages (including both
+// backup blocks) are erased. This builds a new image in memory; it never takes existing card data as input.
+std::vector<std::uint8_t> formatted_pc_card() {
+    constexpr unsigned first_ifc = 8, first_fat = 9, root = 41;
+    constexpr unsigned backup1 = 1023, backup2 = 1022, alloc_end = backup2 * (kBlockPages / 2) - root;
+    std::vector<std::uint8_t> image(kCardBytes, 0xFF);
+    const auto page = [&](unsigned n) { return image.data() + n * kPageBytes; };
+    const auto le16 = [](std::uint8_t *p, unsigned value) { p[0] = value & 0xFF; p[1] = value >> 8; };
+    const auto le32 = [&](std::uint8_t *p, std::uint32_t value) { le16(p, value & 0xFFFF); le16(p + 2, value >> 16); };
+
+    auto *super = page(0);
+    std::memset(super, 0, 512);
+    constexpr char version[] = "Sony PS2 Memory Card Format 1.2.0.0";
+    std::memcpy(super, version, sizeof version - 1);
+    le16(super + 40, 512);
+    le16(super + 42, 2);
+    le16(super + 44, kBlockPages);
+    le16(super + 46, 0xFF00);
+    le32(super + 48, kPages / 2);
+    le32(super + 52, root);
+    le32(super + 56, alloc_end);
+    le32(super + 64, backup1);
+    le32(super + 68, backup2);
+    le32(super + 80, first_ifc);
+    std::memset(super + 208, 0xFF, 128);  // no bad blocks
+    super[336] = 2;  // PS2 card
+    super[337] = 0x2B;
+    page_ecc(super, super + 512);
+
+    for (unsigned cluster = first_fat; cluster < root; ++cluster)
+        le32(page(first_ifc * 2) + (cluster - first_fat) * 4, cluster);
+    for (unsigned index = 1; index < alloc_end; ++index)
+        le32(page(first_fat * 2 + index / 128) + (index % 128) * 4, 0x7FFFFFFF);
+
+    for (unsigned i = 0; i < 2; ++i) {
+        auto *entry = page(root * 2 + i);
+        std::memset(entry, 0, 512);
+        le16(entry, i == 0 ? 0x8427 : 0xA426);
+        le32(entry + 4, i == 0 ? 2 : 0);
+        // Root metadata only, fixed 2000-01-01 00:00:00 for reproducible blank images; actual guest saves date themselves.
+        for (unsigned offset : {8u, 24u}) {
+            entry[offset + 4] = entry[offset + 5] = 1;
+            le16(entry + offset + 6, 2000);
+        }
+        std::memcpy(entry + 64, i == 0 ? "." : "..", i + 1);
+    }
+    for (unsigned n = first_ifc * 2; n < (root + 1) * 2; ++n) page_ecc(page(n), page(n) + 512);
+    return image;
+}
+
+// Even a dangling recovery link or unreadable directory is evidence against a clean install. Leave all such files to the
+// existing recovery workflow. Our own abandoned staging names can be ignored, but are never reused or removed on startup.
+bool no_card_history(const std::filesystem::path &card) {
+    namespace fs = std::filesystem;
+    std::error_code error;
+    for (fs::directory_iterator it(card.parent_path(), error), end; !error && it != end; it.increment(error)) {
+        std::string name = os::utf8(it->path().filename());
+#ifdef _WIN32
+        for (char &c : name) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+#endif
+        if (name.starts_with("card.") && name != "card.ps2.lock" && !name.starts_with("card.ps2.pc-init-")) return false;
+    }
+    return !error;
+}
+#endif
+
 // A card file that is there but cannot be used is never taken as a blank card: the game would offer to format it, and the
 // formatted card would then be written over the file and the saves in it would be gone. When the file is damaged (the wrong size,
 // pages that do not fit their ECC, or 0 bytes while backups exist) and a good backup exists, the backup takes its place and the
@@ -512,12 +580,26 @@ void load_card() {
     c.looked = true;
     const std::string &named = g_options.memcard_path;
     const std::string fresh = beside(named, "fresh");
+    bool pc_default = false;
+#ifndef __EMSCRIPTEN__
+    const auto target = os::path(named);
+    pc_default = os::env("PS2_PC_DEFAULT_CARD") == "1" && !g_options.game_dir.empty() && target.is_absolute() &&
+                 target == os::path(g_options.game_dir) / "card.ps2";
+    if (pc_default && (!os::path_without_links(target) || !os::path_without_links(os::path(named + ".lock")))) {
+        std::fprintf(stderr, "[mc] default PC card or lock path cannot be used safely; no card is mounted: %s\n", named.c_str());
+        return;
+    }
+#endif
     bool busy = false;
     std::string why;
-    if (!c.owner.take(named + ".lock", busy, why)) {
+    if (!c.owner.take(named + ".lock", busy, why, pc_default)) {
         if (busy) {
             std::fprintf(stderr, "[mc] warning: another copy of the game is running with the memory card %s.\n", named.c_str());
             std::fprintf(stderr, "[mc]          Two runs would write their saves over each other's, so this run has no card in slot 1.\n");
+            return;
+        }
+        if (pc_default) {
+            std::fprintf(stderr, "[mc] cannot lock the default PC card; no card is mounted: %s (%s)\n", named.c_str(), why.c_str());
             return;
         }
         std::fprintf(stderr, "[mc] note: cannot make the lock file %s.lock (%s); the card is used without it.\n", named.c_str(), why.c_str());
@@ -525,6 +607,21 @@ void load_card() {
     std::vector<std::uint8_t> data;
     c.file = named;
     CardFile got = read_card_file(named, data, why);
+#ifndef __EMSCRIPTEN__
+    if (pc_default && got == CardFile::missing) {
+        if (!os::path_without_links(target) || !no_card_history(target)) {
+            std::fprintf(stderr, "[mc] default card is missing, but its path or neighboring card files need attention; no card is created: %s\n", named.c_str());
+            return;
+        }
+        data = formatted_pc_card();
+        if (!os::create_file_once(target, data.data(), data.size(), why)) {
+            std::fprintf(stderr, "[mc] cannot safely create the default PC card; no card is mounted: %s (%s)\n", named.c_str(), why.c_str());
+            return;
+        }
+        got = CardFile::good;
+        std::fprintf(stderr, "[mc] created an empty formatted PC card: %s\n", named.c_str());
+    }
+#endif
     const bool has_backups = !list_backups(named).empty();
     if ((got == CardFile::damaged && (has_backups || data.size() == kCardBytes)) || (got == CardFile::empty && has_backups)) {
         std::fprintf(stderr, "[mc] warning: the memory card %s is damaged: %s.\n", named.c_str(), got == CardFile::empty ? "the file is empty" : why.c_str());
