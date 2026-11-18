@@ -93,15 +93,53 @@ bool number_shape(const std::uint32_t *p, const battle_numbers::Row &row, unsign
            p[18]==f((bounds.u+bounds.width)*16+8) && p[19]==f((bounds.v+bounds.height)*16+8);
 }
 
+struct NumberCache {
+    struct Entry {
+        battle_numbers::Number current, maximum;
+        battle_numbers::Kind kind{};
+        std::vector<std::uint32_t> pixels;
+        std::uint64_t submit=~0ull;
+        std::uint32_t at=~0u;
+    };
+    std::shared_ptr<const at1::resources::SourceCatalog> owner;
+    std::optional<::at1::battle_glyphs::Atlas> atlas;
+    std::array<Entry,24> rows;
+    unsigned next{};
+
+    std::uint32_t payload(const battle_numbers::Row &row) {
+        auto current_owner=std::atomic_load(&battle::sources);
+        if (owner!=current_owner) {
+            atlas.reset();
+            rows={};
+            next=0;
+            owner=std::move(current_owner);
+            if (owner) atlas=::at1::battle_glyphs::find_atlas(*owner);
+        }
+        if (!atlas) return ~0u;
+        const auto key_match=[&](const Entry &entry) {
+            return !entry.pixels.empty() && entry.kind==row.kind &&
+                   entry.current.text()==row.current.number.text() &&
+                   entry.maximum.text()==row.maximum.number.text();
+        };
+        auto entry=std::find_if(rows.begin(),rows.end(),key_match);
+        if (entry==rows.end()) {
+            std::vector<std::uint32_t> pixels(row.width()*row.height());
+            if (!battle_numbers::paint(row,[&](unsigned x,unsigned y){return atlas->pixel(x,y);},pixels)) return ~0u;
+            entry=rows.begin()+next;
+            next=(next+1)%rows.size();
+            *entry={row.current.number,row.maximum.number,row.kind,std::move(pixels)};
+        }
+        if (entry->submit!=g_serial) {
+            entry->at=material_payload(entry->pixels);
+            entry->submit=g_serial;
+        }
+        return entry->at;
+    }
+} g_number_cache;
+
 NumberPlans plan_battle_numbers(std::uint32_t prims,const Range &fb,const Range &z) {
     NumberPlans result;
     if (!battle_numbers::active || !g_battle_probe.tracking() || prims<2) return result;
-    const auto candidates=battle_numbers::pending.snapshot();
-    if (std::none_of(candidates.begin(),candidates.end(),[](const auto &row){return row.serial!=0;})) return result;
-    const auto catalog=std::atomic_load(&battle::sources);
-    if (!catalog) return result;
-    const auto atlas=::at1::battle_glyphs::find_atlas(*catalog);
-    if (!atlas) return result;
     auto &batch=g_batch;
     const auto prim=[&](unsigned i){return batch.prims.data()+i*kPrimWords;};
     const auto setup=[&](const std::uint32_t *p){return batch.setups.data()+p[0]*kSetupWords;};
@@ -112,12 +150,18 @@ NumberPlans plan_battle_numbers(std::uint32_t prims,const Range &fb,const Range 
             if (j!=9 && j!=22 && a[j]!=b[j]) return false;
         return true;
     };
+    std::optional<battle_numbers::Pending::Rows> candidates;
     for (unsigned i=0;i<prims && result.size()<16;) {
         const auto *first=prim(i);
         const auto *base=setup(first);
         if (!number_candidate(first,base)) { ++i; continue; }
+        if (!candidates) {
+            candidates=battle_numbers::pending.snapshot();
+            if (std::none_of(candidates->begin(),candidates->end(),[](const auto &row){return row.serial!=0;}))
+                return result;
+        }
         const battle_numbers::Row *owned=nullptr;
-        for (const auto &row : candidates) {
+        for (const auto &row : *candidates) {
             if (!row.serial || row.glyphs()>prims-i || !number_shape(first,row,row.storage_position(0))) continue;
             bool match=true;
             for (unsigned j=0;match && j<row.glyphs();++j) {
@@ -125,7 +169,10 @@ NumberPlans plan_battle_numbers(std::uint32_t prims,const Range &fb,const Range 
                 const auto *s=setup(p);
                 match=number_candidate(p,s) && same_setup(base,s) && first[13]==p[13] &&
                       number_shape(p,row,row.storage_position(j));
-                if (!match) break;
+            }
+            for (unsigned j=0;match && j<row.glyphs();++j) {
+                const auto *p=prim(i+j);
+                const auto *s=setup(p);
                 const auto &request=batch.hd[p[0]];
                 if (request.clamp || request.mipmapped) { match=false; break; }
                 const auto used=pages(s[12],s[13],s[14],0,0,255,127);
@@ -145,13 +192,8 @@ NumberPlans plan_battle_numbers(std::uint32_t prims,const Range &fb,const Range 
         if (!owned) { ++i; continue; }
         const auto &row=*owned;
         const unsigned width=row.width(),height=row.height();
-        std::array<std::uint32_t,battle_numbers::max_width*battle_numbers::max_height> pixels;
-        const auto ink=std::span(pixels).first(width*height);
-        if (!battle_numbers::paint(row,[&](unsigned x,unsigned y){return atlas->pixel(x,y);},ink)) {
-            ++i; continue;
-        }
-        const auto at=material_payload(ink);
-        if (at==~0u) break;
+        const auto at=g_number_cache.payload(row);
+        if (at==~0u) { ++i; continue; }
         NumberPlan plan{i,row.glyphs(),{},{},{at,width,height,0,0,width,height,4u},row};
         std::copy_n(first,kPrimWords,plan.shape.begin());
         std::copy_n(base,kSetupWords,plan.setup.begin());
@@ -175,6 +217,30 @@ NumberPlans plan_battle_numbers(std::uint32_t prims,const Range &fb,const Range 
     return result;
 }
 
+bool trace_number(std::uint64_t frame) {
+    static const auto spec=os::env("PS2_AT1_BATTLE_NUMBERS_TRACE");
+    if (spec.empty()) return false;
+    static unsigned reports=0;
+    if (reports>=256) return false;
+    const auto selected=[&] {
+        if (spec=="1") return true;
+        // Optional exact frames separated by commas, for reproducible private
+        // captures without retaining an unbounded stream of game values.
+        const char *at=spec.data(), *end=at+spec.size();
+        bool matched=false;
+        while (at!=end) {
+            std::uint64_t value=0;
+            const auto [next,error]=std::from_chars(at,end,value);
+            if (error!=std::errc{} || (next!=end && *next!=',')) return false;
+            matched=matched || value==frame;
+            at=next==end ? next : next+1;
+        }
+        return matched;
+    }();
+    if (selected) ++reports;
+    return selected;
+}
+
 void replace_number_shapes(NumberPlans &plans,std::uint32_t prims,std::uint32_t &rewritten) {
     auto &batch=g_batch;
     auto *shapes=batch.prims.data();
@@ -190,12 +256,11 @@ void replace_number_shapes(NumberPlans &plans,std::uint32_t prims,std::uint32_t 
         batch.mips.insert(batch.mips.end(),kMipWords,0);
         ++written;
         cursor=plan.first+plan.count;
-        static const bool trace=os::env("PS2_AT1_BATTLE_NUMBERS_TRACE")=="1";
-        static unsigned reports=0;
-        if (trace && reports++<48) {
+        const auto frame=frame_count();
+        if (trace_number(frame)) {
             const auto a=plan.row.current.number.text(), b=plan.row.maximum.number.text();
             std::fprintf(stderr,"[at1-battle-numbers] frame=%llu placed=%.*s%c%.*s at=%d,%d glyphs=%u\n",
-                static_cast<unsigned long long>(frame_count()),int(a.size()),a.data(),
+                static_cast<unsigned long long>(frame),int(a.size()),a.data(),
                 plan.row.kind==battle_numbers::Kind::burst ? '%' : '/',int(b.size()),b.data(),
                 plan.row.current.x,plan.row.current.y,plan.count);
         }

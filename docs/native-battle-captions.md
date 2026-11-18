@@ -64,7 +64,7 @@ native renderer prepares battle labels as transient RGBA8 materials. The
 existing text file and keys also control these rendered sprites. The game
 loads the text at startup.
 
-The authenticated loose resources from \`fpack/battle.fp\` supply the three
+The authenticated loose resources from `fpack/battle.fp` supply the three
 original sheets. Each original command, name, heading, or stat sprite is
 identified by its exact fixed-point UV bounds and by its original indexed
 image and latched palette. The two raster paths use the same generated
@@ -75,13 +75,40 @@ the original sprite in place.
 
 The mode needs the loose retail battle resources already supplied by the
 component-data PLAYER. It uses the bundled Unicode caption face and the
-existing \`battle.at1text\` file. It needs no replacement image files or optional
+existing `battle.at1text` file. It needs no replacement image files or optional
 HD pack. Japanese uses the regular original sprite path.
 
-The asset-backed test in \`tests/test_native_battle_captions.py\` exercises the
+The asset-backed test in `tests/test_native_battle_captions.py` exercises the
 material dimensions and alpha, the original-language path, and the effect of
 editing two UTF-8 rows. For a rendering acceptance run, capture the actual
-displayed first ring and party HUD. A \`prepared\` line from the renderer means
+displayed first ring and party HUD. A `prepared` line from the renderer means
 it submitted a candidate material. Compare the displayed region to verify
 that the renderer preserved the sprite placement and drew the edited word.
 Set `PS2_AT1_BATTLE_MATERIAL_TRACE=1` for this diagnostic run.
+
+## Live battle numbers
+
+In the native Windows player, party HP and MP and the Burst percentage use
+their actual battle values. The stock battle formatter supplies each integer.
+The native renderer lays out the complete current/maximum or percentage string
+using the original numeral, slash, and percent glyphs from authenticated
+`AT_BATTLE` data. The game assembles and draws the string at its original HUD
+position at the active render percentage.
+
+Numbers work in Japanese and the Russian prologue. The editable UTF-8 table
+continues to control labels such as HP/MP labels and ring commands.
+The current/maximum format and percent sign follow the original game.
+Unexpected decimal strings, overlapping runs, or unverified draw state use
+original rendering. The same fallback applies when the original number sprites
+span more than one draw batch.
+
+The original retail battle font contains two sizes. Party stat digits advance
+9 pixels and use the small slash; Burst digits advance 19 pixels and use the
+larger percent glyph. Stock palette colors, baseline, and field alignment come
+from the corresponding font and draw list. The native text run keeps neighboring
+atlas artwork out of the number coverage.
+
+For a private diagnostic run, `PS2_AT1_BATTLE_NUMBERS_TRACE` can name a
+comma-separated list of captured render frames. `1` enables a bounded first
+set of placement messages. The exact placed values and displayed frames
+together verify that the native renderer used the live integers.

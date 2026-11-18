@@ -80,18 +80,20 @@ inline std::optional<Row> pair(Field current, Field maximum) {
     Row row{current,maximum};
     const int current_right=current.x+int(current.number.size*9)*current.step;
     if (row.end_x()!=current_right+45*current.step || row.end_x()>16*640 ||
-        row.width()>max_width || current.y>16*(448-row.height()) || maximum.x<row.delimiter_x()) return {};
+        row.width()>max_width || current.y>16*(448-int(row.height())) ||
+        maximum.x<row.delimiter_x()+8*current.step) return {};
     return row;
 }
 inline std::optional<Row> percentage(Field value) {
     if (!valid(value) || value.step!=16) return {};
     Row row{value,{},Kind::burst};
-    if (row.end_x()>16*640 || row.width()>max_width || value.y>16*(448-row.height())) return {};
+    if (row.end_x()>16*640 || row.width()>max_width || value.y>16*(448-int(row.height()))) return {};
     return row;
 }
 
-// Compose the semantic string before drawing. Original slash and digits may
-// have overlapping cells, but only rows with disjoint nonzero ink combine.
+// Compose the semantic string before drawing. In the one-cell overlap
+// between the slash and a four-digit maximum, the original masks share a
+// neutral outline color. Combine that color with GS source-over coverage.
 template<class Pixel>
 bool paint(const Row &row,Pixel pixel,std::span<std::uint32_t> out) {
     const unsigned width=row.width(), height=row.height();
@@ -106,8 +108,13 @@ bool paint(const Row &row,Pixel pixel,std::span<std::uint32_t> out) {
                 const auto color=pixel(bounds.u+x,bounds.v+y);
                 if (!(color>>24)) continue;
                 auto &dest=out[y*width+left+x];
-                if ((color>>24)>128 || (dest>>24)) return false;
-                dest=color;
+                const unsigned alpha=color>>24, old_alpha=dest>>24;
+                if (alpha>128) return false;
+                if (!old_alpha) { dest=color; continue; }
+                constexpr std::uint32_t outline=0x323232;
+                if ((color&0xffffff)!=outline || (dest&0xffffff)!=outline) return false;
+                const unsigned combined=old_alpha+alpha-(old_alpha*alpha+64)/128;
+                dest=outline|(combined<<24);
             }
     }
     return true;
