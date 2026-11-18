@@ -60,7 +60,8 @@ def native_json(exe, *args, env=None, cwd=None):
 
 
 SOURCE_BINDINGS = ('native/port_launcher.cpp', 'native/at1_player_settings.hpp',
-                   'native/at1_battle_text.hpp', 'config/launcher-defaults.ini')
+                   'native/at1_battle_text.hpp', 'native/at1_named_text.hpp',
+                   'native/at1_utf8.hpp', 'config/launcher-defaults.ini')
 LIBRARIES = ('-lbcrypt', '-lshell32', '-luser32')
 EXPECTED_ELF = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 CALLBACK_SOURCE = r"""
