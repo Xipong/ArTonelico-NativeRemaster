@@ -4097,6 +4097,61 @@ bool scene_identity_feedback(const std::uint32_t *s, const std::uint32_t *r, boo
            f(r[18]) == (x+w)*16 && f(r[19]) == (y+h)*16;
 }
 
+// Signed nearest point translation of an exact target sample. A half-pixel
+// tie selects the higher source pixel, matching floor(center + displacement).
+std::int32_t scene_feedback_shift(std::int32_t delta16, std::uint32_t physical, std::uint32_t logical) {
+    const std::int64_t den = std::int64_t(logical)*16;
+    const std::int64_t num = std::int64_t(delta16)*physical + den/2;
+    return static_cast<std::int32_t>(num >= 0 ? num/den : -((-num+den-1)/den));
+}
+
+bool scene_translated_feedback(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
+                               std::int32_t (&offset)[2]) {
+    offset[0] = offset[1] = 0;
+    // Ordinary geometry and non-self textures must not copy a primitive.
+    if (replacement || (r[1] & 255u) != 1 || !(s[0] & 2u) ||
+        s[12] != SC.fbp || s[13] != SC.fbw || s[14] != SC.fpsm) return false;
+    if (scene_identity_feedback(s,r,replacement)) return true;
+    // Keep the established owner/format/point-sprite gates. Only replace UVs
+    // for that predicate; validate the original translated footprint below.
+    std::array<std::uint32_t,kPrimWords> identity;
+    std::copy_n(r,kPrimWords,identity.begin());
+    const float x=f(r[4]),y=f(r[5]),w=f(r[6]),h=f(r[7]);
+    const auto bits=[](float v){std::uint32_t u;std::memcpy(&u,&v,4);return u;};
+    identity[15]=bits(x*16);identity[16]=bits(y*16);
+    identity[18]=bits((x+w)*16);identity[19]=bits((y+h)*16);
+    if (!scene_identity_feedback(s,identity.data(),replacement) || SC.width<SC.logical_w || SC.height<SC.logical_h)
+        return false;
+    const double u=f(r[15]),v=f(r[16]),u1=f(r[18]),v1=f(r[19]);
+    const double dx=u-double(x)*16,dy=v-double(y)*16;
+    if (!std::isfinite(dx) || !std::isfinite(dy) || std::abs(dx)>32768 || std::abs(dy)>32768 ||
+        std::floor(dx)!=dx || std::floor(dy)!=dy || u1-u!=double(w)*16 || v1-v!=double(h)*16)
+        return false; // only exact 1/16-texel translation, never scale/rotation
+    const unsigned tw=s[15]&255u,th=s[15]>>8;
+    // One logical pixel of margin on each translated axis also covers the
+    // hardware vertex subpixel grid. Edge clamping/wrapping is not inferred.
+    const double mx=dx!=0?16:0,my=dy!=0?16:0;
+    if (u<mx || v<my || u1>std::min(SC.logical_w,1u<<tw)*16.0-mx ||
+        v1>std::min(SC.logical_h,1u<<th)*16.0-my) return false;
+    offset[0]=scene_feedback_shift(static_cast<std::int32_t>(dx),SC.width,SC.logical_w);
+    offset[1]=scene_feedback_shift(static_cast<std::int32_t>(dy),SC.height,SC.logical_h);
+    return true;
+}
+
+// A shadow keeps original physical coordinates. Copy the shifted source
+// footprint, not the destination box; unused outside-scene scissor is clipped.
+bool scene_feedback_copy(const std::uint32_t (&sc)[4], const std::int32_t (&offset)[2],
+                         std::uint32_t (&copy)[4]) {
+    for (unsigned axis=0;axis<2;++axis) {
+        const std::int64_t extent=axis?SC.height:SC.width;
+        const auto lo=std::clamp<std::int64_t>(std::int64_t(sc[axis])+offset[axis],0,extent);
+        const auto hi=std::clamp<std::int64_t>(std::int64_t(sc[axis])+sc[axis+2]+offset[axis],0,extent);
+        if (hi<=lo) return false;
+        copy[axis]=static_cast<std::uint32_t>(lo);copy[axis+2]=static_cast<std::uint32_t>(hi-lo);
+    }
+    return true;
+}
+
 // Real scene feedback is not sampled from a downconverted PC picture. The
 // canonical CT24 target does not write the high lane read by AT1's T8H/T4H.
 bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<const std::uint32_t> rgba8) {
@@ -4436,7 +4491,13 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         const bool triangle = (r[1] & 3u) == 0;
         if ((l.ztest || l.zwrite) && (!SC.depth || SC.zbp != b.zbp || SC.zpsm != b.zpsm)) return fail("unowned depth");
         if ((l.ztest || l.zwrite) && (r[24] > s[23] || (triangle && (r[24] + double(f(r[25])) > s[23] || r[24] + double(f(r[26])) > s[23])))) return fail("clamped depth");
-        const bool feedback = scene_identity_feedback(s, r, !rgba8.empty());
+        std::int32_t feedback_offset[2]{};
+        const bool feedback = scene_translated_feedback(s, r, !rgba8.empty(), feedback_offset);
+        // Canonical non-identity reads snapshot at the batch boundary. Small
+        // cached self-reads may deliberately share that snapshot, so a fresh
+        // per-primitive copy is only equivalent for a single-primitive batch.
+        if (feedback && b.prim_count != 1 && (b.frozen_snapshot || !scene_identity_feedback(s,r,!rgba8.empty())))
+            return fail("feedback needs single-primitive frozen snapshot");
         if ((s[0] & 2u) && !feedback && !scene_texture_ok(s, r, rgba8))
             return fail("render-target feedback or unknown texture bounds");
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
@@ -4450,6 +4511,8 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
         if (!sc[2] || !sc[3]) continue;
         if (feedback) {
+            std::uint32_t source_copy[4];
+            if (!scene_feedback_copy(sc,feedback_offset,source_copy)) return fail("scene feedback source footprint");
             if (!SC.gen->shadow) {
                 const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
                 if (LV.bytes > LV.cap_bytes || g_scene_shadow_bytes > LV.cap_bytes - LV.bytes ||
@@ -4460,8 +4523,8 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
             if (!SC.gen->shadow || !SC.gen->shadow_view) return fail("scene feedback allocation");
             emit(false); // all earlier draws must execute before the snapshot
             LOp &copy = push_op(LOp::Copy, SC.gen.get());
-            // Identity sampling cannot leave this physical draw scissor.
-            std::memcpy(copy.rect, sc, sizeof sc);
+            // Copy the source footprint at its original physical coordinates.
+            std::memcpy(copy.rect, source_copy, sizeof source_copy);
         }
         const bool atlas_bounds = scene_indexed_point_sprite(s, r, l.scene_rgba8);
         std::uint32_t si = base + r[0];
@@ -4475,6 +4538,8 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         w[40] = l.alpha_out ? 1u : 0u;
         if (feedback) {
             w[41] = 8u; // exact physical sample from the preceding owned snapshot
+            w[44] = static_cast<std::uint32_t>(feedback_offset[0]);
+            w[45] = static_cast<std::uint32_t>(feedback_offset[1]);
         } else if (atlas_bounds) {
             w[41] = 4u; // original indexed sprite footprint in words 42 and 43
             w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]), (r[1] & 0x400u) != 0);

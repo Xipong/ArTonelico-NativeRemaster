@@ -49,11 +49,37 @@ bool scene_discrete_shape_ok(const unsigned*,const unsigned*r){return (r[1]&255)
 void scene_discrete_shape_vertices(const unsigned*,unsigned){std::abort();}
 void scene_discrete_target_edges(std::size_t,unsigned,unsigned,unsigned,unsigned){std::abort();}
 void scene_shape_vertices(const unsigned*r,unsigned){LV.vertices.resize(LV.vertices.size()+((r[1]&3)?6:3));}
-'''+scope(s,'bool scene_identity_feedback(')+'\n}\n'+scope(s,'void scene_batch(')+'\n'
+'''+scope(s,'bool scene_identity_feedback(')+'\n'+scope(s,'std::int32_t scene_feedback_shift(')+'\n'+scope(s,'bool scene_translated_feedback(')+'\n'+scope(s,'bool scene_feedback_copy(')+'\n}\n'+scope(s,'void scene_batch(')+'\n'
  return c
 class Test(unittest.TestCase):
  def test_batch(self):
   code=source()+(ROOT/'tests/pc_scene_feedback.inc').read_text()
+  with tempfile.TemporaryDirectory() as d:
+   p=Path(d);(p/'t.cpp').write_text(code)
+   subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie',str(p/'t.cpp'),'-o',str(p/'t')],check=True)
+   subprocess.run([str(p/'t')],check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+ def test_snapshot_handoff(self):
+  s=(ROOT/'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
+  h=(ROOT/'upstream/runtime/runtime/src/gs/gpu/hwdraw.hpp').read_text()
+  begin=s.index('    const std::uint32_t snapshot = snapshot_batch(prims, snapshot_lo, snapshot_hi);')
+  end=s.index('    const std::uint32_t param = push_params(',begin)
+  code="""#include <cstdint>
+#include <vector>
+#include <span>
+#include <cassert>
+namespace hw {
+"""+scope(h,'struct LiveBatch {')+""";
+bool seen=false,frozen=false;void live_position(unsigned p){assert(p==0);}
+void scene_batch(const LiveBatch&b,bool mip,unsigned hd,std::span<const unsigned>){seen=true;frozen=b.frozen_snapshot;assert(!mip&&hd==~0u&&b.frame==42);}
+}
+struct {std::vector<unsigned>prims{0},setups=std::vector<unsigned>(40);unsigned fbp=0,fbw=0,fpsm=0,zbp=0,zpsm=0;bool zte=false,zwrite=false,any_mip=false;int minx=0,miny=0,maxx=0,maxy=0;}b;
+std::vector<unsigned>g_commands,g_arena;bool g_pc_scene=true;constexpr unsigned kSetupWords=40;
+unsigned lo=0,hi=0;unsigned snapshot_batch(unsigned,unsigned&a,unsigned&z){a=lo;z=hi;return hi-lo;}
+std::uint64_t frame_count(){return 42;}
+void handoff(){unsigned prims=1,hd_offset=~0u,snapshot_lo=0,snapshot_hi=0;
+"""+s[begin:end]+"""}
+int main(){for(auto pair:{std::pair{0u,0u},std::pair{7u,8u},std::pair{42u,42u}}){lo=pair.first;hi=pair.second;hw::seen=false;handoff();assert(hw::seen&&hw::frozen==(hi>lo));}g_pc_scene=false;hw::seen=false;handoff();assert(!hw::seen);}
+"""
   with tempfile.TemporaryDirectory() as d:
    p=Path(d);(p/'t.cpp').write_text(code)
    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=address,undefined','-no-pie',str(p/'t.cpp'),'-o',str(p/'t')],check=True)

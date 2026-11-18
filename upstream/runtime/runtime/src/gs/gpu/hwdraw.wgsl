@@ -386,10 +386,11 @@ fn shade(in: VOut) -> Shaded {
         let edge_mem = (source & 2u) != 0u;
         var t: vec4<f32>;
         if (DIRECT && (source & 8u) != 0u) {
-            // CPU admission proves identity point UVs into this owned scene.
+            // CPU admission proves point UVs with only an exact translation.
             // The snapshot has the exact target extent: keep its native sample,
             // rather than quantizing through a logical GS texel coordinate.
-            t = unpack(convert(tex, target_raw(tex, i32(in.pos.x), i32(in.pos.y))));
+            let shift = vec2<i32>(bitcast<i32>(setups[b+44u]), bitcast<i32>(setups[b+45u]));
+            t = unpack(convert(tex, target_raw(tex, i32(in.pos.x)+shift.x, i32(in.pos.y)+shift.y)));
         } else if (PC_SCENE_RGBA8) {
             t = pc_hd_sample(b, vec2<f32>(u,vv), (flags & F_BILINEAR) != 0u);
         } else if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {

@@ -24,5 +24,29 @@ reset();s[50]=100|(200u<<16);s[51]=50|(99u<<16);run(2);check(SC.valid&&LV.ops.si
 check(LV.ops[1].rect[0]==scene_edge(100,2557,640)&&LV.ops[1].rect[1]==scene_edge(50,1439,448));
 check(LV.ops[1].rect[2]==scene_edge(201,2557,640)-scene_edge(100,2557,640));
 check(LV.ops[1].rect[3]==scene_edge(100,1439,448)-scene_edge(50,1439,448));
+reset();{LiveBatch b{};b.prims=r.data();b.prim_count=3;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;b.frozen_snapshot=true;scene_batch(b,false,~0u,{});}
+check(!SC.valid&&LV.ops.empty()); // frozen mixed batch must not gain fresh identity snapshots
+// Signed rational point mapping, including both signs and half ties.
+for(unsigned logical:{448u,640u})for(unsigned physical:{1280u,2557u,2560u,3840u,4093u})
+ for(int d=-32768;d<=32768;d+=31){auto want=static_cast<int>(std::floor(.5+double(d)*physical/(logical*16.0)));check(scene_feedback_shift(d,physical,logical)==want);}
+check(scene_feedback_shift(1,2560,640)==0);check(scene_feedback_shift(2,2560,640)==1);
+check(scene_feedback_shift(-2,2560,640)==0);check(scene_feedback_shift(-3,2560,640)==-1);
+reset();auto *t=r.data()+28;
+auto setf=[&](unsigned n,float v){t[n]=std::bit_cast<unsigned>(v);};
+setf(4,100);setf(5,80);setf(6,100);setf(7,100);
+setf(15,104*16);setf(16,77*16);setf(18,204*16);setf(19,177*16);
+s[50]=100|(199u<<16);s[51]=80|(179u<<16);
+run(2);check(!SC.valid&&LV.ops.empty()); // cannot refresh a canonical shared batch snapshot
+run(1); // establish owned clear in a prior batch
+{LiveBatch b{};b.prims=r.data()+28;b.prim_count=1;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;scene_batch(b,false,~0u,{});}
+check(SC.valid&&LV.ops.size()==3);
+const int ox=scene_feedback_shift(64,2557,640),oy=scene_feedback_shift(-48,1439,448);
+check(std::bit_cast<int>(LV.setups[192+44])==ox&&std::bit_cast<int>(LV.setups[192+45])==oy);
+check(LV.ops[1].rect[0]==scene_edge(100,2557,640)+ox&&LV.ops[1].rect[1]==scene_edge(80,1439,448)+oy);
+std::int32_t off[2];check(scene_translated_feedback(s.data()+40,t,false,off));
+setf(18,205*16);check(!scene_translated_feedback(s.data()+40,t,false,off));setf(18,204*16);
+setf(15,104*16+.25f);setf(18,204*16+.25f);check(!scene_translated_feedback(s.data()+40,t,false,off));
+setf(15,0);setf(18,100*16);check(!scene_translated_feedback(s.data()+40,t,false,off)); // margin/wrap excluded
+setf(15,104*16);setf(18,204*16);SC.width=320;check(!scene_translated_feedback(s.data()+40,t,false,off));
 std::printf("PASS scene identity feedback %u checks\n",checks);
 }

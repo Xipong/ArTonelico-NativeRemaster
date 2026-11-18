@@ -68,9 +68,12 @@ and a 2557×1439 target.
 Identity point-sampled feedback sprites may read the same owned CT24/CT32
 scene. The renderer snapshots the exact PC pixels in the draw's scissor
 before each read, after all earlier draws. This preserves subpixel detail
-and successive effects see each other's writes. Transformed UVs, bilinear
-sampling, other render targets, unproven aliases and unsupported texture
-formats still use the compatibility path. Movie admission is unchanged.
+and successive effects see each other's writes. Point-sampled sprites with a signed 1:1 UV translation can also read the
+same target, if the source is in bounds and the original snapshot boundary
+belongs to that one primitive. Mixed draws with a frozen GS batch snapshot
+stay on compatibility; rereading freshly written pixels would change the
+effect. Rotation, scaling, bilinear sampling, other targets and unsupported
+formats still fall back. Movie admission is unchanged.
 
 ### Capture one useful Windows stretch
 
