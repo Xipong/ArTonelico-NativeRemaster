@@ -86,15 +86,26 @@ def main():
         run(sys.executable,script,'snapshot','--input',current,'--elf',elf,'--binding',binding)
         run(sys.executable,script,'apply','--input',current,'--elf',elf,'--binding',binding,'--output',nxt)
         current=nxt
-    def api(stage,**options):
+    def api(stage,receipt_name,**options):
         nonlocal current
-        nxt=work/('generated-'+stage);apply_api_transform(src/f'tools/instrument_{stage}_units.py',current,nxt,elf,**options)
+        nxt=work/('generated-'+stage)
+        result=apply_api_transform(src/f'tools/instrument_{stage}_units.py',current,nxt,elf,**options)
+        receipt=nxt/receipt_name
+        if receipt.exists():
+            if json.loads(receipt.read_text())!=result:
+                raise ValueError(stage+' instrumenter receipt/return mismatch')
+        else:
+            with receipt.open('x',encoding='utf-8') as stream:
+                json.dump(result,stream,indent=2);stream.write('\n')
         current=nxt
-    for stage, _ in NATIVE_TRANSFORMS:
+    for stage, receipt_name in NATIVE_TRANSFORMS:
         if stage in ('fastboot','dialogue_pointer','pointer','recipe_pointer','menu_keyboard','battle_pointer'):
-            api(stage, **({'desktop_modal':True} if stage in ('pointer','recipe_pointer') else {}))
+            api(stage, receipt_name, **({'desktop_modal':True} if stage in ('pointer','recipe_pointer') else {}))
         else:
             bound(stage)
+    instrumentation={stage:{'script_sha256':digest(src/f'tools/instrument_{stage}_units.py'),
+                            'receipt_sha256':digest(current/receipt_name)}
+                     for stage,receipt_name in NATIVE_TRANSFORMS}
     run(*configure,f'-DPS2_GENERATED={current}','-DPS2_GAME_LIB=','-DPS2_RUNTIME_LIB=')
     commands=json.loads((build/'compile_commands.json').read_text())
     main_commands=[c['command'] for c in commands if c['file'].replace('\\','/').endswith('/host/main.cpp')]
@@ -131,7 +142,7 @@ def main():
                 target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,target)
     shutil.copy2(sdl/'include/SDL2/SDL.h',notices/'SDL.h')
     (out/'BUILD-README.txt').write_text('Private CI runtime binary bundle, NOT a full PLAYER or validated release.\nAdd to a separate matching PLAYER copy, preserving its assets/config/localization. Supply your own game-data and optional exact caption catalog.\nStart ArTonelico.exe; all native producers are linked. Display options are in the in-game PC menu.\nNo game data, generated game sources, localization or private fonts/catalogs are included. No game/GPU/audio acceptance performed.\n',encoding='utf-8')
-    receipt={'source_sha':head,'wgpu_notice_packages':notice_packages,'build_profile':'at1-native-pc-v1','entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False}
+    receipt={'source_sha':head,'wgpu_notice_packages':notice_packages,'build_profile':'at1-native-pc-v1','native_instrumentation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False}
     (out/'build-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
     inventory(out)
 if __name__=='__main__':main()
