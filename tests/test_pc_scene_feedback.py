@@ -49,7 +49,7 @@ bool scene_discrete_shape_ok(const unsigned*,const unsigned*r){return (r[1]&255)
 void scene_discrete_shape_vertices(const unsigned*,unsigned){std::abort();}
 void scene_discrete_target_edges(std::size_t,unsigned,unsigned,unsigned,unsigned){std::abort();}
 void scene_shape_vertices(const unsigned*r,unsigned){LV.vertices.resize(LV.vertices.size()+((r[1]&3)?6:3));}
-'''+scope(s,'bool scene_identity_feedback(')+'\n'+scope(s,'std::int32_t scene_feedback_shift(')+'\n'+scope(s,'bool scene_translated_feedback(')+'\n'+scope(s,'bool scene_feedback_copy(')+'\n}\n'+scope(s,'void scene_batch(')+'\n'
+'''+scope(s,'bool scene_replacement_payload(')+'\n'+scope(s,'bool scene_identity_feedback(')+'\n'+scope(s,'std::int32_t scene_feedback_shift(')+'\n'+scope(s,'bool scene_translated_feedback(')+'\n'+scope(s,'bool scene_feedback_copy(')+'\n}\n'+scope(s,'void scene_batch(')+'\n'
  return c
 class Test(unittest.TestCase):
  def test_batch(self):

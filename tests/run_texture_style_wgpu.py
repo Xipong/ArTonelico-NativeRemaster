@@ -22,11 +22,11 @@ const F_BILINEAR:u32=16384u;
 struct Setup { hd:u32,tw:u32,th:u32,modes:u32,minu:u32,maxu:u32,minv:u32,maxv:u32,flags:u32 }
 '''
     for name in ['fn lerp4(', 'fn has(', 'fn mode(', 'fn blend4(', 'fn hd_rgb565(', 'fn hd_wrap(', 'fn hd_tap(', 'fn sample_hd(']:code+=scope(gs,name)+'\n'
-    for name in ['fn unpack(', 'fn pc_hd_wrap(', 'struct SceneTexture {', 'fn pc_hd_tap(', 'fn pc_hd_sample(']:code+=scope(hw,name)+'\n'
+    for name in ['fn unpack(', 'fn pc_hd_wrap(', 'struct SceneTexture {', 'fn pc_hd_rgb565(', 'fn pc_hd_decode(', 'fn pc_hd_tap(', 'fn pc_hd_sample(']:code+=scope(hw,name)+'\n'
     code+='''@compute @workgroup_size(1) fn probe(){
 var s:Setup;s.hd=0u;s.tw=2u;s.th=2u;s.flags=setups[0];
 output[0]=sample_hd(s,1.75,1.75);
-if ((data[7]&255u)==4u){let p=vec4<u32>(pc_hd_sample(0u,vec2<f32>(1.75),s.flags!=0u));output[1]=p.x|(p.y<<8u)|(p.z<<16u)|(p.w<<24u);}
+let p=vec4<u32>(pc_hd_sample(0u,vec2<f32>(1.75),s.flags!=0u));output[1]=p.x|(p.y<<8u)|(p.z<<16u)|(p.w<<24u);
 }'''
     adapter=wgpu.gpu.request_adapter_sync(power_preference='low-power');device=adapter.request_device_sync();module=device.create_shader_module(code=code)
     pipeline=device.create_compute_pipeline(layout='auto',compute={'module':module,'entry_point':'probe'})
@@ -47,8 +47,8 @@ if ((data[7]&255u)==4u){let p=vec4<u32>(pc_hd_sample(0u,vec2<f32>(1.75),s.flags!
                 encoder=device.create_command_encoder();cp=encoder.begin_compute_pass();cp.set_pipeline(pipeline);cp.set_bind_group(0,group);cp.dispatch_workgroups(1);cp.end();device.queue.submit([encoder.finish()])
                 actual=np.frombuffer(device.queue.read_buffer(out),np.uint32).tolist();expected=0xff if nearest or not filtered else 0x200040bf
                 assert actual[0]==expected,(fmt,nearest,filtered,actual,expected)
-                if fmt==4:assert actual[1]==expected,(fmt,nearest,filtered,actual,expected)
-                cases.append({'format':fmt,'painted':nearest,'gs_bilinear':filtered,'rgba':actual[0],'expected':expected,'pc_rgba8_checked':fmt==4})
+                assert actual[1]==expected,(fmt,nearest,filtered,actual,expected)
+                cases.append({'format':fmt,'painted':nearest,'gs_bilinear':filtered,'rgba':actual[0],'expected':expected,'pc_scene_checked':True})
     report={'adapter':dict(adapter.info),'cases':cases,'cases_passed':len(cases),'scope':'production sampling functions, synthetic BC3/RGBA8; not full draw/game'}
     (args.work_dir/'report.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 if __name__=='__main__':main()

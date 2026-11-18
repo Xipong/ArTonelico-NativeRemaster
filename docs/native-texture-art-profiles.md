@@ -40,8 +40,11 @@ The policy travels in bit 8 of word 7 in the selected HD descriptor; the low byt
 remains the DDS format. GS setup flags and guest TEX1 are NOT mutated. Routes that
 do not consume the replacement descriptor cannot accidentally apply this policy
 to stock textures. Both compatibility HD sampling (BC1/2/3 and RGBA/BGRA) and the
-existing RGBA8 PC-scene replacement sampler honor the bit. Unsupported PC-scene
-BC formats retain their existing compatibility fallback rather than misdecode.
+PC-scene replacement sampler (BC1/2/3 and RGBA8) honor the bit. Exact scene
+intake checks compressed block size separately from raw RGBA size. This
+retains existing compressed texture packs in supported native frames without
+inflating them into new lossless copies. BGRA8 and unverified bounds still
+fall back.
 
 ## Validation
 
@@ -52,7 +55,7 @@ BC formats retain their existing compatibility fallback rather than misdecode.
   retries and one-base-allocation DDS intake (no new payload-sized allocation).
 - SwiftShader production sampler functions: eight BC3/RGBA8 cases pass; painted
   nearest retains exact authored transparent red instead of blending adjacent
-  green/alpha; model respects both original nearest and bilinear.
+  green/alpha; model respects both original nearest and bilinear on both routes.
 - No full game/Windows visual acceptance is claimed.
 
 Run `pytest tests/test_texture_style.py` (optional `AT1_HD_SANITIZE=1`) and

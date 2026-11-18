@@ -274,7 +274,7 @@ struct Shaded {
 }
 
 // Use the compatibility HD sampler's address and filter rules on the same
-// packed 8-word descriptor. The host admits only its lossless RGBA8 format
+// packed 8-word descriptor. The host admits BC1/2/3 and lossless RGBA8
 // and proves that all payload words belong to the current immutable arena.
 fn pc_hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
     switch m {
@@ -290,6 +290,7 @@ fn pc_hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
 
 struct SceneTexture {
     at: u32,
+    format: u32,
     size: vec2<u32>,
     source: vec2<i32>,
     origin: vec2<i32>,
@@ -299,12 +300,66 @@ struct SceneTexture {
     mx: vec2<u32>,
 }
 
+fn pc_hd_rgb565(v: u32) -> vec3<u32> {
+    let r = (v >> 11u) & 31u;
+    let g = (v >> 5u) & 63u;
+    let b = v & 31u;
+    return vec3<u32>((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
+}
+fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32) -> u32 {
+    if (fmt == 4u) { return decoded[base + y * width + x]; }
+    if (fmt < 1u || fmt > 3u) { return 0u; }
+    let words = select(4u, 2u, fmt == 1u);
+    let at = base + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
+    if (at > arrayLength(&decoded) || words > arrayLength(&decoded) - at) { return 0u; }
+    let c = at + select(2u, 0u, fmt == 1u);
+    let a = decoded[c] & 65535u;
+    let b = decoded[c] >> 16u;
+    let p = (y & 3u) * 4u + (x & 3u);
+    let n = (decoded[c + 1u] >> (p * 2u)) & 3u;
+    let ca = pc_hd_rgb565(a);
+    let cb = pc_hd_rgb565(b);
+    var rgb = ca;
+    var alpha = 255u;
+    if (n == 1u) { rgb = cb; }
+    if (n >= 2u) {
+        if (fmt == 1u && a <= b) {
+            rgb = (ca + cb) / 2u;
+            if (n == 3u) { rgb = vec3<u32>(0u); alpha = 0u; }
+        } else {
+            rgb = (ca * select(1u, 2u, n == 2u) + cb * select(2u, 1u, n == 2u)) / 3u;
+        }
+    }
+    if (fmt == 2u) { alpha = ((decoded[at + p / 8u] >> ((p % 8u) * 4u)) & 15u) * 17u; }
+    if (fmt == 3u) {
+        let a0 = decoded[at] & 255u;
+        let a1 = (decoded[at] >> 8u) & 255u;
+        let bit = p * 3u;
+        // Alpha indices start at bit 16; support the tap crossing the 32-bit boundary.
+        var ai = 0u;
+        if (bit < 16u) {
+            ai = decoded[at] >> (16u + bit);
+            if (bit > 13u) { ai = ai | (decoded[at + 1u] << (16u - bit)); }
+        } else { ai = decoded[at + 1u] >> (bit - 16u); }
+        ai = ai & 7u;
+        alpha = a0;
+        if (ai == 1u) { alpha = a1; }
+        if (ai >= 2u) {
+            if (a0 > a1) { alpha = ((8u - ai) * a0 + (ai - 1u) * a1) / 7u; }
+            else if (ai < 6u) { alpha = ((6u - ai) * a0 + (ai - 1u) * a1) / 5u; }
+            else { alpha = select(255u, 0u, ai == 6u); }
+        }
+    }
+    // PCSX2 replacement files already carry raw GS alpha (opaque 0x80 in this pack).
+    return rgb.x | (rgb.y << 8u) | (rgb.z << 16u) | (alpha << 24u);
+}
+
 fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
     let offset = t.origin * t.scale;
     let x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
     let y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
     let xy = vec2<u32>(clamp(vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(t.size) - 1));
-    return unpack(decoded[t.at + xy.y * t.size.x + xy.x]);
+    return unpack(pc_hd_decode(t.at, t.size.x, t.format, xy.x, xy.y));
 }
 
 fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
@@ -317,7 +372,7 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
     let modes = setups[b + 7u];
     let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
     let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
-    let t = SceneTexture(decoded[h], size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
+    let t = SceneTexture(decoded[h], decoded[h + 7u] & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
                          mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
     let p = (uv - vec2<f32>(origin)) * vec2<f32>(scale);
     if (!linear || (decoded[h + 7u] & 256u) != 0u) { return pc_hd_tap(t, vec2<i32>(floor(p))); }

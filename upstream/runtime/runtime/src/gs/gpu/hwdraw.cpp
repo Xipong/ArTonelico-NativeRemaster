@@ -4188,6 +4188,19 @@ bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<
     return !(pages & SC.depth_pages).any() && ((upper && SC.fpsm == 1) || !(pages & SC.color_pages).any());
 }
 
+// Descriptor-owned payload, excluding following descriptors or arena data.
+// Only the explicit painted-nearest flag is permitted above the base format.
+bool scene_replacement_payload(std::span<const std::uint32_t> h, std::uint32_t end) {
+    if (h.size() != 8) return false;
+    const auto format = h[7] & ~256u;
+    if (format < 1 || format > 4 || !h[1] || !h[2] ||
+        h[1]>8192 || h[2]>8192 || !h[5] || !h[6] ||
+        h[1]%h[5] || h[2]%h[6] || h[3]>2047 || h[4]>2047 || h[0]>end) return false;
+    const std::uint64_t words = format == 4 ? std::uint64_t(h[1])*h[2] :
+        std::uint64_t((h[1]+3)/4)*((h[2]+3)/4)*(format == 1 ? 2 : 4);
+    return words <= end-h[0];
+}
+
 // First PC sample whose center is on or after a logical scissor edge.
 std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t logical) {
     return static_cast<std::uint32_t>((2ull * edge * size + logical - 1) / (2ull * logical));
@@ -4477,12 +4490,8 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
             record = hd_table + r[0]*hd_words;
             const auto h = arena.subspan(record, hd_words);
             if (h[0] != ~0u) {
-                if ((s[0] & 2u) == 0 || (h[7] & ~256u) != 4u) return fail("unsupported scene replacement format");
-                const auto texels = std::uint64_t(h[1])*h[2];
-                if (!h[1] || !h[2] || h[1]>8192 || h[2]>8192 || !h[5] || !h[6] ||
-                    h[1]%h[5] || h[2]%h[6] || h[3]>2047 || h[4]>2047 ||
-                    h[0]>hd_table || texels>hd_table-h[0])
-                    return fail("replacement image bounds");
+                if ((s[0] & 2u) == 0 || !scene_replacement_payload(h, hd_table))
+                    return fail("replacement image bounds or format");
                 rgba8 = h;
                 l.scene_rgba8 = true;
             }
