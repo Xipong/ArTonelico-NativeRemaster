@@ -260,8 +260,22 @@ void scene_capture_target(const Plan &p) {
     const auto attr=GetFileAttributesW(p.scene_capture.c_str());
     require(attr==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --scene-capture target");
 }
+DesktopDisplay desktop_display() {
+    wchar_t deck[2]{};
+    if (GetEnvironmentVariableW(L"SteamDeck", deck, 2) == 1 && deck[0] == L'1')
+        return {1280, 800, true, true};
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) ||
+        !mode.dmPelsWidth || mode.dmPelsWidth > INT32_MAX ||
+        !mode.dmPelsHeight || mode.dmPelsHeight > INT32_MAX)
+        return {};
+    return {static_cast<int>(mode.dmPelsWidth), static_cast<int>(mode.dmPelsHeight), true, false};
+}
+
 Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
-    Plan p; p.profile = settings.count(L"profile") ? settings[L"profile"] : L"desktop-fhd";
+    Plan p;
+    p.profile = settings.count(L"profile") ? settings.at(L"profile") : L"auto";
     p.language = settings.count(L"language") ? settings[L"language"] : L"japanese";
     require(p.language == L"japanese" || p.language == L"ru-opening", "language must be japanese or ru-opening");
     if (p.language == L"ru-opening") {
@@ -283,10 +297,17 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     require(p.renderer == L"native" || p.renderer == L"pcsx2", "renderer must be native or pcsx2");
     if (settings.count(L"widescreen")) p.widescreen = number(settings[L"widescreen"], 0, 1, "widescreen") != 0;
     if (settings.count(L"skip_opening")) p.skip_opening = number(settings[L"skip_opening"], 0, 1, "skip_opening") != 0;
-    if (p.profile == L"steam-deck") { p.width = 1280; p.height = 800; p.fullscreen = 1; }
+    bool steam_deck = p.profile == L"steam-deck";
+    if (p.profile == L"auto") {
+        const auto mode = desktop_display();
+        p.width = mode.width;
+        p.height = mode.height;
+        p.fullscreen = mode.fullscreen;
+        steam_deck = mode.steam_deck;
+    } else if (steam_deck) { p.width = 1280; p.height = 800; p.fullscreen = 1; }
     else if (p.profile == L"desktop-qhd") { p.width = 2560; p.height = 1440; }
     else if (p.profile == L"desktop-4k") { p.width = 3840; p.height = 2160; }
-    else require(p.profile == L"desktop-fhd" || p.profile == L"custom", "unknown profile (steam-deck, desktop-fhd, desktop-qhd, desktop-4k, custom)");
+    else require(p.profile == L"desktop-fhd" || p.profile == L"custom", "unknown profile (auto, steam-deck, desktop-fhd, desktop-qhd, desktop-4k, custom)");
     if (p.profile == L"custom") {
         require(settings.count(L"width") && settings.count(L"height"), "custom requires width and height");
         p.width = number(settings[L"width"], 1, INT32_MAX, "width");
@@ -301,7 +322,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     } else {
         require(!settings.count(L"render_percent"), "render_percent requires renderer=native");
         // External GS has its own legacy multiplier (and no percentage lane).
-        p.scale = p.profile==L"steam-deck"?2:p.profile==L"desktop-qhd"||p.profile==L"desktop-4k"?6:4;
+        p.scale = steam_deck?2:p.profile==L"desktop-qhd"||p.profile==L"desktop-4k"?6:4;
     }
     if (settings.count(L"fullscreen")) p.fullscreen = number(settings[L"fullscreen"], 0, 1, "fullscreen");
     const W game_data = join(root, settings.count(L"game_data") ? settings.at(L"game_data") : L"game-data");
@@ -719,24 +740,6 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     Settings defaults; read_ini(defaults, config.empty() ? join(root, L"config/launcher-defaults.ini") : config, !config.empty());
     PlayerStore store(root, defaults, cli);
     Settings settings = store.merge(defaults, cli);
-    // Resolve auto *after* player/CLI overrides. Don't leak derived dimensions
-    // or fullscreen into a manually selected preset, or change the display mode.
-    if (!settings.count(L"profile") || settings.at(L"profile") == L"auto") {
-        require(!settings.count(L"width") && !settings.count(L"height"), "width/height require profile=custom");
-        wchar_t deck[2]{};
-        const bool on_deck = GetEnvironmentVariableW(L"SteamDeck", deck, 2) == 1 && deck[0] == L'1';
-        settings[L"profile"] = on_deck ? L"steam-deck" : L"desktop-fhd";
-        if (!on_deck) {
-            DEVMODEW mode{}; mode.dmSize = sizeof(mode);
-            if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) &&
-                mode.dmPelsWidth && mode.dmPelsWidth <= INT32_MAX && mode.dmPelsHeight && mode.dmPelsHeight <= INT32_MAX) {
-                settings[L"profile"] = L"custom";
-                settings[L"width"] = std::to_wstring(mode.dmPelsWidth);
-                settings[L"height"] = std::to_wstring(mode.dmPelsHeight);
-                settings.try_emplace(L"fullscreen", L"1");
-            }
-        }
-    }
     if (no_hd) settings[L"textures"] = L"";
     if (!noninteractive) {
         if (diagnostics.no_limit) { settings[L"no_limit"] = L"1"; diagnostics.no_limit = false; }

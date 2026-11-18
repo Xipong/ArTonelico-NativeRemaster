@@ -7,6 +7,12 @@
 namespace port {
 using W = std::wstring;
 using Settings = std::map<W, W>;
+struct DesktopDisplay {
+    int width = 1920, height = 1080;
+    bool fullscreen = false, steam_deck = false;
+};
+DesktopDisplay desktop_display();
+
 struct FrontendServices {
     // Return effective values through the same planner as the actual child.
     std::function<Settings(const Settings &)> effective;

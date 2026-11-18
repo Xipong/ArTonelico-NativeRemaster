@@ -178,6 +178,15 @@ def worker(args):
         b = C.create_unicode_buffer(n+1); u.SendMessageW(c,0xd,len(b),C.addressof(b)); return b.value
     def edit(w, id, s):
         b = C.create_unicode_buffer(str(s)); assert u.SendMessageW(ctl(w,id),0xc,0,C.addressof(b)), ('WM_SETTEXT failed', id)
+    def choices(w, id):
+        c = ctl(w, id)
+        items = []
+        for index in range(u.SendMessageW(c, 0x146, 0, 0)):  # CB_GETCOUNT
+            length = u.SendMessageW(c, 0x149, index, 0)
+            value = C.create_unicode_buffer(length + 1)
+            assert u.SendMessageW(c, 0x148, index, C.addressof(value)) == length
+            items.append(value.value)
+        return items
     def select(w, id, index):
         assert u.SendMessageW(ctl(w,id), 0x14e, index, 0) >= 0  # CB_SETCURSEL
         u.SendMessageW(w, 0x111, id | (1 << 16), ctl(w,id))  # CBN_SELCHANGE
@@ -196,6 +205,14 @@ def worker(args):
         s = settings(main)
         receipt['captures']['settings'] = capture(u, s, output/'frontend-settings.bmp')
         receipt['initial_controls'] = {str(id): read(s,id) for id in (201,202,205,206,207,208,212,214,216,1,2)}
+        resolutions = choices(s, 200)
+        assert len(resolutions) == 6 and resolutions[0].startswith('Авто')
+        assert all(value in resolutions[0] for value in (read(s, 201), read(s, 202)))
+        assert resolutions[4] == 'Steam Deck · 1280 × 800' and resolutions[5] == 'Своё разрешение'
+        assert choices(s, 203) == ['50%', '75%', '100%', '125%', '150%', '200%']
+        assert read(s, 200) == resolutions[0] and read(s, 203) == '100%'
+        receipt['initial_resolution_choices'] = resolutions
+        receipt['initial_render_choices'] = choices(s, 203)
         assert read(s,205).startswith('日本語'), repr(read(s,205))
         assert read(s,206) == '60', repr(read(s,206))
         assert u.SendMessageW(ctl(s,207),0x147,0,0) == 0  # auto cursor
@@ -203,7 +220,7 @@ def worker(args):
         click(main,102); assert proc.wait(timeout=10)==0
         receipt['checks'].append('exact-production-EXE-noargs-main-settings-cancel-exit-on-private-desktop')
         main=start(); s=settings(main)  # same source, test-only ELF pin for the synthetic child chain
-        edit(s,201,'1600'); edit(s,202,'900'); select(s,203,2); select(s,204,1)
+        edit(s,201,'1600'); edit(s,202,'900'); select(s,203,3); select(s,204,1)
         select(s,205,1); edit(s,206,'144'); select(s,207,2); select(s,208,0)
         assert not any(u.GetDlgItem(s,id) for id in (209,210,211)), 'retired source picker controls present'
         edit(s,212,settings_file.parent); edit(s,214,fixture/'HD pack/SLUS-21445/replacements')
@@ -216,6 +233,8 @@ def worker(args):
         receipt['committed_settings'] = committed.decode('utf-8')
         assert b'fps_limit=144' in committed and b'cursor_scale=150' in committed and b'no_limit=0' in committed
         assert b'iso=' not in committed and b'game_data=' not in committed
+        assert b'profile=custom' in committed and b'render_percent=125' in committed
+        assert not any(line.startswith(b'scale=') for line in committed.splitlines())
         assert not list(settings_file.parent.glob('*.new-*'))
         s = settings(main)
         assert read(s,201) == '1600' and read(s,202) == '900' and read(s,206) == '144'
@@ -234,7 +253,8 @@ def worker(args):
         logs = list((settings_file.parent/'logs').glob('launcher-*.log')); assert len(logs)==1
         observed = json.loads(logs[0].read_text(encoding='utf-8'))
         env = observed['environment']
-        assert (env['PS2_WINDOW_WIDTH'],env['PS2_WINDOW_HEIGHT'],env['PS2_SCALE'],env['PS2_FULLSCREEN']) == ('1600','900','3','1')
+        assert (env['PS2_WINDOW_WIDTH'],env['PS2_WINDOW_HEIGHT'],env['PS2_RENDER_PERCENT'],env['PS2_FULLSCREEN']) == ('1600','900','125','1')
+        assert env['PS2_SCALE'] == ''
         assert (env['PS2_PRESENT_FPS'],env['PS2_CURSOR_SCALE'],env['PS2_NO_LIMIT']) == ('144','150','0')
         assert env['PS2_AT1_TEXT_MODE'] == 'present' and env['PS2_AT1_UI_PACKAGE'].endswith('basic-ui.at1ui')
         assert env['PS2_NATIVE_TEXTURES'].endswith('SLUS-21445\\replacements')
@@ -243,21 +263,49 @@ def worker(args):
         receipt['checks'].append('play-through-component-layout-RU-HD-and-real-child-environment')
         u.PostMessageW(main,0x100,0x1b,0); assert proc.wait(timeout=10)==0
         main = start(); s = settings(main)
-        assert read(s,201)=='1600' and read(s,206)=='144' and read(s,212)==str(settings_file.parent)
+        assert read(s,201)=='1600' and read(s,206)=='144' and read(s,212)==str(settings_file.parent) and read(s,203)=='125%'
         assert u.SendMessageW(ctl(s,205),0x147,0,0)==1
         receipt['checks'].append('double-click-restart-reloads-chosen-user-data-and-settings')
-        select(s,200,3); select(s,205,0); edit(s,206,'0'); select(s,207,3); select(s,208,1); edit(s,214,'')
+        select(s,200,4); select(s,203,1); select(s,205,0); edit(s,206,'0'); select(s,207,3); select(s,208,1); edit(s,214,'')
         saved(s)
         (settings_file.parent/'fake-child-marker.txt').unlink()
         click(main,100); wait_for(lambda:u.IsWindowEnabled(ctl(main,100)),'second fake child did not complete')
         logs = sorted((settings_file.parent/'logs').glob('launcher-*.log'),key=lambda p:p.stat().st_mtime_ns)
         observed2 = json.loads(logs[-1].read_text(encoding='utf-8'))['environment']
         assert (observed2['PS2_PRESENT_FPS'],observed2['PS2_CURSOR_SCALE'],observed2['PS2_NO_LIMIT']) == ('0','200','1')
-        assert (observed2['PS2_WINDOW_WIDTH'],observed2['PS2_WINDOW_HEIGHT'],observed2['PS2_SCALE']) == ('1280','800','2')
+        assert (observed2['PS2_WINDOW_WIDTH'],observed2['PS2_WINDOW_HEIGHT'],observed2['PS2_RENDER_PERCENT']) == ('1280','800','75')
         assert observed2['PS2_AT1_TEXT_PACKAGE'] == '' and observed2['PS2_NATIVE_TEXTURES'] == ''
         assert card.read_bytes() == b'owned-card-sentinel'
         receipt['checks'].append('preset-Japanese-unlimited-output-and-separate-game-speedup-consumers')
+        s = settings(main)
+        select(s,200,0)
+        assert read(s, 200) == resolutions[0] and read(s, 203) == '75%'
+        assert all(value in resolutions[0] for value in (read(s, 201), read(s, 202)))
+        saved(s)
+        automatic = settings_file.read_bytes()
+        assert b'profile=auto' in automatic and b'render_percent=75' in automatic
+        assert b'width=' not in automatic and b'height=' not in automatic
         click(main,102); assert proc.wait(timeout=10)==0
+        receipt['checks'].append('desktop-resolution-selection-persists-auto-without-hard-coded-dimensions')
+
+        # Existing player files can keep the currently selected multiplier on
+        # Save, and only an explicit percentage selection migrates the value.
+        settings_file.write_bytes(automatic.replace(b'render_percent=75', b'scale=3'))
+        main = start()
+        s = settings(main)
+        assert read(s, 203) == '3× (старый)'
+        assert choices(s, 203) == ['50%', '75%', '100%', '125%', '150%', '200%', '3× (старый)']
+        saved(s)
+        legacy = settings_file.read_bytes()
+        assert b'profile=auto' in legacy and b'scale=3' in legacy and b'render_percent=' not in legacy
+        s = settings(main)
+        select(s, 203, 2)
+        saved(s)
+        migrated = settings_file.read_bytes()
+        assert b'render_percent=100' in migrated
+        assert not any(line.startswith(b'scale=') for line in migrated.splitlines())
+        click(main,102); assert proc.wait(timeout=10)==0
+        receipt['checks'].append('legacy-scale-kept-on-save-and-migrates-only-on-explicit-percentage')
         assert config.read_bytes()==before
         assert {p:hashlib.sha256(p.read_bytes()).hexdigest() for p in source_hashes}==source_hashes
         receipt['checks'].append('source-config-card-preserved-no-temp-files')

@@ -88,7 +88,7 @@ def native_log():
 try:
     main=start();click(main,101);settings=window('AT1RemasterSettings')
     assert read(settings,205).startswith('日本語')
-    edit(settings,201,'1600');edit(settings,202,'900');select(settings,203,2);select(settings,204,0)
+    edit(settings,201,'1600');edit(settings,202,'900');select(settings,203,3);select(settings,204,0)
     edit(settings,206,'30');select(settings,207,0);select(settings,208,0)
     # Do not select an external data source: source must be autodetected root/game-data.
     receipt['captures']['settings']=h.capture(u,settings,a.output/'actual-settings.bmp')
@@ -98,7 +98,7 @@ try:
     click(main,102);assert proc.wait(10)==0
     main=start();click(main,101);settings=window('AT1RemasterSettings')
     for id,value in ((201,'1600'),(202,'900'),(206,'30')):assert read(settings,id)==value,(id,read(settings,id))
-    assert u.SendMessageW(ctl(settings,203),0x147,0,0)==2
+    assert read(settings,203)=='125%'
     assert u.SendMessageW(ctl(settings,207),0x147,0,0)==0
     click(settings,2);h.wait_for(lambda:not u.IsWindow(settings),'cancel did not close')
     receipt['captures']['main']=h.capture(u,main,a.output/'actual-main.bmp')
@@ -106,6 +106,7 @@ try:
     q=subprocess.run([str(exe),'--non-interactive','--user-data',str(data),'--dry-run'],capture_output=True,text=True,encoding='utf-8',timeout=15)
     assert q.returncode==0,q.stdout+q.stderr
     plan=json.loads(q.stdout);assert plan['source_kind']=='game-data' and plan['renderer']=='native';receipt['saved_plan']=plan
+    assert plan['environment']['PS2_RENDER_PERCENT']=='125' and 'PS2_SCALE' not in plan['environment']
     click(main,100)
     h.wait_for(lambda:not u.IsWindowEnabled(ctl(main,101)),'Play did not start child',timeout=15)
     game_hwnd,game_pid=h.wait_for(game_window,'missing exact owned native SDL HWND',timeout=25)
@@ -116,7 +117,7 @@ try:
     h.wait_for(lambda:u.IsWindowEnabled(ctl(main,101)),'actual game did not finish',timeout=35)
     text=native_log()
     (a.output/'actual-native.log').write_text(text,encoding='utf-8')
-    for marker in ('[window] presenting through WebGPU','[ee] stopped after ','actual client 1600x900','raster request 3x legacy GS scale','[window-stats]'):
+    for marker in ('[window] presenting through WebGPU','[ee] stopped after ','actual client 1600x900','raster request 125% of fitted output','[video] render 125%','[window-stats]'):
         assert marker in text,marker+' absent'
     stopped=re.findall(r'\[ee\] stopped after ([0-9]+) frames',text);assert stopped and int(stopped[-1])>=300
     receipt['observed_frames']=int(stopped[-1])
