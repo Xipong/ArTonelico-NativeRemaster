@@ -1,0 +1,184 @@
+#pragma once
+
+// Native diagnostics only: copy the acquired drawable after the last render
+// pass, then publish only if this very image was accepted by SurfacePresent.
+#include <webgpu/wgpu.h>
+#include "ps2/os.hpp"
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cstdint>
+#include <string_view>
+#include <vector>
+
+namespace ps2::gs::gpu::present_capture {
+
+struct Request {
+    std::string directory;
+    std::vector<std::uint64_t> frames;
+
+    bool parse(std::string_view list) {
+        constexpr std::size_t max_frames = 64;
+        std::vector<std::uint64_t> parsed;
+        while (true) {
+            const auto sep = list.find(',');
+            const auto field = list.substr(0, sep);
+            if (field.empty() || parsed.size() == max_frames) return false;
+            std::uint64_t frame = 0;
+            const auto [end, error] = std::from_chars(field.data(), field.data() + field.size(), frame);
+            if (error != std::errc{} || end != field.data() + field.size() || !frame) return false;
+            parsed.push_back(frame);
+            if (sep == std::string_view::npos) break;
+            list.remove_prefix(sep + 1);
+        }
+        std::sort(parsed.begin(), parsed.end());
+        parsed.erase(std::unique(parsed.begin(), parsed.end()), parsed.end());
+        frames = std::move(parsed);
+        return true;
+    }
+};
+
+class Capture {
+public:
+    // Surface setup, after the prior presentation worker has drained.
+    void configure(WGPUTextureUsage usages, WGPUTextureFormat format) {
+        copy_src_ = false;
+        request_ = {};
+        const auto frames = os::env("PS2_PRESENT_CAPTURE_FRAMES");
+        request_.directory = os::env("PS2_PRESENT_CAPTURE_DIR");
+        if (frames.empty() && request_.directory.empty()) return;
+        std::error_code error;
+        if (request_.directory.empty() || !std::filesystem::is_directory(os::path(request_.directory), error) || !request_.parse(frames)) {
+            std::fprintf(stderr, "[present-capture] disabled: need an existing PS2_PRESENT_CAPTURE_DIR and 1..64 comma-separated positive PS2_PRESENT_CAPTURE_FRAMES\n");
+            return;
+        }
+        if (!(usages & WGPUTextureUsage_CopySrc) || !rgba8(format)) {
+            std::fprintf(stderr, "[present-capture] disabled: this native surface lacks CopySrc or an 8-bit RGBA/BGRA format; no raw substitute\n");
+            return;
+        }
+        copy_src_ = true;
+        std::fprintf(stderr, "[present-capture] armed for %zu exact source frame(s); not a raw GS dump\n", request_.frames.size());
+    }
+
+    WGPUTextureUsage extra_usage() const { return copy_src_ ? WGPUTextureUsage_CopySrc : WGPUTextureUsage_None; }
+    bool armed() const { return copy_src_ && !request_.frames.empty(); }
+    bool pending() const { return buffer_ != nullptr; }
+
+    // Called after the scene and overlay pass. The producer and present owner
+    // are serialized by the same post::drain() that guards the acquired image.
+    void encode(WGPUDevice device, WGPUCommandEncoder encoder, WGPUTexture texture,
+                std::uint64_t source_frame, const std::uint32_t (&blit)[8], std::uint64_t max_buffer_size) {
+        if (!texture || !std::binary_search(request_.frames.begin(), request_.frames.end(), source_frame)) return;
+        const auto width = wgpuTextureGetWidth(texture), height = wgpuTextureGetHeight(texture);
+        constexpr std::uint64_t max_bytes = 128ull << 20;
+        const auto stride = (std::uint64_t{width} * 4 + 255) & ~std::uint64_t{255};
+        const auto format = wgpuTextureGetFormat(texture);
+        if (!width || !height || !rgba8(format) || !(wgpuTextureGetUsage(texture) & WGPUTextureUsage_CopySrc) ||
+            blit[5] > width || blit[6] > height || stride > std::min(max_bytes, max_buffer_size) / height) {
+            std::fprintf(stderr, "[present-capture] frame %llu: unsupported acquired drawable extent, usage, format or buffer limit\n",
+                         static_cast<unsigned long long>(source_frame));
+            retire(source_frame);
+            return;
+        }
+        frame_ = source_frame;
+        width_ = width;
+        height_ = height;
+        stride_ = static_cast<std::uint32_t>(stride);
+        format_ = format;
+        std::copy_n(blit, 8, blit_.begin());
+        auto bd = WGPU_BUFFER_DESCRIPTOR_INIT;
+        bd.size = size();
+        bd.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+        buffer_ = wgpuDeviceCreateBuffer(device, &bd);
+        if (!buffer_) {
+            std::fprintf(stderr, "[present-capture] frame %llu: cannot allocate readback buffer\n", static_cast<unsigned long long>(frame_));
+            retire(frame_);
+            return;
+        }
+        auto from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        from.texture = texture;
+        auto to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
+        to.buffer = buffer_;
+        to.layout.bytesPerRow = stride_;
+        to.layout.rowsPerImage = height_;
+        const WGPUExtent3D extent{width_, height_, 1};
+        wgpuCommandEncoderCopyTextureToBuffer(encoder, &from, &to, &extent);
+    }
+
+    void complete(WGPUDevice device, bool presented) {
+        if (presented) {
+            auto result = WGPUMapAsyncStatus_Force32;
+            auto cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+            cb.mode = WGPUCallbackMode_AllowProcessEvents;
+            cb.userdata1 = &result;
+            cb.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void *state, void *) {
+                *static_cast<WGPUMapAsyncStatus *>(state) = status;
+            };
+            wgpuBufferMapAsync(buffer_, WGPUMapMode_Read, 0, size(), cb);
+            // Poll until this map callback has run, so its stack state cannot
+            // outlive the frame. This wait exists only on selected captures.
+            while (result == WGPUMapAsyncStatus_Force32) wgpuDevicePoll(device, true, nullptr);
+            bool saved = false;
+            if (result == WGPUMapAsyncStatus_Success) {
+                const auto *pixels = static_cast<const std::uint8_t *>(wgpuBufferGetConstMappedRange(buffer_, 0, size()));
+                if (pixels) saved = write(pixels);
+                wgpuBufferUnmap(buffer_);
+            }
+            std::fprintf(stderr, "[present-capture] frame %llu: %s (%ux%u drawable, %ux%u GS)\n",
+                         static_cast<unsigned long long>(frame_), saved ? "saved" : "readback/write failed (check directory and existing file)",
+                         width_, height_, blit_[0], blit_[1]);
+            retire(frame_);
+        } else {
+            std::fprintf(stderr, "[present-capture] frame %llu: native present rejected; nothing saved\n", static_cast<unsigned long long>(frame_));
+        }
+        wgpuBufferRelease(buffer_);
+        buffer_ = nullptr;
+    }
+
+private:
+    static bool bgra8(WGPUTextureFormat format) {
+        return format == WGPUTextureFormat_BGRA8Unorm || format == WGPUTextureFormat_BGRA8UnormSrgb;
+    }
+    static bool rgba8(WGPUTextureFormat format) {
+        return bgra8(format) || format == WGPUTextureFormat_RGBA8Unorm || format == WGPUTextureFormat_RGBA8UnormSrgb;
+    }
+    std::size_t size() const { return static_cast<std::size_t>(stride_) * height_; }
+    void retire(std::uint64_t frame) {
+        const auto it = std::lower_bound(request_.frames.begin(), request_.frames.end(), frame);
+        request_.frames.erase(it); // encode admitted this exact request
+    }
+    bool write(const std::uint8_t *pixels) const {
+        // Drop alpha and remove only copy-row padding. No resize, crop, rotation
+        // or color arithmetic. The file's dimensions are the texture's own.
+        char name[54];
+        std::snprintf(name, sizeof name, "present_%05llu.ppm", static_cast<unsigned long long>(frame_));
+        const auto path = os::utf8(os::path(request_.directory) / name);
+        std::vector<std::uint8_t> row(static_cast<std::size_t>(width_) * 3);
+        auto *file = os::open(path, "wbx");
+        if (!file) return false;
+        bool ok = std::fprintf(file, "P6\n# native-wgpu-drawable source_frame=%llu gs=%ux%u viewport=%u,%u,%u,%u blit_flags=0x%x\n%u %u\n255\n",
+                               static_cast<unsigned long long>(frame_), blit_[0], blit_[1], (width_ - blit_[5]) / 2,
+                               (height_ - blit_[6]) / 2, blit_[5], blit_[6], blit_[7], width_, height_) > 0;
+        const auto red = bgra8(format_) ? 2 : 0, blue = 2 - red;
+        for (std::size_t y = 0; ok && y < height_; ++y) {
+            const auto *source = pixels + y * stride_;
+            for (std::size_t x = 0; x < width_; ++x) {
+                row[3 * x] = source[4 * x + red];
+                row[3 * x + 1] = source[4 * x + 1];
+                row[3 * x + 2] = source[4 * x + blue];
+            }
+            ok = std::fwrite(row.data(), 1, row.size(), file) == row.size();
+        }
+        return std::fclose(file) == 0 && ok;
+    }
+
+    Request request_;
+    bool copy_src_ = false;
+    WGPUBuffer buffer_ = nullptr;
+    std::uint64_t frame_ = 0;
+    std::uint32_t width_ = 0, height_ = 0, stride_ = 0;
+    WGPUTextureFormat format_ = WGPUTextureFormat_Undefined;
+    std::array<std::uint32_t, 8> blit_{};
+};
+
+} // namespace ps2::gs::gpu::present_capture

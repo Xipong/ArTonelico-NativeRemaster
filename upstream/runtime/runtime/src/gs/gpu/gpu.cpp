@@ -22,6 +22,7 @@
 #include <webgpu/webgpu.h>
 #ifndef __EMSCRIPTEN__
 #include <webgpu/wgpu.h>
+#include "present_capture.hpp"
 #endif
 
 #include <algorithm>
@@ -69,6 +70,9 @@ namespace {
 struct RetainedPicture {
     bool available = false, widescreen = false;
     std::uint64_t frame = 0;
+#ifndef __EMSCRIPTEN__
+    std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
+#endif
     std::uint32_t blit[8] = {};
 } g_picture;
 bool g_scheduled_presentation = false;
@@ -144,6 +148,9 @@ void require_live_device() {
 WGPUInstance g_instance = nullptr;
 WGPUAdapter g_adapter = nullptr;
 WGPUSurface g_surface = nullptr;
+#ifndef __EMSCRIPTEN__
+present_capture::Capture g_present_capture; // same owner/handoff as the active swap-chain image
+#endif
 SurfaceTarget g_surface_target{};
 std::string g_surface_selector;  // owns a canvas selector across init -> attach
 WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
@@ -2221,6 +2228,9 @@ void run(Job &j) {
         presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
 #endif
         acknowledge_present(j.present_frame, presented);
+#ifndef __EMSCRIPTEN__
+        if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
+#endif
         wgpuTextureViewRelease(j.view);
         wgpuTextureRelease(j.texture);
     } else if (j.present_frame) {
@@ -2636,6 +2646,10 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         }
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
+#ifndef __EMSCRIPTEN__
+        if (g_present_capture.armed())
+            g_present_capture.encode(g_device, enc, post::g_present_texture, g_picture.capture_frame, post::g_blit, g_video_limits.maxBufferSize);
+#endif
     }
     if (async) {
         post::Job &j = post::slot();
@@ -5037,6 +5051,7 @@ void configure_surface() {
     config.presentMode = g_present_mode;
     config.alphaMode = WGPUCompositeAlphaMode_Auto;
 #ifndef __EMSCRIPTEN__
+    config.usage |= g_present_capture.extra_usage();
     WGPUSurfaceConfigurationExtras extras = {};
     if (g_frame_latency) {
         extras.chain.sType = static_cast<WGPUSType>(WGPUSType_SurfaceConfigurationExtras);
@@ -5147,6 +5162,9 @@ bool attach_surface(const SurfaceTarget &target) {
             g_surface_format = caps.formats[i];
             break;
         }
+#ifndef __EMSCRIPTEN__
+    g_present_capture.configure(caps.usages, g_surface_format);
+#endif
     g_present_mode = WGPUPresentMode_Fifo;
     for (const WGPUPresentMode wanted : {WGPUPresentMode_Immediate, WGPUPresentMode_Mailbox})
         for (std::size_t i = 0; i < caps.presentModeCount; ++i)
@@ -5396,6 +5414,12 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     post::g_blit_pending = true;
     g_picture.available = true;
     g_picture.frame = frame;
+#ifndef __EMSCRIPTEN__
+    // Seal diagnostic provenance at ingest. Never sample the EE clock in a
+    // scheduled repeat or from the submit worker. Inline vblank owns the EE.
+    if (g_present_capture.armed())
+        g_picture.capture_frame = frame ? frame : (g_scheduled_presentation ? 0 : frame_count());
+#endif
     g_picture.widescreen = widescreen;
     std::memcpy(g_picture.blit, blit, sizeof blit);
     ++g_field;
@@ -5469,6 +5493,9 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
 #endif
         // Browser implicit presentation is not an established native ack point.
         acknowledge_present(frame, presented);
+#ifndef __EMSCRIPTEN__
+        if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
+#endif
         ps2::hitch::enter_present_stage(nullptr);
         if (log.on) log.lap(log.present);
         if (const double ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - submit_from).count(); ms > kSlowMs) {
@@ -5693,6 +5720,9 @@ bool present_again() {
     presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
 #endif
     acknowledge_present(frame, presented);
+#ifndef __EMSCRIPTEN__
+    if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
+#endif
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);
     return presented;

@@ -74,6 +74,22 @@ def prepare_qa_resume(state: Path, source_card: Path, run: Path, stop_frame: int
             'owned_card':str(targets[1]),'source_paths_passed_to_runtime':False}
 
 
+def presented_ppm(path: Path, frame: int) -> dict:
+    with path.open('rb') as stream:
+        magic, provenance, extent, maxval = (stream.readline(256) for _ in range(4))
+        pixel_bytes = os.fstat(stream.fileno()).st_size - stream.tell()
+    meta = re.fullmatch(rb'# native-wgpu-drawable source_frame=(\d+) gs=(\d+)x(\d+) viewport=(\d+),(\d+),(\d+),(\d+) blit_flags=0x([0-9a-f]+)\n', provenance)
+    extent = re.fullmatch(rb'([1-9]\d*) ([1-9]\d*)\n', extent)
+    if magic != b'P6\n' or maxval != b'255\n' or not meta or not extent or int(meta[1]) != frame:
+        raise ValueError('wrong PPM provenance')
+    width, height = map(int, extent.groups())
+    x, y, w, h = map(int, meta.groups()[3:7])
+    if pixel_bytes != width * height * 3 or not w or not h or x + w > width or y + h > height:
+        raise ValueError('wrong PPM payload or viewport')
+    return {'source_frame': frame, 'drawable': [width, height], 'gs': [int(meta[2]), int(meta[3])],
+            'viewport': [x, y, w, h], 'blit_flags': int(meta[8], 16)}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--runner', type=Path, required=True)
@@ -90,6 +106,8 @@ def main() -> int:
     parser.add_argument('--threaded', action='store_true', help='exercise the window-style render/VU threads without opening a window')
     parser.add_argument('--gs-bundle', type=Path, help='optional PCSX2 GS bundle; uses a real private Win32 window, never headless readback')
     parser.add_argument('--native-window', action='store_true', help='own WGPU renderer in private Win32 HWND; explicit closing PPM required')
+    parser.add_argument('--present-at', action='append', default=[], metavar='FRAME',
+                        help='require exact post-overlay WGPU drawable capture (repeatable; --native-window only)')
     parser.add_argument('--live-status', type=Path, help='new owned process-identity JSON; .cancel companion stops only that owned child')
     parser.add_argument('--paced', action='store_true', help='leave normal clock/audio speed limiting enabled for window measurement')
     parser.add_argument('--frame-every', type=int, default=300, help='headless capture interval; not window FPS')
@@ -120,6 +138,11 @@ def main() -> int:
         parser.error('positive frame-every and exactly one window backend required')
     if args.render_percent is not None and not args.native_window:
         parser.error('--render-percent requires --native-window')
+    if args.present_at and (not args.native_window or len(args.present_at) > 64 or
+                            any(not re.fullmatch(r'[1-9][0-9]{0,9}', f) or int(f) > min(args.frames, 0xffffffff)
+                                for f in args.present_at)):
+        parser.error('--present-at requires --native-window and up to 64 positive frame numbers within --frames and uint32')
+    present_frames = sorted(set(map(int, args.present_at)))
     if args.require_opening_skip and not args.skip_opening:
         parser.error('--require-opening-skip requires --skip-opening')
     if args.textures and not (args.gs_bundle or args.native_window):
@@ -169,6 +192,11 @@ def main() -> int:
     if args.trace:
         command += ['--trace-syscalls', '--trace-io', '--trace-iop']
     environment = os.environ.copy()
+    for key in ('PS2_PRESENT_CAPTURE_DIR', 'PS2_PRESENT_CAPTURE_FRAMES'):
+        environment.pop(key, None)
+    if present_frames:
+        environment['PS2_PRESENT_CAPTURE_DIR'] = target_path(shots)
+        environment['PS2_PRESENT_CAPTURE_FRAMES'] = ','.join(map(str, present_frames))
     environment['PS2_AT1_UI_PACKAGE'] = target_path(args.ui_text_package.resolve(strict=True)) if args.ui_text_package else ''
     environment['PS2_EE_LIVE'] = target_path(game / 'ee-live') if args.live else '0'
     environment['PS2_VU_LIVE'] = '0'
@@ -302,11 +330,29 @@ def main() -> int:
         receipt['native_renderer'] = {'backend': 'own WGPU', 'internal_scale': args.scale,
                                       'requested_client': args.resolution, 'paced': args.paced,
                                       'textures': str(args.textures) if args.textures else None,
-                                      'capture_domain': 'native GPU frame on actual window/render owner',
+                                      'capture_domain': 'closing native GS display readback, not the final drawable',
                                       'shader_startup': [line for line in text.splitlines() if '[shader-startup]' in line],
                                       'hd_summary_lines': [line for line in text.splitlines() if '[native-hd]' in line][-60:],
                                       'summary_lines': [line for line in text.splitlines() if any(x in line for x in ['[gpu]', '[video]', '[window]', '[native-snapshot]', '[hitch]'])][-30:]}
     receipt['probe_exit_code'] = execution_code(code, timed_out, text)
+    presented_images = []
+    if present_frames:
+        observations, failures = [], []
+        for frame in present_frames:
+            path = shots / f'present_{frame:05d}.ppm'
+            try:
+                info = presented_ppm(path, frame)
+            except (OSError, ValueError) as error:
+                failures.append({'source_frame': frame, 'error': str(error)})
+                continue
+            image = path.relative_to(out).as_posix()
+            observations.append({**info, 'image': image})
+            presented_images.append(image)
+        receipt['present_capture'] = {'domain': 'native WGPU drawable submitted for presentation',
+                                      'requested_frames': present_frames, 'captures': observations, 'failures': failures,
+                                      'native_log': [line for line in text.splitlines() if '[present-capture]' in line][-128:]}
+        if failures:
+            receipt['probe_exit_code'] = receipt['probe_exit_code'] or 2
     stops = re.findall(r'\[ee\] stopped after ([0-9]+) frames', text)
     receipt['observed_frames'] = int(stops[-1]) if stops else None
     if resume:
@@ -377,7 +423,7 @@ def main() -> int:
     receipt['execution_status'] = 'bounded-run-complete' if receipt['probe_exit_code'] == 0 else 'blocked'
     (out / 'probe-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
     with zipfile.ZipFile(out / 'probe-evidence.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
-        names = ['native.log', 'probe-receipt.json', 'misses.txt', 'frame-timing.txt'] + [item['image'] for item in captures]
+        names = ['native.log', 'probe-receipt.json', 'misses.txt', 'frame-timing.txt'] + [item['image'] for item in captures] + presented_images
         if window_route:
             names += ['private-launch.json', 'private-launch.log']
         for name in names:

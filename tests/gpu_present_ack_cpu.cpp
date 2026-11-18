@@ -83,6 +83,8 @@ void wgpuCommandBufferRelease(WGPUCommandBuffer) {}
 void wgpuCommandEncoderRelease(WGPUCommandEncoder) {}
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *) { return true; }
 WGPUFuture wgpuBufferMapAsync(WGPUBuffer, WGPUMapMode, std::size_t, std::size_t, WGPUBufferMapCallbackInfo) { std::abort(); }
+const void *wgpuBufferGetConstMappedRange(WGPUBuffer, std::size_t, std::size_t) { std::abort(); }
+void wgpuBufferUnmap(WGPUBuffer) { std::abort(); }
 // The static isolated-replay owner's destructor is linked even when the fixture
 // never allocates replay resources.
 void wgpuBufferRelease(WGPUBuffer) { std::abort(); }

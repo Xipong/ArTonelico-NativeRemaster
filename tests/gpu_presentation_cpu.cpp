@@ -16,6 +16,8 @@ namespace ps2 {
 struct { bool widescreen=false; } g_options;
 std::uint32_t look_options=17;
 std::uint32_t video_options() { return look_options; }
+std::uint64_t ee_frame=1234;
+std::uint64_t frame_count() { return ee_frame; }
 std::vector<std::pair<std::uint64_t,bool>> acks;
 void native_pointer_presented(std::uint64_t frame,bool success) { acks.emplace_back(frame,success); }
 namespace hitch {
@@ -38,6 +40,13 @@ struct WGPUSurfaceTexture {WGPUTexture texture; WGPUSurfaceGetCurrentTextureStat
 struct DisplaySource {std::uint32_t width=640,height=448;bool halved=true;};
 bool device_lost=false,async=false,view_ok=true,present_ok=true,acquire_ok=true,texture_ok=true;
 void* g_surface=reinterpret_cast<void*>(1);
+void* g_device=nullptr;
+struct CaptureFixture {
+    bool enabled=false;
+    bool armed() const { return enabled; }
+    bool pending() const { return false; }
+    void complete(void*,bool) { std::abort(); }
+} g_present_capture;
 std::atomic<bool> g_device_lost{false};
 std::uint32_t g_surface_width=1920,g_surface_height=1080,g_scale=1;
 int g_render_percent=0;
@@ -172,6 +181,7 @@ int main(){
         check(acks.size()==count+1&&hp::boundary.snapshot().presents==snap.presents&&hp::boundary.snapshot().failed==snap.failed+1,"late completion cannot double-ACK terminal device loss");
         hp::boundary.configure(0);set_scheduled_presentation(true);
         g_render_percent=100;g_scale=4;g_surface_width=2560;g_surface_height=1440;look_options=0;
+        g_present_capture.enabled=true;
         present(src,601,1);
         check(g_picture.blit[0]==2560&&g_picture.blit[1]==1792&&g_picture.blit[5]==2560&&g_picture.blit[6]==1440&&g_picture.blit[7]==0x80000000u,
               "native source seals current geometry and high-resolution resolve options");
@@ -179,6 +189,12 @@ int main(){
         check(present_again()&&post::g_blit[0]==2560&&post::g_blit[1]==1792&&post::g_blit[5]==3200&&post::g_blit[6]==1800&&
               post::g_blit[7]==0x80000003u&&g_picture.blit[7]==0x80000000u&&g_field==held_field,
               "resize/looks change output resolve without rerasterizing or advancing held field");
+        check(g_picture.capture_frame==601,"scheduled capture keeps the queued source frame across redraws");
+        set_scheduled_presentation(false);count=acks.size();
+        present(src,0,1);
+        check(g_picture.capture_frame==ee_frame&&acks.size()==count,"inline capture stamps EE vblank without minting a pointer ACK");
+        ++ee_frame;
+        check(present_again()&&g_picture.capture_frame==ee_frame-1&&acks.size()==count,"inline redraw keeps its sealed capture provenance");
         std::printf("{\"passed\":%u,\"native_boundary\":\"controlled\"}\n",checks);
         return 0;
     }catch(const std::exception& error){std::fprintf(stderr,"after %u checks: %s\n",checks,error.what());return 1;}

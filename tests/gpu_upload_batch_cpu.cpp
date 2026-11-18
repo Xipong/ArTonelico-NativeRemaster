@@ -707,6 +707,13 @@ WGPUTextureView wgpuTextureCreateView(WGPUTexture, const WGPUTextureViewDescript
 void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
 void wgpuTextureViewRelease(WGPUTextureView) {}
 void wgpuTextureRelease(WGPUTexture) {}
+// Final-present capture is opt-in and not part of this upload/VRAM fixture.
+std::uint32_t wgpuTextureGetWidth(WGPUTexture) { std::abort(); }
+std::uint32_t wgpuTextureGetHeight(WGPUTexture) { std::abort(); }
+WGPUTextureFormat wgpuTextureGetFormat(WGPUTexture) { std::abort(); }
+WGPUTextureUsage wgpuTextureGetUsage(WGPUTexture) { std::abort(); }
+void wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder, const WGPUTexelCopyTextureInfo *,
+                                          const WGPUTexelCopyBufferInfo *, const WGPUExtent3D *) { std::abort(); }
 WGPUQuerySet wgpuDeviceCreateQuerySet(WGPUDevice, const WGPUQuerySetDescriptor *d) {
     auto q = std::make_unique<WGPUQuerySetImpl>(); q->count = d->count;
     const auto result = q.get(); fake::owned_queries.push_back(std::move(q)); return result;

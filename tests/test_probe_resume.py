@@ -87,7 +87,7 @@ def test_resume_refuses_existing_target_without_overwrite(tmp_path,state_version
     ['--resume-state','state','--resume-card','card','--text-package','text']])
 def test_cli_refuses_missing_pair_or_cold_boot_modes_before_launch(tmp_path,monkeypatch,extra):
     monkeypatch.setenv('AGENT_OUT_DIR',str(tmp_path/'out'))
-    monkeypatch.setattr(sys,'argv',[str(TOOL),'--runner','runner','--elf','elf','--disc','disc.at1pak',*extra])
+    monkeypatch.setattr(sys,'argv',[str(TOOL),'--runner','runner','--elf','elf','--disc','disc.at1layout',*extra])
     with pytest.raises(SystemExit) as e: m.main()
     assert e.value.code==2
     assert not (tmp_path/'out').exists()
@@ -101,7 +101,7 @@ def test_resume_cli_uses_only_owned_copies_and_requires_native_loaded_frame(tmp_
     state, card, run = sources(tmp_path, version=state_version)
     before = {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in (state, card)}
     out = tmp_path/'out'; out.mkdir()
-    runner, elf, disc = [tmp_path/n for n in ('runner', 'game.elf', 'disc.at1pak')]
+    runner, elf, disc = [tmp_path/n for n in ('runner', 'game.elf', 'disc.at1layout')]
     for p in (runner, elf, disc): p.write_bytes(b'controlled process boundary')
     monkeypatch.setenv('AGENT_OUT_DIR', str(out)); monkeypatch.setenv('AGENT_RUN_DIR', str(run))
     monkeypatch.setattr(sys, 'argv', [str(TOOL), '--runner', str(runner), '--elf', str(elf), '--disc', str(disc),
