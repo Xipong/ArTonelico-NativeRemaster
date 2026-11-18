@@ -551,9 +551,10 @@ fn shade(in: VOut) -> Shaded {
         bl = (f * bl + (255 - f) * i32((fc >> 16u) & 0xFFu)) >> 8u;
     }
     // Test the shaded alpha, AFTER texture function and BEFORE FBA writes
-    // its forced bit. Discard also suppresses depth for the other gate.
-    if ((PABE_PASS == 1u && (a & 128) == 0) ||
-        (PABE_PASS == 2u && (a & 128) != 0)) { discard; }
+    // its forced bit. For split AFAIL draws, only the colour passes use
+    // this gate; the depth pass must also see samples from the plain gate.
+    if (!DEPTH_ONLY && ((PABE_PASS == 1u && (a & 128) == 0) ||
+                        (PABE_PASS == 2u && (a & 128) != 0))) { discard; }
     var keep_alpha = false;
     if ((flags & F_ATE) != 0u) {
         let av = u32(a);

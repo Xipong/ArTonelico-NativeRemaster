@@ -55,8 +55,10 @@ For CT24 and CT32 additive or subtractive blending with a fixed source factor
 up to 128, PABE uses two mutually exclusive passes per shape. The shaded alpha
 before FBA decides whether the sample blends or replaces RGB. In CT32 both
 passes respect the alpha write mask and store raw alpha with FBA applied.
-Processing both gates before the next shape preserves depth ordering; other
-PABE blend or alpha-failure configurations still fall back.
+For frame-only and depth-only alpha failure, the paired colour draws precede
+one ungated depth pass, so both PABE branches get the same depth test. All
+passes finish before the next shape. RGB-only alpha failure and other PABE
+blend setups still fall back.
 
 Untextured lines and points are rasterized as their discrete GS cells.
 The exact scene snaps each cell's boundaries to the corresponding PC pixel

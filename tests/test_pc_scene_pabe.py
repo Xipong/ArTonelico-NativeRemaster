@@ -11,7 +11,18 @@ class Pabe(unittest.TestCase):
   code+='''int main(){unsigned s[40]{};s[0]=2048|1024|8|512;s[3]=1;s[6]=0x31;s[7]=(2<<14)|(2<<16)|(1<<18)|(2<<8);s[9]=64;
  auto h=classify(s,true,true);assert(h.ok&&!h.skip&&h.pabe_pass==1&&h.zwrite&&h.mask==7);
  assert(!classify(s,true,false).ok);auto l=pabe_unblended(h);assert(l.pabe_pass==2&&!l.blend&&!l.premul&&l.zwrite&&l.ztest==h.ztest&&l.mask==7);assert(!(l==h));
- for(unsigned at=0;at<8;++at){s[0]|=64;s[7]=(s[7]&~7u)|at;auto a=classify(s,true,true);assert(a.ok);for(unsigned fail=1;fail<4;++fail){s[7]|=fail<<4;assert(!classify(s,true,true).ok);s[7]&=~48u;}}
+ for(unsigned at=0;at<8;++at) for(unsigned fail=0;fail<4;++fail){
+  s[0]|=64;s[7]=(s[7]&~55u)|at|(fail<<4);
+  auto a=classify(s,true,true);
+  assert(a.ok==(fail!=3));
+  if(!a.ok) continue;
+  assert(a.two_pass==(at>=2&&(fail==1||fail==2)));
+  assert(a.skip==(at==0&&fail==0));
+  if(at==0&&fail==1) assert(!a.zwrite&&a.mask==7);
+  if(at==0&&fail==2) assert(a.zwrite&&a.mask==0);
+  if(a.two_pass) assert(pabe_unblended(a).two_pass);
+ }
+ s[7]&=~48u;
  s[0]&=~64u;s[9]=129;assert(!classify(s,true,true).ok);s[9]=64;s[3]=2;assert(!classify(s,true,true).ok);s[3]=1;s[0]|=128;assert(classify(s,true,true).skip);s[0]&=~128u;s[4]=1;assert(!classify(s,true,true).ok);
  const auto depth=s[7]&(3u<<8);
  for(unsigned format=0;format<=1;++format) for(unsigned reverse=0;reverse<=1;++reverse) {

@@ -593,10 +593,10 @@ Look classify(const std::uint32_t *s, bool decodable, bool scene = false) {
     }
     if (flags & 1024u) {
         // CT24 has no alpha writes. In CT32 each exclusive gate writes
-        // the same raw/FBA alpha if enabled by the frame mask. Alpha-failure
-        // modes requiring further passes are not covered by this pairing.
+        // the same raw/FBA alpha if enabled by the frame mask. RGB-only
+        // failure still needs a separate alpha-write contract.
         if (!scene || fpsm > 1 || !(flags & 8u) ||
-            ((flags & 64u) && ((modes >> 4) & 3u))) {
+            ((flags & 64u) && ((modes >> 4) & 3u) == 3u)) {
             l.why = "per-pixel alpha blend"; return l;
         }
         l.pabe_pass = 1;

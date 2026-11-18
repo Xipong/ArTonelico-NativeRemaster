@@ -67,12 +67,12 @@ def main():
     group=device.create_bind_group(layout=layout,entries=[{'binding':i,'resource':{'buffer':buf}} for i,buf in enumerate(buffers)]+[{'binding':6,'resource':dummy.create_view()}])
     attrs=[{'shader_location':i,'format':fmt,'offset':off} for i,(fmt,off) in enumerate([('float32x2',0),('float32',8),('float32x4',12),('float32x3',28),('float32',40),('uint32',44)])]
     @lru_cache(None)
-    def pipe(compare,gate,reverse,mask):
+    def pipe(compare,gate,reverse,mask,depth_only=False,two_pass=False):
         blend={'color':{'src_factor':'one','dst_factor':'one','operation':'reverse-subtract' if reverse else 'add'},
                'alpha':{'src_factor':'one','dst_factor':'zero','operation':'add'}}
         target={'format':'rgba8unorm','write_mask':mask}
-        if gate==1:target['blend']=blend
-        return device.create_render_pipeline(layout=pl,vertex={'module':module,'entry_point':'vs','buffers':[{'array_stride':48,'step_mode':'vertex','attributes':attrs}]},fragment={'module':module,'entry_point':'fs','constants':{'DIRECT':True,'PABE_PASS':gate,'BMODE':(3 if reverse else 2) if gate==1 else 0,'BFAC':1 if gate==1 else 0},'targets':[target]},primitive={'topology':'triangle-list','cull_mode':'none'},depth_stencil={'format':'depth32float','depth_write_enabled':True,'depth_compare':compare})
+        if gate==1 and not depth_only:target['blend']=blend
+        return device.create_render_pipeline(layout=pl,vertex={'module':module,'entry_point':'vs','buffers':[{'array_stride':48,'step_mode':'vertex','attributes':attrs}]},fragment={'module':module,'entry_point':'fs','constants':{'DIRECT':True,'DEPTH_ONLY':depth_only,'PABE_PASS':gate,'BMODE':(3 if reverse else 2) if gate==1 and not depth_only else 0,'BFAC':1 if gate==1 else 0},'targets':[target]},primitive={'topology':'triangle-list','cull_mode':'none'},depth_stencil={'format':'depth32float','depth_write_enabled':depth_only or not two_pass,'depth_compare':compare})
     vertices=device.create_buffer_with_data(data=(work/'vertices.bin').read_bytes(),usage=wgpu.BufferUsage.VERTEX)
     report=[]
     cases=[
@@ -83,8 +83,9 @@ def main():
     ]
     for width,height in [(1280,896),(1365,767),(2560,1440)]:
       for compare in ['greater','greater-equal']:
-       for psm,reverse,mask_alpha,fba in cases:
-        atest=compare=='greater-equal'
+       for index,(psm,reverse,mask_alpha,fba) in enumerate(cases + [cases[2],cases[3],cases[2],cases[3]]):
+        fail=0 if index<len(cases) else 1+(index-len(cases))//2
+        atest=fail!=0 or compare=='greater-equal'
         mask=7 if psm or mask_alpha else 15
         base_mask=7 if psm else 15
         setups[3]=setups[51]=psm
@@ -92,8 +93,11 @@ def main():
         setups[48]=(int(setups[48]) & ~4096) | (4096 if fba else 0)
         # ATE KEEP with alpha>127, including rejected low PABE samples.
         setups[48]=(int(setups[48]) & ~64) | (64 if atest else 0)
-        setups[55]=(1<<20)|(2<<16)|(1<<18)|(2<<8)|6|((2<<12) if reverse else (2<<14))
-        setups[56]=127
+        # Choose references that include samples of both PABE gates
+        # among successes and/or failures. Exercises the ungated Z pass.
+        setups[55]=(1<<20)|(2<<16)|(1<<18)|(2<<8)|6|(fail<<4)|((2<<12) if reverse else (2<<14))
+        aref=0 if fail==1 else (128 if fail==2 else 127)
+        setups[56]=aref
         device.queue.write_buffer(buffers[0],0,setups)
         target=device.create_texture(size=(width,height,1),format='rgba8unorm',usage=wgpu.TextureUsage.RENDER_ATTACHMENT|wgpu.TextureUsage.COPY_SRC)
         depth=device.create_texture(size=(width,height,1),format='depth32float',usage=wgpu.TextureUsage.RENDER_ATTACHMENT)
@@ -104,7 +108,10 @@ def main():
         # write a sample (especially GREATER with an earlier depth write).
         for shape in [1,2]:
           for gate in [1,2]:
-            rp.set_pipeline(pipe(compare,gate,reverse if gate==1 else False,mask))
+            rp.set_pipeline(pipe(compare,gate,reverse if gate==1 else False,mask,two_pass=fail!=0))
+            rp.draw(6,1,shape*6)
+          if fail:
+            rp.set_pipeline(pipe(compare,1,reverse,0,depth_only=True))
             rp.draw(6,1,shape*6)
         rp.set_pipeline(pipe(compare,0,False,base_mask));rp.draw(6,1,18);rp.draw(6,1,24)
         rp.end();device.queue.submit([encoder.finish()])
@@ -115,8 +122,10 @@ def main():
           mask=(x[None,:]>=left)&(x[None,:]<left+80)&(y[:,None]>=80.1875)&(y[:,None]<159.9375)
           u=np.clip(np.floor((x-left)*16/80).astype(int),0,15);v=np.clip(np.floor((y-80.1875)*16/79.75).astype(int),0,15)
           alpha=np.array([0,127,128,255])[u%4]
-          if atest:mask &= alpha[None,:]>127
+          passed=(alpha[None,:]>aref) if atest else True
           mask &= (8388608>=z) if compare=='greater-equal' else (8388608>z)
+          zmask=mask & (True if fail==2 else passed)
+          mask &= True if fail==1 else passed
           rgb=np.stack(np.broadcast_arrays(13+11*u[None,:],21+9*v[:,None],75),axis=-1)
           # Same signed shift as the GS reference: subtraction rounds
           # negative products DOWN, not towards zero.
@@ -124,13 +133,13 @@ def main():
           expected[...,:3][mask]=np.where((alpha[None,:,None]&128)!=0,blended,rgb)[mask]
           if not psm and not mask_alpha:
               expected[...,3][mask]=np.broadcast_to(alpha[None,:] | (128 if fba else 0), mask.shape)[mask]
-          z[mask]=8388608
+          z[zmask]=8388608
         for zz,color in [(4194304,[0,255,0]),(8388608,[0,0,255])]:
           mask=(x[None,:]>=100.3125)&(x[None,:]<220.3125)&(y[:,None]>=80)&(y[:,None]<160)
           mask &= (zz>=z) if compare=='greater-equal' else (zz>z)
           expected[mask]=color+[0 if psm else 128];z[mask]=zz
-        error=np.abs(out.astype(int)-expected);assert not np.any(error),(width,height,compare,atest,psm,reverse,mask_alpha,fba,error.max(),np.count_nonzero(error))
-        report.append({'extent':[width,height],'depth_compare':compare,'alpha_keep':atest,'format':'CT24' if psm else 'CT32','reverse_subtract':reverse,'alpha_masked':mask_alpha,'forced_alpha_bit':fba,'pixels':width*height,'max_rgba_error':int(error.max())})
+        error=np.abs(out.astype(int)-expected);assert not np.any(error),(width,height,compare,atest,psm,reverse,mask_alpha,fba,fail,error.max(),np.count_nonzero(error))
+        report.append({'extent':[width,height],'depth_compare':compare,'alpha_test':atest,'afail':fail,'format':'CT24' if psm else 'CT32','reverse_subtract':reverse,'alpha_masked':mask_alpha,'forced_alpha_bit':fba,'pixels':width*height,'max_rgba_error':int(error.max())})
         target.destroy();depth.destroy()
     print(json.dumps(report,indent=2));(work/'report.json').write_text(json.dumps(report,indent=2))
 if __name__=='__main__':main()
