@@ -61,9 +61,10 @@ std::string json(const std::string &s) {
     return out + '"';
 }
 std::string json(const W &s) { return json(utf8(s)); }
-void output(const std::string &s) {
+void output(const std::string &s, HANDLE target = GetStdHandle(STD_OUTPUT_HANDLE)) {
+    if (!target || target == INVALID_HANDLE_VALUE) return;
     DWORD done = 0;
-    WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), s.data(), DWORD(s.size()), &done, nullptr);
+    WriteFile(target, s.data(), DWORD(s.size()), &done, nullptr);
 }
 W lower(W s) { for (auto &c : s) if (c >= L'A' && c <= L'Z') c += 32; return s; }
 W absolute(const W &s, const W &base) {
@@ -216,8 +217,9 @@ uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
 }
 int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s, uint64_t(lo), uint64_t(hi), name)); }
 struct Diagnostics {
-    W frames, snapshot, scene_capture;
+    W frames, snapshot, scene_capture, present_dir;
     std::vector<W> presses;
+    std::set<uint64_t> present_frames;
     bool silent = false;
     bool no_limit = false;
 };
@@ -240,6 +242,8 @@ void validate_press(const W &s) {
 }
 struct Plan {
     W disc_layout, boot_elf, data, textures, runner, dll, resources, cache, temp, card, logs, profile, command, snapshot, scene_capture;
+    W present_dir;
+    std::set<uint64_t> present_frames;
     std::vector<W> args;
     Settings environment;
     W renderer = L"native", language = L"japanese";
@@ -264,6 +268,23 @@ void scene_capture_target(const Plan &p) {
     require(fs::path(p.scene_capture).extension()==L".json" && directory(fs::path(p.scene_capture).parent_path().wstring()), "--scene-capture requires .json and an existing parent directory");
     const auto attr=GetFileAttributesW(p.scene_capture.c_str());
     require(attr==INVALID_FILE_ATTRIBUTES && GetLastError()==ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --scene-capture target");
+}
+void present_capture_targets(const Plan &p) {
+    if (p.present_frames.empty()) return;
+    require(p.renderer == L"native", "--present-frame requires native renderer");
+    require(within(p.present_dir, p.data), "--present-dir must be inside user-data");
+    no_reparse(p.present_dir);
+    require(directory(p.present_dir), "--present-dir must be an existing directory");
+    for (uint64_t frame : p.present_frames) {
+        W serial = std::to_wstring(frame);
+        if (serial.size() < 5) serial.insert(0, 5 - serial.size(), L'0');
+        const auto target = join(p.present_dir, L"present_" + serial + L".ppm");
+        require(p.snapshot.empty() || lower(p.snapshot) != lower(target),
+                "--snapshot and presented capture must use distinct targets");
+        const auto attr = GetFileAttributesW(target.c_str());
+        require(attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND,
+                "refusing to overwrite existing/inaccessible presented frame: " + utf8(target));
+    }
 }
 DesktopDisplay desktop_display() {
     wchar_t deck[2]{};
@@ -540,6 +561,18 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         p.scene_capture=join(root,diagnostics.scene_capture);scene_capture_target(p);
         p.environment[L"PS2_SCENE_CAPTURE"]=p.scene_capture;
     }
+    if (!diagnostics.present_frames.empty()) {
+        p.present_dir = join(root, diagnostics.present_dir);
+        p.present_frames = diagnostics.present_frames;
+        present_capture_targets(p);
+        W frames;
+        for (uint64_t frame : p.present_frames) {
+            if (!frames.empty()) frames += L',';
+            frames += std::to_wstring(frame);
+        }
+        p.environment[L"PS2_PRESENT_CAPTURE_DIR"] = p.present_dir;
+        p.environment[L"PS2_PRESENT_CAPTURE_FRAMES"] = std::move(frames);
+    }
     if (diagnostics.silent) p.environment[L"SDL_AUDIODRIVER"] = L"dummy";
     for (const auto &arg : p.args) { if (!p.command.empty()) p.command += L' '; p.command += quote(arg); }
     require(p.command.size() < 32767, "command-line overflow");
@@ -609,7 +642,8 @@ void mkdir_owned(const W &path) {
 #ifndef AT1_EMBEDDED_PLAYER
 DWORD launch(const Plan &p) {
     scene_capture_target(p);
-    snapshot_target(p); // Recheck no-overwrite before any user-data mutation.
+    snapshot_target(p);
+    present_capture_targets(p); // Recheck no-overwrite before any user-data mutation.
     for (auto &path : {p.data, p.cache, p.logs, p.temp}) mkdir_owned(path);
     // Exclusivity prevents two launcher instances from using the same memory card.
     Handle lock(CreateFileW(join(p.data, L"launcher.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
@@ -634,6 +668,31 @@ DWORD launch(const Plan &p) {
 #endif
 #ifdef AT1_EMBEDDED_PLAYER
 using GameMain = int (*)(int, char **);
+struct EmbeddedCompletion {
+    HANDLE caller_output;
+    const W &logpath;
+    bool sent = false;
+
+    void publish(int code) {
+        if (sent || !caller_output || caller_output == INVALID_HANDLE_VALUE) return;
+        sent = true;
+        output("{\"ok\":" + std::string(code == 0 ? "true" : "false") +
+               ",\"launched\":true,\"source_kind\":\"game-data\",\"child_exit_code\":" +
+               std::to_string(static_cast<DWORD>(code)) + ",\"log\":" + json(logpath) + "}\n", caller_output);
+    }
+};
+static thread_local EmbeddedCompletion *active_completion = nullptr;
+
+void complete_embedded_window(int code) noexcept {
+    // The threaded window path ends the process with _Exit after draining its log.
+    // It must report to the caller before the CRT and handle scope are left behind.
+    try {
+        if (active_completion) active_completion->publish(code);
+    } catch (...) {
+        // A diagnostic allocation failure must preserve the game's exit status.
+    }
+}
+
 int invoke_game(const std::vector<W> &args, GameMain run_game) {
     std::vector<std::string> utf8_args;
     utf8_args.reserve(args.size());
@@ -660,6 +719,7 @@ void bind_stdio(std::FILE *stream, HANDLE handle, const wchar_t *mode, const int
 DWORD launch_embedded(const Plan &p, GameMain run_game) {
     scene_capture_target(p);
     snapshot_target(p);
+    present_capture_targets(p);
     for (const auto &path : {p.data, p.cache, p.logs, p.temp}) mkdir_owned(path);
     Handle lock(CreateFileW(join(p.data, L"launcher.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
     require(lock.h != INVALID_HANDLE_VALUE, "user-data already in use or not writable");
@@ -679,39 +739,39 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
         require(_wputenv_s(key.c_str(), value.c_str()) == 0, "cannot install game environment: " + utf8(key));
     require(SetCurrentDirectoryW(p.data.c_str()) != 0, "cannot enter the user-data directory");
 
-    const auto run_logged = [&] {
-        // _dup2 can close the native handle behind an inherited CRT stream.
-        // Restore duplicates so the final JSON reaches the caller's own pipe.
-        struct StandardHandle {
-            DWORD key;
-            Handle saved;
-            static HANDLE copy(DWORD std_key) {
-                const HANDLE source = GetStdHandle(std_key);
-                if (!source || source == INVALID_HANDLE_VALUE) return nullptr;
-                HANDLE duplicate = INVALID_HANDLE_VALUE;
-                require(DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &duplicate, 0,
-                                        FALSE, DUPLICATE_SAME_ACCESS) != 0, "cannot preserve caller stdio");
-                return duplicate;
-            }
-            explicit StandardHandle(DWORD std_key) : key(std_key), saved(copy(std_key)) {}
-            ~StandardHandle() {
-                if (SetStdHandle(key, saved.h)) saved.h = INVALID_HANDLE_VALUE;
-            }
-        } caller_input(STD_INPUT_HANDLE), caller_output(STD_OUTPUT_HANDLE), caller_error(STD_ERROR_HANDLE);
-        bind_stdio(stdin, input.h, L"rb", _O_RDONLY);
-        bind_stdio(stdout, log.h, L"wb", _O_WRONLY);
-        bind_stdio(stderr, log.h, L"wb", _O_WRONLY);
-        require(SetStdHandle(STD_INPUT_HANDLE, input.h) && SetStdHandle(STD_OUTPUT_HANDLE, log.h) &&
-                SetStdHandle(STD_ERROR_HANDLE, log.h), "cannot attach game log handles");
-        const int result = invoke_game(p.args, run_game);
-        std::fflush(nullptr);
-        return result;
-    };
-    const auto code = run_logged();
-    output("{\"ok\":" + std::string(code == 0 ? "true" : "false") +
-           ",\"launched\":true,\"source_kind\":\"game-data\",\"child_exit_code\":" +
-           std::to_string(code) + ",\"log\":" + json(logpath) + "}\n");
-    return static_cast<DWORD>(code);
+    // _dup2 can close the native handle behind an inherited CRT stream.
+    // Preserve duplicates for both direct returns and the window's final shutdown.
+    struct StandardHandle {
+        DWORD key;
+        Handle saved;
+        static HANDLE copy(DWORD std_key) {
+            const HANDLE source = GetStdHandle(std_key);
+            if (!source || source == INVALID_HANDLE_VALUE) return nullptr;
+            HANDLE duplicate = INVALID_HANDLE_VALUE;
+            require(DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &duplicate, 0,
+                                    FALSE, DUPLICATE_SAME_ACCESS) != 0, "cannot preserve caller stdio");
+            return duplicate;
+        }
+        explicit StandardHandle(DWORD std_key) : key(std_key), saved(copy(std_key)) {}
+        ~StandardHandle() {
+            if (SetStdHandle(key, saved.h)) saved.h = INVALID_HANDLE_VALUE;
+        }
+    } caller_input(STD_INPUT_HANDLE), caller_output(STD_OUTPUT_HANDLE), caller_error(STD_ERROR_HANDLE);
+    bind_stdio(stdin, input.h, L"rb", _O_RDONLY);
+    bind_stdio(stdout, log.h, L"wb", _O_WRONLY);
+    bind_stdio(stderr, log.h, L"wb", _O_WRONLY);
+    require(SetStdHandle(STD_INPUT_HANDLE, input.h) && SetStdHandle(STD_OUTPUT_HANDLE, log.h) &&
+            SetStdHandle(STD_ERROR_HANDLE, log.h), "cannot attach game log handles");
+
+    EmbeddedCompletion completion{caller_output.saved.h, logpath};
+    struct RegisterCompletion {
+        explicit RegisterCompletion(EmbeddedCompletion &value) { active_completion = &value; }
+        ~RegisterCompletion() { active_completion = nullptr; }
+    } registration(completion);
+    const int result = invoke_game(p.args, run_game);
+    std::fflush(nullptr);
+    completion.publish(result);
+    return static_cast<DWORD>(result);
 }
 #endif
 
@@ -811,6 +871,8 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
     "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
     "--snapshot PATH : new .ppm (native) or .bmp (pcsx2) inside user-data, existing parent; no overwrite\n"
+    "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
+    "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
     "--silent : dummy audio, requires --frames; pacing stays enabled\n"
     "--validate : check boot.elf SHA256 and disc.at1layout magic; no windows, writes or game\n"
     "--dry-run  : validate source + required runtime payload; print JSON plan; no windows, writes or game\n"
@@ -838,7 +900,9 @@ DWORD main(const std::vector<W> &args, bool &noninteractive
         {L"--native-battle-names", L"native_battle_names"}, {L"--native-battle-commands", L"native_battle_commands"}, {L"--battle-text", L"battle_text"},
         {L"--renderer", L"renderer"}, {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};
     for (size_t i = 1; i < args.size(); ++i) {
-        W arg = args[i]; require(arg == L"--press" || seen.insert(arg).second, "duplicate argument: " + utf8(arg));
+        W arg = args[i];
+        require(arg == L"--press" || arg == L"--present-frame" || seen.insert(arg).second,
+                "duplicate argument: " + utf8(arg));
         if (arg == L"--validate") validate = true;
         else if (arg == L"--iso") fail("--iso is retired; use game-data beside the launcher or --game-data DIR");
         else if (arg == L"--dry-run") dry = true;
@@ -847,13 +911,22 @@ DWORD main(const std::vector<W> &args, bool &noninteractive
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
-        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture") {
+        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" ||
+                 arg == L"--present-frame" || arg == L"--present-dir") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
             else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
-            else if(arg==L"--scene-capture") { require(!value.empty(), "invalid --scene-capture path"); diagnostics.scene_capture=value; }
-            else { require(!value.empty(), "invalid --snapshot path"); diagnostics.snapshot = value; }
+            else if (arg == L"--present-frame") {
+                require(diagnostics.present_frames.size() < 64, "--present-frame supports up to 64 distinct frames");
+                require(diagnostics.present_frames.insert(decimal(value, 1, UINT64_MAX, "--present-frame")).second,
+                        "duplicate --present-frame");
+            } else {
+                require(!value.empty(), "invalid " + utf8(arg) + " path");
+                if (arg == L"--scene-capture") diagnostics.scene_capture = value;
+                else if (arg == L"--present-dir") diagnostics.present_dir = value;
+                else diagnostics.snapshot = value;
+            }
         }
         else {
             require((keys.count(arg) || arg == L"--config") && i + 1 < args.size(), "unknown argument or missing value: " + utf8(arg));
@@ -863,9 +936,16 @@ DWORD main(const std::vector<W> &args, bool &noninteractive
         }
     }
     require(!(dry && validate), "choose either --validate or --dry-run");
-    require(!force_frontend || (!dry && !validate && !seen.count(L"--non-interactive") && diagnostics.frames.empty() && diagnostics.snapshot.empty() && diagnostics.scene_capture.empty() && diagnostics.presses.empty() && !diagnostics.silent), "--frontend conflicts with headless/diagnostic options");
+    require(!force_frontend || (!dry && !validate && !seen.count(L"--non-interactive") && diagnostics.frames.empty() && diagnostics.snapshot.empty() && diagnostics.scene_capture.empty() && diagnostics.present_frames.empty() && diagnostics.presses.empty() && !diagnostics.silent), "--frontend conflicts with headless/diagnostic options");
     require(!no_hd || !cli.count(L"textures"), "--no-hd conflicts with --textures");
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
+    require(diagnostics.present_dir.empty() == diagnostics.present_frames.empty(),
+            "--present-frame and --present-dir must be used together");
+    if (!diagnostics.present_frames.empty()) {
+        require(!diagnostics.frames.empty(), "--present-frame requires --frames");
+        require(*diagnostics.present_frames.rbegin() <= decimal(diagnostics.frames, 1, UINT64_MAX, "--frames"),
+                "--present-frame must be within --frames");
+    }
     if (show_help) { output(help); return 0; }
     Settings defaults; read_ini(defaults, config.empty() ? join(root, L"config/launcher-defaults.ini") : config, !config.empty());
     PlayerStore store(root, defaults, cli);

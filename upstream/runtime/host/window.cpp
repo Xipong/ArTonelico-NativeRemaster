@@ -12,6 +12,9 @@
 #include <windows.h>
 #include <psapi.h>
 #include <shellapi.h>
+#ifdef AT1_EMBEDDED_PLAYER
+namespace port { void complete_embedded_window(int code) noexcept; }
+#endif
 #endif
 #include <SDL.h>
 #include <SDL_syswm.h>
@@ -2854,5 +2857,8 @@ int run_window(const std::function<int()> &emulate) {
     if (g_card.state.load() == 0) SDL_Quit();  // a key card still open is on a thread inside SDL: the program ends without taking SDL down under it
     if (ps2::g_options.on_exit) ps2::g_options.on_exit();  // the host's log copy hands over the last lines before the process ends
     std::fflush(nullptr);
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
+    port::complete_embedded_window(result);
+#endif
     std::_Exit(result);
 }
