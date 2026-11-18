@@ -135,6 +135,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (ok) { CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return 99; }
         port::output(std::to_string(error)); return 0;
     }
+    if (args.size() == 2 && args[1] == L"--test-desktop-mode") {
+        DEVMODEW mode{}; mode.dmSize = sizeof(mode);
+        if (!EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode)) return 1;
+        port::output(std::to_string(mode.dmPelsWidth) + " " + std::to_string(mode.dmPelsHeight)); return 0;
+    }
     if (args.size() == 2 && args[1] == L"--quote-self-test") {
         std::vector<port::W> cases{L"sentinel.exe", L"", L"C:\\hello world\\", L"quote\"and\\\\tail\\", L"Юникод 空", L"a\\\\\"b"};
         port::W cmd;
@@ -191,9 +196,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     def test_steam_deck_default_and_explicit_override(self):
         env = self.winenv.copy()
         env['WSLENV'] += ':SteamDeck'
+        monitor = run([self.child, '--test-desktop-mode'], env=env)
+        self.assertEqual(monitor.returncode, 0)
+        w, h = monitor.stdout.strip().split()
         for marker, args, expected in [('1', [], ('1280', '800', '1')),
-                                       ('0', [], ('1920', '1080', '0')),
-                                       ('11', [], ('1920', '1080', '0')),
+                                       ('0', [], (w, h, '1')),
+                                       ('0', ['--fullscreen', '0'], (w, h, '0')),
+                                       ('11', [], (w, h, '1')),
                                        ('1', ['--profile', 'desktop-qhd'], ('2560', '1440', '0'))]:
             env['SteamDeck'] = marker
             r, payload = self.call('--dry-run', '--renderer', 'native', *args, env=env)

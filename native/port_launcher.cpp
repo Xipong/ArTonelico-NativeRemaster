@@ -612,7 +612,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--audio-mode adaptive|direct : default adaptive; direct disables host time-stretch and notice tones, not game effects\n"
     "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
     "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
-    "--profile desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
+    "--profile auto|desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
     "--renderer native|pcsx2 (default native; native HD uses the own WGPU renderer)\n"
     "--no-hd : disable external HD for this run, overriding INI textures; Russian bitmap UI stays enabled; conflicts with --textures\n"
     "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
@@ -678,15 +678,26 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
     if (show_help) { output(help); return 0; }
     Settings defaults; read_ini(defaults, config.empty() ? join(root, L"config/launcher-defaults.ini") : config, !config.empty());
-    // Resolve only the distributor default. PlayerStore still layers saved
-    // choices and explicit arguments over it; don't detect Deck by resolution.
-    if (!defaults.count(L"profile") || defaults[L"profile"] == L"auto") {
-        wchar_t deck[2]{};
-        const bool on_deck = GetEnvironmentVariableW(L"SteamDeck", deck, 2) == 1 && deck[0] == L'1';
-        defaults[L"profile"] = on_deck ? L"steam-deck" : L"desktop-fhd";
-    }
     PlayerStore store(root, defaults, cli);
     Settings settings = store.merge(defaults, cli);
+    // Resolve auto *after* player/CLI overrides. Don't leak derived dimensions
+    // or fullscreen into a manually selected preset, or change the display mode.
+    if (!settings.count(L"profile") || settings.at(L"profile") == L"auto") {
+        require(!settings.count(L"width") && !settings.count(L"height"), "width/height require profile=custom");
+        wchar_t deck[2]{};
+        const bool on_deck = GetEnvironmentVariableW(L"SteamDeck", deck, 2) == 1 && deck[0] == L'1';
+        settings[L"profile"] = on_deck ? L"steam-deck" : L"desktop-fhd";
+        if (!on_deck) {
+            DEVMODEW mode{}; mode.dmSize = sizeof(mode);
+            if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &mode) &&
+                mode.dmPelsWidth && mode.dmPelsWidth <= INT32_MAX && mode.dmPelsHeight && mode.dmPelsHeight <= INT32_MAX) {
+                settings[L"profile"] = L"custom";
+                settings[L"width"] = std::to_wstring(mode.dmPelsWidth);
+                settings[L"height"] = std::to_wstring(mode.dmPelsHeight);
+                settings.try_emplace(L"fullscreen", L"1");
+            }
+        }
+    }
     if (no_hd) settings[L"textures"] = L"";
     if (!noninteractive) {
         if (diagnostics.no_limit) { settings[L"no_limit"] = L"1"; diagnostics.no_limit = false; }
