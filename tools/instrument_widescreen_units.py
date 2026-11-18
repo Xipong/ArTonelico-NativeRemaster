@@ -19,6 +19,8 @@ ELF_SHA256 = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 ELF_SIZE = 9974324
 # Exact file-backed PT_LOAD witnesses, shared with the proven projection core.
 WORDS = {
+    0x120590: 0xfdaf0048, 0x1205c0: 0xfdae0058,
+    0x1209c8: 0xfdf10048, 0x1209d0: 0xfdf00058,
     0x3424b0: 0x46007e86, 0x3424b4: 0, 0x3424b8: 0, 0x3424bc: 0x4613ad43,
     0x3424c0: 0, 0x3424c4: 0, 0x3424c8: 0x4613a503, 0x3424d0: 0x0c0d07da,
     0x1a24e4: 0xc62000e8, 0x1a24e8: 0x3c0e00a8, 0x1a24ec: 0x25ce8814,
@@ -72,6 +74,12 @@ VALUE_SITES = (
     (0x131ed8, '000C', 0x131c2c, 0x131f14, 12, 88, 'text_xyz(c.r[14].d[0])'),
 )
 TILED_SITES = ((0x120c90, 17, 72), (0x120c98, 16, 88))
+# Type-11 party-status middle strips, in the same authenticated 0008 unit.
+# The already hooked last strip is at TILED_SITES; corners use VALUE_SITES.
+BATTLE_HUD_TILES = ((0x120590, '00120570', '00120620', 13, 15, 72),
+                    (0x1205c0, '00120570', '00120620', 13, 14, 88),
+                    (0x1209c8, '001209B8', '001209E8', 15, 17, 72),
+                    (0x1209d0, '001209B8', '001209E8', 15, 16, 88))
 FIELD_MARKER_UNIT = 'unit_0009.cpp'
 FIELD_MARKER_START, FIELD_MARKER_END = 'L_00126844:\n', 'L_0012687C:\n'
 FIELD_MARKER_SITES = ((0x12684c, 14, 64), (0x126854, 15, 96))
@@ -85,6 +93,7 @@ GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
                (0x1cadb4, 0x1cae58, 18, 'prepare_fill'))
 GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n'
 ADAPTER_SOURCES = ('native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
+                   'native/at1_battle_hud.hpp',
                    'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
@@ -312,6 +321,20 @@ def composition_transform(files, apply):
             raise ValueError(f'tiled panel XYZ seam drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'tiled XYZ value', 'statement_sha256': sha(old.encode())}
         if apply:
+            texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
+    name = 'unit_0008.cpp'
+    for pc, start, end, base, source, offset in BATTLE_HUD_TILES:
+        text = texts[name]
+        a, b = text.index('L_'+start+':\n'), text.index('L_'+end+':\n')
+        body = text[a:b]
+        value = f'c.r[{source}].d[0]'
+        old = f'st64((c.r[{base}].w[0] + {offset}u), {value});'
+        if body.count(old) != 1:
+            raise ValueError(f'battle HUD XYZ seam drift {pc:08X}')
+        hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'scoped battle HUD XYZ',
+                              'statement_sha256': sha(old.encode())}
+        if apply:
+            new = old.replace(value, f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     # The source-scoped field marker uses separate 32-bit X lanes, not packed
     # XYZ. Wrap only the two final store operands, leaving guest registers,

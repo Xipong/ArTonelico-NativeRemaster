@@ -1,4 +1,5 @@
 #include "at1_widescreen.hpp"
+#include "at1_battle_hud.hpp"
 #include "at1_encounter_gauge.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
@@ -553,6 +554,7 @@ bool target_card_descriptor(std::uint32_t sp,std::uint32_t d,unsigned type) noex
 std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
                                    std::uint64_t xyz) noexcept {
     const auto sp=c.r[29].w[0];
+    if (compose_ui() && at1_battle_hud::panel(sp,sprite)) { ++frame_ui_; return at1_battle_hud::right_xyz(xyz); }
     if(compose_ui()) {
         if(stack_fits(sp,2528) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118b90) {
             const auto d=ld32(sp+40);
@@ -626,6 +628,7 @@ std::uint64_t Patch::party_panel_xyz(const Cpu &c,std::uint32_t sprite,
 
 std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
     const auto sp=c.r[29].w[0];
+    if (compose_ui() && at1_battle_hud::number(sp)) { ++frame_ui_; return at1_battle_hud::right_xyz(xyz); }
     if(compose_ui() && stack_fits(sp,4352+2432) && ld32(sp+4216)==0x119a88 &&
        ld32(sp+4224)==0x11a8f4 && ld32(sp+4296)==0x11ba08 &&
        ld32(sp+4336)==0x118248 && (shop_descriptor(sp+4352,ld32(sp+4280),20) ||
@@ -647,6 +650,7 @@ std::uint64_t Patch::party_number_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
 
 std::uint64_t Patch::party_bar_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
     const auto sp=c.r[29].w[0];
+    if (compose_ui() && at1_battle_hud::bar(sp)) { ++frame_ui_; return at1_battle_hud::right_xyz(xyz); }
     // Full original mode-0 type42 ->124430(32)->124484(176)->10f6a4(48).
     // Both foreground and background strips are covered; only final X changes.
     if (!compose_ui() || !stack_fits(sp,2816) ||

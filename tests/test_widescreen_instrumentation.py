@@ -50,8 +50,12 @@ def put_sources(folder):
                 text += (f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
                          '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n')
         (folder / f'unit_{unit}.cpp').write_text(text)
+    tiles = {}
+    for _, start, end, base, src, offset in wide.BATTLE_HUD_TILES:
+        tiles.setdefault((start, end), []).append(f'    st64((c.r[{base}].w[0] + {offset}u), c.r[{src}].d[0]);\n')
     (folder / 'unit_0008.cpp').write_text('#include "units.hpp"\nL_00120C80:\n' + ''.join(
-        f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n' for _, src, offset in wide.TILED_SITES) + 'L_00120CB0:\n')
+        f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n' for _, src, offset in wide.TILED_SITES) + 'L_00120CB0:\n' + ''.join(
+        f'L_{start}:\n'+''.join(stores)+f'L_{end}:\n' for (start,end),stores in tiles.items()))
     (folder / 'unit_0009.cpp').write_text('#include "units.hpp"\n'
         'L_00126844:\n'
         '    set32(c.r[14], c.r[15].w[0] - c.r[13].w[0]);\n'
@@ -120,7 +124,7 @@ def test_exact_transform_preserves_every_other_byte_and_continues_after_six_word
         '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '0012684C', '00126854', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
-        '001CAD50', '001CADB4',
+        '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0',
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
     assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
