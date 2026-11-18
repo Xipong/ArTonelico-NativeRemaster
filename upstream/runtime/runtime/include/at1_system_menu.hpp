@@ -71,6 +71,9 @@ inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=fal
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 
+// A cold-start read-only catalog for authored PC labels. The fallback
+// rasterizer belongs to the host UI and supplies its independent ASCII bitmap.
+void host_set_pc_settings_text(::at1::pc_settings_text::Catalog, ::at1::native_ui::Raster fallback);
 void host_publish(const HostView &);
 bool host_take(HostRequest &);
 bool host_complete(const HostRequest &, const HostView &, bool accepted);

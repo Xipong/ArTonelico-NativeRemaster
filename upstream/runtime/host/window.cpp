@@ -42,6 +42,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <cstdint>
 #include <cstdio>
@@ -997,6 +998,31 @@ bool edit_player_setting(quickmenu::Command command, int step) {
         g_settings.note.clear();
         return true;
     } catch (const std::exception &e) { g_settings.note = e.what(); return false; }
+}
+
+void load_pc_settings_text(const std::filesystem::path &settings_path) {
+    try {
+        const auto path = settings_path.parent_path() / "pc-settings.lang";
+        at1_player_settings::no_reparse(path);
+        if (!std::filesystem::is_regular_file(path)) return;
+        std::ifstream file(path, std::ios::binary);
+        std::string data(::at1::pc_settings_text::max_catalog_bytes + 1, '\0');
+        file.read(data.data(), std::streamsize(data.size()));
+        if (file.bad() || (!file && !file.eof())) return;
+        data.resize(std::size_t(file.gcount()));
+        auto catalog = ::at1::pc_settings_text::Catalog::parse(data, ::at1::pc_settings::text_fields);
+        if (!catalog || catalog->empty()) return;
+        ps2::at1_system_menu::host_set_pc_settings_text(std::move(*catalog), +[](char32_t c, ::at1::native_ui::Glyph &out) {
+            quickmenu::Glyph bitmap;
+            if (!quickmenu::bitmap_glyph(c, bitmap)) return false;
+            out = {};
+            out.alpha4 = bitmap.tile;
+            out.advance = bitmap.advance;
+            return true;
+        });
+    } catch (const std::exception &error) {
+        std::fprintf(stderr, "[settings] PC text override unavailable: %s\n", error.what());
+    }
 }
 
 bool g_system_settings = false, g_system_advanced = false, g_system_audio = false;
@@ -2479,6 +2505,7 @@ bool open_window(bool fullscreen) {
             g_settings.expected=at1_player_settings::read_player(path);
         }
     }catch(const std::exception &e){std::fprintf(stderr,"[settings] %s\n",e.what());return false;}
+    if (!g_settings.path.empty()) load_pc_settings_text(g_settings.path);
     g_player_access=ps2::os::env("PS2_PLAYER_MENU")=="1";
     g_player_root_pending=g_player_access;
 

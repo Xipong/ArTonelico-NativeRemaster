@@ -148,6 +148,11 @@ bool prepare(Cpu &c, const Binding &binding) {
 // untracked pointer that survives a guest save-state restore.
 namespace ps2::at1_system_menu {
 namespace {
+struct PcSettingsText {
+    ::at1::pc_settings_text::Catalog catalog;
+    ::at1::native_ui::Raster bitmap;
+};
+std::shared_ptr<const PcSettingsText> pc_settings_text;
 constexpr std::uint32_t extra_bytes = 6144, magic = 0x31504353;
 constexpr std::uint32_t root_offset = 64, widget_bytes = 48, string_bytes = 128;
 // Keep the parent and its existing string slots at their serialized offsets.
@@ -436,6 +441,12 @@ void send(std::uint32_t h, Command command, int step) {
 }
 }
 
+void host_set_pc_settings_text(::at1::pc_settings_text::Catalog catalog, ::at1::native_ui::Raster fallback) {
+    std::shared_ptr<const PcSettingsText> next;
+    if (!catalog.empty()) next = std::make_shared<PcSettingsText>(PcSettingsText{std::move(catalog), fallback});
+    std::atomic_store_explicit(&pc_settings_text, std::move(next), std::memory_order_release);
+}
+
 void host_publish(const HostView &value) {
     std::lock_guard lock(host_mutex);
     host_view = value;
@@ -675,8 +686,9 @@ void decorate_page(Cpu &c, const PageBinding &b) {
 }
 
 namespace {
-bool pc_line(unsigned index,const std::string &source,std::u32string &out) {
-    return ::at1::pc_settings::russian_line(index,source,out);
+bool pc_line(unsigned index, const std::string &source, std::u32string &out,
+             const ::at1::pc_settings_text::Catalog *catalog = nullptr) {
+    return ::at1::pc_settings::russian_line(index, source, out, catalog);
 }
 bool draw_pc_row(std::u32string_view text,int left,int right,int y,at1::native_ui::Raster raster,
                  std::vector<at1::native_ui::Quad> &out) {
@@ -698,12 +710,12 @@ bool draw_pc_row(std::u32string_view text,int left,int right,int y,at1::native_u
 }
 }
 
-bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
-    if (const auto caption = at1::native_ui::pc_caption_rasterizer.load(std::memory_order_acquire))
-        return caption(scalar, out);
+namespace {
+template<int em>
+bool rasterize_independent_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
 #ifdef _WIN32
-    // One immutable owned atlas. No guest font-bank/cache allocation, optional
-    // RU package, system font substitution or bootstrap modification is needed.
+    // The edit catalog uses the same licensed PC face as the host menu.
+    // Its atlas is independent of the game and the old caption bridge.
     struct Atlas {
         bool ready = false;
         std::array<at1::native_ui::Glyph, 161> glyphs{};
@@ -715,7 +727,7 @@ bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
             at1_text::NativeFontConfig font;
             font.file = std::filesystem::path(exe).parent_path() / "assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf";
             font.face = "Rounded Mplus 1c Medium"; font.weight = 500;
-            font.em = 20; font.baseline = 19; font.proportional = true;
+            font.em = em; font.baseline = em == 16 ? 16 : 19; font.proportional = true;
             for (unsigned i = 0; i < glyphs.size(); ++i) {
                 const char32_t c = i < 95 ? 32 + i : i < 159 ? 0x410 + i - 95 : i == 159 ? U'Ё' : U'ё';
                 at1_text::NativeGlyphMetrics metrics;
@@ -738,6 +750,13 @@ bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
 #else
     (void)scalar; (void)out; return false;
 #endif
+}
+}
+
+bool rasterize_pc_glyph(char32_t scalar, at1::native_ui::Glyph &out) {
+    if (const auto caption = at1::native_ui::pc_caption_rasterizer.load(std::memory_order_acquire))
+        return caption(scalar, out);
+    return rasterize_independent_pc_glyph<20>(scalar, out);
 }
 
 namespace {
@@ -932,6 +951,12 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const auto canvas_width=wide_child ? unsigned(wide_text_right(origin_x)-canvas_x) : 432u;
     ui::Canvas canvas{canvas_x,origin_y,canvas_width,268,{},2};
     std::vector<ui::Quad> quads;
+    const auto language = std::atomic_load_explicit(&pc_settings_text, std::memory_order_acquire);
+    const auto original_raster = ui::rasterizer.load();
+    ui::Glyph probe;
+    const bool licensed = language && rasterize_independent_pc_glyph<16>(U' ', probe);
+    const auto raster = !language ? original_raster :
+        licensed ? rasterize_independent_pc_glyph<16> : language->bitmap;
     PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
     pointer.epoch=capture_view.epoch;pointer.wide=capture_view.view.widescreen;pointer.advanced=!is_root&&capture_view.view.advanced;pointer.audio=!is_root&&capture_view.view.audio;
     pointer.walls_available=!is_root&&capture_view.view.walls_available;
@@ -960,13 +985,26 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         std::u32string text;
         const auto first=quads.size();
         const bool row = !is_root && i>=1 && i<=rows;
-        const auto raster = ui::rasterizer.load();
-        if (!pc_line(i,ascii,text)) return refuse(8);
-        if (row) {
-            const auto p=child_plate(i-1,wide_child);
-            const int left=wide_child ? 0 : p.x+10, right=wide_child ? int(canvas.width) : p.x+p.width-10;
-            if (!draw_pc_row(text,left,right,y,raster,quads)) return refuse(8);
-        } else if (!ui::line(text,wide_child ? 0 : x,y,raster,quads)) return refuse(8);
+        const auto draw_line = [&] {
+            if (!row) return ui::line(text, wide_child ? 0 : x, y, raster, quads);
+            const auto plate = child_plate(i - 1, wide_child);
+            const int left = wide_child ? 0 : plate.x + 10;
+            const int right = wide_child ? int(canvas.width) : plate.x + plate.width - 10;
+            return draw_pc_row(text, left, right, y, raster, quads);
+        };
+        if (!pc_line(i, ascii, text, language ? &language->catalog : nullptr)) return refuse(8);
+        if (!draw_line()) {
+            if (!language) return refuse(8);
+            // An edited line can exceed its pixel budget even with 30 glyphs.
+            // Retry the built-in line with the same independent face.
+            if (licensed) {
+                if (!pc_line(i, ascii, text) || !draw_line()) return refuse(8);
+            } else {
+                // The host bitmap covers our built-in ASCII add-on text.
+                text.assign(ascii.begin(), ascii.end());
+                if (!draw_line()) return refuse(8);
+            }
+        }
         if (is_root || row) {
             if (quads.size()==first) return refuse(8);
             auto &box=pointer.bounds[is_root?0:i-1];

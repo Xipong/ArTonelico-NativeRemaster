@@ -59,3 +59,26 @@ A fresh launch from that INI (no scale override) drew the same forest frame 8000
 at 2560×1792. Both captures came from the 2560×1440 output; neither launch
 wrote to the test save card. The live-window and mixed-edit rollback path is
 covered separately in `tests/system_settings_host_cpu.cpp`.
+
+## Editable text
+
+Copy `localization/pc-settings.lang` to `user-data/pc-settings.lang`. If your
+profile uses a different data directory, place it beside that profile's
+`player-settings.ini`. Restart the game to load the file. The sample lists
+stable keys for the PC settings add-on. Keep the version header and edit or
+remove individual entries. A missing file uses the built-in text.
+
+Save as UTF-8. Value rows use a colon followed by a space to position their
+label and value. Keep that delimiter in edited value rows. A named field such
+as `{width}` or `{seconds}` must appear exactly once, but fields can move
+within a line. Keep `{pending}` in formats that include it. It provides the
+restart marker when one is due. Write literal percent signs as `%` and literal
+braces as `{{` or `}}`. The renderer supports printable ASCII and Russian
+letters including Ё and ё.
+
+The add-on falls back one line at a time when an entry is missing or invalid,
+or the resulting text exceeds its glyph or width limit. Unknown keys are
+ignored, and duplicate definitions use the built-in value for that key. Edits
+use the bundled M PLUS Rounded 1c face. If it is unavailable, the add-on can
+draw with its independent ASCII bitmap font. System control IDs, saved values
+and restart behavior stay independent of the file.
