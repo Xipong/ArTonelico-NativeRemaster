@@ -43,7 +43,7 @@ class TraceModules(unittest.TestCase):
                                ('at1_audio_guest_read.inc','include'),('at1_audio_trace.inc','include')]:
             self.assertEqual((ROOT/'native'/name).read_bytes(),
                 (ROOT/'upstream/runtime/runtime'/directory/name).read_bytes())
-        for tool in ('build_windows.py','package_port.py','instrument_audio_units.py','verify_ru_source_build.py'):
+        for tool in ('build_windows.py','package_port.py','instrument_audio_units.py'):
             text=(ROOT/'tools'/tool).read_text()
             for name in ('at1_audio_guest_read.inc','at1_audio_trace.inc'):
                 self.assertIn(name,text)

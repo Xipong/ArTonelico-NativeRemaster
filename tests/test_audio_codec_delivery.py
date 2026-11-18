@@ -5,7 +5,6 @@ import pytest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import package_port as package
-import verify_ru_source_build as verify
 
 class Archive:
     def __init__(self,files):self.files=files
@@ -31,17 +30,6 @@ def test_codec_archive_dependency_evidence():
     assert 'at1_audio_codec.hpp' in roster('source','source')
     for evidence in ('hook','receipt'):
         assert 'at1_audio_codec.hpp' in roster('player',evidence)
-
-def test_source_reconstruction_requires_codec_only_for_split(tmp_path):
-    files=[f'runtime/{sub}/{stem}{ext}' for stem in ('at1_native_resources','at1_native_lzr','at1_native_music') for sub,ext in (('include','.hpp'),('src','.cpp'))]
-    files += ['runtime/include/'+n for n in ('at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc','at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc')]
-    for name in files:
-        f=tmp_path/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_text('// historical self-contained module\n')
-    assert 'audio' in verify.stages_for(tmp_path)
-    (tmp_path/'runtime/src/at1_native_music.cpp').write_text('#include "at1_audio_codec.hpp"\n')
-    with pytest.raises(ValueError,match='partial or symlink native slices'):verify.stages_for(tmp_path)
-    (tmp_path/'runtime/include/at1_audio_codec.hpp').write_text('//codec\n')
-    assert 'audio' in verify.stages_for(tmp_path)
 
 def test_resource_file_and_audio_codec_dependencies_coexist():
     manifest={'kind':'player','provenance':{

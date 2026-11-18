@@ -19,7 +19,7 @@ class LoopContract(unittest.TestCase):
         for name in ('at1_native_music.hpp','at1_audio_loop_contract.hpp'):
             self.assertEqual((ROOT/'native'/name).read_bytes(),
                              (ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
-        for tool in ('build_windows.py','package_port.py','instrument_audio_units.py','verify_ru_source_build.py'):
+        for tool in ('build_windows.py','package_port.py','instrument_audio_units.py'):
             self.assertIn('at1_audio_loop_contract.hpp',(ROOT/'tools'/tool).read_text())
 
     def test_actual_mapper_without_guest_headers_and_rejection_mutant(self):

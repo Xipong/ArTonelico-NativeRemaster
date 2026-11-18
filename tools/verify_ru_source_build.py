@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Private SOURCE reconstruction/Windows compile check; NEVER launches the game.
+"""Private SOURCE archive/Windows compile check; NEVER launches the game.
 
 Run through agent-storage; keep out/source-verification.json and
-out/source-verification.zip. --base-repo reconstructs reviewed v10 without .git;
---source-archive verifies/extracts an actual final SOURCE for later rebinding.
+out/source-verification.zip. --source-archive verifies/extracts a current
+SOURCE archive and rebuilds the complete native PC profile without Git.
 Only existing SDKs are reused. No old generated code or game/runtime archives
 are accepted. Generated game code/retail bytes are disposable private inputs,
 never members of the compact evidence ZIP (which may contain the native EXE).
@@ -13,7 +13,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -22,56 +21,12 @@ import shutil
 import stat
 import subprocess
 import sys
-import tarfile
 import time
 import traceback
 import zipfile
 
-BASE = '5d1ebbcf133cb3c31df75a294dbe38e30734c1ce'
 ELF_SHA = '2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
 WORKSPACE = Path('/home/xipong/agent-work-main')
-STAGES = ('text', 'fastboot', 'widescreen', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'ui_text')
-
-
-def stages_for(runtime):
-    stages = list(STAGES)
-    battle = [Path(runtime) / 'runtime' / folder / filename for folder, filename in
-              (('include', 'at1_battle_pointer.hpp'), ('src', 'at1_battle_pointer.cpp'))]
-    if any(p.exists() or p.is_symlink() for p in battle):
-        if not all(p.is_file() and not p.is_symlink() for p in battle):
-            raise ValueError('partial or symlink battle module in SOURCE')
-        stages.insert(stages.index('ui_text'), 'battle_pointer')
-    names = [Path(runtime) / 'runtime' / folder / filename for folder, filename in
-             (('include', 'at1_name_text.hpp'), ('src', 'at1_name_text.cpp'))]
-    if any(p.exists() or p.is_symlink() for p in names):
-        if not all(p.is_file() and not p.is_symlink() for p in names):
-            raise ValueError('partial or symlink name module in SOURCE')
-        stages.append('name_text')
-    slices = [Path(runtime)/'runtime'/sub/(stem+ext)
-              for stem in ('at1_native_resources', 'at1_native_lzr', 'at1_native_music')
-              for sub,ext in (('include','.hpp'),('src','.cpp'))]
-    slices.extend(Path(runtime)/'runtime/include'/name for name in
-                  ('at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
-                         'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'))
-    codec = Path(runtime)/'runtime/include/at1_audio_codec.hpp'
-    music = Path(runtime)/'runtime/src/at1_native_music.cpp'
-    if codec.exists() or codec.is_symlink() or (music.is_file() and
-            re.search(r'^\s*#\s*include\s*[<"]at1_audio_codec\.hpp[>"]', music.read_text(), re.M)):
-        slices.append(codec)
-    if any(p.exists() or p.is_symlink() for p in slices):
-        if not all(p.is_file() and not p.is_symlink() for p in slices):
-            raise ValueError('partial or symlink native slices in SOURCE')
-        stages.extend(('resource', 'audio'))
-    labels = [Path(runtime)/'runtime'/sub/('at1_texture_labels'+ext)
-              for sub, ext in (('include', '.hpp'), ('src', '.cpp'))]
-    if any(p.exists() or p.is_symlink() for p in labels):
-        if not all(p.is_file() and not p.is_symlink() for p in labels):
-            raise ValueError('partial or symlink texture-label module in SOURCE')
-        if 'name_text' not in stages:
-            raise ValueError('texture-label SOURCE producer requires name_text module')
-        stages.append('texture_label')
-    return tuple(stages)
-
 
 def sha(path):
     h = hashlib.sha256()
@@ -146,61 +101,6 @@ def snapshot_project(project, target):
     return initial
 
 
-def check_binding(runtime, binding):
-    if binding.get('base_revision') != BASE or not isinstance(binding.get('files'), dict):
-        raise ValueError('wrong frozen v10 runtime binding')
-    for name, expected in binding['files'].items():
-        if sha(runtime.joinpath(*relative(name).parts)) != expected:
-            raise ValueError('runtime binding mismatch: ' + name)
-    return len(binding['files'])
-
-
-def reconstruct(repo, project, source, run):
-    config = project / 'config/runtime-ru-opening-v10-binding.json'
-    data = config.read_bytes()
-    binding = json.loads(data)
-    if binding.get('base_revision') != BASE:
-        raise ValueError('unexpected runtime base')
-    patches = []
-    for entry in binding['patches']:
-        path = project.joinpath(*relative(entry['path']).parts)
-        payload = path.read_bytes()
-        if hashlib.sha256(payload).hexdigest() != entry['sha256']:
-            raise ValueError('reviewed patch SHA mismatch')
-        patches.append((entry['path'], payload))
-    runtime = source / 'upstream/runtime'
-    runtime.mkdir(parents=True)
-    archive = subprocess.check_output(['git', '-C', str(repo), 'archive', BASE])
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        for entry in tar.getmembers():
-            relative(entry.name)
-            if not (entry.isfile() or entry.isdir()):
-                raise ValueError('non-regular base archive member: ' + entry.name)
-        tar.extractall(runtime, filter='data')
-    for index, (name, payload) in enumerate(patches):
-        owned_patch = run / ('reviewed-' + str(index) + '.patch')
-        owned_patch.write_bytes(payload)
-        subprocess.run(['git', 'apply', '--check', str(owned_patch)], cwd=runtime, check=True)
-        subprocess.run(['git', 'apply', str(owned_patch)], cwd=runtime, check=True)
-        dest = source.joinpath(*relative(name).parts)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(payload)
-    count = check_binding(runtime, binding)
-    (source / 'config').mkdir(exist_ok=True)
-    (source / 'config/runtime-ru-opening-v10-binding.json').write_bytes(data)
-    # These are frozen runtime mirrors, NOT canonical native files under active
-    # editing. Instrumenters bind the bytes actually compiled in this check.
-    native = source / 'native'
-    native.mkdir()
-    for root in ('runtime/include', 'runtime/src'):
-        for path in (runtime / root).glob('at1_*'):
-            if path.is_file():
-                shutil.copyfile(path, native / path.name)
-    return {'mode': 'reconstructed-v10-runtime/frozen-current-tools', 'final_source_acceptance': False,
-            'base_revision': BASE, 'binding': bound(source / 'config/runtime-ru-opening-v10-binding.json'),
-            'verified_runtime_binding_files': count, 'patches': binding['patches']}
-
-
 def extract_source(archive, source, verifier):
     before = bound(archive)
     checked = verifier.verify_archive(archive)
@@ -234,16 +134,27 @@ def compile_contract(native, runtime, generated):
     # Their actual basenames and bytes, not a guessed prefix list, define this
     # exception. A matching basename in a foreign directory is still rejected.
     embedded = {p.name.casefold(): bound(p) for p in native.glob('*.cpp')}
-    units, runtime_sources = set(), []
+    entry = win(runtime.parents[1] / 'native/port_launcher.cpp').replace('\\', '/').casefold()
+    units, runtime_sources, entry_compiled, window_compiled = set(), [], False, False
     for record in records:
         name = record['file'].replace('\\', '/')
         low = name.casefold()
         if low.startswith(genwin):
             units.add(name.rsplit('/', 1)[-1])
+        elif low == entry:
+            if 'AT1_EMBEDDED_PLAYER' not in record.get('command', ''):
+                raise ValueError('embedded player compile definition missing')
+            entry_compiled = True
         elif low.startswith(runwin):
             runtime_sources.append(name[len(runwin):])
+            if low.endswith('/host/main.cpp'):
+                if not all(flag in record.get('command', '') for flag in ('AT1_EMBEDDED_PLAYER', 'PS2_GPU', 'PS2_WINDOW')):
+                    raise ValueError('native window/GPU player compile definitions missing')
+                window_compiled = True
         elif not any(low == prefix + base for prefix in native_prefixes for base in embedded):
             raise ValueError('foreign compile source: ' + name)
+    if not entry_compiled or not window_compiled:
+        raise ValueError('single embedded native player was not compiled')
     expected = {p.name for p in generated.glob('*.cpp')}
     if units != expected or not expected:
         raise ValueError('generated compile source set mismatch')
@@ -253,6 +164,7 @@ def compile_contract(native, runtime, generated):
         raise ValueError('fresh object count mismatch')
     # Both archives are new products in our initially empty build directory.
     return {'imported_game_archive': False, 'imported_runtime_archive': False,
+            'embedded_player_compiled': True, 'native_window_gpu_compiled': True,
             'generated_cpp_compiled': len(expected), 'game_object_count': len(game_objects),
             'runtime_object_count': len(runtime_objects), 'compile_sources_in_owned_tree': True,
             'cmake_generated_cpp': embedded,
@@ -263,15 +175,12 @@ def compile_contract(native, runtime, generated):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    inputs = parser.add_mutually_exclusive_group(required=True)
-    inputs.add_argument('--base-repo', type=Path, help='read-only Git object source; v10 patch from --project')
-    inputs.add_argument('--source-archive', type=Path, help='final SOURCE ZIP to verify and rebuild without Git')
+    parser.add_argument('--source-archive', type=Path, required=True, help='current SOURCE ZIP to verify and rebuild without Git')
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--elf', type=Path, required=True)
     parser.add_argument('--sdk-root', type=Path, default=WORKSPACE / 'toolchains')
     parser.add_argument('--jobs', type=int, choices=range(2, 5), default=4)
     parser.add_argument('--expected-units', type=int, default=178)
-    parser.add_argument('--historical-source', type=Path, help='read-only exclusion/metadata check; never compiled/imported')
     parser.add_argument('--baseline-receipt', type=Path, help='metadata-only comparison of frozen tool hashes; no old artifacts reused')
     args = parser.parse_args()
     if not all(os.environ.get(k) for k in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR')):
@@ -280,11 +189,11 @@ def main():
     source = obj / 'Relocated SOURCE Check'
     source.mkdir()
     report = {'format': 'at1-private-source-build-check-v1', 'status': 'started',
-              'game_launched': False, 'gs_built': False, 'jobs': args.jobs,
+              'game_launched': False, 'build_profile': 'at1-native-pc-v1', 'jobs': args.jobs,
               'runner': bound(Path(__file__)), 'stages': [],
               'retention': 'compact evidence and fresh native EXE/DLLs only; no ELF/generated C++/archives',
               'limitations': ['not a final SOURCE release verdict', 'no game launch or gameplay acceptance',
-                              'GS/launcher/package export are outside this check']}
+                              'package export is outside this check']}
     started = time.monotonic()
     logs = []
     native_lock = None
@@ -318,19 +227,9 @@ def main():
         report['verification_tool_snapshot_sha256'] = frozen
         sys.path.insert(0, str(source / 'tools'))
         package = module(source / 'tools/package_port.py', '_at1_source_check_package')
-        if args.historical_source:
-            check = package.verify_archive(args.historical_source)
-            if check['kind'] != 'source':
-                raise ValueError('historical exclusion probe requires SOURCE')
-            report['historical_source_exclusion_probe'] = {k: check[k] for k in ('kind', 'files', 'size', 'sha256', 'membership_crc_sha256_verified')}
-            report['historical_source_exclusion_probe']['used_for_build'] = False
-        if args.base_repo:
-            report['source'] = reconstruct(args.base_repo, args.project, source, run)
-        else:
-            # Discard only our temporary tool snapshot; actual archive tools and
-            # native mirrors must be the ones used by every compilation stage.
-            shutil.rmtree(source / 'tools')
-            report['source'] = extract_source(args.source_archive, source, package)
+        # Compile only the admitted archive's tools and native mirrors.
+        shutil.rmtree(source / 'tools')
+        report['source'] = extract_source(args.source_archive, source, package)
         runtime = source / 'upstream/runtime'
         # In archive mode these are the archive's actual compile tools, not the
         # separate current-project verifier snapshot used only for admission.
@@ -353,7 +252,8 @@ def main():
         (out / 'frozen-source-hashes.json').write_text(json.dumps(frozen_inputs, sort_keys=True, indent=2) + '\n')
         report['frozen_source_inventory'] = bound(out / 'frozen-source-hashes.json')
         build = module(source / 'tools/build_windows.py', '_at1_source_check_build')
-        report['validated_native_sources'] = build.validate_native_sources(runtime, ui_text_hooks=True)
+        report['validated_native_sources'] = build.validate_native_sources(runtime, ui_text_hooks=True,
+            name_text_hooks=True, battle_pointer_hooks=True, texture_label_hooks=True)
         sdk = args.sdk_root.resolve(strict=True)
         import fcntl
         native_lock = (sdk / '.at1-windows-build.lock').open('a+b')
@@ -391,12 +291,11 @@ def main():
             raise ValueError(f'generated unit count {count}, expected {args.expected_units}')
         report['fresh_generated_cpp'] = count
         prior = raw
-        modes = stages_for(runtime)
-        report['instrumentation_stages'] = list(modes)
-        slice_native = {'canonical_native_sources': build.validate_native_sources(runtime),
+        report['instrumentation_stages'] = [mode for mode, _ in build.NATIVE_TRANSFORMS]
+        slice_native = {'canonical_native_sources': report['validated_native_sources'],
                         'resource_manifest': build.resource_manifest_binding(source),
                         'elf_sha256': sha(args.elf)}
-        for index, mode in enumerate(modes):
+        for mode, receipt_name in build.NATIVE_TRANSFORMS:
             script = source / ('tools/instrument_' + mode + '_units.py')
             destination = obj / ('generated-' + mode)
             raw_inputs = build.game_inputs(prior, runtime)
@@ -415,8 +314,16 @@ def main():
                 receipt = build.apply_api_transform(script, prior, destination, args.elf,
                           **({'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}))
                 (out / (mode + '-transform.json')).write_text(json.dumps(receipt, indent=2) + '\n')
-                if mode in ('pointer', 'recipe_pointer'):
-                    build.validate_pointer_sources(runtime, receipt)
+                target = destination / receipt_name
+                if target.exists():
+                    if json.loads(target.read_text()) != receipt:
+                        raise ValueError(mode + ' instrumenter receipt/return mismatch')
+                else:
+                    with target.open('x', encoding='utf-8') as stream:
+                        json.dump(receipt, stream, indent=2)
+                        stream.write('\n')
+                if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
+                    build.validate_pointer_sources(runtime, receipt, mode=mode)
             if mode in build.SLICE_RECEIPTS:
                 slice_native[mode+'_hooks'] = {'script': bound(script), 'raw_inputs': raw_inputs,
                     'receipt': bound(destination/build.SLICE_RECEIPTS[mode])}

@@ -17,7 +17,7 @@ def test_codec_without_guest_runtime(tmp_path):
     assert 'ps2/' not in header and 'Cpu' not in header and 'c.budget' not in header
     for name,folder in [('at1_audio_codec.hpp','include'),('at1_audio_adx.inc','include'),('at1_native_music.cpp','src')]:
         assert (ROOT/'native'/name).read_bytes()==(ROOT/'upstream/runtime/runtime'/folder/name).read_bytes()
-    for file in ('build_windows.py','package_port.py','instrument_audio_units.py','verify_ru_source_build.py'):
+    for file in ('build_windows.py','package_port.py','instrument_audio_units.py'):
         assert 'at1_audio_codec.hpp' in (ROOT/'tools'/file).read_text()
 
 def test_production_adapters_unchanged(tmp_path):

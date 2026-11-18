@@ -72,14 +72,11 @@ int main() {
         self.assertIn('at1_audio_contract.hpp',ast.literal_eval(files))
         instrument=(ROOT/'tools/instrument_audio_units.py').read_text()
         self.assertIn("'native/at1_audio_contract.hpp'",instrument)
-        for name in ('build_windows.py','package_port.py'):
-            text=(ROOT/'tools'/name).read_text()
+        for tool in ('build_windows.py','package_port.py'):
+            text=(ROOT/'tools'/tool).read_text()
             for name in ('at1_audio_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
                          'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'):
                 self.assertIn(repr(name),text)
-        for name in ('at1_audio_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
-                     'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'):
-            self.assertIn(repr(name),(ROOT/'tools/verify_ru_source_build.py').read_text())
 
     def test_actual_receipt_validator_rejects_missing_or_drifted_contract(self):
         import hashlib

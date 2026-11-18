@@ -15,7 +15,7 @@ def load(name):
     return module
 
 
-builder, exporter, verifier = (load(n) for n in ('build_windows', 'package_port', 'verify_ru_source_build'))
+builder, exporter = (load(n) for n in ('build_windows', 'package_port'))
 
 
 def test_optional_battle_build_pair_and_partial_or_changed_source(tmp_path):
@@ -51,17 +51,3 @@ def test_battle_export_requires_canonical_pair_and_bound_mirrors(tmp_path):
     del files[staged]
     with pytest.raises(ValueError, match='missing from runtime binding'):
         exporter.validate_native_sources(args, {'modified_files': files}, False)
-
-
-def test_source_replay_inserts_battle_only_for_complete_consumer(tmp_path):
-    assert verifier.stages_for(tmp_path) == verifier.STAGES
-    for public, staged in builder.BATTLE_NATIVE_SOURCES.items():
-        path = tmp_path / staged
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('// replay fixture\n')
-    stages = verifier.stages_for(tmp_path)
-    assert stages[stages.index('ui_text') - 1] == 'battle_pointer'
-    assert tuple(n for n in stages if n != 'battle_pointer') == verifier.STAGES
-    path.unlink()
-    with pytest.raises(ValueError, match='partial or symlink battle'):
-        verifier.stages_for(tmp_path)
