@@ -23,7 +23,7 @@ class DeepPackCheck(unittest.TestCase):
    r=check('0 17 "source.wav" - -',True,0)
    self.assertTrue(r['pcm_fully_verified']);self.assertEqual(r['tracks'][0]['verified_prefix_frames'],20033)
    self.assertFalse(check('0 17 "source.wav" - -',False,0)['pcm_fully_verified'])
-   r=check('0 17 "source.wav" 32 128 100 1000',True,3,'V2')
+   r=check('0 17 "source.wav" 32 128 100 1000',True,0,'V2')
    self.assertTrue(r['pcm_fully_verified']);self.assertEqual(r['tracks'][0]['verified_prefix_frames'],900)
    self.assertFalse(check('0 17 "missing.wav" - -',True,2)['pcm_fully_verified'])
    if not shutil.which('ffmpeg'):self.skipTest('FFmpeg synthetic FLAC encoder unavailable')

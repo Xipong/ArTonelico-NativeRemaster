@@ -86,7 +86,7 @@ class RealPipeline(unittest.TestCase):
    fixture='#include <fstream>\n'+fixture
    fixture=fixture.replace('const unsigned total=start+length,header=64;',f'const unsigned total=start+length,header={header_bytes};')
    fixture=fixture.replace('  Context context;setup(context,header,version,false,total);',f'  Context context;setup(context,header,version,false,{frames});')
-   marker='  ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest,fault!=8&&!manifest_policy_only);'
+   marker='  ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest);'
    fixture=fixture.replace(marker,marker+'\n  {std::ifstream h(std::filesystem::path(manifest).parent_path()/"private-header.bin",std::ios::binary);h.read((char*)g_ram+HEAD,header);assert(unsigned(h.gcount())==header);}')
    fixture=fixture.replace('st16(D+36,1);',f'st16(D+36,1);st16(D+38,{int.from_bytes(raw_header[38:40],"big")});w(D+32,{int.from_bytes(raw_header[32:34],"big",signed=True)});')
    fixture=fixture.replace('.w[0]=17;','.w[0]=85;')
@@ -104,7 +104,7 @@ class RealPipeline(unittest.TestCase):
    manifest=tmp/'manifest.txt'
    source=music_source.source_index(os.environ['AT1_DISC_PAK'])
    manifest.write_text(music_source.named_pack(source,tmp,enable_loops=True))
-   subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4','--manifest-policy'],check=True,timeout=180)
+   subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4'],check=True,timeout=180)
    manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 85 "wm_orika02.wav" {start} {end}\n')
    for fault in [0,6,8,9,10]:
     subprocess.run([str(exe),str(manifest),str(start),str(end-start),'1','4',str(fault)],check=True,timeout=180)

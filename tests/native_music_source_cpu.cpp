@@ -57,8 +57,8 @@ int main() {
     wrong=request;wrong.phase=static_cast<ReplacementPhase>(99);assert(!provider.provide(wrong));
     assert(source.reads==reads);
     source.description.loop=FrameLoop{32,64};request.loop_begin=32;request.loop_end=64;
-    assert(!provider.provide(request));
-    GamePcmReplacement looping(source,true);request.frame_offset=64;
+    assert(provider.provide(request));
+    GamePcmReplacement looping(source);request.frame_offset=64;
     assert(looping.provide(request));
     for(unsigned i=0;i<32;++i)assert(left[i]==int(i+33)&&right[i]==-int(i+33));
     source.description.loop=FrameLoop{64,32};assert(!looping.provide(request));
@@ -68,7 +68,7 @@ int main() {
     source.mutate_read=true;assert(!looping.provide(request));source.mutate_read=false;
     const auto revoked_reads=source.reads;
     assert(!looping.provide(request)&&source.reads==revoked_reads);
-    GamePcmReplacement fresh(source,true);assert(fresh.provide(request));
+    GamePcmReplacement fresh(source);assert(fresh.provide(request));
     source.mutate_description=true;assert(!fresh.provide(request));
     assert(source.reads==revoked_reads+1);
     std::cout<<"native PCM source: game admission, stereo frames, loop bounds and revision revocation PASS\n";
