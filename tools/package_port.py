@@ -503,8 +503,8 @@ def validate_defaults(project: Path):
     cfg.read(contained(project, 'config/launcher-defaults.ini'), encoding='utf-8-sig')
     if (cfg.sections() != ['launcher'] or cfg.defaults() or 'iso' in cfg['launcher']
             or cfg['launcher'].get('textures', '') or cfg['launcher'].get('user_data') != 'user-data'
-            or cfg['launcher'].get('profile') != 'desktop-fhd'):
-        fail('launcher defaults must be portable: no ISO key, empty textures, user-data, desktop-fhd')
+            or cfg['launcher'].get('profile') not in ('auto', 'desktop-fhd')):
+        fail('launcher defaults must be portable: no ISO key, empty textures, user-data, auto or desktop-fhd')
     if (cfg['launcher'].get('language', 'japanese') != 'japanese'
             or cfg['launcher'].get('text_package', '') or cfg['launcher'].get('ui_text_package', '')):
         fail('launcher defaults must keep japanese language and empty text/UI packages')

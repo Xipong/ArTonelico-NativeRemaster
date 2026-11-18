@@ -78,12 +78,18 @@ struct RasterPlan {
     std::uint32_t width, height, requested_scale; // target coverage, before grid rounding/capping
     int scale;
 };
-inline RasterPlan raster_plan(Rect view, std::uint32_t source_width, std::uint32_t source_height, int percent, int limit) {
-    if (view.width <= 0 || view.height <= 0 || !source_width || !source_height || percent < 50 || percent > 200) return {};
+// Actual PC scene texture dimensions; independent of guest buffers and sample grids.
+struct SceneExtent { std::uint32_t width, height; };
+constexpr SceneExtent scene_extent(int fitted_width, int fitted_height, int percent) {
+    if (fitted_width <= 0 || fitted_height <= 0 || percent < 50 || percent > 200) return {};
     const auto target = [percent](int size) {
         return static_cast<std::uint32_t>((static_cast<std::uint64_t>(size) * percent + 99) / 100);
     };
-    const std::uint32_t width = target(view.width), height = target(view.height);
+    return {target(fitted_width), target(fitted_height)};
+}
+inline RasterPlan raster_plan(Rect view, std::uint32_t source_width, std::uint32_t source_height, int percent, int limit) {
+    const auto [width, height] = scene_extent(view.width, view.height, percent);
+    if (!width || !height || !source_width || !source_height) return {};
     const auto ceil_div = [](std::uint32_t n, std::uint32_t d) { return 1 + (n - 1) / d; };
     const auto sx = ceil_div(width, source_width), sy = ceil_div(height, source_height);
     const auto requested = sx > sy ? sx : sy;

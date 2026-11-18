@@ -678,6 +678,13 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
     if (show_help) { output(help); return 0; }
     Settings defaults; read_ini(defaults, config.empty() ? join(root, L"config/launcher-defaults.ini") : config, !config.empty());
+    // Resolve only the distributor default. PlayerStore still layers saved
+    // choices and explicit arguments over it; don't detect Deck by resolution.
+    if (!defaults.count(L"profile") || defaults[L"profile"] == L"auto") {
+        wchar_t deck[2]{};
+        const bool on_deck = GetEnvironmentVariableW(L"SteamDeck", deck, 2) == 1 && deck[0] == L'1';
+        defaults[L"profile"] = on_deck ? L"steam-deck" : L"desktop-fhd";
+    }
     PlayerStore store(root, defaults, cli);
     Settings settings = store.merge(defaults, cli);
     if (no_hd) settings[L"textures"] = L"";

@@ -62,6 +62,10 @@ int main(int argc, char **argv) {
         assert(v::render_percent(std::to_string(percent).c_str(), value) && value == percent);
     for (const char *bad : {"", "0", "99", "050", "+100", " 100", "100 ", "100%", "200x"})
         assert(!v::render_percent(bad, value));
+    static_assert(v::scene_extent(2560, 1440, 100).height == 1440);
+    static_assert(v::scene_extent(2560, 1440, 125).width == 3200 && v::scene_extent(2560, 1440, 125).height == 1800);
+    static_assert(v::scene_extent(641, 361, 50).height == 181);
+    static_assert(v::scene_extent(0, 720, 100).width == 0);
     const auto qhd = v::fit(2560, 1440, true);
     const auto plan = [&](int percent, int cap = 6) { return v::raster_plan(qhd, 640, 448, percent, cap); };
     assert(plan(50).scale == 2 && plan(75).scale == 3 && plan(100).scale == 4);

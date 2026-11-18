@@ -65,7 +65,7 @@ text_proportional=1
    - Target: `"/home/deck/Games/ArTonelico/ArTonelicoLauncher.exe"`
    - Start In: `"/home/deck/Games/ArTonelico"`
 5. **Properties → Compatibility → Force the use of a specific Steam Play compatibility tool**. Выберите доступную официальную стабильную версию Proton из Steam. Универсально «правильной» или проверенной этой сборкой версии пока нет. Если стабильная версия не запускается, можно отдельно попробовать официальный Proton Experimental и зафиксировать точную версию/результат. Это ручной выбор только для этого ярлыка, не изменение глобальной совместимости.
-6. В **Launch Options** укажите ровно:
+6. При стандартном `profile=auto` параметры запуска не нужны: если Steam передал `SteamDeck=1`, лаунчер выбирает 1280×800 и полноэкранный режим. Сохранённый выбор игрока имеет приоритет. Если среда не передала признак Deck и нужен явный профиль, укажи в **Launch Options**:
 
    ```text
    --profile steam-deck

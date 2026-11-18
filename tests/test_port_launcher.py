@@ -188,6 +188,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         return native_json(self.production if production else self.exe, *args,
                            env=env or self.winenv, cwd='/mnt/c/Users/Cosmi')
 
+    def test_steam_deck_default_and_explicit_override(self):
+        env = self.winenv.copy()
+        env['WSLENV'] += ':SteamDeck'
+        for marker, args, expected in [('1', [], ('1280', '800', '1')),
+                                       ('0', [], ('1920', '1080', '0')),
+                                       ('11', [], ('1920', '1080', '0')),
+                                       ('1', ['--profile', 'desktop-qhd'], ('2560', '1440', '0'))]:
+            env['SteamDeck'] = marker
+            r, payload = self.call('--dry-run', '--renderer', 'native', *args, env=env)
+            self.assertEqual(r.returncode, 0, payload)
+            self.assertEqual(tuple(payload['environment'][k] for k in
+                                   ('PS2_WINDOW_WIDTH', 'PS2_WINDOW_HEIGHT', 'PS2_FULLSCREEN')), expected)
+
     def test_ordinary_no_argument_entry_launches_game_without_legacy_overlay(self):
         # Entire root is synthetic and private; no game or HWND can be created.
         root = self.root / 'ordinary-player'
