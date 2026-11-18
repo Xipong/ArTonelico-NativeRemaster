@@ -87,6 +87,7 @@ public:
     std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
+    std::uint32_t field_marker_x(const Cpu &, std::uint32_t x) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 
     // Only cache-miss rectangle called by native text 1320a4 -> 13288c.

@@ -30,6 +30,12 @@ int main() {
     gs=(runtime/'src/gs/gs.cpp').read_text()
     call='native_pointer_submitted(frame, pointer_viewport_matches);'
     assert gs.index('wide.finish_frame(frame)') < gs.index(call) < gs.index('queue::post(queue::kPresent')
+    # Selected-frame screenshots use the single-thread GPU present. If it never
+    # seals a source frame, the movie flag can disable UI composition forever.
+    assert 'bool present() { stamp_direct_present(); return present(display_regs()); }' in gs
+    direct = gs.split('static void stamp_direct_present() {', 1)[1].split('\n}', 1)[0]
+    assert 'submit_source_aspect(frame)' in direct and 'g_present_aspect =' in direct
+    assert 'queue::post' not in direct
     assert 'g_options.widescreen, wide.enabled(), queued_aspect)' in gs
     system=(runtime/'src/system.cpp').read_text()
     assert 'pointer.on_frame_submitted({g_ram, kRamSize}, frame, viewport_matches);' in system

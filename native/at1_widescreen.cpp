@@ -251,6 +251,18 @@ bool title_sprite(std::uint32_t sp, std::uint32_t record, std::uint32_t sprite) 
 }
 }
 
+std::uint32_t Patch::field_marker_x(const Cpu &c, std::uint32_t x) noexcept {
+    // The two GS sprite edges share the projected actor anchor (12.4).
+    // Keep that world position; correct only the local displacement.
+    if (!compose_ui()) return x;
+    const auto sp = c.r[29].w[0];
+    if (!stack_fits(sp, 196) || ld32(sp+120) != 0x1c77ec || ld32(sp+192) != 0x1c74e8)
+        return x;
+    const std::int64_t anchor = static_cast<std::int32_t>(ld32(sp+24));
+    const std::int64_t delta = static_cast<std::int32_t>(x) - anchor;
+    return static_cast<std::uint32_t>(anchor + (3*delta + (delta < 0 ? -2 : 2))/4);
+}
+
 std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t xyz) noexcept {
     // 118b58 (type 0) -> 114a28 (32-byte wrapper) -> 1147e8 (64).
     // The wrapper leaves s5/r21 intact; its saved value is the descriptor.

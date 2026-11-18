@@ -1555,7 +1555,9 @@ DisplayRegs display_regs() {
     return r;
 }
 
-bool present() { return present(display_regs()); }
+// The no-queue path owns the same source-frame lifecycle as kPresent.
+static void stamp_direct_present();
+bool present() { stamp_direct_present(); return present(display_regs()); }
 
 bool present(const DisplayRegs &r) {
     if (external::selected()) { external::present(r.external); return true; }
@@ -1702,9 +1704,7 @@ int g_present_aspect = -1;
 std::uint32_t present_frame() { return g_present_frame; }
 int present_aspect() { return g_present_aspect; }
 
-void post_present() {
-    const DisplayRegs regs = display_regs();
-    const auto frame = frame_count();
+static std::uint32_t submit_source_aspect(std::uint64_t frame) {
     static std::uint64_t sealed_frame = 0, previous_3d = 0, previous_2d = 0;
     static std::uint32_t queued_aspect = 0; // 0 inherit, 1 source4:3, 2 source16:9
     auto &wide = at1_widescreen::session();
@@ -1740,6 +1740,20 @@ void post_present() {
     const bool pointer_viewport_matches = native_pointer_viewport_matches(
         g_options.widescreen, wide.enabled(), queued_aspect);
     native_pointer_submitted(frame, pointer_viewport_matches);
+    return queued_aspect;
+}
+
+static void stamp_direct_present() {
+    const auto frame = frame_count();
+    const auto aspect = submit_source_aspect(frame);
+    g_present_frame = static_cast<std::uint32_t>(frame);
+    g_present_aspect = aspect == 1 ? 0 : aspect == 2 ? 1 : -1;
+}
+
+void post_present() {
+    const DisplayRegs regs = display_regs();
+    const auto frame = frame_count();
+    const auto queued_aspect = submit_source_aspect(frame);
     queue::post(queue::kPresent, static_cast<std::uint32_t>(frame), queued_aspect, &regs, sizeof regs);
     ++g_posted_presents;
     for (std::uint32_t done = g_presented.load(); g_posted_presents - done > 2; done = g_presented.load()) queue::wait(g_presented, done);
