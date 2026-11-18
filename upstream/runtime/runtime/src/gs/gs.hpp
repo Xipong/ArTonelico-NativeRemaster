@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
-#include "pcsx2gs_api.h"
 #include "ps2/system.hpp"
 
 #include <cstdint>
@@ -85,8 +84,6 @@ struct DisplayOverlay {
 
 struct DisplayRegs {
     std::uint64_t pmode, smode2, dispfb[2], display[2];
-    // Complete privileged snapshot captured by the producer, never late global reads on render.
-    Pcsx2GsPrivRegs external{};
 };
 DisplayRegs display_regs();
 

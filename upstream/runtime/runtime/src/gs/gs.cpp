@@ -7,7 +7,6 @@
 #include "at1_caption_transport.hpp"
 
 #include "gif.hpp"
-#include "external.hpp"
 #include "queue.hpp"
 #include "raster.hpp"
 #include "../hw.hpp"
@@ -89,17 +88,17 @@ bool render_native_ui(const at1::native_ui::Canvas &canvas) {
     if ((canvas.sprite_state || canvas.textured_state) && !native_sprite_ready()) return false;
     bool accepted = false;
 #ifdef PS2_GPU
-    accepted = !external::selected() && gif::native_ui_render_ready() && gpu::draw_native_ui(g_state, canvas);
+    accepted = gif::native_ui_render_ready() && gpu::draw_native_ui(g_state, canvas);
 #endif
     if (accepted) {
         if (canvas.sprite_state) retire_native_sprite(canvas);
         if (canvas.textured_state) retire_native_texture(canvas);
         if (!g_native_ui_accepted++) std::fprintf(stderr, "[at1-native-ui] source-bound draw replaced; native canvas %ux%u at %d,%d\n", canvas.width, canvas.height, canvas.x, canvas.y);
     } else {
-        if (!g_native_ui_refused++) std::fprintf(stderr, "[at1-native-ui] target refused; original glyph/widgets retained (frame=%llx xyoffset=%llx scissor=%llx scanmsk=%u prmodecont=%llu gif_ready=%d external=%d)\n",
+        if (!g_native_ui_refused++) std::fprintf(stderr, "[at1-native-ui] target refused; original glyph/widgets retained (frame=%llx xyoffset=%llx scissor=%llx scanmsk=%u prmodecont=%llu gif_ready=%d)\n",
             static_cast<unsigned long long>(g_state.ctx[0].frame), static_cast<unsigned long long>(g_state.ctx[0].xyoffset),
             static_cast<unsigned long long>(g_state.ctx[0].scissor), unsigned(g_state.scanmsk),
-            static_cast<unsigned long long>(g_state.prmodecont), int(gif::native_ui_render_ready()), int(external::selected()));
+            static_cast<unsigned long long>(g_state.prmodecont), int(gif::native_ui_render_ready()));
     }
     return accepted;
 }
@@ -128,7 +127,6 @@ bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> 
     };
     if (!canvas.textured_state) return refused("missing-source-texture-state");
     if (!native_sprite_ready()) return refused("gs-sequence-or-tracing");
-    if (external::selected()) return refused("external-renderer");
     if (!gif::native_packet_render_ready()) return refused("gif-path-not-ready");
     const char *reason=nullptr;
     if (!gpu::draw_native_ui(g_state,canvas,&reason)) return refused(reason ? reason : "gpu-refused");
@@ -654,15 +652,7 @@ void write_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uin
 static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     static bool built = false;
     if (built) return;
-    if (external::selected()) {
-        external::validate();
-        if (!g_options.frames_dir.empty()) {
-            std::fprintf(stderr, "[external-gs] --frames-dir is unsupported: use --window without capture; no stale native readback\n");
-            std::exit(EXIT_FAILURE);
-        }
-        built = true;
-        return; // no wgpu device, native raster tables, or competing presenter
-    }
+
     build_tables();
     built = true;
     int requested_scale = 1;
@@ -702,11 +692,7 @@ void init() { init_for_window(nullptr); }
 void render_reset() {
     at1::model_transport::receiver.reset();
     at1::native_packets::reset();
-    if (external::selected()) {
-        external::reset(true);
-        gif::render_reset();
-        return;
-    }
+
 #ifdef PS2_GPU
     gpu::reset_downloads(true);
     g_seen_ranges.clear();
@@ -726,7 +712,7 @@ void render_reset() {
 void soft_reset() {
     at1::model_transport::receiver.reset();
     at1::native_packets::reset();
-    if (external::selected()) { external::reset(false); gif::render_reset(); return; }
+
 #ifdef PS2_GPU
     gpu::reset_downloads(false);
 #endif
@@ -1304,18 +1290,7 @@ void read_image(std::uint8_t *data, std::uint32_t qwords) {
     rb::add(profile, rb::ee_read);
     rb::add(profile, rb::qwords, qwords);
     rb::add(profile, rb::fifo_bytes, std::uint64_t(qwords) * 16);
-    if (external::selected() && queue::active()) {
-        rb::add(profile, rb::ee_external);
-        rb::add(profile, rb::ee_barrier);
-        // The same ordered native download barrier, with no historical cache/async branch.
-        const std::uint32_t seen = g_downloads.load();
-        const std::uintptr_t target = reinterpret_cast<std::uintptr_t>(data);
-        const auto posted = rb::clock_ns(profile);
-        queue::post(queue::kDownload, qwords, 0, &target, sizeof target);
-        while (g_downloads.load() == seen) queue::wait(g_downloads, seen);
-        rb::elapsed(profile, rb::ee_post_wake_ns, posted);
-        return;
-    }
+
     if (!queue::active()) {
         rb::add(profile, rb::ee_direct);
         if (rb::config.on) rb::render_boundary(frames_run());
@@ -1368,7 +1343,7 @@ void render_read_image(std::uint8_t *data, std::uint32_t qwords) {
     rb::Scope packing(profile, rb::render_pack_ns);
     rb::add(profile, rb::qwords, qwords);
     rb::add(profile, rb::fifo_bytes, std::uint64_t(qwords) * 16);
-    if (external::selected()) { rb::add(profile, rb::render_external); external::read_fifo(data, qwords); return; }
+
     const std::size_t bytes = static_cast<std::size_t>(qwords) * 16;
     std::memset(data, 0, bytes);
     if (!g_transfer.active || (g_state.trxdir & 3u) != 1) return;
@@ -1473,7 +1448,6 @@ void write_privileged(std::uint32_t address, std::uint64_t value) {
             g_finish_pending = 0;
             g_finish_queued = 0;
             g_csr = 0x551B4000ull;
-            if (external::selected()) gif::reset_scan(); // match DLL parser reset, but keep native GIF mask/held FIFO
             if (queue::active()) queue::post(queue::kSoftReset, 0, 0, nullptr, 0);
             else soft_reset();
         }
@@ -1507,22 +1481,8 @@ bool interlaced_odd_field() { return g_odd_field; }
 
 bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height) {
     const WindowTarget window_target{static_cast<WindowTarget::Kind>(kind), display, window, surface, selector, width, height};
-    init_for_window(&window_target);  // validates external GS too, before open()
-    if (external::selected()) {
-        // SDL supplied surface is the real Win32 HWND, not an X11 id.
-        if (kind != static_cast<int>(WindowTarget::Win32) || !surface) {
-            std::fprintf(stderr, "[external-gs] selected backend requires an SDL Win32 HWND\n");
-            std::exit(EXIT_FAILURE);
-        }
-        int scale = 1;
-        const std::string value = os::env("PS2_SCALE");
-        if (!native_video::scale(value.empty() ? nullptr : value.c_str(), scale)) {
-            std::fprintf(stderr, "[external-gs] invalid PS2_SCALE\n");
-            std::exit(EXIT_FAILURE);
-        }
-        external::open(surface, width, height, scale, g_options.widescreen);
-        return true;
-    }
+    init_for_window(&window_target);
+
 #ifdef PS2_GPU
     if (gpu::mode() != gpu::Mode::primary) return false;
     const gpu::SurfaceTarget target{static_cast<gpu::SurfaceTarget::Kind>(kind), display, window, surface, selector, width, height};
@@ -1534,7 +1494,7 @@ bool attach_window(int kind, void *display, std::uint64_t window, void *surface,
 }
 
 void resize_window(std::uint32_t width, std::uint32_t height) {
-    if (external::selected()) { external::resize(width, height); return; }
+
 #ifdef PS2_GPU
     gpu::resize_surface(width, height);
 #else
@@ -1551,11 +1511,7 @@ double gpu_busy_ms() {
 }
 
 DisplayRegs display_regs() {
-    DisplayRegs r{g_pmode, g_smode2, {g_dispfb[0], g_dispfb[1]}, {g_display[0], g_display[1]}};
-    r.external = Pcsx2GsPrivRegs{{g_pmode, g_smode1, g_smode2, g_srfsh, g_synch1, g_synch2, g_syncv,
-                                g_dispfb[0], g_display[0], g_dispfb[1], g_display[1], g_extbuf, g_extdata, g_extwrite, g_bgcolor},
-                               g_csr | (g_odd_field ? 0x2000u : 0u), g_imr, g_busdir, g_siglblid};
-    return r;
+    return {g_pmode, g_smode2, {g_dispfb[0], g_dispfb[1]}, {g_display[0], g_display[1]}};
 }
 
 // The no-queue path owns the same source-frame lifecycle as kPresent.
@@ -1563,7 +1519,7 @@ static void stamp_direct_present();
 bool present() { stamp_direct_present(); return present(display_regs()); }
 
 bool present(const DisplayRegs &r) {
-    if (external::selected()) { external::present(r.external); return true; }
+
 #ifdef PS2_GPU
     if (!gpu::has_surface()) return false;
     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
@@ -1583,11 +1539,7 @@ bool present(const DisplayRegs &r) {
 bool display(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return display(display_regs(), rgba, width, height); }
 
 bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
-    if (external::selected()) {
-        rgba.clear(); width = height = 0;
-        std::fprintf(stderr, "[external-gs] native frame readback unavailable; refusing stale software/wgpu capture\n");
-        return false;
-    }
+
     const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
     if (circuit < 0) return false;
     const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
@@ -1652,7 +1604,6 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return copy_frame(display_regs(), rgba, width, height); }
 
 bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
-    if (external::selected()) return display(r, rgba, width, height);
     static std::vector<std::uint32_t> previous;
     bool got = false;
 #ifdef PS2_GPU
@@ -1790,8 +1741,8 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kModelOwnership: {
             if(h.bytes!=sizeof(at1::model_transport::Marker)) at1::model_transport::receiver.reset();
             else { at1::model_transport::Marker m;std::memcpy(&m,payload,sizeof m);
-                if(m.kind==at1::model_transport::Kind::end && (!gif::native_ui_render_ready() || external::selected() || trace::g_any)) m.kind=at1::model_transport::Kind::cancel;
-                at1::model_transport::receiver.marker(m,static_cast<unsigned>(g_state.count || !gif::native_ui_render_ready() || external::selected() || trace::g_any)); }
+                if(m.kind==at1::model_transport::Kind::end && (!gif::native_ui_render_ready() || trace::g_any)) m.kind=at1::model_transport::Kind::cancel;
+                at1::model_transport::receiver.marker(m,static_cast<unsigned>(g_state.count || !gif::native_ui_render_ready() || trace::g_any)); }
             break;
         }
         case queue::kGifScene: {
@@ -1845,7 +1796,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             rb::add(profile, rb::render_download);
             {
                 rb::Scope exact(profile, rb::render_exact_ns);
-                if (!external::selected()) exact_download();
+                exact_download();
             }
             render_read_image(reinterpret_cast<std::uint8_t *>(target), h.arg0);
             {
@@ -1914,7 +1865,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
     return Rendered::idle;
 }
 
-std::uint64_t primitives_drawn() { return external::selected() ? external::primitives() : g_primitives; }
+std::uint64_t primitives_drawn() { return g_primitives; }
 
 void dump_region(const char *spec) {
 #ifdef PS2_GPU
@@ -1959,7 +1910,7 @@ void stats() {
             static_cast<unsigned long long>(taken_count.load(std::memory_order_relaxed)),
             static_cast<unsigned long long>(g_native_packets_rendered));
     }
-    if (external::selected()) { external::stats(); return; }
+
     if (const std::string spec = os::env("PS2_DUMP_VRAM"); !spec.empty()) dump_region(spec.c_str());
     if (const std::string raw = os::env("PS2_DUMP_VRAM_RAW"); !raw.empty()) dump_raw(raw.c_str());
 #ifdef PS2_GPU
@@ -2063,7 +2014,6 @@ void serve_state(const void *payload) {
 }
 
 void state(ps2::state::Stream &s) {
-    if (external::selected()) throw std::runtime_error("external GS savestates are unsupported (cold boot only)");
     s.tag("gs");
     if (!queue::active()) {
         render_state(s);
