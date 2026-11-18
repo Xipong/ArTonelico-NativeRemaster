@@ -1,17 +1,11 @@
 #pragma once
 
 #include "ps2/generated.hpp"
-#include <array>
 
 namespace ps2::at1_event_vm {
 namespace detail {
-inline constexpr std::uint32_t opcode_base = 0x7ffff000;
-inline constexpr std::uint32_t end = opcode_base + 0x3f;
-inline constexpr std::uint32_t label = opcode_base + 0x57;
+inline constexpr std::uint32_t end = 0x7ffff03f;
 inline constexpr std::uint32_t first_variable = 0x7ffffff0;
-inline constexpr std::uint32_t widths = 0x73abb0;
-inline constexpr unsigned opcode_count = 0x1c8;
-inline constexpr unsigned labels = 50;
 
 struct Stream {
     std::uint32_t address{};
@@ -82,63 +76,5 @@ inline bool substitute_variables(Cpu &cpu) {
     return true;
 }
 
-inline bool link_labels(Cpu &cpu) {
-    constexpr unsigned label_offset = 1184;
-    if (cpu.budget < 363 || ld32(0x195040) != 0x0000102du)
-        return false;
-    const auto stream = detail::primary_stream(cpu, label_offset, detail::labels * 4);
-    if (!stream.count)
-        return false;
-
-    std::array<std::uint32_t, detail::labels> labels;
-    labels.fill(0xffffffffu);
-    std::uint32_t index = 0, previous = 0;
-    int cost = stream.word(0) == detail::end ? 363 : 371;
-    while (index < stream.count) {
-        const auto code = stream.word(index);
-        if (code == detail::end)
-            break;
-        const auto opcode = code - detail::opcode_base;
-        if (opcode >= detail::opcode_count)
-            return false;
-        const auto width = ld32(detail::widths + opcode * 4);
-        if (!width || width >= stream.count - index)
-            return false;
-        previous = index;
-        cost += 16;
-        if (code == detail::label) {
-            const auto id = stream.word(index + 1);
-            if (id >= labels.size())
-                return false;
-            labels[id] = index;
-            cost += 5;
-        }
-        if (cost > cpu.budget)
-            return false;
-        index += width;
-    }
-    if (index == stream.count)
-        return false;
-
-    const auto table = cpu.r[4].w[0] + label_offset;
-    for (unsigned i = 0; i < labels.size(); ++i)
-        st32(table + i * 4, labels[i]);
-
-    if (index) {
-        cpu.r[10].d[0] = detail::widths;
-        cpu.r[11].d[0] = detail::label;
-        cpu.r[12].sd[0] = -2147479552LL;
-        cpu.r[13].d[0] = detail::end;
-        cpu.r[14].d[0] = stream.address + previous * 4;
-        cpu.r[15].d[0] = index * 4;
-    } else {
-        cpu.r[13].sd[0] = -1;
-        cpu.r[14].d[0] = detail::end;
-        cpu.r[15].d[0] = 0x740000;
-    }
-    cpu.r[2].d[0] = index + 1;
-    cpu.budget -= cost;
-    cpu.pc = cpu.r[31].w[0];
-    return true;
-}
+bool link_labels(Cpu &cpu);
 }

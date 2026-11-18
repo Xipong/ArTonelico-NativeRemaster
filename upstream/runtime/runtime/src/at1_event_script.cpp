@@ -1,4 +1,5 @@
 #include "at1_event_script.hpp"
+#include "at1_event_vm.hpp"
 #include "at1/event.hpp"
 #include <cstring>
 #include <stdexcept>
@@ -87,6 +88,56 @@ bool load(Cpu &c) {
     if (reports++ < 8)
         std::fprintf(stderr,"[at1-event] loaded %.*s directly: %zu dialogues, %zu choice groups\n",
                      int(path.size()),path.data(),script.dialogue.size(),script.choices.size());
+    return true;
+}
+}
+
+namespace ps2::at1_event_vm {
+
+bool link_labels(Cpu &cpu) {
+    namespace event = ::at1::event;
+    static_assert(detail::end == event::stream_end);
+    constexpr unsigned label_offset = 1184, widths = 0x73abb0;
+    constexpr unsigned label_bytes = event::label_slots * 4;
+    constexpr unsigned width_bytes = event::opcode_width_entries * 4;
+    static_assert(widths + width_bytes <= kRamSize);
+    if (cpu.budget < event::minimum_label_budget || g_watch_on ||
+        ld32(0x195040) != 0x0000102du)
+        return false;
+    const auto stream = detail::primary_stream(cpu, label_offset, label_bytes);
+    if (!stream.count)
+        return false;
+
+    const auto table = cpu.r[4].w[0] + label_offset;
+    // The retail prologue clears these slots before reading the widths.
+    // Leave an overlapping table to the original routine.
+    if (table < widths + width_bytes && widths < table + label_bytes)
+        return false;
+    const auto result = event::index_labels({PS2_RAM + stream.address, std::size_t(stream.count) * 4},
+                                            {PS2_RAM + widths, width_bytes},
+                                            static_cast<std::uint32_t>(cpu.budget));
+    if (!result)
+        return false;
+
+    for (unsigned i = 0; i < result->entries.size(); ++i)
+        st32(table + i * 4, result->entries[i]);
+
+    const auto index = result->terminator_word;
+    if (index) {
+        cpu.r[10].d[0] = widths;
+        cpu.r[11].d[0] = event::label_opcode;
+        cpu.r[12].sd[0] = -2147479552LL;
+        cpu.r[13].d[0] = event::stream_end;
+        cpu.r[14].d[0] = stream.address + result->last_opcode_word * 4;
+        cpu.r[15].d[0] = index * 4;
+    } else {
+        cpu.r[13].sd[0] = -1;
+        cpu.r[14].d[0] = event::stream_end;
+        cpu.r[15].d[0] = 0x740000;
+    }
+    cpu.r[2].d[0] = index + 1;
+    cpu.budget -= static_cast<std::int32_t>(result->instruction_cost);
+    cpu.pc = cpu.r[31].w[0];
     return true;
 }
 }

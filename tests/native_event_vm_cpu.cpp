@@ -1,10 +1,12 @@
 #include "at1/event.hpp"
 #include "at1_event_vm.hpp"
+#include "ps2/disc.hpp"
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 
 namespace ps2 {
@@ -14,8 +16,13 @@ bool g_watch_on = false;
 std::uint32_t g_watch_base = 0, g_watch_end = 0;
 void watch_hit(std::uint32_t, std::uint32_t, const char *) { throw std::runtime_error("watch"); }
 std::uint32_t slow_ld32(std::uint32_t) { throw std::runtime_error("unexpected event MMIO read"); }
+void slow_st8(std::uint32_t, std::uint8_t) { throw std::runtime_error("unexpected event MMIO byte write"); }
+void slow_st16(std::uint32_t, std::uint16_t) { throw std::runtime_error("unexpected event MMIO halfword write"); }
 void slow_st32(std::uint32_t, std::uint32_t) { throw std::runtime_error("unexpected event MMIO write"); }
 bool preempt(Cpu &) { throw std::runtime_error("unexpected event preemption"); }
+std::uint32_t disc::named_resource(std::string_view, std::size_t, std::vector<std::uint8_t> *) {
+    throw std::runtime_error("unexpected named resource read in Event VM");
+}
 }
 
 namespace {
@@ -49,8 +56,15 @@ auto read(const std::filesystem::path &path) {
     return std::vector<std::uint8_t>(std::istreambuf_iterator<char>(input), {});
 }
 bool same_cpu(const Cpu &a, const Cpu &b) {
-    return a.pc == b.pc && a.budget == b.budget &&
-           std::memcmp(a.r, b.r, sizeof(a.r)) == 0;
+    const auto scalar = [](const Cpu &c) {
+        const auto &v = c.vu0;
+        return std::tie(c.sa, c.pc, c.budget, c.base, c.facc, c.fcr31, c.pcr_at,
+                        v.q, v.p, v.i, v.r, v.mac, v.status, v.clip, v.cmsar0, v.tpc);
+    };
+    const auto equal = [](const auto &x, const auto &y) { return std::memcmp(&x, &y, sizeof(x)) == 0; };
+    return scalar(a) == scalar(b) && equal(a.r,b.r) && equal(a.hi,b.hi) && equal(a.lo,b.lo) &&
+           equal(a.f,b.f) && equal(a.cop0,b.cop0) && equal(a.pcr,b.pcr) &&
+           equal(a.vu0.vf,b.vu0.vf) && equal(a.vu0.acc,b.vu0.acc) && equal(a.vu0.vi,b.vu0.vi);
 }
 
 Cpu setup(std::span<const std::uint8_t> bytes, unsigned offset) {
@@ -137,6 +151,56 @@ void edge_cases() {
     check(compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels),
           "duplicate labels supported");
     check(ld32(descriptor + label_offset + 4 * 4) == 2, "later labels replace earlier definitions");
+    cpu = setup(as_bytes, 4);
+    cpu.budget = 412;
+    check(!compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels),
+          "one missing label-link cycle must preserve CPU/RAM");
+    cpu.budget = 413;
+    check(compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels),
+          "exact label-link budget");
+    const std::array empty_stream{1u, end};
+    const auto empty_bytes = std::span(reinterpret_cast<const std::uint8_t *>(empty_stream.data()), sizeof(empty_stream));
+    cpu = setup(empty_bytes, 4);
+    cpu.budget = 363;
+    check(compare(cpu, empty_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels),
+          "empty instruction stream uses its exact retail budget and registers");
+
+    cpu = setup(as_bytes, 4);
+    cpu.r[5].d[0] |= 1ull << 32;
+    check(!compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels),
+          "noncanonical stream high bits must not be truncated");
+    cpu = setup(as_bytes, 4);
+    cpu.r[4].d[0] |= 1ull << 32;
+    check(!compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels),
+          "noncanonical descriptor high bits must not be truncated");
+
+    cpu = setup(as_bytes, 4);
+    constexpr auto widths = 0x73abb0u;
+    cpu.r[4].d[0] = widths - label_offset;
+    st32(cpu.r[4].w[0] + 8, raw + 4);
+    const auto width_bytes = at1::event::opcode_width_entries * 4;
+    const std::vector<std::uint8_t> original_widths(g_ram + widths, g_ram + widths + width_bytes);
+    check(!compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels) &&
+          std::equal(original_widths.begin(), original_widths.end(), g_ram + widths),
+          "label output overlapping opcode widths must preserve the original table");
+
+    cpu = setup(as_bytes, 4);
+    cpu.r[4].d[0] = raw - label_offset;
+    st32(cpu.r[4].w[0] + 8, raw + 4);
+    check(!compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels),
+          "label output overlapping the input stream must preserve the program");
+
+    cpu = setup(as_bytes, 4);
+    g_watch_on = true;
+    const bool watched = compare(cpu, as_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels);
+    g_watch_on = false;
+    check(!watched, "watchpoint must keep the guest routine authoritative");
+
+    const std::array bad_label{3u, label, 50u, end};
+    const auto bad_bytes = std::span(reinterpret_cast<const std::uint8_t *>(bad_label.data()), sizeof(bad_label));
+    cpu = setup(bad_bytes, 4);
+    check(!compare(cpu, bad_bytes.size(), vm::link_labels, retail_link_labels, native_link_labels),
+          "out-of-range label ID with complete instruction and terminator");
 
     std::array<std::uint32_t, 19> vars{};
     vars[0] = vars.size() - 1;

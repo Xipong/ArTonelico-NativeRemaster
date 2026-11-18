@@ -41,8 +41,8 @@ def test_event_vm_actual_source(tmp_path):
         '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-no-pie',
         '-I' + str(tmp_path), '-I' + str(ROOT / 'native'), '-I' + str(engine / 'include'),
         '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
-        str(ROOT / 'tests/native_event_vm_cpu.cpp'), str(engine / 'event.cpp'),
-        '-o', str(fixture),
+        str(ROOT / 'tests/native_event_vm_cpu.cpp'), str(ROOT / 'native/at1_event_script.cpp'),
+        str(engine / 'event.cpp'), '-o', str(fixture),
     ], check=True, timeout=120)
     subprocess.run([str(fixture), str(elf), directory], check=True, timeout=120,
                    env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0:halt_on_error=1'))
