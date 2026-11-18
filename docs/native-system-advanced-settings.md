@@ -1,10 +1,11 @@
 # Advanced settings inside the original System page
 
-Open **Options/System → PC settings** from title Options or the in-game System
-menu. The basic view includes Resolution (window client size), Fullscreen
-(borderless desktop), Present cap, Display settings and Audio settings.
-**Display settings** holds Aspect, Render, and links to Advanced display and Audio.
-Advanced display holds Cursor, presentation Mode, and frame Queue. The views reuse
+Open **Options → PC Settings** from the title screen or **System → PC Settings**
+while playing. Choose **Resolution** for the window size. The basic page also
+holds Fullscreen, Present cap, Game & display settings, and Audio settings.
+**Game & display settings** holds Aspect, Render, Advanced display, and Language.
+**Advanced display** holds cursor size, presentation mode, frame queue, and the
+wall texture choice when the reviewed Q38 pack is installed. The views reuse
 the source-bound seven-row page and its existing guest widget/stack allocation.
 
 - **Aspect**: `4:3 (classic)` or `16:9 (partial)`. The latter cold-starts the
@@ -23,7 +24,7 @@ the source-bound seven-row page and its existing guest widget/stack allocation.
   presented row; hover/wheel can adjust values on the native page, right click
   cancels. F1 / Guide / Select+Start opens the debug overlay's Settings instead.
 - **Save for restart** appears when every edit is to a next-launch setting:
-  Aspect, Render, presentation Mode, frame Queue, audio Buffer or audio Output.
+  Aspect, Render, Language, Wall textures, presentation Mode, frame Queue, audio Buffer or audio Output.
   One confirmation saves those edits to `player-settings.ini` without changing
   the running game. Exit and launch again to apply them. If there are no edits
   to save, confirming again does not start a preview or write the file again.

@@ -22,7 +22,7 @@ For an authored replacement pack, pass its manifest to the game executable.
 ```
 
 Relative paths resolve from the executable. The game checks the source cue and the manifest before playback.
-Alternatively add this to the selected launcher INI:
+You can also set the manifest path in `config/launcher-defaults.ini`.
 
 ```ini
 [launcher]
@@ -99,8 +99,8 @@ From the game folder in PowerShell:
 ```
 
 This standalone diagnostic does not need `disc.at1pak`, a loaded game, SDL or an
-audio device. The path is relative to the current shell directory (unlike the
-launcher's `--music-pack`, which resolves relative to the launcher EXE). It uses
+audio device. The diagnostic path is relative to the current shell directory.
+The game's `--music-pack` path is relative to `ArTonelico.exe`. The diagnostic uses
 the actual runtime catalog/parser, including UTF-8 filenames, rather than a
 separate permissive validator. Invalid manifests report the failing line and a
 reason. Validation never replaces the running game's configured catalog/provider.
@@ -118,7 +118,7 @@ Exit codes: `0` valid catalog with at least one candidate, `2` invalid catalog,
 `pcm_fully_verified` and `playback_qualified` remain false. This bounded check
 probes the source; it does not decode every FLAC frame or prove audible playback.
 
-For phase-sensitive comparisons, the launcher also offers
+For phase-sensitive comparisons, `ArTonelico.exe` also offers
 [`--audio-mode direct`](native-audio-output-policy.md). It disables host time
 stretching/notification tones, not original game DSP. Adaptive remains the default;
 both paths are currently PCM16 stereo/48 kHz, not a high-resolution device bypass.
@@ -153,7 +153,7 @@ legacy process override:
 
 ```powershell
 $env:AT1_LOSSLESS_GAME_LOOPS = '1'
-.\ArTonelicoLauncher.exe --music-pack "music-pack\manifest.txt"
+.\ArTonelico.exe --music-pack "music-pack\manifest.txt"
 ```
 
 Remove the override to return to the manifest's policy. V1 and V2 default to
