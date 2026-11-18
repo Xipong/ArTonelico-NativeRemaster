@@ -50,6 +50,15 @@ def test_raster_class_and_refusals(classify):
     assert classify(rows) == [1] + [0]*len(refusals)
 
 
+def test_dialogue_atlas(classify):
+    frames = [(0, 0), (32, 0), (64, 0), (96, 0), (0, 39), (32, 39)]
+    def row(u, v, width=24, wide=1):
+        return [wide, 4, 342, 0x20958905de408900, 0, 0, 9544, 6160, 9544+width*16, 6784,
+                16*u+8, 16*v+8, 16*(u+32)+8, 16*(v+39)+8]
+    assert classify([row(u, v) for u, v in frames]) == [1]*6
+    assert classify([row(64, 39), row(0, 1), row(0, 0, 32), row(0, 0, wide=0)]) == [0]*4
+
+
 def test_matched_battle_scope(classify):
     path = os.getenv('AT1_BATTLE_TRACE')
     if not path:

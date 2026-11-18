@@ -40,14 +40,19 @@
 
 namespace ps2::gs::gpu::prim_setup {
 
-// Nearest, single-level PSMT8H atlas sprites authored at one texel per
-// pixel, then compressed horizontally by exactly 3/4. Do not infer this
-// from a screen position or VRAM address: both can change between battles.
+// Nearest indexed atlas sprites authored at one texel per pixel and narrowed
+// by 3/4. Recognize the sampling geometry, not a screen position or VRAM page.
 inline bool wide_point_grid(bool wide, unsigned scale, const Context &c, std::uint64_t attr,
                             const Vertex &a, const Vertex &b) {
-    if (!wide || scale <= 1 || attr != 0x156 || c.tex1 || c.clamp ||
-        ((c.tex0 >> 14) & 0x3f) != 4 || ((c.tex0 >> 20) & 0x3f) != 0x1b ||
-        ((c.tex0 >> 26) & 0xff) != 0x78 || ((c.tex0 >> 34) & 7) != 1) return false;
+    if (!wide || scale <= 1 || attr != 0x156 || c.tex1 || c.clamp || ((c.tex0 >> 34) & 7) != 1) return false;
+    const unsigned tbw = (c.tex0 >> 14) & 63, psm = (c.tex0 >> 20) & 63, size = (c.tex0 >> 26) & 255;
+    const bool party_atlas = tbw == 4 && psm == 0x1b && size == 0x78;
+    // Six 32x39 frames in the 128x128 dialogue atlas. Leave other sprite
+    // families in the same format alone, including nearest-filtered scenery.
+    const bool advance = tbw == 2 && psm == 0x24 && size == 0x77 &&
+        b.u == a.u + 32*16 && b.v == a.v + 39*16 && (a.u % (32*16)) == 8 &&
+        ((a.v == 8 && a.u <= 96*16+8) || (a.v == 39*16+8 && a.u <= 32*16+8));
+    if (!party_atlas && !advance) return false;
     if ((a.u & 15) != 8 || (b.u & 15) != 8 || (a.v & 15) != 8 || (b.v & 15) != 8 ||
         b.u <= a.u || b.v <= a.v || b.x <= a.x || b.y <= a.y) return false;
     return (b.u-a.u)*3 == (b.x-a.x)*4 && b.v-a.v == b.y-a.y;
