@@ -38,7 +38,7 @@ def iopheap_executable(tmp_path_factory):
                            [RUNTIME / 'src/iop/io.cpp', RUNTIME / 'src/iop/libs.cpp'])
 
 
-def compile_fixture(tmp_path_factory, name, source, extra_sources):
+def compile_fixture(tmp_path_factory, name, source, extra_sources, extra_flags=()):
     root = tmp_path_factory.mktemp(name)
     binary = root / name
     compiler = shlex.split(os.environ.get('CXX', 'g++'))
@@ -48,7 +48,7 @@ def compile_fixture(tmp_path_factory, name, source, extra_sources):
              '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections']
     if os.environ.get('AT1_FILE_IO_SANITIZE') == '1':
         flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-fno-omit-frame-pointer', '-no-pie']
-    command = [*compiler, *flags, '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
+    command = [*compiler, *flags, *extra_flags, '-I' + str(RUNTIME / 'include'), '-I' + str(RUNTIME / 'src'),
                str(ROOT / 'tests' / source), *map(str, extra_sources),
                *map(str, (RUNTIME / 'src' / name for name in
                           ('disc.cpp', 'at1_game_data_layout.cpp'))), '-o', str(binary)]

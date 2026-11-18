@@ -61,7 +61,7 @@ int main(int argc, char **argv) try {
         }), "open legacy callback");
         read_limit = mode == "load-short" ? 4 : 0;
     } else if (mode == "load-legacy") check(disc_fixture::open_callback(argv[2]), "open callback source");
-    else check(ps2::disc::open(argv[2]), "open component source");
+    else check(ps2::disc::open_component_fixture(argv[2]), "open component source");
     const bool native = mode == "load-native" || mode == "load-truncated";
     check(ps2::disc::is_native_data() == native, "native selection");
     if (mode == "load-truncated")

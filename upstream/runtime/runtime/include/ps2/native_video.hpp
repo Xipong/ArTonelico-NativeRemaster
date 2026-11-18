@@ -22,6 +22,19 @@ inline bool scale(const char *text, int &out) {
     if (!text) { out = 1; return true; }
     return decimal(text, kMaxScale, out);
 }
+// A missing handoff selects legacy PS2_SCALE; the public frontend sends 100.
+inline bool render_percent(const char *text, int &out) {
+    if (!text) { out = 0; return true; }
+    const std::string_view word(text);
+    if      (word == "50")  out = 50;
+    else if (word == "75")  out = 75;
+    else if (word == "100") out = 100;
+    else if (word == "125") out = 125;
+    else if (word == "150") out = 150;
+    else if (word == "200") out = 200;
+    else return false;
+    return true;
+}
 inline int cycle_scale(int current, int step) {
     const auto n = static_cast<std::int64_t>(current) - 1 + step;
     return static_cast<int>((n % kMaxScale + kMaxScale) % kMaxScale) + 1;
@@ -57,6 +70,29 @@ inline Rect fit(int width, int height, bool widescreen) {
     if (w < 1) w = 1;
     if (h < 1) h = 1;
     return {(width - w) / 2, (height - h) / 2, w, h};
+}
+// Before the first GS packet, only the title's ordinary raster domain is known.
+// Presentation uses the real DISPLAY rectangle once the guest supplies it.
+constexpr std::uint32_t kAt1RasterWidth = 640, kAt1RasterHeight = 448;
+struct RasterPlan {
+    std::uint32_t width, height, requested_scale; // target coverage, before grid rounding/capping
+    int scale;
+};
+inline RasterPlan raster_plan(Rect view, std::uint32_t source_width, std::uint32_t source_height, int percent, int limit) {
+    if (view.width <= 0 || view.height <= 0 || !source_width || !source_height || percent < 50 || percent > 200) return {};
+    const auto target = [percent](int size) {
+        return static_cast<std::uint32_t>((static_cast<std::uint64_t>(size) * percent + 99) / 100);
+    };
+    const std::uint32_t width = target(view.width), height = target(view.height);
+    const auto ceil_div = [](std::uint32_t n, std::uint32_t d) { return 1 + (n - 1) / d; };
+    const auto sx = ceil_div(width, source_width), sy = ceil_div(height, source_height);
+    const auto requested = sx > sy ? sx : sy;
+    if (limit > kMaxScale) limit = kMaxScale;
+    return {width, height, requested, limit <= 0 ? 0 : requested > static_cast<unsigned>(limit) ? limit : static_cast<int>(requested)};
+}
+// Internal flag in the existing blit uniform, not a host look setting.
+inline std::uint32_t presentation_options(std::uint32_t look, bool output_driven) {
+    return (look & 0x7fffffffu) | (output_driven ? 0x80000000u : 0u);
 }
 struct Resources {
     std::uint64_t vram, scratch, readback;

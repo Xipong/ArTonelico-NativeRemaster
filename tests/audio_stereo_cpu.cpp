@@ -3,6 +3,10 @@
 #include "stretch_test.cpp"
 #undef main
 
+#include "at1_audio_codec.hpp"
+#include <array>
+#include <fstream>
+
 Frames polar_tone(std::size_t frames, double side_gain) {
     Frames x(frames * 2);
     for (std::size_t n = 0; n < frames; ++n) {
@@ -38,8 +42,129 @@ Frames pipe_signal(bool side) {
     check(pipe.stats().dry == 0 && pipe.stats().dropped == 0, "synthetic slow-producer witness has neither starvation nor drops");
     return out;
 }
+
+namespace {
+constexpr std::size_t kHistoryFrames = 640, kFreshFrames = 3200, kWitnessFrames = 1536;
+enum class Restart { flush, reopen, adaptive };
+
+Frames render_after_restart(const Frames &old, const Frames &fresh, Restart reason, std::size_t block) {
+    PipeConfig config;
+    config.stretch = reason != Restart::adaptive;
+    SoundPipe pipe(config);
+    pipe.push(old.data(), kHistoryFrames, 0.0);
+    pipe.frame(0.0);
+    switch (reason) {
+    case Restart::flush: pipe.flush(); break;
+    case Restart::reopen: pipe.device_discontinuity(); break;
+    case Restart::adaptive: pipe.request_adaptive(true); break;
+    }
+    Frames discarded(block * 2, 1);
+    pipe.render(discarded.data(), block, 0.01);
+    check(std::all_of(discarded.begin(), discarded.end(), [](auto v) { return v == 0; }),
+          "restart callback does not directly play the abandoned queue");
+
+    // A recent 150 ms producer gap makes the real controller ask for tempo 0.2.
+    // Use the same 32-frame producer batches as the SPU2 sink.
+    for (std::size_t i = 0; i < kFreshFrames; i += 32) pipe.push(&fresh[i * 2], 32, 0.15);
+    pipe.frame(0.15);
+    Frames out(kWitnessFrames * 2);
+    for (std::size_t i = 0; i < kWitnessFrames; i += block)
+        pipe.render(&out[i * 2], std::min(block, kWitnessFrames - i), 0.151 + double(i) / kRate);
+    const auto stats = pipe.stats();
+    check(stats.stretched == kWitnessFrames && stats.slowest == 0.2 && !stats.dry && !stats.dropped,
+          "restart witness plays every frame through adaptive stretch, without drops or starvation");
+    return out;
+}
+
+void check_history(const char *label, const Frames &a, const Frames &b) {
+    std::size_t different_frames = 0;
+    int peak_delta = 0;
+    for (std::size_t i = 0; i < a.size(); i += 2) {
+        const int delta = std::max(std::abs(int(a[i]) - b[i]), std::abs(int(a[i + 1]) - b[i + 1]));
+        different_frames += delta != 0;
+        peak_delta = std::max(peak_delta, delta);
+    }
+    std::printf("%s: %zu/%zu stereo frames differ, peak delta=%d PCM16 counts\n", label, different_frames, a.size() / 2, peak_delta);
+    check(different_frames == 0, "new playback is independent of abandoned PCM");
+}
+
+Frames history_with_match(const Frames &fresh) {
+    Frames old(kHistoryFrames * 2);
+    // The second WSOLA hop's reference starts at fresh[512]. Its old search
+    // window begins at absolute frame 102 (640 + floor(512*.2) - 640).
+    // Plant a best match on the old coarse grid at frame 126, wholly discarded.
+    std::copy_n(&fresh[Stretcher::kHop * 2], Stretcher::kHop * 2, &old[126 * 2]);
+    return old;
+}
+
+void test_restart_history(const char *source, const Frames &fresh) {
+    std::printf("adaptive restart PCM: %s\n", source);
+    const Frames silence(kHistoryFrames * 2), old = history_with_match(fresh);
+    for (const auto &[reason, label] : {std::pair{Restart::flush, "flush"},
+                                       std::pair{Restart::reopen, "device reopen"},
+                                       std::pair{Restart::adaptive, "direct to adaptive"}}) {
+        const auto control = render_after_restart(silence, fresh, reason, 512);
+        check_history(label, render_after_restart(old, fresh, reason, 512), control);
+        check_history("split callback", render_after_restart(old, fresh, reason, 256), control);
+    }
+
+    // Without an explicit flush, entering stretch from unity must also respect
+    // the ring's discard boundary: plain copy has already released these frames.
+    const auto render_after_copy = [&](const Frames &past) {
+        Stretcher s;
+        Frames copied(past.size()), out(kWitnessFrames * 2);
+        check(s.push(past.data(), kHistoryFrames) == kHistoryFrames &&
+              s.pull(copied.data(), kHistoryFrames, 1.0) == kHistoryFrames && copied == past,
+              "preceding unity playback copies each frame exactly");
+        check(s.push(fresh.data(), kFreshFrames) == kFreshFrames &&
+              s.pull(out.data(), kWitnessFrames, 0.2) == kWitnessFrames,
+              "stretcher emits the complete window after unity playback");
+        return out;
+    };
+    check_history("unity to stretch", render_after_copy(old), render_after_copy(silence));
+}
+
+// Private input: original v4 48 kHz stereo header histories followed by the
+// bounded compressed prefix, as extracted by test_audio_cpu.py. The retail
+// codec arithmetic is the same kernel used by the in-game native ADX adapter.
+bool read_retail_pcm(const char *path, Frames &out) {
+    using namespace at1::audio::adx;
+    std::ifstream in(path, std::ios::binary);
+    std::array<std::uint8_t, 8> seeds;
+    if (!in.read(reinterpret_cast<char *>(seeds.data()), seeds.size())) return false;
+    const auto seed = [&](std::size_t i) { return std::int16_t((unsigned(seeds[i]) << 8) | seeds[i + 1]); };
+    History histories[2] = {{seed(0), seed(2)}, {seed(4), seed(6)}};
+    constexpr std::size_t first = 8192;
+    out.resize(kFreshFrames * 2);
+    for (std::size_t frame = 0; frame < first + kFreshFrames; frame += 32) {
+        for (std::size_t ch = 0; ch < 2; ++ch) {
+            std::array<std::uint8_t,18> enc;
+            if (!in.read(reinterpret_cast<char *>(enc.data()), enc.size())) return false;
+            const auto h = Header::read(std::span<const std::uint8_t,2>(enc.data(), 2), 0, 0, 0);
+            if (h.end) return false;
+            const auto b = decode_block(std::span<const std::uint8_t,16>(enc.data() + 2, 16), h.scale,
+                                        {7400, -3342}, histories[ch]);
+            histories[ch] = b.history;
+            if (frame >= first)
+                for (std::size_t i = 0; i < 32; ++i) out[(frame - first + i) * 2 + ch] = b.pcm[i];
+        }
+    }
+    return in.peek() == std::char_traits<char>::eof() && rms(out, 0, kFreshFrames) > 100;
+}
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && std::string(argv[1]) == "--upstream") return upstream_stretch_main(1, argv);
+    if (argc == 3 && std::string(argv[1]) == "--retail-transition") {
+        Frames real;
+        if (!read_retail_pcm(argv[2], real)) {
+            std::fprintf(stderr, "invalid, short or silent retail PCM witness\n");
+            return 1;
+        }
+        test_restart_history("retail STREAM.AFS excerpt", real);
+        return g_failed ? 1 : 0;
+    }
+    test_restart_history("deterministic stereo control", noise(kFreshFrames, 773));
     const Frames mid = polar_tone(48000 * 3, 1), side = polar_tone(48000 * 3, -1);
     for (double tempo : {1.0, 0.75, 0.5, 0.2}) {
         const Run a = run_stretcher(mid, tempo), b = run_stretcher(side, tempo, 509);

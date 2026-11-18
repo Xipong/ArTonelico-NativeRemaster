@@ -12,6 +12,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -33,9 +34,17 @@ using Settings = std::map<std::string, std::string>;
 inline const std::vector<std::string> presentation_modes{"auto","fifo","mailbox","immediate","relaxed"};
 inline const std::vector<int> audio_buffers{256,512,1024,2048};
 inline const std::vector<int> presentation_rates{30, 60, 90, 120, 144, 165, 200, 240, 0};
+inline constexpr int default_render_percent=100;
+inline const std::vector<int> render_percentages{50,75,100,125,150,200};
+template<class Char> inline int parse_render_percent(std::basic_string_view<Char> text) {
+    if(text.empty()||text.size()>3||text.front()==Char('0'))return 0;
+    int value=0;
+    for(const auto ch:text){if(ch<Char('0')||ch>Char('9'))return 0;value=value*10+int(ch-Char('0'));}
+    return std::find(render_percentages.begin(),render_percentages.end(),value)!=render_percentages.end()?value:0;
+}
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","fullscreen","language","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
+inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","render_percent","widescreen","fullscreen","language","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","render_percent","fullscreen","user_data","language","text_package","ui_text_package","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
 // Shared by the Unicode native frontend and portable settings tests. An
 // untouched field preserves absence (including inherited environment packs).
 // Work on the dialog candidate; Save owns persistence and Cancel never calls it.
@@ -201,6 +210,8 @@ inline void atomic_ini(const fs::path &path,const Settings &values,const Setting
 struct Video {
     int width=1920,height=1080,fps=60,cursor=0,scale=4;
     bool fullscreen=false;
+    int render_percent=0; // 0 is the legacy PS2_SCALE lane; never map nx to n*100%
+    bool widescreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
     int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
     bool audio_device_known=false; // unknown snapshots preserve the saved exact name
@@ -208,13 +219,17 @@ struct Video {
     int audio_background=-1,audio_buffer=-1; // unknown, else play/mute and requested frames
 };
 inline Settings video_patch(const Video &v) {
-    require(v.width>0&&v.height>0&&v.fps>=0&&v.scale>=1&&v.scale<=6,"invalid video setting");
+    require(v.width>0&&v.height>0&&v.fps>=0,"invalid video setting");
+    require(v.render_percent ? v.scale==0&&std::find(render_percentages.begin(),render_percentages.end(),v.render_percent)!=render_percentages.end()
+                             : v.scale>=1&&v.scale<=6,"invalid render resolution");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
     require(v.present_mode>=-1&&v.present_mode<int(presentation_modes.size())&&v.frame_latency>=-1&&v.frame_latency<=8,"invalid presentation setting");
     require(v.audio_mode>=-1&&v.audio_mode<=1,"invalid audio mode");
     require(v.audio_background>=-1&&v.audio_background<=1,"invalid background audio");
     require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
-    Settings patch{{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"scale",std::to_string(v.scale)}};
+    Settings patch{{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"widescreen",v.widescreen?"1":"0"}};
+    if(v.render_percent)patch["render_percent"]=std::to_string(v.render_percent);
+    else patch["scale"]=std::to_string(v.scale);
     if(v.audio_device_known){valid_audio_device(v.audio_device);patch["audio_device"]=v.audio_device;}
     if(v.audio_background>=0)patch["background_audio"]=v.audio_background?"mute":"play";
     if(v.audio_buffer>=0)patch["audio_buffer"]=std::to_string(v.audio_buffer);
@@ -224,9 +239,15 @@ inline Settings video_patch(const Video &v) {
     return patch;
 }
 // Snapshot comparison prevents a menu opened earlier from replacing new settings.
-inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v) {
+inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v,const Video *previous=nullptr) {
     auto next=read_player(path);require(next==expected,"player settings changed externally; reopen the menu");
-    for(const auto &[k,value]:video_patch(v))next[k]=value;
+    auto patch=video_patch(v);
+    // Unrelated saves must not turn a one-run CLI override into a migration.
+    if(previous&&v.render_percent==previous->render_percent&&v.scale==previous->scale) {
+        patch.erase("scale");patch.erase("render_percent");
+    } else next.erase(v.render_percent?"scale":"render_percent");
+    if(previous&&v.widescreen==previous->widescreen)patch.erase("widescreen");
+    for(const auto &[k,value]:patch)next[k]=value;
     atomic_ini(path,next,&expected);return next;
 }
 }

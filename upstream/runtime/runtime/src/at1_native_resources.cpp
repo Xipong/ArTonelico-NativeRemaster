@@ -4,6 +4,7 @@
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <cstring>
+#include <cstdio>
 #include <limits>
 #include <stdexcept>
 
@@ -178,6 +179,18 @@ bool Session::finish(Cpu &c) {
     scene_registry_revision::written(dest,unsigned(data.size()));
     std::memcpy(PS2_RAM+dest,data.data(),data.size());
     st32(p.out,std::uint32_t(data.size()));
+    // One witness per loose root per process, after the actual guest copy.
+    // Admission at startup does not prove that the game requested a texture.
+    const auto root_slot=p.ordinal/kMaximumResourceCount;
+    if (root_slot) {
+        static thread_local std::uint32_t reported=0;
+        const auto bit=1u<<root_slot;
+        if (!(reported&bit)) {
+            reported|=bit;
+            const auto name=packages_[root_slot].assets()[p.ordinal%kMaximumResourceCount].logical_name;
+            std::fprintf(stderr,"[at1-resource] served loose %.*s (%zu bytes)\n",int(name.size()),name.data(),data.size());
+        }
+    }
     // Preserve an exhausted timeslice, including a restored near-minimum budget.
     // Widen before charging: signed wrap could otherwise grant a positive slice.
     const auto budget=std::int64_t(c.budget)-std::int64_t((data.size()+15)/16);

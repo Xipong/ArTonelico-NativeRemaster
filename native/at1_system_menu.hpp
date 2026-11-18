@@ -59,13 +59,15 @@ bool prepare(Cpu &, const Binding &);
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, scale, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output
+    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect
 };
-inline constexpr bool navigation_command(Command c) {return c==Command::advanced||c==Command::basic||c==Command::audio;}
+inline constexpr bool navigation_command(Command c) {return c==Command::advanced||c==Command::basic||c==Command::audio||c==Command::display;}
 inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=false) {
+    // The two existing page identity bits also key the presented mouse ticket.
+    if(advanced&&audio)return {Command::aspect,Command::render_percent,Command::advanced,Command::audio,Command::basic};
     if(audio)return {Command::audio_mode,Command::background_audio,Command::audio_buffer,Command::audio_output,Command::basic};
-    return advanced?std::array{Command::cursor,Command::scale,Command::present_mode,Command::frame_latency,Command::basic}
-                   :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::advanced,Command::audio};
+    return advanced?std::array{Command::cursor,Command::display,Command::present_mode,Command::frame_latency,Command::basic}
+                   :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::display,Command::audio};
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
 

@@ -41,6 +41,16 @@ SourceReader disc_rpk_source() {
     const auto entry = disc::find("RPK.BIN");
     if (!entry || entry->directory || !entry->size)
         throw std::runtime_error("open ISO has no nonempty regular RPK.BIN");
+    if (entry->component) {
+        // The installed RPK is already admitted and held by the mount. Use
+        // file-relative reads for source hashing and slices, not ISO sectors.
+        return {entry->size, [entry = *entry](std::uint64_t offset, std::span<std::uint8_t> out) {
+            if (offset > entry.size || out.size() > entry.size - offset) return false;
+            if (!out.empty()) disc::read_native_file(entry, offset, out.data(), out.size());
+            return true;
+        }};
+    }
+    // The Web/developer callback still exposes sectors, not named files.
     const auto sectors = (std::uint64_t{entry->size} + disc::kSector - 1) / disc::kSector;
     const auto end = std::uint64_t{entry->sector} + sectors;
     if (end > disc::sector_count() || end > std::uint64_t{std::numeric_limits<std::uint32_t>::max()} + 1)

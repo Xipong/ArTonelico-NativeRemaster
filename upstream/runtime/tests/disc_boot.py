@@ -47,15 +47,21 @@ def main():
         payload.mkdir()
         elf = payload / 'boot.elf'
         layout = payload / 'disc.at1layout'
-        elf.write_bytes(data)
-        # mkiso places the first (lexically sorted) file at LBA 21.
-        start, end = 21 * 2048, 21 * 2048 + len(data)
-        assert image[start:end] == data
-        rows = [f'AT1LAY01\n{len(image)}\t{hashlib.sha256(image).hexdigest()}\n']
-        for at, part, name in [(0, image[:start], 'prefix.bin'), (start, data, elf.name),
-                               (end, image[end:], 'tail.bin')]:
-            (payload / name).write_bytes(part)
+        sector = 2048
+        cnf = b'BOOT2 = cdrom0:\\SLPS_256.04;1\r\n'
+        # Named component admission must not require a PVD or ISO directory.
+        files = [('_disc/gap-0.bin', bytes(20 * sector)), ('system/SYSTEM.CNF', cnf),
+                 ('_disc/gap-1.bin', bytes(sector - len(cnf))), ('boot.elf', data),
+                 ('_disc/gap-2.bin', bytes(sector - len(data))), ('assets/RPK.BIN', bytes(sector))]
+        logical = b''.join(part for _, part in files)
+        rows = [f'AT1LAY01\n{len(logical)}\t{hashlib.sha256(logical).hexdigest()}\n']
+        at = 0
+        for name, part in files:
+            path = payload / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(part)
             rows.append(f'{at}\t{len(part)}\t{hashlib.sha256(part).hexdigest()}\t{name}\n')
+            at += len(part)
         layout.write_bytes(''.join(rows).encode('ascii'))
         generated = work / 'generated'
         run([args.recompiler.resolve(), guest_elf, '--out', generated])

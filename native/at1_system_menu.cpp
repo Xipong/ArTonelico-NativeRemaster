@@ -350,7 +350,8 @@ void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView
     }
     const auto p = row_plate(selected < rows ? selected : 0);
     place_plate(highlight_slot,p,selected < rows);
-    const bool adjust = !waiting && !v.preview && !v.recovery && selected < (v.audio || v.advanced ? 4u : 3u);
+    const auto commands = row_commands(v.advanced,v.audio);
+    const bool adjust = !waiting && !v.preview && !v.recovery && selected < commands.size() && !navigation_command(commands[selected]);
     // The arrows are fixed-size original sprites; center rather than stretch.
     place_chrome(list + arrow_slot * widget_bytes, {std::uint16_t(project(p.x-13)-8),std::uint16_t(p.y+3),0,0}, adjust);
     place_chrome(list + (arrow_slot + 1) * widget_bytes, {std::uint16_t(project(p.x+p.width+12)-8),std::uint16_t(p.y+3),0,0}, adjust);

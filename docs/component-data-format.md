@@ -29,4 +29,16 @@ Place the resulting `game-data` beside the Windows launcher or pass `ArTonelicoL
 
 `manifest.json` records schema `2`, kind `at1-native-game-data`, format `AT1LAY01`, retail identity and the ordered extent inventory followed by the index entry. Offline validation verifies the inventory and the exact directory tree, reparses ISO9660 via the logical extent mapping, and recomputes each file SHA-256 and the pinned retail disc and ELF SHA-256. The validation result also includes the measured manifest size and SHA-256. Optional root-level `fonts.at1res` or `fonts.at1res.d` adjuncts are owned by the resource exporter and not part of this inventory.
 
-`AT1LAY01` preserves ISO9660 and disc offsets for compatibility. The presence of named component files does not imply that archive internals or runtime disc callers have migrated to native asset access.
+## Runtime file access and compatibility
+
+`disc.at1layout` is the runtime authority for the installed file roster; it is not a list of shell paths to search. The mount checks bounded index syntax, contiguous coverage, portable paths and case aliases, sector alignment of named files, and exact sizes on regular files opened without following filesystem redirects. Only mapped names in the index are visible to the guest. `_disc/gap-*.bin` is private compatibility data. `manifest.json` and payload hashes are checked by the **offline validator**, not rehashed at mount; an installed mount is not a content snapshot. Keep the directory unchanged while running.
+
+| Runtime consumer | Reads |
+| --- | --- |
+| Boot identity and ROM region | `system/SYSTEM.CNF`. `BOOT2` names `cdrom0:\SLPS_256.04;1`; the native host separately verifies the actual external ELF bytes it loads. |
+| IOP reboot, module loading, LOADFILE | Bounded whole named file, including `system/MODULES/IOPRP300.IMG`. |
+| Ioman and EE FILEIO descriptors | File-relative reads on held named files, including RPK/AFS streams opened by path. Seeks change only the descriptor's position, reads clamp at EOF, and a failed staged request does not publish partial bytes. Old saves reattach descriptors by exact original LBA and size; no save-format change. |
+| Optional localized text RPK source | Reads `assets/RPK.BIN` by file-relative offset. Source authentication still hashes the archive when required. |
+| Genuine CD/DVD LBA reads or directory metadata requests | Original sector bytes via the component extent view. A directory lookup can index original directory metadata on demand; mount, boot, and regular file lookup do not walk ISO9660. |
+
+Linux test: `pytest -q tests/test_installed_file_io.py tests/test_component_disc_reader.py`. Set `AT1_INSTALLED_TEST_DATA` to a read-only retail component directory for the retail case. The positioned-read witness observed the retail mount plus BOOT2 read **12,989 bytes of index and 55 bytes of CNF**, with no ISO directory or ELF payload reads at that seam. IOP reboot read exactly **275,345 bytes** from its image. Unaligned reads requested 64 bytes in one positioned read, and a request extending past EOF requested only the last 7 bytes. These are I/O counts, not game startup or gameplay timings.

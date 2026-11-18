@@ -16,8 +16,8 @@
 namespace quickmenu {
 
 enum class Command {
-    none, resume, save, load, look, scale, sharp_2d, fullscreen, keys, quit,
-    settings, resolution, fps, cursor, apply, cancel,
+    none, resume, save, load, look, sharp_2d, fullscreen, keys, quit,
+    settings, resolution, fps, cursor, aspect, render_percent, apply, cancel,
     change_keys,   // the main menu's entry that opens the keys page (the menu switches page by itself)
     key_edit,      // keys page: the highlighted line waits for a key (capturing() is true from now on)
     key_defaults,  // keys page: put back the default keys (asked once, like Quit)
@@ -33,14 +33,13 @@ bool configure_font(GlyphProvider provider); // prewarms ASCII + RU, false => ho
 struct Values {
     at1_player_settings::Video video;
     bool preview = false, persistent = false, recovery = false;
+    bool aspect_pending = false, render_pending = false;
     int preview_seconds = 0;
     std::string settings_note;
     std::string language = "japanese", hd;
 
     std::string look;       // "Sharp + smooth edges"
-    int scale_now = 1;      // the inner resolution the game runs at
-    int scale_next = 1;     // the one written in keys.ini for the next start
-    bool scale_locked = false;  // PS2_SCALE is set: keys.ini does not count
+
     int sharp_now = 1, sharp_next = 1;  // the 2D art filter (0 soft, 1 sharp, 2 sharpest): this run's, and keys.ini's for the next start
     bool sharp_locked = false;  // PS2_SHARP_2D is set
     bool fullscreen = false;

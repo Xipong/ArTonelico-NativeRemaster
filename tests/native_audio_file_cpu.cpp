@@ -104,7 +104,7 @@ void transfer(int fd, std::uint32_t dst, std::uint32_t size,
     iop::g_watch_hi = 0;
 }
 void ordinary(const char *image, const std::vector<std::uint8_t> &data, bool native) {
-    check((native ? disc::open(image) : disc_fixture::open_callback(image)) && disc::is_native_data() == native, "open actual native/legacy reader");
+    check((native ? disc::open_component_fixture(image) : disc_fixture::open_callback(image)) && disc::is_native_data() == native, "open actual native/legacy reader");
     iop::kernel::install_io();
     const int fd = io::open(member, 1);
     check(fd == 3 && data.size() > iop::kRamSize, "file crosses the existing 2 MiB admission cap");
@@ -162,7 +162,7 @@ void legacy_short(const char *image, const std::vector<std::uint8_t> &data) {
     std::cout << R"({"case":"audio-file-short","checks":)" << fixture::checks << "}\n";
 }
 void failure(const char *image, const std::vector<std::uint8_t> &data) {
-    check(disc::open(image) && disc::is_native_data(), "open real component layout");
+    check(disc::open_component_fixture(image) && disc::is_native_data(), "open split component fixture");
     iop::kernel::install_io(); const int fd = io::open(member, 1);
     check(fd == 3, "open failing file");
     const auto ent = *disc::find(member);

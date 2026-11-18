@@ -2,9 +2,9 @@
 
 ## Public entrypoints
 
-Ordinary `ArTonelicoLauncher.exe` startup now launches the game with an **in-window PC root/settings menu**, rendered through the existing native quick-menu overlay. It appears after the first picture and does not synthesize New Game/Load input or claim a recovered retail title-state binding. Game language remains **Japanese** by default. This is development source behavior, not a retroactive change to the frozen V16.4-dev4 PLAYER.
+Ordinary `ArTonelicoLauncher.exe` starts the game without a separate frontend or startup overlay. Open [PC settings through the original System menu](native-system-advanced-settings.md). Game language is **Japanese** by default. This is development source behavior, not a retroactive change to a frozen PLAYER.
 
-The root contains Settings and remains reachable via a visible clickable badge, F1, Guide, or Select+Start. Window client size, borderless desktop fullscreen, output FPS cap and cursor scale use real host setters with a 15-second preview. Keep commits; Cancel, closing, focus loss, timeout or persistence failure restores the previous live settings. Internal scale is next-cold-start only. Language/HD editing and restart orchestration are not implemented in this slice; existing values are preserved.
+F1, Guide, or Select+Start still opens the debug overlay with Settings. Window size, borderless fullscreen, output FPS cap and cursor use real host setters with a 15-second preview. Keep commits; Cancel, closing, focus loss, timeout or persistence failure restores the previous live settings. Aspect and render target apply on cold relaunch. Language/HD editing and automatic restart are not provided in-game.
 
 `--frames`, `--press`, `--snapshot` and diagnostic calls suppress the startup root. `--non-interactive`, `--validate`, `--dry-run` and `--help` remain nonmodal. Explicit `--frontend` retains the old Unicode Win32/GDI frontend for existing developer tools; it is not the requested in-game settings implementation. Its Save/location/UI-smoke contracts below are legacy-only. The launcher retains its existing exclusive card lock and validation throughout the actual game session.
 
@@ -22,9 +22,11 @@ The table describes launcher/CLI contracts, including retained legacy frontend f
 
 | Setting / CLI | INI key | Child consumer |
 |---|---|---|
-| Resolution profiles / `--profile` | `profile` | Same existing planner; FHD 1920×1080/4×, QHD 2560×1440/6×, 4K 3840×2160/6×, Deck 1280×800/2× |
+| Resolution profiles / `--profile` | `profile` | FHD 1920×1080, QHD 2560×1440, 4K 3840×2160, Deck 1280×800; independent of native raster target |
 | Custom width/height / `--width`, `--height` | `width`, `height` | `PS2_WINDOW_WIDTH`, `PS2_WINDOW_HEIGHT`, positive int32; no artificial 8K clamp |
-| Internal scale / `--scale` | `scale` | `PS2_SCALE`, 1..6; changing scale/dimensions in GUI selects custom profile |
+| Render target / `--render-percent` | `render_percent` | Native `PS2_RENDER_PERCENT=50,75,100,125,150,200` (default 100); no `PS2_SCALE` in this lane |
+| Legacy GS multiplier / `--scale` | `scale` | `PS2_SCALE`, 1..6; explicit compatibility path, independent of window profile |
+| Aspect / `--widescreen 0` or `--widescreen 1` | `widescreen` | Adds native `--widescreen` only for `1` (partial 16:9; source-bound); default classic 4:3 |
 | Window/fullscreen / `--fullscreen` | `fullscreen` | `PS2_FULLSCREEN=0|1` |
 | Game language / `--language` | `language` | Japanese: no automatic text packages; RU-opening: existing bundled `.at1ru`/`.at1ui`, fonts, present/proportional consumer |
 | Optional HD path / `--textures` | `textures` | `PS2_NATIVE_TEXTURES` (native), existing `PS2_PCSX2_GS_TEXTURES` (legacy); blank disables; no pack copied/bundled |
@@ -43,7 +45,7 @@ Maximum output FPS is a **presentation ceiling**, not a promise of new animation
 2. Resolve the portable player-data anchor from that config/default `user-data`, or explicit `--user-data`.
 3. Unless `--user-data` is explicit, read the optional one-hop `anchor/player-location.ini` (`[launcher]`, only `user_data=...`). This remembers a directory chosen in the GUI without modifying the original config or using registry/global preferences.
 4. Read `selected-user-data/player-settings.ini`: only GUI-controlled override keys are accepted. A recursive `user_data` key here is rejected.
-5. Merge base → saved player overrides → CLI. Explicit CLI ISO/data source overrides the alternate saved source; explicit CLI profile replaces inherited custom dimensions. Explicit `--user-data` ignores the location record and remains authoritative.
+5. Merge base → saved player overrides → CLI. Explicit CLI profile replaces inherited custom dimensions, not render policy. A higher layer's explicit `render_percent` or `scale` replaces the lower layer's opposite key; both in one layer are an error. Changing other in-game settings does not migrate explicit legacy scale. Explicit `--user-data` ignores the location record and remains authoritative.
 
 A GUI Save serializes only the GUI-controlled override keys, not diagnostic flags or advanced text configuration. Both files are UTF-8 `[launcher]` records, atomically written through a unique `CREATE_NEW` temporary, full write, `FlushFileBuffers`, `MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH)`. A failed replacement preserves the previous file and removes only the temporary created by that attempt. Existing descendant symlinks/junctions are rejected before reads/writes and rechecked before replacement; canonical drive/UNC roots retain existing Wine/WSL treatment. The settings destination, temporary and location anchor are guarded. Sources and HD trees must not overlap player data or the writable location anchor.
 

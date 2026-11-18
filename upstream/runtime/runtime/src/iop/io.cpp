@@ -20,8 +20,7 @@ constexpr int kBadFd = -9;
 constexpr int kTooMany = -24;
 
 struct File {
-    std::uint32_t sector = 0;
-    std::uint32_t size = 0;
+    disc::Entry entry{};
     std::uint64_t position = 0;
     std::vector<std::uint8_t> memory;
     bool in_memory = false;
@@ -56,11 +55,9 @@ std::string device_of(const std::string &path) {
 // Europe; SLPS, SCPS, SLPM, PAPX: Japan; SLKA, SCKA: Korea (K); SLAJ, SCAJ: Asia (H)). A game reads it to pick its language or video mode.
 // Without a disc or a name this tells nothing and the European one stays, as before.
 char disc_region() {
-    const auto cnf = disc::find("SYSTEM.CNF");
-    if (!cnf || cnf->directory || cnf->size == 0 || cnf->size > 65536) return 'E';
-    std::vector<std::uint8_t> bytes((cnf->size + disc::kSector - 1) / disc::kSector * disc::kSector);
-    if (!disc::read(cnf->sector, static_cast<std::uint32_t>(bytes.size() / disc::kSector), bytes.data())) return 'E';
-    std::string text(bytes.begin(), bytes.begin() + cnf->size);
+    std::vector<std::uint8_t> bytes;
+    if (!disc::read_file("SYSTEM.CNF", 65536, bytes)) return 'E';
+    std::string text(bytes.begin(), bytes.end());
     for (char &ch : text) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
     const auto boot = text.find("BOOT2");
     const auto colon = boot == std::string::npos ? boot : text.find(':', boot);
@@ -91,8 +88,7 @@ int open(const std::string &path, std::uint32_t flags) {
     if (device == "cdrom") {
         const auto entry = disc::find(path);
         if (!entry || entry->directory) return kNoEntry;
-        f.sector = entry->sector;
-        f.size = entry->size;
+        f.entry = *entry;
     } else if (device == "rom") {
         std::string name = path.substr(path.find(':') + 1);
         if (name == "ROMVER") {
@@ -105,7 +101,7 @@ int open(const std::string &path, std::uint32_t flags) {
             return kNoEntry;
         }
         f.in_memory = true;
-        f.size = static_cast<std::uint32_t>(f.memory.size());
+        f.entry.size = static_cast<std::uint32_t>(f.memory.size());
     } else {
         const bool driver = std::any_of(g_devices.begin(), g_devices.end(), [&](const Device &d) { return lower_device(d.name) == device; });
         std::fprintf(stderr, "[io] open %s (flags 0x%X) on unsupported device%s\n", path.c_str(), flags,
@@ -125,22 +121,20 @@ int read(int fd, std::uint8_t *out, std::uint32_t size) {
     auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     File &f = it->second;
-    if (!size || f.position >= f.size) return 0;
-    const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.size - f.position));
+    if (!size || f.position >= f.entry.size) return 0;
+    const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.entry.size - f.position));
     if (f.in_memory) {
         std::memcpy(out, f.memory.data() + f.position, n);
-    } else if (disc::is_native_data()) {
-        // The native pack already supports bounded, cached byte reads. Ioman,
-        // FILEIO and IOPHEAP own the buffer published to guest RAM after this
-        // returns; a container error must propagate before that publication and
-        // before f.position advances. Keep the serialized file layout unchanged.
-        disc::read_exact_bytes(std::uint64_t{f.sector} * disc::kSector + f.position, out, n);
+    } else if (f.entry.component || disc::is_native_data()) {
+        // Host staging belongs to the caller. A short read throws before that
+        // staging is published and before the descriptor position advances.
+        disc::read_native_file(f.entry, f.position, out, n);
     } else {
         const std::uint64_t start = f.position, end = f.position + n;
         const std::uint32_t first = static_cast<std::uint32_t>(start / disc::kSector);
         const std::uint32_t last = static_cast<std::uint32_t>((end + disc::kSector - 1) / disc::kSector);
         std::vector<std::uint8_t> buffer(static_cast<std::size_t>(last - first) * disc::kSector);
-        disc::read(f.sector + first, last - first, buffer.data());
+        disc::read(f.entry.sector + first, last - first, buffer.data());
         std::memcpy(out, buffer.data() + (start - static_cast<std::uint64_t>(first) * disc::kSector), n);
     }
     f.position += n;
@@ -156,10 +150,10 @@ std::optional<int> read_native(int fd, std::uint32_t size, const disc::ByteSink 
     const auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     auto &f = it->second;
-    if (!size || f.position >= f.size) return 0;
+    if (!size || f.position >= f.entry.size) return 0;
     if (f.in_memory) return std::nullopt;
-    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.size - f.position));
-    if (!disc::read_native_bytes(std::uint64_t{f.sector} * disc::kSector + f.position, bytes, sink))
+    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.entry.size - f.position));
+    if (!disc::read_native_file(f.entry, f.position, bytes, sink))
         return std::nullopt;
     f.position += bytes;
     return static_cast<int>(bytes);
@@ -169,11 +163,13 @@ int read_to_iop(int fd, std::uint32_t dst, std::uint32_t size) {
     const auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     auto &f = it->second;
-    if (!size || f.position >= f.size) return 0;
-    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.size - f.position));
-    if (!f.in_memory && read_native_to_iop(std::uint64_t{f.sector} * disc::kSector + f.position, dst, bytes)) {
-        f.position += bytes;
-        return static_cast<int>(bytes);
+    if (!size || f.position >= f.entry.size) return 0;
+    const auto bytes = static_cast<std::uint32_t>(std::min<std::uint64_t>(size, f.entry.size - f.position));
+    const auto p = phys(dst);
+    if (!g_watch_hi && p < 0x00800000u && bytes <= 0x00800000u - p) {
+        if (const auto n = read_native(fd, bytes, [dst](std::size_t at, const std::uint8_t *data, std::size_t count) {
+                publish_read(dst + static_cast<std::uint32_t>(at), data, count);
+            })) return *n;
     }
     // The guest may request far more than remains in this file. Stage only
     // bytes that can actually be read, including on ROM and raw-disc fallback.
@@ -187,8 +183,8 @@ std::int64_t seek(int fd, std::int64_t offset, int whence) {
     auto it = g_files.find(fd);
     if (it == g_files.end()) return kBadFd;
     File &f = it->second;
-    std::int64_t base = whence == 1 ? static_cast<std::int64_t>(f.position) : whence == 2 ? f.size : 0;
-    const std::int64_t target = std::clamp<std::int64_t>(base + offset, 0, f.size);
+    const std::int64_t base = whence == 1 ? f.position : whence == 2 ? f.entry.size : 0;
+    const auto target = base + std::clamp<std::int64_t>(offset, -base, f.entry.size - base);
     f.position = static_cast<std::uint64_t>(target);
     return target;
 }
@@ -371,8 +367,8 @@ void state(ps2::state::Stream &s) {
     s.tag("iopio");
     if (s.saving()) {
         s.map(g_files, [&s](File &f) {
-            s.pod(f.sector);
-            s.pod(f.size);
+            s.pod(f.entry.sector);
+            s.pod(f.entry.size);
             s.pod(f.position);
             s.vec(f.memory);
             s.pod(f.in_memory);
@@ -393,22 +389,23 @@ void state(ps2::state::Stream &s) {
         if (fd < 3 || fd >= 64 || restored.count(fd))
             throw std::runtime_error("invalid iopio descriptor");
         File f;
-        s.pod(f.sector);
-        s.pod(f.size);
+        s.pod(f.entry.sector);
+        s.pod(f.entry.size);
         s.pod(f.position);
         const auto memory_size = s.count(0);
         // Only ROMVER is currently memory-backed (15 bytes, including '\n').
         // Leave room for other small ROM files without allowing corrupt states to allocate GB.
-        if (memory_size > 65536 || memory_size > f.size)
+        if (memory_size > 65536 || memory_size > f.entry.size)
             throw std::runtime_error("invalid iopio memory size");
         f.memory.resize(memory_size);
         s.bytes(f.memory.data(), memory_size);
         std::uint8_t in_memory = 0;
         s.pod(in_memory);
-        if (in_memory > 1 || f.position > f.size ||
-            (in_memory ? memory_size != f.size : memory_size != 0))
+        if (in_memory > 1 || f.position > f.entry.size ||
+            (in_memory ? memory_size != f.entry.size : memory_size != 0))
             throw std::runtime_error("invalid iopio file bounds");
         f.in_memory = in_memory != 0;
+        if (!f.in_memory) f.entry = disc::restore_file(f.entry);
         restored.emplace(fd, std::move(f));
     }
     g_files.swap(restored);

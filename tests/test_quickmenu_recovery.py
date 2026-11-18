@@ -22,7 +22,7 @@ int main(){
     quickmenu::Picture picture;
     menu.draw(1920,1080,v,picture);
     assert(!picture.rgba.empty());
-    menu.move(5);assert(menu.choose()==quickmenu::Command::apply);
+    menu.move(6);assert(menu.choose()==quickmenu::Command::apply);
     menu.move(1);assert(menu.choose()==quickmenu::Command::cancel);
     // No countdown or Save wording in recovery, even if stale seconds remain.
     v.preview_seconds=15;assert(quickmenu::settings_action_label(v)=="Retry restore");

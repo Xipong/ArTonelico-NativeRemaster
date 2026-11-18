@@ -31,8 +31,9 @@ int main(int argc,char**argv){
     s.edit();s.draft.fps=75;assert(s.apply(2000,setter));
     assert(!s.tick(16999,true,setter));assert(s.tick(17000,true,setter)&&applied==170);
     s.edit();s.draft.fps=75;device_ok=false;
-    assert(!s.apply(18000,setter)&&!s.preview&&applied==170&&s.current.fps==170);
+    assert(!s.apply(18000,setter)&&s.preview&&s.recovery&&applied==170&&s.current.fps==170);
     device_ok=true;
+    assert(s.cancel(setter)&&!s.preview);
     // Applying unchanged FPS with an unrelated video setting retains deadline.
     s.edit();s.draft.cursor=150;
     const auto now=host_presentation::Clock::time_point{};

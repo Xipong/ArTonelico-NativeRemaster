@@ -56,7 +56,7 @@ private:
     std::vector<std::int16_t> ring_;
     std::atomic<std::uint64_t> head_{0}, keep_{0};  // written by the producer / the consumer: what the consumer may still read
     // consumer only
-    std::int64_t read_ = 0;       // plain copying: the next frame to play
+    std::int64_t read_ = 0;       // plain copying: next frame; stretching: first valid search frame of this run
     bool stretching_ = false;
     double nom_ = 0.0;            // stretching: the nominal read position
     std::int64_t cont_ = 0;       // stretching: where the sound of the last step goes on by itself

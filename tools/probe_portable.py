@@ -92,7 +92,10 @@ def main() -> int:
     p.add_argument('--cursor-scale', choices=['auto','100','150','200'], help='explicit cursor policy in public plan')
     p.add_argument('--width', type=int, default=1280, help='actual QA client width, not a performance fallback')
     p.add_argument('--height', type=int, default=800, help='actual QA client height')
-    p.add_argument('--scale', type=int, choices=range(1,7), default=2, help='actual internal QA scale')
+    raster = p.add_mutually_exclusive_group()
+    raster.add_argument('--scale', type=int, choices=range(1,7), help='explicit legacy GS sample grid')
+    raster.add_argument('--render-percent', type=int, choices=(50,75,100,125,150,200), help='public output-relative raster setting')
+    p.add_argument('--widescreen', choices=('0','1'), help='public projection override')
     p.add_argument('--press', action='append', default=[], help='bounded original native input timeline')
     a = p.parse_args()
     max_frames, max_timeout = (30000,900) if a.route else (14400,600)
@@ -115,8 +118,14 @@ def main() -> int:
     data = Path(os.environ['AGENT_RUN_DIR']) / 'isolated-user-data'
     data.mkdir()
     native = [winpath(launcher), '--non-interactive', '--game-data', winpath(source),
-              '--profile', 'custom', '--width', str(a.width), '--height', str(a.height), '--scale', str(a.scale),
+              '--profile', 'custom', '--width', str(a.width), '--height', str(a.height),
               '--user-data', winpath(data)]
+    if a.render_percent is not None:
+        native += ['--render-percent', str(a.render_percent)]
+    else:
+        native += ['--scale', str(a.scale or 2)]
+    if a.widescreen is not None:
+        native += ['--widescreen', a.widescreen]
     if a.renderer:
         native += ['--renderer', a.renderer]
     if a.language!='japanese':

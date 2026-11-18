@@ -7,7 +7,6 @@
 #include <stdexcept>
 
 #include <algorithm>
-#include <cctype>
 #include <cstdio>
 #include <cstring>
 #include <limits>
@@ -31,6 +30,11 @@ std::map<std::string, Entry> g_index;
 // the layer's start). Before 2026-11-10 layer 1's entry replaced layer 0's, and Champions of Norrath (public issue 57) got the layer 1
 // copy of \BG\DATA, read its directory (whose sectors count from layer 1's start) and loaded its data from the wrong layer.
 std::map<std::string, Entry> g_index1;
+std::map<std::string, Entry, std::less<>> g_files;
+std::map<std::uint32_t, Entry> g_file_extents;
+std::set<std::string, std::less<>> g_directories;
+std::uint64_t g_mount = 0;
+bool g_directory_indexed = false;
 bool g_walking_layer1 = false;
 bool g_indexed = false;  // the reads while the file system is being read are not the game's
 
@@ -41,8 +45,50 @@ std::uint32_t u32(const std::uint8_t *p) {
 }
 
 std::string upper(std::string s) {
-    for (char &c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    for (char &c : s) if (c >= 'a' && c <= 'z') c -= 'a' - 'A';
     return s;
+}
+
+// Inverse of tools/build_component_data.py::_component_path. Never resolve a
+// guest-supplied pathname on the host. Only the admitted layout can name files.
+std::string guest_name(std::string_view path) {
+    if (path == "boot.elf") return "SLPS_256.04";
+    if (path == "system/SYSTEM.CNF") return "SYSTEM.CNF";
+    if (path == "assets/RPK.BIN") return "RPK.BIN";
+    for (const auto &[host, guest] : {std::pair{"system/MODULES/", "MODULES/"}, {"movies/", "MOVIE/"},
+                                       {"audio/voice/", "VPACK/"}, {"audio/", "SOUND/"}}) {
+        const std::string_view prefix = host;
+        if (path.starts_with(prefix) && path.size() > prefix.size())
+            return guest + std::string(path.substr(prefix.size()));
+    }
+    throw std::runtime_error("unmapped installed component: " + std::string(path));
+}
+
+void index_components(const at1::data::Layout &layout) {
+    std::size_t ordinal = 0, gaps = 0;
+    for (const auto &part : layout.components()) {
+        ++ordinal;
+        if (part.path == "_disc/gap-" + std::to_string(gaps) + ".bin") {
+            ++gaps;
+            continue;
+        }
+        auto name = upper(guest_name(part.path));
+        if (part.offset % kSector || part.size > std::numeric_limits<std::uint32_t>::max())
+            throw std::runtime_error("invalid installed file geometry: " + part.path);
+        const Entry file{static_cast<std::uint32_t>(part.offset / kSector), static_cast<std::uint32_t>(part.size),
+                         false, ordinal, g_mount};
+        if (!g_files.emplace(name, file).second)
+            throw std::runtime_error("duplicate installed guest file: " + name);
+        g_file_extents.emplace(file.sector, file);
+        for (auto slash = name.rfind('/'); slash != std::string::npos; slash = name.rfind('/')) {
+            name.resize(slash);
+            g_directories.insert(name);
+        }
+    }
+    if (!g_files.contains("SYSTEM.CNF") || !g_files.contains("SLPS_256.04") || !g_files.contains("RPK.BIN"))
+        throw std::runtime_error("missing installed SYSTEM.CNF, boot.elf or assets/RPK.BIN");
+    for (const auto &name : g_directories)
+        if (g_files.contains(name)) throw std::runtime_error("installed guest file aliases a directory: " + name);
 }
 
 // The image is untrusted (a damaged rip, or a crafted file): a directory that cannot be right is left out with one line, never
@@ -54,12 +100,19 @@ void damaged(const std::string &prefix, std::uint32_t sector, const char *why) {
     if (lines++ < 20) std::fprintf(stderr, "[disc] damaged directory '%s' at sector %u: %s (left out)\n", prefix.c_str(), sector, why);
 }
 
-void walk(std::uint32_t base, std::uint32_t lba, std::uint32_t size, const std::string &prefix, int depth, std::set<std::uint64_t> &seen) {
+void walk(std::uint32_t base, std::uint32_t lba, std::uint32_t size, const std::string &prefix, int depth,
+          std::set<std::uint64_t> &seen, std::size_t &metadata_budget) {
     if (depth > 16) return;
     // A directory that points back at itself or at a parent would be walked again and again: each extent is walked once.
     if (!seen.insert(std::uint64_t{base} + lba).second) return;
     if (size > kMaxDirectory) return damaged(prefix, base + lba, "too large");
-    std::vector<std::uint8_t> data((size + kSector - 1) / kSector * kSector);
+    const auto padded = (size + kSector - 1) / kSector * kSector;
+    if (!g_files.empty()) {
+        const auto offset = (std::uint64_t{base} + lba) * kSector;
+        if (!size || padded > metadata_budget || offset > g_size || padded > g_size - offset) return;
+        metadata_budget -= padded;
+    }
+    std::vector<std::uint8_t> data(padded);
     if (!read(base + lba, static_cast<std::uint32_t>(data.size() / kSector), data.data())) return;
     std::size_t off = 0;
     while (off < size) {
@@ -83,6 +136,7 @@ void walk(std::uint32_t base, std::uint32_t lba, std::uint32_t size, const std::
         if (semi != std::string::npos) name = name.substr(0, semi);
         const std::string path = prefix + upper(name);
         const bool dir = rec[25] & 2;
+        if (!g_files.empty() && (!dir || !g_directories.contains(path))) continue;
         const Entry entry{base + u32(rec + 2), u32(rec + 10), dir};
         if (g_walking_layer1) {
             g_index1[path] = entry;
@@ -90,22 +144,25 @@ void walk(std::uint32_t base, std::uint32_t lba, std::uint32_t size, const std::
         } else {
             g_index[path] = entry;
         }
-        if (dir) walk(base, u32(rec + 2), u32(rec + 10), path + "/", depth + 1, seen);
+        if (dir) walk(base, u32(rec + 2), u32(rec + 10), path + "/", depth + 1, seen, metadata_budget);
     }
 }
 
 void index_layer(std::uint32_t pvd_sector, std::uint32_t base) {
     std::uint8_t pvd[kSector];
+    if (!g_files.empty() && pvd_sector >= g_size / kSector) return;
     if (!read(pvd_sector, 1, pvd) || std::memcmp(pvd, "\x01" "CD001", 6) != 0) return;
     const std::uint32_t root_lba = u32(pvd + 158);
     std::uint32_t root_size = u32(pvd + 166);
     if (root_size < 34) {
         std::uint8_t sec[kSector];
-        if (read(base + root_lba, 1, sec) && sec[0] >= 34 && u32(sec + 2) == root_lba)
+        if ((g_files.empty() || std::uint64_t{base} + root_lba < g_size / kSector) &&
+            read(base + root_lba, 1, sec) && sec[0] >= 34 && u32(sec + 2) == root_lba)
             root_size = u32(sec + 10);
     }
     std::set<std::uint64_t> seen;
-    walk(base, root_lba, root_size, "", 0, seen);
+    std::size_t metadata_budget = 1u << 20;
+    walk(base, root_lba, root_size, "", 0, seen, metadata_budget);
 }
 
 void self_check();
@@ -113,18 +170,24 @@ void self_check();
 }
 
 void close() {
+    ++g_mount;
     g_reader = {};
     g_probe = {};
     g_native_layout.reset();
     g_index.clear();
     g_index1.clear();
+    g_files.clear();
+    g_file_extents.clear();
+    g_directories.clear();
+    g_directory_indexed = false;
     g_size = 0;
     g_layer1 = 0;
     g_indexed = false;
     g_walking_layer1 = false;
 }
 
-bool open(const std::string &path) {
+namespace {
+bool open_components(const std::string &path, bool fixture) {
     close();
     try {
         const auto host_path = os::path(path);
@@ -138,10 +201,19 @@ bool open(const std::string &path) {
             std::fprintf(stderr, "[disc] %s: %s\n", path.c_str(), why.c_str());
             return false;
         }
-        if (!open(path, source->logical_bytes(), [source](std::uint64_t at, void *out, std::size_t n) {
-                return source->read(at, out, n);
-            })) return false;
+        Reader logical = [source](std::uint64_t at, void *out, std::size_t n) { return source->read(at, out, n); };
+        if (fixture) {
+            if (!open(path, source->logical_bytes(), std::move(logical))) return false;
+        } else {
+            index_components(*source);
+            g_size = source->logical_bytes();
+            g_reader = std::move(logical);
+            g_indexed = true;
+            std::fprintf(stderr, "[disc] %s: %zu installed files, %llu compatibility sectors\n", path.c_str(),
+                         g_files.size(), static_cast<unsigned long long>(g_size / kSector));
+        }
         g_native_layout = std::move(source);
+        if (!fixture && !os::env("PS2_DISC_CHECK").empty()) self_check();
         return true;
     } catch (const std::exception &error) {
         std::fprintf(stderr, "[disc] native mount failed: %s\n", error.what());
@@ -149,6 +221,11 @@ bool open(const std::string &path) {
         return false;
     }
 }
+
+} // namespace
+
+bool open(const std::string &path) { return open_components(path, false); }
+bool open_component_fixture(const std::string &path) { return open_components(path, true); }
 
 bool open(const std::string &name, std::uint64_t size, Reader reader, Probe probe) {
     close();
@@ -235,11 +312,13 @@ bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint
     if (!entry->size) return true;
     std::vector<std::uint8_t> data;
     if (is_native_data()) {
-        const auto offset = std::uint64_t{entry->sector} * kSector;
-        if (offset > g_size || entry->size > g_size - offset)
-            throw std::runtime_error("[disc] native file extent outside image");
+        if (!entry->component) {
+            const auto offset = std::uint64_t{entry->sector} * kSector;
+            if (offset > g_size || entry->size > g_size - offset)
+                throw std::runtime_error("[disc] fixture file extent outside logical disc");
+        }
         data.resize(entry->size);
-        read_exact_bytes(offset, data.data(), data.size());
+        read_native_file(*entry, 0, data.data(), data.size());
         out = std::move(data);
         return true;
     }
@@ -253,6 +332,46 @@ bool read_file(const std::string &path, std::size_t limit, std::vector<std::uint
     data.resize(entry->size);
     out = std::move(data);
     return ok;
+}
+
+void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::size_t size) {
+    if (!g_native_layout || file.directory || offset > file.size || size > file.size - offset || (size && !out))
+        throw std::runtime_error("[disc] read outside named file or closed mount");
+    if (!file.component && g_files.empty()) {
+        // Explicit CPU fixture with split, unprojected extents only.
+        return read_exact_bytes(std::uint64_t{file.sector} * kSector + offset, out, size);
+    }
+    if (!file.component || file.mount != g_mount)
+        throw std::runtime_error("[disc] named file belongs to a different mount");
+    if (!size) return;
+    const cost::Timer time_it(cost::kDisc);
+    if (cost::g_on) cost::g_disc_bytes += size;
+    const auto started = hitch::on() ? hitch::Clock::now() : hitch::Clock::time_point{};
+    g_native_layout->read_component(file.component - 1, offset, out, size);
+    if (hitch::on()) {
+        const double ms = hitch::ms_since(started);
+        if (ms > hitch::threshold_ms() / 3)
+            std::fprintf(stderr, "[hitch] named file read of %zu bytes at file offset %llu took %.1f ms\n",
+                         size, static_cast<unsigned long long>(offset), ms);
+    }
+}
+
+bool read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink) {
+    if (!g_native_layout && !file.component) return false;
+    if (offset > file.size || size > file.size - offset || (size && !sink))
+        throw std::runtime_error("[disc] span read outside named file or missing sink");
+    auto bytes = size ? std::make_unique_for_overwrite<std::uint8_t[]>(size) : nullptr;
+    read_native_file(file, offset, bytes.get(), size);
+    if (size) sink(0, bytes.get(), size);
+    return true;
+}
+
+Entry restore_file(Entry saved) {
+    if (g_files.empty()) return saved; // callback and explicit logical fixtures
+    const auto it = g_file_extents.find(saved.sector);
+    if (it == g_file_extents.end() || it->second.size != saved.size)
+        throw std::runtime_error("[disc] saved file does not identify an installed component");
+    return it->second;
 }
 
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {
@@ -321,9 +440,34 @@ std::string index_key(const std::string &raw) {
     while (!path.empty() && path.front() == '/') path.erase(path.begin());
     return upper(path);
 }
+
+std::string installed_key(std::string raw) {
+    raw = upper(std::move(raw));
+    if (raw.starts_with("CDROM0:")) raw.erase(0, 7);
+    if (raw.ends_with(";1")) raw.resize(raw.size() - 2);
+    std::replace(raw.begin(), raw.end(), '\\', '/');
+    raw.erase(0, raw.find_first_not_of('/'));
+    // Component path admission already excludes dot segments, empty pieces,
+    // device names and other aliases. Only an exact roster key can resolve.
+    return raw;
+}
 }
 
 std::optional<Entry> find(const std::string &raw) {
+    if (!g_files.empty()) {
+        const auto key = installed_key(raw);
+        if (const auto it = g_files.find(key); it != g_files.end()) return it->second;
+        if (!g_directories.contains(key)) return std::nullopt;
+        // Only directory metadata still needs ISO9660. CDVD and getstat
+        // expose the original directory extent/size; do not synthesize it.
+        if (!g_directory_indexed) {
+            index_layer(16, 0);
+            g_directory_indexed = true;
+        }
+        const auto it = g_index.find(key);
+        if (it == g_index.end() || !it->second.directory) return std::nullopt;
+        return it->second;
+    }
     auto it = g_index.find(index_key(raw));
     if (it == g_index.end()) return std::nullopt;
     return it->second;
@@ -352,7 +496,9 @@ bool read_boot_file(const std::string &path, std::size_t limit, std::vector<std:
     }
     out.resize(entry->size);
     // Boot is host I/O. Guest read() pads short sector reads with zeroes; here every file byte must be present.
-    if (g_reader(offset, out.data(), out.size()) != out.size()) {
+    if (entry->component) {
+        read_native_file(*entry, 0, out.data(), out.size());
+    } else if (g_reader(offset, out.data(), out.size()) != out.size()) {
         out.clear();
         why = path + ": short read from the disc image";
         return false;
@@ -371,7 +517,7 @@ bool read_boot_program(std::string &program, std::string &why) {
     program.clear();
     why.clear();
     if (!is_open()) {
-        why = "no disc image is open";
+        why = "no game data is mounted";
         return false;
     }
     // These are host allocation limits for untrusted file metadata, not PS2 hardware limits.
@@ -380,6 +526,7 @@ bool read_boot_program(std::string &program, std::string &why) {
     std::string_view text(reinterpret_cast<const char *>(cnf.data()), cnf.size());
     if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
     text = text.substr(0, text.find('\0'));  // tolerate a padded configuration file
+    std::string resolved;
     while (!text.empty()) {
         const auto end = text.find('\n');
         const auto line = text.substr(0, end);
@@ -387,6 +534,10 @@ bool read_boot_program(std::string &program, std::string &why) {
         const auto equal = line.find('=');
         if (equal == std::string_view::npos || upper(std::string(trim_boot_value(line.substr(0, equal)))) != "BOOT2") continue;
         const auto value = trim_boot_value(line.substr(equal + 1));
+        if (!g_files.empty() && (!resolved.empty() || installed_key(std::string(value)) != "SLPS_256.04")) {
+            why = "SYSTEM.CNF: invalid or ambiguous installed BOOT2 program";
+            return false;
+        }
         const auto colon = value.find(':');
         if (value.empty() || (colon != std::string_view::npos && upper(std::string(value.substr(0, colon))) != "CDROM0")) {
             why = "SYSTEM.CNF: BOOT2 must name a file on cdrom0";
@@ -398,9 +549,15 @@ bool read_boot_program(std::string &program, std::string &why) {
             why = path + ": BOOT2 file is absent";
             return false;
         }
-        program = path;
+        resolved = path;
         if (colon == std::string_view::npos)
-            program = std::string("cdrom0:") + ((path.front() == '\\' || path.front() == '/') ? "" : "\\") + path;
+            resolved = std::string("cdrom0:") + ((path.front() == '\\' || path.front() == '/') ? "" : "\\") + path;
+        if (!g_files.empty()) continue;
+        program = std::move(resolved);
+        return true;
+    }
+    if (!resolved.empty()) {
+        program = std::move(resolved);
         return true;
     }
     why = "SYSTEM.CNF does not name a BOOT2 program";

@@ -9,11 +9,14 @@ spec=importlib.util.spec_from_file_location('probe_native_window',ROOT/'tools/pr
     ('wide-no-hit',2),('wide-hit',0),('wide-mixed',2),('wide-movie',0),('wide-movie-stretch',2),('skip-no-cleanup',2),('skip-cleanup',0),('timing-ok',0),('timing-missing',2)])
 def test_private_native_window_requires_real_capture_and_gpu_owner(tmp_path,monkeypatch,case,expected):
     out=tmp_path/'out';out.mkdir()
-    runner,elf,iso=[tmp_path/n for n in ['owned.exe','game.elf','game.iso']]
-    for p in [runner,elf,iso]:p.write_bytes(b'fixture boundary')
+    runner,elf,index=[tmp_path/n for n in ['owned.exe','game.elf','disc.at1layout']]
+    for p in [runner,elf,index]:p.write_bytes(b'fixture boundary')
     monkeypatch.setenv('AGENT_OUT_DIR',str(out));monkeypatch.setenv('AGENT_RUN_DIR',str(tmp_path))
-    monkeypatch.setattr(sys,'argv',['probe','--runner',str(runner),'--elf',str(elf),'--disc',str(iso),
-        '--native-window','--paced','--frames','600','--resolution','1600x900','--scale','2'])
+    monkeypatch.setattr(sys,'argv',['probe','--runner',str(runner),'--elf',str(elf),'--disc',str(index),
+        '--native-window','--paced','--frames','600','--resolution','1600x900'])
+    monkeypatch.setenv('PS2_SCALE','4');monkeypatch.setenv('PS2_RENDER_PERCENT','75')
+    if case=='native':sys.argv.extend(['--render-percent','150'])
+    if case=='live-status':sys.argv.extend(['--scale','2'])
     if case.startswith('wide-'):sys.argv.append('--widescreen')
     if case.startswith('skip-'):sys.argv.extend(['--skip-opening','--require-opening-skip'])
     if case.startswith('timing-'):sys.argv.append('--frame-timing')
@@ -27,7 +30,9 @@ def test_private_native_window_requires_real_capture_and_gpu_owner(tmp_path,monk
         else:assert 'live_status' not in cfg
         assert '--window' in cfg['command_line'] and '--frames-dir' not in cfg['command_line']
         assert env['PS2_GS_BACKEND']=='' and env['PS2_GS']=='gpu' and env['PS2_NO_LIMIT']=='0'
-        assert env['PS2_SCALE']=='2' and env['PS2_WINDOW_WIDTH']=='1600'
+        assert env['PS2_WINDOW_WIDTH']=='1600' and env['PS2_WINDOW_HEIGHT']=='900'
+        if case=='live-status':assert env['PS2_SCALE']=='2' and 'PS2_RENDER_PERCENT' not in env
+        else:assert env['PS2_RENDER_PERCENT']==('150' if case=='native' else '100') and 'PS2_SCALE' not in env
         backend='SDL' if case=='software-fallback' else 'WebGPU'
         log=f'[window] presenting through {backend}\n[ee] halted: frame limit reached\n[ee] stopped after 600 frames\n'
         if case.startswith('wide-'):log+=f"[at1-wide] 3d_hits={int(case in ('wide-hit','wide-mixed'))} 2d_hits=0\n"

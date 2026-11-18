@@ -114,7 +114,7 @@ constexpr int kEntries = 9;
 constexpr Command kCommands[kEntries] = {Command::resume, Command::settings, Command::save, Command::load, Command::look,
                                        Command::sharp_2d, Command::keys, Command::change_keys, Command::quit};
 constexpr Command kRoot[] = {Command::resume,Command::settings,Command::change_keys,Command::quit};
-constexpr Command kSettings[] = {Command::resolution,Command::fullscreen,Command::fps,Command::cursor,Command::scale,Command::apply,Command::cancel};
+constexpr Command kSettings[] = {Command::resolution,Command::fullscreen,Command::fps,Command::cursor,Command::aspect,Command::render_percent,Command::apply,Command::cancel};
 constexpr const char *kKeys[kEntries] = {"F1", "", "F5", "F8", "F2", "", "", "", ""};
 std::map<char32_t,Glyph> g_glyphs;
 bool g_russian = false;
@@ -227,11 +227,7 @@ std::string entry_text(int i, const Values &v, bool quit_armed) {
     case Command::save: return "Quick save";
     case Command::load: return "Quick load";
     case Command::look: return "Picture look:  < " + v.look + " >";
-    case Command::scale: {
-        const std::string now = std::to_string(v.scale_now) + "x";
-        if (v.scale_locked) return "Internal scale: " + now + " (set by PS2_SCALE)";
-        return "Internal scale:  < " + std::to_string(v.scale_next) + "x >" + (v.scale_next != v.scale_now ? "  at the next start" : "");
-    }
+
     case Command::sharp_2d: {
         static const char *const kNames[] = {"soft", "sharp", "sharpest"};
         const auto name = [](int n) { return kNames[n >= 0 && n <= 2 ? n : 1]; };
@@ -259,7 +255,7 @@ bool configure_font(GlyphProvider provider) {
     g_glyphs=std::move(next);g_russian=true;return true;
 }
 int Menu::count() const {
-    return page_ == Page::keys ? key_rows_ + 3 : page_==Page::root ? int(std::size(kRoot)) : page_==Page::settings ? 7 : kEntries;
+    return page_ == Page::keys ? key_rows_ + 3 : page_==Page::root ? int(std::size(kRoot)) : page_==Page::settings ? int(std::size(kSettings)) : kEntries;
 }
 void Menu::leave_settings() { if(page_==Page::settings){page_=settings_parent_;selected_=1;quit_armed_=false;} }
 
@@ -340,9 +336,9 @@ Command Menu::choose() {
 
 Command Menu::side() const {
     if (page_ == Page::keys || page_ == Page::root) return Command::none;
-    if(page_==Page::settings) return selected_<5 ? kSettings[selected_] : Command::none;
+    if(page_==Page::settings) return selected_<int(std::size(kSettings))-2 ? kSettings[selected_] : Command::none;
     const Command c = kCommands[selected_];
-    return c == Command::look || c == Command::scale || c == Command::sharp_2d || c == Command::fullscreen ? c : Command::none;
+    return c == Command::look || c == Command::sharp_2d || c == Command::fullscreen ? c : Command::none;
 }
 
 bool Menu::select_at(int x, int y) {
@@ -495,14 +491,21 @@ void Menu::draw_player(int window_width,int window_height,const Values &v,Pictur
               ui("Настройки доступны и во время игры.","Settings are also available during gameplay.")};
     } else {
         const auto &d=v.video;
+        const std::string raster=d.render_percent?std::to_string(d.render_percent)+"%"+
+            (d.render_percent>100?ui(" (цель суперсэмпл.)"," (supersample target)"):
+             d.render_percent<100?ui(" (апскейл)"," (upscale)"):ui(" (по области вывода)"," (fitted output)")):
+            std::to_string(d.scale)+ui("x (старый режим)","x (legacy)");
         rows={std::string(ui("Размер окна: < ","Window size: < "))+std::to_string(d.width)+" x "+std::to_string(d.height)+" >",
               std::string(ui("Режим: < ","Mode: < "))+(d.fullscreen?ui("Полный экран без рамки","Borderless desktop fullscreen"):ui("Оконный","Windowed"))+" >",
               std::string(ui("Лимит вывода FPS: < ","Output FPS cap: < "))+(d.fps?std::to_string(d.fps):ui("Без лимита","Unlimited"))+" >",
               std::string(ui("Масштаб курсора: < ","Cursor scale: < "))+(d.cursor?std::to_string(d.cursor)+"%":ui("Авто","Auto"))+" >",
-              std::string(ui("Внутренний масштаб: < ","Internal scale: < "))+std::to_string(d.scale)+ui("x > - после перезапуска","x > - NEXT START"),
+              std::string(ui("Формат: < ","Aspect: < "))+(d.widescreen?ui("16:9 (частично)","16:9 (partial)"):ui("4:3 (классика)","4:3 (classic)"))+(v.aspect_pending?" > *":" >"),
+              std::string(ui("Рендер: < ","Render: < "))+raster+(v.render_pending?" > *":" >"),
               settings_action_label(v),
               ui("Отмена / Назад","Cancel / Back")};
-        foot={ui("Полный экран = размер рабочего стола, не смена режима.","Fullscreen uses desktop size, not a display mode switch."),
+        foot={ui("Формат и рендер: при запуске. * Изменено.","Aspect and raster: restart. * Changed."),
+              ui("Рендер: % ширины и высоты области игры при запуске.","Render % targets fitted width and height at startup."),
+              ui("Полный экран = размер рабочего стола, не смена режима.","Fullscreen uses desktop size, not a display mode switch."),
               ui("FPS вывода не меняет скорость игры (~60 Hz).","Output cap does not change game speed (~60 Hz)."),
               ui("Язык и HD: только холодный запуск; здесь без изменения.","Language / HD: cold boot only; unchanged here."),
               settings_action_hint(v),
@@ -518,7 +521,7 @@ void Menu::draw_player(int window_width,int window_height,const Values &v,Pictur
     // offscreen. Fixed explanatory text still contributes to preferred width.
     for(const auto &line:foot)if(line!=v.settings_note)width=std::max(width,ui_width(line));
     constexpr int pad=16,row=30,header=2*pad+36;
-    const int preferred=std::clamp(width+2*pad,320,960);
+    const int preferred=std::clamp(width+2*pad+24,320,960); // fit_control_text reserves one tile at the right edge
     const int full_height=header+int(rows.size()+foot.size())*row;
     const int available_w=std::max(1,window_width*94/100),available_h=std::max(1,window_height*94/100);
     const int s=std::clamp(std::min(available_w/preferred,available_h/full_height),1,4);

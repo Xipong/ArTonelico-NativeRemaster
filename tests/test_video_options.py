@@ -1,4 +1,5 @@
 """Run via agent-storage; stdlib unittest + an existing C++17 compiler only."""
+import hashlib
 import importlib.util
 import json
 import os
@@ -140,6 +141,10 @@ class NativeContract(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(int(result.stdout), video.supported_scale(storage, buffer))
 
+    def test_current_runtime_executes_the_project_contract(self):
+        live = ROOT / 'upstream/runtime/runtime/include/ps2/native_video.hpp'
+        self.assertEqual(live.read_bytes(), (ROOT / 'native/video_options.hpp').read_bytes())
+
     def test_native_aspect_matches_validated_presets_and_extremes(self):
         for width, height in [*video.PRESETS.values(), (5120, 2880), (7680, 4320), (3440, 1440),
                               (1001, 777), (1080, 1920), (1, 1), (1, 2147483647), (2147483647, 1),
@@ -180,7 +185,7 @@ class NativeContract(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(int(result.stdout), expected)
 
-    def test_patch_embeds_the_exact_executed_helper_and_applies(self):
+    def test_patch_embeds_the_exact_historical_helper_and_applies(self):
         # Override this explicit fixture path when testing on another workstation.
         runtime = Path(os.environ.get('PS2_RUNTIME_SOURCE', '/home/xipong/agent-work-main/toolchains/ps2-native-recomp'))
         patch = ROOT / 'patches/native-resolution.patch'
@@ -196,8 +201,11 @@ class NativeContract(unittest.TestCase):
         subprocess.run(['git', 'init', '-q', str(tree)], check=True)
         subprocess.run(['git', '-C', str(tree), 'apply', '--check', str(patch)], check=True)
         subprocess.run(['git', '-C', str(tree), 'apply', str(patch)], check=True)
-        self.assertEqual((tree / 'runtime/include/ps2/native_video.hpp').read_bytes(),
-                         (ROOT / 'native/video_options.hpp').read_bytes())
+        # The standalone resolution patch is a pinned historical artifact, not
+        # the producer of the current vendored runtime helper.
+        historical_helper = (tree / 'runtime/include/ps2/native_video.hpp').read_bytes()
+        self.assertEqual(hashlib.sha256(historical_helper).hexdigest(),
+                         'a76eabdc6198a5ea719ef28847d3a39ba9c6f1f347926c981925e336886a3515')
         subprocess.run(['git', '-C', str(tree), 'diff', '--check'], check=True)
         # Consumer coherence checks complement executable helper tests, not native/GPU acceptance.
         window = (tree / 'host/window.cpp').read_text()

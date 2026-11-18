@@ -27,7 +27,7 @@ int SDL_GetCurrentDisplayMode(int display,SDL_DisplayMode *mode) {assert(display
 struct MenuBoundary { bool open=false; bool is_open() const {return open;} } g_menu;
 host_settings::Session g_settings;
 host_settings::Video g_live_video;
-int g_scale_next=1, setter_calls=0;
+int setter_calls=0;
 bool refuse_set=false;
 bool set_player_video(const host_settings::Video &v,std::string &error) {
     ++setter_calls;
@@ -66,6 +66,7 @@ int main(int argc,char **argv){
     {std::ofstream f(g_settings.path);f<<"[launcher]\nlanguage=japanese\nwidth=1920\nheight=1080\nfullscreen=0\nfps_limit=60\ncursor_scale=100\nscale=1\n";}
     g_settings.current.width=1920;g_settings.current.height=1080;
     g_settings.current.fps=60;g_settings.current.scale=1;g_settings.current.cursor=100;
+    g_settings.boot=g_settings.current;
     g_live_video=g_settings.current;
     service_system_settings();assert(page::snapshot.available && !g_system_settings);
     assert(!send(page::Command::fps)); // cannot edit outside transaction
@@ -97,14 +98,49 @@ int main(int argc,char **argv){
     refuse_set=false;request_quick(ps2::QuickKey::load);
     assert(ps2::loads==1 && page::resets==resets+1 && !g_settings.preview && !g_system_settings);
     assert(g_live_video.fps==120);
+    assert(send(page::Command::begin));
+    assert(send(page::Command::display));
+    const auto before_display=at1_player_settings::read_player(g_settings.path);
+    assert(send(page::Command::aspect));
+    assert(send(page::Command::apply));
+    assert(!ps2::g_options.widescreen && page::snapshot.next_widescreen);
+    assert(at1_player_settings::read_player(g_settings.path)==before_display);
+    assert(send(page::Command::apply));
+    auto saved_display=at1_player_settings::read_player(g_settings.path);
+    assert(saved_display.at("widescreen")=="1" && saved_display.at("scale")=="1");
+    assert(!saved_display.count("render_percent")); // an aspect-only save never migrates a legacy scale
+    assert(send(page::Command::render_percent));
+    assert(page::snapshot.render_percent==50 && page::snapshot.render_pending);
+    assert(send(page::Command::apply));
+    assert(send(page::Command::cancel));
+    assert(at1_player_settings::read_player(g_settings.path)==saved_display);
+    assert(send(page::Command::begin));assert(send(page::Command::display));
+    assert(send(page::Command::render_percent,-1));
+    assert(page::snapshot.render_percent==200);
+    assert(send(page::Command::apply));assert(send(page::Command::apply));
+    saved_display=at1_player_settings::read_player(g_settings.path);
+    assert(saved_display.at("render_percent")=="200" && !saved_display.count("scale"));
+    assert(!ps2::g_options.widescreen && page::snapshot.render_pending && page::snapshot.aspect_pending);
+    assert(send(page::Command::cancel));
+    // A launch-only --render-percent/--widescreen override must not rewrite
+    // the saved legacy lane or aspect when the player keeps an FPS change.
+    auto run_override=saved_display;run_override.erase("render_percent");run_override["scale"]="4";run_override["widescreen"]="0";
+    at1_player_settings::atomic_ini(g_settings.path,run_override);
+    g_settings.boot=g_settings.current;ps2::g_options.widescreen=true;
+    assert(send(page::Command::begin));assert(send(page::Command::fps));
+    assert(send(page::Command::apply));assert(send(page::Command::apply));
+    const auto unrelated=at1_player_settings::read_player(g_settings.path);
+    assert(unrelated.at("scale")=="4" && unrelated.at("widescreen")=="0" && !unrelated.count("render_percent"));
+    assert(send(page::Command::cancel));
+    const int fps_before_close=g_live_video.fps;
     assert(send(page::Command::begin));g_settings.note="bad \xd0\xbf path";
     auto v=system_settings_view();assert(std::string(v.note.data())=="bad ?? path");
     assert(send(page::Command::cancel));g_menu.open=true;service_system_settings();
     assert(!page::snapshot.available && !send(page::Command::begin));g_menu.open=false;
     ps2::external=true;service_system_settings();assert(!page::snapshot.available);ps2::external=false;
     g_settings.path.clear();assert(send(page::Command::begin));assert(send(page::Command::fps));
-    assert(!send(page::Command::apply) && !g_settings.preview && g_live_video.fps==120);
-    assert(!send(page::Command::scale));assert(send(page::Command::cancel));
+    assert(!send(page::Command::apply) && !g_settings.preview && g_live_video.fps==fps_before_close);
+    assert(send(page::Command::display));assert(!send(page::Command::render_percent));assert(send(page::Command::cancel));
     g_settings.path=std::filesystem::path(argv[1])/"invalid.ini";
     {std::ofstream f(g_settings.path);f<<"[invalid]";}
     assert(!send(page::Command::begin) && !g_system_settings);

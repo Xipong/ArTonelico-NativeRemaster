@@ -40,6 +40,7 @@ bool device_lost=false,async=false,view_ok=true,present_ok=true,acquire_ok=true,
 void* g_surface=reinterpret_cast<void*>(1);
 std::atomic<bool> g_device_lost{false};
 std::uint32_t g_surface_width=1920,g_surface_height=1080,g_scale=1;
+int g_render_percent=0;
 std::uint32_t g_field=0,g_last_width=0,g_last_height=0;
 bool g_have_previous=false;
 unsigned computes=0,submits=0,acquires=0,native_presents=0,reconfigures=0;
@@ -49,6 +50,7 @@ bool pending_guest_batch=false;
 void flush_all(){pending_guest_batch=false;}
 std::uint32_t display_params(const DisplaySource&,std::uint32_t){return 0;}
 void push_display(const DisplaySource&,std::uint32_t,std::uint32_t){++computes;}
+void report_raster(const DisplaySource&,native_video::Rect){}
 void configure_surface(){++reconfigures;}
 struct PresentLog {
     using Clock=std::chrono::steady_clock;
@@ -168,6 +170,15 @@ int main(){
         check(acks.back()==std::make_pair(std::uint64_t(504),false)&&hp::boundary.snapshot().failed==snap.failed,"legacy cap retirement is not native error");
         start_present(505);snap=hp::boundary.snapshot();count=acks.size();fail_lost_presentation();acknowledge_present(505,true);
         check(acks.size()==count+1&&hp::boundary.snapshot().presents==snap.presents&&hp::boundary.snapshot().failed==snap.failed+1,"late completion cannot double-ACK terminal device loss");
+        hp::boundary.configure(0);set_scheduled_presentation(true);
+        g_render_percent=100;g_scale=4;g_surface_width=2560;g_surface_height=1440;look_options=0;
+        present(src,601,1);
+        check(g_picture.blit[0]==2560&&g_picture.blit[1]==1792&&g_picture.blit[5]==2560&&g_picture.blit[6]==1440&&g_picture.blit[7]==0x80000000u,
+              "native source seals current geometry and high-resolution resolve options");
+        const auto held_field=g_field;g_surface_width=3440;g_surface_height=1800;look_options=3;
+        check(present_again()&&post::g_blit[0]==2560&&post::g_blit[1]==1792&&post::g_blit[5]==3200&&post::g_blit[6]==1800&&
+              post::g_blit[7]==0x80000003u&&g_picture.blit[7]==0x80000000u&&g_field==held_field,
+              "resize/looks change output resolve without rerasterizing or advancing held field");
         std::printf("{\"passed\":%u,\"native_boundary\":\"controlled\"}\n",checks);
         return 0;
     }catch(const std::exception& error){std::fprintf(stderr,"after %u checks: %s\n",checks,error.what());return 1;}

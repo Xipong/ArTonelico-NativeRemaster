@@ -18,7 +18,7 @@ namespace fs = std::filesystem;
 
 int witness(const std::string &test, const fs::path &input, const fs::path &raw, const fs::path &part) {
     if (test == "large") {
-        assert(disc::open(ps2::os::utf8(input)) && disc::is_native_data());
+        assert(disc::open_component_fixture(ps2::os::utf8(input)) && disc::is_native_data());
         constexpr auto at = 1ull << 32;
         std::array<char, 8> result{};
         assert(disc::sector_count() == at / disc::kSector + 2);
@@ -48,7 +48,7 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
             assert(!disc::find("DATA.BIN") && disc::layer1_start() == 0);
         } else {
             assert(ok && why.empty() && disc::is_native_data());
-            assert(path == ps2::os::utf8(input) && guest == "cdrom0:\\GAME.ELF;1");
+            assert(path == ps2::os::utf8(input) && guest == "cdrom0:\\SLPS_256.04;1");
             std::vector<std::uint8_t> elf;
             assert(disc::read_boot_elf(guest, elf, why));
             std::ifstream boot(part, std::ios::binary);
@@ -56,16 +56,16 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
         }
         return 0;
     }
-    if (test == "reject") {
+    if (test == "reject" || test == "reject-installed") {
         assert(mount_fixture());
         assert(disc::find("DATA.BIN"));
-        assert(!disc::open(ps2::os::utf8(input)));
+        assert(!(test == "reject" ? disc::open_component_fixture(ps2::os::utf8(input)) : disc::open(ps2::os::utf8(input))));
         assert(!disc::is_open() && !disc::is_native_data() && disc::sector_count() == 0);
         assert(!disc::find("DATA.BIN") && disc::layer1_start() == 0);
         return 0;
     }
 
-    assert(disc::open(ps2::os::utf8(input)) && disc::is_native_data());
+    assert(disc::open_component_fixture(ps2::os::utf8(input)) && disc::is_native_data());
 
     assert(disc::sector_count() == 80 && disc::layer1_start() == 40);
     assert(disc::find("cdrom0:\\data.bin;1")->sector == 26);

@@ -7,7 +7,8 @@
 namespace ps2::disc {
 bool is_native_data() { throw std::runtime_error("unexpected disc access"); }
 bool read(std::uint32_t, std::uint32_t, void *) { throw std::runtime_error("unexpected disc access"); }
-void read_exact_bytes(std::uint64_t, void *, std::size_t) { throw std::runtime_error("unexpected disc access"); }
+void read_native_file(const Entry &, std::uint64_t, void *, std::size_t) { throw std::runtime_error("unexpected disc access"); }
+Entry restore_file(Entry saved) { return saved; }
 }
 namespace io = ps2::iop::io;
 using ps2::state::Writer;

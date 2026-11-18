@@ -98,8 +98,11 @@ def main() -> int:
     parser.add_argument('--skip-opening', action='store_true', help='request only the source-bound title-opening skip')
     parser.add_argument('--require-opening-skip', action='store_true', help='require one skip and original cleanup in this bounded run')
     parser.add_argument('--textures', type=Path, help='original replacement pack directory, read-only; native WGPU or external GS')
-    parser.add_argument('--resolution', default='1280x800', help='private external-GS client size')
-    parser.add_argument('--scale', type=int, default=1)
+    parser.add_argument('--resolution', default='1280x800', help='private window client size')
+    raster = parser.add_mutually_exclusive_group()
+    raster.add_argument('--scale', type=int, choices=range(1, 7), help='legacy integer GS scale')
+    raster.add_argument('--render-percent', type=int, choices=(50, 75, 100, 125, 150, 200),
+                        help='native window raster target (default 100; never combined with legacy scale)')
     parser.add_argument('--text-package', type=Path, help='source-bound AT1RU02/03 test package, never enabled implicitly')
     parser.add_argument('--ui-text-package', type=Path, help='explicit source-bound AT1UI01 package')
     parser.add_argument('--require-ui', action='store_true', help='require real translated UI draw, metrics and no UI refusals')
@@ -115,6 +118,8 @@ def main() -> int:
         parser.error('probe frames and timeout must be positive')
     if args.frame_every < 1 or (args.native_window and args.gs_bundle):
         parser.error('positive frame-every and exactly one window backend required')
+    if args.render_percent is not None and not args.native_window:
+        parser.error('--render-percent requires --native-window')
     if args.require_opening_skip and not args.skip_opening:
         parser.error('--require-opening-skip requires --skip-opening')
     if args.textures and not (args.gs_bundle or args.native_window):
@@ -181,25 +186,32 @@ def main() -> int:
                             'PS2_AT1_TEXT_FONT_PROFILE': 'mplus-rounded-medium',
                             'PS2_AT1_TEXT_PROPORTIONAL': '0' if args.fixed_text else '1'})
     snapshot = shots / 'external-last.bmp'
+    if window_route:
+        environment.pop('PS2_RENDER_PERCENT', None)
+        environment.pop('PS2_SCALE', None)
     if args.native_window:
         snapshot = shots / 'native-last.ppm'
         match = re.fullmatch(r'([1-9][0-9]{0,9})[xX]([1-9][0-9]{0,9})', args.resolution)
-        if not match or not 1 <= args.scale <= 6 or any(int(x) > 2147483647 for x in match.groups()):
-            parser.error('expected positive WxH resolution and scale 1..6')
+        if not match or any(int(x) > 2147483647 for x in match.groups()):
+            parser.error('expected positive WxH resolution')
         environment.update({'PS2_GS_BACKEND': '', 'PS2_GS': 'gpu',
                             'PS2_NATIVE_SNAPSHOT': target_path(snapshot),
                             'PS2_WINDOW_WIDTH': match[1], 'PS2_WINDOW_HEIGHT': match[2],
-                            'PS2_SCALE': str(args.scale), 'PS2_NO_LIMIT': '0' if args.paced else '1',
+                            'PS2_NO_LIMIT': '0' if args.paced else '1',
                             'SDL_AUDIODRIVER': 'dummy'})
         environment['PS2_NATIVE_TEXTURES'] = target_path(args.textures.resolve(strict=True)) if args.textures else ''
+        if args.scale is None:
+            environment['PS2_RENDER_PERCENT'] = str(args.render_percent or 100)
+        else:
+            environment['PS2_SCALE'] = str(args.scale)
     if args.gs_bundle:
         bundle = args.gs_bundle.resolve(strict=True)
         dll, resources = bundle / 'pcsx2gs.dll', bundle / 'resources'
         if not dll.is_file() or not (resources / 'shaders').is_dir():
             parser.error('--gs-bundle requires pcsx2gs.dll and resources/shaders')
         match = re.fullmatch(r'([1-9][0-9]{0,9})[xX]([1-9][0-9]{0,9})', args.resolution)
-        if not match or not 1 <= args.scale <= 6 or any(int(x) > 2147483647 for x in match.groups()):
-            parser.error('expected positive WxH resolution and scale 1..6')
+        if not match or any(int(x) > 2147483647 for x in match.groups()):
+            parser.error('expected positive WxH resolution')
         cache = Path(os.environ['AGENT_RUN_DIR']) / 'gs-cache'
         environment.update({'PS2_GS_BACKEND': 'pcsx2', 'PS2_PCSX2_GS_DLL': target_path(dll),
                             'PS2_PCSX2_GS_RESOURCES': target_path(resources),
@@ -207,7 +219,7 @@ def main() -> int:
                             'PS2_PCSX2_GS_TEXTURES': target_path(args.textures.resolve(strict=True)) if args.textures else '',
                             'PS2_PCSX2_GS_SNAPSHOT': target_path(snapshot),
                             'PS2_WINDOW_WIDTH': match[1], 'PS2_WINDOW_HEIGHT': match[2],
-                            'PS2_SCALE': str(args.scale), 'PS2_NO_LIMIT': '0' if args.paced else '1',
+                            'PS2_SCALE': str(args.scale or 1), 'PS2_NO_LIMIT': '0' if args.paced else '1',
                             'SDL_AUDIODRIVER': 'dummy', 'DOD_TEXTURE_TRACE': '1'})
     if windows:
         # WSL does not forward arbitrary Linux env vars to a Windows child. In

@@ -203,6 +203,52 @@ bool list_descriptor(std::uint32_t record, unsigned type) noexcept {
 bool stack_fits(std::uint32_t sp, unsigned bytes) noexcept {
     return sp && !(sp&15) && sp<=kRamSize-bytes;
 }
+
+bool title_sprite(std::uint32_t sp, std::uint32_t record, std::uint32_t sprite) noexcept {
+    // Only the retail title's type-0 sprites. The shared builder also draws
+    // in-game UI; a texture bank, sprite address or screen position alone is
+    // not sufficient. The two immediate caller RAs are checked by the caller.
+    if (sprite<0x415c88 || sprite>0x415e40 || !stack_fits(sp,2376) ||
+        ld32(sp+2312)!=0x1163f4 || ld32(sp+2352)!=0x11907c) return false;
+    const auto in_list=[record](std::uint32_t start, unsigned count) {
+        return record>=start && record-start<count*48 && (record-start)%48==0;
+    };
+
+    // 119060 -> 1163b0 -> 116588 -> 118b58 -> 114a28 -> 1147e8.
+    // The first two routes are the complementary five-tile title layers,
+    // submitted directly by the root draw and by its child-background draw.
+    std::uint32_t atlas=0;
+    unsigned count=1;
+    switch (ld32(sp+2368)) {
+    case 0x2d3540: case 0x2d3730:
+        if (in_list(0x42d710,5)) atlas=0x415df0+(record-0x42d710)/48*20;
+        break;
+    case 0x2d3560: case 0x2d3750:
+        if (in_list(0x42d5f0,5)) atlas=0x415d78+(record-0x42d5f0)/48*20;
+        break;
+    case 0x11e4e8: // Widget draw -> same list and final sprite builder.
+        if (!stack_fits(sp,2440) || ld32(sp+2400)!=0x11e430) return false;
+        switch (ld32(sp+2432)) {
+        case 0x2d3574: case 0x2d3764: // Single title decoration
+            if (record==0x42db60) atlas=0x415c9c;
+            break;
+        case 0x2d3580: case 0x2d3770: // Press Start
+            if (in_list(0x42d830,3)) atlas=record==0x42d830?0x415cb0:0x415c88;
+            break;
+        case 0x2d358c: case 0x2d377c: // Dynamic menu label + selection marks
+            if (in_list(0x42d8f0,12)) {
+                const bool label=(record-0x42d8f0)%144==0;
+                atlas=label?0x415cc4:0x415c88;
+                count=label?8:1;
+            }
+            break;
+        }
+        break;
+    }
+    if (!atlas || ld16(record+12)!=0 || ld32(record)!=atlas) return false;
+    const unsigned index=ld16(record+8);
+    return index<count && sprite==atlas+index*20;
+}
 }
 
 std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t xyz) noexcept {
@@ -234,6 +280,9 @@ std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t
     if (compose_ui() && stack_fits(sp,96) && ld32(sp+48)==0x114a70 &&
         ld32(sp+80)==0x118b90) {
         const auto descriptor=ld32(sp+40);
+        // Preserve the authored 4:3 title inside the wide viewport without
+        // changing the whole frame's DAR, guest layout, or click mapping.
+        if (title_sprite(sp,descriptor,sprite)) return text_xyz(xyz);
         if (list_descriptor(descriptor,0)) {
             const auto index=static_cast<std::int16_t>(ld16(descriptor+8));
             const auto expected=std::int64_t(ld32(descriptor))+std::int64_t(index)*20;

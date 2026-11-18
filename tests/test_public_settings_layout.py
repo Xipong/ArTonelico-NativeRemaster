@@ -14,13 +14,15 @@ int main(){
     Values values;values.preview=true;values.preview_seconds=12;
     values.settings_note="Not saved: ";
     for(int i=0;i<80;++i)values.settings_note+="Очень длинный путь/";
-    const Command commands[]{Command::resolution,Command::fullscreen,Command::fps,Command::cursor,Command::scale,Command::apply,Command::cancel};
+    values.video.widescreen=true;values.video.render_percent=200;values.video.scale=0;
+    values.aspect_pending=true;values.render_pending=true;
+    const Command commands[]{Command::resolution,Command::fullscreen,Command::fps,Command::cursor,Command::aspect,Command::render_percent,Command::apply,Command::cancel};
     for(bool native:{false,true}){
         configure_font([&](char32_t ch,Glyph &glyph){glyph.advance=ch<128?12:24;glyph.tile.fill(255);return native;});
         for(auto size:{std::pair{320,240},{640,480},{1280,800},{1920,1080},{2560,1440}}){
             Menu menu;menu.open(true);menu.move(1);assert(menu.choose()==Command::settings);
             Picture picture;
-            for(int selected=0;selected<7;++selected){
+            for(int selected=0;selected<int(std::size(commands));++selected){
                 if(selected)menu.move(1);
                 menu.draw(size.first,size.second,values,picture);
                 assert(picture.width>0&&picture.height>0&&picture.x>=0&&picture.y>=0);

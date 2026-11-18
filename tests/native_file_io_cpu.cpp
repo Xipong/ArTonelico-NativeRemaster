@@ -48,7 +48,7 @@ constexpr char member[] = "cdrom0:\\DATA.BIN;1";
 
 void open(const char *image, bool native) {
     io::reset();
-    check(native ? disc::open(image) : disc_fixture::open_callback(image), "open production disc");
+    check(native ? disc::open_component_fixture(image) : disc_fixture::open_callback(image), "open production disc");
     check(disc::is_native_data() == native, "select native/legacy path");
 }
 

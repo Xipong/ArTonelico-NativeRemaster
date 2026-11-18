@@ -116,7 +116,7 @@ try:
     h.wait_for(lambda:u.IsWindowEnabled(ctl(main,101)),'actual game did not finish',timeout=35)
     text=native_log()
     (a.output/'actual-native.log').write_text(text,encoding='utf-8')
-    for marker in ('[window] presenting through WebGPU','[ee] stopped after ','actual client 1600x900','internal scale requested 3x','[window-stats]'):
+    for marker in ('[window] presenting through WebGPU','[ee] stopped after ','actual client 1600x900','raster request 3x legacy GS scale','[window-stats]'):
         assert marker in text,marker+' absent'
     stopped=re.findall(r'\[ee\] stopped after ([0-9]+) frames',text);assert stopped and int(stopped[-1])>=300
     receipt['observed_frames']=int(stopped[-1])

@@ -238,7 +238,7 @@ struct Plan {
     Settings environment;
     W renderer = L"native", language = L"japanese";
     bool widescreen = false, skip_opening = false;
-    int width = 1920, height = 1080, scale = 4, fullscreen = 0;
+    int width = 1920, height = 1080, scale = 0, render_percent = 0, fullscreen = 0;
     int fps_limit = 60; W cursor_scale = L"auto"; bool no_limit = false;
 };
 void snapshot_target(const Plan &p) {
@@ -282,16 +282,26 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     require(p.renderer == L"native" || p.renderer == L"pcsx2", "renderer must be native or pcsx2");
     if (settings.count(L"widescreen")) p.widescreen = number(settings[L"widescreen"], 0, 1, "widescreen") != 0;
     if (settings.count(L"skip_opening")) p.skip_opening = number(settings[L"skip_opening"], 0, 1, "skip_opening") != 0;
-    if (p.profile == L"steam-deck") { p.width = 1280; p.height = 800; p.scale = 2; p.fullscreen = 1; }
-    else if (p.profile == L"desktop-qhd") { p.width = 2560; p.height = 1440; p.scale = 6; }
-    else if (p.profile == L"desktop-4k") { p.width = 3840; p.height = 2160; p.scale = 6; }
+    if (p.profile == L"steam-deck") { p.width = 1280; p.height = 800; p.fullscreen = 1; }
+    else if (p.profile == L"desktop-qhd") { p.width = 2560; p.height = 1440; }
+    else if (p.profile == L"desktop-4k") { p.width = 3840; p.height = 2160; }
     else require(p.profile == L"desktop-fhd" || p.profile == L"custom", "unknown profile (steam-deck, desktop-fhd, desktop-qhd, desktop-4k, custom)");
     if (p.profile == L"custom") {
-        require(settings.count(L"width") && settings.count(L"height") && settings.count(L"scale"), "custom requires width, height and scale");
+        require(settings.count(L"width") && settings.count(L"height"), "custom requires width and height");
         p.width = number(settings[L"width"], 1, INT32_MAX, "width");
         p.height = number(settings[L"height"], 1, INT32_MAX, "height");
-        p.scale = number(settings[L"scale"], 1, 6, "scale");
-    } else require(!settings.count(L"width") && !settings.count(L"height") && !settings.count(L"scale"), "width/height/scale require profile=custom");
+    } else require(!settings.count(L"width") && !settings.count(L"height"), "width/height require profile=custom");
+    require(!(settings.count(L"scale") && settings.count(L"render_percent")), "choose either render_percent or legacy scale");
+    if (settings.count(L"scale")) p.scale = number(settings[L"scale"], 1, 6, "scale");
+    else if (p.renderer == L"native") {
+        p.render_percent = settings.count(L"render_percent")
+            ? at1_player_settings::parse_render_percent(std::wstring_view(settings[L"render_percent"])) : at1_player_settings::default_render_percent;
+        require(p.render_percent!=0,"render_percent must be 50, 75, 100, 125, 150 or 200");
+    } else {
+        require(!settings.count(L"render_percent"), "render_percent requires renderer=native");
+        // External GS has its own legacy multiplier (and no percentage lane).
+        p.scale = p.profile==L"steam-deck"?2:p.profile==L"desktop-qhd"||p.profile==L"desktop-4k"?6:4;
+    }
     if (settings.count(L"fullscreen")) p.fullscreen = number(settings[L"fullscreen"], 0, 1, "fullscreen");
     const W game_data = join(root, settings.count(L"game_data") ? settings.at(L"game_data") : L"game-data");
     no_reparse(game_data);
@@ -319,12 +329,14 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     p.environment = {{L"PS2_EE_LIVE", L"0"}, {L"PS2_VU_LIVE", L"0"}, {L"PS2_NO_LIMIT", p.no_limit ? L"1" : L"0"},
         {L"PS2_WINDOW_TITLE", L"Ar tonelico"}, {L"PS2_PRESENT_FPS", std::to_wstring(p.fps_limit)}, {L"PS2_CURSOR_SCALE", p.cursor_scale},
         {L"PS2_WINDOW_WIDTH", std::to_wstring(p.width)}, {L"PS2_WINDOW_HEIGHT", std::to_wstring(p.height)},
-        {L"PS2_SCALE", std::to_wstring(p.scale)}, {L"PS2_FULLSCREEN", std::to_wstring(p.fullscreen)},
+        {L"PS2_FULLSCREEN", std::to_wstring(p.fullscreen)},
         {L"TEMP", p.temp}, {L"TMP", p.temp},
         {L"PS2_PLAYER_SETTINGS", join(p.data,L"player-settings.ini")},
         // Original System owns the public PC settings entry. Disable only the
         // legacy startup overlay/banner; the runtime's F1 debug menu stays available.
         {L"PS2_PLAYER_MENU", L"0"}};
+    if (p.render_percent) p.environment[L"PS2_RENDER_PERCENT"] = std::to_wstring(p.render_percent);
+    else p.environment[L"PS2_SCALE"] = std::to_wstring(p.scale);
     // Audio output policy: fixed PCM16/stereo48k pipeline, no codec/engine swap.
     // Direct preserves accepted host sample pairs and disables only host notices.
     const W audio_mode=settings.count(L"audio_mode")?settings[L"audio_mode"]:L"adaptive";
@@ -538,7 +550,9 @@ Settings effective_values(const W &root, const Settings &settings) {
     Plan p = plan(root, settings, Diagnostics{});
     Settings result = settings;
     result[L"profile"] = p.profile; result[L"width"] = std::to_wstring(p.width); result[L"height"] = std::to_wstring(p.height);
-    result[L"scale"] = std::to_wstring(p.scale); result[L"fullscreen"] = std::to_wstring(p.fullscreen);
+    if(p.render_percent)result[L"render_percent"]=std::to_wstring(p.render_percent);
+    else result[L"scale"]=std::to_wstring(p.scale);
+    result[L"widescreen"] = p.widescreen ? L"1" : L"0"; result[L"fullscreen"] = std::to_wstring(p.fullscreen);
     result[L"language"] = p.language; result[L"fps_limit"] = std::to_wstring(p.fps_limit);
     result[L"cursor_scale"] = p.cursor_scale; result[L"no_limit"] = p.no_limit ? L"1" : L"0"; result[L"user_data"] = p.data;
     return result;
@@ -559,8 +573,12 @@ struct PlayerStore {
         const W path = join(selected, L"player-settings.ini"); saved = launcher_settings(at1_player_settings::read_player(fs::path(path)));
     }
     Settings merge(Settings defaults, const Settings &cli) const {
+        require(!(defaults.count(L"scale") && defaults.count(L"render_percent")), "choose either render_percent or legacy scale in the base config");
         auto apply = [&](const Settings &layer) {
-            if (layer.count(L"profile") && layer.at(L"profile") != L"custom") for (auto k : {L"width", L"height", L"scale"}) defaults.erase(k);
+            if (layer.count(L"profile") && layer.at(L"profile") != L"custom") for (auto k : {L"width", L"height"}) defaults.erase(k);
+            require(!(layer.count(L"scale") && layer.count(L"render_percent")), "choose either render_percent or legacy scale in a settings layer");
+            if (layer.count(L"render_percent")) defaults.erase(L"scale");
+            if (layer.count(L"scale")) defaults.erase(L"render_percent");
             for (const auto &[key, value] : layer) defaults[key] = value;
         };
         defaults[L"user_data"] = selected; apply(saved); apply(cli);
@@ -598,7 +616,8 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "--no-hd : disable external HD for this run, overriding INI textures; Russian bitmap UI stays enabled; conflicts with --textures\n"
     "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
     "--widescreen 0|1 (source-bound projection core, experimental) --skip-opening 0|1 (title opening only)\n"
-    "--width 1..2147483647 --height 1..2147483647 --scale 1..6 (custom only) --fullscreen 0|1\n"
+    "--width 1..2147483647 --height 1..2147483647 (custom only) --fullscreen 0|1\n"
+    "--render-percent 50|75|100|125|150|200 (native; default 100) OR legacy --scale 1..6\n"
     "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
@@ -622,7 +641,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     std::set<W> seen;
     const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
-        {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--fullscreen", L"fullscreen"},
+        {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
         {L"--native-battle-names", L"native_battle_names"}, {L"--native-battle-commands", L"native_battle_commands"},

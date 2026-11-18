@@ -173,9 +173,7 @@ SDL_Texture *g_menu_texture = nullptr;  // the panel for the SDL renderer (PS2_S
 int g_menu_texture_w = 0, g_menu_texture_h = 0;
 Uint32 g_menu_opened_ticks = 0;
 int g_stick_step[2] = {};  // the left stick moving the highlight: -1 up, 1 down, 0 near the middle
-// The inner resolution (PS2_SCALE): the one of this run, and the one keys.ini holds for the next start (the menu changes that one).
-int g_scale_now = 1, g_scale_next = 1;
-bool g_scale_locked = false;  // PS2_SCALE was set before the start: keys.ini does not count
+
 // The filter of upscaled 2D art (PS2_SHARP_2D: 0 soft, 1 sharp, 2 sharpest), the same way: this run's and keys.ini's for the next start.
 int g_sharp_now = 1, g_sharp_next = 1;
 bool g_sharp_locked = false;
@@ -891,7 +889,7 @@ void cycle_look(int step = 1) {
 
 // --- the quick menu ---
 
-// This is a host-only setter: never changes EE/SPU clocks, no_limit, GS scale,
+// This is a host-only setter: never changes EE/SPU clocks, no_limit, GS scale/aspect,
 // game RAM, controller confirmation or the pointer presentation ACK contract.
 bool set_player_video(const host_settings::Video &target,std::string &error) {
     if(!g_window){error="no game window";return false;}
@@ -929,6 +927,11 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     if(g_pipe&&target.audio_mode>=0)g_pipe->request_adaptive(target.audio_mode==0);
     if(g_pipe&&target.audio_background>=0)g_pipe->request_muted(target.audio_background==1&&!g_desktop.focused());
     g_live_video=target;
+    // The window changes live, but neither the source projection nor the
+    // boot-specialized GS sample grid is part of the preview.
+    g_live_video.widescreen=before.widescreen;
+    g_live_video.render_percent=before.render_percent;
+    g_live_video.scale=before.scale;
     std::fprintf(stderr,"[settings] host window %dx%d fullscreen=%d present_cap=%d cursor=%d; EE/audio speed unchanged\n",
         target.width,target.height,int(target.fullscreen),target.fps,target.cursor);
     return true;
@@ -939,17 +942,14 @@ bool edit_player_setting(quickmenu::Command command, int step) {
     using quickmenu::Command;
     try {
         if (command == Command::cancel) return g_settings.cancel(set_player_video);
-        if (command == Command::apply) {
-            const bool accepted = g_settings.apply(SDL_GetTicks(), set_player_video);
-            if (accepted) g_scale_next = g_settings.current.scale;
-            return accepted;
-        }
+        if (command == Command::apply) return g_settings.apply(SDL_GetTicks(), set_player_video);
         if (command == Command::settings) {
             if (g_settings.preview && !g_settings.cancel(set_player_video)) return false;
             g_settings.current.fullscreen = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0;
             if (!g_settings.current.fullscreen)
                 SDL_GetWindowSize(g_window, &g_settings.current.width, &g_settings.current.height);
-            g_live_video = g_settings.current;
+            g_live_video.width=g_settings.current.width;g_live_video.height=g_settings.current.height;
+            g_live_video.fullscreen=g_settings.current.fullscreen;
             g_settings.edit();
             return true;
         }
@@ -976,9 +976,10 @@ bool edit_player_setting(quickmenu::Command command, int step) {
             g_settings.draft.fps=host_settings::cycle(g_settings.draft.fps,step,rates);
         }
         else if (command == Command::cursor) g_settings.draft.cursor = host_settings::cycle(g_settings.draft.cursor, step, {0,100,150,200});
-        else if (command == Command::scale) {
-            if (g_settings.path.empty()) { g_settings.note = "Internal scale needs the canonical launcher handoff."; return false; }
-            g_settings.draft.scale = ps2::native_video::cycle_scale(g_settings.draft.scale, step);
+        else if (command == Command::render_percent || command == Command::aspect) {
+            if (g_settings.path.empty() || ps2::external_gs_selected()) { g_settings.note = "Native launcher required."; return false; }
+            if(command==Command::aspect)g_settings.draft.widescreen=!g_settings.draft.widescreen;
+            else host_settings::step_render(g_settings.draft,g_settings.current,step);
         } else return false;
         g_settings.note.clear();
         return true;
@@ -994,6 +995,10 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.advanced = g_system_settings && g_system_advanced;result.audio=g_system_settings&&g_system_audio;
     result.widescreen = ps2::g_options.widescreen;
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
+    result.next_widescreen=video.widescreen;
+    result.aspect_pending=video.widescreen!=g_settings.boot.widescreen;
+    result.render_percent=video.render_percent;
+    result.render_pending=g_settings.render_pending(video);
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
     result.fps=video.fps; result.cursor=video.cursor; result.scale=video.scale;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
     result.audio_output_default=video.audio_device.empty();
@@ -1047,10 +1052,11 @@ void service_system_settings() {
             case page::Command::fullscreen: action=quickmenu::Command::fullscreen; break;
             case page::Command::fps: action=quickmenu::Command::fps; break;
             case page::Command::cursor: action=quickmenu::Command::cursor; break;
-            case page::Command::scale: action=quickmenu::Command::scale; break;
+            case page::Command::render_percent: action=quickmenu::Command::render_percent; break;
+            case page::Command::aspect: action=quickmenu::Command::aspect; break;
             case page::Command::apply: action=quickmenu::Command::apply; break;
             case page::Command::cancel: action=quickmenu::Command::cancel; break;
-            case page::Command::advanced:case page::Command::basic:
+            case page::Command::advanced:case page::Command::basic:case page::Command::display:
             case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
             case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
             }
@@ -1060,11 +1066,11 @@ void service_system_settings() {
             if((page_request||advanced_field||audio_field)&&g_system_settings) {
                 if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else if(page_request) {
-                    g_system_advanced=request.command==page::Command::advanced;
-                    g_system_audio=request.command==page::Command::audio;
+                    g_system_advanced=request.command==page::Command::advanced||request.command==page::Command::display;
+                    g_system_audio=request.command==page::Command::audio||request.command==page::Command::display;
                     accepted=true;g_settings.note.clear();
-                } else if(advanced_field&&!g_system_advanced)g_settings.note="Open More settings first.";
-                else if(audio_field&&!g_system_audio)g_settings.note="Open Audio settings first.";
+                } else if(advanced_field&&(!g_system_advanced||g_system_audio))g_settings.note="Open Advanced display first.";
+                else if(audio_field&&(!g_system_audio||g_system_advanced))g_settings.note="Open Audio settings first.";
                 else {
                     if(request.command==page::Command::present_mode)
                         g_settings.draft.present_mode=host_settings::cycle(std::max(0,g_settings.draft.present_mode),request.step,{0,1,2,3,4});
@@ -1079,7 +1085,9 @@ void service_system_settings() {
                     if(request.command==page::Command::audio_output)accepted=select_audio_output(g_settings.draft,request.step,g_settings.note);
                     else {accepted=true;g_settings.note.clear();}
                 }
-            } else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
+            } else if ((request.command==page::Command::aspect||request.command==page::Command::render_percent) &&
+                       !(g_system_advanced&&g_system_audio))g_settings.note="Open Display settings first.";
+            else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(action, request.step);
                 if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;}
                 if (request.command==page::Command::cancel && accepted) {g_system_settings=false;g_system_advanced=false;g_system_audio=false;}
@@ -1137,9 +1145,8 @@ void menu_paint(bool show_again = true) {
         v.settings_note=g_settings.note;v.persistent=!g_settings.path.empty();
 
         v.look = keymap::look_name(g_look);
-        v.scale_now = g_scale_now;
-        v.scale_next = g_scale_next;
-        v.scale_locked = g_scale_locked;
+        v.render_pending=g_settings.render_pending(v.video);
+        v.aspect_pending=v.video.widescreen!=g_settings.boot.widescreen;
         v.sharp_now = g_sharp_now;
         v.sharp_next = g_sharp_next;
         v.sharp_locked = g_sharp_locked;
@@ -1388,7 +1395,7 @@ void menu_command(quickmenu::Command c, int step) {
         request_quick(ps2::QuickKey::load);
         return;
     case Command::look: cycle_look(step); break;
-    case Command::scale: break; // owned by the canonical settings page, never keys.ini
+    case Command::render_percent: case Command::aspect: break; // owned by the settings page, never keys.ini
     case Command::sharp_2d:
         if (g_sharp_locked) {
             set_notice("Text and menus are set by PS2_SHARP_2D; remove it to choose here");
@@ -2382,6 +2389,7 @@ bool open_window(bool fullscreen) {
     }
     fullscreen = video.fullscreen;
     g_settings.current.width=video.width;g_settings.current.height=video.height;g_settings.current.fullscreen=fullscreen;
+    g_settings.current.widescreen=ps2::g_options.widescreen;
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
     g_settings.current.audio_mode=ps2::os::env("PS2_AUDIO_STRETCH")=="0"?1:0;
     g_settings.current.audio_device=ps2::os::env("PS2_AUDIO_DEVICE");
@@ -2433,10 +2441,13 @@ bool open_window(bool fullscreen) {
         if (!g_look_forced) std::fprintf(stderr, "[video] PS2_LOOK=%s is not crisp, crisp_edges, soft, soft_edges, sharp, sharp_edges or 0 to 5, ignored\n", word.c_str());
     }
     load_keys();
-    // The inner resolution: PS2_SCALE when it is set, else the 'scale' line of keys.ini (the quick menu writes it), else 1. It is read
-    // when the graphics start (run_window, after this), so setting it here is in time.
-    g_scale_locked = std::getenv("PS2_SCALE") != nullptr; // even an explicitly empty value must be validated, not masked by keys.ini
-    if (!g_scale_locked && g_keys.scale >= 1 && g_keys.scale <= ps2::native_video::kMaxScale) {
+    // Only a legacy launch uses keys.ini's integer scale fallback. The native
+    // launcher supplies a percentage or an explicit legacy scale, never both.
+    if (!ps2::native_video::render_percent(std::getenv("PS2_RENDER_PERCENT"),g_settings.current.render_percent)) {
+        std::fprintf(stderr,"[video] PS2_RENDER_PERCENT must be 50, 75, 100, 125, 150 or 200\n");return false;
+    }
+    const bool percentage=g_settings.current.render_percent!=0;
+    if (!percentage && !std::getenv("PS2_SCALE") && g_keys.scale >= 1 && g_keys.scale <= ps2::native_video::kMaxScale) {
         ps2::os::set_env("PS2_SCALE", std::to_string(g_keys.scale));
         std::fprintf(stderr, "[video] internal scale %dx from %s (scale = %d)\n", g_keys.scale, g_keys_path.c_str(), g_keys.scale);
     }
@@ -2445,13 +2456,12 @@ bool open_window(bool fullscreen) {
         ps2::os::set_env("PS2_PACE", g_keys.pace);
         ps2::os::set_env("PS2_PACE_FROM", g_keys_path);
     }
-    if (!ps2::native_video::scale(std::getenv("PS2_SCALE"), g_scale_now)) {
+    g_settings.current.scale=0;
+    if (!percentage && !ps2::native_video::scale(std::getenv("PS2_SCALE"), g_settings.current.scale)) {
         std::fprintf(stderr, "[video] PS2_SCALE must be a decimal integer in 1..%d; no silent clamp\n", ps2::native_video::kMaxScale);
         return false;
     }
-    g_scale_next = !g_settings.path.empty() ? g_scale_now : g_scale_locked ? g_scale_now : (g_keys.scale >= 1 ? g_keys.scale : g_scale_now);
-    if(!g_settings.path.empty())g_scale_locked=false; // launcher supplied a boot value, not a competing override authority
-    g_settings.current.scale=g_scale_next;g_settings.draft=g_settings.current;g_live_video=g_settings.current;
+    g_settings.draft=g_settings.current;g_live_video=g_settings.current;
     // the 2D art filter the same way: PS2_SHARP_2D, else the 'sharp_2d' line of keys.ini, else sharp (gpu.cpp reads it at its start)
     g_sharp_locked = !ps2::os::env("PS2_SHARP_2D").empty();
     if (!g_sharp_locked && g_keys.sharp_2d >= 0) ps2::os::set_env("PS2_SHARP_2D", std::to_string(g_keys.sharp_2d));
@@ -2471,14 +2481,17 @@ bool open_window(bool fullscreen) {
     int actual_w = 0, actual_h = 0, pixels_w = 0, pixels_h = 0;
     SDL_GetWindowSize(g_window, &actual_w, &actual_h);
     SDL_GetWindowSizeInPixels(g_window, &pixels_w, &pixels_h);
-    std::fprintf(stderr, "[video] requested SDL client %dx%d; actual client %dx%d, drawable %dx%d; %s; internal scale requested %dx\n",
+    const auto raster=percentage?std::to_string(g_settings.current.render_percent)+"% of fitted output":
+                                 std::to_string(g_settings.current.scale)+"x legacy GS scale";
+    std::fprintf(stderr, "[video] requested SDL client %dx%d; actual client %dx%d, drawable %dx%d; %s; raster request %s\n",
                  video.width, video.height, actual_w, actual_h, pixels_w, pixels_h,
-                 fullscreen ? "borderless desktop fullscreen (desktop mode, not a mode switch)" : "windowed", g_scale_now);
+                 fullscreen ? "borderless desktop fullscreen (desktop mode, not a mode switch)" : "windowed", raster.c_str());
     if (!fullscreen && (actual_w != video.width || actual_h != video.height)) {
         std::fprintf(stderr, "[video] WARNING: OS/SDL changed requested client size; use actual drawable dimensions, not the preset label\n");
         g_settings.current.width=actual_w;g_settings.current.height=actual_h;
         g_settings.draft=g_settings.current;g_live_video=g_settings.current;
     }
+    g_settings.boot=g_settings.current;
     SDL_ShowWindow(g_window);
     SDL_RaiseWindow(g_window);
     g_desktop.bind(g_window);
@@ -2669,11 +2682,19 @@ static void report_presentation_statistics() {
 int run_window(const std::function<int()> &emulate) {
     ps2::at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run);
     const bool want_native_snapshot = !ps2::os::env("PS2_NATIVE_SNAPSHOT").empty();
+    const bool external = ps2::external_gs_selected();
+    if (g_settings.boot.render_percent && external) {
+        std::fprintf(stderr, "[video] PS2_RENDER_PERCENT requires the native GPU presenter\n");
+        return 1;
+    }
     g_gpu_present = attach_gpu();
+    if (g_settings.boot.render_percent && !g_gpu_present) {
+        std::fprintf(stderr, "[video] PS2_RENDER_PERCENT cannot attach native GPU drawable; refusing fallback\n");
+        return 1;
+    }
     // Forced SDL, missing WMInfo and unsupported targets still initialize GS.
     // On the attached route gs::init is idempotent, so no second GPU startup.
     ps2::init_graphics();
-    const bool external = ps2::external_gs_selected();
     if (external && !g_gpu_present) {
         std::fprintf(stderr, "[external-gs] cannot attach SDL Win32 HWND; refusing SDL/wgpu fallback\n");
         return 1;

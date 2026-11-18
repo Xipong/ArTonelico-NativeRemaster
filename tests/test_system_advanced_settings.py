@@ -8,10 +8,11 @@ def test_real_host_advanced_transaction(tmp_path):
     route=source[start:end]
     code=r'''
 #include "settings.hpp"
+#include "quickmenu.hpp"
 #include "at1_system_menu.hpp"
 #include <cassert>
 namespace page=ps2::at1_system_menu;
-namespace quickmenu {enum class Command{none,settings,resolution,fullscreen,fps,cursor,scale,apply,cancel};}
+
 bool select_audio_output(host_settings::Video&,int,std::string&){return false;} // audio selector covered by its own actual-route test
 host_settings::Session g_settings;bool g_system_settings=false,g_system_advanced=false,g_system_audio=false;
 unsigned calls=0;
@@ -44,7 +45,8 @@ int main(int argc,char**argv){
  assert(run(page::Command::advanced));assert(run(page::Command::present_mode,-1)&&g_settings.draft.present_mode==0);
  assert(run(page::Command::cancel)&&!g_system_settings&&!g_system_advanced&&g_settings.current.present_mode==1);
  assert(at1_player_settings::read_player(g_settings.path).at("present_mode")=="fifo");
- assert(page::row_commands(false)[3]==page::Command::advanced);
+ assert(page::row_commands(false)[3]==page::Command::display);
+ assert(page::row_commands(true,true)[2]==page::Command::advanced);
  assert(page::row_commands(true)[2]==page::Command::present_mode&&page::row_commands(true)[3]==page::Command::frame_latency);
 }
 '''

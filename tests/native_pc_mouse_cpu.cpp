@@ -60,7 +60,7 @@ int main() {
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
     const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
-        "  Present FPS: 60", "  More settings", "  Audio settings", "  Apply / preview", "  Back / cancel", ""};
+        "  Present FPS: 60", "  Display settings", "  Audio settings", "  Apply / preview", "  Back / cancel", ""};
     for (unsigned i = 0; i < 9; ++i) {
         page::text_widget(list + i * 48, h, i, b);
         page::string(h, i, lines[i]);
@@ -101,20 +101,29 @@ int main() {
     check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==1);
     update();page::HostRequest duplicate;check(!page::host_take(duplicate));
     check(page::host_complete(request,host,true));update();
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::fullscreen},{3,page::Command::advanced},{4,page::Command::audio}}}){
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{1,page::Command::fullscreen},{3,page::Command::display},{4,page::Command::audio}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }
     // A semantic view change invalidates the old shown surface, even before
     // another draw; the pending reply cannot replay its preceding mouse click.
-    draw();seal();click(3);update();check(page::host_take(request)&&request.command==page::Command::advanced);
-    host.advanced=true;page::host_publish(host);check(!page::pointer_live());
+    draw();seal();click(3);update();check(page::host_take(request)&&request.command==page::Command::display);
+    host.advanced=true;host.audio=true;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();
     check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
-    const char* advanced[]{"  Cursor: Auto","  Scale (restart): 4","  Mode (restart): Auto","  Queue (restart): Auto","  Basic settings"};
+    const auto display=at1::pc_settings::build(host,0);
+    for(unsigned i=0;i<5;++i)page::string(h,i+1,display.rows[i].c_str());
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,2>{{{0,page::Command::aspect},{1,page::Command::render_percent}}}) {
+        draw();seal();click(row);update();check(page::host_take(request)&&request.command==command&&request.step==1);
+        check(page::host_complete(request,host,true));update();
+    }
+    draw();seal();click(2);update();check(page::host_take(request)&&request.command==page::Command::advanced);
+    host.audio=false;page::host_publish(host);check(!page::pointer_live());
+    check(page::host_complete(request,host,true));update();
+    const char* advanced[]{"  Cursor: Auto","  Display settings","  Mode (restart): Auto","  Queue (restart): Auto","  Basic settings"};
     for(unsigned i=0;i<5;++i)page::string(h,i+1,advanced[i]);
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::cursor},{1,page::Command::scale},{2,page::Command::present_mode},{3,page::Command::frame_latency}}}){
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::cursor},{1,page::Command::display},{2,page::Command::present_mode},{3,page::Command::frame_latency}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
     }

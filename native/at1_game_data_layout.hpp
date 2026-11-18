@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace ps2::at1::data {
 
@@ -15,10 +16,18 @@ namespace ps2::at1::data {
 // offline producer/exporter. A mount is not a hash or a snapshot of file content.
 class Layout {
 public:
+    struct Component {
+        std::string path;
+        std::uint64_t offset, size;
+    };
+
     Layout();
     ~Layout();
     bool open(const std::filesystem::path &path, std::string &why);
     std::uint64_t logical_bytes() const;
+    // Ordinals select the validated held files, without crossing extents.
+    std::vector<Component> components() const;
+    void read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size);
     // Exact logical read or exception. Failure may have filled part of out.
     std::size_t read(std::uint64_t offset, void *out, std::size_t size);
 

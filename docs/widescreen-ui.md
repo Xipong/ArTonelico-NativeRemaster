@@ -4,6 +4,8 @@
 
 `at1_widescreen` сохраняет доказанный Hor+ world core из [widescreen-research.md](widescreen-research.md), но теперь исправляет **конечные X обеих вершин** выбранных native UI primitives. Не изменяет только origin, ширину готового мира, общий GS renderer или FontList advance.
 
+Титульный экран — отдельная авторская 4:3 композиция: [title artwork and selector](widescreen-title.md) описывает её центрирование в 16:9 без растяжения, обрезания или смены проекции мира.
+
 Доказанный scope теперь включает **common style-0 named balloon**: body `0x410dd0` + fill `0x410e84`, трёхчастную name-frame `0x410d80/94/a8`, native name-image table `0x40ff80…0x410c50` и обычный нижний tail `0x410d54` (также прямые боковые tails `0x410d2c/40`). Восстановлен и исполнен реальный draw closure для settled/anchor-0 формы, соответствующей синему named Lyner balloon. Native font batch/cache-miss и frame DAR movie marker сохранены. Это **не полный классификатор HUD/menu/portrait/art**; другие styles, mirrored tail consumer и отдельные portrait scenes не сертифицированы. Родитель сохраняет wide pointer gate до integration inverse mapping и нужного shape/lifecycle admission. Не включать эксперимент как безусловное «нормальное 16:9 всей игры» и не маскировать недоказанные сцены растяжением или whole-game 4:3 fallback.
 
 Текущий focused named-balloon repair меняет только `native/at1_widescreen.cpp`, комментарий `.hpp`, новый `tests/test_widescreen_named_balloon.py` и этот документ. API/signatures и instrumenter не изменены: дополнительные precise seams для этой формы не нужны. **Не изменялись runtime/CMake/main/system/host/GS, build_windows.py, fastboot/pointer/recipe helpers**, private baseline generated и ISO/ELF. Игра, Windows executable, окно и GPU не запускались.

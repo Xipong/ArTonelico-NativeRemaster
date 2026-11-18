@@ -6,8 +6,9 @@ PC settings page. It includes no CPU, RAM, renderer, SDL or transaction APIs.
 and a status note. `russian_line` translates the authenticated ASCII page protocol
 to Unicode text for the existing native glyph renderer.
 
-`View` aliases the unchanged `ps2::at1_system_menu::HostView` transport. Its type
-name, field order and defaults are retained. The runtime adapter still owns source
+`View` aliases the `ps2::at1_system_menu::HostView` transport. Its live `widescreen`
+field controls geometry, separate from the planned aspect and render values.
+The runtime adapter still owns source
 admission, selection and input, guest text encoding, draw authentication and
 presentation acknowledgement. `decorate_page` and `pc_line` consume this model;
 there is no second settings transaction or inert UI toggle.
@@ -23,7 +24,9 @@ and the real decorator with controlled RAM; no full game/GPU acceptance is claim
 The presentation cap displays `Unlimited` for zero and includes `FPS` for a
 positive cap. Its selected-row help states that game speed remains unchanged.
 Cursor size distinguishes the automatic window/DPI policy from an explicit
-percentage. Render scale shows its multiplier; presentation mode and queue depth
+percentage. The Display view distinguishes classic 4:3, partial 16:9, fitted
+output targets, upscale/supersample targets and the legacy multiplier. A star
+marks launch-relative changes; presentation mode and queue depth
 retain their restart labels, and a nonzero queue shows its unit in frames. These
 are requested settings: the GPU's existing supported-mode fallback still applies.
 

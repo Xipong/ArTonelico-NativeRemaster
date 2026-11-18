@@ -236,9 +236,39 @@ fn reduced_scene(uv: vec2<f32>) -> vec3<f32> {
     return sum / f32(n.x * n.y);
 }
 
+// Output-driven resolve: exact covered GS samples on either reducing axis.
+// An equal axis takes one texel only; an enlarging axis retains hard interiors,
+// blending only across an original sample boundary. The input is the composited
+// GS display field, not an independently blurred depth/UI/alpha surface.
+fn output_resolve(uv: vec2<f32>, size: vec2<u32>, out_size: vec2<u32>) -> vec3<f32> {
+    let pixel = vec2<u32>(clamp(floor(uv * vec2<f32>(out_size)), vec2<f32>(0.0), vec2<f32>(out_size) - 1.0));
+    if (all(size == out_size)) { return scene_texel(i32(pixel.x), i32(pixel.y)); }
+    // Bounded work for tiny windows. DISPLAY is at most 2048*6 per axis;
+    // guard the interval products as well as the number of loop iterations.
+    if (any(out_size > vec2<u32>(65535u)) || any(size > out_size * 8u)) { return reduced_scene(uv); }
+    let lo = pixel * size;
+    let hi = lo + size;
+    let first = lo / out_size;
+    let last = (hi - 1u) / out_size;
+    var sum = vec3<f32>(0.0);
+    for (var y = first.y; y <= last.y; y += 1u) {
+        let wy = min(hi.y, (y + 1u) * out_size.y) - max(lo.y, y * out_size.y);
+        for (var x = first.x; x <= last.x; x += 1u) {
+            let wx = min(hi.x, (x + 1u) * out_size.x) - max(lo.x, x * out_size.x);
+            sum += scene_texel(i32(x), i32(y)) * f32(wx * wy);
+        }
+    }
+    return sum / f32(size.x * size.y);
+}
+
 @fragment
 fn fs(in: VertexOut) -> @location(0) vec4<f32> {
     var c: vec3<f32>;
+    let size = vec2<u32>(blit.width, blit.height);
+    let out_size = vec2<u32>(blit.out_width, blit.out_height);
+    if ((blit.options & 0x80000000u) != 0u && (any(size > out_size) || all(size == out_size))) {
+        return vec4<f32>(clamp(output_resolve(in.uv, size, out_size), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    }
     if (blit.width > blit.out_width + blit.out_width / 16u || blit.height > blit.out_height + blit.out_height / 16u) {
         return vec4<f32>(clamp(reduced_scene(in.uv), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
     }

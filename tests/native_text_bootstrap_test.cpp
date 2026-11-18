@@ -72,7 +72,15 @@ std::optional<Entry> find(const std::string &path) {
     check(path == "RPK.BIN", "wrong ISO source path");
     return missing ? std::nullopt : std::optional<Entry>{entry};
 }
+void read_native_file(const Entry &file, std::uint64_t at, void *out, std::size_t n) {
+    check(native_data && file.component == 1 && n && n <= (1u << 20), "bad named file request");
+    check(at <= file.size && n <= file.size - at, "named read exceeds RPK");
+    ++reads;
+    if (fail_read) throw std::runtime_error("fixture core: RPK source read failed");
+    for (std::size_t i = 0; i < n; ++i) static_cast<std::uint8_t *>(out)[i] = source_byte(at + i);
+}
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {
+    check(!native_data, "installed RPK fell back to a sector read");
     ++reads;
     check(opened && !missing && !entry.directory, "read without valid open RPK");
     check(count && count <= 64, "unbounded or empty disc read");
@@ -201,7 +209,7 @@ int main(int argc, char **argv) {
             setting("PS2_AT1_UI_PACKAGE", "/fixture/перевод/basic-ui.at1ui");
             boot.clear(); opened = false;
         } else if (name.starts_with("native-data")) {
-            from_disc = false; native_data = true;
+            from_disc = false; native_data = true; entry.component = 1;
             if (name == "native-data" || name == "native-data-source-ignored") {
                 use_ui = true; setting("PS2_AT1_UI_PACKAGE", "/fixture/перевод/basic-ui.at1ui");
                 if (name.ends_with("source-ignored")) setting("PS2_AT1_TEXT_SOURCE", "relative/unused-for-native-data");

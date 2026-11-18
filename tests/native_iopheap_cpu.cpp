@@ -58,7 +58,7 @@ void descriptor_closed() {
 }
 void begin(const char *image, bool native) {
     io::reset();
-    check(native ? disc::open(image) : disc_fixture::open_callback(image), "open production disc");
+    check(native ? disc::open_component_fixture(image) : disc_fixture::open_callback(image), "open production disc");
     check(disc::is_native_data() == native, "actual native or compatibility reader");
 }
 

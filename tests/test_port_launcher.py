@@ -151,7 +151,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     out += "],\"environment\":{"; first = true;
     for (auto key : {L"PS2_GS", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
                     L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
-                    L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
+                    L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
                     L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER",
                     L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
                     L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
@@ -207,6 +207,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         observed = json.loads((data / 'logs' / Path(payload['log'].replace('\\', '/')).name).read_text(encoding='utf-8'))['environment']
         self.assertEqual(observed['PS2_PLAYER_SETTINGS'], builder.winpath(data / 'player-settings.ini'))
         self.assertEqual(observed['PS2_PLAYER_MENU'], '0')
+        self.assertEqual(observed['PS2_RENDER_PERCENT'], '100')
+        self.assertEqual(observed['PS2_SCALE'], '')
         self.assertFalse((data / 'player-settings.ini').exists())  # launch itself does not rewrite preferences
         diagnostic, plan = native_json(exe, '--dry-run', '--frames', '1', env=env)
         self.assertEqual(diagnostic.returncode, 0, plan)
@@ -1106,6 +1108,36 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 self.assertEqual(sentinel.read_bytes(), b'must not be touched')
             finally:
                 link.unlink()
+
+    def test_native_display_render_handoff(self):
+        data = self.root / 'display contract'; data.mkdir()
+        saved = data / 'player-settings.ini'
+        args = ('--dry-run', '--renderer', 'native', '--user-data', builder.winpath(data))
+        for case, language in [('desktop-fhd', 'japanese'), ('desktop-4k', 'ru-opening')]:
+            result, plan = self.call(*args, '--profile', case, '--language', language)
+            self.assertEqual(result.returncode, 0, plan)
+            self.assertEqual(plan['environment']['PS2_RENDER_PERCENT'], '100')
+            self.assertNotIn('PS2_SCALE', plan['environment'])
+            self.assertNotIn('--widescreen', plan['argv'])
+        saved.write_text('[launcher]\nprofile=custom\nwidth=1600\nheight=900\nscale=4\nwidescreen=1\n', encoding='utf-8')
+        original = saved.read_bytes()
+        result, plan = self.call(*args)
+        self.assertEqual(result.returncode, 0, plan)
+        self.assertIn('--widescreen', plan['argv'])
+        self.assertEqual(plan['environment']['PS2_SCALE'], '4')
+        self.assertNotIn('PS2_RENDER_PERCENT', plan['environment'])
+        for percent in ('50','75','100','125','150','200'):
+            result, plan = self.call(*args, '--render-percent', percent, '--widescreen', '0')
+            self.assertEqual(result.returncode, 0, plan)
+            self.assertEqual(plan['environment']['PS2_RENDER_PERCENT'], percent)
+            self.assertEqual((plan['environment']['PS2_WINDOW_WIDTH'],plan['environment']['PS2_WINDOW_HEIGHT']), ('1600','900'))
+            self.assertNotIn('PS2_SCALE', plan['environment'])
+            self.assertNotIn('--widescreen', plan['argv'])
+        self.assertEqual(saved.read_bytes(), original)
+        for invalid in [('--render-percent','99'), ('--render-percent','050'), ('--render-percent','100','--scale','4')]:
+            result, plan = self.call(*args, *invalid)
+            self.assertEqual(result.returncode, 2, plan)
+            self.assertIn('render_percent', plan['error'])
 
     def test_profiles_ini_hd_and_no_windows_dry_run(self):
         textures = self.root / 'SLUS-21445/replacements'

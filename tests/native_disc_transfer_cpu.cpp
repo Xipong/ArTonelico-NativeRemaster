@@ -137,7 +137,7 @@ void run(const std::string &consumer, const std::string &mode, const std::filesy
     check(bool(f), "open expected ISO bytes");
     std::vector<std::uint8_t> source(static_cast<std::size_t>(f.tellg())); f.seekg(0);
     f.read(reinterpret_cast<char *>(source.data()), source.size()); check(bool(f), "read expected ISO bytes");
-    check(mode == "legacy" ? disc_fixture::open_callback(image.string()) : ps2::disc::open(image.string()), "mount production native or legacy source");
+    check(mode == "legacy" ? disc_fixture::open_callback(image.string()) : ps2::disc::open_component_fixture(image.string()), "mount production native or legacy source");
     const bool failing = mode == "truncated";
     prepare(consumer, source, mode == "clipped", mode == "watched");
     if (mode == "truncated") disc_fixture::truncate_payload(image, 0);

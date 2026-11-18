@@ -28,18 +28,26 @@ int main() {
     model::View view;view.width=1280;view.height=720;
     auto page=model::build(view,2);
     const std::array<std::string,7> basic{{"  Resolution: 1280 x 720","  Fullscreen: OFF","> Present cap: 60 FPS",
-        "  More settings","  Audio settings","  Preview for 15 s","  Back / cancel"}};
+        "  Display settings","  Audio settings","  Preview for 15 s","  Back / cancel"}};
     assert(page.rows==basic && page.note=="Output cap; game speed fixed");
     view.fps=0;page=model::build(view,2);
     assert(page.rows[2]=="> Present cap: Unlimited" && page.note=="No cap; game speed unchanged");
     view.advanced=true;view.cursor=0;view.present_mode=4;
     page=model::build(view,3);
-    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Scale (restart): 1x","  Mode (restart): Relaxed",
+    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Display settings","  Mode (restart): Relaxed",
         "> Queue (restart): Auto","  Basic settings","  Preview for 15 s","  Back / cancel"}};
     assert(page.rows==advanced && page.note=="Auto: backend queue depth");
     view.frame_latency=8;page=model::build(view,3);
     assert(page.rows[3]=="> Queue (restart): 8 frames" && page.note=="Lower may reduce input delay");
     view.audio=true;view.audio_mode=1;view.audio_background=1;view.audio_output_default=false;
+    view.next_widescreen=true;view.aspect_pending=true;view.render_pending=true;view.render_percent=150;
+    const auto display=model::build(view,1);
+    assert(display.rows[0]=="  Aspect: 16:9 (partial) *");
+    assert(display.rows[1]=="> Render: 150% (SS target) *" && display.note=="Supersample target; restart");
+    std::u32string ru;
+    assert(model::russian_line(1,display.rows[0],ru) && ru==U"  Формат: 16:9 (частично) *");
+    assert(model::russian_line(2,display.rows[1],ru) && ru==U"> Рендер: 150% (суперсэмпл.) *");
+    view.advanced=false;
     std::snprintf(view.audio_output_name.data(),view.audio_output_name.size(),"USB headphones");
     page=model::build(view,0);
     assert(page.rows[0]=="> Audio: Direct" && page.rows[1]=="  Background: Mute");
@@ -76,8 +84,12 @@ int main() {
         view.present_mode=mode;view.frame_latency=queue;fits(view);
     }
     for(const auto cursor:{0,100,150,200}) {view.cursor=cursor;fits(view);}
-    for(int scale=1;scale<=6;++scale) {view.scale=scale;fits(view);}
     view.audio=true;
+    for(int scale=1;scale<=6;++scale) {view.scale=scale;fits(view);}
+    for(bool wide:{false,true})for(bool pending:{false,true})for(const int percent:{50,75,100,125,150,200}){
+        view.next_widescreen=wide;view.aspect_pending=pending;view.render_pending=pending;view.render_percent=percent;fits(view);
+    }
+    view.advanced=false;
     for(int audio=0;audio<=1;++audio)for(int background=0;background<=1;++background) {
         view.audio_mode=audio;view.audio_background=background;fits(view);
     }

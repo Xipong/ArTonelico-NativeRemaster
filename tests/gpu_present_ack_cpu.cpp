@@ -83,6 +83,9 @@ void wgpuCommandBufferRelease(WGPUCommandBuffer) {}
 void wgpuCommandEncoderRelease(WGPUCommandEncoder) {}
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *) { return true; }
 WGPUFuture wgpuBufferMapAsync(WGPUBuffer, WGPUMapMode, std::size_t, std::size_t, WGPUBufferMapCallbackInfo) { std::abort(); }
+// The static isolated-replay owner's destructor is linked even when the fixture
+// never allocates replay resources.
+void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
 // GCC sanitizer metadata may retain the unused mip compiler worker thunk.
 WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *) { std::abort(); }
 void wgpuShaderModuleRelease(WGPUShaderModule) { std::abort(); }

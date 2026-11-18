@@ -1,44 +1,89 @@
-# Target resolution and native raster detail
+# Display-driven GS raster and supersampling
 
-The primary GPU renderer is not a 640x448 bitmap enlarged by the window. It
-rasterizes geometry into `SCALE x SCALE` samples for each compatibility pixel.
-Those samples survive the display extraction. With a 640x448 game frame:
+`PS2_RENDER_PERCENT=50|75|100|125|150|200` selects the native windowed GPU
+renderer’s sample density. The public handoff is `100`; an absent variable
+selects the internal legacy `PS2_SCALE` path. The raw headless/mirror path has
+no drawable and still uses legacy scale. No `PS2_OUTPUT_WIDTH` or
+`PS2_OUTPUT_HEIGHT` is needed: `PS2_WINDOW_WIDTH` and `PS2_WINDOW_HEIGHT` request
+SDL client size, while the renderer receives the **actual drawable pixels**
+through the existing surface attach/resize API. Black bars do not count.
 
-| Profile | Internal sample grid | Display viewport |
-| --- | --- | --- |
-| desktop-qhd (6x) | 3840x2688 | 2560x1440 |
-| desktop-4k (6x) | 3840x2688 | 3840x2160 |
+## Cold raster grid, live output rectangle
 
-The existing source-bound Hor+ camera projection remains unchanged. Native UI,
-original low-resolution art and render-target effects retain their own existing
-paths; more raster samples do not invent higher-resolution source textures.
-This is still the GS-compatible sample-storage ABI, **not** an independent
-2560x1440/3840x2160 scene framebuffer or a claim of full native scene ownership.
+At device startup, fit the drawable to the current 16:9 or 4:3 policy. Multiply
+both fitted dimensions by the percentage and round up. Use the smallest
+integer GS grid that covers both target dimensions on the title’s normal
+640×448 raster, limited by the device and the existing 6× renderer cap. The
+percentage is a **target minimum before quantization and caps**, not a promise
+of exact raster dimensions or a guarantee on every device.
 
-## Exact target-area resolve
+At game scanout the renderer uses DISPLAY’s actual source size and source-bound
+aspect, and logs distinct sample dimensions separately from output size. If a
+mode repeats field rows, those do not count as new detail. A late host resize,
+DPI change or queued DAR change updates the viewport and resolve immediately;
+it does not reallocate GS VRAM or change its sample layout. Restart at the new
+drawable/percentage to select a different grid. Late output growth can outgrow
+the original grid. Historical AT1 gameplay logs show `SetGsCrt interlace 1 mode
+0x2 field 0` (not the runtime’s row-duplication mode); packaged live-game visual
+acceptance is separate from the offscreen test below.
 
-For ordinary downsampling (both axes at least 1:1, at most 8:1), presentation now
-integrates each source sample's exact area covered by the destination pixel.
-The old path averaged several bilinear reconstructions. That filtered the image
-twice and, particularly at UHD, softened X even though source and destination
-both had 3840 columns. The new path leaves the 1:1 axis intact and resolves only
-the necessary coverage on the reduced axis. It uses the same immutable current
-and previous field buffers, preserves existing field blend behavior, and does
-not change camera, aspect ratio, viewport placement or frame timing.
+| QHD widescreen request | Grid (if supported) | GS raster for 640×448 | Minimum scratch binding/buffer limit |
+| --- | ---: | ---: | ---: |
+| 50% | 2× | 1280×896 | 32 MiB |
+| 75% | 3× | 1920×1344 | 72 MiB |
+| 100% | 4× | 2560×1792 | 128 MiB |
+| 125% | 5× | 3200×2240 | 200 MiB |
+| 150% | 6× | 3840×2688 | 288 MiB |
+| 200% | 6×, capped from 8× | 3840×2688 | 288 MiB |
 
-Tiny windows exceeding 8:1 reduction and mixed enlargement/reduction retain the
-previous bounded reconstruction. Upscaling, sharp/soft presentation options and
-edge-AA selection are unchanged outside the reduction branch. This is an
-image-quality repair in the actual target-resolution resolve, not a new scene
-interpolator, geometry replay path or full-game visual acceptance.
+The GS re-rasterizes geometry at independent sample positions; this is not a
+640×448 image enlarged by a display filter. `SCALE` specializes the compute
+shaders, tiles and swizzled per-texel sample layout. Scratch costs `8 MiB × S²`
+(two display fields plus copy/snapshot); GS VRAM and its large readback each
+cost `4 MiB × S²`. Those figures exclude caches, transient work and the surface.
+The automatic lane logs any clamp to the highest permitted grid, including
+limits preventing the 100% target. Buffer limits do not guarantee free memory.
 
-## Regression witness
+## Coverage resolve, not MSAA
 
-Run `python tests/run_native_blit_linux.py --out /tmp/native-blit` with wgpu-py
-and NumPy installed. The test runs the production vertex/fragment entry points
-offscreen at QHD and UHD with field blending on/off, comparing GPU readback to
-an independent rational-area CPU oracle. It also covers 8:1, odd dimensions,
-scissor, unity-X detail, and unchanged extreme/mixed-axis fallback. An optional
-`--names DIR` uses private battle-name captures; no game assets are bundled.
-The old bilinear path is a negative control obtained by removing only the new
-area branch. This verifies resolve mathematics, not live gameplay or GPU timing.
+The display kernel keeps the GS samples. The blit integrates their exact pixel
+coverage wherever either axis reduces within 8:1. A unity axis is unfiltered;
+in a mixed case the enlargement axis blends only where an output pixel crosses
+a sample boundary. Exact unity takes the matching sample. Extreme shrink uses
+the existing bounded fallback. Without any reduction, ordinary enlargement
+still uses the chosen presentation look. The optional image-space edge filter
+is separate from the supersample resolve.
+
+No independent scene framebuffer, replacement VFX or change to guest camera,
+texture sampling, blend/depth, pixel-art or deinterlace rules is introduced.
+Low-resolution art and video remain limited by their source detail. The new
+filter operates after compositing, preserves existing previous/current field
+selection, and does not feed back into render targets or raw GS captures.
+Raw captures still use their established format and active GS scale, not the
+host viewport or coverage filter; headless captures keep legacy sizing.
+
+## Reproduce the native raster witness
+
+From the project root on WSL, use the shared Windows llvm-mingw/wgpu-native SDK,
+a Windows Vulkan adapter and the workspace Python (NumPy/Pillow):
+
+```sh
+/home/xipong/agent-work-main/scripts/agent-storage run --task at1-render-offscreen \
+  --keep out/render-percent.json --keep out/legacy-1x.png \
+  --keep out/qhd-100.png --keep out/qhd-125.png --keep out/qhd-vs-legacy-diff.png -- \
+  /home/xipong/agent-work-main/scripts/agent-python tests/run_render_percent_wgpu.py
+```
+
+The fixture dispatches the complete production `raster` and `display` WGSL
+using a production triangle record and GS swizzle tables, then runs the complete
+production `blit` into an offscreen texture. The 1×, 4× and 5× cases use the same
+triangle and same 2560×1440 output. Readback proves distinct edge samples before
+presentation and compares every resolved RGB pixel with an independent rational
+area oracle (≤1 LSB). The extra cases cover mild mixed shrink/grow and bit-exact
+unity. The PNG difference isolates edge changes, not framing or whole-image
+shifts. It uses synthetic geometry, not a retail image, timing run, or VFX test.
+
+The older `tests/run_native_blit_linux.py` fixture independently covers the
+unchanged legacy shader lane, including distinct previous/current fields,
+legacy mixed-axis and extreme fallback, and unity-X detail. It needs wgpu-py;
+its `--out` should be pointed into the owned test directory.

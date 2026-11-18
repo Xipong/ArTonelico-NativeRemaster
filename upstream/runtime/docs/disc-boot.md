@@ -8,7 +8,7 @@ ArTonelico.exe '/path/to/game-data/boot.elf' --disc '/path/to/game-data/disc.at1
 
 Omit `--disc` to select `disc.at1layout` beside the supplied ELF. The runner requires an external ELF and an `AT1LAY01` component index. It refuses raw ISO, AT1PAK, and missing or invalid layout input. Renaming an unsupported input to `.at1layout` does not make it valid. ISO and AT1PAK are offline import sources only.
 
-The runner reads the external ELF into a bounded buffer and authenticates those same loaded bytes against the supported retail identity. The layout provides the original `SYSTEM.CNF` and ISO9660 index: `BOOT2` supplies the guest’s `cdrom0:` program name, not the host filename. Component reads preserve original disc bytes and logical sector addresses for guest file and CD/DVD consumers.
+The runner reads the external ELF into a bounded buffer and authenticates those same loaded bytes against the supported retail identity. The layout names the installed `system/SYSTEM.CNF`: `BOOT2` supplies the guest’s `cdrom0:` program name, not the host filename. Boot and regular file lookups use the layout roster without reading ISO9660. Original disc bytes and sector addresses remain available for CD/DVD LBA callers; directory metadata is resolved on demand.
 
 `--game-dir DIR` remains independent of game-data location. It selects an existing folder for recordings, live translation caches, and default user state. `--quick-dir` and an explicit memory-card location retain their precedence. Keep the imported data unchanged while the runner is open.
 

@@ -22,6 +22,8 @@ enum Id { play_id = 100, settings_id, exit_id, main_status,
     music_id, music_browse_id, music_original_id, audio_mode_id, audio_device_id, audio_default_id, present_mode_id, frame_latency_id,
     save_id = IDOK, cancel_id = IDCANCEL };
 const std::vector<W> profiles{L"desktop-fhd", L"desktop-qhd", L"desktop-4k", L"steam-deck", L"custom"};
+constexpr int aspect_id=299;
+const std::vector<W> legacy_scales{L"1",L"2",L"3",L"4",L"5",L"6"};
 const std::vector<W> present_modes{L"auto",L"fifo",L"mailbox",L"immediate",L"relaxed"};
 const std::vector<W> cursors{L"auto", L"100", L"150", L"200"};
 const std::vector<W> presentation_labels = [] {
@@ -127,7 +129,8 @@ struct App {
         try {
             Settings s = services.effective(current);
             W fps = value(s, L"fps_limit", L"60");
-            W status = value(s, L"width") + L" × " + value(s, L"height") + (value(s, L"fullscreen") == L"1" ? L"  •  полный экран" : L"  •  окно") + L"  •  рендер " + value(s, L"scale") + L"×\r\n";
+            const W raster=s.count(L"render_percent")?value(s,L"render_percent")+L"%":value(s,L"scale")+L"× (старый режим)";
+            W status = value(s, L"width") + L" × " + value(s, L"height") + (value(s, L"fullscreen") == L"1" ? L"  •  полный экран" : L"  •  окно") + L"  •  рендер " + raster + L"\r\n";
             status += L"Максимум вывода: " + (fps == L"0" ? W(L"без лимита") : fps + L" FPS") + L"  •  " + (value(s, L"no_limit") == L"1" ? W(L"ускорение игры (без pacing)") : W(L"обычная скорость ~60 Гц"));
             status += L"\r\nЯзык игры: " + (value(s, L"language", L"japanese") == L"japanese" ? W(L"日本語 / японский") : W(L"RU-opening / частичный"));
             status += L"\r\nМузыка: " + (s.count(L"music_pack") ? (value(s, L"music_pack").empty() ? W(L"оригинальная") : W(L"выбран WAV/FLAC-пак")) : W(L"оригинал / наследуемый пак"));
@@ -138,9 +141,9 @@ struct App {
         const int i = selected(settings, profile_id);
         if (i < 0 || i >= 4) return;
         populating = true;
-        const int sizes[][3]{{1920,1080,4},{2560,1440,6},{3840,2160,6},{1280,800,2}};
+        const int sizes[][2]{{1920,1080},{2560,1440},{3840,2160},{1280,800}};
         set(settings, width_id, std::to_wstring(sizes[i][0])); set(settings, height_id, std::to_wstring(sizes[i][1]));
-        choose(settings, scale_id, sizes[i][2] - 1);
+
         // A profile is a starting point; window mode is independently editable.
         choose(settings, fullscreen_id, i == 3 ? 1 : 0); populating = false;
     }
@@ -153,10 +156,14 @@ struct App {
         label(settings, L"Профиль", 28, 116, 180); combo(settings, {L"Full HD · 1920 × 1080", L"QHD · 2560 × 1440", L"4K · 3840 × 2160", L"Steam Deck · 1280 × 800", L"Своё разрешение"}, profile_id, 228, 112, 310);
         label(settings, L"Ширина × высота", 28, 155, 185); edit(settings, value(s, L"width", L"1920"), width_id, 228, 151, 138, 10); label(settings, L"×", 376, 154, 22); edit(settings, value(s, L"height", L"1080"), height_id, 400, 151, 138, 10);
         label(settings, L"Режим окна", 562, 116, 230); combo(settings, {L"Окно", L"Полный экран"}, fullscreen_id, 562, 151, 250);
-        label(settings, L"Внутренний масштаб", 28, 194, 195); combo(settings, {L"1×",L"2×",L"3×",L"4×",L"5×",L"6×"}, scale_id, 228, 190, 138);
+        label(settings, L"Масштаб рендера", 28, 194, 195);
+        std::vector<W> raster_choices;
+        for(const auto &scale:legacy_scales)raster_choices.push_back(scale+L"× (старый)");
+        for(const int percent:at1_player_settings::render_percentages)raster_choices.push_back(std::to_wstring(percent)+L"%");
+        combo(settings, raster_choices, scale_id, 228, 190, 166);
         label(settings, L"Курсор", 400, 194, 130); combo(settings, {L"Авто / DPI",L"100%",L"150%",L"200%"}, cursor_id, 562, 190, 250);
         label(settings, L"Макс. вывода FPS", 28, 233, 195); combo(settings, presentation_labels, fps_id, 228, 229, 138, true);
-        label(settings, L"0 = без лимита; это потолок, не новые кадры анимации.", 400, 232, 412, 44);
+        label(settings, L"Формат", 400, 233, 130); combo(settings,{L"4:3 (классика)",L"16:9 (частично)"},aspect_id,562,229,250);
         label(settings, L"Скорость игры", 28, 278, 195); combo(settings, {L"Обычная · ~60 Гц игры",L"Без pacing · ускорение игры/звука"}, speed_id, 228, 274, 584);
         label(settings, L"Язык игры", 28, 317, 195); combo(settings, {L"日本語 · японский (оригинал)",L"RU-opening · русский пролог и базовый UI"}, language_id, 228, 313, 584);
         label(settings, L"RU-opening — НЕ полный перевод. Японский выбран по умолчанию.", 228, 350, 584);
@@ -188,7 +195,14 @@ struct App {
         choose(settings, frame_latency_id, index_of({L"0",L"1",L"2",L"3",L"4",L"5",L"6",L"7",L"8"},value(s,L"frame_latency",L"0")));
         choose(settings, audio_mode_id, value(s, L"audio_mode", L"adaptive") == L"direct");
         choose(settings, profile_id, index_of(profiles, value(s, L"profile", L"desktop-fhd")));
-        choose(settings, scale_id, index_of({L"1",L"2",L"3",L"4",L"5",L"6"}, value(s, L"scale", L"4"), 3));
+        int raster_index=index_of(legacy_scales,value(s,L"scale"),-1);
+        if(raster_index<0){
+            const int percent=at1_player_settings::parse_render_percent(std::wstring_view(value(s,L"render_percent",L"100")));
+            const auto &choices=at1_player_settings::render_percentages;
+            const auto item=std::find(choices.begin(),choices.end(),percent?percent:at1_player_settings::default_render_percent);
+            raster_index=int(legacy_scales.size())+int(item-choices.begin());
+        }
+        choose(settings,scale_id,raster_index);choose(settings,aspect_id,value(s,L"widescreen")==L"1");
         choose(settings, fullscreen_id, value(s, L"fullscreen", L"0") == L"1"); choose(settings, language_id, value(s, L"language", L"japanese") == L"ru-opening");
         choose(settings, cursor_id, index_of(cursors, value(s, L"cursor_scale", L"auto"))); choose(settings, speed_id, value(s, L"no_limit", L"0") == L"1");
         set(settings, fps_id, value(s, L"fps_limit", L"60"));
@@ -199,11 +213,15 @@ struct App {
         int profile = selected(settings, profile_id);
         if (profile < 0 || profile >= int(profiles.size())) throw std::runtime_error("select a resolution profile");
         next[L"profile"] = profiles[size_t(profile)];
-        for (auto k : {L"width",L"height",L"scale"}) next.erase(k);
+        for (auto k : {L"width",L"height",L"scale",L"render_percent"}) next.erase(k);
         if (profile == 4) {
             next[L"width"] = text(settings, width_id); next[L"height"] = text(settings, height_id);
-            next[L"scale"] = std::to_wstring(selected(settings, scale_id) + 1);
         }
+        const int raster=selected(settings,scale_id),legacy_count=int(legacy_scales.size());
+        if(raster<0||raster>=legacy_count+int(at1_player_settings::render_percentages.size()))throw std::runtime_error("select render resolution");
+        if(raster<legacy_count)next[L"scale"]=legacy_scales[size_t(raster)];
+        else next[L"render_percent"]=std::to_wstring(at1_player_settings::render_percentages[size_t(raster-legacy_count)]);
+        next[L"widescreen"]=selected(settings,aspect_id)==1?L"1":L"0";
         next[L"fullscreen"] = selected(settings, fullscreen_id) == 1 ? L"1" : L"0";
         next[L"language"] = selected(settings, language_id) == 1 ? L"ru-opening" : L"japanese";
         next[L"fps_limit"] = text(settings, fps_id);
@@ -299,7 +317,7 @@ LRESULT CALLBACK window_proc(HWND w, UINT message, WPARAM wp, LPARAM lp) {
                 Settings next = app->candidate(); app->services.save(next); app->current = std::move(next); app->close_settings(); app->refresh();
             } else if (id == cancel_id) app->close_settings();
             else if (id == profile_id && notification == CBN_SELCHANGE) app->preset();
-            else if (!app->populating && ((notification == EN_CHANGE && (id == width_id || id == height_id)) || (id == scale_id && notification == CBN_SELCHANGE))) choose(w, profile_id, 4);
+            else if (!app->populating && notification == EN_CHANGE && (id == width_id || id == height_id)) choose(w, profile_id, 4);
             else if (id == music_id && notification == EN_CHANGE && !app->populating) app->music_changed = true;
             else if (id == audio_default_id) { set(w,audio_device_id,L""); }
             else if (id == music_original_id) { app->music_changed = true; set(w, music_id, L""); }

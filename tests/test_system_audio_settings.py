@@ -13,11 +13,12 @@ class SystemAudio(unittest.TestCase):
   self.assertIn(apply.split(';')[0]+';',source);self.assertGreater(source.index('if(g_pipe&&target.audio_mode>=0)'),source.index('if(!set_window(target))'))
   code=r'''
 #include "settings.hpp"
+#include "quickmenu.hpp"
 #include "at1_system_menu.hpp"
 #include "stretch.hpp"
 #include <cassert>
 namespace page=ps2::at1_system_menu;
-namespace quickmenu {enum class Command{none,settings,resolution,fullscreen,fps,cursor,scale,apply,cancel};}
+
 host_settings::Session g_settings;bool g_system_settings=false,g_system_advanced=false,g_system_audio=false;
 struct Desktop {bool focus=true;bool focused()const{return focus;}} g_desktop;
 host_settings::Video g_live_video;
@@ -58,7 +59,7 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  assert(!run(page::Command::apply)&&!g_settings.preview&&!audio_pipe.adaptive_requested());
  assert(g_settings.note.starts_with("Not saved:"));
  assert(page::row_commands(false)[4]==page::Command::audio);
- assert(page::row_commands(true)[1]==page::Command::scale);
+ assert(page::row_commands(true,true)[1]==page::Command::render_percent);
  at1_player_settings::Video unknown;assert(!at1_player_settings::video_patch(unknown).contains("audio_mode"));
  unknown.audio_mode=2;bool rejected=false;try{(void)at1_player_settings::video_patch(unknown);}catch(...){rejected=true;}assert(rejected);
  // New page fields save/restore through the same real transaction.

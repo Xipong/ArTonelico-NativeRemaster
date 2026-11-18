@@ -1,4 +1,4 @@
-"""Exercise the production ISO index and offsets through the component mount.
+"""Exercise installed boot admission and low-level component/LBA fixtures.
 
 Set AT1_COMPONENT_WIN_CXX to the native llvm-mingw clang++.exe (WSL) to run
 these same cases on Windows. The Windows binary uses wide command-line paths.
@@ -135,9 +135,32 @@ def test_full_disc_reads(executable, package, mode):
     witness(executable, mode, layout, raw)
 
 
+def named_package(root):
+    # No PVD, ISO root or file records: only the admitted index names these
+    # components. A sector-based bootstrap cannot pass this fixture.
+    cnf = b'BOOT2 = cdrom0:\\SLPS_256.04;1\r\n'
+    elf = b'\x7fELF\x01\x01\x01'.ljust(61, b'\x7c')
+    files = {0: ('_disc/gap-0.bin', bytes(20 * SECTOR)),
+             20 * SECTOR: ('system/SYSTEM.CNF', cnf),
+             20 * SECTOR + len(cnf): ('_disc/gap-1.bin', bytes(SECTOR - len(cnf))),
+             21 * SECTOR: ('boot.elf', elf),
+             21 * SECTOR + len(elf): ('_disc/gap-2.bin', bytes(SECTOR - len(elf))),
+             22 * SECTOR: ('assets/RPK.BIN', bytes(SECTOR))}
+    rows = []
+    for offset, (name, data) in files.items():
+        path = root / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(data)
+        rows.append([offset, len(data), hashlib.sha256(data).hexdigest(), name])
+    layout = root / 'disc.at1layout'
+    layout.write_bytes(layout_bytes(23 * SECTOR, rows))
+    return layout, rows
+
+
 @pytest.mark.parametrize('mode', ['boot-explicit', 'boot-auto'])
 def test_direct_boot_uses_original_guest_identity(executable, package, mode):
-    layout, raw, _ = package
+    _, raw, _ = package
+    layout, _ = named_package(raw.parent / 'данные с пробелами')
     witness(executable, mode, layout, raw)
 
 
@@ -166,11 +189,45 @@ def test_boot_refuses_missing_or_unsupported_data(executable, package, case):
         layout.unlink()
         mode = 'boot-reject-auto'
     else:
-        path = layout.parent / rows[2][3]
+        candidate, rows = named_package(layout.parent)
+        path = layout.parent / 'system/SYSTEM.CNF'
         data = path.read_bytes()
         assert b'BOOT2' in data
         path.write_bytes(data.replace(b'BOOT2', b'OTHER', 1))
     witness(executable, mode, candidate, raw, boot)
+
+
+@pytest.mark.parametrize('fault', ['unmapped', 'unindexed-rpk', 'unaligned', 'duplicate-boot2'])
+def test_installed_rejects_incoherent_roster_or_boot(executable, package, fault):
+    original_layout, raw, _ = package
+    layout, rows = named_package(original_layout.parent)
+    root = layout.parent
+    mode = 'reject-installed'
+    if fault == 'unmapped':
+        (root / 'assets/RPK.BIN').replace(root / 'unmapped.bin')
+        rows[-1][3] = 'unmapped.bin'
+    elif fault == 'unindexed-rpk':
+        # An existing but unindexed file has no authority.
+        shutil.copyfile(root / 'assets/RPK.BIN', root / '_disc/gap-3.bin')
+        rows[-1][3] = '_disc/gap-3.bin'
+    elif fault == 'unaligned':
+        rows[-2][1] += 1
+        rows[-1][0] += 1
+        rows[-1][1] -= 1
+        gap = root / rows[-2][3]
+        gap.write_bytes(gap.read_bytes() + b'X')
+        rpk = root / rows[-1][3]
+        rpk.write_bytes(rpk.read_bytes()[1:])
+    else:
+        cnf = (root / 'system/SYSTEM.CNF').read_bytes() * 2
+        (root / 'system/SYSTEM.CNF').write_bytes(cnf)
+        rows[1][1] = len(cnf)
+        rows[2][0] = rows[1][0] + len(cnf)
+        rows[2][1] = rows[3][0] - rows[2][0]
+        (root / rows[2][3]).write_bytes(bytes(rows[2][1]))
+        mode = 'boot-reject-explicit'
+    layout.write_bytes(layout_bytes(23 * SECTOR, rows))
+    witness(executable, mode, layout, raw)
 
 
 @pytest.mark.parametrize('case', ['raw-with-suffix', 'unknown-family', 'unknown-version', 'gap', 'overlap',

@@ -57,5 +57,25 @@ int main(int argc, char **argv) {
     assert(v::supported_scale(UINT64_MAX, UINT64_MAX) == 6);
     assert(v::fit(0, 1080, false).width == 0);
     assert(v::fit(1920, -1, false).height == 0);
+    assert(v::render_percent(nullptr, value) && value == 0); // internal legacy lane
+    for (const int percent : {50, 75, 100, 125, 150, 200})
+        assert(v::render_percent(std::to_string(percent).c_str(), value) && value == percent);
+    for (const char *bad : {"", "0", "99", "050", "+100", " 100", "100 ", "100%", "200x"})
+        assert(!v::render_percent(bad, value));
+    const auto qhd = v::fit(2560, 1440, true);
+    const auto plan = [&](int percent, int cap = 6) { return v::raster_plan(qhd, 640, 448, percent, cap); };
+    assert(plan(50).scale == 2 && plan(75).scale == 3 && plan(100).scale == 4);
+    assert(plan(125).scale == 5 && plan(150).scale == 6);
+    assert(plan(200).requested_scale == 8 && plan(200).scale == 6);
+    assert(plan(100, 3).requested_scale == 4 && plan(100, 3).scale == 3);
+    assert(plan(125).width == 3200 && plan(125).height == 1800);
+    assert(plan(100, 0).scale == 0);
+    assert(v::raster_plan(v::fit(3440, 1440, true), 640, 448, 100, 6).scale == 4); // bars don't buy samples
+    assert(v::raster_plan(qhd, 640, 224, 100, 6).requested_scale == 7); // repeated field rows aren't samples
+    const auto largest = v::raster_plan(v::fit(INT_MAX, INT_MAX, true), 1, 1, 200, 6);
+    assert(largest.width == 4294967294u && largest.requested_scale == largest.width && largest.scale == 6);
+    assert(v::raster_plan(v::fit(1, 1, false), 640, 448, 50, 6).width == 1);
+    assert(v::raster_plan(qhd, 0, 448, 100, 6).scale == 0);
+    assert(v::presentation_options(7, false) == 7 && v::presentation_options(7, true) == 0x80000007u);
     std::cout << "native video contracts PASS\n";
 }

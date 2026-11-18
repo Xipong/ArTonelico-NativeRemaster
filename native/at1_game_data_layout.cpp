@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <map>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -255,6 +256,7 @@ struct Layout::State {
 #if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
     struct Extent {
         std::uint64_t end;
+        std::string name;
         Handle file;
     };
     std::vector<Extent> extents;
@@ -301,11 +303,20 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             rows.push_back({end, name, path_key(name)});
         }
         if (end != candidate->logical) fail("extents do not cover logical disc");
-        std::vector<std::string_view> keys;
-        keys.reserve(rows.size());
-        for (const auto &row : rows) keys.push_back(row.key);
-        std::sort(keys.begin(), keys.end());
-        if (std::adjacent_find(keys.begin(), keys.end()) != keys.end()) fail("case-insensitive duplicate component path");
+        struct Node { std::string_view spelling; bool directory; };
+        std::map<std::string_view, Node> nodes;
+        for (const auto &row : rows) {
+            auto slash = row.key.find('/');
+            for (;;) {
+                const bool directory = slash != std::string::npos;
+                const auto name = row.name.substr(0, slash);
+                const auto [it, inserted] = nodes.emplace(std::string_view(row.key).substr(0, slash), Node{name, directory});
+                if (!inserted && (!directory || !it->second.directory || it->second.spelling != name))
+                    fail("duplicate, case-colliding or aliasing component path");
+                if (!directory) break;
+                slash = row.key.find('/', slash + 1);
+            }
+        }
 
         candidate->extents.reserve(rows.size());
         end = 0;
@@ -313,7 +324,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
             try {
                 auto part = root.file(fs::path(row.name));
                 if (file_size(part) != row.end - end) fail("component file size mismatch");
-                candidate->extents.push_back({row.end, std::move(part)});
+                candidate->extents.push_back({row.end, std::string(row.name), std::move(part)});
             } catch (const std::exception &error) {
                 fail(std::string(row.name) + ": " + error.what());
             }
@@ -335,6 +346,39 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 std::uint64_t Layout::logical_bytes() const {
     const std::lock_guard lock(mutex_);
     return state_ ? state_->logical : 0;
+}
+
+std::vector<Layout::Component> Layout::components() const {
+    const std::lock_guard lock(mutex_);
+    std::vector<Component> result;
+#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+    if (state_) {
+        result.reserve(state_->extents.size());
+        std::uint64_t start = 0;
+        for (const auto &extent : state_->extents) {
+            result.push_back({extent.name, start, extent.end - start});
+            start = extent.end;
+        }
+    }
+#endif
+    return result;
+}
+
+void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {
+    const std::lock_guard lock(mutex_);
+#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+    if (!state_ || ordinal >= state_->extents.size()) fail("invalid component ordinal or closed reader");
+    const auto &extent = state_->extents[ordinal];
+    const auto length = extent.end - (ordinal ? state_->extents[ordinal - 1].end : 0);
+    if (offset > length || size > length - offset || (size && !out)) fail("read outside named component");
+    if (size) read_file(extent.file, offset, static_cast<char *>(out), size);
+#else
+    (void)ordinal;
+    (void)offset;
+    (void)out;
+    (void)size;
+    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
+#endif
 }
 
 std::size_t Layout::read(std::uint64_t offset, void *out, std::size_t size) {

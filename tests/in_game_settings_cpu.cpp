@@ -51,12 +51,36 @@ int main(int argc,char **argv){
     assert(!session.preview&&actual.fps==120&&s::read_player(path)==concurrent);
     session.edit();session.draft.fps=60;
     assert(!session.apply(500,[](const s::Video&,std::string &error){error="unsupported host mode";return false;}));
-    assert(!session.preview&&s::read_player(path)==concurrent);
+    assert(session.preview&&session.recovery&&s::read_player(path)==concurrent);
+    assert(session.cancel(setter)&&!session.preview);
     for(const std::string &bad:std::vector<std::string>{"[launcher]\nfps_limit=60\nFPS_LIMIT=144\n","[other]\nfps_limit=60\n",std::string("[launcher]\niso=\xc0\x80\n")}){
         bool rejected=false;try{(void)s::parse(bad);}catch(const std::exception&){rejected=true;}assert(rejected);
     }
     quickmenu::Menu menu;quickmenu::Values values;quickmenu::Picture picture;
+
+    menu.open(true);assert(menu.on_root_page());menu.draw(1920,1080,values,picture);
+    assert(picture.width>0&&picture.width<=1920&&picture.height<=1080);
+    menu.move(1);assert(menu.choose()==quickmenu::Command::settings&&menu.on_settings_page());
+    assert(menu.side()==quickmenu::Command::resolution);
+    menu.move(1);assert(menu.side()==quickmenu::Command::fullscreen);
+    menu.move(1);assert(menu.choose()==quickmenu::Command::fps);
+    menu.move(1);assert(menu.choose()==quickmenu::Command::cursor);
+    menu.move(1);assert(menu.choose()==quickmenu::Command::aspect);
+    menu.move(1);assert(menu.choose()==quickmenu::Command::render_percent);
+    menu.move(1);assert(menu.choose()==quickmenu::Command::apply&&menu.side()==quickmenu::Command::none);
+    values.video=session.current;values.persistent=true;values.preview=true;values.preview_seconds=13;
+    values.video.widescreen=true;values.video.render_percent=150;values.video.scale=0;
+    values.render_pending=values.aspect_pending=true;
+    menu.draw(1280,800,values,picture);
+    assert(picture.width<=1280&&picture.height<=800);
 #ifdef SETTINGS_NATIVE_FONT
+    const auto write_image=[&](const char *name){
+        std::ofstream image(std::filesystem::path(argv[1])/name,std::ios::binary);
+        image<<"P6\n"<<picture.width<<' '<<picture.height<<"\n255\n";
+        for(auto pixel:picture.rgba){const char rgb[]{char(pixel&255),char((pixel>>8)&255),char((pixel>>16)&255)};image.write(rgb,3);}
+        assert(image.good());
+    };
+    write_image("settings-panel-jp.ppm"); // JP release uses the original-fallback English PC labels
     assert(argc==3);
     ps2::at1_text::NativeFontConfig font;font.file=argv[2];font.face="Rounded Mplus 1c Medium";font.weight=500;font.em=20;font.baseline=19;
     assert(quickmenu::configure_font([&](char32_t ch,quickmenu::Glyph &glyph){
@@ -65,26 +89,11 @@ int main(int argc,char **argv){
         if(!ok)std::cerr<<"font failure "<<unsigned(ch)<<": "<<error<<'\n';
         glyph.advance=metrics.advance;return ok;
     }));
-#endif
-    menu.open(true);assert(menu.on_root_page());menu.draw(1920,1080,values,picture);
-    assert(picture.width>0&&picture.width<=1920&&picture.height<=1080);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::settings&&menu.on_settings_page());
-    assert(menu.side()==quickmenu::Command::resolution);
-    menu.move(1);assert(menu.side()==quickmenu::Command::fullscreen);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::fps);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::cursor);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::scale);
-    menu.move(1);assert(menu.choose()==quickmenu::Command::apply&&menu.side()==quickmenu::Command::none);
-    values.video=session.current;values.persistent=true;values.preview=true;values.preview_seconds=13;
-    menu.draw(1920,1080,values,picture);
-    assert(picture.width<=1920&&picture.height<=1080);
-#ifdef SETTINGS_NATIVE_FONT
-    std::ofstream image(std::filesystem::path(argv[1])/"settings-panel.ppm",std::ios::binary);
-    image<<"P6\n"<<picture.width<<' '<<picture.height<<"\n255\n";
-    for(auto pixel:picture.rgba){const char rgb[]{char(pixel&255),char((pixel>>8)&255),char((pixel>>16)&255)};image.write(rgb,3);}
+    menu.draw(1280,800,values,picture);
+    write_image("settings-panel.ppm"); // RU, real project font, no HWND
 #endif
     menu.move(1);assert(menu.choose()==quickmenu::Command::cancel);
-    assert(menu.back()&&menu.on_root_page());menu.move(1);assert(menu.choose()==quickmenu::Command::none&&menu.quit_armed());
+    assert(menu.back()&&menu.on_root_page());menu.move(2);assert(menu.choose()==quickmenu::Command::none&&menu.quit_armed());
     menu.move(-1);assert(!menu.quit_armed());menu.close();
     menu.open();menu.move(1);assert(menu.choose()==quickmenu::Command::settings);
     assert(menu.back()&&!menu.on_root_page());

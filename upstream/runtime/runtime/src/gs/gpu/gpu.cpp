@@ -167,6 +167,7 @@ struct Overlay {
 std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
 bool g_have_previous = false;
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
+int g_render_percent = 0; // nonzero only for output-driven primary startup with a drawable
 std::uint32_t g_sharp_2d = 1;
 
 std::uint32_t field_base(std::uint32_t field) { return g_copy_words + (field & 1u) * g_field_words; }
@@ -3916,6 +3917,14 @@ static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *t
 
 bool init(Mode m, const SurfaceTarget *target) {
     if (m == Mode::off) return false;
+    int render_percent = 0;
+    if (!native_video::render_percent(std::getenv("PS2_RENDER_PERCENT"), render_percent)) {
+        std::fprintf(stderr, "[video] PS2_RENDER_PERCENT must be 50, 75, 100, 125, 150 or 200\n");
+        std::exit(EXIT_FAILURE);
+    }
+    g_render_percent = m == Mode::primary && target ? render_percent : 0;
+    if (render_percent && !g_render_percent)
+        std::fprintf(stderr, "[video] PS2_RENDER_PERCENT requires the primary GPU with an initial drawable; retaining the raw PS2_SCALE path\n");
     reset_downloads(true);
     page_cache_resource_changed();
     g_download_page.owner = std::this_thread::get_id();
@@ -3927,7 +3936,13 @@ bool init(Mode m, const SurfaceTarget *target) {
 #else
     const bool windows = false;
 #endif
-    if (!select_backend(windows, target)) return false;
+    if (!select_backend(windows, target)) {
+        if (g_render_percent) {
+            std::fprintf(stderr, "[video] output-driven raster requires a surface-compatible GPU; refusing software GS fallback\n");
+            std::exit(EXIT_FAILURE);
+        }
+        return false;
+    }
     g_queue = wgpuDeviceGetQueue(g_device);
 
     if (const std::string spec = os::env("PS2_GPU_PROFILE"); !spec.empty()) {
@@ -3955,7 +3970,22 @@ bool init(Mode m, const SurfaceTarget *target) {
     }
     const auto replay_copy_source=g_replay_verify?WGPUBufferUsage_CopySrc:WGPUBufferUsage_None;
     int requested_scale = 1;
-    if (!native_video::scale(std::getenv("PS2_SCALE"), requested_scale)) {
+    const int limit = native_video::supported_scale(g_video_limits.maxStorageBufferBindingSize, g_video_limits.maxBufferSize);
+    if (g_render_percent) {
+        // SCALE is a cold GS VRAM/scratch/swizzle and WGSL specialization contract.
+        // SDL already supplied physical drawable pixels; don't use client-size hints.
+        const auto rect = native_video::fit(static_cast<int>(target->width), static_cast<int>(target->height), g_options.widescreen);
+        const auto plan = native_video::raster_plan(rect, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_render_percent, limit);
+        if (!plan.scale) {
+            std::fprintf(stderr, "[video] output-driven raster requires a nonempty drawable and device capacity for the GS sample grid\n");
+            std::exit(EXIT_FAILURE);
+        }
+        requested_scale = plan.scale;
+        std::fprintf(stderr, "[video] render %d%%: fitted %dx%d, target %ux%u, AT1 reference %ux%u, requested grid %ux, selected %dx (cap %dx; cold)%s\n",
+                     g_render_percent, rect.width, rect.height, plan.width, plan.height, native_video::kAt1RasterWidth,
+                     native_video::kAt1RasterHeight, plan.requested_scale, plan.scale, limit,
+                     plan.requested_scale > static_cast<unsigned>(plan.scale) ? "; capped below target" : "");
+    } else if (!native_video::scale(std::getenv("PS2_SCALE"), requested_scale)) {
         std::fprintf(stderr, "[video] PS2_SCALE must be an integer in 1..%d\n", native_video::kMaxScale);
         std::exit(EXIT_FAILURE);
     }
@@ -3966,7 +3996,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         std::fprintf(stderr, "[video] requested internal scale %dx requires scratch %llu bytes and VRAM/readback %llu bytes each; granted storage %llu, max buffer %llu. Highest scale fitting these bounds: %dx. Set PS2_SCALE explicitly; refusing silent fallback\n",
                      requested_scale, static_cast<unsigned long long>(required.scratch), static_cast<unsigned long long>(required.vram),
                      static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize), static_cast<unsigned long long>(g_video_limits.maxBufferSize),
-                     native_video::supported_scale(g_video_limits.maxStorageBufferBindingSize, g_video_limits.maxBufferSize));
+                     limit);
         std::exit(EXIT_FAILURE);
     }
     std::fprintf(stderr, "[video] internal scale %ux (not output resolution); VRAM %llu, scratch %llu bytes; granted storage %llu, buffer %llu, texture2D %u\n",
@@ -5084,6 +5114,10 @@ static bool prepare_surface(const SurfaceTarget &target) {
 }
 
 static bool surface_attach_failed() {
+    if (g_render_percent) {
+        std::fprintf(stderr, "[video] output-driven raster cannot present to this surface; refusing SDL/software fallback\n");
+        std::exit(EXIT_FAILURE);
+    }
 #ifndef __EMSCRIPTEN__
     if (!os::env("PS2_GPU_BACKEND").empty()) {
         std::fprintf(stderr, "[gpu] requested PS2_GPU_BACKEND cannot present to this surface; refusing SDL/software fallback\n");
@@ -5318,6 +5352,23 @@ std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at)
                         o.active ? 1u : 0u, o.fbp, o.fbw, o.psm, o.dbx, o.dby, static_cast<std::uint32_t>(o.x), static_cast<std::uint32_t>(o.y), o.width, o.height});
 }
 
+static void report_raster(const DisplaySource &src, native_video::Rect rect) {
+    // Source modes and output view can change, but not the allocated grid. Report
+    // a bounded set of changes and don't count bobbed/duplicated rows as detail.
+    static unsigned budget = 8;
+    if (!g_render_percent || !budget || rect.width <= 0 || rect.height <= 0) return;
+    const std::uint32_t rows = src.halved ? (src.height * g_scale + 1) / 2 : src.height * g_scale;
+    const std::array key{src.width * g_scale, rows, static_cast<unsigned>(rect.width), static_cast<unsigned>(rect.height)};
+    static std::array<std::uint32_t, 4> last{};
+    if (key == last) return;
+    last = key;
+    --budget;
+    const auto goal = native_video::raster_plan(rect, src.width, src.halved ? (src.height + 1) / 2 : src.height, g_render_percent, native_video::kMaxScale);
+    std::fprintf(stderr, "[video] GS raster %ux%u distinct samples%s -> %dx%d fitted output (target %ux%u)%s\n",
+                 key[0], key[1], src.halved ? "/field" : "", rect.width, rect.height, goal.width, goal.height,
+                 key[0] < goal.width || key[1] < goal.height ? "; current grid below target" : "");
+}
+
 bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override) {
     require_live_device();
     if (!g_surface) return false; // unhandled: the fallback caller still owns this source token
@@ -5336,8 +5387,10 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     push_display(src, current, param);
     const bool widescreen = aspect_override < 0 ? g_options.widescreen : aspect_override != 0;
     const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), widescreen);
-    const auto vw = rect.width, vh = rect.height;
-    const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u, static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
+    report_raster(src, rect);
+    const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u,
+                                  static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
+                                  native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     post::drain();  // the last picture is presented before this one's acquire
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
     post::g_blit_pending = true;
@@ -5599,7 +5652,7 @@ bool present_again() {
     std::memcpy(post::g_blit, g_picture.blit, sizeof post::g_blit);
     post::g_blit[5] = static_cast<std::uint32_t>(rect.width);
     post::g_blit[6] = static_cast<std::uint32_t>(rect.height);
-    post::g_blit[7] = ps2::video_options(); // F2/debug look must still work while EE is held
+    post::g_blit[7] = native_video::presentation_options(ps2::video_options(), g_render_percent != 0); // live look on enlargement
     post::g_blit_pending = true;
     const auto frame = g_pending_present_frame.exchange(0); // only this attempt may ACK it
     start_present(frame);

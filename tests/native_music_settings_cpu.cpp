@@ -17,7 +17,8 @@ int main(int argc,char**argv){
  auto untouched=saved;apply_audio_selection(untouched,false,std::string{},true);
  assert(untouched==saved); // canceled picker/untouched field does not erase the pack
  // Saving unrelated in-game video controls keeps launcher audio keys intact.
- const auto with_video=save_video(file,saved,Video{2560,1440,120,0,6,false});
+ Video video;video.width=2560;video.height=1440;video.fps=120;video.scale=6;
+ const auto with_video=save_video(file,saved,video);
  assert(with_video.at("music_pack")==path&&with_video.at("audio_mode")=="direct");
  candidate=with_video;apply_audio_selection(candidate,true,std::string{},false);
  atomic_ini(file,candidate);const auto reset=read_player(file);

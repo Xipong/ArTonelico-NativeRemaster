@@ -15,6 +15,8 @@ struct Entry {
     std::uint32_t sector;
     std::uint32_t size;
     bool directory;
+    std::size_t component = 0; // Native component ordinal + 1; never serialized.
+    std::uint64_t mount = 0;
 };
 
 using Reader = std::function<std::size_t(std::uint64_t offset, void *out, std::size_t size)>;
@@ -23,6 +25,8 @@ using Probe = std::function<bool(std::uint64_t offset, std::size_t size)>;
 // Native path mount accepts only a .at1layout component index. The callback
 // overload is for Web and developer sources; it does not open host files.
 bool open(const std::string &path);
+// CPU fixtures for split, arbitrary logical layouts. Not a launcher mode.
+bool open_component_fixture(const std::string &path);
 bool open(const std::string &name, std::uint64_t size, Reader reader, Probe probe = {});
 void close();
 bool is_open();
@@ -41,6 +45,11 @@ using ByteSink = std::function<void(std::size_t offset, const std::uint8_t *data
 // Native source/allocation errors throw before the first callback. The sink
 // owns publication policy and may use each pointer only during this call.
 bool read_native_bytes(std::uint64_t offset, std::size_t size, const ByteSink &sink);
+// File-relative reads select a single held component, not the LBA reader.
+void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::size_t size);
+bool read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink);
+// Reattach an old save's sector + size to an exact file in the current roster.
+Entry restore_file(Entry saved);
 // Bounded whole-file load for existing module/LOADFILE consumers. Native data
 // reads exact file bytes and publishes out only on success; container errors
 // propagate with out empty. Callback sources keep read()'s sector zero padding:

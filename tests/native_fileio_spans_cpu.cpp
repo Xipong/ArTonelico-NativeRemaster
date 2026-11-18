@@ -59,7 +59,7 @@ std::vector<std::uint8_t> read(const char *path) {
 void run(const std::string &layout, const std::string &mode, const char *path, const char *original) {
     const bool asynchronous = layout == "async", failing = mode == "truncated";
     const auto source = read(original);
-    check(mode == "legacy" ? disc_fixture::open_callback(path) : ps2::disc::open(path), "mount real file source");
+    check(mode == "legacy" ? disc_fixture::open_callback(path) : ps2::disc::open_component_fixture(path), "mount real file source");
     io::reset();
     const int opened = io::open(mode == "memory" ? "rom0:ROMVER" : "cdrom0:DATA.BIN", 1);
     check(opened == 3, "allocate real fd");

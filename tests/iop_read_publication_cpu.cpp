@@ -104,7 +104,11 @@ bool read(std::uint32_t sector, std::uint32_t count, void *out) {
     fixture::stage(std::uint64_t{sector} * kSector, out, std::size_t{count} * kSector);
     return !fixture::short_read;
 }
-void read_exact_bytes(std::uint64_t offset, void *out, std::size_t n) { fixture::stage(offset, out, n); }
+void read_native_file(const Entry &entry, std::uint64_t offset, void *out, std::size_t n) {
+    fixture::stage(std::uint64_t(entry.sector) * kSector + offset, out, n);
+}
+bool read_native_file(const Entry &, std::uint64_t, std::size_t, const ByteSink &) { return false; }
+bool read_file(const std::string &, std::size_t, std::vector<std::uint8_t> &) { return false; }
 }
 namespace ps2::iop {
 alignas(64) std::uint8_t g_ram[kRamSize];

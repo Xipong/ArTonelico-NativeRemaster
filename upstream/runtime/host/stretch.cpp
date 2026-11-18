@@ -53,8 +53,11 @@ std::size_t Stretcher::push(const std::int16_t *lr, std::size_t frames) {
 
 void Stretcher::publish_keep() {
     std::int64_t keep = read_;
-    if (stretching_) keep = std::min<std::int64_t>(cont_, static_cast<std::int64_t>(std::floor(nom_)) - kSeek - 8);
-    keep_.store(static_cast<std::uint64_t>(std::max<std::int64_t>(0, keep)), std::memory_order_release);
+    if (stretching_) {
+        const auto search_keep = static_cast<std::int64_t>(std::floor(nom_)) - kSeek - 8;
+        keep = std::max(read_, std::min(cont_, search_keep));
+    }
+    keep_.store(static_cast<std::uint64_t>(keep), std::memory_order_release);
 }
 
 void Stretcher::flush() {
@@ -105,7 +108,9 @@ std::size_t Stretcher::pull(std::int16_t *out, std::size_t frames, double tempo)
 bool Stretcher::step(double tempo) {
     const std::int64_t head = static_cast<std::int64_t>(this->head());
     const std::int64_t nom = static_cast<std::int64_t>(std::floor(nom_));
-    const std::int64_t lo = std::max<std::int64_t>(0, nom - kSeek), hi = nom + kSeek;
+    // read_ is the start of this stretch run. Earlier frames were already
+    // released by plain copy or flush; the producer is free to overwrite them.
+    const std::int64_t lo = std::max(read_, nom - kSeek), hi = nom + kSeek;
     if (hi + kHop > head || cont_ + kHop > head) return false;
 
     // Search on the stronger mid/side projection of the reference. A mono

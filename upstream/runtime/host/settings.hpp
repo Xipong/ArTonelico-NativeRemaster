@@ -9,7 +9,7 @@ using Video=at1_player_settings::Video;
 class Session {
 public:
     using Setter=std::function<bool(const Video &,std::string &)>;
-    Video current,draft;
+    Video boot,current,draft; // boot stays immutable; current is the last kept candidate
     std::filesystem::path path;
     at1_player_settings::Settings expected;
     std::string note;
@@ -41,7 +41,7 @@ public:
             if(cancel(set))note="Previous settings restored; edit again.";
             return false; // Never persist an unverified target after failed Apply.
         }
-        try{expected=at1_player_settings::save_video(path,expected,draft);}
+        try{expected=at1_player_settings::save_video(path,expected,draft,&current);}
         catch(const std::exception &e){
             const std::string error=e.what();
             // Failed rollback leaves the preview live and retryable. Put that
@@ -50,7 +50,15 @@ public:
             else note+="; Not saved: "+error;
             return false;
         }
-        current=draft;preview=false;note="Saved. Scale/present: restart.";return true;
+        current=draft;preview=false;
+        note=render_pending(current)||current.widescreen!=boot.widescreen||current.present_mode!=boot.present_mode||
+             current.frame_latency!=boot.frame_latency||current.audio_buffer!=boot.audio_buffer||current.audio_device!=boot.audio_device
+             ? "Saved. Restart to apply." : "Settings saved.";
+        return true;
+    }
+    bool render_pending(const Video &v) const {
+        return v.render_percent!=boot.render_percent||v.scale!=boot.scale||
+            (v.render_percent&&(v.fullscreen!=boot.fullscreen||(!v.fullscreen&&(v.width!=boot.width||v.height!=boot.height))));
     }
     bool tick(std::uint32_t now,bool focused,const Setter &set) {
         if(!preview || (focused&&static_cast<std::int32_t>(now-deadline)<0))return false;
@@ -63,6 +71,14 @@ inline int cycle(int current,int step,const std::vector<int> &options) {
     auto it=std::find(options.begin(),options.end(),current);
     if(it==options.end())return step<0?options.back():options.front();
     const auto index=int(it-options.begin()),n=int(options.size());return options[(index+(step<0?-1:1)+n)%n];
+}
+// Offer the committed legacy choice until a percentage is explicitly kept.
+// Cancel, timeout, and unrelated changes never migrate it.
+inline void step_render(Video &draft,const Video &current,int step) {
+    auto choices=at1_player_settings::render_percentages;
+    if(!current.render_percent)choices.insert(choices.begin(),0);
+    draft.render_percent=cycle(draft.render_percent,step,choices);
+    draft.scale=draft.render_percent?0:current.scale;
 }
 // Window-size choices, not internal GS scale or a promise of wider scene coverage.
 inline std::vector<std::pair<int,int>> sizes_for_display(std::pair<int,int> desktop,std::pair<int,int> selected) {

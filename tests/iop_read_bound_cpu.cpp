@@ -33,13 +33,14 @@ void write8(std::uint32_t a,std::uint8_t v) { ++dispatches; g_ram[phys(a)&(kRamS
 }
 namespace ps2::disc {
 bool is_native_data() { return false; }
-bool read_native_bytes(std::uint64_t,std::size_t,const ByteSink &) { return false; }
+bool read_native_file(const Entry &,std::uint64_t,std::size_t,const ByteSink &) { return false; }
+Entry restore_file(Entry saved) { return saved; }
 bool read(std::uint32_t sector,std::uint32_t count,void *out) {
     auto *p=static_cast<std::uint8_t *>(out);
     for(std::size_t i=0;i<std::size_t(count)*kSector;++i) p[i]=static_cast<std::uint8_t>(std::uint64_t(sector)*kSector+i);
     return true;
 }
-void read_exact_bytes(std::uint64_t,void *,std::size_t) { throw std::runtime_error("unexpected native read"); }
+void read_native_file(const Entry &,std::uint64_t,void *,std::size_t) { throw std::runtime_error("unexpected native read"); }
 }
 namespace ps2::iop::io { int read_to_iop(int fd, std::uint32_t dst, std::uint32_t size); }
 namespace io=ps2::iop::io;

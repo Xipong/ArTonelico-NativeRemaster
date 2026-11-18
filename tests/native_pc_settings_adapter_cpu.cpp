@@ -38,6 +38,8 @@ int main() {
     auto more=host;more.advanced=true;more.cursor=0;views.push_back(more);
     more.cursor=200;more.present_mode=3;more.frame_latency=8;views.push_back(more);
     auto audio=host;audio.audio=true;audio.audio_mode=1;audio.audio_background=1;views.push_back(audio);
+    auto display=host;display.advanced=display.audio=true;display.next_widescreen=true;
+    display.aspect_pending=display.render_pending=true;display.render_percent=150;views.push_back(display);
     auto preview=host;preview.preview=true;views.push_back(preview);
     preview.recovery=true;views.push_back(preview);
     std::snprintf(preview.note.data(),preview.note.size(),"REVERT FAILED: source fixture refused");views.push_back(preview);
@@ -52,7 +54,8 @@ int main() {
         const auto accent=chrome+8*48, left=chrome+17*48, right=chrome+18*48;
         const auto half=[](unsigned p){return ps2::ld16(p);};
         assert(half(accent+4)==56+selected*6 && half(accent+6)==27+selected*29 && half(accent+8)==0);
-        const bool adjust=!candidate.preview && !candidate.recovery && selected < (candidate.audio||candidate.advanced?4u:3u);
+        const bool adjust=!candidate.preview && !candidate.recovery &&
+            (candidate.advanced&&candidate.audio?selected<2:candidate.advanced?(selected<4&&selected!=1):candidate.audio?selected<4:selected<3);
         assert(half(left+8)==(adjust?0:0xffff) && half(right+8)==half(left+8));
         assert(half(left+4)+21==half(accent+4) && half(right+4)==half(accent+4)+326);
         // These exact encoded source strings also feed the native Cyrillic

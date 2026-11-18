@@ -1,4 +1,4 @@
-"""Real ISO bootstrap with fake sector/core endpoints; no game or runtime writes.
+"""Installed and callback RPK bootstrap with controlled source/core endpoints.
 
 Run under agent-storage. CXX and PS2_RUNTIME_PORT can select existing toolchains/
 headers. AT1_BOOTSTRAP_SANITIZE=1 enables ASan/UBSan for the same contracts.
@@ -70,8 +70,8 @@ class NativeTextBootstrapTests(unittest.TestCase):
         out.mkdir()
         cls.exe = out / 'bootstrap-test'
         cls.out = out
-        # Execute the actual public-host call, not a hand-maintained copy of
-        # its source-kind/buffer policy. Direct boot has no disc_elf buffer.
+        # Execute the actual public-host call for installed data. Callback
+        # cases call the adapter directly: the native host no longer boots ISO.
         host = (RUNTIME / 'host/main.cpp').read_text()
         marker = 'ps2::at1_text::configure_from_environment('
         start = host.index(marker); cursor = start + len(marker); depth = 1
@@ -85,6 +85,7 @@ class NativeTextBootstrapTests(unittest.TestCase):
             'std::span<const std::uint8_t> boot, std::string &text_error) {\n'
             ' [[maybe_unused]] const auto loaded_bytes = boot;\n'
             ' [[maybe_unused]] const auto disc_elf = from_disc ? boot : std::span<const std::uint8_t>{};\n'
+            ' if (from_disc) return ps2::at1_text::configure_from_environment(program, true, boot, text_error);\n'
             ' return ' + call + ';\n}\n')
         flags = ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'] if os.environ.get('AT1_BOOTSTRAP_SANITIZE') == '1' else []
         command([CXX, '-std=c++20', '-O1', '-g0', '-Wall', '-Wextra', '-Werror', *flags,

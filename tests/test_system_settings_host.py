@@ -44,7 +44,7 @@ def test_native_preview_countdown_caption(tmp_path):
     """Compile the production caption consumer without requiring the retail ELF."""
     source = (ROOT / 'native/at1_system_menu.cpp').read_text()
     begin = source.index('bool pc_line(')
-    end = source.index('\n}\n\nbool rasterize_pc_glyph', begin)
+    end = source.index('\n}', begin)+2
     body = source[begin:end]
     harness = r'''
 #include <string>
