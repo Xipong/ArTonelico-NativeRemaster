@@ -521,7 +521,7 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     const bool colour_draw = !depth_only && !alpha_only && g_round > 0.0f;
     const bool shifted = colour_draw && l.blend && !l.premul && l.src >= kSrcA;
     k[2].key = sv("BMODE");
-    k[2].value = !colour_draw || !l.blend && !l.premul ? 0.0 : l.premul == 1 ? 2.0 : l.premul == 2 ? 3.0 : shifted ? 1.0 : 0.0;
+    k[2].value = !colour_draw || (!l.blend && !l.premul) ? 0.0 : l.premul == 1 ? 2.0 : l.premul == 2 ? 3.0 : shifted ? 1.0 : 0.0;
     k[3].key = sv("BFAC");
     k[3].value = l.fix ? 1.0 : 0.0;
     k[4].key = sv("BINV");
@@ -1098,6 +1098,7 @@ bool scene_init(Context &ctx) {
     g_dual = wgpuDeviceHasFeature(ctx.device, WGPUFeatureName_DualSourceBlending);
     if (!build_layouts(ctx)) return false;
     make_scene_canvas_pipeline(ctx);
+    if (!g_gpu.scene_canvas_layout || !g_gpu.scene_canvas) return false;
     LV.dummy_buf = make_buffer(ctx, 256, WGPUBufferUsage_Storage);
     WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
     td.dimension = WGPUTextureDimension_2D;
@@ -1559,7 +1560,6 @@ WGPUBindGroup src_group_of(Gen &g, Gen &src) {
 WGPUComputePassEncoder scene_encode(WGPUCommandEncoder enc, std::uint32_t upto, WGPUComputePassEncoder pass,
                                        WGPUBindGroup scene_data) {
     using namespace live;
-    Context &c = *g_gpu.ctx;
     WGPUComputePassEncoder cp = pass;
     const auto open = [&] {
         if (!cp) cp = memlog::begin_compute(enc, nullptr);
