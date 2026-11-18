@@ -46,6 +46,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -208,13 +209,6 @@ WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
-bool g_native_ui_dense = false; // old explicit shader overrides may own only scale1 ABI
-bool g_native_rt_exact = false; // opt-in, admitted CT32 FST sprite experiment
-bool g_native_ui_direct = false; // direct 96px source coverage, no density lattice
-bool g_native_ui_high = false; // 96px source-owned PC atlas ABI
-bool g_native_ui_affine = false; // source-bound PC horizontal affine ABI
-bool g_native_ui_glyphs = false; // optional native glyph atlas ABI
-bool g_native_ui_stream = false; // optional compact logical-pixel transport ABI
 // The draw program with mipmap levels (HAS_MIP = true in gs.wgsl) takes as long to translate as all the others together on FXC, so it is built
 // in the background after the plain programs; a batch that needs it waits for it (pipeline_of), every other batch never does.
 WGPUComputePipeline g_raster_mip = nullptr;
@@ -2332,7 +2326,7 @@ bool wt::post_totals(std::uint64_t &ns, std::uint64_t &jobs) {
 
 WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
     if (size > g_video_limits.maxBufferSize || ((usage & WGPUBufferUsage_Storage) && size > g_video_limits.maxStorageBufferBindingSize)) {
-        std::fprintf(stderr, "[video] buffer %llu bytes exceeds device bounds (storage %llu, buffer %llu); lower PS2_SCALE or workload\n",
+        std::fprintf(stderr, "[video] buffer %llu bytes exceeds device bounds (storage %llu, buffer %llu); reduce output resolution or workload\n",
                      static_cast<unsigned long long>(size), static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize),
                      static_cast<unsigned long long>(g_video_limits.maxBufferSize));
         std::exit(EXIT_FAILURE);
@@ -2342,7 +2336,7 @@ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
     d.usage = usage;
     WGPUBuffer buffer = wgpuDeviceCreateBuffer(g_device, &d);
     if (!buffer) {
-        std::fprintf(stderr, "[video] GPU buffer allocation failed (%llu bytes); lower PS2_SCALE\n", static_cast<unsigned long long>(size));
+        std::fprintf(stderr, "[video] GPU buffer allocation failed (%llu bytes); reduce output resolution\n", static_cast<unsigned long long>(size));
         std::exit(EXIT_FAILURE);
     }
     return buffer;
@@ -3954,14 +3948,13 @@ static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *t
 
 bool init(Mode m, const SurfaceTarget *target) {
     if (m == Mode::off) return false;
-    int render_percent = 0;
-    if (!native_video::render_percent(std::getenv("PS2_RENDER_PERCENT"), render_percent)) {
+    int render_percent = 100;
+    if (const auto requested = os::env("PS2_RENDER_PERCENT"); !requested.empty() &&
+        (!native_video::render_percent(requested.c_str(), render_percent) || !render_percent)) {
         std::fprintf(stderr, "[video] PS2_RENDER_PERCENT must be 50, 75, 100, 125, 150 or 200\n");
         std::exit(EXIT_FAILURE);
     }
     g_render_percent = m == Mode::primary && target ? render_percent : 0;
-    if (render_percent && !g_render_percent)
-        std::fprintf(stderr, "[video] PS2_RENDER_PERCENT requires the primary GPU with an initial drawable; retaining the raw PS2_SCALE path\n");
     reset_downloads(true);
     page_cache_resource_changed();
     g_download_page.owner = std::this_thread::get_id();
@@ -4022,15 +4015,12 @@ bool init(Mode m, const SurfaceTarget *target) {
                      g_render_percent, rect.width, rect.height, plan.width, plan.height, native_video::kAt1RasterWidth,
                      native_video::kAt1RasterHeight, plan.requested_scale, plan.scale, limit,
                      plan.requested_scale > static_cast<unsigned>(plan.scale) ? "; capped below target" : "");
-    } else if (!native_video::scale(std::getenv("PS2_SCALE"), requested_scale)) {
-        std::fprintf(stderr, "[video] PS2_SCALE must be an integer in 1..%d\n", native_video::kMaxScale);
-        std::exit(EXIT_FAILURE);
-    }
+    } // Headless readback uses the canonical one-sample storage grid.
     g_scale = static_cast<std::uint32_t>(requested_scale);
     static_assert(kMemorySize == (4u << 20), "native_video resource math follows GS memory size");
     const auto required = native_video::resources(requested_scale);
     if (!native_video::supports_scale(requested_scale, g_video_limits.maxStorageBufferBindingSize, g_video_limits.maxBufferSize)) {
-        std::fprintf(stderr, "[video] requested internal scale %dx requires scratch %llu bytes and VRAM/readback %llu bytes each; granted storage %llu, max buffer %llu. Highest scale fitting these bounds: %dx. Set PS2_SCALE explicitly; refusing silent fallback\n",
+        std::fprintf(stderr, "[video] requested internal scale %dx requires scratch %llu bytes and VRAM/readback %llu bytes each; granted storage %llu, max buffer %llu. Highest scale fitting these bounds: %dx. reduce the requested output resolution\n",
                      requested_scale, static_cast<unsigned long long>(required.scratch), static_cast<unsigned long long>(required.vram),
                      static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize), static_cast<unsigned long long>(g_video_limits.maxBufferSize),
                      limit);
@@ -4096,26 +4086,9 @@ bool init(Mode m, const SurfaceTarget *target) {
     pld.bindGroupLayouts = &g_layout;
     g_pipeline_layout = wgpuDeviceCreatePipelineLayout(g_device, &pld);
 
-    // PS2_GS_SHADER=<file>: use this WGSL text instead of the built-in one (shader experiments without a rebuild)
-    std::string shader_text;
-    if (const std::string path = os::env("PS2_GS_SHADER"); !path.empty()) {
-        if (std::FILE *f = os::open(path.c_str(), "rb")) {
-            char buffer[65536];
-            for (std::size_t n; (n = std::fread(buffer, 1, sizeof buffer, f)) > 0;) shader_text.append(buffer, n);
-            const bool read_error = std::ferror(f) != 0;
-            std::fclose(f);
-            if (read_error || shader_text.empty()) {
-                std::fprintf(stderr, "[gpu] PS2_GS_SHADER: %s %s, using the built-in shader\n", read_error ? "cannot finish reading" : "empty file", path.c_str());
-                shader_text.clear();
-            } else {
-                std::fprintf(stderr, "[gpu] shader from %s (%zu bytes)\n", path.c_str(), shader_text.size());
-            }
-        } else {
-            std::fprintf(stderr, "[gpu] PS2_GS_SHADER: cannot read %s, using the built-in shader\n", path.c_str());
-        }
-    }
+    // One shader ABI owns all native UI, texture and exact-sampling features.
     WGPUShaderSourceWGSL source = WGPU_SHADER_SOURCE_WGSL_INIT;
-    source.code = shader_text.empty() ? view(kGsShader) : WGPUStringView{shader_text.data(), shader_text.size()};
+    source.code = view(kGsShader);
     WGPUShaderModuleDescriptor md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT;
     md.nextInChain = &source.chain;
     // DXC and the other compilers fuse a*b+c differently; with DXC the shader spells the fused sums out (EXPLICIT_FMA in gs.wgsl).
@@ -4128,16 +4101,14 @@ bool init(Mode m, const SurfaceTarget *target) {
     // wgpu normally adds its own run-time checks to the shader: every buffer index clamped where the graphics API does not
     // bound it already, and a counter in every loop that breaks out after very many rounds. gs.wgsl keeps its indices inside
     // its buffers itself (the explicit bounds there) and all its loops end, so PS2_GPU_TRUSTED=1 makes
-    // the built-in draw program without them (wgpu-native's wgpuDeviceCreateShaderModuleTrusted). On by default only for Intel graphics on Windows (trusted.hpp), where it was measured (a laptop); a shader loaded with PS2_GS_SHADER always keeps the checks.
+    // the built-in draw program without them (wgpu-native's wgpuDeviceCreateShaderModuleTrusted). On by default only for Intel graphics on Windows (trusted.hpp), where it was measured (a laptop).
 #ifdef _WIN32
     const bool is_windows = true;
 #else
     const bool is_windows = false;
 #endif
     const char *trusted_why = "";
-    // (PS2_GS_SHADER_TRUSTED=1 lets a shader loaded from a file go without them too, so a shader experiment is timed as the built-in one runs)
-    const bool trusted = (shader_text.empty() || os::env("PS2_GS_SHADER_TRUSTED") == "1") &&
-                         trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
+    const bool trusted = trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
     if (trusted) std::fprintf(stderr, "[gpu] draw program without wgpu's run-time checks (%s)\n", trusted_why);
     WGPUShaderModule module = trusted ? wgpuDeviceCreateShaderModuleTrusted(g_device, &md, WGPUShaderRuntimeChecks_None) : wgpuDeviceCreateShaderModule(g_device, &md);
 #endif
@@ -4147,38 +4118,14 @@ bool init(Mode m, const SurfaceTarget *target) {
     }
     std::fprintf(stderr, "[shader-startup] backend=%s compiler=%s stage=module ms=%.0f\n", g_shader_backend, g_dx12_compiler ? g_dx12_compiler : "native",
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
-    // a shader loaded with PS2_GS_SHADER may lack the later constants; TILE, EXPLICIT_FMA, SHARP and HAS_MIP are listed only when it declares them
-    const bool has_tile = shader_text.empty() || shader_text.find("override TILE") != std::string::npos;
-    const bool has_fma = shader_text.empty() || shader_text.find("override EXPLICIT_FMA") != std::string::npos;
-    const bool has_mip = shader_text.empty() || shader_text.find("override HAS_MIP") != std::string::npos;
-    const bool has_hd = shader_text.empty() || shader_text.find("override HAS_HD") != std::string::npos;
-    // Older explicit PS2_GS_SHADER overrides remain valid compatibility painters.
-    // No declared native UI entry means source-bound original list fallthrough.
-    const bool has_native_ui = shader_text.empty() || shader_text.find("fn native_ui(") != std::string::npos;
-    g_native_ui_dense = shader_text.empty() || shader_text.find("fn native_ui_source(") != std::string::npos;
-    const bool has_exact_rt = shader_text.empty() || (shader_text.find("override HAS_EXACT_RT") != std::string::npos && shader_text.find("fn native_rt_axis(") != std::string::npos);
-    g_native_rt_exact = has_exact_rt && os::env("PS2_NATIVE_RT_NEAREST") == "1";
-    g_native_ui_direct = os::env("PS2_NATIVE_UI_DIRECT") != "0" &&
-        (shader_text.empty() || shader_text.find("fn native_ui_high_source(") != std::string::npos);
-    g_native_ui_high = shader_text.empty() || shader_text.find("fn native_ui_high_glyph(") != std::string::npos;
-    g_native_ui_affine = shader_text.empty() || shader_text.find("fn native_ui_affine_source(") != std::string::npos;
-    g_native_ui_glyphs = shader_text.empty() || shader_text.find("fn native_ui_glyph_texel(") != std::string::npos;
-    g_native_ui_stream = shader_text.empty() || shader_text.find("fn native_ui_stream_pixel(") != std::string::npos;
-    const bool exact_rt_enabled = g_native_rt_exact;
     const bool hd_enabled = g_hd.enabled();
-    const bool native_materials = m == Mode::primary && shader_text.empty() && !hw::enabled();
-    battle::active = native_materials &&
-        !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
-    battle_numbers::active = native_materials && os::env("PS2_AT1_NATIVE_BATTLE_NUMBERS")=="1";
-    if (hd_enabled && (!has_hd || hw::enabled())) {
-        std::fprintf(stderr, "[native-hd] HD requires the native compute painter and its HAS_HD shader\n"); std::exit(EXIT_FAILURE);
-    }
+    battle::active = !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
+    battle_numbers::active = true;
     // make_mip() already suppresses every mip draw with PS2_MIPMAP=0. Do not
     // compile its unused variant anyway (tens of seconds on FXC), or keep a
     // second module reference alive waiting for a worker we will not start.
     const char *mipmap = std::getenv("PS2_MIPMAP");
-    const bool mip_enabled = has_mip && !(mipmap && mipmap[0] == '0');
-    const bool has_sharp = shader_text.empty() || shader_text.find("override SHARP") != std::string::npos;
+    const bool mip_enabled = !(mipmap && mipmap[0] == '0');
     const int scale = static_cast<int>(g_scale), tile = g_tile;
     const std::uint32_t sharp = g_sharp_2d;
     // `mip`: the draw program that reads mipmap levels (HAS_MIP in gs.wgsl); without it the program is the plain one
@@ -4188,23 +4135,21 @@ bool init(Mode m, const SurfaceTarget *target) {
         cd.layout = g_pipeline_layout;
         cd.compute.module = module;
         cd.compute.entryPoint = view(kEntryPoints[entry]);
-        // a shader loaded with PS2_GS_SHADER may lack the later constants; each is listed only when the shader declares it
         WGPUConstantEntry constants[7];
         std::size_t count = 0;
-        const auto set = [&](bool declared, const char *key, double value) {
-            if (!declared) return;
+        const auto set = [&](const char *key, double value) {
             constants[count] = WGPU_CONSTANT_ENTRY_INIT;
             constants[count].key = view(key);
             constants[count].value = value;
             ++count;
         };
-        set(true, "SCALE", static_cast<double>(scale));
-        set(has_tile, "TILE", static_cast<double>(tile));
-        set(has_fma, "EXPLICIT_FMA", explicit_fma ? 1.0 : 0.0);
-        set(has_sharp, "SHARP", static_cast<double>(sharp));
-        set(has_mip, "HAS_MIP", mip ? 1.0 : 0.0);
-        set(has_hd, "HAS_HD", hd_enabled || battle::active || battle_numbers::active ? 1.0 : 0.0);
-        set(has_exact_rt, "HAS_EXACT_RT", exact_rt_enabled && !mip ? 1.0 : 0.0);
+        set("SCALE", static_cast<double>(scale));
+        set("TILE", static_cast<double>(tile));
+        set("EXPLICIT_FMA", explicit_fma ? 1.0 : 0.0);
+        set("SHARP", static_cast<double>(sharp));
+        set("HAS_MIP", mip ? 1.0 : 0.0);
+        set("HAS_HD", hd_enabled || battle::active || battle_numbers::active ? 1.0 : 0.0);
+        set("HAS_EXACT_RT", !mip ? 1.0 : 0.0);
         cd.compute.constantCount = count;
         cd.compute.constants = constants;
         const auto start = std::chrono::steady_clock::now();
@@ -4247,7 +4192,6 @@ bool init(Mode m, const SurfaceTarget *target) {
 #endif
     int compiled_pipelines = 0;
     for (int i = 0; i < kPipelines; ++i) {
-        if (i == kNativeUi && !has_native_ui) { g_pipelines[i] = nullptr; continue; }
         g_pipelines[i] = make_pipeline(i, false);
         ++compiled_pipelines;
     }
@@ -4262,9 +4206,10 @@ bool init(Mode m, const SurfaceTarget *target) {
         g_live = hw::live_init(hc);
     }
     if (g_render_percent && !hw::enabled() && !hwcache::g_on && !g_bench.configured && !g_profile_out &&
-        os::env("PS2_GPU_PC_SCENE") != "0" && shader_text.empty()) {
+        target) {
         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_scratch, g_cache, g_layout, {}, kUpload, kLoadClut, kRaster, kDecode, kSnapshot, g_scale, nullptr, bytes_of_vram(), kGsShader};
         g_pc_scene = hw::scene_init(hc);
+        if (!g_pc_scene) throw std::runtime_error("native PC scene initialization failed");
         if (g_pc_scene) {
             const auto rect = native_video::fit(static_cast<int>(target->width), static_cast<int>(target->height), g_options.widescreen);
             const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
@@ -4281,15 +4226,11 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     if (reason) *reason = nullptr;
     const auto refuse = [&](const char *why) { if (reason) *reason = why; return false; };
     native_ui_bridge::Target target;
-    // Mirror/CPU/external/experimental HW lanes retain the complete guest draw.
+    // Validate before mutating the native submit arena.
     // Refusal changes no arena, batch, CLUT, target or presentation state.
     if (g_mode != Mode::primary) return refuse("non-primary-renderer");
     if (!g_device || !g_pipelines[kNativeUi]) return refuse("native-ui-pipeline-unavailable");
     if (g_live) return refuse("experimental-hardware-lane");
-    if (canvas.raster_scale != 1 && !g_native_ui_dense) return refuse("dense-ui-disabled");
-    if (at1::native_ui::high_glyphs(canvas) && !g_native_ui_high) return refuse("high-glyph-ui-disabled");
-    if (canvas.wide_pc && !g_native_ui_affine) return refuse("affine-ui-disabled");
-    if (canvas.glyph_mode && !g_native_ui_glyphs) return refuse("glyph-ui-disabled");
     if (!native_ui_bridge::admit(state, canvas, target, reason)) return false;
     at1::native_ui::PixelStream stream;
     bool compact = false;
@@ -4299,11 +4240,11 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
         if (!canvas.glyph_opacity || canvas.glyphs.empty()) return true;
         try {
             if (!at1::native_ui::make_glyph_stream(canvas, glyph_words)) return refuse("glyph-stream-invalid");
-            if(g_native_ui_direct) direct_high=at1::native_ui::direct_high_coverage(canvas);
+            direct_high=at1::native_ui::direct_high_coverage(canvas);
         }
         catch (const std::bad_alloc &) { return refuse("native-ui-allocation"); }
     }
-    if (!canvas.glyph_mode && g_native_ui_stream) {
+    if (!canvas.glyph_mode) {
         // Build owned native records before touching render state. Missing
         // memory refuses the native draw while the original guest path is live.
         try { compact = at1::native_ui::make_pixel_stream(canvas, stream); }
@@ -4632,7 +4573,7 @@ void draw(const State &st, const Vertex *v, int count) {
     static rt_trace::Window rt_window(std::getenv("PS2_GPU_RT_TRACE"));
     // This is deliberately not a general nearest-texture replacement. The
     // experimental sprite must reuse the original tracked read footprint.
-    const bool exact_candidate = g_native_rt_exact && g_mode==Mode::primary && !g_live &&
+    const bool exact_candidate = g_mode==Mode::primary && !g_live &&
         !hw::enabled() && !hwcache::g_on && !g_hd.enabled() &&
         prim==6 && count==2 && fst && g_scale>1 && (flags&2u) && !(flags&16384u) &&
         cache.mip[0]==0 && (setup[15]&255u)<=11 && (setup[15]>>8)<=11 && setup[14]==PSMCT32 && setup[3]==PSMCT32 && !(setup[12]&31u);
