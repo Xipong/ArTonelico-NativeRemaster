@@ -103,7 +103,7 @@ class MusicSourceIndex(unittest.TestCase):
    self.assertTrue(selected.stdout.rstrip().endswith(f"47 {47+src['tracks'][5]['frames']}"))
    invalid=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc','does-not-exist','--source-begin','47'],capture_output=True,text=True,timeout=10)
    self.assertEqual(invalid.returncode,2);self.assertIn('requires --member/--hall-entry',invalid.stderr)
-   folder=Path(folder);cpp=folder/'check.cpp';cpp.write_text('#include "native_lossless_game.hpp"\n#include <iostream>\nint main(int argc,char**argv){if(argc!=2)return 9;return ps2::iop::native_music::inspect_game_lossless_pack(argv[1],std::cout);}\n')
+   folder=Path(folder);cpp=folder/'check.cpp';cpp.write_text('#include "ps2/native_lossless_game.hpp"\n#include <iostream>\nint main(int argc,char**argv){if(argc!=2)return 9;return ps2::iop::native_music::inspect_game_lossless_pack(argv[1],std::cout);}\n')
    runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=folder/'check'
    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-o',str(exe)],check=True,timeout=90)
    for member in (17,32,85,120):

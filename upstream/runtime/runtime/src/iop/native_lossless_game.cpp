@@ -1,4 +1,4 @@
-#include "native_lossless_game.hpp"
+#include "ps2/native_lossless_game.hpp"
 #include "native_lossless_music.hpp"
 #include "native_music_replacement.hpp"
 #include "at1_audio_contract.hpp"
