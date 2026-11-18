@@ -19,8 +19,6 @@ def prepare_embedded(case):
                                elf_sha256=port.RESOURCE_ELF_SHA)
     legacy.json_put(case.nb, 'build-receipt.json', case.native_receipt)
     args = arguments(case)
-    args.embedded_player = True
-    args.launcher_build = None
     return args
 
 
@@ -40,10 +38,12 @@ def test_embedded_player_single_exe_roundtrip_and_rehashed_extra_exe_refused(fix
 
 def test_embedded_player_refuses_missing_build_proof_or_second_launcher(fixture):
     args = arguments(fixture)
-    args.embedded_player = True
-    with pytest.raises(ValueError, match='without --launcher-build'):
+    args.launcher_build = fixture.lb
+    with pytest.raises(ValueError, match='retired external GS/sidecar'):
         port.export(args)
     args.launcher_build = None
+    fixture.native_receipt.pop('entrypoint')
+    legacy.json_put(fixture.nb, 'build-receipt.json', fixture.native_receipt)
     with pytest.raises(ValueError, match='embedded Windows startup receipt'):
         port.export(args)
     assert not args.destination.exists()

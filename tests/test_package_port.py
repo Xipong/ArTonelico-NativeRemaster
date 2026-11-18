@@ -23,6 +23,15 @@ SPEC = importlib.util.spec_from_file_location('package_port', PROJECT / 'tools/p
 port = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(port)
 
+# Retired GS fixtures are retained only to prove archive exclusion.
+GS_ROOT = 'third_party/src/pcsx2gs/'
+GS_RESOURCES = (
+    'resources/README.md', 'resources/fonts/Roboto-Regular.ttf', 'resources/fonts/Roboto-Regular-copyright',
+    'resources/shaders/common/ffx_a.h', 'resources/shaders/common/ffx_cas.h', 'resources/shaders/common/fxaa.fx',
+    *('resources/shaders/dx11/' + n for n in ('cas.hlsl', 'convert.fx', 'imgui.fx', 'interlace.fx', 'merge.fx',
+                                            'msaa_depth_resolve.fx', 'present.fx', 'shadeboost.fx', 'tfx.fx')),
+)
+
 # Independent public/export inventory: do not let an omitted production map
 # entry silently shrink the positive SOURCE or producer-stamp expectations.
 HD_SOURCES = {
@@ -103,7 +112,7 @@ class ExportTests(unittest.TestCase):
             put(self.project, name, 'reader\n')
         put(self.project, 'config/launcher-defaults.ini', '[launcher]\ntextures=\nlanguage=japanese\ntext_package=\nui_text_package=\nprofile=desktop-fhd\nuser_data=user-data\n')
         for name in ['tools/package_port.py', 'tools/build_windows.py', 'tools/instrument_text_units.py',
-                     'tools/build_launcher.py', 'native/port_launcher.cpp']:
+                     'native/port_launcher.cpp']:
             put(self.project, name, 'original owned source\n')
         profiles = []
         for font, license_name in [(port.FONT_FILES[1], port.FONT_FILES[2]), (port.FONT_FILES[4], port.FONT_FILES[5])]:
@@ -120,22 +129,27 @@ class ExportTests(unittest.TestCase):
         put(self.runtime, 'runtime/src/gs/pcsx2gs_api.h', 'invented API\n')
         put(self.runtime, 'CMakeLists.txt', '# base runtime\n')
         put(self.gs, 'LICENSE', 'invented GS license')
-        put(self.gs, port.GS_ROOT + 'pcsx2/COPYING.GPLv3', 'invented GPL license')
-        put(self.gs, port.GS_ROOT + 'pcsx2-gs/CMakeLists.txt', '# relative sibling build\n')
-        put(self.gs, port.GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h', 'invented API\n')
-        put(self.gs, port.GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp', 'GSopen(options, GSRendererType::DX11, g_regs, vsync, false);\n')
-        for name in port.GS_RESOURCES:
-            put(self.gs, port.GS_ROOT + 'pcsx2-gs/' + name, 'invented resource ' + name)
+        put(self.gs, GS_ROOT + 'pcsx2/COPYING.GPLv3', 'invented GPL license')
+        put(self.gs, GS_ROOT + 'pcsx2-gs/CMakeLists.txt', '# relative sibling build\n')
+        put(self.gs, GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h', 'invented API\n')
+        put(self.gs, GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp', 'GSopen(options, GSRendererType::DX11, g_regs, vsync, false);\n')
+        for name in GS_RESOURCES:
+            put(self.gs, GS_ROOT + 'pcsx2-gs/' + name, 'invented resource ' + name)
             put(self.gb, name, 'invented resource ' + name)
-        put(self.gs, port.GS_ROOT + 'pcsx2-gs/shadercache/do-not-ship.bin', b'private other-game cache')
+        put(self.gs, GS_ROOT + 'pcsx2-gs/shadercache/do-not-ship.bin', b'private other-game cache')
         for root in [self.runtime, self.gs]:
             self.git(root, 'add', '.')
             self.git(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'base')
         put(self.runtime, 'CMakeLists.txt', '# patched runtime\n')
+        for name in port.EMBEDDED_ENTRY_SOURCES:
+            put(self.project, name, '// disc.at1layout' if name == 'native/port_launcher.cpp' else '// fixture')
+        put(self.runtime, 'host/at1_player_settings.hpp', '// fixture')
+        put(self.runtime, 'host/settings.hpp', '// fixture')
+        put(self.runtime, 'host/quickmenu.hpp', '// fixture')
         for name in (*port.TEXT_NATIVE_FILES, *port.RU_NATIVE_FILES):
             put(self.project, 'native/' + name, 'invented native ' + name)
             put(self.runtime, port.runtime_native_path(name), 'invented native ' + name)
-        with (self.gs / (port.GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp')).open('a') as stream:
+        with (self.gs / (GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp')).open('a') as stream:
             stream.write('// patched portable\n')
         self.runtime_identity = self.bind_source(self.runtime, 'runtime-text-binding')
         self.gs_identity = self.bind_source(self.gs, 'gs-portable-source-binding')
@@ -149,17 +163,21 @@ class ExportTests(unittest.TestCase):
         put(self.lb, 'ArTonelicoLauncher.exe', image(['bcrypt.dll']))
         self.native_receipt = {'status': 'built', 'platform': 'windows-x64',
                                'runtime_revision': self.runtime_identity['revision'], 'runtime_source': self.runtime_identity,
-                               'elf_sha256': 'a' * 64, 'payload': {n: port.binding(self.nb / n) for n in port.RUNTIME_FILES},
+                               'elf_sha256': port.RESOURCE_ELF_SHA, 'build_profile': 'at1-native-pc-v1',
+                               'entrypoint': dict(port.EMBEDDED_PLAYER_ENTRY),
+                               'entrypoint_game_data': {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']},
+                               'entrypoint_source_files': {n: port.digest(self.project / n) for n in port.EMBEDDED_ENTRY_SOURCES},
+                               'canonical_native_sources': {'native/at1_player_settings.hpp': port.digest(self.project / 'native/at1_player_settings.hpp')}, 'payload': {n: port.binding(self.nb / n) for n in port.RUNTIME_FILES},
                                'build_driver': {'path': '/historical/build_windows.py', **port.binding(self.project / 'tools/build_windows.py')},
                                'text_hooks': {'script': {'path': '/historical/instrument_text_units.py', **port.binding(self.project / 'tools/instrument_text_units.py')}}}
         json_put(self.nb, 'build-receipt.json', self.native_receipt)
         self.gs_receipt = {'status': 'built', 'source_revision': self.gs_identity['revision'], 'source_binding': self.gs_identity,
-                           'crt_linkage': 'static', 'api_header_sha256': port.digest(self.gs / (port.GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h')),
-                           'payload': {n: port.binding(self.gb / n) for n in ('pcsx2gs.dll', 'pcsx2gs.pdb', *port.GS_RESOURCES)}}
+                           'crt_linkage': 'static', 'api_header_sha256': port.digest(self.gs / (GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h')),
+                           'payload': {n: port.binding(self.gb / n) for n in ('pcsx2gs.dll', 'pcsx2gs.pdb', *GS_RESOURCES)}}
         json_put(self.gb, 'build-receipt.json', self.gs_receipt)
         self.launcher_receipt = {'artifact': {'name': 'ArTonelicoLauncher.exe', 'machine': 'x64', 'bytes': (self.lb / 'ArTonelicoLauncher.exe').stat().st_size,
                                              'sha256': port.digest(self.lb / 'ArTonelicoLauncher.exe')},
-                                 'source_files': {n: port.digest(self.project / n) for n in ('native/port_launcher.cpp', 'tools/build_launcher.py',
+                                 'source_files': {n: port.digest(self.project / n) for n in ('native/port_launcher.cpp',
                                                                                            'config/launcher-defaults.ini')},
                                  'accepted_boot2': 'SLPS_256.04', 'accepted_elf_sha256': 'a' * 64}
         json_put(self.lb, 'launcher-build.json', self.launcher_receipt)
@@ -216,10 +234,10 @@ class ExportTests(unittest.TestCase):
 
     def call(self, *extra, source=False, success=True):
         command = [sys.executable, '-B', str(PROJECT / 'tools/package_port.py'), '--source-only' if source else '--player',
-                   '--project', str(self.project), '--runtime-source', str(self.runtime), '--gs-source', str(self.gs),
+                   '--project', str(self.project), '--runtime-source', str(self.runtime),
                    '--destination', str(self.destination)]
         if not source:
-            for flag, value in [('runtime-build', self.nb), ('gs-build', self.gb), ('launcher-build', self.lb),
+            for flag, value in [('runtime-build', self.nb),
                                 ('mingw-root', self.mingw), ('sdl-root', self.sdl), ('wgpu-notices', self.notices)]:
                 command += ['--' + flag, str(value)]
         process = subprocess.run(command + list(extra), capture_output=True, text=True)
@@ -348,7 +366,7 @@ class ExportTests(unittest.TestCase):
                 del self.native_receipt[mode + '_hooks']
 
     def test_missing_required_gs_resource_even_if_receipt_rewritten_refused(self):
-        name = port.GS_RESOURCES[-1]
+        name = GS_RESOURCES[-1]
         (self.gb / name).unlink()
         del self.gs_receipt['payload'][name]
         json_put(self.gb, 'build-receipt.json', self.gs_receipt)
@@ -430,7 +448,7 @@ class ExportTests(unittest.TestCase):
                 self.assertIn('upstream/runtime/' + port.runtime_native_path(name), names)
             self.assertIn('localization/RU_OPENING.md', names)
             self.assertIn(b'separately supplied translation kit', archive.read('SOURCE-BUILD.md'))
-            self.assertIn('upstream/gs/' + port.GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp', names)
+            self.assertIn('upstream/gs/' + GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp', names)
             self.assertNotIn('localization/workbook.json', names)
             self.assertFalse(any(Path(n).suffix in port.FORBIDDEN_SUFFIXES for n in names))
             self.assertFalse(any('/shadercache/' in n or n.startswith('private/') for n in names))
