@@ -72,6 +72,33 @@ and successive effects see each other's writes. Transformed UVs, bilinear
 sampling, other render targets, unproven aliases and unsupported texture
 formats still use the compatibility path. Movie admission is unchanged.
 
+### Capture one useful Windows stretch
+
+The compact audit records which source was actually sealed for presentation,
+not just which candidate passed scene admission. It does not save screenshots,
+shader caches or game data. Choose up to 4096 consecutive frame numbers.
+The historical opening route hit a busy effect stretch around
+25000–25500; use that window only if running the same route. An arbitrary
+manual route needs a window covering the effect you actually want to inspect.
+
+For a fresh build from this checkout, set the variable before launch. If
+the launcher redirects native output, use the corresponding
+`user-data/logs/ps2run_*.log` instead of the redirected file:
+
+```powershell
+$env:PS2_GPU_SCENE_AUDIT = '25000,25500'
+& .\ArTonelico.exe *> scene-audit.log
+Remove-Item Env:PS2_GPU_SCENE_AUDIT
+python tools/summarize_pc_scene_audit.py scene-audit.log --frames 25000,25500 --require-complete
+```
+
+Use one run per log. The summary counts sealed PC and GS source frames,
+ranks fallback reasons, and reports any missing interval explicitly.
+`wide_source=false` is not an FMV classification; it also covers 4:3 or
+unidentified source frames. This checks routing, not successful swaps or
+pixel equality. Keep a few displayed-frame captures separately for visual
+acceptance, rather than dumping video or building duplicate packages.
+
 ## Cold raster grid, live output rectangle
 
 At device startup, fit the drawable to the current 16:9 or 4:3 policy. Multiply

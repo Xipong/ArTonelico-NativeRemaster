@@ -33,6 +33,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <condition_variable>
 #include <cmath>
@@ -47,6 +48,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #ifdef __linux__
@@ -5464,8 +5466,46 @@ static void report_raster(const DisplaySource &src, native_video::Rect rect) {
                  key[0] < goal.width || key[1] < goal.height ? "; current grid below target" : "");
 }
 
+// Small, deterministic source-frame trace for retail effect QA. It records
+// the final source choice, not the candidate gate or a successful swap.
+struct SceneAudit {
+    std::uint64_t first = 0, last = 0, previous = 0;
+    unsigned remaining = 4096;
+    static SceneAudit parse(std::string_view text) {
+        SceneAudit a;
+        const auto comma = text.find(',');
+        if (comma == std::string_view::npos || comma == 0 || comma + 1 == text.size()) return {};
+        const auto *mid = text.data() + comma;
+        const auto *end = text.data() + text.size();
+        const auto lo = std::from_chars(text.data(), mid, a.first);
+        const auto hi = std::from_chars(mid + 1, end, a.last);
+        if (lo.ec != std::errc{} || hi.ec != std::errc{} || lo.ptr != mid || hi.ptr != end ||
+            !a.first || a.last < a.first || a.last - a.first >= a.remaining) return {};
+        return a;
+    }
+    bool take(std::uint64_t frame) {
+        if (!first || frame < first || frame > last || frame <= previous || !remaining) return false;
+        previous = frame;
+        --remaining;
+        return true;
+    }
+};
+static void audit_scene(std::uint64_t frame, bool sealed, bool non_movie_source,
+                        const std::uint32_t (&blit)[8], const char *reason,
+                        const std::uint32_t (&detail)[6]) {
+    static SceneAudit audit = SceneAudit::parse(os::env("PS2_GPU_SCENE_AUDIT"));
+    if (!audit.take(frame)) return;
+    std::fprintf(stderr, "[at1-scene-audit] frame=%llu route=%s raster=%ux%u viewport=%ux%u wide_source=%u detail=%x,%x,%x,%x,%x,%x reason=%s\n",
+                 static_cast<unsigned long long>(frame), sealed ? "pc" : "gs", blit[0], blit[1], blit[5], blit[6],
+                 unsigned(non_movie_source), detail[0], detail[1], detail[2], detail[3], detail[4], detail[5], reason);
+}
+
 bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8], std::uint64_t source_frame = 0, bool non_movie_source = false) {
-    if (!g_pc_scene) return false;
+    if (!g_pc_scene) {
+        const std::uint32_t detail[6]{};
+        audit_scene(source_frame, false, non_movie_source, blit, "PC scene disabled", detail);
+        return false;
+    }
     const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
     const std::uint64_t pitch = (std::uint64_t(size.width) * 4 + 255) & ~255ull;
     const std::uint64_t limit = std::min(g_video_limits.maxBufferSize, g_video_limits.maxStorageBufferBindingSize);
@@ -5507,6 +5547,10 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
             }
         }
     }
+    const char *reason = sealed ? scene.reason : !fits ? "PC target exceeds limits" :
+                         !scene.width ? scene.reason : scene.width != size.width || scene.height != size.height ?
+                         "PC target resizing" : "PC seal resources unavailable";
+    audit_scene(source_frame, sealed, non_movie_source, blit, reason, scene.detail);
     // Only source ingest ends a sequence; a timer repeat uses the sealed copy,
     // never the mutable color/depth attachments. Resize takes effect next source.
     const bool logical = !src.halved && !src.overlay.active && !src.dbx && !src.dby && src.width && src.width == src.fbw * 64u && src.height && src.height <= 2048;

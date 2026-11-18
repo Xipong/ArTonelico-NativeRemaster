@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Summarize a bounded PS2_GPU_SCENE_AUDIT trace, without retaining frames."""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import sys
+
+PREFIX = "[at1-scene-audit] "
+RECORD = re.compile(
+    r"frame=(?P<frame>[1-9][0-9]*) route=(?P<route>pc|gs) "
+    r"raster=(?P<raster>[0-9]+x[0-9]+) viewport=(?P<viewport>[0-9]+x[0-9]+) "
+    r"wide_source=(?P<wide>[01]) detail=(?P<detail>[0-9a-f]+(?:,[0-9a-f]+){5}) "
+    r"reason=(?P<reason>[^\r\n]+)"
+)
+LIMIT = 4096
+U64_MAX = (1 << 64) - 1
+
+
+def interval(value):
+    a, sep, b = value.partition(",")
+    if not sep or not re.fullmatch(r"[0-9]{1,20}", a) or not re.fullmatch(r"[0-9]{1,20}", b):
+        raise ValueError("frames must be FIRST,LAST")
+    first, last = int(a), int(b)
+    if not 1 <= first <= last <= U64_MAX or last - first >= LIMIT:
+        raise ValueError("choose a positive inclusive range of at most 4096 frames")
+    return first, last
+
+
+def missing_intervals(first, last, frames):
+    missing = []
+    for frame in sorted(frames):
+        if frame > first:
+            missing.append([first, frame - 1])
+        first = frame + 1
+    if first <= last:
+        missing.append([first, last])
+    return missing
+
+
+def summarize(lines, expected):
+    first, last = expected
+    frames = {}
+    for number, line in enumerate(lines, 1):
+        if PREFIX not in line:
+            continue
+        m = RECORD.fullmatch(line.split(PREFIX, 1)[1].strip())
+        if not m:
+            raise ValueError(f"malformed audit record at line {number}")
+        data = m.groupdict()
+        frame = int(data.pop("frame"))
+        if not first <= frame <= last:
+            continue
+        if frame in frames:
+            raise ValueError(f"duplicate frame {frame}; give the log from one run")
+        frames[frame] = data
+    routes = Counter(data["route"] for data in frames.values())
+    reason_groups = {}
+    for frame, data in sorted(frames.items()):
+        if data["route"] != "gs":
+            continue
+        # A non-wide source is not proof of FMV: it can also be 4:3 or unknown.
+        group = reason_groups.setdefault((data["wide"], data["reason"]), {"count": 0, "examples": []})
+        group["count"] += 1
+        if len(group["examples"]) < 3:
+            group["examples"].append({"frame": frame, "detail": data["detail"]})
+    return {
+        "expected": [first, last], "recorded": len(frames),
+        "pc": routes["pc"], "gs": routes["gs"],
+        "pc_rasters": dict(sorted(Counter(f'{d["raster"]}->{d["viewport"]}'
+                                         for d in frames.values() if d["route"] == "pc").items())),
+        "missing": missing_intervals(first, last, frames),
+        "fallbacks": [
+            {"wide_source": wide == "1", "reason": reason, **group}
+            for (wide, reason), group in sorted(reason_groups.items(), key=lambda item: (-item[1]["count"], item[0]))
+        ],
+    }
+
+
+def open_log(path):
+    # PowerShell 5 redirects native output to UTF-16LE with a BOM.
+    with path.open("rb") as raw:
+        bom = raw.read(2)
+    return path.open(encoding="utf-16" if bom in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig", errors="replace")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("log", type=Path)
+    p.add_argument("--frames", required=True, help="same inclusive FIRST,LAST as the runtime")
+    p.add_argument("--require-complete", action="store_true")
+    args = p.parse_args(argv)
+    try:
+        expected = interval(args.frames)
+        with open_log(args.log) as log:
+            report = summarize(log, expected)
+    except (OSError, ValueError) as exc:
+        p.error(str(exc))
+    print(json.dumps(report, indent=2))
+    if not report["recorded"] or (args.require_complete and report["missing"]):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
