@@ -129,6 +129,11 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     std::string note=bounded(view.note);
     // Preserve host errors, persistence results and the live auto-revert
     // countdown. Selection help must never turn a failed operation into success.
+    // The guest widget truncates at 30 glyphs before native localization. Match
+    // complete host outcomes here; never shorten an unknown restoration error.
+    if(note=="Focus lost; previous settings restored.")note="Focus lost: changes reverted";
+    else if(note=="Preview timed out; previous settings restored.")note="Time expired: changes reverted";
+    else if(note=="Previous settings restored; edit again.")note="Previous settings restored";
     if(note.empty())note=context_note(view,selected);
     page.note=waiting?"Waiting for host...":note;
     return page;
@@ -161,6 +166,9 @@ inline constexpr LocalizedNote note_translations[]{
     {"Window live; raster at boot",U"Окно сразу; рендер при запуске"},
     {"Saved. Restart to apply.",U"Сохранено. Нужен перезапуск."},
     {"Settings saved.",U"Настройки сохранены."},
+    {"Focus lost: changes reverted",U"Потеря фокуса: отменено"},
+    {"Time expired: changes reverted",U"Время вышло: отменено"},
+    {"Previous settings restored",U"Прежние настройки возвращены"},
     {"Size also follows display DPI",U"Размер с поправкой на DPI"},
     {"Auto: window size and DPI",U"Авто: размер окна и DPI"},
     {"Picture detail; needs restart",U"Четкость; после перезапуска"},

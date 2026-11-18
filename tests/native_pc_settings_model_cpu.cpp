@@ -63,6 +63,15 @@ int main() {
     std::snprintf(view.note.data(),view.note.size(),"REVERT FAILED: error");
     assert(model::build(view,0).note=="REVERT FAILED: error");
     assert(model::build(view,0,true).note=="Waiting for host...");
+    for(const auto &[host, expected] : std::array{
+        std::pair{"Focus lost; previous settings restored.", U"Потеря фокуса: отменено"},
+        std::pair{"Preview timed out; previous settings restored.", U"Время вышло: отменено"},
+        std::pair{"Previous settings restored; edit again.", U"Прежние настройки возвращены"}}) {
+        std::snprintf(view.note.data(),view.note.size(),"%s",host);
+        const auto note=model::build(view,5).note;
+        assert(note.size()<=model::source_line_glyphs);
+        assert(model::russian_line(8,note,ru) && ru==expected);
+    }
     // The pure model also bounds externally supplied unterminated arrays.
     view.note.fill('x');assert(model::build(view,0).note.size()==view.note.size());
     std::u32string text;
