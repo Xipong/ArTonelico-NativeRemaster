@@ -48,5 +48,27 @@ setf(18,205*16);check(!scene_translated_feedback(s.data()+40,t,false,off));setf(
 setf(15,104*16+.25f);setf(18,204*16+.25f);check(!scene_translated_feedback(s.data()+40,t,false,off));
 setf(15,0);setf(18,100*16);check(!scene_translated_feedback(s.data()+40,t,false,off)); // margin/wrap excluded
 setf(15,104*16);setf(18,204*16);SC.width=320;check(!scene_translated_feedback(s.data()+40,t,false,off));
+// Portable bilinear phase cohort: exact dyadic weights <=8 bits per axis.
+for(unsigned logical:{448u,640u})for(unsigned physical:{1280u,1439u,1440u,2557u,2560u})
+ for(int d=-32768;d<=32768;d+=29){std::int32_t whole=0;unsigned phase=0;const long long den=logical*16ll,num=1ll*d*physical;
+  const long long q=static_cast<long long>(std::floor(double(num)/den)),rem=num-q*den;
+  const bool ok=scene_feedback_phase(d,physical,logical,whole,phase);check(ok==((rem*256)%den==0));
+  if(ok)check(whole==q&&phase==rem*256/den&&phase<256);
+ }
+reset();SC.width=2560;SC.height=1440;t=r.data()+28;
+setf(4,100);setf(5,80);setf(6,100);setf(7,100);
+setf(15,100*16+9);setf(16,80*16+15);setf(18,200*16+9);setf(19,180*16+15);
+t[1]|=0x100;s[40]|=16384;s[50]=100|(199u<<16);s[51]=80|(179u<<16);
+run(1);
+{LiveBatch b{};b.prims=r.data()+28;b.prim_count=1;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;b.frozen_snapshot=true;scene_batch(b,false,~0u,{});}
+check(SC.valid&&LV.ops.size()==3);check(LV.setups[192+44]==0&&LV.setups[192+45]==1);
+check(LV.setups[192+46]==64&&LV.setups[192+47]==104);
+check(LV.ops[1].rect[2]==401);check(LV.ops[1].rect[3]==scene_edge(180,1440,448)-scene_edge(80,1440,448)+1);
+unsigned phase[2]{};check(scene_bilinear_feedback(s.data()+40,t,false,off,phase));
+setf(4,100.25f);check(!scene_bilinear_feedback(s.data()+40,t,false,off,phase));setf(4,100);
+t[1]&=~0x100u;check(!scene_bilinear_feedback(s.data()+40,t,false,off,phase));t[1]|=0x100;
+setf(16,80*16+9);setf(19,180*16+9);check(!scene_bilinear_feedback(s.data()+40,t,false,off,phase)); // non-dyadic
+setf(16,80*16+15);setf(19,180*16+15);check(!scene_bilinear_feedback(s.data()+40,t,true,off,phase));
+s[40]&=~16u;check(!scene_bilinear_feedback(s.data()+40,t,false,off,phase));
 std::printf("PASS scene identity feedback %u checks\n",checks);
 }

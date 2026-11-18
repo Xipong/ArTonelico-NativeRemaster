@@ -4113,7 +4113,7 @@ bool scene_translated_feedback(const std::uint32_t *s, const std::uint32_t *r, b
                                std::int32_t (&offset)[2]) {
     offset[0] = offset[1] = 0;
     // Ordinary geometry and non-self textures must not copy a primitive.
-    if (replacement || (r[1] & 255u) != 1 || !(s[0] & 2u) ||
+    if (replacement || (r[1] & 255u) != 1 || (s[0] & (2u|16u|16384u)) != (2u|16u) ||
         s[12] != SC.fbp || s[13] != SC.fbw || s[14] != SC.fpsm) return false;
     if (scene_identity_feedback(s,r,replacement)) return true;
     // Keep the established owner/format/point-sprite gates. Only replace UVs
@@ -4142,14 +4142,55 @@ bool scene_translated_feedback(const std::uint32_t *s, const std::uint32_t *r, b
     return true;
 }
 
+// Native bilinear phase is floor(delta * target/logical), not the point
+// lane's nearest sample. Admit only exactly representable 8-bit dyadic phases;
+// then both ordered lerps fit float's 24-bit mantissa and FMA cannot alter a byte.
+bool scene_feedback_phase(std::int32_t delta16, std::uint32_t physical, std::uint32_t logical,
+                          std::int32_t &whole, std::uint32_t &phase8) {
+    const std::int64_t den=std::int64_t(logical)*16,num=std::int64_t(delta16)*physical;
+    const auto q=num>=0?num/den:-((-num+den-1)/den);
+    const auto remainder=num-q*den;
+    if ((remainder*256)%den) return false;
+    whole=static_cast<std::int32_t>(q);phase8=static_cast<std::uint32_t>(remainder*256/den);
+    return true;
+}
+
+bool scene_bilinear_feedback(const std::uint32_t *s,const std::uint32_t *r,bool replacement,
+                             std::int32_t (&offset)[2],std::uint32_t (&phase)[2]) {
+    if (replacement || !SC.valid || !SC.gen || (r[1]&255u)!=1 || !(r[1]&0x100u) ||
+        (s[0]&(2u|16u|16384u))!=(2u|16u|16384u) ||
+        s[12]!=SC.fbp || s[13]!=SC.fbw || s[14]!=SC.fpsm ||
+        SC.width<SC.logical_w || SC.height<SC.logical_h) return false;
+    // Canonical upscaled sprites cover integer logical cells. Fractional
+    // edges would acquire different continuous PC coverage, so keep fallback.
+    for (unsigned at:{4u,5u,6u,7u})
+        if (!std::isfinite(f(r[at])) || std::floor(f(r[at]))!=f(r[at])) return false;
+    // 0x100 is producer proof that SCALE>1 and the source footprint was
+    // rendered/pending: canonical sample_upscaled, not whole-GS-texel glow.
+    std::array<std::uint32_t,kSetupWords> point;
+    std::copy_n(s,kSetupWords,point.begin());point[0]&=~16384u;
+    // Canonical shade_at uses centre=.5/S-.5; sample_upscaled then
+    // subtracts .5 physical. Together they shift UV-XY by -.5 logical.
+    // Validate this actual source footprint, not the point lane's phase.
+    std::array<std::uint32_t,kPrimWords> taps;
+    std::copy_n(r,kPrimWords,taps.begin());
+    const auto bits=[](float v){std::uint32_t u;std::memcpy(&u,&v,4);return u;};
+    for(unsigned at:{15u,16u,18u,19u}) taps[at]=bits(f(r[at])-8.0f);
+    if (!scene_translated_feedback(point.data(),taps.data(),false,offset)) return false;
+    const auto dx=static_cast<std::int32_t>(double(f(taps[15]))-double(f(r[4]))*16);
+    const auto dy=static_cast<std::int32_t>(double(f(taps[16]))-double(f(r[5]))*16);
+    return scene_feedback_phase(dx,SC.width,SC.logical_w,offset[0],phase[0]) &&
+           scene_feedback_phase(dy,SC.height,SC.logical_h,offset[1],phase[1]);
+}
+
 // A shadow keeps original physical coordinates. Copy the shifted source
 // footprint, not the destination box; unused outside-scene scissor is clipped.
 bool scene_feedback_copy(const std::uint32_t (&sc)[4], const std::int32_t (&offset)[2],
-                         std::uint32_t (&copy)[4]) {
+                         std::uint32_t (&copy)[4],const std::uint32_t *phase=nullptr) {
     for (unsigned axis=0;axis<2;++axis) {
         const std::int64_t extent=axis?SC.height:SC.width;
         const auto lo=std::clamp<std::int64_t>(std::int64_t(sc[axis])+offset[axis],0,extent);
-        const auto hi=std::clamp<std::int64_t>(std::int64_t(sc[axis])+sc[axis+2]+offset[axis],0,extent);
+        const auto hi=std::clamp<std::int64_t>(std::int64_t(sc[axis])+sc[axis+2]+offset[axis]+(phase&&phase[axis]?1:0),0,extent);
         if (hi<=lo) return false;
         copy[axis]=static_cast<std::uint32_t>(lo);copy[axis+2]=static_cast<std::uint32_t>(hi-lo);
     }
@@ -4505,7 +4546,9 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         if ((l.ztest || l.zwrite) && (!SC.depth || SC.zbp != b.zbp || SC.zpsm != b.zpsm)) return fail("unowned depth");
         if ((l.ztest || l.zwrite) && (r[24] > s[23] || (triangle && (r[24] + double(f(r[25])) > s[23] || r[24] + double(f(r[26])) > s[23])))) return fail("clamped depth");
         std::int32_t feedback_offset[2]{};
-        const bool feedback = scene_translated_feedback(s, r, !rgba8.empty(), feedback_offset);
+        std::uint32_t feedback_phase[2]{};
+        const bool feedback = scene_translated_feedback(s, r, !rgba8.empty(), feedback_offset) ||
+                              scene_bilinear_feedback(s,r,!rgba8.empty(),feedback_offset,feedback_phase);
         // Canonical non-identity reads snapshot at the batch boundary. Small
         // cached self-reads may deliberately share that snapshot, so a fresh
         // per-primitive copy is only equivalent for a single-primitive batch.
@@ -4525,7 +4568,7 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (!sc[2] || !sc[3]) continue;
         if (feedback) {
             std::uint32_t source_copy[4];
-            if (!scene_feedback_copy(sc,feedback_offset,source_copy)) return fail("scene feedback source footprint");
+            if (!scene_feedback_copy(sc,feedback_offset,source_copy,feedback_phase)) return fail("scene feedback source footprint");
             if (!SC.gen->shadow) {
                 const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
                 if (LV.bytes > LV.cap_bytes || g_scene_shadow_bytes > LV.cap_bytes - LV.bytes ||
@@ -4553,6 +4596,8 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
             w[41] = 8u; // exact physical sample from the preceding owned snapshot
             w[44] = static_cast<std::uint32_t>(feedback_offset[0]);
             w[45] = static_cast<std::uint32_t>(feedback_offset[1]);
+            w[46] = feedback_phase[0]; // exact bilinear X phase / 256
+            w[47] = feedback_phase[1]; // exact bilinear Y phase / 256
         } else if (atlas_bounds) {
             w[41] = 4u; // original indexed sprite footprint in words 42 and 43
             w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]), (r[1] & 0x400u) != 0);

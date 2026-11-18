@@ -445,7 +445,23 @@ fn shade(in: VOut) -> Shaded {
             // The snapshot has the exact target extent: keep its native sample,
             // rather than quantizing through a logical GS texel coordinate.
             let shift = vec2<i32>(bitcast<i32>(setups[b+44u]), bitcast<i32>(setups[b+45u]));
-            t = unpack(convert(tex, target_raw(tex, i32(in.pos.x)+shift.x, i32(in.pos.y)+shift.y)));
+            let p = vec2<i32>(in.pos.xy) + shift;
+            let c00 = unpack(convert(tex, target_raw(tex,p.x,p.y)));
+            if ((flags & F_BILINEAR) == 0u) {
+                t = c00;
+            } else {
+                let rem = vec2<u32>(setups[b+46u],setups[b+47u]);
+                let f = vec2<f32>(rem) * (1.0/256.0);
+                // Zero phase needs no adjacent tap, including at frame edges.
+                let step = vec2<i32>(select(0,1,rem.x!=0u),select(0,1,rem.y!=0u));
+                let c10 = unpack(convert(tex,target_raw(tex,p.x+step.x,p.y)));
+                let c01 = unpack(convert(tex,target_raw(tex,p.x,p.y+step.y)));
+                let c11 = unpack(convert(tex,target_raw(tex,p.x+step.x,p.y+step.y)));
+                // Same ordered lerp4 + round/clamp as canonical GS blend4.
+                let top = c00 + (c10-c00)*f.x;
+                let bottom = c01 + (c11-c01)*f.x;
+                t = floor(clamp(top+(bottom-top)*f.y+vec4<f32>(0.5),vec4<f32>(0.0),vec4<f32>(255.0)));
+            }
         } else if (PC_SCENE_RGBA8) {
             t = pc_hd_sample(b, vec2<f32>(u,vv), (flags & F_BILINEAR) != 0u);
         } else if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {

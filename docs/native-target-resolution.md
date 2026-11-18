@@ -75,8 +75,15 @@ and successive effects see each other's writes. Point-sampled sprites with a sig
 same target, if the source is in bounds and the original snapshot boundary
 belongs to that one primitive. Mixed draws with a frozen GS batch snapshot
 stay on compatibility; rereading freshly written pixels would change the
-effect. Rotation, scaling, bilinear sampling, other targets and unsupported
-formats still fall back. Movie admission is unchanged.
+effect. A single 1:1 translated bilinear sprite with integer logical bounds
+can also sample the owned PC scene when the original renderer marks its
+input as an upscaled render target. It preserves the half-logical-pixel
+shift in the GS sprite sampler. The copy includes the adjacent taps, and
+CT24 texture alpha is resolved per tap before filtering. The filter admits
+only phases exactly representable on a 1/256 physical-pixel grid, so
+contraction in the interpolation cannot change its byte rounding. Rotation,
+scale changes, wrap, other targets and unsupported filtering still fall
+back. Movie admission is unchanged.
 
 ### Capture one useful Windows stretch
 
