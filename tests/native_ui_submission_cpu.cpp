@@ -98,7 +98,7 @@ int main() {
             const auto words = g_arena.size(), commands = g_commands.size(), params = g_param_records.size();
             events.clear(); auto bad = c;
             if (kind == 0) g_mode = Mode::off;
-            if (kind == 1) g_mode = Mode::mirror;
+            if (kind == 1) g_mode = Mode::off;
             if (kind == 2) g_device = false;
             if (kind == 3) g_live = true;
             if (kind == 4) g_pipelines[kNativeUi] = false;

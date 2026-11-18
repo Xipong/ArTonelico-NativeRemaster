@@ -194,7 +194,7 @@ void refusals() {
     check(!page_cache_scope(kMemorySize - 4, size) && !page_cache_scope(0xFFFFE000u, size), "wrapped/overflow range admitted");
     sync_exact();
     const auto refused = [&] { auto n = maps; sync_exact(); check(maps == n + 1, "unsupported backend/owner route hit cache"); };
-    g_mode = Mode::mirror; refused(); g_mode = Mode::primary;
+    g_mode = Mode::off; refused(); g_mode = Mode::primary;
     hardware_enabled = true; refused(); hardware_enabled = false;
     g_bench.configured = true; refused(); g_bench.configured = false;
     hwcache::g_on = true; refused(); hwcache::g_on = false;

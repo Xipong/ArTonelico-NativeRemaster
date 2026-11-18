@@ -8,7 +8,7 @@
 
 namespace ps2::gs::gpu {
 
-enum class Mode { off, mirror, primary };
+enum class Mode { off, primary };
 
 struct DisplaySource {
     std::uint32_t fbp, fbw, psm, dbx, dby, width, height;

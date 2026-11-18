@@ -8,7 +8,6 @@
 
 #include "gif.hpp"
 #include "queue.hpp"
-#include "raster.hpp"
 #include "../hw.hpp"
 #include "../kernel.hpp"
 #ifdef PS2_GPU
@@ -65,10 +64,8 @@ constexpr std::uint64_t kFinishDelay = 1000; // EE cycles from the FINISH write 
 
 #ifdef PS2_GPU
 bool gpu_on() { return gpu::mode() != gpu::Mode::off; }
-bool cpu_raster() { return gpu::mode() != gpu::Mode::primary; }
 #else
 constexpr bool gpu_on() { return false; }
-constexpr bool cpu_raster() { return true; }
 #endif
 
 // A synchronous admission only, not a present/ACK. The native canvas is owned
@@ -213,7 +210,6 @@ DisplayOverlay display_overlay(std::uint64_t pmode, std::uint64_t smode2, std::u
     return o;
 }
 std::uint64_t g_writes[128];
-std::vector<std::uint32_t> g_gpu_frame;
 bool g_odd_field = false;
 
 struct Transfer {
@@ -412,71 +408,15 @@ void exact_download() {
 #endif
 }
 
-void transfer_pixel(std::uint32_t value) {
-    const std::uint64_t buf = g_state.bitbltbuf, pos = g_state.trxpos, reg = g_state.trxreg;
-    const std::uint32_t dbp = static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu;
-    const std::uint32_t dbw = static_cast<std::uint32_t>(buf >> 48) & 0x3Fu;
-    const std::uint32_t dpsm = static_cast<std::uint32_t>(buf >> 56) & 0x3Fu;
-    const std::uint32_t dsax = static_cast<std::uint32_t>(pos >> 32) & 0x7FFu;
-    const std::uint32_t dsay = static_cast<std::uint32_t>(pos >> 48) & 0x7FFu;
-    const std::uint32_t rrw = static_cast<std::uint32_t>(reg) & 0xFFFu;
-    const std::uint32_t rrh = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
-    if (!g_transfer.active || !rrw) return;
-    write_pixel(dpsm, dbp, dbw, (dsax + g_transfer.x) & 0x7FFu, (dsay + g_transfer.y) & 0x7FFu, value);
-    if (++g_transfer.x >= rrw) {
-        g_transfer.x = 0;
-        if (++g_transfer.y >= rrh) g_transfer.active = false;
-    }
-}
-
 std::uint8_t g_carry[4];
 std::size_t g_carried = 0;
 
 void feed_image(const std::uint8_t *data, std::size_t bytes) {
 #ifdef PS2_GPU
     if (gpu_on() && (g_state.trxdir & 3u) == 0) gpu::image_data(data, bytes);
+#else
+    (void)data, (void)bytes;
 #endif
-    if (!cpu_raster()) return;
-    if (!g_transfer.active || (g_state.trxdir & 3u) != 0) return;
-    const std::uint32_t psm = static_cast<std::uint32_t>(g_state.bitbltbuf >> 56) & 0x3Fu;
-    const std::uint32_t bits = bits_per_pixel(psm);
-    if (bits == 24) {
-        for (std::size_t i = 0; i < bytes && g_transfer.active; ++i) {
-            g_carry[g_carried++] = data[i];
-            if (g_carried == 3) {
-                transfer_pixel(g_carry[0] | (g_carry[1] << 8) | (g_carry[2] << 16));
-                g_carried = 0;
-            }
-        }
-        return;
-    }
-    for (std::size_t bit = 0; bit + bits <= bytes * 8 && g_transfer.active; bit += bits) {
-        std::uint32_t v = 0;
-        if (bits == 4) v = (data[bit / 8] >> (bit & 4)) & 15u;
-        else std::memcpy(&v, data + bit / 8, bits / 8);
-        transfer_pixel(v);
-    }
-}
-
-void local_copy() {
-    const std::uint64_t buf = g_state.bitbltbuf, pos = g_state.trxpos, reg = g_state.trxreg;
-    const std::uint32_t sbp = static_cast<std::uint32_t>(buf) & 0x3FFFu, sbw = static_cast<std::uint32_t>(buf >> 16) & 0x3Fu, spsm = static_cast<std::uint32_t>(buf >> 24) & 0x3Fu;
-    const std::uint32_t dbp = static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, dbw = static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, dpsm = static_cast<std::uint32_t>(buf >> 56) & 0x3Fu;
-    const std::uint32_t ssax = static_cast<std::uint32_t>(pos) & 0x7FFu, ssay = static_cast<std::uint32_t>(pos >> 16) & 0x7FFu;
-    const std::uint32_t dsax = static_cast<std::uint32_t>(pos >> 32) & 0x7FFu, dsay = static_cast<std::uint32_t>(pos >> 48) & 0x7FFu;
-    const std::uint32_t dir = static_cast<std::uint32_t>(pos >> 59) & 3u;
-    const std::uint32_t rrw = static_cast<std::uint32_t>(reg) & 0xFFFu, rrh = static_cast<std::uint32_t>(reg >> 32) & 0xFFFu;
-    std::vector<std::uint32_t> pixels(static_cast<std::size_t>(rrw) * rrh);
-    for (std::uint32_t y = 0; y < rrh; ++y)
-        for (std::uint32_t x = 0; x < rrw; ++x)
-            pixels[y * rrw + x] = read_pixel(spsm, sbp, sbw, (ssax + x) & 0x7FFu, (ssay + y) & 0x7FFu);
-    for (std::uint32_t y = 0; y < rrh; ++y) {
-        const std::uint32_t sy = (dir & 2u) ? rrh - 1 - y : y;
-        for (std::uint32_t x = 0; x < rrw; ++x) {
-            const std::uint32_t sx = (dir & 1u) ? rrw - 1 - x : x;
-            write_pixel(dpsm, dbp, dbw, (dsax + x) & 0x7FFu, (dsay + y) & 0x7FFu, pixels[sy * rrw + sx]);
-        }
-    }
 }
 
 void load_clut(std::uint64_t tex0) {
@@ -500,40 +440,9 @@ void load_clut(std::uint64_t tex0) {
                      static_cast<unsigned long long>((tex0 >> 55) & 1u), static_cast<unsigned long long>((tex0 >> 51) & 0xFu), static_cast<unsigned long long>((tex0 >> 20) & 0x3Fu), before0, before1,
                      skipped ? "skipped" : "loaded");
     if (skipped) return;
-    const std::uint32_t psm = static_cast<std::uint32_t>(tex0 >> 20) & 0x3Fu;
-    const std::uint32_t cpsm = static_cast<std::uint32_t>(tex0 >> 51) & 0xFu;
-    const std::uint32_t csm = static_cast<std::uint32_t>(tex0 >> 55) & 1u;
-    const std::uint32_t csa = static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu;
 #ifdef PS2_GPU
     if (gpu_on()) gpu::load_clut(tex0, g_state.texclut);
 #endif
-    if (!cpu_raster()) return;
-    const bool eight = psm == PSMT8 || psm == PSMT8H;
-    const std::uint32_t entries = eight ? 256u : 16u;
-    const std::uint32_t texclut = static_cast<std::uint32_t>(g_state.texclut);
-    for (std::uint32_t i = 0; i < entries; ++i) {
-        std::uint32_t x, y;
-        if (csm) {
-            const std::uint32_t cbw = texclut & 0x3Fu, cou = (texclut >> 6) & 0x3Fu, cov = (texclut >> 12) & 0x3FFu;
-            x = cou * 16 + i;
-            y = cov;
-            const std::uint32_t c = read_pixel(cpsm == 0 ? PSMCT32 : cpsm, cbp, cbw, x, y);
-            const std::uint32_t slot = (csa * 16 + i) & 511u;
-            g_state.clut[slot] = c;
-            continue;
-        }
-        if (eight) {
-            const std::uint32_t j = (i & ~0x18u) | ((i & 0x08u) << 1) | ((i & 0x10u) >> 1);
-            x = j & 15u;
-            y = j >> 4;
-        } else {
-            x = i & 7u;
-            y = i >> 3;
-        }
-        const std::uint32_t c = read_pixel(cpsm == 0 ? PSMCT32 : cpsm, cbp, 1, x, y);
-        const std::uint32_t slot = eight ? i : ((csa & 15u) * 16u + i) & 255u;
-        g_state.clut[slot] = c;
-    }
 }
 
 }
@@ -652,38 +561,22 @@ void write_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uin
 static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     static bool built = false;
     if (built) return;
-
     build_tables();
-    built = true;
-    int requested_scale = 1;
-    if (!native_video::scale(std::getenv("PS2_SCALE"), requested_scale)) {
-        std::fprintf(stderr, "[video] PS2_SCALE must be an integer in 1..%d; refusing silent clamp\n", native_video::kMaxScale);
-        std::exit(EXIT_FAILURE);
-    }
 #ifdef PS2_GPU
-    const char *backend = std::getenv("PS2_GS");
-    const gpu::Mode wanted = !backend || std::strcmp(backend, "gpu") == 0 ? gpu::Mode::primary : std::strcmp(backend, "both") == 0 ? gpu::Mode::mirror : gpu::Mode::off;
     gpu::SurfaceTarget surface_target{};
     if (target) surface_target = {static_cast<gpu::SurfaceTarget::Kind>(target->kind), target->display, target->window,
                                   target->surface, target->selector, target->width, target->height};
-    const bool gpu_ready = wanted != gpu::Mode::off && gpu::init(wanted, wanted == gpu::Mode::primary && target ? &surface_target : nullptr);
-    if (!gpu_ready && requested_scale > 1) {
-        std::fprintf(stderr, "[video] internal scale %dx requires the GPU painter; refusing software 1x fallback. Set PS2_SCALE=1 or enable a working GPU backend\n", requested_scale);
-        std::exit(EXIT_FAILURE);
-    }
-    if (wanted != gpu::Mode::off && !gpu_ready) std::fprintf(stderr, "[gs] WebGPU unavailable, using the software renderer at 1x\n");
-    if (gpu_ready && wanted == gpu::Mode::primary)
-        {
-            at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
-            at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
-            at1::native_ui::packet_consumer::consume.store(consume_native_packet);
-        }
+    if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
+        throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
+    at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
+    at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
+    at1::native_ui::packet_consumer::consume.store(consume_native_packet);
 #else
-    if (requested_scale > 1) {
-        std::fprintf(stderr, "[video] internal supersampling requires a PS2_GPU build; set PS2_SCALE=1\n");
-        std::exit(EXIT_FAILURE);
-    }
+    // Source-only harnesses may inspect VRAM addresses without a device. A
+    // player build requires PS2_GPU and never acquires a software presenter.
+    if (target) throw std::runtime_error("native GPU support is required for a game window");
 #endif
+    built = true;
 }
 
 // Headless and lazy callers retain the original no-window initialization API.
@@ -704,7 +597,6 @@ void render_reset() {
     ++g_setup_generation;
     g_transfer = Transfer{};
     g_primitives = 0;
-    raster::reset();
 }
 
 // A reset through CSR clears the drawing environment, not just the vertex queue,
@@ -783,7 +675,6 @@ void frame_start(std::uint64_t frame) {
     if (spec()) flush();
     g_frame = frame;
     g_number = 0;
-    raster::g_probe.on = false;
 }
 
 std::string registers(const State &s, std::uint64_t attr) {
@@ -878,7 +769,6 @@ bool draw(const State &s, int needed) {
     if (static const char *vd = std::getenv("PS2_DUMP_VU1AT"); vd && std::strchr(vd, ',') && n == std::strtoull(vd, nullptr, 10)) ps2::vu::trace_dump(std::strchr(vd, ',') + 1);
     static const char *dump_at = std::getenv("PS2_DUMP_TEXAT");
     if (dump_at && n == std::strtoull(dump_at, nullptr, 10)) dump_texture(s, s.prmodecont & 1u ? s.prim : (s.prim & 7u) | (s.prmode & ~7ull), dump_at);
-    raster::g_probe = raster::Probe{std::getenv("PS2_TRACE_PIXEL") != nullptr, g_frame, n};
     std::uint64_t attr = s.prim;
     if (!(s.prmodecont & 1u)) attr = (s.prim & 7u) | (s.prmode & ~7ull);
     const Context &c = s.ctx[(attr >> 9) & 1u];
@@ -942,7 +832,6 @@ void transfer(const State &s, std::uint64_t dir) {
         if(at1::model_transport::receiver.active()) at1::model_transport::receiver.primitive(static_cast<unsigned>(needed));
         if (!trace::g_any || trace::draw(s, needed)) {
             at1_scene_provenance::primitive(prim,s.queue,needed);
-            if (cpu_raster()) raster::draw(s, s.queue, needed);
 #ifdef PS2_GPU
             if (gpu_on()) gpu::draw(s, s.queue, needed);
 #endif
@@ -1071,11 +960,10 @@ void write(std::uint32_t reg, std::uint64_t value) {
         if (gpu_on()) {
             if ((value & 3u) == 0) gpu::image_begin(s);
             else if ((value & 3u) == 2) gpu::local_copy(s);
-            else if ((value & 3u) == 1 && !cpu_raster()) download_source(s);
+            else if ((value & 3u) == 1) download_source(s);
         }
 #endif
         if ((value & 3u) == 0) g_transfer.active = true;
-        else if ((value & 3u) == 2) { if (cpu_raster()) local_copy(); }
         else if ((value & 3u) == 1) g_transfer.active = true;
         break;
     case 0x54:
@@ -1555,50 +1443,12 @@ bool display(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uint32
 #ifdef PS2_GPU
     if (gpu_on()) {
         const gpu::DisplaySource src{fbp * 32, fbw, psm, dbx, dby, width, height, halved, display_overlay(r.pmode, r.smode2, r.dispfb[0], r.display[0], r.display[1])};
-        if (!cpu_raster()) return gpu::display(src, rgba, width, height);
-        static const bool compare = std::getenv("PS2_GS_COMPARE") != nullptr;
-        std::uint32_t gw = 0, gh = 0;
-        if (compare) g_gpu_frame.clear(), gpu::display(src, g_gpu_frame, gw, gh);
+        return gpu::display(src, rgba, width, height);
     }
 #endif
-    rgba.resize(static_cast<std::size_t>(width) * height);
-    for (std::uint32_t y = 0; y < height; ++y)
-        for (std::uint32_t x = 0; x < width; ++x) {
-            std::uint32_t c = read_pixel(psm, fbp * 32, fbw, dbx + x, dby + (halved ? y / 2 : y));
-            if (psm == PSMCT16 || psm == PSMCT16S)
-                c = ((c & 0x1Fu) << 3) | ((c & 0x3E0u) << 6) | ((c & 0x7C00u) << 9) | 0xFF000000u;
-            rgba[static_cast<std::size_t>(y) * width + x] = c | 0xFF000000u;
-        }
-    if (const DisplayOverlay o = display_overlay(r.pmode, r.smode2, r.dispfb[0], r.display[0], r.display[1]); o.active) {
-        const std::uint32_t ofbp = o.fbp, ofbw = o.fbw, opsm = o.psm;
-        for (std::uint32_t y = 0; y < o.height; ++y) {
-            const std::int32_t py = o.y + static_cast<std::int32_t>(y);
-            if (py < 0 || py >= static_cast<std::int32_t>(height)) continue;
-            for (std::uint32_t x = 0; x < o.width; ++x) {
-                const std::int32_t px = o.x + static_cast<std::int32_t>(x);
-                if (px < 0 || px >= static_cast<std::int32_t>(width)) continue;
-                std::uint32_t c = read_pixel(opsm, ofbp, ofbw, o.dbx + x, o.dby + (halved ? y / 2 : y));
-                if (opsm == PSMCT16 || opsm == PSMCT16S) c = ((c & 0x1Fu) << 3) | ((c & 0x3E0u) << 6) | ((c & 0x7C00u) << 9);
-                rgba[static_cast<std::size_t>(py) * width + static_cast<std::uint32_t>(px)] = c | 0xFF000000u;
-            }
-        }
-    }
-#ifdef PS2_GPU
-    if (!g_gpu_frame.empty() && g_gpu_frame.size() == rgba.size()) {
-        std::size_t differ = 0;
-        int worst = 0;
-        for (std::size_t i = 0; i < rgba.size(); ++i) {
-            int delta = 0;
-            for (int ch = 0; ch < 24; ch += 8)
-                delta = std::max(delta, std::abs(static_cast<int>((rgba[i] >> ch) & 0xFFu) - static_cast<int>((g_gpu_frame[i] >> ch) & 0xFFu)));
-            if (delta > 2) ++differ;
-            worst = std::max(worst, delta);
-        }
-        std::fprintf(stderr, "[gs] gpu differs in %zu of %zu pixels (max %d)\n", differ, rgba.size(), worst);
-        if (std::strcmp(std::getenv("PS2_GS_COMPARE"), "show") == 0) rgba.swap(g_gpu_frame);
-    }
-#endif
-    return true;
+    rgba.clear();
+    width = height = 0;
+    return false;
 }
 
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) { return copy_frame(display_regs(), rgba, width, height); }
@@ -1607,7 +1457,7 @@ bool copy_frame(const DisplayRegs &r, std::vector<std::uint32_t> &rgba, std::uin
     static std::vector<std::uint32_t> previous;
     bool got = false;
 #ifdef PS2_GPU
-    if (gpu_on() && !cpu_raster()) {
+    if (gpu_on()) {
         const int circuit = (r.pmode & 2u) ? 1 : (r.pmode & 1u) ? 0 : -1;
         if (circuit < 0) return false;
         const std::uint64_t fb = r.dispfb[circuit], disp = r.display[circuit];
@@ -1869,7 +1719,7 @@ std::uint64_t primitives_drawn() { return g_primitives; }
 
 void dump_region(const char *spec) {
 #ifdef PS2_GPU
-    if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
+    if (gpu_on()) gpu::download(g_memory);
 #endif
     unsigned bp = 0, bw = 0, psm = 0, w = 0, h = 0;
     char path[256] = {};
@@ -1889,7 +1739,7 @@ void dump_region(const char *spec) {
 // PS2_DUMP_VRAM_RAW=<path>: the 4 MB of graphics memory as the program ends, and its hash on the log.
 void dump_raw(const char *path) {
 #ifdef PS2_GPU
-    if (gpu_on() && !cpu_raster()) gpu::download(g_memory);
+    if (gpu_on()) gpu::download(g_memory);
 #endif
     std::uint64_t h = 1469598103934665603ull;
     for (std::uint32_t i = 0; i < kMemorySize; ++i) h = (h ^ g_memory[i]) * 1099511628211ull;
