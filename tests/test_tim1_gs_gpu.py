@@ -54,7 +54,7 @@ def test_real_tim1_compute_gs(tmp_path):
     (tmp_path/'shaders.cpp').write_text('\n'.join(shader_sources))
     exe=tmp_path/'tim1-gpu'
     sources=[ROOT/'tests/tim1_gs_gpu.cpp',ROOT/'tests/tim1_gs_gpu_boundaries.cpp',tmp_path/'adapter.cpp',tmp_path/'shaders.cpp',runtime/'src/gs/gs.cpp']
-    sources += [gpu/(name+'.cpp') for name in ('hwdraw','hwcache','hwstat','tiles','at1_hd_textures')]
+    sources += [gpu/(name+'.cpp') for name in ('hwdraw','hwstat','tiles','at1_hd_textures')]
     subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O0','-mavx2','-DPS2_GPU',
         '-ffunction-sections','-fdata-sections','-I'+str(tmp_path),'-I'+str(include),
         '-I'+str(ROOT/'native'),'-I'+str(runtime/'include'),'-I'+str(runtime/'src'),

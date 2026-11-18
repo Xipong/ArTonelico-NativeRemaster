@@ -73,7 +73,7 @@ def test_hse_gpu_midpoint(tmp_path):
     for mode in ('cpu','gpu'):
         sources=list(common);options=[]
         if mode=='gpu':
-            sources += [tmp_path/'adapter.cpp',tmp_path/'shaders.cpp']+[gpu/(n+'.cpp') for n in ('hwdraw','hwcache','hwstat','tiles','at1_hd_textures')]
+            sources += [tmp_path/'adapter.cpp',tmp_path/'shaders.cpp']+[gpu/(n+'.cpp') for n in ('hwdraw','hwstat','tiles','at1_hd_textures')]
             options=['-DPS2_GPU','-DHSE_GPU',str(library)]
         exe=tmp_path/('replay-'+mode)
         subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O0','-mavx2','-ffunction-sections','-fdata-sections','-I'+str(tmp_path),'-I'+str(include),'-I'+str(ROOT/'native'),'-I'+str(runtime/'include'),'-I'+str(runtime/'src'),*map(str,sources),*options,'-Wl,--gc-sections','-pthread','-o',str(exe)],check=True)

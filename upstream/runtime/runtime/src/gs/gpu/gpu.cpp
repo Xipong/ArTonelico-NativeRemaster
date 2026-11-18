@@ -55,7 +55,6 @@
 #endif
 
 #include "trusted.hpp"
-#include "hwcache.hpp"
 #include "hwstat.hpp"
 
 extern const char kGsShader[];
@@ -1155,7 +1154,7 @@ bool rendered(const Range &r) {
 
 // ---- The decode cache -----------------------------------------------------------------------------------------------------
 // Decoded textures stay in the first part of the decoded buffer (kCachedWords) across batches, submits and frames, and are used again while what
-// they were decoded from is unchanged. "Unchanged" is decided by identities, the idea of the card path's texture identities (hwcache.cpp) written
+// they were decoded from is unchanged. "Unchanged" is decided by identities, tracked by the native decode cache
 // again here for the painter: every 256-byte block of graphics memory has a number that is equal when its bytes are equal.
 // - A host-to-local upload gives every block it writes completely a number made of where it wrote and which bytes: the upload cache's entry when
 //   the bytes are in it (found there byte for byte), a hash of the bytes when the upload is too small for that cache, else a new number. So the same
@@ -1313,7 +1312,7 @@ std::uint64_t g_clut_requests = 0, g_clut_reused = 0;
 bool clut_trackable(const std::uint32_t *rec) {
     // These owners maintain different palette mirrors / memory validity.
     // Leave them on the original path rather than infer their coherence.
-    return g_dec_on && !hwcache::g_on && !g_hd.enabled() && !g_swizzle.empty() &&
+    return g_dec_on && !g_hd.enabled() && !g_swizzle.empty() &&
            (rec[3] == PSMCT32 || rec[3] == PSMCT16 || rec[3] == PSMCT16S);
 }
 
@@ -1861,11 +1860,7 @@ void flush_batch() {
         stamp_pages(pages(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy), true);
         if (b.zwrite) stamp_pages(pages(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy), true);
     }
-    if (hwcache::g_on) {  // the texture cache (hwcache.hpp): this batch reads its textures as they are now, then its draws are writers
-        if (hwcache::counting()) hwcache::batch_textures(b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), kSetupWords);
-        hwcache::write_region(b.fbp, b.fbw, b.fpsm, b.minx, b.miny, b.maxx, b.maxy, hwcache::kDraw);
-        if (b.zwrite) hwcache::write_region(b.zbp, b.fbw, b.zpsm, b.minx, b.miny, b.maxx, b.maxy, hwcache::kDraw);
-    }
+
     b.prims.commit();
     reset_batch();
 }
@@ -1945,7 +1940,6 @@ void emit_pre() {
         i = j;
     }
     g_pre.clear();
-    if (hwcache::g_on) hwcache::pending_clear();
 }
 
 void emit_all() {
@@ -2021,10 +2015,7 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
     const auto uploaded = std::span<const std::uint8_t>(bytes, n);
     g_hd.upload(op.rec, uploaded);
     if (g_battle_probe.tracking()) g_battle_probe.upload(op.rec, uploaded);
-    if (g_dec_on) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre, as hwcache below
-    if (hwcache::g_on)  // after queue_pre: a batch that reads this memory was flushed by it and saw the old numbers
-        hwcache::write_upload(im.dbp, im.dbw, im.dpsm, static_cast<int>(im.dsax), static_cast<int>(im.dsay + first), static_cast<int>(im.dsax + im.rrw - 1), static_cast<int>(im.dsay + last),
-                               lead_bits == 0 && im.done % im.rrw == 0 && (pixels % im.rrw == 0 || im.done + pixels >= im.total), bytes, size);
+    if (g_dec_on) id_upload(op.rec, source ? mix64(g_cache_uid, 0xCAC4Eull) : n < kCacheMinBytes ? bytes_id(bytes, n) : fresh_id());  // after queue_pre flushed readers of the old bytes
     im.done += pixels;
     return used;
 }
@@ -2110,7 +2101,7 @@ bool page_cache_scope(std::uint32_t offset, std::uint32_t bytes) {
         g_download_page.owner == std::this_thread::get_id() &&
         g_mode == Mode::primary && g_device && g_queue && g_vram && g_scratch &&
         !g_device_lost.load(std::memory_order_acquire) && g_scale >= 1 &&
-        !hwcache::g_on && !g_bench.configured && !g_profile_out &&
+        !g_bench.configured && !g_profile_out &&
         bytes == kDownloadPageBytes && offset % kDownloadPageBytes == 0 &&
         static_cast<std::uint64_t>(offset) + bytes <= kMemorySize;
 #endif
@@ -2501,7 +2492,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         ++g_hitch_now.submits;
     }
     // the submit thread takes the writes, finish, submit and present (post above); a present only with its surface texture (present())
-    const bool async = post::enabled() && !card_work && !hwcache::g_on && !ps2::hitch::on() && !g_bench.configured && !hw::g_memlog
+    const bool async = post::enabled() && !card_work && !ps2::hitch::on() && !g_bench.configured && !hw::g_memlog
         && (!present_view || post::g_present_texture);
     rb::add(profile, rb::submit_posted, async ? 1 : 0);
     post::g_presented_async = false;
@@ -2797,7 +2788,7 @@ bool wait_gpu() {
 void bench_start() {
     if(g_replay_verify) {
         g_replay_refusal=nullptr;g_replay_capture_bytes=0;g_replay_writes.clear();g_bench.subs.clear();g_bench_info.clear();
-        if(g_mode!=Mode::primary||hwcache::g_on||g_hd.enabled()||g_profile_out) {
+        if(g_mode!=Mode::primary||g_hd.enabled()||g_profile_out) {
             std::fprintf(stderr,"[gpu-replay] refused unsupported HW/HD/profile/backend; original presentation retained\n");g_bench.done=true;return;
         }
         try { g_replay=std::make_unique<isolated_replay::Resources>(); }
@@ -2933,7 +2924,7 @@ void verify_isolated_replay_impl() {
     }
     const std::array<WGPUBuffer,8> live{g_vram,g_tables,nullptr,nullptr,g_clut,g_scratch,g_cache,g_decoded};
     if(live!=g_replay_sources||g_device!=g_replay_device||g_scale!=g_replay_scale||
-       g_mode!=Mode::primary||hwcache::g_on||g_hd.enabled()||g_profile_out) {
+       g_mode!=Mode::primary||g_hd.enabled()||g_profile_out) {
         std::fprintf(stderr,"[gpu-replay] refused resource lifecycle/backend change\n");return;
     }
     for(unsigned i=0;i<8;++i)if(i!=2&&i!=3)
@@ -3740,7 +3731,6 @@ bool init(Mode m, const SurfaceTarget *target) {
     g_download_page.owner = std::this_thread::get_id();
     (void)page_cache_enabled(); // validate once, including unsupported native routes
     stat::init();
-    hwcache::init();
 #ifdef _WIN32
     const bool windows = true;
 #else
@@ -3982,7 +3972,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     release_module();
     ensure_capacity();
 
-    if (g_render_percent && !hwcache::g_on && !g_bench.configured && !g_profile_out &&
+    if (g_render_percent && !g_bench.configured && !g_profile_out &&
         target) {
         hw::Context hc{g_device, g_queue, g_vram, g_tables, g_clut, g_layout, g_scale, kGsShader};
         g_pc_scene = hw::scene_init(hc);
@@ -4054,8 +4044,6 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     hd_written(written, target.psm);
     mark_rendered(written);
     if (g_dec_on) stamp_pages(written, true);
-    if (hwcache::g_on) hwcache::write_region(target.bp, target.bw, target.psm, x, canvas.y,
-        x + int(width) - 1, canvas.y + int(canvas.height) - 1, hwcache::kDraw);
     return true;
 }
 
@@ -4337,7 +4325,7 @@ void draw(const State &st, const Vertex *v, int count) {
     // This is deliberately not a general nearest-texture replacement. The
     // experimental sprite must reuse the original tracked read footprint.
     const bool exact_candidate = g_mode==Mode::primary &&
-        !hwcache::g_on && !g_hd.enabled() &&
+        !g_hd.enabled() &&
         prim==6 && count==2 && fst && g_scale>1 && (flags&2u) && !(flags&16384u) &&
         cache.mip[0]==0 && (setup[15]&255u)<=11 && (setup[15]>>8)<=11 && setup[14]==PSMCT32 && setup[3]==PSMCT32 && !(setup[12]&31u);
     const bool nearest_probe = g_scale > 1 && (flags & 2u) && !(flags & 16384u) &&
@@ -4385,7 +4373,7 @@ void draw(const State &st, const Vertex *v, int count) {
     rec[3] = static_cast<std::uint32_t>(maxx) | (static_cast<std::uint32_t>(maxy) << 16);
     b.prims.append(rec, kPrimWords);
     static_assert(kPrimWords==28&&kSetupWords==40);
-    if(at1_scene_provenance::active.claim&&!hwcache::g_on&&!g_hd.enabled()&&!g_profile_out)
+    if(at1_scene_provenance::active.claim&&!g_hd.enabled()&&!g_profile_out)
         at1_scene_provenance::gpu_shape(g_serial,b.prims.begin+b.prims.size()-kPrimWords,rec[1]&kKindMask);
     // Every kStreamStep shapes of a big batch go to the tile helper at once (tiles.hpp), so its lists are mostly built when the batch ends.
     if (const std::size_t words = b.prims.size(); words % (kPrimWords * tiles::kStreamStep) == 0) {
@@ -4450,10 +4438,6 @@ void local_copy(const State &s) {
         hw::scene_writer(to.lo, to.hi);
     }
 
-    if (hwcache::g_on)
-        hwcache::write_region(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
-                              static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, (static_cast<int>(pos >> 32) & 0x7FF) + static_cast<int>(w) - 1,
-                              (static_cast<int>(pos >> 48) & 0x7FF) + static_cast<int>(h) - 1, hwcache::kCopy);
     if (stat::g_on) stat::local_copy(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
                                      static_cast<int>(pos >> 32) & 0x7FF, static_cast<int>(pos >> 48) & 0x7FF, w, h);
     mark_rendered(pages(static_cast<std::uint32_t>(buf >> 32) & 0x3FFFu, static_cast<std::uint32_t>(buf >> 48) & 0x3Fu, static_cast<std::uint32_t>(buf >> 56) & 0x3Fu,
@@ -4513,7 +4497,6 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     if (g_battle_probe.tracking()) g_battle_probe.palette_load(op.rec);
     if (g_dec_on) id_clut(op.rec);
     remember_current_clut(op.rec);  // after queue_pre flushed any pending source writer
-    if (hwcache::g_on) hwcache::clut_load(g_clut_slot, next, cbp, cpsm, csm, static_cast<std::uint32_t>(tex0 >> 56) & 0x1Fu, (psm == PSMT8 || psm == PSMT8H) ? 1u : 0u, cbw, cou, cov);
     g_clut_slot = next;
     ++g_clut_loads;
 }
@@ -4528,14 +4511,7 @@ void flush() {
     if (stat::g_on) stat::frame_end();
     dec_stat_frame();
     if (g_hd.enabled() && frame_count() % 300 == 0) g_hd.report();
-    if (hwcache::g_on && hwcache::counting()) {
-        if (hwcache::verify_on()) {
-            static std::vector<std::uint8_t> memory(kMemorySize);
-            download(memory.data(), 0, kMemorySize);
-            hwcache::verify(memory.data());
-        }
-        hwcache::frame_end();
-    }
+
     if (g_batch_log) {
         std::uint32_t runs = 0, prims = 0;
         for (int w = 0; w < kWhys; ++w) runs += g_why_runs[w], prims += g_why_prims[w];
@@ -4745,7 +4721,6 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
     reset_downloads(true); // before direct queue writes; canceled maps cannot deliver/promote
     wait_idle();
     if (stat::g_on) stat::state_loaded();
-    if (hwcache::g_on) hwcache::state_loaded();
     dec_reset();  // memory and palette are new: nothing kept is valid
     g_hd.reset(); // states retain native pixels, but do not certify uploaded-only source materials
     g_battle_probe.reset();
@@ -4782,7 +4757,6 @@ void stats() {
                                              // which calls this at the end of a run while the window thread may still be placing jobs (a crash at the end, 2026-11-11)
     tiles::report();
     stat::report();
-    hwcache::report();
     g_hd.report();
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
@@ -5109,7 +5083,7 @@ struct FakeStatus {
 // The parameters of the display kernel (gs.wgsl): the picture of the main read circuit, where to put it in the scratch buffer, and the
 // rectangle of the second read circuit that goes over it (all zero when there is none).
 // Read scanout from canonical graphics memory.
-void push_display(const DisplaySource &src, std::uint32_t scratch_at, std::uint32_t param) {
+void push_display(const DisplaySource &src, std::uint32_t param) {
 
     g_commands.push_back({kDisplay, (src.width * g_scale + 7) / 8, (src.height * g_scale + 7) / 8, param});
 }
@@ -5203,7 +5177,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     static const bool weave_off = std::getenv("PS2_NO_DEINTERLACE") != nullptr;
     const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
     const std::uint32_t param = display_params(src, current);
-    push_display(src, current, param);
+    push_display(src, param);
     const bool widescreen = aspect_override < 0 ? g_options.widescreen : aspect_override != 0;
     const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), widescreen);
     std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u,
@@ -5583,7 +5557,7 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
         }
         flush_all();
         const std::uint32_t param = display_params(src, 0);
-        push_display(src, 0, param);
+        push_display(src, param);
         submit();
         WGPUCommandEncoder enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_scratch, 0, slot->buffer, 0, bytes);
@@ -5613,7 +5587,7 @@ bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, s
 bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     flush_all();
     const std::uint32_t param = display_params(src, 0);
-    push_display(src, 0, param);
+    push_display(src, param);
     submit();
     width = src.width * g_scale;
     height = src.height * g_scale;

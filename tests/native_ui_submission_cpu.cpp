@@ -12,7 +12,7 @@
 namespace ps2::gs::gpu {
 #include "native_ui_submit_types.inc"
 Mode g_mode = Mode::primary;
-bool g_device = true, g_live = false, g_pc_scene = false, g_dec_on = true;
+bool g_device = true, g_pc_scene = false, g_dec_on = true;
 std::array<bool, kPipelines> g_pipelines;
 unsigned g_scale = 1;
 std::vector<std::string> events;
@@ -25,15 +25,11 @@ Written pages(unsigned bp, unsigned bw, unsigned psm, int x0, int y0, int x1, in
 void hd_written(Written, unsigned) { events.push_back("hd"); }
 void mark_rendered(Written) { events.push_back("rendered"); }
 void stamp_pages(Written, bool) { events.push_back("decode"); }
-namespace hwcache {
-bool g_on = true;
-constexpr unsigned kDraw = 1;
-void write_region(unsigned, unsigned, unsigned, int, int, int, int, unsigned) { events.push_back("hwcache"); }
-}
+
 namespace hw {
 struct SceneCanvas { std::uint32_t x{}, y{}, width{}, height{}, logical_w{}, logical_h{}; };
 SceneCanvas next_scene{};
-void live_position(unsigned pos) {
+void scene_position(unsigned pos) {
     if (pos != g_commands.size()) throw std::runtime_error("scene command ordering");
     events.push_back("scene-pos");
 }
@@ -66,11 +62,11 @@ int main() {
         const auto &scene_params = g_param_records.back();
         check(scene_params[13] == 0 && scene_params[17] == 640 && scene_params[18] == 448 &&
               scene_params[19] == 5 && scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8);
-        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hwcache"}));
+        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode"}));
         events.clear();
         hw::next_scene = {};
         check(draw_native_ui(state, scene_input));
-        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "hd", "rendered", "decode", "hwcache"}));
+        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "hd", "rendered", "decode"}));
         g_pc_scene = false;
         g_arena.clear(); g_commands.clear(); g_param_records.clear();
         for (unsigned scale : {1u, 2u, 3u, 4u, 5u, 6u}) for (unsigned density : {1u, 2u, 4u}) {
@@ -79,7 +75,7 @@ int main() {
             const auto old_words = g_arena.size(), old_commands = g_commands.size();
             events.clear();
             check(draw_native_ui(state, c));
-            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode", "hwcache"}));
+            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode"}));
             check(g_commands.size() == old_commands + 1 && g_param_records.size() == g_commands.size());
             const auto &p = g_param_records.back();
             check(p[2] == 62 && p[3] == 30 && p[4] == 3 && p[5] == 3 && p[6] == old_words && p[12] == density);
@@ -93,23 +89,21 @@ int main() {
             check(std::equal(owned.begin(), owned.end(), g_arena.data() + p[6]));
         }
         auto c = native_ui_samples::grid(4, 3);
-        for (unsigned kind = 0; kind < 8; ++kind) {
+        for (unsigned kind = 0; kind < 6; ++kind) {
             const auto words = g_arena.size(), commands = g_commands.size(), params = g_param_records.size();
             events.clear(); auto bad = c;
             if (kind == 0) g_mode = Mode::off;
-            if (kind == 1) g_mode = Mode::off;
-            if (kind == 2) g_device = false;
-            if (kind == 3) g_live = true;
-            if (kind == 4) g_pipelines[kNativeUi] = false;
-            if (kind == 5) bad.raster_scale = 3;
-            if (kind == 6) bad.rgba.back() = 0x81000000;
-            if (kind == 7) bad.rgba.pop_back();
+            if (kind == 1) g_device = false;
+            if (kind == 2) g_pipelines[kNativeUi] = false;
+            if (kind == 3) bad.raster_scale = 3;
+            if (kind == 4) bad.rgba.back() = 0x81000000;
+            if (kind == 5) bad.rgba.pop_back();
             const char *reason=nullptr;
             check(!draw_native_ui(state, bad,&reason));
-            const char *expected[]={"non-primary-renderer","non-primary-renderer","native-ui-pipeline-unavailable","experimental-hardware-lane","native-ui-pipeline-unavailable","invalid-canvas","opacity-domain","invalid-canvas"};
+            const char *expected[]={"non-primary-renderer","native-ui-pipeline-unavailable","native-ui-pipeline-unavailable","invalid-canvas","opacity-domain","invalid-canvas"};
             check(reason && !std::strcmp(reason,expected[kind]));
             check(events.empty() && g_arena.size() == words && g_commands.size() == commands && g_param_records.size() == params);
-            g_mode = Mode::primary; g_device = true; g_live = false; g_pipelines[kNativeUi] = true;
+            g_mode = Mode::primary; g_device = true; g_pipelines[kNativeUi] = true;
         }
         // Force the real Arena growth path at the admitted maximum, preserving
         // previously published payloads. Never store caller pointers in queue.
@@ -134,7 +128,7 @@ int main() {
             c.rgba.back() = 0x0177bb11; // low-alpha coverage on the last logical pixel
             const auto words = g_arena.size(), commands = g_commands.size();
             events.clear(); check(draw_native_ui(state, c));
-            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode", "hwcache"}));
+            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode"}));
             const auto &p = g_param_records.back();
             const auto record = 1 + density * density;
             check(p[13] == 1 && p[14] == 2 && p[12] == density && p[6] == words);

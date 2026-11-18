@@ -203,7 +203,7 @@ int replay(char **argv) {
     hw::scene_seal(base, pitch);
     native_canvases();
     const auto at = field_base(0);
-    push_display(src,at,display_params(src,at));
+    push_display(src,display_params(src,at));
 
     auto shader = WGPU_SHADER_SOURCE_WGSL_INIT; shader.code=view(kBlitShader);
     auto md = WGPU_SHADER_MODULE_DESCRIPTOR_INIT; md.nextInChain=&shader.chain;
