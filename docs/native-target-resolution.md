@@ -47,6 +47,31 @@ guest VRAM. The synthetic production shader probe checks overlapping effects
 and depth ties before presentation at 2560×1440 and 2557×1439. It does not
 certify effect coverage in the game.
 
+The PC shader also applies SCANMSK to the logical GS row under each physical
+pixel center. It is not a filter on the final image. A sprite that only
+overwrites alternate rows cannot initialize a new exact scene.
+
+For CT24 additive blending with a fixed source factor up to 128, PABE uses
+two mutually exclusive passes per shape. The shaded alpha before FBA decides
+whether the sample blends or replaces RGB. Processing both gates before the
+next shape preserves depth ordering; other PABE blend or alpha-failure
+configurations still fall back.
+
+Untextured lines and points are rasterized as their discrete GS cells.
+The exact scene snaps each cell's boundaries to the corresponding PC pixel
+edges, so a fractional viewport does not invent or drop neighboring pixels.
+The endpoint remains excluded for nonzero-length lines. Ambiguous rounding,
+textured primitives and unsupported interpolants/depth remain on the original
+path. The offscreen probe checks line/point coverage and color on both QHD
+and a 2557×1439 target.
+
+Identity point-sampled feedback sprites may read the same owned CT24/CT32
+scene. The renderer snapshots the exact PC pixels in the draw's scissor
+before each read, after all earlier draws. This preserves subpixel detail
+and successive effects see each other's writes. Transformed UVs, bilinear
+sampling, other render targets, unproven aliases and unsupported texture
+formats still use the compatibility path. Movie admission is unchanged.
+
 ## Cold raster grid, live output rectangle
 
 At device startup, fit the drawable to the current 16:9 or 4:3 policy. Multiply
