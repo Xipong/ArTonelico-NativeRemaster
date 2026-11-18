@@ -9,7 +9,7 @@
 #include "ps2/memory.hpp"
 #include "ps2/system.hpp"
 #include "ps2/ee_live.hpp"
-#include "at1_native_packets.hpp"
+#include "at1_caption_transport.hpp"
 #include "at1_scene_provenance.hpp"
 #include "at1_model_transport.hpp"
 #include "at1_hse_dma_hooks.hpp"
@@ -121,13 +121,22 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
             scene.emplace();
             if(!at1_scene_provenance::observe_dma(address,std::span<const std::uint8_t>(data,std::size_t(qwc)*16),ee::live::has_loaded_libraries(),&*scene))scene.reset();
         }
-        at1::native_packets::Message message;
-        if (!ee::live::has_loaded_libraries() && qwc>=5 && qwc<=512 && (address==0x80000000u || address==0x80002000u) &&
-            at1::native_packets::seal(address & 0x3fffu, std::span<const std::uint8_t>(data,std::size_t(qwc)*16),message))
-            gif::transfer_native(message);
-        else { at1::native_packets::discard_pending();
-            if(scene)gif::transfer_scene(*scene);else gif::transfer(3, data, qwc);
+        if (ee::live::has_loaded_libraries()) {
+            at1::native_packets::discard_pending();
+        } else if (qwc>=5 && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
+            // Seal makes its own bank terminal, even when no claim matches.
+            at1::native_packets::Message message;
+            if (at1::native_packets::seal(address & 0x3fffu, {data,bytes}, message)) {
+                at1::native_packets::sealed_count.fetch_add(message.claim_count,std::memory_order_relaxed);
+                gif::transfer_native(message);
+                break;
+            }
+        } else if (address & 0x80000000u) {
+            at1::native_packets::discard_dma_range(address & (kScratchpadSize - 1), bytes);
         }
+        // Ordinary RAM GIF transfers do not consume an original scratch bank.
+        if (scene) gif::transfer_scene(*scene);
+        else gif::transfer(3, data, qwc);
         break;
     }
     case 9:

@@ -514,10 +514,13 @@ std::uint64_t scheduled_at(int event) {
 }
 
 bool preempt(Cpu &c) {
-    at1::native_packets::discard_pending();
     run_due_events();
     refill(c);
-    return g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
+    const bool unwind = g_halted || g_state_request || g_state_operation.load(std::memory_order_relaxed) || kernel::must_unwind();
+    // A budget refill alone leaves the same retail packet producer live.
+    // Scratch writes remain generation-checked even during due events.
+    if (unwind) at1::native_packets::discard_pending();
+    return unwind;
 }
 
 void halt(const std::string &reason) {

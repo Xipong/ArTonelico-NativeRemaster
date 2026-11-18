@@ -1,4 +1,4 @@
-#include "at1_native_packets.hpp"
+#include "at1_caption_transport.hpp"
 #include "ps2/ee_live.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_commands.hpp"
@@ -872,7 +872,8 @@ bool draw_packet(Cpu &c, const Binding &b) {
     source.r[31].d[0]=seam;
     ui::Canvas prepared;
     if(draw_prepared(source,b,seam,tail,&prepared)!=2)return false;
-    at1::native_packets::stage(packet_offset,std::span<const std::uint8_t,80>(packet,80),std::move(prepared));
+    if (at1::native_packets::stage(packet_offset,std::span<const std::uint8_t,80>(packet,80),std::move(prepared)))
+        at1::native_packets::staged_count.fetch_add(1,std::memory_order_relaxed);
     // Preparation is NOT a draw. Original count/pointer/bank/DMA always run;
     // only the actual immutable DMA message may later own these pixels.
     return false;

@@ -4,7 +4,7 @@
 #include "ps2/native_pointer.hpp"
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
-#include "at1_native_packets.hpp"
+#include "at1_caption_transport.hpp"
 
 #include "gif.hpp"
 #include "external.hpp"
@@ -81,6 +81,7 @@ struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     bool accepted = false;
 };
 std::uint64_t g_native_ui_accepted = 0, g_native_ui_refused = 0;
+std::uint64_t g_native_packets_rendered = 0;
 bool native_sprite_ready();
 void retire_native_sprite(const at1::native_ui::Canvas &canvas);
 void retire_native_texture(const at1::native_ui::Canvas &canvas);
@@ -105,6 +106,7 @@ bool render_native_ui(const at1::native_ui::Canvas &canvas) {
 bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> packet) {
     at1::native_ui::Canvas canvas;
     if (!at1::native_packets::take(token,packet,canvas)) return false;
+    at1::native_packets::taken_count.fetch_add(1,std::memory_order_relaxed);
 #ifdef PS2_GPU
     // Diagnose the actual immutable-DMA consumer, not only the standalone UI
     // lane. One line per fixed reason per process, with no heap or log flood.
@@ -131,6 +133,7 @@ bool consume_native_packet(std::uint64_t token,std::span<const std::uint8_t,80> 
     const char *reason=nullptr;
     if (!gpu::draw_native_ui(g_state,canvas,&reason)) return refused(reason ? reason : "gpu-refused");
     retire_native_texture(canvas);
+    ++g_native_packets_rendered;
     if (!g_native_ui_accepted++) std::fprintf(stderr,"[at1-native-ui] scratch DMA caption consumed on GPU\n");
     return true;
 #else
@@ -1947,6 +1950,15 @@ void dump_raw(const char *path) {
 }
 
 void stats() {
+    using namespace at1::native_packets;
+    const auto staged = staged_count.load(std::memory_order_relaxed);
+    if (staged) {
+        std::fprintf(stderr, "[at1-caption-packets] staged=%llu sealed=%llu taken=%llu rendered=%llu\n",
+            static_cast<unsigned long long>(staged),
+            static_cast<unsigned long long>(sealed_count.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(taken_count.load(std::memory_order_relaxed)),
+            static_cast<unsigned long long>(g_native_packets_rendered));
+    }
     if (external::selected()) { external::stats(); return; }
     if (const std::string spec = os::env("PS2_DUMP_VRAM"); !spec.empty()) dump_region(spec.c_str());
     if (const std::string raw = os::env("PS2_DUMP_VRAM_RAW"); !raw.empty()) dump_raw(raw.c_str());
