@@ -25,3 +25,5 @@ Repeated the same Windows runs to frame 9150, with zero failed presents. Measure
 | 9150 | 136×164 | 178×166 | 135×164 |
 
 Both original and new classic GS frames were pixel-identical. In each wide GS frame all changed pixels were confined to the original marker footprint, `[1184,1392) × [824,1056)`; the forest, character outside that footprint, and rest of the HUD were identical. This checks the field marker in this scene, not every field effect or every map.
+
+The [dialogue advance prompt](dialogue-advance-widescreen.md) and [encounter gauge](encounter-gauge-widescreen.md) have separate producers and right-edge alignment tests.

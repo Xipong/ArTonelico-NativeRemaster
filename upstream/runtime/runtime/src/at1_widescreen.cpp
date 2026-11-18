@@ -205,6 +205,26 @@ bool stack_fits(std::uint32_t sp, unsigned bytes) noexcept {
     return sp && !(sp&15) && sp<=kRamSize-bytes;
 }
 
+bool dialogue_advance_sprite(std::uint32_t sp, std::uint32_t sprite) noexcept {
+    constexpr std::uint32_t descriptor=0x417990, atlas=0x410f90;
+    constexpr unsigned frames=6, stride=20;
+    if (sprite<atlas || sprite>=atlas+frames*stride || (sprite-atlas)%stride) return false;
+    // Dialogue's 13e938 -> 1430e0 -> 119060 -> 1163b0 -> 116588 -> 118250
+    // (type 30) -> 114a28 -> 1147e8. 1430e0 also has non-dialogue callers.
+    // Match its dialogue return and the original descriptor, not TEX0 or X/Y.
+    return stack_fits(sp,2388) && ld32(sp+48)==0x114a70 && ld32(sp+80)==0x118290 &&
+        ld32(sp+40)==descriptor && ld32(sp+2312)==0x1163f4 &&
+        ld32(sp+2352)==0x11907c && ld32(sp+2368)==0x143110 && ld32(sp+2384)==0x13e940 &&
+        ld32(descriptor)==atlas && ld16(descriptor+8)==0 && ld16(descriptor+12)==30 &&
+        ld32(descriptor+32)==(sprite-atlas)/stride;
+}
+
+std::uint64_t right_anchored_xyz(std::uint64_t xyz) noexcept {
+    // Scale width AND distance from the right viewport edge by 3/4 before
+    // the wide blit. Anchor at guest X=640, not centre 320 or the quad edge.
+    return (xyz & ~std::uint64_t(0xffff)) | at1_encounter_gauge::wide_x(std::uint32_t(xyz&0xffff));
+}
+
 bool encounter_gauge_sprite(std::uint32_t sp, std::uint32_t descriptor,
                             std::uint32_t sprite) noexcept {
     using namespace at1_encounter_gauge;
@@ -305,16 +325,16 @@ std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t
         return result;
     }
     const auto sp=c.r[29].w[0];
+    if (compose_ui() && dialogue_advance_sprite(sp,sprite)) {
+        ++frame_ui_;
+        return right_anchored_xyz(xyz);
+    }
     if (compose_ui() && stack_fits(sp,96) && ld32(sp+48)==0x114a70 &&
         ld32(sp+80)==0x118b90) {
         const auto descriptor=ld32(sp+40);
         if (encounter_gauge_sprite(sp,descriptor,sprite)) {
-            // Scale width AND distance from the right viewport edge by 3/4
-            // before the wide blit. The right anchor is 640, not centre 320
-            // or the fill endpoint: each layer keeps its authored inset.
-            const auto x=std::uint32_t(xyz&0xffff);
             ++frame_ui_;
-            return (xyz & ~std::uint64_t(0xffff)) | at1_encounter_gauge::wide_x(x);
+            return right_anchored_xyz(xyz);
         }
         // Preserve the authored 4:3 title inside the wide viewport without
         // changing the whole frame's DAR, guest layout, or click mapping.
