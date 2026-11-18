@@ -27,6 +27,16 @@ The wide correction is `X' = 640 − (640 − X) × 3/4` in guest screen coordin
 
 On `a189f64`, frame 9000 of the matched walk produced a 2560×1440 drawable. The fixed magenta bounds measured `2400,1238; 72×115`, with an 88 px right inset (classic: 90 px). Exactly 9,176 pixels changed from old wide; no pixels changed outside the widget footprints. The disposable memory card was unchanged. Full quad edges above and thresholded artwork bounds are different measurements.
 
+### Packaged Windows player
+
+The private `a189f64` PLAYER.zip (SHA-256 `626c0e410bde0b67358f7d4bcbd2f7a7e1849a0fa2254e523eba936f226225b8`) was extracted into a fresh directory with spaces. Its own launcher cold-booted for 360 frames using the adjacent `game-data` without a source override; the archive contains neither ISO nor AT1PAK. A separate replay using that extracted executable, data and an isolated QA card captured source frame 9000 on the 2560×1440 swap chain. **Zero pixels differed** from the accepted fixed frame above, and the QA card was unchanged. This package selects the dialogue fix without including the later battle-panel candidate.
+
+### Retain the thin strokes, not just the bounding box
+
+The `a189f64` geometry check above passed even though the two pale diagonal strokes lost columns: the narrowed 32×39 atlas tile was sampled on whole guest X pixels. `c1576d5` applies the authored texel grid to the six actual dialogue tiles at high raster density, without filtering the rest of the image. Source artwork and animation timing are unchanged.
+
+On the real 2560×1440 Windows drawable at frame 9000, compare crops at the same offset from each viewport's right edge, without fitting their shapes to one another. The former 16:9 frame differed from classic on **300** pixels of the pink mask and **418** of its bright-detail mask. The new wide frame differs on **zero** pixels of either mask. This is an artwork-mask comparison, not equality of the scene backgrounds. Run `python tests/compare_dialogue_arrow_detail.py CLASSIC.zip PREVIOUS_WIDE.zip CANDIDATE.zip detail.png` to reproduce it. The diagnostic enlargement uses nearest-neighbor so it cannot hide discontinuities.
+
 ## Reproduction
 
 - Run `python -m pytest tests/test_dialogue_advance_widescreen.py` through `agent-storage`, with `AT1_ELF` set to the exact retail `SLPS_256.04` and `AT1_WIDE_GENERATED` set to the pinned `retail-2f0a3fe2-text-ascii` AOT tree. The fixture executes the authenticated producer through both production packet stores under ASan/UBSan. It checks all six phases, both XYZ endpoints, every other packet byte, visibility and animation state, and rejection of a foreign caller, a copied descriptor, a mismatched atlas, a movie, and an unframed draw. Holding the fixture fixed and linking `8225fd3` fails at `missing right-anchored dialogue advance XYZ`.
