@@ -131,58 +131,10 @@ bool decode_adx_stereo_pair(Cpu &c) {
 }
 
 namespace {
-struct AdxHistory { std::int32_t newest, older; };
-struct AdxCoefficients { std::int32_t newest, older; };
-struct AdxBlockHeader {
-    std::uint16_t scale, next_seed;
-    bool end;
-    static AdxBlockHeader read(const std::uint8_t *bytes, std::uint16_t seed,
-                              std::int16_t multiplier, std::int16_t increment) {
-        const unsigned header=(unsigned(bytes[0])<<8)|bytes[1];
-        const auto next=std::int32_t(seed)*multiplier+std::int32_t(increment);
-        return {std::uint16_t(((header^seed)&8191)+1),
-                std::uint16_t(std::uint32_t(next)&32767),bool(header&32768)};
-    }
-};
-struct AdxDecodedPair {
-    std::int32_t first, second, raw_first, raw_second;
-    std::int32_t old_newest, low_delta;
-};
-struct AdxDecodedBlock {
-    std::array<std::int16_t,32> pcm;
-    AdxHistory history;
-    AdxDecodedPair final_pair;
-    int cycles;
-};
-AdxDecodedBlock decode_adx_block(const std::uint8_t *payload, std::uint16_t scale,
-                                AdxCoefficients coefficients, AdxHistory history) {
-    const auto predict=[&](AdxHistory h) {
-        const auto wrapped=std::bit_cast<std::int32_t>(
-            std::uint32_t(coefficients.newest*h.newest)+
-            std::uint32_t(coefficients.older*h.older));
-        return std::int32_t(wrapped>=0 ? wrapped/4096 :
-            -((-std::int64_t(wrapped)+4095)/4096));
-    };
-    const auto delta=[](unsigned nibble){return int(nibble)-int(nibble>=8)*16;};
-    AdxDecodedBlock block{};
-    block.cycles=24; // source header, scale/seed setup
-    for(unsigned i=0;i<16;++i) {
-        const auto old_newest=history.newest;
-        const auto raw_first=predict(history)+delta(payload[i]>>4)*int(scale);
-        const auto first=std::clamp(raw_first,-32768,32767);
-        history={first,old_newest};
-        const auto low=delta(payload[i]&15);
-        const auto raw_second=predict(history)+low*int(scale);
-        const auto second=std::clamp(raw_second,-32768,32767);
-        history={second,first};
-        block.pcm[2*i]=std::int16_t(first);
-        block.pcm[2*i+1]=std::int16_t(second);
-        block.final_pair={first,second,raw_first,raw_second,old_newest,low};
-        block.cycles+=43+3*int(first!=raw_first)+3*int(second!=raw_second);
-    }
-    block.history=history;
-    return block;
-}
+using AdxHistory = at1::audio::adx::History;
+using AdxCoefficients = at1::audio::adx::Coefficients;
+using AdxBlockHeader = at1::audio::adx::Header;
+using at1::audio::adx::decode_block;
 }
 
 // Fast path for one complete mono block. A conservative cycle gate proves no
@@ -211,12 +163,12 @@ bool decode_adx_mono_block(Cpu &c) {
     std::memcpy(&prefetched,PS2_RAM+input,2);
     if(c.r[3].d[0]!=prefetched) return false;
     std::memcpy(&seed,PS2_RAM+seed_address,2);
-    const auto header=AdxBlockHeader::read(PS2_RAM+input,seed,
+    const auto header=AdxBlockHeader::read(std::span<const std::uint8_t,2>(PS2_RAM+input,2),seed,
         std::int16_t(c.r[22].sd[0]),std::int16_t(c.r[21].sd[0]));
     if(header.end) return false;
-    const AdxCoefficients coefficients{std::int32_t(c.r[17].sd[0]),std::int32_t(c.r[16].sd[0])};
-    const auto block=decode_adx_block(PS2_RAM+input+2,header.scale,coefficients,
-        {std::int32_t(c.r[5].sd[0]),std::int32_t(c.r[14].sd[0])});
+    const AdxCoefficients coefficients{std::int16_t(c.r[17].sd[0]),std::int16_t(c.r[16].sd[0])};
+    const auto block=decode_block(std::span<const std::uint8_t,16>(PS2_RAM+input+2,16),header.scale,coefficients,
+        {std::int16_t(c.r[5].sd[0]),std::int16_t(c.r[14].sd[0])});
     // All validation and computation complete before the first guest mutation.
     std::memcpy(PS2_RAM+seed_address,&header.next_seed,2);
     std::memcpy(PS2_RAM+output,block.pcm.data(),64);
@@ -228,7 +180,7 @@ bool decode_adx_mono_block(Cpu &c) {
         c.lo.sd[pipe]=signed32(std::uint32_t(bits));
         c.hi.sd[pipe]=signed32(std::uint32_t(bits>>32));
     };
-    hilo(0,std::int64_t(last.low_delta)*header.scale);
+    hilo(0,std::int64_t(last.low_nibble)*header.scale);
     hilo(1,std::int64_t(coefficients.newest)*last.old_newest);
     const bool clipped=last.second!=last.raw_second;
     set(2,clipped ? -32768 : 0);
@@ -245,7 +197,8 @@ bool decode_adx_mono_block(Cpu &c) {
     set(15,header.scale);
     set(24,coefficients.older*last.old_newest);
     set(25,32767);
-    c.budget-=block.cycles;
+    // EE costs belong to the adapter, never the independent decoder.
+    c.budget-=24+16*43+3*int(block.clipped_samples);
     return true;
 }
 
@@ -283,14 +236,14 @@ bool decode_adx_stereo_block(Cpu &c) {
         return false;
     std::uint16_t seed;
     std::memcpy(&seed,PS2_RAM+seed_address,2);
-    const auto lh=AdxBlockHeader::read(PS2_RAM+input,seed,std::int16_t(multiplier),std::int16_t(increment));
-    const auto rh=AdxBlockHeader::read(PS2_RAM+input+18,lh.next_seed,std::int16_t(multiplier),std::int16_t(increment));
+    const auto lh=AdxBlockHeader::read(std::span<const std::uint8_t,2>(PS2_RAM+input,2),seed,std::int16_t(multiplier),std::int16_t(increment));
+    const auto rh=AdxBlockHeader::read(std::span<const std::uint8_t,2>(PS2_RAM+input+18,2),lh.next_seed,std::int16_t(multiplier),std::int16_t(increment));
     if(lh.end || rh.end) return false;
-    const AdxCoefficients coefficients{std::int32_t(c.r[19].sd[0]),std::int32_t(c.r[18].sd[0])};
-    const auto l=decode_adx_block(PS2_RAM+input+2,lh.scale,coefficients,
-        {std::int32_t(c.r[13].sd[0]),std::int32_t(c.r[10].sd[0])});
-    const auto r=decode_adx_block(PS2_RAM+input+20,rh.scale,coefficients,
-        {std::int32_t(c.r[14].sd[0]),std::int32_t(c.r[16].sd[0])});
+    const AdxCoefficients coefficients{std::int16_t(c.r[19].sd[0]),std::int16_t(c.r[18].sd[0])};
+    const auto l=decode_block(std::span<const std::uint8_t,16>(PS2_RAM+input+2,16),lh.scale,coefficients,
+        {std::int16_t(c.r[13].sd[0]),std::int16_t(c.r[10].sd[0])});
+    const auto r=decode_block(std::span<const std::uint8_t,16>(PS2_RAM+input+20,16),rh.scale,coefficients,
+        {std::int16_t(c.r[14].sd[0]),std::int16_t(c.r[16].sd[0])});
     const unsigned left_low=PS2_RAM[input+17]&15, right_low=PS2_RAM[input+35]&15;
     std::memcpy(PS2_RAM+seed_address,&rh.next_seed,2);
     std::memcpy(PS2_RAM+left,l.pcm.data(),64);
@@ -303,19 +256,19 @@ bool decode_adx_stereo_block(Cpu &c) {
         c.lo.sd[pipe]=signed32(std::uint32_t(bits));
         c.hi.sd[pipe]=signed32(std::uint32_t(bits>>32));
     };
-    hilo(0,std::int64_t(last.low_delta)*rh.scale);
+    hilo(0,std::int64_t(last.low_nibble)*rh.scale);
     hilo(1,std::int64_t(coefficients.newest)*last.old_newest);
     set(2,last.second!=last.raw_second ? -32768 : 0);
     c.r[3].d[0]=last.raw_second<-32768;
     c.r[4].d[0]=last.raw_second>32767;
     set(5,last.second);
-    set(6,last.low_delta*rh.scale);
+    set(6,last.low_nibble*rh.scale);
     set(7,coefficients.older*last.old_newest);
     set(8,std::uint32_t(right)+64);
     c.r[9].d[0]=right_low;
     set(10,l.history.older);
     set(11,0xa736c8+4*left_low);
-    set(12,last.raw_second-last.low_delta*rh.scale);
+    set(12,last.raw_second-last.low_nibble*rh.scale);
     set(13,l.history.newest);
     set(14,r.history.newest);
     set(15,std::uint32_t(input)+18);
@@ -326,8 +279,7 @@ bool decode_adx_stereo_block(Cpu &c) {
     set(23,lh.scale);set(24,32767);
     set(25,std::uint32_t(left)+64);
     set(30,-2);
-    // Mono typed blocks include 2*24 header cycles and 2*43 per pair;
-    // stereo source has 52 header cycles and 87 per two-channel pair.
-    c.budget-=l.cycles+r.cycles+20;
+    // Original stereo header and pair costs remain adapter-owned.
+    c.budget-=52+16*87+3*int(l.clipped_samples+r.clipped_samples);
     return true;
 }

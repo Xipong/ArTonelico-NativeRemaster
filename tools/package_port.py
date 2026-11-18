@@ -62,7 +62,7 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
                       'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
+                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp','at1_audio_codec.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                       'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc')
 SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
@@ -1414,6 +1414,31 @@ def archive_resource_package_split(archive, manifest, names):
     return False
 
 
+def archive_audio_codec_split(archive, manifest, names):
+    """Historical packages keep their self-contained codec; retained evidence wins."""
+    name = 'at1_audio_codec.hpp'
+    public, staged = 'native/' + name, runtime_native_path(name)
+    provenance = manifest['provenance']
+    if (public in provenance.get('canonical_native_sources', {}) or
+        staged in verified_source_files(provenance['runtime_source']) or
+        'upstream/runtime/' + staged in names):
+        return True
+    if manifest['kind'] == 'source':
+        owner = 'upstream/runtime/runtime/src/at1_native_music.cpp'
+        return owner in names and build_helper().includes_native_header(archive.read(owner), name)
+    record = provenance.get('native_slices', {})
+    hook = record.get('audio', {}) if isinstance(record, dict) else {}
+    adapters = hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}
+    if isinstance(adapters, dict) and public in adapters:
+        return True
+    receipt = 'diagnostics/build/' + SLICE_RECEIPTS['audio']
+    if receipt in names:
+        transform = json.loads(archive.read(receipt))
+        adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
+        return isinstance(adapters, dict) and public in adapters
+    return False
+
+
 def archive_resource_file_split(archive, manifest, names):
     """Require the transport pair only when retained consumers declare it."""
     provenance = manifest['provenance']
@@ -1471,9 +1496,11 @@ def archive_slice_native_files(archive, manifest, names):
             adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
             referenced = referenced or (isinstance(adapters, dict) and public in adapters)
     split = archive_resource_package_split(archive, manifest, names)
+    codec = archive_audio_codec_split(archive, manifest, names)
     file_split = archive_resource_file_split(archive, manifest, names)
     return tuple(n for n in SLICE_NATIVE_FILES if (n != name or referenced) and
                  (n != 'at1_resource_package.cpp' or split) and
+                 (n != 'at1_audio_codec.hpp' or codec) and
                  (n not in ('at1_resource_file.hpp','at1_resource_file.cpp') or file_split))
 
 
@@ -2003,6 +2030,8 @@ def verify_archive(path: Path) -> dict:
                         for name in ('at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
                                      'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'):
                             adapters['native/'+name] = canonical['native/'+name]
+                        if 'at1_audio_codec.hpp' in archived_slice_files:
+                            adapters['native/at1_audio_codec.hpp'] = canonical['native/at1_audio_codec.hpp']
                     if mode=='resource':
                         adapters['native/at1_scene_registry.hpp'] = canonical['native/at1_scene_registry.hpp']
                         adapters['native/at1_scene_capture.hpp'] = canonical['native/at1_scene_capture.hpp']

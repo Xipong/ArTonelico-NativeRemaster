@@ -53,6 +53,11 @@ def stages_for(runtime):
     slices.extend(Path(runtime)/'runtime/include'/name for name in
                   ('at1_audio_contract.hpp','at1_audio_trace.hpp','at1_audio_loop_contract.hpp','at1_audio_guest_read.inc','at1_audio_trace.inc',
                          'at1_audio_replacement.inc','at1_audio_loop.inc','at1_audio_adx.inc'))
+    codec = Path(runtime)/'runtime/include/at1_audio_codec.hpp'
+    music = Path(runtime)/'runtime/src/at1_native_music.cpp'
+    if codec.exists() or codec.is_symlink() or (music.is_file() and
+            re.search(r'^\s*#\s*include\s*[<"]at1_audio_codec\.hpp[>"]', music.read_text(), re.M)):
+        slices.append(codec)
     if any(p.exists() or p.is_symlink() for p in slices):
         if not all(p.is_file() and not p.is_symlink() for p in slices):
             raise ValueError('partial or symlink native slices in SOURCE')
