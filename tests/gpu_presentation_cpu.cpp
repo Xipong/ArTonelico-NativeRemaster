@@ -64,7 +64,7 @@ constexpr std::uint32_t kBlitScene=0x40000000u;
 bool g_pc_scene=false;
 namespace hw { void scene_reset(){} }
 bool scene_ready=false;
-bool seal_pc_scene(const DisplaySource&,native_video::Rect,std::uint32_t (&blit)[8]){
+bool seal_pc_scene(const DisplaySource&,native_video::Rect,std::uint32_t (&blit)[8],std::uint64_t){
     if (!scene_ready) return false;
     blit[0]=3200;blit[1]=1800;blit[2]=0;blit[3]=3200;blit[4]=0;blit[7]|=kBlitScene;
     return true;

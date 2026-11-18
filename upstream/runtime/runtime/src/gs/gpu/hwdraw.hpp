@@ -80,6 +80,7 @@ struct LiveBatch {
 struct LiveDisplay {
     std::uint32_t fbp, fbw, psm, dbx, dby, width, height, scratch_at;
     bool halved, overlay;
+    std::uint64_t source_frame = 0;
 };
 // Presentation-only raster: the canonical painter still executes every GS
 // command. Only a complete, clear-owned sequence may replace scanout.

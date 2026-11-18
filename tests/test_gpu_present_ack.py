@@ -56,7 +56,7 @@ def presentation_scopes(source: str) -> str:
     source = source.replace(submit, standin, 1)
     for marker, body in [
         ('void flush_all() {', '{}'),
-        ('bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8]) {', '{ (void)src; (void)rect; (void)blit; return false; }'),
+        ('bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8], std::uint64_t source_frame = 0) {', '{ (void)src; (void)rect; (void)blit; (void)source_frame; return false; }'),
         ('std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at) {', '{ (void)src; (void)scratch_at; return 0; }'),
         ('void push_display(const DisplaySource &src, std::uint32_t scratch_at, std::uint32_t param) {', '{ (void)src; (void)scratch_at; (void)param; ++fake::display_calls; }'),
     ]:

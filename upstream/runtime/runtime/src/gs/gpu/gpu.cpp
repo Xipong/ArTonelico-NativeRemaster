@@ -5426,14 +5426,14 @@ static void report_raster(const DisplaySource &src, native_video::Rect rect) {
                  key[0] < goal.width || key[1] < goal.height ? "; current grid below target" : "");
 }
 
-bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8]) {
+bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8], std::uint64_t source_frame = 0) {
     if (!g_pc_scene) return false;
     const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
     const std::uint64_t pitch = (std::uint64_t(size.width) * 4 + 255) & ~255ull;
     const std::uint64_t limit = std::min(g_video_limits.maxBufferSize, g_video_limits.maxStorageBufferBindingSize);
     const bool fits = size.width && size.height && size.width <= g_video_limits.maxTextureDimension2D &&
                       size.height <= g_video_limits.maxTextureDimension2D && pitch <= limit / size.height;
-    const auto scene = hw::scene_picture({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, 0, src.halved, src.overlay.active});
+    const auto scene = hw::scene_picture({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, 0, src.halved, src.overlay.active, source_frame});
     bool sealed = false;
     if (fits && scene.width == size.width && scene.height == size.height && g_blit_layout) {
         const auto bytes = pitch * size.height;
@@ -5463,7 +5463,8 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
             static unsigned budget = 8;
             if (budget) {
                 --budget;
-                std::fprintf(stderr, "[pc-scene] raster %ux%u -> %dx%d, %u guest triangles\n", scene.width, scene.height, rect.width, rect.height, scene.triangles);
+                std::fprintf(stderr, "[pc-scene] frame %llu raster %ux%u -> %dx%d, %u guest triangles\n",
+                             static_cast<unsigned long long>(source_frame), scene.width, scene.height, rect.width, rect.height, scene.triangles);
             }
         }
     }
@@ -5496,7 +5497,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u,
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
-    g_picture.pc_scene = seal_pc_scene(src, rect, blit);
+    g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame);
     if (!g_picture.pc_scene) report_raster(src, rect);
     post::drain();  // the last picture is presented before this one's acquire
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes

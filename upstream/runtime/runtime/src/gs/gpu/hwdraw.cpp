@@ -2911,7 +2911,22 @@ struct Scene {
     Pg color_pages, depth_pages;
     std::unique_ptr<Gen> gen;
     const char *reason = "no full clear";
+    std::uint32_t culprit[6] = {};
+    std::uint64_t boundary = 0;
+    bool scanning_current = false;
+    Gen *selection = nullptr;
 } SC;
+
+// AT1's DISPLAY alternates between the two CT24 buffers: at a source
+// boundary it scans the previous complete draw sequence, not the one just
+// rendered into the back buffer. Retain that sequence for exactly the next
+// source; any overlapping GS write revokes ownership of its RGB.
+struct DeferredScene {
+    std::unique_ptr<Gen> gen;
+    Pg color_pages;
+    std::uint64_t boundary = 0;
+    std::uint32_t fbp = 0, fbw = 0, triangles = 0;
+} SD;
 
 std::uint32_t add_p(std::initializer_list<std::uint32_t> values) {
     std::array<std::uint32_t, 64> r{};
@@ -3929,20 +3944,54 @@ bool scene_init(Context &ctx) {
     return SC.on = LV.dummy_buf && LV.dummy_tex && LV.dummy_view;
 }
 
-void scene_reset() { live::scene_refuse("no full clear"); }
+static void scene_reset_work() {
+    using namespace live;
+    scene_refuse("no full clear");
+    SC.triangles = 0;
+    std::fill_n(SC.culprit, 6, 0u);
+    SC.boundary = 0;
+    SC.scanning_current = false;
+    SC.selection = nullptr;
+}
+
+void scene_reset() {
+    live::SD.boundary = 0;
+    scene_reset_work();
+}
 
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h) {
     using namespace live;
     if (SC.width != width || SC.height != height || SC.logical_w != logical_w || SC.logical_h != logical_h) {
         if (SC.gen) LV.retired.push_back(std::move(SC.gen));
+        if (SD.gen) LV.retired.push_back(std::move(SD.gen));
         SC.width = width; SC.height = height; SC.logical_w = logical_w; SC.logical_h = logical_h;
+        SD.boundary = 0;
+    } else if (SC.valid && SC.triangles && SC.boundary && !SC.scanning_current) {
+        // The prior deferred image might already be referenced by a copy op
+        // in this submit. Swap ownership, not contents; the next draw clears
+        // it only after that copy has been encoded in queue order.
+        SC.gen.swap(SD.gen);
+        SD.color_pages = SC.color_pages;
+        SD.boundary = SC.boundary;
+        SD.fbp = SC.fbp;
+        SD.fbw = SC.fbw;
+        SD.triangles = SC.triangles;
+    } else {
+        SD.boundary = 0;
     }
-    scene_reset();
+    scene_reset_work();
 }
 
 void scene_writer(std::uint64_t lo, std::uint64_t hi) {
     using namespace live;
-    if (SC.valid && hi > lo && (pages_bytes(lo, hi) & (SC.color_pages | SC.depth_pages)).any()) scene_refuse("local-memory write");
+    if (hi <= lo || (!SC.valid && !SD.boundary)) return;
+    const Pg writes = pages_bytes(lo, hi);
+    if (SD.boundary && (writes & SD.color_pages).any()) SD.boundary = 0;
+    if (SC.valid && (writes & (SC.color_pages | SC.depth_pages)).any()) {
+        SC.culprit[0] = static_cast<std::uint32_t>(lo);
+        SC.culprit[1] = static_cast<std::uint32_t>(hi);
+        scene_refuse("local-memory write");
+    }
 }
 
 void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
@@ -3952,10 +4001,11 @@ void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
     view.add(0, 0, SC.logical_w - 1, SC.logical_h - 1);
     bounds.add(b.minx, b.miny, b.maxx, b.maxy);
     const bool same = SC.valid && b.fbp == SC.fbp && b.fbw == SC.fbw && b.fpsm == SC.fpsm;
-    if (SC.valid && !same) {
+    if ((SC.valid && !same) || SD.boundary) {
         Pg writes = scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
         if (b.zwrite) writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
-        if ((writes & (SC.color_pages | SC.depth_pages)).any()) scene_refuse("aliased draw target");
+        if (SD.boundary && (writes & SD.color_pages).any()) SD.boundary = 0;
+        if (SC.valid && !same && (writes & (SC.color_pages | SC.depth_pages)).any()) scene_refuse("aliased draw target");
     }
     if (b.fbw * 64u != SC.logical_w || b.fpsm > 1 || !inter(bounds, view)) return;
     const auto setup = [&](const std::uint32_t *r) { return b.setups + r[0] * kSetupWords; };
@@ -3998,6 +4048,8 @@ void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
     for (std::uint32_t i = first; i < b.prim_count; ++i) {
         const auto *r = b.prims + i * kPrimWords;
         const auto *s = setup(r);
+        SC.culprit[0] = r[1]; SC.culprit[1] = s[0]; SC.culprit[2] = s[7];
+        SC.culprit[3] = s[12]; SC.culprit[4] = s[14]; SC.culprit[5] = b.prim_count;
         const Look l = classify(s, decodable_of(s), true);
         if (!l.ok) return fail(l.why);
         if (l.skip) continue;
@@ -4043,21 +4095,39 @@ void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
 
 ScenePicture scene_picture(const LiveDisplay &d) {
     using namespace live;
-    const bool matches = !d.overlay && !d.halved && !d.dbx && !d.dby && d.width == SC.logical_w && d.height == SC.logical_h &&
-                         d.fbp == SC.fbp && d.fbw == SC.fbw && d.psm <= 1; // CT24/32 scanout shares RGB; alpha is not displayed
-    if (SC.valid && SC.triangles && matches) return {SC.width, SC.height, SC.triangles};
+    const bool layout = !d.overlay && !d.halved && !d.dbx && !d.dby && d.width == SC.logical_w && d.height == SC.logical_h &&
+                        d.psm <= 1; // CT24/32 scanout shares RGB; alpha is not displayed
+    const bool matches = layout && d.fbp == SC.fbp && d.fbw == SC.fbw;
+    const bool deferred = layout && SD.gen && SD.boundary && d.source_frame > SD.boundary && d.source_frame - SD.boundary == 1 &&
+                          d.fbp == SD.fbp && d.fbw == SD.fbw;
+    const bool current = SC.valid && SC.triangles && matches;
+    SC.boundary = d.source_frame;
+    SC.scanning_current = matches;
+    SC.selection = current ? SC.gen.get() : deferred ? SD.gen.get() : nullptr;
     static const bool log = os::env("PS2_GPU_SCENE_LOG") == "1";
-    static unsigned budget = 24;
-    if (log && budget) {
-        --budget;
-        std::fprintf(stderr, "[pc-scene] fallback: %s\n", !SC.valid ? SC.reason : !matches ? "unsupported scanout or target mismatch" : "no guest triangles");
+    static const auto window = [] {
+        std::array<unsigned long long, 2> w{};
+        if (const auto text = os::env("PS2_GPU_SCENE_LOG_FRAMES"); !text.empty())
+            std::sscanf(text.c_str(), "%llu,%llu", &w[0], &w[1]);
+        return w;
+    }();
+    static unsigned budget = 8, window_budget = 96;
+    const bool ready = SC.selection != nullptr;
+    const bool in_window = window[0] && d.source_frame >= window[0] && d.source_frame <= window[1];
+    if (log && ((in_window && window_budget) || (!in_window && budget))) {
+        --(in_window ? window_budget : budget);
+        std::fprintf(stderr, "[pc-scene] frame %llu %s: scan=%x/%u/%02x %ux%u+%u,%u field=%u overlay=%u candidate=%x/%u/%02x valid=%u triangles=%u deferred=%x@%llu logical=%ux%u pc=%ux%u detail=%x,%x,%x,%x,%x,%x\n",
+                     static_cast<unsigned long long>(d.source_frame), current ? "current" : deferred ? "deferred" : !SC.valid ? SC.reason : !matches ? "scanout mismatch" : "no guest triangles",
+                     d.fbp,d.fbw,d.psm,d.width,d.height,d.dbx,d.dby,d.halved,d.overlay,
+                     SC.fbp,SC.fbw,SC.fpsm,SC.valid,SC.triangles,SD.fbp,static_cast<unsigned long long>(SD.boundary),SC.logical_w,SC.logical_h,SC.width,SC.height,
+                     SC.culprit[0],SC.culprit[1],SC.culprit[2],SC.culprit[3],SC.culprit[4],SC.culprit[5]);
     }
-    return {};
+    return ready ? ScenePicture{SC.width, SC.height, current ? SC.triangles : SD.triangles} : ScenePicture{};
 }
 
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {
     using namespace live;
-    LOp &op = push_op(LOp::SceneSeal, SC.gen.get());
+    LOp &op = push_op(LOp::SceneSeal, SC.selection);
     op.pixels = pixels;
     op.x = pitch_bytes;
 }
