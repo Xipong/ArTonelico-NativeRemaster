@@ -14,23 +14,30 @@ alignas(16) std::uint8_t g_spr[kScratchpadSize]{};
 bool g_watch_on=false;
 std::uint32_t g_watch_base=0,g_watch_end=0;
 void watch_hit(std::uint32_t,std::uint32_t,const char*) { throw std::runtime_error("watch"); }
+void breakpoint(Cpu&,std::uint32_t) { throw std::runtime_error("unexpected EE breakpoint"); }
 #define LOAD(N,T) T slow_ld##N(std::uint32_t) { throw std::runtime_error("unexpected IO load"); }
 LOAD(8,std::uint8_t) LOAD(16,std::uint16_t) LOAD(32,std::uint32_t) LOAD(64,std::uint64_t)
 #define STORE(N,T) void slow_st##N(std::uint32_t,T) { throw std::runtime_error("unexpected IO store"); }
 STORE(8,std::uint8_t) STORE(16,std::uint16_t) STORE(32,std::uint32_t) STORE(64,std::uint64_t)
 }
 using namespace ps2;
-void tile_stores(Cpu&, unsigned);
+void battle_frame(Cpu&, unsigned);
 void check(bool ok,const char *why) { if (!ok) throw std::runtime_error(why); }
+void unit_0001(Cpu&,unsigned,unsigned) { throw std::runtime_error("unexpected packet flush"); }
+void unit_0004(Cpu&,unsigned,unsigned) { throw std::runtime_error("unexpected texture load"); }
+void unit_0003(Cpu &c,unsigned entry,unsigned) {
+    check(entry==175,"expected resident texture selection");
+    c.pc=c.r[31].w[0];
+}
 constexpr unsigned listsp=0x1d00000, packet=0x1b00000, first=0x4a2d78, last=0x4a31f8;
 
-struct Primitive { char kind; unsigned desc,sprite,route; std::uint64_t a,b; };
+struct Primitive { char kind; unsigned desc,sprite,route; std::uint64_t a,b,u0,u1; };
 unsigned stack_for(Cpu &c,const Primitive &p) {
     std::fill(g_ram+listsp-4352,g_ram+listsp+2376,0);
     st64(listsp+2216,0x1163f4); st64(listsp+2256,0x11907c);
     st64(listsp+2272,0x2b8d70); st64(listsp+2296,0x2b9264); st64(listsp+2368,0x1cf4a0);
     unsigned sp=listsp;
-    if (p.kind=='T' || p.kind=='C') {
+    if (p.kind=='C') {
         sp-=224;
         st64(sp+216,0x11715c); st64(sp+184,p.desc); st32(sp+36,listsp+272);
         st32(listsp+272,0x49d7c8);
@@ -55,18 +62,6 @@ unsigned stack_for(Cpu &c,const Primitive &p) {
 std::array<std::uint64_t,2> render(Cpu &c,const Primitive &p) {
     auto &w=at1_widescreen::session();
     switch(p.kind) {
-    case 'T': {
-        // Execute both real, instrumented store expressions at the appropriate
-        // basic block, with captured endpoints as their inputs. No full EE loop.
-        const bool center=p.route==0;
-        c.r[center?13:15].w[0]=packet;
-        c.r[center?15:17].d[0]=p.a;
-        c.r[center?14:16].d[0]=p.b;
-        const auto before=c;
-        tile_stores(c,p.route);
-        check(!std::memcmp(&before,&c,sizeof(Cpu)),"tile changed CPU");
-        return {ld64(packet+72),ld64(packet+88)};
-    }
     case 'S': case 'C': return {w.party_panel_xyz(c,p.sprite,p.a),w.party_panel_xyz(c,p.sprite,p.b)};
     case 'N': return {w.party_number_xyz(c,p.a),w.party_number_xyz(c,p.b)};
     case 'B': return {w.party_bar_xyz(c,p.a),w.party_bar_xyz(c,p.b)};
@@ -76,6 +71,43 @@ std::array<std::uint64_t,2> render(Cpu &c,const Primitive &p) {
 std::uint64_t expected(std::uint64_t v) {
     const auto x=static_cast<int>(v&65535), right=37888;
     return (v&~65535ull)|std::uint64_t(right-(3*(right-x)+3)/4);
+}
+void retail_stretched_frame(const Primitive *card,unsigned pass) {
+    constexpr unsigned context=packet-128, texture=0xae0000-5408+785*320;
+    Cpu c{};
+    stack_for(c,card[0]);
+    st32(context,packet); st32(context+48,0);
+    st16(texture+16,1); // resident texture; resource selection is a stub
+    st32(0x56e288,0x3f800000); st32(0x56e28c,0x3f800000);
+    st32(0xa7a798,0); // depth of the retained frame quads
+    c.budget=100000;
+    c.r[29].w[0]=listsp;
+    c.r[21].w[0]=card[0].desc;
+    c.r[22].w[0]=card[5].a&65535;
+    c.r[30].w[0]=(card[5].a>>16)&65535;
+    c.r[23].w[0]=context;
+    if(pass==3) st64(listsp+2272,0x2ba510);
+    if(pass==4) st64(listsp+2368,0x1cf4b4);
+    if(pass==5) st64(listsp+2296,0x2b8f20);
+    if(pass==6) {
+        std::memcpy(g_ram+0x1c00000,g_ram+card[0].desc,48);
+        c.r[21].w[0]=0x1c00000;
+    }
+    const auto sibling=card[0].desc>=0x4a2f28?0x4a3198:0x4a2ec8;
+    const auto saved=ld32(sibling);
+    if(pass==7) st32(sibling,0);
+    battle_frame(c,0);
+    st32(sibling,saved);
+    check(c.pc==0x11715c && c.r[29].w[0]==listsp,"retail type11 continuation");
+    check(ld8(listsp+272+35)==1,"retail type11 actually selects stretch");
+    check(ld32(context)==packet+5*80 && ld32(context+48)==25,"retail type11 stretched packet count");
+    for(unsigned i=0;i<5;++i) {
+        const auto at=packet+i*80;
+        check(ld64(at+16)==342,"retail frame sprite primitive");
+        check(ld64(at+40)==card[i].u0 && ld64(at+56)==card[i].u1,"retail stretched frame UV mismatch");
+        check(ld64(at+48)==(pass==2?expected(card[i].a):card[i].a) &&
+              ld64(at+64)==(pass==2?expected(card[i].b):card[i].b),"retail stretched frame XYZ mismatch");
+    }
 }
 int main(int argc,char **argv) try {
     check(argc==4,"ELF, retained list bytes, retained GS replay rows required");
@@ -89,7 +121,7 @@ int main(int argc,char **argv) try {
     std::copy(lists.begin(),lists.end(),g_ram+first);
     std::ifstream rows(argv[3]);
     std::vector<Primitive> cases;
-    for (Primitive p{}; rows >> p.kind >> std::hex >> p.desc >> p.sprite >> p.route >> p.a >> p.b;) cases.push_back(p);
+    for (Primitive p{}; rows >> p.kind >> std::hex >> p.desc >> p.sprite >> p.route >> p.a >> p.b >> p.u0 >> p.u1;) cases.push_back(p);
     check(cases.size()==80,"missing actual HUD primitives");
     auto &w=at1_widescreen::session();
     for(unsigned pass=0;pass<9;++pass) {
@@ -97,6 +129,10 @@ int main(int argc,char **argv) try {
         if(pass>=2) check(w.begin_frame(pass),"frame begin");
         if(pass==8) w.movie_packet();
         for(const auto &p:cases) {
+            if(p.kind=='R') {
+                if(!p.route) retail_stretched_frame(&p,pass);
+                continue;
+            }
             Cpu c{};
             const auto sp=stack_for(c,p);
             const auto desc=p.desc;
@@ -119,7 +155,7 @@ int main(int argc,char **argv) try {
             const auto actual=render(c,p);
             check(actual[0]==(pass==2?expected(p.a):p.a)&&actual[1]==(pass==2?expected(p.b):p.b),
                   "captured primitive endpoint mismatch");
-            if(p.kind!='T') check(!std::memcmp(&before,&c,sizeof(Cpu)),"non-tile changed CPU");
+            check(!std::memcmp(&before,&c,sizeof(Cpu)),"endpoint transform changed CPU");
             st32(sibling,saved);
         }
         if(pass>=2) {
@@ -128,6 +164,6 @@ int main(int argc,char **argv) try {
             check(result.movie_draws==(pass==8?1:0),"movie fallback");
         }
     }
-    std::cout << "80 retained retail HUD primitives: both X endpoints, all Y/Z lanes, seven refusal modes, four authenticated new AOT stores\n";
+    std::cout << "80 retained retail HUD primitives; actual stretch producer emits all 15 previously missed frame quads\n";
     return 0;
 } catch(const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

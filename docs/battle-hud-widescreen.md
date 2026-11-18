@@ -26,13 +26,14 @@ unrelated draws on that atlas). The same guard and transform cover:
 
 | Descriptor | Geometry consumer |
 | --- | --- |
-| 11: 9-slice frame | `11fdd0` and the retail non-power-of-two path; four corner calls into `1147e8`, and both endpoints in each of the three inline loops at `120590`/`1205c0`, `1209c8`/`1209d0`, `120c90`/`120c98` |
+| 11: 9-slice frame | `11fdd0` → `120cec`: `11fbf0` initializes argument byte `+35` to `1`, so the five non-corners go through `1158f0` → `114ccc` (XYZ stores `114e98`/`114f14`). Four corners go through `114a28` → `1147e8`. |
 | 0: names, HP/MP labels, slash, bar backing | `114a28` → `1147e8`, X words at `1149ac`/`114a00` |
 | 20: current/max HP/MP digits | Right-aligned `11b958` → `11a870` → `119a54` → `119a94`, X words at `11a110`/`11a1b0` |
 | 42: live and damage bar fills | `124430` → `124484` → `10f6a4`, X words at `10f784`/`10f7bc` |
 
-Four additional endpoint stores are authenticated by the widescreen AOT
-instrumenter. The other stores reuse existing exact AOT seams. Action rings,
+The alternate tiled path's endpoints are also guarded (`120590`/`1205c0`,
+`1209c8`/`1209d0`, `120c90`/`120c98`), but that path is not the first battle's.
+The stretched frame uses the existing exact AOT seams. Action rings,
 target data, and other callers of the shared sprite/number/fill leaves do not
 qualify. Texture replacements inherit the transformed original packet geometry.
 The optional native Rodin party-name canvas has no compatible affine mode for
@@ -48,13 +49,25 @@ to the corrected sprite. No separate native HP/MP caption is added here.
 `agent-storage run`; it needs an existing GCC with ASan and UBSan, or another
 sanitizer-capable `CXX`. No capture or game input is recorded by this test.
 
-The test uses actual frame-28000 status-list RAM, all 80 status primitives in
-the independent frame-27998 GS trace, and exact compiled widened frame-loop
-store expressions. Caller stacks are reconstructed from pinned retail
-prologues; this is not execution of a loaded retail state or a complete GS
-render. It checks all XYZ endpoints and positive ownership, 4:3 and inactive
-frames, unrelated callers, byte-identical copied descriptors, one mutated row,
-and the movie gate. The original action-ring and target-input tests still pass.
-Windows rebuild and matched-frame visual acceptance remain separate: check
-both right-edge distances and the interior, then use the ring and target
-selection in the same session.
+The Windows build at `30bc29e` failed the matched visual gate (NCC 0.85024;
+old left edge still present at right distance 532 px). The isolated replay
+`at1-party-candidate-trace-39a20953d121459c94900ed350c026ee` retained all 635
+frame-27998 GS primitives. Against the old wide trace, only the five non-corner
+frame pieces on each card still had original wide coordinates: primitives
+531–535, 552–556, and 573–577. The other 65 HUD primitives already had the
+expected X transform. In particular, clipping did not explain the wide edge:
+the compared pieces had the same full-viewport scissor in both traces.
+
+The revised test uses frame-28000 status-list RAM and all 80 GS primitives.
+For the 15 pieces that regressed, it executes the pinned generated type-11
+preparation, initializer, branch and stretched sprite packet writer, with only
+the resident texture selection stubbed. The original initializer must select
+the stretch branch; a synthetic entry directly into a tiled loop cannot pass
+this witness. The remaining pieces use retained endpoint replay against the
+production guards. The test checks XYZ, unchanged stretched-sprite UVs, packet
+counts, 4:3/inactive/movie gates, foreign callers, copied descriptors and a
+mutated list. The `30bc29e` adapter fails the new test on its XYZ endpoints.
+
+Windows rebuild and matched-frame visual acceptance remain separate. Keep the
+existing gate (both right-edge distances within 2 px; interior NCC >0.9), then
+use ring and target selection in the same session.

@@ -56,11 +56,30 @@ inline bool frame(std::uint32_t sp) noexcept {
            ld32(sp+36)==sp+224+272 && ld32(sp+224+272)==frame_atlas &&
            owns(sp+224,ld32(sp+184),11);
 }
+
+inline bool stretched_frame(std::uint32_t sp, std::uint32_t sprite) noexcept {
+    // 11fbf0 sets frame argument byte +35 to 1: 11fdd0 then selects
+    // 120cec, which stretches the five non-corner quads through
+    // 1158f0 (32-byte frame) -> 114ccc (80-byte frame).
+    if (sprite<frame_atlas+20 || sprite>frame_atlas+140 ||
+        !stack(sp,112+224+2376) || ld64(sp+64)!=0x115928) return false;
+    unsigned piece;
+    switch (ld64(sp+96)) {
+    case 0x120d88: piece=4; break; // center
+    case 0x120db8: piece=1; break; // top
+    case 0x120de8: piece=7; break; // bottom
+    case 0x120e18: piece=3; break; // left
+    case 0x120e48: piece=5; break; // right
+    default: return false;
+    }
+    return sprite==frame_atlas+20*piece && frame(sp+112) && ld8(sp+112+224+272+35)==1;
+}
 } // namespace detail
 
 inline bool panel(std::uint32_t sp, std::uint32_t sprite) noexcept {
     using namespace detail;
     if (sprite==frame_atlas && frame(sp)) return true; // inline middle/side XYZ
+    if (stretched_frame(sp,sprite)) return true;
     if (!stack(sp,96) || ld64(sp+48)!=0x114a70) return false;
     const auto consumer = ld64(sp+80);
     if (consumer==0x118b90) {
@@ -73,8 +92,7 @@ inline bool panel(std::uint32_t sp, std::uint32_t sprite) noexcept {
             ? ((index>=0 && index<8) || index==10) : index==0;
         return valid_index && sprite==ld32(descriptor)+20u*index;
     }
-    // The retail type-11 frame atlas has 30px sides, so the original wrapper
-    // takes its non-power-of-two path. Its corners call 114a28 -> 1147e8.
+    // Both frame routes issue corners through the shared 114a28 -> 1147e8.
     unsigned corner;
     switch (consumer) {
     case 0x120e94: corner=0; break;
