@@ -7,6 +7,7 @@
 // keep the fixture and extracted DMA body under the unchanged -Werror gate.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmisleading-indentation"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "at1_hse_dma_hooks.hpp"
 #pragma GCC diagnostic pop
 #include <iostream>
@@ -216,6 +217,7 @@ int main(int argc,char**argv){try{
     check(std::any_of(canvas.rgba.begin(),mid,[](auto p){return p>>24;}));
     check(std::any_of(mid,canvas.rgba.end(),[](auto p){return p>>24;}));
    }
+   captures.push_back(std::move(canvas));
    ++accepted;++claims;
   }
  }

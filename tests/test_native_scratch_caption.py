@@ -1,12 +1,27 @@
 """Retail producer/flush + actual DMA delivery, with real catalog and SPR ABA oracle."""
 from pathlib import Path
 import os
+import struct
 import subprocess
 import tempfile
 import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_texture_label_units as hook
+
+def read_canvases(path):
+    raw=Path(path).read_bytes()
+    cursor=4
+    rows=[]
+    for _ in range(struct.unpack_from('<I',raw)[0]):
+        geometry=struct.unpack_from('<iiIII',raw,cursor)
+        _,_,width,height,scale=geometry
+        cursor+=20
+        size=width*height*scale*scale*4
+        rows.append((geometry,raw[cursor:cursor+size]))
+        cursor+=size
+    assert cursor==len(raw)
+    return rows
 
 def test_native_scratch_caption():
     from test_gpu_present_ack import scope
@@ -44,6 +59,27 @@ def test_native_scratch_caption():
                  PS2_AT1_NATIVE_BATTLE_HEADINGS='1', PS2_AT1_NATIVE_BATTLE_STATS='1',
                  ASAN_OPTIONS='detect_leaks=0:halt_on_error=1')
         args=[str(out/'test'),str(elf),catalog]
-        if target:=os.environ.get('AT1_CAPTURE_CANVASES'):args.append(target)
+        compare=os.environ.get('AT1_COMPARE_BATTLE_TEXT')=='1'
+        target=os.environ.get('AT1_CAPTURE_CANVASES')
+        if compare:
+            target=target or str(out/'baseline.bin')
+            env['PS2_AT1_BATTLE_TEXT']=str(ROOT/'localization/ru-opening/battle.at1text')
+        if target:args.append(target)
         run=subprocess.run(args,capture_output=True,text=True,env=env,timeout=90);assert run.returncode==0,run.stdout+run.stderr
         print(run.stdout)
+        if compare:
+            edited=out/'edited.at1text'
+            edited.write_text('AT1BATTLE1\nbattle.command.attack\tУдар\nbattle.name.lyner\tЛайнёр\n'
+                              'heading.commands\tВыбор\nstat.mp\tМП\n',encoding='utf-8')
+            env['PS2_AT1_BATTLE_TEXT']=str(edited)
+            changed=out/'edited.bin'
+            run=subprocess.run([*args[:3],str(changed)],capture_output=True,text=True,env=env,timeout=90)
+            assert run.returncode==0,run.stdout+run.stderr
+            baseline,override=map(read_canvases,(target,changed))
+            assert len(baseline)==len(override)==63
+            assert all(a[0]==b[0] for a,b in zip(baseline,override))
+            changed_rows={i for i,(a,b) in enumerate(zip(baseline,override)) if a[1]!=b[1]}
+            # Two SPR banks for ring Attack and both copies of the Lyner
+            # sprite, plus heading, MP at both aspect paths and fractional names.
+            assert changed_rows=={0,1,20,21,36,37,52,57,58,59,60,61,62}
+            print('PASS typed attack, name, heading, and MP edits change only their real packet canvases')

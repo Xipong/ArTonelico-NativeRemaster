@@ -244,7 +244,54 @@ bool paint_battle_label(std::u32string_view text, int width, int height, Caption
         label.preferred = label.minimum = int(face->em);
         if (outline_a(label,state.faces,canvas,nullptr,style)) return true;
     }
-    return false;
+
+    // The installed catalog need not have an authored face small enough for
+    // these slots. Rasterize with its verified em24 face and reduce both axes
+    // by the same ratio using alpha-weighted box coverage.
+    label.preferred = label.minimum = 24;
+    label.width = 432;
+    label.height = 64;
+    label.align = 0;
+    ui::Canvas source;
+    if (!outline_a(label,state.faces,source,nullptr,style)) return false;
+    const int source_width = int(source.width)*4, source_height = int(source.height)*4;
+    int left=source_width, right=0, top=source_height, bottom=0;
+    for (int y=0; y<source_height; ++y) for (int x=0; x<source_width; ++x) {
+        if (!(source.rgba[y*source_width+x]>>24)) continue;
+        left=std::min(left,x); right=std::max(right,x+1);
+        top=std::min(top,y); bottom=std::max(bottom,y+1);
+    }
+    if (right<=left || bottom<=top) return false;
+    const int cw=width*4,ch=height*4;
+    const double ratio = std::min(double(cw-8)/(right-left), double(ch-8)/(bottom-top));
+    if (ratio<0.28 || ratio>1.0) return false;
+    const int w=std::min(cw-8,int(std::ceil((right-left)*ratio)));
+    const int h=std::min(ch-8,int(std::ceil((bottom-top)*ratio)));
+    const int ox=style==CaptionStyle::stat ? (cw-w)/2 : 4, oy=(ch-h)/2;
+    const double step = 1.0/ratio;
+    canvas = {0,0,unsigned(width),unsigned(height),{},4};
+    canvas.rgba.assign(std::size_t(cw)*ch,0);
+    for (int y=0; y<h; ++y) for (int x=0; x<w; ++x) {
+        const double x0=x*step, x1=(x+1)*step, y0=y*step, y1=(y+1)*step;
+        double alpha=0;
+        std::array<double,3> rgb{};
+        for (int sy=int(y0); sy<std::ceil(y1) && top+sy<bottom; ++sy)
+            for (int sx=int(x0); sx<std::ceil(x1) && left+sx<right; ++sx) {
+                const double wx=std::min(x1,double(sx+1))-std::max(x0,double(sx));
+                const double wy=std::min(y1,double(sy+1))-std::max(y0,double(sy));
+                const auto pixel=source.rgba[(top+sy)*source_width+left+sx];
+                const double a=(pixel>>24)*wx*wy;
+                alpha+=a;
+                for(unsigned c=0;c<3;++c) rgb[c]+=((pixel>>(8*c))&255)*a;
+            }
+        const auto a=std::uint32_t(std::clamp(std::lround(alpha*ratio*ratio),0l,128l));
+        if (!a) continue;
+        auto &dest=canvas.rgba[(y+oy)*cw+x+ox];
+        dest=a<<24;
+        for(unsigned c=0;c<3;++c)
+            dest|=std::uint32_t(std::clamp(std::lround(rgb[c]/alpha),0l,255l))<<(8*c);
+    }
+    return true;
 }
 bool paint_battle_headings(std::u32string_view reyvateil, std::u32string_view commands, ui::Canvas &canvas) {
     constexpr unsigned width = 83, height = 40, scale = 4;

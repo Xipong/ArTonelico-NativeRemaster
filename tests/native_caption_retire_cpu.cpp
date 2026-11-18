@@ -103,7 +103,7 @@ int main(){try{
     auto good=c;
     auto reject=[&](auto mutate){auto bad=good;mutate(bad);check(!at1::native_ui::valid(bad));};
     reject([](auto &v){v.sprite_state=true;});reject([](auto &v){v.glyph_mode=true;});
-    for(unsigned cld=1;cld<8;++cld)reject([&](auto &v){v.texture_tail.tex0|=std::uint64_t(cld)<<61;});
+    for(unsigned cld=2;cld<8;++cld)reject([&](auto &v){v.texture_tail.tex0|=std::uint64_t(cld)<<61;});
     reject([](auto &v){v.texture_tail.rgbaq&=~0xff000000ull;});
     reject([](auto &v){v.texture_tail.rgbaq|=0xff000000ull;});
     reject([](auto &v){v.texture_tail.uv0|=1ull<<63;});reject([](auto &v){v.texture_tail.uv1|=1ull<<14;});
@@ -142,8 +142,30 @@ int main(){try{
         ps2::gif::walk(native_path,reinterpret_cast<const std::uint8_t*>(next.data()),5,original_sink);
         check(legacy_draws==1&&palette_reads==0);check(!std::memcmp(&g_state,&expected,sizeof expected));
         check(std::equal(writes.begin(),writes.end(),g_writes));check(g_setup_generation==generation&&g_primitives==primitives);
-        for(unsigned cld=1;cld<8;++cld){auto bad=c;bad.texture_tail.tex0|=std::uint64_t(cld)<<61;auto same=safe;same.ctx[0].tex0=bad.texture_tail.tex0;check(!gpu::native_ui_bridge::admit(same,bad,target));}
+        for(unsigned cld=2;cld<8;++cld){auto bad=c;bad.texture_tail.tex0|=std::uint64_t(cld)<<61;auto same=safe;same.ctx[0].tex0=bad.texture_tail.tex0;check(!gpu::native_ui_bridge::admit(same,bad,target));}
     }
+    // Captured retail AT_BATTLE state, including the original CLD=1
+    // PSMT8H palette load and fractional 16:9 HP geometry.
+    auto retail = safe;
+    retail.ctx[0].frame=0x10a008c;
+    retail.ctx[0].test=0x30000;
+    retail.ctx[0].zbuf=0x10a000118ull;
+    auto hp = at1::native_ui::Canvas{541,355,20,14,std::vector<std::uint32_t>(20*14,0x80ffffff)};
+    hp.textured_state = true;
+    hp.texture_tail={0x20058505e1b12000ull,0x80808080ull,3080ull|(1368ull<<16),
+        3496ull|(1592ull<<16),xyz(36316,34864,0),xyz(36628,35088,0)};
+    check(gpu::native_ui_bridge::admit(retail,hp,target));
+    const auto alias_bp = target.bp + ((unsigned(hp.y)/32)*target.bw + unsigned(hp.x)/64)*32;
+    auto bad = hp;
+    bad.texture_tail.tex0=(hp.texture_tail.tex0 & ~(0x3fffull<<37)) | (std::uint64_t(alias_bp)<<37);
+    const char *reason = nullptr;
+    check(!gpu::native_ui_bridge::admit(retail,bad,target,&reason) && std::string_view(reason)=="source-clut-alias");
+    bad=hp;bad.texture_tail.tex0|=1ull<<55;
+    check(!gpu::native_ui_bridge::admit(retail,bad,target,&reason) && std::string_view(reason)=="source-clut-layout");
+    bad=hp;bad.texture_tail.tex0|=0x3fffull<<37;
+    check(!gpu::native_ui_bridge::admit(retail,bad,target,&reason) && std::string_view(reason)=="source-clut-wrap");
+    g_state=retail;palette_reads=0;retire_native_texture(hp);
+    check(palette_reads==256 && g_state.ctx[0].tex0==hp.texture_tail.tex0);
     gpu::validate_bridge=false;
     g_state=safe;gpu::before=g_state;gpu::accepted=false;auto original_state=g_state;
     check(!render_native_ui(c));check(!std::memcmp(&original_state,&g_state,sizeof g_state));

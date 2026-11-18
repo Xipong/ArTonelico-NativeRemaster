@@ -89,8 +89,8 @@ class RealEndPipeline(unittest.TestCase):
    fixture='#include <fstream>\n'+fixture
    fixture=checked_replace(fixture,'const unsigned total=start+length,header=64;',f'const unsigned total=start+length,header={header_bytes};')
    fixture=checked_replace(fixture,'  Context context;setup(context,header,version,false,total);',f'  Context context;setup(context,header,version,false,{frames});')
-   marker='  ps2::iop::native_music::configure_game_lossless(retail_sha256,manifest,fault!=8);'
-   fixture=checked_replace(fixture,marker,marker+'\n  {std::ifstream h(std::filesystem::path(manifest).parent_path()/"private-header.bin",std::ios::binary);h.read((char*)g_ram+HEAD,header);assert(unsigned(h.gcount())==header);}')
+   marker='\n  st16(D+36,1);'
+   fixture=checked_replace(fixture,marker,'\n  {std::ifstream h(std::filesystem::path(manifest).parent_path()/"private-header.bin",std::ios::binary);h.read((char*)g_ram+HEAD,header);assert(unsigned(h.gcount())==header);}'+marker)
    fixture=checked_replace(fixture,'st16(D+36,1);',f'st16(D+36,1);st16(D+38,{int.from_bytes(raw_header[38:40],"big")});w(D+32,{int.from_bytes(raw_header[32:34],"big",signed=True)});')
    fixture=checked_replace(fixture,'.w[0]=17;','.w[0]=17;',2)
    marker=' std::vector<std::uint8_t> reference(kRamSize);Cpu reference_cpu{};'

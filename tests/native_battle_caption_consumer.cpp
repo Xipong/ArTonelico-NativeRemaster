@@ -1,10 +1,17 @@
-// Actual production draw() contract with verified user-provided ELF/catalog.
-// Simulated CPU/stack and submit boundary, NOT a battle or GPU acceptance run.
+// Retired direct draw() seam must stay inert with an authenticated ELF/catalog.
+// Active production packets are tested by native_scratch_caption_cpu.cpp.
 #include "../native/at1_texture_labels.cpp"
 #include <cassert>
 #include <cstring>
 #include <iostream>
-namespace ps2 { alignas(16) std::uint8_t g_ram[kRamSize]{}; bool g_watch_on=false; }
+namespace ps2 {
+alignas(16) std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
+bool g_watch_on=false;
+std::uint16_t slow_ld16(unsigned){throw std::runtime_error("unexpected retired draw read16");}
+std::uint32_t slow_ld32(unsigned){throw std::runtime_error("unexpected retired draw read32");}
+std::uint64_t slow_ld64(unsigned){throw std::runtime_error("unexpected retired draw read64");}
+}
+namespace ps2::ee::live { bool has_loaded_libraries(){return false;} }
 namespace {
 at1::native_ui::Canvas submitted;
 bool refuse=false;
