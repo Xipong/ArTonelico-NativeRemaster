@@ -212,6 +212,9 @@ SYSTEM_DLLS = set(('advapi32 bcrypt bcryptprimitives combase comdlg32 d3d11 d3d1
 RU_OPENING_EDITS = 'localization/ru-opening/opening.at1text'
 RU_OPENING_EDITS_LIMIT = 4 << 20
 RU_OPENING_EDITS_DOC = 'localization/EDITABLE_DIALOGUE.md'
+PC_SETTINGS_TEXT_HEADER = 'native/at1_pc_settings_text.hpp'
+PC_SETTINGS_TEXT_SAMPLE = 'localization/pc-settings.lang'
+PC_SETTINGS_TEXT_GUIDE = 'docs/native-pc-settings-model.md'
 RU_BATTLE_TEXT = 'localization/ru-opening/battle.at1text'
 RU_BATTLE_TEXT_HEADER = 'native/at1_battle_text.hpp'
 RU_BATTLE_TEXT_DOC = 'docs/native-battle-captions.md'
@@ -222,6 +225,11 @@ RU_BATTLE_TEXT_IDS = {
     *('battle.name.' + name for name in ('lyner', 'orica', 'misha', 'jack', 'krusche', 'radolf', 'ayatane', 'shurelia')),
     'heading.reyvateil', 'heading.commands', 'stat.hp', 'stat.mp',
 }
+RU_BATTLE_FORMAT_FIELDS = {
+    'format.stats': {'current', 'max'},
+    'format.burst': {'value'},
+}
+NAMED_TEXT_PART = re.compile(r'\{\{|\}\}|\{([a-z]+)\}|[^{}]+')
 SOURCE_SUFFIXES = {'.py', '.cpp', '.hpp', '.h', '.cc', '.c', '.cxx', '.hxx', '.inc', '.inl', '.md', '.txt',
                    '.json', '.ini', '.patch', '.ps1', '.sh', '.cmake', '.wgsl', '.ttf', '.svg', '.rgba', '.html'}
 FORBIDDEN_SUFFIXES = {*RETIRED_DISC_SUFFIXES, '.elf', '.rpk', '.evd', '.a', '.o', '.obj', '.exe', '.dll', '.pdb', '.map',
@@ -649,6 +657,26 @@ def validate_ru_options(args) -> bool:
     return all(present)
 
 
+def validate_ru_battle_format(text, fields, line):
+    def error():
+        fail(f'RU battle text line {line}: expected a bounded template with each required field once')
+
+    if (len(text) > 96 or len(text.encode('utf-8')) > 256
+            or any(c < ' ' or '\x7f' <= c <= '\x9f' or c in '\u2028\u2029' for c in text)):
+        error()
+    end = 0
+    used = set()
+    for part in NAMED_TEXT_PART.finditer(text):
+        field = part.group(1)
+        if part.start() != end or (field is not None and (field not in fields or field in used)):
+            error()
+        if field is not None:
+            used.add(field)
+        end = part.end()
+    if end != len(text) or used != fields:
+        error()
+
+
 def validate_ru_battle_text(content):
     if not 1 <= len(content) <= RU_BATTLE_TEXT_LIMIT:
         fail('RU battle text size bound')
@@ -660,10 +688,13 @@ def validate_ru_battle_text(content):
         if not row or row.startswith('#'):
             continue
         label, separator, text = row.partition('\t')
-        if not separator or label not in RU_BATTLE_TEXT_IDS or label in found:
+        fields = RU_BATTLE_FORMAT_FIELDS.get(label)
+        if not separator or (fields is None and label not in RU_BATTLE_TEXT_IDS) or label in found:
             fail(f'RU battle text line {line}: invalid or repeated label ID')
-        if (not 1 <= len(text) <= 40 or not text.strip(' ')
-                or any(not (' ' <= c <= '~' or 'А' <= c <= 'я' or c in 'Ёё') for c in text)):
+        if fields is not None:
+            validate_ru_battle_format(text, fields, line)
+        elif (not 1 <= len(text) <= 40 or not text.strip(' ')
+              or any(not (' ' <= c <= '~' or 'А' <= c <= 'я' or c in 'Ёё') for c in text)):
             fail(f'RU battle text line {line}: caption must be 1–40 printable ASCII/Russian characters')
         found.add(label)
 
@@ -1545,6 +1576,9 @@ def prepare(args):
             if textures is not None or renderer is not None:
                 provenance['personalized_ini_keys'].append('renderer')
         else:
+            payload.file(args.project, name)
+    if PC_SETTINGS_TEXT_HEADER in canonical_sources:
+        for name in PC_SETTINGS_TEXT_SAMPLE, PC_SETTINGS_TEXT_GUIDE, 'localization/README.md':
             payload.file(args.project, name)
     add_notices(payload, args)
     if args.player:
@@ -2479,10 +2513,12 @@ def verify_archive(path: Path) -> dict:
                     lambda name: archive.read(name) if name in names else b''))
             if not native_only:
                 required.add('upstream/gs/' + GS_ROOT + 'pcsx2-gs/CMakeLists.txt')
-            if any(non_source_member(n) or (n.startswith('localization/') and Path(n).suffix != '.md') for n in names):
-                fail('non-source archive member')
             bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
+            authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
+            if any(non_source_member(n) or (n.startswith('localization/') and Path(n).suffix != '.md'
+                                            and n not in authored_catalogs) for n in names):
+                fail('non-source archive member')
             ru_runtime = any(runtime_native_path(n) in bound
                              or 'upstream/runtime/' + runtime_native_path(n) in names for n in RU_NATIVE_FILES)
             cmake = 'upstream/runtime/CMakeLists.txt'
@@ -2546,6 +2582,8 @@ def verify_archive(path: Path) -> dict:
                         fail('archive canonical native source binding mismatch: ' + member)
         provenance = manifest['provenance']
         canonical = provenance.get('canonical_native_sources', {})
+        if PC_SETTINGS_TEXT_HEADER in canonical:
+            required.update((PC_SETTINGS_TEXT_SAMPLE, PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'))
         ui_profile = provenance.get('ui_source_profile')
         ui_required = ('tools/instrument_ui_text_units.py' in names
                        or 'diagnostics/build/at1-ui-instrumentation.json' in names

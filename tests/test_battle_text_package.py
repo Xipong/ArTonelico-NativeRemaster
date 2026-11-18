@@ -36,3 +36,25 @@ def test_battle_text_requires_native_player_labels_and_paired_russian_packages()
     args.renderer = 'pcsx2'
     with pytest.raises(ValueError, match='native PLAYER-only'):
         port.validate_ru_options(args)
+
+
+def test_battle_text_accepts_named_number_formats():
+    text = 'AT1BATTLE1\nformat.stats\t{max} / {current}\nformat.burst\t{{{value}}}%'
+    port.validate_ru_battle_text(text.encode('utf-8'))
+
+
+@pytest.mark.parametrize('row', [
+    'format.stats\t{current}/',
+    'format.stats\t{max}/{current}/{current}',
+    'format.stats\t{current}/{maximum}',
+    'format.burst\t{{value}}%',
+    'format.burst\t{value}%\nformat.burst\t%{value}',
+    'format.burst\t{value}}',
+    'format.burst\t{value}\u2028',
+    'format.burst\t{value}\x85',
+    'format.burst\t{value}' + 'a' * 90,
+    'format.burst\t{value}' + '😀' * 63,
+])
+def test_battle_text_rejects_invalid_number_formats(row):
+    with pytest.raises(ValueError, match='line'):
+        port.validate_ru_battle_text(('AT1BATTLE1\n' + row).encode('utf-8'))
