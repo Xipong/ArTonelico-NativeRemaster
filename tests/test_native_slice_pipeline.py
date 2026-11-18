@@ -169,7 +169,7 @@ def test_actual_builder_executes_last_stages_without_global_include(game_cache,t
     # are the freshly translated retail tree, not a substitute historical build.
     cache['old']=stages['raw']
     cache['elf']=Path(os.environ.get('AT1_ELF', ROOT/'game-data/boot.elf'))
-    cache['compile']['units']={p.name:build.LEGACY_FLAGS.copy() for p in cache['old'].glob('*.cpp')}
+    cache['compile']['units']={p.name:bw.FIXTURE_FLAGS.copy() for p in cache['old'].glob('*.cpp')}
     cache['receipt'].update(elf_sha256=build.digest(cache['elf']),generated=str(cache['old']),
         bootstrap_entries={k:hex(v) for k,v in build.bootstrap_entries(cache['elf']).items()},
         game_compile=cache['compile'],game_inputs=build.game_inputs(cache['old'],runtime))

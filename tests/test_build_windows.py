@@ -10,6 +10,9 @@ import sys
 import os
 import pytest
 
+FIXTURE_FLAGS = ['-DPS2_GPU', '-I$GENERATED', '-I$RUNTIME_INCLUDE', '-ffp-contract=off',
+                 '-O3', '-DNDEBUG', '-std=gnu++20', '-Wno-unused-label', '-Wno-unused-variable']
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('build_windows', ROOT / 'tools' / 'build_windows.py')
 module = importlib.util.module_from_spec(spec)
@@ -143,7 +146,7 @@ def game_cache(fixture_repo, tmp_path):
     archive.write_bytes(b'!<arch>\ncompiled game')
     source = module.source_identity(runtime, None)
     compile_binding = {'target': module.WINDOWS_TARGET, 'basis': 'cmake-compile-commands',
-                       'units': {name: module.LEGACY_FLAGS.copy() for name in ['registry.cpp', 'unit.cpp']}}
+                       'units': {name: FIXTURE_FLAGS.copy() for name in ['registry.cpp', 'unit.cpp']}}
     receipt = {'status': 'built', 'platform': 'windows-x64', 'elf_sha256': module.digest(elf),
                'bootstrap_entries': {k: hex(v) for k, v in module.bootstrap_entries(elf).items()},
                'compiler': str(compiler), 'compiler_sha256': module.digest(compiler),
@@ -458,7 +461,7 @@ def write_compile_database(build, generated, include, compiler, flags=None, impo
     if not imported:
         for source in sorted(generated.glob('*.cpp')):
             actual_flags = [item.replace('$GENERATED', str(generated)).replace('$RUNTIME_INCLUDE', str(include))
-                            for item in (flags or module.LEGACY_FLAGS)]
+                            for item in (flags or FIXTURE_FLAGS)]
             entries.append({'file': str(source), 'directory': str(build),
                             'command': ' '.join([str(compiler), *actual_flags,
                                                  '-o', f'CMakeFiles/ps2game.dir/{source.name}.obj', '-c', str(source)])})
@@ -717,7 +720,7 @@ target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
     contract = module.game_compile_commands(first, str(cache['generated']), str(runtime / 'runtime/include'),
                                             compiler, 'host-only-fixture')
     assert set(contract['units']) == {'unit.cpp', 'registry.cpp'}
-    assert all(set(flags) == set(module.LEGACY_FLAGS) for flags in contract['units'].values())
+    assert all(set(flags) == set(FIXTURE_FLAGS) for flags in contract['units'].values())
     subprocess.run([cmake, '--build', str(first), '--target', 'ps2run', '--parallel', '2'],
                    check=True, capture_output=True, text=True)
     assert subprocess.check_output([str(first / 'ps2run')], text=True).strip() == '42 7'
@@ -1084,7 +1087,7 @@ def test_real_hook_clis_to_builder_partial_cache_no_game_compilation(game_cache,
         cache['old'] = old
         cache['receipt']['generated'] = str(old)
     cache['elf'] = elf
-    cache['compile']['units'] = {p.name: module.LEGACY_FLAGS.copy() for p in old.glob('*.cpp')}
+    cache['compile']['units'] = {p.name: FIXTURE_FLAGS.copy() for p in old.glob('*.cpp')}
     cache['receipt'].update({'elf_sha256': module.digest(elf),
         'bootstrap_entries': {k: hex(v) for k, v in module.bootstrap_entries(elf).items()},
         'game_compile': cache['compile'], 'game_inputs': module.game_inputs(old, cache['runtime'])})
@@ -1130,7 +1133,7 @@ def install_fastboot_api_fixture(cache, tmp_path, monkeypatch, *, refuse=False):
     """Temporary helper API boundary, NOT the sibling worker's fastboot semantics."""
     for folder in [cache['old'], cache['generated']]:
         (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n// original title unit\n')
-    cache['compile']['units']['unit_0013.cpp'] = module.LEGACY_FLAGS.copy()
+    cache['compile']['units']['unit_0013.cpp'] = FIXTURE_FLAGS.copy()
     cache['receipt']['game_inputs'] = module.game_inputs(cache['old'], cache['runtime'])
     prepare_patch_archive(cache, [(p.name + '.obj', ('old:' + p.name).encode()) for p in cache['old'].glob('*.cpp')])
     script = tmp_path / 'instrument_fastboot_units.py'
@@ -1329,7 +1332,7 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
                     '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'actual pointer ABI fixture'], check=True)
     source = module.source_identity(cache['runtime'], None)
     cache['elf'] = elf
-    cache['compile']['units'] = {p.name: module.LEGACY_FLAGS.copy() for p in cache['old'].glob('*.cpp')}
+    cache['compile']['units'] = {p.name: FIXTURE_FLAGS.copy() for p in cache['old'].glob('*.cpp')}
     cache['receipt'].update({'runtime_revision': source['revision'], 'runtime_source': source,
         'elf_sha256': module.digest(elf), 'bootstrap_entries': {k: hex(v) for k, v in module.bootstrap_entries(elf).items()},
         'game_compile': cache['compile'], 'game_inputs': module.game_inputs(cache['old'], cache['runtime'])})
