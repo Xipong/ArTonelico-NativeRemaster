@@ -10,6 +10,8 @@
 namespace ps2::at1_system_menu {
 struct HostView {
     bool available = false, preview = false, recovery = false;
+    // These compare the draft to the last kept selection, not to the boot raster.
+    bool save_for_restart = false, unchanged = false;
     int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
     int render_percent = 0;
     bool next_widescreen = false, aspect_pending = false, render_pending = false;
@@ -47,7 +49,8 @@ template<std::size_t N> inline std::string bounded(const std::array<char,N> &tex
 inline std::string context_note(const View &view,unsigned selected) {
     if(view.recovery)return selected==6?"Retry restore; back on success":"Restore failed: retry restore";
     if(view.preview)return selected==6?"Restore previous settings":"Keep saves; cancel restores";
-    if(selected==5)return "15 s to keep; else restore";
+    if(selected==5)return view.save_for_restart?"Applies on next launch":
+                          view.unchanged?"Edit a setting first":"15 s to keep; else restore";
     if(selected==6)return "Back; discard unapplied edits";
     if(view.advanced&&view.audio) {
         if(selected==0)return view.next_widescreen?"Partial 16:9; restart only":"Original 4:3; restart only";
@@ -119,7 +122,8 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         std::snprintf(rows[2].data(),128,"Advanced display");
         std::snprintf(rows[3].data(),128,"Audio settings");
     }
-    std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":"Preview for 15 s");
+    std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":
+        view.save_for_restart?"Save for restart":view.unchanged?"No changes to save":"Preview for 15 s");
     std::snprintf(rows[6].data(),128,"%s",view.recovery?"Back / retry restore":view.preview?"Cancel / restore":"Back / cancel");
     for(unsigned i=0;i<rows.size();++i) {
         std::array<char,128> line{};
@@ -134,6 +138,7 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     if(note=="Focus lost; previous settings restored.")note="Focus lost: changes reverted";
     else if(note=="Preview timed out; previous settings restored.")note="Time expired: changes reverted";
     else if(note=="Previous settings restored; edit again.")note="Previous settings restored";
+    else if(note=="Not saved: player settings changed externally; reopen the menu")note="Not saved; reopen PC settings";
     if(note.empty())note=context_note(view,selected);
     page.note=waiting?"Waiting for host...":note;
     return page;
@@ -146,6 +151,8 @@ inline constexpr LocalizedNote note_translations[]{
     {"Restore previous settings",U"Вернуть прежние настройки"},
     {"Keep saves; cancel restores",U"Сохранить или вернуть прежнее"},
     {"15 s to keep; else restore",U"Сохраните за 15 с, иначе откат"},
+    {"Applies on next launch",U"Применится при новом запуске"},
+    {"Edit a setting first",U"Сначала измените настройку"},
     {"Back; discard unapplied edits",U"Назад без применения правок"},
     {"Mute: source keeps running",U"Без звука, игра не на паузе"},
     {"Play: sound while unfocused",U"Звук и в фоновом режиме"},
@@ -166,6 +173,7 @@ inline constexpr LocalizedNote note_translations[]{
     {"Window live; raster at boot",U"Окно сразу; рендер при запуске"},
     {"Saved. Restart to apply.",U"Сохранено. Нужен перезапуск."},
     {"Settings saved.",U"Настройки сохранены."},
+    {"Not saved; reopen PC settings",U"Не сохранено. Откройте заново"},
     {"Focus lost: changes reverted",U"Потеря фокуса: отменено"},
     {"Time expired: changes reverted",U"Время вышло: отменено"},
     {"Previous settings restored",U"Прежние настройки возвращены"},
@@ -290,6 +298,8 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         if (body == "Retry restore") out += U"Повторить восстановление";
         else if (body == "Keep / save changes" || body == "Keep changes") out += U"Сохранить изменения";
         else if (body == "Preview for 15 s") out += U"Проверить на 15 секунд";
+        else if (body == "Save for restart") out += U"Сохранить для перезапуска";
+        else if (body == "No changes to save") out += U"Нет изменений";
         else if (body == "Apply / preview") out += U"Применить / проверить";
         else return false;
         return true;

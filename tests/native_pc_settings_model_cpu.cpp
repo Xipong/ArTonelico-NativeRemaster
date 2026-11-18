@@ -47,13 +47,24 @@ int main() {
     std::u32string ru;
     assert(model::russian_line(1,display.rows[0],ru) && ru==U"  Формат: 16:9 (частично) *");
     assert(model::russian_line(2,display.rows[1],ru) && ru==U"> Рендер: 150% (суперсэмпл.) *");
+    view.save_for_restart=true;page=model::build(view,5);
+    assert(page.rows[5]=="> Save for restart" && page.note=="Applies on next launch");
+    assert(model::russian_line(6,page.rows[5],ru) && ru==U"> Сохранить для перезапуска");
+    assert(model::russian_line(8,page.note,ru) && ru==U"Применится при новом запуске");
+    fits(view);
+    view.save_for_restart=false;view.unchanged=true;page=model::build(view,5);
+    assert(page.rows[5]=="> No changes to save" && page.note=="Edit a setting first");
+    assert(model::russian_line(6,page.rows[5],ru) && ru==U"> Нет изменений");
+    assert(model::russian_line(8,page.note,ru) && ru==U"Сначала измените настройку");
+    fits(view);
+    view.unchanged=false;
     view.advanced=false;
     std::snprintf(view.audio_output_name.data(),view.audio_output_name.size(),"USB headphones");
     page=model::build(view,0);
     assert(page.rows[0]=="> Audio: Direct" && page.rows[1]=="  Background: Mute");
     assert(page.note=="Direct: no stretch, may gap");
     assert(model::build(view,3).note=="USB headphones");
-    view.preview=true;page=model::build(view,5);
+    view.save_for_restart=true;view.preview=true;page=model::build(view,5);
     assert(page.rows[5]=="> Keep / save changes" && page.rows[6]=="  Cancel / restore");
     assert(page.note=="Keep saves; cancel restores");
     assert(model::build(view,6).note=="Restore previous settings");
@@ -66,7 +77,8 @@ int main() {
     for(const auto &[host, expected] : std::array{
         std::pair{"Focus lost; previous settings restored.", U"Потеря фокуса: отменено"},
         std::pair{"Preview timed out; previous settings restored.", U"Время вышло: отменено"},
-        std::pair{"Previous settings restored; edit again.", U"Прежние настройки возвращены"}}) {
+        std::pair{"Previous settings restored; edit again.", U"Прежние настройки возвращены"},
+        std::pair{"Not saved: player settings changed externally; reopen the menu", U"Не сохранено. Откройте заново"}}) {
         std::snprintf(view.note.data(),view.note.size(),"%s",host);
         const auto note=model::build(view,5).note;
         assert(note.size()<=model::source_line_glyphs);

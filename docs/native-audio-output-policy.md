@@ -207,8 +207,10 @@ non-ASCII characters remain selectable in the Unicode launcher frontend; the
 original page honestly shows `Full name: launcher frontend` for those saved values.
 Opening or changing unrelated settings never replaces that exact saved identity.
 
-No device opens, closes or changes during editing, preview, Keep or Cancel. Keep
-saves the next-start request; Cancel/timeout/focus-loss restores the prior draft.
+If the edits affect only next-launch settings (for example, Output and Buffer),
+**Save for restart** writes them in one step without opening or closing a device.
+If the player also edits a live setting such as Background, Preview and Keep
+apply to the whole selection; cancel, timeout or focus loss discards the preview.
 The startup device remains frozen, including on hotplug recovery, until restart.
 A missing/custom selection moves to explicit Default only when the user adjusts
 the output row. An unavailable inventory offers Default only, with an explanatory

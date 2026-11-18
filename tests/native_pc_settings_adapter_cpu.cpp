@@ -51,6 +51,12 @@ int main() {
     auto audio=host;audio.audio=true;audio.audio_mode=1;audio.audio_background=1;views.push_back(audio);
     auto display=host;display.advanced=display.audio=true;display.next_widescreen=true;
     display.aspect_pending=display.render_pending=true;display.render_percent=150;views.push_back(display);
+    display.save_for_restart=true;views.push_back(display);
+    g_ram[owner+20]=5;menu::host_publish(display);menu::decorate_page(c,binding);
+    assert(line(6)=="> Save for restart" && line(8)=="Applies on next launch");
+    display.save_for_restart=false;display.unchanged=true;views.push_back(display);
+    menu::host_publish(display);menu::decorate_page(c,binding);
+    assert(line(6)=="> No changes to save"); // The * stays as next-boot information, not a dirty bit.
     auto preview=host;preview.preview=true;views.push_back(preview);
     preview.recovery=true;views.push_back(preview);
     std::snprintf(preview.note.data(),preview.note.size(),"REVERT FAILED: source fixture refused");views.push_back(preview);

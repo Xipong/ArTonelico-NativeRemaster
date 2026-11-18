@@ -217,6 +217,7 @@ struct Video {
     bool audio_device_known=false; // unknown snapshots preserve the saved exact name
     std::string audio_device; // requested next-start output, never a live callback handle
     int audio_background=-1,audio_buffer=-1; // unknown, else play/mute and requested frames
+    bool operator==(const Video &) const = default;
 };
 inline Settings video_patch(const Video &v) {
     require(v.width>0&&v.height>0&&v.fps>=0,"invalid video setting");

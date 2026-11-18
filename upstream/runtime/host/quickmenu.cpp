@@ -139,11 +139,15 @@ const char *ui(const char *ru,const char *en){return g_russian?ru:en;}
 std::string settings_action_label(const Values &v) {
     if(v.recovery)return ui("Повторить восстановление","Retry restore");
     if(v.preview)return std::string(ui("Сохранить изменения (","Keep changes ("))+std::to_string(v.preview_seconds)+ui(" с)"," s)");
+    if(v.save_for_restart)return ui("Сохранить для перезапуска","Save for restart");
+    if(v.unchanged)return ui("Нет изменений","No changes to save");
     return ui("Применить и проверить","Apply and preview");
 }
 std::string settings_action_hint(const Values &v) {
     if(v.recovery)return v.confirm_key+ui(": повторить откат; Esc: повторить отмену.",": retry restore; Esc: retry cancel.");
     if(v.preview)return v.confirm_key+ui(": сохранить. Esc / потеря фокуса: откат.",": keep. Esc / focus loss: revert.");
+    if(v.save_for_restart)return v.confirm_key+ui(": сохранить для перезапуска. Esc: отмена.",": save for next launch. Esc: cancel.");
+    if(v.unchanged)return ui("Сначала измените настройку.","Edit a setting first.");
     return v.navigation_keys+ui(": выбор; ",": select; ")+v.confirm_key+ui(": проверить; Esc: отмена.",": preview; Esc: cancel.");
 }
 // Fit complete UTF-8 characters by the real glyph advances. Reserve one tile

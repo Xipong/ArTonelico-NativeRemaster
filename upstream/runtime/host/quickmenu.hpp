@@ -33,6 +33,7 @@ bool configure_font(GlyphProvider provider); // prewarms ASCII + RU, false => ho
 struct Values {
     at1_player_settings::Video video;
     bool preview = false, persistent = false, recovery = false;
+    bool save_for_restart = false, unchanged = false;
     bool aspect_pending = false, render_pending = false;
     int preview_seconds = 0;
     std::string settings_note;

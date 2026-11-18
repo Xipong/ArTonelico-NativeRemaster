@@ -12,6 +12,12 @@ def test_recovery_labels_and_real_menu(tmp_path):
 int main(){
     quickmenu::Values v;
     assert(quickmenu::settings_action_label(v)=="Apply and preview");
+    v.confirm_key="Space";v.unchanged=true;
+    assert(quickmenu::settings_action_label(v)=="No changes to save");
+    assert(quickmenu::settings_action_hint(v)=="Edit a setting first.");
+    v.unchanged=false;v.save_for_restart=true;
+    assert(quickmenu::settings_action_label(v)=="Save for restart");
+    assert(quickmenu::settings_action_hint(v)=="Space: save for next launch. Esc: cancel.");
     v.preview=true;v.preview_seconds=12;
     assert(quickmenu::settings_action_label(v)=="Keep changes (12 s)");
     v.recovery=true;v.confirm_key="Space";
@@ -29,6 +35,8 @@ int main(){
     quickmenu::configure_font([](char32_t,quickmenu::Glyph&){return true;});
     assert(quickmenu::settings_action_label(v)=="Повторить восстановление");
     menu.draw(1920,1080,v,picture);assert(!picture.rgba.empty());
+    v.preview=v.recovery=false;
+    assert(quickmenu::settings_action_label(v)=="Сохранить для перезапуска");
 }
 ''')
     exe = tmp_path / 'quick'

@@ -20,10 +20,36 @@ public:
         if(preview){std::string error;if(!set(current,error)){recovery=true;note="REVERT FAILED: "+error;return false;}}
         preview=false;recovery=false;draft=current;return true;
     }
+    bool restart_only() const {
+        if(preview || recovery || draft.width!=current.width || draft.height!=current.height ||
+           draft.fullscreen!=current.fullscreen || draft.fps!=current.fps || draft.cursor!=current.cursor ||
+           draft.audio_mode!=current.audio_mode || draft.audio_background!=current.audio_background) return false;
+        return draft.scale!=current.scale || draft.render_percent!=current.render_percent ||
+               draft.widescreen!=current.widescreen || draft.present_mode!=current.present_mode ||
+               draft.frame_latency!=current.frame_latency || draft.audio_buffer!=current.audio_buffer ||
+               (draft.audio_device_known && (!current.audio_device_known || draft.audio_device!=current.audio_device));
+    }
     bool apply(std::uint32_t now,const Setter &set) {
         if(path.empty()){note="Start with ArTonelicoLauncher to save settings.";return false;}
         if(preview)return keep(set);
         try{(void)at1_player_settings::video_patch(draft);}catch(const std::exception &e){note=e.what();return false;}
+        if(restart_only()) {
+            // Nothing changes on screen or on the audio device. Persist the diff,
+            // not unrelated command-line overrides; the boot snapshot stays live.
+            try {
+                auto next=expected;
+                const auto before=at1_player_settings::video_patch(current);
+                for(const auto &[key,value]:at1_player_settings::video_patch(draft)) {
+                    const auto it=before.find(key);
+                    if(it==before.end() || it->second!=value) next[key]=value;
+                }
+                if(draft.scale!=current.scale || draft.render_percent!=current.render_percent)
+                    next.erase(draft.render_percent?"scale":"render_percent");
+                at1_player_settings::atomic_ini(path,next,&expected);
+                expected=std::move(next);
+            } catch(const std::exception &e) {note="Not saved: "+std::string(e.what());return false;}
+            return mark_saved();
+        }
         std::string error;if(!set(draft,error)){
             // A partially applied host transition can also fail its rollback.
             // Verify restoration explicitly before releasing this transaction.
@@ -50,12 +76,17 @@ public:
             else note+="; Not saved: "+error;
             return false;
         }
-        current=draft;preview=false;
+        return mark_saved();
+    }
+private:
+    bool mark_saved() {
+        current=draft;preview=false;deadline=0;
         note=render_pending(current)||current.widescreen!=boot.widescreen||current.present_mode!=boot.present_mode||
              current.frame_latency!=boot.frame_latency||current.audio_buffer!=boot.audio_buffer||current.audio_device!=boot.audio_device
              ? "Saved. Restart to apply." : "Settings saved.";
         return true;
     }
+public:
     bool render_pending(const Video &v) const {
         return v.render_percent!=boot.render_percent||v.scale!=boot.scale||
             (v.render_percent&&(v.fullscreen!=boot.fullscreen||(!v.fullscreen&&(v.width!=boot.width||v.height!=boot.height))));

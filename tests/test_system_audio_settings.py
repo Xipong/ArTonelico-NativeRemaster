@@ -25,7 +25,8 @@ host_settings::Video g_live_video;
 ps2sound::SoundPipe audio_pipe;ps2sound::SoundPipe* g_pipe=&audio_pipe;
 struct AudioOutputOps {static inline bool available=true;static inline std::vector<std::string> names{"USB headphones","Speakers","Duplicate","Duplicate","音楽","0123456789012345678901234567890-too-long"};static bool enumerate(std::vector<std::string>&out){out=names;return available;}};
 /*SELECTOR*/
-bool setter(const host_settings::Video& target,std::string&){/*APPLY*/g_live_video=target;return true;}
+unsigned setter_calls=0;
+bool setter(const host_settings::Video& target,std::string&){++setter_calls;/*APPLY*/g_live_video=target;return true;}
 bool edit_player_setting(quickmenu::Command action,int){
  if(action==quickmenu::Command::settings){g_settings.edit();return true;}
  if(action==quickmenu::Command::apply)return g_settings.apply(100,setter);
@@ -92,11 +93,18 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device=="USB headphones");
  assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device.empty()); // skip duplicate/unreadable names
  assert(run(page::Command::audio_output,-1));assert(g_settings.draft.audio_device=="USB headphones");
- assert(run(page::Command::apply));assert(!run(page::Command::audio_output));assert(run(page::Command::cancel));
+ assert(run(page::Command::apply)&&g_settings.preview); // mixed live background and next-boot output
+ assert(!run(page::Command::audio_output));assert(run(page::Command::cancel));
  assert(!at1_player_settings::video_patch(at1_player_settings::Video{}).contains("audio_device"));
  assert(run(page::Command::begin));assert(run(page::Command::audio));assert(run(page::Command::audio_output));
- assert(run(page::Command::apply));assert(run(page::Command::apply));
+ const auto before_direct=setter_calls;
+ assert(g_settings.restart_only());
+ assert(run(page::Command::apply)&&!g_settings.preview&&setter_calls==before_direct);
  assert(at1_player_settings::read_player(g_settings.path).at("audio_device")=="Speakers");
+ assert(run(page::Command::audio_buffer)&&g_settings.restart_only());
+ assert(run(page::Command::apply)&&!g_settings.preview&&setter_calls==before_direct);
+ assert(at1_player_settings::read_player(g_settings.path).at("audio_buffer")=="256");
+ assert(g_live_video.audio_buffer==2048&&g_live_video.audio_device!="Speakers");
  AudioOutputOps::names.clear();assert(g_settings.current.audio_device=="Speakers");
  assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device.empty()); // missing selected value -> explicit default
  assert(run(page::Command::cancel));assert(g_settings.current.audio_device=="Speakers");

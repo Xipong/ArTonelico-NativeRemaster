@@ -14,22 +14,30 @@ the source-bound seven-row page and its existing guest widget/stack allocation.
   125/150/200% supersampling targets. The percentage is relative to each axis
   of the fitted drawable at startup; the GS grid is discrete and may be capped
   by the GPU. Legacy `Nx` is shown separately and never equated with `N×100%`.
-- `*` marks a choice differing from launch. Resolution/fullscreen preview changes
+- `*` marks a choice differing from launch, even after it is saved. It is not an
+  unsaved-edit marker. Resolution/fullscreen preview changes
   the actual SDL window live, but the sample grid and Aspect stay at launch values.
   The percentage grid is sized again on cold launch after a kept window change.
 - Use arrows/D-pad (up/down selects, left/right adjusts), the configured Confirm
-  button on links or Preview/Keep, and Cancel to back out. Click adjusts/opens a
+  button on links or the action row, and Cancel to back out. Click adjusts/opens a
   presented row; hover/wheel can adjust values on the native page, right click
   cancels. F1 / Guide / Select+Start opens the debug overlay's Settings instead.
-- **Preview** starts a 15-second review. **Keep** commits to `player-settings.ini`;
+- **Save for restart** appears when every edit is to a next-launch setting:
+  Aspect, Render, presentation Mode, frame Queue, audio Buffer or audio Output.
+  One confirmation saves those edits to `player-settings.ini` without changing
+  the running game. Exit and launch again to apply them. If there are no edits
+  to save, confirming again does not start a preview or write the file again.
+- When any edit affects the running game, **Preview** starts a 15-second review.
+  **Keep** commits to `player-settings.ini`;
   Cancel, focus loss or timeout restores the previous live choices and does not
-  persist. After a kept restart-only change, exit and launch again normally.
+  persist. For mixed edits, any kept next-launch setting still takes effect
+  only at the next launch.
   Changing unrelated rows does not replace a saved legacy `scale`. Explicitly
-  selecting and keeping a percentage replaces `scale` with `render_percent`.
+  selecting and saving a percentage replaces `scale` with `render_percent`.
 
 Mode and Queue rows are explicitly marked **restart**. They edit the canonical
-requested `present_mode` and `frame_latency` settings and save through the existing
-preview/Keep transaction. They do not reconfigure the live GPU swap chain.
+requested `present_mode` and `frame_latency` settings without reconfiguring the
+live GPU swap chain. Audio Buffer and Output do not reopen the active device.
 Modes are Auto/FIFO/Mailbox/Immediate/Relaxed; queue choices are Auto or 1–8.
 Actual surface support/fallback and queue behavior remain the backend's existing
 policy. No input-latency, VRR or interpolation improvement is claimed.

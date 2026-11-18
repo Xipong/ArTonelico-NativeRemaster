@@ -30,8 +30,12 @@ marks launch-relative changes; presentation mode and queue depth
 retain their restart labels, and a nonzero queue shows its unit in frames. These
 are requested settings: the GPU's existing supported-mode fallback still applies.
 
-The apply row first offers a 15-second preview, then offers to keep/save the
-changes. Cancel during preview restores the previous settings. Recovery offers
+When all edits take effect on the next launch, the apply row reads **Save for
+restart** («Сохранить для перезапуска»). One confirmation saves the edits; it
+neither changes the running game nor starts a timer. The star still indicates a
+value different from the current launch. With no new edits the row reads **No
+changes to save**. If any edit changes the running game, the row instead offers
+a 15-second preview; Keep saves the whole selection, and Cancel restores it. Recovery offers
 retrying restoration, including the requirement to restore successfully before
 returning. Help describes those existing host transactions; the model never
 executes them. Waiting status, explicit host errors, save results and the live
@@ -43,3 +47,15 @@ cursor preset, render scale and action state in the pure model. The real decorat
 and caption consumer are exercised with basic, advanced, audio, preview, recovery
 and diagnostic snapshots. Long external diagnostics keep the adapter's existing
 clipping rule; the pure model exposes the bounded complete host note to other UIs.
+
+### Windows acceptance: one confirmation, two launches
+
+On the native Windows player, start at 2560×1440 widescreen and 75% render.
+Open System → PC settings → Display, select 100%, and confirm **Save for restart**
+just once. On the tested build the host accepted `command=6` with `preview=0`;
+only `render_percent` changed in the isolated player INI. The menu displayed
+«Сохранено. Нужен перезапуск.» and the current GS raster remained 1920×1344.
+A fresh launch from that INI (no scale override) drew the same forest frame 8000
+at 2560×1792. Both captures came from the 2560×1440 output; neither launch
+wrote to the test save card. The live-window and mixed-edit rollback path is
+covered separately in `tests/system_settings_host_cpu.cpp`.

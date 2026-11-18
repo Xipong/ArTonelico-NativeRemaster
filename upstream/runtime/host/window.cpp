@@ -942,7 +942,10 @@ bool edit_player_setting(quickmenu::Command command, int step) {
     using quickmenu::Command;
     try {
         if (command == Command::cancel) return g_settings.cancel(set_player_video);
-        if (command == Command::apply) return g_settings.apply(SDL_GetTicks(), set_player_video);
+        if (command == Command::apply) {
+            if (!g_settings.preview && !g_settings.recovery && g_settings.draft == g_settings.current) return true;
+            return g_settings.apply(SDL_GetTicks(), set_player_video);
+        }
         if (command == Command::settings) {
             if (g_settings.preview && !g_settings.cancel(set_player_video)) return false;
             g_settings.current.fullscreen = (SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN) != 0;
@@ -992,6 +995,8 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.available = g_window && !ps2::external_gs_selected() && !g_menu.is_open();
     result.preview = g_settings.preview;
     result.recovery = g_settings.recovery;
+    result.save_for_restart = g_system_settings && g_settings.restart_only();
+    result.unchanged = !g_system_settings || g_settings.draft == g_settings.current;
     result.advanced = g_system_settings && g_system_advanced;result.audio=g_system_settings&&g_system_audio;
     result.widescreen = ps2::g_options.widescreen;
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
@@ -1142,6 +1147,7 @@ void menu_paint(bool show_again = true) {
             keyboard_policy::label(g_keys,keyboard_policy::Command::left)+"/"+
             keyboard_policy::label(g_keys,keyboard_policy::Command::right);
         v.video=g_settings.draft;v.preview=g_settings.preview;v.recovery=g_settings.recovery;v.preview_seconds=g_settings.remaining(SDL_GetTicks());
+        v.save_for_restart=g_settings.restart_only();v.unchanged=g_settings.draft==g_settings.current;
         v.settings_note=g_settings.note;v.persistent=!g_settings.path.empty();
 
         v.look = keymap::look_name(g_look);

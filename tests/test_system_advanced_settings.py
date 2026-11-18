@@ -35,16 +35,19 @@ int main(int argc,char**argv){
  assert(run(page::Command::present_mode)&&g_settings.draft.present_mode==1);
  assert(run(page::Command::frame_latency)&&g_settings.draft.frame_latency==1);
  assert(calls==0); // no live swap-chain change while editing
- assert(run(page::Command::apply)&&g_settings.preview&&calls==1);
- assert(!run(page::Command::present_mode)&&g_settings.draft.present_mode==1);
- assert(!run(page::Command::basic)&&g_system_advanced);
- assert(run(page::Command::apply)&&!g_settings.preview&&g_settings.current.present_mode==1);
+ assert(g_settings.restart_only());
+ assert(run(page::Command::apply)&&!g_settings.preview&&calls==0&&g_settings.current.present_mode==1);
  auto saved=at1_player_settings::read_player(g_settings.path);
  assert(saved.at("present_mode")=="fifo"&&saved.at("frame_latency")=="1");
  assert(run(page::Command::basic)&&!g_system_advanced);
  assert(run(page::Command::advanced));assert(run(page::Command::present_mode,-1)&&g_settings.draft.present_mode==0);
+ g_settings.draft.fps=120; // A mixed draft still locks navigation and edits during preview.
+ assert(!g_settings.restart_only());
+ assert(run(page::Command::apply)&&g_settings.preview&&calls==1);
+ assert(!run(page::Command::present_mode)&&g_settings.draft.present_mode==0);
+ assert(!run(page::Command::basic)&&g_system_advanced);
  assert(run(page::Command::cancel)&&!g_system_settings&&!g_system_advanced&&g_settings.current.present_mode==1);
- assert(at1_player_settings::read_player(g_settings.path).at("present_mode")=="fifo");
+ assert(at1_player_settings::read_player(g_settings.path)==saved&&calls==2);
  assert(page::row_commands(false)[3]==page::Command::display);
  assert(page::row_commands(true,true)[2]==page::Command::advanced);
  assert(page::row_commands(true)[2]==page::Command::present_mode&&page::row_commands(true)[3]==page::Command::frame_latency);
