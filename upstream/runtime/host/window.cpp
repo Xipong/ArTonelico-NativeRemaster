@@ -62,6 +62,7 @@
 #include "settings.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_font_raster.hpp"
+#include "pc_settings_page_fonts.hpp"
 #include "ps2/crash.hpp"
 #include "ps2/hitch.hpp"
 #include "ps2/os.hpp"
@@ -71,7 +72,8 @@
 #include "stretch.hpp"
 #ifdef PS2_GPU
 #include "../runtime/src/gs/gpu/gpu.hpp"  // retained presentation/deadline owner
-#include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
+#include "../runtime/src/gs/gpu/overlay.hpp"  // window-owned panels in the WebGPU present pass
+#include "../runtime/src/gs/gs.hpp"  // queued source DAR, not the requested launch aspect
 #endif
 
 namespace {
@@ -147,7 +149,7 @@ bool g_look_forced = false;
 std::string g_speed_title = "ps2-native-recomp";
 std::string g_game_title;  // optional PS2_WINDOW_TITLE, supplied by the launcher
 std::string g_notice_text;
-std::string kStartNotice = "F1 = PC menu";  // the title for the first 30 s
+std::string kStartNotice = "F1 = Debug menu";  // the title for the first 30 s
 Uint32 g_notice_until = 0;
 // A short tone mixed into the game's sound says that a key worked, which the title cannot do in full screen. 0 none, else the kind of
 // the message (1 saved, 2 loaded, 3 report written, 4 trouble). PS2_NO_BEEP=1 turns it off.
@@ -162,7 +164,6 @@ bool g_beep_on = true;
 quickmenu::Menu g_menu;
 host_settings::Session g_settings;
 host_settings::Video g_live_video;
-bool g_player_root_pending=false, g_player_access=false;
 int g_preview_seconds=-1;
 
 std::atomic<bool> g_menu_hold{false};
@@ -182,6 +183,16 @@ bool g_note_wanted = false;  // a save or load was asked by the menu: the next m
 std::string g_note_text;  // not empty while the note is up
 Uint32 g_note_until = 0;
 bool g_overlay_on = false;  // g_menu_picture is laid over the game's picture (the menu, or the note)
+pc_settings_page::Fonts g_pc_fonts;
+pc_settings_page::Picture g_pc_picture;
+pc_settings_page::OutputPage g_pc_painted;
+SDL_Texture *g_pc_texture = nullptr;
+int g_pc_width{}, g_pc_height{};
+bool g_pc_overlay_on{}, g_pc_russian{};
+#ifdef PS2_GPU
+std::uint64_t g_pc_gpu_source{};
+int g_pc_gpu_aspect=-1;
+#endif
 std::uint64_t g_script_extra = 0;  // the pad script's clock goes on while the menu is open (the game's frames stand still)
 
 void refresh_title() {
@@ -937,7 +948,7 @@ bool set_player_video(const host_settings::Video &target,std::string &error) {
     return true;
 }
 // Both the original game's System page and the debug quickmenu use this one
-// transaction owner. No SDL/INI work runs on the EE worker, no overlay is opened.
+// transaction owner. No SDL/INI work runs on the EE worker.
 bool edit_player_setting(quickmenu::Command command, int step) {
     using quickmenu::Command;
     try {
@@ -993,6 +1004,7 @@ bool g_system_settings = false, g_system_advanced = false, g_system_audio = fals
 ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
     result.available = g_window && !ps2::external_gs_selected() && !g_menu.is_open();
+    result.output_page = g_pc_fonts.ready();
     result.preview = g_settings.preview;
     result.recovery = g_settings.recovery;
     result.save_for_restart = g_system_settings && g_settings.restart_only();
@@ -1129,7 +1141,8 @@ void window_pixels(int &w, int &h) {
 // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
 void menu_paint(bool show_again = true) {
     if (show_again) g_menu_redraw = true;
-    g_overlay_on = g_menu.is_open() || !g_note_text.empty() || g_player_access;
+    g_overlay_on = g_menu.is_open() || !g_note_text.empty();
+    if (g_pc_overlay_on && !g_menu.is_open()) return; // never paint a debug note over the player page
     if (!g_overlay_on) {
 #ifdef PS2_GPU
         if (g_gpu_present && !ps2::external_gs_selected()) ps2::gs::gpu::set_overlay(nullptr, 0, 0, 0, 0);
@@ -1162,10 +1175,8 @@ void menu_paint(bool show_again = true) {
             v.key_note = g_key_note;
         }
         g_menu.draw(w, h, v, g_menu_picture);
-    } else if(!g_note_text.empty()) {
-        quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
     } else {
-        quickmenu::Menu::draw_access(w,h,g_menu_picture);
+        quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
     }
     const quickmenu::Picture &p = g_menu_picture;
     if (ps2::external_gs_selected()) return; // the selected external presenter owns the HWND
@@ -1188,8 +1199,64 @@ void menu_paint(bool show_again = true) {
     if (g_menu_texture) SDL_UpdateTexture(g_menu_texture, nullptr, p.rgba.data(), p.width * 4);
 }
 
+void clear_pc_page() {
+    if (!g_pc_overlay_on) return;
+    g_pc_overlay_on=false;
+    if (g_overlay_on) menu_paint(false); // restore only a still-active debug note/menu
+#ifdef PS2_GPU
+    else if(g_gpu_present) ps2::gs::gpu::set_overlay(nullptr,0,0,0,0);
+#endif
+}
+
+// Render owner only. Exact queued picture (or exact inline vblank), exact
+// current drawable and the same viewport revision used by mouse routing.
+void prepare_pc_page(std::uint64_t frame,int aspect=-1) {
+    namespace page=ps2::at1_system_menu;
+    if (!g_pc_fonts.ready() || ps2::external_gs_selected()) return;
+    const auto env=desktop_input::pointer_bridge().environment();
+    page::OutputPage data;
+    if (!g_window || g_menu.is_open() || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN)) ||
+        !page::host_read_page(frame,env.viewport_revision,data) || !data.opacity ||
+        (aspect>=0 && data.view.widescreen!=bool(aspect))) {
+        clear_pc_page();return;
+    }
+    int w=0,h=0;window_pixels(w,h);
+    if (!g_pc_overlay_on || w!=g_pc_width || h!=g_pc_height || !data.same_content(g_pc_painted)) {
+        if (!pc_settings_page::paint(g_pc_picture,w,h,data,g_pc_russian,g_pc_fonts)) {clear_pc_page();return;}
+        const auto &p=g_pc_picture;
+#ifdef PS2_GPU
+        if (g_gpu_present) {
+            ps2::gs::gpu::set_overlay(p.rgba.data(),p.area.width,p.area.height,p.area.x,p.area.y);
+        } else
+#endif
+        {
+            if (!g_renderer) {clear_pc_page();return;}
+            int tw=0,th=0;
+            if (g_pc_texture) SDL_QueryTexture(g_pc_texture,nullptr,nullptr,&tw,&th);
+            if (!g_pc_texture || tw!=p.area.width || th!=p.area.height) {
+                if (g_pc_texture) SDL_DestroyTexture(g_pc_texture);
+                g_pc_texture=SDL_CreateTexture(g_renderer,SDL_PIXELFORMAT_ABGR8888,SDL_TEXTUREACCESS_STREAMING,p.area.width,p.area.height);
+                if (g_pc_texture) SDL_SetTextureBlendMode(g_pc_texture,SDL_BLENDMODE_BLEND);
+            }
+            if (!g_pc_texture || SDL_UpdateTexture(g_pc_texture,nullptr,p.rgba.data(),p.area.width*4)!=0) {
+                clear_pc_page();return;
+            }
+        }
+        g_pc_overlay_on=true;g_pc_width=w;g_pc_height=h;
+    }
+    g_pc_painted=data;
+    if (g_gpu_present) page::host_page_painted(data);
+}
+
 // the SDL renderer: the panel on top of the game's picture, in window pixels (the game's picture is drawn with a logical size)
 void draw_menu_sdl() {
+    if (g_pc_overlay_on && g_pc_texture) {
+        const auto &r=g_pc_picture.area;
+        const SDL_Rect place{r.x,r.y,r.width,r.height};
+        if (SDL_RenderCopy(g_renderer,g_pc_texture,nullptr,&place)==0)
+            ps2::at1_system_menu::host_page_painted(g_pc_painted);
+        return;
+    }
     if (!g_overlay_on || !g_menu_texture) return;
     int lw = 0, lh = 0;
     SDL_RenderGetLogicalSize(g_renderer, &lw, &lh);
@@ -1227,6 +1294,7 @@ void menu_show_again() {
         if (g_scheduled_sdl) g_sdl_picture.completed(false, retire);
         return;
     }
+    if(g_scheduled_sdl)prepare_pc_page(g_sdl_picture.frame());
     draw_menu_sdl();
     if (!host_presentation::begin()) return;
     SDL_RenderPresent(g_renderer);
@@ -1239,10 +1307,12 @@ void service_sdl_presentation() {
 #ifdef PS2_GPU
     if (g_scheduled_gpu) {
         if (!g_window || (SDL_GetWindowFlags(g_window)&(SDL_WINDOW_MINIMIZED|SDL_WINDOW_HIDDEN))) {
+            clear_pc_page();
             ps2::gs::gpu::suspend_presentation(); // no ACK resurrection when restored
             return;
         }
         if (ps2::gs::gpu::scheduled_picture_available() && host_presentation::boundary.ready()) {
+            prepare_pc_page(g_pc_gpu_source,g_pc_gpu_aspect);
             if (ps2::gs::gpu::present_again()) g_menu_redraw = false;
         }
         return;
@@ -1260,7 +1330,7 @@ int presentation_wait_timeout() {
     return available ? host_presentation::boundary.wait_timeout_ms(4) : 4;
 }
 
-void open_menu(const char *why, bool root=false) {
+void open_menu(const char *why) {
     if (ps2::external_gs_selected()) {
         g_notice_text = "PCSX2 GS: native quick menu unavailable (F11 fullscreen; F5/F8 savestates unsupported)";
         g_notice_until = SDL_GetTicks() + 6000;
@@ -1272,10 +1342,11 @@ void open_menu(const char *why, bool root=false) {
     reload_keys_if_changed();
     g_note_text.clear();
     g_key_note.clear();
-    g_menu.open(root);
+    g_menu.open(false); // F1/Guide use only the debug quickmenu, never a player root
+    clear_pc_page();
     g_desktop.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
-    g_menu.set_key_rows(root?at1_host_input::public_action_count:keymap::kChangeableCount);
+    g_menu.set_key_rows(keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
     SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
@@ -1478,14 +1549,6 @@ bool menu_event(const SDL_Event &e) {
         if(!owned)return g_menu.is_open();
     }
     if (!g_menu.is_open()) {
-        if(g_player_access&&g_note_text.empty()&&e.type==SDL_MOUSEBUTTONDOWN&&e.button.button==SDL_BUTTON_LEFT) {
-            int x=0,y=0,ww=1,wh=1,pw=0,ph=0;
-            if(!desktop_input::mouse_event_position(e,g_window,x,y))return false;
-            SDL_GetWindowSize(g_window,&ww,&wh);window_pixels(pw,ph);
-            x=x*pw/std::max(ww,1);y=y*ph/std::max(wh,1);
-            const auto &p=g_menu_picture;
-            if(x>=p.x&&x<p.x+p.width&&y>=p.y&&y<p.y+p.height){open_menu("visible PC settings entry",true);return true;}
-        }
         if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
             open_menu((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode)).c_str());
             return true;
@@ -1644,9 +1707,6 @@ void poll() {
     window_stage("window thread: starting a pass of poll()");
     at1_host_input::publish(g_keys);
     g_desktop.set_focus(g_window && SDL_GetKeyboardFocus() == g_window);
-    if(g_player_root_pending&&ps2::picture_frame() && !ps2::external_gs_selected()) {
-        g_player_root_pending=false;open_menu("public in-window PC root",true);
-    }
     const bool reverted=g_settings.tick(SDL_GetTicks(),g_desktop.focused(),set_player_video);
     service_system_settings();
     const int remaining=g_settings.remaining(SDL_GetTicks());
@@ -1768,6 +1828,7 @@ void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
     SDL_SetRenderDrawColor(g_renderer, 0, 0, 0, 255);
     if (SDL_RenderClear(g_renderer)!=0 || destination.w<=0 || destination.h<=0 ||
         SDL_RenderCopy(g_renderer, g_texture, nullptr, &destination)!=0) { failed(); return; }
+    prepare_pc_page(frame?frame:ps2::frames_run());
     draw_menu_sdl();
     if (!host_presentation::begin()) { failed(); return; }
     SDL_RenderPresent(g_renderer); // SDL2 has a void result: completed native calls, not scanout/animation FPS
@@ -1777,6 +1838,7 @@ void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
 
 void present() {
     if (g_gpu_present) {
+        prepare_pc_page(ps2::frames_run());
         ps2::present_frame();
         return;
     }
@@ -2420,8 +2482,6 @@ bool open_window(bool fullscreen) {
             g_settings.expected=at1_player_settings::read_player(path);
         }
     }catch(const std::exception &e){std::fprintf(stderr,"[settings] %s\n",e.what());return false;}
-    g_player_access=ps2::os::env("PS2_PLAYER_MENU")=="1";
-    g_player_root_pending=g_player_access;
 
     const std::string script = ps2::os::env("PS2_PAD_SCRIPT"), pad_log = ps2::os::env("PS2_PAD_LOG"), no_beep = ps2::os::env("PS2_NO_BEEP");
     g_beep_on = no_beep.empty() || no_beep == "0";
@@ -2505,6 +2565,9 @@ bool open_window(bool fullscreen) {
         if (!g_cursor.load(std::string(base) + "assets/cursors"))
             std::fprintf(stderr, "[cursor] incomplete native cursor assets; SDL arrow fallback\n");
         #ifdef _WIN32
+        if (!g_pc_fonts.open(ps2::os::path(std::string(base)+"assets/fonts")))
+            std::fprintf(stderr,"[system-settings] bundled PC page fonts unavailable; keeping the guest page\n");
+        g_pc_russian=!ps2::os::env("PS2_AT1_TEXTURE_LOCALE_ROOT").empty() || !ps2::os::env("PS2_AT1_TEXT_PACKAGE").empty();
         ps2::at1_text::NativeFontConfig font;
         font.file=ps2::os::path(std::string(base)+"assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf");
         font.face="Rounded Mplus 1c Medium";font.weight=500;font.em=20;font.baseline=19;
@@ -2561,7 +2624,6 @@ bool open_window(bool fullscreen) {
     g_notice_until = SDL_GetTicks() + 30000;
     refresh_title();
     apply_mouse_mode();
-    if(g_player_access)menu_paint(false);
     reset_system_settings();
     ps2::at1_system_menu::host_publish(system_settings_view());
     return true;
@@ -2780,6 +2842,16 @@ int run_window(const std::function<int()> &emulate) {
         ps2::wake_render_thread();
     });
     const std::function<void(const std::uint32_t *, std::uint32_t, std::uint32_t)> copy = show_pixels, none;
+    const auto before_present=[] {
+        show_speed();
+#ifdef PS2_GPU
+        if (g_gpu_present && !ps2::external_gs_selected()) {
+            g_pc_gpu_source=ps2::picture_frame();
+            g_pc_gpu_aspect=ps2::gs::present_aspect();
+            if (!g_scheduled_gpu) prepare_pc_page(g_pc_gpu_source,g_pc_gpu_aspect);
+        }
+#endif
+    };
     while (!done.load()) {
         if (ps2::hitch::on()) {  // PS2_HITCH_LOG=<ms>: the window's own event handling
             const auto p0 = WaitLog::Clock::now();
@@ -2795,7 +2867,7 @@ int run_window(const std::function<int()> &emulate) {
         // A short queue budget near the deadline prevents a continuous producer
         // from starving the native presenter. No EE/audio pacing moves here.
         const double budget = (g_scheduled_sdl || g_scheduled_gpu) ? host_presentation::boundary.work_budget_ms(8.0) : 8.0;
-        const bool idle = ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, budget) == ps2::Rendered::idle;
+        const bool idle = ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, before_present, budget) == ps2::Rendered::idle;
         service_sdl_presentation(); // also runs with zero new source pictures/menu hold
         const auto t1 = WaitLog::Clock::now();
         if (idle) {
@@ -2811,7 +2883,7 @@ int run_window(const std::function<int()> &emulate) {
     }
     emulation.join();
     if (want_native_snapshot && !external) {
-        while (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, {}, 1000.0) != ps2::Rendered::idle) {}
+        while (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, before_present, 1000.0) != ps2::Rendered::idle) {}
     }
     if (g_scheduled_sdl) g_sdl_picture.clear(ps2::native_pointer_presented);
 #ifdef PS2_GPU

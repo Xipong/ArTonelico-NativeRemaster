@@ -27,6 +27,7 @@ int SDL_GetWindowDisplayIndex(int *window) {assert(window==g_window);return 0;}
 int SDL_GetDesktopDisplayMode(int display,SDL_DisplayMode *mode) {assert(display==0);*mode={};return 0;}
 int SDL_GetCurrentDisplayMode(int display,SDL_DisplayMode *mode) {assert(display==0);*mode={};return 0;}
 struct MenuBoundary { bool open=false; bool is_open() const {return open;} } g_menu;
+struct FontBoundary { bool ready() const {return true;} } g_pc_fonts;
 host_settings::Session g_settings;
 host_settings::Video g_live_video;
 int setter_calls=0;
@@ -70,7 +71,7 @@ int main(int argc,char **argv){
     g_settings.current.fps=60;g_settings.current.scale=6;g_settings.current.cursor=100;
     g_settings.boot=g_settings.current;
     g_live_video=g_settings.current;
-    service_system_settings();assert(page::snapshot.available && !g_system_settings);
+    service_system_settings();assert(page::snapshot.available && page::snapshot.output_page && !g_system_settings);
     assert(!send(page::Command::fps)); // cannot edit outside transaction
     assert(send(page::Command::begin) && g_system_settings);
     assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);

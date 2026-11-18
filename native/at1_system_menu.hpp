@@ -78,6 +78,24 @@ bool host_complete(const HostRequest &, const HostView &, bool accepted);
 // outstanding replies, so a restored guest page cannot replay a stale command.
 void host_reset();
 
+// A checked PC child draw copied by value; never exposes guest RAM to the
+// window thread. Host paints only the picture's exact frame and viewport.
+struct OutputPage {
+    HostView view;
+    std::uint64_t frame{}, viewport{};
+    unsigned selected{}, opacity{};
+    bool waiting{}, title_origin{};
+    std::uint64_t lease{}; // distinguishes the same wrapper address/frame after reset
+    bool same_content(const OutputPage &other) const {
+        return view==other.view && selected==other.selected && opacity==other.opacity &&
+               waiting==other.waiting && title_origin==other.title_origin;
+    }
+};
+bool host_read_page(std::uint64_t frame, std::uint64_t viewport, OutputPage &);
+// Records that the exact output page was installed before the present. The
+// existing render ACK still decides if it may become a mouse/keyboard ticket.
+void host_page_painted(const OutputPage &);
+
 struct PageBinding {
     std::uint32_t global_pointer, owner_bytes, stack_floor, wrapper_caller, wrapper_return_offset,
                   init_continuation, init_caller, update_continuation, update_caller,
@@ -112,10 +130,11 @@ struct RootTarget {
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    bool wide{}, root{}, advanced{}, audio{};
+    bool wide{}, root{}, advanced{}, audio{}, host_drawn{};
+    unsigned selected{};
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
-    std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
+    std::array<std::array<int,4>,2> arrows{}; // shown child decrement/increment
     unsigned arrow_row = ::at1::pc_settings::row_count;
     std::array<std::array<std::uint8_t,61>,7> text{};
 };
