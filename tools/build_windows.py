@@ -274,10 +274,22 @@ def host_support_sources(runtime: Path, bound: dict | None = None, canonical: di
     return selected
 
 
+def native_profile_sources() -> dict:
+    """Canonical modules required by the supported native PC build profile."""
+    return {
+        **TEXT_NATIVE_SOURCES, **RU_NATIVE_SOURCES, **SYSTEM_NATIVE_SOURCES,
+        **NAME_NATIVE_SOURCES, **HD_NATIVE_SOURCES, **TEXTURE_LABEL_NATIVE_SOURCES,
+        **BATTLE_NATIVE_SOURCES, **GAME_DATA_NATIVE_SOURCES, **SLICE_NATIVE_SOURCES,
+        **{'native/' + name: 'runtime/include/' + name for name in HOST_SUPPORT_HEADERS},
+        'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp',
+    }
+
+
 def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                             name_text_hooks: bool = False, battle_pointer_hooks: bool = False,
                             texture_label_hooks: bool = False) -> dict:
-    """Optional native groups must be complete when staged or owned by a hook."""
+    """Validate selected unit-test groups or the complete production profile."""
+    complete = ui_text_hooks and name_text_hooks and battle_pointer_hooks and texture_label_hooks
     names = name_text_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                    for name in NAME_NATIVE_SOURCES.values())
     ru = ui_text_hooks or names or any((runtime / name).exists() or (runtime / name).is_symlink()
@@ -296,16 +308,16 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     system = (ui_text_hooks or labels or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text())
               or any((runtime / name).exists() or (runtime / name).is_symlink()
                      for name in SYSTEM_NATIVE_SOURCES.values()))
-    hd = any((runtime / name).exists() or (runtime / name).is_symlink()
+    hd = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
     battle = battle_pointer_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
                                          for name in BATTLE_NATIVE_SOURCES.values())
-    game_data = (component_cmake or (runtime / 'host/game_data_boot.hpp').is_file()
+    game_data = (complete or component_cmake or (runtime / 'host/game_data_boot.hpp').is_file()
                  or any((runtime / name).exists() or (runtime / name).is_symlink()
                         for name in GAME_DATA_NATIVE_SOURCES.values()))
-    settings = any((runtime / name).exists() or (runtime / name).is_symlink()
+    settings = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
                    for name in ('host/at1_player_settings.hpp', 'host/settings.hpp'))
-    slices = any((runtime / name).exists() or (runtime / name).is_symlink()
+    slices = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
                  for name in SLICE_NATIVE_SOURCES.values())
     host_support = host_support_sources(runtime)
     if not (ru or system or hd or battle or game_data or settings or slices or host_support):
@@ -320,6 +332,8 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
                **(GAME_DATA_NATIVE_SOURCES if game_data else {}),
                **(SLICE_NATIVE_SOURCES if slices else {}),
                **({'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'} if settings else {})}
+    if complete:
+        sources = native_profile_sources()
     for public, staged in sources.items():
         canonical, path = project / public, runtime / staged
         for candidate in (canonical, path):
@@ -569,13 +583,10 @@ def texture_label_source_files(project: Path) -> dict:
 
 
 def valid_texture_label_hooks(record):
-    # The second GIF flush moved to its post-DMA join in v2.
-    alternate = {'at1-texture-label-unit-output-v1': '00106B6C',
-                 'at1-texture-label-unit-output-v2': '00106BF4'}.get(record.get('format'))
-    return alternate is not None and record.get('hooks') == {
+    return record.get('format') == 'at1-texture-label-unit-output-v2' and record.get('hooks') == {
         '00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp',
         '001069D0': 'unit_0001.cpp', '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp',
-        alternate: 'unit_0001.cpp', '00106320': 'unit_0001.cpp',
+        '00106BF4': 'unit_0001.cpp', '00106320': 'unit_0001.cpp',
     }
 
 
