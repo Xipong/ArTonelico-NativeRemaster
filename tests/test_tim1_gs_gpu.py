@@ -53,7 +53,7 @@ def test_real_tim1_compute_gs(tmp_path):
         shader_sources.append('extern const char '+symbol+'[]=R"TIM1_SHADER('+text+')TIM1_SHADER";')
     (tmp_path/'shaders.cpp').write_text('\n'.join(shader_sources))
     exe=tmp_path/'tim1-gpu'
-    sources=[ROOT/'tests/tim1_gs_gpu.cpp',ROOT/'tests/tim1_gs_gpu_boundaries.cpp',tmp_path/'adapter.cpp',tmp_path/'shaders.cpp',runtime/'src/gs/gs.cpp',runtime/'src/gs/raster.cpp']
+    sources=[ROOT/'tests/tim1_gs_gpu.cpp',ROOT/'tests/tim1_gs_gpu_boundaries.cpp',tmp_path/'adapter.cpp',tmp_path/'shaders.cpp',runtime/'src/gs/gs.cpp']
     sources += [gpu/(name+'.cpp') for name in ('hwdraw','hwcache','hwstat','tiles','at1_hd_textures')]
     subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O0','-mavx2','-DPS2_GPU',
         '-ffunction-sections','-fdata-sections','-I'+str(tmp_path),'-I'+str(include),

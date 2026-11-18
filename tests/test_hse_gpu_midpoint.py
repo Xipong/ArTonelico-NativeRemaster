@@ -65,7 +65,7 @@ def test_hse_gpu_midpoint(tmp_path):
         text=(gpu/name).read_text();assert ')TIM1_SHADER"' not in text
         shader_sources.append('extern const char '+symbol+'[]=R"TIM1_SHADER('+text+')TIM1_SHADER";')
     (tmp_path/'shaders.cpp').write_text('\n'.join(shader_sources))
-    common=[ROOT/'tests/hse_isolated_replay.cpp', ROOT/'tests/tim1_gs_gpu_boundaries.cpp', runtime/'src/gs/gs.cpp',runtime/'src/gs/raster.cpp']
+    common=[ROOT/'tests/hse_isolated_replay.cpp', ROOT/'tests/tim1_gs_gpu_boundaries.cpp', runtime/'src/gs/gs.cpp']
     env={k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
     env.update(PS2_GS='gpu',PS2_SCALE='1',PS2_GPU_SUBMIT_THREAD='0',PS2_TILE_THREAD='0',PS2_GPU_REPLAY_VERIFY='2')
     env['LD_LIBRARY_PATH']=str(library.parent)+os.pathsep+env.get('LD_LIBRARY_PATH','')
