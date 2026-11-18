@@ -506,8 +506,9 @@ struct Look {
     std::uint32_t mask = 15;  // colour write mask: 1 red, 2 green, 4 blue, 8 alpha
     float constant = 0;
     bool scene_rgba8 = false;
+    unsigned pabe_pass = 0; // 1: blended alpha-bit7, 2: unblended complement; exact scene only
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8 && pabe_pass == o.pabe_pass;
     }
 };
 
@@ -590,8 +591,16 @@ Look classify(const std::uint32_t *s, bool decodable, bool scene = false) {
         else l.why = "destination alpha test";
         return l;
     }
-    if (flags & 1024u) { l.why = "per-pixel alpha blend"; return l; }
-    if ((modes >> 28) & 3u) { l.why = "scan mask"; return l; }
+    if (flags & 1024u) {
+        // Narrow exact-scene route. CT24 has no alpha writes; keep multi-pass
+        // alpha failure/depth combinations outside this first admission.
+        if (!scene || fpsm != 1 || !(flags & 8u) ||
+            ((flags & 64u) && ((modes >> 4) & 3u))) {
+            l.why = "per-pixel alpha blend"; return l;
+        }
+        l.pabe_pass = 1;
+    }
+    if (!scene && ((modes >> 28) & 3u)) { l.why = "scan mask"; return l; }
     if (fpsm != 0 && fpsm != 1 && fpsm != 2 && fpsm != 0x0A) { l.why = "frame format"; return l; }
     const bool zte = flags & 512u;
     if (zte && s[6] != 0x31 && !(scene && (s[6] == 0x32 || s[6] == 0x3A))) { l.why = "depth format"; return l; }
@@ -643,6 +652,10 @@ Look classify(const std::uint32_t *s, bool decodable, bool scene = false) {
         }
         if (!blend_of(s, l, scene)) return l;
         if (!l.blend) l.alpha_out = false;  // a plain write (A = B = Cs...) uses no factor: the stored alpha is the raw one
+    }
+    if (l.pabe_pass && (!l.fix || l.premul != 1 || l.src != kOne ||
+                        l.dst != kOne || l.op != 0 || s[9] > 128)) {
+        l.ok = false; l.why = "PABE requires exact FIX additive scene blend"; return l;
     }
     if (((l.alpha_out && l.blend) || keep_alpha) && (l.mask & 8u)) {  // the blend uses the shape alpha as its factor (a/128 here, the stored alpha is a/255), or a failed test keeps the old alpha: dual-source blending or a draw of its own writes the alpha channel
         l.alpha_two = true;
@@ -1129,7 +1142,7 @@ inline void feed_check(Run &run, std::vector<Stamp> &buffered, const std::uint32
 
 // Draws that split one shape over several passes (the alpha test's depth pass, or, without dual-source blending, the alpha channel's own draw) are in the chip's order
 // only when no shape of a segment depends on an earlier one.
-bool split_draws(const Look &l) { return l.two_pass || (l.alpha_two && !g_dual); }
+bool split_draws(const Look &l) { return l.pabe_pass || l.two_pass || (l.alpha_two && !g_dual); }
 
 std::uint32_t add_param(std::initializer_list<std::uint32_t> values) {
     std::array<std::uint32_t, 64> r{};
@@ -1942,7 +1955,7 @@ WGPUBlendFactor factor_of(std::uint32_t f) {
 // the live path routes a shape to the painter meanwhile. The keys that were needed are written to games/<name>/hw/pipelines.txt and made at the next start.
 std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23);
+    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23) | (l.pabe_pass << 24);
 }
 std::mutex g_scope_mutex;
 std::set<std::uint32_t> g_pending;  // keys whose creation was started
@@ -1998,7 +2011,7 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     ds.format = WGPUTextureFormat_Depth32Float;
     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
-    WGPUConstantEntry k[9];
+    WGPUConstantEntry k[10];
     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
     k[0].key = sv("DEPTH_ONLY");
     k[0].value = depth_only ? 1.0 : 0.0;
@@ -2024,6 +2037,8 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     k[7] = rk;
     k[8].key = sv("PC_SCENE_RGBA8");
     k[8].value = l.scene_rgba8 ? 1.0 : 0.0;
+    k[9].key = sv("PABE_PASS");
+    k[9].value = l.pabe_pass;
     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
     fs.module = g_gpu.render_module;
     fs.entryPoint = sv(dual ? "fs_dual" : "fs");
@@ -3107,7 +3122,7 @@ std::unique_ptr<Gen> make_gen(int w, int h, std::uint32_t logical_w = 0, std::ui
     g->depth_view = wgpuTextureCreateView(g->depth, nullptr);
     g->view_buf = make_buffer(c, 16, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
     const float wh[4] = {static_cast<float>(logical_w ? logical_w : w), static_cast<float>(logical_h ? logical_h : h),
-                         0, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
+                         logical_w ? static_cast<float>(h) : 0.0f, logical_w ? static_cast<float>(c.scale * c.scale) : 0.0f};
     wgpuQueueWriteBuffer(c.queue, g->view_buf, 0, wh, sizeof wh);
     if (logical_w) return g;
     WGPUBindGroupDescriptor d = WGPU_BIND_GROUP_DESCRIPTOR_INIT;
@@ -3215,11 +3230,18 @@ int pipe_state(const Look &l, bool depth_only, bool alpha_only) {
     if (pipeline_for(l, depth_only, alpha_only, g_async_pipes)) return 1;
     return g_pending.count(pipe_key(l, depth_only, alpha_only)) ? -1 : 0;
 }
+Look pabe_unblended(Look l) {
+    l.pabe_pass = 2;
+    l.blend = l.alpha_out = l.alpha_two = l.fix = false;
+    l.src = kOne; l.dst = kZero; l.op = l.premul = 0;
+    return l;
+}
 bool pipelines_ok(const Look &l) {
     g_route_waits = false;
     int worst = 1;
     const auto take = [&](int st) { worst = st == 0 ? 0 : (worst == 0 ? 0 : std::min(worst, st)); };
     take(pipe_state(l, false, false));
+    if (l.pabe_pass == 1) take(pipe_state(pabe_unblended(l), false, false));
     if (l.two_pass) take(pipe_state(l, true, false));
     if (l.alpha_two && !g_dual) take(pipe_state(l, false, true));
     g_route_waits = worst == -1;
@@ -3254,6 +3276,8 @@ void load_pipeline_keys() {
         const bool depth_only = (k >> 17) & 1u, alpha_only = (k >> 18) & 1u, dual = (k >> 19) & 1u;
         l.alpha_two = dual;  // the key only holds "dual" (alpha_two with dual-source blending); a key made without it has alpha_only set or alpha_two is not part of it
         l.premul = (k >> 20) & 3u, l.fix = (k >> 22) & 1u;
+        l.scene_rgba8 = (k >> 23) & 1u; l.pabe_pass = (k >> 24) & 3u;
+        if (l.pabe_pass > 2) continue;
         if (pipe_key(l, depth_only, alpha_only) != k) continue;  // made on a device without dual-source blending: not this one's key
         if (!g_gpu.pipelines.count(k)) pipeline_for(l, depth_only, alpha_only, true), ++made;
     }
@@ -3949,6 +3973,86 @@ std::uint32_t scene_point_span(float origin, float size, float uv0, float uv1, b
     return std::min(first, last) | (std::max(first, last) << 16);
 }
 
+// Quantize BEFORE hardware interpolation: hwdraw.wgsl adds .001 to its
+// interpolants, while compatibility gs.wgsl truncates without that bias.
+// Refuse non-dyadic varying channels rather than guess division/FMA rounding.
+// For power-of-two step
+// counts <=8192, byte channels and their dyadic interpolation are exact f32.
+bool scene_line_channel(unsigned a, unsigned b, unsigned k, unsigned steps, unsigned &value) {
+    const float t=steps ? float(k)/float(steps) : 0.0f;
+    const float delta=float(b)-float(a);
+    const auto split=[&](float u) { volatile float product=delta*u; return float(a)+product; };
+    value=static_cast<unsigned>(split(t));
+    if (!k || a==b || !steps || (steps & (steps-1))==0) return true;
+    // Non-dyadic t with a varying byte channel can straddle integer truncation
+    // under division/FMA choices. Keep compatibility rather than assume a
+    // vendor-specific error bound. Flat channels remain exact for any count.
+    return false;
+}
+
+// GS points/lines cover discrete logical cells, never hardware line-list
+// diamonds. Textured variants stay on compatibility until their sampling
+// contract is established. Near rounding ties CPU and WGSL disagree, so refuse.
+bool scene_discrete_shape_ok(const std::uint32_t *s, const std::uint32_t *r) {
+    const auto kind = r[1] & 255u;
+    if (kind < 2) return true;
+    if (kind > 3 || (s[0] & 2u)) return false;
+    // The graphics vertex transport stores 24-bit normalized Z. Do not
+    // silently clamp a 32-bit line/point into a different depth ordering.
+    if ((s[0] & 512u) && (r[24] > s[23] || r[24] > 0xffffffu ||
+        (kind == 2 && (double(r[24])+double(f(r[25])) > std::min(s[23],0xffffffu))))) return false;
+    if (kind == 3) return true;
+    const float x0=f(r[4]), y0=f(r[5]), dx=f(r[6])-x0, dy=f(r[7])-y0;
+    if (!std::isfinite(x0) || !std::isfinite(y0) || !std::isfinite(dx) || !std::isfinite(dy) ||
+        std::abs(x0)>8192 || std::abs(y0)>8192 || std::abs(dx)>8192 || std::abs(dy)>8192 ||
+        r[8] != static_cast<unsigned>(std::max(std::abs(dx), std::abs(dy))) || r[8]>8192 ||
+        !std::isfinite(f(r[25]))) return false;
+    for (unsigned k=0; k<std::max(r[8],1u); ++k) {
+        unsigned quantized;
+        for (unsigned shift=0;shift<32;shift+=8)
+            if (!scene_line_channel((r[12]>>shift)&255u,(r[13]>>shift)&255u,k,r[8],quantized)) return false;
+        if ((s[0]&4u) && !scene_line_channel(r[11]&255u,(r[11]>>8)&255u,k,r[8],quantized)) return false;
+        const float t=r[8] ? float(k)/float(r[8]) : 0.0f;
+        const float x=x0+dx*t, y=y0+dy*t;
+        if (std::abs(x-std::floor(x)-0.5f)<0.01f || std::abs(y-std::floor(y)-0.5f)<0.01f) return false;
+    }
+    return true;
+}
+
+void scene_discrete_shape_vertices(const std::uint32_t *r, std::uint32_t si) {
+    const auto kind = r[1] & 255u;
+    if (kind == 2 || kind == 3) {
+        const auto count = kind == 2 ? std::max(r[8],1u) : 1u;
+        for (unsigned k=0; k<count; ++k) {
+            const float t=kind == 2 && r[8] ? float(k)/float(r[8]) : 0.0f;
+            const float x=kind == 2 ? std::round(f(r[4])+(f(r[6])-f(r[4]))*t) : float(static_cast<std::int32_t>(r[4]));
+            const float y=kind == 2 ? std::round(f(r[5])+(f(r[7])-f(r[5]))*t) : float(static_cast<std::int32_t>(r[5]));
+            const double dz=kind == 2 ? std::floor(f(r[25])*t) : 0.0;
+            const double z=std::clamp(double(r[24])+dz,0.0,double(UINT32_MAX));
+            const auto v=[&](float vx,float vy) {
+                corner(LV.vertices,vx,vy,z,r[12],f(r[15]),f(r[16]),f(r[17]),float(r[11]&255u),si);
+                if (kind == 2) {
+                    auto &out=LV.vertices.back();
+                    unsigned packed=0,channel;
+                    for (unsigned shift=0;shift<32;shift+=8) {
+                        scene_line_channel((r[12]>>shift)&255u,(r[13]>>shift)&255u,k,r[8],channel);
+                        packed |= channel<<shift;
+                    }
+                    out.r=float(packed&255u);out.g=float((packed>>8)&255u);
+                    out.b=float((packed>>16)&255u);out.a=float(packed>>24);
+                    out.s=f(r[15])*(1-t)+f(r[18])*t;
+                    out.t=f(r[16])*(1-t)+f(r[19])*t;
+                    out.q=f(r[17])*(1-t)+f(r[20])*t;
+                    scene_line_channel(r[11]&255u,(r[11]>>8)&255u,k,r[8],channel);
+                    out.fog=float(channel);
+                }
+            };
+            v(x,y);v(x+1,y);v(x,y+1);v(x+1,y);v(x+1,y+1);v(x,y+1);
+        }
+        return;
+    }
+}
+
 void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si) {
     if ((r[1] & 3u) == 0) {
         for (int k = 0; k < 3; ++k) {
@@ -4003,6 +4107,20 @@ bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<
 // First PC sample whose center is on or after a logical scissor edge.
 std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t logical) {
     return static_cast<std::uint32_t>((2ull * edge * size + logical - 1) / (2ull * logical));
+}
+
+// A discrete GS cell owns a known set of PC sample centers. Put its raster
+// edges on integer PC boundaries, not vendor subpixel bins near those centers.
+// This is only for discrete cells, never continuous sprites/triangles.
+void scene_discrete_target_edges(std::size_t begin, unsigned width, unsigned height,
+                                 unsigned logical_w, unsigned logical_h) {
+    const auto edge=[](float at,unsigned pixels,unsigned logical) {
+        const auto clipped=static_cast<unsigned>(std::clamp(at,0.0f,float(logical)));
+        return float(double(scene_edge(clipped,pixels,logical))*logical/pixels);
+    };
+    for (auto i=begin;i<LV.vertices.size();++i) {
+        auto &v=LV.vertices[i];v.x=edge(v.x,width,logical_w);v.y=edge(v.y,height,logical_h);
+    }
 }
 
 } // namespace live
@@ -4209,7 +4327,7 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
     const auto setup = [&](const std::uint32_t *r) { return b.setups + r[0] * kSetupWords; };
     const auto full_clear = [&](const std::uint32_t *r, const std::uint32_t *s, const Look &l) {
         return (r[1] & 3u) == 1 && !(s[0] & (2u | 4u | 8u | 64u)) && l.ztest == 0 &&
-               l.mask == (b.fpsm ? 7u : 15u) && !(s[10] & 65535u) && !(s[11] & 65535u) &&
+               !(s[7] & (2u << 28)) && l.mask == (b.fpsm ? 7u : 15u) && !(s[10] & 65535u) && !(s[11] & 65535u) &&
                (s[10] >> 16) >= SC.logical_w - 1 && (s[11] >> 16) >= SC.logical_h - 1 &&
                f(r[4]) <= 0 && f(r[5]) <= 0 && f(r[4]) + f(r[6]) >= SC.logical_w && f(r[5]) + f(r[7]) >= SC.logical_h;
     };
@@ -4275,11 +4393,11 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
                 l.scene_rgba8 = true;
             }
         }
-        if ((r[1] & 255u) > 1) return fail("line or point");
+        if (!scene_discrete_shape_ok(s,r)) return fail("unsupported discrete line/point sampling");
         const bool triangle = (r[1] & 3u) == 0;
         if ((l.ztest || l.zwrite) && (!SC.depth || SC.zbp != b.zbp || SC.zpsm != b.zpsm)) return fail("unowned depth");
         if ((l.ztest || l.zwrite) && (r[24] > s[23] || (triangle && (r[24] + double(f(r[25])) > s[23] || r[24] + double(f(r[26])) > s[23])))) return fail("clamped depth");
-        if (!scene_texture_ok(s, r, rgba8)) return fail("render-target feedback or unknown texture bounds");
+        if ((s[0] & 2u) && !scene_texture_ok(s, r, rgba8)) return fail("render-target feedback or unknown texture bounds");
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
             *xy = scene_edge(std::min(a & 65535u, n), target, n);
@@ -4313,12 +4431,22 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
             run.look = l;
             std::memcpy(run.scissor, sc, sizeof sc);
         }
-        scene_shape_vertices(r, si);
+        const auto vertex_begin = LV.vertices.size();
+        if ((r[1] & 255u) >= 2) {
+            scene_discrete_shape_vertices(r, si);
+            scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
+        }
+        else scene_shape_vertices(r, si);
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
-        run.counts.push_back(static_cast<std::uint8_t>(count));
-        run.vertices += count;
-        ++run.shapes;
+        // Split discrete cells into ordered six-vertex shapes. The uint8
+        // count format and per-shape two-pass blending must not wrap or batch
+        // a whole long line into one replay unit.
+        for (auto at=vertex_begin; at<LV.vertices.size(); at+=count) {
+            run.counts.push_back(static_cast<std::uint8_t>(count));
+            run.vertices += count;
+            ++run.shapes;
+        }
         // Every full overwrite retires prior detail evidence. The opening
         // clear itself is a sprite, but a clear-only frame is not a PC scene.
         if (full_clear(r, s, l)) {
@@ -5032,6 +5160,16 @@ WGPUComputePassEncoder live_encode(WGPUCommandEncoder enc, std::uint32_t upto, W
                 const auto piece = [&](std::uint32_t first, std::uint32_t vertices) {
                     if (r.look.alpha_two && !g_dual) draw(false, true, first, vertices);  // the alpha channel first (it only tests depth), then colour (which writes it)
                     draw(false, false, first, vertices);
+                    if (r.look.pabe_pass == 1) {
+                        // Complete both mutually exclusive alpha gates for this
+                        // shape before the next shape can observe its color/Z.
+                        const auto plain = pabe_unblended(r.look);
+                        if (auto p = pipeline_for(plain, false, false)) {
+                            if (p != cur_pipe) wgpuRenderPassEncoderSetPipeline(rp, p), cur_pipe = p;
+                            wgpuRenderPassEncoderDraw(rp, vertices, 1, first, 0);
+                            ++LV.st.draws;
+                        }
+                    }
                     if (r.look.two_pass) draw(true, false, first, vertices);
                 };
                 static const bool one_by_one = os::env("PS2_GPU_HW_ONE_DRAW") == "1";  // a test aid: one draw call per shape

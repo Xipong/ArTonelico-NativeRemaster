@@ -43,17 +43,17 @@ constexpr unsigned kMemorySize=4u<<20; std::uint8_t g_memory[kMemorySize];
     subprocess.run([str(work/'inputs'),str(work)],check=True)
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--work-dir',type=Path,required=True);a=p.parse_args();work=a.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument('--work-dir',type=Path,required=True);p.add_argument('--scan-mask',type=int,choices=range(4),default=0);a=p.parse_args();work=a.work_dir.resolve();work.mkdir(parents=True,exist_ok=True)
     inputs(work)
     shader=(G/'hwdraw.wgsl').read_text()
     # Same optional-feature specialization as production build_layouts.
     start,end=shader.index('//DUAL_BEGIN'),shader.index('//DUAL_END');shader=shader[:start]+shader[end:]
     adapter=wgpu.gpu.request_adapter_sync(power_preference='low-power');device=adapter.request_device_sync()
     module=device.create_shader_module(code=shader)
-    setups=np.zeros(96,np.uint32);setups[0]=2048;setups[3]=1
-    b=48;setups[b]=2048|2|16|8192;setups[b+3]=1;setups[b+7]=1<<20;setups[b+15]=4|(4<<8);setups[b+25:b+30]=[8192,1,0,86,0xffffffff]
+    setups=np.zeros(96,np.uint32);setups[0]=2048;setups[3]=1;setups[7]=a.scan_mask<<28
+    b=48;setups[b]=2048|2|16|8192;setups[b+3]=1;setups[b+7]=(1<<20)|(a.scan_mask<<28);setups[b+15]=4|(4<<8);setups[b+25:b+30]=[8192,1,0,86,0xffffffff]
     values=[setups,np.zeros(1,np.uint32),np.array([640,448,0,1],np.float32),np.fromfile(work/'vram.bin',np.uint32),np.fromfile(work/'tables.bin',np.uint32),np.zeros(512,np.uint32)]
-    buffers=[device.create_buffer_with_data(data=v,usage=wgpu.BufferUsage.UNIFORM if i==2 else wgpu.BufferUsage.STORAGE) for i,v in enumerate(values)]
+    buffers=[device.create_buffer_with_data(data=v,usage=(wgpu.BufferUsage.UNIFORM|wgpu.BufferUsage.COPY_DST) if i==2 else wgpu.BufferUsage.STORAGE) for i,v in enumerate(values)]
     entries=[{'binding':i,'visibility':wgpu.ShaderStage.VERTEX|wgpu.ShaderStage.FRAGMENT,'buffer':{'type':'uniform' if i==2 else 'read-only-storage'}} for i in range(6)]
     entries.append({'binding':6,'visibility':wgpu.ShaderStage.FRAGMENT,'texture':{'sample_type':'unfilterable-float','view_dimension':'2d'}})
     layout=device.create_bind_group_layout(entries=entries);pl=device.create_pipeline_layout(bind_group_layouts=[layout])
@@ -62,8 +62,9 @@ def main():
     attrs=[{'shader_location':i,'format':fmt,'offset':off} for i,(fmt,off) in enumerate([('float32x2',0),('float32',8),('float32x4',12),('float32x3',28),('float32',40),('uint32',44)])]
     pipeline=device.create_render_pipeline(layout=pl,vertex={'module':module,'entry_point':'vs','buffers':[{'array_stride':48,'step_mode':'vertex','attributes':attrs}]},fragment={'module':module,'entry_point':'fs','constants':{'DIRECT':True},'targets':[{'format':'rgba8unorm'}]},primitive={'topology':'triangle-list','cull_mode':'none'})
     vertices=device.create_buffer_with_data(data=(work/'vertices.bin').read_bytes(),usage=wgpu.BufferUsage.VERTEX)
-    report={'scope':'production hwdraw vs/fs and C++ scene_shape_vertices; synthetic original CT32 texture and sprites, no resampling input, no retail acceptance','adapter':dict(adapter.info),'cases':[]}
+    report={'scope':'production hwdraw vs/fs and C++ scene_shape_vertices; synthetic original CT32 texture and sprites, no resampling input, no retail acceptance','adapter':dict(adapter.info),'scan_mask':a.scan_mask,'cases':[]}
     for width,height in [(2560,1440),(2557,1439)]:
+        device.queue.write_buffer(buffers[2],0,np.array([640,448,height,1],np.float32))
         target=device.create_texture(size=(width,height,1),format='rgba8unorm',usage=wgpu.TextureUsage.RENDER_ATTACHMENT|wgpu.TextureUsage.COPY_SRC)
         encoder=device.create_command_encoder();rp=encoder.begin_render_pass(color_attachments=[{'view':target.create_view(),'load_op':'clear','store_op':'store','clear_value':(0,0,0,0)}]);rp.set_pipeline(pipeline);rp.set_bind_group(0,group);rp.set_vertex_buffer(0,vertices);rp.draw(18);rp.end();device.queue.submit([encoder.finish()])
         data=device.queue.read_texture({'texture':target},{'bytes_per_row':width*4,'rows_per_image':height},(width,height,1))
@@ -76,6 +77,10 @@ def main():
         expected[inside]=texture[inside]
         solid=(x[None,:]>=180.125)&(x[None,:]<185.875)&(y[:,None]>=110.25)&(y[:,None]<120.75)
         expected[solid]=[163,71,210]
+        visible=np.ones(height,dtype=bool)
+        if a.scan_mask>=2:
+            visible=(np.floor(y).astype(int)&1)!=(a.scan_mask&1)
+            expected[~visible]=0
         error=np.max(np.abs(out[...,:3].astype(int)-expected.astype(int)),axis=2)
         # Hardware rasterizers may quantize vertex locations to a subpixel
         # grid before interpolation. Only permit the immediate adjacent texel
@@ -84,7 +89,7 @@ def main():
         au=(out[...,0].astype(int)-11)/13;av=(out[...,1].astype(int)-19)/11
         uv_ok=(au==u[None,:]) | ((np.abs(au-u[None,:])==1)&(np.abs(fu[None,:]-np.rint(fu[None,:]))<=1/64))
         uv_ok&=(av==v[:,None]) | ((np.abs(av-v[:,None])==1)&(np.abs(fv[:,None]-np.rint(fv[:,None]))<=1/64))
-        adjacent=inside & uv_ok & (out[...,2]==73)
+        adjacent=inside & visible[:,None] & uv_ok & (out[...,2]==73)
         assert not np.any((error!=0)&~adjacent), (width,height,int(error.max()),int(np.count_nonzero((error!=0)&~adjacent)))
         boundary_pixels=int(np.count_nonzero(error))
         # Exact target centers must differ from nearest enlargement of the old

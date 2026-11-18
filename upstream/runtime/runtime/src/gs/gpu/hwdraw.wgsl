@@ -26,7 +26,7 @@ struct VOut {
 
 @group(0) @binding(0) var<storage, read> setups: array<u32>;
 @group(0) @binding(1) var<storage, read> decoded: array<u32>;
-@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, depth-load setup, PC scene VRAM stride (0 on legacy)
+@group(0) @binding(2) var<uniform> view: vec4<f32>;  // logical width/height, PC scene physical height or legacy depth-load setup, PC scene VRAM stride
 @group(0) @binding(3) var<storage, read> vram: array<u32>;  // read-only GS texture inputs
 @group(0) @binding(4) var<storage, read> tables: array<u32>;  // the swizzle tables of gs.wgsl
 @group(0) @binding(5) var<storage, read> clut: array<u32>;  // the palettes, 512 entries per slot
@@ -35,6 +35,7 @@ struct VOut {
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PROBE: u32 = 0u;  // PS2_GPU_HW_PROBE (measuring aid, wrong picture): 1 = nearest sampling only
 override DIRECT: bool = false;  // textures are read from graphics memory here instead of from `decoded`
+override PABE_PASS: u32 = 0u; // 0 unchanged, 1 alpha bit7 set, 2 clear
 override PC_SCENE_RGBA8: bool = false; // on this pipeline binding 1 is the current submit arena
 override BMODE: u32 = 0u;  // 0 the card blends the colour as it is, 1 the colour is moved down by whole levels (rounding), 2 / 3 the colour is the product floor / ceil(Cs * C)
 override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
@@ -340,6 +341,13 @@ fn shade(in: VOut) -> Shaded {
     let b = in.si * STRIDE;
     let flags = setups[b];
     let modes = setups[b + 7u];
+    let scan_mask = (modes >> 28u) & 3u;
+    if (scan_mask >= 2u && view.w > 0.0) {
+        // Use the logical GS row containing the physical pixel centre. An
+        // odd render height does not preserve parity of physical rows.
+        let row = ((2u * u32(in.pos.y) + 1u) * u32(view.y)) / (2u * u32(view.z));
+        if ((row & 1u) == (scan_mask & 1u)) { discard; }
+    }
     var r = i32(in.col.x + 0.001);
     var g = i32(in.col.y + 0.001);
     var bl = i32(in.col.z + 0.001);
@@ -481,6 +489,10 @@ fn shade(in: VOut) -> Shaded {
         g = (f * g + (255 - f) * i32((fc >> 8u) & 0xFFu)) >> 8u;
         bl = (f * bl + (255 - f) * i32((fc >> 16u) & 0xFFu)) >> 8u;
     }
+    // Test the shaded alpha, AFTER texture function and BEFORE FBA writes
+    // its forced bit. Discard also suppresses depth for the other gate.
+    if ((PABE_PASS == 1u && (a & 128) == 0) ||
+        (PABE_PASS == 2u && (a & 128) != 0)) { discard; }
     var keep_alpha = false;
     if ((flags & F_ATE) != 0u) {
         let av = u32(a);

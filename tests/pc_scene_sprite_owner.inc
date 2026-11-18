@@ -24,7 +24,13 @@ int main(){
   // not a topology guess; movie false veto remains even for nonempty content.
   texture[0]=2;account(sprite,texture);check(SC.sprites==2);check(!scene_picture(display(64,1),false).width);
   check(scene_picture(display(64,1),true).sprites==2);texture[0]=0;
+  for(unsigned field_mask : {2u,3u}) {
+   texture[7]=field_mask<<28; // geometric full-screen coverage is not a full clear
+   account(clear,texture);check(scene_picture(display(64,2),true).width==size.first);
+  }
+  texture[7]=1u<<28; // the GS inhibits neither row for mode 1
   account(clear,texture);check(!SC.sprites && !SC.triangles && !scene_picture(display(64,2),true).width);
+  texture[7]=0;
   // An existing triangle route remains allowed without the new decision.
   unsigned triangle[28]{};account(triangle,texture);check(scene_picture(display(64,2),false).triangles==1);
   account(clear,texture);check(!scene_picture(display(64,2),false).width); // intentional erase of prior qualification
