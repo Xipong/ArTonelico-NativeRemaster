@@ -3888,6 +3888,32 @@ Pg scene_pages(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, const Rect
     return p;
 }
 
+// Keep the scene's continuous geometry and sampling phase inside the original
+// indexed sprite's atlas footprint. At a physical edge its point filter can
+// otherwise reach texels the GS never covered, including the next atlas tile.
+bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, bool rgba8) {
+    constexpr unsigned texture = 2, fixed_uv = 16, bilinear = 16384;
+    if (rgba8 || (r[1] & 3u) != 1 || (s[0] & (texture | fixed_uv | bilinear)) != (texture | fixed_uv)) return false;
+    switch (s[14]) {
+    case 0x13: case 0x14: case 0x1B: case 0x24: case 0x2C: return true;
+    default: return false;
+    }
+}
+
+std::uint32_t scene_point_span(float origin, float size, float uv0, float uv1, bool wide_grid) {
+    const auto texel = [](float uv) { return static_cast<std::uint32_t>(std::floor(uv / 16.0f)); };
+    if (wide_grid) {
+        // The recognized 3/4-width sprites retain the entire authored atlas
+        // interval, including columns that the narrowed GS grid would miss.
+        return texel(uv0) | ((texel(uv1) - 1) << 16);
+    }
+    const float begin = std::ceil(std::min(origin, origin + size));
+    const float end = std::ceil(std::max(origin, origin + size)) - 1.0f;
+    const auto sample = [&](float pixel) { return texel(uv0 + (uv1 - uv0) * ((pixel - origin) / size)); };
+    const auto first = sample(begin), last = sample(end);
+    return std::min(first, last) | (std::max(first, last) << 16);
+}
+
 void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si) {
     if ((r[1] & 3u) == 0) {
         for (int k = 0; k < 3; ++k) {
@@ -4224,17 +4250,30 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
         axis(s[10], SC.logical_w, SC.width, sc, sc + 2);
         axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
         if (!sc[2] || !sc[3]) continue;
-        auto *w = LV.setups.data() + s0 + r[0] * kHwSetup;
+        const bool atlas_bounds = scene_indexed_point_sprite(s, r, l.scene_rgba8);
+        std::uint32_t si = base + r[0];
+        if (atlas_bounds) {
+            // The original GS setup can be shared by different atlas tiles.
+            si = static_cast<std::uint32_t>(LV.setups.size() / kHwSetup);
+            LV.setups.resize(LV.setups.size() + kHwSetup, 0);
+        }
+        auto *w = LV.setups.data() + std::size_t(si) * kHwSetup;
         std::memcpy(w, s, kSetupWords * 4);
         w[40] = l.alpha_out ? 1u : 0u;
-        w[42] = record; // PC_SCENE_RGBA8 reads the descriptor from the submit arena
+        if (atlas_bounds) {
+            w[41] = 4u; // original indexed sprite footprint in words 42 and 43
+            w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]), (r[1] & 0x400u) != 0);
+            w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]), false);
+        } else {
+            w[42] = record; // PC_SCENE_RGBA8 reads the descriptor from the submit arena
+        }
         if (LV.runs.size() == r0 || !(LV.runs.back().look == l) || std::memcmp(LV.runs.back().scissor, sc, sizeof sc)) {
             Run &run = LV.runs.emplace_back();
             run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
             run.look = l;
             std::memcpy(run.scissor, sc, sizeof sc);
         }
-        scene_shape_vertices(r, base + r[0]);
+        scene_shape_vertices(r, si);
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
         run.counts.push_back(static_cast<std::uint8_t>(count));

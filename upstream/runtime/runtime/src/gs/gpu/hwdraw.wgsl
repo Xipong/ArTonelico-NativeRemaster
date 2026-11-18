@@ -373,14 +373,20 @@ fn shade(in: VOut) -> Shaded {
         if (DIRECT) {
             tex = load_tex(b);
         }
-        let from_target = DIRECT && (setups[b + 41u] & 1u) != 0u;
-        let edge_mem = (setups[b + 41u] & 2u) != 0u;
+        let source = setups[b + 41u];
+        let from_target = DIRECT && (source & 1u) != 0u;
+        let edge_mem = (source & 2u) != 0u;
         var t: vec4<f32>;
         if (PC_SCENE_RGBA8) {
             t = pc_hd_sample(b, vec2<f32>(u,vv), (flags & F_BILINEAR) != 0u);
         } else if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
-            let x = u32(wrap_coord(i32(floor(u)), sw, mu, minu, maxu));
-            let y = u32(wrap_coord(i32(floor(vv)), sh, mv, minv, maxv));
+            var xy = vec2<i32>(floor(vec2<f32>(u, vv)));
+            if ((source & 4u) != 0u) {
+                let bounds = vec2<u32>(setups[b + 42u], setups[b + 43u]);
+                xy = clamp(xy, vec2<i32>(bounds & vec2<u32>(65535u)), vec2<i32>(bounds >> vec2<u32>(16u)));
+            }
+            let x = u32(wrap_coord(xy.x, sw, mu, minu, maxu));
+            let y = u32(wrap_coord(xy.y, sh, mv, minv, maxv));
             if (from_target) {
                 t = target_texel(tex, x, y, edge_mem);
             } else if (DIRECT) {

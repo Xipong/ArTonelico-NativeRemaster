@@ -6,6 +6,7 @@
 #include <iostream>
 #include <stdexcept>
 
+namespace ps2::gs { void build_tables(); } // extracted from gs.cpp for the offscreen device
 namespace ps2::gs::gpu {
 namespace {
 using U = std::uint32_t;
@@ -105,6 +106,43 @@ void draw_rgba8_probe(bool enhanced, U format = 4) {
     reset_batch();
 }
 
+// Half-texel endpoints model the original atlas digits and both gauge
+// directions. Subpixel placement and stretch exercise the GS endpoints;
+// the 3/4 sprite must keep every authored atlas column.
+constexpr U point_atlas = 0x3d80u;
+void draw_point_atlas_probes() {
+    State s{};
+    s.prim = 0x116;
+    s.prmodecont = s.colclamp = 1;
+    auto &c = s.ctx[0];
+    c.frame = 0x8cu | (10ull << 16) | (1ull << 24);
+    c.zbuf = 1ull << 32;
+    c.xyoffset = 1728ull * 16 | (1824ull * 16 << 32);
+    c.scissor = (639ull << 16) | (447ull << 48);
+    c.tex0 = point_atlas | (1ull << 14) | (0x1bull << 20) | (4ull << 26) | (4ull << 30) | (3ull << 34);
+    const auto vertex = [](float x, float y, float u, float v) {
+        Vertex p{};
+        p.x = U((1728 + x) * 16); p.y = U((1824 + y) * 16);
+        p.u = U(u * 16); p.v = U(v * 16);
+        p.r = p.g = p.b = p.a = 128;
+        return p;
+    };
+    const auto sprite = [&](const Vertex &a, const Vertex &b) {
+        const Vertex vertices[] = {a, b};
+        draw(s, vertices, 2);
+    };
+    ++g_setup_generation;
+    sprite(vertex(180,140,1.5,1.5), vertex(189,153,10.5,14.5));
+    sprite(vertex(211.25,142.375,13.5,14.5), vertex(217.75,151.625,4.5,0.5));
+    sprite(vertex(244.75,151.625,13.5,0.5), vertex(222.125,142.375,0.5,14.5));
+    sprite(vertex(250.125,140.25,8.5,8.5), vertex(280.875,150.25,10.5,2.5));
+    s.prim = 0x156;
+    c.tex0 = point_atlas | (4ull << 14) | (0x1bull << 20) | (8ull << 26) | (7ull << 30) | (1ull << 34);
+    ++g_setup_generation;
+    sprite(vertex(295.25,141,2.5,3.5), vertex(304.25,150,14.5,12.5));
+    flush_all();
+}
+
 void dump(WGPUBuffer from, std::size_t bytes, const std::string &name) {
     WGPUMapAsyncStatus status = WGPUMapAsyncStatus_Aborted;
     auto cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
@@ -123,6 +161,7 @@ void dump(WGPUBuffer from, std::size_t bytes, const std::string &name) {
 
 int replay(char **argv) {
     g_options.widescreen = true;
+    build_tables();
     require(init(Mode::primary), "headless device/painter init");
     g_render_percent = std::stoi(argv[2]);
     const auto rect = native_video::fit(ow,oh,true);
@@ -139,6 +178,10 @@ int replay(char **argv) {
     const U samples = g_scale*g_scale;
     std::vector<U> mem(1048576*samples);
     for (U i=0;i<1048576;++i) std::fill_n(mem.data()+i*samples,samples,((i^(i>>6)^(i>>13))&255)*0x01010101u);
+    for (U y=0; y<16; ++y) for (U x=0; x<16; ++x) {
+        const U word = address32(point_atlas,1,x,y) / 4;
+        for (U j=0; j<samples; ++j) mem[word*samples+j] = ((y*16+x) << 24) | (mem[word*samples+j] & 0xffffffu);
+    }
     wgpuQueueWriteBuffer(g_queue,g_vram,0,mem.data(),mem.size()*4);
     const auto draw_retail = [&] {
         std::ifstream packets(argv[1]); U count{}; packets >> count;
@@ -213,6 +256,8 @@ int replay(char **argv) {
     arena_append(padding.data(),padding.size()*sizeof(U));
     draw_rgba8_probe(true);
     keep("-rgba8-probe.rgba",2);
+    draw_point_atlas_probes();
+    keep("-point-atlas.rgba",2);
     draw_rgba8_probe(true,3);
     require(!owner().width,"unsupported replacement unexpectedly sealed a PC scene");
     std::cout << "PASS retail draw replay " << size.width << 'x' << size.height << " triangles=" << picture.triangles << '\n';

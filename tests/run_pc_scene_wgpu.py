@@ -74,6 +74,47 @@ def check_native_canvases(base, actual, w, h):
     return int(np.count_nonzero(changes)), int(np.max(error))
 
 
+def check_point_atlas(actual, width, height):
+    """Independent retail half-open coverage and continuous host point sampling."""
+    sx = (np.arange(width) + 0.5) * 640 / width
+    sy = (np.arange(height) + 0.5) * 448 / height
+
+    def axis(samples, start, stop, first_uv, last_uv, wide=False):
+        # Visit every originally covered GS pixel, independently of the
+        # endpoint-only optimization used by the runtime.
+        guest_pixels = range(int(np.ceil(min(start, stop))), int(np.ceil(max(start, stop))))
+        valid = [int(np.floor(first_uv + (last_uv-first_uv) * (pixel-start)/(stop-start))) for pixel in guest_pixels]
+        if wide:
+            valid = range(int(first_uv), int(last_uv))
+        src = first_uv + (last_uv-first_uv) * (samples-start)/(stop-start)
+        eligible = np.flatnonzero((samples > min(start, stop) + 0.01) & (samples < max(start, stop) - 0.01)
+                                  & (np.abs(src-np.round(src)) > 0.0002))
+        nearest = np.floor(src[eligible]).astype(int)
+        return eligible, nearest, np.clip(nearest, min(valid), max(valid))
+
+    cases = (
+        ((180, 189, 1.5, 10.5), (140, 153, 1.5, 14.5), False),
+        ((211.25, 217.75, 13.5, 4.5), (142.375, 151.625, 14.5, 0.5), False),
+        ((244.75, 222.125, 13.5, 0.5), (151.625, 142.375, 0.5, 14.5), False),
+        ((250.125, 280.875, 8.5, 10.5), (140.25, 150.25, 8.5, 2.5), False),
+        ((295.25, 304.25, 2.5, 14.5), (141, 150, 3.5, 12.5), True),
+    )
+    changed = unaltered = 0
+    for xs, ys, wide in cases:
+        x, u_old, u = axis(sx, *xs, wide)
+        y, v_old, v = axis(sy, *ys)
+        index = v[:, None] * 16 + u
+        expect = np.stack(((index*47)&255, (index*137)&255, (index*71)&255), axis=-1)
+        read = actual[y[:, None], x, :3]
+        disagreement = np.count_nonzero(np.any(read != expect, axis=2))
+        assert not disagreement, (xs, ys, disagreement, read[0,0], expect[0,0])
+        fringe = np.count_nonzero((u_old != u)[None, :] | (v_old != v)[:, None])
+        changed += fringe
+        unaltered += index.size-fringe
+    assert changed >= 100 and unaltered >= 2000
+    return int(changed), int(unaltered)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('trace', type=Path, help='private native.log with the complete retail battle draw trace for frame 27998')
@@ -131,6 +172,8 @@ def main():
         assert proc.returncode == 0 and f'PASS retail draw replay {w}x{h}' in proc.stdout and 'Validation Error' not in proc.stderr
         shape = (h, (w + 63) // 64 * 64, 4)
         raster = np.fromfile(f'{dst}-raw.rgba', np.uint8).reshape(shape)[:, :w]
+        point_atlas = np.fromfile(f'{dst}-point-atlas.rgba', np.uint8).reshape(shape)[:, :w]
+        clamped, unchanged = check_point_atlas(point_atlas, w, h)
         baseline = np.fromfile(f'{dst}-base.rgba', np.uint8).reshape(shape)[:, :w]
         canvas_pixels, canvas_error = check_native_canvases(baseline, raster, w, h)
         raster = raster[:, :, :3]
@@ -161,7 +204,7 @@ def main():
         assert split > 500
         error = float(np.max(np.abs(screen - reduce_axis(reduce_axis(raster,2560,1),1440,0))))
         assert error <= 1.001, error
-        report['cases'].append({'percent':pct, 'extent':[w,h], 'same_guest_pixel_neighbor_changes':split, 'resolve_max_lsb':error, 'canvas_pixels':canvas_pixels, 'canvas_max_lsb':canvas_error, 'rgba8_changed_pixels':int(np.count_nonzero(change)), 'native':proc.stdout.splitlines()})
+        report['cases'].append({'percent':pct, 'extent':[w,h], 'same_guest_pixel_neighbor_changes':split, 'resolve_max_lsb':error, 'canvas_pixels':canvas_pixels, 'canvas_max_lsb':canvas_error, 'rgba8_changed_pixels':int(np.count_nonzero(change)), 'atlas_boundary_samples':clamped, 'atlas_interior_samples':unchanged, 'native':proc.stdout.splitlines()})
     print(json.dumps(report,indent=2))
 
 
