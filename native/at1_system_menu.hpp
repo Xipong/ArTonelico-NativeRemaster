@@ -100,7 +100,7 @@ struct PageBinding {
     std::array<std::uint8_t,240> pc_chrome{}; // retail plate, selection, bezel, left/right arrows
     std::uint32_t pc_origin_x{}; // original System pixel-wrapper anchor
 };
-// EE-owned immutable native PC glyph-row geometry. Only the common render
+// EE-owned immutable native PC control geometry. Only the common render
 // ACK coordinator may promote a collected image to an interactive surface.
 struct RootTarget {
     bool shown{};
@@ -115,6 +115,8 @@ struct PointerSnapshot {
     bool wide{}, root{}, advanced{}, audio{};
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
+    std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
+    unsigned arrow_row = ::at1::pc_settings::row_count;
     std::array<std::array<std::uint8_t,61>,7> text{};
 };
 bool pointer_live();

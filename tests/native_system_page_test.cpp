@@ -53,8 +53,9 @@ std::uint32_t chrome_start = 0;
 std::set<std::uint16_t> seen_pairs;
 std::string diagnostic_note;
 bool saw_pc_entry = false, saw_pc_title = false, expected_page = false;
-bool native_mode = false, reject_native = false, suspend_flush = false;
+bool native_mode = false, reject_native = false, suspend_flush = false, widescreen = false;
 unsigned native_canvases = 0, native_attempts = 0, native_flushes = 0, native_flush_yields = 0;
+unsigned wide_child_canvases = 0;
 constexpr unsigned draw_context = 0x00ade9c0;
 bool fixture_raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
     if (scalar != U' ') glyph.alpha4.fill(0xff);
@@ -62,7 +63,10 @@ bool fixture_raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
 }
 bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
     ++native_attempts;
-    check(at1::native_ui::valid(canvas) && canvas.x == 179 && canvas.y == 52,
+    const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==4;});
+    const bool wide_child=widescreen && child;
+    check(at1::native_ui::valid(canvas) && canvas.wide_pc==widescreen && canvas.y == 52 &&
+          canvas.x==(wide_child?211:179) && canvas.width==(wide_child?426u:432u),
           "native canvas lost actual original pixel wrapper geometry");
     check(ps2::ld32(draw_context + 48) == 0 && native_flushes > 0,
           "native canvas overtook the original guest DMA submission");
@@ -72,13 +76,15 @@ bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
     check(std::any_of(canvas.glyphs.begin(), canvas.glyphs.end(), [](const auto &q) {
         return std::any_of(q.glyph.alpha4.begin(),q.glyph.alpha4.end(),[](auto p){return p!=0;});
     }), "native canvas has no visible glyph geometry");
-    ++native_canvases; return true;
+    ++native_canvases;
+    if(wide_child)++wide_child_canvases;
+    return true;
 }
 std::set<int> rates;
 host_settings::Session settings;
 menu::HostView host_view() {
     menu::HostView v;
-    v.available = true; v.preview = settings.preview;
+    v.available = true; v.preview = settings.preview; v.widescreen = widescreen;
     v.width = settings.draft.width; v.height = settings.draft.height;
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
     v.cursor = settings.draft.cursor; v.scale = settings.draft.scale;
@@ -246,15 +252,27 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
             constexpr unsigned source_indices[]{1,2,4,5,6};
             const auto base = at1_system_page_binding.widgets;
             const auto type = ld16(widget+12);
-            if (chrome_slot || (type == 11 && ld32(widget+16) == 322 && ld16(widget+6) == 27)) {
+            const unsigned panel_width=widescreen?352:322;
+            if (chrome_slot || (type == 11 && ld32(widget+16) == panel_width && ld16(widget+6) == 27)) {
                 const unsigned slot = chrome_slot++;
                 if (!slot) chrome_start = widget;
                 check(slot < 19 && widget == chrome_start+48*slot, "child chrome traversed out of order");
                 const unsigned art = slot < 8 ? 0 : slot == 8 ? 1 : slot < 17 ? 2 : slot-14;
                 const auto original = base + 48*source_indices[art];
-                check(ld32(widget) == ld32(original) && type == ld16(original+12) &&
-                      ld32(widget+24) == ld32(original+24), "child chrome did not use the retail descriptor");
-                if (slot<8) check(ld16(widget+8)==0 && ld32(widget+16)==322,
+                const unsigned source=ld32(original), desc=ld32(widget);
+                check(type == ld16(original+12) && ld32(widget+24) == ld32(original+24),
+                      "child chrome changed its original draw family");
+                if (!widescreen) check(desc==source,"4:3 chrome did not use the retail descriptor");
+                else {
+                    check(desc>=0x01800000-6144 && desc+20<=0x01800000,"wide chrome is not stack-owned");
+                    for(unsigned i=0;i<(art<3?9u:1u);++i) {
+                        const auto from=source+20*i,to=desc+20*i;
+                        check(std::memcmp(PS2_RAM+from,PS2_RAM+to,10)==0 &&
+                              std::memcmp(PS2_RAM+from+12,PS2_RAM+to+12,8)==0 &&
+                              ld16(to+10)==(3*ld16(from+10)+2)/4,"wide chrome changed UVs or lost aspect scaling");
+                    }
+                }
+                if (slot<8) check(ld16(widget+8)==0 && ld32(widget+16)==panel_width && (!widescreen || ld16(widget+4)==43),
                                   "child retail plate was not visible at the authored width");
                 ++chrome_records;
                 if (chrome_slot == 19) { ++chrome_lists; chrome_slot = 0; }
@@ -480,6 +498,17 @@ int main(int argc, char **argv) {
         wrapper(true);
         check(native_canvases == accepted_before && glyph_copies > glyphs_before,
               "render refusal did not fall through to original glyph/cache consumer");
+        widescreen=true;reject_native=false;
+        for(bool title : {false,true}) {
+            const auto before=wide_child_canvases;
+            wrapper(true,false,title);
+            check(wide_child_canvases>before,"actual System/Title selector did not reach the native wide child");
+        }
+        reject_native=true;
+        const auto wide_before=wide_child_canvases, fallback_before=glyph_copies;
+        wrapper(true);
+        check(wide_child_canvases==wide_before && glyph_copies>fallback_before,"wide refusal lost the retail fallback");
+        widescreen=false;
         native_mode = false;
         at1::native_ui::install(nullptr, nullptr);
         check(std::equal(original_font.begin(), original_font.end(), ps2::g_ram + font),
@@ -494,7 +523,7 @@ int main(int argc, char **argv) {
                   << ",\"actual_glyph_classifier_lookup\":true,\"original_bitmap_copies\":" << glyph_copies
                   << ",\"glyph_lookups\":" << glyph_lookups << ",\"distinct_supported_pairs\":" << seen_pairs.size()
                   << ",\"original_font_unchanged\":true,\"native_glyph_pixels\":14,\"line_glyph_limit\":30"
-                  << ",\"native_canvases\":" << native_canvases << ",\"native_attempts\":" << native_attempts
+                  << ",\"native_canvases\":" << native_canvases << ",\"wide_child_canvases\":" << wide_child_canvases << ",\"native_attempts\":" << native_attempts
                   << ",\"native_flushes\":" << native_flushes << ",\"native_flush_yields\":" << native_flush_yields
                   << ",\"reserve_refusals\":21,\"title_options_lifecycle\":true,\"reset_cases\":1,\"actual_preemptions\":" << ps2::preemptions << "}\n";
     } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }

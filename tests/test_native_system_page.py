@@ -140,6 +140,7 @@ class NativeSystemPageTests(unittest.TestCase):
             self.assertTrue(result['actual_selector_and_widget_consumers'])
             self.assertGreater(result['retail_chrome_lists'], 30)
             self.assertEqual(result['retail_chrome_records'], 19 * result['retail_chrome_lists'])
+            self.assertGreaterEqual(result['wide_child_canvases'], 2)
             self.assertTrue(result['actual_glyph_classifier_lookup'])
             self.assertTrue(result['original_font_unchanged'])
             self.assertEqual(result['distinct_supported_pairs'], 95)

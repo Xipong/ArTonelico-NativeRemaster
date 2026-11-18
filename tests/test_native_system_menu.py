@@ -56,8 +56,10 @@ class NativeSystemMenuTests(unittest.TestCase):
             executable = output / 'native-system-menu'
             command = [*shlex.split(os.environ.get('CXX', 'g++')), '-std=c++20', '-O2',
                        '-Wall', '-Wextra', '-Werror', '-Wno-unused-label',
+                       '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                        '-I' + str(output), '-I' + str(ROOT / 'native'),
                        '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                       '-I' + str(ROOT / 'upstream/runtime/host'),
                        str(ROOT / 'tests/native_system_menu_test.cpp'),
                        str(ROOT / 'native/at1_system_menu.cpp'), '-o', str(executable)]
             if os.environ.get('AT1_SYSTEM_MENU_SANITIZE') == '1':

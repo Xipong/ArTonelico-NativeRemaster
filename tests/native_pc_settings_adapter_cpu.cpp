@@ -4,6 +4,8 @@
 namespace ps2 {
 std::uint8_t g_ram[kRamSize]{},g_spr[kScratchpadSize]{};
 bool g_watch_on=false;std::uint32_t g_watch_base{},g_watch_end{};
+std::uint16_t slow_ld16(std::uint32_t){std::abort();}
+std::uint32_t slow_ld32(std::uint32_t){std::abort();}
 void watch_hit(std::uint32_t,std::uint32_t,const char*){std::abort();}
 void slow_st8(std::uint32_t,std::uint8_t){std::abort();}
 void slow_st16(std::uint32_t,std::uint16_t){std::abort();}
@@ -15,6 +17,15 @@ int main() {
     menu::PageBinding binding{};binding.owner_bytes=bytes;binding.wrapper_return_offset=1584;
     binding.wrapper_caller=0x1234;binding.prepare_continuation=0x5678;binding.global_pointer=0xa7ea70;binding.selected_offset=20;
     binding.pc_origin_x=179;
+    // Fixture supplies the same dimensions/alias relationship as retail.
+    constexpr unsigned arts[]{0x1000,0x1100,0x1200,0x1300,0x1300};
+    for(unsigned i=0;i<5;++i)ps2::store(binding.pc_chrome.data()+48*i,arts[i]);
+    for(unsigned i=0;i<4;++i)for(unsigned n=0;n<(i<3?9u:1u);++n) {
+        const auto a=arts[i]+20*n;
+        st16(a+2,111); st16(a+6,222); // independent source U coordinates
+        st16(a+10,std::array{4,20,8,16}[i]); st16(a+12,20);
+    }
+    const auto originals=std::vector(g_ram+arts[0],g_ram+arts[3]+20);
     auto put32=[](unsigned p,unsigned v){std::memcpy(g_ram+p,&v,4);};
     auto put64=[](unsigned p,std::uint64_t v){std::memcpy(g_ram+p,&v,8);};
     put32(h,menu::magic);put32(h+4,owner);put32(h+8,h+menu::extra_bytes);put32(h+12,2);
@@ -81,10 +92,26 @@ int main() {
     menu::host_publish(host);menu::decorate_page(c,binding);assert(line(8)=="REVERT FAILED: error");
     const auto chrome=h+menu::child_offset;
     host.widescreen=true;menu::host_publish(host);menu::decorate_page(c,binding);
-    assert(ld16(chrome+4)==77 && ld32(chrome+16)==242);
-    assert(ld16(chrome+8*48+4)==86 && ld32(chrome+8*48+16)==242);
+    // Wide is a separate composition in the displayed 640px domain, not
+    // the 322px classic plate squeezed into the safe area (242px).
+    for(unsigned i=0;i<8;++i) {
+        assert(ld16(chrome+i*48+4)==43 && ld32(chrome+i*48+16)==352);
+        assert(ld16(chrome+(9+i)*48+4)==43 && ld32(chrome+(9+i)*48+16)==352);
+    }
+    assert(ld16(chrome+8*48+4)==43 && ld32(chrome+8*48+16)==352);
+    assert(ld16(chrome+17*48+4)==27 && ld16(chrome+18*48+4)==399);
+    const auto title=h+menu::child_text_offset;
+    assert(ld16(title+4)==32 && ld16(title+6)==4 && ld32(title+20)==14);
+    assert(ld16(title+48+4)==32 && ld16(title+48+6)==35 && ld32(title+48+20)==10);
+    for(const auto &[slot,scaled]:std::array<std::pair<unsigned,unsigned>,5>{{{0,3},{8,15},{9,6},{17,12},{18,12}}}) {
+        const auto clone=ld32(chrome+slot*48);
+        assert(clone>title+9*48 && clone+20<=h+menu::extra_bytes);
+        assert(ld16(clone+2)==111 && ld16(clone+6)==222 && ld16(clone+10)==scaled && ld16(clone+12)==20);
+    }
+    assert(std::equal(originals.begin(),originals.end(),g_ram+arts[0]));
     host.widescreen=false;menu::host_publish(host);menu::decorate_page(c,binding);
     assert(ld16(chrome+4)==56 && ld32(chrome+16)==322);
+    assert(ld32(chrome)==arts[0] && ld32(chrome+17*48)==arts[3] && ld16(title+4)==12);
     g_ram[owner+20]=6;put32(h+12,1);menu::decorate_page(c,binding);assert(line(9)=="> PC settings");
     const auto before=std::vector<std::uint8_t>(g_ram+h,g_ram+h+menu::extra_bytes);
     c.r[31].d[0]^=4;menu::decorate_page(c,binding);assert(std::equal(before.begin(),before.end(),g_ram+h));

@@ -183,5 +183,30 @@ int main(int argc,char **argv){try{
     draw();check(desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
     co.cancel();check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
     update();check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
+    // Exercise both original sprite leaves against the actual child widget
+    // descriptors. The wide clone must change XYZ, not clip or reverse UVs.
+    page::create_child(h,b);
+    std::array<std::array<std::uint64_t,2>,2> classic_uv{};
+    for(bool wide:{false,true})for(unsigned right:{0u,1u}) {
+        host.widescreen=wide;page::decorate_child_chrome(h,b,host,0,false);
+        const auto w=h+page::child_offset+(page::arrow_slot+right)*48;
+        check(page::read<std::uint16_t>(w+8)==0);
+        const auto s=page::read<std::uint32_t>(w);
+        page::write(context,ps2::kScratchpadBase);page::write(context+48,0u);
+        page::write<std::uint64_t>(0xa80000-22664,0x80808080);
+        const auto x=179+page::read<std::uint16_t>(w+4),y=52+page::read<std::uint16_t>(w+6);
+        ps2::Cpu p{};p.budget=100000;p.r[29].d[0]=stack;p.r[28].d[0]=b.global_pointer;
+        p.r[31].d[0]=0x180000;p.r[4].d[0]=context;p.r[5].d[0]=s;
+        p.r[6].d[0]=0;
+        p.r[7].d[0]=right?x:(1728+x)*16;
+        p.r[8].d[0]=right?y:(1824+y)*16;
+        gen::unit_0005(p,gen::entries_0005[((right?0x114788:0x114a28)-0x114000)/4],0);
+        check(p.pc==0x180000 && page::read<std::uint32_t>(context)==ps2::kScratchpadBase+80);
+        const auto uv=std::array{ps2::load<std::uint64_t>(ps2::g_spr+40),ps2::load<std::uint64_t>(ps2::g_spr+56)};
+        const auto xy0=ps2::load<std::uint64_t>(ps2::g_spr+48),xy1=ps2::load<std::uint64_t>(ps2::g_spr+64);
+        check((xy0&65535)==unsigned(1728+x)*16 && (xy1&65535)==unsigned(1728+x+(wide?12:16))*16);
+        check(((xy0>>16)&65535)==unsigned(1824+y)*16 && ((xy1>>16)&65535)==unsigned(1824+y+20)*16);
+        if(wide)check(uv==classic_uv[right]);else classic_uv[right]=uv;
+    }
     std::cout<<"PASS visible System arrow packet -> presentation ACK -> label/wheel -> original six handlers; actions="<<actions<<" checks="<<checks<<"; NO GAME\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

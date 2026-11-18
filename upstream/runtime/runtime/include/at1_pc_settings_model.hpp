@@ -20,8 +20,8 @@ struct HostView {
     int audio_background = -1, audio_buffer = 1024;
     bool audio_output_default=true;
     std::array<char,31> audio_output_name{}; // printable ASCII preview, exact UTF-8 stays host-owned
-    // Original game text owns its horizontal compensation in widescreen.
-    // Native glyph pages use that same affine transform and exact coverage.
+    // Active game aspect, independent of the next-boot request above. The
+    // PC child composes wide columns and keeps the affine for glyph shape.
     bool widescreen = false;
     // Host status protocol is printable ASCII. The page lowers it to verified
     // original fullwidth bank-0 glyph pairs; raw ASCII is native control syntax.

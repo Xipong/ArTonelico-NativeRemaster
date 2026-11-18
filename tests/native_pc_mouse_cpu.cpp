@@ -49,6 +49,11 @@ int main() {
     b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
     b.native_list_resume = 0x7890; b.fade = 0x31000;
+    b.pc_origin_x=179;
+    constexpr unsigned arrow_art=0x33000;
+    ps2::store(b.pc_chrome.data()+3*48,arrow_art);
+    ps2::store(b.pc_chrome.data()+4*48,arrow_art);
+    ps2::st16(arrow_art+10,16);ps2::st16(arrow_art+12,20);
     b.selected_offset=1100;b.input=0x32000;b.update_caller=0xabcd;b.update_continuation=0xdef0;
     const unsigned h = owner + b.owner_bytes, list = h + page::child_text_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
@@ -216,11 +221,37 @@ int main() {
     // Accepted draw failure goes to original widgets, never a clickable new image.
     accept=false;check(page::draw_native_list(c,b)==0);accept=true;seal();
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
-    // Actual wide glyph endpoints stay quarter-pixel exact; no rounded canvas box.
+    // The wide page uses the actual visible plates for hit areas, including
+    // padding outside the glyph quads; classic remains glyph-only.
+    draw();seal();const auto classic=page::pointer_shown.bounds[0];
+    check(classic[0]==4*245 && classic[1]==4*87 && classic[2]==4*547 && classic[3]==4*101);
     host.widescreen=true;page::host_publish(host);transport.publish_environment({true,true,false,true,3});
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    page::create_child(h,b);page::write<std::uint16_t>(owner+b.selected_offset,0);
+    page::decorate_child_chrome(h,b,host,0,false);
     draw();seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
-    check(page::pointer_shown.bounds[0][0]==320+3*(179+56+10));
+    check(page::pointer_shown.bounds[0]==std::array{4*222,4*79,4*574,4*105});
+    check(page::pointer_shown.arrows[0]==std::array{4*206,4*82,4*218,4*102});
+    check(page::pointer_shown.arrows[1]==std::array{4*578,4*82,4*590,4*102});
+    const auto tap=[&](int x,int y) {
+        transport.click(ps2::pc_frame,x*65536/640,y*65536/448,false);update();
+    };
+    for(const auto &[x,step]:std::array<std::pair<int,int>,3>{{{210,-1},{583,1},{224,1}}}) {
+        draw();seal();tap(x,90);
+        check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==step);
+        check(page::host_complete(request,host,true));update();
+    }
+    draw();seal();page::write(b.input+8,128u); // original pad Left beats mouse increment
+    tap(583,90);check(page::host_take(request)&&request.command==page::Command::resolution&&request.step==-1);
+    page::write(b.input+8,0u);
+    check(page::host_complete(request,host,true));update();
+    // Arrow gap and row gutter cannot trigger adjacent controls. Drift after
+    // ACK also invalidates the target, even with unchanged row text.
+    draw();seal();tap(220,90);check(!page::host_take(request));
+    tap(300,107);check(!page::host_take(request));
+    draw();seal();const auto first_plate=h+page::child_offset;
+    page::write<std::uint16_t>(first_plate+4,44);tap(224,90);check(!page::host_take(request));
+    page::write<std::uint16_t>(first_plate+4,43);draw();seal();
     const auto bounds=page::pointer_shown.bounds[2];
     const int midy=int(std::int64_t(bounds[1]+bounds[3])*65536/(8*448));
     for(int edge:{bounds[0]-4,bounds[2]+4}){

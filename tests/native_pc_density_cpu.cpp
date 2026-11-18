@@ -44,6 +44,7 @@ int main() {
     b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
     b.global_pointer = 0x30000; b.native_list_caller = 0x4560;
     b.native_list_resume = 0x7890; b.fade = 0x31000;
+    b.pc_origin_x = 179;
     const unsigned h = owner + b.owner_bytes, list = h + page::child_text_offset;
     page::write(h, page::magic); page::write(h + 4, owner);
     page::write(h + 8, h + page::extra_bytes); page::write(h + 12, 2u);
@@ -70,6 +71,7 @@ int main() {
     ui::pc_caption_rasterizer.store(nullptr);
     ui::install(submit, raster);
     auto host=page::view().view;host.widescreen=true;page::host_publish(host);
+    page::create_child(h,b);page::decorate_child_chrome(h,b,host,0,false);
     const auto before_wide=c;
     const std::vector<std::uint8_t> widgets(ps2::g_ram+list,ps2::g_ram+list+10*48);
     check(page::draw_native_list(c,b)==1 && submissions==0);
@@ -80,16 +82,38 @@ int main() {
     check(page::draw_native_list(c,b)==0 && submissions==1 && c.r[4].d[0]==context);
     accept=true;
     check(page::draw_native_list(c,b)==2 && submissions==2);
-    check(captured.wide_pc && ui::target_x(captured)==214 && ui::target_width(captured)==325);
-    check(captured.x==179 && captured.width==432); // source anchors survive unchanged
+    check(captured.wide_pc && ui::target_x(captured)==238 && ui::target_width(captured)==320);
+    check(captured.x==211 && captured.width==426);
+    const auto wide=captured;
+    const auto extremes=[](const ui::Canvas &canvas,int y) {
+        // Compare actual submitted glyph quads in exact quarter-pixels,
+        // independent of the dispatch bounding box and source widget fields.
+        std::array<int,2> result{4*640,0};
+        const int offset=canvas.wide_pc?320:0, step=canvas.wide_pc?3:4;
+        for(const auto &q:canvas.glyphs)if(q.y==y) {
+            result[0]=std::min(result[0],offset+step*(canvas.x+q.x));
+            result[1]=std::max(result[1],offset+step*(canvas.x+q.x+q.size));
+        }
+        return result;
+    };
+    check(extremes(wide,4)[0]==953 && extremes(wide,35)==std::array{953,2231});
+    check(extremes(wide,64)==extremes(wide,35));
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
+    page::decorate_child_chrome(h,b,host,0,false);
     check(page::draw_native_list(c, b) == 1 && submissions == 0); // real flush still required
     c.r[31].d[0] = b.native_list_resume;
     check(page::draw_native_list(c, b) == 2 && submissions == 1);
     check(ui::valid(captured) && captured.x == 179 && captured.y == 52);
     check(captured.width == 432 && captured.height == 268 && captured.raster_scale == 2);
     check(captured.glyph_mode && captured.rgba.empty() && !captured.glyphs.empty());
+    check(extremes(captured,4)[0]==4*191 && extremes(captured,35)==std::array{4*245,4*547});
+    check(extremes(captured,64)==std::array{4*251,4*553});
+    check(wide.glyphs.size()==captured.glyphs.size());
+    for (unsigned i=0;i<wide.glyphs.size();++i) {
+        check(wide.glyphs[i].size==captured.glyphs[i].size && wide.glyphs[i].y==captured.glyphs[i].y);
+        check(wide.glyphs[i].glyph.alpha4==captured.glyphs[i].glyph.alpha4);
+    }
     std::vector<unsigned> atlas_words;
     if (!ui::make_glyph_stream(captured,atlas_words)) throw std::runtime_error("atlas producer");
     const auto glyph_count = captured.glyphs.size();
