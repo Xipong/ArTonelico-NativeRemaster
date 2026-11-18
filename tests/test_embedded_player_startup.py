@@ -43,7 +43,8 @@ int main() {
             ++startup_streams;
     }
     return port::embedded_start(+[](int argc, char **argv) {
-        if (argc != 10 || std::strcmp(argv[4], "--window") || std::getenv("PS2_TEST_INHERITED") ||
+        if (argc != 11 || std::strcmp(argv[4], "--window") ||
+            std::strcmp(argv[10], "--widescreen") || std::getenv("PS2_TEST_INHERITED") ||
             std::getenv("PS2_PRESENT_CAPTURE_DIR") || std::getenv("PS2_PRESENT_CAPTURE_FRAMES"))
             return 33;
         const auto *width = std::getenv("PS2_WINDOW_WIDTH");
