@@ -63,6 +63,10 @@ def put_sources(folder):
         '    st32((c.r[12].w[0] + 68u), c.r[14].w[0]);\n'
         '    st32((c.r[12].w[0] + 100u), c.r[15].w[0]);\n')
     (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR)
+    (folder / wide.GAUGE_UNIT).write_text('#include "units.hpp"\n' + ''.join(
+        f'L_{start:08X}:\n    // fake prep\n    c.budget -= {budget};\n'
+        f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{resume:08X}u); fake_draw(); }}\n'
+        for start, resume, budget, _ in wide.GAUGE_SPANS) + 'L_001CAE58:\n')
     (folder / 'bootstrap-entries.txt').write_bytes(b'100000\n')
     (folder / 'producer.json').write_bytes(b'{"unchanged":"metadata"}\n')
     return folder
@@ -106,7 +110,7 @@ def test_exact_transform_preserves_every_other_byte_and_continues_after_six_word
     assert len(binding['elf']['words']) == len(wide.WORDS)
     assert result['input'] == binding
     assert result['instrumenter_sha256'] == wide.sha((ROOT / 'tools/instrument_widescreen_units.py').read_bytes())
-    assert set(result['adapter_sources']) == {'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp'}
+    assert result['adapter_sources'] == {name: wide.sha((ROOT / name).read_bytes()) for name in wide.ADAPTER_SOURCES}
     assert json.loads((output / wide.RECEIPT_NAME).read_text()) == result
     assert {n: wide.sha((output / n).read_bytes()) for n in before} == result['files']
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
@@ -116,7 +120,12 @@ def test_exact_transform_preserves_every_other_byte_and_continues_after_six_word
         '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '0012684C', '00126854', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
+        '001CAD50', '001CADB4',
     }
+    gauge = (output / wide.GAUGE_UNIT).read_text()
+    assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
+        '    ps2::at1_encounter_gauge::prepare_tint(c);\n', '    // fake prep\n').replace(
+        '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
     owner = 'unit_0009.cpp'
     expected = wide.INCLUDE + before[owner].decode()
     for pc, offset, reg, word in [('0012684C', 64, 14, 'AD8E0040'), ('00126854', 96, 15, 'AD8F0060')]:

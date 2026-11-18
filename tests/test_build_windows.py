@@ -1089,7 +1089,7 @@ def test_real_hook_clis_to_builder_partial_cache_no_game_compilation(game_cache,
     (old / 'unit_0090.cpp').write_text('#include "units.hpp"\nL_00342450:\n' + wide.ANCHOR_3D + 'L_003424D8:\n')
     (old / 'unit_0028.cpp').write_text('#include "units.hpp"\nL_001A24E0:\n' + wide.PREFIX_2D + wide.SIX_2D + wide.TAIL_2D + 'L_001A2558:\n')
     (old / 'unit_0001.cpp').write_text('#include "units.hpp"\n// unrelated unchanged unit\n')
-    for name in ['at1_widescreen.hpp', 'at1_text_overlay.hpp']:
+    for name in ['at1_widescreen.hpp', 'at1_encounter_gauge.hpp', 'at1_text_overlay.hpp']:
         shutil.copy2(ROOT / 'native' / name, cache['runtime'] / 'runtime/include' / name)
     subprocess.run(['git', '-C', str(cache['runtime']), 'add', '.'], check=True)
     subprocess.run(['git', '-C', str(cache['runtime']), '-c', 'user.name=Test fixture',
@@ -1143,6 +1143,7 @@ def test_real_hook_clis_to_builder_partial_cache_no_game_compilation(game_cache,
     assert transform_receipt['input']['elf']['sha256'] == module.digest(elf)
     assert transform_receipt['instrumenter_sha256'] == hook['script']['sha256']
     assert 'runtime/include/at1_widescreen.hpp' in receipt['game_inputs']['runtime_headers']
+    assert 'runtime/include/at1_encounter_gauge.hpp' in receipt['game_inputs']['runtime_headers']
     assert 'runtime/include/at1_text_overlay.hpp' in receipt['game_inputs']['runtime_headers']
     for mode in ['widescreen', *(['text'] if text else [])]:
         for field in ['binding', 'receipt']:
@@ -1322,7 +1323,8 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
                 names = sorted(set(names) | set(ast.literal_eval(node.value)))
     for name in names:
         shutil.copy2(generated / name, cache['old'] / name)
-    extras = ({'native/'+n: 'runtime/include/'+n for n in ['at1_fastboot.hpp', 'at1_widescreen.hpp']} if desktop else {})
+    extras = ({'native/'+n: 'runtime/include/'+n for n in
+               ['at1_fastboot.hpp', 'at1_widescreen.hpp', 'at1_encounter_gauge.hpp']} if desktop else {})
     if desktop:
         extras.update(module.BATTLE_NATIVE_SOURCES)
     for public, staged in {**(module.DESKTOP_NATIVE_SOURCES if desktop else module.POINTER_NATIVE_SOURCES), **extras,

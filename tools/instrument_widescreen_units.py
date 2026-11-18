@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Snapshot/apply exact JP-retail inline AOT seams into a FRESH owned directory.
 
-Source hooks only: the C++ session stays disabled until explicit cold-boot bind.
+The aspect correction stays disabled until cold-boot bind. The pinned encounter
+draw preparation is native in both aspects, independent of the frame session.
 Compose AFTER instrument_text_units.py; every unrelated byte/guard is preserved.
 No ELF, runtime, SDK or input source is ever written. Review the snapshot first.
 """
@@ -37,6 +38,10 @@ WORDS = {
     0x1329b4: 0x7dcf0010, 0x1329c8: 0x7dcf0010,
     0x14d548: 0x0280202d, 0x14d54c: 0x0c044611, 0x14d550: 0x0200282d,
     0x14d554: 0x0c041a53, 0x14d558: 0x0280202d,
+    0x1cad48: 0x0c072ae2, 0x1cad50: 0x822f005a, 0x1cad98: 0x240f0064,
+    0x1cadac: 0x0c04d51d, 0x1cadb0: 0x03a0282d, 0x1cadb4: 0x3c050043,
+    0x1cadf4: 0x240d0082, 0x1cae34: 0xa4af0034,
+    0x1cae50: 0x0c046418, 0x1cae54: 0x0240202d, 0xa78bc0: 0x40888888,
 }
 # Disjoint from dialogue-pointer's 000F/0010: compose in either order.
 COMPOSITION_UNITS = {
@@ -47,6 +52,7 @@ COMPOSITION_UNITS = {
     'unit_0009.cpp': '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818',
     'unit_000C.cpp': '2b998140d4d3a91928c6cd25d1731558f7feaa15f116411f0733ab5b2d60cd68',
     'unit_0013.cpp': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
+    'unit_0032.cpp': '6d832a62aaf209d4814ca47c027e851bb5065b77597118d7773bfa38e75229d5',
 }
 # Exact result of the UNMODIFIED fastboot helper on the pinned unit above.
 # Do not strip arbitrary prior hooks or let a caller snapshot bless new bytes.
@@ -72,6 +78,14 @@ FIELD_MARKER_SITES = ((0x12684c, 14, 64), (0x126854, 15, 96))
 FALLBACK_SITES = ((0x1329b4, 18), (0x1329c8, 19))
 MOVIE_ANCHOR = 'L_0014D554:\n    c.budget -= 2;\n'
 MOVIE_CALL = f'    {SESSION}.movie_packet();\n'
+GAUGE_UNIT = 'unit_0032.cpp'
+# Start label, the original call's return PC, and the call's budget (including
+# its delay slot). Keep that jal and its continuation, remove only data prep.
+GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
+               (0x1cadb4, 0x1cae58, 18, 'prepare_fill'))
+GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n'
+ADAPTER_SOURCES = ('native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
+                   'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
 CALL_3D = '    ps2::at1_widescreen::session().projection_3d(c);\n'
@@ -344,7 +358,24 @@ def composition_transform(files, apply):
     for pc in ('00114490','001146EC','0011471C'):
         hooks[pc]={'unit':'unit_0005.cpp','kind':'source-scoped category arrow XYZ'}
     if apply: texts['unit_0005.cpp']=changed_arrow
-    return {n: (INCLUDE + t).encode() for n, t in texts.items()}, hooks
+
+    gauge = texts[GAUGE_UNIT]
+    for start, resume, call_budget, method in GAUGE_SPANS:
+        label = f'L_{start:08X}:\n'
+        call = (f'    c.budget -= {call_budget};\n'
+                f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{resume:08X}u);')
+        a = gauge.index(label) + len(label)
+        b = gauge.index(call)
+        if a >= b or gauge.count(label) != 1 or gauge.count(call) != 1:
+            raise ValueError('encounter gauge preparation seam drift')
+        hooks[f'{start:08X}'] = {'unit': GAUGE_UNIT, 'kind': 'native encounter ' + method,
+                                'resume_after_call': f'{resume:08X}',
+                                'statement_sha256': sha(gauge[a:b].encode())}
+        if apply:
+            gauge = gauge[:a] + f'    ps2::at1_encounter_gauge::{method}(c);\n' + gauge[b:]
+    texts[GAUGE_UNIT] = gauge
+    return {n: ((GAUGE_INCLUDE if n == GAUGE_UNIT else INCLUDE) + t).encode()
+            for n, t in texts.items()}, hooks
 
 
 def input_binding(files, elf):
@@ -379,8 +410,7 @@ def instrument(folder, output, elf, binding):
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),
-               'adapter_sources': {name: sha((project / name).read_bytes()) for name in
-                                   ('native/at1_widescreen.hpp', 'native/at1_widescreen.cpp')},
+               'adapter_sources': {name: sha((project / name).read_bytes()) for name in ADAPTER_SOURCES},
                'hooks': binding['hooks'], 'files': {n: sha(b) for n, b in transformed.items()}}
     # Detect source drift before publishing; write only the exclusively created tree.
     if files != read_inputs(folder):

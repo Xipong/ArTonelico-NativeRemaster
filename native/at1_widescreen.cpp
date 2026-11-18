@@ -1,4 +1,5 @@
 #include "at1_widescreen.hpp"
+#include "at1_encounter_gauge.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
@@ -206,15 +207,16 @@ bool stack_fits(std::uint32_t sp, unsigned bytes) noexcept {
 
 bool encounter_gauge_sprite(std::uint32_t sp, std::uint32_t descriptor,
                             std::uint32_t sprite) noexcept {
+    using namespace at1_encounter_gauge;
     // AT_ENCOUNT: black backing, live fill, overlaid frame. The retail draw
     // changes the fill's U/width/X in place, so do not pin those fields.
-    if (!((descriptor==0x42d470 && sprite==0x415c4c) ||
-          (descriptor==0x42d4a0 && sprite==0x415c60) ||
-          (descriptor==0x42d4d0 && sprite==0x415c38))) return false;
+    if (!((descriptor==kList && sprite==0x415c4c) ||
+          (descriptor==kFillDescriptor && sprite==kFillSprite) ||
+          (descriptor==kList+96 && sprite==0x415c38))) return false;
     // Beyond the immediate type-0 frames: 116588 (2224), 1163b0 (48),
     // 119060 (16); only the call at 1cae50 in the retail encounter draw.
     return stack_fits(sp,2384) && ld32(sp+2312)==0x1163f4 &&
-        ld32(sp+2352)==0x11907c && ld32(sp+2368)==0x1cae58 &&
+        ld32(sp+2352)==0x11907c && ld32(sp+2368)==kDrawReturn &&
         ld32(descriptor)==sprite && ld16(descriptor+8)==0 && ld16(descriptor+12)==0;
 }
 
@@ -310,10 +312,9 @@ std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t
             // Scale width AND distance from the right viewport edge by 3/4
             // before the wide blit. The right anchor is 640, not centre 320
             // or the fill endpoint: each layer keeps its authored inset.
-            constexpr std::uint32_t right=(1728+640)*16;
             const auto x=std::uint32_t(xyz&0xffff);
             ++frame_ui_;
-            return (xyz & ~std::uint64_t(0xffff)) | ((3*x+right)/4);
+            return (xyz & ~std::uint64_t(0xffff)) | at1_encounter_gauge::wide_x(x);
         }
         // Preserve the authored 4:3 title inside the wide viewport without
         // changing the whole frame's DAR, guest layout, or click mapping.

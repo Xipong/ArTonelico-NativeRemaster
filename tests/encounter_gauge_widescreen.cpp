@@ -1,5 +1,6 @@
 // The Python driver appends the authenticated generated draw/packet slices.
 #include "at1_widescreen.hpp"
+#include "at1_encounter_gauge.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
@@ -36,6 +37,7 @@ void unit_0007(Cpu&,unsigned,unsigned);
 void unit_000D(Cpu&,unsigned,unsigned);
 void unit_000F(Cpu&,unsigned,unsigned);
 void unit_0032(Cpu&,unsigned,unsigned);
+void retail_unit_0032(Cpu&,unsigned,unsigned);
 
 void check(bool ok,const char *message) { if (!ok) throw std::runtime_error(message); }
 // Seed the already-uploaded texture/state boundary; do not simulate the GS.
@@ -57,11 +59,56 @@ using Packets=std::vector<SpritePacket>;
 
 enum class Route { retail, foreign_caller, cloned_list, wrong_sprite };
 
-Packets draw(const std::vector<std::uint8_t> &elf,unsigned percent,Route route=Route::retail) {
+struct GuestDraw {
+    Cpu cpu{};
+    std::array<std::uint8_t, 96> widget{};
+    std::array<std::uint8_t, 4*48> list{};
+    std::array<std::uint8_t, 20> sprite{};
+    std::array<std::uint8_t, 64> context{};
+    std::array<std::uint8_t, 4096> stack{};
+    std::array<std::uint8_t, 256> gif{};
+
+    void capture(const Cpu &c) {
+        cpu=c;
+        const auto copy=[](auto &array,unsigned address) {
+            std::memcpy(array.data(),g_ram+address,array.size());
+        };
+        copy(widget,kWidget);
+        copy(list,kList);
+        copy(sprite,kFill);
+        copy(context,kContext);
+        copy(stack,kSp-stack.size());
+        copy(gif,kBuffer);
+    }
+
+    void compare_to(const GuestDraw &other) const {
+        const auto &a=cpu,&b=other.cpu;
+        check(std::memcmp(a.r,b.r,sizeof(a.r))==0,"guest GPR ABI");
+        check(std::memcmp(&a.hi,&b.hi,sizeof(a.hi))==0 &&
+              std::memcmp(&a.lo,&b.lo,sizeof(a.lo))==0,"guest HI/LO ABI");
+        check(std::memcmp(a.f,b.f,sizeof(a.f))==0 && a.fcr31==b.fcr31 && a.facc==b.facc,"guest FPU ABI");
+        check(a.budget==b.budget && a.pc==b.pc && a.sa==b.sa,"guest budget/continuation ABI");
+        check(widget==other.widget && list==other.list && sprite==other.sprite,"guest widget/descriptor/sprite bytes");
+        check(context==other.context && stack==other.stack,"guest context/stack bytes");
+        check(gif==other.gif,"GIF bytes differ from retail AOT");
+    }
+};
+
+using Gauge = void (*)(Cpu&,unsigned,unsigned);
+struct DrawInput {
+    unsigned percent, hue=1;
+    bool visible=true, animate=false;
+};
+
+Packets draw(const std::vector<std::uint8_t> &elf,DrawInput in,Route route=Route::retail,
+             Gauge gauge=unit_0032, GuestDraw *final=nullptr, std::array<GuestDraw, 2> *resume=nullptr) {
     // Restore the mutable retail fill and descriptor, not synthetic packets.
     std::memcpy(g_ram+kList,elf.data()+kList-0xff000,4*48);
     std::memcpy(g_ram+kFill,elf.data()+kFill-0xff000,20);
     std::memset(g_ram+kWidget,0,96);
+    std::memset(g_ram+kContext,0,64);
+    std::memset(g_ram+kBuffer,0x5a,256);
+    std::memset(g_ram+kSp-4096,0xa5,4096);
     st32(kContext,kBuffer);
     st32(kContext+48,0);
     st64(kTexture+32,kTex0);
@@ -70,6 +117,9 @@ Packets draw(const std::vector<std::uint8_t> &elf,unsigned percent,Route route=R
     st32(0xa7a798,0);
 
     Cpu c{};
+    for (unsigned i=1;i<32;++i) c.r[i].d[1]=0xdeadbeeful+i;
+    c.hi.d[1]=0xf00dface;
+    c.lo.d[1]=0xcafef00d;
     c.budget=1000000;
     c.r[4].w[0]=kContext;
     c.r[28].w[0]=kWidget; // Context flags read relative to gp stay zero in this fixture.
@@ -78,15 +128,39 @@ Packets draw(const std::vector<std::uint8_t> &elf,unsigned percent,Route route=R
     if (route==Route::retail) {
         st32(kWidget+4,1728*16);
         st32(kWidget+8,1824*16);
-        st16(kWidget+36,1);
+        st16(kWidget+36,in.visible);
         st16(kWidget+82,220);
         st16(kWidget+84,180);
-        st8(kWidget+87,percent);
-        st8(kWidget+89,percent);
-        st8(kWidget+88,1);
-        st8(kWidget+90,1);
+        st8(kWidget+87,in.percent);
+        st8(kWidget+89,in.animate ? (in.percent+53)%101 : in.percent);
+        st8(kWidget+88,in.hue);
+        st8(kWidget+90,in.animate ? (in.hue+1)%101 : in.hue);
+        st16(kWidget+28,in.animate ? 4 : 0);
+        st32(kWidget+20,(1728+3)*16);
+        st32(kWidget+24,(1824-3)*16);
         c.r[5].w[0]=kWidget;
-        unit_0032(c,270,0); // Retail update and draw: 1CAD24, then its real 1CAE50 call.
+        if (!resume) {
+            gauge(c,270,0); // Actual widget: 1CAD24 -> animation, color and type-0 GIF draw.
+        } else {
+            // Exercise the native/generated ABI when guest execution returns
+            // to the dispatcher at each nested call's depth boundary.
+            constexpr unsigned dispatch_depth=~0u;
+            gauge(c,270,dispatch_depth);
+            check(c.pc==0x1cab88 && c.r[31].w[0]==0x1cad50,"update continuation");
+            gauge(c,266,0);
+            check(c.pc==0x1cad50,"update resume PC");
+            gauge(c,271,dispatch_depth);
+            check(c.pc==0x135474 && c.r[31].w[0]==0x1cadb4,"native tint call continuation");
+            (*resume)[0].capture(c);
+            unit_000D(c,151,0);
+            check(c.pc==0x1cadb4,"fill resume PC");
+            gauge(c,272,dispatch_depth);
+            check(c.pc==0x119060 && c.r[31].w[0]==0x1cae58,"native draw call continuation");
+            (*resume)[1].capture(c);
+            unit_0006(c,77,0);
+            check(c.pc==0x1cae58,"draw resume PC");
+            gauge(c,273,0);
+        }
     } else {
         c.r[5].w[0]=kList;
         if (route==Route::cloned_list) {
@@ -100,9 +174,11 @@ Packets draw(const std::vector<std::uint8_t> &elf,unsigned percent,Route route=R
     const auto return_pc=route==Route::cloned_list || route==Route::wrong_sprite ? 0x1cae58u : kReturn;
     check(c.pc==return_pc && c.r[29].w[0]==kSp,"native draw return/stack ABI");
     const auto size=ld32(kContext)-kBuffer;
-    check(size==(route==Route::retail && percent==0 ? 2u : 3u)*sizeof(SpritePacket),"native packet count");
+    check(size==(route!=Route::retail ? 3u : !in.visible ? 0u : !in.percent ? 2u : 3u)
+                 *sizeof(SpritePacket),"native packet count");
+    if (final) final->capture(c);
     Packets packets(size/sizeof(SpritePacket));
-    std::memcpy(packets.data(),g_ram+kBuffer,size);
+    if (size) std::memcpy(packets.data(),g_ram+kBuffer,size);
     return packets;
 }
 
@@ -137,38 +213,56 @@ int main(int argc,char **argv) { try {
     check(elf.size()==9974324,"retail ELF size");
     std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
     auto &patch=session();
+    // All legal fill levels against multiple hue/animation states, plus the
+    // hidden path. Compare the actual old AOT in the very same GIF consumer.
+    const auto equivalent=[&](DrawInput input, bool split=false) {
+        GuestDraw before, after;
+        std::array<GuestDraw, 2> old_resume, new_resume;
+        draw(elf,input,Route::retail,retail_unit_0032,&before,split ? &old_resume : nullptr);
+        draw(elf,input,Route::retail,unit_0032,&after,split ? &new_resume : nullptr);
+        before.compare_to(after);
+        if (split) for (unsigned i=0;i<old_resume.size();++i) old_resume[i].compare_to(new_resume[i]);
+    };
+    for (unsigned percent=0;percent<=100;++percent)
+        for (unsigned hue:{0u,1u,65u,66u,67u,99u,100u}) {
+            equivalent({percent,hue});
+            equivalent({percent,hue,true,true});
+        }
+    equivalent({70,76,false});
+    equivalent({61,1},true);
+    equivalent({100,99,true,true},true);
     constexpr std::array<unsigned,4> fills{100,61,1,0};
     std::array<Packets,fills.size()> stock;
     for (unsigned i=0;i<fills.size();++i) {
-        stock[i]=draw(elf,fills[i]); // Classic: widescreen unbound.
+        stock[i]=draw(elf,{fills[i]},Route::retail,retail_unit_0032); // Classic retail oracle.
         const unsigned fill=fills[i]*130/100;
         retail_sprite(stock[i].front(),457,587,399,413,0,130,0,14);
         if (fill) retail_sprite(stock[i][1],587-fill,587,399,413,130-fill,130,0,14);
         retail_sprite(stock[i].back(),436,640,334,448,52,256,14,128);
     }
     check(stock[0][0][4]==0x80000000 && stock[0][2][4]==0x80808080,"backing and frame RGBA");
-    const auto foreign=draw(elf,100,Route::foreign_caller),clone=draw(elf,100,Route::cloned_list);
-    const auto wrong=draw(elf,100,Route::wrong_sprite);
+    const auto foreign=draw(elf,{100},Route::foreign_caller),clone=draw(elf,{100},Route::cloned_list);
+    const auto wrong=draw(elf,{100},Route::wrong_sprite);
     std::string error;
     check(patch.bind_cold_boot(elf,error),error.c_str());
-    check(draw(elf,100)==stock[0],"unframed draw must stay classic");
+    check(draw(elf,{100})==stock[0],"unframed draw must stay classic");
     std::uint64_t frame=0;
     for (unsigned i=0;i<fills.size();++i) {
         check(patch.begin_frame(++frame),"wide frame");
-        compare(stock[i],draw(elf,fills[i]));
+        compare(stock[i],draw(elf,{fills[i]}));
         const auto stamp=patch.finish_frame(frame);
         check(stamp.aspect==DisplayAspect::hor_plus_16_9 && stamp.ui_vertices==stock[i].size()*2,"wide ownership/count");
     }
     check(patch.begin_frame(++frame),"foreign controls frame");
-    check(draw(elf,100,Route::foreign_caller)==foreign,"foreign caller admitted");
-    check(draw(elf,100,Route::cloned_list)==clone,"copied list admitted");
-    compare(wrong,draw(elf,100,Route::wrong_sprite),1);
+    check(draw(elf,{100},Route::foreign_caller)==foreign,"foreign caller admitted");
+    check(draw(elf,{100},Route::cloned_list)==clone,"copied list admitted");
+    compare(wrong,draw(elf,{100},Route::wrong_sprite),1);
     check(patch.finish_frame(frame).ui_vertices==4,"wrong resource pairing admitted");
     check(patch.begin_frame(++frame),"movie frame");
     patch.movie_packet();
-    check(draw(elf,100)==stock[0],"movie must stay classic");
+    check(draw(elf,{100})==stock[0],"movie must stay classic");
     const auto movie=patch.finish_frame(frame);
     check(movie.aspect==DisplayAspect::native_4_3 && movie.ui_vertices==0,"movie presentation changed");
-    std::cout<<"PASS retail encounter gauge: full/partial/minimum/empty, right edge and width, unchanged non-X bytes, classic and foreign refusals\n";
+    std::cout<<"PASS native encounter draw vs retail AOT: fill 0..100, hue/animation variants, guest state and GIF bytes, depth resumes, wide geometry and ownership\n";
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

@@ -1,4 +1,4 @@
-"""Execute the pinned retail encounter draw through its original GIF packet stores."""
+"""Diff the native encounter preparation against the pinned retail AOT and its GIF consumer."""
 import os
 from pathlib import Path
 import re
@@ -17,7 +17,6 @@ PINS = {
     '0007': '18d9161be631d24d2bd5c30e5f4937ea8fecb7ace482be49b85b33bfdc1b1ce6',
     '000D': '014759f42a844b1411b339f67d662afd51b8edc9cee649ff7a67ae793d24497e',
     '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
-    '0032': '6d832a62aaf209d4814ca47c027e851bb5065b77597118d7773bfa38e75229d5',
 }
 SPANS = {
     '0005': [(0x1147e8, 0x114a90), (0x1163b0, 0x116420), (0x116588, 0x116690)],
@@ -36,9 +35,9 @@ def test_retail_encounter_gauge_packets(tmp_path):
     assert elf_path and seed_path
     elf, seed = Path(elf_path), Path(seed_path)
     wide.elf_binding(elf)
-    transformed, _ = wide.composition_transform(
-        {name: (seed / name).read_bytes() for name in wide.COMPOSITION_UNITS}, True)
-    units = {unit: transformed[f'unit_{unit}.cpp'].decode() for unit in ('0005', '0006')}
+    originals = {name: (seed / name).read_bytes() for name in wide.COMPOSITION_UNITS}
+    transformed, _ = wide.composition_transform(originals, True)
+    units = {unit: transformed[f'unit_{unit}.cpp'].decode() for unit in ('0005', '0006', '0032')}
     for unit, digest in PINS.items():
         contents = (seed / f'unit_{unit}.cpp').read_bytes()
         assert wide.sha(contents) == digest, f'{unit} AOT drift'
@@ -52,8 +51,9 @@ def test_retail_encounter_gauge_packets(tmp_path):
     fpu_compare, = re.findall(r'inline void fpu_compare\([^\n]+\n[^}]+}', header)
     code = (ROOT / 'tests/encounter_gauge_widescreen.cpp').read_text()
     code += '\nnamespace ps2 {\n' + '\n'.join([*helpers, fpu_compare]) + '\n}\n'
-    for unit, spans in SPANS.items():
-        source = units[unit]
+    for unit, name, source in [(unit, 'unit_' + unit, text) for unit, text in units.items()] + [
+            ('0032', 'retail_unit_0032', originals[wide.GAUGE_UNIT].decode())]:
+        spans = SPANS[unit]
         body = ''.join(source[source.index(f'L_{lo:08X}:\n'):source.index(f'L_{hi:08X}:\n')]
                        + '\nthrow std::runtime_error("slice fallthrough");\n' for lo, hi in spans)
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
@@ -70,7 +70,9 @@ def test_retail_encounter_gauge_packets(tmp_path):
                                ('L_001354C0', 'L_001354D4', 'L_001354F0', 'L_00135504', 'L_00135520', 'L_00135534'))
             body = body.replace(old, new + 'default: throw std::runtime_error("unselected table edge");}')
         traps = sorted(set(re.findall(r'goto (L_[0-9A-F]+);', body)) - labels)
-        code += (f'\nvoid unit_{unit}(Cpu &c,unsigned entry,unsigned depth) {{\n switch(entry){{'
+        if name == 'retail_unit_0032':
+            body = body.replace('unit_0032(c,', 'retail_unit_0032(c,')
+        code += (f'\nvoid {name}(Cpu &c,unsigned entry,unsigned depth) {{\n switch(entry){{'
                  + ''.join(f'case {entry}u:goto {label};' for entry, label in entries)
                  + f'default:throw std::runtime_error("unselected {unit} entry");}}\n'
                  + body + ''.join(f'{label}:throw std::runtime_error("unselected edge {label}");\n' for label in traps)
@@ -82,5 +84,6 @@ def test_retail_encounter_gauge_packets(tmp_path):
     cxx = shlex.split(os.environ.get('CXX', 'g++'))
     subprocess.run([*cxx, '-std=c++20', '-O1', '-g', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                     '-Wno-attributes', '-no-pie', '-I' + str(ROOT / 'native'), '-I' + str(include),
-                    str(source), str(ROOT / 'native/at1_widescreen.cpp'), '-o', str(binary)], check=True, timeout=120)
+                    str(source), str(ROOT / 'native/at1_widescreen.cpp'),
+                    str(ROOT / 'native/at1_encounter_gauge.cpp'), '-o', str(binary)], check=True, timeout=120)
     subprocess.run([str(binary), str(elf)], check=True, timeout=30)

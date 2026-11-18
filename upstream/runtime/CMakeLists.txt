@@ -69,6 +69,7 @@ else()
         runtime/src/at1_story_controls.cpp
         runtime/src/at1_text_bootstrap.cpp
         runtime/src/at1_widescreen.cpp
+        runtime/src/at1_encounter_gauge.cpp
         runtime/src/at1_fastboot.cpp
         runtime/src/at1_native_resources.cpp
         runtime/src/at1_resource_package.cpp
