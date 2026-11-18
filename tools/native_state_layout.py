@@ -1,13 +1,15 @@
-"""Read-only v11/v12 machine-state layout preflight, NOT native load validation.
+"""Machine-state layout preflight and isolated QA copies, NOT native load validation.
 
 Source contract: runtime/src/system.cpp::machine_state, ps2/state.hpp and
 ps2/cpu.hpp; v12 prefix: native/at1_native_resources.cpp::Session::state.
 The pinned nine-font metadata below comes from the exact kBlobSha256 package.
-No tag search, unknown-version fallback, package IO, or machine-state mutation.
+No tag search, unknown-version fallback, package IO, or source-state mutation.
 The native reader still owns package readiness and all later subsystem checks.
 """
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 import struct
 from typing import BinaryIO, NamedTuple
 
@@ -119,3 +121,42 @@ def read_layout(stream: BinaryIO) -> Layout:
     stream.seek(frame_offset)
     frame = struct.unpack('<Q', _exact(stream, 8))[0]
     return Layout(version, cpu_offset, ram_offset, frame_offset, frame, pc, active, pending)
+
+
+def prepare_qa_resume(state: Path, source_card: Path, run: Path, stop_frame: int) -> dict:
+    """Copy an explicitly selected QA checkpoint/card; never launch against sources.
+
+    Versioned header/resource-prefix preflight only. The native reader still
+    validates the verified package and full machine state.
+    --frames remains the runtime's absolute stopping frame, not a duration.
+    """
+    state, source_card = state.resolve(strict=True), source_card.resolve(strict=True)
+    if not state.is_file() or not source_card.is_file() or state == source_card or not source_card.stat().st_size:
+        raise ValueError('explicit distinct QA state and nonempty QA card required')
+    with state.open('rb') as f:
+        layout = read_layout(f)
+    loaded_frame = layout.frame
+    if stop_frame <= loaded_frame:
+        raise ValueError('absolute --frames must exceed checkpoint frame')
+    targets = (run/'resume.state', run/'card.ps2', run/'resume.state.ps2')
+    if any(p.exists() or p.is_symlink() for p in targets):
+        raise ValueError('fresh owned resume targets required; refusing overwrite')
+    def copy(source: Path, target: Path) -> str:
+        before = source.stat(); digest = hashlib.sha256()
+        with source.open('rb') as inp, target.open('xb') as out:
+            for chunk in iter(lambda: inp.read(1024*1024), b''):
+                out.write(chunk); digest.update(chunk)
+        after = source.stat()
+        if (before.st_dev,before.st_ino,before.st_size,before.st_mtime_ns) != (after.st_dev,after.st_ino,after.st_size,after.st_mtime_ns):
+            raise ValueError('QA source changed while copying')
+        return digest.hexdigest()
+    state_sha = copy(state, targets[0]); card_sha = copy(source_card, targets[1])
+    if copy(targets[1], targets[2]) != card_sha:
+        raise ValueError('QA checkpoint card sidecar copy mismatch')
+    return {'scope':'explicit QA copies only; native reader owns full validation',
+            **layout.metadata(),
+            'source_state':str(state),'source_card':str(source_card),
+            'state_sha256':state_sha,'card_sha256':card_sha,
+            'loaded_frame':loaded_frame,'absolute_stop_frame':stop_frame,
+            'planned_advance_frames':stop_frame-loaded_frame,'owned_state':str(targets[0]),
+            'owned_card':str(targets[1]),'source_paths_passed_to_runtime':False}

@@ -30,7 +30,6 @@ def load(name, file):
 
 
 layout = load('reader_contract', 'native_state_layout.py')
-probe = load('resume_contract', 'probe_native.py')
 battle = load('battle_contract', 'windows_battle_probe.py')
 
 
@@ -103,7 +102,7 @@ def test_actual_writer_offsets_and_both_diagnostic_consumers(production, tmp_pat
     card = tmp_path / 'qa.ps2'; card.write_bytes(b'explicit QA fixture, not user card')
     run_dir = tmp_path / 'owned'; run_dir.mkdir()
     before = (source.stat().st_mtime_ns, card.read_bytes())
-    resume = probe.prepare_qa_resume(source, card, run_dir, expected['frame'] + 5)
+    resume = layout.prepare_qa_resume(source, card, run_dir, expected['frame'] + 5)
     assert resume['loaded_frame'] == expected['frame'] and resume['planned_advance_frames'] == 5
     assert resume['state_version'] == (11 if filename == 'v11.state' else 12)
     assert (run_dir/'resume.state').read_bytes() == source.read_bytes()
@@ -174,7 +173,7 @@ def test_hostile_prefix_matches_actual_native_structural_guards(production, tmp_
     assert run([production[1], 'prefix', BLOB, path]).strip() == 'refused'
     card = tmp_path/'qa.ps2'; card.write_bytes(b'QA')
     owned = tmp_path/'owned'; owned.mkdir()
-    with pytest.raises(ValueError): probe.prepare_qa_resume(path, card, owned, expected['frame']+1)
+    with pytest.raises(ValueError): layout.prepare_qa_resume(path, card, owned, expected['frame']+1)
     assert not tuple(owned.iterdir())
     with pytest.raises((ValueError, RuntimeError)): battle.inspect_state(path)
 
@@ -193,7 +192,7 @@ def test_prefix_and_cpu_truncation_refused_without_tag_search(production, tmp_pa
     with pytest.raises((ValueError, RuntimeError)): battle.inspect_state(path)
     card = tmp_path/'qa.ps2'; card.write_bytes(b'QA')
     owned = tmp_path/'owned'; owned.mkdir()
-    with pytest.raises(ValueError): probe.prepare_qa_resume(path,card,owned,0x100000003)
+    with pytest.raises(ValueError): layout.prepare_qa_resume(path,card,owned,0x100000003)
     assert not tuple(owned.iterdir())
 
 
@@ -213,7 +212,7 @@ def test_wrong_headers_versions_and_truncated_frame_envelope(production, tmp_pat
     with pytest.raises((ValueError, RuntimeError)): battle.inspect_state(path)
     card = tmp_path/'qa.ps2'; card.write_bytes(b'QA')
     owned = tmp_path/'owned'; owned.mkdir()
-    with pytest.raises(ValueError): probe.prepare_qa_resume(path,card,owned,expected['frame']+1)
+    with pytest.raises(ValueError): layout.prepare_qa_resume(path,card,owned,expected['frame']+1)
     assert not tuple(owned.iterdir())
 
 
