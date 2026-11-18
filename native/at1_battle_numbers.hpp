@@ -1,5 +1,7 @@
 #pragma once
 
+#include "at1_named_text.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -118,6 +120,61 @@ bool paint(const Row &row,Pixel pixel,std::span<std::uint32_t> out) {
             }
     }
     return true;
+}
+
+namespace detail {
+inline std::optional<std::u32string> formatted_text(const Row &row, const named_text::Program &pattern) {
+    const auto current = row.current.number.text();
+    const auto maximum = row.maximum.number.text();
+    const std::u32string a(current.begin(), current.end()), b(maximum.begin(), maximum.end());
+    const std::array<std::u32string_view, 2> values{a,b};
+    const auto count = row.kind == Kind::burst ? 1u : 2u;
+    return named_text::render(pattern, std::span(values).first(count));
+}
+
+template<class Pixel>
+bool paint_formatted(const Row &row, std::u32string_view text, Pixel pixel, std::span<std::uint32_t> out) {
+    // Explicit alternate patterns use the available glyph advances. Keep the
+    // entire line inside the original draw extent and align it at the right.
+    const auto width = row.width(), height = row.height();
+    std::array<Glyph, named_text::max_pattern_scalars> glyphs{};
+    if (out.size() != std::size_t(width)*height || text.size() > glyphs.size()) return false;
+    unsigned text_width = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto scalar = text[i];
+        if (scalar > 0x7f) return false;
+        auto &cell = glyphs[i];
+        cell = scalar == U' ' ? Glyph{0,0,row.kind == Kind::burst ? 6u : 3u,0} :
+                               glyph(row.kind, static_cast<char>(scalar));
+        if (!cell.width || cell.width > width-text_width || cell.height > height) return false;
+        text_width += cell.width;
+    }
+    std::fill(out.begin(), out.end(), 0);
+    unsigned left = width - text_width;
+    for (const auto &cell : std::span(glyphs).first(text.size())) {
+        for (unsigned y = 0; y < cell.height; ++y) {
+            for (unsigned x = 0; x < cell.width; ++x) {
+                const auto color = pixel(cell.u+x,cell.v+y);
+                if ((color>>24) > 128) return false;
+                if (color>>24) out[y*width+left+x] = color;
+            }
+        }
+        left += cell.width;
+    }
+    return true;
+}
+}
+
+template<class Pixel>
+bool paint_display(const Row &row, const named_text::Program *format, Pixel pixel, std::span<std::uint32_t> out) {
+    if (format) {
+        const auto text = detail::formatted_text(row, *format);
+        bool changed = text && text->size() != row.glyphs();
+        if (text && !changed)
+            for (unsigned i = 0; i < row.glyphs(); ++i) changed |= (*text)[i] != char32_t(row.scalar(i));
+        if (changed && detail::paint_formatted(row, *text, pixel, out)) return true;
+    }
+    return paint(row, pixel, out);
 }
 
 // Only the original live formatter may publish rows. The graphics owner must

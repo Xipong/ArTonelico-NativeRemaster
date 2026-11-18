@@ -39,14 +39,14 @@ inline std::optional<Program> compile(std::string_view bytes,
                                       std::span<const std::string_view> required = {}) {
     if (bytes.size() > max_bytes || required.size() > max_fields) return {};
     std::u32string decoded;
-    if (utf8::decode(bytes, max_pattern_scalars, decoded) != utf8::Error::none) return {};
+    if (utf8::decode(bytes, max_pattern_scalars, decoded) != utf8::Error::none ||
+        !std::all_of(decoded.begin(), decoded.end(), display_scalar)) return {};
     const std::u32string_view text(decoded);
     Program result;
     result.fields = required.size();
     unsigned seen = 0;
     for (std::size_t pos = 0; pos < text.size();) {
         const auto scalar = text[pos++];
-        if (!display_scalar(scalar)) return {};
         if (scalar != U'{' && scalar != U'}') {
             result.parts[result.size++].literal = scalar;
             continue;

@@ -1,7 +1,9 @@
 #pragma once
 #include "at1_utf8.hpp"
+#include "at1_named_text.hpp"
 #include <algorithm>
 #include <array>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -20,12 +22,19 @@ inline constexpr std::string_view name_ids[] = {
 };
 inline constexpr std::string_view heading_ids[] = {"heading.reyvateil", "heading.commands"};
 inline constexpr std::string_view stat_ids[] = {"stat.hp", "stat.mp"};
+inline constexpr std::array<std::string_view, 2> format_ids{"format.stats", "format.burst"};
+inline constexpr std::array<std::string_view, 2> stats_fields{"current", "max"};
+inline constexpr std::array<std::string_view, 1> burst_fields{"value"};
+
+enum FormatSlot { stats_format, burst_format };
+using Formats = std::array<std::optional<named_text::Program>, format_ids.size()>;
 
 struct Table {
     std::array<std::u32string, std::size(command_ids)> commands;
     std::array<std::u32string, std::size(name_ids)> names;
     std::array<std::u32string, std::size(heading_ids)> headings;
     std::array<std::u32string, std::size(stat_ids)> stats;
+    Formats formats;
 };
 
 inline std::u32string_view text_or(std::u32string_view edited, std::u32string_view original) {
@@ -53,6 +62,17 @@ inline Table parse(std::string_view data) {
         if (tab == std::string_view::npos) fail("expected ID and text separated by a tab");
         const auto id = row.substr(0, tab);
         const auto target = row.substr(tab + 1);
+        const auto format = std::find(format_ids.begin(), format_ids.end(), id);
+        if (format != format_ids.end()) {
+            const auto slot = std::size_t(format - format_ids.begin());
+            auto &program = table.formats[slot];
+            if (program) fail("duplicate numeric format ID");
+            const auto fields = slot == stats_format ? std::span<const std::string_view>(stats_fields) :
+                                                       std::span<const std::string_view>(burst_fields);
+            program = named_text::compile(target, fields);
+            if (!program) fail("invalid named numeric format");
+            continue;
+        }
         const auto find = [id](const auto &ids, auto &values) -> std::u32string * {
             const auto found = std::find(std::begin(ids), std::end(ids), id);
             return found == std::end(ids) ? nullptr : &values[std::size_t(found - std::begin(ids))];
@@ -83,5 +103,17 @@ inline Table load(const std::filesystem::path &path) {
     if (!file.read(bytes.data(), size) || file.peek() != std::char_traits<char>::eof())
         throw std::runtime_error("battle text file changed during read");
     return parse(bytes);
+}
+
+// The runtime is configured once per process. A numbered widget and a label
+// must observe the same bytes even if an editor changes the file between draws.
+inline const Table &load_runtime(const std::filesystem::path &path) {
+    struct Snapshot { Table table; std::exception_ptr error; };
+    static const auto snapshot = [&] {
+        try { return Snapshot{load(path), {}}; }
+        catch (...) { return Snapshot{{}, std::current_exception()}; }
+    }();
+    if (snapshot.error) std::rethrow_exception(snapshot.error);
+    return snapshot.table;
 }
 }

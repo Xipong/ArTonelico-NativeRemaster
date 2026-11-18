@@ -27,6 +27,8 @@ int main() {
                                       "{value}\xed\xa0\x80", "{value}\xc0\x80", "literal"}) {
         assert(!named::compile(rejected, field));
     }
+    constexpr std::array<std::string_view,1> invalid_schema{"value\t"};
+    assert(!named::compile("{value\t}", invalid_schema));
     assert(!named::compile(std::string(97, 'a')));
     std::string oversized;
     for (unsigned i = 0; i < 65; ++i) oversized += "\xf0\x9f\x8e\xb2";

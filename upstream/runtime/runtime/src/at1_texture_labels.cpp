@@ -316,20 +316,22 @@ bool paint_battle_headings(std::u32string_view reyvateil, std::u32string_view co
                     canvas.rgba.data()+(top.height*scale+y)*width*scale);
     return true;
 }
-at1::battle_text::Table battle_words;
 void prepare_battle_captions() {
     if(battle.attempted || !state.ready) return;
     battle.attempted=true;
     const auto face=std::find_if(state.faces.begin(),state.faces.end(),[](const auto &f){return f.em==24;});
     if(face==state.faces.end())return;
     const auto path=os::env("PS2_AT1_BATTLE_TEXT");
+    const at1::battle_text::Table empty_words;
+    const at1::battle_text::Table *loaded_words = nullptr;
     if(!path.empty()) {
-        try { battle_words=at1::battle_text::load(os::path(path)); }
+        try { loaded_words=&at1::battle_text::load_runtime(os::path(path)); }
         catch(const std::exception &e) {
             std::fprintf(stderr,"[at1-battle-text] %s; original sprites retained\n",e.what());return;
         }
         std::fprintf(stderr,"[at1-battle-text] loaded editable captions\n");
     }
+    const auto &battle_words = loaded_words ? *loaded_words : empty_words;
     const auto warn_fit=[](std::string_view id) {
         std::fprintf(stderr,"[at1-battle-text] %.*s does not fit its game slot; original sprite retained\n",
                      int(id.size()),id.data());

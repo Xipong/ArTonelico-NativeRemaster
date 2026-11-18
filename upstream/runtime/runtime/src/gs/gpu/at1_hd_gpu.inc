@@ -93,6 +93,18 @@ bool number_shape(const std::uint32_t *p, const battle_numbers::Row &row, unsign
            p[18]==f((bounds.u+bounds.width)*16+8) && p[19]==f((bounds.v+bounds.height)*16+8);
 }
 
+const ::at1::battle_text::Formats &battle_number_formats() {
+    static const auto formats = [] {
+        try {
+            const auto path = os::env("PS2_AT1_BATTLE_TEXT");
+            if (!path.empty()) return ::at1::battle_text::load_runtime(os::path(path)).formats;
+        } catch (const std::exception &e) {
+            std::fprintf(stderr, "[at1-battle-numbers] using default formats: %s\n", e.what());
+        }
+        return ::at1::battle_text::Formats{};
+    }();
+    return formats;
+}
 struct NumberCache {
     struct Entry {
         battle_numbers::Number current, maximum;
@@ -124,7 +136,11 @@ struct NumberCache {
         auto entry=std::find_if(rows.begin(),rows.end(),key_match);
         if (entry==rows.end()) {
             std::vector<std::uint32_t> pixels(row.width()*row.height());
-            if (!battle_numbers::paint(row,[&](unsigned x,unsigned y){return atlas->pixel(x,y);},pixels)) return ~0u;
+            const auto slot = row.kind == battle_numbers::Kind::burst ? ::at1::battle_text::burst_format :
+                                                                       ::at1::battle_text::stats_format;
+            const auto &format = battle_number_formats()[slot];
+            const auto pixel = [&](unsigned x, unsigned y) { return atlas->pixel(x,y); };
+            if (!battle_numbers::paint_display(row, format ? &*format : nullptr, pixel, pixels)) return ~0u;
             entry=rows.begin()+next;
             next=(next+1)%rows.size();
             *entry={row.current.number,row.maximum.number,row.kind,std::move(pixels)};

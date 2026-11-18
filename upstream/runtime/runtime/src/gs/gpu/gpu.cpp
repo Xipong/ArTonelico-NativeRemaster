@@ -11,6 +11,7 @@
 #include "at1_hd_textures.hpp"
 #include "at1_battle_materials.hpp"
 #include "at1_battle_numbers.hpp"
+#include "at1_battle_text.hpp"
 #include "at1_battle_glyphs.hpp"
 #include "at1_native_ui_bridge.hpp"
 #include "replacement_stream.hpp"

@@ -27,3 +27,7 @@ stat.mp	MP
 # AT_BATTLE2: заголовки панели боя
 heading.reyvateil	Рейватель
 heading.commands	Команды
+
+# Чтобы включить числовой формат, удалите «# » в начале строки.
+# format.stats	{max}/{current}
+# format.burst	%{value}

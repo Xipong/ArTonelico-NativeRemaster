@@ -22,4 +22,5 @@ class BattleNumbers(unittest.TestCase):
             if atlas:
                 self.assertEqual(hashlib.sha256(Path(atlas).read_bytes()).hexdigest(),
                                  '26ad39b9aec4b37b82a0bcdc2634e6e3a7bc44e8105af8e689f7af94b135469a')
-            subprocess.run([str(program), *([atlas] if atlas else [])], check=True)
+            fixture = Path(directory) / 'authored.at1text'
+            subprocess.run([str(program), str(fixture), *([atlas] if atlas else [])], check=True)

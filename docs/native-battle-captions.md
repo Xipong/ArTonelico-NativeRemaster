@@ -97,7 +97,17 @@ position at the active render percentage.
 
 Numbers work in Japanese and the Russian prologue. The editable UTF-8 table
 continues to control labels such as HP/MP labels and ring commands.
-The current/maximum format and percent sign follow the original game.
+Optional `format.stats` and `format.burst` rows in the same UTF-8 table control
+the numeric text at the next launch. The stats pattern must contain
+`{current}` and `{max}` once each. The Burst pattern must contain `{value}`
+once. The commented examples show how to change field order or move the
+percent sign. The parser treats a literal percent sign as text and accepts
+up to 256 UTF-8 bytes and 96 Unicode scalars per pattern.
+
+The numeric glyph set covers digits, ASCII spaces, and the slash for stats or
+the percent sign for Burst. An alternate line that needs an unavailable
+glyph or exceeds the available width uses the default format. Japanese
+keeps its default numeric format when the edited Russian table is absent.
 Unexpected decimal strings, overlapping runs, or unverified draw state use
 original rendering. The same fallback applies when the original number sprites
 span more than one draw batch.
