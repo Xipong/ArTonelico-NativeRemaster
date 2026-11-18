@@ -117,7 +117,6 @@ bool *block_end(const Voice &v) {
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
 std::uint64_t g_next_tick = 0;
-bool g_reverb_off = false;  // PS2_SPU2_REVERB=0 leaves the reverb out (to compare with the sound from before it existed)
 bool g_tick_pending = false;
 std::uint64_t g_first_tick = 0, g_last_tick = 0;
 
@@ -276,7 +275,7 @@ Routing routing(const Core &k) {
     const auto pair = [&k](std::uint32_t off) { return static_cast<std::uint32_t>(k.regs[off >> 1]) | static_cast<std::uint32_t>(k.regs[(off + 2) >> 1] & 0xFFu) << 16; };
     const std::uint16_t mmix = k.regs[0x198 >> 1];
     Routing r;
-    r.reverb = (k.attr & 0x80u) != 0 && !g_reverb_off;
+    r.reverb = (k.attr & 0x80u) != 0;
     r.dry[0] = pair(0x188);
     r.dry[1] = pair(0x190);
     if (r.reverb) {
@@ -820,15 +819,8 @@ bool trace_kon() {
 }
 double trace_time() { return g_first_tick ? static_cast<double>(kernel::now() - g_first_tick) / 36864000.0 : 0.0; }
 
-// The chip takes a key on within a sample: ENDX, ENVX and NAX of the voice start over at once. The sound driver may look at them
-// right after the key on (Urban Reign's NUSOUND does), and a voice still marked as ended there is taken for a free one and given to
-// the next sound, so the first sound (a fighter's cry when knocked out) never plays. PS2_SPU2_KON_LATE=1 keeps the old way (the key
-// on waits for the next batch of 32 samples), to compare.
-bool kon_late() {
-    static const bool on = std::getenv("PS2_SPU2_KON_LATE") != nullptr;
-    return on;
-}
-
+// Key-on publishes fresh ENDX, ENVX and NAX immediately, before a driver can
+// inspect or reuse the voice. The old batch-delayed path is no longer supported.
 void key(Core &k, std::uint32_t mask, bool on) {
     for (int i = 0; i < 24; ++i) {
         if (!(mask & (1u << i))) continue;
@@ -838,7 +830,7 @@ void key(Core &k, std::uint32_t mask, bool on) {
                          on ? "on" : "off", v.key_on ? 1 : 0, static_cast<int>(v.phase), v.env.level, v.end ? 1 : 0, v.ssa);
         if (on) {
             v.key_on = true;
-            if (!kon_late()) key_on(v);
+            key_on(v);
         } else if (v.key_on) v.key_on = false;
         else if (v.phase != kOff) v.phase = kRelease;
     }
@@ -970,7 +962,6 @@ void reset() {
     std::memset(g_reverb_history, 0, sizeof g_reverb_history);
     g_spdif_out = g_spdif_mode = g_spdif_media = 0;
     g_next_tick = 0;
-    g_reverb_off = os::env("PS2_SPU2_REVERB") == "0";
     g_tick_pending = false;
     g_first_tick = g_last_tick = 0;
     const std::string chip = os::env("PS2_DUMP_AUDIO"), out = os::env("PS2_AUDIO_DUMP");
