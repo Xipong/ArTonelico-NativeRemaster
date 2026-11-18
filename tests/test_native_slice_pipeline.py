@@ -203,7 +203,7 @@ def export_fixture(composed):
         port=ep.port
         # Stage the actual System and component dependencies declared by CMake.
         native_files=(*port.SLICE_NATIVE_FILES,*port.SYSTEM_NATIVE_FILES,*port.TEXTURE_LABEL_NATIVE_FILES,
-                      *port.COMPONENT_NATIVE_FILES)
+                      *port.COMPONENT_NATIVE_FILES,port.STREAM_NATIVE)
         for n in native_files:
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
             ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())

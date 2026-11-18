@@ -19,13 +19,13 @@ The producer needs room for one logical disc plus small indexes and filesystem o
 | `SOUND/...` | `audio/...` |
 | Bytes outside named file extents | `_disc/gap-<n>.bin` in disc order (starting at 0) |
 
-Component bytes are unchanged; no codec conversion or archive unpacking takes place. Gap files preserve filesystem metadata, padding and any other bytes not covered by named file extents. There is no second ISO or PAK in the output.
+The importer preserves component bytes unchanged. Gap files preserve filesystem metadata, padding and any other bytes not covered by named file extents. There is no second ISO or PAK in the output. A native PLAYER export from this tree automatically replaces the physical retail `STREAM.AFS` file with [named ADX tracks and its compatibility sidecar](installed-stream-audio.md), without modifying the import.
 
 Place the resulting `game-data` beside the Windows launcher or pass `ArTonelicoLauncher.exe --game-data <directory>`. The runtime reads those files directly. ISO and AT1PAK01 are inputs only to the offline importer; neither is a game launch or PLAYER packaging option.
 
 ## Index and offline admission
 
-`disc.at1layout` is ASCII, LF-terminated. It starts with `AT1LAY01`, then `<logical-bytes>\t<logical-sha256>`, then one `<offset>\t<size>\t<sha256>\t<relative-path>` row per nonempty extent, in logical byte order. `\t` denotes a literal tab. Each row covers its entire component file starting at file offset zero. Rows cover the disc exactly. Index size is limited to 1 MiB and 4096 extents; logical size is bounded at 16 GiB and pinned to the supported retail image.
+`disc.at1layout` is ASCII, LF-terminated. It starts with `AT1LAY01`, then `<logical-bytes>\t<logical-sha256>`, then one `<offset>\t<size>\t<sha256>\t<relative-path>` row per nonempty extent, in logical byte order. `\t` denotes a literal tab. Each row covers its entire logical component starting at file offset zero, including the virtual `STREAM.AFS` extent in a split install. Rows cover the disc exactly. Index size is limited to 1 MiB and 4096 extents; logical size is bounded at 16 GiB and pinned to the supported retail image.
 
 `manifest.json` records schema `2`, kind `at1-native-game-data`, format `AT1LAY01`, retail identity and the ordered extent inventory followed by the index entry. Offline validation verifies the inventory and the exact directory tree, reparses ISO9660 via the logical extent mapping, and recomputes each file SHA-256 and the pinned retail disc and ELF SHA-256. The validation result also includes the measured manifest size and SHA-256. Optional root-level `fonts.at1res` or `fonts.at1res.d` adjuncts are owned by the resource exporter and not part of this inventory.
 

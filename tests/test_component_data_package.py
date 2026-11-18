@@ -18,9 +18,10 @@ import test_package_port as base
 disc = importer_fixture.disc
 port = base.port
 TOOLS = ('tools/build_component_data.py', 'tools/asset_filesystem.py',
-         'tools/at1_pak.py', 'tools/build_game_data.py')
+         'tools/at1_pak.py', 'tools/build_game_data.py', 'tools/install_stream_audio.py')
 MIRRORS = {'native/at1_game_data_layout.hpp': 'runtime/include/at1_game_data_layout.hpp',
-           'native/at1_game_data_layout.cpp': 'runtime/src/at1_game_data_layout.cpp'}
+           'native/at1_game_data_layout.cpp': 'runtime/src/at1_game_data_layout.cpp',
+           'native/at1_installed_stream.hpp': 'runtime/include/at1_installed_stream.hpp'}
 
 
 @pytest.fixture
@@ -42,6 +43,11 @@ def component(disc):
                             'ISO_SHA256': hashlib.sha256(logical_bytes).hexdigest(),
                             'ELF_SHA256': hashlib.sha256(sources['boot.elf'][1]).hexdigest()}
                 for key, value in identity.items():
+                    source, count = re.subn(rf'^{key} = .+$', f'{key} = {value!r}', source, flags=re.M)
+                    assert count == 1
+            if name == 'tools/install_stream_audio.py' and importer_fixture.cd.streams.COMPONENT_PATH in sources:
+                for key in ('COMPONENT_OFFSET', 'ARCHIVE_BYTES', 'ARCHIVE_SHA256', 'COUNT', 'COMPAT_BYTES', 'COMPAT_SHA256'):
+                    value = getattr(importer_fixture.cd.streams, key)
                     source, count = re.subn(rf'^{key} = .+$', f'{key} = {value!r}', source, flags=re.M)
                     assert count == 1
             base.put(case.project, name, source)
@@ -152,7 +158,7 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
         assert {f'game-data/{row["path"]}': {'size': row['size'], 'sha256': row['sha256']}
                 for row in imported['files']} == files
         assert port.binding(source) == before
-    for member in ('tools/asset_filesystem.py', 'native/at1_game_data_layout.hpp',
+    for member in ('tools/asset_filesystem.py', 'tools/install_stream_audio.py', 'native/at1_game_data_layout.hpp',
                    'upstream/runtime/runtime/src/at1_game_data_layout.cpp'):
         with pytest.raises(ValueError, match='required archive inventory missing'):
             port.verify_archive(case.rewrite_archive({member: None}))
@@ -223,3 +229,71 @@ def test_archive_rehash_of_all_file_bindings_does_not_bypass_logical_sha(compone
 
     with pytest.raises(ValueError, match='logical SHA-256 mismatch'):
         port.verify_archive(case.rewrite_archive(changes, rebind))
+
+
+@pytest.mark.parametrize('disc', ['split-stream'], indirect=True)
+def test_native_player_writes_split_stream_and_verifies_physical_and_logical_bytes(component, monkeypatch):
+    case, data, original_files = component
+    streams = importer_fixture.cd.streams
+    monkeypatch.setattr(port, 'installed_stream_helper', lambda: streams)
+    raw, tracks, compat = importer_fixture.invented_stream()
+    stream_name = 'game-data/' + streams.COMPONENT_PATH
+    expected = {f'{stream_name}/{name}': content for name, content in (tracks | {streams.COMPAT_FILE: compat}).items()}
+    archive = data / streams.COMPONENT_PATH
+    before = archive.stat()
+    args = ['--player', '--native-only', '--project', case.project, '--runtime-source', case.runtime,
+            '--runtime-build', case.nb, '--launcher-build', case.lb, '--mingw-root', case.mingw,
+            '--sdl-root', case.sdl, '--wgpu-notices', case.notices, '--game-data', data, '--destination', case.destination]
+    args = [str(value) for value in args]
+    original_binding = case.native_receipt['canonical_native_sources'].pop('native/at1_installed_stream.hpp')
+    base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
+    assert port.main([*args, '--check']) == 2
+    assert not case.destination.exists()
+    case.native_receipt['canonical_native_sources']['native/at1_installed_stream.hpp'] = original_binding
+    base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
+    assert port.main(args) == 0
+    assert (archive.stat().st_mtime_ns, archive.read_bytes()) == (before.st_mtime_ns, raw)
+
+    extracted = case.root / 'relocated install'
+    with zipfile.ZipFile(case.destination) as zipped:
+        names = set(zipped.namelist())
+        assert stream_name not in names and {name for name in names if name.startswith(stream_name + '/')} == set(expected)
+        assert {name: zipped.read(name) for name in expected} == expected
+        for name in ('manifest.json', 'disc.at1layout'):
+            assert zipped.read('game-data/' + name) == (data / name).read_bytes()
+        zipped.extractall(extracted)
+    record = port.verify_archive(case.destination)['provenance']['game_data']['files']
+    local = importer_fixture.cd.validate_component_data_dir(extracted / 'game-data')
+    assert record == {'game-data/' + r['path']: {'size': r['size'], 'sha256': r['sha256']} for r in local['files']}
+    assert set(record) == set(original_files) - {stream_name} | expected.keys()
+
+    opens = []
+    open_member = zipfile.ZipFile.open
+    def counted(zipped, name, *args, **kwargs):
+        if getattr(name, 'filename', name) in expected:
+            opens.append(name)
+        return open_member(zipped, name, *args, **kwargs)
+    with monkeypatch.context() as m:
+        m.setattr(zipfile.ZipFile, 'open', counted)
+        assert port.verify_archive(case.destination)['membership_crc_sha256_verified']
+        assert sorted(opens) == sorted(expected)  # CRC verification does not re-inflate tracks
+
+    def rebind(manifest):
+        manifest['provenance']['game_data']['files'] = {n: v for n, v in manifest['files'].items() if n.startswith('game-data/')}
+
+    first = stream_name + '/first.adx'
+    compat_name = stream_name + '/' + streams.COMPAT_FILE
+    for changes, message in (
+        ({stream_name: raw}, 'split STREAM.AFS binding mismatch'),
+        ({stream_name: raw, **dict.fromkeys(expected)}, 'must ship split STREAM.AFS'),
+        ({first: None}, 'split STREAM.AFS inventory mismatch'),
+        ({compat_name: b'!' + compat[1:]}, 'complement SHA-256 mismatch'),
+        ({first: b'!' + expected[first][1:]}, 'do not reconstruct the retail STREAM.AFS digest'),
+    ):
+        with pytest.raises(ValueError, match=message):
+            port.verify_archive(case.rewrite_archive(changes, rebind))
+
+    bad_track = extracted / first
+    bad_track.write_bytes(b'!' + expected[first][1:])
+    with pytest.raises(ValueError, match='do not reconstruct the retail STREAM.AFS digest'):
+        importer_fixture.cd.validate_component_data_dir(extracted / 'game-data')

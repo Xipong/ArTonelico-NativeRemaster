@@ -22,6 +22,7 @@ from typing import Callable, NamedTuple, cast
 from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, write_new
 from at1_pak import MAGIC as PAK_MAGIC, MAX_LOGICAL, SECTOR, PakReader, read_exact
 from build_game_data import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256
+import install_stream_audio as streams
 
 LAYOUT = 'disc.at1layout'
 MANIFEST = 'manifest.json'
@@ -365,7 +366,7 @@ def _verify_roster(root, tree, parent=()):
         raise ValueError('incomplete component tree roster')
 
 
-def _validate(root):
+def _validate(root, plan_stream=False):
     stamps = {}
 
     @contextmanager
@@ -390,7 +391,16 @@ def _validate(root):
     raw_layout = metadata(LAYOUT, MAX_INDEX)
     layout, inventory = _read_layout(raw_layout)
     inventory.append(_inventory_row(LAYOUT, len(raw_layout), _hash(raw_layout)))
-    tree = _tree([*(r['path'] for r in inventory), MANIFEST])
+    stream_extent = next((row for row, rec in zip(layout, inventory)
+                          if streams.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
+    bank = None
+    stream_path = streams.COMPONENT_PATH
+    if stream_extent and stat.S_ISDIR(os.stat(stream_path, dir_fd=root, follow_symlinks=False).st_mode):
+        bank = streams.InstalledStream(metadata(f'{stream_path}/{streams.COMPAT_FILE}', streams.COMPAT_BYTES))
+    paths = [r['path'] for r in inventory if not bank or r['path'] != stream_path]
+    if bank:
+        paths.extend(f'{stream_path}/{name}' for name in bank.files)
+    tree = _tree([*paths, MANIFEST])
     _verify_roster(root, tree)
     raw_manifest = metadata(MANIFEST, MAX_MANIFEST)
     try:
@@ -409,6 +419,11 @@ def _validate(root):
 
     starts = [row.offset for row in layout]
 
+    @contextmanager
+    def open_track(name, size):
+        with file(f'{stream_path}/{name}', size) as (stream, _):
+            yield stream
+
     def read(offset, count):
         if not 0 <= offset <= ISO_BYTES or not 0 <= count <= min(CHUNK, ISO_BYTES-offset):
             raise ValueError('component logical read outside bounds')
@@ -417,9 +432,12 @@ def _validate(root):
         while count:
             row = layout[i]
             size = min(count, row.offset+row.size-offset)
-            with file(row.path, row.size) as (stream, _):
-                stream.seek(offset-row.offset)
-                result.extend(read_exact(stream, size))
+            if bank and row == stream_extent:
+                result.extend(bank.read(offset - row.offset, size, open_track))
+            else:
+                with file(row.path, row.size) as (stream, _):
+                    stream.seek(offset-row.offset)
+                    result.extend(read_exact(stream, size))
             offset += size
             count -= size
             i += 1
@@ -430,7 +448,18 @@ def _validate(root):
     if _disc_plan(read, ISO_BYTES) != layout:
         raise ValueError('component layout is not the canonical ISO9660 projection')
     logical_hash = hashlib.sha256()
+    physical = []
+    stream_plan = None
     for row, record in zip(layout, inventory):
+        if bank and row == stream_extent:
+            receipt = bank.verify(open_track, logical_hash)
+            physical.extend(_inventory_row(f'{stream_path}/{r["path"]}', r['size'], r['sha256']) for r in receipt['files'])
+            continue
+        physical.append(record)
+        if plan_stream and row == stream_extent:
+            with file(row.path, row.size) as (stream, _):
+                stream_plan = streams.scan_original(stream, logical_hash=logical_hash)
+            continue  # scan_original independently requires the pinned AFS SHA-256
         digest = hashlib.sha256()
         with file(row.path, row.size) as (stream, _):
             for cursor in range(0, row.size, CHUNK):
@@ -448,16 +477,19 @@ def _validate(root):
     for path in stamps:
         with file(path):
             pass
-    inventory.append(_inventory_row(MANIFEST, len(raw_manifest), _hash(raw_manifest)))
-    return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': inventory}
+    physical.extend((inventory[-1], _inventory_row(MANIFEST, len(raw_manifest), _hash(raw_manifest))))
+    result = {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical}
+    if stream_plan is not None:
+        result['stream_plan'] = stream_plan
+    return result
 
 
-def validate_component_data_dir(root: Path) -> dict:
+def validate_component_data_dir(root: Path, *, plan_stream=False) -> dict:
     """Check the exact tree, ISO projection and every byte without the source disc."""
     fd = directory_fd(root)
     try:
         start = _stamp(os.fstat(fd))
-        result = _validate(fd)
+        result = _validate(fd, plan_stream)
         check = directory_fd(root)
         try:
             if _stamp(os.fstat(check)) != start:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager, nullcontext
 import hashlib
 import json
 import os
@@ -11,8 +12,8 @@ import re
 import secrets
 import struct
 
-from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new
-
+COMPONENT_PATH = 'audio/STREAM/STREAM.AFS'
+COMPONENT_OFFSET = 1_895_225_344
 ARCHIVE_BYTES = 703_291_392
 ARCHIVE_SHA256 = 'ed962ae86c218cc2dfa572e029557d144a1079f6e95eb4d1ac5fd3a0853a1def'
 COMPAT_FILE = 'stream.layout.bin'
@@ -22,6 +23,10 @@ COUNT = 121
 SECTOR = 2048
 NAME_ROW_BYTES = 48
 CHUNK_BYTES = 1 << 20
+
+
+def matches_component(path, offset, size, sha256):
+    return (path, offset, size, sha256) == (COMPONENT_PATH, COMPONENT_OFFSET, ARCHIVE_BYTES, ARCHIVE_SHA256)
 
 
 def exact(stream, count):
@@ -87,7 +92,7 @@ def receipt(files):
             'members': COUNT, 'files': files}
 
 
-def copy_and_hash(source, size, archive_hash, dest=None):
+def copy_and_hash(source, size, archive_hash, dest=None, logical_hash=None):
     file_hash = hashlib.sha256()
     while size:
         data = exact(source, min(size, CHUNK_BYTES))
@@ -95,6 +100,8 @@ def copy_and_hash(source, size, archive_hash, dest=None):
             dest.write(data)
         file_hash.update(data)
         archive_hash.update(data)
+        if logical_hash is not None:
+            logical_hash.update(data)
         size -= len(data)
     return file_hash.hexdigest()
 
@@ -105,7 +112,8 @@ def create_file(root, name, created):
     return os.fdopen(fd, 'wb')
 
 
-def split_into(source, root, created):
+def scan_original(source, output=None, logical_hash=None):
+    """Bounded plan of original file slices, optionally writing each ADX."""
     if os.fstat(source.fileno()).st_size != ARCHIVE_BYTES:
         raise ValueError('unsupported STREAM.AFS size')
     rows, at, count = header_info(exact(source, SECTOR))
@@ -120,26 +128,34 @@ def split_into(source, root, created):
         gap = exact(source, offset - end)
         compat.extend(gap)
         digest.update(gap)
-        with create_file(root, name, created) as track:
-            sha = copy_and_hash(source, size, digest, track)
-            track.flush()
-            os.fsync(track.fileno())
+        if logical_hash is not None:
+            logical_hash.update(gap)
+        with (output(name) if output else nullcontext()) as track:
+            sha = copy_and_hash(source, size, digest, track, logical_hash)
+            if track is not None:
+                track.flush()
+                os.fsync(track.fileno())
         files.append(file_record(name, size, sha) | {'member': ordinal, 'offset': offset})
         end = offset + size
     tail = exact(source, ARCHIVE_BYTES - end)
     compat.extend(tail)
     compat = bytes(compat)
     digest.update(tail)
+    if logical_hash is not None:
+        logical_hash.update(tail)
     if source.read(1) or digest.hexdigest() != ARCHIVE_SHA256 or from_complement(compat) != members:
         raise ValueError('unsupported retail STREAM.AFS content')
-    with create_file(root, COMPAT_FILE, created) as out:
-        out.write(compat)
-        out.flush()
-        os.fsync(out.fileno())
-    return receipt(files + [file_record(COMPAT_FILE, COMPAT_BYTES, COMPAT_SHA256)])
+    if output:
+        with output(COMPAT_FILE) as out:
+            out.write(compat)
+            out.flush()
+            os.fsync(out.fileno())
+    return compat, receipt(files + [file_record(COMPAT_FILE, COMPAT_BYTES, COMPAT_SHA256)])
 
 
 def install(source_path, destination):
+    from asset_filesystem import parent_fd, regular_at
+
     source_parent, source_name = parent_fd(source_path)
     try:
         with regular_at(source_parent, source_name) as source:
@@ -153,6 +169,8 @@ def install(source_path, destination):
 
 
 def publish(source, parent, name):
+    from asset_filesystem import rename_new
+
     try:
         os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
@@ -165,7 +183,7 @@ def publish(source, parent, name):
     created = []
     published = False
     try:
-        answer = split_into(source, stage, created)
+        _, answer = scan_original(source, lambda filename: create_file(stage, filename, created))
         os.fsync(stage)
         if not os.path.samestat(os.stat(stage_name, dir_fd=parent, follow_symlinks=False), os.fstat(stage)):
             raise ValueError('stream staging identity changed')
@@ -187,33 +205,77 @@ def publish(source, parent, name):
             os.close(stage)
 
 
-def validate(path):
-    root = directory_fd(path)
-    try:
-        with regular_at(root, COMPAT_FILE) as f:
-            compat = f.read(COMPAT_BYTES + 1)
-        members = from_complement(compat)
-        if set(os.listdir(root)) != {COMPAT_FILE, *(name for _, _, name in members)}:
-            raise ValueError('installed stream contains missing or unexpected files')
+class InstalledStream:
+    """One AFS projection shared by loose-directory and ZIP verification."""
+
+    def __init__(self, compat):
+        self.compat = compat
+        self.members = from_complement(compat)
+        self.files = {name: size for _, size, name in self.members} | {COMPAT_FILE: COMPAT_BYTES}
+
+    def read(self, offset, count, open_track):
+        if not 0 <= offset <= ARCHIVE_BYTES or not 0 <= count <= ARCHIVE_BYTES - offset:
+            raise ValueError('installed stream range out of bounds')
+        end = offset + count
+        result = bytearray()
+        prior = gap_at = 0
+        for start, size, name in [*self.members, (ARCHIVE_BYTES, 0, None)]:
+            if prior >= end:
+                break
+            begin, stop = max(offset, prior), min(end, start)
+            if begin < stop:
+                result.extend(self.compat[gap_at + begin - prior:gap_at + stop - prior])
+            gap_at += start - prior
+            begin, stop = max(offset, start), min(end, start + size)
+            if begin < stop:
+                with open_track(name, size) as track:
+                    track.seek(begin - start)
+                    result.extend(exact(track, stop - begin))
+            prior = start + size
+        return bytes(result)
+
+    def verify(self, open_track, logical_hash=None):
         digest = hashlib.sha256()
         files = []
+        def update_gap(gap):
+            digest.update(gap)
+            if logical_hash is not None:
+                logical_hash.update(gap)
         end = gap_at = 0
-        for ordinal, (offset, size, name) in enumerate(members):
+        for ordinal, (offset, size, name) in enumerate(self.members):
             gap_end = gap_at + offset - end
-            digest.update(compat[gap_at:gap_end])
+            update_gap(self.compat[gap_at:gap_end])
             gap_at = gap_end
-            with regular_at(root, name) as track:
-                if os.fstat(track.fileno()).st_size != size:
-                    raise ValueError(f'wrong installed size: {name}')
-                sha = copy_and_hash(track, size, digest)
+            with open_track(name, size) as track:
+                sha = copy_and_hash(track, size, digest, logical_hash=logical_hash)
                 if track.read(1):
                     raise ValueError(f'installed track grew: {name}')
             files.append(file_record(name, size, sha) | {'member': ordinal, 'offset': offset})
             end = offset + size
-        digest.update(compat[gap_at:])
+        update_gap(self.compat[gap_at:])
         if digest.hexdigest() != ARCHIVE_SHA256:
             raise ValueError('installed streams do not reconstruct the retail STREAM.AFS digest')
         return receipt(files + [file_record(COMPAT_FILE, COMPAT_BYTES, COMPAT_SHA256)])
+
+
+def validate(path):
+    from asset_filesystem import directory_fd, regular_at
+
+    root = directory_fd(path)
+    try:
+        with regular_at(root, COMPAT_FILE) as f:
+            bank = InstalledStream(f.read(COMPAT_BYTES + 1))
+        if set(os.listdir(root)) != set(bank.files):
+            raise ValueError('installed stream contains missing or unexpected files')
+
+        @contextmanager
+        def open_track(name, size):
+            with regular_at(root, name) as track:
+                if os.fstat(track.fileno()).st_size != size:
+                    raise ValueError(f'wrong installed size: {name}')
+                yield track
+
+        return bank.verify(open_track)
     finally:
         os.close(root)
 

@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+import struct
 import sys
 
 import pytest
@@ -35,8 +36,26 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def invented_stream():
+    tracks = {'first.adx': b'first-track' * 93, 'second.adx': b'S' * 2048, 'THIRD.adx': b'third-track' * 95}
+    raw = bytearray(b'_' * (5 * S))
+    struct.pack_into('<4sI', raw, 0, b'AFS\0', len(tracks))
+    names_at = 4 * S
+    left, gaps = 0, []
+    for i, (name, payload) in enumerate(tracks.items()):
+        start = (i + 1) * S
+        struct.pack_into('<II', raw, 8 + 8 * i, start, len(payload))
+        struct.pack_into('<32s', raw, names_at + i * 48, name.encode())
+        raw[start:start + len(payload)] = payload
+        gaps.append((left, start))
+        left = start + len(payload)
+    struct.pack_into('<II', raw, 8 + 8 * len(tracks), names_at, len(tracks) * 48)
+    gaps.append((left, len(raw)))
+    return bytes(raw), tracks, b''.join(raw[begin:end] for begin, end in gaps)
+
+
 @pytest.fixture
-def disc(tmp_path, monkeypatch):
+def disc(tmp_path, monkeypatch, request):
     data = bytearray(100 * S)
     elf = b'\x7fELF\x01\x01\x01' + bytes(11) + b'\x08\x00' + bytes(32) + b'synthetic boot bytes'
     cnf = f'BOOT2 = {cd.BOOT_PROGRAM}\r\nVER = 1.00\r\n'.encode()
@@ -46,6 +65,16 @@ def disc(tmp_path, monkeypatch):
         'audio/voice/V0000.AFS': (80, b'voice'), 'audio/STREAM/MUSIC.AFS': (81, b'music'),
         'movies/OPENING.SFD': (82, b'movie'),
     }
+    stream_name, movie_sector = 'MUSIC.AFS', 82
+    if getattr(request, 'param', None) == 'split-stream':
+        archive, tracks, complement = invented_stream()
+        stream_name, movie_sector = 'STREAM.AFS', 94
+        del sources['audio/STREAM/MUSIC.AFS']
+        sources['audio/STREAM/STREAM.AFS'] = (81, archive)
+        sources['movies/OPENING.SFD'] = (movie_sector, b'movie')
+        for key, value in {'COMPONENT_OFFSET': 81 * S, 'ARCHIVE_BYTES': len(archive), 'ARCHIVE_SHA256': digest(archive),
+                           'COUNT': len(tracks), 'COMPAT_BYTES': len(complement), 'COMPAT_SHA256': digest(complement)}.items():
+            monkeypatch.setattr(cd.streams, key, value)
     for sector, content in sources.values():
         data[sector*S:sector*S + len(content)] = content
     data[15*S:15*S+4] = b'lead'
@@ -70,8 +99,8 @@ def disc(tmp_path, monkeypatch):
     write_dir(21, 20, record('IOPRP.IMG;1', 28, 27))
     write_dir(22, 20, record('V0000.AFS;1', 80, 5))
     write_dir(23, 20, record('STREAM', 25, S, True))
-    write_dir(24, 20, record('OPENING.SFD;1', 82, 5))
-    write_dir(25, 23, record('MUSIC.AFS;1', 81, 5))
+    write_dir(24, 20, record('OPENING.SFD;1', movie_sector, 5))
+    write_dir(25, 23, record(stream_name + ';1', 81, len(sources['audio/STREAM/' + stream_name][1])))
     path = tmp_path / 'source.iso'
     path.write_bytes(data)
     monkeypatch.setattr(cd, 'ISO_BYTES', len(data))
