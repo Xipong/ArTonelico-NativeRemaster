@@ -62,7 +62,7 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
                       'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
-                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
+                      'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                       'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc')
 SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_resource_units.py', 'tools/instrument_audio_units.py', 'tools/build_native_resources.py',
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
@@ -1414,6 +1414,33 @@ def archive_resource_package_split(archive, manifest, names):
     return False
 
 
+def archive_resource_file_split(archive, manifest, names):
+    """Require the transport pair only when retained consumers declare it."""
+    provenance = manifest['provenance']
+    canonical = provenance.get('canonical_native_sources', {})
+    bound = verified_source_files(provenance['runtime_source'])
+    for suffix in ('.hpp', '.cpp'):
+        name = 'at1_resource_file' + suffix
+        if ('native/' + name in canonical or runtime_native_path(name) in bound or
+                'upstream/runtime/' + runtime_native_path(name) in names):
+            return True
+    if manifest['kind'] == 'source':
+        cmake = 'upstream/runtime/CMakeLists.txt'
+        owner = 'upstream/runtime/runtime/src/at1_native_resources.cpp'
+        return ((cmake in names and b'runtime/src/at1_resource_file.cpp' in archive.read(cmake)) or
+                (owner in names and (b'at1_resource_file.hpp' in archive.read(owner) or
+                                    b'read_package_file(' in archive.read(owner))))
+    record = provenance.get('native_slices', {})
+    hook = record.get('resource', {}) if isinstance(record, dict) else {}
+    maps = [hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}]
+    receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
+    if receipt in names:
+        maps.append(json.loads(archive.read(receipt)).get('adapter_sources', {}))
+    return any(isinstance(adapters, dict) and any('native/at1_resource_file' + ext in adapters
+               for ext in ('.hpp', '.cpp')) for adapters in maps)
+
+
+
 def archive_slice_native_files(archive, manifest, names):
     """Follow archived HSE dependencies, not today's producer-only roster.
 
@@ -1444,8 +1471,10 @@ def archive_slice_native_files(archive, manifest, names):
             adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
             referenced = referenced or (isinstance(adapters, dict) and public in adapters)
     split = archive_resource_package_split(archive, manifest, names)
+    file_split = archive_resource_file_split(archive, manifest, names)
     return tuple(n for n in SLICE_NATIVE_FILES if (n != name or referenced) and
-                 (n != 'at1_resource_package.cpp' or split))
+                 (n != 'at1_resource_package.cpp' or split) and
+                 (n not in ('at1_resource_file.hpp','at1_resource_file.cpp') or file_split))
 
 
 def verify_host_support(archive, manifest, names, required):
@@ -1951,6 +1980,7 @@ def verify_archive(path: Path) -> dict:
                 if cmake in names and any(n.encode() not in archive.read(cmake) for n in
                     ('runtime/src/at1_native_resources.cpp',
                      *(('runtime/src/at1_resource_package.cpp',) if 'at1_resource_package.cpp' in archived_slice_files else ()),
+                     *(('runtime/src/at1_resource_file.cpp',) if 'at1_resource_file.cpp' in archived_slice_files else ()),
                      'runtime/src/at1_native_lzr.cpp','runtime/src/at1_native_strings.cpp','runtime/src/at1_native_memory.cpp',
                      'runtime/src/at1_native_music.cpp','runtime/src/iop/native_adx.cpp',
                      'runtime/src/iop/native_lossless_music.cpp','runtime/src/iop/native_lossless_game.cpp')):
@@ -1991,6 +2021,7 @@ def verify_archive(path: Path) -> dict:
                         inputs = tuple(name for name in resource_helper.BUILD_INPUTS
                                        if (name != 'tools/instrument_scene_units.py' or name in tools)
                                        and (name != 'native/at1_resource_package.cpp' or 'at1_resource_package.cpp' in archived_slice_files)
+                                       and (name not in ('native/at1_resource_file.hpp','native/at1_resource_file.cpp') or name.removeprefix('native/') in archived_slice_files)
                                        and (observer or name not in resource_helper.SCENE_OBSERVER_INPUTS))
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
                                          for name in (*inputs,*(name for name in resource_helper.DISC_INPUTS if name in tools),

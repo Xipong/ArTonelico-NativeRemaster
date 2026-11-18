@@ -193,7 +193,7 @@ class NativeResourceManifest(unittest.TestCase):
         binary = cls.out / 'resource-manifest'
         command = [*compiler, *flags, *['-I' + str(p) for p in (cls.out, ROOT / 'native',
             ROOT / 'upstream/runtime/runtime/include')], str(ROOT / 'tests/native_resource_manifest_cpu.cpp'),
-            str(ROOT / 'native/at1_native_resources.cpp'), str(ROOT / 'native/at1_resource_package.cpp'), '-o', str(binary)]
+            str(ROOT / 'native/at1_native_resources.cpp'), str(ROOT / 'native/at1_resource_package.cpp'), str(ROOT / 'native/at1_resource_file.cpp'), '-o', str(binary)]
         result = subprocess.run(command, capture_output=True, text=True, timeout=180)
         if result.returncode:
             raise RuntimeError(result.stdout + result.stderr)

@@ -10,9 +10,12 @@ of admission. Package SHA-256, source/ELF bindings, names, extents, decoded dige
 and TIM2 envelopes retain the existing checks. `load_owned` retains the supplied
 allocation; immutable published catalogs survive package reloads.
 
-`at1_native_resources.cpp` remains the owner of cold-boot filesystem transport,
-`Session`, guest allocator continuations, RAM copies, pending frames and state
-serialization. No live backend switching or hot reload is introduced. Both
+`at1_resource_file.hpp/.cpp` owns cold-boot filesystem transport for the blob
+and fixed native-directory layouts. `read_package_file` returns an owned byte
+snapshot, not admitted resources. The caller still has to pass those bytes through
+Package admission. The transport has no CPU/guest/global-state dependencies.
+`at1_native_resources.cpp` remains the owner of `Session`, the loaded-ELF gate,
+guest allocator continuations, RAM copies, pending frames and state serialization. No live backend switching or hot reload is introduced. All three
 translation units must be linked. The runtime mirror, CMake consumer, producer
 receipt and SOURCE/PLAYER inventories include the new unit. Historical bundles
 which retain their self-contained implementation do not acquire this dependency.
@@ -39,3 +42,11 @@ The excluded recovery cases require the original bundled font blob and ELF.
 Actual-AOT TIM2 consumer, Windows builds, graphics and live gameplay require
 separate acceptance. Disabling LeakSanitizer is only needed in ptrace-restricted
 runners; it does not claim leak coverage.
+
+The file transport extraction is tested independently with authored packages,
+malformed extents, missing/truncated members, directory/member symlinks and
+corrupted payloads. Corrupted same-size bytes can pass transport but must fail
+Package admission. The transport preserves the former Session behavior, including
+ignoring extra directory files and not promising atomic no-follow reads.
+Run `tests/test_resource_file_boundary.py` with the same sanitizer settings above.
+The existing generated-binding Session tests cover the actual new call site.

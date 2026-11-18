@@ -22,7 +22,7 @@ MAX_ASSETS = 65536
 RAM_BYTES = 32 << 20
 BUILD_INPUTS = (
     'native/at1_resource_manifest.hpp', 'tools/build_native_resources.py',
-    'native/at1_resource_identity.hpp', 'native/at1_resource_provider.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp',
+    'native/at1_resource_identity.hpp', 'native/at1_resource_provider.hpp', 'native/at1_resource_package.hpp', 'native/at1_resource_package.cpp', 'native/at1_resource_file.hpp', 'native/at1_resource_file.cpp',
     'tools/artonelico_resources.py', 'tools/at1_lzr.py', 'tools/asset_registry.py', 'tools/at1_tim2.py',
     'tools/resource_profile.py', 'tools/game_source_bindings.py', 'tools/instrument_hse_owner_units.py', 'tools/instrument_hse_dma_units.py', 'tools/instrument_model_resource_units.py',
     'tools/instrument_scene_units.py',
@@ -55,9 +55,13 @@ def build_inputs(project):
     owner = Path(project) / 'native/at1_native_resources.cpp'
     split = ((Path(project) / 'native/at1_resource_package.cpp').exists() or
              not owner.is_file() or b'bool Package::load(' not in owner.read_bytes())
+    file_split = (any((Path(project) / ('native/at1_resource_file' + ext)).exists()
+                      for ext in ('.hpp', '.cpp')) or not owner.is_file() or
+                  b'read_package_file(' in owner.read_bytes())
     return tuple(dict.fromkeys((*[name for name in BUILD_INPUTS
                                  if (observer or name not in SCENE_OBSERVER_INPUTS) and
-                                 (split or name != 'native/at1_resource_package.cpp')],
+                                 (split or name != 'native/at1_resource_package.cpp') and
+                                 (file_split or name not in ('native/at1_resource_file.hpp','native/at1_resource_file.cpp'))],
                                 *(EDIT_INPUTS if edited else ()), *(DISC_INPUTS if disc else ()))))
 
 

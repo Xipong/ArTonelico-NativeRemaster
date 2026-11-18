@@ -72,6 +72,7 @@ else()
         runtime/src/at1_fastboot.cpp
         runtime/src/at1_native_resources.cpp
         runtime/src/at1_resource_package.cpp
+        runtime/src/at1_resource_file.cpp
         runtime/src/at1_native_lzr.cpp
         runtime/src/at1_native_strings.cpp
         runtime/src/at1_native_memory.cpp

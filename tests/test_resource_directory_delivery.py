@@ -95,7 +95,7 @@ def test_actual_extracted_directory_session(directory_player,tmp_path):
     if not compiler:pytest.skip('C++20 compiler unavailable')
     exe=root/'session-check'
     command=[compiler,'-std=c++20','-O1','-g','-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie',
-        '-I'+str(root),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(root/'driver.cpp'),str(native/'at1_native_resources.cpp'), str(native/'at1_resource_package.cpp'),'-o',str(exe)]
+        '-I'+str(root),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(root/'driver.cpp'),str(native/'at1_native_resources.cpp'), str(native/'at1_resource_package.cpp'), str(native/'at1_resource_file.cpp'),'-o',str(exe)]
     result=subprocess.run(command,capture_output=True,text=True,timeout=180)
     assert result.returncode==0,result.stdout+result.stderr
     result=subprocess.run([str(exe),str(root)],capture_output=True,text=True,timeout=60)

@@ -166,7 +166,7 @@ def test_producer_generated_header_actual_session(baseline,tmp_path,directory_in
     flags=['-std=c++20','-O1','-g','-Wall','-Wextra','-Werror']
     if os.environ.get('AT1_RESOURCE_SANITIZE')=='1':flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer','-no-pie']
     exe=tmp_path/'session'
-    subprocess.run([*compiler,*flags,'-I'+str(tmp_path),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_resource_manifest_cpu.cpp'),str(native/'at1_native_resources.cpp'), str(native/'at1_resource_package.cpp'),'-o',str(exe)],check=True,capture_output=True,text=True,timeout=180)
+    subprocess.run([*compiler,*flags,'-I'+str(tmp_path),'-I'+str(native),'-I'+str(ROOT/'upstream/runtime/runtime/include'),str(ROOT/'tests/native_resource_manifest_cpu.cpp'),str(native/'at1_native_resources.cpp'), str(native/'at1_resource_package.cpp'), str(native/'at1_resource_file.cpp'),'-o',str(exe)],check=True,capture_output=True,text=True,timeout=180)
     for mode in ('packages','sessions','directories'):
         result=subprocess.run([str(exe),mode,str(tmp_path)],check=True,capture_output=True,text=True,timeout=60)
         assert 'NATIVE_RESOURCE_MANIFEST PASS mode='+mode in result.stdout
