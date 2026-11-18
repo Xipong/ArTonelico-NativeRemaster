@@ -19,7 +19,8 @@ unsigned window_flags=0;
 Uint32 now=100;
 unsigned SDL_GetWindowFlags(int *) { return window_flags; }
 Uint32 SDL_GetTicks() { return now; }
-void SDL_GetWindowSize(int *,int *w,int *h) { *w=1920;*h=1080; }
+int client_w=1920,client_h=1080;
+void SDL_GetWindowSize(int *,int *w,int *h) { *w=client_w;*h=client_h; }
 struct SDL_DisplayMode {int w=1920,h=1080,refresh_rate=60;};
 int SDL_GetWindowDisplayIndex(int *window) {assert(window==g_window);return 0;}
 int SDL_GetDesktopDisplayMode(int display,SDL_DisplayMode *mode) {assert(display==0);*mode={};return 0;}
@@ -131,6 +132,24 @@ int main(int argc,char **argv){
     assert(send(page::Command::apply));assert(send(page::Command::apply));
     const auto unrelated=at1_player_settings::read_player(g_settings.path);
     assert(unrelated.at("scale")=="4" && unrelated.at("widescreen")=="0" && !unrelated.count("render_percent"));
+    assert(send(page::Command::cancel));
+    // An independent QHD render target survives Keep, not just a cold CLI override.
+    client_w=2560;client_h=1440;
+    g_settings.path=std::filesystem::path(argv[1])/"qhd-player.ini";
+    g_settings.current.width=client_w;g_settings.current.height=client_h;
+    g_settings.current.scale=0;g_settings.current.render_percent=100;g_settings.current.widescreen=true;
+    g_settings.boot=g_live_video=g_settings.current;
+    auto qhd=at1_player_settings::video_patch(g_settings.current);qhd["widescreen"]="1";
+    at1_player_settings::atomic_ini(g_settings.path,qhd);
+    assert(send(page::Command::begin) && send(page::Command::display) && send(page::Command::render_percent));
+    assert(page::snapshot.render_percent==125 && page::snapshot.width==2560 && page::snapshot.height==1440);
+    assert(send(page::Command::apply) && page::snapshot.preview);
+    assert(at1_player_settings::read_player(g_settings.path)==qhd);
+    assert(send(page::Command::apply) && !page::snapshot.preview);
+    const auto kept=at1_player_settings::read_player(g_settings.path);
+    assert(kept.at("render_percent")=="125" && kept.at("width")=="2560" && kept.at("height")=="1440");
+    assert(kept.at("widescreen")=="1" && !kept.count("scale") && g_settings.boot.render_percent==100);
+    assert(std::string(page::snapshot.note.data())=="Saved. Restart to apply.");
     assert(send(page::Command::cancel));
     const int fps_before_close=g_live_video.fps;
     assert(send(page::Command::begin));g_settings.note="bad \xd0\xbf path";

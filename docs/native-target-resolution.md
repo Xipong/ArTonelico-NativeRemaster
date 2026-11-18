@@ -56,6 +56,12 @@ Windows x64 `25e4b47` (RX 6800 XT, DX12) cold-booted the component install witho
 
 The final wide viewport was (0,0,2560,1440) in all three captures. Compared with 100%, the 50% and 125% final frames differed by more than two RGB levels in 865,909 and 44,980 pixels respectively. This is a pixel readback, not an FPS benchmark: readback itself stalls the renderer. Subsample variation in a textured retail scene is not exclusively edge coverage; the independent flat-colour triangle test below isolates that case. At frame 12140 the 100% build also displayed the full Russian focus-loss rollback message in the in-game menu.
 
+## In-game render-percentage handoff
+
+On Windows build `ffd23bc`, two cold starts read isolated player settings at 2560×1440 and 16:9, with `render_percent=100` or `125` and no resolution/scale command-line override. At source frame 12140 the actual System → PC Settings → Display page showed the respective active percentage. A single Right (100→125) or Left (125→100) on the Render row changed the displayed draft and marked it with `*` by frame 12320. Neither unconfirmed edit touched the INI or the running GS grid. All ten final-drawable captures were 2560×1440; the active scene rasters were 2560×1792 and 3200×2240 respectively. At matched forest frame 8000, 45,056 output pixels differed by more than two RGB levels. This is a scene difference, not an assertion that every changed pixel is an antialiased edge.
+
+`tests/system_settings_host_cpu.cpp` separately exercises Preview → Keep at QHD, checks that the INI stays unchanged during preview, then verifies that only the kept render target becomes 125%, with the saved QHD window dimensions and 16:9 aspect intact. The test uses the production host transaction with a controlled window boundary; the menu screenshots show draft editing, not the Keep action.
+
 ## Coverage resolve, not MSAA
 
 The display kernel keeps the GS samples. The blit integrates their exact pixel
