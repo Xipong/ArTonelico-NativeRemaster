@@ -1,3 +1,5 @@
+> Historical checkpoint: this document records its original revision. The current supported build and removed routes are described in [native-only-pipeline.md](native-only-pipeline.md). Commands for retired backends below are not current instructions.
+
 # Smoke-клиент C ABI standalone PCSX2 GS
 
 `native/gs_bridge_smoke.cpp` — самостоятельный **Windows x64 console EXE**, который динамически загружает GS DLL и рисует синтетическую сцену через её настоящий DX11 renderer. Он не линкуется с PCSX2 C++ internals, не запускает EE/IOP, не читает игру и не отправляет пользовательский ввод.

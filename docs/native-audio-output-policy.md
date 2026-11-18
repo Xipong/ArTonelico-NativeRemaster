@@ -3,8 +3,8 @@
 ## Use
 
 ```powershell
-.\ArTonelicoLauncher.exe --audio-mode direct
-.\ArTonelicoLauncher.exe --music-pack "music-pack\manifest.txt" --audio-mode direct
+.\ArTonelico.exe --audio-mode direct
+.\ArTonelico.exe --music-pack "music-pack\manifest.txt" --audio-mode direct
 ```
 
 Or set `audio_mode=direct` under `[launcher]` in the selected UTF-8 launcher INI.
@@ -157,14 +157,13 @@ Windows focus/replug, subjective listening or live-game acceptance is claimed.
 
 ## Named output (next launch)
 
-The optional native Windows frontend (`ArTonelicoLauncher.exe --frontend`) has a
-Unicode audio-output name field and a System default reset button. Save applies
-on next launch; Cancel leaves the saved choice untouched. It is not an output
-selector inside the original System menu. Obtain exact names without a game/disc:
+Audio settings inside the original System menu select a Unicode output name
+and can restore System default. Save applies on the next launch; Cancel leaves
+the saved choice untouched. Obtain exact names without loading game data:
 
 ```
 ArTonelico.exe --list-audio-devices
-ArTonelicoLauncher.exe --audio-device "Headphones (USB Audio)"
+ArTonelico.exe --audio-device "Headphones (USB Audio)"
 ```
 
 The runtime inventory emits UTF-8 JSON `at1-audio-outputs-v1`, with each playback
@@ -190,7 +189,7 @@ for different hardware is not detectable here. No exclusive-output or physical
 route guarantee is made. Targeted tests exercise the production adapter/inventory
 with real SDL dummy callbacks and injected enumeration, Unicode, duplicate names,
 mid-open changes, missing/reappearing selection and default behavior. Physical
-Windows device selection and frontend layout remain unqualified.
+Windows device selection and live in-game device changes remain unqualified.
 For safety, an inventory containing any malformed or INI-unrepresentable device
 name is rejected as a whole, including an unrelated device with surrounding
 ASCII spaces or a name beyond the limit. Named selection then stays silent;
