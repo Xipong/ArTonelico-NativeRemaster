@@ -25,7 +25,7 @@ RUNTIME = ROOT / 'upstream/runtime'
 # These are source/tool prerequisites, not an allowlist of passing assertions.
 # New test modules are included automatically and failures remain failures.
 EXCLUDED = {
-    **dict.fromkeys(('test_port_launcher.py', 'test_launcher_frontend.py', 'test_texture_localization.py'),
+    **dict.fromkeys(('test_port_launcher.py', 'test_texture_localization.py'),
                    'Requires Windows compiler/process/desktop interop.'),
     **dict.fromkeys(('test_native_external_dialogue.py', 'test_native_mirrored_balloon.py',
                     'test_native_resources.py', 'test_native_ru_presentation.py',
@@ -34,17 +34,13 @@ EXCLUDED = {
                     'test_native_name_text.py', 'test_native_opening_payload.py'),
                    'Requires historical retail AOT, RPK and/or authored translation fixtures outside the repository.'),
     'test_game_data_real.py': 'Standalone full imported-game payload check; disc.at1pak is not supplied here.',
-    'test_external_gs.py': 'Requires historical runtime Git revisions and external GS build fixtures.',
     'test_help_texture_native.py': 'Requires prior Windows PLAYER receipt and retail HELP texture fixture.',
     'test_inspect_art_trace.py': 'Requires previously captured retail art trace outside the repository.',
     'test_native_art_trace.py': 'Requires historical capture/retail artifacts and Windows interop.',
     'test_native_ee_load.py': 'Historical runner hardcodes private runtime and Windows SDK paths.',
     'test_native_font_raster.py': 'Historical runner hardcodes private runtime headers and Windows GDI toolchain.',
 }
-DESELECTED = {
-    'test_video_options.py::NativeContract::test_patch_embeds_the_exact_executed_helper_and_applies':
-        'Requires historical Git revision 5d1ebbc and its SDL headers; remaining video tests execute.',
-}
+DESELECTED = {}
 
 
 def digest(path: Path) -> str:

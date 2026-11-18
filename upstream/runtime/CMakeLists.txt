@@ -514,27 +514,5 @@ if(PS2_GENERATED)
     endif()
 endif()
 
-
-# Qualification-only control adapter; does not register/replace an RPC or PCM owner.
-option(AT1_NATIVE_CRI_CONTROL "Build native CRI control-plane qualification adapter (not playback)" OFF)
-if(AT1_NATIVE_CRI_CONTROL)
-    if(PS2_PREBUILT)
-        message(FATAL_ERROR "Native CRI qualification requires a fresh desktop runtime build")
-    endif()
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../third_party/bozo_native_irx" "${CMAKE_CURRENT_BINARY_DIR}/native-irx-host")
-    target_sources(ps2runtime PRIVATE runtime/src/iop/native_cri_session.cpp
-        runtime/src/iop/native_cri_lossless.cpp
-        runtime/src/iop/native_lossless_stream.cpp)
-    target_link_libraries(ps2runtime PRIVATE at1_native_irx_host)
-endif()
-
-
-
-
 # Preserve the exact rounding/order contract of the imported IPU transform.
 set_source_files_properties(runtime/src/ipu/idct.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
-
-
-
-
-
