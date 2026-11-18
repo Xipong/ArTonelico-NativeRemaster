@@ -1,4 +1,5 @@
 #include "at1_game_data_layout.hpp"
+#include "at1_model_sha256.hpp"
 
 #include <algorithm>
 #include <array>
@@ -253,6 +254,7 @@ std::string path_key(std::string_view name) {
 
 struct Layout::State {
     std::uint64_t logical = 0;
+    bool retail_index = false;
 #if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
     struct Extent {
         std::uint64_t end;
@@ -283,6 +285,13 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         const auto [logical, digest] = fields<2>(line(text));
         auto candidate = std::make_unique<State>();
         candidate->logical = decimal(logical);
+        // The directory catalog is specific to one admitted SLPS-25604 import.
+        // Hash the index bytes already in memory, never a claimed digest field.
+        constexpr ::at1::model_resource::detail::Hash retail_index_sha{
+            0x39,0x2e,0xca,0x23,0xb0,0x35,0xd0,0xd5,0x9a,0x23,0x0e,0x77,0xfe,0x0a,0x9c,0xbf,
+            0xba,0x68,0x53,0x13,0x29,0x3e,0x8b,0xa7,0xca,0x0e,0xdc,0x80,0xf5,0x22,0xbc,0xba};
+        candidate->retail_index = storage.size() == 12989 && ::at1::model_resource::detail::sha256(
+            {reinterpret_cast<const std::uint8_t *>(storage.data()), storage.size()}) == retail_index_sha;
         check_sha(digest);
         if (!candidate->logical || candidate->logical > max_logical_bytes || candidate->logical % sector_bytes)
             fail("logical disc size outside limits");
@@ -346,6 +355,11 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
 std::uint64_t Layout::logical_bytes() const {
     const std::lock_guard lock(mutex_);
     return state_ ? state_->logical : 0;
+}
+
+bool Layout::matches_retail_index() const {
+    const std::lock_guard lock(mutex_);
+    return state_ && state_->retail_index;
 }
 
 std::vector<Layout::Component> Layout::components() const {

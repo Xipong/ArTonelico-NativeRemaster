@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -128,19 +129,38 @@ int main(int argc, char **argv) {
 
     const auto rpk = *disc::find("RPK.BIN");
     if (retail) {
-        // Compatibility sector and directory APIs still expose retail bytes
-        // and original directory geometry, on demand rather than at mount.
+        // Raw sector requests still expose retail bytes. Directory queries do not need them.
         std::array<std::uint8_t, disc::kSector> bytes{};
         assert(disc::read(rpk.sector, 1, bytes.data()));
         exact(root / "assets/RPK.BIN", bytes.size());
         assert(std::ranges::equal(bytes, reference(root / "assets/RPK.BIN", bytes.size())));
         const auto directory = disc::find("SOUND/STREAM");
         assert(directory && directory->directory && directory->sector == 267 && directory->size == 156);
-        assert(reads.size() == 16);
-        for (const auto &read : reads) assert(read.file == identity(root / "_disc/gap-0.bin") && read.size == disc::kSector);
-        reads.clear();
-        assert(disc::find("SOUND/STREAM", 1)->sector == 267 && reads.empty());
+        // The production CDVD lookup and IOMAN getstat must need no ISO sectors.
+        assert(reads.empty());
+        std::map<std::string, disc::Entry> projected;
+        for (const std::string name : {"MODULES", "VPACK", "SOUND", "MOVIE", "SOUND/SSE", "SOUND/STREAM",
+                 "MOVIE/EFF", "MOVIE/MBG", "MOVIE/CS", "MOVIE/CSL", "MOVIE/BLST", "MOVIE/ED", "MOVIE/EVENT", "MOVIE/OP"}) {
+            const auto entry = disc::find(name, 1);
+            assert(entry && entry->directory && !entry->component);
+            std::uint32_t mode = 0, size = 0;
+            assert(io::stat("cdrom0:/" + name, mode, size) && mode == 0x27 && size == entry->size);
+            assert(io::open("cdrom0:/" + name, 1) == -2);
+            projected.emplace(name, *entry);
+        }
+        assert(!disc::find("MOVIE/../SOUND") && !disc::find("MOVIE/ABSENT") && reads.empty());
+        // Independent oracle: the explicit logical-sector fixture parses the retail PVD.
+        assert(disc::open_component_fixture(layout.string()));
+        for (const auto &[name, expected] : projected) {
+            const auto original = disc::find(name);
+            assert(original && original->directory && original->sector == expected.sector && original->size == expected.size);
+        }
+        std::cout << projected.size() << " directory geometries match original records; zero directory payload reads\n";
     } else {
+        // The synthetic index claims the retail logical digest and contains
+        // SOUND/STREAM, but is not the bound layout. Never guess a directory
+        // extent or fall back to scanning the gap file for a PVD.
+        assert(!disc::find("SOUND/STREAM") && reads.empty());
         // Physical truncation after mount cannot zero-fill or publish a
         // partial archive read. The old descriptor and position stay put.
         const int fd = io::open("cdrom0:RPK.BIN", 1);

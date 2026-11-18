@@ -32,9 +32,7 @@ std::map<std::string, Entry> g_index;
 std::map<std::string, Entry> g_index1;
 std::map<std::string, Entry, std::less<>> g_files;
 std::map<std::uint32_t, Entry> g_file_extents;
-std::set<std::string, std::less<>> g_directories;
 std::uint64_t g_mount = 0;
-bool g_directory_indexed = false;
 bool g_walking_layer1 = false;
 bool g_indexed = false;  // the reads while the file system is being read are not the game's
 
@@ -65,6 +63,7 @@ std::string guest_name(std::string_view path) {
 }
 
 void index_components(const at1::data::Layout &layout) {
+    std::set<std::string, std::less<>> directories;
     std::size_t ordinal = 0, gaps = 0;
     for (const auto &part : layout.components()) {
         ++ordinal;
@@ -82,13 +81,23 @@ void index_components(const at1::data::Layout &layout) {
         g_file_extents.emplace(file.sector, file);
         for (auto slash = name.rfind('/'); slash != std::string::npos; slash = name.rfind('/')) {
             name.resize(slash);
-            g_directories.insert(name);
+            directories.insert(name);
         }
     }
     if (!g_files.contains("SYSTEM.CNF") || !g_files.contains("SLPS_256.04") || !g_files.contains("RPK.BIN"))
         throw std::runtime_error("missing installed SYSTEM.CNF, boot.elf or assets/RPK.BIN");
-    for (const auto &name : g_directories)
+    for (const auto &name : directories)
         if (g_files.contains(name)) throw std::runtime_error("installed guest file aliases a directory: " + name);
+    if (layout.matches_retail_index()) {
+        // The guest stat/CDVD APIs expose original directory sizes and LBAs,
+        // not OS directory sizes. Only this pinned import has these values.
+        static constexpr struct { const char *name; std::uint32_t sector, bytes; } catalog[]{
+            {"MODULES",262,158}, {"VPACK",263,676}, {"SOUND",264,200}, {"MOVIE",265,796},
+            {"SOUND/SSE",266,152}, {"SOUND/STREAM",267,156}, {"MOVIE/EFF",268,1176},
+            {"MOVIE/MBG",269,566}, {"MOVIE/CS",270,1140}, {"MOVIE/CSL",271,1314},
+            {"MOVIE/BLST",272,154}, {"MOVIE/ED",273,282}, {"MOVIE/EVENT",274,1248}, {"MOVIE/OP",275,652}};
+        for (const auto &d : catalog) g_index.emplace(d.name, Entry{d.sector, d.bytes, true});
+    }
 }
 
 // The image is untrusted (a damaged rip, or a crafted file): a directory that cannot be right is left out with one line, never
@@ -101,17 +110,14 @@ void damaged(const std::string &prefix, std::uint32_t sector, const char *why) {
 }
 
 void walk(std::uint32_t base, std::uint32_t lba, std::uint32_t size, const std::string &prefix, int depth,
-          std::set<std::uint64_t> &seen, std::size_t &metadata_budget) {
+          std::set<std::uint64_t> &seen) {
     if (depth > 16) return;
     // A directory that points back at itself or at a parent would be walked again and again: each extent is walked once.
     if (!seen.insert(std::uint64_t{base} + lba).second) return;
     if (size > kMaxDirectory) return damaged(prefix, base + lba, "too large");
     const auto padded = (size + kSector - 1) / kSector * kSector;
-    if (!g_files.empty()) {
-        const auto offset = (std::uint64_t{base} + lba) * kSector;
-        if (!size || padded > metadata_budget || offset > g_size || padded > g_size - offset) return;
-        metadata_budget -= padded;
-    }
+    const auto offset = (std::uint64_t{base} + lba) * kSector;
+    if (!size || offset > g_size || padded > g_size - offset) return;
     std::vector<std::uint8_t> data(padded);
     if (!read(base + lba, static_cast<std::uint32_t>(data.size() / kSector), data.data())) return;
     std::size_t off = 0;
@@ -136,7 +142,6 @@ void walk(std::uint32_t base, std::uint32_t lba, std::uint32_t size, const std::
         if (semi != std::string::npos) name = name.substr(0, semi);
         const std::string path = prefix + upper(name);
         const bool dir = rec[25] & 2;
-        if (!g_files.empty() && (!dir || !g_directories.contains(path))) continue;
         const Entry entry{base + u32(rec + 2), u32(rec + 10), dir};
         if (g_walking_layer1) {
             g_index1[path] = entry;
@@ -144,25 +149,24 @@ void walk(std::uint32_t base, std::uint32_t lba, std::uint32_t size, const std::
         } else {
             g_index[path] = entry;
         }
-        if (dir) walk(base, u32(rec + 2), u32(rec + 10), path + "/", depth + 1, seen, metadata_budget);
+        if (dir) walk(base, u32(rec + 2), u32(rec + 10), path + "/", depth + 1, seen);
     }
 }
 
 void index_layer(std::uint32_t pvd_sector, std::uint32_t base) {
     std::uint8_t pvd[kSector];
-    if (!g_files.empty() && pvd_sector >= g_size / kSector) return;
+    if (pvd_sector >= g_size / kSector) return;
     if (!read(pvd_sector, 1, pvd) || std::memcmp(pvd, "\x01" "CD001", 6) != 0) return;
     const std::uint32_t root_lba = u32(pvd + 158);
     std::uint32_t root_size = u32(pvd + 166);
     if (root_size < 34) {
         std::uint8_t sec[kSector];
-        if ((g_files.empty() || std::uint64_t{base} + root_lba < g_size / kSector) &&
+        if (std::uint64_t{base} + root_lba < g_size / kSector &&
             read(base + root_lba, 1, sec) && sec[0] >= 34 && u32(sec + 2) == root_lba)
             root_size = u32(sec + 10);
     }
     std::set<std::uint64_t> seen;
-    std::size_t metadata_budget = 1u << 20;
-    walk(base, root_lba, root_size, "", 0, seen, metadata_budget);
+    walk(base, root_lba, root_size, "", 0, seen);
 }
 
 void self_check();
@@ -178,8 +182,6 @@ void close() {
     g_index1.clear();
     g_files.clear();
     g_file_extents.clear();
-    g_directories.clear();
-    g_directory_indexed = false;
     g_size = 0;
     g_layer1 = 0;
     g_indexed = false;
@@ -457,13 +459,6 @@ std::optional<Entry> find(const std::string &raw) {
     if (!g_files.empty()) {
         const auto key = installed_key(raw);
         if (const auto it = g_files.find(key); it != g_files.end()) return it->second;
-        if (!g_directories.contains(key)) return std::nullopt;
-        // Only directory metadata still needs ISO9660. CDVD and getstat
-        // expose the original directory extent/size; do not synthesize it.
-        if (!g_directory_indexed) {
-            index_layer(16, 0);
-            g_directory_indexed = true;
-        }
         const auto it = g_index.find(key);
         if (it == g_index.end() || !it->second.directory) return std::nullopt;
         return it->second;

@@ -25,6 +25,8 @@ public:
     ~Layout();
     bool open(const std::filesystem::path &path, std::string &why);
     std::uint64_t logical_bytes() const;
+    // Actual index-byte identity, not the self-declared logical/payload hashes.
+    bool matches_retail_index() const;
     // Ordinals select the validated held files, without crossing extents.
     std::vector<Component> components() const;
     void read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size);

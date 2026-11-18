@@ -135,6 +135,15 @@ def test_full_disc_reads(executable, package, mode):
     witness(executable, mode, layout, raw)
 
 
+def test_retail_installed_directory_vs_original_geometry(executable, tmp_path):
+    root = os.environ.get('AT1_INSTALLED_TEST_DATA', '')
+    if not root:
+        pytest.skip('AT1_INSTALLED_TEST_DATA selects a read-only imported retail tree')
+    layout = Path(root) / 'disc.at1layout'
+    invoke([executable, 'retail-directory', native(layout), '-', '-'],
+           env=run_win_env(tmp_path) if WIN_CXX else None)
+
+
 def named_package(root):
     # No PVD, ISO root or file records: only the admitted index names these
     # components. A sector-based bootstrap cannot pass this fixture.

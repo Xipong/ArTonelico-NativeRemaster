@@ -17,6 +17,15 @@ namespace disc = ps2::disc;
 namespace fs = std::filesystem;
 
 int witness(const std::string &test, const fs::path &input, const fs::path &raw, const fs::path &part) {
+    if (test == "retail-directory") {
+        assert(disc::open(ps2::os::utf8(input)));
+        const auto d = disc::find("cdrom0:\\SOUND/STREAM;1", 1);
+        assert(d && d->directory && d->sector == 267 && d->size == 156);
+        assert(disc::open_component_fixture(ps2::os::utf8(input)));
+        const auto oracle = disc::find("sound/stream");
+        assert(oracle && oracle->directory && d->sector == oracle->sector && d->size == oracle->size);
+        return 0;
+    }
     if (test == "large") {
         assert(disc::open_component_fixture(ps2::os::utf8(input)) && disc::is_native_data());
         constexpr auto at = 1ull << 32;

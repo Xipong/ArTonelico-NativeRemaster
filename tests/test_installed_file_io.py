@@ -40,7 +40,7 @@ def test_installed_boot_reboot_and_streams_without_iso_metadata(executable, tmp_
         part.write_bytes(payload)
         rows.append([offset, len(payload), hashlib.sha256(payload).hexdigest(), path])
         offset += len(payload)
-    layout.write_bytes(layout_bytes(offset, rows))
+    layout.write_bytes(layout_bytes(offset, rows, 'e35baa27f64b60f05e9abb532b89fce19aedc1a3466c0d5329c77359bcc8cb0e'))
     observe(executable, tmp_path, 'fixture')
 
 
