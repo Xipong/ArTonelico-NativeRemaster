@@ -26,7 +26,7 @@ float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
   c+=scope(s,sig)+';\n'
  for sig in ['bool scene_ct24_dest_alpha(','bool blend_of(','Look classify(']:
   if sig in s:c+=scope(s,sig)+'\n'
- c+=scope(h,'struct LiveBatch {')+';\n'
+ c+=scope(h,'struct SceneBatch {')+';\n'
  c+='''namespace live {
 using Pg=std::bitset<512>;
 std::uint64_t g_scene_shadow_bytes=0;

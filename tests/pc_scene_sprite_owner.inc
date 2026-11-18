@@ -11,7 +11,7 @@ int main(){
   SC.valid=true;SC.gen=std::make_unique<Gen>(Gen{42});SC.fbp=64;SC.fbw=10;SC.fpsm=1;SC.color_pages.set(2);
   account(clear,texture);
  };
- auto display=[](unsigned bp,std::uint64_t frame){return LiveDisplay{bp,10,1,0,0,640,448,0,false,false,frame};};
+ auto display=[](unsigned bp,std::uint64_t frame){return SceneDisplay{bp,10,1,0,0,640,448,0,false,false,frame};};
  for(auto size:{std::pair{2560u,1440u},std::pair{2557u,1439u}}){
   begin(size.first,size.second);check(!scene_picture(display(64,1),true).width); // opening clear not content
   account(sprite,texture);check(SC.sprites==1 && !SC.triangles);

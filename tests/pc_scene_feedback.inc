@@ -5,7 +5,7 @@ s={};r={};s[0]=s[40]=2048;s[3]=s[43]=1;s[10]=s[50]=639u<<16;s[11]=s[51]=447u<<16
 s[40]|=2|16;s[52]=64;s[53]=10;s[54]=1;s[55]=10|(9<<8);
 for(int i=0;i<4;++i){auto*q=r.data()+28*i;q[0]=i==0?0:1;q[1]=1;q[6]=std::bit_cast<unsigned>(640.f);q[7]=std::bit_cast<unsigned>(448.f);q[18]=std::bit_cast<unsigned>(640.f*16);q[19]=std::bit_cast<unsigned>(448.f*16);}
 };
-auto run=[&](unsigned count){LiveBatch b{};b.prims=r.data();b.prim_count=count;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;scene_batch(b,false,~0u,{});};
+auto run=[&](unsigned count){SceneBatch b{};b.prims=r.data();b.prim_count=count;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;scene_batch(b,false,~0u,{});};
 reset();run(3);check(SC.valid);check(LV.ops.size()==5); // clear draw, copy, feedback draw, fresh copy, feedback draw
 for(unsigned i=0;i<5;++i){check(LV.ops[i].kind==(i%2?LOp::Copy:LOp::Draw));if(i%2){check(LV.ops[i].rect[2]==2557&&LV.ops[i].rect[3]==1439);}else{check(LV.ops[i].clear==(i==0));check((LV.ops[i].src!=nullptr)==(i!=0));check(LV.ops[i].run_count==1);}}
 check(LV.setups.size()==4*48);check(LV.setups[2*48+41]==8&&LV.setups[3*48+41]==8);check(LV.setups[48+41]==0);

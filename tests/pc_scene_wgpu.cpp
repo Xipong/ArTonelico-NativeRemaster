@@ -99,9 +99,9 @@ void draw_rgba8_probe(bool enhanced, U format = 4) {
     const U meta[] = {image,32,32,4,4,8,8,format};
     const U descriptor = arena_append(meta,sizeof meta);
     const auto &q = g_batch;
-    const hw::LiveBatch batch{q.prims.data(),2,q.setups.data(),1,q.fbp,q.fbw,q.fpsm,q.zbp,q.zpsm,q.zte,q.zwrite,
+    const hw::SceneBatch batch{q.prims.data(),2,q.setups.data(),1,q.fbp,q.fbw,q.fpsm,q.zbp,q.zpsm,q.zte,q.zwrite,
                               q.minx,q.miny,q.maxx,q.maxy,nullptr,0,frame_count()};
-    hw::live_position(static_cast<U>(g_commands.size()));
+    hw::scene_position(static_cast<U>(g_commands.size()));
     hw::scene_batch(batch,false,descriptor,{g_arena.data(),g_arena.size()});
     reset_batch();
 }
@@ -169,7 +169,7 @@ int replay(char **argv) {
     require(g_scale == (g_render_percent == 100 ? 4u : 5u), "canonical scale");
     // Supply the presentation attachment offscreen; this is the same scene
     // setup the windowed production owner requests, with no HWND or swapchain.
-    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_scratch,g_cache,g_layout,{},kUpload,kLoadClut,kRaster,kDecode,kSnapshot,g_scale,nullptr,bytes_of_vram(),kGsShader};
+    hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     require(g_pc_scene = hw::scene_init(ctx), "hwdraw init");
     hw::scene_extent(size.width,size.height,width,height);
     std::vector<U> pal(512);
@@ -199,7 +199,7 @@ int replay(char **argv) {
     const U pitch = (size.width * 4 + 255) & ~255u;
     const auto bytes = std::uint64_t(pitch) * size.height;
     const auto base = make_buffer(bytes, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
-    hw::live_position(static_cast<U>(g_commands.size()));
+    hw::scene_position(static_cast<U>(g_commands.size()));
     hw::scene_seal(base, pitch);
     native_canvases();
     const auto at = field_base(0);
@@ -244,7 +244,7 @@ int replay(char **argv) {
         const auto ready = owner();
         require(ready.width==size.width && ready.height==size.height &&
                 ready.rgba8_draws==expected_replacements,"RGBA8 probe PC scene ownership");
-        hw::live_position(static_cast<U>(g_commands.size()));
+        hw::scene_position(static_cast<U>(g_commands.size()));
         hw::scene_seal(raw,pitch);
         submit();
         dump(raw,bytes,std::string(argv[3])+suffix);
