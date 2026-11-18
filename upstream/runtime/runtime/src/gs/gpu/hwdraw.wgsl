@@ -320,7 +320,7 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
     let t = SceneTexture(decoded[h], size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
                          mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
     let p = (uv - vec2<f32>(origin)) * vec2<f32>(scale);
-    if (!linear) { return pc_hd_tap(t, vec2<i32>(floor(p))); }
+    if (!linear || (decoded[h + 7u] & 256u) != 0u) { return pc_hd_tap(t, vec2<i32>(floor(p))); }
     let center = p - vec2<f32>(0.5);
     let a = vec2<i32>(floor(center));
     let f = center - vec2<f32>(a);

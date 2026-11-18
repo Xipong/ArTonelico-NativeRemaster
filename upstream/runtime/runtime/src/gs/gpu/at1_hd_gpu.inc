@@ -381,7 +381,7 @@ std::uint32_t plan_hd(std::uint32_t prims,std::uint32_t *rewritten=nullptr) try 
             if (at==~0u) { g_hd.refuse(); continue; }
             g_hd_payload.emplace(im->key,at);
         }
-        table[i]={at,im->width,im->height,sr.x,sr.y,sw,sh,im->format}; any=true;
+        table[i]={at,im->width,im->height,sr.x,sr.y,sw,sh,at1::hd::art_descriptor_format(im->art_profile,im->format)}; any=true;
         provenance[i] |= 4u;
     }
     for (std::uint32_t i=0;i<prims;++i) ++g_source_draws[provenance[b.prims[i*kPrimWords]] & 3u];

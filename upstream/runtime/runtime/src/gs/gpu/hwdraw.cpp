@@ -4422,7 +4422,7 @@ void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
             record = hd_table + r[0]*hd_words;
             const auto h = arena.subspan(record, hd_words);
             if (h[0] != ~0u) {
-                if ((s[0] & 2u) == 0 || h[7] != 4u) return fail("unsupported scene replacement format");
+                if ((s[0] & 2u) == 0 || (h[7] & ~256u) != 4u) return fail("unsupported scene replacement format");
                 const auto texels = std::uint64_t(h[1])*h[2];
                 if (!h[1] || !h[2] || h[1]>8192 || h[2]>8192 || !h[5] || !h[6] ||
                     h[1]%h[5] || h[2]%h[6] || h[3]>2047 || h[4]>2047 ||

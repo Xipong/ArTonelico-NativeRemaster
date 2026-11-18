@@ -1,6 +1,8 @@
 #include "at1_hd_textures.hpp"
 #include "at1_dds.hpp"
 #include "at1_dds_file.hpp"
+#include "at1_model_sha256.hpp"
+#include <fstream>
 #include "replacement_stream.hpp"
 #include "pcsx2_replacement_key.hpp"
 #define XXH_INLINE_ALL
@@ -38,6 +40,33 @@ std::uint64_t number(std::string_view s, int base) {
     require(!s.empty() && r.ec == std::errc{} && r.ptr == s.data()+s.size(), "invalid filename number");
     return n;
 }
+ArtProfile read_art_profile(const OverrideSource &source,const Image &image) {
+    auto path=source.path;path += ".at1style";
+    require(!std::filesystem::is_symlink(path),"texture style file must not be a symlink");
+    if (!std::filesystem::exists(path)) return ArtProfile::original_filter;
+    require(std::filesystem::is_regular_file(path),"invalid texture style file");
+    std::ifstream input(path,std::ios::binary);
+    require(bool(input),"cannot open texture style file");
+    std::array<char,513> bytes{};
+    input.read(bytes.data(),bytes.size());
+    const auto size=input.gcount();
+    require(!input.bad() && size>0 && size<=512,"oversized/empty texture style file");
+    std::istringstream fields(std::string(bytes.data(),std::size_t(size)));
+    std::string magic,key,digest,profile,extra;
+    std::uint32_t width=0,height=0,format=0;
+    require(bool(fields>>magic>>key>>width>>height>>format>>digest>>profile) && !(fields>>extra),"invalid texture style fields");
+    require(magic=="AT1STYLE1" && key==source.key && width==image.width && height==image.height && format==image.format,
+            "texture style identity/geometry mismatch");
+    require(digest.size()==64 && std::all_of(digest.begin(),digest.end(),[](char c){return (c>='0'&&c<='9')||(c>='a'&&c<='f');}),"invalid texture style digest");
+    const auto hash=at1::model_resource::detail::sha256({reinterpret_cast<const std::uint8_t*>(image.blocks.data()),image.blocks.size()*4});
+    constexpr char hex[]="0123456789abcdef";
+    for (unsigned i=0;i<hash.size();++i)
+        require(digest[i*2]==hex[hash[i]>>4] && digest[i*2+1]==hex[hash[i]&15],"texture style payload mismatch");
+    if (profile=="painted2d") return ArtProfile::painted2d;
+    if (profile=="model") return ArtProfile::model;
+    throw std::runtime_error("unknown texture art profile");
+}
+
 }
 std::string normalize_name(const std::string &name) {
     try {
@@ -464,6 +493,7 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
                 im->width=layout.width; im->height=layout.height; im->format=layout.format;
                 im->blocks.resize(n/4); im->key=cache_key; im->source=*file;
                 input.read_base(im->blocks);
+                im->art_profile=read_art_profile(*file,*im);
                 while (stats_.cachebytes>budget_-n) {
                     auto victim=cache_.end();
                     for (auto v=cache_.begin();v!=cache_.end();++v)
