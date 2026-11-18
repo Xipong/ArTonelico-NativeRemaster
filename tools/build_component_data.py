@@ -22,6 +22,7 @@ from typing import Callable, NamedTuple, cast
 from asset_filesystem import directory_fd, parent_fd, regular_at, rename_new, write_new
 from at1_pak import MAGIC as PAK_MAGIC, MAX_LOGICAL, SECTOR, PakReader, read_exact
 from build_game_data import BOOT_PROGRAM, ELF_SHA256, ISO_BYTES, ISO_SHA256
+import install_rpk_assets as rpk
 import install_stream_audio as streams
 
 LAYOUT = 'disc.at1layout'
@@ -366,7 +367,7 @@ def _verify_roster(root, tree, parent=()):
         raise ValueError('incomplete component tree roster')
 
 
-def _validate(root, plan_stream=False):
+def _validate(root, plan_stream=False, plan_rpk=False):
     stamps = {}
 
     @contextmanager
@@ -393,13 +394,31 @@ def _validate(root, plan_stream=False):
     inventory.append(_inventory_row(LAYOUT, len(raw_layout), _hash(raw_layout)))
     stream_extent = next((row for row, rec in zip(layout, inventory)
                           if streams.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
-    bank = None
+    rpk_extent = next((row for row, rec in zip(layout, inventory)
+                       if rpk.matches_component(row.path, row.offset, row.size, rec['sha256'])), None)
+    banks = {}
     stream_path = streams.COMPONENT_PATH
     if stream_extent and stat.S_ISDIR(os.stat(stream_path, dir_fd=root, follow_symlinks=False).st_mode):
-        bank = streams.InstalledStream(metadata(f'{stream_path}/{streams.COMPAT_FILE}', streams.COMPAT_BYTES))
-    paths = [r['path'] for r in inventory if not bank or r['path'] != stream_path]
-    if bank:
-        paths.extend(f'{stream_path}/{name}' for name in bank.files)
+        banks[stream_extent] = (stream_path, streams.InstalledStream(
+            metadata(f'{stream_path}/{streams.COMPAT_FILE}', streams.COMPAT_BYTES)))
+    rpk_path = rpk.PHYSICAL_PATH
+    if rpk_extent:
+        try:
+            split = os.stat(rpk_path, dir_fd=root, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISDIR(split.st_mode):
+                raise ValueError('split RPK must be a real directory')
+            boot_sha = next((rec['sha256'] for rec in inventory if rec['path'] == 'boot.elf'), None)
+            if boot_sha != rpk.ELF_SHA256:
+                raise ValueError('split RPK boot ELF binding mismatch')
+            banks[rpk_extent] = (rpk_path, rpk.InstalledRpk(
+                metadata(f'{rpk_path}/{rpk.COMPAT_FILE}', rpk.COMPAT_BYTES)))
+    virtual_paths = {row.path for row in banks}
+    paths = [r['path'] for r in inventory if r['path'] not in virtual_paths]
+    for prefix, bank in banks.values():
+        paths.extend(f'{prefix}/{name}' for name in bank.files)
     tree = _tree([*paths, MANIFEST])
     _verify_roster(root, tree)
     raw_manifest = metadata(MANIFEST, MAX_MANIFEST)
@@ -420,8 +439,8 @@ def _validate(root, plan_stream=False):
     starts = [row.offset for row in layout]
 
     @contextmanager
-    def open_track(name, size):
-        with file(f'{stream_path}/{name}', size) as (stream, _):
+    def open_child(prefix, name, size):
+        with file(f'{prefix}/{name}', size) as (stream, _):
             yield stream
 
     def read(offset, count):
@@ -432,8 +451,9 @@ def _validate(root, plan_stream=False):
         while count:
             row = layout[i]
             size = min(count, row.offset+row.size-offset)
-            if bank and row == stream_extent:
-                result.extend(bank.read(offset - row.offset, size, open_track))
+            if row in banks:
+                prefix, bank = banks[row]
+                result.extend(bank.read(offset - row.offset, size, lambda name, n: open_child(prefix, name, n)))
             else:
                 with file(row.path, row.size) as (stream, _):
                     stream.seek(offset-row.offset)
@@ -449,17 +469,22 @@ def _validate(root, plan_stream=False):
         raise ValueError('component layout is not the canonical ISO9660 projection')
     logical_hash = hashlib.sha256()
     physical = []
-    stream_plan = None
+    plans = {}
     for row, record in zip(layout, inventory):
-        if bank and row == stream_extent:
-            receipt = bank.verify(open_track, logical_hash)
-            physical.extend(_inventory_row(f'{stream_path}/{r["path"]}', r['size'], r['sha256']) for r in receipt['files'])
+        if row in banks:
+            prefix, bank = banks[row]
+            receipt = bank.verify(lambda name, n: open_child(prefix, name, n), logical_hash)
+            physical.extend(_inventory_row(f'{prefix}/{r["path"]}', r['size'], r['sha256']) for r in receipt['files'])
             continue
         physical.append(record)
         if plan_stream and row == stream_extent:
             with file(row.path, row.size) as (stream, _):
-                stream_plan = streams.scan_original(stream, logical_hash=logical_hash)
+                plans['stream_plan'] = streams.scan_original(stream, logical_hash=logical_hash)
             continue  # scan_original independently requires the pinned AFS SHA-256
+        if plan_rpk and row == rpk_extent:
+            with file(row.path, row.size) as (stream, _):
+                plans['rpk_plan'] = rpk.scan_original(stream, metadata('boot.elf', rpk.ELF_BYTES), logical_hash=logical_hash)
+            continue  # scan_original independently requires the pinned RPK and ELF SHA-256s
         digest = hashlib.sha256()
         with file(row.path, row.size) as (stream, _):
             for cursor in range(0, row.size, CHUNK):
@@ -478,18 +503,15 @@ def _validate(root, plan_stream=False):
         with file(path):
             pass
     physical.extend((inventory[-1], _inventory_row(MANIFEST, len(raw_manifest), _hash(raw_manifest))))
-    result = {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical}
-    if stream_plan is not None:
-        result['stream_plan'] = stream_plan
-    return result
+    return {'schema': 2, 'logical_bytes': ISO_BYTES, 'files': physical, **plans}
 
 
-def validate_component_data_dir(root: Path, *, plan_stream=False) -> dict:
+def validate_component_data_dir(root: Path, *, plan_stream=False, plan_rpk=False) -> dict:
     """Check the exact tree, ISO projection and every byte without the source disc."""
     fd = directory_fd(root)
     try:
         start = _stamp(os.fstat(fd))
-        result = _validate(fd, plan_stream)
+        result = _validate(fd, plan_stream, plan_rpk)
         check = directory_fd(root)
         try:
             if _stamp(os.fstat(check)) != start:

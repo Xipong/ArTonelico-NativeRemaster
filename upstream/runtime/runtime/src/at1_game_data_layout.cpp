@@ -1,6 +1,7 @@
 #include "at1_game_data_layout.hpp"
 #include "at1_model_sha256.hpp"
 #include "at1_installed_stream.hpp"
+#include "at1_installed_rpk.hpp"
 
 #include <algorithm>
 #include <array>
@@ -198,6 +199,23 @@ void read_file(const Handle &file, std::uint64_t offset, char *out, std::size_t 
 }
 #endif
 
+installed_rpk::FileInfo rpk_file_info(const Handle &file) {
+#ifdef _WIN32
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file.get(), &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))) fail("invalid RPK member");
+    auto pair = [](DWORD hi, DWORD lo) { return (std::uint64_t(hi) << 32) | lo; };
+    return {pair(info.nFileSizeHigh, info.nFileSizeLow), info.dwVolumeSerialNumber,
+            pair(info.nFileIndexHigh, info.nFileIndexLow),
+            pair(info.ftLastWriteTime.dwHighDateTime, info.ftLastWriteTime.dwLowDateTime), 0};
+#else
+    struct stat s{};
+    if (fstat(file.get(), &s) || !S_ISREG(s.st_mode) || s.st_size < 0) fail("invalid RPK member");
+    auto stamp = [](timespec t) { return std::uint64_t(t.tv_sec)*1000000000u + t.tv_nsec; };
+    return {std::uint64_t(s.st_size), s.st_dev, s.st_ino, stamp(s.st_mtim), stamp(s.st_ctim)};
+#endif
+}
+
 std::string_view line(std::string_view &text) {
     const auto end = text.find('\n');
     if (end == std::string_view::npos) fail("missing LF terminator");
@@ -268,8 +286,10 @@ struct Layout::State {
         std::string name;
         Handle file;
         std::unique_ptr<installed_stream::Bank<Handle>> bank;
+        std::unique_ptr<installed_rpk::Bank<Handle>> rpk;
         void read(std::uint64_t at, char *out, std::size_t size) const {
-            if (bank) bank->read(at, out, size);
+            if (rpk) rpk->read(at, out, size);
+            else if (bank) bank->read(at, out, size);
             else read_file(file, at, out, size);
         }
     };
@@ -343,6 +363,21 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
         end = 0;
         for (const auto &row : rows) {
             try {
+                if (candidate->retail_index && installed_rpk::matches_component(row.name, end, row.end - end, row.sha)) {
+                    // Only the retail index can bind the alternate physical root. Detection
+                    // is not authorization: every file open below revalidates its ancestors.
+                    const auto split_path = path.parent_path() / fs::path(installed_rpk::physical_path);
+                    if (fs::symlink_status(split_path).type() != fs::file_type::not_found) {
+                        if (fs::symlink_status(path.parent_path() / fs::path(row.name)).type() != fs::file_type::not_found)
+                            fail("ambiguous RPK: both original file and split tree are present");
+                        auto pinned = std::make_shared<SafeRoot>(split_path);
+                        auto open = [pinned](std::string_view n) { return pinned->file(fs::path(n)); };
+                        auto bank = std::make_unique<installed_rpk::Bank<Handle>>(open, rpk_file_info, read_file);
+                        candidate->extents.push_back({row.end, std::string(row.name), Handle(invalid_handle), {}, std::move(bank)});
+                        end = row.end;
+                        continue;
+                    }
+                }
                 bool directory = false;
                 const bool stream = installed_stream::matches_component(row.name, end, row.end - end, row.sha);
                 auto part = root.file(fs::path(row.name), stream ? &directory : nullptr);
@@ -360,7 +395,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
                     };
                     bank = std::make_unique<installed_stream::Bank<Handle>>(child, file_size, read_file);
                 } else if (file_size(part) != row.end - end) fail("component file size mismatch");
-                candidate->extents.push_back({row.end, std::string(row.name), std::move(part), std::move(bank)});
+                candidate->extents.push_back({row.end, std::string(row.name), std::move(part), std::move(bank), {}});
             } catch (const std::exception &error) {
                 fail(std::string(row.name) + ": " + error.what());
             }

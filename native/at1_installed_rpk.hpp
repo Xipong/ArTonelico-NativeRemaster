@@ -1,0 +1,163 @@
+#pragma once
+
+#include "at1_model_sha256.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace ps2::at1::installed_rpk {
+
+inline constexpr std::string_view component_path = "assets/RPK.BIN";
+inline constexpr std::string_view physical_path = "assets/rpk";
+inline constexpr std::uint64_t component_offset = 528592896;
+inline constexpr std::uint32_t component_bytes = 1366632448;
+inline constexpr std::string_view component_sha256 =
+    "d8de9ee3f846e7e5db2561a25f355742c118916fe08815731a21be607e3c7784";
+inline constexpr std::string_view compatibility_file = "rpk.layout.bin";
+inline constexpr std::size_t member_count = 2805, table_bytes = 105250;
+inline constexpr std::size_t gap_bytes = 2182512, compatibility_bytes = table_bytes + gap_bytes;
+
+inline constexpr bool matches_component(std::string_view path, std::uint64_t offset,
+                                        std::uint64_t bytes, std::string_view sha256) {
+    return path == component_path && offset == component_offset && bytes == component_bytes &&
+           sha256 == component_sha256;
+}
+
+// Inspect the actual open handle. device/inode are the host's volume/file IDs;
+// write_time and change_time are opaque host stamps, not compared across hosts.
+// Set change_time to zero where the host API supplies only a write stamp.
+struct FileInfo {
+    std::uint64_t size, device, inode, write_time, change_time;
+    bool operator==(const FileInfo &) const = default;
+};
+
+// The mount supplies an owning, persistent no-follow opening capability for
+// slash-separated paths relative to its physical RPK tree, including parents.
+// No member handles are retained. Admission and every span inspect a single
+// open leaf and release it before the next one. Use under the Layout lock
+// (Windows exact read uses seek + read). Failed requests can dirty out; the
+// guest-facing caller stages bytes before publishing them.
+template<class Handle>
+class Bank {
+public:
+    using OpenFile = std::function<Handle(std::string_view)>;
+    using InspectFile = FileInfo (*)(const Handle &);
+    using ReadFile = void (*)(const Handle &, std::uint64_t, char *, std::size_t);
+
+    Bank(OpenFile open, InspectFile inspect, ReadFile read_file)
+        : open_(std::move(open)), inspect_(inspect), read_file_(read_file), compatibility_(compatibility_bytes) {
+        if (!open_ || !inspect_ || !read_file_) fail("missing mount file operations");
+        {
+            const auto file = open_(compatibility_file);
+            const auto info = inspect_(file);
+            if (info.size != compatibility_bytes) fail("wrong compatibility size");
+            read_file_(file, 0, reinterpret_cast<char *>(compatibility_.data()), compatibility_.size());
+            if (inspect_(file) != info) fail("compatibility file changed while reading");
+        }
+        constexpr ::at1::model_resource::detail::Hash sha{
+            0xb7,0x38,0xb5,0xa0,0xb1,0x08,0x88,0x06,0x37,0x30,0x1b,0xca,0x08,0x39,0x08,0x03,
+            0xab,0x7c,0xa1,0xd2,0x1b,0x91,0xe7,0x0a,0x77,0xfd,0xf7,0x21,0x1c,0x1a,0xea,0x5d};
+        if (::at1::model_resource::detail::sha256(compatibility_) != sha)
+            fail("wrong retail compatibility digest");
+
+        // The exact digest authenticates portable source path spellings before
+        // the first member open; no lookup accepts a guest-supplied filename.
+        std::string_view table(reinterpret_cast<const char *>(compatibility_.data()), table_bytes);
+        if (take(table, '\n') != "AT1RPK01") fail("wrong range table header");
+        members_.reserve(member_count);
+        std::uint32_t end = 0, gap_end = table_bytes;
+        for (std::size_t i = 0; i < member_count; ++i) {
+            auto row = take(table, '\n');
+            const auto offset = decimal(take(row, '\t'));
+            const auto size = decimal(take(row, '\t'));
+            if (offset < end || offset % 2048 || offset >= component_bytes || !size ||
+                size > component_bytes - offset || row.empty() || row.find('\t') != row.npos)
+                fail("invalid range table row");
+            if (offset - end > compatibility_bytes - gap_end) fail("invalid gap extent");
+            gap_end += offset - end;
+            end = offset + size;
+            members_.push_back({offset, end, gap_end, std::string(row), {}});
+        }
+        if (!table.empty() || component_bytes - end != compatibility_bytes - gap_end)
+            fail("invalid complete range geometry");
+
+        for (auto &member : members_) {
+            const auto file = open_(member.path);
+            member.info = inspect_(file);
+            if (member.info.size != member.end - member.offset)
+                throw std::runtime_error("installed RPK member size mismatch: " + member.path);
+        }
+    }
+
+    std::size_t read(std::uint64_t offset, void *out, std::size_t bytes) const {
+        if (offset > component_bytes || bytes > component_bytes - offset || (bytes && !out))
+            fail("range outside RPK.BIN");
+        if (!bytes) return 0;
+        const auto result = bytes;
+        auto *dest = static_cast<char *>(out);
+        auto member = std::upper_bound(members_.begin(), members_.end(), offset,
+            [](std::uint64_t at, const Member &m) { return at < m.end; });
+        while (bytes) {
+            const auto start = member == members_.end() ? component_bytes : member->offset;
+            std::size_t n;
+            if (offset < start) {
+                const auto left = start - offset;
+                const auto gap_end = member == members_.end() ? compatibility_bytes : member->gap_end;
+                n = std::min<std::size_t>(bytes, left);
+                std::memcpy(dest, compatibility_.data() + gap_end - left, n);
+            } else {
+                n = std::min<std::size_t>(bytes, member->end - offset);
+                const auto file = open_(member->path);
+                if (inspect_(file) != member->info)
+                    throw std::runtime_error("installed RPK member changed since admission: " + member->path);
+                read_file_(file, offset - start, dest, n);
+                if (inspect_(file) != member->info)
+                    throw std::runtime_error("installed RPK member changed while reading: " + member->path);
+                if (offset + n == member->end) ++member;
+            }
+            dest += n;
+            offset += n;
+            bytes -= n;
+        }
+        return result;
+    }
+
+private:
+    [[noreturn]] static void fail(const char *why) { throw std::runtime_error(std::string("installed RPK: ") + why); }
+    static std::string_view take(std::string_view &text, char delimiter) {
+        const auto end = text.find(delimiter);
+        if (end == text.npos) fail("invalid range table framing");
+        const auto field = text.substr(0, end);
+        text.remove_prefix(end + 1);
+        return field;
+    }
+    static std::uint32_t decimal(std::string_view field) {
+        std::uint32_t value = 0;
+        const auto end = field.data() + field.size();
+        const auto parsed = std::from_chars(field.data(), end, value);
+        if (parsed.ec != std::errc{} || parsed.ptr != end || (field.size() > 1 && field.front() == '0'))
+            fail("invalid range table decimal");
+        return value;
+    }
+    struct Member {
+        std::uint32_t offset, end, gap_end;
+        std::string path;
+        FileInfo info;
+    };
+    OpenFile open_;
+    InspectFile inspect_;
+    ReadFile read_file_;
+    std::vector<std::uint8_t> compatibility_;
+    std::vector<Member> members_;
+};
+
+} // namespace ps2::at1::installed_rpk

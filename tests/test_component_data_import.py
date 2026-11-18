@@ -54,6 +54,31 @@ def invented_stream():
     return bytes(raw), tracks, b''.join(raw[begin:end] for begin, end in gaps)
 
 
+def invented_rpk(elf_header):
+    raw = bytes(i % 251 for i in range(3 * S + 137))
+    elf = bytearray(256)
+    elf[:len(elf_header)] = elf_header
+    va, table_offset, names_at = 0x100000, 96, 140
+    files, lines, gaps, end = {}, [b'AT1RPK01\n'], [], 0
+    for i, (at, size, name) in enumerate(((S, 171, 'Event/open.evd'), (2*S, 1233, 'res/picture/file.lzr'))):
+        encoded = name.encode('ascii') + b'\0'
+        struct.pack_into('<III', elf, table_offset + 12*i, va + names_at, at // S, size)
+        elf[names_at:names_at + len(encoded)] = encoded
+        names_at += len(encoded)
+        files[name] = raw[at:at + size]
+        lines.append(f'{at}\t{size}\t{name}\n'.encode('ascii'))
+        gaps.append(raw[end:at])
+        end = at + size
+    table = b''.join(lines)
+    complement = b''.join([*gaps, raw[end:]])
+    compat = table + complement
+    profile = {'COMPONENT_OFFSET': 29*S, 'ARCHIVE_BYTES': len(raw), 'ARCHIVE_SHA256': digest(raw),
+               'ELF_BYTES': len(elf), 'ELF_SHA256': digest(elf), 'ELF_TABLE_OFFSET': table_offset,
+               'ELF_LOAD': (0, va, len(elf)), 'COUNT': len(files), 'TABLE_BYTES': len(table),
+               'GAP_BYTES': len(complement), 'COMPAT_BYTES': len(compat), 'COMPAT_SHA256': digest(compat)}
+    return bytes(elf), raw, files, compat, profile
+
+
 @pytest.fixture
 def disc(tmp_path, monkeypatch, request):
     data = bytearray(100 * S)
@@ -66,7 +91,8 @@ def disc(tmp_path, monkeypatch, request):
         'movies/OPENING.SFD': (82, b'movie'),
     }
     stream_name, movie_sector = 'MUSIC.AFS', 82
-    if getattr(request, 'param', None) == 'split-stream':
+    variant = getattr(request, 'param', None)
+    if variant in ('split-stream', 'split-both'):
         archive, tracks, complement = invented_stream()
         stream_name, movie_sector = 'STREAM.AFS', 94
         del sources['audio/STREAM/MUSIC.AFS']
@@ -75,6 +101,12 @@ def disc(tmp_path, monkeypatch, request):
         for key, value in {'COMPONENT_OFFSET': 81 * S, 'ARCHIVE_BYTES': len(archive), 'ARCHIVE_SHA256': digest(archive),
                            'COUNT': len(tracks), 'COMPAT_BYTES': len(complement), 'COMPAT_SHA256': digest(complement)}.items():
             monkeypatch.setattr(cd.streams, key, value)
+    if variant == 'split-both':
+        elf, raw, _, _, profile = invented_rpk(elf)
+        sources['boot.elf'] = (27, elf)
+        sources[cd.rpk.COMPONENT_PATH] = (29, raw)
+        for key, value in profile.items():
+            monkeypatch.setattr(cd.rpk, key, value)
     for sector, content in sources.values():
         data[sector*S:sector*S + len(content)] = content
     data[15*S:15*S+4] = b'lead'
