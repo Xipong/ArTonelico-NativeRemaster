@@ -15,7 +15,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-RUNTIME = PRIVATE/'runtime-desktop-v2'
+RUNTIME = ROOT/'upstream/runtime'  # Compile the coordinator against the headers shipped with it.
 GENERATED = PRIVATE/'generated/retail-2f0a3fe2-text-ascii'
 ELF = PRIVATE/'retail-files/SLPS_256.04'
 sys.path.insert(0, str(ROOT/'tools'))
