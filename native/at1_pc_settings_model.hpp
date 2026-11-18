@@ -30,10 +30,6 @@ struct HostView {
     // UTF-8/Russian needs an authenticated translated-font lifetime, not a cast.
     // Native display is bounded to 30 glyphs; longer diagnostics are truncated.
     std::array<char, 96> note{};
-    // The host opts in only after its private bundled faces are available.
-    // The runtime-only/legacy presentation route keeps its original child.
-    bool output_page = false;
-    bool operator==(const HostView &) const = default;
 };
 }
 
@@ -318,83 +314,5 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         return true;
     default: return false;
     }
-}
-
-// Layout is in the PC page's normalized viewport, not guest draw positions.
-// Both the EE ticket and the host painter use these half-open edges (quarter
-// pixels of the existing 640x448 pointer normalization domain).
-using Box = std::array<int, 4>;
-struct OutputLayout {
-    Box panel;
-    std::array<Box, row_count> rows;
-    std::array<Box, 2> arrows(unsigned i) const {
-        const auto &r = rows[i];
-        return {Box{r[2]-4*156, r[1], r[2]-4*130, r[3]}, Box{r[2]-4*30, r[1], r[2], r[3]}};
-    }
-};
-inline constexpr OutputLayout output_layout(bool wide) {
-    const int left = wide ? 214 : 197, right = wide ? 598 : 617;
-    OutputLayout layout{};
-    layout.panel = {left*4, 43*4, right*4, 408*4};
-    for (unsigned i=0; i<row_count; ++i) {
-        const int y = 114 + int(i)*33 + (i>=5 ? 8 : 0);
-        layout.rows[i] = {(left+12)*4, y*4, (right-12)*4, (y+32)*4};
-    }
-    return layout;
-}
-
-struct OutputRow { std::u32string label, value; bool restart{}, pending{}; };
-struct OutputContent {
-    std::u32string title, section, status, hint;
-    std::array<OutputRow, row_count> rows;
-};
-inline OutputContent output_content(const View &v, unsigned selected, bool waiting, bool title_origin, bool ru) {
-    const auto tr = [ru](const char32_t *en, const char32_t *r) { return ru ? r : en; };
-    const auto ascii = [](std::string_view s){return std::u32string(s.begin(),s.end());};
-    const auto num = [&](int n){return ascii(std::to_string(n));};
-    OutputContent p;
-    p.title = tr(U"PC Settings",U"Настройки ПК");
-    p.section = title_origin ? tr(U"Options",U"Параметры") : tr(U"System",U"Система");
-    p.section += U"  /  ";
-    const auto basic = tr(U"General",U"Основные");
-    const auto display = tr(U"Display",U"Изображение");
-    const auto advanced = tr(U"Advanced display",U"Доп. параметры");
-    const auto audio = tr(U"Audio",U"Звук");
-    p.section += v.advanced && v.audio ? display : v.advanced ? advanced : v.audio ? audio : basic;
-    p.hint = tr(U"↑↓ Select     ←→ Adjust     Confirm / Back", U"↑↓ Выбор     ←→ Изменить     Подтвердить / Назад");
-    const auto follow = tr(U"Open",U"Открыть");
-    const auto auto_value = tr(U"Auto",U"Авто");
-    if (v.advanced && v.audio) {
-        p.rows[0] = {tr(U"Aspect ratio",U"Формат экрана"),v.next_widescreen ? tr(U"16:9 (partial)",U"16:9 (частично)") : U"4:3",true,v.aspect_pending};
-        p.rows[1] = {tr(U"Render target",U"Масштаб рендера"),v.render_percent ? num(v.render_percent)+U"%" : num(v.scale)+U"×",true,v.render_pending};
-        p.rows[2] = {advanced,follow}; p.rows[3] = {audio,follow}; p.rows[4] = {basic,follow};
-    } else if (v.advanced) {
-        p.rows[0] = {tr(U"Cursor size",U"Размер курсора"),v.cursor ? num(v.cursor)+U"%" : auto_value};
-        p.rows[1] = {display,follow};
-        constexpr const char32_t *mode[]{U"",U"FIFO",U"Mailbox",U"Immediate",U"Relaxed"};
-        p.rows[2] = {tr(U"Present mode",U"Режим вывода"),v.present_mode==0 ? auto_value :
-            v.present_mode>0 && v.present_mode<5 ? mode[v.present_mode] : tr(U"Unknown",U"Неизвестно"),true};
-        p.rows[3] = {tr(U"Frame queue",U"Очередь кадров"),v.frame_latency ? num(v.frame_latency) : auto_value,true};
-        p.rows[4] = {basic,follow};
-    } else if (v.audio) {
-        p.rows[0] = {tr(U"Playback mode",U"Режим звука"),v.audio_mode==0 ? tr(U"Adaptive",U"Адаптивный") :
-            v.audio_mode==1 ? tr(U"Direct",U"Прямой") : tr(U"Unknown",U"Неизвестно")};
-        p.rows[1] = {tr(U"In background",U"В фоновом режиме"),v.audio_background==1 ? tr(U"Mute",U"Без звука") : tr(U"Play",U"Со звуком")};
-        p.rows[2] = {tr(U"Audio buffer",U"Буфер звука"),num(v.audio_buffer),true};
-        p.rows[3] = {tr(U"Audio output",U"Устройство вывода"),v.audio_output_default ? tr(U"Default",U"Системное") : tr(U"Named",U"Выбранное"),true};
-        p.rows[4] = {basic,follow};
-    } else {
-        p.rows[0] = {tr(U"Window size",U"Размер окна"),num(v.width)+U" × "+num(v.height)};
-        p.rows[1] = {tr(U"Window mode",U"Режим окна"),v.fullscreen ? tr(U"Borderless",U"Без рамки") : tr(U"Windowed",U"Оконный")};
-        p.rows[2] = {tr(U"Present cap",U"Лимит вывода"),v.fps ? num(v.fps)+U" FPS" : tr(U"Unlimited",U"Без лимита")};
-        p.rows[3] = {display,follow}; p.rows[4] = {audio,follow};
-    }
-    const auto guest = build(v,selected,waiting);
-    for (unsigned i=5;i<row_count;++i) {
-        std::u32string line;
-        p.rows[i].label = ru && russian_line(i+1,guest.rows[i],line) ? line.substr(2) : ascii(guest.rows[i].substr(2));
-    }
-    if (!ru || !russian_line(8,guest.note,p.status)) p.status=ascii(guest.note);
-    return p;
 }
 }
