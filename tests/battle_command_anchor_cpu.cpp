@@ -4,7 +4,7 @@
 #include <iostream>
 using Canvas=at1::native_ui::Canvas;
 int main(){
- for(unsigned index=0;index<10;++index)for(int sw:{1,2,3,17,50,201,400,533,534})for(int sh:{1,37,126}){
+ for(unsigned index=0;index<10;++index)for(int sw:{1,2,3,17,50,201,400,507,508})for(int sh:{1,37,124}){
   auto render=[&](std::u32string_view text,Canvas&c){
    assert(text==at1::battle_commands::captions[index]);c.width=136;c.height=40;c.raster_scale=4;c.rgba.assign(544*160,0);
    for(int y=0;y<sh;++y)for(int x=0;x<sw;++x){
@@ -15,11 +15,11 @@ int main(){
   Canvas now,old;assert(at1::battle_commands::prepare(index,render,now));
   assert(at1::battle_commands_centered_reference::prepare(index,render,old));
   assert(now.width==91&&now.height==23&&now.raster_scale==4&&at1::native_ui::valid(now));
-  const int w=(sw*2+2)/3,shift=(364-w)/2-4;
+  const int w=(sw*17+23)/24,shift=(364-w)/2-2;
   for(int y=0;y<92;++y)for(int x=0;x<364;++x){
    const auto expected=x+shift<364?old.rgba[y*364+x+shift]:0;
    assert(now.rgba[y*364+x]==expected);
-   if(now.rgba[y*364+x]>>24)assert(x>=4&&x<360&&y>=4&&y<88);
+   if(now.rgba[y*364+x]>>24)assert(x>=2&&x<362&&y>=2&&y<90);
   }
  }
  Canvas out;out.width=42;out.rgba={123};

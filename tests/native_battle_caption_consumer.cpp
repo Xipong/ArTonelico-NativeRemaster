@@ -38,15 +38,34 @@ int main(int argc,char**argv){
  if (mode.starts_with("material-")) {
   namespace bm = at1::battle_materials;
   bm::active = mode=="material-ru";
-  std::atomic_store(&bm::sources,std::make_shared<const at1::resources::SourceCatalog>());
+  auto catalog_source=std::make_shared<at1::resources::SourceCatalog>();
+  if (const char *atlas_path=std::getenv("AT1_TEST_STOCK_BATTLE_TIM2")) {
+   auto bytes=file(atlas_path);
+   assert(!bytes.empty());
+   catalog_source->assets.push_back({"source:test:checked-retail","fpack/battle.fp",
+       "res/TIM/battle/AT_BATTLE.tm2.lzr",11,0,0,std::move(bytes)});
+  }
+  std::atomic_store(&bm::sources,std::shared_ptr<const at1::resources::SourceCatalog>(catalog_source));
   prepare_battle_captions();
+  const auto atlas=at1::battle_glyphs::find_atlas(*catalog_source);
   const auto materials=std::atomic_load(&bm::materials);
   if (!bm::active) {
    assert(!materials);std::cout << "0\n";return 0;
   }
   assert(materials);
   for (unsigned i=0;i<bm::slots.size();++i) {
-   const auto *canvas=materials->find(i);assert(canvas);
+   const auto *canvas=materials->find(i);
+   if (!canvas) {
+    assert(i>=bm::stats);
+    std::cout << "original\n";
+    continue;
+   }
+   if (i>=bm::stats && canvas->raster_scale==1) {
+    assert(atlas);
+    const auto &rect=bm::slots[i];
+    for (unsigned y=0; y<canvas->height; ++y) for (unsigned x=0; x<canvas->width; ++x)
+     assert(canvas->rgba[y*canvas->width+x]==atlas->pixel(rect.x+x,rect.y+y));
+   }
    bool opaque=false;std::uint64_t hash=14695981039346656037ull;
    for (auto pixel:canvas->rgba) {
     assert((pixel>>24)<=128);

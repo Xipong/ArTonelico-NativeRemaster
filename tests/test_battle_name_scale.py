@@ -1,4 +1,4 @@
-"""Fixed 13/24 transform, independently of rounded raster allocation bounds."""
+"""Fixed 7/12 transform, independently of rounded raster allocation bounds."""
 from pathlib import Path
 import os, subprocess, tempfile
 ROOT=Path(__file__).resolve().parents[1]

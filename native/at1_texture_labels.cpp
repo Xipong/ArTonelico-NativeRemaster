@@ -2,6 +2,7 @@
 #include "ps2/ee_live.hpp"
 #include "at1_texture_labels.hpp"
 #include "at1_battle_commands.hpp"
+#include "at1_battle_glyphs.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_battle_materials.hpp"
 #include "at1_battle_names.hpp"
@@ -157,6 +158,8 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
         std::vector<Placed> placed;
         int left=100000,right=-1,top=100000,bottom=-1;
         int pen25=400; // exact /25 dense-pixel units: space=.28em
+        const double shear = style == CaptionStyle::menu ? .20 : 0.0;
+        const int tracking = style == CaptionStyle::command ? 3 : 8;
         for (auto c:l.text) {
             const auto g=glyph(*face,c); if (!g || c==U'\n') return false;
             if (c==U' ') { pen25 += em*28; continue; }
@@ -164,11 +167,11 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             placed.push_back({g,x});
             left=std::min(left,x); right=std::max(right,x+int(g->width));
             top=std::min(top,g->y); bottom=std::max(bottom,g->y+int(g->height));
-            pen25 += (int(g->width)+8)*25;
+            pen25 += (int(g->width)+tracking)*25;
             if (pen25>8192*25) return false;
         }
         if (placed.empty()) return false;
-        const int bw=right-left,bh=bottom-top,extra=int(std::ceil(bh*.20));
+        const int bw=right-left,bh=bottom-top,extra=int(std::ceil(bh*shear));
         const int w=bw+extra+32,h=bh+32, cw=l.width*4,ch=l.height*4;
         if (w+8*l.padding>cw || h+8*l.padding>ch) continue;
         Mask body(std::size_t(bw)*bh),ink(std::size_t(w)*h);
@@ -176,18 +179,23 @@ bool outline_a(const Label &l, const std::vector<Face> &faces, ui::Canvas &canva
             auto &a=body[std::size_t(p.g->y-top+int(y))*bw+p.x-left+x];
             a=std::max(a,p.g->alpha[std::size_t(y)*p.g->width+x]);
         }
-        // Same run-global +.20 shear phase as accepted study. Bicubic sampling
-        // changes placement, never the font outline, size or horizontal scale.
+        // Only menu titles use the original run-global italic effect. The
+        // source battle labels have upright contours.
         const auto sample=[&](int x,int y){return double(body[std::size_t(y)*bw+std::clamp(x,0,bw-1)]);};
         for (int y=0;y<bh;++y) for (int x=0;x<bw+extra;++x) {
-            const double sx=x+.20*(y+.5)-extra;
+            const double sx=x+shear*(y+.5)-extra;
             if (sx<-.5 || sx>=bw-.5) continue;
             const int ix=int(std::floor(sx)); const double f=sx-ix;
             const double a=sample(ix-1,y),b=sample(ix,y),c=sample(ix+1,y),d=sample(ix+2,y);
             const double value=b+.5*f*(c-a+f*(2*a-5*b+4*c-d+f*(3*(b-c)+d-a)));
             ink[std::size_t(y+16)*w+x+16]=std::uint8_t(std::clamp(std::lround(value),0l,255l));
         }
-        const auto rim=dilate(ink,w,h,4),dark=dilate(ink,w,h,5),shade=shadow(rim,w,h);
+        // Eleven dense Rodin samples become about two logical pixels at
+        // the battle-command reduction. Retail has a broad white rim.
+        const int radius = style == CaptionStyle::command ? 11 : style == CaptionStyle::stat ? 8 : 4;
+        const auto rim=dilate(ink,w,h,radius);
+        const auto dark=style == CaptionStyle::menu ? dilate(ink,w,h,5) : Mask{};
+        const auto shade=style == CaptionStyle::menu || style == CaptionStyle::heading ? shadow(rim,w,h) : Mask{};
         const int free=cw-w-8*l.padding;
         const int ox=4*l.padding+(l.align==1 ? free/2 : l.align==2 ? free : 0),oy=(ch-h)/2;
         canvas.width=unsigned(l.width); canvas.height=unsigned(l.height); canvas.raster_scale=4;
@@ -344,9 +352,19 @@ void prepare_battle_captions() {
     }
     if (os::env("PS2_AT1_NATIVE_BATTLE_STATS")=="1") {
         constexpr std::u32string_view labels[] = {U"HP",U"MP"};
+        const auto catalog = material::active ? std::atomic_load(&material::sources) : nullptr;
+        const auto glyphs = catalog ? at1::battle_glyphs::find_atlas(*catalog) : std::nullopt;
         for (unsigned i=0; i<2; ++i) {
             const auto text = at1::battle_text::text_or(battle_words.stats[i],labels[i]);
-            if (paint_battle_label(text,i==0 ? 26 : 28,14,CaptionStyle::stat,battle.stats[i].prepared))
+            auto &canvas = battle.stats[i].prepared;
+            if (glyphs && at1::battle_glyphs::render_stat(*glyphs,text,material::stats+i,canvas)) {
+                battle.stats[i].preset = 1;
+                continue;
+            }
+            // Keep the original sprite if the authenticated glyph source is
+            // unavailable. Other Unicode strings use the admitted battle face.
+            if (text == labels[i]) continue;
+            if (paint_battle_label(text,i==0 ? 26 : 28,14,CaptionStyle::stat,canvas))
                 battle.stats[i].preset = 1;
             else warn_fit(at1::battle_text::stat_ids[i]);
         }

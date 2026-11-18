@@ -64,16 +64,22 @@ def test_native_scratch_caption():
         args=[str(out/'test'),str(elf),catalog]
         compare=os.environ.get('AT1_COMPARE_BATTLE_TEXT')=='1'
         target=os.environ.get('AT1_CAPTURE_CANVASES')
+        # The actual packet fixture must request non-default stat strings.
+        # Literal HP and MP are handled by the unchanged stock sprite.
+        original = ROOT/'localization/ru-opening/battle.at1text'
+        baseline_table = out/'baseline.at1text'
+        baseline_table.write_text(original.read_text(encoding='utf-8')
+            .replace('stat.hp\tHP','stat.hp\tОЗ').replace('stat.mp\tMP','stat.mp\tОМ'),encoding='utf-8')
+        env['PS2_AT1_BATTLE_TEXT']=str(baseline_table)
         if compare:
             target=target or str(out/'baseline.bin')
-            env['PS2_AT1_BATTLE_TEXT']=str(ROOT/'localization/ru-opening/battle.at1text')
         if target:args.append(target)
         run=subprocess.run(args,capture_output=True,text=True,env=env,timeout=90);assert run.returncode==0,run.stdout+run.stderr
         print(run.stdout)
         if compare:
             edited=out/'edited.at1text'
             edited.write_text('AT1BATTLE1\nbattle.command.attack\tУдар\nbattle.name.lyner\tЛайнёр\n'
-                              'heading.commands\tВыбор\nstat.mp\tМП\n',encoding='utf-8')
+                              'heading.commands\tВыбор\nstat.hp\tОЗ\nstat.mp\tМП\n',encoding='utf-8')
             env['PS2_AT1_BATTLE_TEXT']=str(edited)
             changed=out/'edited.bin'
             run=subprocess.run([*args[:3],str(changed)],capture_output=True,text=True,env=env,timeout=90)

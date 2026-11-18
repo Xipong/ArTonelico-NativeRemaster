@@ -11,7 +11,7 @@ def main():
         assert struct.unpack_from('<I4h',b,0x4a39a8-0xff000)==(0x49de30,24,1,0,0)
     with tempfile.TemporaryDirectory() as d:
         p=Path(d);source=(ROOT/'native/at1_battle_commands.hpp').read_text()
-        needle='const int ox=4;'
+        needle='const int ox=margin;'
         assert source.count(needle)==1
         reference=source.replace('namespace at1::battle_commands {','namespace at1::battle_commands_centered_reference {').replace(needle,'const int ox=(cw-w)/2;')
         (p/'centered_reference.hpp').write_text(reference)

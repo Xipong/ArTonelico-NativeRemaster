@@ -24,24 +24,24 @@ int main(int argc,char**argv){
  prepare_battle_captions();assert(battle.commands_ready);
  for(unsigned i=0;i<10;++i){
   Label l;l.text=at1::battle_commands::captions[i];l.preferred=l.minimum=24;l.width=256;l.height=40;l.align=1;
-  Canvas source;int baseline=-1;assert(outline_a(l,state.faces,source,&baseline,true));
+  Canvas source;int baseline=-1;assert(outline_a(l,state.faces,source,&baseline,CaptionStyle::command));
   const int stride=int(source.width)*4,rows=int(source.height)*4;int top=rows,bottom=-1;
   for(int y=0;y<rows;++y)for(int x=0;x<stride;++x)if(source.rgba[y*stride+x]>>24){top=std::min(top,y);bottom=std::max(bottom,y);}
-  const int h=((bottom-top+1)*2+2)/3,old_y=(92-h)/2,new_y=69-(2*(baseline-top)+1)/3,shift=new_y-old_y;
+  const int h=((bottom-top+1)*17+23)/24,old_y=(92-h)/2,new_y=66-((baseline-top)*17+12)/24,shift=new_y-old_y;
   auto render=[&](std::u32string_view text,Canvas&c){assert(text==l.text);c=source;return true;};
   Canvas old;assert(at1::battle_commands::prepare(i,render,old));
   const auto&now=battle.commands[i].prepared;
   assert(now.width==91&&now.height==23&&now.raster_scale==4&&at1::native_ui::valid(now));
-  // In thirds of a dense pixel, every true bearing is within one unit of69*3.
-  assert(std::abs(new_y*3+2*(baseline-top)-69*3)<=1);
+  // Each rounded baseline is within half a dense pixel of the fixed bearing.
+  assert(std::abs(new_y*24+17*(baseline-top)-66*24)<=12);
   for(int y=0;y<92;++y)for(int x=0;x<364;++x){
    const int old_row=y-shift;const auto expected=old_row>=0&&old_row<92?old.rgba[old_row*364+x]:0;
    assert(now.rgba[y*364+x]==expected);
-   if(now.rgba[y*364+x]>>24)assert(x>=4&&x<360&&y>=4&&y<88);
+   if(now.rgba[y*364+x]>>24)assert(x>=2&&x<362&&y>=2&&y<90);
   }
   Canvas untouched;untouched.width=42;untouched.rgba={123};
   for(int bad:{-2,0,top,rows,rows+1}){assert(!at1::battle_commands::prepare(i,render,untouched,bad));assert(untouched.width==42&&untouched.rgba==std::vector<std::uint32_t>{123});}
-  std::cout<<i<<" baseline_thirds="<<new_y*3+2*(baseline-top)<<" shift_dense="<<shift<<'\n';
+  std::cout<<i<<" baseline_24ths="<<new_y*24+17*(baseline-top)<<" shift_dense="<<shift<<'\n';
  }
  std::cout<<"PASS actual production font preparation, ten common bearing baselines, exact Y-only translation, bounds/fallback\n";
  return 0;

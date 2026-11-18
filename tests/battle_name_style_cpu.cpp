@@ -7,10 +7,9 @@ int main(){
  for(unsigned i=0;i<8;++i){
   at1::native_ui::Canvas out;assert(at1::battle_names::render(i,lookup,out));
   assert(out.width==64&&out.height==18&&out.raster_scale==4&&at1::native_ui::valid(out));
-  // Body remains at the same center as the old 4px-padded profile. Only rim
-  // grows; this derives the position without using production padding constants.
-  const int bw=int(at1::battle_names::names[i].size())*20-4;
-  const int sw=(bw*13+23)/24,sh=(16*13+23)/24;
+  // The upright body stays centered inside its neutral rim.
+  const int bw=int(at1::battle_names::names[i].size())*17-1;
+  const int sw=(bw*7+11)/12,sh=(16*7+11)/12;
   const int x=(256-sw)/2,y=(72-sh)/2;
   assert(out.rgba[(y+3)*256+x+3]==0x80ffffffu);
   assert(out.rgba[(y-7)*256+x+3]==0x80323232u);
@@ -30,5 +29,5 @@ int main(){
  glyph.width=384;glyph.height=384;glyph.alpha.assign(384*384,255);
  assert(!at1::battle_names::render(0,lookup,before));
  assert(before.width==42&&before.rgba==std::vector<std::uint32_t>{123});
- std::cout<<"PASS source-neutral battle palette, 7/4 rim, unchanged body centers, eight names, bounds/atomic fallback\n";
+ std::cout<<"PASS source-neutral battle palette, 7/4 rim, centered em14 body, eight names, bounds/atomic fallback\n";
 }

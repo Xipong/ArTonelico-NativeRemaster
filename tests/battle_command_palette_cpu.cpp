@@ -7,9 +7,9 @@ int main(int argc,char **argv) {
  for(unsigned i=0;i<10;++i) {
   Label l;l.text=at1::battle_commands::captions[i];l.preferred=l.minimum=24;l.width=256;l.height=40;l.align=1;
   Canvas source,menu,explicit_menu;int baseline=-1;
-  assert(outline_a(l,state.faces,source,&baseline,true));
+  assert(outline_a(l,state.faces,source,&baseline,CaptionStyle::command));
   assert(outline_a(l,state.faces,menu));
-  assert(outline_a(l,state.faces,explicit_menu,nullptr,false));
+  assert(outline_a(l,state.faces,explicit_menu,nullptr,CaptionStyle::menu));
   assert(menu.rgba==explicit_menu.rgba); // default remains the menu profile
   assert(menu.rgba!=source.rgba);
   unsigned body=0,rim=0;
@@ -23,7 +23,10 @@ int main(int argc,char **argv) {
    assert((p&255)==(p>>8&255));assert((p>>16&255)>=(p&255));
   }
  }
- // Missing glyph rejects the whole optional family, not a partially restyled UI.
- battle={};state.faces[0].glyphs.clear();prepare_battle_captions();assert(!battle.commands_ready);
+ // Each unrenderable row keeps its complete original sprite.
+ battle={};state.faces[0].glyphs.clear();prepare_battle_captions();
+ assert(std::all_of(battle.commands.begin(),battle.commands.end(),[](const auto &row) {
+     return row.prepared.rgba.empty();
+ }));
  std::cout<<"PASS isolated command palette, all ten flat bodies/translucent white rims, unchanged default menu and family fallback\n";
 }
