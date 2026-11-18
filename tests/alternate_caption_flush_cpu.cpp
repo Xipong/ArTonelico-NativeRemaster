@@ -28,10 +28,19 @@ void helper(Cpu&c,unsigned id){
 void unit_008F(Cpu&c,unsigned id,unsigned){helper(c,id);}
 void unit_008B(Cpu&c,unsigned id,unsigned){helper(c,id);}
 void unit_0011(Cpu&c,unsigned id,unsigned){helper(c,id);}
+void unit_000E(Cpu&c,unsigned id,unsigned){helper(c,id);}
 // ACTUAL_ALTERNATE_FLUSH
 int main(){try{
  unsigned cases=0;
- for(unsigned bank=0;bank<2;++bank)for(unsigned mode=0;mode<4;++mode)for(unsigned stop=0;stop<=5;++stop){
+ struct Flush {
+  unsigned start, following_dma, join;
+  void (*old)(Cpu&,unsigned);
+  void (*next)(Cpu&,unsigned);
+ };
+ const Flush routes[] = {{0x106a0c,0x106a90,0x106a90,original_frame,native_frame},
+                          {0x106b6c,0x106bf0,0x106bf4,original_battle,native_battle}};
+ for(const auto &route : routes)
+ for(unsigned bank=0;bank<2;++bank)for(unsigned mode=0;mode<4;++mode)for(unsigned stop=0;stop<=6;++stop){
   ++cases;ram.clear();calls.clear();const unsigned ctx=0x1700000,gp=0xa7ea70;
   st32(ctx+48,mode==1?0:30);st32(ctx+100,mode==2?0xffffffff:0);
   st32(ctx+64,bank);st32(ctx+4,0x70000000+bank*8192);st32(ctx,0x700001e0+bank*8192);
@@ -40,16 +49,17 @@ int main(){try{
   const auto before=ram;
   auto run=[&](bool enabled){
    ram=before;calls.clear();pending=true;claims=drops=call_index=0;instrumented=enabled;seal_enabled=mode!=3;yield_call=stop;
-   Cpu c=initial;unsigned entry=0x106a0c;
+   Cpu c=initial;unsigned entry=route.start;
    for(unsigned n=0;n<2;++n){
-    if(enabled)native(c,entry);else original(c,entry);
+    (enabled ? route.next : route.old)(c,entry);
     if(c.pc!=0xfeed0000)break;
     entry=c.r[31].w[0];yield_call=0;
     if(enabled){
-     if(entry==0x106a38 || entry==0x106a44 || entry==0x106a4c)check(pending && drops==0 && claims==0);
-     if(entry==0x106a90)check(drops==0 && pending==(mode==3));
-     if(entry==0x106a98){check(!pending && drops==1);break;}
-    } else if(entry==0x106a98)break;
+     if(entry<route.following_dma)check(pending && drops==0 && claims==0);
+     if(entry==route.following_dma)check(drops==0 && pending==(mode==3));
+     if(entry>route.join)check(!pending && drops==1);
+    }
+    if(entry==0x106a98)break; // outside the frame-flush slice
    }
    return c;
   };

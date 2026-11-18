@@ -13,7 +13,7 @@
 Для отдельной копии таблицы можно указать путь при запуске.
 
 ```powershell
-.\ArTonelicoLauncher.exe --language ru-opening --battle-text "D:\Мой перевод\battle.at1text"
+.\ArTonelico.exe --language ru-opening --battle-text "D:\Мой перевод\battle.at1text"
 ```
 
 Файл также задаётся параметром `battle_text` в `config/launcher-defaults.ini`. Значение `off` отключает таблицу. Параметры `--native-battle-names 0` и `--native-battle-commands 0` отключают соответствующие группы. Для текста используются нативный рендерер и комплектный `menu.at1labels`.

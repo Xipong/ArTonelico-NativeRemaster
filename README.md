@@ -1,6 +1,6 @@
 # Ar tonelico Native
 
-Windows-сборка этой ветки запускается через `ArTonelicoLauncher.exe`. Папка `game-data/` рядом с ним содержит `boot.elf`, `disc.at1layout`, `assets/`, `audio/`, `movies/` и `system/`. Если у тебя исходный ISO или `disc.at1pak`, выполни [одноразовый импорт](docs/component-data-format.md); при игре образ больше не нужен. Не смешивай эту установку с историческими PLAYER ниже.
+Windows-сборка этой ветки запускается через `ArTonelico.exe`. Папка `game-data/` рядом с ним содержит `boot.elf`, `disc.at1layout`, `assets/`, `audio/`, `movies/` и `system/`. Если у тебя исходный ISO или `disc.at1pak`, выполни [одноразовый импорт](docs/component-data-format.md); при игре образ больше не нужен. Не смешивай эту установку с историческими PLAYER ниже.
 
 ## Нативное ядро ПК
 
@@ -96,7 +96,7 @@ Runtime V16i добавляет completed raw-page cache без обхода и�
 
 ## Запуск
 
-Распакуй PLAYER в короткий путь, например `C:\Games\Ar tonelico`, и открой **`ArTonelicoLauncher.exe`**. Текущая native-first версия запускает игру без стартового PC-оверлея; сохраняемые PC-настройки доступны через оригинальную **«Систему / System» → `PC settings`**, а **F1** остаётся отдельным debug-меню runtime. Комплектный `game-data` не требует внешнего ISO. Legacy V15 использует свой ISO. Python, WSL и компиляторы для готового PLAYER не нужны.
+Распакуй PLAYER в короткий путь, например `C:\Games\Ar tonelico`, и открой **`ArTonelico.exe`**. Текущая native-first версия запускает игру без стартового PC-оверлея; сохраняемые PC-настройки доступны через оригинальную **«Систему / System» → `PC settings`**, а **F1** остаётся отдельным debug-меню runtime. Комплектный `game-data` не требует внешнего ISO. Legacy V15 использует свой ISO. Python, WSL и компиляторы для готового PLAYER не нужны.
 
 - [Установка, управление запуском и видеопрофили](README-launcher.md)
 - [Steam Deck / Proton](docs/steam-deck.md)

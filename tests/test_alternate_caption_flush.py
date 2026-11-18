@@ -1,4 +1,4 @@
-"""Pinned actual 106a0c helper/yield/skip join; controlled DMA provenance only."""
+"""Pinned retail 106a0c and 106b6c helper/yield/skip joins; controlled DMA provenance only."""
 from pathlib import Path
 import os
 import subprocess
@@ -18,17 +18,25 @@ def test_actual_alternate_flush_lifecycle():
     native = hook.instrument_flush(source)
     assert 'L_00106A0C:\n' + hook.FLUSH_INSERTION not in native
     assert 'L_00106A90:\n' + hook.FLUSH_INSERTION in native
+    assert 'L_00106B6C:\n' + hook.FLUSH_INSERTION not in native
+    assert 'L_00106BF4:\n' + hook.FLUSH_INSERTION in native
     assert native.removeprefix('#include "at1_native_packets.hpp"\n').replace(hook.FLUSH_INSERTION, '') == source
     with unittest.TestCase().assertRaises(ValueError):
         hook.instrument_flush(native)
     # Terminal join itself is inside the authenticated source span.
     with unittest.TestCase().assertRaises(ValueError):
         hook.instrument_flush(source.replace('L_00106A90:\n', 'L_00106A90:\n    c.budget -= 1;\n'))
+    with unittest.TestCase().assertRaises(ValueError):
+        hook.instrument_flush(source.replace('L_00106BF0:\n', 'L_00106BF0:\n    c.budget -= 1;\n'))
     bodies = ''
-    pcs = (0x106a0c, 0x106a38, 0x106a44, 0x106a4c, 0x106a90)
-    for name, text in [('original', source), ('native', native)]:
-        body = text[text.index('L_00106A0C:\n'):text.index('L_00106A98:\n')]
-        bodies += 'void ' + name + '(Cpu &c,unsigned entry){ unsigned depth=0; switch(entry){' + ''.join(f'case 0x{pc:x}:goto L_{pc:08X};' for pc in pcs) + 'default:throw std::runtime_error("entry");}\n' + body + '\nL_00106A98: return;\n}\n'
+    entries = (('frame', (0x106a0c, 0x106a38, 0x106a44, 0x106a4c, 0x106a90), 0x106a98),
+               ('battle', (0x106b6c, 0x106b98, 0x106ba4, 0x106bac, 0x106bf0, 0x106c14, 0x106c20), 0x106c68))
+    for route, pcs, end in entries:
+        for name, text in [('original', source), ('native', native)]:
+            body = text[text.index(f'L_{pcs[0]:08X}:\n'):text.index(f'L_{end:08X}:\n')]
+            dispatch = ''.join(f'case 0x{pc:x}:goto L_{pc:08X};' for pc in pcs)
+            bodies += (f'void {name}_{route}(Cpu &c,unsigned entry){{ unsigned depth=0; switch(entry){{'
+                       + dispatch + 'default:throw std::runtime_error("entry");}\n' + body + '}\n')
     cpp = (ROOT / 'tests/alternate_caption_flush_cpu.cpp').read_text().replace('// ACTUAL_ALTERNATE_FLUSH', bodies)
     with tempfile.TemporaryDirectory() as tmp:
         p = Path(tmp)

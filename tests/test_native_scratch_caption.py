@@ -38,7 +38,10 @@ def test_native_scratch_caption():
     header+='\nnamespace caption_aot { using namespace ps2; constexpr unsigned kMaxDepth=192;\n'
     header+='void unit_008F(Cpu &,unsigned,unsigned);\n'
     header+='void unit_008B(Cpu &c,unsigned e,unsigned){if(e!=123)throw std::runtime_error("unexpected syscall");c.pc=c.r[31].w[0];}\n'
-    header+='void unit_0001(Cpu &c,unsigned e,unsigned depth){if(e!=259)throw std::runtime_error("unexpected flush");\n'+block(hook.instrument_flush((raw/'unit_0001.cpp').read_text()),0x10694c,0x106a0c)+'}\n'
+    flush = hook.instrument_flush((raw/'unit_0001.cpp').read_text())
+    header+='void unit_000E(Cpu &c,unsigned e,unsigned){if(e!=163)throw std::runtime_error("unexpected finish");c.pc=c.r[31].w[0];}\n'
+    header+='void unit_0001(Cpu &c,unsigned e,unsigned depth){if(e==0x106b6c)goto L_00106B6C;if(e!=259)throw std::runtime_error("unexpected flush");\n'
+    header+=block(flush,0x10694c,0x106a0c)+block(flush,0x106b6c,0x106c68)+'}\n'
     header+='void unit_008F(Cpu &c,unsigned e,unsigned depth){if(e==227){c.r[2]=c.r[4];c.pc=c.r[31].w[0];return;}if(e==219||e==253||e==132){c.pc=c.r[31].w[0];return;}if(e!=239)throw std::runtime_error("unexpected DMA helper");\n'+block((raw/'unit_008F.cpp').read_text(),0x33f840,0x33f8b8)+'}\n'
     header+='void unit_0003(Cpu &c,unsigned entry,unsigned depth){switch(entry){case173:goto L_0010D908;case175:goto L_0010D954;default:throw std::runtime_error("resource branch");}\n'.replace('case173','case 173').replace('case175','case 175')+block((raw/'unit_0003.cpp').read_text(),0x10d908,0x10d980)+'}\n'
     header+='void unit_0004(Cpu &,unsigned,unsigned){throw std::runtime_error("unexpected resource branch");}\n'

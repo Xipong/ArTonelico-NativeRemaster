@@ -964,8 +964,15 @@ bool edit_player_setting(quickmenu::Command command, int step) {
             SDL_DisplayMode mode{};
             const int display=g_window?SDL_GetWindowDisplayIndex(g_window):-1;
             const bool detected=display>=0&&SDL_GetDesktopDisplayMode(display,&mode)==0;
+            std::vector<std::pair<int,int>> display_modes;
+            const int count = display >= 0 ? SDL_GetNumDisplayModes(display) : 0;
+            for (int index = 0; index < count; ++index) {
+                SDL_DisplayMode supported{};
+                if (SDL_GetDisplayMode(display, index, &supported) == 0)
+                    display_modes.emplace_back(supported.w, supported.h);
+            }
             const auto sizes=host_settings::sizes_for_display(detected?std::pair{mode.w,mode.h}:std::pair{0,0},
-                                                            {g_settings.draft.width,g_settings.draft.height});
+                                                            {g_settings.draft.width,g_settings.draft.height}, display_modes);
             const auto it = std::find(sizes.begin(), sizes.end(), std::pair{g_settings.draft.width,g_settings.draft.height});
             const int n = int(sizes.size()), index = it == sizes.end() ? (step < 0 ? 0 : n-1) : int(it-sizes.begin());
             const auto next = sizes[(index + (step < 0 ? -1 : 1) + n) % n];
@@ -980,7 +987,7 @@ bool edit_player_setting(quickmenu::Command command, int step) {
         }
         else if (command == Command::cursor) g_settings.draft.cursor = host_settings::cycle(g_settings.draft.cursor, step, {0,100,150,200});
         else if (command == Command::render_percent || command == Command::aspect) {
-            if (g_settings.path.empty() || ps2::external_gs_selected()) { g_settings.note = "Native launcher required."; return false; }
+            if (g_settings.path.empty() || ps2::external_gs_selected()) { g_settings.note = "Native video settings unavailable."; return false; }
             if(command==Command::aspect)g_settings.draft.widescreen=!g_settings.draft.widescreen;
             else host_settings::step_render(g_settings.draft,g_settings.current,step);
         } else return false;
@@ -1002,6 +1009,10 @@ ps2::at1_system_menu::HostView system_settings_view() {
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.next_widescreen=video.widescreen;
     result.aspect_pending=video.widescreen!=g_settings.boot.widescreen;
+    result.language_managed=video.language!=at1_player_settings::Language::unspecified && !g_settings.path.empty();
+    result.next_russian=video.language==at1_player_settings::Language::russian_opening;
+    result.language_pending=video.language!=g_settings.boot.language;
+    result.russian_available=g_settings.russian_available;
     result.render_percent=video.render_percent;
     result.render_pending=g_settings.render_pending(video);
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
@@ -1064,16 +1075,25 @@ void service_system_settings() {
             case page::Command::advanced:case page::Command::basic:case page::Command::display:
             case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
             case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
+            case page::Command::language:break;
             }
             const bool page_request=page::navigation_command(request.command);
             const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
             const bool audio_field=request.command==page::Command::audio_mode||request.command==page::Command::background_audio||request.command==page::Command::audio_buffer||request.command==page::Command::audio_output;
-            if((page_request||advanced_field||audio_field)&&g_system_settings) {
+            const bool language_field=request.command==page::Command::language;
+            if((page_request||advanced_field||audio_field||language_field)&&g_system_settings) {
                 if(g_settings.preview){if(!g_settings.recovery)g_settings.note="Keep or cancel the preview before editing.";}
                 else if(page_request) {
                     g_system_advanced=request.command==page::Command::advanced||request.command==page::Command::display;
                     g_system_audio=request.command==page::Command::audio||request.command==page::Command::display;
                     accepted=true;g_settings.note.clear();
+                } else if(language_field) {
+                    if(!(g_system_advanced&&g_system_audio))g_settings.note="Open game and display first.";
+                    else if(g_settings.path.empty() || g_settings.draft.language==at1_player_settings::Language::unspecified)
+                        g_settings.note="Language unavailable";
+                    else if(!(accepted=host_settings::step_language(g_settings.draft,g_settings.russian_available)))
+                        g_settings.note="Russian package unavailable";
+                    else g_settings.note.clear();
                 } else if(advanced_field&&(!g_system_advanced||g_system_audio))g_settings.note="Open Advanced display first.";
                 else if(audio_field&&(!g_system_audio||g_system_advanced))g_settings.note="Open Audio settings first.";
                 else {
@@ -2396,6 +2416,8 @@ bool open_window(bool fullscreen) {
     fullscreen = video.fullscreen;
     g_settings.current.width=video.width;g_settings.current.height=video.height;g_settings.current.fullscreen=fullscreen;
     g_settings.current.widescreen=ps2::g_options.widescreen;
+    g_settings.current.language=at1_player_settings::language(ps2::os::env("PS2_PLAYER_LANGUAGE"));
+    g_settings.russian_available=ps2::os::env("PS2_PLAYER_RU_AVAILABLE")=="1";
     g_settings.current.fps=present_fps;g_settings.current.cursor=cursor_scale;
     g_settings.current.audio_mode=ps2::os::env("PS2_AUDIO_STRETCH")=="0"?1:0;
     g_settings.current.audio_device=ps2::os::env("PS2_AUDIO_DEVICE");

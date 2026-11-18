@@ -183,6 +183,7 @@ int main(int argc,char**argv){try{
    ++cases; at1::native_packets::reset(); ee::live::enabled=false; at1_widescreen::wide_party=wide;
    const auto base=kScratchpadBase+8192;
    put(ctx,base);put(ctx+4,base);put(ctx+48,0u);put(ctx+64,1u);put(ctx+100,0);
+   put(at1_texture_label_binding.global_pointer-32400+4,0x80002000u);
    put(outer+2272,std::uint64_t(e.caller));
    put(outer+2296,std::uint64_t(0x2b9264));put(outer+2368,std::uint64_t(0x1cf4a0));
    put(e.widget+8,std::uint16_t(0));
@@ -204,7 +205,7 @@ int main(int argc,char**argv){try{
    check(!std::memcmp(&original,&native,sizeof c));check(!std::memcmp(expected.data(),g_ram,kRamSize));
    check(!std::memcmp(expected_spr.data(),g_spr,kScratchpadSize));check(ld32(ctx+48)==5);
    native.r[4].d[0]=ctx;native.r[31].d[0]=0x123456;const auto prev=gif::native_deliveries;
-   caption_aot::unit_0001(native,259,0);
+   caption_aot::unit_0001(native,0x106b6c,0); // live battle's second flush owner
    check(gif::native_deliveries==prev+1 && gif::last_message.claim_count==1);
    at1::native_ui::Canvas canvas;const auto claim=gif::last_message.claims[0];check(claim.offset==0);
    check(at1::native_packets::take(claim.token,std::span<const std::uint8_t,80>(gif::last_message.packet.data(),80),canvas));

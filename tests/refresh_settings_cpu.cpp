@@ -46,6 +46,11 @@ int main(int argc,char**argv){
     assert(std::count(ultrawide.begin(),ultrawide.end(),std::pair{3440,1440})==1);
     const auto same=host_settings::sizes_for_display({1920,1080},{1920,1080});
     assert(same.size()==7);
+    const auto reported = host_settings::sizes_for_display({1920,1080}, {1920,1080},
+        {{1366,768}, {1366,768}, {2560,1080}, {-1,768}, {999999,1440}});
+    assert(reported.size() == same.size() + 2);
+    assert(std::count(reported.begin(),reported.end(),std::pair{1366,768}) == 1);
+    assert(std::count(reported.begin(),reported.end(),std::pair{2560,1080}) == 1);
     assert(host_settings::sizes_for_display({0,0},{1920,1080})==same);
     assert(host_settings::sizes_for_display({999999,1440},{1920,1080})==same);
     const auto moved_size=host_settings::sizes_for_display({1920,1200},{3440,1440});

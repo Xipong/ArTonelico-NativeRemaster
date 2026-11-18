@@ -51,6 +51,34 @@ int main(int argc,char**argv){
  assert(page::row_commands(false)[3]==page::Command::display);
  assert(page::row_commands(true,true)[2]==page::Command::advanced);
  assert(page::row_commands(true)[2]==page::Command::present_mode&&page::row_commands(true)[3]==page::Command::frame_latency);
+ using player=at1_player_settings::Language;
+ g_settings.boot.language=player::japanese;g_settings.current.language=player::japanese;
+ assert(run(page::Command::begin)&&!run(page::Command::language));
+ assert(run(page::Command::display));
+ assert(page::row_commands(true,true)[3]==page::Command::language);
+ assert(!run(page::Command::language)&&g_settings.note=="Russian package unavailable");
+ g_settings.russian_available=true;
+ assert(run(page::Command::language)&&g_settings.draft.language==player::russian_opening&&g_settings.restart_only());
+ assert(run(page::Command::cancel)&&g_settings.current.language==player::japanese);
+ assert(at1_player_settings::read_player(g_settings.path)==saved);
+ assert(run(page::Command::begin)&&run(page::Command::display)&&run(page::Command::language)&&run(page::Command::apply));
+ saved=at1_player_settings::read_player(g_settings.path);
+ assert(saved.at("language")=="ru-opening"&&g_settings.boot.language==player::japanese);
+ assert(g_settings.note=="Saved. Restart to apply."&&calls==2);
+ // Reconstruct the next boot snapshot from the persisted language key.
+ g_settings.boot.language=g_settings.current.language=at1_player_settings::language(saved.at("language"));
+ assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::display));
+ assert(run(page::Command::language)&&g_settings.draft.language==player::japanese&&g_settings.restart_only());
+ assert(run(page::Command::apply)&&at1_player_settings::read_player(g_settings.path).at("language")=="japanese");
+ assert(g_settings.boot.language==player::russian_opening&&calls==2);
+ // Saving an unrelated live setting during an explicit one-run Russian boot
+ // must preserve the previously selected Japanese language.
+ assert(run(page::Command::cancel));
+ g_settings.boot.language=g_settings.current.language=player::russian_opening;
+ assert(run(page::Command::begin));g_settings.draft.fps=120;
+ assert(run(page::Command::apply)&&g_settings.preview);
+ assert(run(page::Command::apply)&&!g_settings.preview&&calls==3);
+ assert(at1_player_settings::read_player(g_settings.path).at("language")=="japanese");
 }
 '''
     src=tmp_path/'advanced.cpp';src.write_text(code.replace('/*ROUTE*/',route));exe=tmp_path/'advanced'

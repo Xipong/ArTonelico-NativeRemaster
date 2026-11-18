@@ -87,7 +87,7 @@ def test_caption_flush_preserves_current_hse_dma(raw):
     source = dma.instrument(raw['unit_0001.cpp'].decode(), 'unit_0001.cpp')
     final = labels.instrument_flush(source)
     restored = final.removeprefix('#include "at1_native_packets.hpp"\n')
-    for pc in (0x106320, 0x1068c0, 0x1069d0, 0x106a90, 0x106b6c):
+    for pc in (0x106320, 0x1068c0, 0x1069d0, 0x106a90, 0x106bf4):
         anchor = f'L_{pc:08X}:\n'
         assert restored.count(anchor + labels.FLUSH_INSERTION) == 1
         restored = restored.replace(anchor + labels.FLUSH_INSERTION, anchor, 1)

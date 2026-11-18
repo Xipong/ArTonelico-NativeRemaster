@@ -511,7 +511,7 @@ void Menu::draw_player(int window_width,int window_height,const Values &v,Pictur
               ui("Рендер: % ширины и высоты области игры при запуске.","Render % targets fitted width and height at startup."),
               ui("Полный экран = размер рабочего стола, не смена режима.","Fullscreen uses desktop size, not a display mode switch."),
               ui("FPS вывода не меняет скорость игры (~60 Hz).","Output cap does not change game speed (~60 Hz)."),
-              ui("Язык и HD: только холодный запуск; здесь без изменения.","Language / HD: cold boot only; unchanged here."),
+              ui("Язык: в настройках ПК игры.","Language: in the game's PC settings."),
               settings_action_hint(v),
               v.persistent?ui("Сохранение: user-data/player-settings.ini","Store: user-data/player-settings.ini"):
                            ui("Нет передачи настроек от штатного запуска.","No validated settings handoff from launcher.")};

@@ -5,7 +5,7 @@
 Для проверки отдельной копии запустите эту команду из папки игры.
 
 ```powershell
-.\ArTonelicoLauncher.exe --language ru-opening --text-edits "C:\Перевод\opening.at1text"
+.\ArTonelico.exe --language ru-opening --text-edits "C:\Перевод\opening.at1text"
 ```
 
 Путь можно задать и параметром `text_edits` в `config/launcher-defaults.ini`. Значение `off` запускает игру с базовым `opening.at1ru`. При обновлении базового пакета перенесите свои правки в новый `.at1text`, сверяя ID и исходные части строк.

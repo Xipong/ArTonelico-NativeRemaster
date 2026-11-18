@@ -207,6 +207,12 @@ inline void atomic_ini(const fs::path &path,const Settings &values,const Setting
     try{require(written,"cannot flush settings file");require(closed,"cannot close settings file");no_reparse(path);if(expected)require(read_player(path)==*expected,"player settings changed externally; reopen the menu");fs::rename(temporary,path);}catch(...){std::error_code ignored;fs::remove(temporary,ignored);throw;}
 #endif
 }
+enum class Language { unspecified, japanese, russian_opening };
+inline Language language(std::string_view name) {
+    if(name=="japanese")return Language::japanese;
+    if(name=="ru-opening")return Language::russian_opening;
+    return Language::unspecified;
+}
 struct Video {
     int width=1920,height=1080,fps=60,cursor=0,scale=4;
     bool fullscreen=false;
@@ -217,6 +223,7 @@ struct Video {
     bool audio_device_known=false; // unknown snapshots preserve the saved exact name
     std::string audio_device; // requested next-start output, never a live callback handle
     int audio_background=-1,audio_buffer=-1; // unknown, else play/mute and requested frames
+    Language language=Language::unspecified;
     bool operator==(const Video &) const = default;
 };
 inline Settings video_patch(const Video &v) {
@@ -237,6 +244,8 @@ inline Settings video_patch(const Video &v) {
     if(v.audio_mode>=0)patch["audio_mode"]=v.audio_mode?"direct":"adaptive";
     if(v.present_mode>=0)patch["present_mode"]=presentation_modes[std::size_t(v.present_mode)];
     if(v.frame_latency>=0)patch["frame_latency"]=std::to_string(v.frame_latency);
+    if(v.language!=Language::unspecified)
+        patch["language"]=v.language==Language::russian_opening?"ru-opening":"japanese";
     return patch;
 }
 // Snapshot comparison prevents a menu opened earlier from replacing new settings.
@@ -248,6 +257,7 @@ inline Settings save_video(const fs::path &path,const Settings &expected,const V
         patch.erase("scale");patch.erase("render_percent");
     } else next.erase(v.render_percent?"scale":"render_percent");
     if(previous&&v.widescreen==previous->widescreen)patch.erase("widescreen");
+    if(previous&&v.language==previous->language)patch.erase("language");
     for(const auto &[k,value]:patch)next[k]=value;
     atomic_ini(path,next,&expected);return next;
 }

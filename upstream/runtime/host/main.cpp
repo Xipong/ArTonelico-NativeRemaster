@@ -592,7 +592,7 @@ static int run_threads_headless(const std::function<int()> &emulate) {
     std::_Exit(result);
 }
 
-int main(int argc, char **argv) {
+static int run_game(int argc, char **argv) {
     // first: what can go wrong from here on is reported (crash::install), and this thread keeps stack for the report
 #ifdef _WIN32
     ps2::host::reserve_crash_stack();
@@ -608,18 +608,6 @@ int main(int argc, char **argv) {
     // The runtime uses short SDL/condition-variable waits; request 1 ms timer granularity for Windows pacing.
     timeBeginPeriod(1);
     connect_output();
-    // argv is in the ANSI code page and loses every character outside it: take the UTF-16 command line and use it as UTF-8
-    std::vector<std::string> utf8_args;
-    std::vector<char *> utf8_argv;
-    int wide_argc = 0;
-    if (wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &wide_argc)) {
-        for (int i = 0; i < wide_argc; ++i) utf8_args.push_back(ps2::os::utf8(wide[i]));
-        LocalFree(wide);
-        for (std::string &a : utf8_args) utf8_argv.push_back(a.data());
-        utf8_argv.push_back(nullptr);
-        argc = wide_argc;
-        argv = utf8_argv.data();
-    }
 #endif
     if (argc >= 2 && std::string_view(argv[1]) == "--list-audio-devices") {
         if(argc!=2){std::fputs("usage: ArTonelico.exe --list-audio-devices\n",stderr);return 2;}
@@ -1086,3 +1074,34 @@ int main(int argc, char **argv) {
 }
 
 
+
+
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER)
+namespace port { int embedded_start(int (*run_game)(int, char **)); }
+int main() {
+    return port::embedded_start(+[](int argc, char **argv) {
+#ifdef PS2_WINDOW
+        struct FlushLog { ~FlushLog() { g_log.stop(); } } flush_log;
+#endif
+        return run_game(argc, argv);
+    });
+}
+#else
+int main(int argc, char **argv) {
+#ifdef _WIN32
+    // argv is in the ANSI code page and loses every character outside it: take the UTF-16 command line and use it as UTF-8
+    std::vector<std::string> utf8_args;
+    std::vector<char *> utf8_argv;
+    int wide_argc = 0;
+    if (wchar_t **wide = CommandLineToArgvW(GetCommandLineW(), &wide_argc)) {
+        for (int i = 0; i < wide_argc; ++i) utf8_args.push_back(ps2::os::utf8(wide[i]));
+        LocalFree(wide);
+        for (std::string &a : utf8_args) utf8_argv.push_back(a.data());
+        utf8_argv.push_back(nullptr);
+        argc = wide_argc;
+        argv = utf8_argv.data();
+    }
+#endif
+    return run_game(argc, argv);
+}
+#endif

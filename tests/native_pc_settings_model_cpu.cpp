@@ -28,13 +28,13 @@ int main() {
     model::View view;view.width=1280;view.height=720;
     auto page=model::build(view,2);
     const std::array<std::string,7> basic{{"  Resolution: 1280 x 720","  Fullscreen: OFF","> Present cap: 60 FPS",
-        "  Display settings","  Audio settings","  Preview for 15 s","  Back / cancel"}};
+        "  Game & display settings","  Audio settings","  Preview for 15 s","  Back / cancel"}};
     assert(page.rows==basic && page.note=="Output cap; game speed fixed");
     view.fps=0;page=model::build(view,2);
     assert(page.rows[2]=="> Present cap: Unlimited" && page.note=="No cap; game speed unchanged");
     view.advanced=true;view.cursor=0;view.present_mode=4;
     page=model::build(view,3);
-    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Display settings","  Mode (restart): Relaxed",
+    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Game & display settings","  Mode (restart): Relaxed",
         "> Queue (restart): Auto","  Basic settings","  Preview for 15 s","  Back / cancel"}};
     assert(page.rows==advanced && page.note=="Auto: backend queue depth");
     view.frame_latency=8;page=model::build(view,3);
@@ -45,6 +45,13 @@ int main() {
     assert(display.rows[0]=="  Aspect: 16:9 (partial) *");
     assert(display.rows[1]=="> Render: 150% (SS target) *" && display.note=="Supersample target; restart");
     std::u32string ru;
+    view.language_managed=true;
+    assert(model::build(view,3).rows[3]=="> Language: Japanese");
+    assert(model::build(view,3).note=="Russian package unavailable");
+    view.russian_available=true;view.next_russian=true;view.language_pending=true;
+    const auto language=model::build(view,3);
+    assert(language.rows[3]=="> Language: Russian opening *" && language.note=="Language: next launch");
+    assert(model::russian_line(4,language.rows[3],ru) && ru==U"> Язык: русский пролог *");
     assert(model::russian_line(1,display.rows[0],ru) && ru==U"  Формат: 16:9 (частично) *");
     assert(model::russian_line(2,display.rows[1],ru) && ru==U"> Рендер: 150% (суперсэмпл.) *");
     view.save_for_restart=true;page=model::build(view,5);

@@ -119,7 +119,7 @@ int main() {
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
     const auto display=at1::pc_settings::build(host,0);
     for(unsigned i=0;i<5;++i)page::string(h,i+1,display.rows[i].c_str());
-    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,2>{{{0,page::Command::aspect},{1,page::Command::render_percent}}}) {
+    for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,3>{{{0,page::Command::aspect},{1,page::Command::render_percent},{3,page::Command::language}}}) {
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command&&request.step==1);
         check(page::host_complete(request,host,true));update();
     }

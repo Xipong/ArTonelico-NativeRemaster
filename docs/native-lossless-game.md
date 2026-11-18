@@ -13,38 +13,15 @@ also supports explicit archive/member IDs and optional windows into album
 files. WAV and FLAC sources use PCM16/24 stereo at 48000 Hz. Keep the pack in
 its own folder, separate from user-data.
 
-Open the native Windows launcher's optional settings window explicitly:
+Use the Audio page in the game's PC Settings to select Adaptive or Direct output, a device, a buffer size, and background audio behavior. These settings persist in `user-data/player-settings.ini`.
+
+For an authored replacement pack, pass its manifest to the game executable.
 
 ```powershell
-.\ArTonelicoLauncher.exe --frontend
+.\ArTonelico.exe --music-pack "music-pack\manifest.txt"
 ```
 
-Then open **Настройки → Звук и музыка**. The ordinary no-argument launcher
-continues directly into the game; these controls are not in the original System menu. Use
-**Обзор…** to select the pack manifest (not a WAV/FLAC file), then **Сохранить**.
-Unicode filenames and spaces are passed as wide paths. **Оригинальная музыка**
-stages an explicit disabled pack; Save commits it. Canceling either the file picker
-or the settings window does not clear your current pack. Saving unrelated settings
-with an untouched empty field preserves an inherited environment pack.
-
-The same section selects **Adaptive** (default) or **Direct** host output policy.
-Both selections persist in `player-settings.ini` and survive in-game video-settings
-saves. They apply on the next game launch, not by replacing a running music stream.
-Path validation is shared with the actual launcher; source format/header admission
-still happens in the game. A chosen manifest is not proof of qualified playback.
-Choosing a V3 manifest enables guarded source-bound loop replacement for that pack.
-
-Alternatively launch from PowerShell without setting an environment variable:
-
-```powershell
-.\ArTonelicoLauncher.exe --music-pack "music-pack\manifest.txt"
-```
-
-Relative paths are resolved from the launcher EXE, not the shell's working
-directory. Absolute paths and spaces are supported. Missing files, junctions and
-a pack directory overlapping user-data are rejected before launching/writing.
-The runtime remains responsible for validating the manifest and source contents.
-
+Relative paths resolve from the executable. The game checks the source cue and the manifest before playback.
 Alternatively add this to the selected launcher INI:
 
 ```ini
@@ -53,8 +30,7 @@ music_pack=music-pack\manifest.txt
 ```
 
 `music_pack=` explicitly disables an inherited pack for that configuration.
-An explicit CLI value overrides INI. The native launcher GUI also saves this setting. It is not a live in-game
-PC-menu toggle.
+An explicit CLI value overrides INI.
 
 For direct runner use, the documented environment route remains available:
 
@@ -63,7 +39,7 @@ $env:AT1_LOSSLESS_MUSIC = 'C:\MyMusicPack\manifest.txt'
 # Launch the port from this same PowerShell process.
 ```
 
-The launcher preserves this inherited variable when no `music_pack` setting is
+The game preserves this inherited variable when no `music_pack` setting is
 specified. An explicit setting replaces it with the validated absolute path.
 
 No music is bundled, downloaded or converted. The setup log distinguishes a

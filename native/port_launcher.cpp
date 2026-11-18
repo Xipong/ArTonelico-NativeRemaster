@@ -7,6 +7,11 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
+#ifdef AT1_EMBEDDED_PLAYER
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <filesystem>
 #include <map>
 #include <set>
@@ -357,6 +362,24 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         // Original System owns the public PC settings entry. Disable only the
         // legacy startup overlay/banner; the runtime's F1 debug menu stays available.
         {L"PS2_PLAYER_MENU", L"0"}};
+    p.environment[L"PS2_PLAYER_LANGUAGE"] = p.language;
+    const auto bundled_ru_file = [&](const W &relative) {
+        try {
+            const auto path = join(root, relative);
+            no_reparse(path);
+            return file(path) && !within(path, p.data);
+        } catch (const std::exception &) {
+            return false;
+        }
+    };
+    const auto ru_font = settings.count(L"text_font_profile") &&
+                         settings[L"text_font_profile"] == L"pt-serif-caption"
+        ? L"assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf"
+        : L"assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf";
+    if (p.renderer == L"native" &&
+        bundled_ru_file(L"localization/ru-opening/opening.at1ru") &&
+        bundled_ru_file(L"localization/ru-opening/basic-ui.at1ui") && bundled_ru_file(ru_font))
+        p.environment[L"PS2_PLAYER_RU_AVAILABLE"] = L"1";
     if (p.render_percent) p.environment[L"PS2_RENDER_PERCENT"] = std::to_wstring(p.render_percent);
     else p.environment[L"PS2_SCALE"] = std::to_wstring(p.scale);
     // Audio output policy: fixed PCM16/stereo48k pipeline, no codec/engine swap.
@@ -551,25 +574,39 @@ std::string plan_json(const Plan &p, const CheckedSource &s) {
     for (auto &[key, value] : p.environment) { if (!first) out += ','; first = false; out += json(key) + ':' + json(value); }
     return out + "},\"sanitized_environment\":\"inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved\",\"writes\":\"launch only: user-data/card.ps2, cache/gs, logs, tmp and runtime game-dir files; validation/dry-run create nothing\"}\n";
 }
-std::vector<wchar_t> environment(const Plan &p) {
-    // Windows environment keys are case-insensitive. Preserve Steam/controller entries.
-    Settings values; wchar_t *block = GetEnvironmentStringsW(); require(block, "cannot read environment");
+bool replaced_environment(const W &key) {
+    const auto name = lower(key);
+    return name.starts_with(L"ps2_") || name.starts_with(L"dod_") || name == L"sdl_audiodriver" ||
+           name == L"sdl_videodriver" || name == L"wslenv" || name == L"wsl_interop";
+}
+Settings current_environment() {
+    // Windows names are case-insensitive. Preserve Steam/controller entries.
+    wchar_t *block = GetEnvironmentStringsW();
+    require(block, "cannot read environment");
+    struct Block { wchar_t *value; ~Block() { FreeEnvironmentStringsW(value); } } guard{block};
+    Settings values;
     for (const wchar_t *at = block; *at; at += wcslen(at) + 1) {
-        W item(at); auto eq = item.find(L'=', item[0] == L'=' ? 1 : 0); if (eq == W::npos) continue;
-        W key = item.substr(0, eq), l = lower(key);
-        if (l.rfind(L"ps2_", 0) == 0 || l.rfind(L"dod_", 0) == 0 || l == L"sdl_audiodriver" || l == L"sdl_videodriver" || l == L"wslenv" || l == L"wsl_interop") continue;
-        values[lower(key)] = item.substr(eq + 1);
+        const W item(at);
+        const auto eq = item.find(L'=', item.front() == L'=' ? 1 : 0);
+        if (eq != W::npos) values[lower(item.substr(0, eq))] = item.substr(eq + 1);
     }
-    FreeEnvironmentStringsW(block);
+    return values;
+}
+#ifndef AT1_EMBEDDED_PLAYER
+std::vector<wchar_t> environment(const Plan &p) {
+    auto values = current_environment();
+    std::erase_if(values, [](const auto &entry) { return replaced_environment(entry.first); });
     for (auto &[key, value] : p.environment) values[lower(key)] = value;
     std::vector<wchar_t> result;
     for (auto &[key, value] : values) { W item = key + L'=' + value; result.insert(result.end(), item.begin(), item.end()); result.push_back(0); }
     result.push_back(0); return result;
 }
+#endif
 void mkdir_owned(const W &path) {
     no_reparse(path); std::error_code ec; fs::create_directories(fs::path(path), ec);
     require(!ec && directory(path), "cannot create user-data directory: " + utf8(path));
 }
+#ifndef AT1_EMBEDDED_PLAYER
 DWORD launch(const Plan &p) {
     scene_capture_target(p);
     snapshot_target(p); // Recheck no-overwrite before any user-data mutation.
@@ -594,6 +631,90 @@ DWORD launch(const Plan &p) {
     std::string result = "{\"ok\":" + std::string(code == 0 ? "true" : "false") + ",\"launched\":true,\"source_kind\":\"game-data\",\"child_exit_code\":" + std::to_string(code) + ",\"log\":" + json(logpath) + "}\n";
     output(result); return code;
 }
+#endif
+#ifdef AT1_EMBEDDED_PLAYER
+using GameMain = int (*)(int, char **);
+int invoke_game(const std::vector<W> &args, GameMain run_game) {
+    std::vector<std::string> utf8_args;
+    utf8_args.reserve(args.size());
+    for (const auto &arg : args) utf8_args.push_back(utf8(arg));
+    std::vector<char *> argv;
+    argv.reserve(args.size() + 1);
+    for (auto &arg : utf8_args) argv.push_back(arg.data());
+    argv.push_back(nullptr);
+    return run_game(static_cast<int>(args.size()), argv.data());
+}
+void bind_stdio(std::FILE *stream, HANDLE handle, const wchar_t *mode, const int access) {
+    if (_fileno(stream) < 0)
+        require(_wfreopen(L"NUL", mode, stream) != nullptr, "cannot initialize game stdio");
+    HANDLE copy = INVALID_HANDLE_VALUE;
+    require(DuplicateHandle(GetCurrentProcess(), handle, GetCurrentProcess(), &copy, 0, FALSE,
+                           DUPLICATE_SAME_ACCESS) != 0, "cannot duplicate game stdio handle");
+    Handle owner(copy);
+    const int fd = _open_osfhandle(reinterpret_cast<std::intptr_t>(owner.h), access | _O_BINARY);
+    require(fd >= 0, "cannot open game stdio descriptor");
+    owner.h = INVALID_HANDLE_VALUE;  // The CRT now owns the duplicate.
+    struct Descriptor { int value; ~Descriptor() { _close(value); } } source{fd};
+    require(_dup2(fd, _fileno(stream)) == 0, "cannot bind game stdio descriptor");
+}
+DWORD launch_embedded(const Plan &p, GameMain run_game) {
+    scene_capture_target(p);
+    snapshot_target(p);
+    for (const auto &path : {p.data, p.cache, p.logs, p.temp}) mkdir_owned(path);
+    Handle lock(CreateFileW(join(p.data, L"launcher.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    require(lock.h != INVALID_HANDLE_VALUE, "user-data already in use or not writable");
+    const auto logpath = join(p.logs, L"launcher-" + std::to_wstring(GetCurrentProcessId()) +
+                              L"-" + std::to_wstring(GetTickCount64()) + L".log");
+    Handle log(CreateFileW(logpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
+    require(log.h != INVALID_HANDLE_VALUE, "cannot create user-data log");
+    Handle input(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr));
+    require(input.h != INVALID_HANDLE_VALUE, "cannot open game standard input");
+
+    const auto inherited = current_environment();
+    for (const auto &entry : inherited) {
+        if (replaced_environment(entry.first))
+            require(_wputenv_s(entry.first.c_str(), L"") == 0, "cannot clear inherited game environment");
+    }
+    for (const auto &[key, value] : p.environment)
+        require(_wputenv_s(key.c_str(), value.c_str()) == 0, "cannot install game environment: " + utf8(key));
+    require(SetCurrentDirectoryW(p.data.c_str()) != 0, "cannot enter the user-data directory");
+
+    const auto run_logged = [&] {
+        // _dup2 can close the native handle behind an inherited CRT stream.
+        // Restore duplicates so the final JSON reaches the caller's own pipe.
+        struct StandardHandle {
+            DWORD key;
+            Handle saved;
+            static HANDLE copy(DWORD std_key) {
+                const HANDLE source = GetStdHandle(std_key);
+                if (!source || source == INVALID_HANDLE_VALUE) return nullptr;
+                HANDLE duplicate = INVALID_HANDLE_VALUE;
+                require(DuplicateHandle(GetCurrentProcess(), source, GetCurrentProcess(), &duplicate, 0,
+                                        FALSE, DUPLICATE_SAME_ACCESS) != 0, "cannot preserve caller stdio");
+                return duplicate;
+            }
+            explicit StandardHandle(DWORD std_key) : key(std_key), saved(copy(std_key)) {}
+            ~StandardHandle() {
+                if (SetStdHandle(key, saved.h)) saved.h = INVALID_HANDLE_VALUE;
+            }
+        } caller_input(STD_INPUT_HANDLE), caller_output(STD_OUTPUT_HANDLE), caller_error(STD_ERROR_HANDLE);
+        bind_stdio(stdin, input.h, L"rb", _O_RDONLY);
+        bind_stdio(stdout, log.h, L"wb", _O_WRONLY);
+        bind_stdio(stderr, log.h, L"wb", _O_WRONLY);
+        require(SetStdHandle(STD_INPUT_HANDLE, input.h) && SetStdHandle(STD_OUTPUT_HANDLE, log.h) &&
+                SetStdHandle(STD_ERROR_HANDLE, log.h), "cannot attach game log handles");
+        const int result = invoke_game(p.args, run_game);
+        std::fflush(nullptr);
+        return result;
+    };
+    const auto code = run_logged();
+    output("{\"ok\":" + std::string(code == 0 ? "true" : "false") +
+           ",\"launched\":true,\"source_kind\":\"game-data\",\"child_exit_code\":" +
+           std::to_string(code) + ",\"log\":" + json(logpath) + "}\n");
+    return static_cast<DWORD>(code);
+}
+#endif
+
 // GUI preferences are an overlay, never a rewrite of a supplied/default INI.
 // The tiny location record is used only when --user-data is not explicit.
 const std::set<W> player_keys = [] {
@@ -660,8 +781,10 @@ struct PlayerStore {
 };
 const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "No arguments: normal game; PC settings via original System menu. F1: runtime debug menu.\n"
-    "--frontend: explicit legacy tools only; no automatic legacy PC overlay.\n"
-    "--non-interactive: direct nonmodal launch (any CLI invocation is direct unless --frontend).\n"
+#ifndef AT1_EMBEDDED_PLAYER
+    "--frontend: explicit legacy tools only.\n"
+#endif
+    "--non-interactive: direct nonmodal launch.\n"
     "--game-data DIR : boot.elf + disc.at1layout (default: game-data beside the launcher)\n"
     "--textures PATH --user-data PATH --config PATH\n"
     "--audio-device NAME : exact unique name from ArTonelico.exe --list-audio-devices; empty = system default\n"
@@ -694,8 +817,15 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "Relative paths are based on this EXE, never the caller cwd. INI: UTF-8 [launcher].\n"
     "Japanese retail by default; ru-opening is a partial translation, not a full Russian game. Deck/Proton not hardware-tested.\n";
 #ifndef ARTONELICO_LAUNCHER_NO_MAIN
-DWORD main(const std::vector<W> &args, bool &noninteractive) {
+DWORD main(const std::vector<W> &args, bool &noninteractive
+#ifdef AT1_EMBEDDED_PLAYER
+           , GameMain run_game
+#endif
+) {
     bool force_frontend = std::find(args.begin(), args.end(), L"--frontend") != args.end();
+#ifdef AT1_EMBEDDED_PLAYER
+    require(!force_frontend, "--frontend was removed; open System > PC settings in the game");
+#endif
     noninteractive = !force_frontend || std::any_of(args.begin(), args.end(), [](const W &s) { return s == L"--help" || s == L"--dry-run" || s == L"--validate" || s == L"--non-interactive"; });
     Settings cli; Diagnostics diagnostics; bool validate = false, dry = false, show_help = false, no_hd = false;
     W root = executable_dir(), config;
@@ -741,6 +871,7 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
     PlayerStore store(root, defaults, cli);
     Settings settings = store.merge(defaults, cli);
     if (no_hd) settings[L"textures"] = L"";
+#ifndef AT1_EMBEDDED_PLAYER
     if (!noninteractive) {
         if (diagnostics.no_limit) { settings[L"no_limit"] = L"1"; diagnostics.no_limit = false; }
         FrontendServices services;
@@ -752,15 +883,44 @@ DWORD main(const std::vector<W> &args, bool &noninteractive) {
         };
         return frontend(settings, services);
     }
+#endif
     Plan p = plan(root, settings, diagnostics); CheckedSource checked(p);
     if (validate) { output("{\"ok\":true,\"launched\":false,\"mode\":\"validate\"," + source_json(p, checked) + "}\n"); return 0; }
     payload(p);
     if (dry) { output(plan_json(p, checked)); return 0; }
+#ifdef AT1_EMBEDDED_PLAYER
+    return launch_embedded(p, run_game);
+#else
     return launch(p);
+#endif
+}
+
+#ifdef AT1_EMBEDDED_PLAYER
+int embedded_start(GameMain run_game) {
+    bool show_startup_error = false;
+    try {
+        int argc = 0;
+        wchar_t **wide_argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+        require(wide_argv != nullptr, "cannot decode command line");
+        const std::vector<W> args(wide_argv, wide_argv + argc);
+        LocalFree(wide_argv);
+        show_startup_error = args.size() == 1;
+        if (args.size() >= 2 && (args[1] == L"--list-audio-devices" || args[1] == L"--check-music-pack" ||
+                                args[1] == L"--check-music-pack-deep"))
+            return invoke_game(args, run_game);
+        bool noninteractive = true;
+        return static_cast<int>(main(args, noninteractive, run_game));
+    } catch (const std::exception &error) {
+        output("{\"ok\":false,\"launched\":false,\"error\":" + json(std::string(error.what())) + "}\n");
+        if (show_startup_error)
+            MessageBoxW(nullptr, wide(error.what()).c_str(), L"Ar tonelico", MB_OK | MB_ICONERROR);
+        return 2;
+    }
 }
 #endif
+#endif
 } // namespace port
-#ifndef ARTONELICO_LAUNCHER_NO_MAIN
+#if !defined(ARTONELICO_LAUNCHER_NO_MAIN) && !defined(AT1_EMBEDDED_PLAYER)
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     bool noninteractive = true;
     try {

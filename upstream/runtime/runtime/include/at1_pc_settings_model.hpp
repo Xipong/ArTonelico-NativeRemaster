@@ -15,6 +15,7 @@ struct HostView {
     int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
     int render_percent = 0;
     bool next_widescreen = false, aspect_pending = false, render_pending = false;
+    bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
     bool fullscreen = false;
     bool advanced = false, audio = false;
     int present_mode = 0, frame_latency = 0;
@@ -60,7 +61,8 @@ inline std::string context_note(const View &view,unsigned selected) {
             return "Target vs fit; restart";
         }
         if(selected==2)return "Cursor, present mode and queue";
-        if(selected==3)return "Playback and output settings";
+        if(selected==3)return !view.language_managed?"Language unavailable":
+                              (view.next_russian||view.russian_available)?"Language: next launch":"Russian package unavailable";
         if(selected==4)return "Return to basic settings";
     } else if(view.audio) {
         if(selected==0)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
@@ -70,7 +72,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==4)return "Return to display settings";
     } else if(view.advanced) {
         if(selected==0)return view.cursor?"Size also follows display DPI":"Auto: window size and DPI";
-        if(selected==1)return "Aspect and render target";
+        if(selected==1)return "Display and language";
         if(selected==2) {
             constexpr const char *modes[]{"Auto: choose a supported mode","FIFO: wait for display sync",
                 "Mailbox: keep the latest frame","Immediate: tearing possible","Relaxed: late frames may tear"};
@@ -82,7 +84,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==0)return view.fullscreen?"Fullscreen uses desktop size":"Window live; raster at boot";
         if(selected==1)return view.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
         if(selected==2)return view.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
-        if(selected==3)return "Aspect and render target";
+        if(selected==3)return "Display and language";
         if(selected==4)return "Playback and output settings";
     }
     return {};
@@ -94,12 +96,12 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     std::snprintf(rows[1].data(), 128, "Fullscreen: %s", view.fullscreen ? "ON" : "OFF");
     if(view.fps)std::snprintf(rows[2].data(),128,"Present cap: %d FPS",view.fps);
     else std::snprintf(rows[2].data(),128,"Present cap: Unlimited");
-    std::snprintf(rows[3].data(), 128, "Display settings");
+    std::snprintf(rows[3].data(), 128, "Game & display settings");
     std::snprintf(rows[4].data(), 128, "Audio settings");
     if(view.advanced) {
         if(view.cursor)std::snprintf(rows[0].data(),128,"Cursor size: %d%%",view.cursor);
         else std::snprintf(rows[0].data(),128,"Cursor size: Auto");
-        std::snprintf(rows[1].data(),128,"Display settings");
+        std::snprintf(rows[1].data(),128,"Game & display settings");
         constexpr const char* modes[]{"Auto","FIFO","Mailbox","Immediate","Relaxed"};
         const auto mode=view.present_mode;
         std::snprintf(rows[2].data(),128,"Mode (restart): %s",mode>=0&&mode<5?modes[mode]:"INVALID");
@@ -120,7 +122,9 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
             view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output",view.render_pending?" *":"");
         else std::snprintf(rows[1].data(),128,"Render: %dx (legacy)%s",view.scale,view.render_pending?" *":"");
         std::snprintf(rows[2].data(),128,"Advanced display");
-        std::snprintf(rows[3].data(),128,"Audio settings");
+        std::snprintf(rows[3].data(),128,"Language: %s%s",
+            !view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",
+            view.language_pending?" *":"");
     }
     std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":
         view.save_for_restart?"Save for restart":view.unchanged?"No changes to save":"Preview for 15 s");
@@ -170,6 +174,11 @@ inline constexpr LocalizedNote note_translations[]{
     {"Target vs fit; restart",U"Доля области; перезапуск"},
     {"Cursor, present mode and queue",U"Курсор, режим и очередь"},
     {"Aspect and render target",U"Формат и масштаб рендера"},
+    {"Display and language",U"Настройки экрана и языка"},
+    {"Language unavailable",U"Выбор языка недоступен"},
+    {"Open game and display first.",U"Откройте настройки игры"},
+    {"Language: next launch",U"Язык меняется при запуске"},
+    {"Russian package unavailable",U"Русский пакет недоступен"},
     {"Window live; raster at boot",U"Окно сразу; рендер при запуске"},
     {"Saved. Restart to apply.",U"Сохранено. Нужен перезапуск."},
     {"Settings saved.",U"Настройки сохранены."},
@@ -242,7 +251,18 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
     if(body=="Audio: Unknown"){out+=U"Звук: неизвестно";return true;}
     if(body=="More settings"){out+=U"Дополнительные настройки";return true;}
     if(body=="Display settings"){out+=U"Настройки изображения";return true;}
+    if(body=="Game & display settings"){out+=U"Настройки игры и экрана";return true;}
     if(body=="Advanced display"){out+=U"Расширенные параметры";return true;}
+    if(body.starts_with("Language: ")) {
+        const bool pending=body.ends_with(" *");
+        const auto selected=body.substr(10,body.size()-10-(pending?2:0));
+        if(selected=="Japanese")out+=U"Язык: японский";
+        else if(selected=="Russian opening")out+=U"Язык: русский пролог";
+        else if(selected=="unavailable")out+=U"Язык: недоступен";
+        else return false;
+        if(pending)out+=U" *";
+        return true;
+    }
     if(body.starts_with("Aspect: ")) {
         const bool pending=body.ends_with(" *");
         const auto aspect=body.substr(8,body.size()-8-(pending?2:0));

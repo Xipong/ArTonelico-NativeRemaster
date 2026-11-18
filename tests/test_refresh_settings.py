@@ -14,6 +14,7 @@ def test_resolution_detection_only_edits_draft():
     edit=text.split('if (command == Command::resolution) {',1)[1].split('} else if (command == Command::fullscreen)',1)[0]
     assert 'SDL_GetWindowDisplayIndex(g_window)' in edit
     assert 'SDL_GetDesktopDisplayMode(display,&mode)==0' in edit
+    assert 'SDL_GetNumDisplayModes(display)' in edit and 'SDL_GetDisplayMode(display, index, &supported)' in edit
     assert 'host_settings::sizes_for_display' in edit
     assert 'g_settings.draft.width = next.first' in edit
     assert 'set_player_video' not in edit and 'g_settings.current' not in edit

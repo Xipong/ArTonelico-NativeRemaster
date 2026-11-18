@@ -1130,6 +1130,8 @@ def main() -> int:
     parser.add_argument('--destination', type=Path, required=True)
     parser.add_argument('--sdk-root', type=Path, default=Path('/home/xipong/agent-work-main/toolchains'))
     parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--embedded-player', action='store_true',
+                        help='link the checked portable configuration planner directly into ArTonelico.exe')
     parser.add_argument('--source-binding', type=Path, help='exact reviewed private-runtime patch manifest')
     caches = parser.add_mutually_exclusive_group()
     caches.add_argument('--game-cache', type=Path, metavar='PRIOR_BUILD_DIR',
@@ -1216,6 +1218,15 @@ def main() -> int:
                'elf_sha256': source_hash, 'elf': str(elf), 'bootstrap_entries': {k: hex(v) for k, v in seeds.items()},
                'generated': str(generated), 'compiler': str(compiler), 'compiler_sha256': digest(compiler),
                'commands': [], 'status': 'started'}
+    project = Path(__file__).resolve().parents[1]
+    entrypoint_files = (
+        'native/port_launcher.cpp', 'native/at1_launcher_frontend.hpp', 'native/at1_battle_text.hpp',
+        'native/at1_player_settings.hpp', 'native/at1_utf8.hpp',
+    )
+    if args.embedded_player:
+        receipt['entrypoint'] = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
+        receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}
+        receipt['entrypoint_game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}
     if 'host/at1_cursor.hpp' in source.get('source_files', source.get('modified_files', {})):
         receipt['cursor_assets'] = {name: file_binding(Path(__file__).resolve().parents[1] / name)
                                     for name in CURSOR_FILES}
@@ -1375,6 +1386,8 @@ def main() -> int:
                      '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(generated),
                      '-DPS2_WGPU_DIR=' + winpath(deps / 'wgpu-native'),
                      '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
+        if args.embedded_player:
+            configure.append('-DPS2_EMBEDDED_PLAYER_SOURCE=' + winpath(project / entrypoint_files[0]))
         compile_command = [winpath(cmake), '--build', '.', '--parallel', str(args.jobs), '--target', 'ps2run']
         # Configure the normal target first, without compiling it: compare the
         # real current flags, not a guessed policy or an imported target's void
@@ -1488,6 +1501,17 @@ def main() -> int:
             for unit in admitted['rebuilt_units']:
                 if file_binding(delta / objects[unit]) != receipt['game_cache']['objects'][unit]['result']:
                     raise RuntimeError('compiled delta object changed during native compilation')
+        if args.embedded_player:
+            if receipt['entrypoint_source_files'] != {name: digest(project / name) for name in entrypoint_files}:
+                raise RuntimeError('embedded player sources changed during native compilation')
+            compile_plan = json.loads((build / 'compile_commands.json').read_text())
+            units = [row for row in compile_plan if Path(row['file'].replace('\\', '/')).name == 'port_launcher.cpp']
+            if len(units) != 1 or '-DAT1_EMBEDDED_PLAYER' not in units[0]['command']:
+                raise RuntimeError('embedded entrypoint is absent from the engine compile')
+            link_plan = (build / 'build.ninja').read_text()
+            links = [line for line in link_plan.splitlines() if line.startswith('build ps2run.exe:')]
+            if len(links) != 1 or 'port_launcher.cpp.obj' not in links[0]:
+                raise RuntimeError('embedded entrypoint is absent from the engine link')
         destination.mkdir(parents=True)
         shutil.copy2(build / 'ps2run.exe', destination / 'ArTonelico.exe')
         (destination / 'ArTonelico.exe').chmod(0o755)

@@ -858,6 +858,35 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         self.assertFalse(data.exists())
         self.assertEqual({p: p.read_bytes() for p in before}, before)
 
+    def test_saved_system_language_drives_next_start(self):
+        data = self.root / 'saved-language-user-data'
+        data.mkdir()
+        settings = data / 'player-settings.ini'
+        args = ('--dry-run', '--renderer', 'native', '--user-data', builder.winpath(data))
+        result, payload = self.call(*args, '--text-font-profile', 'pt-serif-caption', '--language', 'ru-opening')
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['environment']['PS2_PLAYER_RU_AVAILABLE'], '1')
+        result, payload = self.call(*args)
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['environment']['PS2_PLAYER_LANGUAGE'], 'japanese')
+        self.assertEqual(payload['environment']['PS2_PLAYER_RU_AVAILABLE'], '1')
+        self.assertNotIn('PS2_AT1_TEXT_PACKAGE', payload['environment'])
+        for language in ('ru-opening', 'japanese'):
+            with self.subTest(language=language):
+                settings.write_text('[launcher]\nlanguage=' + language + '\n', encoding='utf-8')
+                result, payload = self.call(*args)
+                self.assertEqual(result.returncode, 0, payload)
+                self.assertEqual(payload['environment']['PS2_PLAYER_LANGUAGE'], language)
+                self.assertEqual('PS2_AT1_TEXT_PACKAGE' in payload['environment'], language == 'ru-opening')
+        backup = self.ru_ui.with_suffix('.saved')
+        self.ru_ui.rename(backup)
+        try:
+            result, payload = self.call(*args)
+            self.assertEqual(result.returncode, 0, payload)
+            self.assertNotIn('PS2_PLAYER_RU_AVAILABLE', payload['environment'])
+        finally:
+            backup.rename(self.ru_ui)
+
     def test_ru_opening_editable_dialogue_file_and_explicit_selection(self):
         bundled = self.ru_story.with_suffix('.at1text')
         custom = self.root / 'Свои реплики.at1text'

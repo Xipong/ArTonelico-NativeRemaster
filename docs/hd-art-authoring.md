@@ -35,7 +35,7 @@ Use `export` with those same catalog, asset and witness arguments to obtain PNGs
 ## Play and inspect
 
 ```powershell
-.\ArTonelicoLauncher.exe --textures "C:\path\to\artist-pack"
+.\ArTonelico.exe --textures "C:\path\to\artist-pack"
 ```
 
 A restart rebuilds the replacement index. The output uses `replacements/<normalized-key>.dds` with one legacy BC3 level. Its receipt records the source, key, output dimensions, and SHA-256 digests. The selected custom directory supplies the optional user HD lane for that launch. Localized artwork takes precedence on matching texture keys in Russian mode. Use a separate pack directory with one DDS per normalized key if combining multiple authored textures.

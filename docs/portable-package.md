@@ -4,7 +4,7 @@
 
 ## Что получает игрок
 
-Распакуйте `PLAYER.zip` целиком в новую папку, например `C:\Games\Ar tonelico`. Для переноса сохранения между сборками скопируйте `user-data/card.ps2` после закрытия обеих копий игры. В корне находятся `ArTonelicoLauncher.exe`, `ArTonelico.exe`, runtime DLL, `README-launcher.md`, `NOTICES.md`, `package-manifest.json`; рядом `config`, `assets/fonts`, `assets/cursors` и `licenses`; в двухрендерном пакете также `gs`. Для запуска нужна папка `game-data` с `boot.elf`, `disc.at1layout`, `manifest.json` и файлами компонентов. Если архив содержит только runtime, укажите импортированную папку через `--game-data`.
+Распакуйте `PLAYER.zip` целиком в новую папку, например `C:\Games\Ar tonelico`. Для переноса сохранения между сборками скопируйте `user-data/card.ps2` после закрытия обеих копий игры. В корне находятся единственный исполняемый файл `ArTonelico.exe`, runtime DLL, `README-launcher.md`, `NOTICES.md`, `package-manifest.json`; рядом `config`, `assets/fonts`, `assets/cursors` и `licenses`. Для запуска нужна папка `game-data` с `boot.elf`, `disc.at1layout`, `manifest.json` и файлами компонентов. Если архив содержит только runtime, укажите импортированную папку через `--game-data`.
 
 Для запуска не нужны Python, WSL, компиляторы или соседний проект. Нужны Windows x64 10/11, поддерживаемый GPU/драйвер и готовая папка компонентов. Приложенные шрифты не устанавливаются в систему. Профили окна/рендера и необязательный внешний HD-пак описаны в README. [Steam Deck / Proton](steam-deck.md) — отдельная необязательная ветка.
 
@@ -31,13 +31,15 @@ localization/ru-opening/menu.at1labels    # source-bound native menu captions
 localization/ru-opening/battle.at1text    # редактируемые команды, имена и заголовки боя
 ```
 
-Наличие пакетов **не включает русский автоматически**: portable INI остаётся `language=japanese` (либо без ключа с тем же default), `text_package`/`ui_text_package` пусты. Для осознанного выбора запустите `ArTonelicoLauncher.exe --language ru-opening`; лаунчер использует оба фиксированных пути выше. Без флагов экспорта пакеты не ищутся и не подхватываются из приватных папок. Отдельный `Launch-Russian.cmd` экспортёр не создаёт.
+Наличие пакетов **не включает русский автоматически**: portable INI остаётся `language=japanese` (либо без ключа с тем же default), `text_package`/`ui_text_package` пусты. Для осознанного выбора запустите `ArTonelico.exe --language ru-opening`; лаунчер использует оба фиксированных пути выше. Без флагов экспорта пакеты не ищутся и не подхватываются из приватных папок. Отдельный `Launch-Russian.cmd` экспортёр не создаёт.
 
 Подготовленный перевод охватывает 2060 сценарных text-сегментов и 263 UI-строки, **не всю игру и не все UI consumers**. Состав перевода, его runtime-достижимость и визуальная приёмка — разные проверки. В PLAYER следуйте [инструкции лаунчера](../README-launcher.md#русский-пролог-обычное-включение); редакторские границы и продолжение работы описаны в `localization/RU_OPENING.md` внутри SOURCE. SOURCE содержит открытые адаптеры/инструменты и инструкции, а не runtime-пакеты или отдельный translation kit.
 
 Необязательный native-модуль имён — отдельный срез: обычный style 0, десять name-image IDs 1…10, **не все имена игры**. Он использует существующий body-font путь вместо исходных цветных TIM-букв с белой обводкой; точное воспроизведение этого оформления не заявляется. Наличие исходников `at1_name_text.hpp/.cpp` само по себе не доказывает включённую instrumentation или визуальную готовность PLAYER. Границы среза описаны в `docs/native-name-text.md` внутри SOURCE; финальные Windows GDI/GS/UI/input и relocation-проверки принадлежат владельцу выпуска.
 
-### Необязательные нативные texture labels
+### Нативные текстовые подписи
+
+В текущем PLAYER русский пролог, интерфейс и редактируемые подписи боя используют текстовые пакеты и комплектные шрифты. Для надписей, которые пока выводятся из изображений, используются исходные спрайты.
 
 `tools/build_windows.py --texture-label-hooks` добавляет `snapshot/apply`
 `instrument_texture_label_units.py` **последним** этапом после всех включённых
@@ -94,7 +96,7 @@ Archive reader проверяет те же
 
 Native-only SOURCE содержит `upstream/runtime`, но не `upstream/gs` и не внешний GS binding. Общие инструменты и compatibility-код проекта сохраняются; для сборки native runtime внешний GS и MSVC не нужны. В прямом рецепте ниже пропустите отдельный GS-блок и копирование `player/gs`. Это **не** удаление GS-совместимой обработки внутри WGPU renderer: она остаётся эталоном и fallback для ещё не заменённых игровых consumers.
 
-В примерах ниже добавьте `--native-only` и удалите аргументы `--gs-source`/`--gs-build`. Manifest получает булево `native_only: true`. Reader отдельно проверяет отсутствие внешнего GS payload/provenance и явный native default PLAYER; этот флаг не отменяет остальные проверки. Без флага сохраняется прежний двухрендерный контракт. `--verify` выбирает контракт из manifest, не из CLI override.
+В текущем рецепте PLAYER используйте `--native-only --embedded-player` и Windows runtime, собранный с `--embedded-player`. Manifest получает булево `native_only: true`. Reader отдельно проверяет отсутствие внешнего GS payload/provenance и явный native default PLAYER; этот флаг не отменяет остальные проверки. Без флага сохраняется прежний двухрендерный контракт. `--verify` выбирает контракт из manifest, не из CLI override.
 
 ## CLI сопровождающего
 
@@ -111,11 +113,9 @@ RELEASE=/absolute/new-release-directory
 
 "$W/scripts/agent-storage" run --task at-package -- \
   "$W/scripts/agent-python" -B "$P/tools/package_port.py" --player \
-  --runtime-source "$B/runtime-port" \
-  --gs-source "$B/gs-source" \
-  --runtime-build "$B/native-windows/retail-2f0a3fe2-text-v2" \
-  --gs-build "$B/gs-windows/fixer-c5a71482-portable" \
-  --launcher-build "$B/launcher-native/SETTLED-VERSION" \
+  --native-only --embedded-player \
+  --runtime-source "$P/upstream/runtime" \
+  --runtime-build "$B/native-windows/SETTLED-VERSION" \
   --mingw-root "$W/toolchains/llvm-mingw/llvm-mingw-20260616-ucrt-x86_64" \
   --sdl-root "$W/toolchains/ps2-native-deps/windows-x64/sdl2" \
   --wgpu-notices /absolute/reviewed-wgpu-notices \
@@ -123,7 +123,7 @@ RELEASE=/absolute/new-release-directory
 
 "$W/scripts/agent-storage" run --task at-source -- \
   "$W/scripts/agent-python" -B "$P/tools/package_port.py" --source-only \
-  --runtime-source "$B/runtime-port" --gs-source "$B/gs-source" \
+  --native-only --runtime-source "$P/upstream/runtime" \
   --destination "$RELEASE/ArTonelico-SOURCE.zip"
 
 "$W/scripts/agent-python" -B "$P/tools/package_port.py" \
@@ -173,7 +173,7 @@ python tools/export_loose_resources.py --elf "$DATA/boot.elf" --rpk "$DATA/asset
 1. Git HEAD runtime/GS равен `base_revision`; точный набор dirty/untracked source paths, SHA256 каждого, `git diff --binary HEAD` и project patch files равны reviewed binding. Все относительные пути проверяются **до чтения**: запрещены traversal, drive/ADS, Windows alias names, symlinks и case collisions в архиве.
 2. Runtime receipt: `status=built`, `platform=windows-x64`, точная `runtime_source`, обязательные пять payload names с SHA256/размером; source hash текущего `tools/build_windows.py` и объявленных instrumentation scripts (включая `ui_text_hooks`, если producer их записал). Четыре canonical text bootstrap/overlay файла должны совпадать с runtime-копиями. Как только runtime содержит хотя бы один новый RU-модуль либо явно запрошены RU-пакеты, обязательны **все десять** `at1_text_source.hpp`, `at1_text_heap.hpp`, `at1_font_raster.hpp/.cpp`, `at1_ui_text.hpp/.cpp`, `at1_story_controls.hpp/.cpp`, `at1_input_prompts.hpp/.cpp`: точные mirrors и наличие в reviewed runtime binding. SOURCE дополнительно проверяет их наличие/хэши в обоих деревьях архива. Старый runtime без этих модулей не получает RU по догадке. **Names не расширяют эту legacy-группу:** отдельная необязательная пара `at1_name_text.hpp/.cpp` становится обязательной при наличии любой её canonical/runtime-копии, записи runtime binding или producer `name_text_hooks`. Нужны оба файла в `native/` и `runtime/include/` / `runtime/src/`, равные SHA256 и явные runtime bindings; SOURCE требует все четыре archive members и инструменты со всей Python import-цепочкой. При `name_text_hooks` обязательны также `text_hooks` и `ui_text_hooks`, точная source binding `tools/instrument_name_text_units.py` и ровно две записи `staged_module_sources`: **runtime path → SHA256-строка**, равная canonical source и runtime identity (не `{size,sha256}`). Только явный producer record переносится в `provenance.name_text_hooks`; staging без него не объявляется включёнными name hooks. Legacy без name-модуля/record экспортируется по прежнему контракту. Runtime/GS API headers должны быть одинаковы.
 3. GS receipt: точная `source_binding`, API hash, static CRT, `pcsx2gs.dll` и полный точный inventory `resources/`, включая все обязательные DX11/common shaders и Roboto copyright. Debug PDB/MAP разрешены в build receipt, но не нужны игроку и не экспортируются.
-4. Launcher receipt: обязательный **корневой** EXE, SHA/размер/identity и весь `build_launcher.SOURCE_BINDINGS`, включая `native/at1_launcher_frontend.hpp/.cpp`, `port_launcher.cpp` и producer script. SOURCE требует оба frontend-файла и их source bindings. Его accepted ELF совпадает с native receipt. Runtime/GS и launcher receipts сохраняются как **точные SHA/размер исходного receipt**; нормализованные source identities не зависят от исторических абсолютных build-путей.
+4. В текущем PLAYER Windows runtime receipt связывает SHA-256 входных файлов запуска, формат `AT1LAY01` и единственный корневой `ArTonelico.exe`. Для исторического двухфайлового экспорта применяется отдельный receipt лаунчера. Runtime/GS и launcher receipts сохраняются как точные SHA-256 и размеры исходных receipts.
 5. Оба подготовленных шрифта, profile SHA, OFL SHA, notices, project-relative paths; portable defaults (ключ `iso` отсутствует, `textures` пуст, `user_data=user-data`, `desktop-fhd`, японский язык без auto-enabled text/UI packages), инструкции и лицензии. Исходный японский overlay/workbook не включается. RU payload — только явная пара PLAYER; SOURCE отвергает `.at1ru/.at1ui/.at1labels`, ELF/RPK/ISO и generated game units/table даже в переписанном, заново хэшированном manifest.
 6. ZIP membership, CRC и SHA256/размер **каждого** файла проверяются до публикации. После формирования ZIP повторно открываются bindings/receipts, инвентаризируются исходники и считаются входные хэши: добавление/изменение source/payload/receipt отменяет экспорт. Новый ZIP публикуется exclusive-create, затем читается его SHA256; временный ZIP удаляется. Пакетные данные не распаковываются.
 
@@ -281,7 +281,8 @@ foreach ($stage in @(@('resource','at1_native_resources'), @('audio','at1_native
     $generated = $next
   }
 }
-cmake @configure "-DPS2_GENERATED=$generated" '-DPS2_GAME_LIB=' '-DPS2_RUNTIME_LIB='
+cmake @configure "-DPS2_GENERATED=$generated" '-DPS2_GAME_LIB=' '-DPS2_RUNTIME_LIB=' `
+  "-DPS2_EMBEDDED_PLAYER_SOURCE=$src/native/port_launcher.cpp"
 if ($LASTEXITCODE) { throw 'game configure failed' }
 cmake --build $native --target ps2run --parallel 2
 if ($LASTEXITCODE) { throw 'native build failed' }
@@ -290,11 +291,7 @@ if (Test-Path "$runtime/host/at1_cursor.hpp") {
   Copy-Item "$src/assets/cursors/*.rgba" "$native/assets/cursors/"
 }
 # Готовый runtime: $native/ps2run.exe -> новый player/ArTonelico.exe.
-# Launcher: та же явная toolchain; никакого соседнего source tree.
-& $env:AT_CXX -std=c++20 -O2 -g0 -static -municode -mwindows -Wall -Wextra -Werror `
-  -DUNICODE -D_UNICODE '-Wl,--no-insert-timestamp' native/port_launcher.cpp `
-  -lbcrypt -lshell32 -lcomdlg32 -luser32 -o "$work/ArTonelicoLauncher.exe"
-if ($LASTEXITCODE) { throw 'launcher build failed' }
+
 ```
 
 Цепочка текущего SOURCE: **text → fastboot → wide → dialogue → pointer → recipe → battle → UI → name → resource → audio → texture_label**. Battle-стадия нужна при наличии её runtime-модуля; builder использует `--battle-pointer-hooks` вместе с `--pointer-hooks --dialogue-pointer-hooks`. UI producer связывает `at1_ui_text.*`, `at1_input_prompts.*`, `at1_system_menu.*` и shared `at1_native_ui.hpp`. Собственные cursor assets уже включены: для готового EXE сохраняй соседнюю папку `assets/cursors`, для их пересоздания из SVG нужен Pillow. Цепочка старого SOURCE без battle-модуля пропускает battle. `snapshot`/`apply` имён используют собственный ELF и reviewed complete consumer unit; неизвестный unit нельзя «исправлять» добавлением его digest без review. `at1-name-instrumentation.json` создаётся в финальном `$generated`. Для legacy SOURCE без пары имён закончите после UI и перед CMake задайте `$generated = $ui`; не добавляйте отсутствующие modules/hooks по догадке. Ни один этап не импортирует старые writable game/runtime archives: `PS2_GAME_LIB` и `PS2_RUNTIME_LIB` явно пусты, финальные generated C++ компилируются заново.

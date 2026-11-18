@@ -11,6 +11,7 @@ public:
     using Setter=std::function<bool(const Video &,std::string &)>;
     Video boot,current,draft; // boot stays immutable; current is the last kept candidate
     std::filesystem::path path;
+    bool russian_available=false;
     at1_player_settings::Settings expected;
     std::string note;
     bool preview=false,recovery=false;
@@ -27,6 +28,7 @@ public:
         return draft.scale!=current.scale || draft.render_percent!=current.render_percent ||
                draft.widescreen!=current.widescreen || draft.present_mode!=current.present_mode ||
                draft.frame_latency!=current.frame_latency || draft.audio_buffer!=current.audio_buffer ||
+               draft.language!=current.language ||
                (draft.audio_device_known && (!current.audio_device_known || draft.audio_device!=current.audio_device));
     }
     bool apply(std::uint32_t now,const Setter &set) {
@@ -82,7 +84,8 @@ private:
     bool mark_saved() {
         current=draft;preview=false;deadline=0;
         note=render_pending(current)||current.widescreen!=boot.widescreen||current.present_mode!=boot.present_mode||
-             current.frame_latency!=boot.frame_latency||current.audio_buffer!=boot.audio_buffer||current.audio_device!=boot.audio_device
+             current.frame_latency!=boot.frame_latency||current.audio_buffer!=boot.audio_buffer||
+             current.audio_device!=boot.audio_device||current.language!=boot.language
              ? "Saved. Restart to apply." : "Settings saved.";
         return true;
     }
@@ -111,10 +114,23 @@ inline void step_render(Video &draft,const Video &current,int step) {
     draft.render_percent=cycle(draft.render_percent,step,choices);
     draft.scale=draft.render_percent?0:current.scale;
 }
+inline bool step_language(Video &draft,bool russian_available) {
+    using at1_player_settings::Language;
+    if(draft.language==Language::russian_opening)draft.language=Language::japanese;
+    else if(draft.language==Language::japanese && russian_available)draft.language=Language::russian_opening;
+    else return false;
+    return true;
+}
 // Window-size choices, not internal GS scale or a promise of wider scene coverage.
-inline std::vector<std::pair<int,int>> sizes_for_display(std::pair<int,int> desktop,std::pair<int,int> selected) {
+inline std::vector<std::pair<int,int>> sizes_for_display(std::pair<int,int> desktop, std::pair<int,int> selected,
+                                                        const std::vector<std::pair<int,int>> &display_modes = {}) {
     std::vector<std::pair<int,int>> sizes{{960,720},{1280,720},{1280,800},{1600,900},{1920,1080},{2560,1440},{3840,2160}};
-    if(desktop.first>=320&&desktop.second>=240&&desktop.first<=16384&&desktop.second<=16384)sizes.push_back(desktop);
+    const auto add_mode = [&](std::pair<int,int> size) {
+        if (size.first >= 320 && size.second >= 240 && size.first <= 16384 && size.second <= 16384)
+            sizes.push_back(size);
+    };
+    add_mode(desktop);
+    for (const auto &mode : display_modes) add_mode(mode);
     if(selected.first>0&&selected.second>0)sizes.push_back(selected);
     std::sort(sizes.begin(),sizes.end(),[](auto a,auto b){
         const auto aa=std::uint64_t(a.first)*a.second,bb=std::uint64_t(b.first)*b.second;

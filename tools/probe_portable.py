@@ -147,8 +147,11 @@ def main() -> int:
         source = boot_source(root, a.game_data)
     except ValueError as error:
         p.error(str(error))
-    launcher = root / 'ArTonelicoLauncher.exe'
     runner = root / 'ArTonelico.exe'
+    manifest = root / 'package-manifest.json'
+    provenance = json.loads(manifest.read_text(encoding='utf-8')).get('provenance', {}) if manifest.is_file() else {}
+    embedded = provenance.get('entrypoint') == {'format': 'at1-embedded-windows-v1', 'public': runner.name}
+    launcher = runner if embedded else root / 'ArTonelicoLauncher.exe'
     if not launcher.is_file() or not runner.is_file():
         p.error('root must contain public launcher and native runtime')
     out = Path(os.environ['AGENT_OUT_DIR'])
@@ -249,7 +252,8 @@ def main() -> int:
         with Image.open(snapshot) as im:
             im.save(out / 'last-frame.png')
             capture = {'file': 'last-frame.png', 'size': list(im.size), 'domain': 'native GPU display_frame' if renderer == 'native' else 'actual GS internal frame before display aspect-fit'}
-    report = {'scope': 'real public native launcher -> cold boot -> private HWND -> paced frame; dummy audio',
+    report = {'scope': 'public entry -> cold boot -> private HWND -> paced frame; dummy audio',
+              'public_entrypoint': launcher.name, 'single_process_entry': embedded,
               'boot_source': {'kind': 'game-data', 'path': str(source),
                               'inside_player': source.is_relative_to(root), 'explicit_override': a.game_data is not None},
               'renderer': renderer, 'language': a.language,
