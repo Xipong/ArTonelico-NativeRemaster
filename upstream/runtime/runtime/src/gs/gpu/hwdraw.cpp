@@ -521,9 +521,28 @@ struct Look {
 //   (Cs,Cd,0) = Cs*c - Cd*c            -> src c, dst c, subtract
 //   (Cs,0,0) = Cs*c                    -> src c, dst 0, add
 // and the ones that do not change anything (A = B). Everything else, and C = Ad (the card's alpha factor would be a/255, the chip's a/128), is left out.
-bool blend_of(const std::uint32_t *s, Look &l) {
+// The canonical GS read of CT24 masks off the high byte and supplies
+// alpha 0x80. C=Ad therefore gives exactly (A-B)+D, not UNORM alpha.
+bool scene_ct24_dest_alpha(std::uint32_t a, std::uint32_t b, std::uint32_t d, Look &l) {
+    const auto coeff = [&](unsigned rgb) {
+        return int(a == rgb) - int(b == rgb) + int(d == rgb);
+    };
+    const int src = coeff(0), dst = coeff(1);
+    if (a >= 3 || b >= 3 || d >= 3 || src > 1 || dst > 1) {
+        l.why = "CT24 destination-alpha blend equation";
+        return false;
+    }
+    l.src = src ? kOne : kZero;
+    l.dst = dst ? kOne : kZero;
+    l.op = src < 0 ? 2 : dst < 0 ? 1 : 0;
+    l.blend = src != 1 || dst != 0;
+    return true;
+}
+
+bool blend_of(const std::uint32_t *s, Look &l, bool scene = false) {
     const std::uint32_t modes = s[7], a = (modes >> 12) & 3u, b = (modes >> 14) & 3u, c = (modes >> 16) & 3u, d = (modes >> 18) & 3u;
     if (c == 1) {
+        if (scene && s[3] == 1) return scene_ct24_dest_alpha(a, b, d, l);
         l.why = "blend factor is destination alpha";
         return false;
     }
@@ -565,7 +584,12 @@ bool blend_of(const std::uint32_t *s, Look &l) {
 Look classify(const std::uint32_t *s, bool decodable, bool scene = false) {
     Look l;
     const std::uint32_t flags = s[0], modes = s[7], fpsm = s[3];
-    if (flags & 128u) { l.why = "destination alpha test"; return l; }
+    if (flags & 128u) {
+        // DATE rejects both color and depth for CT24, irrespective of DATM.
+        if (scene && fpsm == 1) l.ok = l.skip = true;
+        else l.why = "destination alpha test";
+        return l;
+    }
     if (flags & 1024u) { l.why = "per-pixel alpha blend"; return l; }
     if ((modes >> 28) & 3u) { l.why = "scan mask"; return l; }
     if (fpsm != 0 && fpsm != 1 && fpsm != 2 && fpsm != 0x0A) { l.why = "frame format"; return l; }
@@ -594,7 +618,14 @@ Look classify(const std::uint32_t *s, bool decodable, bool scene = false) {
             if (afail == 3) l.mask &= 7u;
             if (afail == 2) l.mask = 0;
         } else if (atst != 1) {  // decided per pixel
-            if (afail == 2) { l.why = "alpha test, depth only on failure"; return l; }
+            if (afail == 2) {
+                // The exact scene executes split passes per shape. Colour is
+                // discarded on failure, while depth is written on either
+                // outcome. The compatibility lane retains its old rejection:
+                // its run-wide independence proof does not cover this mode.
+                if (!scene) { l.why = "alpha test, depth only on failure"; return l; }
+                if (zwrite) l.two_pass = true;
+            }
             if ((afail == 1 || afail == 3) && zwrite) l.two_pass = true;  // colour always, depth only where it passed: two draws
             keep_alpha = afail == 3;
         }
@@ -610,7 +641,7 @@ Look classify(const std::uint32_t *s, bool decodable, bool scene = false) {
             l.why = "colour wrap-around (clamp off) with blending";
             return l;
         }
-        if (!blend_of(s, l)) return l;
+        if (!blend_of(s, l, scene)) return l;
         if (!l.blend) l.alpha_out = false;  // a plain write (A = B = Cs...) uses no factor: the stored alpha is the raw one
     }
     if (((l.alpha_out && l.blend) || keep_alpha) && (l.mask & 8u)) {  // the blend uses the shape alpha as its factor (a/128 here, the stored alpha is a/255), or a failed test keeps the old alpha: dual-source blending or a draw of its own writes the alpha channel

@@ -31,6 +31,22 @@ fallback. A drawable capture alone cannot distinguish them. The historical
 readbacks below measure the GS compatibility lane or buffer; neither a marked
 scene nor game-wide coverage can be inferred from its dimensions alone.
 
+### Effect compatibility
+
+On a CT24 scene framebuffer, GS destination alpha reads as exactly 128.
+The native renderer can therefore use integer-equivalent add/subtract/copy
+blend states when both resulting coefficients are representable by WebGPU.
+Unrepresentable color equations, variable destination alpha and clamp-off
+wrapping still fall back. CT24 draws using DATE write neither color nor depth,
+so the renderer skips them rather than discarding the rest of the scene.
+
+For a per-pixel alpha test with depth-only failure (`AFAIL=2`), an admitted
+scene uses the existing ordered per-shape passes: color only on a passing
+test, depth for either result. The original path remains the authority for
+guest VRAM. The synthetic production shader probe checks overlapping effects
+and depth ties before presentation at 2560×1440 and 2557×1439. It does not
+certify effect coverage in the game.
+
 ## Cold raster grid, live output rectangle
 
 At device startup, fit the drawable to the current 16:9 or 4:3 policy. Multiply
