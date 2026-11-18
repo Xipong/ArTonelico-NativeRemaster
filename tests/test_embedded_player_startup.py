@@ -12,7 +12,7 @@ import sys
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "tools"))
-import build_launcher as builder
+import windows_toolchain as builder
 
 CALLBACK = r"""
 #define WIN32_LEAN_AND_MEAN
