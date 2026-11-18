@@ -87,7 +87,7 @@ menu::HostView host_view() {
     v.available = true; v.preview = settings.preview; v.widescreen = widescreen;
     v.width = settings.draft.width; v.height = settings.draft.height;
     v.fullscreen = settings.draft.fullscreen; v.fps = settings.draft.fps;
-    v.cursor = settings.draft.cursor; v.scale = settings.draft.scale;
+    v.cursor = settings.draft.cursor; v.render_percent = settings.draft.render_percent;
     std::snprintf(v.note.data(), v.note.size(), "%s",
                   diagnostic_note.empty() ? settings.note.c_str() : diagnostic_note.c_str());
     return v;
