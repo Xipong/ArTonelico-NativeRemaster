@@ -10,11 +10,21 @@ at1::hd::Location hd_locate(std::uint32_t psm, std::uint32_t bp, std::uint32_t b
 at1::hd::Consumer g_hd(hd_locate), g_battle_probe(hd_locate);
 namespace battle = ::at1::battle_materials;
 bool hd_tracking() { return g_hd.tracking() || g_battle_probe.tracking(); }
+bool battle_material_trace() {
+    static const bool enabled = os::env("PS2_AT1_BATTLE_MATERIAL_TRACE")=="1";
+    return enabled;
+}
 void hd_bind_sources() {
     static const bool trace=os::env("PS2_AT1_SOURCE_TRACE")=="1";
     // No extra shadow/scan for ordinary no-pack or GS-key-only configurations.
     g_hd.bind_sources(trace || g_hd.source_keys()?std::atomic_load(&at1::resources::source_catalog):nullptr);
-    if (battle::active) g_battle_probe.bind_sources(std::atomic_load(&battle::sources));
+    if (battle::active && battle::battle_resource_served) {
+        const bool previously_tracking = g_battle_probe.tracking();
+        g_battle_probe.bind_sources(std::atomic_load(&battle::sources));
+        if (!previously_tracking && g_battle_probe.tracking() && battle_material_trace())
+            std::fprintf(stderr, "[at1-battle-material] tracking armed frame=%llu\n",
+                static_cast<unsigned long long>(frame_count()));
+    }
 }
 at1::hd::Request hd_request(const State &st,std::uint64_t attr) {
     const auto &c=st.ctx[(attr>>9)&1u];
@@ -110,13 +120,13 @@ std::uint32_t plan_hd(std::uint32_t prims) try {
                     table[i] = {at, canvas->width*canvas->raster_scale, canvas->height*canvas->raster_scale,
                                 rect.x, rect.y, rect.width, rect.height, 4u};
                     any = true;
-                    if (++g_battle_hits[slot] == 1)
+                    if (battle_material_trace() && ++g_battle_hits[slot] == 1)
                         std::fprintf(stderr, "[at1-battle-material] prepared slot=%u frame=%llu original=%s tex0=%016llx\n",
                             slot, static_cast<unsigned long long>(frame_count()), source.asset->original_name.c_str(),
                             static_cast<unsigned long long>(r.tex0));
                     continue;
                 }
-            } else if (++g_battle_misses[slot] == 1) {
+            } else if (battle_material_trace() && ++g_battle_misses[slot] == 1) {
                 std::fprintf(stderr, "[at1-battle-material] unresolved slot=%u frame=%llu tex0=%016llx\n",
                     slot, static_cast<unsigned long long>(frame_count()), static_cast<unsigned long long>(r.tex0));
             }

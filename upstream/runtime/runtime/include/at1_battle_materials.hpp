@@ -70,9 +70,9 @@ struct Materials {
             !c.glyph_mode && !c.sprite_state && !c.textured_state ? &c : nullptr;
     }
 };
-// These three objects are published only for a cold boot. The renderer keeps
-// immutable ownership, while the text producer keeps its guest-state owner.
-inline std::atomic_bool active{false};
+// Each process may opt in at cold boot. Resource delivery arms the graphics
+// observer before the first battle TIM2 image is passed to its retail consumer.
+inline std::atomic_bool active{false}, battle_resource_served{false};
 #if defined(__cpp_lib_atomic_shared_ptr) && __cpp_lib_atomic_shared_ptr >= 201711L
 inline std::atomic<std::shared_ptr<const resources::SourceCatalog>> sources;
 inline std::atomic<std::shared_ptr<const Materials>> materials;

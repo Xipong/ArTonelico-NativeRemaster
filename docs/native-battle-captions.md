@@ -84,3 +84,4 @@ editing two UTF-8 rows. For a rendering acceptance run, capture the actual
 displayed first ring and party HUD. A \`prepared\` line from the renderer means
 it submitted a candidate material. Compare the displayed region to verify
 that the renderer preserved the sprite placement and drew the edited word.
+Set `PS2_AT1_BATTLE_MATERIAL_TRACE=1` for this diagnostic run.

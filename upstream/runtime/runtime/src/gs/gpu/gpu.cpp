@@ -4583,6 +4583,10 @@ void draw(const State &st, const Vertex *v, int count) {
     const bool track_texture = hd_tracking();
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
     const bool track_battle = g_battle_probe.tracking();
+    // A newly served battle resource can arm this observer while a prior
+    // unrelated draw is still queued. Existing setups have no typed material.
+    if (track_battle && b.battle_caption.empty()) b.battle_caption.resize(setups,battle::no_caption);
+    if (track_texture && b.hd.empty()) b.hd.resize(setups);
     const auto caption = track_battle && prim == 6 && fst && (flags & 2u) && count >= 2
         ? battle::caption(request.tex0, v[0].u, v[0].v, v[1].u, v[1].v)
         : battle::no_caption;
@@ -4805,6 +4809,7 @@ void load_clut(std::uint64_t tex0, std::uint64_t texclut) {
     op.range = csm ? region(cbp, cbw, cpsm, static_cast<int>(cou * 16), static_cast<int>(cov), static_cast<int>(cou * 16 + 255), static_cast<int>(cov))
                    : region(cbp, 1, cpsm, 0, 0, 15, 15);
     queue_pre(op);
+    hd_bind_sources();
     g_hd.palette_load(op.rec);
     if (g_battle_probe.tracking()) g_battle_probe.palette_load(op.rec);
     if (g_dec_on) id_clut(op.rec);

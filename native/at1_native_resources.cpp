@@ -49,6 +49,7 @@ bool Session::configure(const std::filesystem::path &path,std::string_view boot,
     static_assert(package_count==1+std::size(loose));
     packages_={}; installed_=active_=0; error.clear();
     auto &battle_sources=::at1::battle_materials::sources;
+    ::at1::battle_materials::battle_resource_served=false;
     std::atomic_store(&battle_sources, std::shared_ptr<const at1::resources::SourceCatalog>{});
     std::atomic_store(&at1::resources::source_catalog, std::shared_ptr<const at1::resources::SourceCatalog>{});
     if(boot!=kResourceLoader.elf_sha256 || boot!=binding.elf_sha256) {
@@ -203,6 +204,11 @@ bool Session::finish(Cpu &c) {
     // One witness per loose root per process, after the actual guest copy.
     // Admission at startup does not prove that the game requested a texture.
     const auto root_slot=p.ordinal/kMaximumResourceCount;
+    // The authenticated loose battle FP is slot 1. Arm before returning to the
+    // original consumer so its first CLUT or image transfer can be observed.
+    // Keep the observer armed thereafter for later draws and battles.
+    if (root_slot==1 && !::at1::battle_materials::battle_resource_served)
+        ::at1::battle_materials::battle_resource_served=true;
     if (root_slot) {
         static thread_local std::uint32_t reported=0;
         const auto bit=1u<<root_slot;

@@ -163,6 +163,28 @@ void automatic_source_key(const std::filesystem::path &dir) {
     check(!g_hd.tracking(),"disabled source-key configuration retained active tracking");
     std::cout<<"SOURCE_AUTOMATIC PASS checks="<<fake::checks<<" trace=0 default_no_pack_shadow=0\n";
 }
+void battle_material_arming() {
+    namespace material = at1::battle_materials;
+    const auto sources = std::make_shared<const at1::resources::SourceCatalog>();
+    std::atomic_store(&material::sources,sources);
+    material::battle_resource_served=true;
+    hd_bind_sources();
+    check(!g_battle_probe.tracking(),"Japanese battle allocated a localized upload observer");
+    material::active=true;
+    material::battle_resource_served=false;
+    hd_bind_sources();
+    check(!g_battle_probe.tracking(),"Russian intro allocated a battle upload observer");
+    material::battle_resource_served=true;
+    hd_bind_sources();
+    check(g_battle_probe.tracking(),"first battle resource did not activate its upload observer");
+    hd_bind_sources();
+    check(g_battle_probe.tracking(),"subsequent battle draws lost the upload observer");
+    std::atomic_store(&material::sources,std::shared_ptr<const at1::resources::SourceCatalog>{});
+    hd_bind_sources();
+    check(!g_battle_probe.tracking(),"missing authenticated resources retained the upload observer");
+    material::active=false;
+    material::battle_resource_served=false;
+}
 void direct_color(const std::filesystem::path &dir) {
     const auto &test=source_cases[0];
     auto blob=read(dir/test.file);
@@ -326,6 +348,7 @@ void cases(const std::filesystem::path &dir,const std::filesystem::path &font) {
 }
 int main(int argc,char **argv) {
     try { fake::check(argc==3 || argc==4,"fixture dir and font required");fake::init();
+        battle_material_arming();
         if (argc==4) {
             if (std::string_view(argv[3])=="--direct-color") direct_color(argv[1]);
             else automatic_source_key(argv[1]);
