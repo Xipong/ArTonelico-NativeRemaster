@@ -2,7 +2,7 @@
 // Raster callback records legacy draws; no actual framebuffer/GPU in this gate.
 #include "gs/gs.hpp"
 #include "at1_native_ui.hpp"
-#include "at1_native_packets.hpp"
+#include "at1_caption_transport.hpp"
 #include "at1_model_transport.hpp"
 #include "at1_scene_provenance.hpp"
 #include "gs/gpu/at1_native_ui_bridge.hpp"
@@ -25,6 +25,7 @@ namespace trace { unsigned g_frame=0,g_number=0;bool traced(unsigned){return fal
 namespace raster { void draw(const State &,const Vertex*,int){++legacy_draws;} }
 #include "native_caption_retire.inc"
 std::uint64_t g_native_ui_accepted=0,g_native_ui_refused=0;
+std::uint64_t g_native_packets_rendered=0;
 namespace external { bool selected(){return false;} }
 namespace gif { bool native_ui_render_ready(){return true;} bool native_packet_render_ready(){return true;} }
 namespace gpu {
@@ -166,6 +167,21 @@ int main(){try{
     check(!gpu::native_ui_bridge::admit(retail,bad,target,&reason) && std::string_view(reason)=="source-clut-wrap");
     g_state=retail;palette_reads=0;retire_native_texture(hp);
     check(palette_reads==256 && g_state.ctx[0].tex0==hp.texture_tail.tex0);
+    // Original AT_RING_MOJI uses a CT32 CSM1 CLUT16. Retirement reads
+    // exactly 16 entries, while the overlapping/unknown layouts still refuse.
+    auto ring = at1::native_ui::Canvas{197,163,91,23,std::vector<std::uint32_t>(91*23,0x80ffffff)};
+    ring.textured_state = true;
+    ring.texture_tail = {0x20057a461e408900ull,0x80808080ull,8ull|(8ull<<16),1464ull|(376ull<<16),
+        xyz(30800,31792,0),xyz(32256,32160,0)};
+    check(gpu::native_ui_bridge::admit(retail,ring,target));
+    g_state=retail;
+    palette_reads=0;
+    retire_native_texture(ring);
+    check(palette_reads==16 && g_state.ctx[0].tex0==ring.texture_tail.tex0);
+    const auto ring_alias_bp = target.bp + ((unsigned(ring.y)/32)*target.bw + unsigned(ring.x)/64)*32;
+    ring.texture_tail.tex0 = (ring.texture_tail.tex0 & ~(0x3fffull<<37)) | (std::uint64_t(ring_alias_bp)<<37);
+    check(!gpu::native_ui_bridge::admit(retail,ring,target,&reason) && std::string_view(reason)=="source-clut-alias");
+
     gpu::validate_bridge=false;
     g_state=safe;gpu::before=g_state;gpu::accepted=false;auto original_state=g_state;
     check(!render_native_ui(c));check(!std::memcmp(&original_state,&g_state,sizeof g_state));

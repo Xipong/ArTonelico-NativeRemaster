@@ -1,5 +1,17 @@
 # Ar tonelico native PC port
 
+## Incoming native integration bug fixes — 2026-11-17
+
+Historical validation of the `native-first-engine` candidate against upstream `b0c19aa`, before the PC-HD integration. The build and counts below describe that candidate only.
+
+- Fixed competing native Cancel/mouse-click arbitration in EVD, Items and Shop; settings snapshot recheck before replacement; bounded interrupted keymap writes; EE interrupt relocation-base restoration; warm-ELF native-window invalidation; bounded ELF symbol/string-table reads.
+- Restored canonical/runtime HD and HSE source closure, Shop inventory and third-party SOURCE inclusion. Repaired exact Recipe → battle → UI/name/resource/caption composition, including current sprite/wide and HSE flush producers. Original complete pins and byte-identical replay guards remain; emitted callbacks are preserved.
+- Bound the actual Rodin PC font dependency in caption receipts. PLAYER verification now expects the real 27 resource hooks and still refuses a rehashed receipt with a missing hook. Updated only stale test fixtures to current real include/setter/DMA/export boundaries.
+- Verification: Windows build fixtures **203 passed / 2 historical skips**; actual 13-stage AOT composition **7 passed**; combined slice/label build-export checks **89 passed**. Scratch-caption GCC + ASan/UBSan passed **174,289 checks / 1,250 scenarios / 520 claims** with guest bytes preserved. Earlier focused core/input/settings/audio and GS GPU results are retained separately, not added into a synthetic total.
+- Clean Windows build at `bad09d102d16cabfc8260efbad77156d18246db8` completed with 65 bound native source entries. EXE SHA-256 `0b62b8f99f959bb2cdb8aa7df1cff7408fdb2269f1161f3639837d0051189c01`; the subsequent source changes affect only the exporter, fixtures and this report.
+- Native WGPU cold-boot smoke: **600 frames, exit 0, no AOT misses or failed presents**, private non-input desktop and disposable card/user-data. The captured frame is the expected Japanese unformatted-QA-card dialog; no card writes/erases occurred. This is startup coverage, not campaign, mouse-play or physical-audio acceptance.
+- During the frozen build, `main` advanced by 21 commits to `e54571e`. Those later changes are not covered by this candidate; publish the tested fixes separately without overwriting the concurrent writer. Original game data, installed PLAYER and user saves are unchanged.
+
 ## Native LZR, file spans, audio kernels and sparse UI — 2026-11-16
 
 - General LZR now executes native batches at the actual retail AOT token seam, with exact virtual cycles, original allocator/free and resumable state. ASan/UBSan differential: 373 cases, 368 full Cpu/32 MiB RAM checkpoints, 28 unchanged-state refusals. CMake, Windows build, source replay and SOURCE/PLAYER inventories consume the same adapter pair.

@@ -41,11 +41,12 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     // Native glyphs do not read the original palette. For CLD=1, the
     // identical TEX0 write can retire after the canvas only when the CT32
     // CSM1 palette footprint is disjoint from every page the canvas writes.
-    // The 16x16 palette is contained in the first page relative to CBP.
+    // The native CLUT loads read 16x16 for T8/T8H and 8x2 for T4/T4HL, all
+    // contained in the first CT32 page relative to CBP.
     if (canvas.textured_state && (canvas.texture_tail.tex0 >> 61) == 1u) {
         const auto tex0 = canvas.texture_tail.tex0;
         const auto tex_psm = (tex0 >> 20) & 63u;
-        if ((tex_psm != PSMT8 && tex_psm != PSMT8H) || ((tex0 >> 51) & 31u))
+        if ((tex_psm != PSMT8 && tex_psm != PSMT8H && tex_psm != PSMT4 && tex_psm != PSMT4HL) || ((tex0 >> 51) & 31u))
             return refuse("source-clut-layout");
         const std::uint64_t clut_start = ((tex0 >> 37) & 0x3fffu) * 256;
         const std::uint64_t clut_end = clut_start + 8192;
