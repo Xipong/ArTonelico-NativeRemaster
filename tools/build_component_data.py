@@ -336,8 +336,10 @@ def _verify_roster(root, tree, top=True):
         for entry in entries:
             kind = entry.stat(follow_symlinks=False).st_mode
             if top and entry.name in ('fonts.at1res', 'fonts.at1res.d'):
-                nominal = stat.S_ISREG if entry.name == 'fonts.at1res' else stat.S_ISDIR
-                if not nominal(kind):
+                # The resource exporter may install fonts.at1res as either
+                # a bound blob or a loose directory at the same canonical path.
+                # Never traverse either adjunct or accept a symlink here.
+                if not (stat.S_ISDIR(kind) or (entry.name == 'fonts.at1res' and stat.S_ISREG(kind))):
                     raise ValueError('font adjunct must be a regular file or real directory as named')
                 continue
             key = entry.name.lower()

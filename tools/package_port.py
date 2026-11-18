@@ -2315,9 +2315,9 @@ def verify_archive(path: Path) -> dict:
                     fail('archive name_text_hooks canonical/runtime source binding mismatch: ' + staged_path)
         if not required <= names:
             fail('required archive inventory missing: ' + ', '.join(sorted(required - names)))
-        bad = archive.testzip()
-        if bad:
-            fail('archive CRC mismatch: ' + bad)
+        # ZipExtFile verifies the stored CRC on EOF. The manifest was read in
+        # full above; the loop below drains every other member. A separate
+        # testzip() would inflate the entire multi-gigabyte install a second time.
         logical_hash = hashlib.sha256()
         # ZIP order is unrelated to disc order. Hash extents first in layout
         # order, reconstructing the logical hash without materializing the ISO.

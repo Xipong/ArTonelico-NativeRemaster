@@ -93,6 +93,38 @@ def test_player_exports_exact_component_inventory_and_native_defaults(component)
     assert port.verify_archive(case.destination)['provenance']['game_data'] == record
 
 
+def test_retail_sized_members_need_one_inflate_and_keep_crc(component, monkeypatch):
+    case, data, _ = component
+    export_data(case, data)
+    target = 'game-data/assets/RPK.BIN'
+    opens = []
+    open_member = zipfile.ZipFile.open
+    def counted(archive, name, *args, **kwargs):
+        if getattr(name, 'filename', name) == target:
+            opens.append(target)
+        return open_member(archive, name, *args, **kwargs)
+    monkeypatch.setattr(zipfile.ZipFile, 'open', counted)
+    assert port.verify_archive(case.destination)['membership_crc_sha256_verified']
+    assert opens == [target]
+    # Alter only the central-directory CRC. The member bytes and manifest SHA
+    # still match, so rejection must come from ZipExtFile's own CRC check.
+    contents = bytearray(case.destination.read_bytes())
+    with zipfile.ZipFile(case.destination) as archive:
+        pos = archive.start_dir
+        for info in archive.infolist():
+            assert contents[pos:pos + 4] == b'PK\x01\x02'
+            if info.filename == target:
+                contents[pos + 16] ^= 1
+                break
+            pos += 46 + sum(int.from_bytes(contents[pos+i:pos+i+2], 'little') for i in (28, 30, 32))
+        else:
+            pytest.fail('missing component')
+    bad = case.root / 'bad-crc.zip'
+    bad.write_bytes(contents)
+    with pytest.raises(zipfile.BadZipFile, match='CRC'):
+        port.verify_archive(bad)
+
+
 def test_source_binds_tools_and_readers_without_including_component_tree(component, disc):
     case, data, files = component
     shutil.copytree(data, case.project / 'docs/import scratch')

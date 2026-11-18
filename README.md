@@ -1,5 +1,7 @@
 # Ar tonelico Native
 
+Windows-сборка этой ветки запускается через `ArTonelicoLauncher.exe`. Папка `game-data/` рядом с ним содержит `boot.elf`, `disc.at1layout`, `assets/`, `audio/`, `movies/` и `system/`. Если у тебя исходный ISO или `disc.at1pak`, выполни [одноразовый импорт](docs/component-data-format.md); при игре образ больше не нужен. Не смешивай эту установку с историческими PLAYER ниже.
+
 ## Native-first: текущий этап разработки
 
 Поверх V16.4-dev5 начат последовательный рефакторинг с сохранением оригинальной

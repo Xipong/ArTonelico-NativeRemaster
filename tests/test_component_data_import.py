@@ -131,7 +131,18 @@ def test_streamed_build_is_deterministic_exact_and_offline(disc, tmp_path, monke
     assert not (out / 'disc.at1pak').exists() and not (out / 'disc.iso').exists()
     assert str(tmp_path).encode() not in (out / 'manifest.json').read_bytes()
     (out / 'fonts.at1res.d').mkdir()
+    fonts = out / 'fonts.at1res'
+    fonts.mkdir()  # --native-resources-layout directory in an installed PLAYER
+    (fonts / 'index.at1res').write_bytes(b'separately bound by resource exporter')
     assert cd.validate_component_data_dir(out) == result
+    (fonts / 'index.at1res').unlink()
+    fonts.rmdir()
+    try:
+        fonts.symlink_to(out / 'fonts.at1res.d', target_is_directory=True)
+    except (NotImplementedError, OSError):
+        return  # Windows without symlink privileges: positive path still ran
+    with pytest.raises(ValueError, match='font adjunct'):
+        cd.validate_component_data_dir(out)
 
 
 @pytest.mark.parametrize(('kind', 'message'), [
