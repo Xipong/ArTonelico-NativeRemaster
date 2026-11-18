@@ -9,21 +9,24 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
-#ifdef AT1_EMBEDDED_PLAYER
 #include <fcntl.h>
 #include <io.h>
-#endif
 #include <filesystem>
 #include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
-#include "at1_launcher_frontend.hpp"
 #include "at1_player_settings.hpp"
 #include "at1_battle_text.hpp"
 
 namespace port {
+using W = std::wstring;
+using Settings = std::map<W, W>;
+struct DesktopDisplay {
+    int width = 1920, height = 1080;
+    bool fullscreen = false, steam_deck = false;
+};
 using Bytes = std::vector<unsigned char>;
 namespace fs = std::filesystem;
 constexpr size_t path_limit = 240; // shared runtime/GS are not long-path certified
@@ -717,48 +720,10 @@ Settings current_environment() {
     }
     return values;
 }
-#ifndef AT1_EMBEDDED_PLAYER
-std::vector<wchar_t> environment(const Plan &p) {
-    auto values = current_environment();
-    std::erase_if(values, [](const auto &entry) { return replaced_environment(entry.first); });
-    for (auto &[key, value] : p.environment) values[lower(key)] = value;
-    std::vector<wchar_t> result;
-    for (auto &[key, value] : values) { W item = key + L'=' + value; result.insert(result.end(), item.begin(), item.end()); result.push_back(0); }
-    result.push_back(0); return result;
-}
-#endif
 void mkdir_owned(const W &path) {
     no_reparse(path); std::error_code ec; fs::create_directories(fs::path(path), ec);
     require(!ec && directory(path), "cannot create user-data directory: " + utf8(path));
 }
-#ifndef AT1_EMBEDDED_PLAYER
-DWORD launch(const Plan &p) {
-    scene_capture_target(p);
-    snapshot_target(p);
-    present_capture_targets(p); // Recheck no-overwrite before any user-data mutation.
-    for (auto &path : {p.data, p.cache, p.logs, p.temp}) mkdir_owned(path);
-    // Exclusivity prevents two launcher instances from using the same memory card.
-    Handle lock(CreateFileW(join(p.data, L"launcher.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    require(lock.h != INVALID_HANDLE_VALUE, "user-data already in use or not writable");
-    W logpath = join(p.logs, L"launcher-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".log");
-    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
-    Handle log(CreateFileW(logpath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr));
-    require(log.h != INVALID_HANDLE_VALUE, "cannot create user-data log");
-    Handle input(CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr));
-    require(input.h != INVALID_HANDLE_VALUE, "cannot open child standard input");
-    STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES;
-    si.hStdOutput = log.h; si.hStdError = log.h; si.hStdInput = input.h;
-    auto env = environment(p); W cmd = p.command; PROCESS_INFORMATION pi{};
-    require(CreateProcessW(p.runner.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-            env.data(), p.data.c_str(), &si, &pi), "CreateProcessW failed, Win32 " + std::to_string(GetLastError()));
-    Handle process(pi.hProcess), thread(pi.hThread);
-    require(WaitForSingleObject(process.h, INFINITE) == WAIT_OBJECT_0, "waiting for game failed");
-    DWORD code = 0; require(GetExitCodeProcess(process.h, &code), "cannot read game exit code");
-    std::string result = "{\"ok\":" + std::string(code == 0 ? "true" : "false") + ",\"launched\":true,\"source_kind\":\"game-data\",\"child_exit_code\":" + std::to_string(code) + ",\"log\":" + json(logpath) + "}\n";
-    output(result); return code;
-}
-#endif
-#ifdef AT1_EMBEDDED_PLAYER
 using GameMain = int (*)(int, char **);
 struct EmbeddedCompletion {
     HANDLE caller_output;
@@ -865,30 +830,8 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
     completion.publish(result);
     return static_cast<DWORD>(result);
 }
-#endif
 
-// GUI preferences are an overlay, never a rewrite of a supplied/default INI.
-// The tiny location record is used only when --user-data is not explicit.
-const std::set<W> player_keys = [] {
-    std::set<W> keys;
-    for (const auto &key : at1_player_settings::player_keys)
-        if (key != "iso" && key != "game_data") keys.insert(wide(key));
-    return keys;
-}();
-void atomic_ini(const W &path, const Settings &values) {
-    at1_player_settings::atomic_ini(fs::path(path),narrow_settings(values));
-}
-Settings effective_values(const W &root, const Settings &settings) {
-    Plan p = plan(root, settings, Diagnostics{});
-    Settings result = settings;
-    result[L"profile"] = p.profile; result[L"width"] = std::to_wstring(p.width); result[L"height"] = std::to_wstring(p.height);
-    if(p.render_percent)result[L"render_percent"]=std::to_wstring(p.render_percent);
-    else result[L"scale"]=std::to_wstring(p.scale);
-    result[L"widescreen"] = p.widescreen ? L"1" : L"0"; result[L"fullscreen"] = std::to_wstring(p.fullscreen);
-    result[L"language"] = p.language; result[L"fps_limit"] = std::to_wstring(p.fps_limit);
-    result[L"cursor_scale"] = p.cursor_scale; result[L"no_limit"] = p.no_limit ? L"1" : L"0"; result[L"user_data"] = p.data;
-    return result;
-}
+// The player reads the same canonical overlay as the in-game System menu.
 struct PlayerStore {
     W root, anchor, selected;
     bool location_enabled;
@@ -916,26 +859,10 @@ struct PlayerStore {
         defaults[L"user_data"] = selected; apply(saved); apply(cli);
         return defaults;
     }
-    void save(const Settings &candidate) {
-        Plan p = plan(root, candidate, Diagnostics{}); // same validators/consumers as launch
-        Settings next = saved;
-        for (const auto &key : player_keys) {
-            if (candidate.count(key)) next[key] = candidate.at(key); else next.erase(key);
-        }
-        if (location_enabled) {
-            Settings anchor_settings = candidate; anchor_settings[L"user_data"] = anchor;
-            (void)plan(root, anchor_settings, Diagnostics{}); // location record must not mutate source/HD trees either
-        }
-        atomic_ini(join(p.data, L"player-settings.ini"), next);
-        if (location_enabled) atomic_ini(join(anchor, L"player-location.ini"), Settings{{L"user_data", p.data}});
-        selected = p.data; saved = std::move(next);
-    }
+
 };
-const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
+const char *help = "ArTonelico (Windows x64 native player)\n"
     "No arguments: normal game; PC settings via original System menu. F1: runtime debug menu.\n"
-#ifndef AT1_EMBEDDED_PLAYER
-    "--frontend: explicit legacy tools only.\n"
-#endif
     "--non-interactive: direct nonmodal launch.\n"
     "--game-data DIR : boot.elf + disc.at1layout (default: game-data beside the launcher)\n"
     "--textures PATH --user-data PATH --config PATH\n"
@@ -971,16 +898,7 @@ const char *help = "ArTonelicoLauncher (Windows x64 portable)\n"
     "Relative paths are based on this EXE, never the caller cwd. INI: UTF-8 [launcher].\n"
     "Japanese retail by default; ru-opening is a partial translation, not a full Russian game. Deck/Proton not hardware-tested.\n";
 #ifndef ARTONELICO_LAUNCHER_NO_MAIN
-DWORD main(const std::vector<W> &args, bool &noninteractive
-#ifdef AT1_EMBEDDED_PLAYER
-           , GameMain run_game, MusicPackCheck check_music_pack
-#endif
-) {
-    bool force_frontend = std::find(args.begin(), args.end(), L"--frontend") != args.end();
-#ifdef AT1_EMBEDDED_PLAYER
-    require(!force_frontend, "--frontend was removed; open System > PC settings in the game");
-#endif
-    noninteractive = !force_frontend || std::any_of(args.begin(), args.end(), [](const W &s) { return s == L"--help" || s == L"--dry-run" || s == L"--validate" || s == L"--non-interactive"; });
+DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_music_pack) {
     Settings cli; Diagnostics diagnostics; bool validate = false, dry = false, show_help = false, no_hd = false;
     W root = executable_dir(), config;
     std::set<W> seen;
@@ -999,7 +917,8 @@ DWORD main(const std::vector<W> &args, bool &noninteractive
         else if (arg == L"--iso") fail("--iso is retired; use game-data beside the launcher or --game-data DIR");
         else if (arg == L"--dry-run") dry = true;
         else if (arg == L"--help") show_help = true;
-        else if (arg == L"--non-interactive" || arg == L"--frontend") {}
+        else if (arg == L"--non-interactive") {}
+        else if (arg == L"--frontend") fail("--frontend was removed; open System > PC settings in the game");
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
@@ -1028,7 +947,6 @@ DWORD main(const std::vector<W> &args, bool &noninteractive
         }
     }
     require(!(dry && validate), "choose either --validate or --dry-run");
-    require(!force_frontend || (!dry && !validate && !seen.count(L"--non-interactive") && diagnostics.frames.empty() && diagnostics.snapshot.empty() && diagnostics.scene_capture.empty() && diagnostics.present_frames.empty() && diagnostics.presses.empty() && !diagnostics.silent), "--frontend conflicts with headless/diagnostic options");
     require(!no_hd || !cli.count(L"textures"), "--no-hd conflicts with --textures");
     require(!diagnostics.silent || !diagnostics.frames.empty(), "--silent requires --frames");
     require(diagnostics.present_dir.empty() == diagnostics.present_frames.empty(),
@@ -1044,38 +962,18 @@ DWORD main(const std::vector<W> &args, bool &noninteractive
     Settings settings = store.merge(defaults, cli);
     if (no_hd) settings[L"textures"] = L"";
     diagnostics.textures_override = no_hd || cli.count(L"textures");
-#ifdef AT1_EMBEDDED_PLAYER
     diagnostics.check_music_pack = check_music_pack;
     // A documented advanced environment setting is also an explicit source
     // unless a saved/CLI music_pack setting already controls it.
     diagnostics.music_pack_override = cli.count(L"music_pack") ||
         (!settings.count(L"music_pack") && GetEnvironmentVariableW(L"AT1_LOSSLESS_MUSIC", nullptr, 0) > 1);
-#endif
-#ifndef AT1_EMBEDDED_PLAYER
-    if (!noninteractive) {
-        if (diagnostics.no_limit) { settings[L"no_limit"] = L"1"; diagnostics.no_limit = false; }
-        FrontendServices services;
-        services.effective = [&](const Settings &candidate) { return effective_values(root, candidate); };
-        services.save = [&](const Settings &candidate) { store.save(candidate); };
-        services.play = [&](const Settings &candidate) {
-            Plan p = plan(root, candidate, diagnostics); CheckedSource checked(p); payload(p);
-            return launch(p); // both source handles remain read-only through child exit
-        };
-        return frontend(settings, services);
-    }
-#endif
     Plan p = plan(root, settings, diagnostics); CheckedSource checked(p);
     if (validate) { output("{\"ok\":true,\"launched\":false,\"mode\":\"validate\"," + source_json(p, checked) + "}\n"); return 0; }
     payload(p);
     if (dry) { output(plan_json(p, checked)); return 0; }
-#ifdef AT1_EMBEDDED_PLAYER
     return launch_embedded(p, run_game);
-#else
-    return launch(p);
-#endif
 }
 
-#ifdef AT1_EMBEDDED_PLAYER
 int embedded_start(GameMain run_game, MusicPackCheck check_music_pack) {
     bool show_startup_error = false;
     try {
@@ -1088,8 +986,7 @@ int embedded_start(GameMain run_game, MusicPackCheck check_music_pack) {
         if (args.size() >= 2 && (args[1] == L"--list-audio-devices" || args[1] == L"--check-music-pack" ||
                                 args[1] == L"--check-music-pack-deep"))
             return invoke_game(args, run_game);
-        bool noninteractive = true;
-        return static_cast<int>(main(args, noninteractive, run_game, check_music_pack));
+        return static_cast<int>(main(args, run_game, check_music_pack));
     } catch (const std::exception &error) {
         output("{\"ok\":false,\"launched\":false,\"error\":" + json(std::string(error.what())) + "}\n");
         if (show_startup_error)
@@ -1098,23 +995,4 @@ int embedded_start(GameMain run_game, MusicPackCheck check_music_pack) {
     }
 }
 #endif
-#endif
 } // namespace port
-#if !defined(ARTONELICO_LAUNCHER_NO_MAIN) && !defined(AT1_EMBEDDED_PLAYER)
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    bool noninteractive = true;
-    try {
-        int argc = 0; wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-        port::require(argv != nullptr, "cannot decode command line");
-        std::vector<port::W> args(argv, argv + argc); LocalFree(argv);
-        return int(port::main(args, noninteractive));
-    } catch (const std::exception &error) {
-        port::output("{\"ok\":false,\"launched\":false,\"error\":" + port::json(std::string(error.what())) + "}\n");
-        if (!noninteractive) MessageBoxW(nullptr, port::wide(error.what()).c_str(), L"Ar tonelico: launcher error", MB_OK | MB_ICONERROR);
-        return 2;
-    }
-}
-#endif
-
-
-
