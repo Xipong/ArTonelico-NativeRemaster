@@ -166,14 +166,14 @@ closes the previous hole where different view inputs could be hidden behind an
 equal resulting transform. The matrices are source-bound projection inputs for
 this sprite arm, not a complete camera model for backgrounds, other draw arms
 or a scene-cut classifier. The report exposes the owned bytes for gameplay
-validation. No two-frame render queue or presentation switch is enabled.
+validation. No player-facing two-frame render queue or presentation switch is enabled.
 
 ### Presentation integration stop boundary
 
-Do not connect a midpoint to `present_again()` yet. The current `latest(Frame&)`
-owns one retained draw transaction, whereas one GPU frame may contain several.
-`bench_start()`/`verify_isolated_replay_impl()` own a single capture and dispose
-it after verification, not a pair with all source transactions. Presentation
+Do not connect a midpoint to `present_again()` yet. The bounded `latest_pair()`
+now owns two adjacent draw transactions, whereas one GPU frame may contain
+several. The opt-in verifier can retain two capture boundaries and run an owned
+midpoint prefix, but still does not own all source transactions for a scene. Presentation
 reads live scratch through `g_blit_group`; display commands alternate retained
 field regions. The async post path also owns surface handles and acknowledgement
 tokens. Replacing the live scratch or issuing an independent surface present
@@ -186,3 +186,45 @@ exactly-once acknowledgements. Then use a real game trace for scene changes and
 camera/resource lifetime acceptance. Until then the original presentation is the
 only enabled path. Further isolated diagnostics are not a substitute for this
 integration or a working high-refresh game mode.
+
+### Runtime-owned two-endpoint diagnostic
+
+For a direct runtime diagnostic run, set both `PS2_GPU_REPLAY_VERIFY=<vblank>`
+and `PS2_SCENE_CAPTURE=<new-report.json>`. The verifier captures the selected
+boundary and the next one. Without scene capture, the original one-boundary
+verifier is unchanged. The public launcher's `--scene-capture` alone does not
+enable the midpoint probe: the launcher strips inherited `PS2_*` overrides.
+The EE producer retains two value-owned transactions;
+the verifier snapshots them before blocking on the actual queue fence. It joins
+receipts by their captured source frame and transaction, never by the diagnostic
+vblank counter or a guest pointer. Captured scratch epochs, provenance serial
+floors and per-actor registry revisions refuse lifecycle discontinuities.
+
+Only after the ordinary fixed-command replay matches and live bindings remain
+unchanged does the production consumer try a nonzero half-way sprite proposal.
+It runs at most one accepted earlier-submission prefix through the existing
+private replay resources and production raster pipelines. The altered shape
+words are restored on success, refusal and exception; all live shader bindings
+are read back again afterwards. A bounded 256 receipt-pair search and existing
+capture/allocation limits remain in effect. Diagnostics say `presentation-disabled`
+and `no display authorization`, not that gameplay interpolation is enabled.
+
+`tests/test_runtime_scene_motion.py` executes the extracted production consumer
+with the real candidate and translation helpers: midpoint words, earlier-only
+prefix, receipt completion, source mismatch, bounded refusal and exception/fence
+restoration are checked under ASan/UBSan. The extended sprite test also checks
+immutable pair retention, skipped transactions/ticks, epoch changes, serial
+invalidation, configure reset and 30 capture-bound refusals, in addition to 38
+translation cases. Production GPU syntax and the existing real-shader isolated
+midpoint/immutability regression were separately checked (OpenGL llvmpipe).
+This is not a captured live-game midpoint witness. Vulkan execution was not
+confirmed in this environment.
+
+Limits: the two latest transactions can be outrun by a faster EE producer, and
+receipts are bounded; both cases refuse rather than guess. The snapshot covers
+one packed sprite arm, not full actor/background/camera ownership. A prefix is
+not a complete interpolated frame. Source frame numbers establish consecutive
+observations, not a recovered wall-clock animation schedule. No extra presented
+frame, actor extrapolation, FMV modification, simulation tick, audio/input change
+or high-refresh activation is introduced. Live trace evidence, full scene order,
+resource/camera continuity and owned presentation integration remain required.
