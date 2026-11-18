@@ -199,16 +199,12 @@ if(EXISTS "${PS2_WGPU_DIR}/lib/libwgpu_native.a")
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/blit.wgsl -DOUT=${PS2_BLIT_WGSL} -DNAME=kBlitShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
         DEPENDS runtime/src/gs/gpu/blit.wgsl cmake/embed.cmake)
     # Native hardware drawing and target caches used by the desktop renderer.
-    set(PS2_HW_SOURCES runtime/src/gs/gpu/hwdraw.cpp runtime/src/gs/gpu/hwstat.cpp runtime/src/gs/gpu/hwcache.cpp)
+    set(PS2_HW_SOURCES runtime/src/gs/gpu/hwdraw.cpp runtime/src/gs/gpu/hwstat.cpp)
     set(PS2_HW_WGSL "${CMAKE_BINARY_DIR}/hw_wgsl.cpp")
     add_custom_command(OUTPUT "${PS2_HW_WGSL}"
         COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwdraw.wgsl -DOUT=${PS2_HW_WGSL} -DNAME=kHwShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
         DEPENDS runtime/src/gs/gpu/hwdraw.wgsl cmake/embed.cmake)
-    set(PS2_CACHE_WGSL "${CMAKE_BINARY_DIR}/cache_wgsl.cpp")
-    add_custom_command(OUTPUT "${PS2_CACHE_WGSL}"
-        COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_SOURCE_DIR}/runtime/src/gs/gpu/hwcache.wgsl -DOUT=${PS2_CACHE_WGSL} -DNAME=kCacheShader -P ${CMAKE_SOURCE_DIR}/cmake/embed.cmake
-        DEPENDS runtime/src/gs/gpu/hwcache.wgsl cmake/embed.cmake)
-    list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}" "${PS2_CACHE_WGSL}")
+    list(APPEND PS2_HW_SOURCES "${PS2_HW_WGSL}")
     if(NOT PS2_PREBUILT)
         target_sources(ps2runtime PRIVATE runtime/src/gs/gpu/at1_hd_textures.cpp runtime/src/gs/gpu/gpu.cpp runtime/src/gs/gpu/tiles.cpp "${PS2_GS_WGSL}" "${PS2_BLIT_WGSL}" ${PS2_HW_SOURCES})
     endif()
