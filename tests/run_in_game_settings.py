@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 P = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location('builder', P/'tools/build_launcher.py')
+spec = importlib.util.spec_from_file_location('builder', P/'tools/windows_toolchain.py')
 builder = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(builder)
 
@@ -22,7 +22,7 @@ def main():
     args=parser.parse_args()
     out=Path(os.environ['AGENT_OUT_DIR']); obj=Path(os.environ['AGENT_OBJ_DIR'])
     r=args.runtime.resolve(strict=True)
-    files=[P/'native/at1_player_settings.hpp',r/'host/at1_player_settings.hpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',r/'host/window.cpp',P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',P/'tests/test_port_launcher.py',P/'tests/test_launcher_frontend.py',Path(__file__)]
+    files=[P/'native/at1_player_settings.hpp',r/'host/at1_player_settings.hpp',r/'host/settings.hpp',r/'host/quickmenu.cpp',r/'host/quickmenu.hpp',r/'host/window.cpp',P/'native/port_launcher.cpp',P/'tests/in_game_settings_cpu.cpp',Path(__file__)]
     hashes={str(p):builder.digest(p) for p in files}
     assert (P/'native/at1_player_settings.hpp').read_bytes()==(r/'host/at1_player_settings.hpp').read_bytes(), 'canonical staged owner drift'
     receipt={'scope':'CPU-only; no game, GUI, GPU or OS input','sources':hashes,'commands':[],'status':'started'}
@@ -44,14 +44,12 @@ def main():
         run([cxx,'-std=c++20','-O1','-static','-DSETTINGS_NATIVE_FONT','-Wall','-Wextra','-Werror',*include,builder.winpath(P/'tests/in_game_settings_cpu.cpp'),builder.winpath(r/'host/quickmenu.cpp'),builder.winpath(r/'runtime/src/at1_font_raster.cpp'),'-lgdi32','-o',builder.winpath(native)],env)
         native.chmod(0o755)
         receipt['native_cpu']=run([str(native),builder.winpath(out),builder.winpath(P/'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf')],env)
-        # Compile ordinary launcher with the shared settings owner, no execution.
-        launcher=out/'ArTonelicoLauncher.exe'
-        run([cxx,*builder.FLAGS,*(builder.winpath(P/name) for name in builder.SOURCES),*builder.LIBRARIES,'-o',builder.winpath(launcher)],env)
-        receipt['launcher_sha256']=builder.digest(launcher)
-        receipt['launcher_pe']=builder.pe_info(launcher)
-        launcher.chmod(0o755)
-        run([sys.executable,'-B',str(P/'tests/test_port_launcher.py'),'--launcher',str(launcher)])
-        receipt['launcher_tests']={k:v for k,v in json.loads((out/'launcher-tests.json').read_text()).items() if k in ('tests_run','failures','errors','skipped','game_launched','windows_created')}
+        # Compile the production embedded entrypoint against the same settings
+        # owner; this check has no second executable or process-spawn backend.
+        startup=obj/'player-entry.obj'
+        run([cxx,'-std=c++20','-O1','-DAT1_EMBEDDED_PLAYER','-Wall','-Wextra','-Werror',
+             '-c',builder.winpath(P/'native/port_launcher.cpp'),'-o',builder.winpath(startup)],env)
+        receipt['player_entry_sha256']=builder.digest(startup)
         assert all(builder.digest(p)==hashes[str(p)] for p in files),'source drift during tests'
         receipt['status']='passed'
     except Exception as e:

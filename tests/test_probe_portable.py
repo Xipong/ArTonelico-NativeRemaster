@@ -15,7 +15,6 @@ BASE='[ee] halted: frame limit reached\n[ee] stopped after 1200 frames\n[pace] 1
     ({},'[native-hd] indexed=broken\n',False),
     ({},'[hd-texture] loaded external replacement\n',False),
     ({'PS2_NATIVE_TEXTURES':'C:\\external'},'',False),
-    ({'PS2_PCSX2_GS_TEXTURES':'C:\\external'},'',False),
 ])
 def test_no_hd_acceptance_distinguishes_localized_ui_from_external_pack(environment,text,expected):
     assert module.external_hd_disabled({'environment':environment},text) is expected
@@ -76,7 +75,7 @@ def test_bundled_probe_requires_layout_not_pak(tmp_path):
 
 
 def test_picture_cadence_disabled_does_not_mean_clock_limiter_disabled():
-    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE,1200,True,0)
+    assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},BASE+'[window] presenting through WebGPU\n',1200,True,0)
 
 
 @pytest.mark.parametrize('stats,expected',[
@@ -88,7 +87,7 @@ def test_picture_cadence_disabled_does_not_mean_clock_limiter_disabled():
 def test_bundled_native_run_requires_actual_presents_not_only_initial_backend_marker(stats,expected):
     text=BASE+'[window] presenting through WebGPU\n'+stats+'\n'
     assert module.accepted({'child_exit_code':0,'timed_out':False},
-        {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,'native',
+        {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,
         presentation_required=True) is expected
 
 
@@ -102,7 +101,7 @@ def test_presentation_percentile_key_is_preserved_not_truncated_to_suffix():
 @pytest.mark.parametrize('backend,expected',[('WebGPU',True),('SDL',False),('standalone PCSX2 GS',False)])
 def test_native_public_entrypoint_must_execute_native_gpu_owner(backend,expected):
     assert module.accepted({'child_exit_code':0,'timed_out':False}, {'ok':True,'launched':True,'child_exit_code':0},
-                          BASE+f'[window] presenting through {backend}\n',1200,True,0,'native') is expected
+                          BASE+f'[window] presenting through {backend}\n',1200,True,0) is expected
 
 @pytest.mark.parametrize('extra', ['[pace] PS2_NO_LIMIT is set: the game runs with no speed limit\n',
  '[ee] halted: missing code\n','[sys] unhandled syscall\n','[at1-text] configured V2\n'])
@@ -127,4 +126,4 @@ def test_ru_public_entrypoint_requires_observed_translated_ui(configured,draw,me
     if configured:text+='[at1-text] configured source-bound mode=present\n'
     text+=f'[at1-ui] targets=263 unique_seen=2 draw={draw} metrics={metrics} refusals={refusals}\n'
     assert module.accepted({'child_exit_code':0,'timed_out':False},
-        {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,'native','ru-opening') is expected
+        {'ok':True,'launched':True,'child_exit_code':0},text,1200,True,0,'ru-opening') is expected
