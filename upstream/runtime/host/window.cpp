@@ -965,7 +965,7 @@ bool edit_player_setting(quickmenu::Command command, int step) {
         else if (command == Command::render_percent || command == Command::aspect) {
             if (g_settings.path.empty()) { g_settings.note = "Native video settings unavailable."; return false; }
             if(command==Command::aspect)g_settings.draft.widescreen=!g_settings.draft.widescreen;
-            else host_settings::step_render(g_settings.draft,g_settings.current,step);
+            else host_settings::step_render(g_settings.draft,step);
         } else return false;
         g_settings.note.clear();
         return true;
@@ -1030,7 +1030,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
     // The original text widget is ASCII-only: display a safe preview, never use
     // it as identity. Unicode names remain exact in the host settings snapshot.
     if(video.audio_device.size()>30||!std::all_of(video.audio_device.begin(),video.audio_device.end(),[](unsigned char c){return c>=32&&c<127;}))
-        std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"Full name: launcher frontend");
+        std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"Device name is shortened");
     else for(std::size_t i=0;i+1<result.audio_output_name.size()&&i<video.audio_device.size();++i){
         const auto ch=static_cast<unsigned char>(video.audio_device[i]);
         result.audio_output_name[i]=ch>=32&&ch<127?char(ch):'?';

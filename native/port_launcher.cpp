@@ -258,28 +258,27 @@ void validate_press(const W &s) {
     }
 }
 struct Plan {
-    W disc_layout, boot_elf, data, textures, runner, dll, resources, cache, temp, card, logs, profile, command, snapshot, scene_capture;
+    W disc_layout, boot_elf, data, textures, runner, temp, card, logs, profile, command, snapshot, scene_capture;
     W present_dir;
     std::set<uint64_t> present_frames;
     std::vector<W> args;
     Settings environment;
-    W renderer = L"native", language = L"japanese";
-    bool widescreen = false, skip_opening = false;
-    int width = 1920, height = 1080, scale = 0, render_percent = 0, fullscreen = 0;
+    W language = L"japanese";
+    bool widescreen = true, skip_opening = false;
+    int width = 1920, height = 1080, render_percent = 100, fullscreen = 0;
     int fps_limit = 60; W cursor_scale = L"auto"; bool no_limit = false;
 };
 void snapshot_target(const Plan &p) {
     if (p.snapshot.empty()) return;
     require(p.snapshot != p.data && within(p.snapshot, p.data), "--snapshot must be inside user-data");
     no_reparse(p.snapshot);
-    const W extension = p.renderer == L"native" ? L".ppm" : L".bmp";
+    const W extension = L".ppm";
     require(fs::path(p.snapshot).extension() == extension && directory(fs::path(p.snapshot).parent_path().wstring()), "--snapshot requires " + utf8(extension) + " extension and an existing parent directory");
     auto attr = GetFileAttributesW(p.snapshot.c_str());
     require(attr == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND, "refusing to overwrite existing/inaccessible --snapshot target");
 }
 void scene_capture_target(const Plan &p) {
     if(p.scene_capture.empty())return;
-    require(p.renderer==L"native", "--scene-capture requires native renderer");
     require(p.scene_capture!=p.data && within(p.scene_capture,p.data), "--scene-capture must be inside user-data");
     no_reparse(p.scene_capture);
     require(fs::path(p.scene_capture).extension()==L".json" && directory(fs::path(p.scene_capture).parent_path().wstring()), "--scene-capture requires .json and an existing parent directory");
@@ -288,7 +287,6 @@ void scene_capture_target(const Plan &p) {
 }
 void present_capture_targets(const Plan &p) {
     if (p.present_frames.empty()) return;
-    require(p.renderer == L"native", "--present-frame requires native renderer");
     require(within(p.present_dir, p.data), "--present-dir must be inside user-data");
     no_reparse(p.present_dir);
     require(directory(p.present_dir), "--present-dir must be an existing directory");
@@ -392,8 +390,8 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             settings[key] = value;
         }
     }
-    p.renderer = settings.count(L"renderer") ? settings[L"renderer"] : L"native";
-    require(p.renderer == L"native" || p.renderer == L"pcsx2", "renderer must be native or pcsx2");
+    require(!settings.count(L"renderer") && !settings.count(L"scale"),
+            "renderer and scale were removed; use native render_percent");
     if (settings.count(L"widescreen")) p.widescreen = number(settings[L"widescreen"], 0, 1, "widescreen") != 0;
     if (settings.count(L"skip_opening")) p.skip_opening = number(settings[L"skip_opening"], 0, 1, "skip_opening") != 0;
     bool steam_deck = p.profile == L"steam-deck";
@@ -412,17 +410,9 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         p.width = number(settings[L"width"], 1, INT32_MAX, "width");
         p.height = number(settings[L"height"], 1, INT32_MAX, "height");
     } else require(!settings.count(L"width") && !settings.count(L"height"), "width/height require profile=custom");
-    require(!(settings.count(L"scale") && settings.count(L"render_percent")), "choose either render_percent or legacy scale");
-    if (settings.count(L"scale")) p.scale = number(settings[L"scale"], 1, 6, "scale");
-    else if (p.renderer == L"native") {
-        p.render_percent = settings.count(L"render_percent")
-            ? at1_player_settings::parse_render_percent(std::wstring_view(settings[L"render_percent"])) : at1_player_settings::default_render_percent;
-        require(p.render_percent!=0,"render_percent must be 50, 75, 100, 125, 150 or 200");
-    } else {
-        require(!settings.count(L"render_percent"), "render_percent requires renderer=native");
-        // External GS has its own legacy multiplier (and no percentage lane).
-        p.scale = steam_deck?2:p.profile==L"desktop-qhd"||p.profile==L"desktop-4k"?6:4;
-    }
+    p.render_percent = settings.count(L"render_percent")
+        ? at1_player_settings::parse_render_percent(std::wstring_view(settings[L"render_percent"])) : at1_player_settings::default_render_percent;
+    require(p.render_percent!=0,"render_percent must be 50, 75, 100, 125, 150 or 200");
     if (settings.count(L"fullscreen")) p.fullscreen = number(settings[L"fullscreen"], 0, 1, "fullscreen");
     const W game_data = join(root, settings.count(L"game_data") ? settings.at(L"game_data") : L"game-data");
     no_reparse(game_data);
@@ -437,10 +427,9 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     p.no_limit = settings.count(L"no_limit") && number(settings[L"no_limit"], 0, 1, "no_limit") != 0;
     p.no_limit = p.no_limit || diagnostics.no_limit;
     p.data = join(root, settings.count(L"user_data") ? settings[L"user_data"] : L"user-data");
-    p.runner = join(root, L"ArTonelico.exe"); p.dll = join(root, L"gs/pcsx2gs.dll");
-    p.resources = join(root, L"gs/resources"); p.cache = join(p.data, L"cache/gs");
+    p.runner = join(root, L"ArTonelico.exe");
     p.card = join(p.data, L"card.ps2"); p.logs = join(p.data, L"logs"); p.temp = join(p.data, L"tmp");
-    no_reparse(p.data); no_reparse(p.card); no_reparse(p.cache); no_reparse(p.temp); no_reparse(p.logs);
+    no_reparse(p.data); no_reparse(p.card); no_reparse(p.temp); no_reparse(p.logs);
     require(!within(game_data, p.data) && !within(p.data, game_data), "game-data and user-data must not overlap");
     if (settings.count(L"textures") && !settings[L"textures"].empty()) {
         p.textures = join(root, settings[L"textures"]);
@@ -459,7 +448,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     p.environment[L"PS2_PLAYER_LANGUAGE"] = p.language;
     const W walls = settings.count(L"wall_textures") ? settings[L"wall_textures"] : L"original";
     require(walls == L"original" || walls == L"installed", "wall_textures must be original or installed");
-    if (p.renderer == L"native" && p.textures.empty() && !diagnostics.textures_override) {
+    if (p.textures.empty() && !diagnostics.textures_override) {
         const W installed = installed_wall_textures(root, p.data);
         if (!installed.empty()) {
             p.environment[L"PS2_PLAYER_WALL_TEXTURES"] = walls;
@@ -479,12 +468,10 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
                          settings[L"text_font_profile"] == L"pt-serif-caption"
         ? L"assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf"
         : L"assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf";
-    if (p.renderer == L"native" &&
-        bundled_ru_file(L"localization/ru-opening/opening.at1ru") &&
+    if (bundled_ru_file(L"localization/ru-opening/opening.at1ru") &&
         bundled_ru_file(L"localization/ru-opening/basic-ui.at1ui") && bundled_ru_file(ru_font))
         p.environment[L"PS2_PLAYER_RU_AVAILABLE"] = L"1";
-    if (p.render_percent) p.environment[L"PS2_RENDER_PERCENT"] = std::to_wstring(p.render_percent);
-    else p.environment[L"PS2_SCALE"] = std::to_wstring(p.scale);
+    p.environment[L"PS2_RENDER_PERCENT"] = std::to_wstring(p.render_percent);
     // Audio output policy: fixed PCM16/stereo48k pipeline, no codec/engine swap.
     // Direct preserves accepted host sample pairs and disables only host notices.
     const W audio_mode=settings.count(L"audio_mode")?settings[L"audio_mode"]:L"adaptive";
@@ -492,7 +479,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     p.environment[L"PS2_AUDIO_STRETCH"]=audio_mode==L"direct"?L"0":L"1";
     p.environment[L"PS2_NO_BEEP"]=audio_mode==L"direct"?L"1":L"0";
     for(const auto &[key,value]:at1_player_settings::audio_environment(settings))p.environment[key]=value;
-    const auto presentation=at1_player_settings::presentation_environment(settings,p.renderer);
+    const auto presentation=at1_player_settings::presentation_environment(settings);
     p.environment.insert(presentation.begin(),presentation.end());
     // Explicit pack overrides inherited environment. Empty INI value disables it.
     // The runtime owns manifest/WAV validation; this plan only protects paths.
@@ -518,18 +505,11 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             p.environment[L"AT1_LOSSLESS_MUSIC"] = soundtrack == L"installed" ? manifest : L"";
         }
     }
-    if (p.renderer == L"pcsx2") {
-        p.environment.insert({{L"PS2_GS_BACKEND", L"pcsx2"}, {L"PS2_PCSX2_GS_DLL", p.dll},
-            {L"PS2_PCSX2_GS_RESOURCES", p.resources}, {L"PS2_PCSX2_GS_CACHE", p.cache},
-            {L"PS2_PCSX2_GS_TEXTURES", p.textures}});
-    } else {
-        p.environment.insert({{L"PS2_GS", L"gpu"}, {L"PS2_GS_BACKEND", L""}});
-        if (!p.textures.empty()) p.environment[L"PS2_NATIVE_TEXTURES"] = p.textures;
-    }
+    if (!p.textures.empty()) p.environment[L"PS2_NATIVE_TEXTURES"] = p.textures;
     // Bitmap localization is independent of optional external HD and is never
     // inferred from custom text packages. The actual source ELF is still checked
     // by CheckedSource before any child is created; inherited PS2_* are removed.
-    if (p.renderer == L"native" && p.language == L"ru-opening") {
+    if (p.language == L"ru-opening") {
         const W locale = join(root, L"localization/ru-opening/textures");
         no_reparse(locale);
         if (GetFileAttributesW(locale.c_str()) != INVALID_FILE_ATTRIBUTES) {
@@ -541,9 +521,9 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     // Native headings are opt-in with the Russian locale, independently of the
     // dialogue font. An older PLAYER without this optional catalog keeps sprites.
     const bool labels_explicit = settings.count(L"native_labels_package") && !settings[L"native_labels_package"].empty();
-    require(!labels_explicit || (p.renderer == L"native" && p.language == L"ru-opening"),
-            "native_labels_package requires renderer=native and language=ru-opening");
-    if (p.renderer == L"native" && p.language == L"ru-opening") {
+    require(!labels_explicit || (p.language == L"ru-opening"),
+            "native_labels_package requires language=ru-opening");
+    if (p.language == L"ru-opening") {
         const W labels = join(root, labels_explicit ? settings[L"native_labels_package"] : L"localization/ru-opening/menu.at1labels");
         no_reparse(labels);
         const DWORD attributes = GetFileAttributesW(labels.c_str());
@@ -557,8 +537,8 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     }
     const auto &battle_text=settings[L"battle_text"];
     const bool explicit_battle_text=!battle_text.empty() && battle_text!=L"off";
-    const bool localized_native=p.renderer==L"native" && p.language==L"ru-opening";
-    require(!explicit_battle_text || localized_native,"battle_text requires renderer=native and language=ru-opening");
+    const bool localized_native=p.language==L"ru-opening";
+    require(!explicit_battle_text || localized_native,"battle_text requires language=ru-opening");
     bool battle_text_active=false;
     if(localized_native && battle_text!=L"off") {
         const W captions=join(root,explicit_battle_text?battle_text:L"localization/ru-opening/battle.at1text");
@@ -583,8 +563,8 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
                                          {L"native_battle_commands", L"PS2_AT1_NATIVE_BATTLE_COMMANDS"}}) {
         const bool enabled = settings.count(key) ? number(settings[key], 0, 1, utf8(key).c_str()) != 0 : battle_text_active;
         if (!enabled) continue;
-        require(p.renderer == L"native" && p.language == L"ru-opening",
-                utf8(key) + " requires renderer=native and language=ru-opening");
+        require(p.language == L"ru-opening",
+                utf8(key) + " requires language=ru-opening");
         require(p.environment.count(L"PS2_AT1_NATIVE_LABELS") != 0,
                 utf8(key) + " requires an existing native caption catalog (menu.at1labels or --native-labels-package)");
         p.environment[env] = L"1";
@@ -640,17 +620,15 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             {L"PS2_AT1_TEXT_FONT", font}, {L"PS2_AT1_TEXT_PROPORTIONAL", proportional}});
     }
     p.args = {p.runner, p.boot_elf, L"--disc", p.disc_layout, L"--window", L"--memcard", p.card, L"--game-dir", p.data, L"--no-record"};
-    if (p.renderer == L"native") {
-        p.environment[L"PS2_PC_DEFAULT_CARD"] = L"1";
-        p.environment[L"PS2_AT1_NATIVE_BATTLE_NUMBERS"] = L"1";
-    }
+    p.environment[L"PS2_PC_DEFAULT_CARD"] = L"1";
+    p.environment[L"PS2_AT1_NATIVE_BATTLE_NUMBERS"] = L"1";
     if (p.widescreen) p.args.push_back(L"--widescreen");
     if (p.skip_opening) p.args.push_back(L"--skip-title-opening");
     if (!diagnostics.frames.empty()) { p.args.push_back(L"--frames"); p.args.push_back(diagnostics.frames); }
     for (auto &press : diagnostics.presses) { p.args.push_back(L"--press"); p.args.push_back(press); }
     if (!diagnostics.snapshot.empty()) {
         p.snapshot = join(root, diagnostics.snapshot); snapshot_target(p);
-        p.environment[p.renderer == L"native" ? L"PS2_NATIVE_SNAPSHOT" : L"PS2_PCSX2_GS_SNAPSHOT"] = p.snapshot;
+        p.environment[L"PS2_NATIVE_SNAPSHOT"] = p.snapshot;
     }
     if(!diagnostics.scene_capture.empty()) {
         p.scene_capture=join(root,diagnostics.scene_capture);scene_capture_target(p);
@@ -675,8 +653,6 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
 }
 void payload(const Plan &p) {
     require(file(p.runner), "payload missing: ArTonelico.exe alongside launcher");
-    if (p.renderer == L"pcsx2")
-        require(file(p.dll) && directory(join(p.resources, L"shaders")), "payload missing: gs/pcsx2gs.dll or gs/resources/shaders");
 }
 struct CheckedSource {
     Reader boot, layout;
@@ -695,12 +671,12 @@ std::string source_json(const Plan &p, const CheckedSource &s) {
 }
 std::string plan_json(const Plan &p, const CheckedSource &s) {
     std::string out = "{\"ok\":true,\"launched\":false," + source_json(p, s) + ",\"profile\":" + json(p.profile) +
-        ",\"renderer\":" + json(p.renderer) + ",\"language\":" + json(p.language) + ",\"aspect\":" + json(std::string(p.widescreen ? "16:9 source-bound projection core (experimental)" : "4:3 (bars; original geometry)")) + ",\"cwd\":" + json(p.data) + ",\"user_data\":" + json(p.data) + ",\"command_line\":" + json(p.command) + ",\"argv\":[";
+        ",\"renderer\":" + json(std::string("native")) + ",\"language\":" + json(p.language) + ",\"aspect\":" + json(std::string(p.widescreen ? "16:9 source-bound projection core (experimental)" : "4:3 (bars; original geometry)")) + ",\"cwd\":" + json(p.data) + ",\"user_data\":" + json(p.data) + ",\"command_line\":" + json(p.command) + ",\"argv\":[";
     bool first = true;
     for (auto &a : p.args) { if (!first) out += ','; first = false; out += json(a); }
     out += "],\"environment\":{"; first = true;
     for (auto &[key, value] : p.environment) { if (!first) out += ','; first = false; out += json(key) + ':' + json(value); }
-    return out + "},\"sanitized_environment\":\"inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved\",\"writes\":\"launch only: user-data/card.ps2, cache/gs, logs, tmp and runtime game-dir files; validation/dry-run create nothing\"}\n";
+    return out + "},\"sanitized_environment\":\"inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved\",\"writes\":\"launch only: user-data/card.ps2, logs, tmp and runtime game-dir files; validation/dry-run create nothing\"}\n";
 }
 bool replaced_environment(const W &key) {
     const auto name = lower(key);
@@ -777,7 +753,7 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
     scene_capture_target(p);
     snapshot_target(p);
     present_capture_targets(p);
-    for (const auto &path : {p.data, p.cache, p.logs, p.temp}) mkdir_owned(path);
+    for (const auto &path : {p.data, p.logs, p.temp}) mkdir_owned(path);
     Handle lock(CreateFileW(join(p.data, L"launcher.lock").c_str(), GENERIC_WRITE, 0, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
     require(lock.h != INVALID_HANDLE_VALUE, "user-data already in use or not writable");
     const auto logpath = join(p.logs, L"launcher-" + std::to_wstring(GetCurrentProcessId()) +
@@ -848,12 +824,8 @@ struct PlayerStore {
         const W path = join(selected, L"player-settings.ini"); saved = launcher_settings(at1_player_settings::read_player(fs::path(path)));
     }
     Settings merge(Settings defaults, const Settings &cli) const {
-        require(!(defaults.count(L"scale") && defaults.count(L"render_percent")), "choose either render_percent or legacy scale in the base config");
         auto apply = [&](const Settings &layer) {
             if (layer.count(L"profile") && layer.at(L"profile") != L"custom") for (auto k : {L"width", L"height"}) defaults.erase(k);
-            require(!(layer.count(L"scale") && layer.count(L"render_percent")), "choose either render_percent or legacy scale in a settings layer");
-            if (layer.count(L"render_percent")) defaults.erase(L"scale");
-            if (layer.count(L"scale")) defaults.erase(L"render_percent");
             for (const auto &[key, value] : layer) defaults[key] = value;
         };
         defaults[L"user_data"] = selected; apply(saved); apply(cli);
@@ -873,23 +845,22 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--music-pack FILE : optional lossless manifest; separate read-only pack directory; unsupported tracks use original audio\n"
     "--cursor-scale auto|100|150|200 --fps-limit 0..2147483647 (maximum output FPS, default 60; 0 unlimited)\n"
     "--profile auto|desktop-fhd|desktop-qhd|desktop-4k|steam-deck|custom\n"
-    "--renderer native|pcsx2 (default native; native HD uses the own WGPU renderer)\n"
     "--no-hd : use original artwork for this run, overriding optional walls and INI textures; Russian bitmap UI stays enabled\n"
     "--no-limit : remove the overall speed limiter for this run; may accelerate gameplay/audio, NOT visual-only FPS interpolation\n"
     "--widescreen 0|1 (source-bound projection core, experimental) --skip-opening 0|1 (title opening only)\n"
     "--width 1..2147483647 --height 1..2147483647 (custom only) --fullscreen 0|1\n"
-    "--render-percent 50|75|100|125|150|200 (native; default 100) OR legacy --scale 1..6\n"
+    "--render-percent 50|75|100|125|150|200 (default 100; exact output raster)\n"
     "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
     "--text-edits FILE|off : ru-opening reads localization/ru-opening/opening.at1text by default\n"
     "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
     "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
-    "--native-labels-package FILE : optional editable heading catalog; native + ru-opening only; bundled menu.at1labels used when present\n"
+    "--native-labels-package FILE : optional editable heading catalog; ru-opening only; bundled menu.at1labels used when present\n"
     "--battle-text FILE|off : native ru-opening reads localization/ru-opening/battle.at1text by default\n"
     "--native-battle-names 0|1 --native-battle-commands 0|1 : override battle text table defaults\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
     "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
-    "--snapshot PATH : new .ppm (native) or .bmp (pcsx2) inside user-data, existing parent; no overwrite\n"
+    "--snapshot PATH : new .ppm inside user-data, existing parent; no overwrite\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
     "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
     "--silent : dummy audio, requires --frames; pacing stays enabled\n"
@@ -904,11 +875,11 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     std::set<W> seen;
     const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
-        {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--scale", L"scale"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
+        {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
         {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
         {L"--native-battle-names", L"native_battle_names"}, {L"--native-battle-commands", L"native_battle_commands"}, {L"--battle-text", L"battle_text"},
-        {L"--renderer", L"renderer"}, {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};
+        {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};
     for (size_t i = 1; i < args.size(); ++i) {
         W arg = args[i];
         require(arg == L"--press" || arg == L"--present-frame" || seen.insert(arg).second,

@@ -13,8 +13,8 @@ struct HostView {
     bool available = false, preview = false, recovery = false;
     // These compare the draft to the last kept selection, not to the boot raster.
     bool save_for_restart = false, unchanged = false;
-    int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
-    int render_percent = 0;
+    int width = 0, height = 0, fps = 60, cursor = 100;
+    int render_percent = 100;
     bool next_widescreen = false, aspect_pending = false, render_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
     bool walls_available = false, next_installed_walls = false, walls_pending = false;
@@ -59,7 +59,6 @@ inline std::string context_note(const View &view,unsigned selected) {
     if(view.advanced&&view.audio) {
         if(selected==0)return view.next_widescreen?"Partial 16:9; restart only":"Original 4:3; restart only";
         if(selected==1) {
-            if(!view.render_percent)return "Choose % to replace legacy";
             if(view.render_percent>100)return "Supersample target; restart";
             return "Target vs fit; restart";
         }
@@ -127,9 +126,8 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     }
     if(view.advanced&&view.audio) {
         std::snprintf(rows[0].data(),128,"Aspect: %s%s",view.next_widescreen?"16:9 (partial)":"4:3 (classic)",view.aspect_pending?" *":"");
-        if(view.render_percent)std::snprintf(rows[1].data(),128,"Render: %d%% (%s)%s",view.render_percent,
+        std::snprintf(rows[1].data(),128,"Render: %d%% (%s)%s",view.render_percent,
             view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output",view.render_pending?" *":"");
-        else std::snprintf(rows[1].data(),128,"Render: %dx (legacy)%s",view.scale,view.render_pending?" *":"");
         std::snprintf(rows[2].data(),128,"Advanced display");
         std::snprintf(rows[3].data(),128,"Language: %s%s",
             !view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",
@@ -176,12 +174,11 @@ inline constexpr Message note_translations[]{
     {"Direct: no stretch, may gap", "audio.mode.hint_direct", U"Без растяжения, возможны паузы"},
     {"Adaptive: smooth slowdowns", "audio.mode.hint_adaptive", U"Сглаживание замедлений"},
     {"System default on next launch", "audio.output.hint_default", U"Системный выход при запуске"},
-    {"Full name: launcher frontend", "audio.output.hint_name", U"Полное имя: в окне запуска"},
+    {"Device name is shortened", "audio.output.hint_name", U"Имя устройства сокращено"},
     {"Return to display settings", "menu.return_to_display", U"К параметрам изображения"},
     {"Return to basic settings", "menu.return_to_basic", U"К основным настройкам"},
     {"Partial 16:9; restart only", "display.aspect.hint_wide", U"16:9 не везде; перезапуск"},
     {"Original 4:3; restart only", "display.aspect.hint_classic", U"Исходное 4:3; перезапуск"},
-    {"Choose % to replace legacy", "display.render.hint_legacy", U"Выбор % заменит старый режим"},
     {"Supersample target; restart", "display.render.hint_supersample", U"Цель: суперсэмпл.; перезапуск"},
     {"Target vs fit; restart", "display.render.hint_target", U"Доля области; перезапуск"},
     {"Cursor, present mode and queue", "menu.advanced_hint", U"Курсор, режим и очередь"},
@@ -276,7 +273,6 @@ using namespace std::string_view_literals;
 inline constexpr std::array resolution_fields{"width"sv, "height"sv};
 inline constexpr std::array percent_fields{"percent"sv};
 inline constexpr std::array render_fields{"percent"sv, "pending"sv};
-inline constexpr std::array scale_pending_fields{"scale"sv, "pending"sv};
 inline constexpr std::array pending_fields{"pending"sv};
 inline constexpr std::array fps_fields{"fps"sv};
 inline constexpr std::array frames_fields{"frames"sv};
@@ -288,7 +284,6 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
     if (key == "display.resolution") return Fields(resolution_fields);
     if (key == "display.render.supersample" || key == "display.render.upscale" ||
         key == "display.render.output") return Fields(render_fields);
-    if (key == "display.render.legacy") return Fields(scale_pending_fields);
     if (key == "display.aspect.wide" || key == "display.aspect.classic" ||
         key == "language.japanese" || key == "language.russian" || key == "language.no_package" ||
         key == "walls.original" || key == "walls.installed" ||
@@ -297,7 +292,7 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
     if (key == "audio.buffer.frames" || key == "display.queue.frames") return Fields(frames_fields);
     if (key == "cursor.size.percent" || key == "cursor.legacy.percent") return Fields(percent_fields);
     if (key == "preview.countdown") return Fields(seconds_fields);
-    if (key == "display.scale.old" || key == "display.mode.value" || key == "display.queue.value")
+    if (key == "display.mode.value" || key == "display.queue.value")
         return Fields(value_fields);
     for (const auto &message : note_translations) if (message.key == key) return Fields{};
     for (const auto &message : settings_labels) if (message.key == key) return Fields{};
@@ -382,7 +377,6 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         if (kind == "(SS target)") { key = "display.render.supersample"; label = U" (суперсэмпл.)"; }
         else if (kind == "(upscale)") { key = "display.render.upscale"; label = U" (апскейл)"; }
         else if (kind == "(output)") { key = "display.render.output"; label = U" (вывод)"; }
-        else if (kind == "(legacy)") { key = "display.render.legacy"; label = U" (старый режим)"; }
         else return false;
         const auto original = ascii(number);
         const auto magnitude = ascii(number.substr(0, number.size() - 1));
@@ -419,7 +413,6 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
     return cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ") ||
            cursor_value(old_cursor_prefix, "cursor.legacy.percent", U"Курсор: ") ||
            value("Buffer (restart): ", "audio.buffer.frames", U"Буфер (перезапуск): ") ||
-           value("Scale (restart): ", "display.scale.old", U"Масштаб (перезапуск): ") ||
            value("Mode (restart): ", "display.mode.value", U"Вывод (рестарт): ") ||
            value("Queue (restart): ", "display.queue.value", U"Очередь (перезапуск): ");
 }
