@@ -1183,7 +1183,7 @@ def main() -> int:
     project = Path(__file__).resolve().parents[1]
     entrypoint_files = (
         'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
-        'native/at1_player_settings.hpp', 'native/at1_utf8.hpp',
+        'native/at1_player_settings.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
     )
     receipt['entrypoint'] = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
     receipt['entrypoint_source_files'] = {name: digest(project / name) for name in entrypoint_files}
