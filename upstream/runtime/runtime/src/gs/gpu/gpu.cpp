@@ -1852,7 +1852,7 @@ void flush_batch() {
         hw::live_position(static_cast<std::uint32_t>(g_commands.size()));
         const hw::LiveBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
                                b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count()};
-        hw::scene_batch(lb, hd_offset != 0xFFFFFFFFu || b.any_mip);
+        hw::scene_batch(lb, b.any_mip, hd_offset, {g_arena.data(), g_arena.size()});
     }
     const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, lists.tiles, list_offset, snapshot_lo, snapshot_hi, 1u, 0u, mip_offset, hd_offset});
     note_raster(prims, lists.tiles, lists.total, snapshot);
@@ -2528,7 +2528,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     ensure_capacity();
     const bool card_work = (g_live || g_pc_scene) && hw::live_pending();
-    if (card_work) hw::live_prepare();
+    if (card_work) hw::live_prepare(g_pc_scene ? g_data : nullptr);
     if (ps2::hitch::on()) {
         for (const Command &c : g_commands) {
             ++g_hitch_now.commands[c.pipeline];
@@ -5472,8 +5472,9 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
             static unsigned budget = 8;
             if (budget) {
                 --budget;
-                std::fprintf(stderr, "[pc-scene] frame %llu raster %ux%u -> %dx%d, %u guest triangles\n",
-                             static_cast<unsigned long long>(source_frame), scene.width, scene.height, rect.width, rect.height, scene.triangles);
+                std::fprintf(stderr, "[pc-scene] frame %llu raster %ux%u -> %dx%d, %u guest triangles, %u RGBA8 replacements\n",
+                             static_cast<unsigned long long>(source_frame), scene.width, scene.height, rect.width, rect.height,
+                             scene.triangles, scene.rgba8_draws);
             }
         }
     }

@@ -505,8 +505,9 @@ struct Look {
     std::uint32_t ztest = 0;  // 0 always, 1 greater or equal, 2 greater
     std::uint32_t mask = 15;  // colour write mask: 1 red, 2 green, 4 blue, 8 alpha
     float constant = 0;
+    bool scene_rgba8 = false;
     bool operator==(const Look &o) const {
-        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant;
+        return ok == o.ok && skip == o.skip && two_pass == o.two_pass && alpha_out == o.alpha_out && alpha_two == o.alpha_two && zwrite == o.zwrite && src == o.src && dst == o.dst && op == o.op && blend == o.blend && premul == o.premul && fix == o.fix && ztest == o.ztest && mask == o.mask && constant == o.constant && scene_rgba8 == o.scene_rgba8;
     }
 };
 
@@ -1910,7 +1911,7 @@ WGPUBlendFactor factor_of(std::uint32_t f) {
 // the live path routes a shape to the painter meanwhile. The keys that were needed are written to games/<name>/hw/pipelines.txt and made at the next start.
 std::uint32_t pipe_key(const Look &l, bool depth_only, bool alpha_only) {
     const bool dual = g_dual && l.alpha_two && !depth_only && !alpha_only;
-    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22);
+    return (l.blend ? 1u : 0u) | (l.src << 1) | (l.dst << 4) | (l.op << 7) | (l.ztest << 9) | ((l.zwrite ? 1u : 0u) << 11) | (l.mask << 12) | ((l.two_pass ? 1u : 0u) << 16) | ((depth_only ? 1u : 0u) << 17) | ((alpha_only ? 1u : 0u) << 18) | ((dual ? 1u : 0u) << 19) | (l.premul << 20) | ((l.fix ? 1u : 0u) << 22) | ((l.scene_rgba8 ? 1u : 0u) << 23);
 }
 std::mutex g_scope_mutex;
 std::set<std::uint32_t> g_pending;  // keys whose creation was started
@@ -1966,7 +1967,7 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     ds.format = WGPUTextureFormat_Depth32Float;
     ds.depthWriteEnabled = (depth_only ? true : alpha_only ? false : (l.zwrite && !l.two_pass)) ? WGPUOptionalBool_True : WGPUOptionalBool_False;
     ds.depthCompare = l.ztest == 0 ? WGPUCompareFunction_Always : l.ztest == 1 ? WGPUCompareFunction_GreaterEqual : WGPUCompareFunction_Greater;
-    WGPUConstantEntry k[8];
+    WGPUConstantEntry k[9];
     for (auto &e : k) e = WGPU_CONSTANT_ENTRY_INIT;
     k[0].key = sv("DEPTH_ONLY");
     k[0].value = depth_only ? 1.0 : 0.0;
@@ -1990,10 +1991,12 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     rk.key = sv("RND");
     rk.value = static_cast<double>(g_round);
     k[7] = rk;
+    k[8].key = sv("PC_SCENE_RGBA8");
+    k[8].value = l.scene_rgba8 ? 1.0 : 0.0;
     WGPUFragmentState fs = WGPU_FRAGMENT_STATE_INIT;
     fs.module = g_gpu.render_module;
     fs.entryPoint = sv(dual ? "fs_dual" : "fs");
-    fs.constantCount = 8;
+    fs.constantCount = std::size(k);
     fs.constants = k;
     fs.targetCount = 1;
     fs.targets = &ct;
@@ -2011,9 +2014,10 @@ WGPURenderPipeline build_pipeline(const Look &l, bool depth_only, bool alpha_onl
     d.multisample.mask = 0xFFFFFFFFu;
     d.fragment = &fs;
     std::lock_guard<std::mutex> scope_lock(g_scope_mutex);  // error scopes are the device's, not the thread's
-    if (g_check) wgpuDevicePushErrorScope(c.device, WGPUErrorFilter_Validation);
+    const bool check = g_check || l.scene_rgba8;
+    if (check) wgpuDevicePushErrorScope(c.device, WGPUErrorFilter_Validation);
     WGPURenderPipeline p = memlog::new_rpipe(c.device, &d);
-    if (g_check) {  // a pipeline that does not build sends the draw to the painter
+    if (check) {  // a pipeline that does not build sends the draw to the painter
         bool done = false, bad = false;
         struct Scope { bool *done, *bad; } scope{&done, &bad};
         WGPUPopErrorScopeCallbackInfo cb = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
@@ -2898,6 +2902,7 @@ struct Live {
     std::uint64_t serial = 1, use = 0, render_gen = 1;
     std::uint32_t seq = 0;
     WGPUBuffer vbuf = nullptr, sbuf = nullptr, pbuf = nullptr, dummy_buf = nullptr;
+    WGPUBuffer scene_arena = nullptr; // borrowed until submit; command/bind group retain the GPU allocation
     std::uint64_t vcap = 0, scap = 0, pcap = 0;
     WGPUBindGroup group = nullptr;
     WGPUTexture dummy_tex = nullptr;
@@ -2911,7 +2916,7 @@ struct Live {
 struct Scene {
     bool on = false, valid = false, depth = false;
     std::uint32_t width = 0, height = 0, logical_w = 0, logical_h = 0;
-    std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, triangles = 0;
+    std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, triangles = 0, rgba8_draws = 0;
     Pg color_pages, depth_pages;
     std::unique_ptr<Gen> gen;
     const char *reason = "no full clear";
@@ -2932,7 +2937,7 @@ struct DeferredScene {
     std::unique_ptr<Gen> gen;
     Pg color_pages;
     std::uint64_t boundary = 0;
-    std::uint32_t fbp = 0, fbw = 0, triangles = 0;
+    std::uint32_t fbp = 0, fbw = 0, triangles = 0, rgba8_draws = 0;
 } SD;
 
 std::uint32_t add_p(std::initializer_list<std::uint32_t> values) {
@@ -3900,7 +3905,7 @@ void scene_shape_vertices(const std::uint32_t *r, std::uint32_t si) {
 
 // Real scene feedback is not sampled from a downconverted PC picture. The
 // canonical CT24 target does not write the high lane read by AT1's T8H/T4H.
-bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r) {
+bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<const std::uint32_t> rgba8) {
     if (!(s[0] & 2u)) return true;
     const bool upper = s[14] == 0x1Bu || s[14] == 0x24u || s[14] == 0x2Cu;
     if ((r[1] & 0x200u) || ((r[1] & 0x100u) && !upper)) return false;
@@ -3919,6 +3924,15 @@ bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r) {
     const float q = f(r[20]) == 0 ? 1.0f : f(r[20]);
     vertex(0, sprite ? q : f(r[17])); vertex(1, q);
     if (!sprite) vertex(2, f(r[23]));
+    if (!rgba8.empty()) {
+        // STQ extrema of a triangle with positive Q are bounded by its
+        // vertices. Refuse an unknown range and leave headroom for the
+        // exact signed origin/scale and wrapping arithmetic in the shader.
+        const double sx = double(rgba8[1])/rgba8[5], sy = double(rgba8[2])/rgba8[6];
+        const double max_u = std::max(std::abs(u.u0), std::abs(u.u1))*sx;
+        const double max_v = std::max(std::abs(u.v0), std::abs(u.v1))*sy;
+        if (u.bad || !u.any || max_u > (1 << 28) || max_v > (1 << 28)) return false;
+    }
     Rect footprint;
     if (!used_rect(s, u, footprint)) footprint.add(0, 0, (1u << (s[15] & 255u)) - 1, (1u << (s[15] >> 8)) - 1);
     const Pg pages = scene_pages(s[12], s[13], s[14], footprint);
@@ -3992,7 +4006,7 @@ bool scene_init(Context &ctx) {
 static void scene_reset_work() {
     using namespace live;
     scene_refuse("no full clear");
-    SC.triangles = 0;
+    SC.triangles = SC.rgba8_draws = 0;
     std::fill_n(SC.culprit, 6, 0u);
     SC.boundary = 0;
     SC.scanning_current = false;
@@ -4021,6 +4035,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         SD.fbp = SC.fbp;
         SD.fbw = SC.fbw;
         SD.triangles = SC.triangles;
+        SD.rgba8_draws = SC.rgba8_draws;
     } else {
         SD.boundary = 0;
     }
@@ -4111,7 +4126,8 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     return {x0, y0, width, height, SC.logical_w, SC.logical_h};
 }
 
-void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
+void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table,
+                 std::span<const std::uint32_t> arena) {
     using namespace live;
     if (!SC.width || !SC.height || !SC.logical_w || !SC.logical_h || !b.prim_count) return;
     Rect view, bounds;
@@ -4148,10 +4164,16 @@ void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
         SC.depth = (s[0] & 512u) && !(s[0] & 32u);
         SC.color_pages = scene_pages(b.fbp,b.fbw,b.fpsm,view);
         SC.depth_pages = SC.depth ? scene_pages(b.zbp,b.fbw,b.zpsm,view) : Pg{};
-        SC.triangles = 0;
+        SC.triangles = SC.rgba8_draws = 0;
         SC.valid = opened = true;
     }
-    if (unsupported_sampling) { scene_refuse("mipmaps or replacement textures"); return; }
+    if (mipmapped) { scene_refuse("mipmaps"); return; }
+    constexpr std::size_t hd_words = 8;
+    if (hd_table != ~0u &&
+        (hd_table > arena.size() || b.setup_count > (arena.size()-hd_table)/hd_words)) {
+        scene_refuse("replacement table bounds");
+        return;
+    }
     if ((SC.color_pages & SC.depth_pages).any()) { scene_refuse("color/depth alias"); return; }
     if (!SC.gen) SC.gen = make_gen(SC.width, SC.height, SC.logical_w, SC.logical_h);
 
@@ -4161,20 +4183,37 @@ void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
         scene_refuse(why);
     };
     const std::uint32_t base = s0 / kHwSetup;
+    std::uint32_t rgba8_draws = 0;
     LV.setups.resize(s0 + static_cast<std::size_t>(b.setup_count) * kHwSetup, 0);
     for (std::uint32_t i = first; i < b.prim_count; ++i) {
         const auto *r = b.prims + i * kPrimWords;
         const auto *s = setup(r);
         SC.culprit[0] = r[1]; SC.culprit[1] = s[0]; SC.culprit[2] = s[7];
         SC.culprit[3] = s[12]; SC.culprit[4] = s[14]; SC.culprit[5] = b.prim_count;
-        const Look l = classify(s, decodable_of(s), true);
+        Look l = classify(s, decodable_of(s), true);
         if (!l.ok) return fail(l.why);
         if (l.skip) continue;
+        std::span<const std::uint32_t> rgba8;
+        std::uint32_t record = ~0u;
+        if (hd_table != ~0u) {
+            record = hd_table + r[0]*hd_words;
+            const auto h = arena.subspan(record, hd_words);
+            if (h[0] != ~0u) {
+                if ((s[0] & 2u) == 0 || h[7] != 4u) return fail("unsupported scene replacement format");
+                const auto texels = std::uint64_t(h[1])*h[2];
+                if (!h[1] || !h[2] || h[1]>8192 || h[2]>8192 || !h[5] || !h[6] ||
+                    h[1]%h[5] || h[2]%h[6] || h[3]>2047 || h[4]>2047 ||
+                    h[0]>hd_table || texels>hd_table-h[0])
+                    return fail("replacement image bounds");
+                rgba8 = h;
+                l.scene_rgba8 = true;
+            }
+        }
         if ((r[1] & 255u) > 1) return fail("line or point");
         const bool triangle = (r[1] & 3u) == 0;
         if ((l.ztest || l.zwrite) && (!SC.depth || SC.zbp != b.zbp || SC.zpsm != b.zpsm)) return fail("unowned depth");
         if ((l.ztest || l.zwrite) && (r[24] > s[23] || (triangle && (r[24] + double(f(r[25])) > s[23] || r[24] + double(f(r[26])) > s[23])))) return fail("clamped depth");
-        if (!scene_texture_ok(s, r)) return fail("render-target feedback");
+        if (!scene_texture_ok(s, r, rgba8)) return fail("render-target feedback or unknown texture bounds");
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
             *xy = scene_edge(std::min(a & 65535u, n), target, n);
@@ -4188,6 +4227,7 @@ void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
         auto *w = LV.setups.data() + s0 + r[0] * kHwSetup;
         std::memcpy(w, s, kSetupWords * 4);
         w[40] = l.alpha_out ? 1u : 0u;
+        w[42] = record; // PC_SCENE_RGBA8 reads the descriptor from the submit arena
         if (LV.runs.size() == r0 || !(LV.runs.back().look == l) || std::memcmp(LV.runs.back().scissor, sc, sizeof sc)) {
             Run &run = LV.runs.emplace_back();
             run.first_vertex = static_cast<std::uint32_t>(LV.vertices.size());
@@ -4201,8 +4241,10 @@ void scene_batch(const LiveBatch &b, bool unsupported_sampling) {
         run.vertices += count;
         ++run.shapes;
         SC.triangles += triangle;
+        rgba8_draws += l.scene_rgba8;
     }
     if (LV.runs.size() != r0) {
+        SC.rgba8_draws += rgba8_draws;
         LOp &o = push_op(LOp::Draw, SC.gen.get());
         o.scene = true; o.clear = opened;
         o.run_first = static_cast<std::uint32_t>(r0);
@@ -4233,13 +4275,15 @@ ScenePicture scene_picture(const LiveDisplay &d) {
     const bool in_window = window[0] && d.source_frame >= window[0] && d.source_frame <= window[1];
     if (log && ((in_window && window_budget) || (!in_window && budget))) {
         --(in_window ? window_budget : budget);
-        std::fprintf(stderr, "[pc-scene] frame %llu %s: scan=%x/%u/%02x %ux%u+%u,%u field=%u overlay=%u candidate=%x/%u/%02x valid=%u triangles=%u deferred=%x@%llu logical=%ux%u pc=%ux%u detail=%x,%x,%x,%x,%x,%x\n",
+        std::fprintf(stderr, "[pc-scene] frame %llu %s: scan=%x/%u/%02x %ux%u+%u,%u field=%u overlay=%u candidate=%x/%u/%02x valid=%u triangles=%u deferred=%x@%llu logical=%ux%u pc=%ux%u rgba8=%u detail=%x,%x,%x,%x,%x,%x\n",
                      static_cast<unsigned long long>(d.source_frame), current ? "current" : deferred ? "deferred" : !SC.valid ? SC.reason : !matches ? "scanout mismatch" : "no guest triangles",
                      d.fbp,d.fbw,d.psm,d.width,d.height,d.dbx,d.dby,d.halved,d.overlay,
                      SC.fbp,SC.fbw,SC.fpsm,SC.valid,SC.triangles,SD.fbp,static_cast<unsigned long long>(SD.boundary),SC.logical_w,SC.logical_h,SC.width,SC.height,
+                     current ? SC.rgba8_draws : deferred ? SD.rgba8_draws : 0u,
                      SC.culprit[0],SC.culprit[1],SC.culprit[2],SC.culprit[3],SC.culprit[4],SC.culprit[5]);
     }
-    return ready ? ScenePicture{SC.width, SC.height, current ? SC.triangles : SD.triangles} : ScenePicture{};
+    return ready ? ScenePicture{SC.width, SC.height, current ? SC.triangles : SD.triangles,
+                                current ? SC.rgba8_draws : SD.rgba8_draws} : ScenePicture{};
 }
 
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {
@@ -4614,7 +4658,7 @@ bool stage_write(std::uint64_t vb, std::uint64_t sb, std::uint64_t pb) {
     return true;
 }
 
-void live_prepare() {
+void live_prepare(WGPUBuffer scene_arena) {
     using namespace live;
     Tm tm(5);
     Context &c = *g_gpu.ctx;
@@ -4625,7 +4669,8 @@ void live_prepare() {
         buf = make_buffer(c, cap, usage);
         return true;
     };
-    bool changed = LV.on && !LV.group;
+    bool changed = (LV.on && !LV.group) || scene_arena != LV.scene_arena;
+    LV.scene_arena = scene_arena;
     changed |= grow(LV.vbuf, LV.vcap, LV.vertices.size() * sizeof(Vtx), static_cast<WGPUBufferUsage>(WGPUBufferUsage_Vertex | WGPUBufferUsage_CopyDst));
     changed |= grow(LV.sbuf, LV.scap, LV.setups.size() * 4, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst));
     if (LV.on) changed |= grow(LV.pbuf, LV.pcap, LV.params.size() * 256, static_cast<WGPUBufferUsage>(WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst));
@@ -4674,7 +4719,7 @@ WGPUBindGroup render_group_of(Gen &g, WGPUBuffer view_buf) {
     WGPUBindGroupEntry re[7] = {};
     for (int i = 0; i < 7; ++i) re[i] = WGPU_BIND_GROUP_ENTRY_INIT, re[i].binding = static_cast<std::uint32_t>(i), re[i].size = WGPU_WHOLE_SIZE;
     re[0].buffer = LV.sbuf;
-    re[1].buffer = LV.dummy_buf;
+    re[1].buffer = LV.scene_arena ? LV.scene_arena : LV.dummy_buf;
     re[2].buffer = view_buf ? view_buf : g.view_buf;
     re[3].buffer = c.vram;
     re[4].buffer = c.tables;
@@ -5252,7 +5297,7 @@ void run(Context &, std::vector<Sub> &, unsigned, void (*)(), void (*)(const cha
 bool live_init(Context &) { return false; }
 bool scene_init(Context &) { return false; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
-void scene_batch(const LiveBatch &, bool) {}
+void scene_batch(const LiveBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) {}
 void scene_writer(std::uint64_t, std::uint64_t) {}
 ScenePicture scene_picture(const LiveDisplay &) { return {}; }
 void scene_seal(WGPUBuffer, std::uint32_t) {}
@@ -5276,7 +5321,7 @@ void pal_clut(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::u
 void pal_state(const std::uint32_t *, std::size_t) {}
 bool live_pending() { return false; }
 bool live_before(std::uint32_t) { return false; }
-void live_prepare() {}
+void live_prepare(WGPUBuffer) {}
 WGPUComputePassEncoder live_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder pass) { return pass; }
 void live_submitted() {}
 void live_stats() {}

@@ -134,6 +134,22 @@ def main():
         baseline = np.fromfile(f'{dst}-base.rgba', np.uint8).reshape(shape)[:, :w]
         canvas_pixels, canvas_error = check_native_canvases(baseline, raster, w, h)
         raster = raster[:, :, :3]
+        stock_probe = np.fromfile(f'{dst}-stock-probe.rgba', np.uint8).reshape(shape)[:, :w]
+        rgba8_probe = np.fromfile(f'{dst}-rgba8-probe.rgba', np.uint8).reshape(shape)[:, :w]
+        sx = (np.arange(w) + 0.5) * 640 / w
+        sy = (np.arange(h) + 0.5) * 448 / h
+        inside = ((sy >= 80) & (sy < 118))[:, None] & ((sx >= 120) & (sx < 172))
+        change = np.any(rgba8_probe[..., :3] != stock_probe[..., :3], axis=2)
+        assert np.count_nonzero(change) > 1000
+        assert np.array_equal(rgba8_probe[~inside], stock_probe[~inside]), "replacement touched unrelated scene pixels"
+        ix = (sx-120)*32/52 - 0.5
+        iy = (sy-80)*32/38 - 0.5
+        middle = ((iy >= 1) & (iy <= 30))[:, None] & ((ix >= 1) & (ix <= 30))
+        expected_r = np.broadcast_to(np.floor(20 + 6 * ix + 0.5), (h, w))
+        expected_g = np.broadcast_to(np.floor(40 + 4 * iy[:, None] + 0.5), (h, w))
+        assert np.max(np.abs(rgba8_probe[..., 0][middle]-expected_r[middle])) <= 1
+        assert np.max(np.abs(rgba8_probe[..., 1][middle]-expected_g[middle])) <= 1
+        assert np.all(rgba8_probe[..., 2][middle] == 176)
         screen = np.fromfile(f'{dst}-screen.rgba',np.uint8).reshape(1440,2560,4)[...,:3]
         # Baseline negative control: replication of a 640x448 framebuffer
         # cannot have different pixels within a single guest pixel footprint.
@@ -145,7 +161,7 @@ def main():
         assert split > 500
         error = float(np.max(np.abs(screen - reduce_axis(reduce_axis(raster,2560,1),1440,0))))
         assert error <= 1.001, error
-        report['cases'].append({'percent':pct, 'extent':[w,h], 'same_guest_pixel_neighbor_changes':split, 'resolve_max_lsb':error, 'canvas_pixels':canvas_pixels, 'canvas_max_lsb':canvas_error, 'native':proc.stdout.splitlines()})
+        report['cases'].append({'percent':pct, 'extent':[w,h], 'same_guest_pixel_neighbor_changes':split, 'resolve_max_lsb':error, 'canvas_pixels':canvas_pixels, 'canvas_max_lsb':canvas_error, 'rgba8_changed_pixels':int(np.count_nonzero(change)), 'native':proc.stdout.splitlines()})
     print(json.dumps(report,indent=2))
 
 

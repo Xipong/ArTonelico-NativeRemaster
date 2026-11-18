@@ -6,6 +6,7 @@
 #include <webgpu/webgpu.h>
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -89,7 +90,10 @@ struct LiveDisplay {
 // command. Only a complete, clear-owned sequence may replace scanout.
 bool scene_init(Context &ctx);
 void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h);
-void scene_batch(const LiveBatch &b, bool unsupported_sampling);
+// hd_table is a word offset into this submit's immutable arena. The normal
+// planner has already authenticated the uploaded source and chosen the DDS.
+void scene_batch(const LiveBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
+                 std::span<const std::uint32_t> arena = {});
 void scene_writer(std::uint64_t lo, std::uint64_t hi);
 // Output clip in physical samples and the logical viewport that maps to them.
 struct SceneCanvas {
@@ -97,7 +101,7 @@ struct SceneCanvas {
 };
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi);
-struct ScenePicture { std::uint32_t width = 0, height = 0, triangles = 0; };
+struct ScenePicture { std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0; };
 ScenePicture scene_picture(const LiveDisplay &d);
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes);
 void scene_reset();
@@ -123,7 +127,7 @@ void pal_clut(std::uint32_t from, std::uint32_t to, std::uint32_t cbp, std::uint
 void pal_state(const std::uint32_t *words, std::size_t count);  // a saved state replaced memory (words null: not known)
 bool live_pending();                           // card work waits for the next submit
 bool live_before(std::uint32_t command);       // card work waits that goes before compute command `command`
-void live_prepare();                           // submit: the data of the card's work goes to the card
+void live_prepare(WGPUBuffer scene_arena = nullptr); // submit: upload card commands and bind the current scene arena
 // submit: encode the card's work that goes before compute command `upto`. `pass` is the caller's open compute pass (or null): the card's own compute work (loads,
 // write-backs) goes into it instead of a pass of its own. Returns the compute pass that is open afterwards (the same, another one, or null after a render pass);
 // the caller goes on with it or begins a new one.

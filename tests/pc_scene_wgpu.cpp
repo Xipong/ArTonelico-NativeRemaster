@@ -62,6 +62,49 @@ void native_canvases() {
     require(draw_native_ui(state, caption), "high scene canvas refused");
 }
 
+// Two real draw records amid the retained battle frame. Controlled texels
+// use the same eight-word descriptor as the normal replacement planner.
+void draw_rgba8_probe(bool enhanced, U format = 4) {
+    State s{};
+    s.prim = 3u | (1u << 4) | (1u << 8);
+    s.prmodecont = s.colclamp = 1;
+    auto &c = s.ctx[0];
+    c.frame = 0x8cu | (10ull << 16) | (1ull << 24);
+    c.zbuf = 1ull << 32;
+    c.xyoffset = 1728ull * 16 | (1824ull * 16 << 32);
+    c.scissor = (639ull << 16) | (447ull << 48);
+    c.tex0 = 0x3d00u | (1ull << 14) | (4ull << 26) | (4ull << 30) | (1ull << 34);
+    c.tex1 = (1ull << 5) | (1ull << 6);
+    c.clamp = 5;
+    const auto point = [](U x, U y, U tx, U ty) {
+        Vertex v{};
+        v.x = (1728+x)*16; v.y = (1824+y)*16;
+        v.u = tx*16; v.v = ty*16;
+        v.r = v.g = v.b = v.a = 128;
+        return v;
+    };
+    const auto ul=point(120,80,4,4), ur=point(172,80,12,4);
+    const auto ll=point(120,118,4,12), lr=point(172,118,12,12);
+    const Vertex a[] = {ul, ur, ll}, b[] = {ur, lr, ll};
+    ++g_setup_generation;
+    draw(s,a,3);
+    draw(s,b,3);
+    if (!enhanced) { flush_all(); return; }
+    require(g_batch.prims.size()==2*kPrimWords && g_batch.setups.size()==kSetupWords,"RGBA8 probe batch shape");
+    std::array<U,32*32> pixels;
+    for (U y=0; y<32; ++y) for (U x=0; x<32; ++x)
+        pixels[y*32+x] = 0x80b00000u | ((40u+4u*y)<<8) | (20u+6u*x);
+    const U image = arena_append(pixels.data(),sizeof pixels);
+    const U meta[] = {image,32,32,4,4,8,8,format};
+    const U descriptor = arena_append(meta,sizeof meta);
+    const auto &q = g_batch;
+    const hw::LiveBatch batch{q.prims.data(),2,q.setups.data(),1,q.fbp,q.fbw,q.fpsm,q.zbp,q.zpsm,q.zte,q.zwrite,
+                              q.minx,q.miny,q.maxx,q.maxy,nullptr,0,frame_count()};
+    hw::live_position(static_cast<U>(g_commands.size()));
+    hw::scene_batch(batch,false,descriptor,{g_arena.data(),g_arena.size()});
+    reset_batch();
+}
+
 void dump(WGPUBuffer from, std::size_t bytes, const std::string &name) {
     WGPUMapAsyncStatus status = WGPUMapAsyncStatus_Aborted;
     auto cb = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
@@ -97,13 +140,16 @@ int replay(char **argv) {
     std::vector<U> mem(1048576*samples);
     for (U i=0;i<1048576;++i) std::fill_n(mem.data()+i*samples,samples,((i^(i>>6)^(i>>13))&255)*0x01010101u);
     wgpuQueueWriteBuffer(g_queue,g_vram,0,mem.data(),mem.size()*4);
-    std::ifstream packets(argv[1]); U count{}; packets >> count;
-    require(count==635,"trace extent");
-    for (U i=0;i<count;++i) {
-        draw_packet(packets);
-        if (i==count/2) { flush_all(); submit(); } // ownership must survive submit rollover
-    }
-    flush_all();
+    const auto draw_retail = [&] {
+        std::ifstream packets(argv[1]); U count{}; packets >> count;
+        require(count==635,"trace extent");
+        for (U i=0;i<count;++i) {
+            draw_packet(packets);
+            if (i==count/2) { flush_all(); submit(); } // ownership must survive submit rollover
+        }
+        flush_all();
+    };
+    draw_retail();
     const DisplaySource src{0x1180,10,1,0,0,width,height,false,{}};
     const auto picture = hw::scene_picture({src.fbp,src.fbw,src.psm,0,0,width,height,0,false,false});
     require(picture.width==size.width && picture.height==size.height && picture.triangles>=450,"retail frame not admitted by production batching");
@@ -146,6 +192,29 @@ int replay(char **argv) {
     auto cmd=wgpuCommandEncoderFinish(enc,nullptr); wgpuQueueSubmit(g_queue,1,&cmd);
     dump(base,bytes,std::string(argv[3])+"-base.rgba");
     dump(raw,bytes,std::string(argv[3])+"-raw.rgba"); dump(screen,ow*oh*4,std::string(argv[3])+"-screen.rgba");
+    draw_retail();
+    native_canvases();
+    const auto owner = [&] {
+        return hw::scene_picture({src.fbp,src.fbw,src.psm,0,0,width,height,0,false,false});
+    };
+    const auto keep = [&](const std::string &suffix, U expected_replacements) {
+        const auto ready = owner();
+        require(ready.width==size.width && ready.height==size.height &&
+                ready.rgba8_draws==expected_replacements,"RGBA8 probe PC scene ownership");
+        hw::live_position(static_cast<U>(g_commands.size()));
+        hw::scene_seal(raw,pitch);
+        submit();
+        dump(raw,bytes,std::string(argv[3])+suffix);
+    };
+    draw_rgba8_probe(false);
+    keep("-stock-probe.rgba",0);
+    // The new submit can replace the allocation cached by a render group.
+    std::vector<U> padding(g_data_size / sizeof(U));
+    arena_append(padding.data(),padding.size()*sizeof(U));
+    draw_rgba8_probe(true);
+    keep("-rgba8-probe.rgba",2);
+    draw_rgba8_probe(true,3);
+    require(!owner().width,"unsupported replacement unexpectedly sealed a PC scene");
     std::cout << "PASS retail draw replay " << size.width << 'x' << size.height << " triangles=" << picture.triangles << '\n';
     return 0;
 }

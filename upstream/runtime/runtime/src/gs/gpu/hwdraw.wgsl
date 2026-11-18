@@ -35,6 +35,7 @@ struct VOut {
 override ALPHA_ONLY: bool = false;  // the draw that writes only the alpha channel (raw alpha), for shapes that blend with their alpha as the factor
 override PROBE: u32 = 0u;  // PS2_GPU_HW_PROBE (measuring aid, wrong picture): 1 = nearest sampling only
 override DIRECT: bool = false;  // textures are read from graphics memory here instead of from `decoded`
+override PC_SCENE_RGBA8: bool = false; // on this pipeline binding 1 is the current submit arena
 override BMODE: u32 = 0u;  // 0 the card blends the colour as it is, 1 the colour is moved down by whole levels (rounding), 2 / 3 the colour is the product floor / ceil(Cs * C)
 override BFAC: u32 = 0u;  // the chip's factor C: 0 the shape's alpha, 1 FIX (setup word 9); both count 0x80 as 1.0 and may be larger
 override BINV: bool = false;  // BMODE 1: the card's factor for the colour is one minus the blend factor
@@ -271,6 +272,66 @@ struct Shaded {
     awrite: f32,
 }
 
+// Use the compatibility HD sampler's address and filter rules on the same
+// packed 8-word descriptor. The host admits only its lossless RGBA8 format
+// and proves that all payload words belong to the current immutable arena.
+fn pc_hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
+    switch m {
+        case 0u { return ((p % (size * scale)) + size * scale) % (size * scale); }
+        case 1u { return clamp(p, 0, size * scale - 1); }
+        case 2u { return clamp(p, i32(mn) * scale, max(i32(mn) * scale, (i32(mx) + 1) * scale - 1)); }
+        default {
+            let t = select(p / scale, (p - scale + 1) / scale, p < 0);
+            return i32((u32(t) & mn) | mx) * scale + p - t * scale;
+        }
+    }
+}
+
+struct SceneTexture {
+    at: u32,
+    size: vec2<u32>,
+    source: vec2<i32>,
+    origin: vec2<i32>,
+    scale: vec2<i32>,
+    mode: vec2<u32>,
+    mn: vec2<u32>,
+    mx: vec2<u32>,
+}
+
+fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
+    let offset = t.origin * t.scale;
+    let x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
+    let y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
+    let xy = vec2<u32>(clamp(vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(t.size) - 1));
+    return unpack(decoded[t.at + xy.y * t.size.x + xy.x]);
+}
+
+fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
+    let h = setups[b + 42u];
+    let size = vec2<u32>(decoded[h + 1u], decoded[h + 2u]);
+    let origin = vec2<i32>(i32(decoded[h + 3u]), i32(decoded[h + 4u]));
+    let base = vec2<u32>(decoded[h + 5u], decoded[h + 6u]);
+    let scale = vec2<i32>(size / base);
+    let exp = vec2<u32>(setups[b + 15u] & 255u, setups[b + 15u] >> 8u);
+    let modes = setups[b + 7u];
+    let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
+    let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
+    let t = SceneTexture(decoded[h], size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
+                         mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
+    let p = (uv - vec2<f32>(origin)) * vec2<f32>(scale);
+    if (!linear) { return pc_hd_tap(t, vec2<i32>(floor(p))); }
+    let center = p - vec2<f32>(0.5);
+    let a = vec2<i32>(floor(center));
+    let f = center - vec2<f32>(a);
+    let c00 = pc_hd_tap(t,a);
+    let c10 = pc_hd_tap(t,a+vec2<i32>(1,0));
+    let c01 = pc_hd_tap(t,a+vec2<i32>(0,1));
+    let c11 = pc_hd_tap(t,a+vec2<i32>(1,1));
+    let top = c00 + (c10-c00)*f.x;
+    let bottom = c01 + (c11-c01)*f.x;
+    return floor(clamp(top + (bottom-top)*f.y + 0.5, vec4<f32>(0.0), vec4<f32>(255.0)));
+}
+
 fn shade(in: VOut) -> Shaded {
     if (DEPTH_ONLY && PROBE == 3u) {  // measuring aid (wrong picture): the depth draw does nothing, so what is left is the cost of the triangles themselves
         var none: Shaded;
@@ -315,7 +376,9 @@ fn shade(in: VOut) -> Shaded {
         let from_target = DIRECT && (setups[b + 41u] & 1u) != 0u;
         let edge_mem = (setups[b + 41u] & 2u) != 0u;
         var t: vec4<f32>;
-        if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
+        if (PC_SCENE_RGBA8) {
+            t = pc_hd_sample(b, vec2<f32>(u,vv), (flags & F_BILINEAR) != 0u);
+        } else if ((flags & F_BILINEAR) == 0u || PROBE == 1u) {
             let x = u32(wrap_coord(i32(floor(u)), sw, mu, minu, maxu));
             let y = u32(wrap_coord(i32(floor(vv)), sh, mv, minv, maxv));
             if (from_target) {
