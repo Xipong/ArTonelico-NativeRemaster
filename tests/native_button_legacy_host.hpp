@@ -78,7 +78,7 @@ public:
         set_focus(window && SDL_GetKeyboardFocus() == window);
     }
     bool focused() const { return focused_; }
-    void publish_environment(bool external, bool widescreen, bool game_allowed) {
+    void publish_environment(bool widescreen, bool game_allowed) {
         int w = 0, h = 0, pw = 0, ph = 0;
         if (window_) {
             SDL_GetWindowSize(window_, &w, &h);
@@ -89,7 +89,7 @@ public:
             ++viewport_revision_; geometry_ = geometry; viewport_wide_ = widescreen;
         }
         pointer_bridge().publish_environment({true, focused_ && game_allowed && w > 0 && h > 0,
-                                             external, widescreen, viewport_revision_});
+                                             widescreen, viewport_revision_});
     }
     bool owns(const SDL_Event &e) const { return event_window(e) == id_; }
     void set_focus(bool focused) {
@@ -111,7 +111,7 @@ public:
     }
     void handle(const SDL_Event &e, bool game_allowed, bool widescreen, std::uint64_t frame) {
         if (!owns(e)) return;
-        publish_environment(pointer_bridge().environment().external, widescreen, game_allowed);
+        publish_environment(widescreen, game_allowed);
         if (e.type == SDL_WINDOWEVENT) {
             if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST || e.window.event == SDL_WINDOWEVENT_MINIMIZED || e.window.event == SDL_WINDOWEVENT_CLOSE)
                 set_focus(false);

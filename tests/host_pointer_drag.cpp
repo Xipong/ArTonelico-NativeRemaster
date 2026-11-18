@@ -5,7 +5,7 @@ int main(){
  using namespace desktop_input;
  SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");assert(SDL_Init(SDL_INIT_VIDEO)==0);
  auto *window=SDL_CreateWindow("NO GAME drag input",0,0,960,720,0);assert(window);
- State state;state.bind(window);state.set_focus(true);state.publish_environment(false,false,true);
+ State state;state.bind(window);state.set_focus(true);state.publish_environment(false, true);
  auto &bridge=pointer_bridge();PointerCommand command;
  Surface surface{SurfaceKind::menu,77,10,false,false,true,42,{{{4,{20000,20000,45000,45000}},{}}}};
  bridge.publish(surface);

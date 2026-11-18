@@ -26,7 +26,7 @@ int main() {
     // The actual State -> PointerBridge consumer must receive the converted
     // viewport center, not 160/960,120/720 or the latest polled cursor position.
     desktop_input::State state;state.bind(window);state.set_focus(true);
-    state.publish_environment(false,false,true);
+    state.publish_environment(false, true);
     auto &bridge=desktop_input::pointer_bridge();
     bridge.publish({desktop_input::SurfaceKind::menu,77,10,true,false});
     state.handle(e,true,false,10);desktop_input::PointerCommand command;
@@ -34,7 +34,7 @@ int main() {
     e.type=SDL_MOUSEBUTTONUP;state.handle(e,true,false,10);
     // Renderer letterboxing and game letterboxing are different transforms.
     SDL_SetWindowSize(window,1280,720);assert(SDL_RenderSetLogicalSize(renderer,320,240)==0);
-    state.publish_environment(false,false,true);
+    state.publish_environment(false, true);
     bridge.publish({desktop_input::SurfaceKind::menu,77,10,true,false});
     e=event(160,120);assert(desktop_input::mouse_event_position(e,window,x,y)&&x==640&&y==360);
     state.handle(e,true,false,10);assert(bridge.take(10,77,command));assert(command.x==32768&&command.y==32768);

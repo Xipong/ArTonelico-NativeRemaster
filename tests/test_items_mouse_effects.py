@@ -49,11 +49,11 @@ constexpr unsigned ACTORS=0xd03c70,PARTY=0xd04390,INVENTORY=0xd26fb0;
 void game_state(int hp){st16(PARTY+32,8);for(unsigned i=0;i<8;++i){st16(PARTY+i*2,i);std::memset(g_ram+ACTORS+i*228,0,228);st16(ACTORS+i*228+2,hp);st16(ACTORS+i*228+44,1000);}st8(INVENTORY+119*3,5);st32(0x8fb7f8,0x1d00000);st64(0x1d00000+168,1);}
 int main(int argc,char**argv){try{
  std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,false,1});
+ check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  for(int card=0;card<8;++card){prepare();game_state(50);show();click(card);run_target();for(int i=0;i<8;++i)check(i==card?ld16(ACTORS+i*228+2)>50:ld16(ACTORS+i*228+2)==50,"mouse wrong healing actor");check(ld8(INVENTORY+119*3)==4,"mouse item decrement");run_target();check(ld8(INVENTORY+119*3)==4,"mouse click replay decremented again");}
  prepare();game_state(1000);show();click(4);run_target();check(ld8(INVENTORY+119*3)==5,"mouse full HP spent item");
  prepare();game_state(990);show();click(7);run_target();check(ld16(ACTORS+7*228+2)==1000&&ld8(INVENTORY+119*3)==4,"mouse actual HP clamp");
- prepare();game_state(50);show();click(4);transport.publish_environment({true,false,false,false,1});run_target();check(ld16(ACTORS+4*228+2)==50&&ld8(INVENTORY+119*3)==5,"stale click changed health/inventory");
+ prepare();game_state(50);show();click(4);transport.publish_environment({true,false,false,1});run_target();check(ld16(ACTORS+4*228+2)==50&&ld8(INVENTORY+119*3)==5,"stale click changed health/inventory");
  std::cout<<"production mouse ACK -> original selector -> original effect/HP/inventory PASS; isolated RAM\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''

@@ -37,7 +37,7 @@ unsigned consume(){g_cpu={};g_cpu.budget=100000;g_cpu.r[4].w[0]=R;g_cpu.r[29].w[
 void request(){auto p=transport.click(tick,20000,20000,true);check(p.buttons==0,"cancel global buttons");run_mapping();}
 int main(int argc,char**argv){try{
  std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,false,1});
+ check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  for(int mode:{3,4}){fixture(mode,1,0);setup_cpu();st16(L+21550,0);st32(G+24,0);Cpu init{};init.budget=100000;init.r[4].w[0]=G;init.r[29].w[0]=SP;init.r[31].w[0]=0x142e04;empty_show(init,0,0);check(init.pc==0x142e04,"empty original show return");
  check(ld16(G+1082)==0&&ld16(G+1084)==1&&ld16(G+1090)==0&&(ld16(G+1094)&0x700)==0x700,"empty original selector shape/permissions");for(int i=0;i<1024;++i)check(ld8(SEL+i)==0,"empty item flags initialized");
  st32(0xadea30,0x4000);check(consume()==2&&!(ld16(G+1094)&0x100),"empty original cancellation");st32(0xadea30,0);g_cpu.r[17].w[0]=R;g_cpu.r[29].w[0]=R-96;st32(R-64,0x13cd18);exit_branch(g_cpu,0,0);check(g_cpu.r[2].w[0]==1,"empty original Items exit");}

@@ -45,13 +45,13 @@ void click(int card){transport.click(tick,((250+190*(card/4))*65536+639)/640,((3
 void run_target(){g_cpu.r[4].sd[0]=T;g_cpu.r[29].sd[0]=T-48;g_cpu.r[31].sd[0]=0x13cd18;consumer(g_cpu,0,0);}
 int main(int argc,char**argv){try{
  std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,false,1});
+ check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  for(int i=0;i<8;++i){prepare();show();click(i);int before=effects;run_target();check(effects==before+1,"one all-party original effect call");check(ld16(S+1028)==0&&ld16(S+1030)==0,"all-party click moved individual cursor");run_target();check(effects==before+1,"all-party confirm replay");}
- for(int fault=0;fault<10;++fault){prepare();show(fault!=9);click(4);if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(T+54924,999);if(fault==2)tick+=3;if(fault==3)st32(T+1032,2);if(fault==4)st16(T,2);if(fault==5)st8(G+51456,1);if(fault==6)st32(T+436,0x328050);if(fault==7)st16(S+1036,0x2700);if(fault==8)st32(0xadea30,0x4000);auto before=effects;run_target();check(effects==before,"invalid all-party confirm");st32(0xadea30,0);transport.publish_environment({true,true,false,false,1});}
+ for(int fault=0;fault<10;++fault){prepare();show(fault!=9);click(4);if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)st32(T+54924,999);if(fault==2)tick+=3;if(fault==3)st32(T+1032,2);if(fault==4)st16(T,2);if(fault==5)st8(G+51456,1);if(fault==6)st32(T+436,0x328050);if(fault==7)st16(S+1036,0x2700);if(fault==8)st32(0xadea30,0x4000);auto before=effects;run_target();check(effects==before,"invalid all-party confirm");st32(0xadea30,0);transport.publish_environment({true,true,false,1});}
  for(int fault=0;fault<7;++fault){prepare();show();click(4);
   g_cpu.r[4].sd[0]=G;g_cpu.r[16].sd[0]=G;g_cpu.r[17].sd[0]=T;g_cpu.r[29].sd[0]=T-80;g_cpu.r[31].sd[0]=0x328414;st32(T-64,0x13cd18);co.items_target_observe(g_cpu,0x2c20cc,ram());
-  if(fault==0)st16(T,0);if(fault==1)st8(G+51456,1);if(fault==2)st32(T+36,0);if(fault==3)tick+=3;if(fault==4)transport.publish_environment({true,false,false,false,1});if(fault==5)st16(G+128,999);if(fault==6)st32(T+54924,999);
-  g_cpu.r[4].sd[0]=S;g_cpu.r[29].sd[0]=T-112;g_cpu.r[31].sd[0]=0x2c21ac;st32(T-96,0x328414);input_native(g_cpu,0,0);check(g_cpu.r[2].w[0]!=1,"post-stage all-party stale confirm");transport.publish_environment({true,true,false,false,1});}
+  if(fault==0)st16(T,0);if(fault==1)st8(G+51456,1);if(fault==2)st32(T+36,0);if(fault==3)tick+=3;if(fault==4)transport.publish_environment({true,false,false,1});if(fault==5)st16(G+128,999);if(fault==6)st32(T+54924,999);
+  g_cpu.r[4].sd[0]=S;g_cpu.r[29].sd[0]=T-112;g_cpu.r[31].sd[0]=0x2c21ac;st32(T-96,0x328414);input_native(g_cpu,0,0);check(g_cpu.r[2].w[0]!=1,"post-stage all-party stale confirm");transport.publish_environment({true,true,false,1});}
  std::cout<<"all-target original selector/stage1 consumer and stale arbitration PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''
@@ -86,12 +86,12 @@ int main(int argc,char**argv){try{
  support+='''
 int main(int argc,char**argv){try{
  std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- check(co.bind_cold_boot(rp::retail_sha256),"boot");auto&wide=at1_widescreen::session();std::string error;check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(b.data()),b.size()),error),"wide boot");transport.publish_environment({true,true,false,true,3});
+ check(co.bind_cold_boot(rp::retail_sha256),"boot");auto&wide=at1_widescreen::session();std::string error;check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(b.data()),b.size()),error),"wide boot");transport.publish_environment({true,true,true,3});
  prepare();check(wide.begin_frame(tick+1),"cancel wide frame");show();wide.finish_frame(tick);{const auto before=effects;check(transport.click(tick,20000,20000,true).owned,"proved wide cancel surface");run_target();check(g_cpu.r[2].sd[0]==1&&effects==before&&!(ld32(G+51456)&1),"original wide target cancellation");check(!ld32(0xadea30),"wide cancel global pad");}
  for(int fault=0;fault<4;++fault){prepare();omit_seal=fault==0;omit_shadow=fault==1;check(wide.begin_frame(tick+1),"cancel proof fault");show(fault!=2,fault!=3);wide.finish_frame(tick);transport.click(tick,20000,20000,true);auto before=effects;run_target();check(g_cpu.r[2].sd[0]!=1&&effects==before,"unproven wide cancel");omit_seal=omit_shadow=false;}
  for(int card=0;card<8;++card){prepare();check(wide.begin_frame(tick+1),"wide frame");show();wide.finish_frame(tick);click(card);auto before=effects;run_target();check(effects==before+1&&ld16(S+1028)==0&&ld16(S+1030)==0,"actual wide all-party consumer");}
  prepare();check(wide.begin_frame(tick+1),"queued first frame");show();wide.finish_frame(tick);click(6);check(wide.begin_frame(tick+1),"queued second frame");show();wide.finish_frame(tick);{auto before=effects;run_target();check(effects==before+1&&ld16(S+1028)==0&&ld16(S+1030)==0,"identical source ACK erased queued target");}
- for(int fault=0;fault<6;++fault){prepare();omit_seal=fault==0;omit_shadow=fault==1;check(wide.begin_frame(tick+1),"fault frame");if(fault==5)wide.finish_frame(tick+1);show(fault!=2,fault!=3);wide.finish_frame(tick);if(fault==4)transport.publish_environment({true,true,false,true,4});click(4);auto before=effects;run_target();check(effects==before,"unproven wide target activated");omit_seal=omit_shadow=false;transport.publish_environment({true,true,false,true,3});}
+ for(int fault=0;fault<6;++fault){prepare();omit_seal=fault==0;omit_shadow=fault==1;check(wide.begin_frame(tick+1),"fault frame");if(fault==5)wide.finish_frame(tick+1);show(fault!=2,fault!=3);wide.finish_frame(tick);if(fault==4)transport.publish_environment({true,true,true,4});click(4);auto before=effects;run_target();check(effects==before,"unproven wide target activated");omit_seal=omit_shadow=false;transport.publish_environment({true,true,true,3});}
  std::cout<<"wide target actual transformed frame/finish/ACK/original selector/consumer PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''

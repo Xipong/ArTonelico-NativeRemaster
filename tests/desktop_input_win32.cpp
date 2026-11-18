@@ -78,7 +78,7 @@ struct Harness {
         SDL_PushEvent(&e); drain();
     }
     std::uint16_t sample() { return desktop_input::buttons(config, state.sample(frame)); }
-    void reset() { state.set_focus(false); state.set_focus(true); state.publish_environment(false,false,true); ++frame; }
+    void reset() { state.set_focus(false); state.set_focus(true); state.publish_environment(false, true); ++frame; }
 };
 void cases() {
     wchar_t desktop[256]{}; DWORD length = 0;
@@ -89,27 +89,25 @@ void cases() {
     if (input) { GetUserObjectInformationW(input, UOI_NAME, input_name, sizeof input_name, &length); CloseDesktop(input); }
     check(input && std::wstring(input_name) != desktop, "not_user_input_desktop");
     Harness h;
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     auto environment = desktop_input::pointer_bridge().environment();
     check(environment.published && environment.focused && environment.viewport_revision, "host_environment_has_focused_real_viewport");
     const auto revision = environment.viewport_revision;
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     check(desktop_input::pointer_bridge().environment().viewport_revision == revision, "unchanged_geometry_keeps_viewport_revision");
-    h.state.publish_environment(false, false, false);
+    h.state.publish_environment(false, false);
     check(!desktop_input::pointer_bridge().environment().focused, "host_menu_disables_coordinate_context");
-    h.state.publish_environment(true, false, true);
-    check(desktop_input::pointer_bridge().environment().external, "external_renderer_policy_is_explicit");
-    h.state.publish_environment(false, true, true);
+    h.state.publish_environment(true, true);
     check(desktop_input::pointer_bridge().environment().widescreen && desktop_input::pointer_bridge().environment().viewport_revision > revision, "aspect_change_revises_pointer_transform");
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     const auto before_resize = desktop_input::pointer_bridge().environment().viewport_revision;
     SDL_SetWindowSize(h.window, 1000, 600);
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     check(desktop_input::pointer_bridge().environment().viewport_revision > before_resize, "logical_or_physical_resize_revises_pointer_transform");
     h.state.set_focus(false);
     check(!desktop_input::pointer_bridge().environment().focused, "focus_loss_immediately_revokes_host_pointer_context");
     SDL_SetWindowSize(h.window, 960, 540); h.drain(); h.focus(true);
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     constexpr std::uint16_t circle = 1u<<13, cross = 1u<<14, square = 1u<<15;
     h.native_key(VK_RETURN, 0x1c, true); h.drain();
     check(h.downs > 0 && h.last_scan == SDL_SCANCODE_RETURN && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_RETURN], "Win32_WM_KEYDOWN_to_real_SDL_scancode_and_state");

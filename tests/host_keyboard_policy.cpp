@@ -64,14 +64,13 @@ int main() {
  assert(errors.empty());assert(reloaded.inputs[keymap::Square]==live.inputs[keymap::Square]);
  assert(reloaded.inputs[keymap::Triangle]==custom.inputs[keymap::Triangle]);
  // Authenticated source lease survives pointer-only redraws, never focus,
- // stale/future clocks, viewport changes, external renderer or explicit revoke.
+ // stale/future clocks, viewport changes or explicit revoke.
  desktop_input::KeyboardNavigation navigation;
- desktop_input::HostEnvironment env{true,true,false,false,7};
+ desktop_input::HostEnvironment env{true,true,false,7};
  assert(!navigation.active(100,env));navigation.publish(100,7);
  assert(navigation.active(100,env)&&navigation.active(102,env));
  assert(!navigation.active(99,env)&&!navigation.active(103,env));
  auto changed_env=env;changed_env.focused=false;assert(!navigation.active(100,changed_env));
- changed_env=env;changed_env.external=true;assert(!navigation.active(100,changed_env));
  changed_env=env;changed_env.viewport_revision=8;assert(!navigation.active(100,changed_env));
  navigation.publish(102,7);assert(navigation.active(104,env));
  navigation.revoke();assert(!navigation.active(104,env));

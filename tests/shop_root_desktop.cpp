@@ -6,7 +6,7 @@ void cpu(){using namespace ps2::kernel;stopped=false;dispatch_mode=0;g_text_call
 void prepare(unsigned phase,int selected){
  static bool born=false;
  if(born){Cpu c{};c.r[16].w[0]=O;c.r[29].w[0]=O-48;co.menu_keyboard_observe(c,0x13cd68,ram());c.r[16].w[0]=0x1700000;c.r[29].w[0]=O+73584+16;co.menu_keyboard_observe(c,0x13cd68,ram());c.r[29].w[0]=O;co.menu_keyboard_observe(c,0x2dd6c0,ram());}
- born=true;transport.publish_environment({true,true,false,false,1});co.frame_boundary(ram());fixture();std::memset(g_ram+O,0,73584);st32(0xadea30,0);st32(0xadea28,0);cpu();
+ born=true;transport.publish_environment({true,true,false,1});co.frame_boundary(ram());fixture();std::memset(g_ram+O,0,73584);st32(0xadea30,0);st32(0xadea28,0);cpu();
  constexpr unsigned PARENT=0x1700000,SS=O+73584,PSTACK=SS+64;
  st16(PARENT,0);st32(PARENT+432,0x2e4bd4);st16(PARENT+2288,7);
  Cpu c{};c.r[4].w[0]=PARENT;c.r[29].w[0]=PSTACK;co.menu_keyboard_observe(c,0x13cc38,ram());
@@ -35,11 +35,11 @@ int main(int argc,char**argv){try{
   check(ld16(O)==(phase==1?16:phase==7?5:12),"original choice cancel phase");check(ld16(S+1030)==selected&&!ld32(0xadea30),"cancel changed focus or global pad");
  }
  for(int fault=0;fault<5;++fault){prepare(1,0);show();transport.click(tick,20000,20000,true);
-  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)tick+=3;if(fault==2)st32(O+2132,123);if(fault==3)transport.publish_environment({true,true,false,false,2});if(fault==4)st16(O,7);
+  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)tick+=3;if(fault==2)st32(O+2132,123);if(fault==3)transport.publish_environment({true,true,false,2});if(fault==4)st16(O,7);
   update(1);check(ld16(O)==(fault==4?7:1),"stale right-click accepted");}
  for(int fault=0;fault<5;++fault){prepare(1,0);show();transport.click(tick,20000,20000,true);
   g_cpu.r[4].w[0]=V;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-64;g_cpu.r[31].w[0]=0x2dbfe8;st32(O-56,0x13cd18);co.items_observe(g_cpu,0x2bec40,ram());
-  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(O+2132,123);if(fault==2)st16(S+1030,1);if(fault==3)tick+=3;if(fault==4)st32(0xadea30,0x2000);
+  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)st32(O+2132,123);if(fault==2)st16(S+1030,1);if(fault==3)tick+=3;if(fault==4)st32(0xadea30,0x2000);
   update(1);check(ld16(O)==(fault==4?2:1),"post-staged cancel stale/native priority");}
  // Disabled original confirm returns without changing phase and never reaches
  // the cancel read. It must still discard the already-staged right-click.
@@ -53,14 +53,14 @@ int main(int argc,char**argv){try{
  }
  for(int fault=0;fault<10;++fault){
   prepare(1,0);show(fault!=0,fault!=1);transport.click(tick,(405*65536+639)/640,(254*65536+447)/448,false);
-  if(fault==2)transport.publish_environment({true,false,false,false,1});if(fault==3)tick+=3;if(fault==4)st16(O+2194,0);if(fault==5)st32(O+2132,123);
-  if(fault==6)st8(V+1070,64);if(fault==7)st16(O,7);if(fault==8)st32(0xadea30,0x4000);if(fault==9)transport.publish_environment({true,true,false,true,2});
+  if(fault==2)transport.publish_environment({true,false,false,1});if(fault==3)tick+=3;if(fault==4)st16(O+2194,0);if(fault==5)st32(O+2132,123);
+  if(fault==6)st8(V+1070,64);if(fault==7)st16(O,7);if(fault==8)st32(0xadea30,0x4000);if(fault==9)transport.publish_environment({true,true,true,2});
   update(1);check(ld16(O)==(fault==7?7:fault==8?16:1),"stale root click accepted");
  }
  for(int fault=0;fault<8;++fault){
   prepare(1,0);show();click(1);g_cpu.r[4].w[0]=V;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-64;g_cpu.r[31].w[0]=0x2dbfe8;st32(O-56,0x13cd18);co.items_observe(g_cpu,0x2bec40,ram());check(ld16(S+1030)==1,"root focused original setter");
-  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(O+2132,123);if(fault==2)st16(O+2194,0);if(fault==3)tick+=3;
-  if(fault==4)st32(0xadea30,0x4000);if(fault==5)st16(O,7);if(fault==6)st16(S+1038,0x4000);if(fault==7)transport.publish_environment({true,true,false,false,2});
+  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)st32(O+2132,123);if(fault==2)st16(O+2194,0);if(fault==3)tick+=3;
+  if(fault==4)st32(0xadea30,0x4000);if(fault==5)st16(O,7);if(fault==6)st16(S+1038,0x4000);if(fault==7)transport.publish_environment({true,true,false,2});
   update(1);check(ld16(O)==(fault==4?16:fault==5?7:1),"post-focus root stale accepted");
  }
  for(int selected=0;selected<2;++selected)for(int target=0;target<2;++target){

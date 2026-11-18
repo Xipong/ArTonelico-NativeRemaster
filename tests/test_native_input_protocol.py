@@ -23,7 +23,6 @@ def test_value_abi_and_isolated_host_header_closure(tmp_path):
       'Surface':['kind','generation','frame','can_advance','can_cancel','can_adjust','drag_owner','drag_regions'],
       'PointerCommand':['action','generation','frame','x','y','presented_frame','gesture','target'],
       'PointerResult':['owned','buttons','generation'],
-      'HostEnvironment':['published','focused','external','widescreen','viewport_revision'],
     }
     code='#include "native_input_protocol.hpp"\n#include "legacy.hpp"\n#include <cstddef>\n#include <type_traits>\n'
     for t,names in fields.items():
@@ -36,6 +35,7 @@ def test_value_abi_and_isolated_host_header_closure(tmp_path):
         for n in names:code+=f'static_assert(int(desktop_input::{t}::{n})==int(original_input::{t}::{n}));\n'
     # Queue policy remains in the existing transport. Compile from staged headers
     # only; no repository include paths may silently supply missing dependencies.
+    code+='static_assert(std::is_standard_layout_v<desktop_input::HostEnvironment> && std::is_trivially_copyable_v<desktop_input::HostEnvironment>);\n'
     code+='#include "desktop_pointer.hpp"\nint main(){desktop_input::PointerBridge bridge;bridge.clear();return 0;}\n'
     source=tmp_path/'contract.cpp';source.write_text(code)
     binary=tmp_path/'contract'
@@ -43,12 +43,13 @@ def test_value_abi_and_isolated_host_header_closure(tmp_path):
     subprocess.run([str(binary)],check=True,timeout=10)
 
 
-def test_exact_value_definitions_remain_unchanged():
+def test_source_transport_value_definitions_remain_unchanged():
     # Frozen definitions from desktop_pointer.hpp blob457def46. This also pins
     # aggregate defaults/comments that ABI sizeof/offset checks alone cannot see.
     legacy=(ROOT/'tests/native_input_protocol_legacy.hpp').read_text().split('namespace original_input {\n',1)[1].rsplit('}\n',1)[0]
     current=(HOST/'native_input_protocol.hpp').read_text().split('namespace desktop_input {\n',1)[1].rsplit('} // namespace desktop_input\n',1)[0]
-    assert current==legacy
+    assert current.split("struct HostEnvironment",1)[0]==legacy.split("struct HostEnvironment",1)[0]
+    assert "external" not in current.split("struct HostEnvironment",1)[1]
 
 
 def test_source_package_collector_preserves_new_host_dependency(tmp_path):

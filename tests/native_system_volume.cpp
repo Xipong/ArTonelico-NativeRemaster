@@ -73,7 +73,7 @@ int main(int argc,char **argv){try{
     page::write<std::uint8_t>(b.fade,128);page::write<std::uint64_t>(stack+32,b.native_list_caller);
     page::write<std::uint64_t>(0xa80000-22664,0x80808080);page::write(0xa80000-22632,0u);
     page::HostView host;host.available=true;page::host_publish(host);ui::install(submit,raster);
-    auto &transport=desktop_input::pointer_bridge();transport.publish_environment({true,true,false,false,1});
+    auto &transport=desktop_input::pointer_bridge();transport.publish_environment({true,true,false,1});
     auto &co=ps2::at1_desktop_pointer::session();
     check(co.bind_cold_boot("2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"));
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
@@ -141,7 +141,7 @@ int main(int argc,char **argv){try{
     check(!desktop_input::keyboard_navigation().active(ps2::pc_frame,transport.environment()));
     unsigned actions=0;
     for(bool wide:{false,true}) {
-        host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,false,wide,wide?2u:1u});
+        host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,wide,wide?2u:1u});
         co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
         for(unsigned row=0;row<6;++row)for(int step:{-1,1})for(unsigned edge:{0u,1u,2u}) {
             std::memset(ps2::g_ram+b.input,0,40);
@@ -162,7 +162,7 @@ int main(int argc,char **argv){try{
     }
     unsigned positions=0;
     for(bool wide:{false,true})for(unsigned meter=0;meter<2;++meter)for(unsigned value:{0u,1u,37u,50u,99u,100u}) {
-        host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,false,wide,wide?4u:3u});
+        host.widescreen=wide;page::host_publish(host);transport.publish_environment({true,true,wide,wide?4u:3u});
         co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
         const auto offset=offsets[3+meter];
         // Expected state/feedback from the actual original one-step pad path.

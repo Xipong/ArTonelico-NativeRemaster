@@ -75,7 +75,7 @@ int main() {
     c.r[18].sd[0] = (1728 + 179) * 16; c.r[17].sd[0] = (1824 + 52) * 16;
     page::HostView host;host.available=true;page::host_publish(host);
     auto &transport=desktop_input::pointer_bridge();
-    transport.publish_environment({true,true,false,false,1});
+    transport.publish_environment({true,true,false,1});
     auto &co=ps2::at1_desktop_pointer::session();
     check(co.bind_cold_boot("2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15"));
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
@@ -222,7 +222,7 @@ int main() {
     auto *window=SDL_CreateWindow("PC wheel test, no game",0,0,1280,896,0);check(window!=nullptr);
     desktop_input::State state;state.bind(window);state.set_focus(true);
     for(auto convention:{SDL_MOUSEWHEEL_NORMAL,SDL_MOUSEWHEEL_FLIPPED})for(int sign:{-1,1}){
-        state.publish_environment(false,false,true);
+        state.publish_environment(false, true);
         co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
         draw();seal();const auto &r=page::pointer_shown.bounds[0];
         SDL_Event e{};e.type=SDL_MOUSEWHEEL;e.wheel.windowID=SDL_GetWindowID(window);
@@ -248,7 +248,7 @@ int main() {
     page::string(h,1,"> Resolution: 800 x 600");click(0);update();check(!page::host_take(request));
     page::string(h,1,lines[1]);
     // Changed viewport revokes the acknowledged hit surface before accepting a click.
-    transport.publish_environment({true,true,false,false,2});co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
+    transport.publish_environment({true,true,false,2});co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     check(!transport.click(ps2::pc_frame,20000,20000,false).owned);
     draw();seal();
     // Refused snapshots never replay after the invalid condition goes away.
@@ -256,11 +256,11 @@ int main() {
         draw();seal();click(0);
         if(fault==0)page::write<std::uint8_t>(b.fade,127);
         if(fault==1)page::write<std::uint64_t>(h+24,9999);
-        if(fault==2)transport.publish_environment({true,false,false,false,2});
+        if(fault==2)transport.publish_environment({true,false,false,2});
         if(fault==3){c.r[18].sd[0]+=16;draw();c.r[18].sd[0]-=16;}
         update();check(!page::host_take(request));
         page::write<std::uint8_t>(b.fade,128);page::write<std::uint64_t>(h+24,0);
-        transport.publish_environment({true,true,false,false,2});
+        transport.publish_environment({true,true,false,2});
         update();check(!page::host_take(request));
     }
     // Accepted draw failure goes to original widgets, never a clickable new image.
@@ -270,7 +270,7 @@ int main() {
     // padding outside the glyph quads; classic remains glyph-only.
     draw();seal();const auto classic=page::pointer_shown.bounds[0];
     check(classic[0]==4*245 && classic[1]==4*87 && classic[2]==4*547 && classic[3]==4*101);
-    host.widescreen=true;page::host_publish(host);transport.publish_environment({true,true,false,true,3});
+    host.widescreen=true;page::host_publish(host);transport.publish_environment({true,true,true,3});
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     page::create_child(h,b);page::write<std::uint16_t>(owner+b.selected_offset,0);
     page::decorate_child_chrome(h,b,host,0,false);
@@ -322,7 +322,7 @@ int main() {
     c.r[16].d[0]=rootlabel;
     for(bool wide:{false,true}){
         host.widescreen=wide;page::host_publish(host);
-        transport.publish_environment({true,true,false,wide,wide?5u:4u});
+        transport.publish_environment({true,true,wide,wide?5u:4u});
         co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
         page::write(owner,h+page::root_offset);page::write(h+12,1u);
         page::write<std::uint16_t>(owner+b.selected_offset,2);

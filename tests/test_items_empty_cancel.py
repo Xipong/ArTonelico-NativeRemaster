@@ -68,7 +68,7 @@ unsigned consume_empty(){g_cpu={};g_cpu.budget=100000;g_cpu.r[4].w[0]=R;g_cpu.r[
 void queue_empty(){transport.click(tick,20000,20000,true);setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=ld16(R+2556);co.items_observe(g_cpu,0x2c4ad0,ram());run_mapping();}
 int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,false,1});
+ check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  for(int cat=0;cat<8;++cat){prepare(cat,true);show();auto before=dispatch_count;queue_empty();check(before==dispatch_count,"4:3 empty cancel setter");check(consume_empty()==2&&!ld32(0xadea30),"4:3 empty original cancel");}
  for(bool empty:{false,true})for(int target=1;target<8;++target){prepare(0,empty);show();const auto count=dispatch_count;choose(target);
   check(dispatch_count==count+1&&ld16(R+2556)==target&&g_cpu.r[2].sd[0]==target,"ACK tab->original selector->getter continuation");
@@ -76,9 +76,9 @@ int main(int argc,char **argv){try{
   check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0,"tab click confirmed item");
  }
  for(int fault=0;fault<6;++fault){prepare(0,false);show();
-  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)transport.publish_environment({true,true,false,false,2});
+  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)transport.publish_environment({true,true,false,2});
   if(fault==2)st16(R,1);if(fault==3)st32(R+1032,2);if(fault==4)st32(0xadea30,1);if(fault==5)tick+=3;
-  const auto count=dispatch_count;choose(2);check(dispatch_count==count,"stale category click dispatched");st32(0xadea30,0);transport.publish_environment({true,true,false,false,1});
+  const auto count=dispatch_count;choose(2);check(dispatch_count==count,"stale category click dispatched");st32(0xadea30,0);transport.publish_environment({true,true,false,1});
  }
  prepare(0,false);show(true);click_items();
  setup_cpu();g_cpu.r[4].sd[0]=R+1524;g_cpu.r[2].sd[0]=0;co.items_observe(g_cpu,0x2c4ad0,ram());
@@ -90,7 +90,7 @@ int main(int argc,char **argv){try{
  // list surface token or drop the click queued after the first presented ACK.
  std::string wide_error;auto &wide=at1_widescreen::session();
  check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(b.data()),b.size()),wide_error),wide_error.c_str());
- transport.publish_environment({true,true,false,true,3});prepare(0,false);packet_mode=true;
+ transport.publish_environment({true,true,true,3});prepare(0,false);packet_mode=true;
  check(wide.begin_frame(tick+1),"wide category first frame");show(true);wide.finish_frame(tick);
  auto prior=dispatch_count;choose(1);check(dispatch_count==prior,"4:3 category hit admitted in wide mode");
  click_items(110,147);
@@ -106,14 +106,14 @@ int main(int argc,char **argv){try{
  for(int fault=0;fault<5;++fault){
   prepare(0,true);packet_mode=fault!=0;omit_record=fault==4?0x421260+8*48:0;
   check(wide.begin_frame(tick+1),"wide fault frame");show(false,fault!=1,fault!=2);wide.finish_frame(tick);
-  if(fault==3)transport.publish_environment({true,true,false,true,4});
+  if(fault==3)transport.publish_environment({true,true,true,4});
   const auto before=dispatch_count;choose_wide(2);check(dispatch_count==before,"unproven category pointer dispatched");
-  packet_mode=true;omit_record=0;transport.publish_environment({true,true,false,true,3});
+  packet_mode=true;omit_record=0;transport.publish_environment({true,true,true,3});
  }
  for(int cat=0;cat<8;++cat){prepare(cat,true);packet_mode=true;check(wide.begin_frame(tick+1),"empty wide frame");show();wide.finish_frame(tick);auto before=dispatch_count;queue_empty();check(before==dispatch_count,"empty cancel setter");check(consume_empty()==2,"empty original cancel");g_cpu.r[17].w[0]=R;g_cpu.r[29].w[0]=R-96;st32(R-64,0x13cd18);exit_branch(g_cpu,0,0);check(g_cpu.r[2].w[0]==1&&!ld32(0xadea30),"empty exit/global pad");}
  for(bool post:{false,true})for(int fault=0;fault<13;++fault){prepare(0,true);packet_mode=fault!=0;check(wide.begin_frame(tick+1),"empty negative frame");show(false,fault!=1,fault!=2);wide.finish_frame(tick);if(post)queue_empty();
- if(fault==3)transport.publish_environment({true,false,false,true,3});if(fault==4)transport.publish_environment({true,true,false,true,4});if(fault==5)tick+=3;if(fault==6)st32(G+24,1);if(fault==7)st16(G+1094,ld16(G+1094)&~0x400);if(fault==8){st16(R+2556,1);st32(R+29432,1);}if(fault==9)st8(SEL,1);if(fault==10)st16(R+1524+1048+8,60);if(fault==11)st16(R,1);if(fault==12){auto c=g_cpu;c.r[29].w[0]=R;co.items_observe(c,0x2c54bc,ram());}
- if(!post)queue_empty();check(consume_empty()!=2,"stale empty cancellation");transport.publish_environment({true,true,false,true,3});}
+ if(fault==3)transport.publish_environment({true,false,true,3});if(fault==4)transport.publish_environment({true,true,true,4});if(fault==5)tick+=3;if(fault==6)st32(G+24,1);if(fault==7)st16(G+1094,ld16(G+1094)&~0x400);if(fault==8){st16(R+2556,1);st32(R+29432,1);}if(fault==9)st8(SEL,1);if(fault==10)st16(R+1524+1048+8,60);if(fault==11)st16(R,1);if(fault==12){auto c=g_cpu;c.r[29].w[0]=R;co.items_observe(c,0x2c54bc,ram());}
+ if(!post)queue_empty();check(consume_empty()!=2,"stale empty cancellation");transport.publish_environment({true,true,true,3});}
  prepare(0,true);packet_mode=true;check(wide.begin_frame(tick+1),"empty native priority frame");show();wide.finish_frame(tick);queue_empty();st32(0xadea30,0x2000);check(consume_empty()==3,"empty original disabled confirm");st32(0xadea30,0);check(consume_empty()!=2,"empty cancellation replayed native input");
  std::cout<<"Empty Items original init/category ACK/cancel/exit and stale guards PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
