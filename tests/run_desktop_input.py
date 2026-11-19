@@ -51,6 +51,10 @@ def main() -> int:
     for header in ('native_action_state.hpp', 'source_pad_projection.hpp', 'sdl_input_events.hpp'):
         if f'#include "{header}"' in (runtime / 'host/desktop_input.hpp').read_text():
             sources.append(runtime / 'host' / header)
+    if '#include "native_action_queue.hpp"' in (runtime / 'host/window.cpp').read_text():
+        sources += [runtime / 'host/native_action_queue.hpp',
+                    runtime / 'runtime/include/at1_input_events.hpp',
+                    Path(__file__).resolve().parents[1] / 'native/at1_input_events.hpp']
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     flags = ['-std=c++20', '-O2', '-g0', '-static', '-municode', '-DSDL_MAIN_HANDLED', '-Wall', '-Wextra', '-Werror',
              '-I' + winpath(Path(__file__).resolve().parents[1] / 'native'), '-I' + winpath(runtime / 'host'), '-I' + winpath(runtime / 'runtime/include'), '-I' + winpath(sdl / 'include/SDL2')]

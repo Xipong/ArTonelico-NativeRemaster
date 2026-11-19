@@ -261,7 +261,7 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 HOST_SUPPORT_HEADERS = {
     'at1_resource_selection.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
-    'at1_input_events.hpp': ('host/at1_host_input.hpp', 'host/window.cpp', 'runtime/src/system.cpp'),
+    'at1_input_events.hpp': ('host/native_action_queue.hpp', 'runtime/include/ps2/system.hpp'),
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
     'at1_utf8.hpp': ('host/quickmenu.cpp', 'runtime/src/at1_texture_labels.cpp', 'runtime/src/at1_text_overlay.cpp', 'runtime/include/at1_resource_selection.hpp'),
     'at1_battle_text.hpp': ('runtime/src/at1_texture_labels.cpp',),

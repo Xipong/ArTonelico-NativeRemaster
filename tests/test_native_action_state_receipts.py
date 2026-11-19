@@ -21,6 +21,13 @@ def test_actual_win32_action_dependencies(tmp_path):
             for name in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):(runtime/'host'/name).write_bytes((HOST/name).read_bytes())
         (project/'tests').mkdir();(project/'tests/run_desktop_input.py').write_bytes((ROOT/'tests/run_desktop_input.py').read_bytes());(project/'tests/desktop_input_win32.cpp').write_text('// no executable compilation in this metadata test\n')
         (project/'native').mkdir();(project/'native/at1_input_prompts.hpp').write_text('// receipt fixture\n')
+        queue_dependencies=(runtime/'host/native_action_queue.hpp',runtime/'runtime/include/at1_input_events.hpp',project/'native/at1_input_events.hpp')
+        if current:
+            (runtime/'host/window.cpp').write_text('#include "native_action_queue.hpp"\n')
+            for path in queue_dependencies:
+                path.parent.mkdir(parents=True,exist_ok=True)
+                source=HOST/path.name if path.name=='native_action_queue.hpp' else ROOT/'native'/path.name
+                path.write_bytes(source.read_bytes())
         sdk=base/'sdk';sdl=sdk/'ps2-native-deps/windows-x64/sdl2/bin';sdl.mkdir(parents=True);(sdl/'SDL2.dll').write_bytes(b'not-executable')
         out=base/'out';out.mkdir();(out/'desktop-input.exe').write_bytes(b'not-executable')
         with patch.object(consumer,'__file__',str(project/'tests/run_desktop_input.py')),patch.dict(os.environ,{'AGENT_OUT_DIR':str(out),'AGENT_RUN_DIR':str(out)},clear=True),patch.object(sys,'argv',['run_desktop_input.py','--runtime',str(runtime),'--sdk-root',str(sdk)]),patch.object(consumer,'winpath',side_effect=str),patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as run:
@@ -33,11 +40,19 @@ def test_actual_win32_action_dependencies(tmp_path):
                 key=str(runtime/'host'/header)
                 assert (key in receipt['sources'])==current
                 if current:assert receipt['sources'][key]==hashlib.sha256((runtime/'host'/header).read_bytes()).hexdigest()
+            for path in queue_dependencies:
+                assert (str(path) in receipt['sources'])==current
+                if current:assert receipt['sources'][str(path)]==hashlib.sha256(path.read_bytes()).hexdigest()
             assert len(run.call_args_list)==3
             if current:
                 import pytest
                 for header in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):
                     path=runtime/'host'/header;body=path.read_bytes();path.unlink()
+                    with pytest.raises(FileNotFoundError):consumer.main()
+                    assert len(run.call_args_list)==3
+                    path.write_bytes(body)
+                for path in queue_dependencies:
+                    body=path.read_bytes();path.unlink()
                     with pytest.raises(FileNotFoundError):consumer.main()
                     assert len(run.call_args_list)==3
                     path.write_bytes(body)
@@ -52,7 +67,7 @@ def test_real_source_producer_and_package_header_closure(tmp_path):
     builder=package.build_helper();source=builder.source_tree_binding()
     common=('keymap.hpp','desktop_pointer.hpp','native_input_protocol.hpp',
             'native_input_coordinates.hpp','native_button_state.hpp')
-    additions=('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp')
+    additions=('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp','native_action_queue.hpp')
     for current in (False,True):
         root=tmp_path/str(current)/'runtime';(root/'host').mkdir(parents=True)
         for name in (*common,*(additions if current else ())):
