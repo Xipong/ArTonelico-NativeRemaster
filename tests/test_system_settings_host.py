@@ -18,8 +18,20 @@ def test_original_system_page_host_transaction(tmp_path):
     bridge = source.index('bool g_system_settings = ', catalog)
     audio = source.index('std::string audio_output_label(const std::string& exact) {')
     audio_end = source.index('// once per video frame (from pace)', audio)
+    # Native binding capture/file writes are outside this settings transaction
+    # fixture. Keep those boundaries unreachable; use real audio owners below.
+    boundaries = r'''
+#include "keymap.hpp"
+bool g_system_controls=false,g_controls_wait_release=false;
+unsigned g_controls_page=0;int g_controls_capture=-1;std::string g_controls_note;
+keymap::Config g_keys{};
+namespace keymap {std::string keys_text(const Config&,int){std::abort();}}
+struct ControlsDesktopBoundary {void suppress(){std::abort();}}g_desktop;
+struct ControlsPortBoundary {void suspend(){std::abort();}}g_port_gate[2];
+bool write_key_lines(const std::vector<int>&){std::abort();}
+'''
     (tmp_path / 'system-settings-owner.inc').write_text(
-        source[audio:audio_end] + source[begin:catalog] + source[bridge:end])
+        boundaries + source[audio:audio_end] + source[begin:catalog] + source[bridge:end])
     binary = tmp_path / 'system-settings-host'
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler, 'C++20 compiler required'

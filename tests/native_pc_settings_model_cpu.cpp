@@ -35,7 +35,7 @@ int main() {
     view.advanced=true;view.cursor=0;view.present_mode=4;
     page=model::build(view,3);
     const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Game & display settings","  Mode (restart): Relaxed",
-        "> Queue (restart): Auto","  Basic settings","  Preview for 15 s","  Back / cancel"}};
+        "> Queue (restart): Auto","  Controls","  Preview for 15 s","  Back to basic"}};
     assert(page.rows==advanced && page.note=="Auto: backend queue depth");
     auto walls=view;
     walls.walls_available=true;

@@ -25,6 +25,7 @@ at1_host_input::Activity g_input_activity;
 SDL_GameController *g_pads[2]{};
 SDL_Window *g_window = nullptr;
 bool g_pad_log = false, g_player_access = false;
+int g_controls_capture = -1;
 int g_stick_step[2]{};
 std::string g_script, g_note_text;
 struct { int x=0, y=0, width=0, height=0; } g_menu_picture;
@@ -46,6 +47,9 @@ void open_menu(const char *, bool = false) {
     if (!refuse_open) g_menu.open = true;
 }
 bool is_menu_key(SDL_Scancode) { return false; }
+// These queue cases exercise gameplay/menu ownership with native binding
+// capture inactive. Any unexpected capture is a fixture failure.
+bool system_controls_event(const SDL_Event &) { assert(g_controls_capture < 0); return false; }
 void window_pixels(int &w, int &h) { w=960; h=720; }
 void read_keyboard(std::uint16_t &, std::uint8_t &, std::uint8_t &, std::uint8_t &, std::uint8_t &) {}
 void rumble(int) {}

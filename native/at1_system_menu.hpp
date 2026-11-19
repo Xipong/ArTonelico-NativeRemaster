@@ -59,14 +59,15 @@ bool prepare(Cpu &, const Binding &);
 // settings transaction (including preview, keep, cancel and focus-loss rollback).
 // No host publication => the original six-row menu, with no stack extension.
 enum class Command : std::uint32_t {
-    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack
+    begin, resolution, fullscreen, fps, cursor, render_percent, apply, cancel, advanced, basic, present_mode, frame_latency, audio_mode, audio, background_audio, audio_buffer, audio_output, display, aspect, language, wall_textures, soundtrack, controls, key_edit, key_page, key_save, controls_back
 };
-inline constexpr bool navigation_command(Command c) {return c==Command::advanced||c==Command::basic||c==Command::audio||c==Command::display;}
-inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=false,bool walls_available=false,bool soundtrack_available=false) {
+inline constexpr bool navigation_command(Command c) {return c==Command::advanced||c==Command::basic||c==Command::audio||c==Command::display||c==Command::controls||c==Command::key_page||c==Command::controls_back;}
+inline constexpr std::array<Command,5> row_commands(bool advanced,bool audio=false,bool walls_available=false,bool soundtrack_available=false,bool controls=false) {
+    if(controls)return {Command::key_edit,Command::key_edit,Command::key_edit,Command::key_edit,Command::key_page};
     // The two existing page identity bits also key the presented mouse ticket.
     if(advanced&&audio)return {Command::aspect,Command::render_percent,Command::advanced,Command::language,Command::basic};
     if(audio)return {Command::audio_mode,Command::background_audio,Command::audio_buffer,Command::audio_output,soundtrack_available?Command::soundtrack:Command::basic};
-    return advanced?std::array{Command::cursor,walls_available?Command::wall_textures:Command::display,Command::present_mode,Command::frame_latency,Command::basic}
+    return advanced?std::array{Command::cursor,walls_available?Command::wall_textures:Command::display,Command::present_mode,Command::frame_latency,Command::controls}
                    :std::array{Command::resolution,Command::fullscreen,Command::fps,Command::display,Command::audio};
 }
 struct HostRequest { std::uint64_t id{}; Command command{}; int step = 1; };
@@ -115,7 +116,8 @@ struct RootTarget {
 struct PointerSnapshot {
     std::uint64_t generation{}, frame{}, viewport{}, epoch{};
     std::uint32_t owner{}, header{};
-    bool wide{}, root{}, advanced{}, audio{}, walls_available{}, soundtrack_available{};
+    bool wide{}, root{}, advanced{}, audio{}, walls_available{}, soundtrack_available{}, controls{};
+    unsigned controls_page{};bool key_capture{};
     std::array<RootTarget,20> original{};
     std::array<std::array<int,4>,7> bounds{}; // exact quarter-pixel screen edges
     std::array<std::array<int,4>,2> arrows{}; // shown wide child decrement/increment
