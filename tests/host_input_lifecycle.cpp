@@ -48,7 +48,7 @@ int main() {
     ps2::at1_input_prompts::accepted_input(prompts::Device::playstation);
     activity.disconnected();
     assert(prompts::active==prompts::Device::keyboard_mouse);
-    auto config=defaults(); desktop_input::Snapshot accepted;
+    auto config=keymap::defaults(); desktop_input::Snapshot accepted;
     assert(key_label(config,keymap::Circle).mark==prompts::Mark::enter);
     assert(key_label(config,keymap::Circle).text=="ENTER");
     assert(key_label(config,keymap::Cross).mark==prompts::Mark::keycap);

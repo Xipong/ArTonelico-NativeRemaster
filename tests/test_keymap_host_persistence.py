@@ -18,8 +18,8 @@ def test_actual_host_key_save_and_session_only_feedback(tmp_path):
 std::string g_keys_path,g_key_note,g_keys_save_error;int g_keys=0,remembered=0;
 keymap_file::Snapshot g_keys_disk;bool g_keys_disk_known=true,g_keys_reload_needed=false;
 void remember_keys_time(){++remembered;}
+namespace keymap {std::string default_file_text(){return "default keys\n";}}
 namespace at1_host_input {
-std::string default_file_text(){return "default keys\n";}
 std::string edited_file_text(const std::string &text,int,const std::vector<int>&){return text+"edited\n";}
 }
 struct Menu {bool capture=true;void stop_capture(){capture=false;}} g_menu;

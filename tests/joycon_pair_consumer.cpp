@@ -30,7 +30,7 @@ int main(){
     // SDL itself classifies the virtual device's real VID/PID metadata. This
     // tests production GetType -> family -> Activity, not a hand-fed type enum.
     assert(SDL_GameControllerGetType(pad)==SDL_CONTROLLER_TYPE_NINTENDO_SWITCH_JOYCON_PAIR);
-    auto keys=host::defaults();host::publish(keys);host::Activity activity;
+    auto keys=keymap::defaults();host::publish(keys);host::Activity activity;
     desktop_input::Snapshot accepted;unsigned accepted_events=0;
     for(bool labels:{true,false}){
         SDL_SetHint(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS,labels?"1":"0");

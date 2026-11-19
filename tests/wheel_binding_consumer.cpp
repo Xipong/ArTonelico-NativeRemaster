@@ -12,8 +12,9 @@ std::string g_key_note, saved;
 unsigned paints=0,writes=0;
 void menu_paint(){++paints;}
 int mouse_input(Uint8 button){return desktop_input::mouse_input(button);}
-void write_key_lines(const std::vector<int> &changed){
+bool write_key_lines(const std::vector<int> &changed){
     ++writes;for(int action:changed)saved=keymap::with_inputs(saved,action,g_keys.inputs[action]);
+    return true;
 }
 #include "capture_event.inc"
 int main(){

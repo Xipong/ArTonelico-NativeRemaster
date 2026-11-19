@@ -56,7 +56,7 @@ int main() {
     for (bool cancel : {false,true}) for (int fault=0;fault<5;++fault) {
         desktop_input::State a; original_desktop_input::State b;
         a.bind(w);b.bind(w);a.set_focus(true);b.set_focus(true);
-        a.publish_environment(true);b.publish_environment(false, true);
+        a.publish_environment(false,true);b.publish_environment(false, true);
         auto &bridge=desktop_input::pointer_bridge();
         bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,true,true});
         SDL_Event e{};e.type=SDL_MOUSEBUTTONDOWN;e.button.windowID=SDL_GetWindowID(w);
