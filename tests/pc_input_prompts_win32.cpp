@@ -24,7 +24,7 @@ void pc_cases(const std::filesystem::path &out) {
     if(input){GetUserObjectInformationW(input,UOI_NAME,input_name,sizeof input_name,&length);CloseDesktop(input);}
     check(std::wstring(desktop).find(L"ArTonelicoPC_")==0,"actual_private_desktop_identity");
     check(input && std::wstring(input_name)!=desktop,"native_harness_not_on_user_input_desktop");
-    Harness h;h.config=ai::defaults();
+    Harness h;h.config=keymap::defaults();
     std::vector<std::uint16_t> masks;
     for(auto scan:{SDL_SCANCODE_RETURN,SDL_SCANCODE_SPACE,SDL_SCANCODE_E,SDL_SCANCODE_ESCAPE,SDL_SCANCODE_BACKSPACE}) {
         h.reset();h.key(scan,true);auto mask=h.sample();masks.push_back(mask);
@@ -33,13 +33,11 @@ void pc_cases(const std::filesystem::path &out) {
     h.reset();h.key(SDL_SCANCODE_TAB,true);check(h.sample()==4096,"Tab_is_only_game_menu_not_Select");
     h.reset();h.key(SDL_SCANCODE_T,true);check(h.sample()==4096,"T_menu_alias_retained");
     h.reset();h.key(SDL_SCANCODE_F1,true);check(h.sample()==0,"F1_stays_host_only");
-    for(auto old:{keymap::defaults(),keymap::desktop_defaults()}){
-        old.mouse_speed=2;check(ai::upgrade_stock(old)&&ai::same_inputs(old,h.config)&&old.mouse_speed==2,"whole_stock_maps_only_migrate_settings_unchanged");
-    }
-    auto custom=keymap::desktop_defaults();custom.inputs[keymap::Circle]={SDL_SCANCODE_Q};auto saved=custom;
-    check(!ai::upgrade_stock(custom)&&ai::same_inputs(custom,saved),"custom_binding_never_migrated");
-    std::vector<std::string> problems;auto parsed=ai::defaults();keymap::parse(ai::default_file_text(),parsed,problems);
-    check(problems.empty()&&ai::same_inputs(parsed,h.config),"new_keys_ini_roundtrip_actual_PCdefaults");
+    auto custom=keymap::defaults();custom.inputs[keymap::Circle]={SDL_SCANCODE_Q};
+    std::vector<std::string> problems;auto parsed=keymap::defaults();keymap::parse(keymap::default_file_text(),parsed,problems);
+    check(problems.empty(),"new_keys_ini_parses_without_errors");
+    for(int a=0;a<keymap::ActionCount;++a)
+        check(parsed.inputs[a]==h.config.inputs[a],"new_keys_ini_roundtrip_actual_PCdefaults");
     ai::publish(h.config);check(ip::label(ip::snapshot(),0).text=="ENTER"&&ip::label(ip::snapshot(),1).text=="ESC","prompt_labels_from_actual_defaults");
     ai::publish(custom);check(ip::label(ip::snapshot(),0).text=="Q","custom_label_from_actual_keys_ini");ai::publish(h.config);
     // Actual SDL virtual-controller consumer, using the same pad_mask as window.

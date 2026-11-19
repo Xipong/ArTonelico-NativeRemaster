@@ -14,9 +14,9 @@ def test_public_defaults_preserve_hidden_compatibility(tmp_path):
 int main(){
     static_assert(at1_host_input::public_action_count==24);
     static_assert(at1_host_input::public_action_count==keymap::Roll);
-    auto config=at1_host_input::defaults();
+    auto config=keymap::defaults();
     for(int a=0;a<keymap::ActionCount;++a)config.inputs[a]={300+a};
-    const auto original=config,expected=at1_host_input::defaults();
+    const auto original=config,expected=keymap::defaults();
     std::vector<int> changed;
     quickmenu::Menu menu;menu.open(true);menu.move(2);
     assert(menu.choose()==quickmenu::Command::change_keys&&menu.public_controls());

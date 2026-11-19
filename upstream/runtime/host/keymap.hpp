@@ -65,12 +65,6 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
 // The keys of the controller's buttons, roll and rage back to the defaults (the mouse and picture lines are not touched). `changed` as above.
 void restore_default_inputs(Config &config, std::vector<int> &changed);
 Config defaults();
-// Ar tonelico JA desktop profile. Custom keys.ini lines still override it;
-// defaults() remains the upstream raw-controller layout for compatibility.
-Config desktop_defaults();
-// Recognize the entire legacy stock INPUT layout (not a partial/custom remap).
-// Upgrade in memory only: never rewrite an existing user file.
-bool upgrade_stock_desktop(Config &config);
 
 // Reads the text of a key file on top of `config` (which starts as defaults()). Every problem becomes a line in `problems`; the
 // line it is about is ignored, the rest still counts.

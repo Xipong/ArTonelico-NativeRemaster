@@ -13,7 +13,7 @@ int main() {
     desktop_input::State current; original_desktop_input::State original;
     current.bind(w); original.bind(w); current.set_focus(true); original.set_focus(true);
     std::uint64_t seed=17,frame=0; unsigned samples=0;
-    auto config=keymap::desktop_defaults();
+    auto config=keymap::defaults();
     for(unsigned i=0;i<50000;++i) {
         seed=seed*6364136223846793005ull+1;
         const auto op=(seed>>32)%11;

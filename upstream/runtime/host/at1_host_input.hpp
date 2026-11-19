@@ -1,6 +1,5 @@
 #pragma once
-// Ar tonelico-specific semantic profile layered on the existing keymap owner.
-// Keep keymap's frozen stock profiles intact for exact whole-map migration.
+// Ar tonelico semantic actions and prompts use keymap's single PC profile.
 #include "desktop_input.hpp"
 #include "at1_input_prompts.hpp"
 #include "at1_input_lifecycle.hpp"
@@ -9,47 +8,19 @@
 
 namespace at1_host_input {
 namespace prompts=ps2::at1_input_prompts;
-inline keymap::Config defaults() {
-    auto c=keymap::desktop_defaults();
-    c.inputs[keymap::Cross]={SDL_SCANCODE_ESCAPE,SDL_SCANCODE_BACKSPACE};
-    c.inputs[keymap::Triangle]={SDL_SCANCODE_TAB,SDL_SCANCODE_T};
-    c.inputs[keymap::Start]={SDL_SCANCODE_P};
-    c.inputs[keymap::Select]={SDL_SCANCODE_F3};
-    return c;
-}
-inline bool same_inputs(const keymap::Config &a,const keymap::Config &b) {
-    for(int i=0;i<keymap::ActionCount;++i)if(a.inputs[i]!=b.inputs[i])return false;
-    return true;
-}
-inline bool upgrade_stock(keymap::Config &c) {
-    if(!same_inputs(c,keymap::defaults()) && !same_inputs(c,keymap::desktop_defaults()))return false;
-    const auto replacement=defaults();
-    for(int i=0;i<keymap::ActionCount;++i)c.inputs[i]=replacement.inputs[i];
-    return true; // settings retained, existing file NEVER rewritten
-}
-inline std::string default_file_text() {
-    auto text=keymap::default_file_text();const auto c=defaults();
-    for(int i=0;i<keymap::ActionCount;++i)text=keymap::with_inputs(text,i,c.inputs[i]);
-    return text;
-}
-// An explicit binding edit settles a legacy whole-map migration. Otherwise a
-// single edited line would make the next load reject migration and silently
-// revert every unedited gameplay binding. Ordinary custom files retain all
-// unrelated lines, including edits made externally while the game is running.
+// Change only the requested bindings. Preserve all unrelated lines, including
+// bindings edited externally while the game is running.
 inline std::string edited_file_text(const std::string &text,const keymap::Config &effective,
                                     const std::vector<int> &changed) {
-    auto disk=defaults();std::vector<std::string> problems;keymap::parse(text,disk,problems);
-    const bool migrated=problems.empty() && upgrade_stock(disk);
     auto out=text;
-    if(migrated)for(int a=0;a<keymap::ActionCount;++a)out=keymap::with_inputs(out,a,effective.inputs[a]);
-    else for(int a:changed)out=keymap::with_inputs(out,a,effective.inputs[a]);
+    for(int a:changed)out=keymap::with_inputs(out,a,effective.inputs[a]);
     return out;
 }
 // Public Ar tonelico controls expose physical pad actions only. The two
 // upstream synthetic Roll/Rage macros remain loadable and debug-editable.
 inline constexpr int public_action_count=keymap::Select+1;
 inline void restore(keymap::Config &c,std::vector<int> &changed,int count=keymap::kChangeableCount) {
-    const auto d=defaults();changed.clear();
+    const auto d=keymap::defaults();changed.clear();
     for(int i=0;i<std::clamp(count,0,keymap::kChangeableCount);++i)if(c.inputs[i]!=d.inputs[i]){c.inputs[i]=d.inputs[i];changed.push_back(i);}
 }
 inline prompts::Label key_label(const keymap::Config &c,int action) {

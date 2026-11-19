@@ -21,7 +21,7 @@ int main(){
     auto *window=SDL_CreateWindow("NO GAME wheel binding",0,0,960,720,0);assert(window);
     unsigned cases=0;
     for(auto convention:{SDL_MOUSEWHEEL_NORMAL,SDL_MOUSEWHEEL_FLIPPED})for(int sign:{-1,1}){
-        g_keys=keymap::desktop_defaults();g_menu.capturing=true;saved=keymap::default_file_text();
+        g_keys=keymap::defaults();g_menu.capturing=true;saved=keymap::default_file_text();
         const auto before=writes;
         SDL_Event event{};event.type=SDL_MOUSEWHEEL;event.wheel.windowID=SDL_GetWindowID(window);
         event.wheel.x=0;event.wheel.y=sign;event.wheel.direction=convention;
@@ -29,7 +29,7 @@ int main(){
         assert(capture_event(event));assert(!g_menu.capturing && writes==before+1);
         const int expected=(sign>0)!=(convention==SDL_MOUSEWHEEL_FLIPPED)?keymap::kWheelUp:keymap::kWheelDown;
         assert(g_keys.inputs[keymap::Circle]==std::vector<int>{expected});
-        auto reloaded=keymap::desktop_defaults();std::vector<std::string> problems;
+        auto reloaded=keymap::defaults();std::vector<std::string> problems;
         keymap::parse(saved,reloaded,problems);assert(problems.empty());
         assert(reloaded.inputs[keymap::Circle]==g_keys.inputs[keymap::Circle]);
         desktop_input::State state;state.bind(window);state.set_focus(true);

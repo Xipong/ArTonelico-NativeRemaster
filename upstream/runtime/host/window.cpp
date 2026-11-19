@@ -122,7 +122,7 @@ void window_stage(const char *name) {
 // Which key works which button comes from keys.ini (written with the defaults on the first start, read again when the window
 // gets the focus back after the file changed). The arrow keys are the D-pad only: they used to push the left stick as well, and
 // a menu that reads both moved two entries for one press.
-keymap::Config g_keys = at1_host_input::defaults();
+keymap::Config g_keys = keymap::defaults();
 desktop_input::State g_desktop;
 std::string g_keys_path;
 keymap_file::Snapshot g_keys_disk;
@@ -515,7 +515,7 @@ void load_keys() {
         have=snapshot.exists;
         if(have)text=snapshot.bytes;
         else {
-            const auto defaults=at1_host_input::default_file_text();
+            const auto defaults=keymap::default_file_text();
             keymap_file::commit(path,snapshot,defaults);
             snapshot={true,defaults};
             std::fprintf(stderr,"[keys] created %s with the default keys\n",g_keys_path.c_str());
@@ -529,11 +529,9 @@ void load_keys() {
         return;
     }
     if(g_key_note=="Keys reload failed; current bindings kept.")g_key_note.clear();
-    keymap::Config config = at1_host_input::defaults();
+    keymap::Config config = keymap::defaults();
     std::vector<std::string> problems;
     if (have) keymap::parse(text, config, problems);
-    if (have && problems.empty() && at1_host_input::upgrade_stock(config))
-        std::fprintf(stderr, "[keys] legacy stock layout: desktop JA confirm/cancel in memory only (keys.ini unchanged)\n");
     for (const std::string &p : problems) std::fprintf(stderr, "[keys] %s, %s\n", g_keys_path.c_str(), p.c_str());
     g_keys = config;
     kStartNotice = "OK: " + keymap::keys_text(g_keys, keymap::Circle) + "; Back: " + keymap::keys_text(g_keys, keymap::Cross)
@@ -832,7 +830,7 @@ bool rewrite_keys_file(const std::function<std::string(const std::string &)> &ch
     try {
         keymap_file::require(g_keys_disk_known,"reload keys.ini before saving");
         const auto path=std::filesystem::absolute(std::filesystem::path(std::u8string(g_keys_path.begin(),g_keys_path.end())));
-        const auto bytes=change(g_keys_disk.exists?g_keys_disk.bytes:at1_host_input::default_file_text());
+        const auto bytes=change(g_keys_disk.exists?g_keys_disk.bytes:keymap::default_file_text());
         keymap_file::commit(path,g_keys_disk,bytes);
         g_keys_disk={true,bytes};
         remember_keys_time();

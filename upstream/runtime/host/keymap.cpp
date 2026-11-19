@@ -177,48 +177,25 @@ Config defaults() {
     set(DpadUp, {SDL_SCANCODE_UP}), set(DpadDown, {SDL_SCANCODE_DOWN}), set(DpadLeft, {SDL_SCANCODE_LEFT}), set(DpadRight, {SDL_SCANCODE_RIGHT});
     set(LeftUp, {SDL_SCANCODE_W}), set(LeftDown, {SDL_SCANCODE_S}), set(LeftLeft, {SDL_SCANCODE_A}), set(LeftRight, {SDL_SCANCODE_D});
     set(RightUp, {SDL_SCANCODE_I}), set(RightDown, {SDL_SCANCODE_K}), set(RightLeft, {SDL_SCANCODE_J}), set(RightRight, {SDL_SCANCODE_L});
-    set(Cross, {SDL_SCANCODE_SPACE, SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER});
-    set(Circle, {SDL_SCANCODE_E, kMouseMiddle});
-    set(Square, {kMouseLeft});
-    set(Triangle, {kMouseRight});
+    set(Cross, {SDL_SCANCODE_ESCAPE, SDL_SCANCODE_BACKSPACE});
+    set(Circle, {SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, kMouseMiddle});
+    // Pointer activation belongs to the native UI. An unsupported widget must
+    // not send an unrelated Square/Triangle action under the cursor.
+    set(Square, {SDL_SCANCODE_Z});
+    set(Triangle, {SDL_SCANCODE_TAB, SDL_SCANCODE_T});
     set(L1, {SDL_SCANCODE_LSHIFT, kMouseX2});
     set(R1, {SDL_SCANCODE_F});
     set(L2, {SDL_SCANCODE_Q});
     set(R2, {SDL_SCANCODE_R});
     set(L3, {SDL_SCANCODE_X});
     set(R3, {SDL_SCANCODE_C});
-    set(Start, {SDL_SCANCODE_ESCAPE});
-    set(Select, {SDL_SCANCODE_TAB, SDL_SCANCODE_BACKSPACE});
+    set(Start, {SDL_SCANCODE_P});
+    set(Select, {SDL_SCANCODE_F3});
     set(Roll, {SDL_SCANCODE_LCTRL, kMouseX1});
     set(Rage, {SDL_SCANCODE_V});
-    set(Help, {});  // H used to be the key card; it was easy to hit by mistake, F1 opens the quick menu now
+    set(Help, {});  // F1 opens the PC menu; a direct help binding is optional.
     set(Menu, {});
     return c;
-}
-
-Config desktop_defaults() {
-    Config c = defaults();
-    c.inputs[Circle] = {SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, kMouseMiddle};
-    c.inputs[Cross] = {SDL_SCANCODE_BACKSPACE};
-    c.inputs[Select] = {SDL_SCANCODE_TAB};
-    // Native UI owns pointer activation. An unsupported/empty widget is not a
-    // reason to send an unrelated Square/Triangle action under the cursor.
-    c.inputs[Square] = {SDL_SCANCODE_Z};
-    c.inputs[Triangle] = {SDL_SCANCODE_T};
-    return c;
-}
-
-bool upgrade_stock_desktop(Config &config) {
-    const auto old = defaults();
-    for (int action = 0; action < ActionCount; ++action)
-        if (config.inputs[action] != old.inputs[action]) return false;
-    const auto desktop = desktop_defaults();
-    config.inputs[Circle] = desktop.inputs[Circle];
-    config.inputs[Cross] = desktop.inputs[Cross];
-    config.inputs[Select] = desktop.inputs[Select];
-    config.inputs[Square] = desktop.inputs[Square];
-    config.inputs[Triangle] = desktop.inputs[Triangle];
-    return true;
 }
 
 std::string input_name(int input) {
@@ -370,11 +347,11 @@ std::string list(const Config &c, int action) {
 }  // namespace
 
 std::string default_file_text() {
-    const Config c = desktop_defaults();
+    const Config c = defaults();
     std::string t =
         "# keys.ini: which key or mouse button works which button of the game's controller.\n"
-        "# Ar tonelico JA: Enter/Space/E = Circle (confirm), Backspace = Cross (cancel), Esc = Start.\n"
-        "# Existing custom bindings stay in force. Complete legacy stock layouts upgrade in memory only, never on disk.\n"
+        "# Ar tonelico: Enter/Space/E confirms, Esc/Backspace cancels, Tab/T opens the game menu, P is Start, F3 is Select.\n"
+        "# Existing bindings are read as written; restoring defaults selects this PC layout.\n"
         "#\n"
         "# Change a line, save the file, click back into the game window: the new keys are used at once.\n"
         "# Delete the file to get the original keys back (it is written again the next time the game starts).\n"
@@ -518,7 +495,7 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
 
 void restore_default_inputs(Config &config, std::vector<int> &changed) {
     changed.clear();
-    const Config d = desktop_defaults();
+    const Config d = defaults();
     for (int a = 0; a < kChangeableCount; ++a) {
         if (config.inputs[a] == d.inputs[a]) continue;
         config.inputs[a] = d.inputs[a];

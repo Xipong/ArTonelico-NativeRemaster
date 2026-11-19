@@ -48,9 +48,9 @@ class HostKeyboardPolicy(unittest.TestCase):
         # The atomic key-file writer now owns default creation; verify the
         # producer/consumer pair instead of the retired direct text assignment.
         loader = window[window.index("void load_keys() {"):window.index("// when the window gets the focus back")]
-        self.assertIn("const auto defaults=at1_host_input::default_file_text();", loader)
+        self.assertIn("const auto defaults=keymap::default_file_text();", loader)
         self.assertIn("keymap_file::commit(path,snapshot,defaults);", loader)
-        self.assertIn("keymap::Config config = at1_host_input::defaults();", loader)
+        self.assertIn("keymap::Config config = keymap::defaults();", loader)
 
 
 if __name__ == "__main__":

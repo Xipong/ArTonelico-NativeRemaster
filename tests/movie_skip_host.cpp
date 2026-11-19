@@ -11,11 +11,11 @@ static unsigned consume(std::uint16_t edge,unsigned counter=31,std::uint8_t inhi
 int main(){
  SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");assert(SDL_Init(SDL_INIT_VIDEO)==0);
  auto* window=SDL_CreateWindow("Movie input qualification",0,0,960,720,0);assert(window);
- auto config=at1_host_input::defaults();assert(config.inputs[keymap::Start]==std::vector<int>{SDL_SCANCODE_P});
+ auto config=keymap::defaults();assert(config.inputs[keymap::Start]==std::vector<int>{SDL_SCANCODE_P});
  std::string message;std::vector<int> changed;auto remapped=config;
  assert(keymap::assign_input(remapped,keymap::Start,SDL_SCANCODE_H,changed,message));
- auto text=at1_host_input::edited_file_text(at1_host_input::default_file_text(),remapped,changed);
- auto restored=at1_host_input::defaults();std::vector<std::string> errors;keymap::parse(text,restored,errors);
+ auto text=at1_host_input::edited_file_text(keymap::default_file_text(),remapped,changed);
+ auto restored=keymap::defaults();std::vector<std::string> errors;keymap::parse(text,restored,errors);
  assert(errors.empty()&&restored.inputs[keymap::Start]==remapped.inputs[keymap::Start]);
  for(auto controls:{config,restored})for(bool wide:{false,true}){
   desktop_input::State state;state.bind(window);state.set_focus(true);desktop_input::keyboard_navigation().revoke();

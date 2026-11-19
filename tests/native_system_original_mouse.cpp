@@ -172,7 +172,7 @@ int main(int argc,char **argv){try{
     desktop_input::State desktop;desktop.bind(window);desktop.set_focus(true);
     host.widescreen=false;page::host_publish(host);desktop.publish_environment(false, true);
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
-    auto keys=at1_host_input::defaults();std::vector<int> changed;std::string message;
+    auto keys=keymap::defaults();std::vector<int> changed;std::string message;
     check(keymap::assign_input(keys,keymap::LeftLeft,SDL_SCANCODE_H,changed,message));
     check(keymap::assign_input(keys,keymap::LeftRight,SDL_SCANCODE_L,changed,message));
     unsigned keyboard_actions=0;

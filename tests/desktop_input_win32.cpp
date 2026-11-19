@@ -22,7 +22,7 @@ struct Harness {
     SDL_Window *window{};
     HWND hwnd{};
     desktop_input::State state;
-    keymap::Config config = keymap::desktop_defaults();
+    keymap::Config config = keymap::defaults();
     std::uint64_t frame = 100;
     unsigned downs{}, ups{};
     SDL_Scancode last_scan{};
@@ -150,7 +150,7 @@ void cases() {
     std::vector<std::string> problems;
     keymap::parse("circle = Q\ncross = Enter\nsquare = none\nmouse_stick = right\n", h.config, problems);
     h.key(SDL_SCANCODE_RETURN, true); check(problems.empty() && h.sample() == cross, "explicit_keys_ini_remap_overrides_desktop_profile");
-    h.reset(); h.config = keymap::desktop_defaults();
+    h.reset(); h.config = keymap::defaults();
     h.key(SDL_SCANCODE_RETURN, true); ++h.frame;
     check(h.sample() == circle, "held_key_survives_EE_frame_advance");
     ++h.frame; h.key(SDL_SCANCODE_RETURN, true, true);
@@ -160,14 +160,6 @@ void cases() {
     keymap::parse(keymap::default_file_text(), roundtrip, problems);
     check(problems.empty() && roundtrip.inputs[keymap::Circle] == h.config.inputs[keymap::Circle] &&
           roundtrip.inputs[keymap::Cross] == h.config.inputs[keymap::Cross], "new_keys_ini_matches_desktop_defaults");
-    check(keymap::defaults().inputs[keymap::Cross][0] == SDL_SCANCODE_SPACE, "upstream_raw_defaults_remain_available");
-    auto stock = keymap::defaults();
-    stock.mouse_invert = 2;
-    check(keymap::upgrade_stock_desktop(stock) && stock.inputs[keymap::Circle] == h.config.inputs[keymap::Circle] && stock.mouse_invert == 2,
-          "complete_legacy_stock_upgraded_in_memory_without_other_setting_changes");
-    auto custom = keymap::defaults(); custom.inputs[keymap::Square] = {SDL_SCANCODE_Z};
-    check(!keymap::upgrade_stock_desktop(custom) && custom.inputs[keymap::Cross] == keymap::defaults().inputs[keymap::Cross],
-          "any_custom_binding_prevents_legacy_stock_upgrade");
     desktop_input::Surface s{};
     s.kind = desktop_input::SurfaceKind::dialogue; s.generation = 55; s.frame = h.frame;
     s.can_advance = s.can_cancel = true;
