@@ -1,5 +1,6 @@
 // Actual retail sprite/resource bodies; native sink is a controlled boundary.
 #include "caption_impl.inc"
+#include "at1_system_menu.hpp"
 #include "ps2/mmi.hpp"
 #include "at1_model_transport.hpp"
 #include "at1_scene_provenance.hpp"
@@ -28,17 +29,21 @@ void slow_st64(unsigned,std::uint64_t){throw std::runtime_error("slow wide store
 inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v);}
 }
 namespace ps2::at1_widescreen {
-// Projection is a controlled boundary; both AOT bodies call the same owner.
+// Native projection is outside this source fixture. Return values deliberately
+// differ in the wide case, but both AOT bodies must discard those observations.
 unsigned shift=0;
 bool wide_party=false;
 struct Session {
-    std::uint64_t panel_xyz(unsigned sprite,std::uint64_t v) {
+    std::uint64_t party_panel_xyz(const Cpu &,unsigned sprite,std::uint64_t v) {
         return wide_party && at1_battle_hud::panel(0x1800000u-96,sprite)
             ? at1_battle_hud::right_xyz(v) : v+shift;
     }
 };
 Session &session(){static Session s;return s;}
 }
+// This leaf fixture has no active System page; its canonical UI observer is inert.
+namespace ps2::at1_system_menu { void observe_root_sprite(Cpu &,const PageBinding &){} }
+constexpr ps2::at1_system_menu::PageBinding at1_system_page_binding{};
 namespace ps2::ee::live { bool enabled=false;bool has_loaded_libraries(){return enabled;} }
 namespace ps2::gif {
 std::vector<std::uint8_t> last_bytes;unsigned deliveries=0,native_deliveries=0;
@@ -173,7 +178,7 @@ int main(int argc,char**argv){try{
   ++accepted;claims+=26;
  }
  // Real sprite production for the separate heading and HP/MP labels, plus
- // the same party-name producer under the admitted fractional aspect path.
+ // the same party-name producer with discarded right-anchor observer returns.
  struct Extra { unsigned widget, width, height, caller; bool party; };
  for(const auto &e : {Extra{0x4a3a38,83,40,0x1e6eb0,false}, Extra{0x4a2dd8,26,14,0x2b8d70,true},
                       Extra{0x4a2f88,26,14,0x2b8d70,true}, Extra{0x4a30a8,28,14,0x2b8d70,true},
@@ -196,7 +201,6 @@ int main(int argc,char**argv){try{
    auto x0=c.r[6].d[0]=c.r[22].sd[0]+std::int16_t(ld16(e.widget+4))*16;
    const auto y0=c.r[7].d[0]=c.r[30].sd[0]+std::int16_t(ld16(e.widget+6))*16;
    auto x1=x0+e.width*16;
-   if(wide){x0=at1_battle_hud::right_xyz(x0);x1=at1_battle_hud::right_xyz(x1);}
    std::memcpy(before.data(),g_ram,kRamSize);std::memcpy(before_spr.data(),g_spr,kScratchpadSize);
    auto original=c;caption_aot::run_original(original);
    std::memcpy(expected.data(),g_ram,kRamSize);std::memcpy(expected_spr.data(),g_spr,kScratchpadSize);
@@ -210,6 +214,7 @@ int main(int argc,char**argv){try{
    at1::native_ui::Canvas canvas;const auto claim=gif::last_message.claims[0];check(claim.offset==0);
    check(at1::native_packets::take(claim.token,std::span<const std::uint8_t,80>(gif::last_message.packet.data(),80),canvas));
    check(at1::native_ui::valid(canvas) && canvas.textured_state);
+   check((canvas.texture_tail.xyz0&65535)==x0 && (canvas.texture_tail.xyz1&65535)==x1);
    check(canvas.x==int(x0/16)-1728 && canvas.width==(x1+15)/16-x0/16 &&
          canvas.y==int(y0/16)-1824 && canvas.height==e.height);
    check(std::any_of(canvas.rgba.begin(),canvas.rgba.end(),[](auto p){return p>>24;}));

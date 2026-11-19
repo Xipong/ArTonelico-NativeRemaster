@@ -47,17 +47,19 @@ def test_exact_field_marker_predecessor_preserves_hse_routing(sprite_capture):
     assert dma.inverse(composed, name) == wide_input
 
     unwrapped = composed.replace(wide.INCLUDE, '', 1)
-    for reg in (14, 15):
+    for offset, reg in ((64, 14), (96, 15)):
         value = f'c.r[{reg}].w[0]'
         call = f'ps2::at1_widescreen::session().field_marker_x(c, {value})'
-        assert unwrapped.count(call) == 1
-        unwrapped = unwrapped.replace(call, value, 1)
+        store = f'    st32((c.r[12].w[0] + {offset}u), {value});\n'
+        observed = wide.observed_store(store, call)
+        assert unwrapped.count(observed) == 1
+        unwrapped = unwrapped.replace(observed, store, 1)
     assert unwrapped == standalone
 
     for drift in (
         wide_input.replace(wide.INCLUDE, '', 1),
         wide_input.replace('field_marker_x(c, c.r[14]', 'field_marker_x(c, c.r[13]', 1),
-        wide_input.replace('field_marker_x(c, c.r[15].w[0])', 'c.r[15].w[0]', 1),
+        wide_input.replace('    (void)ps2::at1_widescreen::session().field_marker_x(c, c.r[15].w[0]);\n', '', 1),
         wide_input.replace('L_00126790:\n', 'L_00126790:\n    // unrelated append-span drift\n', 1),
     ):
         assert drift != wide_input

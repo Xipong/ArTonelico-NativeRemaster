@@ -348,7 +348,7 @@ def test_page_glyph_pins_authenticate_wide_predecessor_without_rewriting_output(
             ui.page_glyph_original(bad)
         with pytest.raises(ValueError, match='complete AOT body drift: glyph_packet'):
             ui.validate_page_aot(profile, {**sources, name: bad})
-    # Authentication must leave both source XYZ rewrites in the emitted UI unit.
+    # Authentication retains both adjacent observers and unchanged source XYZ stores.
     ui_source = (stages['ui_text']/name).read_text()
     assert ui_source.count(seam) == wide_source.count(seam)
     assert (stages['battle_pointer']/name).read_text() == wide_source
