@@ -59,15 +59,14 @@ blocks menu-owned keys until release. The new semantic PC/gamepad profile and
 source-bound native prompt slice are documented in
 [`native-pc-input-prompts.md`](native-pc-input-prompts.md).
 
-`keymap::defaults()` and `keymap::desktop_defaults()` retain the frozen raw and
-previous desktop profiles for exact migration. The window's game-specific
-`at1_host_input::defaults()` uses Enter / keypad Enter / Space / E for Circle
-confirm, Esc / Backspace for Cross back, Tab / T for Triangle game menu,
-P for Start, F3 for Select and Z for Square. F1 stays the useful host menu.
-New keys.ini and explicit Restore Defaults use this profile. Only an exact
-**complete stock input map** is upgraded in memory; custom maps and their file
-bytes are retained. Raw Square/Triangle mouse defaults are absent: unknown
-contexts are not a reason to synthesize game actions under the pointer.
+`keymap::defaults()` owns the single PC profile: Enter / keypad Enter / Space / E
+for Circle confirm, Esc / Backspace for Cross back, Tab / T for Triangle game
+menu, P for Start, F3 for Select and Z for Square. F1 stays the host menu.
+Startup, new `keys.ini` and explicit Restore Defaults use that same profile.
+Existing bindings are read as written and only explicitly changed actions are
+saved; there is no automatic migration of historical stock maps. Raw
+Square/Triangle mouse defaults are absent: unsupported pointer contexts cannot
+synthesize these actions.
 
 ## NO-GAME Windows regression runner
 
