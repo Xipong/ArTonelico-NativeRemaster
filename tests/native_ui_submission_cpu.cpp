@@ -46,7 +46,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui:
     events.push_back("scene-canvas");
     return next_scene;
 }
-void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t = ~0u) { events.push_back("scene-writer"); }
+void scene_writer(std::uint64_t, std::uint64_t, std::uint32_t, const std::uint32_t *) { events.push_back("scene-writer"); }
 }
 #include "native_ui_submit_functions.inc"
 }

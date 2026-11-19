@@ -1356,7 +1356,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     scene_reset_work();
 }
 
-void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm) {
+void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm, const std::uint32_t *upload) {
     using namespace live;
     if (hi <= lo || (!SC.valid && !SD.boundary)) return;
     const Pg writes = pages_bytes(lo, hi);
@@ -1376,7 +1376,17 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm) {
         SC.culprit[3] = SC.fbp;
         SC.culprit[4] = SC.fpsm;
         SC.culprit[5] = SC.depth ? SC.zpsm : ~0u;
-        scene_refuse("local-memory write");
+        if (upload) {
+            // Each pair fits in 16 bits except the first index / pixel count,
+            // which may span an entire 4095 x 4095 transfer. Do not truncate.
+            SC.culprit[0] = upload[0] | (upload[1] << 16);
+            SC.culprit[2] = upload[2] | (upload[5] << 16);
+            SC.culprit[1] = upload[3] | (upload[4] << 16);
+            SC.culprit[3] = upload[6];
+            SC.culprit[4] = upload[7];
+            SC.culprit[5] = SC.fbp | (SC.fbw << 16) | (SC.fpsm << 24);
+        }
+        scene_refuse(upload ? "local-memory upload" : "local-memory write");
     }
 }
 

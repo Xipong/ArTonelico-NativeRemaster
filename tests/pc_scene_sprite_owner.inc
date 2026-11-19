@@ -75,5 +75,12 @@ int main(){
   begin();account(sprite,texture);
   scene_writer(color,color+8192,psm);check(!SC.valid);
  }
+ begin();account(sprite,texture);
+ const unsigned upload[8]={64,10,1,12,28,48,70001,66009};
+ scene_writer(color,color+8192,upload[2],upload);
+ const auto refused=scene_picture(display(64,50),true,true);
+ check(!refused.width && std::string(refused.reason)=="local-memory upload");
+ const unsigned words[]={0xa0040,0x1c000c,0x300001,70001,66009,0x10a0040};
+ check(std::equal(std::begin(words),std::end(words),std::begin(refused.detail)));
  std::printf("PASS scene sprite ownership %u checks\n",checks);
 }

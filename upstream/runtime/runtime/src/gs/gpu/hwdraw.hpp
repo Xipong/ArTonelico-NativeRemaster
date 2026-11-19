@@ -53,7 +53,10 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~
                  std::span<const std::uint32_t> arena = {});
 // Only canonical pixel uploads/copies may supply their exact destination PSM.
 // Untyped writes retain whole-word invalidation.
-void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm = ~0u);
+// An optional upload record has eight words: bp, bw, psm, x, y, row
+// width, first pixel index, and pixel count; used only for audit detail.
+void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm = ~0u,
+                  const std::uint32_t *upload = nullptr);
 // Output clip in physical samples and the logical viewport that maps to them.
 struct SceneCanvas {
     std::uint32_t x = 0, y = 0, width = 0, height = 0, logical_w = 0, logical_h = 0;
