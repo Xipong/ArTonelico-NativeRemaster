@@ -121,6 +121,8 @@ int run(const std::string &dir) {
     build_tables();
     require(init(Mode::primary),"headless GPU init");
     require(g_scale==1,"fixture requires canonical scale 1");
+    g_surface_format=WGPUTextureFormat_RGBA8Unorm;
+    require(make_window_ui_pipeline(),"native window compositor pipeline");
     hw::Context ctx{g_device,g_queue,g_vram,g_tables,g_clut,g_layout,g_scale,kGsShader};
     require(g_pc_scene=hw::scene_init(ctx),"native scene init");
     std::vector<U> memory(kMemorySize/4);

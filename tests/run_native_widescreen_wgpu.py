@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 import numpy as np
@@ -110,7 +111,9 @@ def main():
     library=args.wgpu_library.resolve()
     boundary=(ROOT/'tests/tim1_gs_gpu_boundaries.cpp').read_text().split('// Experimental hardware raster route')[0]
     boundary+='\nnamespace ps2 { unsigned video_options(){return 0;} namespace hitch { double thread_cpu_ms(){return 0;} }\n'
-    boundary+='void native_pointer_presented(std::uint64_t frame,bool success,bool){native_pointer_presented(frame,success);}\n}\n'
+    if not re.search(r'native_pointer_presented\s*\([^)]*,[^)]*,[^)]*\)',boundary):
+        boundary+='void native_pointer_presented(std::uint64_t frame,bool success,bool){native_pointer_presented(frame,success);}\n'
+    boundary+='}\n'
     (obj/'boundaries.cpp').write_text(boundary)
     gs=(R/'src/gs/gs.cpp').read_text()
     memory='#include "gs/gs.hpp"\n#include <algorithm>\n#include <cstring>\nnamespace ps2::gs {\n'
@@ -120,7 +123,8 @@ def main():
                       'std::uint32_t address32(','void mip_levels('):
         memory+=function(gs,signature)
     (obj/'memory.cpp').write_text(memory+'}\n')
-    symbols=(('kHwShader','hwdraw.wgsl'),('kGsShader','gs.wgsl'),('kBlitShader','blit.wgsl'))
+    symbols=(('kHwShader','hwdraw.wgsl'),('kGsShader','gs.wgsl'),('kBlitShader','blit.wgsl'),
+             ('kWindowUiShader','window_ui.wgsl'))
     (obj/'shaders.cpp').write_text('\n'.join(f'extern const char {name}[]=R"WIDE({(G/file).read_text()})WIDE";' for name,file in symbols))
     sources=[ROOT/'tests/native_widescreen_wgpu.cpp',obj/'boundaries.cpp',obj/'memory.cpp',obj/'shaders.cpp']
     sources += [G/(name+'.cpp') for name in ('hwdraw','hwstat','tiles','at1_hd_textures')]
@@ -147,7 +151,8 @@ def main():
     report={'scope':'Production raw GS geometry -> native GPU scene; source EE/VU visibility is outside this fixture',
             'status':'passed','pixel_readback':verify(obj),'output':proc.stdout+proc.stderr,
             'source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
-                             for p in (G/'gpu.cpp',G/'hwdraw.cpp',G/'hwdraw.wgsl',G/'gs.wgsl',ROOT/'tests/native_widescreen_wgpu.cpp')}}
+                             for p in (G/'gpu.cpp',G/'hwdraw.cpp',G/'hwdraw.wgsl',G/'gs.wgsl',G/'window_ui.wgsl',
+                                       ROOT/'tests/native_widescreen_wgpu.cpp')}}
     (obj/'native-widescreen.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(report,indent=2))
 
