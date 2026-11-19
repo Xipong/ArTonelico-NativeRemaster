@@ -714,7 +714,7 @@ struct SceneWork {
 } LV;
 
 struct Scene {
-    bool on = false, valid = false, depth = false;
+    bool on = false, valid = false, depth = false, widescreen = false;
     std::uint32_t width = 0, height = 0, logical_w = 0, logical_h = 0;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, triangles = 0, rgba8_draws = 0;
     std::uint32_t sprites = 0, canvases = 0, ct16_effects = 0;
@@ -1043,7 +1043,7 @@ bool scene_translated_feedback(const std::uint32_t *s, const std::uint32_t *r, b
     const double mx=dx!=0?16:0,my=dy!=0?16:0;
     if (u<mx || v<my || u1>std::min(SC.logical_w,1u<<tw)*16.0-mx ||
         v1>std::min(SC.logical_h,1u<<th)*16.0-my) return false;
-    offset[0]=scene_feedback_shift(static_cast<std::int32_t>(dx),SC.width,SC.logical_w);
+    offset[0]=scene_feedback_shift(static_cast<std::int32_t>(dx),SC.width*(SC.widescreen?3u:1u),SC.logical_w*(SC.widescreen?4u:1u));
     offset[1]=scene_feedback_shift(static_cast<std::int32_t>(dy),SC.height,SC.logical_h);
     return true;
 }
@@ -1085,7 +1085,7 @@ bool scene_bilinear_feedback(const std::uint32_t *s,const std::uint32_t *r,bool 
     if (!scene_translated_feedback(point.data(),taps.data(),false,offset)) return false;
     const auto dx=static_cast<std::int32_t>(double(f(taps[15]))-double(f(r[4]))*16);
     const auto dy=static_cast<std::int32_t>(double(f(taps[16]))-double(f(r[5]))*16);
-    return scene_feedback_phase(dx,SC.width,SC.logical_w,offset[0],phase[0]) &&
+    return scene_feedback_phase(dx,SC.width*(SC.widescreen?3u:1u),SC.logical_w*(SC.widescreen?4u:1u),offset[0],phase[0]) &&
            scene_feedback_phase(dy,SC.height,SC.logical_h,offset[1],phase[1]);
 }
 
@@ -1222,6 +1222,24 @@ bool scene_ct16_effect(const std::uint32_t *s, const std::uint32_t *r, bool repl
     return true;
 }
 
+// Native projection is applied only to owned PC vertices. Original GS
+// coordinates, packet bytes, raster scissors and framebuffer pitch stay intact.
+float scene_project_x(float x) {
+    return SC.widescreen ? 0.75f*x + 0.125f*SC.logical_w : x;
+}
+std::uint32_t scene_projected_edge(float edge, std::uint32_t size, std::uint32_t logical) {
+    const double sample = std::ceil(double(edge)*size/logical - 0.5);
+    return static_cast<std::uint32_t>(std::clamp(sample, 0.0, double(size)));
+}
+std::uint32_t scene_x_edge(float edge) {
+    return scene_projected_edge(scene_project_x(edge), SC.width, SC.logical_w);
+}
+// A whole source viewport is the native world viewport. A smaller explicit
+// scissor remains a source-space UI/scene clip and follows the same projection.
+bool scene_full_x_scissor(std::uint32_t word) {
+    return !(word & 65535u) && (word >> 16) >= SC.logical_w - 1;
+}
+
 // First PC sample whose center is on or after a logical scissor edge.
 std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t logical) {
     return static_cast<std::uint32_t>((2ull * edge * size + logical - 1) / (2ull * logical));
@@ -1315,12 +1333,12 @@ void scene_reset() {
     scene_reset_work();
 }
 
-void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h) {
+void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h, bool widescreen) {
     using namespace live;
-    if (SC.width != width || SC.height != height || SC.logical_w != logical_w || SC.logical_h != logical_h) {
+    if (SC.width != width || SC.height != height || SC.logical_w != logical_w || SC.logical_h != logical_h || SC.widescreen != widescreen) {
         if (SC.gen) LV.retired.push_back(std::move(SC.gen));
         if (SD.gen) LV.retired.push_back(std::move(SD.gen));
-        SC.width = width; SC.height = height; SC.logical_w = logical_w; SC.logical_h = logical_h;
+        SC.width = width; SC.height = height; SC.logical_w = logical_w; SC.logical_h = logical_h; SC.widescreen = widescreen;
         SD.boundary = 0;
     } else if (SC.valid && (SC.triangles || (SC.non_movie_source && (SC.sprites || SC.canvases))) && SC.boundary && !SC.scanning_current) {
         // The prior deferred image might already be referenced by a copy op
@@ -1354,6 +1372,25 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi) {
     }
 }
 
+bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r) {
+    using namespace live;
+    if (!SC.on || !SC.widescreen || !SC.width || !SC.height || !SC.logical_w || !SC.logical_h ||
+        s[2]*64u != SC.logical_w || s[3] > 1 || !scene_full_x_scissor(s[10])) return false;
+    const auto kind = r[1] & 3u;
+    float left, right, top, bottom;
+    if (kind == 0) {
+        left = std::min({f(r[4]),f(r[6]),f(r[8])}); right = std::max({f(r[4]),f(r[6]),f(r[8])});
+        top = std::min({f(r[5]),f(r[7]),f(r[9])}); bottom = std::max({f(r[5]),f(r[7]),f(r[9])});
+    } else if (kind == 1) {
+        left = std::min(f(r[4]),f(r[4])+f(r[6])); right = std::max(f(r[4]),f(r[4])+f(r[6]));
+        top = std::min(f(r[5]),f(r[5])+f(r[7])); bottom = std::max(f(r[5]),f(r[5])+f(r[7]));
+    } else return false; // offscreen discrete cells need no world-frustum extension
+    const float clip_top = float(s[11] & 65535u), clip_bottom = float((s[11] >> 16) + 1u);
+    return std::isfinite(left) && std::isfinite(right) && std::isfinite(top) && std::isfinite(bottom) &&
+        left < right && top < bottom && scene_project_x(right) > 0 && scene_project_x(left) < SC.logical_w &&
+        bottom > std::max(0.0f,clip_top) && top < std::min(float(SC.logical_h),clip_bottom);
+}
+
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi) {
     using namespace live;
@@ -1373,11 +1410,21 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
         return std::pair{std::max(floor_sample, scene_edge(std::min(left, logical), physical, logical)),
                          std::min(ceil_sample, scene_edge(std::min(right + 1, logical), physical, logical))};
     };
-    const auto x = std::uint32_t(at1::native_ui::target_x(canvas));
+    const auto x = std::uint32_t(SC.widescreen ? canvas.x : at1::native_ui::target_x(canvas));
     const auto y = std::uint32_t(canvas.y);
-    const auto [x0, x1] = axis(x, x + at1::native_ui::target_width(canvas), target.left, target.right, SC.logical_w, SC.width);
+    const auto source_width = SC.widescreen ? canvas.width : at1::native_ui::target_width(canvas);
+    const auto xbounds = [&] {
+        if (!SC.widescreen) return axis(x,x+source_width,target.left,target.right,SC.logical_w,SC.width);
+        const auto left = std::max(x,target.left), right = std::min(x+source_width,target.right+1);
+        if (left>=right) return std::pair{0u,0u};
+        const auto floor_sample = std::uint32_t(std::max(0.0,std::floor(double(scene_project_x(float(x)))*SC.width/SC.logical_w)));
+        const auto ceil_sample = std::uint32_t(std::min(double(SC.width),std::ceil(double(scene_project_x(float(x+source_width)))*SC.width/SC.logical_w)));
+        return std::pair{std::max(floor_sample,scene_x_edge(float(target.left))),
+                         std::min(ceil_sample,scene_x_edge(float(target.right+1)))};
+    }();
+    const auto [x0,x1] = xbounds;
     const auto [y0, y1] = axis(y, y + canvas.height, target.top, target.bottom, SC.logical_h, SC.height);
-    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0, SC.logical_w, SC.logical_h};
+    if (x1 <= x0 || y1 <= y0) return {0, 0, 0, 0, SC.logical_w, SC.logical_h, SC.widescreen};
     const auto width = x1 - x0, height = y1 - y0;
     auto &ctx = LV.ctx;
     if (width > SC.canvas_w || height > SC.canvas_h) {
@@ -1424,7 +1471,7 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
     wgpuTextureAddRef(SC.canvas_scratch);
     op.canvas_scratch = SC.canvas_scratch;
     ++SC.canvases; // only a successfully owned, nonempty native draw qualifies
-    return {x0, y0, width, height, SC.logical_w, SC.logical_h};
+    return {x0, y0, width, height, SC.logical_w, SC.logical_h, SC.widescreen};
 }
 
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
@@ -1544,12 +1591,18 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             *wh = end > *xy ? end - *xy : 0;
         };
         std::uint32_t sc[4];
-        axis(s[10], SC.logical_w, SC.width, sc, sc + 2);
+        if (!SC.widescreen) axis(s[10],SC.logical_w,SC.width,sc,sc+2);
+        else if (scene_full_x_scissor(s[10])) { sc[0]=0; sc[2]=SC.width; }
+        else {
+            sc[0]=scene_x_edge(float(s[10]&65535u));
+            const auto end=scene_x_edge(float((s[10]>>16)+1));
+            sc[2]=end>sc[0] ? end-sc[0] : 0;
+        }
         axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
         if (ct16_effect) {
             const std::uint32_t logical[]{SC.logical_w,SC.logical_h}, physical[]{SC.width,SC.height};
             for (unsigned i=0; i<2; ++i) {
-                const auto edge = [&](int cell) { return scene_edge(std::clamp(cell,0,int(logical[i])),physical[i],logical[i]); };
+                const auto edge = [&](int cell) { return i==0 && SC.widescreen ? scene_x_edge(float(cell)) : scene_edge(std::clamp(cell,0,int(logical[i])),physical[i],logical[i]); };
                 const auto lo=std::max(sc[i],edge(effect.lo[i]));
                 const auto hi=std::min(sc[i]+sc[i+2],edge(effect.hi[i]));
                 sc[i]=lo; sc[i+2]=hi>lo ? hi-lo : 0;
@@ -1607,10 +1660,17 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         const auto vertex_begin = LV.vertices.size();
         if ((r[1] & 255u) >= 2) {
             scene_discrete_shape_vertices(r, si);
-            scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         }
         else if (ct16_effect) scene_shape_vertices(effect.prim.data(),si);
         else scene_shape_vertices(r, si | (!feedback && scene_material_af(s,r,rgba8,material_writes) ? 0x80000000u : 0u));
+        const bool full_surface = (r[1]&3u)==1 && scene_full_x_scissor(s[10]) &&
+            !(s[11]&65535u) && (s[11]>>16)>=SC.logical_h-1 &&
+            f(r[4])<=0 && f(r[5])<=0 && f(r[4])+f(r[6])>=SC.logical_w && f(r[5])+f(r[7])>=SC.logical_h &&
+            (feedback || !(s[0]&(2u|4u)));
+        if (SC.widescreen && !full_surface) {
+            for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
+        }
+        if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
         // Split discrete cells into ordered six-vertex shapes. The uint8
@@ -1647,13 +1707,13 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
                         d.psm <= 1; // CT24/32 scanout shares RGB; alpha is not displayed
     const bool matches = layout && d.fbp == SC.fbp && d.fbw == SC.fbw;
     non_movie_source = non_movie_source && d.source_frame != 0;
-    const bool deferred = layout && SD.gen && SD.boundary && d.source_frame > SD.boundary && d.source_frame - SD.boundary == 1 &&
+    const bool deferred = (!SC.widescreen || non_movie_source) && layout && SD.gen && SD.boundary && d.source_frame > SD.boundary && d.source_frame - SD.boundary == 1 &&
                           d.fbp == SD.fbp && d.fbw == SD.fbw &&
                           (SD.triangles || (non_movie_source && SD.non_movie_source && (SD.sprites || SD.canvases)));
     // This is the queued source's existing non-movie widescreen decision,
     // never the live host aspect preference. Unknown/4:3/movie sources retain
     // the old triangle requirement; a deferred sprite scene needs BOTH stamps.
-    const bool current = SC.valid && (SC.triangles || (non_movie_source && (SC.sprites || SC.canvases))) && matches;
+    const bool current = (!SC.widescreen || non_movie_source) && SC.valid && (SC.triangles || (non_movie_source && (SC.sprites || SC.canvases))) && matches;
     SC.non_movie_source = non_movie_source;
     SC.boundary = d.source_frame;
     SC.scanning_current = matches;

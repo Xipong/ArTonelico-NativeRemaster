@@ -4065,7 +4065,7 @@ bool init(Mode m, const SurfaceTarget *target) {
             const auto rect = native_video::fit(static_cast<int>(target->width), static_cast<int>(target->height), g_options.widescreen);
             const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
             if (size.width <= g_video_limits.maxTextureDimension2D && size.height <= g_video_limits.maxTextureDimension2D)
-                hw::scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight);
+                hw::scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen);
         }
     }
     g_mode = m;
@@ -4124,7 +4124,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
         canvas.raster_scale, direct_high ? (canvas.wide_pc ? 7u : 6u) : at1::native_ui::high_glyphs(canvas) ? (canvas.wide_pc ? 5u : 4u) : canvas.wide_pc ? 3u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
-        scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height});
+        scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, std::uint32_t(scene.widescreen)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
     hd_written(written, target.psm);
     mark_rendered(written);
@@ -4161,6 +4161,34 @@ struct Window {
 };
 }
 // end rt_trace
+
+// Preserve real source geometry before the fixed GS scissor discards it.
+// It shares the existing material resolver and immutable command ordering,
+// but never dispatches a GS raster or marks canonical VRAM as written.
+void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
+                           std::uint32_t (&record)[kPrimWords]) {
+    if (!g_pc_scene || !hw::scene_unclipped_visible(cache.setup,record)) return;
+    emit_all();
+    auto &b=g_batch;
+    const auto *s=cache.setup;
+    b.fbp=s[1]; b.fbw=s[2]; b.fpsm=s[3]; b.zbp=s[5]; b.zpsm=s[6];
+    b.zte=(s[0]&512u)!=0; b.zwrite=b.zte && !(s[0]&32u);
+    // Material hazards conservatively cover the source target. These bounds
+    // are planner metadata only; native vertex/scissor selection uses raw XY.
+    b.minx=b.miny=0; b.maxx=int(b.fbw*64u)-1; b.maxy=native_video::kAt1RasterHeight-1;
+    b.setups.assign(s,s+kSetupWords);
+    b.mips.assign(cache.mip,cache.mip+kMipWords); b.any_mip=cache.mip[0]!=0;
+    if (hd_tracking()) b.hd.push_back(hd_request(st,attr));
+    record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
+    b.prims.append(record,kPrimWords);
+    const auto material=plan_hd(1);
+    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    const hw::SceneBatch batch{b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
+                               b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
+    const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
+    hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
+    reset_batch(); // discard the temporary shape; canonical queue is unchanged
+}
 
 void draw(const State &st, const Vertex *v, int count) {
     if (g_image.active && !g_image.pending.empty()) flush_image();
@@ -4272,7 +4300,10 @@ void draw(const State &st, const Vertex *v, int count) {
     miny = std::max(miny, 0);
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
-    if (minx > maxx || miny > maxy) return;
+    if (minx > maxx || miny > maxy) {
+        draw_native_unclipped(st,attr,cache,rec);
+        return;
+    }
     if (stat::g_on) stat::shape(st, attr, v, count, flags, minx, miny, maxx, maxy, cache.tex.lo, cache.tex.hi);
     if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
         int r[4] = {0, 0, 0, 0};
@@ -5366,7 +5397,7 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
     // never the mutable color/depth attachments. Resize takes effect next source.
     const bool logical = !src.halved && !src.overlay.active && !src.dbx && !src.dby && src.width && src.width == src.fbw * 64u && src.height && src.height <= 2048;
     hw::scene_extent(fits ? size.width : 0, fits ? size.height : 0,
-                     logical ? src.width : native_video::kAt1RasterWidth, logical ? src.height : native_video::kAt1RasterHeight);
+                     logical ? src.width : native_video::kAt1RasterWidth, logical ? src.height : native_video::kAt1RasterHeight, g_options.widescreen);
     return sealed;
 }
 
