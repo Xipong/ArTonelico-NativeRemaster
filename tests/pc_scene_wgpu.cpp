@@ -108,7 +108,7 @@ void draw_rgba8_probe(bool enhanced, U format = 4) {
 
 // Half-texel endpoints model the original atlas digits and both gauge
 // directions. Subpixel placement and stretch exercise the GS endpoints;
-// the 3/4 sprite must keep every authored atlas column.
+// the authored 1:1 sprite must keep every atlas column before native projection.
 constexpr U point_atlas = 0x3d80u;
 void draw_point_atlas_probes() {
     State s{};
@@ -139,7 +139,7 @@ void draw_point_atlas_probes() {
     s.prim = 0x156;
     c.tex0 = point_atlas | (4ull << 14) | (0x1bull << 20) | (8ull << 26) | (7ull << 30) | (1ull << 34);
     ++g_setup_generation;
-    sprite(vertex(295.25,141,2.5,3.5), vertex(304.25,150,14.5,12.5));
+    sprite(vertex(295.25,141,2.5,3.5), vertex(307.25,150,14.5,12.5));
     flush_all();
 }
 

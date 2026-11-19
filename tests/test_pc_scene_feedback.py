@@ -35,8 +35,10 @@ struct Gen{void *shadow=nullptr,*shadow_view=nullptr;};
 '''+scope(s,'struct Scene {')+' SC;\n'+scope(s,'struct DeferredScene {')+' SD;\n'
  c+='''struct Run{unsigned first_vertex=0,vertices=0,shapes=0;Look look;unsigned scissor[4]{};std::vector<std::uint8_t>counts;};
 struct LOp {enum Kind{Draw,Copy}kind;unsigned after=0,rect[4]{},run_first=0,run_count=0;Gen *g=nullptr,*src=nullptr;bool scene=false,clear=false;};
-struct {std::vector<unsigned>vertices,setups;std::vector<Run>runs;std::vector<LOp>ops;unsigned at=0;std::uint64_t bytes=0,cap_bytes=1ull<<30;} LV;
-'''+scope(s,'LOp &push_op(')+'\n'+scope(s,'void scene_refuse(')+'\n'+scope(s,'std::uint32_t scene_edge(')+'\n'
+struct Vtx{float x=0;};
+struct {std::vector<Vtx>vertices;std::vector<unsigned>setups;std::vector<Run>runs;std::vector<LOp>ops;unsigned at=0;std::uint64_t bytes=0,cap_bytes=1ull<<30;} LV;
+'''+ '\n'.join(scope(s,x) for x in ('LOp &push_op(','void scene_refuse(','std::uint32_t scene_edge(',
+ 'float scene_project_x(','std::uint32_t scene_projected_edge(','std::uint32_t scene_x_edge(','bool scene_full_x_scissor('))+'\n'
  c+='''bool inter(const Rect&a,const Rect&b){return a.x0<=b.x1&&a.x1>=b.x0&&a.y0<=b.y1&&a.y1>=b.y0;}
 Pg scene_pages(unsigned,unsigned,unsigned,const Rect&){Pg p;p.set(1);return p;}
 std::unique_ptr<Gen> make_gen(unsigned,unsigned,unsigned,unsigned){return std::make_unique<Gen>();}
