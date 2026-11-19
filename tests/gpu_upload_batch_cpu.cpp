@@ -576,7 +576,7 @@ void scene_writer(std::uint64_t, std::uint64_t) { fake::forbidden(); }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
                          std::uint32_t, std::uint64_t, std::uint64_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { fake::forbidden(); }
-ScenePicture scene_picture(const SceneDisplay &, bool) { fake::forbidden(); return {}; }
+ScenePicture scene_picture(const SceneDisplay &, bool, bool) { fake::forbidden(); return {}; }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 void scene_reset() { fake::forbidden(); }
 void scene_position(std::uint32_t) { fake::forbidden(); }

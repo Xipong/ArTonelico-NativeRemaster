@@ -1537,7 +1537,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     }
 }
 
-ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source) {
+ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit) {
     using namespace live;
     const bool layout = !d.overlay && !d.halved && !d.dbx && !d.dby && d.width == SC.logical_w && d.height == SC.logical_h &&
                         d.psm <= 1; // CT24/32 scanout shares RGB; alpha is not displayed
@@ -1563,11 +1563,15 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source) {
     }();
     static unsigned budget = 8, window_budget = 96;
     const bool ready = SC.selection != nullptr;
+    const auto why = [&] {
+        return current ? "current" : deferred ? "deferred" : !SC.valid ? SC.reason :
+               !layout ? "unsupported scanout layout" : !matches ? "scanout mismatch" : "no eligible scene content";
+    };
     const bool in_window = window[0] && d.source_frame >= window[0] && d.source_frame <= window[1];
     if (log && ((in_window && window_budget) || (!in_window && budget))) {
         --(in_window ? window_budget : budget);
         std::fprintf(stderr, "[pc-scene] frame %llu %s: scan=%x/%u/%02x %ux%u+%u,%u field=%u overlay=%u candidate=%x/%u/%02x valid=%u triangles=%u deferred=%x@%llu logical=%ux%u pc=%ux%u rgba8=%u sprites=%u canvases=%u detail=%x,%x,%x,%x,%x,%x\n",
-                     static_cast<unsigned long long>(d.source_frame), current ? "current" : deferred ? "deferred" : !SC.valid ? SC.reason : !matches ? "scanout mismatch" : "no eligible scene content",
+                     static_cast<unsigned long long>(d.source_frame), why(),
                      d.fbp,d.fbw,d.psm,d.width,d.height,d.dbx,d.dby,d.halved,d.overlay,
                      SC.fbp,SC.fbw,SC.fpsm,SC.valid,SC.triangles,SD.fbp,static_cast<unsigned long long>(SD.boundary),SC.logical_w,SC.logical_h,SC.width,SC.height,
                      current ? SC.rgba8_draws : deferred ? SD.rgba8_draws : 0u,
@@ -1575,9 +1579,14 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source) {
                      current ? SC.canvases : deferred ? SD.canvases : 0u,
                      SC.culprit[0],SC.culprit[1],SC.culprit[2],SC.culprit[3],SC.culprit[4],SC.culprit[5]);
     }
-    return ready ? ScenePicture{SC.width, SC.height, current ? SC.triangles : SD.triangles,
+    ScenePicture picture = ready ? ScenePicture{SC.width, SC.height, current ? SC.triangles : SD.triangles,
                                 current ? SC.rgba8_draws : SD.rgba8_draws,
                                 current ? SC.sprites : SD.sprites, current ? SC.canvases : SD.canvases} : ScenePicture{};
+    if (audit) {
+        picture.reason = why();
+        if (!ready) std::copy_n(SC.culprit, 6, picture.detail);
+    }
+    return picture;
 }
 
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes) {

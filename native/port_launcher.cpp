@@ -231,7 +231,8 @@ uint64_t decimal(const W &s, uint64_t lo, uint64_t hi, const char *name) {
 int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s, uint64_t(lo), uint64_t(hi), name)); }
 using MusicPackCheck = bool (*)(const fs::path &);
 struct Diagnostics {
-    W frames, snapshot, scene_capture, present_dir;
+    W frames, snapshot, scene_capture, scene_audit, present_dir;
+    uint64_t scene_audit_last = 0;
     std::vector<W> presses;
     std::set<uint64_t> present_frames;
     bool silent = false;
@@ -240,6 +241,15 @@ struct Diagnostics {
     bool music_pack_override = false;
     MusicPackCheck check_music_pack = nullptr;
 };
+uint64_t validate_scene_audit(const W &s) {
+    const auto comma = s.find(L',');
+    require(comma != W::npos && comma > 0 && comma <= 20 && s.size() - comma - 1 <= 20,
+            "invalid --scene-audit: expected FIRST,LAST");
+    const auto first = decimal(s.substr(0, comma), 1, UINT64_MAX, "--scene-audit FIRST");
+    const auto last = decimal(s.substr(comma + 1), 1, UINT64_MAX, "--scene-audit LAST");
+    require(last >= first && last - first < 4096, "--scene-audit requires 1..4096 consecutive source frames");
+    return last;
+}
 void validate_press(const W &s) {
     const char *format = "invalid --press: expected frame:button[+button][:frames]";
     auto colon = s.find(L':'); require(colon != W::npos, format);
@@ -634,6 +644,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         p.scene_capture=join(root,diagnostics.scene_capture);scene_capture_target(p);
         p.environment[L"PS2_SCENE_CAPTURE"]=p.scene_capture;
     }
+    if (!diagnostics.scene_audit.empty()) p.environment[L"PS2_GPU_SCENE_AUDIT"] = diagnostics.scene_audit;
     if (!diagnostics.present_frames.empty()) {
         p.present_dir = join(root, diagnostics.present_dir);
         p.present_frames = diagnostics.present_frames;
@@ -860,6 +871,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--native-battle-names 0|1 --native-battle-commands 0|1 : override battle text table defaults\n"
     "Optional diagnostics: --frames 1..18446744073709551615 --press frame:button[+button][:frames] (repeatable)\n"
     "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
+    "--scene-audit FIRST,LAST : log sealed PC or GS route for up to 4096 source frames\n"
     "--snapshot PATH : new .ppm inside user-data, existing parent; no overwrite\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
     "                          Existing user-data directory; output present_00001.ppm etc. when the requested frame is presented\n"
@@ -893,13 +905,16 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--no-hd") no_hd = true;
         else if (arg == L"--silent") diagnostics.silent = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
-        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" ||
+        else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
                  arg == L"--present-frame" || arg == L"--present-dir") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
             else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
-            else if (arg == L"--present-frame") {
+            else if (arg == L"--scene-audit") {
+                diagnostics.scene_audit_last = validate_scene_audit(value);
+                diagnostics.scene_audit = value;
+            } else if (arg == L"--present-frame") {
                 require(diagnostics.present_frames.size() < 64, "--present-frame supports up to 64 distinct frames");
                 require(diagnostics.present_frames.insert(decimal(value, 1, UINT64_MAX, "--present-frame")).second,
                         "duplicate --present-frame");
@@ -927,6 +942,9 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         require(*diagnostics.present_frames.rbegin() <= decimal(diagnostics.frames, 1, UINT64_MAX, "--frames"),
                 "--present-frame must be within --frames");
     }
+    if (diagnostics.scene_audit_last && !diagnostics.frames.empty())
+        require(diagnostics.scene_audit_last <= decimal(diagnostics.frames, 1, UINT64_MAX, "--frames"),
+                "--scene-audit must be within --frames");
     if (show_help) { output(help); return 0; }
     Settings defaults; read_ini(defaults, config.empty() ? join(root, L"config/launcher-defaults.ini") : config, !config.empty());
     PlayerStore store(root, defaults, cli);

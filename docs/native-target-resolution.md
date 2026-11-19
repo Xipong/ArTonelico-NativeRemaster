@@ -72,6 +72,29 @@ and successive effects see each other's writes. Transformed UVs, bilinear
 sampling, other render targets, unproven aliases and unsupported texture
 formats still use the compatibility path. Movie admission is unchanged.
 
+### Audit source routing over a Windows gameplay window
+
+The packaged player accepts a positive inclusive range of up to 4096 source
+frames. The audit records which source was sealed for display, not merely
+admitted, and does not write screenshots or game assets. Choose a range that
+covers the actual scene under test. This example uses a historical opening
+route's effect-heavy stretch; a different playthrough can reach it at different
+frames.
+
+```powershell
+Start-Process .\ArTonelico.exe -ArgumentList '--no-hd','--scene-audit','25000,25500' -Wait
+# Use this run's user-data/logs/launcher-<PID>-<tick>.log from the launch result.
+python tools/summarize_pc_scene_audit.py user-data/logs/launcher-PID-TICK.log --frames 25000,25500 --require-complete
+```
+
+Use the tool from the matching SOURCE checkout and replace `PID-TICK` with the
+actual log filename. If a different `--user-data` directory was selected, use
+its `logs` directory. Reported raster extents are source sizes, not successful
+swaps or pixel parity. The summary counts PC and GS sources, groups reasons for
+using GS compute, and reports missing frames. `wide_source=false` covers 4:3
+and unidentified sources as well as movies; it is not an FMV classifier.
+Inherited debug environment variables remain cleared; use the explicit option.
+
 ## Cold raster grid, live output rectangle
 
 At device startup, fit the drawable to the current 16:9 or 4:3 policy. Multiply

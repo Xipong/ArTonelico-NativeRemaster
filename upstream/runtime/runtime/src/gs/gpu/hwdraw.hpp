@@ -51,10 +51,14 @@ struct SceneCanvas {
 };
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi);
-struct ScenePicture { std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0, sprites = 0, canvases = 0; };
+struct ScenePicture {
+    std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0, sprites = 0, canvases = 0;
+    const char *reason = "no eligible scene content";
+    std::uint32_t detail[6]{};
+};
 // Sprite-only promotion requires the queued source's non-movie decision.
 // Unknown ownership and headless probes cannot promote a sprite-only frame.
-ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source = false);
+ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source = false, bool audit = false);
 void scene_seal(WGPUBuffer pixels, std::uint32_t pitch_bytes);
 void scene_reset();
 

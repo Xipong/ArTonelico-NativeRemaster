@@ -91,6 +91,10 @@ PC Settings содержит выбор выходного устройства,
 
 Для ограниченного диагностического запуска доступны `--frames`, `--press`, `--snapshot` и `--present-frame`/`--present-dir`; полный синтаксис есть в `--help`. Снимки `.ppm` создаются только в разрешённом каталоге `user-data` и не перезаписывают существующие файлы.
 
+Отдельный `--scene-audit FIRST,LAST` пишет выбор PC-сцены или GS compute для
+не более 4096 последовательных кадров в журнал этого запуска
+(`user-data/logs/launcher-*.log`). [Пример и анализ журнала](docs/native-target-resolution.md#audit-source-routing-over-a-windows-gameplay-window).
+
 ## Переход со старой версии
 
 Удалите `renderer`, `scale` и `iso` из переносимого вручную INI: эти ключи больше не принимаются. Вместо `scale` задайте `render_percent`, вместо `iso` — установите `game-data`. `--renderer`, `--scale`, `--frontend` и отдельный `ArTonelicoLauncher.exe` удалены. Для настроек используйте PC Settings внутри игры.
