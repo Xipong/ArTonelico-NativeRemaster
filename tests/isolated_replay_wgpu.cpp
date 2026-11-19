@@ -167,6 +167,11 @@ struct P { a:vec4<u32>, b:array<vec4<u32>,15> }
     require(subs[0].arena[0]==17&&subs[1].arena[0]==17,"capture mutated");
     require(!isolated.run(subs,lookup,last_patch,1),"out of bounds final-arena patch admitted");
     require(read(isolated.working(0),sizes[0])==patched,"patch refusal mutated working state");
+    require(isolated.run(subs,lookup,last_patch,0,0),"earlier arena patch");
+    const auto earlier=read(isolated.working(0),sizes[0]);
+    require(earlier[0]==first[0]+6&&earlier[1]==first[1],"wrong patch owner or reordered successor");
+    require(!isolated.run(subs,lookup,last_patch,0,2),"missing patched submission admitted");
+    require(read(isolated.working(0),sizes[0])==earlier,"refusal mutated private GPU");
     require(isolated.run(subs,lookup)&&read(isolated.working(0),sizes[0])==first,"patch leaked into unmodified replay");
     subs[0].commands[0].param=1;require(!isolated.run(subs,lookup),"bad dynamic offset admitted");subs[0].commands[0].param=0;
     subs[0].cache_writes[0].offset=8;require(!isolated.run(subs,lookup),"out of bounds cache write admitted");
@@ -223,6 +228,21 @@ struct P { a:vec4<u32>, b:array<vec4<u32>,15> }
         const auto want=[&](unsigned lo){return y>=2&&y<6&&x>=lo&&x<lo+4?0x800102f0u:0u;};
         require(start[at]==want(2)&&end[at]==want(6)&&mid[at]==want(4),"rerasterized midpoint pixels wrong");
     }
+    auto foreground=sprite;
+    auto &fg=foreground.arena;
+    constexpr unsigned occluder=0x80fefe00;
+    fg[shape+2]=6|(3<<16);fg[shape+3]=7|(4<<16);
+    fg[shape+4]=f(6);fg[shape+5]=f(3);fg[shape+6]=f(2);fg[shape+7]=f(2);
+    fg[shape+12]=fg[shape+13]=occluder;
+    const std::vector<Submission> frame{sprite,foreground};
+    require(isolated.run(frame,sprite_lookup,patch.words,patch.offset,0),"ordered midpoint raster");
+    const auto occluded=read(isolated.working(0),sizes[0]);
+    for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x){
+        const auto at=2048+address32(0,1,x,y)/4;
+        const auto want=y>=3&&y<5&&x>=6&&x<8?occluder:mid[at];
+        require(occluded[at]==want,"later submission failed to occlude earlier midpoint");
+    }
+    require(occluded!=mid,"ordered midpoint did not include foreground");
     require(mid!=start&&mid!=end,"midpoint repeats endpoint");
     auto unchanged=read(source[0],sizes[0]);require(unchanged==live,"translation modified live VRAM");
     auto refused=sprite;require(!isolated_replay::translate_sprite(refused,receipt,15,0,1,16,2),"tile-crossing admitted");

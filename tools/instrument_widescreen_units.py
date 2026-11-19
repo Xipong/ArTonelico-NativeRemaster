@@ -143,7 +143,12 @@ GAUGE_UNIT = 'unit_0032.cpp'
 # its delay slot). Keep that jal and its continuation, remove only data prep.
 GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
                (0x1cadb4, 0x1cae58, 18, 'prepare_fill'))
-GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n'
+GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n#include "at1_widescreen.hpp"\n'
+GAUGE_PREPARED_SOURCE = (
+    '    { ps2::at1_encounter_gauge::PreparedDraw draw;\n'
+    '      const bool prepared = ps2::at1_encounter_gauge::capture_prepared_draw_before_call(c, draw);\n'
+    f'      {SESSION}.bind_prepared_encounter(c, prepared ? &draw : nullptr); }}\n'
+)
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
                    'native/at1_model_visibility.hpp', 'native/at1_model_visibility_sources.hpp',
                    'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
@@ -565,7 +570,10 @@ def composition_transform(files, apply):
                                 'resume_after_call': f'{resume:08X}',
                                 'statement_sha256': sha(gauge[a:b].encode())}
         if apply:
-            gauge = gauge[:a] + f'    ps2::at1_encounter_gauge::{method}(c);\n' + gauge[b:]
+            prep = f'    ps2::at1_encounter_gauge::{method}(c);\n'
+            if method == 'prepare_fill':
+                prep += GAUGE_PREPARED_SOURCE
+            gauge = gauge[:a] + prep + gauge[b:]
     texts[GAUGE_UNIT] = gauge
     return {n: ((GAUGE_INCLUDE if n == GAUGE_UNIT else INCLUDE) + t).encode()
             for n, t in texts.items()}, hooks

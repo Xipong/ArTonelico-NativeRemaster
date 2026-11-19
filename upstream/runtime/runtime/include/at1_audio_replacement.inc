@@ -2,6 +2,7 @@ namespace {
 ReplacementProvider replacement_provider{};
 void *replacement_context{};
 ReplacementStats replacement_counters{};
+OriginalCueWitnessStats original_cue_witness{};
 enum class BindStage { Empty, Pending, Started, Reset, Bound };
 struct ReplacementBinding {
     BindStage stage{};
@@ -43,7 +44,11 @@ LoopCapture replacement_loop_snapshot(const ReplacementBinding &b,std::uint32_t 
     e.current_history_hash=hash({b.j+52,b.j+54,b.j+56,b.j+40,b.j+44,b.j+42,b.j+46});
     return e;
 }
-void reject(ReplacementBinding &b) { b={};++replacement_counters.rejected; }
+void count_rejection() {
+    if(original_cue_witness.enabled)++original_cue_witness.rejected;
+    else ++replacement_counters.rejected;
+}
+void reject(ReplacementBinding &b) { b={};count_rejection(); }
 bool invoke_provider(const ReplacementRequest &r) {
     try{return replacement_provider(replacement_context,r);}catch(...){return false;}
 }
@@ -55,23 +60,54 @@ bool normal_stereo(std::uint32_t d,bool looping=false) {
 }
 }
 bool configure_replacement(std::string_view sha,ReplacementProvider provider,void *context) {
+    if(original_cue_witness.enabled) return false;
     replacement_bindings={};replacement_counters={};
     replacement_provider=sha==retail_sha256?provider:nullptr;
     replacement_context=replacement_provider?context:nullptr;
     replacement_counters.enabled=replacement_provider!=nullptr;return replacement_counters.enabled;
 }
-void invalidate_replacement_bindings(){replacement_bindings={};}
+bool configure_original_cue_witness(std::string_view sha,std::uint32_t member) {
+    if(replacement_provider || original_cue_witness.enabled || sha!=retail_sha256 || member>0x7fffffffu)
+        return false;
+    replacement_bindings={};
+    original_cue_witness={};
+    original_cue_witness.enabled=true;original_cue_witness.member=member;
+    return true;
+}
+OriginalCueWitnessStats original_cue_witness_stats(){return original_cue_witness;}
+void disable_original_cue_witness(){
+    if(!original_cue_witness.enabled)return;
+    replacement_bindings={};original_cue_witness.enabled=false;
+}
+void invalidate_replacement_bindings(){
+    if(original_cue_witness.enabled&&std::any_of(replacement_bindings.begin(),replacement_bindings.end(),
+        [](const auto &b){return b.stage!=BindStage::Empty;}))++original_cue_witness.invalidated;
+    replacement_bindings={};
+}
 ReplacementStats replacement_stats(){return replacement_counters;}
 void replacement_observe(const Cpu &c,std::uint32_t pc) {
-    if(!replacement_provider)return;
+    if(!replacement_provider&&!original_cue_witness.enabled)return;
     // Preserve original instrumented memory writes while a debugger watch is active.
     if(g_watch_on){invalidate_replacement_bindings();return;}
     if(pc==0x3aa378) {
         const auto h=c.r[4].w[0];
         ReplacementBinding *slot=nullptr;
         for(auto &b:replacement_bindings)if(b.stage!=BindStage::Empty&&b.h==h){slot=&b;break;}
+        if(original_cue_witness.enabled) {
+            // Handle reuse must disarm the prior cue even when the next start
+            // is for another member; those other cues are never counted.
+            if(slot) { reject(*slot);slot=nullptr; }
+            if(c.r[5].w[0]!=0 || c.r[6].w[0]!=original_cue_witness.member) {
+                ReplacementBinding other{};other.h=h;
+                if(ownership(other,true))
+                    for(auto &b:replacement_bindings)if(b.stage!=BindStage::Empty &&
+                        (b.t==other.t || b.d==other.d || b.j==other.j)) reject(b);
+                return;
+            }
+            ++original_cue_witness.starts;
+        }
         if(!slot)for(auto &b:replacement_bindings)if(b.stage==BindStage::Empty){slot=&b;break;}
-        if(!slot){++replacement_counters.rejected;return;}
+        if(!slot){count_rejection();return;}
         *slot={};slot->h=h;slot->archive=c.r[5].w[0];slot->member=c.r[6].w[0];
         if(slot->archive!=0 || slot->member>0x7fffffffu || !ownership(*slot,true)){reject(*slot);return;}
         for(auto &other:replacement_bindings)if(&other!=slot && other.stage!=BindStage::Empty &&
@@ -81,7 +117,11 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
     for(auto &b:replacement_bindings) {
         if(b.stage==BindStage::Empty)continue;
         if(pc==0x3a7968 && c.r[4].w[0]==b.h) {
-            if(b.stage!=BindStage::Pending || c.r[31].w[0]!=0x3aa408)reject(b);
+            if(b.stage!=BindStage::Pending || c.r[31].w[0]!=0x3aa408) {
+                if(original_cue_witness.enabled&&b.stage==BindStage::Bound) {
+                    ++original_cue_witness.stops;b={};
+                } else reject(b);
+            }
             continue;
         }
         if(pc==0x3aa4a8 && c.r[16].w[0]==b.h) {
@@ -127,8 +167,11 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
                 if(b.mapper.phase!=LoopMapPhase::Intro){reject(b);continue;}
             }
             ReplacementRequest r{ReplacementPhase::Header,b.archive,b.member,48000,total,0,{PS2_RAM+p,n},{},{},b.looping?get(d+40):0,b.looping?get(d+48):0};
-            if(!invoke_provider(r)){reject(b);continue;}
-            b.baseline=get(d+136);b.total=total;b.next=0;b.stage=BindStage::Bound;++replacement_counters.headers;continue;
+            if(!original_cue_witness.enabled&&!invoke_provider(r)){reject(b);continue;}
+            b.baseline=get(d+136);b.total=total;b.next=0;b.stage=BindStage::Bound;
+            if(original_cue_witness.enabled)++original_cue_witness.headers;
+            else ++replacement_counters.headers;
+            continue;
         }
         const bool loop_boundary=(pc==0x3a1d44&&c.r[18].w[0]==b.t)||
             ((pc==0x3aa980||pc==0x3aaa38)&&c.r[4].w[0]==b.h)||
@@ -160,6 +203,17 @@ void replacement_observe(const Cpu &c,std::uint32_t pc) {
         for(auto [p,n]:std::array<std::pair<std::uint32_t,std::uint32_t>,6>{{{b.h,200},{b.t,168},{d,260},{j,60},{input,k*18},{c.r[29].w[0],48}}})
             alias|=overlaps(l,capacity,p,n)||overlaps(r,capacity,p,n);
         if(alias){reject(b);continue;}
+        if(original_cue_witness.enabled) {
+            // Attributed to this completed decoder job, not to the mixed
+            // ADMA bus. No writes, callbacks, I/O or exported audio bytes.
+            std::uint64_t nonzero=0;
+            for(std::uint32_t i=0;i<bytes;i+=2)
+                nonzero+=(get16(l+i)!=0 || get16(r+i)!=0);
+            if(!b.looping)b.next+=static_cast<std::uint32_t>(frames);
+            ++original_cue_witness.blocks;
+            original_cue_witness.frames+=frames;original_cue_witness.nonzero_frames+=nonzero;
+            continue;
+        }
         std::memcpy(replacement_left.data(),PS2_RAM+l,bytes);std::memcpy(replacement_right.data(),PS2_RAM+r,bytes);
         ReplacementRequest req{ReplacementPhase::Pcm,b.archive,b.member,48000,b.total,b.looping?mapped.source_frame:b.next,{},
             {replacement_left.data(),static_cast<std::size_t>(frames)},{replacement_right.data(),static_cast<std::size_t>(frames)},b.looping?b.mapper.start:0,b.looping?b.mapper.end:0};

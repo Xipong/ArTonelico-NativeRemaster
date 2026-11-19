@@ -47,5 +47,9 @@ struct PreparedDraw {
 // On refusal the output, CPU, RAM, and scratch are unchanged.
 bool capture_prepared_draw(const Cpu &c, PreparedDraw &out) noexcept;
 
+// Use at the pinned 1CAE50 call seam, after data prep and before the original
+// JAL. Its delay slot passes s2 as a0. No guest register is written here.
+bool capture_prepared_draw_before_call(const Cpu &c, PreparedDraw &out) noexcept;
+
 }
 }

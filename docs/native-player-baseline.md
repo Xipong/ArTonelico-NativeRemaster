@@ -39,7 +39,10 @@ is written; a raw GS snapshot is not a substitute.
 
 Repeat the same route without capture, readback, scene audit, dummy audio or
 `--no-limit`. Create the isolated user-data directory first and use a new
-output name:
+output name. Both compared revisions must support `--frame-timing`. For
+changes after the initial roadmap draft, `143f615` is the first candidate
+with this launcher option; do not compare a timing trace captured later
+against a visual capture or infer main-branch timings from it.
 
 ```powershell
 Start-Process .\ArTonelico.exe -Wait -PassThru -ArgumentList '--no-hd','--user-data','qa-timing','--profile','desktop-qhd','--widescreen','1','--frames','8600','--frame-timing','qa-timing/frame-timing.txt'
@@ -63,3 +66,11 @@ is needed for transient diagnostics.
 
 Record failures and untested steps explicitly. A successful Windows build,
 image readback, or synthetic replay alone is not an accepted gameplay run.
+
+### Scene continuity and state replacement
+
+Motion endpoints are derived from the live scene, not game saves. ELF
+replacement, the machine state boundary, and DMAC reset retire both
+snapshots and unfinished source transactions. A later run needs two new
+consecutive endpoints; an address or source frame repeated after reload is
+not evidence of object continuity. Ordinary memory cards remain unchanged.

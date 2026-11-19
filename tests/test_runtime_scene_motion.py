@@ -1,6 +1,6 @@
 """Execute the production opt-in consumer with an observed private runner.
 
-This proves handoff/order/restoration, not GPU pixels or presentation safety.
+This proves ownership, admission and frame ordering, not GPU pixels or presentation safety.
 """
 from pathlib import Path
 import os
@@ -22,15 +22,21 @@ namespace at1_scene_capture=ps2::at1_scene_capture;
 namespace isolated_replay=ps2::gs::isolated_replay;
 using BenchSubmit=Submission;
 struct {std::vector<Submission> subs;} g_bench;
+std::size_t g_replay_first_frame_end=0;
 unsigned g_scale=1,g_tile=16,kRaster=2;
 unsigned pipeline_of(const Command &c){return c.pipeline;}
-bool fence_ok=true;
-bool wait_gpu(){return fence_ok;}
+bool fence_ok=true,reset_on_fence=false;
+bool wait_gpu(){
+ if(reset_on_fence)++ps2::at1_scene_provenance::minimum_serial;
+ return fence_ok;
+}
 struct Probe {
  unsigned calls=0;bool fail=false,throw_now=false;
  template<class Subs,class Lookup> bool run(const Subs &subs,Lookup lookup,
-                                             std::span<const unsigned> patch,std::size_t offset){
-  ++calls;assert(subs.size()==1); // never include later endpoint's submission
+                                             std::span<const unsigned> patch,std::size_t offset,
+                                             std::size_t target){
+  ++calls;assert(subs.size()==2&&target==0);
+  assert(subs[1].scene_submission==8); // include foreground, exclude later pose
   assert(subs[0].scene_submission==7);
   assert(std::bit_cast<float>(subs[0].arena[68])==2.f); // immutable captured endpoint
   assert(offset==64&&patch.size()==28);
@@ -44,26 +50,44 @@ auto g_replay=std::make_unique<Probe>();
 '''
     unit=unit.replace('int main() {',support+consumer+'\nint main() {')
     checks=r'''
-    g_bench.subs={original,original};
-    g_bench.subs[0].scene={first};g_bench.subs[1].scene={second};
-    g_bench.subs[1].scene_submission=8;
+    g_bench.subs={original,original,original};
+    auto next=second;next.submission=9;
+    g_bench.subs[0].scene={first};g_bench.subs[2].scene={next};
+    g_bench.subs[1].scene_submission=8;g_bench.subs[2].scene_submission=9;
+    assert(!verify_owned_motion_prefix(pair)&&!g_replay->calls); // no sealed boundary
+    g_replay_first_frame_end=3;
+    assert(!verify_owned_motion_prefix(pair)&&!g_replay->calls); // no later endpoint
+    g_replay_first_frame_end=2;
     assert(verify_owned_motion_prefix(pair)&&g_replay->calls==1);
     assert(g_bench.subs[0].arena==original.arena);
     g_replay->fail=true;assert(!verify_owned_motion_prefix(pair));
     assert(g_bench.subs[0].arena==original.arena);g_replay->fail=false;
     fence_ok=false;assert(!verify_owned_motion_prefix(pair));fence_ok=true;
     assert(g_bench.subs[0].arena==original.arena);
+    reset_on_fence=true;assert(!verify_owned_motion_prefix(pair));reset_on_fence=false;
+    --ps2::at1_scene_provenance::minimum_serial;
     g_replay->throw_now=true;bool threw=false;
     try{verify_owned_motion_prefix(pair);}catch(const std::runtime_error&){threw=true;}
     assert(threw&&g_bench.subs[0].arena==original.arena);g_replay->throw_now=false;
     auto calls=g_replay->calls;
-    g_bench.subs[1].scene[0].queue_completed=false;
+    g_bench.subs[2].scene[0].queue_completed=false;
     assert(!verify_owned_motion_prefix(pair)&&g_replay->calls==calls);
-    g_bench.subs[1].scene={second};++g_bench.subs[0].scene[0].source.identity.source_frame;
+    g_bench.subs[2].scene={next};++g_bench.subs[0].scene[0].source.identity.source_frame;
     assert(!verify_owned_motion_prefix(pair)&&g_replay->calls==calls);
     g_bench.subs[0].scene={first};
-    g_bench.subs[1].scene.assign(257,second);
-    for(auto &receipt:g_bench.subs[1].scene)receipt.source.identity.source_frame=900;
+    g_replay_first_frame_end=0;
+    assert(!verify_owned_motion_prefix(pair)&&g_replay->calls==calls);
+    g_replay_first_frame_end=2;
+    g_bench.subs[2].scene={next,next};
+    assert(!verify_owned_motion_prefix(pair)&&g_replay->calls==calls); // ambiguous match
+    g_bench.subs[2].scene={second}; // wrong submission receipt
+    assert(!verify_owned_motion_prefix(pair)&&g_replay->calls==calls);
+    g_bench.subs[1].scene={next};g_bench.subs[1].scene_submission=9;
+    g_bench.subs[2].scene.clear();
+    assert(!verify_owned_motion_prefix(pair)&&g_replay->calls==calls); // wrong VBlank partition
+    g_bench.subs[1].scene.clear();g_bench.subs[1].scene_submission=8;
+    g_bench.subs[2].scene.assign(257,next);
+    for(auto &receipt:g_bench.subs[2].scene)receipt.source.identity.source_frame=900;
     assert(!verify_owned_motion_prefix(pair)&&g_replay->calls==calls);
     std::cout<<"production runtime prefix handoff, fence/refusal/exception ownership PASS\n";
 '''
@@ -81,3 +105,6 @@ auto g_replay=std::make_unique<Probe>();
     assert verifier.index('gpu_completed(')<verifier.index('verify_owned_motion_prefix(*endpoints)')
     assert 'if(ok&&!mismatched&&!mutated&&at1_scene_capture::enabled.load' in verifier
     assert 'if(!g_replay_verify||!at1_scene_capture::enabled.load(std::memory_order_relaxed)||g_vblanks>g_bench.vblank)' in gpu
+    vblank=gpu[gpu.index('void flush()'):gpu.index('void wait_idle()')]
+    assert vblank.index('submit();')<vblank.index('g_replay_first_frame_end=g_bench.subs.size();')
+    assert 'else if(g_vblanks==g_bench.vblank)' in vblank

@@ -215,7 +215,9 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         *wide.SORTED_MODEL_CHANGES,
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
-    assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
+    assert gauge.count(wide.GAUGE_PREPARED_SOURCE) == 1
+    assert gauge.index(wide.GAUGE_PREPARED_SOURCE) < gauge.index('    c.budget -= 18;')
+    assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(wide.GAUGE_PREPARED_SOURCE,'').replace(
         '    ps2::at1_encounter_gauge::prepare_tint(c);\n', '    // fake prep\n').replace(
         '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
     # The old field-marker patch remains retired. Only three authenticated

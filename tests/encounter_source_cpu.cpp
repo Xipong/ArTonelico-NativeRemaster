@@ -32,6 +32,8 @@ Cpu prepared(unsigned progress) {
     c.r[29].w[0]=0x1e00000;
     c.r[31].w[0]=kDrawReturn;
     c.r[4].w[0]=kContext;
+    c.r[18].w[0]=kContext;
+    st32(0x1cae50,0x0c046418u);st32(0x1cae54,0x0240202du);
     c.r[16].w[0]=100;
     c.r[17].w[0]=kWidget;
     c.budget=1000000;
@@ -72,6 +74,11 @@ int main() {
         std::memcpy(&cpu_before,&cpu,sizeof cpu);
         PreparedDraw candidate;
         assert(capture_prepared_draw(cpu,candidate));
+        auto before_jal=cpu;
+        before_jal.r[4].w[0]=kWidget+80; // Old HSV argument, not the future a0.
+        before_jal.r[31].w[0]=0x1cadb4; // Return address before 1CAE50 changes it.
+        PreparedDraw from_caller;
+        assert(capture_prepared_draw_before_call(before_jal,from_caller) && equal(from_caller,candidate));
         assert(std::memcmp(&cpu_before,&cpu,sizeof cpu)==0);
         assert(std::memcmp(ram_before.data(),g_ram,kRamSize)==0);
         assert(std::memcmp(scratch.data(),g_spr,scratch.size())==0);
@@ -106,5 +113,13 @@ int main() {
         auto after=prior;
         assert(!capture_prepared_draw(cpu,after) && equal(prior,after));
     }
+    auto cpu=prepared(61);
+    PreparedDraw prior;
+    assert(capture_prepared_draw(cpu,prior));
+    auto unchanged=prior;
+    st32(0x1cae54,0);
+    assert(!capture_prepared_draw_before_call(cpu,unchanged) && equal(unchanged,prior));
+    cpu=prepared(61);cpu.r[18].w[0]=0; // JAL delay-slot a0 is foreign.
+    assert(!capture_prepared_draw_before_call(cpu,unchanged) && equal(unchanged,prior));
     std::cout<<"101 prepared encounter inputs + "<<faults<<" atomic refusal cases\n";
 }

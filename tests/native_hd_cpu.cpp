@@ -8,6 +8,14 @@
 #include "at1_hd_xxhash.h"
 #include <fstream>
 #include <bit>
+#include <chrono>
+#include <thread>
+
+// gpu::flush also links diagnostic branches. This fixture only exercises the
+// normal frame boundary, so any profiling/replay operation is a failure.
+void ps2::gs::gpu::stat::frame_end() { fake::forbidden(); }
+extern "C" std::uint64_t wgpuBufferGetSize(WGPUBuffer) { fake::forbidden(); return 0; }
+extern "C" WGPUBufferUsage wgpuBufferGetUsage(WGPUBuffer) { fake::forbidden(); return WGPUBufferUsage_None; }
 
 namespace hdtest {
 using namespace ps2::gs;
@@ -274,14 +282,36 @@ void hash_abort(const std::filesystem::path &root) {
     }
     std::printf("native HD early abort: PASS (%u fixtures, first/last unknown, exact bytes/keys, operation bounds, memo, CLUT, restore, exception isolation)\n",fixtures);
 }
-void planner(const std::filesystem::path &root) {
+void planner(const std::filesystem::path &root, bool background = false) {
+    using namespace std::chrono_literals;
+    using Loading = at1::hd::Consumer::UserHdLoading;
     auto s=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(s);
-    std::string k;g_hd.lookup(s.request,&k);save(root/(k+".dds"),dds(128,64));g_hd.configure(root.string());feed_source(s);
+    std::string k;g_hd.lookup(s.request,&k);save(root/(k+".dds"),dds(128,64));
+    g_hd.configure(root.string(),{},{},background ? Loading::background : Loading::immediate);
+    feed_source(s);
     State st{};st.ctx[0].tex0=s.request.tex0;st.texa=s.request.texa;
     std::uint32_t w[kSetupWords];make_setup(st,0x110,w);
-    g_batch.setups.assign(w,w+kSetupWords);g_batch.hd={s.request};
-    g_batch.fbp=0;g_batch.fbw=1;g_batch.fpsm=0;g_batch.minx=g_batch.miny=0;g_batch.maxx=g_batch.maxy=7;
-    std::uint32_t prim[kPrimWords]={};g_batch.prims.append(prim,kPrimWords);
+    std::uint32_t prim[kPrimWords]={};
+    const auto queue=[&] {
+        g_batch.setups.assign(w,w+kSetupWords);g_batch.hd={s.request};
+        g_batch.fbp=0;g_batch.fbw=1;g_batch.fpsm=0;g_batch.minx=g_batch.miny=0;g_batch.maxx=g_batch.maxy=7;
+        g_batch.prims.append(prim,kPrimWords);
+    };
+    queue();
+    if (background) {
+        check(plan_hd(1)==~0u && !g_hd.stats().draw,"cold plan must leave the original draw active");
+        reset_batch();
+        const auto previous=g_mode;
+        g_mode=Mode::primary; // fake::init supplies buffers without opening a window
+        const auto deadline=std::chrono::steady_clock::now()+3s;
+        while (!g_hd.stats().streamed && std::chrono::steady_clock::now()<deadline) {
+            ps2::gs::gpu::flush();
+            std::this_thread::sleep_for(1ms);
+        }
+        g_mode=previous;
+        check(g_hd.stats().streamed==1,"render frame boundary did not publish DDS");
+        queue();
+    }
     auto at=plan_hd(1);check(at!=~0u,"real batch planner never selected DDS");
     const auto data=g_arena.data();const auto payload=data[at];
     check(data[at+1]==128 && data[at+2]==64 && data[at+5]==32 && data[at+6]==16,"wrong arena source/HD dimensions");
@@ -294,7 +324,79 @@ void planner(const std::filesystem::path &root) {
     g_batch.minx=g_batch.miny=0;g_batch.maxx=g_batch.maxy=7;
     check(plan_hd(1)==~0u,"same-batch framebuffer feedback replacement selected");
     reset_batch();
-    std::printf("native HD planner: PASS (actual plan_hd, arena payload, dedup, draw count, feedback refusal)\n");
+    std::printf("native HD planner: PASS (background=%u, actual plan_hd, arena payload, dedup, draw count, feedback refusal)\n",
+                unsigned(background));
+}
+void resident(const std::filesystem::path &root) {
+    save(root/"1-2-00000893.dds",dds(16,16));
+    auto s=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(s);
+    std::string key;g_hd.lookup(s.request,&key);
+    const auto path=root/(key+".dds");
+    auto data=dds(128,64);
+    save(path,data);g_hd.configure(root.string());feed_source(s);
+    State st{};st.ctx[0].tex0=s.request.tex0;st.texa=s.request.texa;
+    std::uint32_t w[kSetupWords];make_setup(st,0x110,w);
+    std::uint32_t prim[kPrimWords]={};
+    const auto plan=[&]() {
+        g_batch.setups.assign(w,w+kSetupWords);g_batch.hd={s.request};
+        g_batch.fbp=0;g_batch.fbw=1;g_batch.fpsm=0;g_batch.minx=g_batch.miny=0;g_batch.maxx=g_batch.maxy=7;
+        g_batch.prims.append(prim,kPrimWords);
+        const auto at=plan_hd(1);reset_batch();return at;
+    };
+    g_mode=Mode::primary;
+    const auto gpu_resident=fake::buffer(2*(data.size()-128));
+    g_texture_resident.buffer=gpu_resident;
+    g_texture_resident.capacity=gpu_resident->bytes.size();
+    const auto verify=[&](std::uint32_t expected,bool warm,std::size_t offset) {
+        const auto descriptor=plan();
+        check(descriptor!=~0u,"replacement not admitted");
+        const auto word_offset=g_arena.data()[descriptor];
+        const auto span=data.size()-128;
+        const auto arena_size=g_arena.size()*4;
+        const auto copies=fake::copy_records.size(), bytes0=fake::arena_upload_bytes;
+        check(g_arena.data()[word_offset]==expected,"CPU capture payload changed");
+        fake::put(g_data,word_offset,0xdeadc0de); // stale arena storage is not evidence of a hit
+        g_commands.push_back({kDisplay,1,1,push_params({0})});
+        submit();post::drain();
+        check(fake::arena_upload_bytes-bytes0==arena_size-(warm?span:0),"host upload did not omit only the resident payload");
+        check(fake::copy_records.size()==copies+1,"resident transfer missing or duplicated");
+        const auto &copy=fake::copy_records.back();
+        check(copy.from==(warm?gpu_resident:g_data) && copy.to==(warm?g_data:gpu_resident) &&
+              copy.offset==(warm?offset:word_offset*4) && copy.destination==(warm?word_offset*4:offset) &&
+              copy.bytes==span,"resident transfer direction/range differs");
+        check(fake::word(g_data,word_offset)==expected && fake::word(gpu_resident,offset/4)==expected &&
+              fake::word(g_data,descriptor+1)==128,"warm/cold transfer produced wrong shader arena");
+    };
+    verify(0x68880080,false,0);verify(0x68880080,true,0);verify(0x68880080,true,0);
+
+    // Incoherent original source must fail before selected-resident lookup.
+    g_hd.reset();
+    check(plan()==~0u && g_texture_resident.transfers.empty(),"unproved source hit the resident pool");
+
+    // Same key, different selected bytes/revision, even when the old range is
+    // still allocated. The old contents must not be reused or overwritten.
+    put32(data,128,0x88888888);
+    save(path,data);g_hd.configure(root.string());feed_source(s);
+    verify(0x88888888,false,data.size()-128);
+    verify(0x88888888,true,data.size()-128);
+    check(fake::word(gpu_resident,0)==0x68880080,"new generation overwrote independent resident bytes");
+
+    // Another generation at full capacity uses exact CPU bytes this submit;
+    // the next frame can warm a new pool because preceding copies are ordered.
+    put32(data,128,0xfedcba98);
+    save(path,data);g_hd.configure(root.string());feed_source(s);
+    const auto descriptor=plan();
+    check(descriptor!=~0u && g_texture_resident.transfers.empty() && g_texture_resident.rollover,
+          "full resident pool must keep the ordinary material");
+    const auto byte0=fake::arena_upload_bytes;
+    const auto size=g_arena.size()*4;
+    const auto word_offset=g_arena.data()[descriptor];
+    g_commands.push_back({kDisplay,1,1,push_params({0})});
+    submit();post::drain();
+    check(fake::word(g_data,word_offset)==0xfedcba98 && fake::arena_upload_bytes-byte0==size &&
+          !g_texture_resident.used && g_texture_resident.entries.empty(),"rollover was not bounded by the submit");
+    verify(0xfedcba98,false,0);verify(0xfedcba98,true,0);
+    std::printf("NATIVE_HD_RESIDENT PASS: next-submit hits save %zu host bytes/copy; capture data intact\n",data.size()-128);
 }
 void lru(const std::filesystem::path &root) {
     auto first=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(first);const auto k1=expected(first);
@@ -330,6 +432,10 @@ void decode() {
 int main(int argc,char **argv) {
     using namespace ps2::gs::gpu;
     try {
+        if(argc==3 && std::string(argv[1])=="--resident") {
+            fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);
+            hdtest::resident(root);return 0;
+        }
         if(argc==3 && std::string(argv[1])=="--invalidation") {
             fake::init();std::filesystem::path root(argv[2]);std::filesystem::create_directories(root);
             hdtest::invalidation(root);return 0;
@@ -347,7 +453,7 @@ int main(int argc,char **argv) {
             fake::forbidden();
         }
         fake::check(argc==2,"owned fixture path required");fake::init();std::filesystem::path root(argv[1]);std::filesystem::create_directories(root);
-        hdtest::decode();hdtest::consumer(root);hdtest::hash_abort(root);hdtest::planner(root);hdtest::lru(root);
+        hdtest::decode();hdtest::consumer(root);hdtest::hash_abort(root);hdtest::planner(root);hdtest::planner(root,true);hdtest::lru(root);
         std::printf("NATIVE_HD_CPU PASS checks=%d real_gpu=NOT_RUN real_pack_hash=NOT_RUN\n",fake::checks);return 0;
     } catch(const std::exception&e){std::fprintf(stderr,"NATIVE_HD_CPU FAIL %s\n",e.what());return 1;}
 }

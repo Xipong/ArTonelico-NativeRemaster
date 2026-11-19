@@ -32,6 +32,7 @@ namespace ps2::at1_desktop_pointer {void finish_diagnostics();}
 #endif
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <csignal>
 #include <cstdint>
@@ -872,6 +873,34 @@ static int run_game(int argc, char **argv) {
                 std::fprintf(stderr, "[at1-music] lossless pack error, original fallback: %s\n", e.what());
             }
         }
+        // The launcher supplies this only explicitly; inherited PS2_* is stripped.
+        struct OriginalCueExit {
+            bool active=false;
+            ~OriginalCueExit() {
+                if(!active)return;
+                const auto s=ps2::at1_native_music::original_cue_witness_stats();
+                ps2::at1_native_music::disable_original_cue_witness();
+                std::fprintf(stderr,
+                    "[at1-music-cue] archive=0 member=%u starts=%llu headers=%llu blocks=%llu frames=%llu "
+                    "nonzero_frames=%llu stops=%llu rejected=%llu invalidated=%llu; original PCM only\n",
+                    unsigned(s.member),static_cast<unsigned long long>(s.starts),static_cast<unsigned long long>(s.headers),
+                    static_cast<unsigned long long>(s.blocks),static_cast<unsigned long long>(s.frames),
+                    static_cast<unsigned long long>(s.nonzero_frames),static_cast<unsigned long long>(s.stops),
+                    static_cast<unsigned long long>(s.rejected),static_cast<unsigned long long>(s.invalidated));
+            }
+        } original_cue_exit;
+        if (const auto requested=ps2::os::env("PS2_AT1_QA_ORIGINAL_MUSIC_CUE"); !requested.empty()) {
+            std::uint32_t member{};
+            const auto last=requested.data()+requested.size();
+            const auto result=std::from_chars(requested.data(),last,member);
+            if(result.ec!=std::errc{}||result.ptr!=last||member>0x7fffffffu||
+               !ps2::os::env("AT1_LOSSLESS_MUSIC").empty()||
+               !ps2::at1_native_music::configure_original_cue_witness(verified_loaded_elf_sha256,member)) {
+                std::fprintf(stderr,"[at1-music-cue] invalid member, soundtrack override or source mismatch\n");
+                return 2;
+            }
+            original_cue_exit.active=true;
+        }
         // Capture original loop state only. No PCM, network, or per-event disk I/O.
         struct MusicLoopExit {
             std::filesystem::path path;
@@ -910,16 +939,16 @@ static int run_game(int argc, char **argv) {
                 ps2::at1_native_music::disable_trace();
                 if (path.empty()) return;
                 try {
-                    std::ofstream out(path, std::ios::binary);
-                    if (!out) throw std::runtime_error("cannot open trace output");
+                    std::ostringstream out;
                     ps2::at1_native_music::write_trace_json(out);
-                    if (!out) throw std::runtime_error("cannot write trace output");
+                    if (!out) throw std::runtime_error("cannot serialize music trace");
+                    ps2::host::write_music_capture_new(path,out.str());
                 } catch (const std::exception &e) {
                     std::fprintf(stderr, "[at1-music] diagnostic export failed: %s\n", e.what());
                 }
             }
         } music_trace;
-        if (ps2::os::env("AT1_NATIVE_MUSIC_TRACE") == "1") {
+        if (original_cue_exit.active || ps2::os::env("AT1_NATIVE_MUSIC_TRACE") == "1") {
             const auto dir = data_dir / "diagnostics";
             const auto path = dir / "native-music-trace.json";
             if (std::filesystem::is_symlink(dir) || std::filesystem::exists(path) || std::filesystem::is_symlink(path)) {
@@ -1033,6 +1062,9 @@ static int run_game(int argc, char **argv) {
                     std::fprintf(stderr, "[at1-wide] scene_3d_observations=%llu scene_2d_observations=%llu\n",
                         static_cast<unsigned long long>(ps2::at1_widescreen::session().observation_3d_hits()),
                         static_cast<unsigned long long>(ps2::at1_widescreen::session().observation_2d_hits()));
+                if (ps2::os::env("PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK")=="1")
+                    std::fprintf(stderr,"[at1-encounter-source] matched_prepared_vertices=%llu; original list still builds packets\n",
+                        static_cast<unsigned long long>(ps2::at1_widescreen::session().prepared_encounter_vertices()));
                 return status;
             } catch (const std::exception &error) {
                 std::fprintf(stderr, "[ee] session aborted: %s\n", error.what());

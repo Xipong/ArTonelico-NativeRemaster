@@ -234,6 +234,7 @@ int number(const W &s, int lo, int hi, const char *name) { return int(decimal(s,
 using MusicPackCheck = bool (*)(const fs::path &);
 struct Diagnostics {
     W frames, snapshot, scene_capture, scene_audit, present_dir, frame_timing;
+    W qa_original_music_cue;
     uint64_t scene_audit_last = 0;
     std::vector<W> presses;
     std::set<uint64_t> present_frames;
@@ -671,6 +672,12 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
         frame_timing_target(p);
         p.environment[L"PS2_FRAME_LOG"] = p.frame_timing;
     }
+    if (!diagnostics.qa_original_music_cue.empty()) {
+        auto pack = p.environment.find(L"AT1_LOSSLESS_MUSIC");
+        require(pack == p.environment.end() || pack->second.empty(),
+                "--qa-original-music-cue requires the original soundtrack");
+        p.environment[L"PS2_AT1_QA_ORIGINAL_MUSIC_CUE"] = diagnostics.qa_original_music_cue;
+    }
     if (diagnostics.qa_native_encounter_only) p.environment[L"PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK"] = L"1";
     if (!diagnostics.scene_audit.empty()) p.environment[L"PS2_GPU_SCENE_AUDIT"] = diagnostics.scene_audit;
     if (!diagnostics.present_frames.empty()) {
@@ -924,6 +931,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--scene-capture PATH : opt-in scene evidence .json inside user-data; NO interpolation; no overwrite\n"
     "--scene-audit FIRST,LAST : log sealed PC or GS route for up to 4096 source frames\n"
     "--qa-native-encounter-only : hide authenticated encounter sprites when the native HUD rejects them\n"
+    "--qa-original-music-cue MEMBER : attribute original PCM and record controls for one MUSIC.AFS cue\n"
     "--frame-timing PATH : per-refresh timing to a new .txt inside user-data; requires --frames\n"
     "--snapshot PATH : new .ppm inside user-data, existing parent; no overwrite\n"
     "--present-frame FRAME --present-dir DIR : capture actual native presented frames; repeat up to 64 distinct frames within --frames\n"
@@ -960,11 +968,14 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
         else if (arg == L"--qa-native-encounter-only") diagnostics.qa_native_encounter_only = true;
         else if (arg == L"--no-limit") diagnostics.no_limit = true;
         else if (arg == L"--frames" || arg == L"--press" || arg == L"--snapshot" || arg == L"--scene-capture" || arg == L"--scene-audit" ||
-                 arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing") {
+                 arg == L"--present-frame" || arg == L"--present-dir" || arg == L"--frame-timing" ||
+                 arg == L"--qa-original-music-cue") {
             require(i + 1 < args.size(), "missing value: " + utf8(arg));
             W value = args[++i];
             if (arg == L"--frames") { decimal(value, 1, UINT64_MAX, "--frames"); diagnostics.frames = value; }
             else if (arg == L"--press") { validate_press(value); diagnostics.presses.push_back(value); }
+            else if (arg == L"--qa-original-music-cue")
+                diagnostics.qa_original_music_cue = std::to_wstring(decimal(value, 0, INT32_MAX, "--qa-original-music-cue"));
             else if (arg == L"--scene-audit") {
                 diagnostics.scene_audit_last = validate_scene_audit(value);
                 diagnostics.scene_audit = value;

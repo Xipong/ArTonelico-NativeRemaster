@@ -943,6 +943,55 @@ void hud_store(const Cpu &c,std::uint32_t address,std::uint64_t original,
     hud::stage(v);
 }
 }
+void Patch::bind_prepared_encounter(const Cpu &c,
+    const at1_encounter_gauge::PreparedDraw *draw) noexcept {
+    namespace hud=::at1::hud_packets;
+    encounter_input_={};
+    const auto frame=hud::source_frame();
+    const auto sp=c.r[29].w[0];
+    if(!enabled_ || frame_movies_ || !hud::enabled.load(std::memory_order_acquire) ||
+       !draw || (draw->count!=2 && draw->count!=3) || !frame ||
+       !stack_fits(sp,16) || sp<2384 || c.r[5].w[0]!=at1_encounter_gauge::kList)return;
+    encounter_input_={*draw,sp,frame,hud::epoch.load(std::memory_order_acquire)};
+}
+
+bool Patch::prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
+                                  std::uint64_t &xyz) const noexcept {
+    namespace hud=::at1::hud_packets;
+    using namespace at1_encounter_gauge;
+    const auto &input=encounter_input_;
+    if(!input.frame || input.frame!=hud::source_frame() ||
+       input.epoch!=hud::epoch.load(std::memory_order_acquire) ||
+       input.caller_stack!=stack+2384u)return false;
+    const auto desc=ld32(stack+40);
+    if(desc==kFillDescriptor && input.draw.count!=3)return false;
+    const unsigned index=desc==kList?0u:desc==kFillDescriptor?1u:input.draw.count-1;
+    const auto &record=input.draw.sprites[index];
+    if(std::memcmp(record.descriptor.data(),g_ram+desc,record.descriptor.size()) ||
+       std::memcmp(record.sprite.data(),g_ram+sprite,record.sprite.size()))return false;
+
+    // These authored backing/frame extents are checked by the private field
+    // differential. Width of the live fill comes from the prepared sprite.
+    const unsigned fill_width=unsigned(record.sprite[10])|(unsigned(record.sprite[11])<<8);
+    const int x0=desc==kList?457:desc==kFillDescriptor?587-int(fill_width):436;
+    const int x1=desc==kList+96?640:587;
+    const int y0=desc==kList+96?334:399;
+    const int y1=desc==kList+96?448:413;
+    const auto point=[&](int x,int y)->std::optional<std::uint32_t> {
+        const auto gx=(std::int64_t(input.draw.x)+kGsOriginX+x)*16;
+        const auto gy=(std::int64_t(input.draw.y)+kGsOriginY+y)*16;
+        if(gx<0 || gx>65535 || gy<0 || gy>65535)return {};
+        return std::uint32_t(gx)|(std::uint32_t(gy)<<16);
+    };
+    const auto first=point(x0,y0), second=point(x1,y1);
+    const auto actual=std::uint32_t(xyz);
+    if(!first || !second || (actual!=*first && actual!=*second))return false;
+    // Preserve retail Z. Source-derived XY is used only after exact validation
+    // against today's packet while the original material/list call still runs.
+    xyz=(xyz&0xffffffff00000000ull)|(actual==*first?*first:*second);
+    return true;
+}
+
 void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t address,
                             std::uint64_t original) noexcept {
     const auto sp=c.r[29].w[0];
@@ -953,8 +1002,12 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
         hud_store(c,address,original,::at1::hud_packets::Family::dialogue_advance);return;
     }
     if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
-       encounter_gauge_sprite(sp,ld32(sp+40),sprite))
+       encounter_gauge_sprite(sp,ld32(sp+40),sprite)) {
+        if(prepared_encounter_xyz(sp,sprite,original))++prepared_encounter_vertices_;
+        // Keep the existing endpoint path for unmatched source proofs.
+        // Diagnostic render-time fallback semantics therefore do not change.
         hud_store(c,address,original,::at1::hud_packets::Family::encounter);
+    }
 }
 void Patch::hud_number_store(const Cpu &c,std::uint32_t address,std::uint64_t original) noexcept {
     if(at1_battle_hud::number(c.r[29].w[0]))hud_store(c,address,original,::at1::hud_packets::Family::party);

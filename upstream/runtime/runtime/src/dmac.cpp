@@ -11,6 +11,7 @@
 #include "ps2/ee_live.hpp"
 #include "at1_caption_transport.hpp"
 #include "at1_scene_provenance.hpp"
+#include "at1_scene_capture.hpp"
 #include "at1_model_transport.hpp"
 #include "at1_hse_dma_hooks.hpp"
 #include "gs/queue.hpp"
@@ -528,7 +529,7 @@ std::size_t ipu_push_many(const std::uint8_t *qwords, std::size_t count) {
 void reset() {
     model_marker(at1::model_transport::sender.cancel());
     scratch_revision::invalidate();
-    at1_scene_provenance::invalidate();
+    at1_scene_capture::retire_for_guest_reset();
     at1::native_packets::discard_pending();
     for (Channel &c : g_ch) c = Channel{};
     g_ctrl = g_pcr = g_sqwc = g_rbsr = g_rbor = g_stadr = g_enable = 0;

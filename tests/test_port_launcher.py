@@ -716,6 +716,27 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(sorted(p.relative_to(data).as_posix() for p in data.rglob('*')), before)
         self.assertFalse((self.fixture / 'user-data').exists())
 
+    def test_original_music_cue_is_explicit_and_bounded(self):
+        key = 'PS2_AT1_QA_ORIGINAL_MUSIC_CUE'
+        ret, payload = self.call('--dry-run', '--qa-original-music-cue', '00')
+        self.assertEqual(ret.returncode, 0, payload)
+        self.assertEqual(payload['environment'][key], '0')
+        ret, payload = self.call('--dry-run')
+        self.assertEqual(ret.returncode, 0, payload)
+        self.assertNotIn(key, payload['environment'])
+        for val in ('-1', '2147483648', '0x1', ''):
+            ret, payload = self.call('--dry-run', '--qa-original-music-cue', val)
+            self.assertEqual(ret.returncode, 2, payload)
+        pack_dir = self.root / 'cue-other-music'
+        pack_dir.mkdir()
+        manifest = pack_dir / 'tracks.txt'
+        manifest.write_text('synthetic launch-plan input', encoding='utf8')
+        ret, payload = self.call('--dry-run', '--qa-original-music-cue', '0',
+                                 '--music-pack', builder.winpath(manifest))
+        self.assertEqual(ret.returncode, 2, payload)
+        self.assertIn('requires the original soundtrack', payload['error'])
+        self.assertFalse((self.fixture / 'user-data').exists())
+
     def test_encounter_qa_override_is_explicit(self):
         key = 'PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK'
         normal, payload = self.call('--dry-run')

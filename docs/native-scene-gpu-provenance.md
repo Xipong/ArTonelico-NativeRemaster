@@ -68,12 +68,22 @@ is not a retail GPU or display acceptance test.
 
 ## Immutable motion diagnostic endpoint
 
-With both existing diagnostic options enabled, the midpoint experiment can
-reraster a known packed sprite whose two owned captures meet the continuity
-checks. Replay uses only the prefix ending at the earlier submission. The
-original command/arena capture is read-only even during encoding and on
-exceptions: the verified 28-word shape patch is uploaded solely into the
-final private replay buffer. No guest update or drawing function is called.
-This is not a frame sent to the window; clipping or a tile-range change still
-refuses the sample. Full camera and actor allocation-generation ownership are
-not established by a successful midpoint.
+With both existing diagnostic options enabled, the midpoint experiment
+can reraster one qualified packed sprite. The two captured poses must land in
+different render VBlanks: the GPU owner seals the earlier boundary after its
+final flush and submit. Replay includes that boundary's complete compute
+command prefix, so later foreground commands in the earlier frame still run
+in their original order. The later pose proves continuity but its commands
+are not replayed. No absent boundary or ambiguous match can authorize replay.
+
+The original capture is read-only even during encoding and on exceptions:
+the verified 28-word shape patch is uploaded only to its chosen private
+submission. No guest update or drawing function is called. Changed source
+epochs, registry write history, origin, view/model state, sprite material,
+clipping, tile range, or a displacement above four GS pixels per axis refuse
+the sample.
+
+This still is not a frame sent to the window. An observed compute prefix is
+not a proven complete scene/UI/presentation owner. Full camera semantics,
+actor allocation-generation proof, external resource lifetime/visibility and
+real game acceptance remain open; no switch or default changes here.

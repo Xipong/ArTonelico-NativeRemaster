@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstring>
 #include <iostream>
+#include <vector>
 namespace ps2 { bool g_watch_on=false; alignas(16) std::uint8_t g_ram[kRamSize]{}; std::uint8_t g_spr[kScratchpadSize]{}; }
 using namespace ps2;using namespace ps2::at1_native_music;
 constexpr uint32_t H=0x1000,T=0x2000,D=0x3000,J=0x4000,SP=0x5000,HEAD=0x6000,L=0x8000,R=0xa000,INPUT=0xc000;
@@ -14,7 +15,12 @@ bool provide(void*ctx,const ReplacementRequest&r){auto &x=*static_cast<Context*>
  for(auto &v:r.left)v=100;for(auto &v:r.right)v=-100;
  if(x.throwing)throw 1;return !x.fail;
 }
-Cpu setup(Context&ctx,unsigned headerBytes=64,unsigned version=4){std::memset(g_ram,0,sizeof(g_ram));configure_replacement(retail_sha256,provide,&ctx);disable_trace();
+Cpu setup(Context&ctx,unsigned headerBytes=64,unsigned version=4,bool witness=false){std::memset(g_ram,0,sizeof(g_ram));
+ if(witness) {
+  assert(!configure_replacement({},nullptr));
+  assert(configure_original_cue_witness(retail_sha256,17));
+ } else assert(configure_replacement(retail_sha256,provide,&ctx));
+ disable_trace();
  w(H+4,T);w(T+4,D);w(T+8,0x7000);w(D+8,J);w(D+120,0x3a1728);w(D+124,T);w(D+128,0x398558);w(D+132,D);w(D+136,999);
  g_ram[D+12]=3;g_ram[D+13]=4;g_ram[D+14]=2;g_ram[D+15]=18;
  w(D+16,32);w(D+20,48000);w(D+24,64);w(D+80,2);w(D+84,18);w(D+88,32);
@@ -26,7 +32,52 @@ Cpu setup(Context&ctx,unsigned headerBytes=64,unsigned version=4){std::memset(g_
  c.r[16].w[0]=H;c.r[17].w[0]=0;c.r[18].w[0]=17;g_ram[H+1]=1;replacement_observe(c,0x3aa4a8);
  c.r[16].w[0]=T;replacement_observe(c,0x3a13d4);
  c.r[16].w[0]=0x7000;c.r[19].w[0]=T;c.r[18].w[0]=D;c.r[17].w[0]=headerBytes;replacement_observe(c,0x3a1608);
- assert(replacement_stats().headers==1);c.r[16].w[0]=D;return c;
+ assert((witness?original_cue_witness_stats().headers:replacement_stats().headers)==1);c.r[16].w[0]=D;return c;
+}
+void check_original_cue_witness() {
+ Context ctx{};
+ assert(!configure_original_cue_witness("wrong",17));
+ assert(!configure_original_cue_witness(retail_sha256,0x80000000));
+ assert(configure_replacement(retail_sha256,provide,&ctx));
+ assert(!configure_original_cue_witness(retail_sha256,17));
+ auto c=setup(ctx,40,4,true);
+ assert(!configure_replacement(retail_sha256,provide,&ctx));
+ assert(!configure_original_cue_witness(retail_sha256,17));
+ // Right-only and left-only samples both count; a frame with both is counted once.
+ w(L,0x01000017);w(R,0x0000ffff);
+ w(R+62,0x626f0001);
+ const auto before=c;
+ const std::vector<uint8_t> ram(g_ram,g_ram+sizeof(g_ram));
+ replacement_observe(c,0x399688);
+ assert(!std::memcmp(&c,&before,sizeof(c)));
+ assert(!std::memcmp(g_ram,ram.data(),sizeof(g_ram)));
+ auto stats=original_cue_witness_stats();
+ assert(stats.enabled&&stats.member==17&&stats.starts==1&&stats.headers==1);
+ assert(stats.blocks==1&&stats.frames==32&&stats.nonzero_frames==3);
+ assert(!stats.stops&&!stats.rejected&&!stats.invalidated&&!ctx.calls);
+ assert(!replacement_stats().enabled&&!replacement_stats().frames);
+ // Unrelated original cue without a shared owner cannot revoke this one.
+ auto other=c;other.r[4].w[0]=0xb000;other.r[6].w[0]=18;
+ replacement_observe(other,0x3aa378);
+ c.r[31].w[0]=0;
+ replacement_observe(c,0x3a7968);
+ replacement_observe(c,0x399688);
+ stats=original_cue_witness_stats();
+ assert(stats.stops==1&&stats.frames==32&&!stats.rejected);
+ disable_original_cue_witness();
+ assert(!original_cue_witness_stats().enabled);
+ for(int mode=0;mode<4;++mode) {
+  c=setup(ctx,40,4,true);
+  if(mode==0)invalidate_replacement_bindings();
+  if(mode==1)w(J+36,L);
+  if(mode==2) { auto reused=c;reused.r[6].w[0]=18;replacement_observe(reused,0x3aa378); }
+  if(mode==3) { w(0xb000+4,T);replacement_observe(other,0x3aa378); }
+  replacement_observe(c,0x399688);
+  stats=original_cue_witness_stats();
+  assert(stats.starts==1&&stats.headers==1&&!stats.blocks&&!stats.frames);
+  assert((mode==0?stats.invalidated:stats.rejected)==1);
+  disable_original_cue_witness();
+ }
 }
 int main(){Context ctx;auto c=setup(ctx);const auto before=c;
  replacement_observe(c,0x399688);assert(std::memcmp(&c,&before,sizeof c)==0);assert(replacement_stats().frames==32);
@@ -45,5 +96,6 @@ int main(){Context ctx;auto c=setup(ctx);const auto before=c;
  }
  for(auto config: {std::pair{32u,3u},std::pair{36u,4u}}){ctx={};c=setup(ctx,config.first,config.second);replacement_observe(c,0x399688);assert(replacement_stats().frames==32);}
  assert(!configure_replacement("wrong",provide,&ctx));
+ check_original_cue_witness();
  std::cout<<"replacement staged atomic fallback, witnessed baseline, planar stereo and invalidation PASS\n";
 }

@@ -69,3 +69,36 @@ cannot be excluded by this check, so record from a known quiet baseline.
 This narrows a candidate for a subsequent real ownership test. It does not
 attribute mixed audio to the cue, prove transport ACK for pause/resume,
 establish same-clock output, or permit replacing the game's active producer.
+
+### Attribute original PCM without a music pack
+
+The optional original-cue witness reuses the existing source-bound ADX hook
+but runs against the **original loaded game cue** with no pack. It only observes
+the requested archive-0 member. Successful StartAfs and a verified header
+establish the handle → transport → decoder → job chain. Only a completed job
+that passes the original ownership, cursor, stereo, ring, and alias checks
+contributes frame counts. The witness neither writes guest RAM nor provides
+samples, adjusts the guest clock, opens another player, or changes the
+original PCM publication. It exports counts, not PCM. An unrelated cue does
+not contribute; handle reuse or an aliased owner revokes the binding.
+
+For a clean run, expect exactly one observed start, header, and Stop;
+at least one accepted block and one nonzero frame; and no rejection or
+invalidation. The witness's Stop is the original call **entry**, so compare
+with the passive trace above to see the return and the pause/resume calls.
+Stop, owner reuse, reset and attempted state load cannot carry an old binding
+into another generation. A zero-block result or failed witness is a negative
+observation for that run, not proof that the member's PCM is absent. The
+fixture exercises this read-only path with authored RAM; exact game trace,
+control acknowledgement, DMA publication and device ownership remain to be
+qualified in the installed player. The original game producer is not disabled.
+
+From the Windows PLAYER with the original soundtrack selected, run
+`ArTonelico.exe --qa-original-music-cue MEMBER` using a fresh, isolated
+`--user-data` directory. Choose the member for the intended scene, let it
+advance, pause/resume in-game and stop it before closing. The normal launcher
+log ends with `[at1-music-cue]` counters; the same run exports
+`diagnostics/native-music-trace.json` under userdata. Use the existing
+`--qualify-cue 0 MEMBER` option on that file. The PCM witness and shared
+transport trace are complementary: both must pass before making further
+ownership claims. Diagnostic mode does not silence or reroute original audio.

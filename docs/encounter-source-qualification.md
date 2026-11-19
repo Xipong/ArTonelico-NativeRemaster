@@ -11,8 +11,13 @@ The new candidate captures the whole prepared family at the original
 descriptors, sprite records and placement after preparation. It returns copy
 owned values as one unit, never relies on coordinates for ownership, and
 refuses without changing the output if any role or source invariant drifts.
-It is deliberately not hooked to runtime rendering; no production behavior,
-packet suppression, rendering coverage or performance gain is claimed.
+The pinned AOT source now invokes capture just before its original call, after
+native data preparation. The source route binds the saved family to its
+caller stack, frame, reset epoch, and exact live records, then admits its
+computed XY only when it reproduces the same original XYZ endpoint. The
+legacy render-stage option to expose qualified failures remains unchanged.
+The original list call and its packet writes still execute; this is not a
+producer skip, a frame-time claim, or visual acceptance.
 
 The next step is to use the pinned JAL and complete AOT source to prove exact
 live-out and rendering side effects. The list call can change texture/CLUT

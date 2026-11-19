@@ -3,11 +3,15 @@
 #include "at1_hd_textures.hpp"
 #include <algorithm>
 #include <bit>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <new>
+#include <semaphore>
 #include <stdexcept>
+#include <thread>
 
 // Exercise the real allocation/read boundary without production test hooks.
 // In particular, resizing a fixture at its payload allocation proves that a
@@ -52,9 +56,29 @@ struct Scope {
     ~Scope() { stats=nullptr; }
 };
 }
+namespace worker_probe {
+std::atomic<std::size_t> pause_at{};
+std::binary_semaphore entered{0}, proceed{0};
+void observe(std::size_t size) {
+    auto match=size;
+    if (size && pause_at.compare_exchange_strong(match,0)) {
+        entered.release();
+        static_cast<void>(proceed.try_acquire_for(std::chrono::seconds(5)));
+    }
+}
+struct Pause {
+    explicit Pause(std::size_t bytes) { pause_at.store(bytes); }
+    ~Pause() { resume(); }
+    void resume() {
+        if (paused) { paused=false; pause_at.store(0); proceed.release(); }
+    }
+    bool paused=true;
+};
+}
 void *operator new(std::size_t size) {
     cache_probe::observe(size);
     intake_probe::observe(size);
+    worker_probe::observe(size);
     if (auto *p=std::malloc(size?size:1)) return p;
     throw std::bad_alloc{};
 }
@@ -191,6 +215,84 @@ void precedence(const Path &root) {
     // The familiar PCSX2 pack parent remains an accepted user-HD root.
     const auto pack=root/"pack";save(pack/"replacements"/(f.ka+".dds"),dds(0x41));
     c.configure(pack.string());verify(c,f.a,0x41,OverrideLayer::user_hd);
+}
+void background(const Path &root) {
+    using namespace std::chrono_literals;
+    const auto loading=Consumer::UserHdLoading::background;
+    Fixture f(root);
+    Consumer c(locate);
+    constexpr std::size_t large=4u<<20, gate=1u<<20;
+    save(f.hd/(f.kb+".dds"),dds(0x51,2048));
+    save(f.hd/(f.kc+".dds"),dds(0x53,1024));
+    c.configure(f.hd.string(),f.ru.string(),{},loading);
+    worker_probe::Pause pause(gate);
+    for (const auto *source : {&f.b,&f.c}) {
+        source->feed(c);
+        check(!c.lookup(source->request),"cold HD lookup blocked for file intake");
+        check(!c.lookup(source->request),"pending HD lookup published mid-frame");
+    }
+    check(worker_probe::entered.try_acquire_for(3s),"background DDS never reached its payload");
+    auto original=c.snapshot(f.c.request);
+    check(original && original->source.layer==OverrideLayer::none,"pending HD displaced the native original snapshot");
+    verify(c,f.a,0x31,OverrideLayer::localization);
+    check(c.stats().dds_read_bytes==144 && c.stats().load==1,"worker updated the live cache before a frame boundary");
+    c.publish_ready();
+    f.b.feed(c);
+    const auto image=c.lookup(f.b.request);
+    check(image && image->width==2048 && image->blocks[0]==0x51 && c.stats().streamed==1,
+          "ready DDS was not published while the reader was stalled");
+    check(c.stats().dds_read_bytes==large+272,"duplicate request scheduled redundant file intake");
+
+    pause.resume();
+    const auto await=[&](const auto &complete) {
+        const auto deadline=std::chrono::steady_clock::now()+3s;
+        while (!complete() && std::chrono::steady_clock::now()<deadline) {
+            c.publish_ready();
+            std::this_thread::sleep_for(1ms);
+        }
+        check(complete(),"DDS work did not finish within the fixture deadline");
+    };
+    await([&] { return c.stats().streamed==2; });
+    verify(c,f.c,0x53,OverrideLayer::user_hd);
+
+    // Record three ready jobs ahead of a paused fourth. Only one large base
+    // level may enter the cache in a frame, even when the disk is already done.
+    Source d(211);
+    const auto kd=d.key(c);
+    save(f.hd/(f.ka+".dds"),dds(0x54,2048));
+    save(f.hd/(f.kc+".dds"),dds(0x55,4));
+    save(f.hd/(kd+".dds"),dds(0x56,1024));
+    c.configure(f.hd.string(),{},{},loading);
+    worker_probe::Pause throttle(gate);
+    for (const auto *source : {&f.a,&f.b,&f.c,&d}) {
+        source->feed(c);
+        check(!c.lookup(source->request),"cold reconfiguration reused a resident");
+    }
+    check(worker_probe::entered.try_acquire_for(3s),"queued jobs did not reach the frame-budget barrier");
+    c.publish_ready();
+    check(c.stats().streamed==1 && c.stats().cachebytes==large,"one frame published more than its DDS budget");
+    c.publish_ready();
+    check(c.stats().streamed==2 && c.stats().cachebytes==2*large,"the deferred DDS did not progress next frame");
+    throttle.resume();
+    await([&] { return c.stats().streamed==4; });
+    verify(c,f.c,0x55,OverrideLayer::user_hd);
+
+    // While a generation has pending work, reconfigure to a different file
+    // at the same key, then test negative caching on the new generation.
+    c.configure(f.hd.string(),{},{},loading);
+    f.b.feed(c);
+    check(!c.lookup(f.b.request),"generation did not queue new work");
+    save(f.fix/(f.kb+".dds"),dds(0x62));
+    c.configure(f.hd.string(),{},f.fix.string(),loading);
+    c.publish_ready();
+    verify(c,f.b,0x62,OverrideLayer::native_fix);
+    check(!c.stats().streamed,"a result from the old pack generation was applied");
+    save(f.hd/(f.kc+".dds"),Bytes(3));
+    f.c.feed(c);
+    check(!c.lookup(f.c.request),"corrupt background image published");
+    await([&] { return c.stats().bad_dds==1; });
+    const auto read=c.stats().dds_read_bytes;
+    check(!c.lookup(f.c.request) && c.stats().dds_read_bytes==read,"corrupt background image retried");
 }
 void corrupt(const Path &root) {
     Fixture f(root);Consumer c(locate);
@@ -594,6 +696,7 @@ int main(int argc,char **argv) {
         check(argc==3,"test case and isolated fixture root required");
         const std::string mode=argv[1];const Path root=argv[2];
         if (mode=="precedence") precedence(root);
+        else if (mode=="background") background(root);
         else if (mode=="corrupt") corrupt(root);
         else if (mode=="pressure") pressure(root);
         else if (mode=="palette") palette(root);

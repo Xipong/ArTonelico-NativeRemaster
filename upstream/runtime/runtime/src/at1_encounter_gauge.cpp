@@ -73,13 +73,13 @@ void prepare_fill(Cpu &c) {
     c.r[15].sd[0] = left;
 }
 
-bool capture_prepared_draw(const Cpu &c, PreparedDraw &out) noexcept {
+namespace {
+bool capture_prepared(const Cpu &c,std::uint32_t context,PreparedDraw &out) noexcept {
     constexpr std::array sprites{0x415c4cu,kFillSprite,0x415c38u};
     const auto widget=c.r[17].w[0];
-    const auto context=c.r[4].w[0];
     // Require the original field owner and live prepared inputs. The eventual
     // source hook must separately authenticate the dispatch site and code.
-    if(c.r[31].w[0]!=kDrawReturn || c.r[5].w[0]!=kList ||
+    if(c.r[5].w[0]!=kList ||
        !widget || (widget&3u) || widget>kRamSize-96 ||
        !context || (context&3u) || context>kRamSize-64 ||
        c.r[16].w[0]!=kPercent || !ld16(widget+36))return false;
@@ -107,6 +107,17 @@ bool capture_prepared_draw(const Cpu &c, PreparedDraw &out) noexcept {
     }
     out=candidate;
     return true;
+}
+
+}
+
+bool capture_prepared_draw(const Cpu &c,PreparedDraw &out) noexcept {
+    return c.r[31].w[0]==kDrawReturn && capture_prepared(c,c.r[4].w[0],out);
+}
+bool capture_prepared_draw_before_call(const Cpu &c,PreparedDraw &out) noexcept {
+    // jal 119060 at 1CAE50; daddu a0,s2,$zero at 1CAE54.
+    if(ld32(0x1cae50)!=0x0c046418u || ld32(0x1cae54)!=0x0240202du)return false;
+    return capture_prepared(c,c.r[18].w[0],out);
 }
 
 }
