@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -134,6 +135,7 @@ constexpr std::uint32_t kDecodePrims = 64;
 
 
 Mode g_mode = Mode::off;
+bool g_hud_qa_no_encounter_fallback=false;
 // Only the synchronous startup owner may unwind to the player launcher. A
 // driver callback or background worker must keep its existing fatal policy.
 thread_local bool g_initializing = false;
@@ -196,6 +198,7 @@ struct WindowLayer {
     at1::window_ui::Packet packet;
     WGPUBindGroup group=nullptr;
     WGPUBuffer surface=nullptr,draws=nullptr,atlas=nullptr;
+    std::size_t draw_capacity{},atlas_capacity{};
     ~WindowLayer() {
         if(group)wgpuBindGroupRelease(group);
         if(surface)wgpuBufferRelease(surface);
@@ -2937,7 +2940,7 @@ bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints) {
     const auto *pair=&endpoints;
     unsigned examined=0;
     for(std::size_t i=0;i<g_bench.subs.size();++i) {
-        auto &sub=g_bench.subs[i];
+        const auto &sub=g_bench.subs[i];
         for(const auto &a:sub.scene) {
             if(a.source.identity.transaction!=pair->before.transaction||
                a.source.identity.source_frame!=pair->before.source_frame)continue;
@@ -2945,18 +2948,13 @@ bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints) {
                 if(++examined>256)return false; // bounded opt-in work
                 const auto candidate=isolated_replay::sprite_motion_candidate(pair->before,a,pair->after,b,0.5f);
                 if(!candidate||(!candidate->dx&&!candidate->dy))continue;
-                const std::uint64_t at=std::uint64_t(a.params[1])+a.source.shape-a.source.batch;
-                // translate_sprite validates all bounds before changing anything.
-                if(!isolated_replay::replay_sprite_candidate(sub,pair->before,a,pair->after,b,
-                       0.5f,g_scale,g_tile,kRaster))continue;
-                struct Restore {
-                    BenchSubmit &sub;std::size_t at;std::array<std::uint32_t,28> words;
-                    ~Restore(){std::copy(words.begin(),words.end(),sub.arena.begin()+at);}
-                } restore{sub,static_cast<std::size_t>(at),a.shape};
+                isolated_replay::SpritePatch patch;
+                if(!isolated_replay::make_sprite_patch(sub,a,candidate->dx,candidate->dy,
+                       g_scale,g_tile,kRaster,patch))continue;
                 // Resources::run resets private working bindings from the owned
-                // initial image; cache writes are versioned in these submissions.
+                // initial image and patches only the final private upload.
                 const bool ran=g_replay->run(std::span<const BenchSubmit>(g_bench.subs.data(),i+1),
-                    [](const Command &c){return pipeline_of(c);})&&wait_gpu();
+                    [](const Command &c){return pipeline_of(c);},patch.words,patch.offset)&&wait_gpu();
                 std::fprintf(stderr,"[gpu-motion] owned midpoint prefix %s; source=%llu->%llu; presentation-disabled\n",
                     ran?"RERASTERED":"REFUSED",(unsigned long long)pair->before.source_frame,
                     (unsigned long long)pair->after.source_frame);
@@ -4001,6 +3999,10 @@ bool init(Mode m, const SurfaceTarget *target) {
     const bool hd_enabled = g_hd.enabled();
     battle::active = !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
     battle_numbers::active = true;
+    g_hud_qa_no_encounter_fallback =
+        m == Mode::primary && os::env("PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK") == "1";
+    if (g_hud_qa_no_encounter_fallback)
+        std::fprintf(stderr,"[native-hud] QA: verified encounter draws show native failures without GS fallback\n");
     g_hd.enable_original_tracking(true);
     at1::hud_packets::enabled.store(g_hd.tracking(),std::memory_order_release);
     if(!g_hd.tracking()) {
@@ -4228,19 +4230,40 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
     if(!at1::window_ui::same_display(canvas.space.display,current) ||
        current.drawable_width!=int(g_surface_width) || current.drawable_height!=int(g_surface_height))return refuse("stale-window-geometry");
     try {
-        auto layer=std::make_shared<WindowLayer>();
-        if(!at1::window_ui::encode(canvas,layer->packet))return refuse("window-payload-invalid");
-        const auto draw_bytes=layer->packet.draws.size()*sizeof(at1::window_ui::Draw);
-        const auto atlas_bytes=layer->packet.atlas.size()*sizeof(std::uint32_t);
-        const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
+        at1::window_ui::Packet packet;
+        if(!at1::window_ui::encode(canvas,packet))return refuse("window-payload-invalid");
+        const auto draw_bytes=packet.draws.size()*sizeof(at1::window_ui::Draw);
+        const auto atlas_bytes=packet.atlas.size()*sizeof(std::uint32_t);
+        const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize)&~std::uint64_t(3);
         if(draw_bytes>limit || atlas_bytes>limit)return refuse("window-payload-device-limit");
+        if(auto *pending=g_window_pictures.pending_hud(packet);
+           pending && draw_bytes<=pending->draw_capacity && atlas_bytes<=pending->atlas_capacity) {
+            // The previous payload is a byte/field-identical prefix of this
+            // same unpresented frame. Its unused suffix has no GPU readers.
+            const auto draws=pending->packet.draws.size(),pixels=pending->packet.atlas.size();
+            const auto draw_offset=draws*sizeof(at1::window_ui::Draw);
+            const auto atlas_offset=pixels*sizeof(std::uint32_t);
+            wgpuQueueWriteBuffer(g_queue,pending->draws,draw_offset,packet.draws.data()+draws,draw_bytes-draw_offset);
+            if(atlas_bytes>atlas_offset)
+                wgpuQueueWriteBuffer(g_queue,pending->atlas,atlas_offset,packet.atlas.data()+pixels,atlas_bytes-atlas_offset);
+            pending->packet=std::move(packet);return true;
+        }
         if(!make_window_ui_pipeline())return refuse("window-pipeline-unavailable");
+        auto layer=std::make_shared<WindowLayer>();layer->packet=std::move(packet);
+        const auto capacity=[&](std::size_t bytes,std::size_t floor) {
+            if(canvas.layer!=at1::window_ui::Layer::hud)return bytes;
+            // Window UI validity bounds both requested sizes well below
+            // size_t max. Round up for amortized growth, but never past WGPU.
+            return std::size_t(std::min<std::uint64_t>(std::bit_ceil(std::max(bytes,floor)),limit));
+        };
+        layer->draw_capacity=capacity(draw_bytes,256);layer->atlas_capacity=capacity(atlas_bytes,1024);
         const auto buffer=[&](std::size_t bytes,WGPUBufferUsage usage) {
             WGPUBufferDescriptor desc=WGPU_BUFFER_DESCRIPTOR_INIT;desc.size=bytes;desc.usage=usage|WGPUBufferUsage_CopyDst;
             return wgpuDeviceCreateBuffer(g_device,&desc);
         };
         layer->surface=buffer(16,WGPUBufferUsage_Uniform);
-        layer->draws=buffer(draw_bytes,WGPUBufferUsage_Storage);layer->atlas=buffer(atlas_bytes,WGPUBufferUsage_Storage);
+        layer->draws=buffer(layer->draw_capacity,WGPUBufferUsage_Storage);
+        layer->atlas=buffer(layer->atlas_capacity,WGPUBufferUsage_Storage);
         if(!layer->surface || !layer->draws || !layer->atlas)return refuse("window-buffer-allocation");
         const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
         wgpuQueueWriteBuffer(g_queue,layer->surface,0,surface,sizeof surface);
@@ -4252,8 +4275,8 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
         WGPUBindGroupDescriptor desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
         layer->group=wgpuDeviceCreateBindGroup(g_device,&desc);
         if(!layer->group)return refuse("window-group-allocation");
-        // A late/dropped source cannot overwrite a retained page. Each GPU
-        // allocation is immutable; an encoded async job owns its references.
+        // A late/dropped source cannot overwrite a retained page. Once sealed
+        // a layer is immutable; an encoded async job owns its references.
         if(!g_window_pictures.stage(std::move(layer)))return refuse("window-source-retired");
         return true;
     } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}
@@ -5009,9 +5032,11 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
 void stats() {
     const auto hud_accepted = g_hud_accepted.load(std::memory_order_relaxed);
     const auto hud_refused = g_hud_refused.load(std::memory_order_relaxed);
-    if(hud_accepted || hud_refused)
-        std::fprintf(stderr,"[native-hud] admitted=%llu fallback=%llu (draw admission, not present count)\n",
-            static_cast<unsigned long long>(hud_accepted),static_cast<unsigned long long>(hud_refused));
+    const auto encounter_hidden = g_hud_encounter_qa_hidden.load(std::memory_order_relaxed);
+    if(hud_accepted || hud_refused || encounter_hidden)
+        std::fprintf(stderr,"[native-hud] admitted=%llu fallback=%llu encounter_qa_hidden=%llu (draw admission, not present count)\n",
+            static_cast<unsigned long long>(hud_accepted),static_cast<unsigned long long>(hud_refused),
+            static_cast<unsigned long long>(encounter_hidden));
     if (g_mode == Mode::off) return;
     if (tiles::owner()) finish_tiles(true);  // the lists of the batches that were flushed but not submitted yet count in the fingerprint below; not from the emulation thread,
                                              // which calls this at the end of a run while the window thread may still be placing jobs (a crash at the end, 2026-11-11)

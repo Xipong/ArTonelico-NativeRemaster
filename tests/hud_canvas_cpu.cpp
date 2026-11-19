@@ -358,10 +358,15 @@ int main(int argc,char **argv) {
         check(hud::solid(p,s,0x80010203,one) && hud::solid(p,s,0x40040506,two),"builder source images constructed");
         check(builder.append(p,s,one,submit),"first accepted candidate");
         check(admitted.layer==ui::Layer::hud && admitted.frame==61 && admitted.owner_epoch==7 && admitted.space==s && admitted.images.size()==1,"exact layer frame epoch display captured");
+        const auto *first_pixels=builder.pending().images[0].pixels.data();
         auto other=p;other.first.owner=other.second.owner=0x9999;other.first.family=other.second.family=packets::Family::encounter;
         check(builder.append(other,s,two,submit) && admitted.images.size()==2 && same(admitted.images[0],one) && same(admitted.images[1],two),"different HUD owners keep original source order in one frame");
+        check(builder.pending().images[0].pixels.data()==first_pixels,"accepted append does not deep-copy the earlier image");
         const auto retained=builder.pending();const auto previous_submit=submits;
         allow=false;check(!builder.append(p,s,one,submit) && same(builder.pending(),retained) && same(admitted,retained) && submits==previous_submit+1,"rejected same-frame GPU candidate is atomic");
+        const auto no_storage=[](const ui::Canvas &)->bool {throw std::bad_alloc{};};
+        check(!builder.append(p,s,one,no_storage) && same(builder.pending(),retained) &&
+              builder.pending().images[0].pixels.data()==first_pixels,"allocation failure rolls back in-place append");
         auto next=p;next.first.frame=next.second.frame=62;
         check(!builder.append(next,s,one,submit) && same(builder.pending(),retained),"rejected next frame retains previous builder state");
         allow=true;check(builder.append(next,s,two,submit) && builder.pending().images.size()==1 && builder.pending().frame==62,"new source starts complete new canvas");

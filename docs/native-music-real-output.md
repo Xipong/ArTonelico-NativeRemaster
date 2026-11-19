@@ -46,3 +46,26 @@ This is not hardware SIF timing, device/listening validation, complete-track/loo
 qualification, save-state qualification, or an HD-pack takeover. Production
 replacement code, original fallback, shared ownership and loop defaults are
 unchanged.
+
+## Picking a live cue to qualify
+
+Use the installed player's existing opt-in passive trace (see
+[trace scope](NATIVE_MUSIC_PASSIVE_TRACE.md)) to capture from before the cue starts.
+For a chosen AFS archive/member, record start, running playback, pause, resume,
+running playback again, and stop. Use the actual AFS archive ID for the capture:
+
+```sh
+python tools/summarize_music_trace.py trace.json --qualify-cue ARCHIVE MEMBER
+```
+
+A passing report needs exactly one observed occurrence of the chosen cue, no
+overlapping observed cue, no capture capacity loss, an observed Stop return,
+and valid game-time and shared ADMA counters before pause and advancing after
+resume. Exit 1 means the observations are insufficient; the report gives the
+reason. This intentionally does not reject a trace for ordinary poll coalescing
+or stride sampling. An already active cue whose start was outside the recording
+cannot be excluded by this check, so record from a known quiet baseline.
+
+This narrows a candidate for a subsequent real ownership test. It does not
+attribute mixed audio to the cue, prove transport ACK for pause/resume,
+establish same-clock output, or permit replacing the game's active producer.

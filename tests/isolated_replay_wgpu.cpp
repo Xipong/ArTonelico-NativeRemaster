@@ -160,6 +160,14 @@ struct P { a:vec4<u32>, b:array<vec4<u32>,15> }
     auto first=read(isolated.working(0),sizes[0]);require(first[0]==70&&first[1]==94,"cache writes reordered or initial state lost");
     for(unsigned i=0;i<8;++i)if(i!=2&&i!=3){auto words=read(source[i],sizes[i]);for(auto v:words)require(v==999,"LIVE resource mutated");}
     require(isolated.run(subs,lookup),"second replay");require(read(isolated.working(0),sizes[0])==first,"replay did not reset its mutable state");
+    const std::array<unsigned,1> last_patch{23};
+    require(isolated.run(subs,lookup,last_patch,0),"final-arena patch");
+    const auto patched=read(isolated.working(0),sizes[0]);
+    require(patched[0]==first[0]&&patched[1]==first[1]+6,"patch escaped final submission");
+    require(subs[0].arena[0]==17&&subs[1].arena[0]==17,"capture mutated");
+    require(!isolated.run(subs,lookup,last_patch,1),"out of bounds final-arena patch admitted");
+    require(read(isolated.working(0),sizes[0])==patched,"patch refusal mutated working state");
+    require(isolated.run(subs,lookup)&&read(isolated.working(0),sizes[0])==first,"patch leaked into unmodified replay");
     subs[0].commands[0].param=1;require(!isolated.run(subs,lookup),"bad dynamic offset admitted");subs[0].commands[0].param=0;
     subs[0].cache_writes[0].offset=8;require(!isolated.run(subs,lookup),"out of bounds cache write admitted");
     require(read(isolated.working(0),sizes[0])==first,"refusal changed working state");
@@ -204,6 +212,12 @@ struct P { a:vec4<u32>, b:array<vec4<u32>,15> }
     require(isolated.run(std::vector<Submission>{sprite},sprite_lookup),"source raster");auto start=read(isolated.working(0),sizes[0]);
     require(isolated.run(endpoint,sprite_lookup),"endpoint raster");auto end=read(isolated.working(0),sizes[0]);
     require(isolated.run(middle,sprite_lookup),"midpoint raster");auto mid=read(isolated.working(0),sizes[0]);
+    isolated_replay::SpritePatch patch;
+    require(isolated_replay::make_sprite_patch(sprite,receipt,2,0,1,16,2,patch),"immutable midpoint refused");
+    require(isolated.run(std::vector<Submission>{sprite},sprite_lookup,patch.words,patch.offset),
+            "immutable midpoint raster");
+    require(read(isolated.working(0),sizes[0])==mid,"private patch changed midpoint pixels");
+    require(sprite.arena==source_words,"midpoint mutated captured arena");
     for(unsigned y=0;y<16;++y)for(unsigned x=0;x<16;++x){
         const auto at=2048+address32(0,1,x,y)/4;
         const auto want=[&](unsigned lo){return y>=2&&y<6&&x>=lo&&x<lo+4?0x800102f0u:0u;};

@@ -64,3 +64,16 @@ still missing. No intermediate gameplay frame is enabled. The targeted test
 executes the production wait function with controlled callback statuses, checks
 worker-drain/fence order, and verifies exact-submission and epoch refusal. This
 is not a retail GPU or display acceptance test.
+
+
+## Immutable motion diagnostic endpoint
+
+With both existing diagnostic options enabled, the midpoint experiment can
+reraster a known packed sprite whose two owned captures meet the continuity
+checks. Replay uses only the prefix ending at the earlier submission. The
+original command/arena capture is read-only even during encoding and on
+exceptions: the verified 28-word shape patch is uploaded solely into the
+final private replay buffer. No guest update or drawing function is called.
+This is not a frame sent to the window; clipping or a tile-range change still
+refuses the sample. Full camera and actor allocation-generation ownership are
+not established by a successful midpoint.

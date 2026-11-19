@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 namespace ps2 {
@@ -26,6 +27,25 @@ constexpr std::uint32_t wide_x(std::uint32_t x) noexcept {
 // owns calls, delay slots, resumption and return; these replace its data prep.
 void prepare_tint(Cpu &c);    // 1CAD50 up to the original HSV conversion call
 void prepare_fill(Cpu &c);    // 1CADB4 up to the original sprite list call
+
+// Immutable, packet-free inputs to the one AT_ENCOUNT family. The array
+// follows the owner's original draw order: backing, optional fill, frame.
+// Authored source metadata is copied, not inferred from TEX0 or screen bounds.
+struct PreparedSprite {
+    std::array<std::uint8_t,48> descriptor{};
+    std::array<std::uint8_t,20> sprite{};
+};
+struct PreparedDraw {
+    std::array<PreparedSprite,3> sprites{};
+    std::int32_t x{}, y{};
+    unsigned count{};
+};
+
+// At the 119060 list entry reached from the bound 1CAE50 call, after the JAL
+// delay slot. This reads the prepared source only. It is NOT a render
+// acceptance signal and must never suppress the original list call by itself.
+// On refusal the output, CPU, RAM, and scratch are unchanged.
+bool capture_prepared_draw(const Cpu &c, PreparedDraw &out) noexcept;
 
 }
 }

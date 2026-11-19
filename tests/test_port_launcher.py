@@ -716,6 +716,44 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(sorted(p.relative_to(data).as_posix() for p in data.rglob('*')), before)
         self.assertFalse((self.fixture / 'user-data').exists())
 
+    def test_encounter_qa_override_is_explicit(self):
+        key = 'PS2_AT1_QA_NO_ENCOUNTER_GS_FALLBACK'
+        normal, payload = self.call('--dry-run')
+        self.assertEqual(normal.returncode, 0, payload)
+        self.assertNotIn(key, payload['environment'])
+        qa, payload = self.call('--dry-run', '--qa-native-encounter-only')
+        self.assertEqual(qa.returncode, 0, payload)
+        self.assertEqual(payload['environment'][key], '1')
+        self.assertFalse(payload['launched'])
+        self.assertFalse((self.fixture / 'user-data').exists())
+
+    def test_frame_timing_is_explicit_and_cannot_overwrite(self):
+        data = self.root / 'timing данные'
+        data.mkdir()
+        target = data / 'frame-timing.txt'
+        path = builder.winpath(target)
+        opts = ('--dry-run', '--user-data', builder.winpath(data))
+        result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path)
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertEqual(payload['environment']['PS2_FRAME_LOG'], path)
+        self.assertFalse(list(data.iterdir()))
+        result, payload = self.call(*opts, '--frames', '1200')
+        self.assertEqual(result.returncode, 0, payload)
+        self.assertNotIn('PS2_FRAME_LOG', payload['environment'])
+        for diagnostic in [('--frame-timing', path),
+                           ('--frames', '1200', '--frame-timing', path, '--scene-audit', '10,20'),
+                           ('--frames', '1200', '--frame-timing', builder.winpath(self.root / 'outside.txt')),
+                           ('--frames', '1200', '--frame-timing', builder.winpath(data / 'other.json'))]:
+            with self.subTest(diagnostic=diagnostic):
+                result, payload = self.call(*opts, *diagnostic)
+                self.assertEqual(result.returncode, 2, payload)
+                self.assertFalse(list(data.iterdir()))
+        target.write_bytes(b'previous measurement')
+        result, payload = self.call(*opts, '--frames', '1200', '--frame-timing', path)
+        self.assertEqual(result.returncode, 2, payload)
+        self.assertIn('overwrite', payload['error'])
+        self.assertEqual(target.read_bytes(), b'previous measurement')
+
     def test_snapshot_boundaries_reject_before_launch_mutation(self):
         data = self.root / 'capture owned'
         data.mkdir()

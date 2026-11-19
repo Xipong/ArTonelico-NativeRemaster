@@ -3,6 +3,7 @@
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
+#include <cstring>
 
 namespace ps2::at1_encounter_gauge {
 namespace {
@@ -70,6 +71,42 @@ void prepare_fill(Cpu &c) {
     c.r[13].sd[0] = u;
     c.r[14].sd[0] = width;
     c.r[15].sd[0] = left;
+}
+
+bool capture_prepared_draw(const Cpu &c, PreparedDraw &out) noexcept {
+    constexpr std::array sprites{0x415c4cu,kFillSprite,0x415c38u};
+    const auto widget=c.r[17].w[0];
+    const auto context=c.r[4].w[0];
+    // Require the original field owner and live prepared inputs. The eventual
+    // source hook must separately authenticate the dispatch site and code.
+    if(c.r[31].w[0]!=kDrawReturn || c.r[5].w[0]!=kList ||
+       !widget || (widget&3u) || widget>kRamSize-96 ||
+       !context || (context&3u) || context>kRamSize-64 ||
+       c.r[16].w[0]!=kPercent || !ld16(widget+36))return false;
+    const auto origin_x=list_position(ld32(widget+4),kGsOriginX);
+    const auto origin_y=list_position(ld32(widget+8),kGsOriginY);
+    if(c.r[6].w[0]!=origin_x || c.r[7].w[0]!=origin_y)return false;
+    const unsigned progress=ld8(widget+87);
+    if(progress>kPercent)return false;
+    const auto width=progress*kFillWidth/kPercent;
+    if(ld16(kFillSprite+2)!=kFillWidth-width ||
+       ld16(kFillSprite+10)!=width ||
+       ld16(kFillDescriptor+4)!=kFillRight-width)return false;
+
+    PreparedDraw candidate;
+    candidate.x=static_cast<std::int32_t>(origin_x);
+    candidate.y=static_cast<std::int32_t>(origin_y);
+    for(unsigned i=0;i<sprites.size();++i) {
+        const auto descriptor=kList+i*48;
+        if(ld32(descriptor)!=sprites[i] || ld16(descriptor+8)!=0 ||
+           ld16(descriptor+12)!=0)return false;
+        if(i==1 && !width)continue;
+        auto &copy=candidate.sprites[candidate.count++];
+        std::memcpy(copy.descriptor.data(),g_ram+descriptor,copy.descriptor.size());
+        std::memcpy(copy.sprite.data(),g_ram+sprites[i],copy.sprite.size());
+    }
+    out=candidate;
+    return true;
 }
 
 }

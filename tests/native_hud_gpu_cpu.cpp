@@ -40,6 +40,7 @@ at1::hd::Consumer g_hd(hd_locate),g_battle_probe(hd_locate);
 namespace battle=at1::battle_materials;
 namespace battle_numbers=at1::battle_numbers;
 Mode g_mode=Mode::primary;
+bool g_hud_qa_no_encounter_fallback=false;
 void *g_device=reinterpret_cast<void *>(1),*g_surface=reinterpret_cast<void *>(2);
 constexpr unsigned kNativeUi=0;
 bool g_pipelines[1]={true};
@@ -129,7 +130,8 @@ State state(bool textured=true) {
     return s;
 }
 void reset() {
-    g_hud_builder.reset();g_hud_accepted=g_hud_refused=0;
+    g_hud_builder.reset();g_hud_accepted=g_hud_refused=g_hud_encounter_qa_hidden=0;
+    g_hud_qa_no_encounter_fallback=false;
     boundary::accepted={};boundary::accepting=true;boundary::invalidate_on_flush=false;
     boundary::submits=boundary::flushes=boundary::fallbacks=0;
     g_mode=Mode::primary;g_device=reinterpret_cast<void *>(1);g_surface=reinterpret_cast<void *>(2);g_pipelines[0]=true;
@@ -233,6 +235,46 @@ void atomicity() {
     begin("queued GS writes invalidate before snapshot");reset();upload_original();boundary::invalidate_on_flush=true;
     check(!draw(state(),v,p),"GPU-written source trusted stale upload bytes");
     check(boundary::flushes==1 && boundary::submits==0,"snapshot preceded queued writer retirement");
+}
+void encounter_fail_visible() {
+    begin("encounter QA scopes visible fallback suppression");reset();
+    auto p=pair(500,100,508,104,500,508);
+    p.first.family=p.second.family=provenance::Family::encounter;
+    const auto v=vertices(p);
+    const auto s=state();
+    check(!draw(s,v,p),"default missing material must leave original raster");
+    check(g_hud_encounter_qa_hidden==0 && boundary::fallbacks==1,"unexpected default QA suppression");
+
+    g_hud_qa_no_encounter_fallback=true;
+    check(draw(s,v,p),"QA missing material must expose failure");
+    check(g_hud_encounter_qa_hidden==1 && g_hud_accepted==0 && boundary::submits==0,
+        "QA suppression counted as native or submitted a partial canvas");
+    upload_original();
+    check(draw(s,v,p),"QA disrupted successful native encounter");
+    check(g_hud_encounter_qa_hidden==1 && g_hud_accepted==1 && boundary::submits==1,
+        "successful native draw mislabeled as QA failure");
+
+    boundary::accepting=false;
+    check(draw(s,v,p),"QA rejected composition concealed by fallback");
+    check(g_hud_encounter_qa_hidden==2 && boundary::accepted.images.size()==1,
+        "QA failure lost prior admission or did not count");
+    auto unrelated=p;
+    unrelated.first.family=unrelated.second.family=provenance::Family::party;
+    check(!draw(s,v,unrelated),"QA suppressed unrelated party draw");
+    check(!draw_original_hud(s,v.data(),2),"QA suppressed draw without source proof");
+    auto transformed=p;transformed.second.original=xyz(509,104);
+    check(!draw(s,v,transformed),"QA suppressed transformed endpoints");
+    auto wrong=v;wrong[1].x+=16;
+    check(!draw(s,wrong,p),"QA suppressed mismatching primitives");
+    check(!draw(state(false),v,p),"QA suppressed unproven solid primitive");
+    auto depth=s;depth.ctx[0].zbuf=0;
+    check(!draw(depth,v,p),"QA suppressed draw with depth side effects");
+    ui::publish_display({1280,720,1920,1080,display.revision+1});
+    check(!draw(s,v,p),"QA suppressed stale viewport proof");
+    ui::publish_display(display);provenance::epoch=8;
+    check(!draw(s,v,p),"QA suppressed stale epoch");
+    check(g_hud_encounter_qa_hidden==2 && g_hud_accepted==1,
+        "QA escaped authenticated encounter failure scope");
 }
 void gate_refusals() {
     begin("production GS state and claim gates");reset();upload_original();const auto p=pair(),good=p;const auto v=vertices(p);const auto s=state();
@@ -467,7 +509,7 @@ void dense_caption() {
 int main() {
     try {
         ps2::gs::build_tables();ps2::gs::swizzle_tables(ps2::gs::gpu::g_swizzle);
-        fixture::original_material();fixture::atomicity();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
+        fixture::original_material();fixture::atomicity();fixture::encounter_fail_visible();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
             <<" actual_adapter=1 real_consumer=1 gs_tables=1 controlled_flush=1 controlled_canvas_submit=1"

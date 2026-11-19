@@ -16,6 +16,7 @@ def test_runtime_scene_motion(tmp_path):
     unit = unit.replace('params,arena;};', 'params,arena;std::vector<ps2::at1_scene_provenance::GpuReceipt> scene;};')
     support = r'''
 #include <memory>
+#include <span>
 #include <stdexcept>
 namespace at1_scene_capture=ps2::at1_scene_capture;
 namespace isolated_replay=ps2::gs::isolated_replay;
@@ -27,10 +28,13 @@ bool fence_ok=true;
 bool wait_gpu(){return fence_ok;}
 struct Probe {
  unsigned calls=0;bool fail=false,throw_now=false;
- template<class Subs,class Lookup> bool run(const Subs &subs,Lookup lookup){
+ template<class Subs,class Lookup> bool run(const Subs &subs,Lookup lookup,
+                                             std::span<const unsigned> patch,std::size_t offset){
   ++calls;assert(subs.size()==1); // never include later endpoint's submission
   assert(subs[0].scene_submission==7);
-  assert(std::bit_cast<float>(subs[0].arena[68])==4.f); // actual midpoint words
+  assert(std::bit_cast<float>(subs[0].arena[68])==2.f); // immutable captured endpoint
+  assert(offset==64&&patch.size()==28);
+  assert(std::bit_cast<float>(patch[4])==4.f); // actual private midpoint words
   assert(lookup(subs[0].commands[0])==kRaster);
   if(throw_now)throw std::runtime_error("private allocation");
   return !fail;
@@ -61,7 +65,7 @@ auto g_replay=std::make_unique<Probe>();
     g_bench.subs[1].scene.assign(257,second);
     for(auto &receipt:g_bench.subs[1].scene)receipt.source.identity.source_frame=900;
     assert(!verify_owned_motion_prefix(pair)&&g_replay->calls==calls);
-    std::cout<<"production runtime prefix handoff, fence/refusal/exception restoration PASS\n";
+    std::cout<<"production runtime prefix handoff, fence/refusal/exception ownership PASS\n";
 '''
     unit=unit.replace('auto candidate=sprite_motion_candidate',checks+'\n    auto candidate=sprite_motion_candidate')
     path=tmp_path/'runtime-motion.cpp';path.write_text(unit)

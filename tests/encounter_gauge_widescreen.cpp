@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
@@ -67,6 +68,7 @@ struct GuestDraw {
     std::array<std::uint8_t, 64> context{};
     std::array<std::uint8_t, 4096> stack{};
     std::array<std::uint8_t, 256> gif{};
+    std::optional<at1_encounter_gauge::PreparedDraw> prepared;
 
     void capture(const Cpu &c) {
         cpu=c;
@@ -79,6 +81,11 @@ struct GuestDraw {
         copy(context,kContext);
         copy(stack,kSp-stack.size());
         copy(gif,kBuffer);
+        if (c.pc==0x119060 && c.r[31].w[0]==at1_encounter_gauge::kDrawReturn) {
+            prepared.emplace();
+            check(at1_encounter_gauge::capture_prepared_draw(c,*prepared),"bound producer capture");
+            check(prepared->count==(ld8(kWidget+87)?3u:2u),"prepared family coverage");
+        }
     }
 
     void compare_to(const GuestDraw &other) const {
@@ -91,6 +98,16 @@ struct GuestDraw {
         check(widget==other.widget && list==other.list && sprite==other.sprite,"guest widget/descriptor/sprite bytes");
         check(context==other.context && stack==other.stack,"guest context/stack bytes");
         check(gif==other.gif,"GIF bytes differ from retail AOT");
+        check(bool(prepared)==bool(other.prepared),"producer capture availability");
+        if (prepared) {
+            check(prepared->x==other.prepared->x && prepared->y==other.prepared->y &&
+                  prepared->count==other.prepared->count,"producer capture geometry");
+            for(unsigned i=0;i<prepared->count;++i) {
+                check(prepared->sprites[i].descriptor==other.prepared->sprites[i].descriptor &&
+                      prepared->sprites[i].sprite==other.prepared->sprites[i].sprite,
+                      "producer capture source bytes differ from retail AOT");
+            }
+        }
     }
 };
 
@@ -221,6 +238,7 @@ int main(int argc,char **argv) { try {
             equivalent({percent,hue,true,true});
         }
     equivalent({70,76,false});
+    equivalent({0,1},true);
     equivalent({61,1},true);
     equivalent({100,99,true,true},true);
     constexpr std::array<unsigned,4> fills{100,61,1,0};
