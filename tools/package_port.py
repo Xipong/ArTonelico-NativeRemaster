@@ -31,7 +31,7 @@ RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'l
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
 EMBEDDED_ENTRY_SOURCES = {
     'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
-    'native/at1_player_settings.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
+    'native/at1_player_settings.hpp', 'native/at1_resource_selection.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
 }
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
 COMPONENT_LAYOUT = 'disc.at1layout'
@@ -59,7 +59,8 @@ RETIRED_PAK_SOURCES = {'at1_game_data_pak.hpp', 'at1_game_data_pak.cpp'}
 FONT_FILES = ('assets/fonts/profiles.json', 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf',
               'assets/fonts/mplusrounded1c/OFL.txt', 'assets/fonts/mplusrounded1c/NOTICE.txt',
               'assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf', 'assets/fonts/ptserifcaption/OFL.txt')
-READER_FILES = ('README-launcher.md', 'docs/steam-deck.md', 'docs/portable-package.md', 'config/launcher-defaults.ini')
+READER_FILES = ('README-launcher.md', 'docs/steam-deck.md', 'docs/portable-package.md', 'config/launcher-defaults.ini',
+                'docs/native-resource-selection.md', 'config/resource-pack.example.at1pack')
 TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text_bootstrap.hpp', 'at1_text_overlay.hpp', 'at1_text_flow.hpp')
 RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',

@@ -1,0 +1,18 @@
+AT1_RESOURCE_SOURCES_V1
+# Copy this file beside your own pack folders; paths are relative to this file.
+# Missing rows mean original. A complete selected pack never inherits sources.
+text original
+ui_text original
+text_edits original
+textures original
+texture_locale original
+texture_fixes original
+music original
+labels original
+battle_text original
+# Example replacements (replace the corresponding original row; no duplicates):
+# text "text/opening.at1ru"
+# ui_text "text/basic-ui.at1ui"
+# text_edits "text/opening.at1text"
+# textures "art/replacements"
+# music "music/manifest.txt"
