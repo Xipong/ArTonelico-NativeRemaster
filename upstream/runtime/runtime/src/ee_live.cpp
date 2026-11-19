@@ -1,18 +1,5 @@
 #include "ps2/ee_live.hpp"
 
-#ifdef __EMSCRIPTEN__
-
-// The browser build has no compiler to call: code the build does not know still stops the game there.
-namespace ps2::ee::live {
-void start(const std::string &, const std::string &, const std::string &) {}
-void start(std::span<const std::uint8_t>, const std::string &, const std::string &) {}
-bool active() { return false; }
-bool has_loaded_libraries() { return false; }
-bool translate_missing(std::uint32_t) { return false; }
-void frame_tick() {}
-}  // namespace ps2::ee::live
-
-#else
 
 #include "live_build.hpp"
 
@@ -1329,5 +1316,3 @@ bool translate_missing(std::uint32_t pc) {
 }
 
 }  // namespace ps2::ee::live
-
-#endif
