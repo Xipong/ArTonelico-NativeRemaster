@@ -86,6 +86,13 @@ def composed():
             else:
                 options = {'desktop_modal': True} if mode in ('pointer', 'recipe_pointer') else {}
                 receipt = module.instrument(stage, destination, elf, **options)
+            # Mirror the production driver: API helpers may also write their
+            # own receipt name, while the build owns one stable artifact name.
+            receipt_path = destination / dict(build.NATIVE_TRANSFORMS)[mode]
+            if receipt_path.exists():
+                assert json.loads(receipt_path.read_text()) == receipt
+            else:
+                receipt_path.write_text(json.dumps(receipt, indent=2) + '\n')
             # Every stage is an authenticated fresh copy; the next stage may not
             # hide a lost callback behind a stale sidecar.
             receipts[mode] = receipt
@@ -166,13 +173,16 @@ def test_current_thirteen_stage_pipeline_preserves_real_callbacks(composed):
     assert final['unit_0000.cpp'].count('session().finish(c)') == 1
     assert final['unit_0000.cpp'].count('L_001037F0:\n'
         '    if (ps2::at1_native_lzr::decode_tokens(c)) { goto L_001039AC; }\n') == 1
-    assert set(receipts['resource']['hooks']) == {
+    expected_resource_hooks = {
         '001003C0', '00102298', '0010243C', '001037F0', '0010694C',
         '00125C00', '00126790', '00127F08', '00128728', '0014EFE4',
         '0014F0D4', '0014F4A0', '0014FDA8', '001AF104', '001AF14C',
         '001B248C', '001B24B0', '001DB6E8', '002DBAF0', '002DBB60',
         '002DBB7C', '002DD488', '002DD6C0', '003D5BB8', '003D70DC',
         '003D7158', '003D7178'}
+    expected_resource_hooks.update(f'{pc:08X}' for pc, _, _ in modules['resource'].ITEM_EFFECT_HOOKS.values())
+    expected_resource_hooks.update(('00195D4C', '00195DA0', '00194FD0', '00195040'))
+    assert set(receipts['resource']['hooks']) == expected_resource_hooks
     audio_hooks = receipts['audio']['hooks']
     assert len(audio_hooks) == 37
     for pc in modules['audio'].HOOKS:
