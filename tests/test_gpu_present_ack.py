@@ -56,8 +56,13 @@ def presentation_scopes(source: str) -> str:
     source = source.replace(submit, standin, 1)
     for marker, body in [
         ('void flush_all() {', '{}'),
-        ('bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8], std::uint64_t source_frame = 0, bool non_movie_source = false) {', '{ (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source; return false; }'),
-        ('std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at) {', '{ (void)src; return 0; }'),
+        ('bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std::uint32_t (&blit)[8], std::uint64_t source_frame = 0, bool non_movie_source = false) {', '''{
+            (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source;
+            // Scene resources are consumed only by the recording bodies omitted here.
+            (void)g_scene_group; (void)g_scene_pixels; (void)g_scene_capacity;
+            return false;
+        }'''),
+        ('std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at) {', '{ (void)src; (void)scratch_at; return 0; }'),
         ('void push_display(const DisplaySource &src, std::uint32_t param) {', '{ (void)src; (void)param; ++fake::display_calls; }'),
     ]:
         original = scope(source, marker)
