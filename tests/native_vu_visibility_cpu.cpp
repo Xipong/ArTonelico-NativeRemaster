@@ -18,7 +18,7 @@ std::uint32_t source_clip(const ps2::Vu0Regs&r){
 struct Fixture {
     Sender sender;ps2::Vu0Regs regs{};std::array<std::uint8_t,16384>mem{};unsigned first=0;
     void start(float x=1.1f,float y=0,float z=0,unsigned offset=0,bool auth=true,unsigned entry=0x220){
-        first=offset;mem.fill(0);regs={};regs.vf[7].w[0]=bits(2048);regs.vf[8].w[0]=bits(1);regs.vf[7].w[3]=bits(1);regs.vf[19].w[0]=bits(x);regs.vf[19].w[1]=bits(y);regs.vf[19].w[2]=bits(z);
+        first=offset;mem.fill(0);regs={};regs.vf[7].w[0]=bits(2048);regs.vf[8].w[0]=bits(1.f/320);regs.vf[7].w[3]=bits(1);regs.vf[19].w[0]=bits(x);regs.vf[19].w[1]=bits(y);regs.vf[19].w[2]=bits(z);
         sender.begin(auth,entry);
         put(mem,first*16,std::uint64_t(3)|32768ull|(1ull<<46)|(4ull<<47)|(3ull<<60));put(mem,first*16+8,std::uint64_t(0x512));
     }
@@ -51,7 +51,7 @@ int main(int argc,char**argv){
     f.start();f.regs.vf[19].w[0]=0x7f800000;for(unsigned i=0;i<3;++i)f.vertex(i);check(!f.seal(m));
     // The GIF register list is supplied by the caller, not fixed by the
     // authenticated microcode. A marked XYZ cannot borrow unobserved vertices.
-    for(auto regs:{0x555ull,0x542ull,0x502ull,0x152ull,0x51512ull}) {
+    for(auto regs:{0x555ull,0x542ull,0x502ull,0x152ull,0x51512ull,0x412ull}) {
         f.start();put(f.mem,8,regs);for(unsigned i=0;i<3;++i)f.vertex(i);check(!f.seal(m));
     }
     for(unsigned prim:{0u,1u,2u,5u,6u,7u}) {
@@ -67,6 +67,21 @@ int main(int argc,char**argv){
         check(f.sender.seal(f.mem.data(),0,12,m)==(address==0));
     }
     f.start();put(f.mem,0,(dword(f.mem.data())&~(7ull<<47))|(3ull<<47));for(unsigned i=0;i<3;++i)f.vertex(i);check(f.seal(m));
+    for(float scale:{1.f/160,1.f/640,1.f/1024,1.f/2048}) {
+        f.start();f.regs.vf[8].w[0]=bits(scale);for(unsigned i=0;i<3;++i)f.vertex(i);check(!f.seal(m));
+    }
+    f.start(2.2f);f.regs.vf[7].w[3]=bits(2);f.regs.vf[8].w[0]=bits(1.f/160);
+    for(unsigned i=0;i<3;++i)f.vertex(i);check(f.seal(m));
+    for(unsigned component:{0u,4u})for(auto value:{65536u,0xffffffffu,0x80000000u})for(unsigned vertex=0;vertex<3;++vertex) {
+        f.start();
+        for(unsigned i=0;i<3;++i) {
+            f.sender.clip(f.regs);f.regs.clip=source_clip(f.regs);const auto at=f.address(i);f.sender.write(at);
+            put(f.mem,at,100u+i);put(f.mem,at+4,200u+i);put(f.mem,at+8,300u+i);put(f.mem,at+12,32767u+unsigned((f.regs.clip&0x3ffff)!=0));
+            if(i==vertex)put(f.mem,at+component,value);
+            f.sender.store(at,f.mem.data());
+        }
+        check(!f.seal(m));
+    }
     f.start();for(unsigned i=0;i<3;++i)f.vertex(i);check(f.seal(m));const auto serial=m.serial,epoch=m.epoch;
     f.sender.reset();f.start();for(unsigned i=0;i<3;++i)f.vertex(i);check(f.seal(m));check(m.serial>serial&&m.epoch>epoch);
     const auto good=m;

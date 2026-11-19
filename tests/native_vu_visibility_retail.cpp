@@ -80,13 +80,34 @@ int main(){
         auto native=original;run(original,false);run(native,true);
         check(!std::memcmp(&original.regs,&native.regs,sizeof original.regs));check(original.memory==native.memory);check(receipts.empty());
     }
-    for(unsigned kind=0;kind<3;++kind){
+    for(unsigned kind=0;kind<4;++kind){
         auto original=setup(350);
         if(kind==0)put(original,9,8,std::uint64_t(0x555));
         if(kind==1)put(original,9,4,std::uint32_t(((1ull<<46)|(5ull<<47)|(3ull<<60))>>32));
         if(kind==2)put(original,9,4,std::uint32_t(((4ull<<47)|(3ull<<60))>>32));
+        if(kind==3)put(original,9,8,std::uint64_t(0x412));
         auto native=original;run(original,false);run(native,true);
         check(!std::memcmp(&original.regs,&native.regs,sizeof original.regs));check(original.memory==native.memory);check(receipts.empty());
+    }
+    for(float x:{-4097.f,4097.f}){
+        auto original=setup(x);original.regs.vf[8].w[0]=bits(1.f/4096);
+        auto native=original;run(original,false);run(native,true);
+        check(!std::memcmp(&original.regs,&native.regs,sizeof original.regs));check(original.memory==native.memory);check(receipts.empty());
+    }
+    for(float y:{-4097.f,4097.f}){
+        auto original=setup(350,y);original.regs.vf[8].w[1]=bits(1.f/8192);
+        auto native=original;run(original,false);run(native,true);
+        check(!std::memcmp(&original.regs,&native.regs,sizeof original.regs));check(original.memory==native.memory);check(receipts.empty());
+    }
+    for(auto shape:std::array<std::array<float,2>,2>{{{200,160},{1100,1024}}}){
+        auto original=setup(shape[0]);original.regs.vf[8].w[0]=bits(1.f/shape[1]);
+        auto native=original;run(original,false);run(native,true);
+        check(!std::memcmp(&original.regs,&native.regs,sizeof original.regs));check(original.memory==native.memory);check(receipts.empty());
+    }
+    {
+        auto original=setup(350);original.regs.vf[7].w[3]=bits(2);original.regs.vf[8].w[0]=bits(1.f/160);
+        auto native=original;run(original,false);run(native,true);
+        check(!std::memcmp(&original.regs,&native.regs,sizeof original.regs));check(original.memory==native.memory);check(receipts.size()==1);
     }
     std::cout<<"retail VU source and native visibility: "<<checks<<" checks passed\n";
 }

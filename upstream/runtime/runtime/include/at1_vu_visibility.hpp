@@ -83,6 +83,10 @@ public:
         const auto sx=r.vf[8].w[0];
         if(r.vf[7].w[0]!=0x45000000u || (w&0x80000000u) || !(w&0x7f800000u) || (w&0x7f800000u)==0x7f800000u ||
            !(sx&0x7f800000u) || (sx&0x7f800000u)==0x7f800000u) { finish();return; }
+        // Prove the source half-width is the scene's 320 pixels. The same
+        // microcode can also receive a custom subview or a GS guardband; those
+        // clipping decisions must retain their original behavior.
+        if(ps2::fp::mul(sx&ps2::fp::kAbs,0x43a00000u)!=w) { finish();return; }
         std::uint32_t flags=0,original=0;
         const auto limit=ps2::fp::key(w&ps2::fp::kAbs);
         for(unsigned i=0;i<3;++i) {
@@ -105,7 +109,9 @@ public:
         if(!pending_ || address>=16*kMaxQwc || (address&15) || seen_[address/16] || count_==kMaxQwc) { finish();return; }
         pending_=false;seen_[address/16]=true;
         const auto expected=32767u+std::uint32_t((expected_clip_&0x3ffffu)!=0);
-        if(word(mem+address+12)!=expected) { finish();return; }
+        // GS narrows PACKED X/Y to 16 bits. Source ADC may be the only thing
+        // suppressing a wrapped FTOI result, so never revive those vertices.
+        if(word(mem+address)>65535u || word(mem+address+4)>65535u || word(mem+address+12)!=expected) { finish();return; }
         auto&r=records_[count_++];r.address=address;
         std::memcpy(r.bytes.data(),mem+address,16);
         // The first two vertices cannot borrow uncertified history or a
@@ -153,7 +159,10 @@ private:
                 pos+=loops;continue;
             }
             const auto prim=std::uint32_t((tag>>47)&7);
-            if(nreg!=3 || (regs!=0x412 && regs!=0x512) || !(tag&(1ull<<46)) ||
+            // This producer writes the whole fourth word as 32767/32768.
+            // XYZF2 would interpret part of that word as fog, so its recovery
+            // needs a separate fog proof; this registry accepts XYZ2 only.
+            if(nreg!=3 || regs!=0x512 || !(tag&(1ull<<46)) ||
                (prim!=3 && prim!=4) || !(tag&32768) || loops!=count_ || pos+3*loops!=m.qwc)return false;
             for(std::uint32_t i=0;i<loops;++i)
                 if(records_[i].address!=16*((first+pos+3*i+2)%kMaxQwc))return false;
