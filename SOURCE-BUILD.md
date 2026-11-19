@@ -4,7 +4,11 @@
 
 ## Windows CI
 
-Workflow `.github/workflows/windows-runtime.yml` запускается вручную в приватном репозитории для точного 40-символьного commit SHA. Он использует `tools/ci_windows_runtime.py`: скачивает закреплённые SDK, проверяет retail ELF, собирает translator, применяет полный граф преобразований, компилирует и линкует встроенный player, проверяет PE-зависимости и `--help`, затем сохраняет runtime artifact.
+Workflow `.github/workflows/windows-runtime.yml` запускается вручную в приватном репозитории для точного 40-символьного commit SHA. Он использует `tools/ci_windows_runtime.py`: подготавливает закреплённые SDK, проверяет retail ELF, собирает translator, применяет полный граф преобразований, компилирует и линкует встроенный player, проверяет PE-зависимости и `--help`, затем сохраняет runtime artifact.
+
+SDK и проверенные notices сохраняются отдельным `actions/cache`. Другой кэш сохраняет исходники в постоянных путях, объектные файлы и зависимости Ninja между ревизиями. Ключ восстановления общий для совместимого SDK; каждый успешный запуск сохраняет новое состояние. Translator и player имеют отдельные постоянные build-каталоги, поэтому конфигурация translator не удаляет игровые цели из графа player. Изменения текущего checkout синхронизируются до компиляции; SHA в receipt всегда относится к запрошенному checkout.
+
+Поле `build_jobs` можно оставить пустым: число потоков выбирается по доступным CPU и памяти. `cold_build` включает полную пересборку объектов, сохраняя скачанные SDK. В summary workflow и `build-receipt.json` видны попадания в кэш, число потоков и длительности этапов.
 
 Это сборка runtime и проверка запуска интерфейса командной строки. Полный игровой каталог не включается; GPU/gameplay-приёмка в CI не выполняется. Готовый artifact нельзя считать полноценным PLAYER без данных и последующей упаковки.
 
@@ -19,11 +23,34 @@ python3 tools/build_windows.py \
   --elf /absolute/game-data/boot.elf \
   --generated /absolute/new-generated \
   --destination /absolute/new-windows-build \
-  --sdk-root /absolute/toolchains \
-  --jobs 2
+  --sdk-root /absolute/toolchains
 ```
 
-Драйвер ожидает новые рабочие каталоги `AGENT_RUN_DIR`, `AGENT_OUT_DIR`, `AGENT_OBJ_DIR`, подготовленные используемым storage runner. `--generated` и `--destination` не должны содержать предыдущую сборку. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja, SDL2 и статический wgpu-native. Это не команда для обычного Linux-компилятора без Windows interop.
+Драйвер ожидает новые рабочие каталоги `AGENT_RUN_DIR`, `AGENT_OUT_DIR`, `AGENT_OBJ_DIR`, подготовленные используемым storage runner. `--generated` и `--destination` не должны содержать предыдущую сборку. **Объекты компиляции при этом сохраняются автоматически** в `SDK_ROOT/at1-build-cache`, вне временных каталогов агента. Следующий запуск той же команды с новыми выходными путями использует этот кэш. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja, SDL2 и статический wgpu-native. Это не команда для обычного Linux-компилятора без Windows interop.
+
+## Быстрые повторные сборки
+
+Обычный вызов больше не требует `--game-cache` или сохранения старой папки generated. В постоянном workspace находятся исходники runtime/native, итоговый generated C++, объекты обеих библиотек, `.ninja_log` и `.ninja_deps`. Файл с одинаковыми байтами не переписывается. Изменённый файл получает новое время изменения даже при старой дате исходника; удалённый файл исчезает из снимка. CMake/Ninja определяют, какие объекты и зависимости нужно обновить.
+
+| Изменение | Что делает повторная сборка |
+| --- | --- |
+| Исходники не изменились, временная папка предыдущего агента удалена | Использует сохранённые объекты игры и runtime |
+| Один C++-файл runtime | Перекомпилирует этот файл и необходимые зависимые цели |
+| WGSL-шейдер | Обновляет соответствующий встроенный shader source и его объект |
+| Один generated game unit | Перекомпилирует изменённый unit |
+| Общий заголовок или compile flags | Ninja пересобирает затронутые объекты; изменение общего ABI может потребовать большую пересборку |
+| Другой компилятор или CMake/Ninja | Выбирается отдельный workspace |
+
+Первая сборка в новом workspace всё ещё компилирует весь код. Перевод ELF и текущая цепочка native-преобразований выполняются при каждом запуске; сохранённые объекты применяются к их актуальному результату. Параметры оптимизации и игровой профиль не меняются.
+
+Управление скоростью и кэшем:
+
+- Без `--jobs` используется доступное число CPU с ограничением по памяти. Явный `--jobs N` имеет приоритет; также поддержан `CMAKE_BUILD_PARALLEL_LEVEL`. Если старый скрипт передаёт `--jobs 2`, уберите этот аргумент для автоматического выбора.
+- `--cache-dir /absolute/persistent-cache` задаёт другое постоянное место. Не помещайте его внутрь `AGENT_*`, generated или destination: storage runner удаляет временные каталоги. Для компиляции с Windows-диска можно выбрать, например, `--cache-dir /mnt/c/at1-build-cache`; это переносит compiler workspace с WSL UNC-пути на NTFS. Путь WSL builder должен быть без пробелов и shell-метасимволов, как и его существующие build-пути.
+- `--no-build-cache` отключает постоянный Ninja workspace и использует свежий каталог `AGENT_OBJ_DIR`. Явно переданные архивные `--game-cache` / `--game-cache-patch` по-прежнему имеют собственный смысл.
+- Кэш можно удалить, когда сборки остановлены: следующий запуск автоматически создаст его заново. Для обновления исходников очищать его не нужно.
+
+В `build-receipt.json` записываются `jobs`, `build_workspace` и `timings`: ожидание блокировок, генерация, синхронизация, планирование, компиляция и публикация. Строка `[build-cache]` показывает путь и состояние warm/cold. Блокировка Windows drive mapping сохранена: два одновременных WSL-сборщика могут ждать друг друга; время ожидания теперь видно отдельно.
 
 Для полного runtime нужен Clang C++20: VU использует его встроенные vector operations. CMake требует SDL2/WGPU при сборке player и отклоняет удалённый browser backend. Отдельный native engine остаётся доступен как библиотека:
 
@@ -45,12 +72,12 @@ python3 tools/source_tree_binding.py snapshot \
 
 Builder принимает его через `--source-binding`, exporter — через `--runtime-binding`. Используется текущий `at1-source-tree-v1`; старые patch-list bindings и их архивные `config/runtime-*-binding.json` удалены. Snapshot проверяет конкретное дерево; менять старый receipt ради другого дерева нельзя.
 
-`--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются оптимизациями того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts; path-only legacy receipts не принимаются. Сборки с отдельными opt-in hooks, внешним GS или отдельным launcher больше нет.
+`--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются явными операциями с ранее опубликованным архивом того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts; path-only legacy receipts не принимаются. Для обычной итерации используйте автоматический Ninja workspace выше: он сохраняет также runtime-объекты и не зависит от старой временной папки generated. Сборки с отдельными opt-in hooks, внешним GS или отдельным launcher больше нет.
 
 ## Данные и SOURCE ZIP
 
 Git checkout содержит `game-data/boot.elf` и некоторые небольшие ресурсы; SOURCE ZIP исключает retail ELF, сгенерированный игровой C++, оригинальные данные и переводные payloads. Для сборки из SOURCE нужен свой точный ELF и поддержанное окружение. Полный запуск требует matching `game-data`, подготовленного [импортом компонентов](docs/component-data-format.md).
 
-`tools/verify_ru_source_build.py --source-archive FILE --elf FILE` проверяет текущий SOURCE, применяет весь `NATIVE_TRANSFORMS` и собирает новую compile closure без старых game/runtime archives. Реконструкция исторической v10 из patch-наборов удалена. Проверка использует то же подготовленное Windows/WSL окружение и `AGENT_*` каталоги; `--help` перечисляет остальные параметры.
+`tools/verify_ru_source_build.py --source-archive FILE --elf FILE` проверяет текущий SOURCE, применяет весь `NATIVE_TRANSFORMS` и собирает новую compile closure без старых game/runtime archives и постоянного Ninja workspace. Она тоже выбирает доступный параллелизм автоматически; `--jobs N` задаёт его явно, прежнее ограничение 2–4 снято. Реконструкция исторической v10 из patch-наборов удалена. Проверка использует то же подготовленное Windows/WSL окружение и `AGENT_*` каталоги; `--help` перечисляет остальные параметры.
 
 [Упаковка SOURCE/PLAYER](docs/portable-package.md) · [Проверки компонентов](docs/portable-validation.md) · [Границы native pipeline](docs/native-only-pipeline.md)

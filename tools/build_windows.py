@@ -2,11 +2,13 @@
 """Build the game-specific native Windows/SDL2/wgpu executable with shared SDKs.
 
 The Linux translator emits C++, but every shipped object is compiled by Windows
-llvm-mingw. Build objects stay in agent-storage; only the bound runtime is kept.
+llvm-mingw. A persistent Ninja workspace reuses game and runtime objects between
+agent-storage runs; each invocation still publishes its own source-bound output.
 """
 from __future__ import annotations
 import argparse
 import ast
+from contextlib import ExitStack
 
 import hashlib
 import importlib.util
@@ -20,6 +22,22 @@ import struct
 import subprocess
 import sys
 import time
+
+
+def build_workspace_tools():
+    """Also support exporters importing this driver without tools on sys.path."""
+    script = Path(__file__).resolve().with_name('build_workspace.py')
+    name = '_at1_build_workspace_' + hashlib.sha256(str(script).encode()).hexdigest()[:12]
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, script)
+        helper = importlib.util.module_from_spec(spec)
+        sys.modules[name] = helper
+        try:
+            spec.loader.exec_module(helper)
+        except Exception:
+            sys.modules.pop(name, None)
+            raise
+    return sys.modules[name]
 
 
 def digest(path: Path) -> str:
@@ -1127,7 +1145,11 @@ def main() -> int:
     parser.add_argument('--generated', type=Path, required=True)
     parser.add_argument('--destination', type=Path, required=True)
     parser.add_argument('--sdk-root', type=Path, default=Path('/home/xipong/agent-work-main/toolchains'))
-    parser.add_argument('--jobs', type=int, default=2)
+    parser.add_argument('--jobs', type=int, help='compiler workers (default: available CPU/memory budget)')
+    parser.add_argument('--cache-dir', type=Path,
+                        help='persistent build cache (default: SDK_ROOT/at1-build-cache)')
+    parser.add_argument('--no-build-cache', action='store_true',
+                        help='disable the persistent Ninja workspace; build in fresh agent-storage')
     parser.add_argument('--source-binding', type=Path, help='exact reviewed private-runtime patch manifest')
     caches = parser.add_mutually_exclusive_group()
     caches.add_argument('--game-cache', type=Path, metavar='PRIOR_BUILD_DIR',
@@ -1135,6 +1157,11 @@ def main() -> int:
     caches.add_argument('--game-cache-patch', type=Path, metavar='PRIOR_BUILD_DIR',
                         help='require compatible archive and compile changed units; refuse invalid or missing patch inputs')
     args = parser.parse_args()
+    try:
+        workspace_tools = build_workspace_tools()
+        args.jobs = workspace_tools.default_jobs(args.jobs)
+    except ValueError as error:
+        parser.error(str(error))
     if not os.environ.get('AGENT_OBJ_DIR'):
         parser.error('run through agent-storage')
     runtime = args.runtime.resolve(strict=True)
@@ -1212,7 +1239,10 @@ def main() -> int:
         receipt['resource_manifest'] = resource_manifest_binding()
     if args.game_cache_patch is not None:
         receipt['archiver'] = {'path': str(ar), **file_binding(ar)}
-    started = time.time()
+    started = time.monotonic()
+    receipt['jobs'] = args.jobs
+    receipt['timings'] = {}
+    workspace_stack = ExitStack()
     # CMD pushd drive mappings are shared by concurrent Windows processes.
     # Keep one owner across preflight, compilation and archive/link commands;
     # a second build using the same SDK must not recycle its temporary drive.
@@ -1233,16 +1263,19 @@ def main() -> int:
             print('\n'.join(log.read_text(errors='replace').splitlines()[-60:]), flush=True)
             raise subprocess.CalledProcessError(result.returncode, command)
 
-    def windows_run(*commands: list[str], workdir: Path = build) -> None:
-        run(mapped_windows_command(workdir, list(commands)))
+    def windows_run(*commands: list[str], workdir: Path | None = None) -> None:
+        run(mapped_windows_command(workdir if workdir is not None else build, list(commands)))
 
     try:
         import fcntl  # WSL execution only; keep bootstrap/source imports portable.
+        lock_started = time.monotonic()
         fcntl.flock(native_lock, fcntl.LOCK_EX)
+        receipt['timings']['sdk_lock_wait_seconds'] = round(time.monotonic() - lock_started, 3)
         target = subprocess.check_output([str(compiler), '-dumpmachine'], text=True).strip()
         receipt['compiler_target'] = target
         if target != WINDOWS_TARGET:
             raise ValueError('unexpected compiler target: ' + target)
+        generation_started = time.monotonic()
         run([str(translator), str(elf), '--entries', str(entries), '--out', str(raw)])
         stage = raw
         for index, (mode, script, result_name) in enumerate(transforms):
@@ -1324,16 +1357,48 @@ def main() -> int:
         slices = validate_slice_receipts(generated, runtime, receipt)
         if slices:
             receipt['native_slices'] = slices
+        receipt['timings']['generation_seconds'] = round(time.monotonic() - generation_started, 3)
+        compile_runtime, compile_generated, compile_project = runtime, generated, project
+        # Explicit archive import/patch is a separate, checked request. The
+        # normal build needs no previous generated path or manually kept receipt.
+        persistent = not args.no_build_cache and args.game_cache is None and args.game_cache_patch is None
+        if persistent:
+            workspace = workspace_stack.enter_context(workspace_tools.Workspace(
+                (args.cache_dir or sdk / 'at1-build-cache').resolve(), {
+                    'driver': 'windows-llvm-mingw-v1',
+                    'sdk': str(sdk), 'compiler': str(compiler),
+                    'compiler_sha256': receipt['compiler_sha256'], 'target': target,
+                    'cmake': file_binding(cmake), 'ninja': file_binding(ninja),
+                    'compile_policy': 'Release;C++20;-ffp-contract=off;at1-native-pc-v1',
+                }))
+            compile_project = workspace.source
+            compile_runtime = workspace.source / 'upstream/runtime'
+            compile_generated = workspace.generated
+            sync_started = time.monotonic()
+            synced = {
+                'runtime': workspace_tools.sync_tree(runtime, compile_runtime, names=source['source_files']),
+                'native': workspace_tools.sync_tree(project / 'native', compile_project / 'native'),
+                'generated': workspace_tools.sync_tree(generated, compile_generated),
+            }
+            build = workspace.build
+            receipt['build_workspace'] = {'mode': 'incremental', 'path': str(workspace.root),
+                                          'reused': workspace.reused, 'synced': synced}
+            receipt['timings']['workspace_lock_wait_seconds'] = round(workspace.wait_seconds, 3)
+            receipt['timings']['workspace_sync_seconds'] = round(time.monotonic() - sync_started, 3)
+            print(f'[build-cache] {workspace.root} ({"warm" if workspace.reused else "cold"}), jobs={args.jobs}', flush=True)
+        else:
+            receipt['build_workspace'] = {'mode': 'disabled' if args.no_build_cache else 'explicit-game-archive'}
+        planning_started = time.monotonic()
         # Keep Ninja-generated object/depfile paths short on the UNC-backed
         # native Windows build route, including temporary output names.
-        configure = [winpath(cmake), '-S', winpath(runtime), '-B', '.', '-G', 'Ninja',
+        configure = [winpath(cmake), '-S', winpath(compile_runtime), '-B', '.', '-G', 'Ninja',
                      '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_OBJECT_PATH_MAX=160',
-                     '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DPS2_GAME_LIB=',
+                     '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DPS2_GAME_LIB=', '-DPS2_RUNTIME_LIB=',
                      '-DCMAKE_CXX_COMPILER=' + winpath(compiler), '-DCMAKE_MAKE_PROGRAM=' + winpath(ninja),
-                     '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(generated),
+                     '-DCMAKE_CXX_FLAGS=-ffp-contract=off', '-DPS2_GENERATED=' + winpath(compile_generated),
                      '-DPS2_WGPU_DIR=' + winpath(deps / 'wgpu-native'),
                      '-DSDL2_DIR=' + winpath(deps / 'sdl2/lib/cmake/SDL2')]
-        configure.append('-DPS2_EMBEDDED_PLAYER_SOURCE=' + winpath(project / entrypoint_files[0]))
+        configure.append('-DPS2_EMBEDDED_PLAYER_SOURCE=' + winpath(compile_project / entrypoint_files[0]))
         compile_command = [winpath(cmake), '--build', '.', '--parallel', str(args.jobs), '--target', 'ps2run']
         # Configure the normal target first, without compiling it: compare the
         # real current flags, not a guessed policy or an imported target's void
@@ -1344,7 +1409,7 @@ def main() -> int:
         plan = Path(os.environ['AGENT_OBJ_DIR']) / ('delta' if args.game_cache_patch is not None else 'plan')
         plan.mkdir()
         windows_run(configure, workdir=plan)
-        compile_binding = game_compile_commands(plan, winpath(generated), winpath(runtime / 'runtime/include'),
+        compile_binding = game_compile_commands(plan, winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
                                                 winpath(compiler), target)
         expected_units = {name for name in receipt['game_inputs']['generated_files']
                           if '/' not in name and name.endswith('.cpp')}
@@ -1354,7 +1419,7 @@ def main() -> int:
         receipt['game_compile_plan'] = {name: file_binding(plan / name)
                                         for name in ['compile_commands.json', 'build.ninja']}
         game_archive = build / 'libps2game.a'
-        receipt['game_cache'] = {'mode': 'compiled'}
+        receipt['game_cache'] = {'mode': 'incremental' if persistent else 'compiled'}
         prior = args.game_cache if args.game_cache is not None else args.game_cache_patch
         if prior is not None:
             # An explicit reuse/patch request is a checked build contract. A
@@ -1402,8 +1467,18 @@ def main() -> int:
                 raise ValueError('CMake did not consume PS2_GAME_LIB; generated game would be recompiled')
             verify_game_import(imported_plan, winpath(game_archive))
             configure = imported
-        windows_run(configure, compile_command)
-        final_compile = game_compile_commands(build, winpath(generated), winpath(runtime / 'runtime/include'),
+        receipt['timings']['planning_seconds'] = round(time.monotonic() - planning_started, 3)
+        compile_started = time.monotonic()
+        if persistent:
+            # pushd may assign a different drive on the next invocation. Renew
+            # CMake's absolute binary-directory mapping in this CMD lifetime,
+            # keeping the Ninja log, dependency database and compiled objects.
+            windows_run([winpath(cmake), '-E', 'rm', '-f', 'CMakeCache.txt'], configure, compile_command)
+        else:
+            windows_run(configure, compile_command)
+        receipt['timings']['configure_build_seconds'] = round(time.monotonic() - compile_started, 3)
+        validation_started = time.monotonic()
+        final_compile = game_compile_commands(build, winpath(compile_generated), winpath(compile_runtime / 'runtime/include'),
                                              winpath(compiler), target)
         if ((prior is None and final_compile != compile_binding)
                 or (prior is not None and final_compile['units'])):
@@ -1422,6 +1497,8 @@ def main() -> int:
             raise RuntimeError('UI source profile changed during native compilation')
         if game_inputs(generated, runtime) != receipt['game_inputs']:
             raise RuntimeError('generated game/header inputs changed during native compilation')
+        if persistent and game_inputs(compile_generated, compile_runtime) != receipt['game_inputs']:
+            raise RuntimeError('staged game/header inputs changed during native compilation')
         if validate_slice_receipts(generated, runtime, receipt) != receipt.get('native_slices', {}):
             raise RuntimeError('native slice receipts changed during native compilation')
         if source_identity(runtime, args.source_binding) != source:
@@ -1477,14 +1554,16 @@ def main() -> int:
         receipt['status'] = 'built'
         payload_names = [p.name for p in destination.iterdir() if p.is_file()] + list(receipt.get('cursor_assets', {}))
         receipt['payload'] = {name: file_binding(destination / name) for name in payload_names}
+        receipt['timings']['validation_publish_seconds'] = round(time.monotonic() - validation_started, 3)
         print('Native Windows runtime:', destination, flush=True)
     except Exception as error:
         receipt['status'] = 'failed'
         receipt['error'] = str(error)
         raise
     finally:
+        workspace_stack.close()
         native_lock.close()
-        receipt['elapsed_seconds'] = round(time.time() - started, 3)
+        receipt['elapsed_seconds'] = round(time.monotonic() - started, 3)
         (out / 'build-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')
         if destination.exists():
             shutil.copy2(out / 'build-receipt.json', destination / 'build-receipt.json')

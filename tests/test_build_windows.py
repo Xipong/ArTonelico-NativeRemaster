@@ -516,7 +516,7 @@ def stage_complete_native_runtime(runtime):
 
 def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import=False, tamper_on_build=None,
                                   changed=False, fail_delta=False, omit_link=False, ar_tamper=False,
-                                  real_transforms=False, translation_source=None):
+                                  real_transforms=False, translation_source=None, build_cache=False):
     """Exercise the full producer/cache/publication graph with explicit boundaries.
 
     Canonical source, cache and receipt integrity checks are real. The synthetic
@@ -613,7 +613,9 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                 importing = '-DPS2_GAME_LIB=' in shell and '-DPS2_GAME_LIB= ' not in shell
                 events.append('configure-import' if importing else 'configure-full')
                 archive = shell.split('-DPS2_GAME_LIB=', 1)[1].split(' ', 1)[0].rstrip(')') if importing else ''
-                write_compile_database(cwd, new, cache['runtime'] / 'runtime/include', cache['compiler'],
+                configured_runtime = Path(shell.split(' -S ', 1)[1].split(' ', 1)[0])
+                configured_generated = Path(shell.split('-DPS2_GENERATED=', 1)[1].split(' ', 1)[0])
+                write_compile_database(cwd, configured_generated, configured_runtime / 'runtime/include', cache['compiler'],
                                        imported=importing and not ignore_import, archive=archive)
                 if omit_link and importing:
                     (cwd / 'build.ninja').write_text('build ps2run.exe: CXX_EXECUTABLE_LINKER__Release main.obj\n\n')
@@ -669,8 +671,110 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
     argv = ['build_windows.py', '--runtime', str(cache['runtime']), '--translator', str(translator),
             '--elf', str(cache['elf']), '--generated', str(new), '--destination', str(destination),
             '--sdk-root', str(sdk)]
+    if not build_cache:
+        # Existing archive-contract cases deliberately exercise the cold path.
+        argv.append('--no-build-cache')
     monkeypatch.setattr(sys, 'argv', argv)
     return argv, events, destination, out
+
+
+def advance_fake_windows_run(argv, root, monkeypatch):
+    """New agent-storage directories with the same toolchain and persistent cache."""
+    root.mkdir()
+    for key, name in [('AGENT_OBJ_DIR', 'obj'), ('AGENT_OUT_DIR', 'out'), ('AGENT_RUN_DIR', 'run')]:
+        path = root / name
+        path.mkdir()
+        monkeypatch.setenv(key, str(path))
+    for option, name in [('--generated', 'generated'), ('--destination', 'published')]:
+        argv[argv.index(option) + 1] = str(root / name)
+    return root / 'published'
+
+
+@pytest.mark.parametrize('custom_cache', [False, True])
+def test_persistent_workspace_survives_agent_cleanup_and_retains_objects(game_cache, tmp_path, monkeypatch, custom_cache):
+    argv, events, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch, build_cache=True)
+    argv += ['--jobs', '5']
+    cache_root = tmp_path / 'durable-cache' if custom_cache else game_cache['sdk'] / 'at1-build-cache'
+    if custom_cache:
+        argv += ['--cache-dir', str(cache_root)]
+    assert module.main() == 0
+    first = json.loads((destination / 'build-receipt.json').read_text())
+    workspace = Path(first['build_workspace']['path'])
+    assert workspace.parent == cache_root
+    assert first['build_workspace']['mode'] == 'incremental'
+    assert first['game_cache']['mode'] == 'incremental'
+    assert first['build_workspace']['reused'] is False
+    assert first['jobs'] == 5
+    assert all(value >= 0 for value in first['timings'].values())
+    assert '-DPS2_GENERATED=' + str(workspace / 'generated') in first['mapped_configure']
+    assert '-DPS2_EMBEDDED_PLAYER_SOURCE=' + str(workspace / 'source/native/port_launcher.cpp') in first['mapped_configure']
+    assert not (workspace / 'source/upstream/runtime/.git').exists()
+    generated = workspace / 'generated/unit.cpp'
+    old_mtime = generated.stat().st_mtime_ns
+    objects = workspace / 'build/CMakeFiles/ps2game.dir/unit.cpp.obj'
+    objects.parent.mkdir(parents=True)
+    objects.write_bytes(b'compiled object retained across agent runs')
+    ninja_log = workspace / 'build/.ninja_log'
+    ninja_log.write_bytes(b'prior Ninja build history')
+    # The old producer paths disappear exactly as they do after agent cleanup.
+    shutil.rmtree(tmp_path / 'obj')
+    shutil.rmtree(tmp_path / 'out')
+    shutil.rmtree(Path(first['generated']))
+    second_destination = advance_fake_windows_run(argv, tmp_path / 'second', monkeypatch)
+    assert module.main() == 0
+    second = json.loads((second_destination / 'build-receipt.json').read_text())
+    assert second['build_workspace']['path'] == str(workspace)
+    assert second['build_workspace']['reused'] is True
+    assert second['build_workspace']['synced']['runtime']['copied'] == 0
+    assert second['build_workspace']['synced']['generated']['copied'] == 0
+    assert generated.stat().st_mtime_ns == old_mtime
+    assert objects.read_bytes() == b'compiled object retained across agent runs'
+    assert ninja_log.read_bytes() == b'prior Ninja build history'
+    native_commands = [command[-1] for command in second['commands'] if command[0].endswith('/cmd.exe')]
+    assert len([command for command in native_commands if '--build' in command]) == 1
+    assert any('-E rm -f CMakeCache.txt' in command and ' -S ' in command and '--parallel 5' in command
+               for command in native_commands)
+
+
+@pytest.mark.parametrize('change', ['runtime', 'generated', 'removed_generated', 'compiler'])
+def test_persistent_workspace_stages_current_inputs_and_separates_compilers(game_cache, tmp_path, monkeypatch, change):
+    argv, _, destination, _ = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch, build_cache=True)
+    assert module.main() == 0
+    first = json.loads((destination / 'build-receipt.json').read_text())
+    first_workspace = Path(first['build_workspace']['path'])
+    old_generated_mtime = (first_workspace / 'generated/unit.cpp').stat().st_mtime_ns
+    if change == 'runtime':
+        changed = game_cache['runtime'] / 'source.cpp'
+        changed.write_text('updated runtime implementation\n')
+        subprocess.run(['git', '-C', str(game_cache['runtime']), 'add', 'source.cpp'], check=True)
+        subprocess.run(['git', '-C', str(game_cache['runtime']), '-c', 'user.name=Test fixture',
+                        '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'runtime edit'], check=True)
+    elif change == 'generated':
+        (game_cache['old'] / 'unit.cpp').write_text('#include "units.hpp"\nint game() { return 43; }\n')
+    elif change == 'removed_generated':
+        (game_cache['old'] / 'registry.cpp').unlink()
+    else:
+        game_cache['compiler'].write_bytes(b'new compiler version at the same path')
+    next_destination = advance_fake_windows_run(argv, tmp_path / 'next', monkeypatch)
+    assert module.main() == 0
+    current = json.loads((next_destination / 'build-receipt.json').read_text())
+    workspace = Path(current['build_workspace']['path'])
+    if change == 'compiler':
+        assert workspace != first_workspace
+        assert current['build_workspace']['reused'] is False
+    else:
+        assert workspace == first_workspace
+        if change == 'runtime':
+            assert (workspace / 'source/upstream/runtime/source.cpp').read_text() == 'updated runtime implementation\n'
+            assert (workspace / 'generated/unit.cpp').stat().st_mtime_ns == old_generated_mtime
+            assert current['build_workspace']['synced']['runtime']['copied'] == 1
+        elif change == 'generated':
+            assert 'return 43' in (workspace / 'generated/unit.cpp').read_text()
+            assert current['build_workspace']['synced']['generated']['copied'] == 1
+            assert current['build_workspace']['synced']['runtime']['copied'] == 0
+        else:
+            assert not (workspace / 'generated/registry.cpp').exists()
+            assert 'registry.cpp' not in current['game_compile']['units']
 
 
 @pytest.mark.parametrize('reuse', [False, True])
@@ -869,7 +973,7 @@ target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
             monkeypatch.setenv(key, str(path))
         argv = ['build_windows.py', '--runtime', str(runtime), '--translator', str(translator),
                 '--elf', str(cache['elf']), '--generated', str(root / 'generated'),
-                '--destination', str(root / 'published'), '--sdk-root', str(sdk), '--jobs', '2']
+                '--destination', str(root / 'published'), '--sdk-root', str(sdk), '--jobs', '2', '--no-build-cache']
         if prior:
             argv += ['--game-cache-patch', str(prior)]
         monkeypatch.setattr(sys, 'argv', argv)
