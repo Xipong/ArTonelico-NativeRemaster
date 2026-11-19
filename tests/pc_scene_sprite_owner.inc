@@ -82,5 +82,33 @@ int main(){
  check(!refused.width && std::string(refused.reason)=="local-memory upload");
  const unsigned words[]={0xa0040,0x1c000c,0x300001,70001,66009,0x10a0040};
  check(std::equal(std::begin(words),std::end(words),std::begin(refused.detail)));
+ // Retail System writes the same 16x16 color rectangle in both framebanks.
+ // The other bank is not invalidated by a conservatively wide byte range.
+ auto params = +[](const std::initializer_list<std::uint32_t> &) {return 0u;};
+ unsigned ct24[11]={0,10,1,0,0,16,0,256,0,0,24};
+ for (const unsigned y : {0u,448u}) {
+  begin();account(sprite,texture);ct24[4]=y;
+  SC.fbp=y ? 0x1180u : 0u; SC.color_pages.reset(); SC.color_pages.set(SC.fbp/32);
+  SD.boundary=49; SD.fbp=y ? 0u : 0x1180u;SD.fbw=10; SD.fpsm=1;
+  SD.color_pages.set(SD.fbp/32); SD.gen=std::make_unique<Gen>(Gen{43});
+  mirrored.clear();scene_writer(0,SC.fbp*256+8192,1,ct24,params);
+  check(SC.valid && SD.boundary==49 && mirrored.size()==1 && mirrored[0].first==42);
+  const auto r=mirrored[0].second;
+  check(r.x0==0 && r.y0==0 && r.x1==15 && r.y1==15);
+  check(scene_picture(display(SC.fbp,50),true).width==2560);
+  SC.depth_pages.set(SC.fbp/32);mirrored.clear();
+  scene_writer(0,SC.fbp*256+8192,1,ct24,params);
+  check(!SC.valid && mirrored.empty());
+ }
+ begin();account(sprite,texture);SC.fbp=0x1180;SC.color_pages.reset();SC.color_pages.set(0x1180/32);
+ scene_picture(display(0,50),true);scene_extent(2560,1440,640,448);
+ mirrored.clear();scene_writer(0,0x11a000,1,ct24,params);
+ check(SD.boundary==50 && mirrored.size()==1 && mirrored[0].first==42);
+ ct24[6]=1;mirrored.clear();scene_writer(0,0x11a000,1,ct24,params);
+ check(!SD.boundary && mirrored.empty()); // unsupported partial row
+ ct24[6]=0;
+ begin();SC.fbp=0x1180;SC.color_pages.reset();SC.color_pages.set(0x1180/32);
+ can_mirror=false;scene_writer(0,0x11a000,1,ct24,params);
+ check(!SC.valid && mirrored.empty());
  std::printf("PASS scene sprite ownership %u checks\n",checks);
 }

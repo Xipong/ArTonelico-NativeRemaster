@@ -2,6 +2,7 @@
 // Native PC scene resources and ordered submission into the GPU command stream.
 #include <webgpu/webgpu.h>
 #include <cstdint>
+#include <initializer_list>
 #include <span>
 
 namespace at1::native_ui { struct Canvas; }
@@ -53,10 +54,13 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~
                  std::span<const std::uint32_t> arena = {});
 // Only canonical pixel uploads/copies may supply their exact destination PSM.
 // Untyped writes retain whole-word invalidation.
-// An optional upload record has eight words: bp, bw, psm, x, y, row
-// width, first pixel index, and pixel count; used only for audit detail.
+// An upload record's first eight words describe its exact destination. With
+// a parameter writer, it also supplies the three words identifying the source
+// in the current upload arena/cache. The writer returns a dynamic byte offset.
+// Invoke after queuing the canonical write.
+using SceneUploadParams = std::uint32_t (*)(const std::initializer_list<std::uint32_t> &);
 void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm = ~0u,
-                  const std::uint32_t *upload = nullptr);
+                  const std::uint32_t *upload = nullptr, SceneUploadParams params = nullptr);
 // Output clip in physical samples and the logical viewport that maps to them.
 struct SceneCanvas {
     std::uint32_t x = 0, y = 0, width = 0, height = 0, logical_w = 0, logical_h = 0;

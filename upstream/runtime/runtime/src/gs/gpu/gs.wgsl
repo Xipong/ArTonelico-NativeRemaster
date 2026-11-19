@@ -2005,12 +2005,41 @@ fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     return vec4<u32>(vec3<u32>(clamp(floor(rgb / alpha + 0.5), vec3<f32>(0.0), vec3<f32>(255.0))), a);
 }
 
+// Direct CT24 uploads are discrete source texels. The destination clip was
+// computed from sample centers, using the same source projection as sprites.
+fn pc_scene_ct24_upload(p: vec2<u32>, alpha: u32) -> vec4<u32> {
+    let size = vec2<u32>(textureDimensions(pc_scene_color));
+    let extent = vec2<u32>(prm(17u), prm(18u));
+    let pix2 = p * 2u + 1u;
+    var x = pix2.x * extent.x / (2u * size.x);
+    if (prm(23u) != 0u) {
+        // Invert x' = 3*x/4 + width/8 at the native sample center.
+        x = (4u * pix2.x - size.x) * extent.x / (6u * size.x);
+    }
+    let y = pix2.y * extent.y / (2u * size.y);
+    let origin = vec2<u32>(prm(2u), prm(3u));
+    let span = vec2<u32>(prm(4u), prm(5u));
+    let src = clamp(vec2<u32>(x, y), origin, origin + span - 1u) - origin;
+    let bit = prm(7u) + (src.y * span.x + src.x) * 24u;
+    var rgb: u32;
+    if ((prm(8u) & 0x80000000u) != 0u) {
+        rgb = cache_bits_at(prm(6u), bit, 24u);
+    } else {
+        rgb = bits_at(prm(6u), bit, 24u);
+    }
+    return vec4<u32>(rgb & 255u, (rgb >> 8u) & 255u, (rgb >> 16u) & 255u, alpha);
+}
+
 @compute @workgroup_size(8, 8)
 fn pc_scene_canvas(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (any(gid.xy >= vec2<u32>(prm(21u), prm(22u)))) { return; }
     let p = gid.xy + vec2<u32>(prm(19u), prm(20u));
-    let src = pc_scene_canvas_source(p);
     let dst = vec4<u32>(round(textureLoad(pc_scene_color, vec2<i32>(p), 0) * 255.0));
+    if (prm(24u) == 1u) {
+        textureStore(pc_scene_ui, vec2<i32>(gid.xy), vec4<f32>(pc_scene_ct24_upload(p, dst.a)) / 255.0);
+        return;
+    }
+    let src = pc_scene_canvas_source(p);
     var out = dst;
     if (src.a != 0u) {
         let rgb = vec3<i32>(dst.rgb) + (((vec3<i32>(src.rgb) - vec3<i32>(dst.rgb)) * i32(src.a)) >> vec3<u32>(7u));

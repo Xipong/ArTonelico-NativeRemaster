@@ -1968,10 +1968,16 @@ void emit_pre() {
             }
         }
 
-        if (g_pc_scene && !clut)
-            for (std::size_t k = i; k < j; ++k) hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi, g_pre[k].rec[2], g_pre[k].rec);
         if (clut) g_commands.push_back({kLoadClut, (count + 15) / 16, 1, push_params({offset, count})});  // one workgroup per 16 palette loads (CLUT_CHUNK in gs.wgsl)
         else dispatch_linear(kUpload, total, push_params({offset, count, total}));
+        if (g_pc_scene && !clut) {
+            // This group has disjoint writes. Mirror admitted color edits at
+            // its boundary, before either the next draw or a scene seal.
+            hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+            for (std::size_t k = i; k < j; ++k)
+                hw::scene_writer(g_pre[k].range.lo, g_pre[k].range.hi, g_pre[k].rec[2], g_pre[k].rec,
+                    [](const std::initializer_list<std::uint32_t> &p) { return push_params(p) * kParamStride; });
+        }
 
         i = j;
     }
