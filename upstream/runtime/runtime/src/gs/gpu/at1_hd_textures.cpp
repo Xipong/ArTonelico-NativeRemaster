@@ -177,34 +177,56 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
 void Consumer::configure(const std::string &root, const std::string &locale_root,
                          const std::string &native_fixes_root) {
     enabled_=false; ++generation_; overrides_={}; cache_.clear(); memo_.clear(); stats_={};
-    memory_.clear(); valid_.clear(); known_words_.fill(0); known_bits_.fill(0); palettes_.clear();
-    sources_.clear(); matches_.clear(); page_revisions_={};
+    // Changing an art selection does not write GS memory. Keep original HUD
+    // evidence across pack changes; retain the existing no-HUD reset contract.
+    if (!original_tracking_) clear_tracking();
+    sources_.clear(); matches_.clear();
     overrides_.configure(root,locale_root,native_fixes_root);
-    if (!overrides_.indexed()) { if (source_catalog_) reset(); return; }
-    enabled_=true; reset();
+    enabled_=overrides_.indexed()!=0;
+    if (enabled_ || source_catalog_ || original_tracking_) ensure_tracking();
+    if (!enabled_) return;
     const auto &n=overrides_.counts();
     std::fprintf(stderr,"[native-hd] indexed=%zu hd=%zu locale=%zu fixes=%zu budget=%zu bytes (no preload)\n",
                  overrides_.indexed(),n.user_hd,n.localization,n.native_fix,budget_);
 }
 void Consumer::reset() {
-    matches_.clear();
-    if (!enabled_ && !source_catalog_) return;
-    memory_.assign(memory_words,0); valid_.assign(memory_words,0); known_words_.fill(0); known_bits_.fill(0); palettes_.assign(slots,{});
+    if (!enabled_ && !source_catalog_ && !original_tracking_) { clear_tracking(); return; }
+    if (!ensure_tracking()) return;
+    std::fill(memory_.begin(),memory_.end(),0u);
+    std::fill(valid_.begin(),valid_.end(),0u);
+    std::fill(palettes_.begin(),palettes_.end(),Palette{});
+    known_words_.fill(0); known_bits_.fill(0); matches_.clear();
     ++revision_; memo_.clear(); sources_.clear(); page_revisions_={};
 }
-void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
-    if (source_catalog_==catalog) return;
-    source_catalog_=std::move(catalog); matches_.clear();
-    if (!source_catalog_ && !enabled_) { memory_.clear();valid_.clear();palettes_.clear();return; }
-    if (!source_catalog_ || tracking()) return;
+void Consumer::clear_tracking() {
+    std::vector<std::uint32_t>().swap(memory_);
+    std::vector<std::uint32_t>().swap(valid_);
+    std::vector<Palette>().swap(palettes_);
+    known_words_.fill(0); known_bits_.fill(0); page_revisions_={};
+    ++revision_; memo_.clear(); sources_.clear(); matches_.clear();
+}
+bool Consumer::ensure_tracking() {
+    if (tracking()) return true;
     try {
-        // Commit the optional shadow only after every allocation succeeds.
+        // A failed optional allocation must not publish a partial shadow.
         std::vector<std::uint32_t> memory(memory_words), valid(memory_words);
         std::vector<Palette> palettes(slots);
         memory_.swap(memory); valid_.swap(valid); palettes_.swap(palettes);
         known_words_.fill(0); known_bits_.fill(0); page_revisions_={};
-        ++revision_;
-    } catch (const std::bad_alloc &) { /* source_match remains unresolved */ }
+        ++revision_; memo_.clear(); sources_.clear(); matches_.clear();
+        return true;
+    } catch (const std::bad_alloc &) { return false; }
+}
+void Consumer::enable_original_tracking(bool enabled) {
+    original_tracking_=enabled;
+    if (original_tracking_) ensure_tracking();
+    else if (!enabled_ && !source_catalog_) clear_tracking();
+}
+void Consumer::bind_sources(std::shared_ptr<const at1::resources::SourceCatalog> catalog) {
+    if (source_catalog_==catalog) return;
+    source_catalog_=std::move(catalog); matches_.clear();
+    if (!source_catalog_ && !enabled_ && !original_tracking_) clear_tracking();
+    else ensure_tracking();
 }
 void Consumer::touch_page(std::uint32_t page, std::uint32_t changed_bits) {
     auto &p=page_revisions_[page];
@@ -225,7 +247,7 @@ void Consumer::upload(const std::uint32_t *r, std::span<const std::uint8_t> byte
     if (!tracking() || !r[5]) return;
     // Unknown GS interpretations cannot establish asset evidence. Keep the real
     // transfer untouched; only abandon this optional shadow.
-    if (source_catalog_ && !known_transfer_psm(r[2])) {
+    if (!known_transfer_psm(r[2])) {
         invalidate(0,std::uint64_t(memory_words)*4); return;
     }
     const auto bpp=r[10]&255u;
@@ -286,7 +308,7 @@ void Consumer::invalidate(std::uint64_t lo, std::uint64_t hi, std::uint32_t mask
 }
 void Consumer::local_copy(const std::uint32_t *from, const std::uint32_t *to) {
     if (!tracking() || !from[5] || !from[6]) return;
-    if (source_catalog_ && (!known_transfer_psm(from[2]) || !known_transfer_psm(to[2]))) {
+    if (!known_transfer_psm(from[2]) || !known_transfer_psm(to[2])) {
         invalidate(0,std::uint64_t(memory_words)*4); return;
     }
     // The native scratch buffer holds 2 Mi logical words (copy + two fields).
@@ -322,7 +344,7 @@ void Consumer::local_copy(const std::uint32_t *from, const std::uint32_t *to) {
 }
 void Consumer::palette_load(const std::uint32_t *r) {
     if (!tracking()) return;
-    if (source_catalog_ && r[3]!=0 && r[3]!=1 && r[3]!=2 && r[3]!=10) {
+    if (r[3]!=0 && r[3]!=1 && r[3]!=2 && r[3]!=10) {
         palettes_[r[1]%slots]={}; ++revision_; return;
     }
     auto next=palettes_[r[0]%slots];
@@ -433,8 +455,13 @@ std::string Consumer::hash(const Request &r) {
     return artonelico::hd::ReplacementKey::from_compatible_hashes(texture_hash,XXH3_64bits_digest(&palette),r.tex0,r.texa,region.width,region.height).lookup_name();
 }
 std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *computed_key) {
+    return lookup_selected(r,computed_key,nullptr);
+}
+std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::string *computed_key,bool *refused) {
+    if (refused) *refused=false;
     if (computed_key) computed_key->clear();
     if (!enabled_) return {};
+    if (!tracking()) { if (refused) *refused=true; return {}; }
     ++stats_.lookup;
     auto found=memo_.find(r);
     if (found==memo_.end()) {
@@ -452,6 +479,7 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
         if (source.status==SourceMatch::Status::unique_package_content)
             source_key="asset-"+source.asset->asset_id.substr(4);
     } catch (const std::bad_alloc &) {
+        if (refused) *refused=true;
         ++stats_.cache_pressure; ++stats_.reject; return {};
     }
     // The legacy GS key and exact source evidence are independent selectors.
@@ -459,6 +487,9 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
     // do not invent a CT32 alias or block their proven source-named replacement.
     if (m.key.empty() && source_key.empty()) { ++stats_.reject; return {}; }
     const auto *file=overrides_.resolve(m.key,source_key); if (!file) return {};
+    // Native UI needs to distinguish no replacement from an explicit selection
+    // whose payload cannot be used. A null image alone cannot express that.
+    if (refused) *refused=true;
     const auto &cache_key=file->key;
     ++stats_.hit;
     auto it=cache_.find(cache_key);
@@ -514,7 +545,86 @@ std::shared_ptr<const Image> Consumer::lookup(const Request &r,std::string *comp
             if (stats_.bad_dds<=8) std::fprintf(stderr,"[native-hd] reject key=%s layer=%s: %s\n",cache_key.c_str(),override_layer_name(file->layer),e.what());
         }
     }
-    it->second.used=++clock_; return it->second.image;
+    it->second.used=++clock_;
+    if (refused) *refused=!it->second.image;
+    return it->second.image;
+}
+std::shared_ptr<const TextureSnapshot> Consumer::snapshot(const Request &r,SnapshotStatus *status) {
+    const auto fail=[&](SnapshotStatus why)->std::shared_ptr<const TextureSnapshot> {
+        if (status) *status=why;
+        return {};
+    };
+    if (!tracking()) return fail(SnapshotStatus::tracking_disabled);
+    if (r.mipmapped) return fail(SnapshotStatus::unsupported_mipmap);
+    const auto psm=std::uint32_t((r.tex0>>20)&63), cpsm=std::uint32_t((r.tex0>>51)&15);
+    const auto count=stream::palette_entries(psm);
+    if ((!count && psm!=0 && psm!=1 && psm!=2 && psm!=10) ||
+        (count && cpsm!=0 && cpsm!=1 && cpsm!=2 && cpsm!=10))
+        return fail(SnapshotStatus::unsupported_format);
+    if (count && r.slot>=slots) return fail(SnapshotStatus::invalid_palette);
+    const auto tw=std::uint32_t((r.tex0>>26)&15), th=std::uint32_t((r.tex0>>30)&15);
+    if (tw>10 || th>10) return fail(SnapshotStatus::invalid_dimensions);
+    const auto source_width=1u<<tw, source_height=1u<<th;
+    const auto bp=std::uint32_t(r.tex0&16383), bw=std::uint32_t((r.tex0>>14)&63);
+    const auto ta0=std::uint32_t(r.texa&255), ta1=std::uint32_t((r.texa>>32)&255);
+    const bool aem=(r.texa&0x8000)!=0;
+    const auto expand16=[&](std::uint32_t v) {
+        const auto a=(v&0x8000)?ta1:(aem && !(v&0x7fff))?0:ta0;
+        return ((v&31)<<3)|(((v>>5)&31)<<11)|(((v>>10)&31)<<19)|(a<<24);
+    };
+    try {
+        bool refused=false;
+        auto replacement=lookup_selected(r,nullptr,&refused);
+        if (!replacement && refused) return fail(SnapshotStatus::replacement_unavailable);
+        TextureRect rect{0,0,source_width,source_height};
+        if (replacement) {
+            const auto region=stream::source_region(r.tex0,r.clamp);
+            rect={region.x,region.y,region.width?region.width:source_width,
+                  region.height?region.height:source_height};
+            if (rect.x>1023 || rect.y>1023 || rect.width>1024 || rect.height>1024 ||
+                rect.x+rect.width>1024 || rect.y+rect.height>1024)
+                return fail(SnapshotStatus::invalid_region);
+        }
+        const auto width=replacement?replacement->width:source_width;
+        const auto height=replacement?replacement->height:source_height;
+        if (!width || !height || width>4096 || height>4096 ||
+            std::uint64_t(width)*height>snapshot_pixel_limit)
+            return fail(SnapshotStatus::invalid_dimensions);
+        auto result=std::make_shared<TextureSnapshot>();
+        result->width=width; result->height=height;
+        result->source_width=source_width; result->source_height=source_height;
+        result->source_rect=rect;
+        if (!replacement) result->pixels.reserve(std::size_t(width)*height);
+        // Even a cached DDS must still have coherent source texels. The legacy
+        // key can read different padding/bytes from the texels a GS draw uses;
+        // neither that key nor a prior snapshot certifies GPU-written memory.
+        for (std::uint32_t y=0;y<rect.height;++y) for (std::uint32_t x=0;x<rect.width;++x) {
+            bool known=true;
+            auto v=read(locate_(psm,bp,bw,rect.x+x,rect.y+y),known);
+            if (!known) return fail(SnapshotStatus::unknown_texel);
+            if (count) {
+                const auto index=count==256?(v&255u):(((std::uint32_t(r.tex0>>56)&15)*16+(v&15u))&511u);
+                const auto &palette=palettes_[r.slot];
+                if (!palette.valid[index]) return fail(SnapshotStatus::unknown_palette);
+                v=palette.value[index];
+                if (cpsm==2 || cpsm==10) v=expand16(v);
+                // CPSM24 is the raw latched entry, matching convert() in both
+                // production shaders; TEXA is not reapplied to its high byte.
+            } else if (psm==1) {
+                v=(v&0xffffffu)|((aem && !(v&0xffffffu)?0:ta0)<<24);
+            } else if (psm==2 || psm==10) v=expand16(v);
+            if (!replacement) result->pixels.push_back(v);
+        }
+        if (replacement) {
+            result->source=replacement->source;
+            result->art_profile=replacement->art_profile;
+            result->pixels.reserve(std::size_t(width)*height);
+            for (std::uint32_t y=0;y<height;++y) for (std::uint32_t x=0;x<width;++x)
+                result->pixels.push_back(decode_texel(*replacement,x,y));
+        }
+        if (status) *status=SnapshotStatus::ready;
+        return result;
+    } catch (const std::bad_alloc &) { return fail(SnapshotStatus::allocation_failure); }
 }
 SourceMatch Consumer::source_match(const Request &r) {
     if (!tracking() || !source_catalog_ || r.mipmapped) return {};
