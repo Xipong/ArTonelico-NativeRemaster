@@ -322,6 +322,38 @@ void modern_anchors() {
             check(boundary::accepted.space.width==width && boundary::accepted.space.height==1080,"source buffer became native canvas");
         }
 }
+void atlas_region() {
+    for(unsigned psm:{unsigned(PSMCT32),unsigned(PSMT8)}) {
+        begin("only the used original atlas region needs known source bytes");reset();
+        const auto p=pair(500,100,564,118,455,503);
+        const auto v=vertices(p,54.5,22.5,118.5,40.5);
+        auto s=state();s.ctx[0].tex0=tex0(psm,8,7);
+        Pixels values(64*18,0x80123456);
+        if(psm==PSMT8) {
+            for(unsigned i=0;i<values.size();++i)values[i]=i&1;
+            // The remaining254 entries are unknown. Palette load is real;
+            // the region only uses the two explicitly uploaded entries.
+            upload(g_hd,PSMCT32,1024,1,2,{0x80123456,0x40112233});
+            const std::uint32_t record[10]={0,1,1024,PSMCT32,0,0,1,1,0,0};
+            g_hd.palette_load(record);
+        }
+        upload(g_hd,psm,256,4,64,values,54,22);
+        check(!g_hd.snapshot(hd_request(s,s.prim)),"fixture accidentally made the entire atlas known");
+        check(draw(s,v,p),"unknown unused atlas area blocked a valid original HUD slot");
+        check(last().width==64 && last().height==18 && last().pixels[0]==0xff123456,
+              "regional material lost original source origin or texel");
+        if(psm==PSMT8)check(last().pixels[1]==0x80112233,"used latched CLUT entry changed");
+        const auto outside=hd_locate(psm,256,4,0,0);
+        g_hd.invalidate(std::uint64_t(outside.word)*4,std::uint64_t(outside.word+1)*4);
+        check(draw(s,v,p),"unused unknown source word revoked the owned region");
+        const auto count=boundary::accepted.images.size();
+        const auto inside=hd_locate(psm,256,4,55,23);
+        g_hd.invalidate(std::uint64_t(inside.word)*4,std::uint64_t(inside.word+1)*4);
+        check(!draw(s,v,p),"used unknown source texel reached the native layer");
+        check(boundary::accepted.images.size()==count && last().pixels[0]==0xff123456,
+              "failed region append mutated the earlier owned material");
+    }
+}
 
 struct SourceSheet {std::shared_ptr<at1::resources::SourceCatalog> catalog;Pixels indices,palette;std::uint64_t texture;};
 SourceSheet sheet() {
@@ -431,7 +463,7 @@ void dense_caption() {
 int main() {
     try {
         ps2::gs::build_tables();ps2::gs::swizzle_tables(ps2::gs::gpu::g_swizzle);
-        fixture::original_material();fixture::atomicity();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();
+        fixture::original_material();fixture::atomicity();fixture::gate_refusals();fixture::clipping();fixture::modern_anchors();fixture::atlas_region();
         fixture::localized_material();fixture::dense_caption();
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
             <<" actual_adapter=1 real_consumer=1 gs_tables=1 controlled_flush=1 controlled_canvas_submit=1"
