@@ -14,6 +14,7 @@ import sys
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
+RUNTIME = PROJECT/'upstream/runtime'
 sys.path.insert(0, str(PROJECT/'tools'))
 import instrument_dialogue_pointer_units as hooks
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
@@ -321,13 +322,10 @@ class DialogueTests(unittest.TestCase):
         self.assertFalse(refused.exists())
 
     def test_actual_transformed_native_and_host_contract(self):
-        runtime=PRIVATE/'runtime-desktop-v2'
-        if not (runtime/'host/desktop_pointer.hpp').is_file():
-            self.skipTest('actual host transport unavailable')
         # Compile complete transformed units too: a selected-slice harness alone
         # cannot certify the real generated namespace/includes/direct call sites.
         checked([self.cxx,'-std=c++20','-fsyntax-only','-I'+str(PROJECT/'native'),
-                 '-I'+str(runtime/'runtime/include'),'-I'+str(self.transformed),
+                 '-I'+str(RUNTIME/'runtime/include'),'-I'+str(self.transformed),
                  self.transformed/'unit_000F.cpp',self.transformed/'unit_0010.cpp'])
         ram=bytearray(32*1024*1024)
         ram[0x100000:0x100000+9938616]=self.data[0x1000:0x1000+9938616]
@@ -378,6 +376,16 @@ void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){
  const auto ret=c.r[31].w[0];st32(c.r[29].w[0]+36,a);c.r[11].w[0]=a;native_corners(c,0,d);c.r[31].w[0]=ret;}
  else throw std::runtime_error("ninepatch edge");c.pc=c.r[31].w[0];}
 '''
+        # Keep the authenticated text-stage call in the extracted draw. This
+        # fixture uses original text with no replacement package installed.
+        source+='''#include "at1_text_overlay.hpp"
+namespace ps2::at1_text {
+bool observe(Cpu &,std::uint32_t pc){
+ if(pc!=0x1401e0)throw std::runtime_error("unexpected text observer");
+ return false;
+}
+}
+'''
         original_f=(GENERATED/'unit_000F.cpp').read_text()
         source+=wrap('native_birth',part(f,0x13eff8,0x13effc))
         source+=wrap('native_pool_reset',part(f,0x13e4c0,0x13e4fc))
@@ -419,7 +427,7 @@ void unit_0007(Cpu &c,std::uint32_t e,std::uint32_t d){
         binary=self.out/'dialogue-contract'
         checked([self.cxx,'-std=c++20','-O1','-Wall','-Wextra','-Werror','-pthread',
                  '-Wno-unused-label','-Wno-unused-parameter','-I'+str(PROJECT/'native'),
-                 '-I'+str(runtime/'host'),'-I'+str(runtime/'runtime/include'),
+                 '-I'+str(RUNTIME/'host'),'-I'+str(RUNTIME/'runtime/include'),
                  PROJECT/'native/at1_dialogue_pointer.cpp',harness,slices,'-o',binary])
         print(checked([binary,image]),end='')
 

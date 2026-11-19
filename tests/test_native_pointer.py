@@ -12,6 +12,7 @@ import subprocess
 import unittest
 
 PROJECT = Path(__file__).resolve().parents[1]
+RUNTIME = PROJECT / 'upstream/runtime'
 PRIVATE = Path(os.environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
 GENERATED = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
 ELF = PRIVATE / 'retail-files/SLPS_256.04'
@@ -211,10 +212,7 @@ class PointerTests(unittest.TestCase):
         self.compile_run('pointer-contract')
 
     def test_actual_desktop_transport(self):
-        host = PRIVATE/'runtime-desktop-v2/host'
-        if not (host/'desktop_pointer.hpp').exists():
-            self.skipTest('actual private host desktop_pointer.hpp unavailable')
-        self.compile_run('pointer-desktop', ['-DAT1_DESKTOP', '-I'+str(host),
+        self.compile_run('pointer-desktop', ['-DAT1_DESKTOP', '-I'+str(RUNTIME/'host'),
                          PROJECT/'native/at1_pointer_desktop.cpp'])
 
     def test_exact_native_consumers(self):
@@ -250,7 +248,7 @@ class PointerTests(unittest.TestCase):
                           + wrap('native_confirm', confirm) + wrap('native_result', result)
                           + wrap('native_geometry', part(menu, 0x2bedc0, 0x2bedf4)))
         self.compile_run('pointer-native', ['-DAT1_NATIVE', '-Wno-unused-label', '-Wno-unused-parameter',
-                         '-I'+str(PRIVATE/'runtime-desktop-v2/runtime/include'), source])
+                         '-I'+str(RUNTIME/'runtime/include'), source])
 
 
 if __name__ == '__main__':
