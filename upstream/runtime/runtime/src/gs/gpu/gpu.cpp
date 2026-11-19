@@ -4307,7 +4307,7 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     b.minx=b.miny=0; b.maxx=int(b.fbw*64u)-1; b.maxy=native_video::kAt1RasterHeight-1;
     b.setups.assign(s,s+kSetupWords);
     b.mips.assign(cache.mip,cache.mip+kMipWords); b.any_mip=cache.mip[0]!=0;
-    if (hd_tracking()) b.hd.push_back(hd_request(st,attr));
+    if (hd_material_tracking()) b.hd.push_back(hd_request(st,attr));
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
     b.prims.append(record,kPrimWords);
     const auto material=plan_hd(1);
