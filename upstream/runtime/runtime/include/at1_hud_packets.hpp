@@ -14,7 +14,7 @@
 
 namespace at1::hud_packets {
 inline constexpr unsigned bank_bytes=8192, capacity=256;
-enum class Family : std::uint32_t { party=1, encounter=2, burst=3 };
+enum class Family : std::uint32_t { party=1, encounter=2, burst=3, dialogue_advance=4 };
 struct Vertex {
     std::uint32_t offset{}, owner{};
     Family family=Family::party;
@@ -38,7 +38,9 @@ struct Pending {Vertex vertex;ps2::scratch_revision::LaneSnapshot revision;};
 inline std::mutex mutex;
 inline std::array<std::uint64_t,128> issued{};
 inline std::array<std::array<std::optional<Pending>,bank_bytes/8>,2> pending{};
-inline bool family_valid(Family f) {return f==Family::party || f==Family::encounter || f==Family::burst;}
+inline bool family_valid(Family f) {
+    return f==Family::party || f==Family::encounter || f==Family::burst || f==Family::dialogue_advance;
+}
 inline bool valid(const Vertex &v,unsigned bytes) {
     return !(v.offset&7u) && bytes>=8 && v.offset<=bytes-8 && v.owner && !v.reserved &&
         family_valid(v.family) && v.frame && v.epoch && ui_coordinates::valid(v.display);

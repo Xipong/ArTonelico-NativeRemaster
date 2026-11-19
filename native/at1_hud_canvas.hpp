@@ -36,7 +36,8 @@ inline bool metadata(const Pair &p,const CanvasSpace &space) {
     const auto &a=p.first;const auto &b=p.second;
     return ui_coordinates::valid(space) && a.owner && a.frame && a.epoch &&
         !a.reserved && !b.reserved && hud_packets::same_owner(a,b) && a.display==space.display &&
-        (a.family==hud_packets::Family::party || a.family==hud_packets::Family::encounter) &&
+        (a.family==hud_packets::Family::party || a.family==hud_packets::Family::encounter ||
+         a.family==hud_packets::Family::dialogue_advance) &&
         (a.original>>32)==(b.original>>32);
 }
 

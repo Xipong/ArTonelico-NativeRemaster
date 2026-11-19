@@ -69,6 +69,8 @@ int main() {
             check(q.width==1 && q.height==1 && q.pixels==std::vector<std::uint32_t>{0xff456321} && q.sampling==ui::ImageSampling::nearest,"solid bar is an ordered owned texel");
             auto encounter=p;encounter.first.family=encounter.second.family=packets::Family::encounter;
             ui::ImageQuad r;check(hud::solid(encounter,s,0x80456321,r) && same(q,r),"encounter uses same established right anchor");
+            auto advance=p;advance.first.family=advance.second.family=packets::Family::dialogue_advance;
+            check(hud::solid(advance,s,0x80456321,r) && same(q,r),"dialogue advance preserves its proven right anchor at every aspect");
             auto reversed=pair(s,420.875,40.75,400.125,20.25);
             check(hud::solid(reversed,s,0x80456321,r) && same(q,r),"reversed source geometry retains bounds");
         }
