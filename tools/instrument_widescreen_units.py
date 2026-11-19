@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Snapshot/apply exact JP-retail inline AOT seams into a FRESH owned directory.
 
-The aspect correction stays disabled until cold-boot bind. The pinned encounter
+Source observations stay disabled until cold-boot bind. Projection instructions
+run unchanged; the native renderer owns aspect correction. The pinned encounter
 draw preparation is native in both aspects, independent of the frame session.
 Compose AFTER instrument_text_units.py; every unrelated byte/guard is preserved.
 No ELF, runtime, SDK or input source is ever written. Review the snapshot first.
@@ -97,8 +98,8 @@ ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp',
                    'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp')
 
 INCLUDE = '#include "at1_widescreen.hpp"\n'
-CALL_3D = '    ps2::at1_widescreen::session().projection_3d(c);\n'
-GUARD_2D = '    if (!ps2::at1_widescreen::session().replace_2d_six_words(c)) {\n'
+CALL_3D = '    ps2::at1_widescreen::session().observe_projection_3d(c);\n'
+CALL_2D = '    ps2::at1_widescreen::session().observe_projection_2d(c);\n'
 DIV_1 = '    c.f[21] = fp::ee::div(c.fcr31, c.f[21], c.f[19]);\n'
 DIV_2 = '    c.f[20] = fp::ee::div(c.fcr31, c.f[20], c.f[19]);\n'
 ANCHOR_3D = ('    c.f[24] = c.f[13];\n'
@@ -203,9 +204,11 @@ def sites(files):
         raise ValueError('duplicate 2D hook statement witness')
     hooks = {
         '003424C0': {'unit': 'unit_0090.cpp', 'label': 'L_00342450',
+                     'kind': 'read-only scene observation',
                      'after': '003424BC', 'before': '003424C8', 'statement_sha256': sha(ANCHOR_3D.encode())},
-        '001A24E8': {'unit': 'unit_0028.cpp', 'label': 'L_001A24E0',
-                     'skip_words': 6, 'continue_at': '001A2500',
+        '001A2520': {'unit': 'unit_0028.cpp', 'label': 'L_001A24E0',
+                     'kind': 'read-only scene observation', 'after': '001A251C',
+                     'original_instructions_preserved': True,
                      'statement_sha256': sha((PREFIX_2D + SIX_2D + TAIL_2D).encode())},
     }
 
@@ -434,7 +437,7 @@ def instrument(folder, output, elf, binding):
     transformed[owner] = (INCLUDE + text).encode('utf-8')
     owner = 'unit_0028.cpp'
     original = PREFIX_2D + SIX_2D + TAIL_2D
-    replacement = PREFIX_2D + GUARD_2D + ''.join('    ' + line for line in SIX_2D.splitlines(keepends=True)) + '    }\n' + TAIL_2D
+    replacement = original + CALL_2D
     text = files[owner].decode('utf-8').replace(original, replacement, 1)
     transformed[owner] = (INCLUDE + text).encode('utf-8')
     composed, _ = composition_transform(files, apply=True)

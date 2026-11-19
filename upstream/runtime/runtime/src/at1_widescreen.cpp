@@ -2,13 +2,11 @@
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_encounter_gauge.hpp"
-#include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstring>
-#include <stdexcept>
 
 namespace ps2::at1_widescreen {
 namespace {
@@ -92,7 +90,7 @@ bool Patch::bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error
         error = "widescreen requires exact SLPS-25604 retail ELF SHA-256"; return false;
     }
     // All witnesses lie inside its file-backed PT_LOAD. Do not generalize this
-    // offset to another ELF or BSS. No RAM change until ALL checks have passed.
+    // offset to another ELF or BSS. Binding is read-only, including success.
     for (const auto &w : witnesses) {
         const std::size_t offset = w.pc - 0xff000;
         const std::uint32_t source = std::uint32_t(elf[offset]) | (std::uint32_t(elf[offset+1])<<8) |
@@ -101,37 +99,24 @@ bool Patch::bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error
             error = "widescreen original ELF/RAM witness mismatch; bind before guest execution"; return false;
         }
     }
-    st32(0xa77b74, 0x44400000); // +1024 -> +768, side-plane slope, NOT framebuffer width
-    st32(0xa77b7c, 0xc4400000); // -1024 -> -768
     enabled_ = true;
     return true;
 }
 
-void Patch::projection_3d(Cpu &c) noexcept {
+void Patch::observe_projection_3d(const Cpu &) noexcept {
     if (!enabled_) return;
-    c.r[1].sd[0] = std::int32_t(0x3f400000); // LUI AT,3f40
-    c.f[0] = c.r[1].w[0];                 // MTC1 AT,F0
-    c.f[24] = fp::ee::mul(c.fcr31, c.f[24], c.f[0]); // MUL.S F24,F24,F0
     ++hits_3d_;
+    if (active_frame_) ++frame_scene_;
 }
 
-bool Patch::replace_2d_six_words(Cpu &c) {
-    if (!enabled_) return false;
-    const auto address = std::uint64_t(c.r[20].w[0]) + 0x90;
-    if (address > kRamSize-4 || (address & 3))
-        throw std::runtime_error("widescreen 1a24e8 camera destination outside aligned EE RAM");
-    c.r[1].sd[0] = std::int32_t(0x44400000);
-    c.f[1] = c.r[1].w[0];
-    c.f[1] = fp::ee::mul(c.fcr31, c.f[0], c.f[1]); // operand ORDER retained
-    st32(std::uint32_t(address), c.f[1]);
-    c.r[1].sd[0] = std::int32_t(0x44800000);
-    c.f[1] = c.r[1].w[0];
+void Patch::observe_projection_2d(const Cpu &) noexcept {
+    if (!enabled_) return;
     ++hits_2d_;
-    return true;
+    if (active_frame_) ++frame_scene_;
 }
 
 bool Patch::begin_frame(std::uint64_t id) noexcept {
-    active_frame_ = frame_ui_ = frame_movies_ = 0;
+    active_frame_ = frame_ui_ = frame_movies_ = frame_scene_ = 0;
     begin_party_capture(0);
     begin_shop_capture(0);
     begin_list_capture();
@@ -148,7 +133,7 @@ FramePresentation Patch::finish_frame(std::uint64_t id) noexcept {
     }
     const auto aspect = frame_movies_ ? (frame_ui_ ? DisplayAspect::unsupported_mixed : DisplayAspect::native_4_3)
                                      : DisplayAspect::hor_plus_16_9;
-    FramePresentation result{id, aspect, frame_ui_, frame_movies_};
+    FramePresentation result{id, aspect, frame_ui_, frame_movies_, frame_scene_};
     active_frame_ = 0;
     return result;
 }
