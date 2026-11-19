@@ -54,7 +54,13 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
                 }
             }
             if(!prepared) {
-                const auto snapshot=g_hd.snapshot(request);
+                const auto left=std::floor(std::min(uv.left,uv.right));
+                const auto top=std::floor(std::min(uv.top,uv.bottom));
+                const auto right=std::ceil(std::max(uv.left,uv.right));
+                const auto bottom=std::ceil(std::max(uv.top,uv.bottom));
+                if(left<0 || top<0 || right>1024 || bottom>1024 || left>=right || top>=bottom)return refused();
+                const at1::hd::TextureRect required{unsigned(left),unsigned(top),unsigned(right-left),unsigned(bottom-top)};
+                const auto snapshot=g_hd.snapshot(request,required);
                 if(!snapshot)return refused();
                 const auto &r=snapshot->source_rect;
                 const at1::hud_canvas::TextureView texture{snapshot->pixels,snapshot->width,snapshot->height,
