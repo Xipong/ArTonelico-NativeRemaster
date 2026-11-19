@@ -276,7 +276,7 @@ def test_actual_text_fastboot_widescreen_composition_preserves_all_prior_bytes(t
         if name not in wide_units:
             assert (fast_output / name).read_bytes() == (output / name).read_bytes()
     assert (output / 'unit_0090.cpp').read_bytes().count(wide.CALL_3D.encode()) == 1
-    assert (output / 'unit_0028.cpp').read_bytes().count(wide.GUARD_2D.encode()) == 1
+    assert (output / 'unit_0028.cpp').read_bytes().count(wide.CALL_2D.encode()) == 1
     assert sum((output / n).read_bytes().count(b'if (ps2::at1_text::observe') for n in receipt['files']) == 7
     assert sum((output / n).read_bytes().count(b'session().before_instruction') for n in receipt['files']) == 4
     body = (output / fast.OWNER).read_text()

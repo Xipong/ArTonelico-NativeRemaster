@@ -39,7 +39,7 @@ def slices(output):
     body=''.join(part('0090',lo,hi) for lo,hi in ((0x341c70,0x341cb8),(0x341f68,0x341f90),(0x342450,0x342788)))
     anchor='    c.f[21] = fp::ee::div(c.fcr31, c.f[21], c.f[19]);\n'
     if body.count(anchor)!=1: raise ValueError('3D consumer anchor drift')
-    body=body.replace(anchor,anchor+'    selected_patch->projection_3d(c);\n')
+    body=body.replace(anchor,anchor+'    selected_patch->observe_projection_3d(c);\n')
     body=body.replace('unit_0090(', 'native_unit(')
     labels=set(re.findall(r'^(L_[0-9A-F]+):',body,re.M))
     cases=[(i,label) for i,label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);',sources['0090']) if label in labels]
@@ -47,11 +47,7 @@ def slices(output):
     entry=dict((l,i) for i,l in cases)['L_00342450']
     projection=part('0028',0x1a24e0,0x1a2558).split('    set32(c.r[20], c.r[20].w[0] + 80u);')[0]
     projection=projection.split(':\n',1)[1]
-    begin=projection.index('    c.r[14].sd[0] = ')
-    end=projection.index('    c.f[0] = ld32((c.r[17].w[0] + 232u));',begin)+len('    c.f[0] = ld32((c.r[17].w[0] + 232u));\n')
-    original=projection[begin:end]
-    if len(original.splitlines())!=6: raise ValueError('2D six-word consumer drift')
-    projection=projection[:begin]+'    if(!selected_patch->replace_2d_six_words(c)){\n'+original+'    }\n'+projection[end:]
+    projection += '    selected_patch->observe_projection_2d(c);\n'
     battle=sources['0015']
     battle_body=''
     for offset,field in ((31604,1088),(31612,1104)):

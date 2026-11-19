@@ -57,7 +57,7 @@ int main(int argc,char **argv) { try {
     std::vector<std::uint8_t> elf((std::istreambuf_iterator<char>(input)),{});
     check(elf.size()==9974324,"ELF read");load(elf);
     Patch disabled;Cpu c{};std::memset(&c,0xa5,sizeof c);const Cpu original=c;
-    disabled.projection_3d(c);check(!disabled.replace_2d_six_words(c),"disabled six-word branch");
+    disabled.observe_projection_3d(c);disabled.observe_projection_2d(c);
     check(std::memcmp(&original,&c,sizeof c)==0,"disabled Cpu byte drift");
     std::string error;auto wrong=elf;wrong[0x800000]^=1;
     auto before=std::vector<std::uint8_t>(g_ram,g_ram+kRamSize);
@@ -66,10 +66,8 @@ int main(int argc,char **argv) { try {
     st32(0xa78818,0);check(!disabled.bind_cold_boot(elf,error),"late witness gate");
     check(ld32(0xa77b74)==0x44800000&&ld32(0xa77b7c)==0xc4800000,"partial install on refusal");
     load(elf);Patch enabled;check(enabled.bind_cold_boot(elf,error),error.c_str());
-    check(ld32(0xa77b74)==0x44400000&&ld32(0xa77b7c)==0xc4400000,"side-plane install");
-    for(std::size_t i=0;i<kRamSize;++i)
-        if(i<0xa77b74||i>=0xa77b78) if(i<0xa77b7c||i>=0xa77b80)
-            check(before[i]==g_ram[i],"installation changed unrelated RAM");
+    check(ld32(0xa77b74)==0x44800000&&ld32(0xa77b7c)==0xc4800000,"original side planes");
+    check(std::memcmp(before.data(),g_ram,kRamSize)==0,"binding changed guest RAM");
     check(!enabled.bind_cold_boot(elf,error)&&enabled.enabled(),"rebind gate lost active state");
 
     // The projected marker belongs to the actor, not the viewport centre.
@@ -91,19 +89,13 @@ int main(int argc,char **argv) { try {
     check(enabled.field_marker_x(marker,anchor-416)==anchor-416,"movie frame");
     enabled.finish_frame(1);
 
-    // Executable PNACH MIPS semantics, including EE FCR31 and upper GPR halves.
+    // Read-only observation handles arbitrary source register values and flags.
     std::uint32_t rng=0x76af951d;
     for(int i=0;i<4096;++i) {
-        rng=rng*1664525+1013904223;c=original;c.f[24]=rng;
-        Cpu expected=c;expected.r[1].sd[0]=0x3f400000;expected.f[0]=0x3f400000;
-        expected.f[24]=fp::ee::mul(expected.fcr31,expected.f[24],expected.f[0]);
-        enabled.projection_3d(c);check(std::memcmp(&expected,&c,sizeof c)==0,"3D six-state semantics");
-        c=original;c.r[20].w[0]=0x1610000;c.f[0]=rng;expected=c;
-        expected.r[1].sd[0]=0x44400000;expected.f[1]=0x44400000;
-        auto x=fp::ee::mul(expected.fcr31,expected.f[0],expected.f[1]);
-        expected.r[1].sd[0]=0x44800000;expected.f[1]=0x44800000;
-        check(enabled.replace_2d_six_words(c),"enabled six-word branch");
-        check(std::memcmp(&expected,&c,sizeof c)==0&&ld32(0x1610090)==x,"2D six-word MIPS semantics");
+        rng=rng*1664525+1013904223;c=original;c.f[24]=rng;c.f[0]=rng;
+        const auto expected=c;
+        enabled.observe_projection_3d(c);enabled.observe_projection_2d(c);
+        check(std::memcmp(&expected,&c,sizeof c)==0,"observer changed Cpu");
     }
     // The real 342450 builder + real 341f68 identity + real 341c70 VU matrix consumer.
     selected_patch=&disabled;c=camera_cpu();native_projection_3d(c);
@@ -112,27 +104,26 @@ int main(int argc,char **argv) { try {
     selected_patch=&enabled;c=camera_cpu();native_projection_3d(c);
     check(c.pc==0x11111110&&c.r[29].w[0]==0x1800000,"wide native 3D ABI");
     std::array<std::uint32_t,16> wide{};std::memcpy(wide.data(),g_ram+0x1700000,64);
-    check(base[0]==bits(2)&&wide[0]==bits(1.5f),"native projection M00 did not expand view");
-    for(int i=1;i<16;++i)check(base[i]==wide[i],"native projection non-X matrix drift");
+    check(base[0]==bits(2)&&wide==base,"observer changed original projection");
     check(base[5]==bits(3),"native vertical M11 changed");
-    // At equal normalized clipping bound, horizontal extent is now 2/1.5=4/3.
-    // This is a matrix-consumer witness, not a GS screenshot or asset-completeness claim.
+    // Native view transforms are applied later, after source projection. This
+    // checks the unchanged source consumer, not native GPU or culling coverage.
 
     for(float zoom:{0.5f,1.0f,2.0f}) {
         c={};c.budget=4567;c.pc=0x1a24e0;c.r[17].w[0]=0x1600000;c.r[20].w[0]=0x1610000;
         st32(0x16000e8,bits(zoom));selected_patch=&disabled;native_projection_2d(c);
         check(ld32(0x1610090)==bits(zoom*1024)&&ld32(0x16100a4)==bits(zoom*1024),"vanilla 2D diagonal");
         selected_patch=&enabled;native_projection_2d(c);
-        check(ld32(0x1610090)==bits(zoom*768),"wide 2D X diagonal");
+        check(ld32(0x1610090)==bits(zoom*1024),"original 2D X diagonal");
         check(ld32(0x16100a4)==bits(zoom*1024)&&ld32(0x16100b8)==bits(zoom*-1024),"2D Y/Z preservation");
         check(c.budget==4567&&c.pc==0x1a24e0,"2D replacement PC/budget drift");
     }
     c={};c.r[4].w[0]=0x1500000;native_battle_side_planes(c);
-    check(ld32(0x1500440)==bits(768)&&ld32(0x1500450)==bits(-768),"real battle consumer stale data");
-    c=original;c.r[20].w[0]=0xfffffff0;auto invalid=c;bool threw=false;
-    try{enabled.replace_2d_six_words(c);}catch(const std::runtime_error&){threw=true;}
-    check(threw&&std::memcmp(&c,&invalid,sizeof c)==0,"bad pointer partial mutation");
-    std::cout<<"PASS exact-retail/hash/RAM gates, 4096 EE semantic cases, real 3D matrix, 3 zooms, battle data consumer; no game/GS launch\n";
-    std::cout<<"3D hits="<<enabled.projection_3d_hits()<<" 2D hits="<<enabled.projection_2d_hits()<<"\n";
+    check(ld32(0x1500440)==bits(1024)&&ld32(0x1500450)==bits(-1024),"original battle side planes");
+    c=original;c.r[20].w[0]=0xfffffff0;const auto invalid=c;
+    enabled.observe_projection_2d(c);
+    check(std::memcmp(&c,&invalid,sizeof c)==0,"observer dereferenced or changed guest destination");
+    std::cout<<"PASS exact-retail binding, read-only observations, original 3D matrix and 2D/battle consumers; no game/GS launch\n";
+    std::cout<<"3D observations="<<enabled.observation_3d_hits()<<" 2D observations="<<enabled.observation_2d_hits()<<"\n";
     return 0;
 } catch(const std::exception &e) { std::cerr<<e.what()<<'\n';return 1; } }

@@ -103,7 +103,7 @@ def contents(folder):
     return {p.name: p.read_bytes() for p in folder.iterdir()}
 
 
-def test_exact_transform_preserves_every_other_byte_and_continues_after_six_words(bound, tmp_path):
+def test_exact_transform_preserves_every_other_byte_and_original_projection(bound, tmp_path):
     source, elf, binding = bound
     before = contents(source)
     output = tmp_path / 'wide'
@@ -120,7 +120,7 @@ def test_exact_transform_preserves_every_other_byte_and_continues_after_six_word
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
     assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS}
     assert set(result['hooks']) == {
-        '003424C0', '001A24E8', '0010F784', '0010F7BC',
+        '003424C0', '001A2520', '0010F784', '0010F7BC',
         '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '0012684C', '00126854', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
@@ -156,11 +156,14 @@ def test_exact_transform_preserves_every_other_byte_and_continues_after_six_word
     assert text3.count(wide.CALL_3D) == 1
     assert text3.removeprefix(wide.INCLUDE).replace(wide.CALL_3D, '') == before['unit_0090.cpp'].decode()
     text2 = (output / 'unit_0028.cpp').read_text()
-    guarded = wide.GUARD_2D + ''.join('    ' + l for l in wide.SIX_2D.splitlines(keepends=True)) + '    }\n'
-    assert wide.PREFIX_2D + guarded + wide.TAIL_2D in text2
-    assert text2.count(wide.GUARD_2D) == 1
-    assert text2.removeprefix(wide.INCLUDE).replace(guarded, wide.SIX_2D) == before['unit_0028.cpp'].decode()
+    original = wide.PREFIX_2D + wide.SIX_2D + wide.TAIL_2D
+    assert original + wide.CALL_2D in text2
+    assert text2.count(wide.CALL_2D) == 1
+    assert text2.removeprefix(wide.INCLUDE).replace(wide.CALL_2D, '') == before['unit_0028.cpp'].decode()
+    assert 'replace_2d_six_words' not in text2
+    assert result['hooks']['001A2520']['original_instructions_preserved']
     assert 'return' not in text2 and 'bind_cold_boot' not in text2 + text3
+
 
 
 @pytest.mark.parametrize('drift', ['unit', 'header', 'metadata', 'extra', 'missing', 'binding'])
@@ -362,20 +365,21 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     auto &patch=at1_widescreen::session();check(!patch.enabled(),"default must be disabled");
     auto c=camera_cpu();native_projection_3d(c);auto base_cpu=c;
     std::array<std::uint32_t,16> base{};std::memcpy(base.data(),g_ram+0x1700000,64);
-    auto two=[&](float zoom,bool enabled){Cpu d{};d.budget=4567;d.pc=0x1a24e0;
+    auto two=[&](float zoom){Cpu d{};d.budget=4567;d.pc=0x1a24e0;
         d.r[17].w[0]=0x1600000;d.r[20].w[0]=0x1610000;st32(0x16000e8,bits(zoom));
-        native_projection_2d(d);check(ld32(0x1610090)==bits(zoom*(enabled?768:1024)),"X seam");
+        native_projection_2d(d);check(ld32(0x1610090)==bits(zoom*1024),"X seam");
         check(ld32(0x16100a4)==bits(zoom*1024)&&ld32(0x16100b8)==bits(zoom*-1024),"continued Y/Z");
         check(d.budget==4567&&d.pc==0x1a24e0,"no early return/control mutation");};
-    for(float z:{0.5f,1.0f,2.0f})two(z,false);
-    check(patch.projection_3d_hits()==0&&patch.projection_2d_hits()==0,"disabled counters");
+    for(float z:{0.5f,1.0f,2.0f})two(z);
+    check(patch.observation_3d_hits()==0&&patch.observation_2d_hits()==0,"disabled counters");
     std::string error;check(patch.bind_cold_boot(elf,error),error.c_str());
     c=camera_cpu();native_projection_3d(c);check(c.pc==base_cpu.pc&&c.budget==base_cpu.budget,"3D ABI/budget");
     std::array<std::uint32_t,16> result{};std::memcpy(result.data(),g_ram+0x1700000,64);
-    check(base[0]==bits(2)&&result[0]==bits(1.5f),"actual M00");
-    for(int i=1;i<16;++i)check(base[i]==result[i],"non-X matrix drift");
-    for(float z:{0.5f,1.0f,2.0f})two(z,true);
-    check(patch.projection_3d_hits()==1&&patch.projection_2d_hits()==3,"exact inline hook counts");
+    check(base[0]==bits(2),"original M00");
+    check(base==result,"original projection changed");
+    check(std::memcmp(&c,&base_cpu,sizeof c)==0,"projection Cpu changed");
+    for(float z:{0.5f,1.0f,2.0f})two(z);
+    check(patch.observation_3d_hits()==1&&patch.observation_2d_hits()==3,"exact inline hook counts");
     std::cout<<"PASS production inline session hooks: disabled/original, 3D matrix, 3 zooms Y/Z continuation; no game/window\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}

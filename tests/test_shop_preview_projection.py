@@ -1,4 +1,4 @@
-"""Original type20/type21 numeric producer packets and scoped transformation."""
+"""Original preview camera is unchanged by native presentation observations."""
 from pathlib import Path
 import hashlib,os,re,sys,subprocess,shlex,tempfile
 ROOT=Path(__file__).resolve().parents[1]
