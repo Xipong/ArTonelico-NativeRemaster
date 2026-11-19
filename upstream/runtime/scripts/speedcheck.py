@@ -3,7 +3,7 @@
 
     python scripts/speedcheck.py --scene title                           # one scene
     python scripts/speedcheck.py --all --backends vulkan,d3d12           # every scene on both graphics APIs (about 14 minutes)
-    python scripts/speedcheck.py --scene arena --scale 2                 # the heaviest scene at twice the resolution
+    python scripts/speedcheck.py --scene arena --render-percent 150      # the heaviest scene at 150% render resolution
     python scripts/speedcheck.py --all --backends vulkan,d3d12 --picture # one small picture per scene and API, to see that both draw alike
     python scripts/speedcheck.py --table games/gow2/speed/speed-results.jsonl    # earlier results as a table
     python scripts/speedcheck.py --profile-summary profile.txt           # a PS2_PROFILE file added up by part of the console
@@ -31,7 +31,7 @@ Scenes for God of War II (save states from scripts/play.py in games/gow2/play; t
     arena      the fight in front of the Colossus (gow2_f055800.state)
 Your own scene: `--from STATE --from-frame N --moves "0:square:3@14*100"` (the move syntax of scripts/play.py).
 
-More: `--backends default,vulkan,d3d12` (default means "whatever the runner picks"; the log says which), `--scale 2`, `--repeat N`,
+More: `--backends default,vulkan,d3d12` (default means "whatever the runner picks"; the log says which), `--render-percent 150`, `--repeat N`,
 `--seconds` and `--warmup`, `--no-limit` (no speed limit: the game goes as fast as it can, with the sound out of step; the same as `--env PS2_NO_LIMIT=1`),
 `--env KEY=VALUE` for the runner (`PS2_ONE_THREAD=1`, `PS2_PROFILE=file`, ...), `--frames N` to let the run
 end by itself (PS2_PROFILE writes its file only then), `--exe` to run another copy of ps2run.exe than the one in build/ (a copy keeps the
@@ -501,14 +501,14 @@ def moves_to_args(text, start, root, game):
 
 
 # ---------------------------------------------------------------------------------------------------------------- one run
-def build_run(args, scene, backend, scale):
+def build_run(args, scene, backend, render_percent):
     """The command line, the environment and the scene's state for one run: (cmd, env, state, start frame) or a string saying why not."""
     root = args.root
     exe = Path(args.exe) if args.exe else root / "build" / f"native-{args.game}" / "ps2run.exe"
-    core = root / "games" / args.game / "core.elf"  # port.sh unpacks a game whose real program sits in a disc file (Gran Turismo 4) to here
+    core = root / "games" / args.game / "core.elf"  # An extracted secondary game program, when present.
     program = core if core.exists() else next(iter(sorted((root / "games" / args.game / "disc").glob("[A-Z][A-Z][A-Z][A-Z]_[0-9][0-9][0-9].[0-9][0-9]"))), None)
     if not exe.exists() or program is None:
-        sys.exit(f"no runner at {exe} or no game program in games/{args.game}/disc (or games/{args.game}/core.elf): build the game first (scripts/port.sh)")
+        sys.exit(f"no runner at {exe} or no game program in games/{args.game}/disc (or games/{args.game}/core.elf): provide an existing runner and prepared game files")
     if scene in SCENES:
         state, start, moves = scene_state(args, scene)
         if SCENES[scene][0] and state is None:
@@ -527,12 +527,11 @@ def build_run(args, scene, backend, scale):
     cmd += moves_to_args(moves, start, root, args.game) if moves else []
     cmd += args.extra
     env = dict(os.environ)
-    for key in ("PS2_GPU_BACKEND", "PS2_SCALE"):
+    for key in ("PS2_GPU_BACKEND", "PS2_RENDER_PERCENT"):
         env.pop(key, None)
     if backend != "default":
         env["PS2_GPU_BACKEND"] = backend
-    if scale != 1:
-        env["PS2_SCALE"] = str(scale)
+    env["PS2_RENDER_PERCENT"] = str(render_percent)
     for pair in args.env:
         key, _, value = pair.partition("=")
         env[key] = value
@@ -542,7 +541,7 @@ def build_run(args, scene, backend, scale):
 def take_picture(args, scene, backend):
     """A short run that presses the report key (F9) by itself at a fixed frame and keeps the picture it writes: for looking at whether a
     graphics API draws the scene right. Returns the picture's path."""
-    built = build_run(args, scene, backend, args.scale)
+    built = build_run(args, scene, backend, args.render_percent)
     if isinstance(built, str):
         return built
     cmd, env, state, start = built
@@ -557,7 +556,7 @@ def take_picture(args, scene, backend):
     pictures.mkdir(exist_ok=True)
     if not made or not (made[-1] / "picture.png").exists():
         return "no picture was written"
-    target = pictures / f"{scene}-{backend}-x{args.scale}.png"
+    target = pictures / f"{scene}-{backend}-p{args.render_percent}.png"
     target.write_bytes((made[-1] / "picture.png").read_bytes())
     for folder in made:  # a report is 55 MB; only the picture is wanted
         for f in folder.glob("*"):
@@ -566,11 +565,11 @@ def take_picture(args, scene, backend):
     return str(target)
 
 
-def run_once(args, scene, backend, scale, label):
+def run_once(args, scene, backend, render_percent, label):
     warmup, seconds = (SCENES[scene][4], SCENES[scene][5]) if scene in SCENES else (10, 35)
     args = argparse.Namespace(**{**vars(args), "warmup": args.warmup if args.warmup is not None else warmup, "seconds": args.seconds if args.seconds is not None else seconds})
     root, out = args.root, args.out
-    built = build_run(args, scene, backend, scale)
+    built = build_run(args, scene, backend, render_percent)
     if isinstance(built, str):
         return {"scene": scene, "backend": backend, "skipped": built}
     cmd, env, state, start = built
@@ -579,7 +578,7 @@ def run_once(args, scene, backend, scale, label):
     vu1 = root / "games" / args.game / "vu1"
     vu1_before = {p.name for p in vu1.glob("*.bin")} if vu1.is_dir() else set()
     logfile = out / f"run-{label}.log"
-    result = {"label": label, "scene": scene, "backend_asked": backend, "scale": scale, "power": power_state(), "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+    result = {"label": label, "scene": scene, "backend_asked": backend, "render_percent": render_percent, "power": power_state(), "time": time.strftime("%Y-%m-%d %H:%M:%S"),
               "env": args.env, "exe": cmd[0], "contaminated": []}
     rivals = lambda mine: [p for p in processes_named("ps2run.exe") if p != mine]  # noqa: E731
     if rivals(0):
@@ -733,7 +732,7 @@ def describe(r):
     f = r.get("fps")
     power = r.get("power", {})
     where = "mains" if power.get("mains") else "BATTERY" if power.get("mains") is False else "power unknown"
-    text = (f"{r['scene']:9} {r.get('backend', r['backend_asked']):12} x{r['scale']}  "
+    text = (f"{r['scene']:9} {r.get('backend', r['backend_asked']):12} {r['render_percent']}%  "
             + (f"fps mean {f['mean']:5.1f}  median {f['median']:5.1f}  min {f['min']:5.1f}  p10 {f['p10']:5.1f}  >=58: {f['seconds_at_58_or_more']}/{f['n']} s" if f else "no speed read")
             + f"  | title CPU {r.get('title_cpu_percent', '?')}% GPU {r.get('title_gpu_percent', '?')}% audio {r.get('audio_ms_mean', '?')} ms")
     threads = ", ".join(f"{t['name'] or t['start']} {t['cpu_percent']:.0f}%" + (f" ({t['ms_per_frame']:.1f} ms/frame)" if "ms_per_frame" in t else "") for t in r.get("threads", [])[:5])
@@ -755,14 +754,14 @@ def describe(r):
 def table(path):
     """The results file as a markdown table (clean runs only)."""
     rows = [json.loads(line) for line in Path(path).read_text().splitlines() if line.strip()]
-    print("| scene | graphics API | scale | fps mean | median | slowest second | seconds at 58+ | power | extras |")
+    print("| scene | graphics API | render percent | fps mean | median | slowest second | seconds at 58+ | power | extras |")
     print("|---|---|---|---|---|---|---|---|---|")
     for r in rows:
         f = r.get("fps")
         if not f or r.get("contaminated"):
             continue
         p = r.get("power", {})
-        print(f"| {r['scene']} | {r.get('backend', r['backend_asked'])} | {r['scale']} | {f['mean']} | {f['median']} | {f['min']} | {f['seconds_at_58_or_more']} of {f['n']} | "
+        print(f"| {r['scene']} | {r.get('backend', r['backend_asked'])} | {r['render_percent']}% | {f['mean']} | {f['median']} | {f['min']} | {f['seconds_at_58_or_more']} of {f['n']} | "
               f"{'mains' if p.get('mains') else 'battery'}, {p.get('mode', '?')} | "
               + ", ".join(r.get("env", []) + ([f"affinity {r['affinity']}"] if r.get("affinity") else []) + ([f"priority {r['priority']}"] if r.get("priority") else [])) + " |")
 
@@ -853,7 +852,8 @@ def main():
     ap.add_argument("--name", default="custom", help="the name of your own scene in the results (default: custom)")
     ap.add_argument("--memcard", type=Path, help="a memory card to start from (a fresh copy for every run, so the file itself is never changed), for a state that needs a saved profile")
     ap.add_argument("--backends", default="default", help="comma list of default, vulkan, d3d12")
-    ap.add_argument("--scale", type=int, default=1, help="PS2_SCALE, the internal resolution (1 to 3)")
+    ap.add_argument("--render-percent", type=int, choices=(50, 75, 100, 125, 150, 200), default=100,
+                    help="render resolution as a percentage of the output size (default: 100)")
     ap.add_argument("--seconds", type=float, help="seconds measured (default: 30 or 35, depends on the scene)")
     ap.add_argument("--warmup", type=float, help="seconds to let the scene settle first (default: 4 to 10, depends on the scene)")
     ap.add_argument("--frames", type=int, help="end the run at this frame by itself instead of after --seconds (for PS2_PROFILE runs)")
@@ -901,8 +901,8 @@ def main():
                 continue
             for n in range(args.repeat):
                 shown = args.name if scene == "custom" else scene
-                label = f"{shown}-{backend}-x{args.scale}-{time.strftime('%H%M%S')}"
-                result = run_once(args, scene, backend, args.scale, label)
+                label = f"{shown}-{backend}-p{args.render_percent}-{time.strftime('%H%M%S')}"
+                result = run_once(args, scene, backend, args.render_percent, label)
                 result["scene"] = shown
                 print(describe(result), flush=True)
                 with open(results_file, "a", encoding="utf-8") as f:
