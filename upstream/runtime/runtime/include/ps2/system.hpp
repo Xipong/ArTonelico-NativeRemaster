@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cpu.hpp"
+#include "at1_input_events.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -169,6 +170,12 @@ double gpu_busy_ms();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged
+// Host adapters submit accepted edges; native consumers receive the exact ordered
+// frame. The original controller adapter projects it once per simulation tick.
+void submit_native_input(at1::input::Event event);
+void revoke_native_input(at1::input::Source source, int port);
+void reset_native_input();
+at1::input::Frame native_input_frame();
 void set_pad_buttons(std::uint16_t pressed, int pad = 0);
 void set_pad_axis(int axis, std::uint8_t value, int pad = 0);
 void set_pad_pressure(int button, std::uint8_t value, int pad = 0);

@@ -212,6 +212,8 @@ void apply_presses() {
 
 std::mutex g_pad_lock;
 PadSample g_pad_in[2];
+at1::input::Timeline<> g_input_events;
+at1::input::Frame g_input_frame;
 unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
 
 void pad_init() {
@@ -228,6 +230,12 @@ void latch_pads() {
     {
         std::lock_guard<std::mutex> hold(g_pad_lock);
         pad_init();
+        g_input_frame = g_input_events.latch();
+        for (unsigned port=0;port<2;++port) {
+            const auto buttons=g_input_frame.buttons(port);
+            if(g_pad_in[port].buttons!=buttons) g_pad_dirty|=1u<<port;
+            g_pad_in[port].buttons=buttons;
+        }
         pads[0] = g_pad_in[0];
         pads[1] = g_pad_in[1];
         apply = g_pad_dirty;
@@ -1255,13 +1263,34 @@ double gpu_busy_ms() { return gs::gpu_busy_ms(); }
 
 std::uint64_t frames_run() { return g_frames; }
 std::uint64_t primitives_drawn() { return gs::primitives_drawn(); }
-// The host's pad state waits in g_pad_in until the next frame (latch_pads); only the values that change mark a port as changed.
+// All button producers use the same ordered timeline. Analog/connection values
+// remain frame-latched alongside it; native consumers can inspect both edges.
+void submit_native_input(at1::input::Event event) {
+    std::lock_guard<std::mutex> hold(g_pad_lock);
+    pad_init(); g_input_events.submit(event);
+}
+void revoke_native_input(at1::input::Source source, int port) {
+    if(port<0 || port>1) return;
+    std::lock_guard<std::mutex> hold(g_pad_lock);
+    g_input_events.revoke(source,unsigned(port));
+}
+void reset_native_input() {
+    std::lock_guard<std::mutex> hold(g_pad_lock);
+    g_input_events.reset_all();
+    for(auto &pad:g_pad_in) { for(auto &axis:pad.axes) axis=0x80; pad.l2=pad.r2=0xff; }
+    g_pad_dirty=3;
+}
+at1::input::Frame native_input_frame() {
+    std::lock_guard<std::mutex> hold(g_pad_lock);
+    return g_input_frame;
+}
+// Explicit state-based automation is adapted to edges at its producer boundary.
+
 void set_pad_buttons(std::uint16_t pressed, int pad) {
     if (pad < 0 || pad > 1) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     pad_init();
-    if (g_pad_in[pad].buttons != pressed) g_pad_dirty |= 1u << pad;
-    g_pad_in[pad].buttons = pressed;
+    g_input_events.replace(at1::input::Source::automation,unsigned(pad),at1::input::native_actions(pressed));
 }
 void set_pad_axis(int axis, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || axis < 0 || axis > 3) return;
@@ -1284,6 +1313,7 @@ void set_pad_connected(int pad, bool connected) {
     pad_init();
     if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
     g_pad_in[pad].connected = connected;
+    if(!connected) g_input_events.revoke(at1::input::Source::controller,unsigned(pad));
 }
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 void latch_pads_now() { latch_pads(); }
