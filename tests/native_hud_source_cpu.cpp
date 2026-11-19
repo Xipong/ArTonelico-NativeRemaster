@@ -30,6 +30,7 @@ using namespace ps2;
 namespace hud=at1::hud_packets;
 namespace window_ui=at1::window_ui;
 constexpr unsigned listsp=0x180000,encounter_sp=0x160000,atlas=0x49d7c8;
+constexpr unsigned advance_sp=0x140000,advance_descriptor=0x417990,advance_atlas=0x410f90;
 constexpr unsigned hp=0x4a2d78,hpmp=0x4a2f28;
 struct Row {unsigned source,type;};
 constexpr std::array rows{Row{atlas,11},Row{0x49d970,0},Row{0x49da10,0},Row{0x49da60,20},
@@ -120,6 +121,14 @@ Source encounter(unsigned row) {
     st32(encounter_sp+2312,0x1163f4);st32(encounter_sp+2352,0x11907c);st32(encounter_sp+2368,0x1cae58);
     return {registers(encounter_sp),Kind::panel,sprites[row]};
 }
+Source dialogue_advance(unsigned phase) {
+    std::memset(g_ram+advance_sp,0,2400);std::memset(g_ram+advance_descriptor,0,48);
+    st32(advance_descriptor,advance_atlas);st16(advance_descriptor+12,30);st32(advance_descriptor+32,phase);
+    st32(advance_sp+40,advance_descriptor);st32(advance_sp+48,0x114a70);st32(advance_sp+80,0x118290);
+    st32(advance_sp+2312,0x1163f4);st32(advance_sp+2352,0x11907c);
+    st32(advance_sp+2368,0x143110);st32(advance_sp+2384,0x13e940);
+    return {registers(advance_sp),Kind::panel,advance_atlas+20*phase};
+}
 void callback(const Source &s,unsigned address,std::uint64_t original) {
     auto &patch=at1_widescreen::session();
     if(s.kind==Kind::number)patch.hud_number_store(s.cpu,address,original);
@@ -206,6 +215,15 @@ int main() try {
         for(unsigned row=0;row<3;++row)pair(encounter(row),row*80,wide,expected,hud::Family::encounter);
         sealed(0,240,expected); // frame + backing + mutable live fill
     }
+    // One complete animated quad, all six type30 phases. Its source wide path
+    // is right-anchored, exactly like the existing dialogue-advance adapter.
+    for(bool wide:{false,true})for(unsigned phase=0;phase<6;++phase) {
+        begin(wide);std::vector<Expected> expected;
+        pair(dialogue_advance(phase),0,wide,expected,hud::Family::dialogue_advance);
+        if(wide)for(const auto &v:expected)
+            check(v.actual==((v.original&~0xffffull)|at1_encounter_gauge::wide_x(unsigned(v.original&0xffff))));
+        sealed(0,80,expected);
+    }
 
     // Every recovered party caller, list, descriptor and sprite witness matters.
     for(unsigned offset:{2216u,2256u,2272u,2296u,2368u}) {
@@ -253,6 +271,21 @@ int main() try {
         if(bad==3){std::memcpy(g_ram+0x190000,g_ram+desc,48);st32(encounter_sp+40,0x190000);}
         reject(s);
     }
+    for(unsigned phase=0;phase<6;++phase)for(unsigned offset:{48u,80u,2312u,2352u,2368u,2384u}) {
+        begin();auto s=dialogue_advance(phase);st32(advance_sp+offset,0);reject(s);
+    }
+    for(unsigned bad=0;bad<8;++bad) {
+        begin();auto s=dialogue_advance(3);
+        if(bad==0){std::memcpy(g_ram+0x190000,g_ram+advance_descriptor,48);st32(advance_sp+40,0x190000);}
+        if(bad==1)st32(advance_descriptor,advance_atlas+20);
+        if(bad==2)st16(advance_descriptor+8,1);
+        if(bad==3)st16(advance_descriptor+12,0);
+        if(bad==4)st32(advance_descriptor+32,4); // same atlas, different live animation phase
+        if(bad==5)s.sprite=advance_atlas-20;
+        if(bad==6)s.sprite=advance_atlas+6*20;
+        if(bad==7)++s.sprite;
+        reject(s);
+    }
     for(unsigned bad=0;bad<7;++bad) {
         begin();auto s=panel(hp,2);unsigned address=kScratchpadBase+48;
         if(bad==0)address=0x1000;
@@ -292,6 +325,21 @@ int main() try {
         check(claims.vertices[0].offset==512&&claims.vertices[0].original==original&&claims.vertices[0].actual==original);
         check(claims.vertices[0].owner==s.cpu.r[29].w[0]&&claims.vertices[0].frame==42);hud::drop(claims);
     }
+    // The actual generic sprite stores1149ac/114a00 carry every dialogue phase
+    // through the new family branch, preserving the original value register.
+    unsigned advance_seams=0;
+    for(const auto &hook:hooks)if(hook.pc==0x1149ac||hook.pc==0x114a00)for(unsigned phase=0;phase<6;++phase) {
+        begin();auto s=dialogue_advance(phase);const unsigned address=kScratchpadBase+512;
+        s.cpu.r[hook.base].w[0]=address-hook.offset;s.cpu.r[hook.value].d[0]=xyz(phase);
+        s.cpu.r[hook.sprite_register].w[0]=s.sprite;
+        Guest before(s.cpu);const auto original=s.cpu.r[hook.value].d[0];
+        std::memcpy(before.scratch.data()+512,&original,8);hook.run(s.cpu);before.unchanged(s.cpu);
+        const auto claims=hud::seal(0,{g_spr,1024});check(claims.count==1);
+        const auto &v=claims.vertices[0];
+        check(v.family==hud::Family::dialogue_advance&&v.offset==512&&v.owner==advance_sp);
+        check(v.original==original&&v.actual==original&&v.frame==42);hud::drop(claims);++advance_seams;
+    }
+    check(advance_seams==12);
     // Negative ordering control: moving the real callback before its store
     // must lose the witness, even though the final packet bytes are identical.
     begin();{auto s=panel(hp,2);st64(kScratchpadBase+48,xyz(9));
@@ -299,4 +347,5 @@ int main() try {
         check(hud::seal(0,{g_spr,80}).count==0);}
     std::cout<<"native HUD source PASS: "<<primitives<<" primitive pairs, "<<rejections<<" refusals, "<<hooks.size()
         <<" actual instrumented store seams; "<<checks<<" checks; CPU/RAM unchanged, owned original/actual XYZ\n";
+    std::cout<<"dialogue advance source PASS: six phases, original/right-wide XYZ, complete caller chain and12 actual store invocations\n";
 } catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}
