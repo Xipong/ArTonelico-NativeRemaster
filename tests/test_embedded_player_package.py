@@ -9,21 +9,8 @@ from test_native_only_package import arguments, fixture  # noqa: F401
 port = legacy.port
 
 
-def prepare_embedded(case):
-    entrypoint = dict(port.EMBEDDED_PLAYER_ENTRY)
-    sources = {name: ('// disc.at1layout' if name == 'native/port_launcher.cpp' else '// fixture') for name in port.EMBEDDED_ENTRY_SOURCES}
-    for name, text in sources.items():
-        legacy.put(case.project, name, text)
-    case.native_receipt.update(entrypoint=entrypoint, entrypoint_source_files={name: port.digest(case.project / name) for name in sources},
-                               entrypoint_game_data={'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']},
-                               elf_sha256=port.RESOURCE_ELF_SHA)
-    legacy.json_put(case.nb, 'build-receipt.json', case.native_receipt)
-    args = arguments(case)
-    return args
-
-
 def test_embedded_player_single_exe_roundtrip_and_rehashed_extra_exe_refused(fixture):
-    args = prepare_embedded(fixture)
+    args = arguments(fixture)
     result = port.export(args)
     assert result['provenance']['entrypoint'] == port.EMBEDDED_PLAYER_ENTRY
     assert set(result['provenance']['producer_receipts']) == {'runtime'}

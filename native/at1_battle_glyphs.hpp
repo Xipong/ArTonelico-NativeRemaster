@@ -50,6 +50,88 @@ inline std::optional<Atlas> find_atlas(const resources::SourceCatalog &sources) 
 }
 
 struct Cell { char32_t scalar; unsigned x, advance; };
+// Finite-volume reconstruction, not a replacement font or a sharpen pass.
+// Each original texel owns 4x4 samples. Opposite samples have equal/opposite
+// coverage deltas, preserving its exact opacity mass and its material RGB.
+// Empty texels remain empty, full texels remain full, and logical bounds,
+// advance, outline palette and baseline are never inferred or changed.
+inline bool reconstruct_coverage(native_ui::Canvas &canvas) {
+    if (!native_ui::valid(canvas) || canvas.raster_scale != 1 ||
+        canvas.glyph_mode || canvas.sprite_state || canvas.textured_state ||
+        canvas.width > 160 || canvas.height > 40) return false;
+    for (auto p : canvas.rgba) if ((p >> 24) > 128) return false;
+    const int width = int(canvas.width), height = int(canvas.height);
+    std::vector<std::uint32_t> dense(canvas.rgba.size()*16);
+    const auto alpha = [&](int x, int y) {
+        // Zero extension: do not borrow another glyph's atlas decoration.
+        return x<0 || y<0 || x>=width || y>=height ? 0 :
+            int(canvas.rgba[std::size_t(y)*width+x] >> 24);
+    };
+    const auto slope = [](int before, int center, int after) {
+        const int a=center-before, b=after-center;
+        if ((a>0 && b>0) || (a<0 && b<0))
+            return a>0 ? std::min(a,b) : std::max(a,b);
+        return 0; // no new extrema or ringing around thin strokes
+    };
+    for (int y=0; y<height; ++y) for (int x=0; x<width; ++x) {
+        const auto p=canvas.rgba[std::size_t(y)*width+x];
+        const int a=int(p>>24), sx=slope(alpha(x-1,y),a,alpha(x+1,y)),
+                  sy=slope(alpha(x,y-1),a,alpha(x,y+1));
+        const int limit=std::min(a,128-a);
+        for (int v=0; v<4; ++v) for (int u=0; u<4; ++u) {
+            // Pixel-center offsets [-3,-1,1,3]/8. Signed division truncates
+            // symmetrically, so opposite subtexels sum to precisely 2*a.
+            const int delta=std::clamp(((2*u-3)*sx+(2*v-3)*sy)/8,-limit,limit);
+            const auto coverage=unsigned(a+delta);
+            dense[std::size_t(4*y+v)*unsigned(4*width)+4*x+u]=
+                coverage ? (p&0xffffffu)|(coverage<<24) : 0;
+        }
+    }
+    canvas.rgba=std::move(dense);
+    canvas.raster_scale=4;
+    return true;
+}
+
+// Two bounded edge-directed 2x passes: select only original material samples,
+// never average the white face into its dark outline. Unlike a generic sharpen,
+// this reconstructs matching diagonal runs and leaves isolated stems alone.
+inline bool reconstruct_original(native_ui::Canvas &canvas) {
+    if (!native_ui::valid(canvas) || canvas.raster_scale != 1 ||
+        canvas.glyph_mode || canvas.sprite_state || canvas.textured_state ||
+        canvas.width > 160 || canvas.height > 40) return false;
+    auto conservative=canvas;
+    if (!reconstruct_coverage(conservative)) return false;
+    auto pixels=canvas.rgba;
+    unsigned width=canvas.width, height=canvas.height;
+    for (unsigned pass=0; pass<2; ++pass) {
+        std::vector<std::uint32_t> next(pixels.size()*4);
+        const auto sample=[&](int x,int y) {
+            const auto p=pixels[std::size_t(std::clamp(y,0,int(height)-1))*width+
+                                unsigned(std::clamp(x,0,int(width)-1))];
+            return (p>>24) ? p : 0u; // transparent RGB is not an edge
+        };
+        for (unsigned y=0;y<height;++y) for (unsigned x=0;x<width;++x) {
+            const auto b=sample(x,int(y)-1),d=sample(int(x)-1,y),e=sample(x,y),
+                       f=sample(x+1,y),h=sample(x,y+1);
+            std::array<std::uint32_t,4> q{e,e,e,e};
+            if (b!=h && d!=f) q={d==b?d:e,b==f?f:e,d==h?d:e,h==f?f:e};
+            for (unsigned i=0;i<4;++i)
+                next[std::size_t(2*y+i/2)*2*width+2*x+i%2]=q[i];
+        }
+        pixels=std::move(next); width*=2; height*=2;
+    }
+    std::uint64_t original=0,reconstructed=0;
+    for (auto p:canvas.rgba) original+=p>>24;
+    for (auto p:pixels) reconstructed+=p>>24;
+    original*=16;
+    const auto difference=original>reconstructed ? original-reconstructed : reconstructed-original;
+    // Never materially lighten/thicken a glyph. Unusual one-pixel art remains
+    // on the exact per-texel mass-preserving path instead of guessed geometry.
+    if (difference*100<=original*2) conservative.rgba=std::move(pixels);
+    canvas=std::move(conservative);
+    return true;
+}
+
 inline constexpr std::array stat_glyphs{
     Cell{U'H',192,13}, Cell{U'M',218,15}, Cell{U'P',205,13},
 };
@@ -85,7 +167,9 @@ inline bool render_stat(const Atlas &font, std::u32string_view text, unsigned sl
             out.rgba[y*out.width+pen+x]=font.pixel(glyph->x+x,85+y);
         pen += glyph->advance;
     }
+    if (!reconstruct_original(out)) return false;
     canvas=std::move(out);
     return true;
 }
 }
+
