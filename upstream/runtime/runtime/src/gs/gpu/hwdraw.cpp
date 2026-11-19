@@ -1174,7 +1174,7 @@ bool scene_ct16_effect(const std::uint32_t *s, const std::uint32_t *r, bool repl
     if ((s[12]&31u) || s[24]!=~0u) return refuse("CT16 effect source alignment or decode");
     std::copy_n(r,kPrimWords,effect.prim.begin());
     UsedTex u;
-    bool near[2]{}, exact[2]{};
+    bool near_unit[2]{}, exact[2]{};
     for (unsigned i=0; i<2; ++i) {
         const unsigned lg = i ? s[15]>>8 : s[15]&255u;
         const unsigned mode = (s[7]>>(24u+2u*i))&3u;
@@ -1191,7 +1191,7 @@ bool scene_ct16_effect(const std::uint32_t *s, const std::uint32_t *r, bool repl
         const auto delta=last-first;
         const double gradient=double(delta)/extent;
         if (std::abs(gradient)>16) return refuse("CT16 effect UV slope");
-        near[i]=std::abs(std::abs(delta)-std::abs(extent))<=std::abs(extent)*0.05f;
+        near_unit[i]=std::abs(std::abs(delta)-std::abs(extent))<=std::abs(extent)*0.05f;
         exact[i]=std::abs(delta)>=std::abs(extent)*0.999f;
 
         // GS tests logical cells, not subpixel positions, against fractional
@@ -1213,7 +1213,7 @@ bool scene_ct16_effect(const std::uint32_t *s, const std::uint32_t *r, bool repl
     }
     // Near but not exact copies use a wider tent in the GS, not bilinear
     // filtering between adjacent subpixels. Preserve that path.
-    if (near[0] && near[1] && !(exact[0] && exact[1])) return refuse("CT16 effect uses near-copy tent filtering");
+    if (near_unit[0] && near_unit[1] && !(exact[0] && exact[1])) return refuse("CT16 effect uses near-copy tent filtering");
     u.any=true;
     Rect footprint;
     if (!used_rect(s,u,footprint)) return refuse("CT16 effect unknown source footprint");
