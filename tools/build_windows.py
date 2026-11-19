@@ -118,7 +118,7 @@ COMPOSITION_IMPORTS = {
     'compile_native_text_overlay': ('artonelico_resources',),
     'artonelico_resources': (),
 }
-TEXTURE_LABEL_OPTIONAL_TOOLS = (
+TEXTURE_LABEL_DEPENDENCIES = (
     'tools/instrument_input_identity.py',
     'tools/at1_lzr.py', 'tools/compile_native_text_overlay.py', 'tools/compile_native_ui_text.py',
     'tools/instrument_ui_text_units.py', 'tools/instrument_name_text_units.py', 'tools/game_source_bindings.py',
@@ -558,11 +558,9 @@ def validate_slice_receipts(generated: Path, runtime: Path, native: dict, projec
     return {'format': 'at1-native-slices-v1', **result}
 
 
-def texture_label_tools(resource_bytes: bytes, read=None) -> tuple:
-    """Bind the exact dependency closure, retaining legacy standalone sources."""
-    extra = ('tools/at1_lzr.py',) if b"Path(__file__).with_name('at1_lzr.py')" in resource_bytes else ()
-    roots = (*TEXTURE_LABEL_TOOLS, *extra)
-    return composition_source_tools(roots, read) if read is not None else roots
+def texture_label_tools() -> tuple:
+    """All source dependencies of the mandatory native label producer."""
+    return (*TEXTURE_LABEL_TOOLS, *TEXTURE_LABEL_DEPENDENCIES)
 
 
 def texture_label_source_files(project: Path) -> dict:
@@ -572,7 +570,7 @@ def texture_label_source_files(project: Path) -> dict:
             raise ValueError('texture-label source missing/symlink: ' + name)
         return path.read_bytes()
     result = {}
-    for name in texture_label_tools(read('tools/artonelico_resources.py'), read):
+    for name in texture_label_tools():
         path = project / name
         read(name)
         result[name] = file_binding(path)

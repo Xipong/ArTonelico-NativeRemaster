@@ -10,7 +10,6 @@ private inputs are explicit CLI arguments, never inferred from sibling projects.
 from __future__ import annotations
 
 import argparse
-import ast
 import configparser
 import hashlib
 import importlib.util
@@ -95,44 +94,15 @@ SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
-               'config/native-resource-profile.json')
-def resource_codec_tools(resource_bytes):
-    return ('tools/at1_lzr.py',) if b"Path(__file__).with_name('at1_lzr.py')" in resource_bytes else ()
-
-
-def scene_source_tools(instrumenter_bytes):
-    # Source closure follows the bundled consumer, not today's project roster.
-    # Old self-contained resource transforms do not import this module.
-    try:
-        tree = ast.parse(instrumenter_bytes)
-    except (SyntaxError, ValueError):
-        return ()
-    for node in ast.walk(tree):
-        if ((isinstance(node, ast.ImportFrom) and node.module == 'instrument_scene_units')
-                or (isinstance(node, ast.Import) and any(
-                    alias.name == 'instrument_scene_units' for alias in node.names))):
-            return ('tools/instrument_scene_units.py',)
-    return ()
-
-
+               'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
+               'tools/instrument_scene_units.py', 'tools/instrument_battle_pointer_units.py',
+               'tools/input_source_profiles.py', 'tools/at1_pak.py', 'tools/at1_iso_root.py')
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
 
 
 def resource_producer_tool(receipt):
     return 'tools/edit_native_resources.py' if edited_resource_tools(receipt) else 'tools/build_native_resources.py'
-
-
-def slice_source_tools(registry_bytes, resource_bytes=b'', instrumenter_bytes=b'', read=None):
-    """Dependency closure for current and legacy byte-bound source modules."""
-    tim2 = ('tools/at1_tim2.py',) if b'from at1_tim2 import inspect_tim2' in registry_bytes else ()
-    scene = scene_source_tools(instrumenter_bytes) if instrumenter_bytes else ()
-    disc = ()
-    if read is not None:
-        if b"_sibling('at1_iso_root.py')" in read('tools/build_native_resources.py'):
-            disc = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
-        scene = build_helper().composition_source_tools(scene, read)
-    return tuple(dict.fromkeys((*SLICE_TOOLS, *tim2, *resource_codec_tools(resource_bytes), *scene, *disc)))
 
 
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
@@ -769,10 +739,7 @@ def validate_native_sources(args, runtime: dict) -> dict:
     builder = build_helper()
     builder.resource_profile(args.project).validate_manifest(args.project)
     builder.texture_label_source_files(args.project)
-    source_tools = slice_source_tools(contained(args.project, 'tools/asset_registry.py').read_bytes(),
-        contained(args.project, 'tools/artonelico_resources.py').read_bytes(),
-        contained(args.project, 'tools/instrument_resource_units.py').read_bytes(),
-        lambda name: contained(args.project, name).read_bytes())
+    source_tools = SLICE_TOOLS
     for name in (*source_tools, *COMPONENT_TOOLS,
                  *('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)):
         contained(args.project, name)
@@ -1002,26 +969,6 @@ def validate_component_data_dir(root: Path, project: Path) -> dict:
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = old
-
-
-def input_profile_dependency(source_bytes):
-    # Known current import/load shapes, not arbitrary Python dependency analysis.
-    # Historical self-contained consumers retain their original SOURCE closure.
-    # Archived byte hashes are verified separately; this is not authentication.
-    try:
-        tree = ast.parse(source_bytes)
-    except (SyntaxError, ValueError):
-        return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == 'input_source_profiles':
-            return True
-        if isinstance(node, ast.Import) and any(a.name == 'input_source_profiles' for a in node.names):
-            return True
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == 'with_name' and len(node.args) == 1
-                and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'input_source_profiles.py'):
-            return True
-    return False
 
 
 def valid_positive_binding(value):
@@ -1391,11 +1338,7 @@ def prepare(args):
     if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
         provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
         selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
-        provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*slice_source_tools(
-            contained(args.project, 'tools/asset_registry.py').read_bytes(),
-            contained(args.project, 'tools/artonelico_resources.py').read_bytes(),
-            contained(args.project, 'tools/instrument_resource_units.py').read_bytes(),
-            lambda name: contained(args.project, name).read_bytes()),
+        provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*SLICE_TOOLS,
             *edited_resource_tools(provenance['resource_manifest']['package']), *selected)}
     if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES
            if n not in build_helper().HOST_SUPPORT_HEADERS):
@@ -1753,14 +1696,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
     if not active and 'texture_label_source_files' not in provenance:
         return
     sources = provenance.get('texture_label_source_files')
-    expected_tools = builder.TEXTURE_LABEL_TOOLS
-    if isinstance(sources, dict):
-        # PLAYER carries hashes, not executable Python. Keep the exact optional
-        # roster recorded by that producer, including historical standalone ones.
-        expected_tools = (*expected_tools, *(name for name in builder.TEXTURE_LABEL_OPTIONAL_TOOLS if name in sources))
-    if manifest['kind'] == 'source' and 'tools/artonelico_resources.py' in names:
-        expected_tools = builder.texture_label_tools(archive.read('tools/artonelico_resources.py'),
-            lambda name: archive.read(name) if name in names else b'')
+    expected_tools = builder.texture_label_tools()
     if not isinstance(sources, dict) or set(sources) != set(expected_tools):
         fail('texture-label source producer inventory missing')
     for name, value in sources.items():
@@ -2005,8 +1941,10 @@ def verify_archive(path: Path) -> dict:
             prefix = 'upstream/' + scope + '/'
             expected = {prefix + name: value for name, value in sources.items()
                         if included_upstream_source(name)}
-            if {name for name in names if name.startswith(prefix)} != set(expected):
-                fail('archive complete ' + scope + ' source inventory mismatch')
+            actual = {name for name in names if name.startswith(prefix)}
+            if actual != set(expected):
+                different = sorted(actual.symmetric_difference(expected))
+                fail('archive complete ' + scope + ' source inventory mismatch: ' + ', '.join(different[:8]))
             if any(manifest['files'][name].get('sha256') != value for name, value in expected.items()):
                 fail('archive complete ' + scope + ' source binding mismatch')
         if kind == 'player':
@@ -2193,14 +2131,6 @@ def verify_archive(path: Path) -> dict:
                     required.update(RESOURCE_DIRECTORY_TOOLS)
                 if b'BUNDLED_ART_FORMAT =' in exporter:
                     required.add(BUNDLED_ART_TOOL)
-            consumers = ('tools/build_windows.py', 'tools/instrument_pointer_units.py',
-                         'tools/instrument_recipe_pointer_units.py', 'tools/instrument_battle_pointer_units.py')
-            if any(input_profile_dependency(archive.read(n)) for n in consumers if n in names):
-                required.add('tools/input_source_profiles.py')
-            if 'tools/instrument_resource_units.py' in names:
-                scene = scene_source_tools(archive.read('tools/instrument_resource_units.py'))
-                required.update(build_helper().composition_source_tools(scene,
-                    lambda name: archive.read(name) if name in names else b''))
             bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
@@ -2305,19 +2235,7 @@ def verify_archive(path: Path) -> dict:
                 fail('native resource package has no reviewed selection receipt')
             if (selected and resource_manifest['package'].get('resource_profile_sha256')!=pins['config/native-resource-profile.json']):
                 fail('native resource selected profile binding mismatch')
-            # Old player receipts contain the standalone registry; no Python runs in
-            # a player bundle. Source bundles can and must bind their exact closure.
             tool_inventory = SLICE_TOOLS
-            if isinstance(tools,dict):
-                tool_inventory = (*SLICE_TOOLS, *(n for n in (
-                    'tools/at1_tim2.py', 'tools/at1_lzr.py', 'tools/instrument_scene_units.py',
-                    'tools/at1_pak.py', 'tools/at1_iso_root.py') if n in tools),
-                    *(resource_helper.SCENE_OBSERVER_INPUTS if 'tools/instrument_battle_pointer_units.py' in tools else ()))
-            if manifest['kind']=='source' and 'tools/asset_registry.py' in names:
-                tool_inventory = slice_source_tools(archive.read('tools/asset_registry.py'),
-                    archive.read('tools/artonelico_resources.py') if 'tools/artonelico_resources.py' in names else b'',
-                    archive.read('tools/instrument_resource_units.py') if 'tools/instrument_resource_units.py' in names else b'',
-                    lambda name: archive.read(name) if name in names else b'')
             tool_inventory = (*tool_inventory, *edited_resource_tools(resource_manifest['package']))
             if not isinstance(tools,dict) or set(tools)!=set((*tool_inventory,*selected)):
                 fail('native slice tool inventory missing')
@@ -2397,19 +2315,8 @@ def verify_archive(path: Path) -> dict:
                         adapters.update({'native/'+stem+ext: canonical['native/'+stem+ext]
                                          for stem in ('at1_native_lzr', 'at1_native_strings', 'at1_native_memory')
                                          for ext in ('.hpp', '.cpp')})
-                        # Optional observer tools follow this PLAYER's roster;
-                        # fastboot was already shipped before it became a new
-                        # resource adapter pin, so membership alone is not enough.
-                        observer = 'tools/instrument_battle_pointer_units.py' in tools
-                        inputs = tuple(name for name in resource_helper.BUILD_INPUTS
-                                       if (name != 'tools/instrument_scene_units.py' or name in tools)
-                                       and (name != 'native/at1_resource_package.cpp' or 'at1_resource_package.cpp' in archived_slice_files)
-                                       and (name not in ('native/at1_resource_file.hpp','native/at1_resource_file.cpp') or name.removeprefix('native/') in archived_slice_files)
-                                       and (name.removeprefix('native/') not in SLICE_OPTIONAL_FILES
-                                            or name.removeprefix('native/') in archived_slice_files)
-                                       and (observer or name not in resource_helper.SCENE_OBSERVER_INPUTS))
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
-                                         for name in (*inputs,*(name for name in resource_helper.DISC_INPUTS if name in tools),
+                                         for name in (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
                                                       *edited_resource_tools(resource_manifest['package']),*selected)})
                     if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
                             or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
