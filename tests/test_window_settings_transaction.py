@@ -138,3 +138,66 @@ int main(int argc,char **argv){
                     '-fsanitize=undefined', '-fno-sanitize-recover=all',
                     '-I'+str(ROOT / 'upstream/runtime/host'), str(cpp), '-o', str(exe)], check=True)
     subprocess.run([str(exe),str(tmp_path / "player.ini")], check=True)
+
+
+def test_renderer_refuses_unsupported_preview_before_mutating_swapchain(tmp_path):
+    source = (ROOT / 'upstream/runtime/runtime/src/gs/gpu/gpu.cpp').read_text()
+    helpers = source[source.index('constexpr std::array kWindowPresentModes'):source.index('static bool prepare_surface(const SurfaceTarget &target) {')]
+    transaction = source[source.index('const char *configure_window_video('):source.index('bool has_surface()')]
+    code = r'''
+#include "ps2/native_video.hpp"
+#include <webgpu/webgpu.h>
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <string>
+namespace native_video=ps2::native_video;
+WGPULimits g_video_limits=WGPU_LIMITS_INIT;
+int drains=0, configs=0, g_boot_present_request=0, g_render_percent=100;
+unsigned g_surface_width=2560,g_surface_height=1440,g_frame_latency=0;
+auto g_present_mode=WGPUPresentMode_Mailbox;
+bool g_surface=true,g_blit=true,g_pc_scene=true,g_adapter=true,lose_on_drain=false;
+std::atomic<bool> g_device_lost{false};
+struct { bool widescreen=true; } g_options;
+namespace tiles { bool is_owner=true; bool owner(){return is_owner;} }
+namespace post { void drain(){++drains;if(lose_on_drain)g_device_lost=true;} }
+void configure_surface(){++configs;assert(drains==configs);}
+const char *present_mode_name(WGPUPresentMode){return "test";}
+bool surface_capabilities(bool,WGPUSurfaceCapabilities &caps){
+    static constexpr WGPUPresentMode modes[]={WGPUPresentMode_Fifo,WGPUPresentMode_Mailbox};
+    caps.presentModes=modes;caps.presentModeCount=2;return true;
+}
+extern "C" void wgpuSurfaceCapabilitiesFreeMembers(WGPUSurfaceCapabilities){}
+/*HELPERS*/
+/*TRANSACTION*/
+int main(){
+    g_video_limits.maxTextureDimension2D=4096;
+    g_video_limits.maxStorageBufferBindingSize=64u<<20;
+    g_video_limits.maxBufferSize=64u<<20;
+    assert(configure_window_video(2560,1440,200,0,0)); // target 5120 wide, ineligible
+    assert(configure_window_video(2560,1440,125,3,0)); // Immediate not offered
+    assert(configure_window_video(2560,1440,125,0,9));
+    tiles::is_owner=false;
+    assert(configure_window_video(2560,1440,125,0,0));
+    tiles::is_owner=true;
+    assert(!configs&&!drains&&g_render_percent==100&&g_present_mode==WGPUPresentMode_Mailbox);
+    assert(!configure_window_video(2560,1440,125,0,0));
+    assert(g_render_percent==125&&!configs&&!drains); // scale does not reopen swapchain
+    assert(!configure_window_video(2560,1440,125,1,1));
+    assert(configs==1&&drains==1&&g_present_mode==WGPUPresentMode_Fifo&&g_frame_latency==1);
+    assert(!configure_window_video(2560,1440,100,0,0)); // restored old live settings
+    assert(configs==2&&g_present_mode==WGPUPresentMode_Mailbox&&g_frame_latency==0&&g_render_percent==100);
+    lose_on_drain=true;
+    assert(configure_window_video(1280,720,125,1,1));
+    assert(drains==3&&configs==2&&g_surface_width==2560&&g_frame_latency==0&&g_render_percent==100);
+}
+'''
+    cpp = tmp_path / 'window_gpu.cpp'
+    cpp.write_text(code.replace('/*HELPERS*/', helpers).replace('/*TRANSACTION*/', transaction))
+    exe = tmp_path / 'window_gpu'
+    subprocess.run(['g++', '-std=c++20', '-Wall', '-Wextra', '-Werror',
+                    '-I' + str(ROOT / 'upstream/runtime/runtime/include'),
+                    '-I' + str(ROOT / 'tests/vendor/wgpu-native/include'), str(cpp), '-o', str(exe)], check=True)
+    subprocess.run([str(exe)], check=True)
