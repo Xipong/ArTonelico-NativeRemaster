@@ -3,7 +3,8 @@
 
 Requires a POSIX C++20 compiler, numpy, and wgpu-native 29.0.1.1. The shipped
 headers are used; supply the existing shared library with --wgpu-library.
-This proves GS-emitted geometry/rendering, not earlier EE/VU visibility.
+This proves raw GS and direct native-only triangle rendering. It does not
+execute a guest VU program or establish full retail scene visibility.
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
@@ -20,6 +21,90 @@ from gs_date24_native import function
 ROOT=Path(__file__).resolve().parents[1]
 R=ROOT/'upstream/runtime/runtime'
 G=R/'src/gs/gpu'
+
+
+def verify_native_vu(directory):
+    # Independent source-space triangles and barycentric texture interpolation;
+    # no production projection, clipping or material helper is used here.
+    cases={
+        'left-fringe':(-96,48,64,64,[220,80,40],None,0),
+        'right-fringe':(672,48,64,64,[40,180,220],None,0),
+        'partial-left':(-36,144,96,80,[71,121,211],None,0),
+        'partial-right':(604,144,104,88,[211,91,171],None,0),
+        'clip-left':(-36,240,96,80,[211,201,51],(8,40,0,448),0),
+        'clip-right':(604,240,104,88,[51,211,201],(620,640,0,448),0),
+        'clip-y':(-80,96,64,80,[110,220,70],(None,None,110,140),0),
+        'texture-fringe':(-80,336,64,64,None,None,1),
+        'texture-partial':(-20,336,64,64,None,(0,32,0,448),1),
+        'texture-stq':(-24,336,64,64,None,None,2),
+        'alternate-context':(-36,240,96,80,[81,191,221],None,0),
+    }
+    rejected=('outside-left','outside-right','above-y','below-y','unsupported',
+              'short-count','wrong-offset','alternate-wrong-offset')
+    counts={};texels={};negative=[]
+
+    def check(name,w,h,wide,case=None):
+        actual=np.fromfile(directory/(name+'.rgba'),np.uint8).reshape(h,(w+63)//64*64,4)[:,:w,:3]
+        expected=np.broadcast_to(np.array([10,20,30],np.uint8),(h,w,3)).copy()
+        stable=np.ones((h,w),dtype=bool)
+        if case is not None:
+            left,top,width,height,color,clip,texture=case
+            assert wide
+            x=((np.arange(w)+0.5)*640/w-80)*4/3
+            y=(np.arange(h)+0.5)*448/h
+            x,y=np.meshgrid(x,y)
+            a=(x-left)/width;b=(y-top)/height
+            distance=np.minimum.reduce((x-left,y-top,(1-a-b)*min(width,height)))
+            inside=(a>0)&(b>0)&(a+b<1)
+            stable &= np.abs(distance)>1
+            if clip is not None:
+                x0,x1,y0,y1=clip
+                if x0 is not None:
+                    inside &= (x>=x0)&(x<x1)
+                    stable &= (np.abs(x-x0)>1)&(np.abs(x-x1)>1)
+                inside &= (y>=y0)&(y<y1)
+                stable &= (np.abs(y-y0)>1)&(np.abs(y-y1)>1)
+            if texture:
+                if texture==1:
+                    u=16*a;v=16*b
+                else:
+                    # The submitted STQ corners have Q=(1,2,1/2), S=(0,2,0)
+                    # and T=(0,0,1/2). Perspective division happens per sample.
+                    q=1+a-0.5*b
+                    u=32*a/q;v=8*b/q
+                stable &= ~(inside&((np.abs(u-np.round(u))<0.01)|(np.abs(v-np.round(v))<0.01)))
+                expected[inside,0]=(np.clip(np.floor(u[inside]),0,15)*17).astype(np.uint8)
+                expected[inside,1]=(np.clip(np.floor(v[inside]),0,15)*17).astype(np.uint8)
+                expected[inside,2]=113
+                texels[name]=int(len(np.unique(expected[inside&stable],axis=0)))
+                assert texels[name]>=45, (name,'insufficient authored texture coverage',texels[name])
+            else:
+                expected[inside]=color
+            assert np.count_nonzero(inside&stable)>300, (name,'missing native-only coverage')
+        else:
+            negative.append(name)
+        mismatch=np.any(actual!=expected,axis=2)&stable
+        if np.any(mismatch):
+            yy,xx=np.argwhere(mismatch)[0]
+            raise AssertionError((name,int(np.count_nonzero(mismatch)),int(xx),int(yy),
+                                  actual[yy,xx].tolist(),expected[yy,xx].tolist()))
+        counts[name]=int(np.count_nonzero(stable))
+
+    check('native-vu-4x3-classic',896,672,False)
+    for label,w,h in (('720',1280,720),('900',1600,900)):
+        for name,case in cases.items():check('native-vu-'+label+'-'+name,w,h,True,case)
+        for name in rejected:check('native-vu-'+label+'-'+name,w,h,True)
+    check('native-vu-restored-classic',896,672,False)
+    check('native-vu-reopened-left-fringe',1280,720,True,cases['left-fringe'])
+    receipt=json.loads((directory/'native-vu-vram.json').read_text())
+    assert receipt['canonical_bytes_per_draw']==4*1024*1024
+    assert len(receipt['verified_draws'])==len(counts)==len(set(receipt['verified_draws']))
+    assert set(receipt['verified_draws'])==set(counts), 'missing full VRAM comparison for a direct native draw'
+    return {'stable_pixels':counts,'authored_texel_colors':texels,'direct_draws':len(counts),
+            'rejected_draws':negative,'canonical_bytes_compared_per_draw':receipt['canonical_bytes_per_draw'],
+            'canonical_vram_unchanged_for_every_draw':True,'partial_source_overlap_native_only':True,
+            'source_scissors_preserved':True,'perspective_stq_preserved':True,
+            'active_prmode_context_checked':True,'resize_and_aspect_reentry':True}
 
 
 def verify(directory):
@@ -169,13 +254,13 @@ def main():
     print(proc.stdout+proc.stderr,flush=True)
     if proc.returncode or 'PASS native widescreen:' not in proc.stdout or 'Validation Error' in proc.stderr:
         raise RuntimeError(f'production GPU fixture failed: {proc.returncode}')
-    report={'scope':'Production raw GS geometry -> native GPU scene; source EE/VU visibility is outside this fixture',
-            'status':'passed','pixel_readback':verify(obj),'output':proc.stdout+proc.stderr,
+    report={'scope':'Production raw GS and direct native-only VU triangles -> native GPU scene; no guest VU program or retail gameplay execution',
+            'status':'passed','pixel_readback':verify(obj),'native_vu_readback':verify_native_vu(obj),'output':proc.stdout+proc.stderr,
             'source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
-                             for p in (G/'gpu.cpp',G/'hwdraw.cpp',G/'hwdraw.wgsl',G/'gs.wgsl',G/'window_ui.wgsl',
+                             for p in (G/'gpu.cpp',G/'gpu.hpp',G/'hwdraw.cpp',G/'hwdraw.hpp',G/'hwdraw.wgsl',G/'gs.wgsl',G/'window_ui.wgsl',
                                        G/'at1_hud_gpu.inc',ROOT/'native/at1_native_ui.hpp',
                                        ROOT/'native/at1_hud_packets.hpp',ROOT/'native/at1_hud_bridge.hpp',
-                                       ROOT/'tests/native_widescreen_wgpu.cpp')}}
+                                       ROOT/'tests/native_widescreen_wgpu.cpp',ROOT/'tests/run_native_widescreen_wgpu.py')}}
     (obj/'native-widescreen.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(report,indent=2))
 

@@ -133,6 +133,122 @@ void refused_snapshot(const std::string &name,std::uint64_t frame) {
     f.write(reinterpret_cast<const char *>(rgba.data()),rgba.size()*sizeof(U));
     require(bool(f),"fallback scanout write");
 }
+
+std::vector<std::uint8_t> canonical_bytes() {
+    require(g_scale==1,"native-only VRAM comparison requires canonical scale");
+    auto pixels=make_buffer(kMemorySize,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    auto enc=wgpuDeviceCreateCommandEncoder(g_device,nullptr);
+    wgpuCommandEncoderCopyBufferToBuffer(enc,g_vram,0,pixels,0,kMemorySize);
+    auto cmd=wgpuCommandEncoderFinish(enc,nullptr);wgpuQueueSubmit(g_queue,1,&cmd);
+    WGPUMapAsyncStatus status=WGPUMapAsyncStatus_Aborted;
+    auto cb=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
+    cb.mode=WGPUCallbackMode_AllowProcessEvents;cb.userdata1=&status;
+    cb.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void *){*static_cast<WGPUMapAsyncStatus *>(p)=s;};
+    wgpuBufferMapAsync(pixels,WGPUMapMode_Read,0,kMemorySize,cb);
+    wgpuDevicePoll(g_device,true,nullptr);wgpuInstanceProcessEvents(g_instance);
+    require(status==WGPUMapAsyncStatus_Success,"native-only VRAM map");
+    const auto *data=static_cast<const std::uint8_t *>(wgpuBufferGetConstMappedRange(pixels,0,kMemorySize));
+    require(data,"native-only VRAM range");
+    std::vector<std::uint8_t> result(data,data+kMemorySize);
+    wgpuBufferUnmap(pixels);wgpuCommandBufferRelease(cmd);wgpuCommandEncoderRelease(enc);wgpuBufferRelease(pixels);
+    return result;
+}
+
+constexpr U rgb(U r,U g,U b){return 0x80000000u|r|(g<<8)|(b<<16);}
+struct NativeVuCase {
+    const char *name;
+    float x,y,width,height;
+    U color;
+    U left=0,right=639,top=0,bottom=447,texture=0,primitive=3;
+    int count=3;
+    U context_mode=0;
+};
+
+template<class Reset>
+void native_vu_cases(const std::string &dir,Reset reset) {
+    // These inputs are independent of source_draws() and its existing oracle.
+    // A native-only triangle partly inside 4:3 must still leave canonical VRAM
+    // unchanged; the usual offscreen-only seam would not prove that contract.
+    const NativeVuCase cases[]{
+        {"left-fringe",-96,48,64,64,rgb(220,80,40)},
+        {"right-fringe",672,48,64,64,rgb(40,180,220)},
+        {"partial-left",-36,144,96,80,rgb(71,121,211),0,639,0,447,0,4},
+        {"partial-right",604,144,104,88,rgb(211,91,171),0,639,0,447,0,5},
+        {"clip-left",-36,240,96,80,rgb(211,201,51),8,39},
+        {"clip-right",604,240,104,88,rgb(51,211,201),620,639},
+        {"clip-y",-80,96,64,80,rgb(110,220,70),0,639,110,139},
+        {"texture-fringe",-80,336,64,64,0x80808080,0,639,0,447,1},
+        {"texture-partial",-20,336,64,64,0x80808080,0,31,0,447,1},
+        {"texture-stq",-24,336,64,64,0x80808080,0,639,0,447,2},
+        {"outside-left",-200,80,64,64,rgb(255,255,255)},
+        {"outside-right",760,80,64,64,rgb(255,255,255)},
+        {"above-y",80,-80,64,64,rgb(255,255,255)},
+        {"below-y",80,460,64,64,rgb(255,255,255)},
+        {"unsupported",200,100,80,80,rgb(255,255,255),0,639,0,447,0,6},
+        {"short-count",200,100,80,80,rgb(255,255,255),0,639,0,447,0,3,2},
+        {"wrong-offset",200,100,80,80,rgb(255,255,255),0,639,0,447,0,3,3,1},
+        {"alternate-context",-36,240,96,80,rgb(81,191,221),0,639,0,447,0,3,3,2},
+        {"alternate-wrong-offset",200,100,80,80,rgb(255,255,255),0,639,0,447,0,3,3,3},
+    };
+    const NativeVuCase classic{"classic",200,100,80,80,rgb(255,255,255)};
+    std::vector<std::string> checked;
+    std::uint64_t frame=100;
+    const auto one=[&](const NativeVuCase &test,U w,U h,bool wide,const std::string &prefix) {
+        reset(w,h,wide);
+        sprite(source_state(),0,0,640,448,0x801e140a);
+        // A same-color source triangle establishes normal scene ownership;
+        // a clear by itself is intentionally insufficient for that contract.
+        triangle(source_state(),280,80,0x801e140a);
+        flush_all();submit();
+        const auto before=canonical_bytes();
+        auto state=source_state();
+        state.prim=test.primitive|(test.texture?0x10u:0u)|(test.texture==1?0x100u:0u);
+        state.ctx[0].scissor=test.left|(std::uint64_t(test.right)<<16)|
+            (std::uint64_t(test.top)<<32)|(std::uint64_t(test.bottom)<<48);
+        if(test.texture){
+            state.ctx[0].tex0=atlas|1ull<<14|4ull<<26|4ull<<30|3ull<<34;
+            state.ctx[0].clamp=5;
+        }
+        if(test.context_mode==1)state.ctx[0].xyoffset+=16;
+        if(test.context_mode>=2){
+            state.ctx[1]=state.ctx[0];
+            state.prmodecont=0;state.prmode=state.prim|512u;state.prim&=7u;
+            // Only PRMODE's context owns the offset when PRMODECONT is clear.
+            state.ctx[test.context_mode==2?0:1].xyoffset+=16;
+        }
+        Vertex vertices[]{point(test.x,test.y,test.color,0,0),
+            point(test.x+test.width,test.y,test.color,16,0),
+            point(test.x,test.y+test.height,test.color,0,16)};
+        if(test.texture==2){
+            vertices[0].q=1;
+            vertices[1].q=2;vertices[1].s=2;
+            vertices[2].q=0.5f;vertices[2].t=0.5f;
+        }
+        const auto name=prefix+test.name;
+        ++g_setup_generation;
+        draw_native_vu(state,vertices,test.count);
+        flush_all();
+        snapshot(dir+"/"+name,w,h,++frame);
+        const auto after=canonical_bytes();
+        if(before!=after){
+            const auto first=std::mismatch(before.begin(),before.end(),after.begin()).first-before.begin();
+            std::cerr<<name<<": canonical VRAM changed at byte "<<first<<'\n';
+            throw std::runtime_error("native-only VU draw wrote canonical VRAM");
+        }
+        checked.push_back(name);
+    };
+    one(classic,896,672,false,"native-vu-4x3-");
+    for(const auto &test:cases)one(test,1280,720,true,"native-vu-720-");
+    for(const auto &test:cases)one(test,1600,900,true,"native-vu-900-");
+    one(classic,896,672,false,"native-vu-restored-");
+    one(cases[0],1280,720,true,"native-vu-reopened-");
+    std::ofstream receipt(dir+"/native-vu-vram.json");
+    receipt<<"{\"canonical_bytes_per_draw\":"<<kMemorySize<<",\"verified_draws\":[";
+    for(std::size_t i=0;i<checked.size();++i)receipt<<(i?",":"")<<'"'<<checked[i]<<'"';
+    receipt<<"]}\n";require(bool(receipt),"native-only VRAM receipt write");
+    std::cout<<"PASS native-only VU: "<<checked.size()<<" direct draws; 4 MiB before/after each; source-only VRAM preserved\n";
+}
+
 int run(const std::string &dir) {
     build_tables();
     require(init(Mode::primary),"headless GPU init");
@@ -193,6 +309,7 @@ int run(const std::string &dir) {
         source_draws();canvas(metadata);
         refused_snapshot(dir+(metadata?"/fallback-metadata":"/fallback"),5+unsigned(metadata));
     }
+    native_vu_cases(dir,reset);
     std::cout<<"PASS native widescreen: source VRAM, fringe, clipping, texels, canonical canvas, unsquashed fallback, feedback, fade, resize, source gate\n";
     return 0;
 }
