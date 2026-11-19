@@ -1,0 +1,510 @@
+{
+  "format": "at1-title-strip-source-witness-v1",
+  "elf_sha256": "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15",
+  "elf_size": 9974324,
+  "descriptor_instructions_executed": 470,
+  "source_spans": {
+    "title_draw": {
+      "begin": "0x002D3504",
+      "end_exclusive": "0x002D36E4",
+      "sha256": "7ff95be1e8013217bd8d56aa4d1d70a4089dfa8893202aa3eb91577dcfe92056"
+    },
+    "title_background": {
+      "begin": "0x002D3464",
+      "end_exclusive": "0x002D3504",
+      "sha256": "bcf1b426839f847893d119efffb15072dcbc133f6b0e8a774ece39d3f76139b6"
+    },
+    "background_dispatch": {
+      "begin": "0x00134C34",
+      "end_exclusive": "0x00134D30",
+      "sha256": "10a8908632a79136815c3a58b62ddbefd47886ca59495fa2bb84a9a9669850f6"
+    },
+    "background_strip_draw": {
+      "begin": "0x001345E8",
+      "end_exclusive": "0x00134A38",
+      "sha256": "5fc38735841b7912182bdd048653a0ee6a162908f81ba194acb32a638335411e"
+    },
+    "strip_upload_setup": {
+      "begin": "0x00133D20",
+      "end_exclusive": "0x00133E94",
+      "sha256": "81179bba8ef19edb02ea906074767f0f0e24c25fd065768ccb63ae7a647022f3"
+    },
+    "strip_material_and_descriptors": {
+      "begin": "0x00133E94",
+      "end_exclusive": "0x00134040",
+      "sha256": "09c521825bea2822ea381835c5fdc2fc0558b31104cab15968721bca124d8250"
+    },
+    "texture_dimensions": {
+      "begin": "0x00109F70",
+      "end_exclusive": "0x0010A064",
+      "sha256": "f401b9cb508b0317f43f5827d045f50ce95792eede2954a46e5068e84d52d4a9"
+    },
+    "sprite_packet": {
+      "begin": "0x00111844",
+      "end_exclusive": "0x00111A0C",
+      "sha256": "614d53fb92bc3ed6290ed5645facfdf24b7cc8f34d6fd9fa0a12cfa0e81fb0e9"
+    },
+    "upload_packet": {
+      "begin": "0x00134D6C",
+      "end_exclusive": "0x001351AC",
+      "sha256": "22c706e02728ca213047c30e3e42789948c56593119893180e43c65fde859963"
+    }
+  },
+  "call_chain": [
+    {
+      "caller": "0x002D3504",
+      "callee": "0x002D3464",
+      "callsites": [
+        "0x002D3518"
+      ]
+    },
+    {
+      "caller": "0x002D3464",
+      "callee": "0x00134C34",
+      "callsites": [
+        "0x002D34E8"
+      ]
+    },
+    {
+      "caller": "0x00134C34",
+      "callee": "0x001345E8",
+      "callsites": [
+        "0x00134C98"
+      ]
+    },
+    {
+      "caller": "0x001345E8",
+      "callee": "0x00111844",
+      "callsites": [
+        "0x0013471C",
+        "0x00134780",
+        "0x00134880"
+      ]
+    },
+    {
+      "caller": "0x00133D20",
+      "callee": "0x00134D6C",
+      "callsites": [
+        "0x00133D98",
+        "0x00133E04"
+      ]
+    }
+  ],
+  "strips": [
+    {
+      "index": 0,
+      "descriptor": "0x00C3EE40",
+      "xy0_12_4": [
+        27648,
+        29184
+      ],
+      "xy1_12_4": [
+        37888,
+        29696
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        0.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 1,
+      "descriptor": "0x00C3EEA0",
+      "xy0_12_4": [
+        27648,
+        29696
+      ],
+      "xy1_12_4": [
+        37888,
+        30208
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        32.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 2,
+      "descriptor": "0x00C3EF00",
+      "xy0_12_4": [
+        27648,
+        30208
+      ],
+      "xy1_12_4": [
+        37888,
+        30720
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        64.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 3,
+      "descriptor": "0x00C3EF60",
+      "xy0_12_4": [
+        27648,
+        30720
+      ],
+      "xy1_12_4": [
+        37888,
+        31232
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        96.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 4,
+      "descriptor": "0x00C3EFC0",
+      "xy0_12_4": [
+        27648,
+        31232
+      ],
+      "xy1_12_4": [
+        37888,
+        31744
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        128.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 5,
+      "descriptor": "0x00C3F020",
+      "xy0_12_4": [
+        27648,
+        31744
+      ],
+      "xy1_12_4": [
+        37888,
+        32256
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        160.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 6,
+      "descriptor": "0x00C3F080",
+      "xy0_12_4": [
+        27648,
+        32256
+      ],
+      "xy1_12_4": [
+        37888,
+        32768
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        192.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 7,
+      "descriptor": "0x00C3F0E0",
+      "xy0_12_4": [
+        27648,
+        32768
+      ],
+      "xy1_12_4": [
+        37888,
+        33280
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        224.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 8,
+      "descriptor": "0x00C3F140",
+      "xy0_12_4": [
+        27648,
+        33280
+      ],
+      "xy1_12_4": [
+        37888,
+        33792
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        256.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 9,
+      "descriptor": "0x00C3F1A0",
+      "xy0_12_4": [
+        27648,
+        33792
+      ],
+      "xy1_12_4": [
+        37888,
+        34304
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        288.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 10,
+      "descriptor": "0x00C3F200",
+      "xy0_12_4": [
+        27648,
+        34304
+      ],
+      "xy1_12_4": [
+        37888,
+        34816
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        320.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 11,
+      "descriptor": "0x00C3F260",
+      "xy0_12_4": [
+        27648,
+        34816
+      ],
+      "xy1_12_4": [
+        37888,
+        35328
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        352.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 12,
+      "descriptor": "0x00C3F2C0",
+      "xy0_12_4": [
+        27648,
+        35328
+      ],
+      "xy1_12_4": [
+        37888,
+        35840
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        384.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    },
+    {
+      "index": 13,
+      "descriptor": "0x00C3F320",
+      "xy0_12_4": [
+        27648,
+        35840
+      ],
+      "xy1_12_4": [
+        37888,
+        36352
+      ],
+      "uv0_12_4": [
+        8,
+        8
+      ],
+      "uv1_12_4": [
+        10248,
+        520
+      ],
+      "logical_rect": [
+        0.0,
+        416.0,
+        640.0,
+        32.0
+      ],
+      "material_slot": 1
+    }
+  ],
+  "material": {
+    "slot": 1,
+    "psm": 1,
+    "format": "PSMCT24",
+    "authored_size": [
+      640,
+      32
+    ],
+    "tex0_allocation_size": [
+      1024,
+      32
+    ],
+    "tex0_tbw": 10,
+    "upload_and_tex0_base_pointer_global": "0x0058E05C",
+    "same_texture_storage_reused_for_each_strip": true,
+    "source_bytes_per_strip": 61440
+  },
+  "sampling_witness": {
+    "canonical_covered_y": [
+      0,
+      31
+    ],
+    "canonical_v": [
+      0.5,
+      31.5
+    ],
+    "continuous_tail_example_y": 31.75,
+    "continuous_tail_example_v": 32.25,
+    "repeat_point_texel_for_example": 0,
+    "canonical_point_texel_for_example": 31
+  },
+  "limits": {
+    "live_game_validated": false,
+    "image_pixels_loaded": false,
+    "inherited_CLAMP_TEX1_verified": false,
+    "scope": "Metadata proves ordinary CT24 title strips, not framebuffer feedback. The opaque neutral unshifted path can use a full-image transfer instead."
+  }
+}
