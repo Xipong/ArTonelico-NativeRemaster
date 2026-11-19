@@ -87,7 +87,7 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_native_memory.hpp', 'at1_native_memory.cpp', 'at1_scene_registry.hpp', 'at1_scene_capture.hpp', 'at1_scene_provenance.hpp',
                       'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
-                      'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_vu_visibility.hpp', 'at1_model_resource_hooks.hpp',
+                      'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
                       'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp','at1_audio_codec.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                       'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
                       *(name for group in SLICE_OPTIONAL_GROUPS for name in group))
@@ -2309,7 +2309,7 @@ def verify_archive(path: Path) -> dict:
                         adapters['native/at1_scene_registry.hpp'] = canonical['native/at1_scene_registry.hpp']
                         adapters['native/at1_scene_capture.hpp'] = canonical['native/at1_scene_capture.hpp']
                         adapters['native/at1_scene_provenance.hpp'] = canonical['native/at1_scene_provenance.hpp']
-                        for name in ('at1_hse_owner_epoch.hpp','at1_hse_actor_session.hpp','at1_hse_owner_layout.hpp','at1_hse_source_signatures.hpp','at1_hse_hook_contexts.hpp','at1_hse_register_bridge.hpp','at1_hse_source_calls.hpp','at1_hse_owner_hooks.hpp','at1_hse_owner_observation.hpp','at1_hse_provisional_ranges.hpp','at1_hse_dma_hooks.hpp','at1_model_resource.hpp','at1_model_sha256.hpp','at1_vu_visibility.hpp','at1_model_resource_hooks.hpp'):
+                        for name in ('at1_hse_owner_epoch.hpp','at1_hse_actor_session.hpp','at1_hse_owner_layout.hpp','at1_hse_source_signatures.hpp','at1_hse_hook_contexts.hpp','at1_hse_register_bridge.hpp','at1_hse_source_calls.hpp','at1_hse_owner_hooks.hpp','at1_hse_owner_observation.hpp','at1_hse_provisional_ranges.hpp','at1_hse_dma_hooks.hpp','at1_model_resource.hpp','at1_model_sha256.hpp','at1_model_resource_hooks.hpp'):
                             adapters['native/'+name]=canonical['native/'+name]
                         if 'at1_hse_source_adapter.hpp' in archived_slice_files:
                             adapters['native/at1_hse_source_adapter.hpp'] = canonical['native/at1_hse_source_adapter.hpp']

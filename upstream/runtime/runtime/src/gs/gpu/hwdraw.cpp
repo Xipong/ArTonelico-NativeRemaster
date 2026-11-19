@@ -1367,11 +1367,10 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi) {
     }
 }
 
-bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, bool allow_partial_x_scissor) {
+bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r) {
     using namespace live;
     if (!SC.on || !SC.widescreen || !SC.width || !SC.height || !SC.logical_w || !SC.logical_h ||
-        s[2]*64u != SC.logical_w || s[3] > 1 ||
-        (!allow_partial_x_scissor && !scene_full_x_scissor(s[10]))) return false;
+        s[2]*64u != SC.logical_w || s[3] > 1 || !scene_full_x_scissor(s[10])) return false;
     const auto kind = r[1] & 3u;
     float left, right, top, bottom;
     if (kind == 0) {
@@ -1382,13 +1381,8 @@ bool scene_unclipped_visible(const std::uint32_t *s, const std::uint32_t *r, boo
         top = std::min(f(r[5]),f(r[5])+f(r[7])); bottom = std::max(f(r[5]),f(r[5])+f(r[7]));
     } else return false; // offscreen discrete cells need no world-frustum extension
     const float clip_top = float(s[11] & 65535u), clip_bottom = float((s[11] >> 16) + 1u);
-    const bool full_x = scene_full_x_scissor(s[10]);
-    const float clip_left = full_x ? 0.0f : std::max(0.0f,scene_project_x(float(s[10] & 65535u)));
-    const float clip_right = full_x ? float(SC.logical_w) :
-        std::min(float(SC.logical_w),scene_project_x(float((s[10] >> 16) + 1u)));
     return std::isfinite(left) && std::isfinite(right) && std::isfinite(top) && std::isfinite(bottom) &&
-        left < right && top < bottom && clip_left < clip_right &&
-        scene_project_x(right) > clip_left && scene_project_x(left) < clip_right &&
+        left < right && top < bottom && scene_project_x(right) > 0 && scene_project_x(left) < SC.logical_w &&
         bottom > std::max(0.0f,clip_top) && top < std::min(float(SC.logical_h),clip_bottom);
 }
 

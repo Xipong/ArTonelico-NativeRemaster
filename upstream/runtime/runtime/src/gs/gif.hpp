@@ -3,7 +3,6 @@
 #include <cstdint>
 #include "at1_native_packets.hpp"
 #include "at1_scene_provenance.hpp"
-#include "at1_vu_visibility.hpp"
 
 namespace ps2::state {
 class Stream;
@@ -22,9 +21,6 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc);
 void render_reset();
 void transfer_scene(const at1_scene_provenance::Message &message);
 void render_scene(const at1_scene_provenance::Message &message);
-// Owned PATH1 bytes with an independent native visibility certificate.
-void transfer_vu_visibility(const at1::vu_visibility::Message &message);
-void render_vu_visibility(const at1::vu_visibility::Message &message);
 void transfer_native(const at1::native_packets::Message &message);
 void render_native(const at1::native_packets::Message &message);
 bool native_packet_render_ready();

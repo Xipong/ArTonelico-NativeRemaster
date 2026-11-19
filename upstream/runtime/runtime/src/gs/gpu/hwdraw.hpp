@@ -46,8 +46,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
                   bool widescreen = false);
 // Raw projected geometry may be visible in the native view even when the
 // canonical GS scissor rejects it. No GS command or guest state is modified.
-bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive,
-                             bool allow_partial_x_scissor = false);
+bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive);
 // hd_table is a word offset into this submit's immutable arena. The normal
 // planner has already authenticated the uploaded source and chosen the DDS.
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,

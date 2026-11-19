@@ -55,9 +55,6 @@ void signal(std::uint32_t reg, std::uint64_t value);
 void raise_finish();
 void note_transfer(std::uint32_t reg, std::uint64_t value);
 void write_packed(std::uint32_t reg, const Reg128 &q);
-// Preserve the original ADC/GS progression; an authenticated rejected triangle
-// may additionally enter the native scene without a canonical raster write.
-void write_packed_vu(std::uint32_t reg, const Reg128 &q, bool allow_native);
 void write_packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg);
 void write_image(const std::uint8_t *data, std::uint32_t qwords);
 void read_image(std::uint8_t *data, std::uint32_t qwords);

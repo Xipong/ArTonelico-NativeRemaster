@@ -169,8 +169,6 @@ struct GsSink {
     at1::hud_packets::Walker hud{};
     const at1_scene_provenance::Message *scene=nullptr;
     const at1_scene_provenance::Claim *scene_claim=nullptr;
-    const at1::vu_visibility::Message *vu_visibility=nullptr;
-    bool vu_vertices_owned=false;
     void scene_tag(const std::uint8_t *data,std::uint32_t remaining) {
         scene_claim=nullptr;if(!scene||remaining<7)return;
         for(unsigned i=0;i<scene->count;++i)if(data==scene->stream.data()+scene->claims[i].offset){scene_claim=&scene->claims[i];return;}
@@ -194,14 +192,10 @@ struct GsSink {
         g_last_tag[path][0] = q.d[0];
         g_last_tag[path][1] = q.d[1];
         gs::g_state.q = 1.0f;
-        if (((q.d[0] >> 46) & 1u) && p.flg == 0) {
-            gs::write(0x00, (q.d[0] >> 47) & 0x7FFu);
-            if(vu_visibility) vu_vertices_owned=true; // PRE retires carried vertices.
-        }
+        if (((q.d[0] >> 46) & 1u) && p.flg == 0) gs::write(0x00, (q.d[0] >> 47) & 0x7FFu);
     }
     void packed(std::uint32_t reg, const Reg128 &q) {
         hud.clear();
-        if(vu_visibility) vu_vertices_owned=false; // No source offset in this slow path.
         // 0xB is the one PACKED descriptor the GS manual leaves reserved; 0xE is A+D, whose address byte must name a register.
         if ((reg == 0xEu && !exists(static_cast<std::uint32_t>(q.d[1]) & 0xFFu)) || reg == 0xBu) [[unlikely]]
             note(g_missing[path], path, reg == 0xEu ? static_cast<std::uint32_t>(q.d[1]) & 0xFFu : reg, reg == 0xEu ? 'a' : 'p', 0);
@@ -218,23 +212,6 @@ struct GsSink {
     }
     void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
         hud.clear();
-        if(vu_visibility) {
-            const auto begin=reinterpret_cast<std::uintptr_t>(vu_visibility->stream.data());
-            for(std::uint32_t i=0;i<count;++i) {
-                const auto *word=data+std::size_t(i)*16;
-                const auto address=reinterpret_cast<std::uintptr_t>(word);
-                const bool in_packet=address>=begin && address-begin<std::size_t(vu_visibility->qwc)*16 &&
-                    ((address-begin)&15u)==0;
-                const auto descriptor=std::uint32_t(regs>>(reg*4))&15u;
-                Reg128 q; std::memcpy(&q,word,sizeof q);
-                const bool allow=in_packet && vu_vertices_owned &&
-                    vu_visibility->allow_native[(address-begin)/16]!=0;
-                gs::write_packed_vu(descriptor,q,allow);
-                if(descriptor==0) vu_vertices_owned=true; // Explicit PRIM also clears the strip.
-                if(++reg>=nreg) reg=0;
-            }
-            return;
-        }
         if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
         const auto *claim=scene_claim;
         const bool owned=scene&&claim&&data==scene->stream.data()+claim->offset+16&&
@@ -244,7 +221,6 @@ struct GsSink {
         gs::write_packed_run(data, count, regs, nreg, reg);
     }
     void reglist(std::uint32_t reg, std::uint64_t value) {
-        if(vu_visibility) vu_vertices_owned=false;
         if (reg == 0xBu || reg == 0xEu) [[unlikely]] note(g_missing[path], path, reg, 'r', 0);
         gs::write(reg, value);
     }
@@ -257,10 +233,7 @@ struct GsSink {
         if(reg==0 || reg==4 || reg==5 || reg==12 || reg==13)hud.clear();
         reglist(reg,value);
     }
-    void image(const std::uint8_t *data, std::uint32_t qwords) {
-        if(vu_visibility) vu_vertices_owned=false;
-        gs::write_image(data, qwords);
-    }
+    void image(const std::uint8_t *data, std::uint32_t qwords) { gs::write_image(data, qwords); }
 };
 
 void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
@@ -489,32 +462,6 @@ void render_scene(const at1_scene_provenance::Message &m) {
         return;
     }
     GsSink sink{3};sink.scene=&m;walk(g_paths[3],m.stream.data(),m.qwc,sink);
-}
-// PATH1 keeps its ordinary ordering relative to masked/held PATH3 transfers.
-// The queue copies the original bytes and their certificate in one message.
-void transfer_vu_visibility(const at1::vu_visibility::Message &m) {
-    if(!at1::vu_visibility::valid_message(m)) {
-        if(m.qwc<=at1::vu_visibility::kMaxQwc) transfer(1,m.stream.data(),m.qwc);
-        return;
-    }
-    if(!gs::queue::active()) { render_vu_visibility(m); return; }
-    if(gs::queue::role()!=gs::queue::Role::Vu) scan(g_scan[1],m.stream.data(),m.qwc);
-    gs::queue::post(gs::queue::kGifVuVisibility,1,m.qwc,&m,sizeof m);
-}
-void render_vu_visibility(const at1::vu_visibility::Message &m) {
-    // A replay or reset regression loses only its native permission. The
-    // original stream still follows the same GS register/ADC path exactly once.
-    static std::uint64_t last_serial=0,last_epoch=0;
-    const bool valid=at1::vu_visibility::valid_message(m);
-    const bool fresh=valid && m.serial>last_serial && m.epoch>=last_epoch;
-    if(fresh) { last_serial=m.serial; last_epoch=m.epoch; }
-    if(!fresh || !native_ui_render_ready()) {
-        if(m.qwc<=at1::vu_visibility::kMaxQwc) render(1,m.stream.data(),m.qwc);
-        return;
-    }
-    GsSink sink{1}; sink.vu_visibility=&m;
-    sink.vu_vertices_owned=gs::g_state.count==0;
-    walk(g_paths[1],m.stream.data(),m.qwc,sink);
 }
 bool native_packet_render_ready() {
     const auto &p=g_paths[3];

@@ -402,7 +402,7 @@ def adapter_sources(project):
                  'native/at1_scene_registry.hpp', 'native/at1_scene_capture.hpp', 'native/at1_scene_provenance.hpp',
                  'native/at1_hse_owner_epoch.hpp', 'native/at1_hse_actor_session.hpp', 'native/at1_hse_owner_layout.hpp', 'native/at1_hse_source_signatures.hpp', 'native/at1_hse_hook_contexts.hpp', 'native/at1_hse_register_bridge.hpp', 'native/at1_hse_source_calls.hpp', 'native/at1_hse_owner_hooks.hpp', 'native/at1_hse_source_adapter.hpp', 'native/at1_hse_owner_observation.hpp',
                  'native/at1_hse_provisional_ranges.hpp', 'native/at1_hse_dma_hooks.hpp',
-                 'native/at1_model_resource.hpp', 'native/at1_model_sha256.hpp', 'native/at1_vu_visibility.hpp', 'native/at1_model_resource_hooks.hpp'):
+                 'native/at1_model_resource.hpp', 'native/at1_model_sha256.hpp', 'native/at1_model_resource_hooks.hpp'):
         sources[name] = ar.digest((project / name).read_bytes())
     return sources
 
