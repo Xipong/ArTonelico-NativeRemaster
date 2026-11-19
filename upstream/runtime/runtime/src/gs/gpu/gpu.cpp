@@ -3922,7 +3922,12 @@ bool init(Mode m, const SurfaceTarget *target) {
     std::vector<std::uint32_t> tables;
     swizzle_tables(tables);
     g_swizzle = tables;
-    try { g_hd.configure(os::env("PS2_NATIVE_TEXTURES"), os::env("PS2_AT1_TEXTURE_LOCALE_ROOT"), os::env("PS2_AT1_TEXTURE_FIXES_ROOT")); }
+    // Fixed-frame diagnostics retain synchronous replacement timing. The
+    // windowed player can display original art while optional HD files arrive.
+    const auto hd_loading = target && !g_bench.configured ? at1::hd::Consumer::UserHdLoading::background :
+                                                           at1::hd::Consumer::UserHdLoading::immediate;
+    try { g_hd.configure(os::env("PS2_NATIVE_TEXTURES"), os::env("PS2_AT1_TEXTURE_LOCALE_ROOT"),
+                         os::env("PS2_AT1_TEXTURE_FIXES_ROOT"), hd_loading); }
     catch (const std::exception &e) { std::fprintf(stderr, "[native-hd] config error: %s\n", e.what()); throw; }
     if (!os::env("PS2_EXACT_SELFTEST").empty()) exact_selftest();
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | replay_copy_source);
@@ -4757,6 +4762,7 @@ void flush() {
     if (g_mode == Mode::off) return;
     flush_all();
     submit();
+    g_hd.publish_ready();
     wt::frame();
     if (stat::g_on) stat::frame_end();
     dec_stat_frame();

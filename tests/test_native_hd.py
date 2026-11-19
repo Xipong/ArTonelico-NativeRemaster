@@ -69,6 +69,7 @@ class NativeHD(unittest.TestCase):
             with self.subTest(mode=mode):
                 p = self.run_binary(self.binary, [self.out/f'fixture-{mode}'], mode)
                 self.assertIn('NATIVE_HD_CPU PASS', p.stdout)
+                self.assertIn('native HD planner: PASS (background=1,', p.stdout)
 
     def test_source_lifetime_hash_cache(self):
         binary = self.compile(P/'tests/native_hd_source_cache_cpu.cpp', 'hd-source-cache')
@@ -138,7 +139,7 @@ class NativeHD(unittest.TestCase):
         self.assertIn('(!HAS_HD || s.hd == 0xFFFFFFFFu)',shader)
         self.assertIn('s.hd = 0xFFFFFFFFu;',shader)
         gpu = (G/'gpu.cpp').read_text()
-        self.assertIn('set(has_hd, "HAS_HD", hd_enabled ? 1.0 : 0.0)',gpu)
+        self.assertIn('set("HAS_HD", hd_enabled || battle::active || battle_numbers::active ? 1.0 : 0.0)',gpu)
         self.assertIn('os::env("PS2_NATIVE_TEXTURES")',gpu)
         self.assertNotIn('gs::memory()', (P/'native/at1_hd_textures.cpp').read_text())
         # The slot-independent byte stream and hash library are source-pinned.

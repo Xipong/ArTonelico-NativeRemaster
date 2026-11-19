@@ -8,6 +8,14 @@
 #include "at1_hd_xxhash.h"
 #include <fstream>
 #include <bit>
+#include <chrono>
+#include <thread>
+
+// gpu::flush also links diagnostic branches. This fixture only exercises the
+// normal frame boundary, so any profiling/replay operation is a failure.
+void ps2::gs::gpu::stat::frame_end() { fake::forbidden(); }
+extern "C" std::uint64_t wgpuBufferGetSize(WGPUBuffer) { fake::forbidden(); return 0; }
+extern "C" WGPUBufferUsage wgpuBufferGetUsage(WGPUBuffer) { fake::forbidden(); return WGPUBufferUsage_None; }
 
 namespace hdtest {
 using namespace ps2::gs;
@@ -274,14 +282,36 @@ void hash_abort(const std::filesystem::path &root) {
     }
     std::printf("native HD early abort: PASS (%u fixtures, first/last unknown, exact bytes/keys, operation bounds, memo, CLUT, restore, exception isolation)\n",fixtures);
 }
-void planner(const std::filesystem::path &root) {
+void planner(const std::filesystem::path &root, bool background = false) {
+    using namespace std::chrono_literals;
+    using Loading = at1::hd::Consumer::UserHdLoading;
     auto s=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(s);
-    std::string k;g_hd.lookup(s.request,&k);save(root/(k+".dds"),dds(128,64));g_hd.configure(root.string());feed_source(s);
+    std::string k;g_hd.lookup(s.request,&k);save(root/(k+".dds"),dds(128,64));
+    g_hd.configure(root.string(),{},{},background ? Loading::background : Loading::immediate);
+    feed_source(s);
     State st{};st.ctx[0].tex0=s.request.tex0;st.texa=s.request.texa;
     std::uint32_t w[kSetupWords];make_setup(st,0x110,w);
-    g_batch.setups.assign(w,w+kSetupWords);g_batch.hd={s.request};
-    g_batch.fbp=0;g_batch.fbw=1;g_batch.fpsm=0;g_batch.minx=g_batch.miny=0;g_batch.maxx=g_batch.maxy=7;
-    std::uint32_t prim[kPrimWords]={};g_batch.prims.append(prim,kPrimWords);
+    std::uint32_t prim[kPrimWords]={};
+    const auto queue=[&] {
+        g_batch.setups.assign(w,w+kSetupWords);g_batch.hd={s.request};
+        g_batch.fbp=0;g_batch.fbw=1;g_batch.fpsm=0;g_batch.minx=g_batch.miny=0;g_batch.maxx=g_batch.maxy=7;
+        g_batch.prims.append(prim,kPrimWords);
+    };
+    queue();
+    if (background) {
+        check(plan_hd(1)==~0u && !g_hd.stats().draw,"cold plan must leave the original draw active");
+        reset_batch();
+        const auto previous=g_mode;
+        g_mode=Mode::primary; // fake::init supplies buffers without opening a window
+        const auto deadline=std::chrono::steady_clock::now()+3s;
+        while (!g_hd.stats().streamed && std::chrono::steady_clock::now()<deadline) {
+            ps2::gs::gpu::flush();
+            std::this_thread::sleep_for(1ms);
+        }
+        g_mode=previous;
+        check(g_hd.stats().streamed==1,"render frame boundary did not publish DDS");
+        queue();
+    }
     auto at=plan_hd(1);check(at!=~0u,"real batch planner never selected DDS");
     const auto data=g_arena.data();const auto payload=data[at];
     check(data[at+1]==128 && data[at+2]==64 && data[at+5]==32 && data[at+6]==16,"wrong arena source/HD dimensions");
@@ -294,7 +324,8 @@ void planner(const std::filesystem::path &root) {
     g_batch.minx=g_batch.miny=0;g_batch.maxx=g_batch.maxy=7;
     check(plan_hd(1)==~0u,"same-batch framebuffer feedback replacement selected");
     reset_batch();
-    std::printf("native HD planner: PASS (actual plan_hd, arena payload, dedup, draw count, feedback refusal)\n");
+    std::printf("native HD planner: PASS (background=%u, actual plan_hd, arena payload, dedup, draw count, feedback refusal)\n",
+                unsigned(background));
 }
 void lru(const std::filesystem::path &root) {
     auto first=source(PSMT8,5,4);g_hd.configure(root.string());feed_source(first);const auto k1=expected(first);
@@ -347,7 +378,7 @@ int main(int argc,char **argv) {
             fake::forbidden();
         }
         fake::check(argc==2,"owned fixture path required");fake::init();std::filesystem::path root(argv[1]);std::filesystem::create_directories(root);
-        hdtest::decode();hdtest::consumer(root);hdtest::hash_abort(root);hdtest::planner(root);hdtest::lru(root);
+        hdtest::decode();hdtest::consumer(root);hdtest::hash_abort(root);hdtest::planner(root);hdtest::planner(root,true);hdtest::lru(root);
         std::printf("NATIVE_HD_CPU PASS checks=%d real_gpu=NOT_RUN real_pack_hash=NOT_RUN\n",fake::checks);return 0;
     } catch(const std::exception&e){std::fprintf(stderr,"NATIVE_HD_CPU FAIL %s\n",e.what());return 1;}
 }

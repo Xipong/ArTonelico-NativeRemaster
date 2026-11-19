@@ -26,7 +26,7 @@ class TextureOverrides(unittest.TestCase):
         cls.root = Path(cls.temp.name)
         (cls.root/'replacement_stream.hpp').write_bytes((ROOT/'native/at1_hd_replacement_stream.hpp').read_bytes())
         cls.binary = cls.root/'texture-overrides'
-        flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror']
+        flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-pthread']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                       '-fno-omit-frame-pointer', '-no-pie']
@@ -48,6 +48,9 @@ class TextureOverrides(unittest.TestCase):
     def test_all_source_layer_combinations_and_lazy_lookup(self):
         self.run_case('precedence')
 
+    def test_user_hd_streaming_preserves_draws_priorities_and_frame_budget(self):
+        self.run_case('background')
+
     def test_corrupt_high_priority_replacement_never_falls_through(self):
         self.run_case('corrupt')
 
@@ -68,7 +71,7 @@ class TextureOverrides(unittest.TestCase):
 
     def test_cold_dds_intake_has_one_base_sized_allocation(self):
         binary = self.root/'dds-intake'
-        flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror']
+        flags = ['-std=c++20', '-O2', '-Wall', '-Wextra', '-Werror', '-pthread']
         if os.environ.get('AT1_HD_SANITIZE') == '1':
             flags += ['-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                       '-fno-omit-frame-pointer', '-no-pie']
