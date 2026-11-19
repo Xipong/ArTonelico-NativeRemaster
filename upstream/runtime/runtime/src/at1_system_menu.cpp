@@ -629,10 +629,14 @@ bool update_page(Cpu &c, const PageBinding &b) {
     }
     bool mouse=false, cancel=false;unsigned row=0;int mouse_step=1;
     const bool pointer_owner=pointer_shown.owner==owner && pointer_shown.header==h;
-    if (pointer_owner && (result || read<std::uint32_t>(b.input+8))) {
+    // Original selector repeats can move the row without a new button edge.
+    // Keep their priority and discard the click instead of replaying it later.
+    const bool original_input=result || read<std::uint32_t>(b.input+8) ||
+        read<std::uint16_t>(b.input+26) || read<std::uint16_t>(b.input+30);
+    if (pointer_owner && original_input) {
         pointer_revoke();desktop_input::pointer_bridge().clear();
     }
-    if (pointer_owner && !result && !read<std::uint32_t>(b.input+8) && pointer_take(row,cancel,&mouse_step)) {
+    if (pointer_owner && !original_input && pointer_take(row,cancel,&mouse_step)) {
         mouse=true;result=cancel?2:1;
         if (!cancel) { selected=std::uint16_t(row);put(owner+b.selected_offset,selected); }
     }
