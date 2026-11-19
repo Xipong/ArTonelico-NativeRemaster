@@ -6,6 +6,7 @@
 
 namespace desktop_input {
 enum class SurfaceKind { none, dialogue, menu };
+enum class PointerSpace { source_scene, native_canvas };
 enum class PointerAction { activate, cancel, increment, decrement, position };
 struct DragRegion {
     std::uint32_t target{};
@@ -18,11 +19,12 @@ struct Surface {
     bool can_advance{}, can_cancel{}, can_adjust{};
     std::uint64_t drag_owner{}; // source owner lifetime, NOT surface generation
     std::array<DragRegion,2> drag_regions{};
+    PointerSpace space{PointerSpace::source_scene};
 };
 struct PointerCommand {
     PointerAction action{};
     std::uint64_t generation{}, frame{};
-    int x{}, y{}; // normalized fitted viewport, 0..65535, NOT desktop pixels
+    int x{}, y{}; // normalized surface space, 0..65535, NOT desktop pixels
     std::uint64_t presented_frame{}; // immutable clicked image; frame above stays event clock
     std::uint64_t gesture{};
     std::uint32_t target{};
@@ -31,6 +33,8 @@ struct PointerResult { bool owned{}; std::uint16_t buttons{}; std::uint64_t gene
 struct HostEnvironment {
     bool published{}, focused{}, widescreen{};
     std::uint64_t viewport_revision{};
+    // One host publication captures both SDL event units and drawable pixels.
+    int client_width{}, client_height{}, drawable_width{}, drawable_height{};
 };
 
 // Host action-queue envelope. PointerCommand remains the unchanged source
@@ -40,6 +44,7 @@ struct PointerDispatch {
     std::uint64_t epoch{}, viewport_revision{}, drag_owner{};
     bool widescreen{};
     std::array<DragRegion,2> drag_regions{};
+    PointerSpace space{PointerSpace::source_scene};
 };
 
 } // namespace desktop_input

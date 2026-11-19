@@ -3,6 +3,7 @@
 // SDL -> native-UI transport only. Actual widget hit tests, eligibility and
 // selection belong to the EE/native pointer consumer, never to this header.
 #include "native_input_protocol.hpp"
+#include "native_input_coordinates.hpp"
 #include <array>
 #include <cstdint>
 #include <mutex>
@@ -45,7 +46,7 @@ public:
     bool submit(const PointerDispatch &dispatch,std::uint64_t frame) {
         std::lock_guard lock(mutex_);
         auto command=dispatch.command;
-        if(dispatch.epoch!=epoch_ || dispatch.viewport_revision!=environment_.viewport_revision ||
+        if(dispatch.epoch!=epoch_ || dispatch.space!=surface_.space || dispatch.viewport_revision!=environment_.viewport_revision ||
            dispatch.widescreen!=environment_.widescreen || !fresh(frame) || command.frame>frame || frame-command.frame>2 ||
            (command.action==PointerAction::cancel && !surface_.can_cancel))return false;
         if(command.action==PointerAction::position) {
@@ -61,11 +62,11 @@ public:
     }
     void publish_environment(const HostEnvironment &environment) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if(!environment.published || !environment.focused || !environment.viewport_revision ||
-           environment.viewport_revision!=environment_.viewport_revision || environment.widescreen!=environment_.widescreen)
+        const bool changed=environment.viewport_revision!=environment_.viewport_revision || environment.widescreen!=environment_.widescreen ||
+            environment.client_width!=environment_.client_width || environment.client_height!=environment_.client_height ||
+            environment.drawable_width!=environment_.drawable_width || environment.drawable_height!=environment_.drawable_height;
+        if(!environment.published || !environment.focused || !environment.viewport_revision || changed) {
             keyboard_navigation().revoke();
-        if(!environment.published || !environment.focused || !environment.viewport_revision ||
-           environment.viewport_revision!=environment_.viewport_revision || environment.widescreen!=environment_.widescreen) {
             capture_={};size_=0;surface_admitted_=false;++epoch_;
         }
         environment_ = environment;
@@ -76,8 +77,9 @@ public:
     }
     void publish(const Surface &surface) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if(surface.space!=surface_.space) {capture_={};size_=0;++epoch_;}
         const bool same_drag=surface.drag_owner && surface.drag_owner==surface_.drag_owner &&
-            surface.drag_regions==surface_.drag_regions && surface.kind==SurfaceKind::menu;
+            surface.drag_regions==surface_.drag_regions && surface.kind==SurfaceKind::menu && surface.space==surface_.space;
         if(surface.generation!=surface_.generation || surface.kind!=surface_.kind) {
             unsigned retained=0;
             // A release can arrive between EE take and the next presentation.
@@ -94,7 +96,7 @@ public:
         // A surface is usable only in the host context in which it was
         // published. Regaining focus or restoring a viewport cannot revive the
         // previous presentation; the native owner must publish it again.
-        surface_admitted_ = allowed();
+        surface_admitted_ = allowed() && space_available();
         if (!surface_.generation) { surface_ = {}; size_ = 0; capture_={}; ++epoch_; }
     }
     void clear() {
@@ -102,21 +104,51 @@ public:
         surface_ = {};
         size_ = 0; capture_={};surface_admitted_=false;++epoch_;
     }
-    void cancel_drag() { std::lock_guard lock(mutex_);if(capture_.gesture){capture_={};size_=0;++epoch_;} }
+    void cancel_drag() { std::lock_guard lock(mutex_);cancel_drag_locked(); }
+    // Normalize under the same lock that selects the live surface. A source
+    // menu uses the original fitted scene; native UI owns the whole window.
+    // The supplied scene rectangle belongs to the host publication revision.
+    PointerResult click_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool right) {
+        std::lock_guard lock(mutex_);
+        int nx=0,ny=0;
+        if(!window_point(x,y,scene,revision,nx,ny))return {true,0,0};
+        return click_locked(frame,nx,ny,right);
+    }
+    PointerResult drag_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool release=false) {
+        std::lock_guard lock(mutex_);
+        int nx=0,ny=0;
+        if(!window_point(x,y,scene,revision,nx,ny)){cancel_drag_locked();return {true,0,0};}
+        return drag_locked(frame,nx,ny,release);
+    }
+    PointerResult wheel_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,int direction) {
+        std::lock_guard lock(mutex_);
+        int nx=0,ny=0;
+        if(!window_point(x,y,scene,revision,nx,ny))return {true,0,0};
+        return wheel_locked(frame,nx,ny,direction);
+    }
     PointerResult drag(std::uint64_t frame,int x,int y,bool release=false) {
         std::lock_guard lock(mutex_);
+        return drag_locked(frame,x,y,release);
+    }
+    PointerResult click(std::uint64_t frame,int x,int y,bool right) {
+        std::lock_guard lock(mutex_);
+        return click_locked(frame,x,y,right);
+    }
+    PointerResult wheel(std::uint64_t frame,int x,int y,int direction) {
+        std::lock_guard lock(mutex_);
+        return wheel_locked(frame,x,y,direction);
+    }
+private:
+    PointerResult drag_locked(std::uint64_t frame,int x,int y,bool release) {
         if(!capture_.gesture)return {};
         PointerResult result{true,0,surface_.generation};
-        if(!fresh(frame) || !allowed() || x<0 || y<0 || x>=65536 || y>=65536) {capture_={};size_=0;return result;}
+        if(!fresh(frame) || x<0 || y<0 || x>=65536 || y>=65536) {cancel_drag_locked();return result;}
         // Captured movement stays on its original target, never another row.
         queue_position(frame,x,y);
         if(release)capture_={};
         return result;
     }
-    PointerResult click(std::uint64_t frame, int x, int y, bool right) {
-        std::lock_guard<std::mutex> lock(mutex_);
-
-
+    PointerResult click_locked(std::uint64_t frame,int x,int y,bool right) {
         if(right){capture_={};size_=0;++epoch_;}
         if (!fresh(frame)) return {surface_.kind != SurfaceKind::none, 0, 0};
         PointerResult result{true, 0, surface_.generation};
@@ -137,8 +169,7 @@ public:
         }
         return result;
     }
-    PointerResult wheel(std::uint64_t frame, int x, int y, int direction) {
-        std::lock_guard<std::mutex> lock(mutex_);
+    PointerResult wheel_locked(std::uint64_t frame,int x,int y,int direction) {
         // Only an explicitly admitted settings owner consumes wheel bindings.
         if(surface_.kind!=SurfaceKind::menu || !surface_.can_adjust)return {};
         PointerResult result{true,0,surface_.generation};
@@ -147,6 +178,7 @@ public:
             surface_.generation,frame,x,y,surface_.frame});
         return result;
     }
+public:
     bool dialogue_current(std::uint64_t frame, std::uint64_t generation, bool cancel) {
         std::lock_guard<std::mutex> lock(mutex_);
         return fresh(frame) && surface_.generation == generation && surface_.kind == SurfaceKind::dialogue &&
@@ -175,6 +207,18 @@ private:
     struct Capture { std::uint64_t gesture{},owner{};std::uint32_t target{}; } capture_;
     std::uint64_t gesture_{},epoch_{};
     bool allowed() const {return environment_.published && environment_.focused && environment_.viewport_revision;}
+    bool space_available() const {
+        return surface_.space==PointerSpace::source_scene ||
+            (surface_.space==PointerSpace::native_canvas && environment_.client_width>0 && environment_.client_height>0 &&
+             environment_.drawable_width>0 && environment_.drawable_height>0);
+    }
+    void cancel_drag_locked() {if(capture_.gesture){capture_={};size_=0;++epoch_;}}
+    bool window_point(int x,int y,ClientViewport scene,std::uint64_t revision,int &nx,int &ny) const {
+        if(!revision || revision!=environment_.viewport_revision || !space_available())return false;
+        const auto viewport=surface_.space==PointerSpace::native_canvas
+            ? ClientViewport{0,0,environment_.client_width,environment_.client_height}:scene;
+        return normalize_pointer(viewport,x,y,nx,ny);
+    }
     void queue_position(std::uint64_t frame,int x,int y) {
         // Coalesce movement without losing the most recent release position.
         // Position owns the queue for the duration of one physical gesture.
@@ -187,10 +231,10 @@ private:
     }
     void emit(const PointerCommand &command) {
         if(event_sink_)event_sink_({command,epoch_,environment_.viewport_revision,surface_.drag_owner,
-            environment_.widescreen,surface_.drag_regions});else queue_command(command);
+            environment_.widescreen,surface_.drag_regions,surface_.space});else queue_command(command);
     }
     bool fresh(std::uint64_t frame) const {
-        return surface_admitted_ && allowed() && surface_.kind != SurfaceKind::none && surface_.generation &&
+        return surface_admitted_ && allowed() && space_available() && surface_.kind != SurfaceKind::none && surface_.generation &&
             frame >= surface_.frame && frame - surface_.frame <= 2;
     }
     std::mutex mutex_;
