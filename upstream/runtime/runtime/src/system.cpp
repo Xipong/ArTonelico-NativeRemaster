@@ -1150,6 +1150,15 @@ void run_vu_thread() {
                 if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::transfer_scene(m);}
                 break;
             }
+            case gs::queue::kGifVuVisibility: {
+                if(h.bytes==sizeof(at1::vu_visibility::Message)) {
+                    at1::vu_visibility::Message m;
+                    std::memcpy(&m,payload,sizeof m);
+                    if(h.arg0==1 && h.arg1==m.qwc) gif::transfer_vu_visibility(m);
+                    else if(m.qwc<=at1::vu_visibility::kMaxQwc) gif::transfer(1,m.stream.data(),m.qwc);
+                }
+                break;
+            }
             case gs::queue::kGifNative: {
                 at1::native_packets::Message message; std::memcpy(&message,payload,sizeof message);
                 gif::transfer_native(message); break;

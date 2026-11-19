@@ -849,7 +849,7 @@ void transfer(const State &s, std::uint64_t dir) {
 }
 
 // Inlined into the PACKED run (write_packed_run): as a call of its own it cost the ship about 0.15 ms of the drawing thread a frame.
-[[gnu::always_inline]] static inline void kick(bool draw) {
+[[gnu::always_inline]] static inline void kick(bool draw, bool native_only = false) {
     State &s = g_state;
     const std::uint32_t prim = static_cast<std::uint32_t>(s.prim) & 7u;
     const int needed = prim == 0 ? 1 : (prim == 1 || prim == 2 || prim == 6) ? 2 : prim == 7 ? 1 : 3;
@@ -863,6 +863,11 @@ void transfer(const State &s, std::uint64_t dir) {
 #endif
         }
         ++g_primitives;
+    }
+    else if (native_only && !trace::g_any && prim>=3 && prim<=5) {
+#ifdef PS2_GPU
+        if(gpu_on()) gpu::draw_native_vu(s,s.queue,needed);
+#endif
     }
     switch (prim) {
     case 2:
@@ -884,7 +889,7 @@ void transfer(const State &s, std::uint64_t dir) {
     }
 }
 
-[[gnu::always_inline]] static inline void vertex(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint8_t f, bool draw) {
+[[gnu::always_inline]] static inline void vertex(std::uint32_t x, std::uint32_t y, std::uint32_t z, std::uint8_t f, bool draw, bool native_only = false) {
     State &s = g_state;
     if (s.count >= 3) s.count = 2;
     Vertex &v = s.queue[s.count++];
@@ -902,7 +907,7 @@ void transfer(const State &s, std::uint64_t dir) {
     std::memcpy(&v.t, &tbits, 4);
     v.u = static_cast<std::uint32_t>(s.uv) & 0x3FFFu;
     v.v = static_cast<std::uint32_t>(s.uv >> 16) & 0x3FFFu;
-    kick(draw);
+    kick(draw,native_only);
 }
 
 static const char *const g_gsseq = std::getenv("PS2_TRACE_GSSEQ");
@@ -1057,7 +1062,7 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
 // stores them; write() would unpack the vertex words into one 64-bit value just for vertex() to take them apart again. It counts the register
 // in g_writes (statistics) and does not change g_setup_generation for these registers, as write() does. The rest, and everything while
 // PS2_TRACE_GSSEQ prints the writes, goes the old way.
-[[gnu::always_inline]] static inline void packed_one(std::uint32_t reg, const Reg128 &q) {
+[[gnu::always_inline]] static inline void packed_one(std::uint32_t reg, const Reg128 &q, bool allow_native = false) {
     State &s = g_state;
     switch (reg) {
     case 0x1: {
@@ -1075,13 +1080,13 @@ static void write_packed_generic(std::uint32_t reg, const Reg128 &q);
     case 0x4: {
         const bool adc = (q.d[1] >> 47) & 1u;
         ++g_writes[adc ? 0x0C : 0x04];
-        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, (q.w[2] >> 4) & 0xFFFFFFu, static_cast<std::uint8_t>((q.w[3] >> 4) & 0xFFu), !adc);
+        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, (q.w[2] >> 4) & 0xFFFFFFu, static_cast<std::uint8_t>((q.w[3] >> 4) & 0xFFu), !adc, adc && allow_native);
         break;
     }
     case 0x5: {
         const bool adc = (q.d[1] >> 47) & 1u;
         ++g_writes[adc ? 0x0D : 0x05];
-        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, q.w[2], static_cast<std::uint8_t>(s.fog >> 56), !adc);
+        vertex(q.w[0] & 0xFFFFu, q.w[1] & 0xFFFFu, q.w[2], static_cast<std::uint8_t>(s.fog >> 56), !adc, adc && allow_native);
         break;
     }
     default: write_packed_generic(reg, q); break;
@@ -1135,6 +1140,15 @@ void write_packed(std::uint32_t reg, const Reg128 &q) {
         return;
     }
     packed_one(reg, q);
+}
+
+// A certificate grants an extra native draw, never a change to source ADC.
+void write_packed_vu(std::uint32_t reg, const Reg128 &q, bool allow_native) {
+    if (g_gsseq || trace::g_any || !allow_native || (reg!=4 && reg!=5)) {
+        write_packed(reg,q);
+        return;
+    }
+    packed_one(reg,q,true);
 }
 
 // `count` qwords of PACKED data in a row, the first for descriptor `reg` of `regs` (`nreg` of them): the same writes in the same order as
@@ -1638,6 +1652,16 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
         case queue::kGifScene: {
             if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
             if(h.bytes==sizeof(at1_scene_provenance::Message)){at1_scene_provenance::Message m;std::memcpy(&m,payload,sizeof m);gif::render_scene(m);}
+            break;
+        }
+        case queue::kGifVuVisibility: {
+            if(at1::model_transport::receiver.active()) at1::model_transport::receiver.poison();
+            if(h.bytes==sizeof(at1::vu_visibility::Message)) {
+                at1::vu_visibility::Message message;
+                std::memcpy(&message,payload,sizeof message);
+                if(h.arg0==1 && h.arg1==message.qwc) gif::render_vu_visibility(message);
+                else if(message.qwc<=at1::vu_visibility::kMaxQwc) gif::render(1,message.stream.data(),message.qwc);
+            }
             break;
         }
         case queue::kGifNative: {
