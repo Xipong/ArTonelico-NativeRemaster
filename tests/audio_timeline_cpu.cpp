@@ -37,6 +37,7 @@ void invalidate_replacement_bindings() { ++fixture::bindings_invalidated; }
 void invalidate_loop_capture_owners() { ++fixture::loops_invalidated; }
 }
 namespace ps2 {
+void reset_native_input() {} // input lifecycle is exercised by its own public-runtime fixtures
 bool g_resumed{};
 std::uint64_t g_frames{};
 void machine_state(state::Stream &stream) {

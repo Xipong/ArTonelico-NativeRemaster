@@ -214,7 +214,23 @@ std::mutex g_pad_lock;
 PadSample g_pad_in[2];
 at1::input::Timeline<> g_input_events;
 at1::input::Frame g_input_frame;
+// Only the EE owner reads quick::Replay. Host producers consult this flag
+// under g_pad_lock, never the replay object's unsynchronized mutable fields.
+bool g_input_replaying = false;
+std::uint16_t g_replay_buttons[2]{};
 unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
+
+void clear_native_input_locked() {
+    g_input_events.reset_all();
+    g_input_frame = {};
+    for (auto &buttons : g_replay_buttons) buttons = 0;
+    for (auto &pad : g_pad_in) {
+        pad.buttons = 0;
+        for (auto &axis : pad.axes) axis = 0x80;
+        pad.l2 = pad.r2 = 0xff;
+    }
+    g_pad_dirty = 3;
+}
 
 void pad_init() {
     static const bool once = [] {
@@ -225,16 +241,23 @@ void pad_init() {
 }
 
 void latch_pads() {
+    const bool replay = replay_active(); // EE owner only
     PadSample pads[2];
     unsigned apply;
     {
         std::lock_guard<std::mutex> hold(g_pad_lock);
         pad_init();
-        g_input_frame = g_input_events.latch();
-        for (unsigned port=0;port<2;++port) {
-            const auto buttons=g_input_frame.buttons(port);
-            if(g_pad_in[port].buttons!=buttons) g_pad_dirty|=1u<<port;
-            g_pad_in[port].buttons=buttons;
+        if (replay != g_input_replaying) {
+            clear_native_input_locked();
+            g_input_replaying = replay;
+        }
+        if (!replay) {
+            g_input_frame = g_input_events.latch();
+            for (unsigned port=0;port<2;++port) {
+                const auto buttons=g_input_frame.buttons(port);
+                if(g_pad_in[port].buttons!=buttons) g_pad_dirty|=1u<<port;
+                g_pad_in[port].buttons=buttons;
+            }
         }
         pads[0] = g_pad_in[0];
         pads[1] = g_pad_in[1];
@@ -242,6 +265,19 @@ void latch_pads() {
         g_pad_dirty = 0;
     }
     quick::pads_hook(pads, apply);
+    if (replay) {
+        std::lock_guard<std::mutex> hold(g_pad_lock);
+        // Recordings contain sparse changes to the state actually presented to
+        // the original controller, not live host events. Keep each last recorded
+        // state until another entry arrives; a disconnected port is neutral.
+        for (unsigned port=0;port<2;++port) {
+            if (apply & (1u << port))
+                g_replay_buttons[port] = pads[port].connected ? pads[port].buttons : 0;
+            g_input_events.replace(at1::input::Source::automation, port,
+                at1::input::native_actions(g_replay_buttons[port]));
+        }
+        g_input_frame = g_input_events.latch();
+    }
     for (int p = 0; p < 2; ++p) {
         if (!(apply & (1u << p))) continue;
         iop::sio2::set_buttons(p, pads[p].buttons);
@@ -653,6 +689,7 @@ bool save_state(const std::string &path) {
 }
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
+    reset_native_input(); // pending edges and the published frame belong to the old timeline
     iop::spu2::output_discontinuity(); // revoke prior host PCM even when parsing fails before the SPU section
     at1_native_music::invalidate_replacement_bindings(); // even a partial failed load invalidates source position
     at1_native_music::invalidate_loop_capture_owners();
@@ -696,6 +733,7 @@ bool load_elf(std::span<const std::uint8_t> data, std::uint32_t &entry) {
         std::fprintf(stderr, "[at1-labels] warm ELF reload refused before RAM mutation; start a new process\n");
         return false;
     }
+    reset_native_input(); // retire old actions before any instruction/RAM replacement
     scratch_revision::invalidate();
     at1_scene_provenance::invalidate();
     at1::native_packets::reset();
@@ -821,6 +859,7 @@ void boot(std::uint32_t entry, const std::vector<std::string> &args) {
     }
     if (boot_started && (at1_text::state_requires_cold_boot() || at1_widescreen::session().enabled()))
         throw std::runtime_error("native text warm boot refused before machine reset; start a new process");
+    reset_native_input();
     boot_started = true;
     at1_native_resources::session().reset();
     at1_native_music::invalidate_replacement_bindings();
@@ -1268,18 +1307,18 @@ std::uint64_t primitives_drawn() { return gs::primitives_drawn(); }
 // remain frame-latched alongside it; native consumers can inspect both edges.
 void submit_native_input(at1::input::Event event) {
     std::lock_guard<std::mutex> hold(g_pad_lock);
+    if (g_input_replaying) return;
     pad_init(); g_input_events.submit(event);
 }
 void revoke_native_input(at1::input::Source source, int port) {
     if(port<0 || port>1) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
+    if (g_input_replaying) return;
     g_input_events.revoke(source,unsigned(port));
 }
 void reset_native_input() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
-    g_input_events.reset_all();
-    for(auto &pad:g_pad_in) { for(auto &axis:pad.axes) axis=0x80; pad.l2=pad.r2=0xff; }
-    g_pad_dirty=3;
+    clear_native_input_locked();
 }
 at1::input::Frame native_input_frame() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
@@ -1290,12 +1329,14 @@ at1::input::Frame native_input_frame() {
 void set_pad_buttons(std::uint16_t pressed, int pad) {
     if (pad < 0 || pad > 1) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
+    if (g_input_replaying) return;
     pad_init();
     g_input_events.replace(at1::input::Source::automation,unsigned(pad),at1::input::native_actions(pressed));
 }
 void set_pad_axis(int axis, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || axis < 0 || axis > 3) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
+    if (g_input_replaying) return;
     pad_init();
     if (g_pad_in[pad].axes[axis] != value) g_pad_dirty |= 1u << pad;
     g_pad_in[pad].axes[axis] = value;
@@ -1303,6 +1344,7 @@ void set_pad_axis(int axis, std::uint8_t value, int pad) {
 void set_pad_pressure(int button, std::uint8_t value, int pad) {
     if (pad < 0 || pad > 1 || (button != 8 && button != 9)) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
+    if (g_input_replaying) return;
     pad_init();
     std::uint8_t &slot = button == 8 ? g_pad_in[pad].l2 : g_pad_in[pad].r2;
     if (slot != value) g_pad_dirty |= 1u << pad;
@@ -1312,9 +1354,12 @@ void set_pad_connected(int pad, bool connected) {
     if (pad < 0 || pad > 1) return;
     std::lock_guard<std::mutex> hold(g_pad_lock);
     pad_init();
+    // Keep physical presence current while replay owns the effective ports.
+    // The host only sends connection changes, so dropping one would resurrect
+    // an unplugged controller when normal input resumes after replay.
     if (g_pad_in[pad].connected != connected) g_pad_dirty |= 1u << pad;
     g_pad_in[pad].connected = connected;
-    if(!connected) g_input_events.revoke(at1::input::Source::controller,unsigned(pad));
+    if(!connected && !g_input_replaying) g_input_events.revoke(at1::input::Source::controller,unsigned(pad));
 }
 // For tests without a running emulation (host/pad_test.cpp): take over the host's pad state now, as the next frame boundary would.
 void latch_pads_now() { latch_pads(); }

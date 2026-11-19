@@ -14,6 +14,20 @@ void check(bool ok,const char* why) { if(!ok){++failed;std::printf("FAIL %s\n",w
 void before(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::set32(c.r[2],1);c.pc=c.r[31].w[0];}
 void after(ps2::Cpu& c,std::uint32_t,std::uint32_t){ps2::set32(c.r[2],2);c.pc=c.r[31].w[0];}
 std::vector<std::uint8_t> read(const char* p) {std::ifstream f(p,std::ios::binary);return {std::istreambuf_iterator<char>(f),{}};}
+void queue_input() {
+    using namespace at1::input;
+    ps2::submit_native_input({Action::confirm,Edge::press,Source::desktop});
+    ps2::latch_pads_now();
+    check(ps2::native_input_frame().down[0]==bit(Action::confirm),"native input published before timeline replacement");
+    ps2::submit_native_input({Action::cancel,Edge::press,Source::controller});
+    ps2::submit_native_input({Action::cancel,Edge::release,Source::controller});
+}
+void check_input_reset() {
+    const auto cleared=ps2::native_input_frame();
+    check(cleared.count==0 && !cleared.down[0] && !cleared.pressed[0],"load clears previously published native edges immediately");
+    ps2::latch_pads_now();
+    check(!ps2::native_input_frame().buttons(0),"load retires pending native tap and held button");
+}
 }
 int main(int argc,char** argv) {
     if(argc!=2)return 2;
@@ -31,21 +45,27 @@ int main(int argc,char** argv) {
     auto run=[&](){c.pc=base;c.r[31].w[0]=0x100000;ps2::dispatch(c,0,0);return c.r[2].w[0];};
     auto flush=[&](){c.r[3].w[0]=0x64;c.r[4].w[0]=2;ps2::syscall(c,0x100000);};
     std::memcpy(ps2::g_ram+base,a,sizeof a);check(run()==1,"initial native image A");
+    queue_input();
     check(ps2::save_state(argv[1]),"public save A");const auto state_a=read(argv[1]);
+    check(ps2::native_input_frame().down[0]==at1::input::bit(at1::input::Action::confirm),"save preserves native held input");
     std::memcpy(ps2::g_ram+base,b,sizeof b);
     check(ps2::save_state(argv[1]),"public save B");const auto state_b=read(argv[1]);
     check(run()==1,"save does not invalidate cached execution");
     flush();check(run()==2,"future execution cached native image B");
     check(ps2::load_state(state_a.data(),state_a.size()),"public hot load A");
+    check_input_reset();
     check(run()==1,"load rematches A despite identical entry word");
-    check(ps2::load_state(state_b.data(),state_b.size()),"public hot load B");
+    queue_input();check(ps2::load_state(state_b.data(),state_b.size()),"public hot load B");
+    check_input_reset();
     check(run()==2,"reverse hot load rematches B without recompilation");
     auto invalid=state_a;invalid[0]^=1;
     std::memcpy(ps2::g_ram+base,a,sizeof a);
-    check(!ps2::load_state(invalid.data(),invalid.size()),"bad magic rejected before RAM mutation");
+    queue_input();check(!ps2::load_state(invalid.data(),invalid.size()),"bad magic rejected before RAM mutation");
+    check_input_reset();
     check(run()==2,"preflight rejection leaves cached image untouched");
     std::memcpy(ps2::g_ram+base,b,sizeof b);flush();check(run()==2,"cache B before partial read");
-    check(!ps2::load_state(state_a.data(),state_a.size()-4),"truncated tail rejected after RAM read");
+    queue_input();check(!ps2::load_state(state_a.data(),state_a.size()-4),"truncated tail rejected after RAM read");
+    check_input_reset();
     check(run()==1,"partial-read failure cannot retain future-image cache");
     // A supported warm ELF load replaces instructions without guest FlushCache.
     std::vector<std::uint8_t> elf(84+sizeof b);
@@ -55,7 +75,8 @@ int main(int argc,char** argv) {
     put(52,1);put(56,84);put(60,base);put(68,sizeof b);put(72,sizeof b);
     std::memcpy(elf.data()+84,b,sizeof b);
     std::uint32_t entry=0;
-    check(ps2::load_elf(elf,entry) && entry==base,"public warm ELF load B");
+    queue_input();check(ps2::load_elf(elf,entry) && entry==base,"public warm ELF load B");
+    check_input_reset();
     check(run()==2,"warm ELF load rematches new native image B");
     // EI dispatches a registered native module handler while another module
     // is interrupted; its host relocation base must survive the public route.
