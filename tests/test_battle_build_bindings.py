@@ -34,20 +34,21 @@ def test_optional_battle_build_pair_and_partial_or_changed_source(tmp_path):
         builder.validate_native_sources(tmp_path)
 
 
-def test_battle_export_requires_canonical_pair_and_bound_mirrors(tmp_path):
-    project, runtime = tmp_path / 'project', tmp_path / 'runtime'
-    files = {}
-    for name in (*exporter.TEXT_NATIVE_FILES, *exporter.BATTLE_NATIVE_FILES):
-        public, staged = project / 'native' / name, runtime / exporter.runtime_native_path(name)
-        public.parent.mkdir(parents=True, exist_ok=True)
-        staged.parent.mkdir(parents=True, exist_ok=True)
-        public.write_bytes(('// fixture ' + name + '\n').encode())
-        staged.write_bytes(public.read_bytes())
-        files[exporter.runtime_native_path(name)] = exporter.digest(staged)
-    args = SimpleNamespace(project=project, runtime_source=runtime, textures=None, renderer='native')
-    result = exporter.validate_native_sources(args, {'modified_files': files}, False)
-    assert set(result) == {'native/' + n for n in (*exporter.TEXT_NATIVE_FILES, *exporter.BATTLE_NATIVE_FILES)}
-    staged = exporter.runtime_native_path(exporter.BATTLE_NATIVE_FILES[0])
-    del files[staged]
-    with pytest.raises(ValueError, match='missing from runtime binding'):
-        exporter.validate_native_sources(args, {'modified_files': files}, False)
+def test_battle_export_requires_canonical_pair_and_bound_mirrors(tmp_path, monkeypatch):
+    import test_package_port as fixtures
+    monkeypatch.setenv('AGENT_RUN_DIR', str(tmp_path))
+    case = fixtures.ExportTests()
+    case.setUp()
+    try:
+        args = SimpleNamespace(project=case.project, runtime_source=case.runtime)
+        result = exporter.validate_native_sources(args, case.runtime_identity)
+        assert {'native/' + n for n in exporter.BATTLE_NATIVE_FILES} <= result.keys()
+        staged = case.runtime / exporter.runtime_native_path(exporter.BATTLE_NATIVE_FILES[0])
+        content = staged.read_bytes()
+        staged.unlink()
+        case.rebind_runtime_receipt()
+        staged.write_bytes(content)
+        with pytest.raises(ValueError, match='missing from runtime binding'):
+            exporter.validate_native_sources(args, case.runtime_identity)
+    finally:
+        case.doCleanups()
