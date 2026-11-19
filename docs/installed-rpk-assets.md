@@ -97,6 +97,14 @@ seek; the offline reconstruction verifies complete content. As with other
 installed components, treat mounted payloads as immutable; this is not a
 snapshot or a defense against a writer able to spoof file identity/stamps.
 
+For a complete verification pass, `Bank::scan(buffer, sink)` visits the exact
+original byte stream, including the pinned gaps, while retaining only the
+current member handle. It opens each member once per scan and checks the
+admission identity before and after every chunk and again before closing it.
+Exceptions from opening, reading, inspection or the sink release that handle.
+Every new scan reopens members; no hash receipt or trusted content cache is
+created. The sink consumes each span synchronously under the layout lock.
+
 ## Focused verification
 
 From the source tree (Linux/WSL), point `AT1_RPK_SOURCE` and `AT1_RPK_ELF` at
