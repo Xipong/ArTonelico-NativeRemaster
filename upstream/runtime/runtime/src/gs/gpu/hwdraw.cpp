@@ -1264,6 +1264,31 @@ bool scene_full_x_scissor(std::uint32_t word) {
     return !(word & 65535u) && (word >> 16) >= SC.logical_w - 1;
 }
 
+// Feedback is a copy of the already rendered picture, not new continuous
+// artwork. The source sprite covers ceil(X0)..ceil(X1)-1 GS cells even when
+// its last vertex stops a fraction before the next cell. Keeping that inset
+// as a physical raster edge leaves a line between successive copy strips.
+// Only change destination coverage: the feedback shader still reads the
+// original native sample (and the admitted translation/filter phase).
+void scene_feedback_target_edges(std::size_t begin, const std::uint32_t *r, bool full_surface) {
+    const auto edge = [](float at, unsigned pixels, unsigned logical) {
+        return float(double(scene_projected_edge(at,pixels,logical))*logical/pixels);
+    };
+    const auto x_edge = [&](float at) {
+        const float cell=std::ceil(at);
+        return edge(SC.widescreen && !full_surface ? scene_project_x(cell) : cell,SC.width,SC.logical_w);
+    };
+    const auto y_edge = [&](float at) {
+        return edge(std::ceil(at),SC.height,SC.logical_h);
+    };
+    const float x0=x_edge(f(r[4])), x1=x_edge(f(r[4])+f(r[6]));
+    const float y0=y_edge(f(r[5])), y1=y_edge(f(r[5])+f(r[7]));
+    const float xy[6][2]={{x0,y0},{x1,y0},{x0,y1},{x1,y0},{x1,y1},{x0,y1}};
+    for (unsigned i=0; i<6; ++i) {
+        auto &v=LV.vertices[begin+i];v.x=xy[i][0];v.y=xy[i][1];
+    }
+}
+
 // First PC sample whose center is on or after a logical scissor edge.
 std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t logical) {
     return static_cast<std::uint32_t>((2ull * edge * size + logical - 1) / (2ull * logical));
@@ -1695,6 +1720,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         if (SC.widescreen && !full_surface) {
             for (auto at=vertex_begin; at<LV.vertices.size(); ++at) LV.vertices[at].x=scene_project_x(LV.vertices[at].x);
         }
+        if (feedback) scene_feedback_target_edges(vertex_begin,r,full_surface);
         if ((r[1]&255u)>=2) scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
