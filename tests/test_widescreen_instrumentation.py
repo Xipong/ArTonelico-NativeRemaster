@@ -51,8 +51,14 @@ def put_sources(folder):
                          '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n')
         (folder / f'unit_{unit}.cpp').write_text(text)
     tiles = {}
-    for _, start, end, base, src, offset in wide.BATTLE_HUD_TILES:
-        tiles.setdefault((start, end), []).append(f'    st64((c.r[{base}].w[0] + {offset}u), c.r[{src}].d[0]);\n')
+    for pc, start, end, base, src, offset in wide.BATTLE_HUD_TILES:
+        store = f'st64((c.r[{base}].w[0] + {offset}u), c.r[{src}].d[0]);'
+        if pc == 0x1205c0:
+            line = ('    { const bool t = c.r[23].d[0] != c.r[15].d[0]; '
+                    + store + '  if (t) { goto L_00120724; } }\n')
+        else:
+            line = '    '+store+'\n'
+        tiles.setdefault((start, end), []).append(line)
     (folder / 'unit_0008.cpp').write_text('#include "units.hpp"\nL_00120C80:\n' + ''.join(
         f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n' for _, src, offset in wide.TILED_SITES) + 'L_00120CB0:\n' + ''.join(
         f'L_{start}:\n'+''.join(stores)+f'L_{end}:\n' for (start,end),stores in tiles.items()))
@@ -103,6 +109,74 @@ def contents(folder):
     return {p.name: p.read_bytes() for p in folder.iterdir()}
 
 
+def test_battle_hud_delay_slot_observes_both_branch_outcomes(bound, tmp_path):
+    """Compile the emitted delay-slot seam; neither branch may skip its observer."""
+    source, _, _ = bound
+    transformed, _ = wide.composition_transform(contents(source), apply=True)
+    unit = transformed['unit_0008.cpp'].decode()
+    body = unit[unit.index('L_00120570:\n'):unit.index('L_00120620:\n')]
+    condition = 'const bool t = c.r[23].d[0] != c.r[15].d[0];'
+    store = 'st64((c.r[13].w[0] + 88u), c.r[14].d[0]);'
+    observe = 'hud_panel_store(c, 0x49d7c8u, (c.r[13].w[0] + 88u)'
+    assert body.count(condition) == 1
+    assert body.index(condition) < body.index(store) < body.index(observe) < body.index('if (t)')
+    cpp = tmp_path / 'delay-slot.cpp'
+    cpp.write_text(r'''
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+union Register { std::uint64_t d[2]; std::uint32_t w[4]; };
+struct Cpu { std::array<Register,32> r{}; };
+std::array<std::uint64_t,2> packet{};
+unsigned observations{}, stamps{};
+void st64(std::uint32_t address,std::uint64_t value) {
+    assert(address==0x148 || address==0x158);
+    packet[address==0x158]=value;
+}
+namespace ps2::at1_widescreen {
+struct Observer {
+    std::uint64_t party_panel_xyz(Cpu &,std::uint32_t owner,std::uint64_t value) {
+        assert(owner==0x49d7c8 && packet[observations]==value);
+        ++observations;
+        return value ^ 0x1234u; // The host result must not replace source bytes.
+    }
+    void hud_panel_store(Cpu &,std::uint32_t owner,std::uint32_t address,std::uint64_t value) {
+        assert(owner==0x49d7c8 && address==(stamps ? 0x158u : 0x148u));
+        assert(packet[stamps]==value);
+        ++stamps;
+    }
+};
+Observer &session() { static Observer value; return value; }
+}
+bool transformed(Cpu &c) {
+''' + body + r'''
+L_00120620: return false;
+L_00120724: return true;
+}
+int main() {
+    for (bool taken : {false,true}) {
+        Cpu cpu{};
+        cpu.r[13].w[0]=0x100;
+        cpu.r[14].d[0]=0x0012003400560078ull;
+        cpu.r[15].d[0]=0x009A00BC00DE00F0ull;
+        cpu.r[23].d[0]=cpu.r[15].d[0]+taken;
+        const auto before=cpu;
+        observations=stamps=0;
+        assert(transformed(cpu)==taken);
+        assert(observations==2 && stamps==2);
+        assert(packet[0]==cpu.r[15].d[0] && packet[1]==cpu.r[14].d[0]);
+        assert(std::memcmp(&before,&cpu,sizeof cpu)==0);
+    }
+}
+''')
+    cxx = shutil.which('g++') or shutil.which('clang++')
+    assert cxx, 'requires existing C++ compiler'
+    binary = tmp_path / 'delay-slot'
+    subprocess.run([cxx, '-std=c++20', '-O1', str(cpp), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
+
+
 def test_exact_transform_preserves_every_other_byte_and_original_projection(bound, tmp_path):
     source, elf, binding = bound
     before = contents(source)
@@ -141,6 +215,11 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         if owner == wide.GAUGE_UNIT:
             continue
         restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
+        if owner == 'unit_0008.cpp':
+            delay_observation = ('\n    (void)ps2::at1_widescreen::session().party_panel_xyz(c, 0x49d7c8u, c.r[14].d[0]);\n'
+                                 '    ps2::at1_widescreen::session().hud_panel_store(c, 0x49d7c8u, (c.r[13].w[0] + 88u), c.r[14].d[0]);')
+            assert restored.count(delay_observation) == 1
+            restored = restored.replace(delay_observation, '', 1)
         restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
         restored = re.sub(r'^    ps2::at1_widescreen::session\(\)\.hud_(?:panel|number|bar)_store\([^\n]+;\n', '', restored, flags=re.M)
         restored = restored.replace(wide.ARROW_QUAD_CALL, '').replace(wide.MOVIE_CALL, '')

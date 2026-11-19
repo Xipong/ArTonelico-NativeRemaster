@@ -349,12 +349,24 @@ def composition_transform(files, apply):
         body = text[a:b]
         value = f'c.r[{source}].d[0]'
         old = f'    st64((c.r[{base}].w[0] + {offset}u), {value});\n'
+        # The second endpoint is the delay slot of a conditional branch.
+        # Keep the condition captured before the store and observe the stored
+        # value before either branch outcome, without changing the packet.
+        delay_store = None
+        if pc == 0x1205c0:
+            delay_store = old.strip()
+            old = ('    { const bool t = c.r[23].d[0] != c.r[15].d[0]; '
+                   + delay_store + '  if (t) { goto L_00120724; } }\n')
         if body.count(old) != 1:
             raise ValueError(f'battle HUD XYZ seam drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'scoped battle HUD XYZ',
                               'statement_sha256': sha(old.encode())}
         if apply:
             new = hud_value_store(old,f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value)
+            if delay_store is not None:
+                observed = hud_value_store(delay_store+'\n',
+                    f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value)
+                new = old.replace(delay_store, observed.rstrip('\n'), 1)
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     for pc, src in FALLBACK_SITES:
         name = 'unit_000C.cpp'
