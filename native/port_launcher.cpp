@@ -495,7 +495,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     for(const auto &[key,value]:at1_player_settings::audio_environment(settings))p.environment[key]=value;
     const auto presentation=at1_player_settings::presentation_environment(settings);
     p.environment.insert(presentation.begin(),presentation.end());
-    // Explicit pack overrides inherited environment. Empty INI value disables it.
+    // A configured pack overrides defaults. The environment never selects it.
     // The runtime owns manifest/WAV validation; this plan only protects paths.
     if (settings.count(L"music_pack")) {
         p.environment[L"AT1_LOSSLESS_MUSIC"] = L"";
@@ -588,7 +588,7 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
     const auto &edits_setting=settings[L"text_edits"];
     const bool explicit_edits=!edits_setting.empty() && edits_setting!=L"off";
     if (!text_enabled) {
-        for (auto key : {L"ui_text_package", L"text_source", L"text_mode", L"text_font_profile", L"text_proportional"})
+        for (auto key : {L"ui_text_package", L"text_mode", L"text_font_profile", L"text_proportional"})
             require(!settings.count(key) || settings[key].empty(), "text option requires text_package: " + utf8(key));
         require(!explicit_edits,"text_edits requires text_package");
     } else {
@@ -614,14 +614,6 @@ Plan plan(const W &root, Settings settings, const Diagnostics &diagnostics) {
             require(file(ui), "ui_text_package must be an existing file");
             require(!within(ui, p.data), "ui_text_package must be outside user-data");
             p.environment[L"PS2_AT1_UI_PACKAGE"] = ui;
-        }
-        // The runtime binds the actual boot ELF and the RPK in the component layout.
-        if (settings.count(L"text_source") && !settings[L"text_source"].empty()) {
-            W source = join(root, settings[L"text_source"]);
-            no_reparse(source); no_reparse(join(source, L"SLPS_256.04")); no_reparse(join(source, L"RPK.BIN"));
-            require(directory(source) && file(join(source, L"SLPS_256.04")) && file(join(source, L"RPK.BIN")), "text_source requires existing SLPS_256.04 and RPK.BIN");
-            require(!within(source, p.data) && !within(p.data, source), "text_source and user-data must not overlap");
-            p.environment[L"PS2_AT1_TEXT_SOURCE"] = source;
         }
         W profile = settings.count(L"text_font_profile") ? settings[L"text_font_profile"] : L"mplus-rounded-medium";
         require(profile == L"mplus-rounded-medium" || profile == L"pt-serif-caption", "unknown text_font_profile (mplus-rounded-medium, pt-serif-caption)");
@@ -704,12 +696,12 @@ std::string plan_json(const Plan &p, const CheckedSource &s) {
     for (auto &a : p.args) { if (!first) out += ','; first = false; out += json(a); }
     out += "],\"environment\":{"; first = true;
     for (auto &[key, value] : p.environment) { if (!first) out += ','; first = false; out += json(key) + ':' + json(value); }
-    return out + "},\"sanitized_environment\":\"inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved\",\"writes\":\"launch only: user-data/card.ps2, logs, tmp and runtime game-dir files; validation/dry-run create nothing\"}\n";
+    return out + "},\"sanitized_environment\":\"inherited PS2_*, DOD_*, SDL_AUDIODRIVER, SDL_VIDEODRIVER, AT1_LOSSLESS_MUSIC, WSLENV, WSL_INTEROP removed; other environment (including Steam Input) preserved\",\"writes\":\"launch only: user-data/card.ps2, logs, tmp and runtime game-dir files; validation/dry-run create nothing\"}\n";
 }
 bool replaced_environment(const W &key) {
     const auto name = lower(key);
     return name.starts_with(L"ps2_") || name.starts_with(L"dod_") || name == L"sdl_audiodriver" ||
-           name == L"sdl_videodriver" || name == L"wslenv" || name == L"wsl_interop";
+           name == L"sdl_videodriver" || name == L"at1_lossless_music" || name == L"wslenv" || name == L"wsl_interop";
 }
 Settings current_environment() {
     // Windows names are case-insensitive. Preserve Steam/controller entries.
@@ -903,7 +895,7 @@ const char *help = "ArTonelico (Windows x64 native player)\n"
     "--present-mode auto|fifo|mailbox|immediate|relaxed --frame-latency 0..8 (0=auto); native only\n"
     "--language japanese|ru-opening (default japanese; ru-opening uses bundled opening + basic UI)\n"
     "--text-edits FILE|off : ru-opening reads localization/ru-opening/opening.at1text by default\n"
-    "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE] [--text-source DIR]\n"
+    "Advanced native text: --text-package FILE --text-mode present|observe [--ui-text-package FILE]\n"
     "--text-font-profile mplus-rounded-medium|pt-serif-caption --text-proportional 0|1 (default 1)\n"
     "--native-labels-package FILE : optional editable heading catalog; ru-opening only; bundled menu.at1labels used when present\n"
     "--battle-text FILE|off : native ru-opening reads localization/ru-opening/battle.at1text by default\n"
@@ -927,7 +919,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     const Settings keys{{L"--game-data", L"game_data"}, {L"--cursor-scale", L"cursor_scale"}, {L"--fps-limit", L"fps_limit"}, {L"--present-mode", L"present_mode"}, {L"--frame-latency", L"frame_latency"},
         {L"--textures", L"textures"}, {L"--music-pack", L"music_pack"}, {L"--resource-pack", L"resource_pack"}, {L"--audio-mode", L"audio_mode"}, {L"--audio-device", L"audio_device"}, {L"--background-audio", L"background_audio"}, {L"--audio-buffer", L"audio_buffer"}, {L"--profile", L"profile"},
         {L"--user-data", L"user_data"}, {L"--width", L"width"}, {L"--height", L"height"}, {L"--render-percent", L"render_percent"}, {L"--fullscreen", L"fullscreen"},
-        {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-source", L"text_source"}, {L"--text-mode", L"text_mode"},
+        {L"--language", L"language"}, {L"--text-package", L"text_package"}, {L"--ui-text-package", L"ui_text_package"}, {L"--text-edits", L"text_edits"}, {L"--text-mode", L"text_mode"},
         {L"--text-font-profile", L"text_font_profile"}, {L"--text-proportional", L"text_proportional"}, {L"--native-labels-package", L"native_labels_package"},
         {L"--native-battle-names", L"native_battle_names"}, {L"--native-battle-commands", L"native_battle_commands"}, {L"--battle-text", L"battle_text"},
         {L"--widescreen", L"widescreen"}, {L"--skip-opening", L"skip_opening"}};
@@ -997,10 +989,7 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     if (no_hd) settings[L"textures"] = L"";
     diagnostics.textures_override = no_hd || cli.count(L"textures");
     diagnostics.check_music_pack = check_music_pack;
-    // A documented advanced environment setting is also an explicit source
-    // unless a saved/CLI music_pack setting already controls it.
-    diagnostics.music_pack_override = cli.count(L"music_pack") ||
-        (!settings.count(L"music_pack") && GetEnvironmentVariableW(L"AT1_LOSSLESS_MUSIC", nullptr, 0) > 1);
+    diagnostics.music_pack_override = cli.count(L"music_pack");
     Plan p = plan(root, settings, diagnostics);
     p.show_failure = args.size() == 1;
     CheckedSource checked(p);

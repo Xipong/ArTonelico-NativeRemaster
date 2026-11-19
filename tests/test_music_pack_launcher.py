@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parents[1]
 class MusicPackLauncher(unittest.TestCase):
     def test_plan_environment_and_ini(self):
         source=(ROOT/'native/port_launcher.cpp').read_text()
-        plan=source[source.index('    // Explicit pack overrides inherited environment.'):source.index('    if (!p.textures.empty()) p.environment[L"PS2_NATIVE_TEXTURES"]')]
+        plan=source[source.index('    // A configured pack overrides defaults.'):source.index('    if (!p.textures.empty()) p.environment[L"PS2_NATIVE_TEXTURES"]')]
         environment=environment_harness(source)
         lower=source[source.index('W lower('):source.index('W absolute(')]
         self.assertIn('{L"--music-pack", L"music_pack"}',source)
@@ -46,7 +46,7 @@ for(auto at=block.data();*at;at+=wcslen(at)+1){W item(at);auto eq=item.find(L'='
 int main(){
  assert(at1_player_settings::parse("[launcher]\nmusic_pack=music/manifest.txt\n").at("music_pack")=="music/manifest.txt");
  assert(at1_player_settings::player_keys.count("music_pack"));
- auto inheritedOnly=child(run({}));assert(inheritedOnly.at(L"at1_lossless_music")==L"D:\\old\\manifest.txt");
+ auto inheritedOnly=child(run({}));assert(!inheritedOnly.count(L"at1_lossless_music"));
  assert(inheritedOnly.at(L"steamappid")==L"123"&&!inheritedOnly.count(L"ps2_unrequested"));
  auto relative=child(run({{L"music_pack",L"music\\manifest.txt"}}));
  assert(relative.at(L"at1_lossless_music")==L"C:\\game\\music\\manifest.txt");
@@ -61,7 +61,7 @@ int main(){
  for(auto value:{L"music\\missing.txt",L"music\\folder",L"junction\\manifest.txt",L"user-data\\manifest.txt",L"manifest.txt"}){
   bool rejected=false;try{run({{L"music_pack",value}});}catch(...){rejected=true;}assert(rejected);
  }
- std::cout<<"music pack CLI/INI mapping, read-only path gates, inherited/override/disable environment PASS\n";
+ std::cout<<"music pack CLI/INI mapping, read-only path gates, sanitized/override/disable environment PASS\n";
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
