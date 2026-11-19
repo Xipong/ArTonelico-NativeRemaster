@@ -2114,13 +2114,18 @@ void poll() {
             drain_native_actions();
             continue;
         }
-        const auto before_desktop_event = g_desktop.sample(ps2::frames_run());
+        // Sampling also retires stale pointer pulses; only the old prompt
+        // observer's use of the returned snapshot is obsolete.
+        (void)g_desktop.sample(ps2::frames_run());
         g_desktop.handle(e, !g_menu.is_open() && !g_port_gate[0].blocked(), ps2::g_options.widescreen, ps2::frames_run());
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
             SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
-        if(e.type==SDL_CONTROLLERAXISMOTION || e.type==SDL_MOUSEMOTION) g_input_activity.event(e, g_keys, g_desktop.sample(ps2::frames_run()), pad_id, pad_family,
-            !g_menu.is_open() && !g_port_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))), before_desktop_event);
+        if(e.type==SDL_CONTROLLERAXISMOTION || e.type==SDL_MOUSEMOTION) {
+            (void)g_desktop.sample(ps2::frames_run());
+            g_input_activity.motion(e, g_keys, pad_id, pad_family,
+                !g_menu.is_open() && !g_port_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))));
+        }
         drain_native_actions();
         if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused()) && e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();
         // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,

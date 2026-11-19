@@ -105,51 +105,29 @@ inline bool neutral(std::uint16_t pressed, std::uint8_t lx, std::uint8_t ly,
 }
 class Activity {
 public:
-    // Called AFTER State::handle and the menu/focus/blocked-input guards. Raw
-    // clicks, connection events, repeat keys and neutral jitter don't select a UI.
-    void event(const SDL_Event &e,const keymap::Config &c,const desktop_input::Snapshot &accepted,
-               SDL_JoystickID port0,prompts::Device kind,bool allowed,const desktop_input::Snapshot &before={}) {
+    // Digital device activity belongs to the ordered ActionQueue consumer.
+    // Only continuous motion, which has no digital edge, is observed here.
+    void motion(const SDL_Event &e,const keymap::Config &c,SDL_JoystickID port0,
+                prompts::Device kind,bool allowed) {
         if(!allowed)return;
-        if((e.type==SDL_KEYDOWN && !e.key.repeat)||e.type==SDL_MOUSEBUTTONDOWN||e.type==SDL_MOUSEWHEEL) {
-            bool meaningful=false;
-            if(e.type==SDL_KEYDOWN || e.type==SDL_MOUSEBUTTONDOWN) {
-                int input=e.type==SDL_KEYDOWN?int(e.key.keysym.scancode):desktop_input::mouse_input(e.button.button);
-                if(input>0 && input<desktop_input::kInputCount && accepted.test(input))
-                    for(int a=0;a<keymap::kChangeableCount;++a)
-                        if(std::find(c.inputs[a].begin(),c.inputs[a].end(),input)!=c.inputs[a].end())meaningful=true;
-                if(e.type==SDL_MOUSEBUTTONDOWN && ((accepted.test(desktop_input::kPointerConfirm)&&!before.test(desktop_input::kPointerConfirm)) ||
-                    (accepted.test(desktop_input::kPointerCancel)&&!before.test(desktop_input::kPointerCancel))))meaningful=true;
-            } else {
-                for(int input:{keymap::kWheelUp,keymap::kWheelDown})if(accepted.test(input))
-                    for(int a=0;a<keymap::kChangeableCount;++a)if(std::find(c.inputs[a].begin(),c.inputs[a].end(),input)!=c.inputs[a].end())meaningful=true;
-            }
-            if(meaningful)prompts::accepted_input(prompts::Device::keyboard_mouse);
-        } else if(e.type==SDL_MOUSEMOTION && c.mouse_stick && (e.motion.xrel||e.motion.yrel)) {
+        if(e.type==SDL_MOUSEMOTION && c.mouse_stick && (e.motion.xrel||e.motion.yrel)) {
             prompts::accepted_input(prompts::Device::keyboard_mouse);
-        } else if(e.type==SDL_CONTROLLERBUTTONDOWN && e.cbutton.which==port0 && pad_mask(SDL_GameControllerButton(e.cbutton.button)) && e.cbutton.button!=SDL_CONTROLLER_BUTTON_BACK) {
-            prompts::accepted_input(kind);
         } else if(e.type==SDL_CONTROLLERAXISMOTION && e.caxis.which==port0 && e.caxis.axis<SDL_CONTROLLER_AXIS_MAX) {
             const auto a=e.caxis.axis;const int value=e.caxis.value;
-            // Hysteresis: only entering a meaningful deflection from neutral or
-            // changing direction switches device. A held stick cannot steal it
-            // back after a keyboard press; small idle drift never selects a pad.
+            // A held stick cannot steal active-device prompts after a digital
+            // action; only crossing the deflection band or reversing can.
             int side=value>16000?1:(a<SDL_CONTROLLER_AXIS_TRIGGERLEFT && value<-16000?-1:0);
             if(!side && std::abs(value)<8000)axis_side_[a]=0;
             if(side && side!=axis_side_[a]){axis_side_[a]=side;prompts::accepted_input(kind);}
         }
     }
-    void select_delivered(bool down,prompts::Device kind,bool allowed) {
-        if(allowed && down && !select_down_)prompts::accepted_input(kind);
-        select_down_=down;
-    }
     void disconnected() {
-        axis_side_={}; select_down_=false;
+        axis_side_={};
         // Port 0 disappeared: only the PC controls remain usable. Connecting an
         // idle replacement does not steal mode; its first accepted action does.
         prompts::accepted_input(prompts::Device::keyboard_mouse);
     }
 private:
     std::array<int,SDL_CONTROLLER_AXIS_MAX> axis_side_{};
-    bool select_down_{};
 };
 }

@@ -93,13 +93,12 @@ labels account for SDL2's actual `SDL_GAMECONTROLLER_USE_BUTTON_LABELS` hint:
 its SDK default is **1** (printed A/B); positional mode 0 displays B/A instead.
 Unrecognized controller families do not borrow guessed Xbox/PS symbols.
 
-Activity is accepted only after window/focus/menu/blocking guards and desktop
-state processing. Mapped keyboard presses, new accepted semantic pointer pulses,
-controller buttons and meaningful axis deflection may select device/family.
-Connection, idle jitter, unmapped cursor motion, unsupported clicks, old pointer
-pulses and a held stick/Select cannot repeatedly steal mode back. Axes use
-16000 activation / 8000 neutral hysteresis. Deferred gamepad Select selects a
-mode only when it was actually delivered rather than reserved for the host menu.
+Mapped keyboard, accepted pointer commands and delivered controller buttons
+select the active device from the ordered ActionQueue after owner/focus/menu
+validation. Reserved Select, old pointer pulses, synthetic ownership changes
+and held buttons are not new device activity. The motion observer only handles
+mapped mouse-stick motion and accepted gamepad axis deflection, with 16000
+activation / 8000 neutral hysteresis.
 
 ## Contextual title-opening confirm (next iteration)
 
