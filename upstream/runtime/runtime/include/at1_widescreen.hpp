@@ -86,12 +86,11 @@ public:
     std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
-    std::uint32_t field_marker_x(const Cpu &, std::uint32_t x) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 
     // Only cache-miss rectangle called by native text 1320a4 -> 13288c.
     // Packed GIF XYZ2 uses X/Y/Z in separate 32-bit lanes, not reglist packing.
-    Reg128 text_fallback_xyz(const Cpu &cpu, Reg128 xyz) noexcept;
+    void observe_text_cache_miss(const Cpu &cpu) noexcept;
 
     // PRE 14D554: common movie strip packet is built, immediately BEFORE its
     // queue submission (10694c). Survives native yields between strips without

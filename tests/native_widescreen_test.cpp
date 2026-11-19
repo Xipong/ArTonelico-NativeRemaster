@@ -70,25 +70,6 @@ int main(int argc,char **argv) { try {
     check(std::memcmp(before.data(),g_ram,kRamSize)==0,"binding changed guest RAM");
     check(!enabled.bind_cold_boot(elf,error)&&enabled.enabled(),"rebind gate lost active state");
 
-    // The projected marker belongs to the actor, not the viewport centre.
-    Cpu marker{};
-    constexpr unsigned sp=0x1fffbc0, anchor=31040;
-    marker.r[29].w[0]=sp; st32(sp+24,anchor); st32(sp+120,0x1c77ec); st32(sp+192,0x1c74e8);
-    check(disabled.field_marker_x(marker,anchor+416)==anchor+416,"classic marker");
-    check(enabled.field_marker_x(marker,anchor+416)==anchor+416,"no active frame");
-    check(enabled.begin_frame(1),"marker frame");
-    check(enabled.field_marker_x(marker,anchor)==anchor &&
-          enabled.field_marker_x(marker,anchor-416)==anchor-312 &&
-          enabled.field_marker_x(marker,anchor+288)==anchor+216,"actor-relative marker extents");
-    st32(sp+192,0); check(enabled.field_marker_x(marker,anchor-416)==anchor-416,"foreign owner");
-    st32(sp+192,0x1c74e8); st32(sp+120,0);
-    check(enabled.field_marker_x(marker,anchor-416)==anchor-416,"foreign producer");
-    marker.r[29].w[0]=kRamSize-16;
-    check(enabled.field_marker_x(marker,anchor-416)==anchor-416,"truncated marker stack");
-    marker.r[29].w[0]=sp; st32(sp+120,0x1c77ec); enabled.movie_packet();
-    check(enabled.field_marker_x(marker,anchor-416)==anchor-416,"movie frame");
-    enabled.finish_frame(1);
-
     // Read-only observation handles arbitrary source register values and flags.
     std::uint32_t rng=0x76af951d;
     for(int i=0;i<4096;++i) {

@@ -350,7 +350,7 @@ def page_glyph_original(source):
         load = f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
         store = '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n'
         old = load + store
-        new = load + wide.observed_store(store, f'{wide.SESSION}.text_fallback_xyz(c, c.r[15])')
+        new = load + wide.observed_store(store, f'{wide.SESSION}.observe_text_cache_miss(c)')
         if raw.count(new) != 1:
             raise ValueError(f'System glyph wide fallback seam drift {pc:08X}')
         raw = raw.replace(new, old, 1)
