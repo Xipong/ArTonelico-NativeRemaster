@@ -137,8 +137,20 @@ def test_exact_transform_preserves_every_other_byte_and_continues_after_six_word
         assert binding['elf']['words'][pc] == word
         rhs = f'c.r[{reg}].w[0]'
         old = f'    st32((c.r[12].w[0] + {offset}u), {rhs});\n'
-        expected = expected.replace(old, old.replace(f', {rhs}', f', ps2::at1_widescreen::session().field_marker_x(c, {rhs})'), 1)
+        expected = expected.replace(old, old + f'    (void)ps2::at1_widescreen::session().field_marker_x(c, {rhs});\n', 1)
     assert (output / owner).read_text() == expected
+    # Strip only standalone host observations. Every original UI store and
+    # register operation, including packed fallback glyphs and marker lanes,
+    # must remain byte-identical. The encounter preparation is a separate
+    # existing native producer and is checked above.
+    import re
+    for owner in wide.COMPOSITION_UNITS:
+        if owner == wide.GAUGE_UNIT:
+            continue
+        restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
+        restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
+        restored = restored.replace(wide.ARROW_QUAD_CALL, '').replace(wide.MOVIE_CALL, '')
+        assert restored == before[owner].decode()
     text3 = (output / 'unit_0090.cpp').read_text()
     assert wide.DIV_1 + wide.CALL_3D + wide.DIV_2 in text3
     assert text3.count(wide.CALL_3D) == 1

@@ -216,13 +216,22 @@ def sites(files):
 ARROW_QUAD_ANCHOR = 'L_00114490:\n'
 ARROW_QUAD_CALL = f'    {SESSION}.category_arrow_quad(c);\n'
 
+def observed_store(store, expression):
+    """Keep the source packet byte-for-byte; publish layout evidence beside it.
+
+    The native renderer owns the projection. Helpers still calculate the
+    presentation endpoints used by pointer receipts and owned HUD capture,
+    but their return values must never replace the game's XYZ stores.
+    """
+    return store + f'    (void){expression};\n'
+
 def category_arrow_stage(source, inverse=False):
-    """Exact final stores; all packet fields outside XYZ are byte-identical."""
+    """Observe exact final stores without changing any packet fields."""
     start,end=source.index('L_0011449C:\n'),source.index('L_00114720:\n')
     body=source[start:end]
     for offset in (48,64):
         old=f'    st64((c.r[13].w[0] + {offset}u), c.r[15].d[0]);\n'
-        new=old.replace('c.r[15].d[0]', SESSION+'.category_arrow_xyz(c, c.r[15].d[0])')
+        new=observed_store(old, SESSION+'.category_arrow_xyz(c, c.r[15].d[0])')
         before,after=(new,old) if inverse else (old,new)
         if body.count(before)!=1: raise ValueError('category arrow packet seam drift')
         body=body.replace(before,after,1)
@@ -237,9 +246,9 @@ def party_bar_stage(source, inverse=False):
     a,b=source.index('L_0010F6A4:\n'),source.index('L_0010F7E0:\n')
     body=source[a:b]
     old='    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
-    new=old.replace('c.r[14].d[0]', SESSION+'.party_bar_xyz(c, c.r[14].d[0])')
+    new=observed_store(old, SESSION+'.party_bar_xyz(c, c.r[14].d[0])')
     if inverse:
-        if body.count(new)!=2 or body.count(old)!=1: raise ValueError('party bar inverse drift')
+        if body.count(new)!=2 or body.count(old)!=3: raise ValueError('party bar inverse drift')
         body=body.replace(new,old)
     else:
         if body.count(old)!=3: raise ValueError('party bar packet drift')
@@ -263,12 +272,12 @@ def composition_original(name, source):
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        wrapped=old.replace('c.r[14].d[0]',SESSION+'.'+expression)
+        wrapped=observed_store(old,SESSION+'.'+expression)
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if name=='unit_0006.cpp':
         old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
-        wrapped=old.replace('c.r[17].d[0]',SESSION+'.party_number_xyz(c, c.r[17].d[0])')
+        wrapped=observed_store(old,SESSION+'.party_number_xyz(c, c.r[17].d[0])')
         if raw.count(wrapped)!=1: raise ValueError('wide numeric inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if sha(raw.encode()) != COMPOSITION_UNITS[name]:
@@ -297,10 +306,10 @@ def composition_transform(files, apply):
         a, b = text.index(start), text.index(end)
         body = text[a:b]
         old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        new = old.replace('c.r[14].d[0]', SESSION + '.' + expression)
+        new = observed_store(old, SESSION + '.' + expression)
         if body.count(old) != 1:
             raise ValueError(f'composition XYZ store drift {pc:08X}')
-        hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'XYZ value', 'statement_sha256': sha(old.encode())}
+        hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'native XYZ observation', 'statement_sha256': sha(old.encode())}
         if apply:
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     # Alternate numeric font second endpoint uses r17, not the common r14.
@@ -308,12 +317,12 @@ def composition_transform(files, apply):
     old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
     if texts[name].count(old)!=1: raise ValueError('list numeric second XYZ store drift')
     hooks['0011A1B0']={'unit':name,'kind':'list numeric XYZ value','statement_sha256':sha(old.encode())}
-    if apply: texts[name]=texts[name].replace(old,old.replace('c.r[17].d[0]',SESSION+'.party_number_xyz(c, c.r[17].d[0])'),1)
+    if apply: texts[name]=texts[name].replace(old,observed_store(old,SESSION+'.party_number_xyz(c, c.r[17].d[0])'),1)
     for pc, src, offset in TILED_SITES:
         name = 'unit_0008.cpp'
         old = f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n'
         expression = f'{SESSION}.party_panel_xyz(c, ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
-        new = old.replace(f'c.r[{src}].d[0]', expression)
+        new = observed_store(old, expression)
         text = texts[name]
         a, b = text.index('L_00120C80:\n'), text.index('L_00120CB0:\n')
         body = text[a:b]
@@ -328,16 +337,16 @@ def composition_transform(files, apply):
         a, b = text.index('L_'+start+':\n'), text.index('L_'+end+':\n')
         body = text[a:b]
         value = f'c.r[{source}].d[0]'
-        old = f'st64((c.r[{base}].w[0] + {offset}u), {value});'
+        old = f'    st64((c.r[{base}].w[0] + {offset}u), {value});\n'
         if body.count(old) != 1:
             raise ValueError(f'battle HUD XYZ seam drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'scoped battle HUD XYZ',
                               'statement_sha256': sha(old.encode())}
         if apply:
-            new = old.replace(value, f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
+            new = observed_store(old, f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     # The source-scoped field marker uses separate 32-bit X lanes, not packed
-    # XYZ. Wrap only the two final store operands, leaving guest registers,
+    # XYZ. Observe the two final stores, leaving their values, guest registers,
     # neighboring Y/Z/UV writes, branch destinations and budget untouched.
     name = FIELD_MARKER_UNIT
     text = texts[name]
@@ -350,7 +359,7 @@ def composition_transform(files, apply):
     for pc, src, offset in FIELD_MARKER_SITES:
         value = f'c.r[{src}].w[0]'
         old = f'    st32((c.r[12].w[0] + {offset}u), {value});\n'
-        new = old.replace(value, f'{SESSION}.field_marker_x(c, {value})')
+        new = observed_store(old, f'{SESSION}.field_marker_x(c, {value})')
         if body.count(old) != 1:
             raise ValueError(f'field marker X store drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'field marker X value', 'statement_sha256': sha(old.encode())}
@@ -363,7 +372,7 @@ def composition_transform(files, apply):
         load = f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
         store = '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n'
         old = load + store
-        new = load + store.replace('c.r[15]);', f'{SESSION}.text_fallback_xyz(c, c.r[15]));')
+        new = load + observed_store(store, f'{SESSION}.text_fallback_xyz(c, c.r[15])')
         if texts[name].count(old) != 1:
             raise ValueError(f'composition fallback XYZ store drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'packed XYZ value', 'statement_sha256': sha(old.encode())}

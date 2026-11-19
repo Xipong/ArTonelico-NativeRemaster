@@ -416,10 +416,10 @@ void Patch::category_arrow_quad(const Cpu &c) noexcept {
     const auto packet=c.r[18].w[0];
     if (!compose_ui() || !category_arrow_call(c) || !packet ||
         (packet&15) || packet>kRamSize-176) return;
-    // Four separate XYZ lanes, never UV or Y/Z. Transform only packed X's
-    // low16 bits, preserving upper bits exactly as the existing XYZ path.
+    // The native renderer projects the original quad. Retain only source
+    // activity/layout evidence here; never write into the completed packet.
     for (unsigned offset:{64u,96u,128u,160u})
-        st32(packet+offset,std::uint32_t(text_xyz(ld32(packet+offset))));
+        (void)text_xyz(ld32(packet+offset));
 }
 
 void Patch::begin_category_capture() noexcept { category_endpoints_={}; }

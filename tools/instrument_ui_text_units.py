@@ -342,7 +342,7 @@ def page_glyph_original(source):
             raise ValueError('System glyph wide boundaries drift')
         a, b = raw.index(start), raw.index(end)
         old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        new = old.replace('c.r[14].d[0]', wide.SESSION + '.' + expression)
+        new = wide.observed_store(old, wide.SESSION + '.' + expression)
         if raw[a:b].count(new) != 1:
             raise ValueError(f'System glyph wide XYZ seam drift {pc:08X}')
         raw = raw[:a] + raw[a:b].replace(new, old, 1) + raw[b:]
@@ -350,7 +350,7 @@ def page_glyph_original(source):
         load = f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
         store = '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n'
         old = load + store
-        new = load + store.replace('c.r[15]);', f'{wide.SESSION}.text_fallback_xyz(c, c.r[15]));')
+        new = load + wide.observed_store(store, f'{wide.SESSION}.text_fallback_xyz(c, c.r[15])')
         if raw.count(new) != 1:
             raise ValueError(f'System glyph wide fallback seam drift {pc:08X}')
         raw = raw.replace(new, old, 1)
@@ -508,6 +508,7 @@ def native_list_original(source):
 
 
 def instrument_native_list(source):
+    import instrument_widescreen_units as wide
     label = 'L_001163E4:\n'
     if source.count(label) != 1:
         raise ValueError('System native UI list seam drift')
@@ -523,7 +524,7 @@ def instrument_native_list(source):
         body=body.replace('.category_panel_xyz(', '.panel_xyz(')
         for offset in (48,64):
             old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
-            wrapped=old.replace('c.r[14].d[0]', 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
+            wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
             scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
             if body.count(wrapped)+body.count(scoped)!=1:raise ValueError('System sprite wide producer drift')
             body=body.replace(wrapped,old,1).replace(scoped,old,1)
@@ -543,7 +544,7 @@ def instrument_native_list(source):
         body=body.replace('.category_panel_xyz(', '.panel_xyz(')
         for offset in (48,64):
             old=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
-            wrapped=old.replace('c.r[14].d[0]', 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
+            wrapped=wide.observed_store(old, 'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])')
             scoped=wrapped.replace('panel_xyz(c.r[17]', 'panel_xyz(c, c.r[17]')
             if body.count(wrapped)+body.count(scoped)!=1:raise ValueError('System meter wide producer drift')
             body=body.replace(wrapped,old,1).replace(scoped,old,1)

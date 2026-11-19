@@ -12,15 +12,16 @@ FIELD_MARKER_HEADER = '#include "at1_widescreen.hpp"\n'
 FIELD_MARKER_CALL = 'ps2::at1_widescreen::session().field_marker_x('
 
 def validate_body(source, unit):
-    # The widescreen producer changes exactly two store operands inside the
-    # unit 9 append span. Recover the old pinned bytes for validation only.
+    # The widescreen producer observes exactly two original stores inside the
+    # unit 9 append span. Recover the pinned bytes for validation only.
     raw = source
     edits = []
     if unit == 'unit_0009.cpp' and FIELD_MARKER_CALL in source:
         for offset, reg in ((64, 14), (96, 15)):
             value = f'c.r[{reg}].w[0]'
             raw_store = f'    st32((c.r[12].w[0] + {offset}u), {value});\n'
-            wide_store = raw_store.replace(value, f'{FIELD_MARKER_CALL}c, {value})')
+            import instrument_widescreen_units as wide
+            wide_store = wide.observed_store(raw_store, f'{FIELD_MARKER_CALL}c, {value})')
             raw = once(raw, wide_store, raw_store)
             edits.append((raw_store, wide_store))
     if hashlib.sha256(raw.encode()).hexdigest() != SPANS[unit][2]:
