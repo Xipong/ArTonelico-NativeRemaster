@@ -1,0 +1,189 @@
+#pragma once
+// Native window layout and owned draw payload. Original GS canvases are a
+// separate source adapter; no framebuffer/scissor or game aspect enters here.
+#include "at1_ui_coordinates.hpp"
+#include "at1_native_ui.hpp"
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+namespace at1::window_ui {
+using Raster = native_ui::Raster;
+struct Fill {
+    ui_coordinates::RectD bounds;
+    std::uint32_t rgba = 0xffffffffu; // 0xAABBGGRR, conventional 0..255 alpha
+};
+struct GlyphQuad {
+    double x = 0, y = 0, tile_size = 0; // logical tile side, not the font's em
+    native_ui::Glyph glyph;
+    std::uint32_t rgba = 0xffffffffu;
+};
+struct ImageQuad {
+    ui_coordinates::RectD bounds;
+    std::uint32_t width{},height{};
+    std::vector<std::uint32_t> pixels; // owned straight-alpha RGBA8 source texels
+    std::uint32_t rgba=0xffffffffu;
+};
+enum class Layer { hud, modal };
+struct Canvas {
+    ui_coordinates::CanvasSpace space;
+    std::uint64_t frame = 0, owner_epoch = 0;
+    std::vector<Fill> fills;
+    std::vector<GlyphQuad> glyphs;
+    std::vector<ImageQuad> images;
+    Layer layer=Layer::modal; // HUD precedes the modal page regardless of submit order
+};
+struct PresentTicket {
+    std::uint64_t frame{},revision{},owner_epoch{};
+    bool operator==(const PresentTicket &) const = default;
+};
+inline std::mutex display_mutex;
+inline ui_coordinates::DisplayMetrics current_display{};
+inline std::array<PresentTicket,8> successful_presents{};
+inline unsigned present_cursor{};
+inline bool same_display(const ui_coordinates::DisplayMetrics &a,const ui_coordinates::DisplayMetrics &b);
+inline void publish_display(ui_coordinates::DisplayMetrics value) {
+    std::lock_guard lock(display_mutex);
+    if(!same_display(value,current_display))successful_presents={};
+    current_display=value;
+}
+inline ui_coordinates::DisplayMetrics display() {
+    std::lock_guard lock(display_mutex);return current_display;
+}
+inline ui_coordinates::CanvasSpace space() { return ui_coordinates::make_canvas(display()); }
+inline bool same_display(const ui_coordinates::DisplayMetrics &a,const ui_coordinates::DisplayMetrics &b) {
+    return a.revision==b.revision && a.client_width==b.client_width && a.client_height==b.client_height &&
+        a.drawable_width==b.drawable_width && a.drawable_height==b.drawable_height;
+}
+inline void reset_presented() { std::lock_guard lock(display_mutex);successful_presents={}; }
+// Render-completion owner only. Admission/submission never certifies a picture.
+inline void record_presented(PresentTicket ticket,bool success) {
+    std::lock_guard lock(display_mutex);
+    if(!ticket.frame || !ticket.owner_epoch || ticket.revision!=current_display.revision)return;
+    auto it=std::find(successful_presents.begin(),successful_presents.end(),ticket);
+    if(!success) {if(it!=successful_presents.end())*it={};return;}
+    if(it==successful_presents.end())successful_presents[present_cursor++%successful_presents.size()]=ticket;
+}
+inline bool presented(std::uint64_t frame,std::uint64_t revision,std::uint64_t owner_epoch) {
+    std::lock_guard lock(display_mutex);
+    if(!frame || !owner_epoch || revision!=current_display.revision)return false;
+    return std::find(successful_presents.begin(),successful_presents.end(),PresentTicket{frame,revision,owner_epoch})!=successful_presents.end();
+}
+inline bool valid_bounds(const ui_coordinates::CanvasSpace &s,ui_coordinates::RectD r) {
+    return std::isfinite(r.left) && std::isfinite(r.top) && std::isfinite(r.right) && std::isfinite(r.bottom) &&
+        r.left>=0 && r.top>=0 && r.left<r.right && r.top<r.bottom && r.right<=s.width && r.bottom<=s.height;
+}
+inline bool valid(const Canvas &c) {
+    if(!ui_coordinates::valid(c.space) || !c.frame || !c.owner_epoch ||
+       c.fills.size()>1024 || c.glyphs.size()>2048 || c.images.size()>256 ||
+       (c.fills.empty() && c.glyphs.empty() && c.images.empty()))return false;
+    for(const auto &f:c.fills)if(!valid_bounds(c.space,f.bounds))return false;
+    for(const auto &q:c.glyphs)
+        if(!std::isfinite(q.tile_size) || q.tile_size<=0 ||
+           !valid_bounds(c.space,{q.x,q.y,q.x+q.tile_size,q.y+q.tile_size}))return false;
+    std::uint64_t image_pixels=0;
+    for(const auto &q:c.images) {
+        if(!q.width || !q.height || q.width>4096 || q.height>4096 ||
+           std::uint64_t(q.width)*q.height!=q.pixels.size() || !valid_bounds(c.space,q.bounds))return false;
+        image_pixels+=q.pixels.size();
+    }
+    if(image_pixels>4*1024*1024)return false;
+    return true;
+}
+using Submit = bool (*)(const Canvas &);
+inline std::atomic<Submit> submitter{nullptr};
+inline void install(Submit fn) { submitter.store(fn,std::memory_order_release); }
+inline bool available() { return submitter.load(std::memory_order_acquire)!=nullptr; }
+inline bool submit(const Canvas &c) {
+    const auto fn=submitter.load(std::memory_order_acquire);
+    return fn && valid(c) && fn(c);
+}
+
+// The vertex/fragment pipeline reads this 32-byte immutable record. Its bounds
+// are modern logical positions; physical edge coverage is evaluated on GPU.
+struct Draw {
+    float left{},top{},right{},bottom{};
+    std::uint32_t rgba{},side{},offset{},reserved{}; // side=0 fill, else24/96
+};
+static_assert(sizeof(Draw)==32);
+struct Packet {
+    ui_coordinates::CanvasSpace space;
+    std::uint64_t frame{},owner_epoch{};
+    std::vector<Draw> draws;
+    std::vector<std::uint32_t> atlas;
+    Layer layer=Layer::modal;
+};
+// Copies even the high-detail tile bytes: no catalog pointer survives a draw
+// admission. Exact identity/content deduplication is local to this packet.
+inline bool encode(const Canvas &c,Packet &out) {
+    if(!valid(c))return false;
+    Packet next;next.space=c.space;next.frame=c.frame;next.owner_epoch=c.owner_epoch;next.layer=c.layer;
+    next.draws.reserve(c.fills.size()+c.images.size()+c.glyphs.size());
+    for(const auto &f:c.fills)next.draws.push_back({float(f.bounds.left),float(f.bounds.top),
+        float(f.bounds.right),float(f.bounds.bottom),f.rgba,0,0,0});
+    for(const auto &q:c.images) {
+        const auto offset=unsigned(next.atlas.size());
+        next.atlas.insert(next.atlas.end(),q.pixels.begin(),q.pixels.end());
+        next.draws.push_back({float(q.bounds.left),float(q.bounds.top),float(q.bounds.right),float(q.bounds.bottom),
+            q.rgba,0x80000000u|q.width,offset,q.height});
+    }
+    struct Tile {const native_ui::Glyph *glyph;unsigned offset;};
+    std::vector<Tile> tiles;
+    for(const auto &q:c.glyphs) {
+        const bool high=bool(q.glyph.high);
+        auto it=std::find_if(tiles.begin(),tiles.end(),[&](const Tile &t) {
+            if(bool(t.glyph->high)!=high)return false;
+            return high?(t.glyph->high==q.glyph.high || *t.glyph->high==*q.glyph.high):t.glyph->alpha4==q.glyph.alpha4;
+        });
+        unsigned offset;
+        if(it!=tiles.end())offset=it->offset;
+        else {
+            offset=unsigned(next.atlas.size());tiles.push_back({&q.glyph,offset});
+            const auto *bytes=high?q.glyph.high->data():q.glyph.alpha4.data();
+            const unsigned count=high?96*48:24*12;
+            for(unsigned i=0;i<count;i+=4)next.atlas.push_back(unsigned(bytes[i]) | unsigned(bytes[i+1])<<8 |
+                unsigned(bytes[i+2])<<16 | unsigned(bytes[i+3])<<24);
+        }
+        next.draws.push_back({float(q.x),float(q.y),float(q.x+q.tile_size),float(q.y+q.tile_size),
+            q.rgba,high?96u:24u,offset,0});
+    }
+    // Every bind group has a valid nonempty storage binding, including a page
+    // that contains only vector plates. No shader reads this padding as ink.
+    if(next.atlas.empty())next.atlas.push_back(0);
+    out=std::move(next);return true;
+}
+
+// Render-owner state. A new source picture consumes only its own pending draw;
+// a source without a draw clears the prior page. Repeats never sample pending.
+template<class Image> class Pictures {
+public:
+    bool stage(std::shared_ptr<Image> layer) {
+        if(!layer || !layer->packet.frame || layer->packet.frame<=last_frame_)return false;
+        auto &slot=pending_[layer->packet.layer==Layer::hud?0:1];
+        if(slot && layer->packet.frame<slot->packet.frame)return false;
+        slot=std::move(layer);return true;
+    }
+    void seal(std::uint64_t frame) {
+        if(frame && frame==last_frame_)return; // same retained source
+        shown_={};
+        for(unsigned i=0;i<2;++i) {
+            if(frame && pending_[i] && pending_[i]->packet.frame==frame)shown_[i]=std::move(pending_[i]);
+            if(pending_[i] && (!frame || pending_[i]->packet.frame<=frame))pending_[i].reset();
+        }
+        last_frame_=frame;
+    }
+    std::array<std::shared_ptr<const Image>,2> shown(ui_coordinates::DisplayMetrics current) const {
+        std::array<std::shared_ptr<const Image>,2> result{};
+        for(unsigned i=0;i<2;++i)if(shown_[i] && same_display(shown_[i]->packet.space.display,current))result[i]=shown_[i];
+        return result;
+    }
+    void reset() {pending_={};shown_={};last_frame_=0;}
+private:
+    std::uint64_t last_frame_{};
+    std::array<std::shared_ptr<Image>,2> pending_{},shown_{};
+};
+} // namespace at1::window_ui
