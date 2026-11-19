@@ -1,0 +1,154 @@
+// The GS ownership functions are inserted from production by the Python runner.
+// Source stamps and the queue endpoint are controlled; no patched camera or
+// retail executable is needed to exercise the actual presentation lifecycle.
+#include "at1_widescreen.hpp"
+#include "ps2/native_pointer.hpp"
+#include <atomic>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <string_view>
+#include <vector>
+
+namespace ps2 {
+struct { bool widescreen=true; } g_options;
+struct PointerSubmission {std::uint64_t frame;bool matches;};
+std::vector<PointerSubmission> pointer_submissions;
+void native_pointer_submitted(std::uint64_t frame,bool matches) {
+    pointer_submissions.push_back({frame,matches});
+}
+std::uint64_t current_frame=0;
+std::uint64_t frame_count(){return current_frame;}
+namespace at1_widescreen {
+FramePresentation observed{};
+std::uint64_t requested_seal{},opened_frame{};
+unsigned seals{},begins{};
+bool accept_begin=true;
+// Controlled producer boundary. The real Patch public interface, including
+// its frame-owned stamp, is used by the unmodified GS function below.
+bool Patch::bind_cold_boot(std::span<const std::uint8_t>,std::string &error) {
+    error.clear();enabled_=true;return true;
+}
+FramePresentation Patch::finish_frame(std::uint64_t frame) noexcept {
+    requested_seal=frame;++seals;return observed;
+}
+bool Patch::begin_frame(std::uint64_t frame) noexcept {
+    opened_frame=frame;++begins;return accept_begin;
+}
+Patch &session() noexcept {static Patch value;return value;}
+}
+namespace gs {
+struct DisplayRegs {std::uint64_t marker;};
+DisplayRegs display_regs(){return {0x123456789abcdef0ull};}
+std::uint32_t g_present_frame=0,g_posted_presents=0;
+int g_present_aspect=-1;
+std::atomic<std::uint32_t> g_presented{0};
+namespace queue {
+constexpr unsigned kPresent=7;
+struct Message {unsigned kind,frame,aspect;DisplayRegs regs;};
+std::vector<Message> messages;
+void post(unsigned kind,unsigned frame,unsigned aspect,const void *bytes,std::size_t size) {
+    assert(size==sizeof(DisplayRegs));DisplayRegs regs;std::memcpy(&regs,bytes,size);
+    messages.push_back({kind,frame,aspect,regs});g_presented.store(g_posted_presents+1);
+}
+void wait(std::atomic<std::uint32_t> &,std::uint32_t){assert(false);}
+}
+/*PRODUCTION_OWNERSHIP*/
+}
+}
+
+namespace {
+using ps2::at1_widescreen::DisplayAspect;
+namespace source=ps2::at1_widescreen;
+void bind() {std::string error;assert(source::session().bind_cold_boot({},error));}
+void stamp(std::uint64_t frame,DisplayAspect aspect,std::uint64_t ui=0,
+           std::uint64_t movie=0,std::uint64_t scene=0) {
+    source::observed={};source::observed.frame_id=frame;source::observed.aspect=aspect;
+    source::observed.ui_vertices=ui;source::observed.movie_draws=movie;
+    source::observed.scene_observations=scene;
+}
+void submit(std::uint64_t frame,unsigned aspect,bool pointer) {
+    const auto old_seals=source::seals,old_begins=source::begins;
+    const auto old_submits=ps2::pointer_submissions.size();
+    assert(ps2::gs::submit_source_aspect(frame)==aspect);
+    assert(source::seals==old_seals+1 && source::requested_seal==frame);
+    assert(source::begins==old_begins+1 && source::opened_frame==frame+1);
+    assert(ps2::pointer_submissions.size()==old_submits+1);
+    const auto observed=ps2::pointer_submissions.back();
+    assert(observed.frame==frame && observed.matches==pointer);
+}
+}
+
+int main(int argc,char **argv) {
+    assert(argc==2);const std::string_view scenario=argv[1];
+    if(scenario=="movie-scene") {
+        bind();
+        stamp(10,DisplayAspect::native_4_3,0,3);submit(10,1,false);
+        // A retained movie picture gets no fresh strips. This is not proof
+        // that its unchanged 4:3 image has become a scene.
+        stamp(11,DisplayAspect::hor_plus_16_9);submit(11,1,false);
+        stamp(12,DisplayAspect::hor_plus_16_9,0,0,1);submit(12,2,true);
+        // Movie policy takes precedence over camera preparation in that frame.
+        stamp(13,DisplayAspect::native_4_3,0,2,1);submit(13,1,false);
+        stamp(14,DisplayAspect::hor_plus_16_9,2);submit(14,2,true);
+        stamp(15,DisplayAspect::unsupported_mixed,2,2);submit(15,1,false);
+        stamp(16,DisplayAspect::hor_plus_16_9);submit(16,1,false);
+        stamp(17,DisplayAspect::unchanged);submit(17,1,false);
+        // Even a positive scene observation cannot authorize another frame.
+        stamp(17,DisplayAspect::hor_plus_16_9,0,0,100);submit(18,1,false);
+        stamp(19,DisplayAspect::hor_plus_16_9,0,0,1);submit(19,2,true);
+        // Re-presenting a source neither consumes its successor's metadata nor
+        // reopens collection; its pointer still refers to the same picture.
+        const auto seals=source::seals,begins=source::begins;
+        stamp(20,DisplayAspect::native_4_3,0,3);
+        assert(ps2::gs::submit_source_aspect(19)==2);
+        assert(source::seals==seals && source::begins==begins);
+        assert(ps2::pointer_submissions.back().matches);
+        submit(20,1,false);
+    } else if(scenario=="disabled") {
+        ps2::g_options.widescreen=false;
+        assert(ps2::gs::submit_source_aspect(1)==0);
+        assert(ps2::pointer_submissions.back().matches);
+        assert(!source::seals && !source::begins);
+        ps2::g_options.widescreen=true;
+        assert(ps2::gs::submit_source_aspect(2)==0);
+        assert(!ps2::pointer_submissions.back().matches);
+        assert(!source::seals && !source::begins);
+    } else if(scenario=="source-queue") {
+        bind();
+        stamp(50,DisplayAspect::native_4_3,0,4);
+        ps2::current_frame=50;ps2::gs::post_present();
+        assert(ps2::gs::queue::messages.size()==1);
+        auto message=ps2::gs::queue::messages.back();
+        assert(message.kind==ps2::gs::queue::kPresent && message.frame==50 && message.aspect==1);
+        assert(message.regs.marker==0x123456789abcdef0ull);
+        stamp(51,DisplayAspect::hor_plus_16_9,0,0,1);
+        ps2::current_frame=51;ps2::gs::post_present();
+        message=ps2::gs::queue::messages.back();
+        assert(message.frame==51 && message.aspect==2);
+        assert(ps2::gs::g_posted_presents==2 && source::seals==2 && source::begins==2);
+    } else if(scenario=="direct-present") {
+        bind();
+        stamp(30,DisplayAspect::native_4_3,0,4);
+        ps2::current_frame=30;ps2::gs::stamp_direct_present();
+        assert(ps2::gs::g_present_frame==30 && ps2::gs::g_present_aspect==0);
+        stamp(31,DisplayAspect::hor_plus_16_9,0,0,1);
+        ps2::current_frame=31;ps2::gs::stamp_direct_present();
+        assert(ps2::gs::g_present_frame==31 && ps2::gs::g_present_aspect==1);
+        assert(ps2::gs::queue::messages.empty());
+        assert(source::seals==2 && source::begins==2);
+    } else if(scenario=="missing-frame") {
+        bind();
+        stamp(1,DisplayAspect::hor_plus_16_9,0,0,1);submit(1,2,true);
+        source::observed={};submit(2,1,false);
+        stamp(3,DisplayAspect::hor_plus_16_9);submit(3,1,false);
+        stamp(4,DisplayAspect::hor_plus_16_9,1);submit(4,2,true);
+    } else if(scenario=="frame-open-failure") {
+        bind();stamp(1,DisplayAspect::hor_plus_16_9,0,0,1);source::accept_begin=false;
+        bool threw=false;
+        try{ps2::gs::submit_source_aspect(1);}catch(const std::runtime_error &){threw=true;}
+        assert(threw && ps2::pointer_submissions.empty());
+    } else {assert(false);}
+    std::puts("native source presentation PASS");
+}
