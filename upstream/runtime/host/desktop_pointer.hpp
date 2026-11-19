@@ -108,22 +108,22 @@ public:
     // Normalize under the same lock that selects the live surface. A source
     // menu uses the original fitted scene; native UI owns the whole window.
     // The supplied scene rectangle belongs to the host publication revision.
-    PointerResult click_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool right) {
+    PointerResult click_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool right,ClientViewport classic_drawable={}) {
         std::lock_guard lock(mutex_);
         int nx=0,ny=0;
-        if(!window_point(x,y,scene,revision,nx,ny))return {true,0,0};
+        if(!window_point(x,y,scene,classic_drawable,revision,nx,ny))return {true,0,0};
         return click_locked(frame,nx,ny,right);
     }
-    PointerResult drag_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool release=false) {
+    PointerResult drag_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,bool release=false,ClientViewport classic_drawable={}) {
         std::lock_guard lock(mutex_);
         int nx=0,ny=0;
-        if(!window_point(x,y,scene,revision,nx,ny)){cancel_drag_locked();return {true,0,0};}
+        if(!window_point(x,y,scene,classic_drawable,revision,nx,ny)){cancel_drag_locked();return {true,0,0};}
         return drag_locked(frame,nx,ny,release);
     }
-    PointerResult wheel_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,int direction) {
+    PointerResult wheel_window(std::uint64_t frame,int x,int y,ClientViewport scene,std::uint64_t revision,int direction,ClientViewport classic_drawable={}) {
         std::lock_guard lock(mutex_);
         int nx=0,ny=0;
-        if(!window_point(x,y,scene,revision,nx,ny))return {true,0,0};
+        if(!window_point(x,y,scene,classic_drawable,revision,nx,ny))return {true,0,0};
         return wheel_locked(frame,nx,ny,direction);
     }
     PointerResult drag(std::uint64_t frame,int x,int y,bool release=false) {
@@ -209,12 +209,20 @@ private:
     bool allowed() const {return environment_.published && environment_.focused && environment_.viewport_revision;}
     bool space_available() const {
         return surface_.space==PointerSpace::source_scene ||
-            (surface_.space==PointerSpace::native_canvas && environment_.client_width>0 && environment_.client_height>0 &&
+            ((surface_.space==PointerSpace::native_canvas || surface_.space==PointerSpace::source_classic) &&
+             environment_.client_width>0 && environment_.client_height>0 &&
              environment_.drawable_width>0 && environment_.drawable_height>0);
     }
     void cancel_drag_locked() {if(capture_.gesture){capture_={};size_=0;++epoch_;}}
-    bool window_point(int x,int y,ClientViewport scene,std::uint64_t revision,int &nx,int &ny) const {
+    bool window_point(int x,int y,ClientViewport scene,ClientViewport classic_drawable,std::uint64_t revision,int &nx,int &ny) const {
         if(!revision || revision!=environment_.viewport_revision || !space_available())return false;
+        if(surface_.space==PointerSpace::source_classic) {
+            const auto cw=environment_.client_width,ch=environment_.client_height;
+            const auto dw=environment_.drawable_width,dh=environment_.drawable_height;
+            if(x<0 || x>=cw || y<0 || y>=ch)return false;
+            return normalize_pointer(classic_drawable,
+                int(std::int64_t(x)*dw/cw),int(std::int64_t(y)*dh/ch),nx,ny);
+        }
         const auto viewport=surface_.space==PointerSpace::native_canvas
             ? ClientViewport{0,0,environment_.client_width,environment_.client_height}:scene;
         return normalize_pointer(viewport,x,y,nx,ny);

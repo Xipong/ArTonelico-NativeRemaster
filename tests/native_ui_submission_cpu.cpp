@@ -27,7 +27,7 @@ void mark_rendered(Written) { events.push_back("rendered"); }
 void stamp_pages(Written, bool) { events.push_back("decode"); }
 
 namespace hw {
-struct SceneCanvas { std::uint32_t x{}, y{}, width{}, height{}, logical_w{}, logical_h{}; };
+struct SceneCanvas { std::uint32_t x{}, y{}, width{}, height{}, logical_w{}, logical_h{}; bool widescreen{}; };
 SceneCanvas next_scene{};
 void scene_position(unsigned pos) {
     if (pos != g_commands.size()) throw std::runtime_error("scene command ordering");

@@ -57,9 +57,9 @@ retain source identity, settled-state evidence and ownership without modifying
 those operands. Existing UI layout helpers can calculate display geometry for
 native consumers; their return values are not written back into source packets.
 
-Modern PC pages and admitted HUD layers use the independent full-window canvas
-described in [native-ui-coordinates.md](native-ui-coordinates.md). Source UI
-adapters remain explicit. For System root controls, `bounds16` retains original
+Admitted HUD layers can use the independent full-window canvas described in
+[native-ui-coordinates.md](native-ui-coordinates.md). PC settings remain drawn
+inside the game's System interface. For System root controls, `bounds16` retains original
 packet coordinates through size/inset validation. Publication derives separate
 `bounds64` for hit testing:
 
@@ -84,8 +84,9 @@ scene admission fails, the original GS picture is displayed at 4:3. The
 renderer retains that actual viewport decision with the synchronous or
 asynchronous picture and its presentation acknowledgement. Source pointer
 surfaces are revoked when the displayed viewport does not match their captured
-geometry. An independently presented native PC modal uses its own window-layer
-receipt and remains independent of the game-picture aspect.
+geometry. The PC settings child can use the classic fitted area instead when
+the submitted source geometry was authenticated and the GPU completed a 4:3
+fallback. An unproved source aspect never admits coordinate-based input.
 
 ## Verification boundary
 

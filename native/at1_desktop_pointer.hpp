@@ -100,6 +100,7 @@ private:
         std::uint64_t frame{}, epoch{};
         Owner owner{};
         bool valid{}, acknowledged{}, success{}, viewport_matches{true}, list_packet_proven{};
+        bool pc_submitted_viewport_matches{};
         at1_pointer::Snapshot choice{};
         at1_crafting_pointer::Snapshot menu{};
         at1_dialogue_pointer::Snapshot dialogue{};

@@ -81,7 +81,7 @@ public:
             if(e.button.button==SDL_BUTTON_LEFT) {
                 int x=0,y=0;
                 if(game_allowed && focused_ && mouse_event_position(e,window_,x,y))
-                    pointer_bridge().drag_window(frame,x,y,source_viewport(widescreen),viewport_revision_,true);
+                    pointer_bridge().drag_window(frame,x,y,source_viewport(widescreen),viewport_revision_,true,classic_drawable());
                 else pointer_bridge().cancel_drag();
             }
             release(mouse_input(e.button.button));return;
@@ -97,7 +97,7 @@ public:
             if (!mouse_event_position(e,window_,x,y)) { press(input, false); return; }
             if (slots_[input].held()) return; // duplicate DOWN is not another click
             if (e.button.button == SDL_BUTTON_LEFT || e.button.button == SDL_BUTTON_RIGHT) {
-                const auto result = pointer_bridge().click_window(frame,x,y,source_viewport(widescreen),viewport_revision_,e.button.button==SDL_BUTTON_RIGHT);
+                const auto result = pointer_bridge().click_window(frame,x,y,source_viewport(widescreen),viewport_revision_,e.button.button==SDL_BUTTON_RIGHT,classic_drawable());
                 if (result.owned) {
                     press(input, false); // consume the matching UP too; no Square/Triangle leak
                     if (result.buttons & (1u << 13)) tap(kPointerConfirm, result.generation);
@@ -111,7 +111,7 @@ public:
         } else if (e.type == SDL_MOUSEMOTION) {
             int x=0,y=0;
             if(game_allowed && (e.motion.state & SDL_BUTTON_LMASK) && mouse_event_position(e,window_,x,y))
-                pointer_bridge().drag_window(frame,x,y,source_viewport(widescreen),viewport_revision_);
+                pointer_bridge().drag_window(frame,x,y,source_viewport(widescreen),viewport_revision_,false,classic_drawable());
             else pointer_bridge().cancel_drag();
         } else if (e.type == SDL_MOUSEWHEEL && game_allowed && e.wheel.y) {
             int x = 0, y = 0;
@@ -121,7 +121,7 @@ public:
             SDL_GetMouseState(&x, &y); // local coordinates only, never global key/button state
 #endif
             const int direction=wheel_vertical(e.wheel);
-            if(pointer_bridge().wheel_window(frame,x,y,source_viewport(widescreen),viewport_revision_,direction).owned)return;
+            if(pointer_bridge().wheel_window(frame,x,y,source_viewport(widescreen),viewport_revision_,direction,classic_drawable()).owned)return;
             const bool up = direction > 0;
             tap(up ? keymap::kWheelUp : keymap::kWheelDown);
         }
@@ -172,6 +172,10 @@ private:
     }
     ClientViewport source_viewport(bool widescreen) const {
         const auto r=ps2::native_video::fit(geometry_[0],geometry_[1],widescreen);
+        return {r.x,r.y,r.width,r.height};
+    }
+    ClientViewport classic_drawable() const {
+        const auto r=ps2::native_video::fit(geometry_[2],geometry_[3],false);
         return {r.x,r.y,r.width,r.height};
     }
     EventSink event_sink_;

@@ -37,11 +37,11 @@ no game aspect, GS XYOFFSET or source framebuffer dimensions in its ABI.
 Logical bounds remain floating point; only raster coverage expands to physical
 pixel boundaries. Partial edge pixels retain their measured area coverage.
 
-HUD and modal are separate complete layers. HUD is drawn first, then the PC
-modal, independent of submission order. Images within a layer retain their
+HUD and modal are separate complete layers. HUD is drawn first, then the modal,
+independent of submission order. Images within a layer retain their
 vector order; a producer that must interleave bars and artwork can represent
-an untextured bar as a 1 × 1 RGBA image. Native PC chrome can cover the original
-child plate already emitted before its source-admitted suffix.
+an untextured bar as a 1 × 1 RGBA image. The in-game PC settings page does not
+submit a modal: its original chrome stays in the game picture.
 
 ## Source images and sampling
 
@@ -87,7 +87,9 @@ confirmation and target controls that are still captured from original packets
 use the explicit source inverse map. Their original 640 × 448 geometry,
 XYOFFSET and settled-state admission remain unchanged. The source affine
 `x' = 80 + 3*x/4` and established right HUD anchor are adapter rules only.
-They are not applied to modern `WindowCanvas` positions or modern PC-page hits.
+They are not applied to independent `WindowCanvas` positions. The in-game PC
+settings submenu uses source-space rows; a completed, authenticated 4:3 GPU
+fallback maps pointer coordinates through that drawable's actual fitted area.
 
 The source-native glyph path retains `x24,y24` origins through its owned atlas,
 density-grid, direct 96-pixel and scene-canvas consumers. Original captured

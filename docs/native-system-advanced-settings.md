@@ -3,6 +3,9 @@
 Open **Options → PC Settings** from the title screen or **System → PC Settings**
 while playing. Choose **Resolution** for the window size. The basic page also
 holds Fullscreen, Present cap, Game & display settings, and Audio settings.
+The PC submenu retains the original System artwork, selection plates and arrows.
+Only the labels are replaced by the native glyph path; there is no separate
+full-window settings panel. The font and settings transaction are unchanged.
 **Game & display settings** holds Aspect, Render, Advanced display, and Language.
 **Advanced display** holds cursor size, presentation mode, frame queue, and the
 wall texture choice when the reviewed Q38 pack is installed. The views reuse
