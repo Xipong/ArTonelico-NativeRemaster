@@ -24,6 +24,13 @@ int main() {
     c.glyphs[0].tile_size=std::numeric_limits<double>::quiet_NaN();assert(!ui::encode(c,packet) && packet.atlas==owned);
     c=original;c.fills[0].bounds.right=1920.1;assert(!ui::valid(c));
     c=original;c.images[0].pixels.pop_back();assert(!ui::valid(c));
+    c=original;c.images[0].source_uv=at1::ui_coordinates::RectD{2,1.5,0,.5};
+    c.images[0].sampling=ui::ImageSampling::nearest;
+    ui::Packet cropped;assert(ui::encode(c,cropped));
+    assert(cropped.draws[1].side==0xc0000002u && cropped.draws[1].u0==2 && cropped.draws[1].u1==0);
+    c.images[0].source_uv->top=2.01;assert(!ui::valid(c));
+    c=original;c.images[0].source_uv=at1::ui_coordinates::RectD{0,0,0,1};assert(!ui::valid(c));
+    c=original;c.images[0].source_uv=at1::ui_coordinates::RectD{0,0,std::numeric_limits<double>::infinity(),1};assert(!ui::valid(c));
     c=original;c.owner_epoch=0;assert(!ui::valid(c));
     c=original;c.frame=0;assert(!ui::valid(c));
     ui::Pictures<Image> pictures;
@@ -32,6 +39,8 @@ int main() {
     assert(pictures.stage(modal) && pictures.stage(hud));
     assert(!pictures.shown(metrics)[0] && !pictures.shown(metrics)[1]);
     assert(!ui::presented(11,9,7));
+    ui::record_presented({11,9,7,ui::Layer::hud},true);
+    assert(!ui::presented(11,9,7) && ui::presented(11,9,7,ui::Layer::hud));
     pictures.seal(11);auto shown=pictures.shown(metrics);
     assert(shown[0]==hud && shown[1]==modal);
     assert(!pictures.stage(modal)); // late draw cannot rewrite a retained frame
@@ -40,6 +49,7 @@ int main() {
     assert(!ui::presented(12,9,7) && !ui::presented(11,9,8));
     pictures.seal(11);assert(pictures.shown(metrics)[1]==modal); // repeat
     pictures.seal(12);assert(!pictures.shown(metrics)[0] && !pictures.shown(metrics)[1]);
+    assert(!ui::presented(11,9,7)); // next source with no layer retires proof
     // Changed DPI at identical drawable size still invalidates the layer/ACK.
     ++metrics.revision;metrics.client_width=1707;metrics.client_height=960;
     ui::publish_display(metrics);assert(!ui::presented(11,9,7));
