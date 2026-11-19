@@ -16,7 +16,10 @@ def test_original_system_page_host_transaction(tmp_path):
     # scoped to the transaction and the page bridge.
     catalog = source.index('void load_pc_settings_text(', begin)
     bridge = source.index('bool g_system_settings = ', catalog)
-    (tmp_path / 'system-settings-owner.inc').write_text(source[begin:catalog] + source[bridge:end])
+    audio = source.index('std::string audio_output_label(const std::string& exact) {')
+    audio_end = source.index('// once per video frame (from pace)', audio)
+    (tmp_path / 'system-settings-owner.inc').write_text(
+        source[audio:audio_end] + source[begin:catalog] + source[bridge:end])
     binary = tmp_path / 'system-settings-host'
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler, 'C++20 compiler required'

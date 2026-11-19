@@ -13,6 +13,7 @@ class SystemAudio(unittest.TestCase):
   self.assertIn(apply.split(';')[0]+';',source);self.assertGreater(source.index('if(g_pipe&&target.audio_mode>=0)'),source.index('if(!set_window(target))'))
   code=r'''
 #include "settings.hpp"
+#include "audio_output_device.hpp"
 #include "quickmenu.hpp"
 #include "at1_system_menu.hpp"
 #include "stretch.hpp"
@@ -24,6 +25,9 @@ struct Desktop {bool focus=true;bool focused()const{return focus;}} g_desktop;
 host_settings::Video g_live_video;
 ps2sound::SoundPipe audio_pipe;ps2sound::SoundPipe* g_pipe=&audio_pipe;
 struct AudioOutputOps {static inline bool available=true;static inline std::vector<std::string> names{"USB headphones","Speakers","Duplicate","Duplicate","音楽","0123456789012345678901234567890-too-long"};static bool enumerate(std::vector<std::string>&out){out=names;return available;}};
+ps2sound::OutputChoiceCache g_audio_choices;
+std::uint64_t now=100;
+std::uint64_t SDL_GetTicks64(){return now;}
 /*SELECTOR*/
 unsigned setter_calls=0;
 bool setter(const host_settings::Video& target,std::string&){++setter_calls;/*APPLY*/g_live_video=target;return true;}
@@ -37,6 +41,8 @@ bool run(page::Command command,int step=1){page::HostRequest request{1,command,s
 /*ROUTE*/
 return accepted;}
 int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings.current.audio_mode=0;g_settings.current.audio_background=0;g_settings.current.audio_buffer=1024;
+ const auto all_outputs=AudioOutputOps::names;
+ const std::string long_output="0123456789012345678901234567890-too-long";
  auto values=at1_player_settings::video_patch(g_settings.current);values["music_pack"]="music/Музыка.txt";
  at1_player_settings::atomic_ini(g_settings.path,values);
  assert(run(page::Command::begin)&&g_system_settings);assert(!run(page::Command::audio_mode));assert(run(page::Command::audio));
@@ -89,14 +95,18 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  g_settings.draft.audio_device="音楽";g_settings.draft.audio_device_known=true;
  assert(run(page::Command::background_audio));assert(g_settings.draft.audio_device=="音楽");
  assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device.empty());
+ assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device==long_output);
  assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device=="Speakers");
  assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device=="USB headphones");
- assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device.empty()); // skip duplicate/unreadable names
- assert(run(page::Command::audio_output,-1));assert(g_settings.draft.audio_device=="USB headphones");
+ assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device=="音楽");
+ assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device.empty()); // skip only duplicate identities
+ assert(run(page::Command::audio_output,-1));assert(g_settings.draft.audio_device=="音楽");
  assert(run(page::Command::apply)&&g_settings.preview); // mixed live background and next-boot output
  assert(!run(page::Command::audio_output));assert(run(page::Command::cancel));
  assert(!at1_player_settings::video_patch(at1_player_settings::Video{}).contains("audio_device"));
- assert(run(page::Command::begin));assert(run(page::Command::audio));assert(run(page::Command::audio_output));
+ assert(run(page::Command::begin));assert(run(page::Command::audio));
+ assert(run(page::Command::audio_output)&&g_settings.draft.audio_device==long_output);
+ assert(run(page::Command::audio_output)&&g_settings.draft.audio_device=="Speakers");
  const auto before_direct=setter_calls;
  assert(g_settings.restart_only());
  assert(run(page::Command::apply)&&!g_settings.preview&&setter_calls==before_direct);
@@ -112,6 +122,38 @@ int main(int argc,char**argv){assert(argc==2);g_settings.path=argv[1];g_settings
  assert(run(page::Command::audio_output));assert(g_settings.draft.audio_device.empty());assert(g_settings.note=="Names unavailable: default only");
  assert(run(page::Command::cancel));assert(g_settings.current.audio_device=="Speakers");
  assert(page::row_commands(false,true)[3]==page::Command::audio_output);
+ // Save exact long/Unicode SDL identities, then exercise both draft Cancel
+ // and mixed live-preview rollback without replacing them by display labels.
+ AudioOutputOps::available=true;AudioOutputOps::names=all_outputs;
+ assert(run(page::Command::begin)&&run(page::Command::audio));
+ assert(run(page::Command::audio_output,-1)&&g_settings.draft.audio_device==long_output);
+ const auto before_identity=setter_calls;
+ assert(run(page::Command::apply)&&!g_settings.preview&&setter_calls==before_identity);
+ const auto saved_long=at1_player_settings::read_player(g_settings.path);
+ assert(saved_long.at("audio_device")==long_output&&g_settings.current.audio_device==long_output);
+ assert(run(page::Command::audio_output,-1)&&g_settings.draft.audio_device.empty());
+ assert(run(page::Command::audio_output,-1)&&g_settings.draft.audio_device=="音楽");
+ assert(run(page::Command::cancel)&&g_settings.current.audio_device==long_output);
+ assert(at1_player_settings::read_player(g_settings.path)==saved_long);
+ assert(run(page::Command::begin)&&run(page::Command::audio));
+ assert(run(page::Command::audio_output,-1)&&run(page::Command::audio_output,-1));
+ assert(g_settings.draft.audio_device=="音楽");
+ assert(run(page::Command::apply)&&!g_settings.preview&&setter_calls==before_identity);
+ const auto saved_unicode=at1_player_settings::read_player(g_settings.path);
+ assert(saved_unicode.at("audio_device")=="音楽"&&g_settings.current.audio_device=="音楽");
+ assert(run(page::Command::audio_output)&&run(page::Command::audio_output));
+ assert(g_settings.draft.audio_device==long_output);
+ assert(run(page::Command::background_audio)&&run(page::Command::apply)&&g_settings.preview);
+ assert(at1_player_settings::read_player(g_settings.path)==saved_unicode);
+ assert(run(page::Command::cancel)&&g_settings.current.audio_device=="音楽"&&g_settings.draft.audio_device=="音楽");
+ assert(at1_player_settings::read_player(g_settings.path)==saved_unicode);
+ assert(run(page::Command::begin)&&run(page::Command::audio));
+ assert(run(page::Command::audio_output)&&run(page::Command::audio_output)&&g_settings.draft.audio_device==long_output);
+ assert(run(page::Command::background_audio)&&run(page::Command::apply)&&g_settings.preview);
+ assert(g_settings.tick(15100,true,setter)&&!g_settings.preview);
+ assert(g_settings.current.audio_device=="音楽"&&g_settings.draft.audio_device=="音楽");
+ assert(at1_player_settings::read_player(g_settings.path)==saved_unicode);
+ assert(run(page::Command::cancel));
  // Real menu transaction: invalid/missing pack restores ordinary Audio,
  // a valid installed pack saves only its cold choice, and custom paths survive.
  using soundtrack=at1_player_settings::Soundtrack;
