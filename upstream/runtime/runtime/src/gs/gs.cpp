@@ -1390,6 +1390,16 @@ void resize_window(std::uint32_t width, std::uint32_t height) {
 #endif
 }
 
+const char *configure_window_video(std::uint32_t width, std::uint32_t height,
+                                   int render_percent, int present_mode, int frame_latency) {
+#ifdef PS2_GPU
+    return gpu::configure_window_video(width, height, render_percent, present_mode, frame_latency);
+#else
+    (void)width; (void)height; (void)render_percent; (void)present_mode; (void)frame_latency;
+    return "Native renderer unavailable";
+#endif
+}
+
 double gpu_busy_ms() {
 #ifdef PS2_GPU
     return gpu::busy_ms();

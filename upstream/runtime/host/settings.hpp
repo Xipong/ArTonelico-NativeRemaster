@@ -24,10 +24,10 @@ public:
     bool restart_only() const {
         if(preview || recovery || draft.width!=current.width || draft.height!=current.height ||
            draft.fullscreen!=current.fullscreen || draft.fps!=current.fps || draft.cursor!=current.cursor ||
+           draft.render_percent!=current.render_percent || draft.present_mode!=current.present_mode ||
+           draft.frame_latency!=current.frame_latency ||
            draft.audio_mode!=current.audio_mode || draft.audio_background!=current.audio_background) return false;
-        return draft.render_percent!=current.render_percent ||
-               draft.widescreen!=current.widescreen || draft.present_mode!=current.present_mode ||
-               draft.frame_latency!=current.frame_latency || draft.audio_buffer!=current.audio_buffer ||
+        return draft.widescreen!=current.widescreen || draft.audio_buffer!=current.audio_buffer ||
                draft.language!=current.language || draft.wall_textures!=current.wall_textures ||
                draft.soundtrack!=current.soundtrack || draft.texture_pack!=current.texture_pack || draft.music_pack!=current.music_pack ||
                (draft.audio_device_known && (!current.audio_device_known || draft.audio_device!=current.audio_device));
@@ -39,16 +39,8 @@ public:
         if(restart_only()) {
             // Nothing changes on screen or on the audio device. Persist the diff,
             // not unrelated command-line overrides; the boot snapshot stays live.
-            try {
-                auto next=expected;
-                const auto before=at1_player_settings::video_patch(current);
-                for(const auto &[key,value]:at1_player_settings::video_patch(draft)) {
-                    const auto it=before.find(key);
-                    if(it==before.end() || it->second!=value) next[key]=value;
-                }
-                at1_player_settings::atomic_ini(path,next,&expected);
-                expected=std::move(next);
-            } catch(const std::exception &e) {note="Not saved: "+std::string(e.what());return false;}
+            try{expected=at1_player_settings::save_video(path,expected,draft,&current);}
+            catch(const std::exception &e) {note="Not saved: "+std::string(e.what());return false;}
             return mark_saved();
         }
         std::string error;if(!set(draft,error)){
@@ -82,8 +74,7 @@ public:
 private:
     bool mark_saved() {
         current=draft;preview=false;deadline=0;
-        note=render_pending(current)||current.widescreen!=boot.widescreen||current.present_mode!=boot.present_mode||
-             current.frame_latency!=boot.frame_latency||current.audio_buffer!=boot.audio_buffer||
+        note=current.widescreen!=boot.widescreen||current.audio_buffer!=boot.audio_buffer||
              current.audio_device!=boot.audio_device||current.language!=boot.language||
              current.wall_textures!=boot.wall_textures||current.soundtrack!=boot.soundtrack||
              current.texture_pack!=boot.texture_pack||current.music_pack!=boot.music_pack
@@ -91,10 +82,6 @@ private:
         return true;
     }
 public:
-    bool render_pending(const Video &v) const {
-        return v.render_percent!=boot.render_percent||
-            (v.render_percent&&(v.fullscreen!=boot.fullscreen||(!v.fullscreen&&(v.width!=boot.width||v.height!=boot.height))));
-    }
     bool tick(std::uint32_t now,bool focused,const Setter &set) {
         // A failed rollback already exposes Retry restore / Back. Retrying it
         // on every UI poll can continuously reset a refusing window/device and

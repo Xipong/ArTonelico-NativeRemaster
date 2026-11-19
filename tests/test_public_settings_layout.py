@@ -15,7 +15,7 @@ int main(){
     values.settings_note="Not saved: ";
     for(int i=0;i<80;++i)values.settings_note+="Очень длинный путь/";
     values.video.widescreen=true;values.video.render_percent=200;
-    values.aspect_pending=true;values.render_pending=true;
+    values.aspect_pending=true;
     const Command commands[]{Command::resolution,Command::fullscreen,Command::fps,Command::cursor,Command::aspect,Command::render_percent,Command::apply,Command::cancel};
     for(bool native:{false,true}){
         configure_font([&](char32_t ch,Glyph &glyph){glyph.advance=ch<128?12:24;glyph.tile.fill(255);return native;});

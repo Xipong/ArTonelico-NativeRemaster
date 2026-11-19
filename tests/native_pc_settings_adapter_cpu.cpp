@@ -60,7 +60,7 @@ int main() {
     audio.soundtrack_available=true;views.push_back(audio);
     audio.next_installed_soundtrack=audio.soundtrack_pending=true;views.push_back(audio);
     auto display=host;display.advanced=display.audio=true;display.next_widescreen=true;
-    display.aspect_pending=display.render_pending=true;display.render_percent=150;views.push_back(display);
+    display.aspect_pending=true;display.render_percent=150;views.push_back(display);
     display.save_for_restart=true;views.push_back(display);
     g_ram[owner+20]=5;menu::host_publish(display);menu::decorate_page(c,binding);
     assert(line(6)=="> Save for restart" && line(8)=="Applies on next launch");

@@ -164,6 +164,7 @@ present_capture::Capture g_present_capture; // same owner/handoff as the active 
 SurfaceTarget g_surface_target{};
 WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
 WGPUPresentMode g_present_mode = WGPUPresentMode_Fifo;
+int g_boot_present_request = 0;
 std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
 std::uint32_t g_surface_width = 0, g_surface_height = 0;
 WGPURenderPipeline g_blit = nullptr;
@@ -4905,6 +4906,33 @@ const char *present_mode_name(WGPUPresentMode mode) {
     }
 }
 
+// Matches the public player-settings ordinal. Auto never selects an unoffered
+// mode. An unavailable preference tolerated at boot remains reversible.
+constexpr std::array kWindowPresentModes{WGPUPresentMode_Undefined, WGPUPresentMode_Fifo,
+    WGPUPresentMode_Mailbox, WGPUPresentMode_Immediate, WGPUPresentMode_FifoRelaxed};
+static WGPUPresentMode choose_surface_mode(const WGPUSurfaceCapabilities &caps, int request, bool allow_auto) {
+    const auto offered = [&](WGPUPresentMode mode) {
+        for (std::size_t i=0;i<caps.presentModeCount;++i) if(caps.presentModes[i]==mode) return true;
+        return false;
+    };
+    if (request<0 || request>=int(kWindowPresentModes.size())) return WGPUPresentMode_Undefined;
+    if (request && offered(kWindowPresentModes[request])) return kWindowPresentModes[request];
+    if (request && !allow_auto) return WGPUPresentMode_Undefined;
+    for (const auto mode:{WGPUPresentMode_Mailbox,WGPUPresentMode_Immediate,WGPUPresentMode_Fifo})
+        if (offered(mode)) return mode;
+    return WGPUPresentMode_Undefined;
+}
+
+static std::uint64_t scene_copy_pitch(native_video::SceneExtent extent) {
+    return (std::uint64_t(extent.width)*4+255)&~255ull;
+}
+
+static bool scene_extent_fits(native_video::SceneExtent extent) {
+    const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
+    return extent.width && extent.height && extent.width<=g_video_limits.maxTextureDimension2D &&
+        extent.height<=g_video_limits.maxTextureDimension2D && scene_copy_pitch(extent)<=limit/extent.height;
+}
+
 static bool prepare_surface(const SurfaceTarget &target) {
     if (g_surface) {
         // init and attach must refer to the same native window, not merely two
@@ -4995,6 +5023,7 @@ bool attach_surface(const SurfaceTarget &target) {
     if (std::string want = os::env("PS2_PRESENT_MODE"); !want.empty()) {
         for (char &c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const WGPUPresentMode asked = want == "fifo" ? WGPUPresentMode_Fifo : want == "relaxed" ? WGPUPresentMode_FifoRelaxed : want == "mailbox" ? WGPUPresentMode_Mailbox : want == "immediate" ? WGPUPresentMode_Immediate : WGPUPresentMode_Undefined;
+        g_boot_present_request=int(std::find(kWindowPresentModes.begin(),kWindowPresentModes.end(),asked)-kWindowPresentModes.begin());
         bool offered = false;
         for (std::size_t i = 0; i < caps.presentModeCount; ++i) offered |= caps.presentModes[i] == asked;
         if (offered) g_present_mode = asked;
@@ -5068,9 +5097,53 @@ bool attach_surface(const SurfaceTarget &target) {
 
 void resize_surface(std::uint32_t width, std::uint32_t height) {
     if (!g_surface || (width == g_surface_width && height == g_surface_height)) return;
+    if (!width || !height || width > g_video_limits.maxTextureDimension2D || height > g_video_limits.maxTextureDimension2D) {
+        std::fprintf(stderr,"[video] declined unsupported resized drawable %ux%u\n",width,height);
+        return;
+    }
     g_surface_width = width;
     g_surface_height = height;
     configure_surface();
+}
+
+const char *configure_window_video(std::uint32_t width, std::uint32_t height,
+                                   int render_percent, int present_mode, int frame_latency) {
+    if (!g_surface || !g_blit || !g_pc_scene || g_device_lost.load(std::memory_order_acquire) || !tiles::owner())
+        return "Native renderer unavailable";
+    if (!width || !height || width>g_video_limits.maxTextureDimension2D || height>g_video_limits.maxTextureDimension2D)
+        return "Drawable exceeds GPU limits";
+    int checked=0;
+    if (!native_video::render_percent(std::to_string(render_percent).c_str(),checked) || frame_latency<0 || frame_latency>8)
+        return "Invalid live presentation setting";
+    // The current source can be 4:3 (FMV) or 16:9. Keep both within limits.
+    for (const bool wide:{false,g_options.widescreen}) {
+        const auto view=native_video::fit(int(width),int(height),wide);
+        if (!scene_extent_fits(native_video::scene_extent(view.width,view.height,checked)))
+            return "Render scale exceeds GPU limits";
+    }
+    WGPUSurfaceCapabilities caps=WGPU_SURFACE_CAPABILITIES_INIT;
+    const auto mode=surface_capabilities(g_adapter,caps) ? choose_surface_mode(caps,present_mode,present_mode==g_boot_present_request)
+                                                        : WGPUPresentMode_Undefined;
+    wgpuSurfaceCapabilitiesFreeMembers(caps);
+    if (mode==WGPUPresentMode_Undefined) return "Presentation mode not supported by this surface";
+
+    const auto latency=static_cast<std::uint32_t>(frame_latency);
+    const bool reconfigure=width!=g_surface_width || height!=g_surface_height || mode!=g_present_mode || latency!=g_frame_latency;
+    if (!reconfigure && checked==g_render_percent) return nullptr;
+    // Retire the old submission before configuring the swapchain. A scale-only
+    // edit never reallocates swapchain images or touches the current picture.
+    if (reconfigure) {
+        post::drain();
+        if (g_device_lost.load(std::memory_order_acquire)) return "Native renderer unavailable";
+        g_surface_width=width; g_surface_height=height; g_present_mode=mode; g_frame_latency=latency;
+        configure_surface();
+    }
+    g_render_percent=checked;
+    const auto view=native_video::fit(int(width),int(height),g_options.widescreen);
+    const auto goal=native_video::scene_extent(view.width,view.height,checked);
+    std::fprintf(stderr,"[video-live] render_percent=%d target=%ux%u mode=%s latency=%u swapchain=%s\n",
+        checked,goal.width,goal.height,present_mode_name(mode),latency,reconfigure?"reconfigured":"unchanged");
+    return nullptr;
 }
 
 bool has_surface() { return g_surface != nullptr; }
@@ -5240,14 +5313,15 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
         return false;
     }
     const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
-    const std::uint64_t pitch = (std::uint64_t(size.width) * 4 + 255) & ~255ull;
-    const std::uint64_t limit = std::min(g_video_limits.maxBufferSize, g_video_limits.maxStorageBufferBindingSize);
-    const bool fits = size.width && size.height && size.width <= g_video_limits.maxTextureDimension2D &&
-                      size.height <= g_video_limits.maxTextureDimension2D && pitch <= limit / size.height;
+    const bool fits = scene_extent_fits(size);
     const auto scene = hw::scene_picture({src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, 0, src.halved, src.overlay.active, source_frame}, non_movie_source, audit);
     bool sealed = false;
-    if (fits && scene.width == size.width && scene.height == size.height && g_blit_layout) {
-        const auto bytes = pitch * size.height;
+    const native_video::SceneExtent produced{scene.width,scene.height};
+    // Extent changes belong to the next source. Seal the already completed
+    // picture at its own resolution instead of dropping it during the switch.
+    if (scene_extent_fits(produced) && g_blit_layout) {
+        const auto pitch=scene_copy_pitch(produced);
+        const auto bytes = pitch * scene.height;
         if (bytes > g_scene_capacity) {
             if (g_scene_group) wgpuBindGroupRelease(g_scene_group);
             if (g_scene_pixels) wgpuBufferRelease(g_scene_pixels);
@@ -5282,8 +5356,7 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
     }
     if (audit) {
         const char *reason = sealed ? scene.reason : !fits ? "PC target exceeds limits" :
-                             !scene.width ? scene.reason : scene.width != size.width || scene.height != size.height ?
-                             "PC target resizing" : "PC seal resources unavailable";
+                             !scene.width ? scene.reason : "PC seal resources unavailable";
         audit_scene(source_frame, sealed, non_movie_source, blit, reason, scene.detail);
         if (sealed && scene.ct16_effects)
             std::fprintf(stderr, "[at1-scene-ct16] frame=%llu draws=%u\n",

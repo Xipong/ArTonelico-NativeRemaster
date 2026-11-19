@@ -140,6 +140,10 @@ struct WindowTarget {
 // Lets the native GPU renderer present straight to the game's window.
 bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
+// Window/render owner only. Drawable dimensions are in physical pixels. Returns
+// nullptr on success; a rejected request leaves the previous GPU state active.
+const char *configure_window_video(std::uint32_t width, std::uint32_t height,
+                                   int render_percent, int present_mode, int frame_latency);
 bool present_frame();
 void init_graphics();
 void start_render_thread();

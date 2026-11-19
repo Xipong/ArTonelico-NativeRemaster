@@ -49,6 +49,8 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
 bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool attach_surface(const SurfaceTarget &target);
 void resize_surface(std::uint32_t width, std::uint32_t height);
+const char *configure_window_video(std::uint32_t width, std::uint32_t height,
+                                   int render_percent, int present_mode, int frame_latency);
 bool has_surface();
 // The bool remains "handled by GPU", not "shown" (an acquire can be dropped).
 // Nonzero frame: acknowledge the exact submitted snapshot after native present.

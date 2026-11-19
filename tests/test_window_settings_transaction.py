@@ -17,6 +17,7 @@ def test_actual_window_setter_failure_recovery(tmp_path):
 constexpr unsigned SDL_WINDOW_FULLSCREEN = 1, SDL_WINDOW_FULLSCREEN_DESKTOP = 4097;
 struct Window { int width=1280,height=720; bool fullscreen=false; } window;
 Window *g_window=&window;
+bool g_gpu_present=true;
 host_settings::Video g_live_video;
 int reject_size=0,reject_fullscreen=0,cursor_updates=0;
 unsigned SDL_GetWindowFlags(Window *w) { return w->fullscreen?SDL_WINDOW_FULLSCREEN:0; }
@@ -30,7 +31,22 @@ void SDL_SetWindowSize(Window *w,int x,int y) {
     w->width=x;w->height=y;
 }
 void SDL_GetWindowSize(Window *w,int *x,int *y){*x=w->width;*y=w->height;}
+void SDL_GetWindowSizeInPixels(Window *w,int *x,int *y){*x=w->fullscreen?3840:w->width*2;*y=w->fullscreen?2160:w->height*2;}
 const char *SDL_GetError(){return "display transition rejected";}
+namespace ps2 {
+struct NativePlan {
+    std::uint32_t width=2560,height=1440;
+    int percent=100,mode=0,latency=0;
+    bool operator==(const NativePlan&)const=default;
+} gpu;
+int gpu_calls=0, gpu_rejections=0;
+const char *configure_window_video(std::uint32_t width,std::uint32_t height,int percent,int mode,int latency) {
+    ++gpu_calls;
+    if(gpu_rejections){--gpu_rejections;return "GPU rejected video settings";}
+    gpu={width,height,percent,mode,latency};
+    return nullptr;
+}
+}
 struct Cursor {int scale=0;void set_scale(int v){scale=v;}void update(Window*){++cursor_updates;}} g_cursor;
 struct Desktop {bool focus=false;bool focused()const{return focus;}} g_desktop;
 struct Pipe { int mute_requests=0;bool muted=false;void request_muted(bool v){++mute_requests;muted=v;} int requests=0; bool adaptive=true; void request_adaptive(bool v){++requests;adaptive=v;} } pipe_state;
@@ -42,7 +58,7 @@ int main(int argc,char **argv){
     host_presentation::boundary.configure(60);
     const auto now=host_presentation::Clock::now();assert(host_presentation::boundary.begin(now));
     auto target=g_live_video;target.width=1920;target.height=1080;target.fps=144;target.cursor=150;target.audio_mode=1;target.audio_background=1;
-    target.widescreen=true;target.render_percent=150;
+    target.widescreen=true;target.render_percent=150;target.present_mode=2;target.frame_latency=3;
     std::string error;
     reject_size=1;
     assert(!set_player_video(target,error));
@@ -53,9 +69,15 @@ int main(int argc,char **argv){
     assert(!set_player_video(target,error)); // resize succeeded, entering fullscreen failed
     assert(window.width==1280&&window.height==720&&!window.fullscreen);
     assert(g_live_video.width==1280&&cursor_updates==0);
+    assert(ps2::gpu_calls==0); // rejected SDL operations did not change GPU state
+    ps2::gpu_rejections=1;error.clear();
+    assert(!set_player_video(target,error)&&error=="GPU rejected video settings");
+    assert(window.width==1280&&window.height==720&&!window.fullscreen);
+    assert((ps2::gpu==ps2::NativePlan{})&&g_live_video.render_percent==100&&cursor_updates==0&&pipe_state.requests==0);
     error.clear();assert(set_player_video(target,error));
     assert(window.fullscreen&&g_live_video.fps==144&&g_cursor.scale==150);
-    assert(!g_live_video.widescreen&&g_live_video.render_percent==100);
+    assert(!g_live_video.widescreen&&g_live_video.render_percent==150);
+    assert((ps2::gpu==ps2::NativePlan{3840,2160,150,2,3}));
     assert(pipe_state.requests==1&&!pipe_state.adaptive&&pipe_state.mute_requests==1&&pipe_state.muted);
     auto before=g_live_video;
     target.width=2560;target.height=1440;reject_size=1;error.clear();
@@ -92,6 +114,20 @@ int main(int argc,char **argv){
     assert(session.preview&&session.recovery);
     reject_size=2;assert(!session.apply(201,set_player_video));
     assert(at1_player_settings::read_player(session.path)==saved);
+    reject_size=0;assert(session.cancel(set_player_video));
+    // GPU refuses both the new request and explicit restoration. Keep cannot
+    // persist an unverified candidate; successful restoration releases it.
+    session.edit();session.draft.render_percent=200;session.draft.present_mode=1;session.draft.frame_latency=8;
+    ps2::gpu_rejections=2;assert(!session.apply(300,set_player_video));
+    assert(session.recovery&&session.preview&&session.note.starts_with("REVERT FAILED:"));
+    assert(!session.apply(301,set_player_video)&&!session.recovery&&!session.preview);
+    assert(at1_player_settings::read_player(session.path)==saved);
+    assert((ps2::gpu==ps2::NativePlan{2560,1440,150,2,3}));
+    session.edit();session.draft.render_percent=200;session.draft.present_mode=1;session.draft.frame_latency=8;
+    assert(session.apply(302,set_player_video));
+    assert((ps2::gpu==ps2::NativePlan{2560,1440,200,1,8}));
+    assert(session.cancel(set_player_video));
+    assert((ps2::gpu==ps2::NativePlan{2560,1440,150,2,3}));
     g_window=nullptr;error.clear();assert(!set_player_video(target,error)&&error=="no game window");
 }
 '''

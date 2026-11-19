@@ -1,8 +1,9 @@
 # Native presentation mode and queue configuration
 
 The embedded player and in-game PC Settings share the same canonical settings.
-Presentation mode and frame latency take effect on the next launch; changing
-saved values does not reconfigure a running swap chain.
+Presentation mode and frame latency take effect during the in-game **Preview**
+on the active swap chain. **Keep** persists the request; Cancel, focus loss or
+timeout restores the previous configuration.
 
 ```ini
 [launcher]

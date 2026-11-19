@@ -35,7 +35,7 @@ struct Values {
     at1_player_settings::Video video;
     bool preview = false, persistent = false, recovery = false;
     bool save_for_restart = false, unchanged = false;
-    bool aspect_pending = false, render_pending = false;
+    bool aspect_pending = false;
     int preview_seconds = 0;
     std::string settings_note;
     std::string language = "japanese", hd;

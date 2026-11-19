@@ -25,10 +25,10 @@ The presentation cap displays `Unlimited` for zero and includes `FPS` for a
 positive cap. Its selected-row help states that game speed remains unchanged.
 Cursor size distinguishes the automatic window/DPI policy from an explicit
 percentage. The Display view distinguishes classic 4:3, partial 16:9, fitted
-output targets, upscale/supersample targets and the legacy multiplier. A star
-marks launch-relative changes; presentation mode and queue depth
-retain their restart labels, and a nonzero queue shows its unit in frames. These
-are requested settings: the GPU's existing supported-mode fallback still applies.
+output targets and upscale/supersample targets. A star marks launch-relative
+changes to restart-only entries. Render, presentation mode, and queue depth
+use the live preview; a nonzero queue shows its unit in frames. These are
+requested settings, subject to GPU limits and surface support.
 
 When all edits take effect on the next launch, the apply row reads **Save for
 restart** («Сохранить для перезапуска»). One confirmation saves the edits; it
@@ -48,11 +48,11 @@ and caption consumer are exercised with basic, advanced, audio, preview, recover
 and diagnostic snapshots. Long external diagnostics keep the adapter's existing
 clipping rule; the pure model exposes the bounded complete host note to other UIs.
 
-### Windows acceptance: one confirmation, two launches
+### Historical Windows acceptance: before live render preview
 
-On the native Windows player, start at 2560×1440 widescreen and 75% render.
-Open System → PC settings → Display, select 100%, and confirm **Save for restart**
-just once. On the tested build the host accepted `command=6` with `preview=0`;
+On the previous Windows player (before the live renderer setting), the test
+started at 2560×1440 widescreen and 75% render, selected 100%, and confirmed
+**Save for restart** once. That historical build accepted `command=6` with `preview=0`;
 only `render_percent` changed in the isolated player INI. The menu displayed
 «Сохранено. Нужен перезапуск.» and the current GS raster remained 1920×1344.
 A fresh launch from that INI (no scale override) drew the same forest frame 8000

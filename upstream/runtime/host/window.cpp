@@ -909,50 +909,76 @@ void cycle_look(int step = 1) {
 
 // --- the quick menu ---
 
-// This is a host-only setter: never changes EE/SPU clocks, no_limit, GS scale/aspect,
-// game RAM, controller confirmation or the pointer presentation ACK contract.
+// Window/render-owner transaction. This never changes the guest projection,
+// compatibility GS grid, EE/SPU clocks, game RAM or pointer presentation ACKs.
 bool set_player_video(const host_settings::Video &target,std::string &error) {
     if(!g_window){error="no game window";return false;}
     try{(void)at1_player_settings::video_patch(target);}catch(const std::exception &e){error=e.what();return false;}
     const auto before=g_live_video;
-    const auto set_window=[&](const host_settings::Video &v) {
+    static bool window_state_uncertain=false;
+    const bool client_change=target.width!=before.width||target.height!=before.height;
+    if(!g_gpu_present && (target.render_percent!=before.render_percent||
+                         target.present_mode!=before.present_mode||target.frame_latency!=before.frame_latency)) {
+        error="Native renderer unavailable";
+        return false;
+    }
+    const auto set_window=[&](const host_settings::Video &v,std::string &why) {
         const bool full=(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=0;
         int observed_w=0,observed_h=0;
         if(!full)SDL_GetWindowSize(g_window,&observed_w,&observed_h);
-        const bool resize=v.width!=g_live_video.width||v.height!=g_live_video.height||
-            (!full&&(observed_w!=v.width||observed_h!=v.height));
-        if(full && (resize||!v.fullscreen))if(SDL_SetWindowFullscreen(g_window,0)!=0)return false;
+        const bool resize=full?(client_change||window_state_uncertain):(observed_w!=v.width||observed_h!=v.height);
+        if(full && (resize||!v.fullscreen))if(SDL_SetWindowFullscreen(g_window,0)!=0){why=SDL_GetError();return false;}
         if(resize || (full&&!v.fullscreen)) {
             SDL_SetWindowSize(g_window,v.width,v.height);
             int actual_w=0,actual_h=0;SDL_GetWindowSize(g_window,&actual_w,&actual_h);
-            if(actual_w!=v.width||actual_h!=v.height){error="OS rejected requested window size";return false;}
+            if(actual_w!=v.width||actual_h!=v.height){why="OS rejected requested window size";return false;}
         }
         if(v.fullscreen && !(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN))
-            if(SDL_SetWindowFullscreen(g_window,SDL_WINDOW_FULLSCREEN_DESKTOP)!=0)return false;
-        return bool(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)==v.fullscreen;
+            if(SDL_SetWindowFullscreen(g_window,SDL_WINDOW_FULLSCREEN_DESKTOP)!=0){why=SDL_GetError();return false;}
+        if(bool(SDL_GetWindowFlags(g_window)&SDL_WINDOW_FULLSCREEN)!=v.fullscreen){why="OS rejected fullscreen mode";return false;}
+        return true;
     };
-    if(!set_window(target)) {
-        if(error.empty())error=SDL_GetError();
-        // A failed target can already have changed SDL's window. Force the old
-        // windowed dimensions too, not just the old fullscreen flag.
-        g_live_video=target;
-        if(!set_window(before))std::fprintf(stderr,"[settings] WARNING: window rollback failed: %s\n",SDL_GetError());
-        g_live_video=before;
+    const auto set_drawable=[&]() -> const char * {
+        if(!g_gpu_present)return nullptr;
+        int width=0,height=0;
+        SDL_GetWindowSizeInPixels(g_window,&width,&height);
+        if(width<=0||height<=0)return "No drawable; restore window";
+        return ps2::configure_window_video(static_cast<std::uint32_t>(width),static_cast<std::uint32_t>(height),
+                                          target.render_percent,std::max(0,target.present_mode),std::max(0,target.frame_latency));
+    };
+    const auto restore_window=[&] {
+        std::string restore_error;
+        window_state_uncertain=!set_window(before,restore_error);
+        if(window_state_uncertain)
+            std::fprintf(stderr,"[settings] WARNING: window rollback failed: %s\n",restore_error.c_str());
+    };
+    if(!set_window(target,error)) {
+        restore_window();
         return false;
     }
+    if(const char *why=set_drawable()) {
+        // GPU refusal is non-mutating, but SDL may already have resized. The
+        // Session also verifies the previous target and latches failed recovery.
+        error=why;
+        restore_window();
+        return false;
+    }
+    window_state_uncertain=false;
     host_presentation::boundary.configure(target.fps);
     g_cursor.set_scale(target.cursor);g_cursor.update(g_window);
-    // Only request callback-owned changes after the fallible window operation.
+    // Only request callback-owned changes after fallible window/GPU operations.
     // Preview cancellation/timeout uses this same setter and restores audio too.
     if(g_pipe&&target.audio_mode>=0)g_pipe->request_adaptive(target.audio_mode==0);
     if(g_pipe&&target.audio_background>=0)g_pipe->request_muted(target.audio_background==1&&!g_desktop.focused());
-    g_live_video=target;
-    // The window changes live, but neither the source projection nor the
-    // boot-specialized GS sample grid is part of the preview.
-    g_live_video.widescreen=before.widescreen;
-    g_live_video.render_percent=before.render_percent;
-    std::fprintf(stderr,"[settings] host window %dx%d fullscreen=%d present_cap=%d cursor=%d; EE/audio speed unchanged\n",
-        target.width,target.height,int(target.fullscreen),target.fps,target.cursor);
+    // Store only the values consumed by this live transaction.
+    g_live_video.width=target.width;g_live_video.height=target.height;g_live_video.fullscreen=target.fullscreen;
+    g_live_video.fps=target.fps;g_live_video.cursor=target.cursor;
+    g_live_video.render_percent=target.render_percent;g_live_video.present_mode=target.present_mode;
+    g_live_video.frame_latency=target.frame_latency;
+    if(target.audio_mode>=0)g_live_video.audio_mode=target.audio_mode;
+    if(target.audio_background>=0)g_live_video.audio_background=target.audio_background;
+    std::fprintf(stderr,"[settings] host window %dx%d fullscreen=%d present_cap=%d cursor=%d render_percent=%d present_mode=%d frame_latency=%d; EE/audio speed unchanged\n",
+        target.width,target.height,int(target.fullscreen),target.fps,target.cursor,target.render_percent,target.present_mode,target.frame_latency);
     return true;
 }
 // Both the original game's System page and the debug quickmenu use this one
@@ -1193,7 +1219,6 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.next_installed_soundtrack = video.soundtrack == Soundtrack::installed;
     result.soundtrack_pending = video.soundtrack != g_settings.boot.soundtrack;
     result.render_percent=video.render_percent;
-    result.render_pending=g_settings.render_pending(video);
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
     result.fps=video.fps; result.cursor=video.cursor;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
     result.audio_output_default=video.audio_device.empty();
@@ -1430,7 +1455,6 @@ void menu_paint(bool show_again = true) {
         v.settings_note=g_settings.note;v.persistent=!g_settings.path.empty();
 
         v.look = keymap::look_name(g_look);
-        v.render_pending=g_settings.render_pending(v.video);
         v.aspect_pending=v.video.widescreen!=g_settings.boot.widescreen;
         v.sharp_now = g_sharp_now;
         v.sharp_next = g_sharp_next;
@@ -1967,7 +1991,7 @@ void poll() {
         if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && g_gpu_present) {
             int w = 0, h = 0;
             SDL_GetWindowSizeInPixels(g_window, &w, &h);
-            ps2::resize_window(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
+            if (w > 0 && h > 0) ps2::resize_window(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
         }
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_EXPOSED) && g_overlay_on)
             menu_paint();  // the panel for the new size

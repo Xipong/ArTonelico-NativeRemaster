@@ -15,7 +15,7 @@ struct HostView {
     bool save_for_restart = false, unchanged = false;
     int width = 0, height = 0, fps = 60, cursor = 100;
     int render_percent = 100;
-    bool next_widescreen = false, aspect_pending = false, render_pending = false;
+    bool next_widescreen = false, aspect_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
     bool walls_available = false, next_installed_walls = false, walls_pending = false;
     bool packs=false, packs_available=false, texture_pack_set=false, music_pack_set=false, texture_pack_pending=false, music_pack_pending=false;
@@ -70,8 +70,8 @@ inline std::string context_note(const View &view,unsigned selected) {
     if(view.advanced&&view.audio) {
         if(selected==0)return view.next_widescreen?"Partial 16:9; restart only":"Original 4:3; restart only";
         if(selected==1) {
-            if(view.render_percent>100)return "Supersample target; restart";
-            return "Target vs fit; restart";
+            if(view.render_percent>100)return "Supersample target; preview";
+            return "Fitted output target; preview";
         }
         if(selected==2)return "Cursor, present mode and queue";
         if(selected==3)return !view.language_managed?"Language unavailable":
@@ -94,7 +94,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==3)return view.frame_latency?"Lower may reduce input delay":"Auto: backend queue depth";
         if(selected==4)return "Return to display settings";
     } else {
-        if(selected==0)return view.fullscreen?"Fullscreen uses desktop size":"Window live; raster at boot";
+        if(selected==0)return view.fullscreen?"Fullscreen uses desktop size":"Raster follows window size";
         if(selected==1)return view.fullscreen?"Borderless desktop fullscreen":"Windowed; size is adjustable";
         if(selected==2)return view.fps?"Output cap; game speed fixed":"No cap; game speed unchanged";
         if(selected==3)return "Display and language";
@@ -120,9 +120,9 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         else std::snprintf(rows[1].data(),128,"Game & display settings");
         constexpr const char* modes[]{"Auto","FIFO","Mailbox","Immediate","Relaxed"};
         const auto mode=view.present_mode;
-        std::snprintf(rows[2].data(),128,"Mode (restart): %s",mode>=0&&mode<5?modes[mode]:"INVALID");
-        if(view.frame_latency)std::snprintf(rows[3].data(),128,"Queue (restart): %d frames",view.frame_latency);
-        else std::snprintf(rows[3].data(),128,"Queue (restart): Auto");
+        std::snprintf(rows[2].data(),128,"Mode: %s",mode>=0&&mode<5?modes[mode]:"INVALID");
+        if(view.frame_latency)std::snprintf(rows[3].data(),128,"Queue: %d frames",view.frame_latency);
+        else std::snprintf(rows[3].data(),128,"Queue: Auto");
         std::snprintf(rows[4].data(),128,"Controls");
     }
     if(view.audio) {
@@ -137,8 +137,8 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     }
     if(view.advanced&&view.audio) {
         std::snprintf(rows[0].data(),128,"Aspect: %s%s",view.next_widescreen?"16:9 (partial)":"4:3 (classic)",view.aspect_pending?" *":"");
-        std::snprintf(rows[1].data(),128,"Render: %d%% (%s)%s",view.render_percent,
-            view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output",view.render_pending?" *":"");
+        std::snprintf(rows[1].data(),128,"Render: %d%% (%s)",view.render_percent,
+            view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output");
         std::snprintf(rows[2].data(),128,"Advanced display");
         std::snprintf(rows[3].data(),128,"Language: %s%s",
             !view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",
@@ -229,8 +229,8 @@ inline constexpr Message note_translations[]{
     {"Return to basic settings", "menu.return_to_basic", U"К основным настройкам"},
     {"Partial 16:9; restart only", "display.aspect.hint_wide", U"16:9 не везде; перезапуск"},
     {"Original 4:3; restart only", "display.aspect.hint_classic", U"Исходное 4:3; перезапуск"},
-    {"Supersample target; restart", "display.render.hint_supersample", U"Цель: суперсэмпл.; перезапуск"},
-    {"Target vs fit; restart", "display.render.hint_target", U"Доля области; перезапуск"},
+    {"Supersample target; preview", "display.render.hint_supersample", U"Суперсэмпл. при проверке"},
+    {"Fitted output target; preview", "display.render.hint_target", U"Доля области при проверке"},
     {"Cursor, present mode and queue", "menu.advanced_hint", U"Курсор, режим и очередь"},
     {"Aspect and render target", "display.aspect_and_render", U"Формат и масштаб рендера"},
     {"Display and language", "menu.game_display_hint", U"Настройки экрана и языка"},
@@ -244,7 +244,7 @@ inline constexpr Message note_translations[]{
     {"Wall textures unavailable", "walls.unavailable", U"Текстуры стен недоступны"},
     {"Open Advanced display first.", "walls.open_advanced", U"Откройте расширенные настройки"},
     {"Russian package unavailable", "language.package_unavailable", U"Русский пакет недоступен"},
-    {"Window live; raster at boot", "display.resolution.window_hint", U"Окно сразу; рендер при запуске"},
+    {"Raster follows window size", "display.resolution.window_hint", U"Рендер по размеру окна"},
     {"Saved. Restart to apply.", "save.restart_done", U"Сохранено. Нужен перезапуск."},
     {"Settings saved.", "save.done", U"Настройки сохранены."},
     {"Not saved; reopen PC settings", "save.conflict", U"Не сохранено. Откройте заново"},
@@ -297,13 +297,13 @@ inline constexpr Message settings_labels[]{
     {"Advanced display", "menu.advanced_display", U"Расширенные параметры"},
     {"Basic settings", "menu.basic", U"Основные настройки"},
     {"Cursor size: Auto", "cursor.size.auto", U"Размер курсора: авто"},
-    {"Mode (restart): Auto", "display.mode.auto", U"Вывод (рестарт): авто"},
-    {"Mode (restart): FIFO", "display.mode.fifo", U"Вывод (рестарт): FIFO"},
-    {"Mode (restart): Mailbox", "display.mode.mailbox", U"Вывод (рестарт): Mailbox"},
-    {"Mode (restart): Immediate", "display.mode.immediate", U"Вывод (рестарт): Immediate"},
-    {"Mode (restart): Relaxed", "display.mode.relaxed", U"Вывод (рестарт): Relaxed"},
-    {"Mode (restart): INVALID", "display.mode.invalid", U"Вывод (рестарт): INVALID"},
-    {"Queue (restart): Auto", "display.queue.auto", U"Очередь (рестарт): авто"},
+    {"Mode: Auto", "display.mode.auto", U"Вывод: авто"},
+    {"Mode: FIFO", "display.mode.fifo", U"Вывод: FIFO"},
+    {"Mode: Mailbox", "display.mode.mailbox", U"Вывод: Mailbox"},
+    {"Mode: Immediate", "display.mode.immediate", U"Вывод: Immediate"},
+    {"Mode: Relaxed", "display.mode.relaxed", U"Вывод: Relaxed"},
+    {"Mode: INVALID", "display.mode.invalid", U"Вывод: INVALID"},
+    {"Queue: Auto", "display.queue.auto", U"Очередь: авто"},
     {"Cursor: Auto", "cursor.legacy.auto", U"Курсор: авто"},
     {"Fullscreen: ON", "display.fullscreen.on", U"Полный экран: вкл."},
     {"Fullscreen: OFF", "display.fullscreen.off", U"Полный экран: выкл."},
@@ -466,10 +466,10 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         return append("display.fps.cap", U"Лимит вывода: " + fps + U" FPS", {fps});
     }
     if (index == 3 && value("Present FPS: ", "display.fps.old", U"Частота показа: ")) return true;
-    constexpr auto queue_prefix = "Queue (restart): "sv, queue_units = " frames"sv;
+    constexpr auto queue_prefix = "Queue: "sv, queue_units = " frames"sv;
     if (body.starts_with(queue_prefix) && body.ends_with(queue_units) && body.size() > queue_prefix.size() + queue_units.size()) {
         const auto frames = ascii(body.substr(queue_prefix.size(), body.size() - queue_prefix.size() - queue_units.size()));
-        return append("display.queue.frames", U"Очередь (рестарт): " + frames + U" кадр.", {frames});
+        return append("display.queue.frames", U"Очередь: " + frames + U" кадр.", {frames});
     }
     constexpr auto cursor_prefix = "Cursor size: "sv, old_cursor_prefix = "Cursor: "sv;
     const auto cursor_value = [&](std::string_view prefix, std::string_view key, std::u32string_view label) {
@@ -482,7 +482,7 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
     return cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ") ||
            cursor_value(old_cursor_prefix, "cursor.legacy.percent", U"Курсор: ") ||
            value("Buffer (restart): ", "audio.buffer.frames", U"Буфер (перезапуск): ") ||
-           value("Mode (restart): ", "display.mode.value", U"Вывод (рестарт): ") ||
-           value("Queue (restart): ", "display.queue.value", U"Очередь (перезапуск): ");
+           value("Mode: ", "display.mode.value", U"Вывод: ") ||
+           value("Queue: ", "display.queue.value", U"Очередь: ");
 }
 }

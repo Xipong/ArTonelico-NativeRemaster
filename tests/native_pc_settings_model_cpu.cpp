@@ -34,8 +34,8 @@ int main() {
     assert(page.rows[2]=="> Present cap: Unlimited" && page.note=="No cap; game speed unchanged");
     view.advanced=true;view.cursor=0;view.present_mode=4;
     page=model::build(view,3);
-    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Game & display settings","  Mode (restart): Relaxed",
-        "> Queue (restart): Auto","  Controls","  Preview for 15 s","  Back to basic"}};
+    const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Game & display settings","  Mode: Relaxed",
+        "> Queue: Auto","  Controls","  Preview for 15 s","  Back to basic"}};
     assert(page.rows==advanced && page.note=="Auto: backend queue depth");
     auto walls=view;
     walls.walls_available=true;
@@ -59,12 +59,12 @@ int main() {
     assert(model::russian_line(5,page.rows[4],walls_ru)&&walls_ru==U"> Музыка: установленная *");
     fits(sound);
     view.frame_latency=8;page=model::build(view,3);
-    assert(page.rows[3]=="> Queue (restart): 8 frames" && page.note=="Lower may reduce input delay");
+    assert(page.rows[3]=="> Queue: 8 frames" && page.note=="Lower may reduce input delay");
     view.audio=true;view.audio_mode=1;view.audio_background=1;view.audio_output_default=false;
-    view.next_widescreen=true;view.aspect_pending=true;view.render_pending=true;view.render_percent=150;
+    view.next_widescreen=true;view.aspect_pending=true;view.render_percent=150;
     const auto display=model::build(view,1);
     assert(display.rows[0]=="  Aspect: 16:9 (partial) *");
-    assert(display.rows[1]=="> Render: 150% (SS target) *" && display.note=="Supersample target; restart");
+    assert(display.rows[1]=="> Render: 150% (SS target)" && display.note=="Supersample target; preview");
     std::u32string ru;
     view.language_managed=true;
     assert(model::build(view,3).rows[3]=="> Language: Japanese");
@@ -74,7 +74,7 @@ int main() {
     assert(language.rows[3]=="> Language: Russian opening *" && language.note=="Language: next launch");
     assert(model::russian_line(4,language.rows[3],ru) && ru==U"> Язык: русский пролог *");
     assert(model::russian_line(1,display.rows[0],ru) && ru==U"  Формат: 16:9 (частично) *");
-    assert(model::russian_line(2,display.rows[1],ru) && ru==U"> Рендер: 150% (суперсэмпл.) *");
+    assert(model::russian_line(2,display.rows[1],ru) && ru==U"> Рендер: 150% (суперсэмпл.)");
     view.save_for_restart=true;page=model::build(view,5);
     assert(page.rows[5]=="> Save for restart" && page.note=="Applies on next launch");
     assert(model::russian_line(6,page.rows[5],ru) && ru==U"> Сохранить для перезапуска");
@@ -118,7 +118,7 @@ int main() {
     assert(model::russian_line(0,"PC SETTINGS",text) && text==U"Настройки ПК");
     assert(model::russian_line(3,basic[2],text) && text==U"> Лимит вывода: 60 FPS");
     assert(model::russian_line(3,"> Present cap: Unlimited",text) && text==U"> Лимит вывода: без лимита");
-    assert(model::russian_line(4,"> Queue (restart): 8 frames",text) && text==U"> Очередь (рестарт): 8 кадр.");
+    assert(model::russian_line(4,"> Queue: 8 frames",text) && text==U"> Очередь: 8 кадр.");
     assert(model::russian_line(6,"> Retry restore",text) && text==U"> Повторить восстановление");
     assert(model::russian_line(8,"REVERT FAILED: error",text) && text==U"REVERT FAILED: error");
     assert(!model::russian_line(8,"Revert in 16 s: keep / cancel",text));
@@ -135,7 +135,7 @@ int main() {
     for(const auto cursor:{0,100,150,200}) {view.cursor=cursor;fits(view);}
     view.audio=true;
     for(bool wide:{false,true})for(bool pending:{false,true})for(const int percent:{50,75,100,125,150,200}){
-        view.next_widescreen=wide;view.aspect_pending=pending;view.render_pending=pending;view.render_percent=percent;fits(view);
+        view.next_widescreen=wide;view.aspect_pending=pending;view.render_percent=percent;fits(view);
     }
     view.advanced=false;
     for(int audio=0;audio<=1;++audio)for(int background=0;background<=1;++background) {

@@ -72,7 +72,7 @@ int main(int argc, char **argv) {
     expect(2, "  Render: 75% (upscale)", U"  Render: 75%", &*catalog);
     expect(2, "> Render: 100% (output)", U"> Рендер: 100% (вывод)", &*catalog);
     expect(1, "  Cursor size: 150%", U"  Размер курсора: 150%", &*catalog);
-    expect(4, "  Queue (restart): 2 frames", U"  Queue: 2 frames", &*catalog);
+    expect(4, "  Queue: 2 frames", U"  Queue: 2 frames", &*catalog);
     expect(8, "Revert in 7 s: keep / cancel", U"7s left", &*catalog);
     expect(8, "Saved. Restart to apply.", U"First: value", &*catalog);
     expect(6, "> Save for restart", U"> Save {next}", &*catalog);

@@ -11,8 +11,9 @@ existing presets and the current custom size remain. Merely moving monitors or
 querying the list never changes the saved window size.
 
 These are host window dimensions, **not a new projection mode**. Existing
-aspect-fit/widescreen behavior, PS2 internal scale, scene geometry and field of
-view are unchanged. A 3440x1440 window does not mean newly rendered 21:9 scenery.
+aspect-fit/widescreen behavior, the compatibility GS grid, scene geometry and
+field of view are unchanged. The native scene raster follows the fitted
+drawable at the current render percentage. A 3440x1440 window does not mean newly rendered 21:9 scenery.
 Borderless fullscreen continues to use the existing desktop-fullscreen path.
 SDL desktop-mode dimensions and OS window-coordinate units may differ under
 high-DPI scaling; the existing setter checks the actual accepted window size

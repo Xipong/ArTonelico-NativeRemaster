@@ -29,22 +29,23 @@ int main(int argc,char **argv){
     int calls=0;auto actual=v;
     const auto setter=[&](const s::Video &target,std::string &){
         ++calls;actual.width=target.width;actual.height=target.height;actual.fullscreen=target.fullscreen;
-        actual.fps=target.fps;actual.cursor=target.cursor;
+        actual.fps=target.fps;actual.cursor=target.cursor;actual.render_percent=target.render_percent;
         host_presentation::boundary.configure(target.fps);return true;
     };
     session.draft.fps=30;session.cancel(setter);assert(calls==0&&session.draft.fps==144);
     session.draft.fps=30;session.draft.width=1280;session.draft.height=800;session.draft.fullscreen=true;session.draft.cursor=200;session.draft.render_percent=200;
     assert(session.apply(100,setter)&&session.preview&&actual.fps==30&&actual.cursor==200&&actual.fullscreen);
-    assert(s::read_player(path)==persisted&&actual.render_percent==100); // preview has not saved or changed the startup raster
-    assert(session.cancel(setter)&&actual.fps==144&&actual.cursor==0&&!actual.fullscreen);
+    assert(s::read_player(path)==persisted&&actual.render_percent==200); // preview changes live state, not the INI
+    assert(session.cancel(setter)&&actual.fps==144&&actual.cursor==0&&!actual.fullscreen&&actual.render_percent==100);
     session.draft.fps=60;assert(session.apply(0xfffffff0u,setter));
     assert(!session.tick(100,true,setter)); // SDL tick wrap must not expire immediately
     assert(session.tick(15000,true,setter)&&!session.preview&&actual.fps==144);
     session.draft.cursor=150;assert(session.apply(200,setter));
     assert(session.tick(201,false,setter)&&!session.preview&&actual.cursor==0);
-    session.draft.fps=120;session.draft.width=1600;session.draft.height=900;session.draft.render_percent=150;
+    session.draft.fps=120;session.draft.width=1600;session.draft.render_percent=150;
     assert(session.apply(300,setter));assert(session.apply(301,setter)&&!session.preview);
     const auto next=s::read_player(path);assert(next.at("fps_limit")=="120"&&next.at("width")=="1600"&&next.at("render_percent")=="150");
+    assert(next.at("profile")=="custom"&&next.at("height")=="1080"); // one-axis edit persists the complete resolution
     assert(next.at("no_limit")=="0"&&next.at("language")=="ru-opening"&&next.at("music_pack")=="music 日本/pack.txt");
     auto concurrent=next;concurrent["cursor_scale"]="200";s::atomic_ini(path,concurrent);
     session.draft.fps=30;assert(session.apply(400,setter));assert(!session.apply(401,setter));
@@ -70,7 +71,7 @@ int main(int argc,char **argv){
     menu.move(1);assert(menu.choose()==quickmenu::Command::apply&&menu.side()==quickmenu::Command::none);
     values.video=session.current;values.persistent=true;values.preview=true;values.preview_seconds=13;
     values.video.widescreen=true;values.video.render_percent=150;
-    values.render_pending=values.aspect_pending=true;
+    values.aspect_pending=true;
     menu.draw(1280,800,values,picture);
     assert(picture.width<=1280&&picture.height<=800);
 #ifdef SETTINGS_NATIVE_FONT

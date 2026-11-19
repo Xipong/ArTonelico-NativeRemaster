@@ -142,8 +142,8 @@ int main() {
     draw();seal();click(2);update();check(page::host_take(request)&&request.command==page::Command::advanced);
     host.audio=false;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();
-    const char* advanced[]{"  Cursor: Auto","  Display settings","  Mode (restart): Auto","  Queue (restart): Auto","  Basic settings"};
-    for(unsigned i=0;i<5;++i)page::string(h,i+1,advanced[i]);
+    const auto advanced=at1::pc_settings::build(host,0);
+    for(unsigned i=0;i<7;++i)page::string(h,i+1,advanced.rows[i].c_str());
     for(auto [row,command]:std::array<std::pair<unsigned,page::Command>,4>{{{0,page::Command::cursor},{1,page::Command::display},{2,page::Command::present_mode},{3,page::Command::frame_latency}}}){
         draw();seal();click(row);update();check(page::host_take(request)&&request.command==command);
         check(page::host_complete(request,host,true));update();
@@ -162,7 +162,7 @@ int main() {
     check(transport.wheel(ps2::pc_frame,wx,wy,-1).owned);update();
     check(page::host_take(request)&&request.command==page::Command::wall_textures&&request.step==-1);
     check(page::host_complete(request,host,true));update();
-    draw();seal();click(4);update();check(page::host_take(request)&&request.command==page::Command::basic);
+    draw();seal();click(6);update();check(page::host_take(request)&&request.command==page::Command::basic);
     host.advanced=false;page::host_publish(host);check(!page::pointer_live());
     check(page::host_complete(request,host,true));update();check(page::read<std::uint16_t>(owner+b.selected_offset)==0);
     for(unsigned i=0;i<9;++i)page::string(h,i,lines[i]);

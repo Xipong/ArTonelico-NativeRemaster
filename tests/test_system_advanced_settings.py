@@ -16,7 +16,8 @@ namespace page=ps2::at1_system_menu;
 bool select_audio_output(host_settings::Video&,int,std::string&){return false;} // audio selector covered by its own actual-route test
 host_settings::Session g_settings;bool g_system_settings=false,g_system_advanced=false,g_system_audio=false,g_system_packs=false;
 unsigned calls=0;
-bool setter(const host_settings::Video&,std::string&){++calls;return true;}
+host_settings::Video live;
+bool setter(const host_settings::Video& target,std::string&){++calls;live=target;return true;}
 bool edit_player_setting(quickmenu::Command action,int){
  if(action==quickmenu::Command::settings){g_settings.edit();return true;}
  if(action==quickmenu::Command::apply)return g_settings.apply(100,setter);
@@ -35,19 +36,23 @@ int main(int argc,char**argv){
  assert(run(page::Command::present_mode)&&g_settings.draft.present_mode==1);
  assert(run(page::Command::frame_latency)&&g_settings.draft.frame_latency==1);
  assert(calls==0); // no live swap-chain change while editing
- assert(g_settings.restart_only());
- assert(run(page::Command::apply)&&!g_settings.preview&&calls==0&&g_settings.current.present_mode==1);
+ assert(!g_settings.restart_only());
+ const auto before=at1_player_settings::read_player(g_settings.path);
+ assert(run(page::Command::apply)&&g_settings.preview&&calls==1&&live.present_mode==1&&live.frame_latency==1);
+ assert(at1_player_settings::read_player(g_settings.path)==before);
+ assert(run(page::Command::apply)&&!g_settings.preview&&calls==1&&g_settings.current.present_mode==1);
+ assert(g_settings.note=="Settings saved.");
  auto saved=at1_player_settings::read_player(g_settings.path);
  assert(saved.at("present_mode")=="fifo"&&saved.at("frame_latency")=="1");
  assert(run(page::Command::basic)&&!g_system_advanced);
  assert(run(page::Command::advanced));assert(run(page::Command::present_mode,-1)&&g_settings.draft.present_mode==0);
  g_settings.draft.fps=120; // A mixed draft still locks navigation and edits during preview.
  assert(!g_settings.restart_only());
- assert(run(page::Command::apply)&&g_settings.preview&&calls==1);
+ assert(run(page::Command::apply)&&g_settings.preview&&calls==2&&live.present_mode==0);
  assert(!run(page::Command::present_mode)&&g_settings.draft.present_mode==0);
  assert(!run(page::Command::basic)&&g_system_advanced);
  assert(run(page::Command::cancel)&&!g_system_settings&&!g_system_advanced&&g_settings.current.present_mode==1);
- assert(at1_player_settings::read_player(g_settings.path)==saved&&calls==2);
+ assert(at1_player_settings::read_player(g_settings.path)==saved&&calls==3&&live.present_mode==1&&live.frame_latency==1);
  assert(page::row_commands(false)[3]==page::Command::display);
  assert(page::row_commands(true,true)[2]==page::Command::advanced);
  assert(page::row_commands(true)[2]==page::Command::present_mode&&page::row_commands(true)[3]==page::Command::frame_latency);
@@ -64,20 +69,20 @@ int main(int argc,char**argv){
  assert(run(page::Command::begin)&&run(page::Command::display)&&run(page::Command::language)&&run(page::Command::apply));
  saved=at1_player_settings::read_player(g_settings.path);
  assert(saved.at("language")=="ru-opening"&&g_settings.boot.language==player::japanese);
- assert(g_settings.note=="Saved. Restart to apply."&&calls==2);
+ assert(g_settings.note=="Saved. Restart to apply."&&calls==3);
  // Reconstruct the next boot snapshot from the persisted language key.
  g_settings.boot.language=g_settings.current.language=at1_player_settings::language(saved.at("language"));
  assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::display));
  assert(run(page::Command::language)&&g_settings.draft.language==player::japanese&&g_settings.restart_only());
  assert(run(page::Command::apply)&&at1_player_settings::read_player(g_settings.path).at("language")=="japanese");
- assert(g_settings.boot.language==player::russian_opening&&calls==2);
+ assert(g_settings.boot.language==player::russian_opening&&calls==3);
  // Saving an unrelated live setting during an explicit one-run Russian boot
  // must preserve the previously selected Japanese language.
  assert(run(page::Command::cancel));
  g_settings.boot.language=g_settings.current.language=player::russian_opening;
  assert(run(page::Command::begin));g_settings.draft.fps=120;
  assert(run(page::Command::apply)&&g_settings.preview);
- assert(run(page::Command::apply)&&!g_settings.preview&&calls==3);
+ assert(run(page::Command::apply)&&!g_settings.preview&&calls==4);
  assert(at1_player_settings::read_player(g_settings.path).at("language")=="japanese");
 
  // The installed walls row only belongs to Advanced display and uses the
@@ -96,14 +101,14 @@ int main(int argc,char**argv){
  assert(run(page::Command::wall_textures)&&g_settings.draft.wall_textures==walls::installed&&g_settings.restart_only());
  assert(run(page::Command::cancel)&&at1_player_settings::read_player(g_settings.path)==saved);
  assert(run(page::Command::begin)&&run(page::Command::advanced)&&run(page::Command::wall_textures));
- assert(run(page::Command::apply)&&!g_settings.preview&&calls==3);
+ assert(run(page::Command::apply)&&!g_settings.preview&&calls==4);
  saved=at1_player_settings::read_player(g_settings.path);
  assert(saved.at("wall_textures")=="installed"&&saved.at("textures")=="legacy custom textures");
  assert(g_settings.boot.wall_textures==walls::original&&g_settings.note=="Saved. Restart to apply.");
  g_settings.boot.wall_textures=g_settings.current.wall_textures=at1_player_settings::wall_textures(saved.at("wall_textures"));
  assert(run(page::Command::cancel)&&run(page::Command::begin)&&run(page::Command::advanced));
  assert(run(page::Command::wall_textures)&&run(page::Command::apply));
- assert(at1_player_settings::read_player(g_settings.path).at("wall_textures")=="original"&&calls==3);
+ assert(at1_player_settings::read_player(g_settings.path).at("wall_textures")=="original"&&calls==4);
 }
 '''
     src=tmp_path/'advanced.cpp';src.write_text(code.replace('/*ROUTE*/',route));exe=tmp_path/'advanced'

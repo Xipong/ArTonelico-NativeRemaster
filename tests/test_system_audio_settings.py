@@ -10,7 +10,7 @@ class SystemAudio(unittest.TestCase):
   selector=source[source.index('bool select_audio_output(host_settings::Video& video'):source.index('// once per video frame (from pace)')]
   apply='if(g_pipe&&target.audio_mode>=0)g_pipe->request_adaptive(target.audio_mode==0);'
   apply += 'if(g_pipe&&target.audio_background>=0)g_pipe->request_muted(target.audio_background==1&&!g_desktop.focused());'
-  self.assertIn(apply.split(';')[0]+';',source);self.assertGreater(source.index('if(g_pipe&&target.audio_mode>=0)'),source.index('if(!set_window(target))'))
+  self.assertIn(apply.split(';')[0]+';',source);self.assertGreater(source.index('if(g_pipe&&target.audio_mode>=0)'),source.index('if(const char *why=set_drawable())'))
   code=r'''
 #include "settings.hpp"
 #include "audio_output_device.hpp"

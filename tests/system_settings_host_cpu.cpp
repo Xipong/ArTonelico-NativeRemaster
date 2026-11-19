@@ -135,9 +135,9 @@ int main(int argc,char **argv){
     assert(page::snapshot.aspect_pending && !g_live_video.widescreen);
     assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);
     assert(send(page::Command::render_percent));
-    assert(page::snapshot.render_percent==125 && page::snapshot.render_pending);
+    assert(page::snapshot.render_percent==125 && !page::snapshot.save_for_restart);
     assert(send(page::Command::render_percent,-1));
-    assert(page::snapshot.render_percent==100 && !page::snapshot.render_pending);
+    assert(page::snapshot.render_percent==100 && page::snapshot.unchanged);
     assert(send(page::Command::render_percent));
     assert(send(page::Command::cancel));
     assert(at1_player_settings::read_player(g_settings.path)==saved_display);
@@ -148,10 +148,12 @@ int main(int argc,char **argv){
     assert(page::snapshot.render_percent==50);
     assert(send(page::Command::render_percent,-1));
     assert(page::snapshot.render_percent==200);
-    assert(send(page::Command::apply) && !page::snapshot.preview && setter_calls==live_calls);
+    assert(send(page::Command::apply) && page::snapshot.preview && setter_calls==live_calls+1);
+    assert(g_live_video.render_percent==200 && at1_player_settings::read_player(g_settings.path)==saved_display);
+    assert(send(page::Command::apply) && !page::snapshot.preview);
     saved_display=at1_player_settings::read_player(g_settings.path);
     assert(saved_display.at("render_percent")=="200" && !saved_display.count("scale"));
-    assert(!ps2::g_options.widescreen && page::snapshot.render_pending && page::snapshot.aspect_pending);
+    assert(!ps2::g_options.widescreen && page::snapshot.aspect_pending);
     assert(send(page::Command::cancel));
     // A launch-only --render-percent/--widescreen override must not rewrite
     // the saved render percentage or aspect when the player keeps an FPS change.
@@ -163,75 +165,69 @@ int main(int argc,char **argv){
     const auto unrelated=at1_player_settings::read_player(g_settings.path);
     assert(unrelated.at("render_percent")=="100" && unrelated.at("widescreen")=="0");
     assert(send(page::Command::cancel));
-    // QHD 75% -> 100% saves in one confirmation, including when the app is unfocused.
+    // QHD render changes are live during Preview, not persisted until Keep.
     client_w=2560;client_h=1440;
     g_settings.path=std::filesystem::path(argv[1])/"qhd-player.ini";
     g_settings.current.width=client_w;g_settings.current.height=client_h;
     g_settings.current.render_percent=75;g_settings.current.widescreen=true;
     g_settings.boot=g_live_video=g_settings.current;
-    // Some live fields can originate from one-run overrides. The direct save
-    // must not turn them into next-boot choices or change the saved profile.
     const at1_player_settings::Settings qhd{{"profile","desktop-qhd"},{"widescreen","1"},
         {"render_percent","75"},{"language","japanese"},{"fps_limit","60"},{"cursor_scale","auto"}};
     at1_player_settings::atomic_ini(g_settings.path,qhd);
     assert(send(page::Command::begin) && send(page::Command::display) && send(page::Command::render_percent));
     assert(page::snapshot.render_percent==100 && page::snapshot.width==2560 && page::snapshot.height==1440);
-    assert(at1::pc_settings::build(page::snapshot,5).rows[5]=="> Save for restart");
+    assert(at1::pc_settings::build(page::snapshot,5).rows[5]=="> Preview for 15 s");
+    assert(send(page::Command::apply) && page::snapshot.preview && g_live_video.render_percent==100);
     assert(at1_player_settings::read_player(g_settings.path)==qhd);
-    const int qhd_calls=setter_calls;
-    refuse_set=true;
+    assert(g_settings.tick(now,false,set_player_video));service_system_settings();
+    assert(!page::snapshot.preview && g_live_video.render_percent==75);
+    assert(at1_player_settings::read_player(g_settings.path)==qhd);
+    assert(send(page::Command::render_percent) && send(page::Command::apply) && page::snapshot.preview);
     assert(send(page::Command::apply) && !page::snapshot.preview);
-    assert(!g_settings.tick(now,false,set_player_video));
-    assert(!g_settings.tick(now+15000,true,set_player_video));
-    const auto kept=at1_player_settings::read_player(g_settings.path);
-    auto expected_qhd=qhd;expected_qhd["render_percent"]="100";
-    assert(kept==expected_qhd && g_settings.boot.render_percent==75 && g_live_video.render_percent==75);
-    assert(g_settings.current.render_percent==100 && page::snapshot.render_pending && setter_calls==qhd_calls);
-    assert(std::string(page::snapshot.note.data())=="Saved. Restart to apply.");
+    auto kept=qhd;kept["render_percent"]="100";
+    assert(at1_player_settings::read_player(g_settings.path)==kept);
+    assert(g_settings.boot.render_percent==75 && g_live_video.render_percent==100 && g_settings.current.render_percent==100);
+    assert(std::string(page::snapshot.note.data())=="Settings saved.");
     assert(at1::pc_settings::build(page::snapshot,5).rows[5]=="> No changes to save");
-    // Repeated Confirm and Back cannot write the saved choice again or restore live settings.
+    // Repeated Confirm and Back cannot repeat the write or undo the kept live choice.
     using FileTime=std::filesystem::file_time_type;
     std::filesystem::last_write_time(g_settings.path,FileTime::clock::now()-std::chrono::hours(24));
     const auto saved_time=std::filesystem::last_write_time(g_settings.path);
-    assert(send(page::Command::apply) && !page::snapshot.preview);
-    assert(send(page::Command::cancel));
+    const int qhd_calls=setter_calls;
+    assert(send(page::Command::apply) && !page::snapshot.preview && send(page::Command::cancel));
     assert(std::filesystem::last_write_time(g_settings.path)==saved_time && setter_calls==qhd_calls);
     assert(send(page::Command::begin) && send(page::Command::display));
-    assert(page::snapshot.render_percent==100 && page::snapshot.render_pending);
-    assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);
-    // Returning to the launch value still edits the saved next-boot value.
+    assert(page::snapshot.render_percent==100 && page::snapshot.unchanged);
     assert(send(page::Command::render_percent,-1));
-    assert(page::snapshot.render_percent==75 && !page::snapshot.render_pending);
-    assert(page::snapshot.save_for_restart && !page::snapshot.unchanged);
+    assert(!page::snapshot.save_for_restart && !page::snapshot.unchanged);
+    assert(send(page::Command::apply) && page::snapshot.preview && g_live_video.render_percent==75);
     auto concurrent=kept;concurrent["music_pack"]="music/other.txt";
     at1_player_settings::atomic_ini(g_settings.path,concurrent);
     assert(!send(page::Command::apply) && !page::snapshot.preview && !page::snapshot.recovery);
     assert(g_settings.note.starts_with("Not saved: player settings changed externally"));
-    assert(at1_player_settings::read_player(g_settings.path)==concurrent && setter_calls==qhd_calls);
-    assert(g_settings.current.render_percent==100 && g_settings.draft.render_percent==75);
+    assert(at1_player_settings::read_player(g_settings.path)==concurrent);
+    assert(g_settings.current.render_percent==100 && g_settings.draft.render_percent==100 && g_live_video.render_percent==100);
     assert(at1::pc_settings::build(page::snapshot,5).note=="Not saved; reopen PC settings");
     assert(send(page::Command::cancel));
-    refuse_set=false;
-    // Mixed FPS + render changes still require Keep and still roll back at 15 s.
+    // Mixed FPS + render changes roll back at 15 s.
     assert(send(page::Command::begin) && send(page::Command::fps) && send(page::Command::display));
     assert(send(page::Command::render_percent,-1));
-    assert(at1::pc_settings::build(page::snapshot,5).rows[5]=="> Preview for 15 s");
     assert(send(page::Command::apply) && page::snapshot.preview);
-    assert(g_live_video.fps!=g_settings.current.fps && at1_player_settings::read_player(g_settings.path)==concurrent);
+    assert(g_live_video.fps!=g_settings.current.fps && g_live_video.render_percent==75);
+    assert(at1_player_settings::read_player(g_settings.path)==concurrent);
     assert(!g_settings.tick(now+14999,true,set_player_video));
     assert(g_settings.tick(now+15000,true,set_player_video));service_system_settings();
-    assert(!page::snapshot.preview && page::snapshot.render_percent==100 && g_live_video.fps==g_settings.current.fps);
-    assert(at1_player_settings::read_player(g_settings.path)==concurrent && setter_calls==qhd_calls+2);
-    // Reopening after a conflict rebinds the disk snapshot. Save a choice that
-    // matches boot, without rewriting the unrelated change from the other writer.
-    assert(send(page::Command::render_percent,-1) && send(page::Command::apply));
-    assert(g_settings.current.render_percent==75 && !page::snapshot.render_pending && page::snapshot.unchanged);
+    assert(!page::snapshot.preview && page::snapshot.render_percent==100 && g_live_video.render_percent==100 && g_live_video.fps==g_settings.current.fps);
+    assert(at1_player_settings::read_player(g_settings.path)==concurrent);
+    assert(send(page::Command::render_percent,-1) && send(page::Command::apply) && send(page::Command::apply));
+    assert(g_settings.current.render_percent==75 && page::snapshot.unchanged);
     concurrent["render_percent"]="75";
-    assert(at1_player_settings::read_player(g_settings.path)==concurrent && setter_calls==qhd_calls+2);
-    g_settings.draft.render_percent=76; // invalid request cannot bypass validation by being restart-only
+    assert(at1_player_settings::read_player(g_settings.path)==concurrent);
+    const int calls_before_invalid=setter_calls;
+    g_settings.draft.render_percent=76;
     assert(!send(page::Command::apply) && !page::snapshot.preview && !page::snapshot.recovery);
     assert(g_settings.note=="invalid render percentage" && g_settings.current.render_percent==75);
-    assert(at1_player_settings::read_player(g_settings.path)==concurrent && setter_calls==qhd_calls+2);
+    assert(at1_player_settings::read_player(g_settings.path)==concurrent && setter_calls==calls_before_invalid);
     assert(send(page::Command::cancel));
     const int fps_before_close=g_live_video.fps;
     assert(send(page::Command::begin));g_settings.note="bad \xd0\xbf path";

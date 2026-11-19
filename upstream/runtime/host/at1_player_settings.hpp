@@ -260,14 +260,19 @@ inline Settings video_patch(const Video &v) {
 inline Settings save_video(const fs::path &path,const Settings &expected,const Video &v,const Video *previous=nullptr) {
     auto next=read_player(path);require(next==expected,"player settings changed externally; reopen the menu");
     auto patch=video_patch(v);
-    // Unrelated saves must not turn a one-run CLI override into a migration.
-    if(previous&&v.render_percent==previous->render_percent)patch.erase("render_percent");
-    if(previous&&v.widescreen==previous->widescreen)patch.erase("widescreen");
-    if(previous&&v.texture_pack==previous->texture_pack)patch.erase("textures");
-    if(previous&&v.music_pack==previous->music_pack)patch.erase("music_pack");
-    if(previous&&v.language==previous->language)patch.erase("language");
-    if(previous&&v.wall_textures==previous->wall_textures)patch.erase("wall_textures");
-    if(previous&&v.soundtrack==previous->soundtrack)patch.erase("soundtrack");
+    // Preserve unrelated overrides and the named profile. Explicit client-size
+    // edits are the exception: the launcher requires both axes and custom.
+    if(previous) {
+        const auto before=video_patch(*previous);
+        const bool size_changed=v.width!=previous->width||v.height!=previous->height;
+        for(auto it=patch.begin();it!=patch.end();) {
+            const auto &[key,value]=*it;
+            const bool size_key=key=="profile"||key=="width"||key=="height";
+            const auto old=before.find(key);
+            if(size_key?!size_changed:old!=before.end()&&old->second==value)it=patch.erase(it);
+            else ++it;
+        }
+    }
     for(const auto &[k,value]:patch)next[k]=value;
     atomic_ini(path,next,&expected);return next;
 }
