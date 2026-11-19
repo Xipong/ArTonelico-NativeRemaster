@@ -1,8 +1,11 @@
 #include "at1_hud_canvas.hpp"
+#include "at1_hud_bridge.hpp"
+#include "gs/gs.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 namespace hud=at1::hud_canvas;
 namespace ui=at1::window_ui;
@@ -11,6 +14,16 @@ namespace coord=at1::ui_coordinates;
 static unsigned checks;
 static void check(bool ok,const char *message) {++checks;if(!ok)throw std::runtime_error(message);}
 static bool near(double a,double b) {return std::abs(a-b)<1e-8;}
+static int rational_floor(long long numerator,long long denominator) {
+    if(denominator<0){numerator=-numerator;denominator=-denominator;}
+    return int(numerator/denominator-(numerator%denominator<0));
+}
+static int layout_floor(double value) {
+    // Test the exact rational contract, without mistaking a double rounding
+    // residue at an exact integer for a different source texel.
+    if(std::abs(value-std::round(value))<1e-10)value=std::round(value);
+    return int(std::floor(value));
+}
 static bool same(const ui::ImageQuad &a,const ui::ImageQuad &b) {
     return a.bounds==b.bounds && a.width==b.width && a.height==b.height && a.pixels==b.pixels &&
         a.rgba==b.rgba && a.source_uv==b.source_uv && a.sampling==b.sampling;
@@ -48,8 +61,144 @@ static bool submit(const ui::Canvas &candidate) {
     admitted=candidate;return true;
 }
 
-int main() {
+// The native widescreen producer retains the original GS stores. Exercise
+// that identity case through real scratch claims and draw-state admission,
+// independently of the pure compositor's intentionally compensated pairs.
+static void unchanged_source_provenance() {
+    const auto s=space(1920);
+    ui::publish_display(s.display);
+    std::array<std::uint8_t,2*packets::bank_bytes> scratch{};
+    struct Wire {
+        std::array<std::uint8_t,80> bytes{};
+        packets::Claims claims;
+    };
+    const auto raw_pair=[&] {
+        auto p=pair(s);
+        p.first.actual=p.first.original;p.second.actual=p.second.original;
+        return p;
+    };
+    const auto stage=[&](unsigned bank,packets::Pair p) {
+        packets::reset();ps2::scratch_revision::invalidate();
+        packets::enabled.store(true);scratch.fill(0);
+        p.first.offset=bank+48;p.second.offset=bank+64;
+        for(auto *v:{&p.first,&p.second}) {
+            ps2::scratch_revision::written(v->offset,8);
+            std::memcpy(scratch.data()+v->offset,&v->actual,8);
+            check(packets::stage(*v),"unchanged source XYZ stages after its original store");
+            // REGLIST fills the UV half after XYZ. It shares the quadword,
+            // but cannot invalidate the other authenticated 64-bit lane.
+            const std::uint64_t uv=0x000001c800000088ull;
+            ps2::scratch_revision::written(v->offset+8,8);
+            std::memcpy(scratch.data()+v->offset+8,&uv,8);
+        }
+    };
+    const auto seal=[&](unsigned bank) {
+        Wire wire;
+        std::copy_n(scratch.begin()+bank,wire.bytes.size(),wire.bytes.begin());
+        wire.claims=packets::seal(bank,wire.bytes);
+        return wire;
+    };
+    const auto take=[&](const Wire &wire)->std::optional<packets::Pair> {
+        if(!packets::accept(wire.claims,wire.bytes.size()))return {};
+        packets::Walker walker(wire.bytes.data(),wire.claims);
+        std::uint64_t first{},second{};
+        std::memcpy(&first,wire.bytes.data()+48,8);std::memcpy(&second,wire.bytes.data()+64,8);
+        check(!walker.endpoint(wire.bytes.data()+48,first,true),"first endpoint alone cannot authorize HUD");
+        return walker.endpoint(wire.bytes.data()+64,second,false);
+    };
+    const auto state=[](bool textured) {
+        ps2::gs::State value{};
+        value.prim=textured?0x156:0x46;value.prmodecont=value.colclamp=1;
+        auto &c=value.ctx[0];c.alpha=0x44;c.zbuf=1ull<<32;c.frame=10ull<<16;
+        c.xyoffset=1728*16ull|((1824*16ull)<<32);
+        c.scissor=(639ull<<16)|(447ull<<48);c.tex0=1ull<<34;
+        return value;
+    };
+    const auto vertices=[](const packets::Pair &p) {
+        std::array<ps2::gs::Vertex,2> out{};
+        unsigned i=0;
+        for(const auto *v:{&p.first,&p.second}) {
+            auto &vertex=out[i];vertex.x=v->actual&65535;vertex.y=(v->actual>>16)&65535;
+            vertex.z=v->actual>>32;vertex.r=vertex.g=vertex.b=vertex.a=128;
+            vertex.u=vertex.v=(i?28:8)*16+8;++i;
+        }
+        return out;
+    };
+    for(unsigned bank:{0u,packets::bank_bytes})for(bool textured:{false,true}) {
+        auto source=raw_pair();
+        if(!textured)source.first.family=source.second.family=packets::Family::encounter;
+        stage(bank,source);auto wire=seal(bank);
+        check(wire.claims.count==2 && wire.claims.vertices[0].offset==48 && wire.claims.vertices[1].offset==64,
+              "both scratch banks seal exact relative endpoint offsets");
+        for(unsigned i=0;i<2;++i)check(wire.claims.vertices[i].original==wire.claims.vertices[i].actual,
+              "transport preserves original equals actual, without guest compensation");
+        const auto retained_bytes=wire.bytes;
+        ps2::scratch_revision::written(bank,80);std::fill_n(scratch.begin()+bank,80,0xff);
+        const auto owned=take(wire);
+        check(bool(owned),"owned DMA copy survives subsequent scratch reuse");
+        check(!packets::accept(wire.claims,wire.bytes.size()),"replayed DMA claim cannot authorize a second HUD walk");
+        const auto gs=state(textured);const auto quad=vertices(*owned);
+        at1::hud_bridge::Draw draw;
+        {
+            packets::Scope scope(&*owned);
+            check(packets::active && at1::hud_bridge::admit(gs,quad.data(),2,*packets::active,draw),
+                  "original equals actual reaches real GS bridge");
+            check(draw.space==s && draw.source_clip==coord::RectD{0,0,640,448} && draw.textured==textured,
+                  "identity provenance keeps source scissor and material mode");
+            ui::ImageQuad image;
+            if(textured) {
+                const std::vector<std::uint32_t> pixels(64*64,0x80456321);
+                coord::RectD uv;
+                check(hud::gs_uv_to_window(*owned,draw.uv,uv) &&
+                      hud::image(*owned,s,{pixels,64,64,{0,0,64,64}},uv,{draw.rgba,draw.tfx,draw.tcc},image,draw.source_clip),
+                      "unchanged source texture reaches owned native image");
+            } else check(hud::solid(*owned,s,draw.rgba,image,draw.source_clip),
+                         "unchanged source bar reaches owned native image");
+            check(near(image.bounds.left,480+400.125*2.25) && near(image.bounds.right,480+420.875*2.25) &&
+                  near(image.bounds.top,20.25*1080/448) && near(image.bounds.bottom,40.75*1080/448),
+                  "source fractions are right anchored exactly once in native HUD");
+            hud::Builder builder;
+            check(builder.append(*owned,s,image,submit) && admitted.layer==ui::Layer::hud &&
+                  admitted.frame==61 && admitted.owner_epoch==owned->first.epoch && admitted.images.size()==1,
+                  "authenticated identity endpoints publish an independent native HUD canvas");
+        }
+        check(!packets::active && wire.bytes==retained_bytes,"scope retirement and native composition preserve owned source bytes");
+        auto clipped=gs;clipped.ctx[0].scissor=405ull|(414ull<<16)|(25ull<<32)|(34ull<<48);
+        ui::ImageQuad cropped;
+        check(at1::hud_bridge::admit(clipped,quad.data(),2,*owned,draw) &&
+              draw.source_clip==coord::RectD{405,25,415,35} && hud::solid(*owned,s,draw.rgba,cropped,draw.source_clip) &&
+              near(cropped.bounds.left,480+405*2.25) && near(cropped.bounds.right,480+415*2.25),
+              "raw source scissor is mapped once to the right anchored canvas");
+        auto modified=quad;++modified[1].x;
+        const auto old_clip=draw.source_clip;const auto old_color=draw.rgba;
+        check(!at1::hud_bridge::admit(gs,modified.data(),2,*owned,draw) && draw.source_clip==old_clip && draw.rgba==old_color,
+              "modified GS endpoint is refused atomically by the native bridge");
+    }
+    for(unsigned failure=0;failure<8;++failure) {
+        auto source=raw_pair();
+        if(failure==0)++source.second.owner;
+        if(failure==1)source.second.family=packets::Family::encounter;
+        if(failure==2)++source.second.frame;
+        if(failure==3)++source.second.display.revision;
+        const unsigned bank=packets::bank_bytes;stage(bank,source);
+        if(failure==4)ps2::scratch_revision::written(bank+48,8); // identical bytes, new source write
+        if(failure==5)scratch[bank+64]^=1; // copied bytes disagree even if revision was not advanced
+        auto wire=seal(bank);
+        if(failure==6)wire.bytes[48]^=1; // immutable transport corrupted after sealing
+        if(failure==7)packets::reset(); // old epoch/token cannot survive reset
+        check(!take(wire),"mismatched owner/frame/display, source rewrite, changed bytes or stale epoch cannot produce HUD pair");
+        check(!packets::accept(wire.claims,wire.bytes.size()),"a refused source attempt cannot replay its remaining claim");
+    }
+    packets::reset();packets::enabled.store(false);
+}
+
+int main(int argc,char **argv) {
     try {
+        if(argc==2 && std::string_view(argv[1])=="source-integration") {
+            unchanged_source_provenance();
+            std::cout<<"HUD unchanged source integration PASS: "<<checks<<" checks\n";return 0;
+        }
+        if(argc!=1)throw std::runtime_error("unknown HUD fixture mode");
         for(unsigned width:{1440u,1920u,2580u}) {
             const auto s=space(width);const auto p=pair(s);
             ui::ImageQuad q;
@@ -59,6 +208,8 @@ int main() {
             check(q.width==1 && q.height==1 && q.pixels==std::vector<std::uint32_t>{0xff456321} && q.sampling==ui::ImageSampling::nearest,"solid bar is an ordered owned texel");
             auto encounter=p;encounter.first.family=encounter.second.family=packets::Family::encounter;
             ui::ImageQuad r;check(hud::solid(encounter,s,0x80456321,r) && same(q,r),"encounter uses same established right anchor");
+            auto advance=p;advance.first.family=advance.second.family=packets::Family::dialogue_advance;
+            check(hud::solid(advance,s,0x80456321,r) && same(q,r),"dialogue advance preserves its proven right anchor at every aspect");
             auto reversed=pair(s,420.875,40.75,400.125,20.25);
             check(hud::solid(reversed,s,0x80456321,r) && same(q,r),"reversed source geometry retains bounds");
         }
@@ -75,6 +226,52 @@ int main() {
         check(!hud::solid(p,s,0x81010203,out) && same(out,sentinel),"super-unity GS alpha cannot silently clamp");
         check(!hud::solid(p,s,0x80000000,out,coord::RectD{0,0,std::numeric_limits<double>::quiet_NaN(),448}),"nonfinite clip rejected");
         check(!hud::solid(p,s,0x80000000,out,coord::RectD{0,0,10,10}),"fully clipped original retained");
+
+        // Source UV normalization is derived from the production GS integer
+        // sample convention. Compare every covered original pixel with an
+        // independent fixed16 rational selector, including reversed axes,
+        // fractional XYZ and non-unit UV/screen ratios. Output coordinates are
+        // the corresponding source pixel centres, before the modern transform.
+        unsigned missing_shift_errors=0,constant_shift_errors=0;
+        for(int fraction:{0,1,2,4,8,15})for(int span16:{128,276,512,1024})
+        for(int xsign:{-1,1})for(int usign:{-1,1})for(int uv_span16:{80,128,512})
+        for(int ysign:{-1,1})for(int vsign:{-1,1}) {
+            const double x0=400+fraction/16.0,x1=x0+xsign*span16/16.0;
+            const double y0=100.25,y1=y0+ysign*7.5;
+            const auto source=pair(s,x0,y0,x1,y1);
+            const coord::RectD raw{128.5,200.5,128.5+usign*uv_span16/16.0,200.5+vsign*7.0};
+            coord::RectD normalized;
+            check(hud::gs_uv_to_window(source,raw,normalized),"fixed16 GS UV normalization admitted");
+            const long long screen0=std::lround(x0*16),screen_delta=xsign*span16;
+            const long long uv0=std::lround(raw.left*16),uv_delta=usign*uv_span16;
+            for(int x=int(std::ceil(std::min(x0,x1)));x<int(std::ceil(std::max(x0,x1)));++x) {
+                const int expected=rational_floor(uv0*screen_delta+uv_delta*(x*16-screen0),16*screen_delta);
+                const double at=std::lerp(normalized.left,normalized.right,(x+.5-x0)/(x1-x0));
+                check(layout_floor(at)==expected,"normalization preserves exact GS nearest selector at source pixel centre");
+                const double unchanged=std::lerp(raw.left,raw.right,(x+.5-x0)/(x1-x0));
+                missing_shift_errors+=layout_floor(unchanged)!=expected;
+                constant_shift_errors+=layout_floor(unchanged-.5)!=expected;
+            }
+            for(int y=int(std::ceil(std::min(y0,y1)));y<int(std::ceil(std::max(y0,y1)));++y) {
+                const int expected=rational_floor(3208*ysign*120+vsign*112*(y*16-1604),16*ysign*120);
+                const double at=std::lerp(normalized.top,normalized.bottom,(y+.5-y0)/(y1-y0));
+                check(layout_floor(at)==expected,"vertical non-unit GS slope preserves source selector");
+            }
+        }
+        check(missing_shift_errors>1000 && constant_shift_errors>1000,"no-shift and blanket-minus-half regressions detected");
+        coord::RectD normalized,raw_caption{54.5,22.5,118.5,40.5};
+        auto caption_pair=pair(s,400.25,100.75,464.25,118.75);
+        check(hud::gs_uv_to_window(caption_pair,raw_caption,normalized) && normalized==coord::RectD{54,22,118,40},"authored caption+half UV becomes exact owned slot");
+        auto changed_actual=caption_pair;changed_actual.first.actual=xyz(590,1);changed_actual.second.actual=xyz(600,2);
+        coord::RectD another;
+        check(hud::gs_uv_to_window(changed_actual,raw_caption,another) && another==normalized,"normalization uses original slope, never written wide endpoints");
+        auto mirrored_caption=pair(s,400,100,464,118);
+        check(hud::gs_uv_to_window(mirrored_caption,{117.5,39.5,53.5,21.5},normalized) && normalized==coord::RectD{118,40,54,22},"mirrored texel-centre endpoints recover mirrored owned slot");
+        auto invalid_uv=coord::RectD{1,2,3,4};
+        check(!hud::gs_uv_to_window(caption_pair,{.1,0,64,18},invalid_uv) && invalid_uv==coord::RectD{1,2,3,4},"nonfixed16 UV refused atomically");
+        check(!hud::gs_uv_to_window(caption_pair,{0,0,1024,18},invalid_uv),"UV register range bounded");
+        bad=caption_pair;bad.second.owner++;
+        check(!hud::gs_uv_to_window(bad,raw_caption,invalid_uv),"UV normalization requires matching authenticated endpoints");
 
         // Independent GS material arithmetic, including channels that saturate.
         // TCC=false ignores source alpha; source alpha>128 is rejected when used.
@@ -140,6 +337,18 @@ int main() {
         texels[0]|=0xff000000;
         check(hud::image(sample_pair,s,texture,uv,{},out),"unreferenced atlas alpha does not taint owned crop");
         const auto owned=out.pixels;texels[18]=0;check(out.pixels==owned,"owned image survives source buffer mutation");
+
+        // Real caption ownership shape: source slot64x18, native material at
+        // density4. The raw right+half endpoint must neither reject the slot
+        // nor be silently clamped and stretched onto it.
+        std::vector<std::uint32_t> caption_pixels(256*72,0x80402010);
+        for(unsigned y=0;y<72;++y){caption_pixels[y*256]=0x8000007f;caption_pixels[y*256+255]=0x80007f00;}
+        hud::TextureView caption_texture{caption_pixels,256,72,{54,22,118,40}};
+        check(!hud::image(caption_pair,s,caption_texture,raw_caption,{},out),"raw half-texel endpoints exceed owned caption slot explicitly");
+        check(hud::gs_uv_to_window(caption_pair,raw_caption,normalized) &&
+              hud::image(caption_pair,s,caption_texture,normalized,{},out),"normalized caption binds full density4 material");
+        check(out.width==256 && out.height==72 && out.source_uv==coord::RectD{0,0,256,72} &&
+              out.pixels.front()==0xff00007f && out.pixels[255]==0xff007f00,"first and last caption columns preserved without clamp or resample");
 
         // Renderer admission commits complete candidates, never individual
         // speculative pixels. Failed attempts leave both source order and old

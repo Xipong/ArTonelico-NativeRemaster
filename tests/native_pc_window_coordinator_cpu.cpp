@@ -61,7 +61,16 @@ struct CoordinatedPage {
         const auto picture=classic?classic_fit:fitted;
         const auto client_x=[&](int pixel){return classic?int(std::int64_t(pixel)*d.client_width/d.drawable_width):pixel;};
         const auto client_y=[&](int pixel){return classic?int(std::int64_t(pixel)*d.client_height/d.drawable_height):pixel;};
-        const auto [nx,ny]=Fixture::center(p.bounds[row]);
+        auto painted_bounds=p.bounds[row];
+        if(classic) {
+            const auto widget=f.widget(row);
+            const int left=179+page::read<std::uint16_t>(widget+4);
+            const int right=left+page::read<std::uint32_t>(widget+16);
+            painted_bounds[0]=left*page::pointer_units;
+            painted_bounds[2]=right*page::pointer_units;
+            assert(page::pointer_shown.bounds[row]==painted_bounds);
+        }
+        const auto [nx,ny]=Fixture::center(painted_bounds);
         const int x=client_x(picture.x+nx*picture.width/65536),y=client_y(picture.y+ny*picture.height/65536);
         const auto click=[&](int px,int py,std::uint64_t revision) {
             return bridge.click_window(ps2::pc_frame,px,py,viewport,revision,false,classic_drawable);
@@ -144,14 +153,22 @@ int main() {
     }
 
     // QHD can present the proved wide source in the actual 1920x1440
-    // pillarboxed GS viewport. Use the original hit map, but fit the pointer
-    // to that picture even though SDL still supplies the requested wide fit.
+    // pillarboxed GS viewport. The fallback paints unprojected source edges,
+    // so use that hit map and actual fit, not the requested widescreen map.
     for(const auto d:{displays[2],displays[3]}) {
         CoordinatedPage h(d,true);
         const auto wide=h.submit();assert(h.ack(wide));h.drain();
         const auto old_click=h.click_row(wide,0);
         const auto p=h.submit();assert(p.bounds==wide.bounds);
         assert(h.ack(p,true,false));h.drain();assert(h.keys());
+        for(unsigned i=0;i<2;++i) {
+            const auto widget=h.f.widget(page::arrow_slot+i);
+            const int x=179+page::read<std::uint16_t>(widget+4);
+            const auto sprite=page::read<std::uint32_t>(widget);
+            const int w=page::read<std::uint16_t>(sprite+10);
+            assert(page::pointer_shown.arrows[i][0]==x*page::pointer_units);
+            assert(page::pointer_shown.arrows[i][2]==(x+w)*page::pointer_units);
+        }
         assert(!h.bridge.submit(old_click,ps2::pc_frame));
         h.activate(p,0,page::Command::resolution,CoordinatedPage::Space::source_classic);
     }

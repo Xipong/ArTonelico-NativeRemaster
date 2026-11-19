@@ -145,7 +145,8 @@ def test_current_thirteen_stage_pipeline_preserves_real_callbacks(composed):
         'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp',
         'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
         'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
-        'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp'}
+        'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp',
+        'native/at1_window_ui.hpp', 'native/at1_ui_coordinates.hpp'}
     assert final['unit_0005.cpp'].count('L_001163E4:\n' + ui.native_list_insertion()) == 1
     system = receipts['ui_text']['system_widgets']
     assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
@@ -303,7 +304,12 @@ def test_scene_sprite_preserves_the_authenticated_battle_observer(composed):
     raw = (stages['raw']/name).read_text()
     predecessor = (stages['name_text']/name).read_text()
     current = (stages['resource']/name).read_text()
-    assert battle.observer_original(name, predecessor) == raw
+    # The battle inverse preserves the earlier native visibility predicate.
+    # Its separate strict inverse must still recover the complete raw unit.
+    wide = modules['widescreen']
+    native_predecessor = battle.observer_original(name, predecessor)
+    assert wide.visibility_original(native_predecessor, name) == raw
+    assert native_predecessor == (stages['widescreen']/name).read_text()
     assert resource.instrument_sprite_capture(predecessor, name) == current
     assert resource.inverse_sprite_capture(current) == predecessor
     observer = '    ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);\n'

@@ -26,9 +26,10 @@ def main():
     parser.add_argument('--backend', choices=('auto', 'vulkan', 'opengl'), default='auto')
     parser.add_argument('--red-control', action='store_true')
     parser.add_argument('--direct-high', action='store_true', help='direct high glyph coverage, no intermediate density grid')
-    parser.add_argument('--high-density', action='store_true', help='96px glyph atlas source detail; optionally combine with --affine')
+    parser.add_argument('--high-density', action='store_true', help='96px glyph atlas source detail; optionally combine with --legacy-wide-metadata')
     fixtures = parser.add_mutually_exclusive_group()
-    fixtures.add_argument('--affine', action='store_true', help='source-bound wide PC atlas coverage and edge phases')
+    fixtures.add_argument('--legacy-wide-metadata', '--affine', dest='affine', action='store_true',
+                          help='verify canonical source coverage with ignored legacy wide_pc metadata')
     fixtures.add_argument('--prompt-canvases', type=Path, help='30 production-hook canvas fixtures from native_prompt_canvas_cpu')
     fixtures.add_argument('--caption-canvases', type=Path, help='52 density-4 retail producer/DMA captions, pixel oracle relocated to (10,20)')
     args = parser.parse_args()
@@ -43,7 +44,7 @@ def main():
     if args.high_density and (args.prompt_canvases or args.caption_canvases): parser.error('high-density needs synthetic glyph fixtures')
     if args.high_density: report['glyph_tile_side']=96
     if args.affine:
-        report.update(scope='source-bound wide PC atlas production WGSL; independent lattice oracle; no live game acceptance')
+        report.update(scope='canonical source atlas production WGSL with ignored legacy wide_pc metadata; independent lattice oracle; no live game acceptance')
     if args.caption_canvases:
         report.update(scope='complete production WGSL readback of 52 retail producer/DMA caption canvases; no gameplay or Windows acceptance',
                       fixture_rows=26, scratchpad_banks=2, fixture_density=4,
@@ -116,7 +117,8 @@ def main():
                  '    let logical = pixel;', [4]),
             )
             if args.affine:
-                mutations = (('wrong_affine_anchor', '320+3*i32(prm(16u))', '324+3*i32(prm(16u))', [2]),)
+                mutations = (('shifted_canonical_origin', '    let x = prm(2u) + logical % width;',
+                              '    let x = (320u + 3u * prm(2u)) / 4u + logical % width;', [2]),)
             if args.high_density:
                 mutations=(('wrong_high_tile_size','let side = select(24u, 96u, high);','let side = 24u;',[4]),)
             if args.direct_high:

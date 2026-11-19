@@ -44,6 +44,17 @@ public:
     void observe_projection_3d(const Cpu &cpu) noexcept;
     void observe_projection_2d(const Cpu &cpu) noexcept;
 
+    // Host visibility for the three source-bound scene-actor sprite arms.
+    // Called only after the original projector rejected a component. This
+    // replaces its horizontal viewport decision, never its projection, W/Y
+    // tests, source registers or XYZ operands. Successful admission lets the
+    // original material setup and packet writer run once for the native view.
+    bool native_sprite_visible(const Cpu &, std::uint32_t continuation) noexcept;
+
+    // The model manager has a separate eight-corner viewport test. Inspect its
+    // completed bounds after the original return; keep r2 and all source data.
+    bool native_model_visible(const Cpu &, std::uint32_t continuation) noexcept;
+
     // EE owner ONLY, once around the packets belonging to one host frame.
     // No active frame => all NEW composition hooks are inert. IDs are positive
     // and strictly increasing; a bad begin retires the previous open frame.
@@ -85,6 +96,11 @@ public:
     std::uint64_t party_panel_xyz(const Cpu&, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
+    // AFTER the unchanged original XYZ store. The source witness is independent
+    // of the widescreen preference; placement belongs to the native renderer.
+    void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original) noexcept;
+    void hud_number_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
+    void hud_bar_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 

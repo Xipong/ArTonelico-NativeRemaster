@@ -123,7 +123,7 @@ void deliver(int ch, std::uint32_t address, std::uint32_t qwc) {
         }
         if (ee::live::has_loaded_libraries()) {
             at1::native_packets::discard_pending();
-        } else if (qwc>=5 && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
+        } else if (qwc && qwc<=512 && (address==0x80000000u || address==0x80002000u)) {
             // Seal makes its own bank terminal, even when no claim matches.
             at1::native_packets::Message message;
             if (at1::native_packets::seal(address & 0x3fffu, {data,bytes}, message)) {

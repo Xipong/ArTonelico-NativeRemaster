@@ -1,4 +1,12 @@
 #include "at1_native_packets.hpp"
+#include "at1_caption_transport.hpp"
+#include "at1_scene_provenance.hpp"
+#include "at1_model_transport.hpp"
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wmisleading-indentation"
+#include "at1_hse_dma_hooks.hpp"
+#pragma GCC diagnostic pop
 #include "ps2/memory.hpp"
 #include <deque>
 #include <iostream>
@@ -10,26 +18,41 @@ namespace ee::live {bool loaded=false;bool has_loaded_libraries(){return loaded;
 namespace gif {
 void render(int,const std::uint8_t*,std::uint32_t);void transfer(int,const std::uint8_t*,std::uint32_t);
 void render_native(const at1::native_packets::Message&);void transfer_native(const at1::native_packets::Message&);
-void render_reset();bool native_packet_render_ready();
+void render_scene(const at1_scene_provenance::Message&);void transfer_scene(const at1_scene_provenance::Message&);
+void render_reset();bool native_packet_render_ready();bool native_ui_render_ready();
 void end_runaway_kick(unsigned){throw std::runtime_error("unexpected runaway");}
 }
 namespace gs {
-struct State {float q=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
+struct State {float q=0;std::uint64_t prim=0;int count=0; struct Context {std::uint64_t frame{},test{},alpha{},zbuf{};} ctx[2];}g_state;
 unsigned native_draws=0,image_qwords=0;bool reject_gpu=false,trace=false;
 std::vector<std::pair<unsigned,std::uint64_t>> writes;
 std::vector<std::size_t> native_positions;
-void write(unsigned reg,std::uint64_t value){writes.emplace_back(reg,reg==15?0:value);}
+struct HudWrite {unsigned reg;std::uint64_t value;int before;std::optional<at1::hud_packets::Pair> pair;};
+std::vector<HudWrite> hud_writes;
+std::vector<at1::hud_packets::Pair> caption_hud;
+void write(unsigned reg,std::uint64_t value){
+ // Match production PRIM reset, vertex insertion and kick() count retirement.
+ // The boundary observes the scope before consuming the second sprite vertex.
+ hud_writes.push_back({reg,value,g_state.count,at1::hud_packets::active?
+     std::optional<at1::hud_packets::Pair>{*at1::hud_packets::active}:std::nullopt});
+ writes.emplace_back(reg,reg==15?0:value);
+ if(reg==0){g_state.prim=value;g_state.count=0;}
+ else if(reg==4 || reg==5 || reg==12 || reg==13){
+  if(g_state.count>=3)g_state.count=2;
+  ++g_state.count;
+  const unsigned prim=unsigned(g_state.prim)&7u;
+  const int needed=(prim==0 || prim==7)?1:(prim==1 || prim==2 || prim==6)?2:3;
+  if(g_state.count>=needed)g_state.count=prim==2?1:(prim==4 || prim==5)?2:0;
+ }
+}
 void write_packed(unsigned reg,const Reg128&q){write(reg,q.d[0]);}
-void write_packed_run(const std::uint8_t*,unsigned,std::uint64_t,unsigned,unsigned){throw std::runtime_error("PACKED run");}
+void write_packed_run(const std::uint8_t *p,unsigned n,std::uint64_t regs,unsigned nreg,unsigned reg){
+ for(unsigned i=0;i<n;++i){Reg128 q;std::memcpy(&q,p+i*16,16);write_packed(unsigned(regs>>(reg*4))&15,q);reg=(reg+1)%nreg;}
+}
 void write_image(const std::uint8_t*,unsigned n){image_qwords+=n;}
 void signal(unsigned,std::uint64_t){}void note_transfer(unsigned,std::uint64_t){}
-namespace external {
-bool on=false;bool selected(){return on;}void gif_soft_reset(unsigned){}
-void note_write(unsigned reg,std::uint64_t value){write(reg,value);}
-void gif(int,const std::uint8_t*,unsigned){}
-}
 namespace queue {
-enum Type {kGif,kGifNative,kGifReset};enum class Role {Emulation,Vu,Render};
+enum Type {kGif,kGifNative,kGifReset,kGifScene};enum class Role {Emulation,Vu,Render};
 struct Item {Type type;unsigned arg0,arg1;std::vector<std::uint8_t> bytes;};
 std::deque<Item> vu_messages,render_messages;bool on=false,vu_on=false;Role who=Role::Emulation;
 bool active(){return on;}bool vu_active(){return vu_on;}Role &role(){return who;}
@@ -40,11 +63,14 @@ void post(Type type,unsigned a,unsigned b,const void*data,unsigned bytes){
 }
 }
 bool native_sprite_ready(){return !trace;}
-namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c,const char ** = nullptr){if(reject_gpu||!at1::native_ui::valid(c))return false;native_positions.push_back(writes.size());++native_draws;return true;}}
+namespace gpu {bool draw_native_ui(State&,const at1::native_ui::Canvas&c,const char ** = nullptr){if(reject_gpu||!at1::native_ui::valid(c))return false;if(at1::hud_packets::active)caption_hud.push_back(*at1::hud_packets::active);native_positions.push_back(writes.size());++native_draws;return true;}}
 void retire_native_texture(const at1::native_ui::Canvas&c){
- const auto&t=c.texture_tail;write(0,0x156);write(6,t.tex0);write(1,t.rgbaq);write(3,t.uv0);write(5,t.xyz0);write(3,t.uv1);write(5,t.xyz1);write(15,0);
+ // Production retires with XYZ3 (draw=false), then accounts these as the two
+ // omitted XYZ2 writes. Preserve that distinction in the observed HUD scope.
+ const auto&t=c.texture_tail;write(0,0x156);write(6,t.tex0);write(1,t.rgbaq);write(3,t.uv0);
+ write(13,t.xyz0);writes.back().first=5;write(3,t.uv1);write(13,t.xyz1);writes.back().first=5;write(15,0);
 }
-std::uint64_t g_native_ui_accepted=0;
+std::uint64_t g_native_ui_accepted=0,g_native_packets_rendered=0;
 /* ACTUAL_CONSUME */
 }
 namespace gif {
@@ -52,7 +78,8 @@ namespace gif {
 }
 namespace vif {void transfer(unsigned,const std::uint8_t*,unsigned){throw std::runtime_error("unexpected VIF");}}
 namespace dma_fixture {
-struct Channel {unsigned sadr=0;}g_ch[10];
+struct Channel {unsigned sadr=0,chcr=1;}g_ch[10];
+void model_marker(std::optional<at1::model_transport::Marker>){throw std::runtime_error("unexpected model VIF");}
 const std::uint8_t*source(unsigned a){return(a&0x80000000)?g_spr+(a&16383):g_ram+(a&(kRamSize-16));}
 /* ACTUAL_DMA */
 }
@@ -82,7 +109,7 @@ auto held_state(){
 }
 void fresh(unsigned mode){
  ++cases;at1::native_packets::reset();ps2::scratch_revision::invalidate();
- ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;ps2::gs::external::on=false;ps2::ee::live::loaded=false;
+ ps2::gs::writes.clear();ps2::gs::native_positions.clear();ps2::gs::hud_writes.clear();ps2::gs::caption_hud.clear();ps2::gs::g_state={};ps2::gs::native_draws=0;ps2::gs::image_qwords=0;ps2::gs::reject_gpu=false;ps2::gs::trace=false;ps2::ee::live::loaded=false;
  ps2::gs::queue::on=mode!=0;ps2::gs::queue::vu_on=mode==2;ps2::gs::queue::who=ps2::gs::queue::Role::Emulation;
  ps2::gs::queue::vu_messages.clear();ps2::gs::queue::render_messages.clear();
  for(auto&p:ps2::gif::g_paths)p={};
@@ -100,6 +127,8 @@ void drain(bool vu){
  auto item=std::move(q.front());q.pop_front();
  if(item.type==ps2::gs::queue::kGifNative){check(item.bytes.size()==sizeof(Message));Message m;std::memcpy(&m,item.bytes.data(),sizeof m);
  if(vu)ps2::gif::transfer_native(m);else ps2::gif::render_native(m);}
+ else if(item.type==ps2::gs::queue::kGifScene){check(item.bytes.size()==sizeof(ps2::at1_scene_provenance::Message));ps2::at1_scene_provenance::Message m;std::memcpy(&m,item.bytes.data(),sizeof m);
+ if(vu)ps2::gif::transfer_scene(m);else ps2::gif::render_scene(m);}
  else if(item.type==ps2::gs::queue::kGif){if(vu)ps2::gif::transfer(int(item.arg0),item.bytes.data(),item.arg1);else ps2::gif::render(int(item.arg0),item.bytes.data(),item.arg1);}
  else {if(vu){ps2::gif::drop_held();ps2::gs::queue::post(item.type,item.arg0,item.arg1,nullptr,0);}else ps2::gif::render_reset();}
  }
@@ -110,6 +139,7 @@ std::vector<std::pair<unsigned,std::uint64_t>> expected(const std::array<std::ui
  for(unsigned i=0;i<8;++i){unsigned reg=(regs>>(i*4))&15;r.emplace_back(reg,reg==15?0:ps2::load<std::uint64_t>(p.data()+(i+2)*8));}return r;
 }
 }
+#ifndef AT1_PACKET_TRANSPORT_HELPERS_ONLY
 int main(){try{
  at1::native_ui::packet_consumer::consume.store(ps2::gs::consume_native_packet);
  at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
@@ -227,13 +257,12 @@ int main(){try{
   check(ps2::gs::native_draws==0);check(ps2::gs::writes.empty());ps2::gif::g_held.masked=false;ps2::gif::release(false);flush();check(ps2::gs::writes==expected(p));check(ps2::gs::native_draws==0);
  }
  // Actual callback refusal and active predecessor paths never lose the packet.
- for(unsigned mode=0;mode<3;++mode)for(unsigned why=0;why<5;++why){fresh(mode);auto p=packet();stage(0,p);
+ for(unsigned mode=0;mode<3;++mode)for(unsigned why=0;why<4;++why){fresh(mode);auto p=packet();stage(0,p);
   if(why==0)ps2::gs::reject_gpu=true;
  if(why==1)ps2::gs::trace=true;
  if(why==2)ps2::gif::g_paths[1].active=true;
- if(why==3)ps2::gs::external::on=true;
   ps2::dma_fixture::deliver(2,0x80000000,5);
- if(why==4){if(mode==0)continue;at1::native_packets::reset();}flush();
+ if(why==3){if(mode==0)continue;at1::native_packets::reset();}flush();
   check(ps2::gs::native_draws==0);check(ps2::gs::writes==expected(p));
  }
  // Held-flowing stream must downgrade before entering the ordinary owner.
@@ -269,3 +298,4 @@ int main(){try{
   ps2::dma_fixture::deliver(2,0x80000000,5);check(ps2::gs::native_draws==0);check(ps2::gs::writes==expected(p));}
  std::cout<<"PASS "<<checks<<" checks / "<<cases<<" cases; actual DMA/GIF/callback bodies, owned EE-VU-render transport, no gameplay/GPU claim\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
+#endif

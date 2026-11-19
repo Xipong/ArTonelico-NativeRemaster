@@ -9,18 +9,34 @@ stores for widescreen.
 ## Current scope
 
 This moves presentation of **submitted geometry** to a native wide viewport.
-It does not yet replace the game's earlier object/VU visibility decisions.
+The native renderer also owns horizontal visibility at three authenticated
+scene-actor sprite continuations; see [native actor visibility](native-actor-visibility.md).
+It also admits an original eight-corner model bound in the wider viewport for
+the verified non-sorted model path, types 0 and 5. This requires a supported
+render callback graph, stable control metadata and enough original packet
+buffer capacity; see [native model visibility](native-model-visibility.md).
+The sorted model path, Anime/Skin handlers and the documented additional
+animation/effect paths retain their original early visibility decisions.
 An object rejected before it produces geometry cannot be reconstructed from
 the GS command stream. Full horizontal scene coverage therefore remains an
 open migration requirement, and this change must not be presented as complete
 native world rendering.
 
-The remaining visibility seam needs the exact retail `game-data/boot.elf`
+The original VU hardware coordinate guardband is preserved. Its shared camera
+input already covers a larger horizontal range than the native 16:9 view; it
+is not the original 640-pixel screen boundary. The experimental ADC recovery
+observers, queue message and GPU entry point were removed after establishing
+that source relationship. See [the retail VU source audit](native-vu-visibility.md).
+
+Source investigation and the original-AOT tests use the exact retail `game-data/boot.elf`
 (`SLPS-25604`, 9,974,324 bytes, SHA-256
 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`),
-its generated AOT source, and gameplay evidence. The source observations retain
+and its generated AOT source. Further coverage requires gameplay evidence.
+The source observations and native visibility predicate retain
 the exact ELF/instruction guards. Missing source bytes are not replaced with
-guessed branch patches or a generic VU clipping override.
+guessed branch patches or a generic VU clipping override. The actor visibility
+predicate leaves projection/packet data unchanged while allowing additional
+original material and draw work for an admitted horizontal fringe.
 
 ## Projection and source ownership
 
@@ -57,9 +73,15 @@ retain source identity, settled-state evidence and ownership without modifying
 those operands. Existing UI layout helpers can calculate display geometry for
 native consumers; their return values are not written back into source packets.
 
+Source canvases also keep their original X and width in canonical VRAM,
+including when the native scene later refuses the frame. The old canonical
+glyph-affine shader modes are removed. `Canvas::wide_pc` remains temporarily
+as ignored producer metadata; it has no admission, coordinate or sampling
+effect. System no longer sets it, and native scene projection owns the affine.
+
 Admitted HUD layers can use the independent full-window canvas described in
-[native-ui-coordinates.md](native-ui-coordinates.md). PC settings remain drawn
-inside the game's System interface. For System root controls, `bounds16` retains original
+[native-ui-coordinates.md](native-ui-coordinates.md). PC settings stay inside
+the game's original System interface. For System root controls, `bounds16` retains original
 packet coordinates through size/inset validation. Publication derives separate
 `bounds64` for hit testing:
 
@@ -96,6 +118,21 @@ fixtures preserve original projection instructions and original XYZ stores,
 including strict inverse/source validation. System geometry and presentation
 fixtures exercise production consumers with synthetic source packets and
 controlled presentation boundaries.
+
+The authenticated retail AOT also exercises the original actor projector and
+all three packet writers under ASan/UBSan. Their controlled caller and material
+boundaries are documented with the actor fixture; they do not stand in for a
+complete game session. The HUD endpoint at `0x1205C0` is an original conditional
+branch delay-slot store. Its observer runs after that store on either branch,
+while the branch condition is evaluated before the store exactly once.
+
+Model fixtures execute the original transform, projector and both model
+callers, keeping the complete model render function as an explicit controlled
+boundary. A separate original camera/HiPClip/Shape/DMA fixture checks that
+fringe coordinates survive the hardware guardband and produce the original
+matrix and mesh packet references. The graph admission has independent
+ordinary-input and refusal checks. These establish the documented bounded
+contracts, not coverage of every resource graph in the game.
 
 GPU checks must compile the complete shipping shader and exercise native
 projection with pixel readback, including offscreen fringe geometry, explicit

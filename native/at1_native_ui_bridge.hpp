@@ -20,7 +20,8 @@ inline bool admit(const State &state, const at1::native_ui::Canvas &canvas, Targ
     // by the UI producer. Never select a target from the previous draw's PRIM.
     const auto &c = state.ctx[0];
     if ((canvas.sprite_state || canvas.textured_state) && ((c.alpha & 255u) != 0x44u || state.pabe || c.fba ||
-        (c.test & 0x4001u) || !(c.zbuf & (1ull << 32)) ||
+        (c.test & 0x4000u) || ((c.test & 1u) && ((c.test >> 1) & 7u) != 1u) ||
+        !(c.zbuf & (1ull << 32)) ||
         ((c.test & (1u << 16)) && ((c.test >> 17) & 3u) != 1u))) return refuse("source-blend-depth-state");
 
     const auto psm = std::uint32_t(c.frame >> 24) & 63;

@@ -129,7 +129,7 @@ struct PointerSnapshot {
 };
 bool pointer_live();
 bool pointer_collect(std::uint64_t frame, std::uint64_t viewport, PointerSnapshot &);
-bool pointer_present(const PointerSnapshot &, std::uint64_t surface);
+bool pointer_present(const PointerSnapshot &, std::uint64_t surface, bool source_classic = false);
 void pointer_revoke();
 void navigation_revoke(); // EE owner loss/reset, unlike an ordinary consumed click
 // Checked AOT calls are explicit control-flow edges, never c.pc-only observers.

@@ -2,6 +2,8 @@
 // Hardware/cache notifications and flush are recording boundaries, NOT a GPU.
 #include "gs/gpu/gpu.hpp"
 #include "gs/gpu/at1_native_ui_bridge.hpp"
+#include "gs/gpu/hwdraw.hpp"
+#include "at1_hud_packets.hpp"
 #include "native_ui_samples.hpp"
 #include <array>
 #include <cstring>
@@ -25,9 +27,13 @@ Written pages(unsigned bp, unsigned bw, unsigned psm, int x0, int y0, int x1, in
 void hd_written(Written, unsigned) { events.push_back("hd"); }
 void mark_rendered(Written) { events.push_back("rendered"); }
 void stamp_pages(Written, bool) { events.push_back("decode"); }
+bool draw_hud_caption(const State &, const at1::native_ui::Canvas &, const char **) {
+    // This fixture exercises canonical canvases without authenticated HUD
+    // ownership; that separate consumer must never be entered here.
+    throw std::runtime_error("unexpected authenticated HUD caption boundary");
+}
 
 namespace hw {
-struct SceneCanvas { std::uint32_t x{}, y{}, width{}, height{}, logical_w{}, logical_h{}; bool widescreen{}; };
 SceneCanvas next_scene{};
 void scene_position(unsigned pos) {
     if (pos != g_commands.size()) throw std::runtime_error("scene command ordering");
@@ -56,16 +62,18 @@ int main() {
         state.ctx[0].xyoffset = (1728 * 16ull) | ((1824 * 16ull) << 32);
         state.ctx[0].scissor = 127ull << 16 | 63ull << 48;
         g_pc_scene = true;
-        hw::next_scene = {5, 6, 7, 8, 640, 448};
+        hw::next_scene = {5, 6, 7, 8, 640, 448, true};
         auto scene_input = native_ui_samples::grid(1, 3);
         check(draw_native_ui(state, scene_input));
         const auto &scene_params = g_param_records.back();
-        check(scene_params[13] == 0 && scene_params[17] == 640 && scene_params[18] == 448 &&
-              scene_params[19] == 5 && scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8);
+        check(scene_params[2] == 62 && scene_params[4] == 3 && scene_params[13] == 0 &&
+              scene_params[17] == 640 && scene_params[18] == 448 && scene_params[19] == 5 &&
+              scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8 && scene_params[23] == 1);
         check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode"}));
         events.clear();
         hw::next_scene = {};
         check(draw_native_ui(state, scene_input));
+        check(g_param_records.back()[23] == 0);
         check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "hd", "rendered", "decode"}));
         g_pc_scene = false;
         g_arena.clear(); g_commands.clear(); g_param_records.clear();
@@ -163,15 +171,17 @@ int main() {
         c.glyph_opacity=0; events.clear(); check(draw_native_ui(state,c)); check(events.empty());
         c = native_ui_samples::glyph_grid(2,3); c.x=3; c.wide_pc=true;
         events.clear(); check(draw_native_ui(state,c));
-        const auto &affine=g_param_records.back();
-        check(affine[2]==82 && affine[4]==22 && affine[13]==3 && affine[15]==29 && affine[16]==3);
+        // A stale compatibility flag must not squash the canonical write or
+        // select a retired widescreen shader mode.
+        const auto &canonical=g_param_records.back();
+        check(canonical[2]==3 && canonical[4]==29 && canonical[13]==2 && canonical[15]==29 && canonical[16]==3);
         c=native_ui_samples::glyph_grid(4,3);
         for(auto &q:c.glyphs){auto tile=std::make_shared<at1::native_ui::HighGlyph>();tile->fill(0xff);q.glyph.high=tile;}
         events.clear(); check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
-        c.x=3;c.wide_pc=true;check(draw_native_ui(state,c));check(g_param_records.back()[13]==5);
+        c.x=3;c.wide_pc=true;check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
         for(unsigned i=0;i<c.glyphs.size();++i){c.glyphs[i].x=int(i%2)*14;c.glyphs[i].y=int(i/2)*14;c.glyphs[i].fraction24=12;}
         check(at1::native_ui::direct_high_coverage(c));
-        check(draw_native_ui(state,c));check(g_param_records.back()[13]==7);
+        check(draw_native_ui(state,c));check(g_param_records.back()[13]==6);
         c.wide_pc=false;check(draw_native_ui(state,c));check(g_param_records.back()[13]==6);
         c.glyphs.back().glyph.high.reset();events.clear();check(!draw_native_ui(state,c));check(events.empty());
         c = native_ui_samples::glyph_grid(2,3); c.glyphs[0].x=-1;

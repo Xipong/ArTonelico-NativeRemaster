@@ -1256,7 +1256,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if(pc_presented_generation_!=s.pc.generation) {
                 if(!serial(menu_surface_))return;
             }
-            if(!at1_system_menu::pointer_present(s.pc,menu_surface_)){revoke();continue;}
+            if(!at1_system_menu::pointer_present(s.pc,menu_surface_,classic_pc)){revoke();continue;}
             pc_presented_generation_=s.pc.generation;
             if (!s.viewport_matches && !classic_pc) { transport_.clear(); continue; }
             desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!s.pc.root,

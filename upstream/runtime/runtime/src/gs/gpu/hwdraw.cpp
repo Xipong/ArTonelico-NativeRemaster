@@ -1405,9 +1405,9 @@ SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::nati
         return std::pair{std::max(floor_sample, scene_edge(std::min(left, logical), physical, logical)),
                          std::min(ceil_sample, scene_edge(std::min(right + 1, logical), physical, logical))};
     };
-    const auto x = std::uint32_t(SC.widescreen ? canvas.x : at1::native_ui::target_x(canvas));
+    const auto x = std::uint32_t(canvas.x);
     const auto y = std::uint32_t(canvas.y);
-    const auto source_width = SC.widescreen ? canvas.width : at1::native_ui::target_width(canvas);
+    const auto source_width = canvas.width;
     const auto xbounds = [&] {
         if (!SC.widescreen) return axis(x,x+source_width,target.left,target.right,SC.logical_w,SC.width);
         const auto left = std::max(x,target.left), right = std::min(x+source_width,target.right+1);

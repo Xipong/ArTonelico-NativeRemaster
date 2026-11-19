@@ -4,6 +4,7 @@ namespace ps2::at1_input_prompts {void accepted_input(Device){}}
 
 namespace {
 constexpr coords::DisplayMetrics display{1920,1080,1920,1080,1};
+constexpr int display_x96(int x,bool wide) { return wide ? 80*96+72*x : 96*x; }
 void check_chrome(const Fixture &f,unsigned slot,unsigned art) {
     const auto widget=f.widget(slot);
     const auto sprite=page::read<std::uint32_t>(widget);
@@ -11,15 +12,7 @@ void check_chrome(const Fixture &f,unsigned slot,unsigned art) {
     assert(page::read<std::uint16_t>(widget+8)==0); // visible through the guest renderer
     assert(page::read<std::uint16_t>(widget+12)==Fixture::widget_types[art]);
     assert(page::read<std::uint32_t>(widget+24)==0x80808080u+art);
-    if(!f.host.widescreen) {assert(sprite==original);return;}
-    assert(sprite>=f.list+page::text_lines*48+4 && sprite<f.header+page::extra_bytes);
-    for(unsigned i=0;i<(art<3?9u:1u);++i) {
-        const auto source=original+i*20,copy=sprite+i*20;
-        // Widescreen adapts the destination width only, not textures or palette.
-        assert(page::read<std::uint16_t>(copy+10)==12);
-        for(unsigned byte=0;byte<20;++byte)if(byte!=10 && byte!=11)
-            assert(ps2::g_ram[copy+byte]==ps2::g_ram[source+byte]);
-    }
+    assert(sprite==original); // no resolution-dependent clone or compression
 }
 }
 
@@ -29,7 +22,7 @@ int main() {
         const std::vector before(ps2::g_ram+f.widget(0),ps2::g_ram+f.header+page::extra_bytes);
         f.draw();
         assert(std::equal(before.begin(),before.end(),ps2::g_ram+f.widget(0)));
-        assert(captured.wide_pc==wide&&captured.glyph_opacity==128);
+        assert(!captured.wide_pc&&captured.glyph_opacity==128);
         for(unsigned i=0;i<page::plates;++i) {
             check_chrome(f,i,0);check_chrome(f,page::bezel_slot+i,2);
             if(i && i<page::rows) {
@@ -44,25 +37,34 @@ int main() {
 
         // Text and the hit map travel with the original GS owner origin, not
         // with the desktop window or draft output resolution.
-        const auto glyph_x=ui::target_x(captured)+captured.glyphs.front().x*(wide?.75:1.0);
+        const auto glyph_x=ui::target_x(captured)+captured.glyphs.front().x;
         const auto glyph_y=captured.y+captured.glyphs.front().y;
         const auto p=f.collect();
         assert(!p.root&&p.owner==Fixture::owner&&p.epoch==page::view().epoch);
         f.cpu.r[18].sd[0]+=12*16;f.cpu.r[17].sd[0]+=3*16;
         f.draw();const auto moved=f.collect();
-        assert(ui::target_x(captured)+captured.glyphs.front().x*(wide?.75:1.0)==glyph_x+12);
+        assert(ui::target_x(captured)+captured.glyphs.front().x==glyph_x+12);
         assert(captured.y+captured.glyphs.front().y==glyph_y+3);
         for(unsigned i=0;i<page::rows;++i) {
             const auto r=p.bounds[i];assert(r[0]<r[2]&&r[1]<r[3]);
             if (wide) {
                 const int left=179+page::read<std::uint16_t>(f.widget(i)+4);
-                assert(r[0]==left*page::pointer_units && r[2]==(left+322)*page::pointer_units);
+                assert(r[0]==display_x96(left,wide) && r[2]==display_x96(left+322,wide));
                 const auto fallback=page::read<std::uint16_t>(f.list+(i+1)*48+4);
-                const auto displayed=320+3*(179+fallback);
-                assert(displayed>=4*(left+16) && displayed<4*(left+17));
+                assert(179+fallback==left+10);
+                const auto q=std::find_if(captured.glyphs.begin(),captured.glyphs.end(),
+                    [&](const auto &g){return g.y==page::text_style(i+1).y;});
+                assert(q!=captured.glyphs.end());
+                assert(captured.x+q->x>=179+12+fallback);
+                if(i<3)assert(captured.x+q->x==179+12+fallback); // two-column rows
+                const auto last=std::find_if(captured.glyphs.rbegin(),captured.glyphs.rend(),
+                    [&](const auto &g){return g.y==q->y;});
+                assert(last!=captured.glyphs.rend());
+                assert(captured.x*24+ui::right24(*last)<=(left+12+322-10)*24);
             }
-            assert(moved.bounds[i]==(std::array{r[0]+12*page::pointer_units,r[1]+3*page::pointer_units,
-                                               r[2]+12*page::pointer_units,r[3]+3*page::pointer_units}));
+            const auto dx=display_x96(12,wide)-display_x96(0,wide);
+            assert(moved.bounds[i]==(std::array{r[0]+dx,r[1]+3*page::pointer_units,
+                                               r[2]+dx,r[3]+3*page::pointer_units}));
         }
     }
 
@@ -74,8 +76,8 @@ int main() {
         const auto widget=f.widget(page::arrow_slot+i),sprite=page::read<std::uint32_t>(widget);
         const int x=179+page::read<std::uint16_t>(widget+4),y=52+page::read<std::uint16_t>(widget+6);
         const int w=page::read<std::uint16_t>(sprite+10),h=page::read<std::uint16_t>(sprite+12);
-        assert(p.arrows[i]==(std::array{x*page::pointer_units,y*page::pointer_units,
-                                       (x+w)*page::pointer_units,(y+h)*page::pointer_units}));
+        assert(p.arrows[i]==(std::array{display_x96(x,true),y*page::pointer_units,
+                                       display_x96(x+w,true),(y+h)*page::pointer_units}));
         const auto [ax,ay]=Fixture::center(p.arrows[i]);
         assert(desktop_input::pointer_bridge().click(ps2::pc_frame,ax,ay,false).owned);
         f.update();page::HostRequest request;

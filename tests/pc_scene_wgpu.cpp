@@ -49,9 +49,9 @@ void native_canvases() {
     }
     clip(150, 12, 152, 14);
     require(draw_native_ui(state, dense), "dense scene canvas refused");
-    // 96-sample native glyph, with a fractional wide X origin and a glyph
-    // crossing both spatial-tile boundaries. This canvas grows the scratch
-    // allocation while the dense canvas still owns the earlier generation.
+    // 96-sample native glyph at its original source origin, with inert legacy
+    // widescreen metadata and ink crossing both spatial-tile boundaries. This
+    // grows scratch while the dense canvas still owns the earlier generation.
     at1::native_ui::Canvas caption{89, 8, 34, 34, {}, 4};
     auto ink = std::make_shared<at1::native_ui::HighGlyph>();
     ink->fill(0xff);

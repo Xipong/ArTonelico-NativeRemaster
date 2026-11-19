@@ -1752,7 +1752,7 @@ fn raster(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) l
 // pixels. It preserves the same dense sampling/coverage rule at every GS scale.
 // Native 24px alpha4 atlas + bounded spatial quad list. Maximum coverage,
 // rather than last writer or repeated source-over, matches proportional tiles.
-fn native_ui_high_glyph() -> bool { return prm(13u) >= 4u && prm(13u) <= 7u; }
+fn native_ui_high_glyph() -> bool { return prm(13u) == 4u || prm(13u) == 6u; }
 fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
     let base = prm(6u);
     let high = native_ui_high_glyph();
@@ -1780,48 +1780,16 @@ fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
 fn native_ui_glyph_texel(pixel: u32, sub: vec2<u32>) -> u32 {
     return native_ui_glyph_at(vec2<u32>(pixel % prm(4u), pixel / prm(4u)), sub);
 }
-// Exact inverse coverage of the original dense glyph grid under x'=80+3*x/4.
-// One destination invocation owns one sample; no rounded per-glyph origins,
-// forward-splat collisions, or cross-sample writes. Preserve partial edge cells.
-fn native_ui_affine_source(pixel: u32, k: u32) -> u32 {
-    let d = i32(prm(12u));
-    let scale = i32(SCALE);
-    let sub = vec2<i32>(i32(k % SCALE), i32(k / SCALE));
-    let x = i32(prm(2u) + pixel % prm(4u));
-    let y = i32(pixel / prm(4u));
-    let lo = vec2<i32>((x*scale + sub.x)*4*d - (320+3*i32(prm(16u)))*d*scale,
-                      (y*scale + sub.y)*d);
-    let hi = lo + vec2<i32>(4*d, d);
-    let cell = vec2<i32>(3*scale, scale);
-    // Clip in source space only; destination scissor is applied separately.
-    let first = max(lo, vec2<i32>(0)) / cell;
-    let last = min((max(hi, vec2<i32>(0)) + cell - 1) / cell,
-                   vec2<i32>(i32(prm(15u))*d, i32(prm(5u))*d));
-    var alpha = 0u;
-    for (var sy=first.y; sy<last.y; sy+=1) {
-        let wy = max(0, min(hi.y,(sy+1)*cell.y)-max(lo.y,sy*cell.y));
-        for (var sx=first.x; sx<last.x; sx+=1) {
-            let wx = max(0, min(hi.x,(sx+1)*cell.x)-max(lo.x,sx*cell.x));
-            let dense = vec2<u32>(u32(sx),u32(sy));
-            let a = native_ui_glyph_at(dense/u32(d), dense%u32(d)) >> 24u;
-            alpha += a * u32(wx*wy);
-        }
-    }
-    let area = u32(4*d*d);
-    let a = (alpha + area/2u)/area;
-    return select(0u, 0x00ffffffu | (a<<24u), a != 0u);
-}
 // Source cells are 7/48 logical pixels wide/high (14px quad / 96px atlas).
-// Wide X cells are 7/64 after the original 3/4 transform. Integrate directly
-// into each GS sample: density does not appear, and source detail is not first
-// rounded into a 14*density bitmap. Host proves non-overlapping ink bounds.
+// Integrate directly into each original GS sample: density does not appear,
+// and source detail is not first rounded into a 14*density bitmap. Host proves
+// non-overlapping ink bounds. Aspect never changes canonical sample coverage.
 fn native_ui_high_source(pixel: u32, k: u32) -> u32 {
-    let wide=prm(13u)==7u;
-    let unit_x=select(48,64,wide);
+    let unit_x=48;
     let scale=i32(SCALE);
     let sub=vec2<i32>(i32(k%SCALE),i32(k/SCALE));
-    let width=select(prm(4u),prm(15u),wide);
-    let origin=select(48*i32(prm(2u)),5120+48*i32(prm(16u)),wide);
+    let width=prm(4u);
+    let origin=48*i32(prm(2u));
     let lo=vec2<i32>((i32(prm(2u)+pixel%prm(4u))*scale+sub.x)*unit_x-origin*scale,
                     (i32(pixel/prm(4u))*scale+sub.y)*48);
     let hi=lo+vec2<i32>(unit_x,48);
@@ -1839,8 +1807,8 @@ fn native_ui_high_source(pixel: u32, k: u32) -> u32 {
         for(var i=0u;i<count;i+=1u) {
             let q=base+data[base+1u]+data[base+refs+i]*3u;
             let x=i32(data[q]);let y=i32(data[q+1u]);
-            // A wide sample may touch two atlas tiles. Integrate each owned
-            // quad once, even if its spatial reference appears in both lists.
+            // Integrate each owned quad once, even if its spatial reference
+            // appears in both lists.
             if(tx!=first && x<(first+1)*16*24 && x+14*24>first*16*24) { continue; }
             let start=vec2<i32>(x,y)*2*scale;
             let lower=max(lo-start,vec2<i32>(0));
@@ -1878,8 +1846,7 @@ fn native_ui_texel(pixel: u32, p: vec2<u32>) -> u32 {
     return data[prm(6u) + (origin.y + p.y) * width * density + origin.x + p.x];
 }
 fn native_ui_source(pixel: u32, k: u32) -> u32 {
-    if(prm(13u)==6u || prm(13u)==7u) { return native_ui_high_source(pixel,k); }
-    if (prm(13u) == 3u || prm(13u) == 5u) { return native_ui_affine_source(pixel, k); }
+    if(prm(13u)==6u) { return native_ui_high_source(pixel,k); }
     let density = prm(12u); // admitted 1, 2 or 4; never inferred from GS scale
     let sub = vec2<u32>(k % SCALE, k / SCALE);
     if (SCALE % density == 0u) {
@@ -1992,24 +1959,20 @@ fn pc_scene_high_coverage(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
 
 fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     let mode = prm(13u);
-    let wide = mode == 3u || mode == 5u || mode == 7u;
     let native_wide = prm(23u) != 0u;
-    // The native scene owns projection. Source captions keep their original
-    // coordinates even when wide_pc still describes the canonical GS canvas.
-    let old_wide = wide && !native_wide;
-    let origin = vec2<f32>(select(select(f32(prm(2u)), f32(prm(16u)), wide),
-                                       80.0 + 0.75 * f32(prm(16u)), old_wide), f32(prm(3u)));
+    // Source and canonical canvases share their unmodified coordinates.
+    // Only this native target integrates the wider horizontal view.
+    let origin = vec2<f32>(f32(prm(2u)), f32(prm(3u)));
     let source_extent = vec2<f32>(f32(prm(17u)), f32(prm(18u)));
     let inverse_scale = source_extent / vec2<f32>(textureDimensions(pc_scene_color)) * vec2<f32>(select(1.0, 4.0/3.0, native_wide), 1.0);
     let source_left = vec2<f32>(select(0.0, -source_extent.x/6.0, native_wide), 0.0);
-    let inverse_affine = vec2<f32>(select(1.0, 4.0 / 3.0, old_wide), 1.0);
-    let width = select(prm(4u), prm(15u), wide);
+    let width = prm(4u);
     let extent = vec2<f32>(f32(width), f32(prm(5u)));
-    let lo = clamp((vec2<f32>(sample) * inverse_scale + source_left - origin) * inverse_affine, vec2<f32>(0.0), extent);
-    let hi = clamp((vec2<f32>(sample + 1u) * inverse_scale + source_left - origin) * inverse_affine, vec2<f32>(0.0), extent);
+    let lo = clamp(vec2<f32>(sample) * inverse_scale + source_left - origin, vec2<f32>(0.0), extent);
+    let hi = clamp(vec2<f32>(sample + 1u) * inverse_scale + source_left - origin, vec2<f32>(0.0), extent);
     if (any(hi <= lo)) { return vec4<u32>(0u); }
-    let pixel_area = inverse_scale.x * inverse_scale.y * inverse_affine.x;
-    if (mode >= 6u) {
+    let pixel_area = inverse_scale.x * inverse_scale.y;
+    if (mode == 6u) {
         let a = u32(clamp(floor(pc_scene_high_coverage(lo, hi) / pixel_area + 0.5), 0.0, 128.0));
         return vec4<u32>(255u, 255u, 255u, a);
     }

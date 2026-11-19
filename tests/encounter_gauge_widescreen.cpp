@@ -185,8 +185,6 @@ Packets draw(const std::vector<std::uint8_t> &elf,DrawInput in,Route route=Route
 unsigned x(unsigned native_x) { return (1728+native_x)*16; }
 unsigned y(unsigned native_y) { return (1824+native_y)*16; }
 unsigned u(unsigned texel) { return texel*16+8; }
-unsigned low(std::uint64_t word) { return word&65535; }
-
 void retail_sprite(const SpritePacket &p,unsigned left,unsigned right,unsigned top,unsigned bottom,
                    unsigned u0,unsigned u1,unsigned v0,unsigned v1) {
     check(p[2]==342 && p[3]==kTex0,"native sprite PRIM/TEX0");
@@ -195,14 +193,8 @@ void retail_sprite(const SpritePacket &p,unsigned left,unsigned right,unsigned t
     check(p[5]==(u(u0)|(u(v0)<<16)) && p[7]==(u(u1)|(u(v1)<<16)),"native UVs disagree with field capture");
 }
 
-void compare(Packets expected,const Packets &actual,unsigned skip=0) {
-    for (unsigned i=skip;i<expected.size();++i) for (unsigned lane:{6u,8u}) {
-        auto &word=expected[i][lane];
-        const auto fixed=x(640)-(x(640)-low(word))*3/4;
-        check(i<actual.size() && low(actual[i][lane])==fixed,"missing right-anchored gauge XYZ");
-        word=(word&~65535ull)|fixed;
-    }
-    check(expected==actual,"gauge changed a non-X packet byte or unrelated sprite");
+void compare(const Packets &expected,const Packets &actual) {
+    check(expected==actual,"native gauge observation changed source packet bytes");
 }
 }
 
@@ -256,7 +248,7 @@ int main(int argc,char **argv) { try {
     check(patch.begin_frame(++frame),"foreign controls frame");
     check(draw(elf,{100},Route::foreign_caller)==foreign,"foreign caller admitted");
     check(draw(elf,{100},Route::cloned_list)==clone,"copied list admitted");
-    compare(wrong,draw(elf,{100},Route::wrong_sprite),1);
+    compare(wrong,draw(elf,{100},Route::wrong_sprite));
     check(patch.finish_frame(frame).ui_vertices==4,"wrong resource pairing admitted");
     check(patch.begin_frame(++frame),"movie frame");
     patch.movie_packet();

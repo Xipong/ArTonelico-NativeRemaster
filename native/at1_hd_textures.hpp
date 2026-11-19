@@ -146,6 +146,14 @@ public:
     // responsible for fallback. Returned pixels survive subsequent reset/write.
     static constexpr std::size_t snapshot_pixel_limit = 4u << 20;
     std::shared_ptr<const TextureSnapshot> snapshot(const Request &, SnapshotStatus * = nullptr);
+    // required is a nonempty rectangle of already-normalized source texels,
+    // inside TEX0. The caller owns CLAMP/wrap and sampling-footprint decisions.
+    // Original pixels contain exactly this rectangle. A DDS is cropped to the
+    // enclosing integral GS/DDS grid, preserving its exact texel density;
+    // source_rect may therefore be wider than required at fractional scales.
+    // Only required source texels/CLUT entries need to be known. The existing
+    // replacement-key resolver may independently require a wider known region.
+    std::shared_ptr<const TextureSnapshot> snapshot(const Request &, TextureRect required, SnapshotStatus * = nullptr);
     void count_draw(std::uint64_t n) { stats_.draw += n; }
     void refuse() { ++stats_.reject; }
     const Stats &stats() const { return stats_; }
@@ -207,6 +215,7 @@ private:
     bool ensure_tracking();
     void clear_tracking();
     std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused);
+    std::shared_ptr<const TextureSnapshot> snapshot_region(const Request &, const TextureRect *, SnapshotStatus *);
     bool can_fit(std::size_t bytes) const;
 };
 } // namespace at1::hd

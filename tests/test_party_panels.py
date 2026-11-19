@@ -34,6 +34,22 @@ def main():
     for name,s,a,b in [('caps',s5,0x1147e8,0x114a28),('sprite_wrapper',s5,0x114a28,0x114a90),('fill',s5,0x114ccc,0x114f44),('fill_wrapper',s5,0x1158f0,0x115948),('strip',s8,0x123bd8,0x123f40),('rotate_x',s4,0x113784,0x1137bc),('rotate_y',s4,0x1137bc,0x1137f4)]:
         producers[name]=part(s,a,b)
     sC=out['unit_000C.cpp'].decode()
+    # The authenticated producers keep their original stores. Observers run
+    # beside those stores; their host-layout return values never enter RAM.
+    cached=part(sC,0x131c2c,0x131f14)
+    restored=cached
+    for offset in (72,88):
+        store=f'    st64((c.r[12].w[0] + {offset}u), c.r[14].d[0]);\n'
+        observed=store+'    (void)ps2::at1_widescreen::session().text_xyz(c.r[14].d[0]);\n'
+        assert restored.count(observed)==1
+        restored=restored.replace(observed,store,1)
+    assert restored==part(files['unit_000C.cpp'].decode(),0x131c2c,0x131f14)
+    for source in (18,19):
+        original=f'    ld128((c.r[{source}].w[0]) & ~15u, c.r[15]);\n'
+        original+='    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n'
+        assert files['unit_000C.cpp'].decode().count(original)==1
+        assert sC.count(original+'    (void)ps2::at1_widescreen::session().observe_text_cache_miss(c);\n')==1
+    assert 'text_fallback_xyz(' not in sC
     producers['cached_text']=part(sC,0x131c2c,0x131f14)
     producers['frame_init']=part(s7,0x11fbf0,0x11fc64)
     prologue=part(s5,0x116588,0x116608).split('    c.r[15].sd[0] = static_cast<std::int32_t>(0x00A80000u);')[0]

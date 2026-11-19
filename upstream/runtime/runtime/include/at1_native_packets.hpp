@@ -1,5 +1,6 @@
 #pragma once
 #include "at1_native_ui.hpp"
+#include "at1_hud_packets.hpp"
 #include "ps2/scratch_revision.hpp"
 #include <cstring>
 #include <limits>
@@ -18,10 +19,12 @@ struct Message {
     std::uint32_t qwc=5, claim_count=0;
     std::array<Claim,kMaxClaims> claims{};
     std::array<std::uint8_t,kBankBytes> packet{};
+    hud_packets::Claims hud{};
 };
-static_assert(sizeof(Claim)==16 && sizeof(Message)==9224 && std::is_trivially_copyable_v<Message>);
+static_assert(sizeof(Claim)==16 && std::is_trivially_copyable_v<Message>);
 inline bool valid_message(const Message &m) {
-    if(m.qwc<5 || m.qwc>kBankBytes/16 || !m.claim_count || m.claim_count>kMaxClaims)return false;
+    if(!m.qwc || m.qwc>kBankBytes/16 || (!m.claim_count&&!m.hud.count) || m.claim_count>kMaxClaims ||
+       !hud_packets::valid(m.hud,m.qwc*16) || (m.claim_count&&m.qwc<5))return false;
     unsigned end=0;
     for(unsigned i=0;i<m.claim_count;++i){
         const auto &c=m.claims[i];
@@ -38,8 +41,8 @@ inline std::array<std::array<std::optional<Pending>,kMaxClaims>,2> pending;
 inline std::array<std::optional<Queued>,64> queued;
 inline std::uint64_t next_token=1;
 inline bool exhausted=false;
-inline void discard_pending() { std::lock_guard lock(mutex); for(auto &bank:pending)for(auto &p:bank)p.reset(); }
-inline void reset() { std::lock_guard lock(mutex);for(auto &bank:pending)for(auto &p:bank)p.reset();for(auto &q:queued)q.reset(); }
+inline void discard_pending() { std::lock_guard lock(mutex); for(auto &bank:pending)for(auto &p:bank)p.reset();hud_packets::discard_pending(); }
+inline void reset() { std::lock_guard lock(mutex);for(auto &bank:pending)for(auto &p:bank)p.reset();for(auto &q:queued)q.reset();hud_packets::reset(); }
 inline bool shape(std::span<const std::uint8_t,80> p) {
     std::array<std::uint64_t,3> h{};std::memcpy(h.data(),p.data(),24);
     return h[0]==0x8400000000008001ull && h[1]==0xf5353160ull && h[2]==0x156;
@@ -65,7 +68,8 @@ inline bool stage(unsigned offset,std::span<const std::uint8_t,80> packet,native
 // Take once, including mismatches. A later identical rewrite cannot resurrect
 // provenance: every scratchpad write advances a per-quadword revision.
 inline bool seal(unsigned offset,std::span<const std::uint8_t> packet,Message &message) {
-    if((offset!=0 && offset!=kBankBytes) || packet.size()<80 || packet.size()>kBankBytes || (packet.size()&15))return false;
+    if((offset!=0 && offset!=kBankBytes) || packet.empty() || packet.size()>kBankBytes || (packet.size()&15))return false;
+    auto hud=hud_packets::seal(offset,packet);
     std::lock_guard lock(mutex);
     auto &bank=pending[offset/kBankBytes];
     // Move the complete bank out first: every attempt is terminal, including
@@ -76,12 +80,12 @@ inline bool seal(unsigned offset,std::span<const std::uint8_t> packet,Message &m
         auto &item=*slot;
         if(item.revision.offset<offset)continue;
         const unsigned caption=item.revision.offset-offset;
-        if(caption>packet.size()-80 || !ps2::scratch_revision::matches(item.revision) ||
+        if(packet.size()<80 || caption>packet.size()-80 || !ps2::scratch_revision::matches(item.revision) ||
            !std::equal(item.packet.begin(),item.packet.end(),packet.begin()+caption))continue;
         sorted[count++]=&item;
     }
     std::sort(sorted.begin(),sorted.begin()+count,[](const auto*a,const auto*b){return a->revision.offset<b->revision.offset;});
-    Message next{};next.qwc=unsigned(packet.size()/16);unsigned end=0;
+    Message next{};next.qwc=unsigned(packet.size()/16);next.hud=std::move(hud);unsigned end=0;
     for(unsigned i=0;i<count && !exhausted;++i){
         auto &item=*sorted[i];const unsigned caption=item.revision.offset-offset;
         if(caption<end)continue;
@@ -92,7 +96,7 @@ inline bool seal(unsigned offset,std::span<const std::uint8_t> packet,Message &m
         *free=Queued{token,item.packet,std::move(item.canvas)};
         next.claims[next.claim_count++]={token,caption,0};end=caption+80;
     }
-    if(!next.claim_count)return false;
+    if(!next.claim_count&&!next.hud.count)return false;
     std::copy(packet.begin(),packet.end(),next.packet.begin());message=next;return true;
 }
 
@@ -110,6 +114,7 @@ inline void drop(std::uint64_t token) {
     std::lock_guard lock(mutex);for(auto&q:queued)if(q&&q->token==token){q.reset();break;}
 }
 inline void drop_message(const Message &message) {
+    hud_packets::drop(message.hud);
     std::lock_guard lock(mutex);
     const auto n=std::min<unsigned>(message.claim_count,kMaxClaims);
     for(unsigned i=0;i<n;++i)for(auto &q:queued)
