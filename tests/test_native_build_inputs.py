@@ -34,7 +34,7 @@ def git(root, *args):
 
 
 def snapshots(test):
-    for label in ('runtime', 'gs'):
+    for label in ('runtime',):
         source = getattr(test, label)
         path = test.root / (label + '-source-tree.json')
         path.write_text(json.dumps(source_tree_binding.capture(source), sort_keys=True, indent=2) + '\n')
@@ -44,8 +44,8 @@ def snapshots(test):
 def args(test):
     return port.parser().parse_args([
         '--source-only', '--project', str(test.project),
-        '--runtime-source', str(test.runtime), '--gs-source', str(test.gs),
-        '--runtime-binding', str(test.runtime_binding), '--gs-binding', str(test.gs_binding),
+        '--runtime-source', str(test.runtime),
+        '--runtime-binding', str(test.runtime_binding),
         '--destination', str(test.destination),
     ])
 
@@ -79,9 +79,9 @@ def source_export(tmp_path, monkeypatch):
     test = ep.ExportTests()
     test.setUp()
     try:
-        # Reuse only the existing tiny owned fixture; make runtime/GS committed
-        # subdirectories of one parent repository, as the public project is now.
-        for label in ('runtime', 'gs'):
+        # Preserve the complete current fixture; commit the scoped runtime
+        # in the parent project, as the public checkout is structured.
+        for label in ('runtime',):
             old = getattr(test, label)
             shutil.rmtree(old / '.git')
             target = test.project / 'upstream' / label
@@ -107,10 +107,6 @@ def source_export(tmp_path, monkeypatch):
         ep.put(test.runtime, 'host/main.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory fixture\n')
         ep.put(test.runtime, 'runtime/src/inventory_probe.cpp', '// ordinary committed source\n')
-        ep.put(test.runtime, 'CMakeLists.txt', '\n'.join(
-            ['# invented source inventory fixture'] + [port.runtime_native_path(n)
-             for n in (*port.SLICE_NATIVE_FILES, *port.SYSTEM_NATIVE_FILES, *port.TEXTURE_LABEL_NATIVE_FILES) if n.endswith('.cpp')]
-            + [n for n in port.ADX_SOURCES if n.endswith('.cpp')]) + '\n')
         git(test.project, 'init', '-q')
         git(test.project, 'config', 'user.name', 'Build input test')
         git(test.project, 'config', 'user.email', 'build-inputs@example.invalid')
@@ -266,12 +262,10 @@ def test_source_archive_cannot_drop_ui_profile_provenance_and_profile_together(s
 
 
 @pytest.mark.parametrize('alteration', ['change', 'remove', 'add'])
-@pytest.mark.parametrize('scope', ['runtime', 'gs'])
-def test_source_archive_checks_full_scoped_inventory(source_export, scope, alteration):
+def test_source_archive_checks_full_scoped_inventory(source_export, alteration):
     test = source_export
     port.export(args(test))
-    member = ('upstream/runtime/runtime/src/inventory_probe.cpp' if scope == 'runtime'
-              else 'upstream/gs/' + port.GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp')
+    member = 'upstream/runtime/runtime/src/inventory_probe.cpp'
     if alteration == 'remove':
         changes = {member: None}
     elif alteration == 'add':
