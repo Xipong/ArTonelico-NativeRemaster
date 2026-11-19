@@ -22,12 +22,16 @@ def test_actual_win32_action_dependencies(tmp_path):
         (project/'tests').mkdir();(project/'tests/run_desktop_input.py').write_bytes((ROOT/'tests/run_desktop_input.py').read_bytes());(project/'tests/desktop_input_win32.cpp').write_text('// no executable compilation in this metadata test\n')
         (project/'native').mkdir();(project/'native/at1_input_prompts.hpp').write_text('// receipt fixture\n')
         queue_dependencies=(runtime/'host/native_action_queue.hpp',runtime/'runtime/include/at1_input_events.hpp',project/'native/at1_input_events.hpp')
+        window_dependencies=tuple(path for name in ('at1_window_ui.hpp','at1_native_ui.hpp','at1_ui_coordinates.hpp')
+                                  for path in (project/'native'/name,runtime/'runtime/include'/name))
         if current:
             (runtime/'host/window.cpp').write_text('#include "native_action_queue.hpp"\n')
             for path in queue_dependencies:
                 path.parent.mkdir(parents=True,exist_ok=True)
                 source=HOST/path.name if path.name=='native_action_queue.hpp' else ROOT/'native'/path.name
                 path.write_bytes(source.read_bytes())
+            for path in window_dependencies:
+                path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes((ROOT/'native'/path.name).read_bytes())
         sdk=base/'sdk';sdl=sdk/'ps2-native-deps/windows-x64/sdl2/bin';sdl.mkdir(parents=True);(sdl/'SDL2.dll').write_bytes(b'not-executable')
         out=base/'out';out.mkdir();(out/'desktop-input.exe').write_bytes(b'not-executable')
         with patch.object(consumer,'__file__',str(project/'tests/run_desktop_input.py')),patch.dict(os.environ,{'AGENT_OUT_DIR':str(out),'AGENT_RUN_DIR':str(out)},clear=True),patch.object(sys,'argv',['run_desktop_input.py','--runtime',str(runtime),'--sdk-root',str(sdk)]),patch.object(consumer,'winpath',side_effect=str),patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as run:
@@ -40,7 +44,7 @@ def test_actual_win32_action_dependencies(tmp_path):
                 key=str(runtime/'host'/header)
                 assert (key in receipt['sources'])==current
                 if current:assert receipt['sources'][key]==hashlib.sha256((runtime/'host'/header).read_bytes()).hexdigest()
-            for path in queue_dependencies:
+            for path in (*queue_dependencies,*window_dependencies):
                 assert (str(path) in receipt['sources'])==current
                 if current:assert receipt['sources'][str(path)]==hashlib.sha256(path.read_bytes()).hexdigest()
             assert len(run.call_args_list)==3
@@ -51,7 +55,7 @@ def test_actual_win32_action_dependencies(tmp_path):
                     with pytest.raises(FileNotFoundError):consumer.main()
                     assert len(run.call_args_list)==3
                     path.write_bytes(body)
-                for path in queue_dependencies:
+                for path in (*queue_dependencies,*window_dependencies):
                     body=path.read_bytes();path.unlink()
                     with pytest.raises(FileNotFoundError):consumer.main()
                     assert len(run.call_args_list)==3

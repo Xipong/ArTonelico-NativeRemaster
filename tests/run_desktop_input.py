@@ -44,7 +44,8 @@ def main() -> int:
     # when this selected transport actually includes the extracted protocol.
     if '#include "native_input_protocol.hpp"' in (runtime / 'host/desktop_pointer.hpp').read_text():
         sources.append(runtime / 'host/native_input_protocol.hpp')
-    if '#include "native_input_coordinates.hpp"' in (runtime / 'host/desktop_input.hpp').read_text():
+    if any('#include "native_input_coordinates.hpp"' in (runtime / 'host' / name).read_text()
+           for name in ('desktop_input.hpp', 'desktop_pointer.hpp')):
         sources.append(runtime / 'host/native_input_coordinates.hpp')
     if '#include "native_button_state.hpp"' in (runtime / 'host/desktop_input.hpp').read_text():
         sources.append(runtime / 'host/native_button_state.hpp')
@@ -55,6 +56,10 @@ def main() -> int:
         sources += [runtime / 'host/native_action_queue.hpp',
                     runtime / 'runtime/include/at1_input_events.hpp',
                     Path(__file__).resolve().parents[1] / 'native/at1_input_events.hpp']
+    if '#include "at1_window_ui.hpp"' in (runtime / 'host/desktop_input.hpp').read_text():
+        for header in ('at1_window_ui.hpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp'):
+            sources += [runtime / 'runtime/include' / header,
+                        Path(__file__).resolve().parents[1] / 'native' / header]
     hashes = {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     flags = ['-std=c++20', '-O2', '-g0', '-static', '-municode', '-DSDL_MAIN_HANDLED', '-Wall', '-Wextra', '-Werror',
              '-I' + winpath(Path(__file__).resolve().parents[1] / 'native'), '-I' + winpath(runtime / 'host'), '-I' + winpath(runtime / 'runtime/include'), '-I' + winpath(sdl / 'include/SDL2')]

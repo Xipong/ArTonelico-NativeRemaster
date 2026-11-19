@@ -19,6 +19,12 @@ def test_actual_win32_button_dependency(tmp_path):
         if current:(runtime/'host/native_button_state.hpp').write_bytes((HOST/'native_button_state.hpp').read_bytes())
         (project/'tests').mkdir();(project/'tests/run_desktop_input.py').write_bytes((ROOT/'tests/run_desktop_input.py').read_bytes());(project/'tests/desktop_input_win32.cpp').write_text('// no executable compilation in this metadata test\n')
         (project/'native').mkdir();(project/'native/at1_input_prompts.hpp').write_text('// receipt fixture\n')
+        if current:
+            for name in ('native_action_state.hpp','source_pad_projection.hpp','sdl_input_events.hpp'):
+                (runtime/'host'/name).write_bytes((HOST/name).read_bytes())
+            for name in ('at1_window_ui.hpp','at1_native_ui.hpp','at1_ui_coordinates.hpp'):
+                for target in (project/'native'/name,runtime/'runtime/include'/name):
+                    target.parent.mkdir(parents=True,exist_ok=True);target.write_bytes((ROOT/'native'/name).read_bytes())
         sdk=base/'sdk';sdl=sdk/'ps2-native-deps/windows-x64/sdl2/bin';sdl.mkdir(parents=True);(sdl/'SDL2.dll').write_bytes(b'not-executable')
         out=base/'out';out.mkdir();(out/'desktop-input.exe').write_bytes(b'not-executable')
         with patch.object(consumer,'__file__',str(project/'tests/run_desktop_input.py')),patch.dict(os.environ,{'AGENT_OUT_DIR':str(out),'AGENT_RUN_DIR':str(out)},clear=True),patch.object(sys,'argv',['run_desktop_input.py','--runtime',str(runtime),'--sdk-root',str(sdk)]),patch.object(consumer,'winpath',side_effect=str),patch.object(consumer.subprocess,'run',return_value=SimpleNamespace(returncode=0,stdout='',stderr='')) as run:
