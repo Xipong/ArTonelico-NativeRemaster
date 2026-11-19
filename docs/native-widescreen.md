@@ -39,9 +39,11 @@ The existing 4:3 and 16:9 setting is retained; arbitrary ultrawide projection is
 outside this change.
 
 An original full-scene scissor expands to the native target. An explicit
-partial scissor is transformed with its geometry. Eligible primitives lying
-outside only the original GS scissor still reach the native scene path, while
-the canonical GS raster continues to discard them. Full-surface clears,
+partial scissor is transformed with its geometry. Eligible triangles and
+sprites lying outside only the original GS scissor still reach the native
+scene path, while the canonical GS raster continues to discard them.
+Already-admitted lines and points receive native projection; wholly
+GS-clipped discrete cells are not newly retained by this seam. Full-surface clears,
 fades and admitted identity feedback cover the whole native target. Feedback
 offsets and source-authored canvas placement use the same projection.
 
