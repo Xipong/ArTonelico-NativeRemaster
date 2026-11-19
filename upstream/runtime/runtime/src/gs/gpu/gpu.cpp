@@ -5086,7 +5086,9 @@ static WGPUPresentMode choose_surface_mode(const WGPUSurfaceCapabilities &caps, 
     if (request<0 || request>=int(kWindowPresentModes.size())) return WGPUPresentMode_Undefined;
     if (request && offered(kWindowPresentModes[request])) return kWindowPresentModes[request];
     if (request && !allow_auto) return WGPUPresentMode_Undefined;
-    for (const auto mode:{WGPUPresentMode_Mailbox,WGPUPresentMode_Immediate,WGPUPresentMode_Fifo})
+    // Auto must not present asynchronously mid-scanout. Immediate and
+    // FifoRelaxed remain available as explicit latency/tearing tradeoffs.
+    for (const auto mode:{WGPUPresentMode_Mailbox,WGPUPresentMode_Fifo})
         if (offered(mode)) return mode;
     return WGPUPresentMode_Undefined;
 }
@@ -5182,20 +5184,23 @@ bool attach_surface(const SurfaceTarget &target) {
             break;
         }
     g_present_capture.configure(caps.usages, g_surface_format);
-    g_present_mode = WGPUPresentMode_Fifo;
-    for (const WGPUPresentMode wanted : {WGPUPresentMode_Immediate, WGPUPresentMode_Mailbox})
-        for (std::size_t i = 0; i < caps.presentModeCount; ++i)
-            if (caps.presentModes[i] == wanted) g_present_mode = wanted;
     // PS2_PRESENT_MODE=fifo, relaxed, mailbox or immediate asks for one mode (when the surface offers it); PS2_FRAME_LATENCY=1..8 sets how many
     // pictures the swap chain keeps in flight. Both are for experiments (docs/speed.md); the log line below says what is used.
+    g_boot_present_request = 0;
     if (std::string want = os::env("PS2_PRESENT_MODE"); !want.empty()) {
         for (char &c : want) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
         const WGPUPresentMode asked = want == "fifo" ? WGPUPresentMode_Fifo : want == "relaxed" ? WGPUPresentMode_FifoRelaxed : want == "mailbox" ? WGPUPresentMode_Mailbox : want == "immediate" ? WGPUPresentMode_Immediate : WGPUPresentMode_Undefined;
         g_boot_present_request=int(std::find(kWindowPresentModes.begin(),kWindowPresentModes.end(),asked)-kWindowPresentModes.begin());
-        bool offered = false;
-        for (std::size_t i = 0; i < caps.presentModeCount; ++i) offered |= caps.presentModes[i] == asked;
-        if (offered) g_present_mode = asked;
-        else std::fprintf(stderr, "[gpu] PS2_PRESENT_MODE=%s is not fifo, relaxed, mailbox or immediate, or this surface does not offer it: ignored\n", want.c_str());
+        if (!g_boot_present_request || choose_surface_mode(caps,g_boot_present_request,false)==WGPUPresentMode_Undefined)
+            std::fprintf(stderr, "[gpu] PS2_PRESENT_MODE=%s is not fifo, relaxed, mailbox or immediate, or this surface does not offer it: ignored\n", want.c_str());
+    }
+    g_present_mode = choose_surface_mode(caps,g_boot_present_request,true);
+    if (g_present_mode == WGPUPresentMode_Undefined) {
+        std::fprintf(stderr, "[gpu] surface attach refused: no supported presentation mode\n");
+        wgpuSurfaceCapabilitiesFreeMembers(caps);
+        wgpuSurfaceRelease(g_surface);
+        g_surface = nullptr;
+        return surface_attach_failed();
     }
     if (const int latency = std::atoi(os::env("PS2_FRAME_LATENCY").c_str()); latency >= 1 && latency <= 8) g_frame_latency = static_cast<std::uint32_t>(latency);
     {

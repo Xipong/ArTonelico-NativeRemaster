@@ -173,6 +173,16 @@ extern "C" void wgpuSurfaceCapabilitiesFreeMembers(WGPUSurfaceCapabilities){}
 /*HELPERS*/
 /*TRANSACTION*/
 int main(){
+    const WGPUPresentMode modes[]={WGPUPresentMode_Immediate,WGPUPresentMode_FifoRelaxed,WGPUPresentMode_Fifo,WGPUPresentMode_Mailbox};
+    WGPUSurfaceCapabilities caps=WGPU_SURFACE_CAPABILITIES_INIT;caps.presentModes=modes;caps.presentModeCount=3;
+    assert(choose_surface_mode(caps,0,true)==WGPUPresentMode_Fifo); // observed RX 6800 XT caps
+    assert(choose_surface_mode(caps,3,false)==WGPUPresentMode_Immediate);
+    assert(choose_surface_mode(caps,4,false)==WGPUPresentMode_FifoRelaxed);
+    assert(choose_surface_mode(caps,2,true)==WGPUPresentMode_Fifo); // unsupported stored mailbox
+    caps.presentModeCount=4;
+    assert(choose_surface_mode(caps,0,true)==WGPUPresentMode_Mailbox);
+    caps.presentModeCount=2;
+    assert(choose_surface_mode(caps,0,true)==WGPUPresentMode_Undefined);
     g_video_limits.maxTextureDimension2D=4096;
     g_video_limits.maxStorageBufferBindingSize=64u<<20;
     g_video_limits.maxBufferSize=64u<<20;

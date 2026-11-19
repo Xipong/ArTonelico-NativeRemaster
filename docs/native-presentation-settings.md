@@ -20,8 +20,8 @@ ArTonelico.exe --present-mode fifo --frame-latency 2
 queue latency). Defaults are `auto` and `0`. These settings do not change the
 presentation FPS cap, EE/game speed, audio clock, or original animation rate.
 
-FIFO requests synchronized presentation. Immediate may tear. Mailbox and relaxed
-FIFO depend on surface support. The native backend checks the supported-mode
+Auto uses Mailbox when offered and otherwise uses synchronized FIFO. Immediate
+and relaxed FIFO may tear and are only selected explicitly. The native backend checks the supported-mode
 list and logs the actual mode if the requested one is unavailable. Queue latency
 is a backend request, not a measurement of input latency.
 
