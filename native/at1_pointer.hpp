@@ -1,4 +1,5 @@
 #pragma once
+#include "at1_ui_coordinates.hpp"
 #include <array>
 #include <cstdint>
 #include <span>
@@ -8,11 +9,8 @@
 namespace ps2::at1_pointer {
 inline constexpr std::string_view retail_sha256 =
     "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
-struct Rect { int left{}, top{}, right{}, bottom{}; }; // half-open native 640x448
-struct Viewport {
-    double left{}, top{}, width{}, height{}; // host coordinates, SAME units as Event
-    std::uint64_t revision{}; // change on resize/DPI/crop/presentation transform
-};
+using Rect = ::at1::ui_coordinates::Rect;
+using Viewport = ::at1::ui_coordinates::Viewport;
 struct Binding {
     std::uint32_t descriptor{};
     std::uint64_t generation{}; // parent owns setup-entry/reload/free/reset invalidation

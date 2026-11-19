@@ -1,0 +1,79 @@
+#include "at1_ui_coordinates.hpp"
+#include "at1_native_ui.hpp"
+#include "at1_battle_hud.hpp"
+#include <cassert>
+#include <cmath>
+#include <iostream>
+#include <limits>
+
+namespace ui = at1::ui_coordinates;
+int main() {
+    unsigned checks = 0;
+    const auto check = [&](bool ok) { ++checks; assert(ok); };
+    for (const auto size : {std::array{1280,720}, std::array{1920,1080},
+                           std::array{2560,1440}, std::array{3840,2160}, std::array{2561,1441}}) {
+        for (const bool wide : {false,true}) for (double dpi : {1.0,1.25,1.5,2.0}) {
+            const double physical_width = wide ? size[0] : size[1]*4.0/3.0;
+            const ui::Viewport host{(size[0]-physical_width)/2.0/dpi,0,
+                                    physical_width/dpi,size[1]/dpi,7};
+            check(ui::valid(host));
+            for (const ui::Point point : {ui::Point{0,0},ui::Point{34.125,50.0625},
+                    ui::Point{123.5,291.9375},ui::Point{639.75,447.75}}) {
+                const auto mapped = ui::to_host(host,point);
+                ui::Point decoded{-9,-9};
+                check(ui::pick(host,mapped,decoded));
+                check(std::abs(decoded.x-point.x)<1e-10 && std::abs(decoded.y-point.y)<1e-10);
+                // A native row uses logical bounds, independent of viewport or DPI.
+                check(ui::contains({100,266,291,292},decoded)==ui::contains({100,266,291,292},point));
+            }
+            ui::Point untouched{12,13};
+            check(!ui::pick(host,{host.left-1e-5,host.top},untouched));
+            check(!ui::pick(host,{host.left+host.width,host.top},untouched));
+            check(!ui::pick(host,{host.left,host.top+host.height},untouched));
+            check(untouched.x==12 && untouched.y==13);
+        }
+    }
+    for (double bad : {0.0,-1.0,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN()}) {
+        check(!ui::valid({0,0,bad,448,1}));
+        check(!ui::valid({0,0,640,bad,1}));
+    }
+    check(!ui::valid({1e100,0,1,1,1})); // collapsed double endpoint
+    check(!ui::valid({0,0,640,448,0}));
+    for (int x = 0; x < 65536; ++x) {
+        const std::uint64_t packed = 0x9123ffffa3210000ull | unsigned(x);
+        check(ui::wide_gs_xyz(packed)==((packed & ~0xffffull)|((3u*unsigned(x)+32768u)/4u)));
+        check(ps2::at1_battle_hud::right_xyz(packed)==((packed & ~0xffffull)|((3u*unsigned(x)+37888u)/4u)));
+    }
+    for (const bool wide : {false,true}) {
+        const auto viewport=ui::normalized_viewport(wide,19);
+        for (double x : {0.0,0.0625,100.25,320.0,639.9375}) {
+            const auto displayed=wide?ui::wide_x(x):x;
+            const auto host=ui::to_host(viewport,{x,123.5});
+            check(std::abs(host.x/65536*640-displayed)<1e-12);
+            check(std::abs(ui::to_logical(viewport,host).x-x)<1e-12);
+            if(wide) check(std::abs(ui::original_x(displayed)-x)<1e-12);
+        }
+    }
+    // Exhaustively compare the integer transport rectangle to the exact
+    // half-open logical hit. Fractional right edges used to lose one sample.
+    for (const auto r : {std::array{161,161,321,337},std::array{1600,3201,4399,5927},
+                        std::array{0,0,10240,7168},std::array{10239,7167,10240,7168}}) {
+        const auto n=ui::normalized_bounds(r,16);
+        const int cx=(n[0]+n[2]-1)/2,cy=(n[1]+n[3]-1)/2;
+        for (int x=0;x<65536;++x)
+            check(ui::normalized_hit(x,cy,r,16)==(x>=n[0]&&x<n[2]));
+        for (int y=0;y<65536;++y)
+            check(ui::normalized_hit(cx,y,r,16)==(y>=n[1]&&y<n[3]));
+    }
+    check(!ui::normalized_hit(65536,0,{0,0,640,448}));
+    check(ui::normalized_hit(65535,65535,{0,0,640,448}));
+    check(!ui::normalized_hit(-1,0,{0,0,640,448}));
+    check(ui::normalized_bounds({0,0,1,1})==std::array<int,4>{0,0,103,147});
+    for (int x=0;x<640;++x) {
+        at1::native_ui::Canvas canvas{x,0,17,14,{}};canvas.wide_pc=true;
+        const int first=at1::native_ui::target_x(canvas);
+        const int last=first+int(at1::native_ui::target_width(canvas));
+        check(first==std::floor(ui::wide_x(x)) && last==std::ceil(ui::wide_x(x+17)));
+    }
+    std::cout << "{\"checks\":" << checks << ",\"game_launched\":false}\n";
+}

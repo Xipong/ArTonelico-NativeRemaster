@@ -1,4 +1,5 @@
 #include "at1_dialogue_pointer.hpp"
+#include "at1_ui_coordinates.hpp"
 #include "desktop_pointer.hpp"
 #include <algorithm>
 #include <limits>
@@ -227,10 +228,8 @@ std::uint32_t Bridge::pressed_read(std::span<const std::uint8_t> r, std::uint32_
         if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>65535 ||
             command.y<0 || command.y>65535) continue;
         const auto b=presented_.rect;
-        // Exact integer comparisons implement x/65536*640,y/65536*448.
-        const auto x=std::int64_t(command.x)*640, y=std::int64_t(command.y)*448;
-        if (x<std::int64_t(b.left)*65536 || x>=std::int64_t(b.right)*65536 ||
-            y<std::int64_t(b.top)*65536 || y>=std::int64_t(b.bottom)*65536) continue;
+        if (!::at1::ui_coordinates::normalized_hit(command.x,command.y,
+                {b.left,b.top,b.right,b.bottom})) continue;
         injected_=true; last_injected_frame_=frame;
         // Retire this publication/queue even if the original edge was already
         // pressed. A second queued click must not fast-forward AND advance.

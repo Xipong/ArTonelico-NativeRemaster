@@ -6,7 +6,7 @@ source guards, mode selection and staged-file validation.
 """
 from types import MappingProxyType
 
-EVD_SOURCES = ('native/at1_pointer.hpp', 'native/at1_pointer.cpp',
+EVD_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_pointer.hpp', 'native/at1_pointer.cpp',
                'native/at1_pointer_runtime.hpp', 'native/at1_pointer_runtime.cpp')
 DESKTOP_ADAPTER_SOURCES = tuple('native/'+name+ext for name in
     ('at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer',

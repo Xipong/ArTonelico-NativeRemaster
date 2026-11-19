@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2/memory.hpp"
+#include "at1_ui_coordinates.hpp"
 #include <array>
 #include <cstdint>
 
@@ -8,8 +9,7 @@ namespace ps2::at1_battle_hud {
 // Screen coordinates are 12.4 GS XYZ, still in the original 640-wide raster.
 // Undo the 4/3 present stretch about its right edge, not the panel's edge.
 constexpr std::uint64_t right_xyz(std::uint64_t xyz) noexcept {
-    constexpr unsigned right = (1728 + 640) * 16;
-    return (xyz & ~std::uint64_t{0xffff}) | ((3 * (xyz & 0xffff) + right) / 4);
+    return ::at1::ui_coordinates::wide_gs_xyz(xyz, ::at1::ui_coordinates::Anchor::right);
 }
 
 namespace detail {

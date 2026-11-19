@@ -65,10 +65,10 @@ TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text
 RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
                    'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp')
-SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_pc_settings_model.hpp')
+SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp', 'at1_pc_settings_model.hpp')
 SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
 NAME_NATIVE_FILES = ('at1_name_text.hpp', 'at1_name_text.cpp')
-TEXTURE_LABEL_NATIVE_FILES = ('at1_texture_labels.hpp', 'at1_texture_labels.cpp',
+TEXTURE_LABEL_NATIVE_FILES = ('at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
                  'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp')
 TEXTURE_LABEL_PACKAGE = 'localization/ru-opening/menu.at1labels'
 # Match the compiler/runtime: v2 adds a dense glyph atlas and trailing CRC.

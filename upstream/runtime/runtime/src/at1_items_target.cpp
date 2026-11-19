@@ -40,7 +40,7 @@ bool identity(const Snapshot&a,const Snapshot&b){
  for(unsigned i=0;i<8;++i){auto&x=a.cards[i];auto&y=b.cards[i];if(x.actor!=y.actor||x.visible!=y.visible||x.enabled!=y.enabled||x.opacity!=y.opacity||x.x!=y.x||x.y!=y.y||x.descriptor!=y.descriptor)return false;}
  return true;
 }
-bool view(Viewport v){return v.revision&&std::isfinite(v.left)&&std::isfinite(v.top)&&std::isfinite(v.width)&&std::isfinite(v.height)&&v.width>0&&v.height>0;}
+bool view(Viewport v) { return ::at1::ui_coordinates::valid(v); }
 }
 bool active(Ram r,Binding b){Snapshot s{};return state(r,b,s);}
 bool matches_after_focus(Ram r,const Snapshot&s,int ordinal){if(ordinal<0||ordinal>=8)return false;Snapshot n{},expected=s;if(!s.phase)expected.selected=ordinal;return state(r,s.binding,n)&&identity(n,expected);}
@@ -84,7 +84,7 @@ bool Bridge::finish(Ram r,unsigned sp,unsigned object,Snapshot&out){
 }
 int Bridge::hit(Ram r,const Snapshot&p,double x,double y,std::uint64_t revision)const{
  Snapshot now{};if(!supported_||live_!=p.binding||revision!=p.viewport.revision||!view(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!state(r,live_,now)||!identity(p,now))return -1;
- x=(x-p.viewport.left)*640/p.viewport.width;y=(y-p.viewport.top)*448/p.viewport.height;
+ const auto point=::at1::ui_coordinates::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
  int found=-1;for(unsigned i=0;i<8;++i){auto&v=p.cards[i];auto&a=v.rect;if(!v.visible||v.actor<0||!v.opacity)continue;if(x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom){if(found>=0)return -1;found=i;}}
  return found>=0&&(p.cards[found].enabled&1)&&(!p.phase||p.cards[found].opacity==128)?selector_ordinal(found):-1;
 }

@@ -26,10 +26,7 @@ std::uint32_t u32(Ram r, std::uint32_t a) {
 unsigned u16(Ram r, std::uint32_t a) { return range(r,a,2) ? r[a] | (unsigned(r[a+1])<<8) : 65535; }
 int s16(Ram r, std::uint32_t a) { return static_cast<std::int16_t>(u16(r,a)); }
 int s32(Ram r, std::uint32_t a) { return static_cast<std::int32_t>(u32(r,a)); }
-bool viewport(Viewport v) {
-    return v.revision && std::isfinite(v.left) && std::isfinite(v.top) &&
-        std::isfinite(v.width) && std::isfinite(v.height) && v.width>0 && v.height>0;
-}
+bool viewport(Viewport v) { return ::at1::ui_coordinates::valid(v); }
 bool same_view(Viewport a, Viewport b) {
     return a.left==b.left && a.top==b.top && a.width==b.width && a.height==b.height && a.revision==b.revision;
 }
@@ -128,7 +125,8 @@ int target_hit(const Snapshot &s, Point p) {
     return ordinal;
 }
 Point local(const Snapshot &s, Event e) {
-    return {(e.x-s.viewport.left)*640/s.viewport.width,(e.y-s.viewport.top)*448/s.viewport.height};
+    const auto point=::at1::ui_coordinates::to_logical(s.viewport,{e.x,e.y});
+    return {point.x,point.y};
 }
 bool hit(const Snapshot &s, Event e) {
     if (!std::isfinite(e.x) || !std::isfinite(e.y)) return false;

@@ -9,10 +9,7 @@ bool fits(Ram r, std::uint32_t p, std::uint32_t n) { return p <= r.size() && n <
 unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }
 int s16(Ram r, unsigned p) { return static_cast<std::int16_t>(u16(r,p)); }
 unsigned u32(Ram r, unsigned p) { return u16(r,p) | (u16(r,p+2)<<16); }
-bool viewport(Viewport v) {
-    return v.revision && std::isfinite(v.left) && std::isfinite(v.top) &&
-        std::isfinite(v.width) && std::isfinite(v.height) && v.width>0 && v.height>0;
-}
+bool viewport(Viewport v) { return ::at1::ui_coordinates::valid(v); }
 bool same_view(Viewport a, Viewport b) {
     return a.revision==b.revision && a.left==b.left && a.top==b.top && a.width==b.width && a.height==b.height;
 }
@@ -161,8 +158,8 @@ Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
         e.viewport_revision!=p.viewport.revision || !std::isfinite(e.x) || !std::isfinite(e.y) ||
         !state(ram,live,now) || !same_state(p,now)) return refuse();
     if (e.kind==EventKind::cancel) return refuse();
-    const double x=(e.x-p.viewport.left)*640/p.viewport.width;
-    const double y=(e.y-p.viewport.top)*448/p.viewport.height;
+    const auto point = ::at1::ui_coordinates::to_logical(p.viewport, {e.x,e.y});
+    const auto x=point.x, y=point.y;
     int row=-1;
     for (int i=0;i<p.visible;++i) {
         const auto &r=p.rows[i];

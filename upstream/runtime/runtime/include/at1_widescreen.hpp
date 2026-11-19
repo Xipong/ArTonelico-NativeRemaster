@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
+#include "at1_ui_coordinates.hpp"
 #include <cstdint>
 #include <array>
 #include <span>
@@ -16,8 +17,8 @@ inline constexpr std::uint32_t kProjection2dPc = 0x001a24e8;
 // Fitted 16:9 viewport coordinates STILL use the native 640 x 448 domain.
 // Map the UI layer only, never the world/mouse window to an invented 854 width.
 // Parent pointer hit tests must apply this inverse (or map both panel edges).
-inline constexpr double native_ui_to_screen_x(double x) noexcept { return 80.0 + 0.75*x; }
-inline constexpr double screen_to_native_ui_x(double x) noexcept { return (4.0*x - 320.0)/3.0; }
+inline constexpr double native_ui_to_screen_x(double x) noexcept { return ::at1::ui_coordinates::wide_x(x); }
+inline constexpr double screen_to_native_ui_x(double x) noexcept { return ::at1::ui_coordinates::original_x(x); }
 
 enum class DisplayAspect : std::uint8_t { unchanged, hor_plus_16_9, native_4_3, unsupported_mixed };
 struct FramePresentation {

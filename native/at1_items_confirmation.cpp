@@ -23,7 +23,7 @@ bool state(Ram r,Binding b,Snapshot &out){
  return true;
 }
 bool identity(const Snapshot&a,const Snapshot&b){return a.binding==b.binding&&a.selected==b.selected&&a.selector_flags==b.selector_flags&&a.enabled==b.enabled&&a.layout==b.layout&&a.item==b.item;}
-bool view(Viewport v){return v.revision&&std::isfinite(v.left)&&std::isfinite(v.top)&&std::isfinite(v.width)&&std::isfinite(v.height)&&v.width>0&&v.height>0;}
+bool view(Viewport v) { return ::at1::ui_coordinates::valid(v); }
 }
 bool active(Ram r,Binding b){Snapshot s{};return state(r,b,s);}
 bool matches_after_focus(Ram r,const Snapshot&p,int selected){Snapshot now{},expected=p;expected.selected=selected;return state(r,p.binding,now)&&identity(now,expected);}
@@ -58,7 +58,7 @@ bool Bridge::finish(Ram r,unsigned sp,unsigned object,Snapshot &out){
 }
 int Bridge::hit(Ram r,Binding b,const Snapshot&p,double x,double y,std::uint64_t revision)const{
  Snapshot now{};if(!supported_||b!=p.binding||revision!=p.viewport.revision||!view(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!state(r,b,now)||!identity(p,now))return -1;
- x=(x-p.viewport.left)*640/p.viewport.width;y=(y-p.viewport.top)*448/p.viewport.height;
+ const auto point=::at1::ui_coordinates::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
  int hit=-1;for(int i=0;i<2;++i){const auto &a=p.tabs[i];if(x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom){if(hit>=0)return -1;hit=i;}}
  return hit>=0&&(p.enabled[hit]&1)?hit:-1;
 }

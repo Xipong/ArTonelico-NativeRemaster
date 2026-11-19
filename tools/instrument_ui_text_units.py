@@ -683,7 +683,7 @@ def instrument(folder, output, elf, binding, *, profile=None):
                                   'validator_sha256': sha((project/'tools/game_source_bindings.py').read_bytes())},
                'module_sources': {n: sha((project/n).read_bytes()) for n in
                                   ('native/at1_ui_text.cpp', 'native/at1_ui_text.hpp', 'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
-                                   'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
+                                   'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp', 'native/at1_ui_coordinates.hpp',
                                    'native/at1_pc_settings_model.hpp',
                                    'native/at1_text_layout.hpp')},
                'text_layout': {'unit': 'unit_000C.cpp', 'entry': '00132D70',

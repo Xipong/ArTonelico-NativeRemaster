@@ -1,6 +1,7 @@
 #pragma once
 // Owned native UI assets and geometry, with optional source-bound compatibility
 // retirement words (never guest pointers). Refuse BEFORE committing any work.
+#include "at1_ui_coordinates.hpp"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -108,9 +109,9 @@ inline bool valid_texture_tail(const Canvas &c) {
         x1 <= (1728+2048)*16 && y1 <= (1824+2048)*16 &&
         (t.xyz0 >> 32) == (t.xyz1 >> 32);
 }
-inline int target_x(const Canvas &c) { return c.wide_pc ? (320 + 3*c.x)/4 : c.x; }
+inline int target_x(const Canvas &c) { return c.wide_pc ? ui_coordinates::wide_floor(c.x) : c.x; }
 inline unsigned target_width(const Canvas &c) {
-    return c.wide_pc ? unsigned((320 + 3*(c.x + int(c.width)) + 3)/4 - target_x(c)) : c.width;
+    return c.wide_pc ? unsigned(ui_coordinates::wide_ceil(c.x + int(c.width)) - target_x(c)) : c.width;
 }
 inline bool valid(const Canvas &c) {
     return (!c.wide_pc || (c.glyph_mode && !c.sprite_state && !c.textured_state)) &&

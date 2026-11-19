@@ -34,7 +34,7 @@ def test_exact_pre_refactor_ordered_inventory():
     legacy=json.loads((ROOT/'tests/input_source_profiles_legacy.json').read_text())
     # New native media consumers extend desktop receipts; the original relative
     # ordering is still the extraction's compatibility contract.
-    added = {'native/at1_source_media.hpp'}
+    added = {'native/at1_source_media.hpp', 'native/at1_ui_coordinates.hpp'}
     assert {n:[p for p in v if p not in added] for n,v in profiles.SOURCE_PROFILES.items()}==legacy['producer']
     assert {n:[list(item) for item in profiles.staged_sources(n).items() if item[0] not in added] for n in profiles.SOURCE_PROFILES}==legacy['staged']
     for name in ('desktop', 'recipe_desktop'):

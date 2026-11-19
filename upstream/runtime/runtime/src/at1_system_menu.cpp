@@ -180,7 +180,7 @@ constexpr Plate child_plate(unsigned i, bool wide) {
     if (wide) { p.x = wide_left; p.width = wide_width; }
     return p;
 }
-constexpr int wide_x4(int x) { return 320 + 3*x; }
+constexpr int wide_x4(int x) { return int(::at1::ui_coordinates::wide_numerator(x,320)); }
 // Invert only the column anchors. The glyph packet's existing 3/4 X sampling
 // still preserves the physical aspect of the 14px font at 16:9.
 constexpr int wide_text_left(int origin) { return (4*(origin+wide_left+wide_inset)-320+2)/3; }
@@ -1135,10 +1135,8 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
         }
         if(cmd.action==desktop_input::PointerAction::cancel){if(p.root)continue;cancel=true;pointer_revoke();bridge.clear();return true;}
         // Compare fixed-point intervals directly in the normalized viewport.
-        const std::int64_t x=std::int64_t(cmd.x)*640*4,y=std::int64_t(cmd.y)*448*4;
         const auto within=[&](const std::array<int,4> &r) {
-            return x>=std::int64_t(r[0])*65536 && x<std::int64_t(r[2])*65536 &&
-                   y>=std::int64_t(r[1])*65536 && y<std::int64_t(r[3])*65536;
+            return ::at1::ui_coordinates::normalized_hit(cmd.x,cmd.y,r,4);
         };
         if(cmd.action==desktop_input::PointerAction::activate && p.arrow_row<rows)
             for(unsigned i=0;i<p.arrows.size();++i)if(within(p.arrows[i])) {
@@ -1153,9 +1151,7 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
         }
         if(p.root)for(unsigned i=0;i<18;++i)if(p.original[i].shown) {
             const auto &r=p.original[i].bounds16;
-            const auto x=std::int64_t(cmd.x)*640*16,y=std::int64_t(cmd.y)*448*16;
-            if(x>=std::int64_t(r[0])*65536 && x<std::int64_t(r[2])*65536 &&
-               y>=std::int64_t(r[1])*65536 && y<std::int64_t(r[3])*65536) {
+            if(::at1::ui_coordinates::normalized_hit(cmd.x,cmd.y,r,16)) {
                 row=(i<6?i:(i-6)/2)+1;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:
                     cmd.action==desktop_input::PointerAction::increment?1:i<6?0:(i%2?1:-1);
                 pointer_revoke();bridge.clear();return true;
