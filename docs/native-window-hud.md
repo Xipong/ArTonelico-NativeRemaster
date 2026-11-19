@@ -140,8 +140,30 @@ uses the complete production GS shader, redirecting only its final pixel-store
 call to record interpolation results: 228,096 UV pairs across original scale 1
 and HD scales 2/3/4/6 agree within 0.000021 texel.
 
+The connected Vulkan test runs the production HUD adapter and Consumer through
+the actual window admission, buffer creation, pipeline creation and encoding
+functions. Three admitted draws (original sprite, bar, prepared dense caption)
+and one renderer refusal preserve the preceding layer. Across the HUD frame
+and the next frame without HUD, 4,147,200 readback pixels match within 1/255 per
+channel, with zero out-of-tolerance pixels. This uses a real offscreen Vulkan
+pass on llvmpipe; surface presentation and the source GS fallback raster are
+outside this fixture.
+
+```sh
+python -m pytest -q tests/test_native_hud_source.py tests/test_native_hud_transport.py tests/test_hud_canvas.py tests/test_native_hud_gpu.py
+AT1_HD_SANITIZE=1 python -m pytest -q tests/test_native_hd_snapshot.py
+python tests/run_native_hud_window_wgpu.py --work-dir <outside-repo>/hud-window
+python tests/run_hud_uv_probe_wgpu.py --work-dir <outside-repo>/hud-uv
+```
+
+The GPU runners require the pinned wgpu-native 29.0.1.1 SDK and a working Vulkan
+adapter. [native-window-hud-validation.json](native-window-hud-validation.json)
+records the measured scope, source hashes and final test results.
+
 The source callbacks and native host/runtime/GPU also compile and link together
 in the Linux validation build. That build has empty game registration; it is
-not a retail PLAYER. Retail screenshots, Windows GPU performance, every
+not a retail PLAYER. The final build checked 110 canonical source bindings and
+compiled/linked the host, runtime and GPU; all 611 observed production files
+remained unchanged. Retail screenshots, Windows GPU performance, every
 remaining original HUD family, and a full playthrough have not been qualified
 by these synthetic checks.
