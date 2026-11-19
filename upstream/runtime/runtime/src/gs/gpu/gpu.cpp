@@ -13,6 +13,8 @@
 #include "at1_hd_textures.hpp"
 #include "at1_battle_materials.hpp"
 #include "at1_battle_numbers.hpp"
+#include "at1_hud_canvas.hpp"
+#include "at1_hud_bridge.hpp"
 #include "at1_battle_text.hpp"
 #include "at1_battle_glyphs.hpp"
 #include "at1_native_ui_bridge.hpp"
@@ -3999,6 +4001,11 @@ bool init(Mode m, const SurfaceTarget *target) {
     const bool hd_enabled = g_hd.enabled();
     battle::active = !os::env("PS2_AT1_BATTLE_TEXT").empty() && !os::env("PS2_AT1_NATIVE_LABELS").empty();
     battle_numbers::active = true;
+    g_hd.enable_original_tracking(true);
+    at1::hud_packets::enabled.store(g_hd.tracking(),std::memory_order_release);
+    if(!g_hd.tracking()) {
+        std::fprintf(stderr,"[native-hud] source shadow unavailable; original HUD retained\n");
+    }
     // make_mip() already suppresses every mip draw with PS2_MIPMAP=0. Do not
     // compile its unused variant anyway (tens of seconds on FXC), or keep a
     // second module reference alive waiting for a worker we will not start.
@@ -4100,6 +4107,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     return true;
 }
 
+namespace {bool draw_hud_caption(const State &,const at1::native_ui::Canvas &,const char **);}
 bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, const char **reason) {
     if (reason) *reason = nullptr;
     const auto refuse = [&](const char *why) { if (reason) *reason = why; return false; };
@@ -4109,6 +4117,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     if (g_mode != Mode::primary) return refuse("non-primary-renderer");
     if (!g_device || !g_pipelines[kNativeUi]) return refuse("native-ui-pipeline-unavailable");
     if (!native_ui_bridge::admit(state, canvas, target, reason)) return false;
+    if(at1::hud_packets::active)return draw_hud_caption(state,canvas,reason);
     at1::native_ui::PixelStream stream;
     bool compact = false;
     std::vector<std::uint32_t> glyph_words;
@@ -4250,6 +4259,8 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
     } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}
 }
 
+#include "at1_hud_gpu.inc"
+
 namespace native_rt_nearest = ::ps2::gs::compat::rt_nearest;
 
 namespace rt_trace {
@@ -4310,6 +4321,7 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
 
 void draw(const State &st, const Vertex *v, int count) {
     if (g_image.active && !g_image.pending.empty()) flush_image();
+    if (draw_original_hud(st,v,count))return;
     std::uint64_t attr = st.prim;
     if (!(st.prmodecont & 1u)) attr = (st.prim & 7u) | (st.prmode & ~7ull);
     const std::uint32_t prim = static_cast<std::uint32_t>(st.prim) & 7u;
@@ -4507,7 +4519,7 @@ void draw(const State &st, const Vertex *v, int count) {
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
     const std::size_t setups = b.setups.size() / kSetupWords;
-    const bool track_texture = hd_tracking();
+    const bool track_texture = hd_material_tracking();
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
     const bool track_battle = g_battle_probe.tracking();
     // A newly served battle resource can arm this observer while a prior
@@ -4995,6 +5007,9 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
 }
 
 void stats() {
+    if(g_hud_accepted || g_hud_refused)
+        std::fprintf(stderr,"[native-hud] admitted=%llu fallback=%llu (draw admission, not present count)\n",
+            static_cast<unsigned long long>(g_hud_accepted),static_cast<unsigned long long>(g_hud_refused));
     if (g_mode == Mode::off) return;
     if (tiles::owner()) finish_tiles(true);  // the lists of the batches that were flushed but not submitted yet count in the fingerprint below; not from the emulation thread,
                                              // which calls this at the end of a run while the window thread may still be placing jobs (a crash at the end, 2026-11-11)
@@ -5778,6 +5793,7 @@ void reset_presentation() {
     suspend_presentation();
     g_picture = {};
     g_window_pictures.reset();
+    g_hud_builder.reset();
     at1::window_ui::reset_presented();
     if (g_pc_scene) hw::scene_reset();
     g_field = g_last_width = g_last_height = 0;

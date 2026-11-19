@@ -11,14 +11,22 @@ at1::hd::Consumer g_hd(hd_locate), g_battle_probe(hd_locate);
 namespace battle = ::at1::battle_materials;
 namespace battle_numbers = ::at1::battle_numbers;
 bool hd_tracking() { return g_hd.tracking() || g_battle_probe.tracking(); }
+bool source_material_trace() {
+    static const bool enabled = os::env("PS2_AT1_SOURCE_TRACE")=="1";
+    return enabled;
+}
+// Original HUD snapshots need upload/write coherence, but must not turn every
+// ordinary GS batch into a replacement/source-catalogue planning job.
+bool hd_material_tracking() {
+    return (g_hd.tracking() && (g_hd.enabled() || source_material_trace())) || g_battle_probe.tracking();
+}
 bool battle_material_trace() {
     static const bool enabled = os::env("PS2_AT1_BATTLE_MATERIAL_TRACE")=="1";
     return enabled;
 }
 void hd_bind_sources() {
-    static const bool trace=os::env("PS2_AT1_SOURCE_TRACE")=="1";
     // No extra shadow/scan for ordinary no-pack or GS-key-only configurations.
-    g_hd.bind_sources(trace || g_hd.source_keys()?std::atomic_load(&at1::resources::source_catalog):nullptr);
+    g_hd.bind_sources(source_material_trace() || g_hd.source_keys()?std::atomic_load(&at1::resources::source_catalog):nullptr);
     if ((battle::active || battle_numbers::active) && battle::battle_resource_served) {
         const bool previously_tracking = g_battle_probe.tracking();
         g_battle_probe.bind_sources(std::atomic_load(&battle::sources));
@@ -293,7 +301,7 @@ std::uint32_t g_source_messages=0;
 void drop_stream();
 std::uint32_t plan_hd(std::uint32_t prims,std::uint32_t *rewritten=nullptr) try {
     hd_bind_sources();
-    if (!hd_tracking()) return ~0u;
+    if (!hd_material_tracking()) return ~0u;
     auto &b=g_batch;
     if (b.hd.size()!=b.setups.size()/kSetupWords ||
         (!b.battle_caption.empty() && b.hd.size()!=b.battle_caption.size())) return ~0u;
@@ -310,7 +318,7 @@ std::uint32_t plan_hd(std::uint32_t prims,std::uint32_t *rewritten=nullptr) try 
     const auto z=pages(b.zbp,b.fbw,b.zpsm,b.minx,b.miny,b.maxx,b.maxy);
     bool any=false;
     const auto captions = !b.battle_caption.empty() ? std::atomic_load(&battle::materials) : nullptr;
-    const bool other_textures = g_hd.tracking();
+    const bool other_textures = g_hd.tracking() && (g_hd.enabled() || source_material_trace());
     auto number_plans=rewritten ? plan_battle_numbers(prims,fb,z) : NumberPlans{};
     if (!captions && !other_textures && number_plans.empty()) return ~0u;
     for (std::size_t i=0;i<b.hd.size();++i) {
