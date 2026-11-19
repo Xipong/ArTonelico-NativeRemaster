@@ -123,6 +123,14 @@ void window_stage(const char *name) {
 // gets the focus back after the file changed). The arrow keys are the D-pad only: they used to push the left stick as well, and
 // a menu that reads both moved two entries for one press.
 keymap::Config g_keys = keymap::defaults();
+// Only the window thread owns capture and file writes. No debug-menu state.
+bool g_system_controls=false,g_controls_wait_release=false;
+unsigned g_controls_page=0;
+int g_controls_capture=-1;
+std::string g_controls_note;
+bool write_key_lines(const std::vector<int>&);
+bool system_controls_event(const SDL_Event&);
+
 desktop_input::State g_desktop;
 std::string g_keys_path;
 keymap_file::Snapshot g_keys_disk;
@@ -715,6 +723,7 @@ void mouse_stick_value(std::uint8_t &x, std::uint8_t &y) {
 
 // the keyboard and the mouse as the first controller
 void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, std::uint8_t &rx, std::uint8_t &ry) {
+    if(g_controls_capture>=0)return;
     const auto state = g_desktop.sample(ps2::frames_run());
     const auto any = [&](int action) {
         return desktop_input::action_down(g_keys, state, action);
@@ -744,7 +753,7 @@ void poll_port(int port) {
         plugged[port] = pad != nullptr;
         ps2::set_pad_connected(port, plugged[port]);
     }
-    const bool game_allowed = !g_menu.is_open() && (g_desktop.focused() || !g_script.empty());
+    const bool game_allowed = g_controls_capture<0 && !g_menu.is_open() && (g_desktop.focused() || !g_script.empty());
     bool physical_select = false;
     std::uint16_t pressed = 0;
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
@@ -1035,10 +1044,25 @@ ps2::at1_system_menu::HostView system_settings_view() {
         const auto ch=static_cast<unsigned char>(g_settings.note[i]);
         result.note[i]=ch>=32 && ch<127 ? char(ch) : '?';
     }
+    result.controls=g_system_settings&&g_system_controls;
+    result.controls_page=g_controls_page;result.key_capture=g_controls_capture>=0;
+    if(result.controls) {
+        constexpr const char* names[]{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Cross","Circle","Square","Triangle","L1","R1","L2","R2","L3","R3","Start","Select"};
+        static_assert(std::size(names)==keymap::kChangeableCount);
+        for(unsigned i=0;i<4;++i) {
+            const unsigned action=g_controls_page*4+i;
+            auto text=keymap::keys_text(g_keys,int(action));
+            for(auto &c:text)if(static_cast<unsigned char>(c)<32||static_cast<unsigned char>(c)>=127)c='?';
+            std::snprintf(result.key_rows[i].data(),result.key_rows[i].size(),"%s: %.40s",names[action],text.c_str());
+        }
+        const auto note=result.key_capture&&g_controls_note.empty()?"Press a key; Esc cancels":g_controls_note.c_str();
+        std::snprintf(result.note.data(),result.note.size(),"%s",note);
+    }
     return result;
 }
 bool reset_system_settings() {
     if (g_system_settings && !g_settings.cancel(set_player_video)) return false;
+    g_system_controls=false;g_controls_capture=-1;g_controls_note.clear();
     g_system_settings = false;g_system_advanced=false;g_system_audio=false;
     ps2::at1_system_menu::host_reset();
     return true;
@@ -1055,6 +1079,29 @@ void service_system_settings() {
     if (page::host_take(request)) {
         bool accepted = false;
         if (system_settings_view().available) {
+            const bool control_command=request.command==page::Command::controls||request.command==page::Command::controls_back||
+                request.command==page::Command::key_page||request.command==page::Command::key_edit||request.command==page::Command::key_save;
+            if(control_command) {
+                if(g_system_settings&&!g_settings.preview&&!g_settings.recovery) {
+                    if(request.command==page::Command::controls&&!g_system_controls&&g_system_advanced&&!g_system_audio) {
+                        g_system_controls=true;g_controls_page=0;g_controls_note.clear();accepted=true;
+                    } else if(g_system_controls&&g_controls_capture<0) {
+                        if(request.command==page::Command::controls_back) {g_system_controls=false;g_controls_note.clear();accepted=true;}
+                        else if(request.command==page::Command::key_page) {g_controls_page=(g_controls_page+6+(request.step<0?-1:1))%6;g_controls_note.clear();accepted=true;}
+                        else if(request.command==page::Command::key_edit&&request.step>=1&&request.step<=4) {
+                            g_controls_note.clear();g_controls_capture=int(g_controls_page*4)+request.step-1;
+                            g_controls_wait_release=true;g_desktop.suppress();
+                            g_port_gate[0].suspend();g_port_gate[1].suspend();accepted=true;
+                        } else if(request.command==page::Command::key_save) {
+                            std::vector<int> actions;for(int i=0;i<keymap::kChangeableCount;++i)actions.push_back(i);
+                            accepted=write_key_lines(actions);g_controls_note=accepted?"Binding saved":"Not saved: session only";
+                        }
+                    }
+                }
+                page::host_complete(request,system_settings_view(),accepted);
+                return;
+            }
+            if(g_system_controls) {page::host_complete(request,system_settings_view(),false);return;}
             quickmenu::Command action = quickmenu::Command::none;
             switch (request.command) {
             case page::Command::begin: action=quickmenu::Command::settings; break;
@@ -1070,6 +1117,7 @@ void service_system_settings() {
             case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
             case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
             case page::Command::language:case page::Command::wall_textures:case page::Command::soundtrack:break;
+            case page::Command::controls:case page::Command::controls_back:case page::Command::key_edit:case page::Command::key_page:case page::Command::key_save:break;
             }
             const bool page_request=page::navigation_command(request.command);
             const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
@@ -1313,6 +1361,36 @@ int mouse_input(Uint8 button) {
     case SDL_BUTTON_X2: return keymap::kMouseX2;
     default: return 0;
     }
+}
+
+// Native System capture consumes input before debug hotkeys/game dispatch.
+bool system_controls_event(const SDL_Event &e) {
+    if(g_controls_capture<0)return false;
+    if(!g_system_controls||!g_system_settings||!g_desktop.focused()) {
+        g_controls_capture=-1;g_controls_note="Binding cancelled";g_desktop.suppress();return false;
+    }
+    const bool input=desktop_input::desktop_event(e)||e.type==SDL_CONTROLLERBUTTONDOWN||
+        e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION;
+    if(!input)return false;
+    if(g_controls_wait_release)return true;
+    if((e.type==SDL_KEYDOWN&&e.key.keysym.scancode==SDL_SCANCODE_ESCAPE)||e.type==SDL_CONTROLLERBUTTONDOWN) {
+        g_controls_capture=-1;g_controls_note="Binding cancelled";
+    } else {
+        int key=0;
+        if(e.type==SDL_KEYDOWN&&!e.key.repeat)key=e.key.keysym.scancode;
+        else if(e.type==SDL_MOUSEBUTTONDOWN)key=mouse_input(e.button.button);
+        else if(e.type==SDL_MOUSEWHEEL) {const int d=desktop_input::wheel_vertical(e.wheel);key=d>0?keymap::kWheelUp:d<0?keymap::kWheelDown:0;}
+        if(!key)return true;
+        std::vector<int> changed;std::string detail;
+        if(!keymap::assign_input(g_keys,g_controls_capture,key,changed,detail)) {
+            g_controls_note="Reserved key; try another";return true;
+        }
+        g_controls_capture=-1;
+        g_controls_note=write_key_lines(changed)?"Binding saved":"Not saved: session only";
+    }
+    g_desktop.suppress();g_port_gate[0].suspend();g_port_gate[1].suspend();
+    ps2::at1_system_menu::host_publish(system_settings_view());
+    return true;
 }
 
 // The keys page waits for a key: the next key or mouse button (wheel too) is the highlighted button's new key. Esc or a controller button
@@ -1650,6 +1728,7 @@ void poll() {
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
                 g_desktop.suppress();g_port_gate[0].suspend();g_port_gate[1].suspend();
+                if(g_controls_capture>=0){g_controls_capture=-1;g_controls_note="Binding cancelled";}
                 if(g_menu.capturing()){g_menu.stop_capture();g_key_note="Focus lost: binding unchanged.";menu_paint();}
             }
         }
@@ -1660,7 +1739,7 @@ void poll() {
         }
         const auto cursor_pad = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
-        if (menu_event(e)) {
+        if (system_controls_event(e) || menu_event(e)) {
             g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
             continue;
         }
@@ -1707,6 +1786,14 @@ void poll() {
         if (e.type == SDL_JOYDEVICEADDED && !SDL_IsGameController(e.jdevice.which))
             std::fprintf(stderr, "[pad] %s is not used: SDL knows no button layout for it (docs/sound-pad.md: gamecontrollerdb.txt)\n",
                          or_unknown(SDL_JoystickNameForIndex(e.jdevice.which)));
+    }
+    if(g_controls_capture>=0&&g_controls_wait_release) {
+        int count=0;const auto *keys=SDL_GetKeyboardState(&count);
+        bool held=SDL_GetMouseState(nullptr,nullptr)!=0;
+        for(int i=0;i<count;++i)held|=keys[i]!=0;
+        for(auto *pad:g_pads)if(pad)for(int b=SDL_CONTROLLER_BUTTON_A;b<=SDL_CONTROLLER_BUTTON_DPAD_RIGHT;++b)
+            held|=SDL_GameControllerGetButton(pad,SDL_GameControllerButton(b))!=0;
+        if(!held)g_controls_wait_release=false;
     }
     if(g_pipe)g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
     if(!ps2::halted())recover_audio_device(); // after draining events; never from the device callback

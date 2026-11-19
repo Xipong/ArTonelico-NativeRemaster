@@ -20,7 +20,9 @@ struct HostView {
     bool walls_available = false, next_installed_walls = false, walls_pending = false;
     bool soundtrack_available = false, next_installed_soundtrack = false, soundtrack_pending = false;
     bool fullscreen = false;
-    bool advanced = false, audio = false;
+    bool advanced = false, audio = false, controls = false, key_capture = false;
+    unsigned controls_page = 0;
+    std::array<std::array<char,61>,4> key_rows{};
     int present_mode = 0, frame_latency = 0;
     int audio_mode = -1; // 0 adaptive, 1 direct, -1 unknown
     int audio_background = -1, audio_buffer = 1024;
@@ -51,6 +53,7 @@ template<std::size_t N> inline std::string bounded(const std::array<char,N> &tex
 // These are explanations of the requested values, not a claim that a surface
 // supports a mode or that a queued restart-only change is already active.
 inline std::string context_note(const View &view,unsigned selected) {
+    if(view.controls)return view.key_capture?"Press a key; Esc cancels":selected==4?"Left/right: next key page":selected==5?"Retry saving bindings":"Select a binding to change";
     if(view.recovery)return selected==6?"Retry restore; back on success":"Restore failed: retry restore";
     if(view.preview)return selected==6?"Restore previous settings":"Keep saves; cancel restores";
     if(selected==5)return view.save_for_restart?"Applies on next launch":
@@ -112,7 +115,7 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         std::snprintf(rows[2].data(),128,"Mode (restart): %s",mode>=0&&mode<5?modes[mode]:"INVALID");
         if(view.frame_latency)std::snprintf(rows[3].data(),128,"Queue (restart): %d frames",view.frame_latency);
         else std::snprintf(rows[3].data(),128,"Queue (restart): Auto");
-        std::snprintf(rows[4].data(),128,"Basic settings");
+        std::snprintf(rows[4].data(),128,"Controls");
     }
     if(view.audio) {
         std::snprintf(rows[0].data(),128,"Audio: %s",view.audio_mode==0?"Adaptive":view.audio_mode==1?"Direct":"Unknown");
@@ -136,6 +139,14 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":
         view.save_for_restart?"Save for restart":view.unchanged?"No changes to save":"Preview for 15 s");
     std::snprintf(rows[6].data(),128,"%s",view.recovery?"Back / retry restore":view.preview?"Cancel / restore":"Back / cancel");
+    if(view.advanced&&!view.audio&&!view.controls&&!view.preview&&!view.recovery)
+        std::snprintf(rows[6].data(),128,"Back to basic");
+    if(view.controls) {
+        for(unsigned i=0;i<4;++i)std::snprintf(rows[i].data(),128,"%s",bounded(view.key_rows[i]).c_str());
+        std::snprintf(rows[4].data(),128,"Keys page: %u / 6",view.controls_page+1);
+        std::snprintf(rows[5].data(),128,"Save bindings");
+        std::snprintf(rows[6].data(),128,"Back to display");
+    }
     for(unsigned i=0;i<rows.size();++i) {
         std::array<char,128> line{};
         std::snprintf(line.data(),line.size(),"%c %.124s",selected==i?'>':' ',rows[i].data());
@@ -160,6 +171,15 @@ struct Message {
     std::u32string_view default_text;
 };
 inline constexpr Message note_translations[]{
+    {"Press a key; Esc cancels","controls.capture",U"Нажмите кнопку. Esc: отмена"},
+    {"Left/right: next key page","controls.page_hint",U"Влево/вправо: страница"},
+    {"Retry saving bindings","controls.save_hint",U"Повторить сохранение кнопок"},
+    {"Select a binding to change","controls.edit_hint",U"Выберите кнопку для замены"},
+    {"Binding cancelled","controls.cancelled",U"Назначение отменено"},
+    {"Binding saved","controls.saved",U"Кнопка сохранена"},
+    {"Reserved key; try another","controls.reserved",U"Занято: нажмите другую кнопку"},
+    {"Not saved: session only","controls.unsaved",U"Не сохранено: только до выхода"},
+
     {"Retry restore; back on success", "recovery.retry_then_back", U"Восстановить, затем назад"},
     {"Restore failed: retry restore", "recovery.failed", U"Сбой отмены: повторите возврат"},
     {"Restore previous settings", "restore.previous", U"Вернуть прежние настройки"},
@@ -281,6 +301,8 @@ inline constexpr std::array value_fields{"value"sv};
 
 inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view key) {
     using at1::pc_settings_text::Fields;
+    if(key=="controls.page")return Fields(value_fields);
+    if(key=="controls.title"||key=="controls.save"||key=="controls.back"||key=="controls.basic")return Fields{};
     if (key == "display.resolution") return Fields(resolution_fields);
     if (key == "display.render.supersample" || key == "display.render.upscale" ||
         key == "display.render.output") return Fields(render_fields);
@@ -347,6 +369,18 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         if (body == label.source && body != "PC SETTINGS" && body != "PC settings")
             return append(label.key, label.default_text);
 
+    if(body=="Back to basic")return append("controls.basic",U"Назад к основным");
+    if(body=="Controls")return append("controls.title",U"Управление");
+    if(body=="Save bindings")return append("controls.save",U"Сохранить кнопки");
+    if(body=="Back to display")return append("controls.back",U"Назад к экрану");
+    if(body.starts_with("Keys page: "))return append("controls.page",U"Кнопки: "+ascii(body.substr(11)),{ascii(body.substr(11))});
+    // Action labels are bounded host identifiers; SDL key names remain physical
+    // keyboard labels, not strings interpreted as resource/control syntax.
+    constexpr std::array<std::string_view,24> names{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Cross","Circle","Square","Triangle","L1","R1","L2","R2","L3","R3","Start","Select"};
+    constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Крест",U"Круг",U"Квадрат",U"Треугольник",U"L1",U"R1",U"L2",U"R2",U"L3",U"R3",U"Start",U"Select"};
+    for(unsigned i=0;i<names.size();++i)if(body.starts_with(std::string(names[i])+": ")) {
+        out+=ru[i];out+=U": ";out+=ascii(body.substr(names[i].size()+2));return true;
+    }
     const auto value = [&](std::string_view prefix, std::string_view key, std::u32string_view label) {
         if (!body.starts_with(prefix)) return false;
         const auto translated = ascii(body.substr(prefix.size()));
