@@ -89,7 +89,7 @@ def desktop_original(name, current):
                     continue
                 a, b = raw.index(f'L_{lo:08X}:\n'), raw.index(f'L_{hi:08X}:\n')
                 old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-                new = wide.observed_store(old, wide.SESSION + '.' + expression)
+                new = wide.hud_value_store(old, expression, base, offset)
                 body = raw[a:b]
                 if body.count(new) != 1:
                     raise ValueError(f'exact wide/recipe XYZ seam drift {pc:08X}')

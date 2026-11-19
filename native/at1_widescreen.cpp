@@ -2,6 +2,8 @@
 #include "at1_battle_numbers.hpp"
 #include "at1_battle_hud.hpp"
 #include "at1_encounter_gauge.hpp"
+#include "at1_hud_packets.hpp"
+#include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
 #include <algorithm>
 #include <array>
@@ -694,6 +696,37 @@ std::uint64_t Patch::party_bar_xyz(const Cpu &c,std::uint64_t xyz) noexcept {
         ld32(sp+200)!=0x124458 || ld32(sp+240)!=0x118f84 ||
         !target_card_descriptor(sp+256,ld32(sp+168),42)) return xyz;
     return text_xyz(xyz);
+}
+
+namespace {
+void hud_store(const Cpu &c,std::uint32_t address,std::uint64_t original,
+               ::at1::hud_packets::Family family) noexcept {
+    namespace hud=::at1::hud_packets;
+    if(!hud::enabled.load(std::memory_order_acquire) ||
+       address<kScratchpadBase || address>kScratchpadBase+kScratchpadSize-8 || (address&7) ||
+       !hud::source_frame())return;
+    hud::Vertex v;
+    v.offset=address-kScratchpadBase;v.owner=c.r[29].w[0];v.family=family;
+    v.original=original;v.actual=ld64(address);v.frame=hud::source_frame();
+    v.display=::at1::window_ui::display();
+    hud::stage(v);
+}
+}
+void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t address,
+                            std::uint64_t original) noexcept {
+    const auto sp=c.r[29].w[0];
+    if(at1_battle_hud::panel(sp,sprite)) {
+        hud_store(c,address,original,::at1::hud_packets::Family::party);return;
+    }
+    if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
+       encounter_gauge_sprite(sp,ld32(sp+40),sprite))
+        hud_store(c,address,original,::at1::hud_packets::Family::encounter);
+}
+void Patch::hud_number_store(const Cpu &c,std::uint32_t address,std::uint64_t original) noexcept {
+    if(at1_battle_hud::number(c.r[29].w[0]))hud_store(c,address,original,::at1::hud_packets::Family::party);
+}
+void Patch::hud_bar_store(const Cpu &c,std::uint32_t address,std::uint64_t original) noexcept {
+    if(at1_battle_hud::bar(c.r[29].w[0]))hud_store(c,address,original,::at1::hud_packets::Family::party);
 }
 
 void Patch::begin_shop_capture(std::uint32_t owner) noexcept {

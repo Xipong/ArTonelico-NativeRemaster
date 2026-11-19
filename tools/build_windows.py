@@ -98,7 +98,7 @@ RU_NATIVE_SOURCES = {
 
 SYSTEM_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp', 'at1_pc_settings_model.hpp')}
+    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp', 'at1_pc_layout.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp')}
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
 
 
@@ -109,7 +109,7 @@ NAME_NATIVE_SOURCES = {
 TEXTURE_LABEL_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
     for name in ('at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
-                 'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp')}
+                 'at1_battle_names.hpp', 'at1_rodin_pc_font.hpp', 'at1_battle_commands.hpp', 'at1_native_packets.hpp', 'at1_hud_packets.hpp', 'at1_caption_transport.hpp', 'at1_utf8.hpp')}
 TEXTURE_LABEL_RECEIPT = 'at1-texture-label-instrumentation.json'
 TEXTURE_LABEL_PROFILE = 'config/game-bindings/slps-25604-texture-labels.json'
 TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_native_labels.py',
@@ -260,6 +260,14 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 
 HOST_SUPPORT_HEADERS = {
+    'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
+                          'runtime/include/at1_pc_layout.hpp', 'runtime/include/at1_hud_canvas.hpp'),
+    'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp',
+                               'runtime/include/at1_hud_packets.hpp'),
+    'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp'),
+    'at1_hud_packets.hpp': ('runtime/include/at1_native_packets.hpp', 'runtime/src/at1_widescreen.cpp'),
+    'at1_hud_canvas.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
+    'at1_hud_bridge.hpp': ('runtime/src/gs/gpu/gpu.cpp',),
     'at1_resource_selection.hpp': ('runtime/src/at1_text_bootstrap.cpp', 'runtime/src/gs/gpu/at1_hd_textures.cpp', 'runtime/src/iop/native_lossless_game.cpp'),
     'at1_input_events.hpp': ('host/native_action_queue.hpp', 'runtime/include/ps2/system.hpp'),
     'at1_input_lifecycle.hpp': ('host/at1_host_input.hpp',),
@@ -327,7 +335,7 @@ def validate_native_sources(runtime: Path, *, ui_text_hooks: bool = False,
     labels = labels or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text())
     system = (ui_text_hooks or labels or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text())
               or any((runtime / name).exists() or (runtime / name).is_symlink()
-                     for name in SYSTEM_NATIVE_SOURCES.values()))
+                     for name in SYSTEM_NATIVE_SOURCES.values() if Path(name).name not in HOST_SUPPORT_HEADERS))
     hd = complete or any((runtime / name).exists() or (runtime / name).is_symlink()
              for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
     battle = battle_pointer_hooks or any((runtime / name).exists() or (runtime / name).is_symlink()
@@ -1334,7 +1342,7 @@ def main() -> int:
                         expected.update({name: canonical_sources[name] for name in TEXTURE_LABEL_NATIVE_SOURCES})
                     if mode == 'ui_text':
                         expected['native/at1_text_layout.hpp'] = canonical_sources['native/at1_text_layout.hpp']
-                        expected['native/at1_pc_settings_model.hpp'] = canonical_sources['native/at1_pc_settings_model.hpp']
+                        expected.update({name: canonical_sources[name] for name in SYSTEM_NATIVE_SOURCES if name!='native/at1_native_ui_bridge.hpp'})
                     same_binding(transformed.get('module_sources', {}), expected,
                                  ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
                     receipt[mode+'_hooks']['staged_module_sources'] = {

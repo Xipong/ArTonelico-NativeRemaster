@@ -102,7 +102,10 @@ void walk(Path &p, const std::uint8_t *data, std::uint32_t qwc, Sink &sink) {
         }
         case 1:
             for (int half = 0; half < 2 && p.active; ++half) {
-                sink.reglist(static_cast<std::uint32_t>(p.regs >> (p.reg * 4)) & 0xFu, q.d[half]);
+                const auto reg=static_cast<std::uint32_t>(p.regs >> (p.reg * 4)) & 0xFu;
+                if constexpr (requires { sink.reglist_at(reg,q.d[half],data); })
+                    sink.reglist_at(reg,q.d[half],data+static_cast<std::size_t>(i)*16+half*8);
+                else sink.reglist(reg,q.d[half]);
                 if (++p.reg >= p.nreg) {
                     p.reg = 0;
                     if (++p.loop >= p.nloop) p.active = false;
@@ -163,6 +166,7 @@ struct GsSink {
     int path;
     const std::uint8_t *native_batch = nullptr;
     std::span<const at1::native_packets::Claim> native_claims{};
+    at1::hud_packets::Walker hud{};
     const at1_scene_provenance::Message *scene=nullptr;
     const at1_scene_provenance::Claim *scene_claim=nullptr;
     void scene_tag(const std::uint8_t *data,std::uint32_t remaining) {
@@ -175,12 +179,15 @@ struct GsSink {
         if (path != 3 || qwc != 5 || !native_batch) return false;
         const auto consume = at1::native_ui::packet_consumer::consume.load();
         if (!consume) return false;
+        const auto pair=hud.caption(data);
+        at1::hud_packets::Scope scope(pair?&*pair:nullptr);
         for(const auto &claim:native_claims)
             if(data==native_batch+claim.offset)
                 return consume(claim.token,std::span<const std::uint8_t,80>(data,80));
         return false;
     }
     void tag(const Path &p, const Reg128 &q) {
+        hud.clear(); // a HUD pair never spans a new tag or an intervening PRE
         ++g_tags[path][p.flg];
         g_last_tag[path][0] = q.d[0];
         g_last_tag[path][1] = q.d[1];
@@ -188,6 +195,7 @@ struct GsSink {
         if (((q.d[0] >> 46) & 1u) && p.flg == 0) gs::write(0x00, (q.d[0] >> 47) & 0x7FFu);
     }
     void packed(std::uint32_t reg, const Reg128 &q) {
+        hud.clear();
         // 0xB is the one PACKED descriptor the GS manual leaves reserved; 0xE is A+D, whose address byte must name a register.
         if ((reg == 0xEu && !exists(static_cast<std::uint32_t>(q.d[1]) & 0xFFu)) || reg == 0xBu) [[unlikely]]
             note(g_missing[path], path, reg == 0xEu ? static_cast<std::uint32_t>(q.d[1]) & 0xFFu : reg, reg == 0xEu ? 'a' : 'p', 0);
@@ -203,6 +211,7 @@ struct GsSink {
         return true;
     }
     void packed_run(const std::uint8_t *data, std::uint32_t count, std::uint64_t regs, std::uint32_t nreg, std::uint32_t reg) {
+        hud.clear();
         if(!scene||!scene_claim){gs::write_packed_run(data,count,regs,nreg,reg);return;}
         const auto *claim=scene_claim;
         const bool owned=scene&&claim&&data==scene->stream.data()+claim->offset+16&&
@@ -214,6 +223,15 @@ struct GsSink {
     void reglist(std::uint32_t reg, std::uint64_t value) {
         if (reg == 0xBu || reg == 0xEu) [[unlikely]] note(g_missing[path], path, reg, 'r', 0);
         gs::write(reg, value);
+    }
+    void reglist_at(std::uint32_t reg,std::uint64_t value,const std::uint8_t *word) {
+        if(reg==5 && (gs::g_state.prim&7u)==6 && gs::g_state.count<2) {
+            const auto pair=hud.endpoint(word,value,gs::g_state.count==0);
+            at1::hud_packets::Scope scope(pair?&*pair:nullptr);
+            reglist(reg,value);return;
+        }
+        if(reg==0 || reg==4 || reg==5 || reg==12 || reg==13)hud.clear();
+        reglist(reg,value);
     }
     void image(const std::uint8_t *data, std::uint32_t qwords) { gs::write_image(data, qwords); }
 };
@@ -458,6 +476,8 @@ void render_native(const at1::native_packets::Message &message) {
     }
 
     GsSink sink{3,message.packet.data(),std::span(message.claims).first(message.claim_count)};
+    if(native_ui_render_ready() && at1::hud_packets::accept(message.hud,message.qwc*16))
+        sink.hud=at1::hud_packets::Walker(message.packet.data(),message.hud);
     walk(g_paths[3],message.packet.data(),message.qwc,sink);
     // Refusal, incomplete predecessor or malformed identity is also terminal.
     at1::native_packets::drop_message(message);

@@ -85,6 +85,11 @@ public:
     std::uint64_t party_panel_xyz(const Cpu&, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
+    // AFTER the original XYZ store. These source witnesses are independent
+    // of the widescreen preference; the modern HUD also owns a 4:3 window.
+    void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original) noexcept;
+    void hud_number_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
+    void hud_bar_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     std::uint32_t field_marker_x(const Cpu &, std::uint32_t x) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;

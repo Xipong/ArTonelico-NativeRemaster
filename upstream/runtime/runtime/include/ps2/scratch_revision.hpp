@@ -13,8 +13,16 @@ struct Snapshot {
     std::uint64_t epoch = 0;
     std::array<std::uint64_t, 5> revisions{};
 };
+// The two halves of a REGLIST quadword can be written at different times.
+// A HUD XYZ witness owns its 64-bit lane; the later UV in the other half must
+// not revoke it. Existing whole-packet captions keep their quadword snapshots.
+struct LaneSnapshot {
+    unsigned offset = 0;
+    std::uint64_t epoch = 0, revision = 0;
+};
 namespace detail {
 inline std::array<std::uint64_t, size / 16> revisions{};
+inline std::array<std::uint64_t, size / 8> lane_revisions{};
 inline std::uint64_t epoch = 1;
 inline bool exhausted = false;
 }
@@ -43,6 +51,21 @@ inline void written(unsigned offset, unsigned bytes) noexcept {
         }
         ++revision;
     }
+    for (unsigned lane = offset/8; lane <= (offset+bytes-1)/8; ++lane) {
+        auto &revision = detail::lane_revisions[lane];
+        if (revision == std::numeric_limits<std::uint64_t>::max()) {
+            detail::exhausted = true; invalidate(); return;
+        }
+        ++revision;
+    }
+}
+inline LaneSnapshot snapshot64(unsigned offset) noexcept {
+    if (detail::exhausted || (offset&7u) || offset>size-8) return {};
+    return {offset,detail::epoch,detail::lane_revisions[offset/8]};
+}
+inline bool matches64(const LaneSnapshot &s) noexcept {
+    return !detail::exhausted && s.epoch && s.epoch==detail::epoch && !(s.offset&7u) &&
+        s.offset<=size-8 && s.revision==detail::lane_revisions[s.offset/8];
 }
 inline Snapshot snapshot80(unsigned offset) noexcept {
     Snapshot result{};

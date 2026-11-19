@@ -149,6 +149,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
             continue
         restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
         restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
+        restored = re.sub(r'^    ps2::at1_widescreen::session\(\)\.hud_(?:panel|number|bar)_store\([^\n]+;\n', '', restored, flags=re.M)
         restored = restored.replace(wide.ARROW_QUAD_CALL, '').replace(wide.MOVIE_CALL, '')
         assert restored == before[owner].decode()
     text3 = (output / 'unit_0090.cpp').read_text()

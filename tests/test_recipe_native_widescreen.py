@@ -34,6 +34,9 @@ def test_recipe_roundtrip_retains_original_stores_and_native_observers(tmp_path,
     store = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
     observed = wide.observed_store(store, wide.SESSION + '.' + expression)
     observer = observed[len(store):]
+    stamped = wide.hud_value_store(store, expression, base, offset)
+    stamp = stamped[len(observed):]
+    assert stamp and predecessor.count(stamped) == row.count(stamped) == 1
     assert predecessor.count(observed) == 1 and row.count(observed) == 1
     # Missing, duplicated, moved or altered observations must not authenticate;
     # returning to the former mutating store is also a different producer.
@@ -45,6 +48,11 @@ def test_recipe_roundtrip_retains_original_stores_and_native_observers(tmp_path,
             predecessor.replace(observed, observed.replace('c.r[17]', 'c.r[16]'), 1),
             predecessor.replace(observed, observed.replace(store, store.replace('c.r[14]', 'c.r[15]')), 1),
             predecessor.replace(observed, store.replace('c.r[14].d[0]', wide.SESSION + '.' + expression), 1),
+            predecessor.replace(stamped, observed, 1),
+            predecessor.replace(stamped, stamped + stamp, 1),
+            predecessor.replace(stamped, stamp + observed, 1),
+            predecessor.replace(stamp, stamp.replace('c.r[13]', 'c.r[12]'), 1),
+            predecessor.replace(stamp, stamp.replace('c.r[14]', 'c.r[15]'), 1),
             predecessor + '// unrelated complete-unit drift\n'):
         assert bad != predecessor
         with pytest.raises(ValueError):
