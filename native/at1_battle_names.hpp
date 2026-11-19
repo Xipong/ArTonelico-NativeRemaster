@@ -12,7 +12,11 @@ inline constexpr std::u32string_view names[]{U"Лайнер",U"Орика",U"М�
 namespace detail {
 inline constexpr int scale_num=7, scale_den=12; // em24 → em14
 inline std::uint8_t sample(const std::vector<std::uint8_t> &body,int bw,int bh,int x,int y) {
-    const int x0=x*scale_den,x1=x0+scale_den,y0=y*scale_den,y1=y0+scale_den;
+    // Integrate the exact outline at half-logical-pixel resolution. This is
+    // source coverage, not a threshold/quantization of already rendered RGB.
+    // Dense destination pairs share one 24/7-source-sample footprint.
+    constexpr int footprint=2*scale_den;
+    const int x0=(x/2)*footprint,x1=x0+footprint,y0=(y/2)*footprint,y1=y0+footprint;
     unsigned sum=0;
     for(int sy=y0/scale_num;sy<(y1+scale_num-1)/scale_num && sy<bh;++sy)
         for(int sx=x0/scale_num;sx<(x1+scale_num-1)/scale_num && sx<bw;++sx) {
@@ -20,7 +24,7 @@ inline std::uint8_t sample(const std::vector<std::uint8_t> &body,int bw,int bh,i
             const int wy=std::min(y1,(sy+1)*scale_num)-std::max(y0,sy*scale_num);
             sum+=unsigned(wx*wy)*body[std::size_t(sy)*bw+sx];
         }
-    return std::uint8_t((sum+scale_den*scale_den/2)/(scale_den*scale_den));
+    return std::uint8_t((sum+footprint*footprint/2)/(footprint*footprint));
 }
 }
 // lookup must return an exact Rodin em24/4x glyph with y,width,height,alpha.
@@ -53,15 +57,15 @@ bool render(unsigned index, std::span<const std::u32string_view, std::size(names
             body[std::size_t(int(y)+g->y-top)*bw+pen+x]=g->alpha[std::size_t(y)*g->width+x];
         pen+=int(g->width)+tracking;
     }
-    // Uniform em14 resampling brings cap height toward the 12-pixel
-    // source body. Integer footprints use 1/7 source-pixel units, so each
-    // output sample covers exactly 12/7 pixels on both axes.
+    // Uniform em14 metrics remain unchanged; coverage is authored on a
+    // half-logical-pixel lattice. Each pair of dense destination samples
+    // covers exactly 24/7 source samples on both axes, with no thresholding.
     // Original AT_BATTLE uses white ink and neutral RGB50 outlines. A 7/4
     // logical-pixel rim approximates its weight without resizing the glyphs.
     // Symmetric padding cancels against centering: body pixels/baseline stay put.
     constexpr int rim_radius=7;
-    const int sw=(bw*detail::scale_num+detail::scale_den-1)/detail::scale_den;
-    const int sh=(bh*detail::scale_num+detail::scale_den-1)/detail::scale_den;
+    const int sw=2*((bw*detail::scale_num+2*detail::scale_den-1)/(2*detail::scale_den));
+    const int sh=2*((bh*detail::scale_num+2*detail::scale_den-1)/(2*detail::scale_den));
     const int w=sw+2*rim_radius,h=sh+2*rim_radius,cw=256,ch=72;
     if(w>cw-2 || h>ch-2) return false;
     std::vector<std::uint8_t> ink(std::size_t(w)*h);
@@ -87,4 +91,5 @@ bool render(unsigned index, Lookup lookup, native_ui::Canvas &out) {
     return render(index,std::span{names},std::move(lookup),out);
 }
 }
+
 
