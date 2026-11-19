@@ -1,7 +1,6 @@
 // Native PC scene rendering, ordered with canonical GPU graphics commands.
 #include "hwdraw.hpp"
 #include "at1_native_ui_bridge.hpp"
-#ifndef __EMSCRIPTEN__
 
 #include "ps2/os.hpp"
 #include "../gs.hpp"
@@ -1761,25 +1760,3 @@ void memlog_report(void *instance, void *queue, std::uint64_t frame) {
 }
 
 } // namespace ps2::gs::gpu::hw
-
-#else
-
-namespace ps2::gs::gpu::hw {
-bool g_memlog = false;
-bool scene_init(Context &) { return false; }
-void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
-void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) {}
-void scene_writer(std::uint64_t, std::uint64_t) {}
-SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &, std::uint32_t, std::uint64_t, std::uint64_t) { return {}; }
-ScenePicture scene_picture(const SceneDisplay &, bool) { return {}; }
-void scene_seal(WGPUBuffer, std::uint32_t) {}
-void scene_reset() {}
-void scene_position(std::uint32_t) {}
-bool scene_pending() { return false; }
-bool scene_before(std::uint32_t) { return false; }
-void scene_prepare(WGPUBuffer) {}
-WGPUComputePassEncoder scene_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder pass, WGPUBindGroup) { return pass; }
-void scene_submitted() {}
-void memlog_report(void *, void *, std::uint64_t) {}
-}
-#endif

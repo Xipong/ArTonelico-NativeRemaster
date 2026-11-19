@@ -24,10 +24,8 @@
 #include "../../../../host/presentation.hpp"
 
 #include <webgpu/webgpu.h>
-#ifndef __EMSCRIPTEN__
 #include <webgpu/wgpu.h>
 #include "present_capture.hpp"
-#endif
 
 #include <algorithm>
 #include <array>
@@ -75,9 +73,7 @@ struct RetainedPicture {
     bool available = false, widescreen = false;
     bool pc_scene = false;
     std::uint64_t frame = 0;
-#ifndef __EMSCRIPTEN__
     std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
-#endif
     std::uint32_t blit[8] = {};
 } g_picture;
 bool g_scheduled_presentation = false;
@@ -152,9 +148,7 @@ void require_live_device() {
 WGPUInstance g_instance = nullptr;
 WGPUAdapter g_adapter = nullptr;
 WGPUSurface g_surface = nullptr;
-#ifndef __EMSCRIPTEN__
 present_capture::Capture g_present_capture; // same owner/handoff as the active swap-chain image
-#endif
 SurfaceTarget g_surface_target{};
 std::string g_surface_selector;  // owns a canvas selector across init -> attach
 WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
@@ -171,7 +165,7 @@ WGPUBindGroup g_scene_group = nullptr;
 WGPUBuffer g_scene_pixels = nullptr;
 std::uint64_t g_scene_capacity = 0;
 // The overlay (overlay.hpp): the quick menu's panel, drawn over the game's picture in the present pass with alpha blending. Its pixels
-// sit in a storage buffer like everything else here (no texture: the same code on every backend and in the browser build).
+// sit in a storage buffer like everything else here (no texture: the same code on every native backend).
 struct Overlay {
     WGPURenderPipeline pipeline = nullptr;
     WGPUBindGroupLayout layout = nullptr;
@@ -530,7 +524,7 @@ std::vector<std::uint32_t> g_shape_params;  // the parameter records of this sub
 // with the frame's arena, shape records and parameter records (swapped, not copied), and the surface texture to present.
 // Exactness: the queue sees the same operations in the same order. Only one hand-over is in flight, and every other queue or surface
 // operation (a buffer write, a read-back, the next acquire, a resize) waits for it first (drain()), so nothing can slip in between.
-// PS2_GPU_SUBMIT_THREAD=1 turns it on (off by default, see mode()). Always off in the browser build, with the card path, and with the
+// PS2_GPU_SUBMIT_THREAD=1 turns it on (off by default, see mode()). Disabled with the card path and with the
 // diagnostics that time the present (PS2_PRESENT_LOG, PS2_HITCH_LOG).
 namespace post {
 struct Job {
@@ -566,9 +560,6 @@ bool g_blit_pending = false;
 // thread, lost 1.5 % with it on (the God of War fights, held by the chip, gained 0.5 to 1 %). On by default on Linux (measured on a 16-thread
 // desktop in a window, limit off: God of War ship +14 %, film +7 %, Silent Hill 2 a tie); PS2_GPU_SUBMIT_THREAD=0 turns it off there.
 int mode() {
-#ifdef __EMSCRIPTEN__
-    return 0;
-#else
     static const int m = [] {
         const char *v = std::getenv("PS2_GPU_SUBMIT_THREAD");
         if (std::getenv("PS2_PRESENT_LOG")) return 0;
@@ -582,7 +573,6 @@ int mode() {
         return r;
     }();
     return m;
-#endif
 }
 bool enabled() { return mode() != 0; }
 }  // namespace post
@@ -2094,9 +2084,6 @@ PageKey page_key(std::uint32_t offset) {
     return {g_download_page.lifecycle, g_download_page.resource, g_download_page.revision, g_scale, offset, g_vram};
 }
 bool page_cache_scope(std::uint32_t offset, std::uint32_t bytes) {
-#ifdef __EMSCRIPTEN__
-    return false; // this candidate proves only the native compute-primary owner
-#else
     return page_cache_enabled() && !g_download_page.exhausted &&
         g_download_page.owner == std::this_thread::get_id() &&
         g_mode == Mode::primary && g_device && g_queue && g_vram && g_scratch &&
@@ -2104,7 +2091,6 @@ bool page_cache_scope(std::uint32_t offset, std::uint32_t bytes) {
         !g_bench.configured && !g_profile_out &&
         bytes == kDownloadPageBytes && offset % kDownloadPageBytes == 0 &&
         static_cast<std::uint64_t>(offset) + bytes <= kMemorySize;
-#endif
 }
 bool page_cache_empty_work() {
     return g_commands.empty() && g_pre.empty() && g_batch.prims.empty() &&
@@ -2137,13 +2123,8 @@ void on_error(WGPUDevice const *, WGPUErrorType type, WGPUStringView message, vo
 }
 
 void pump() {
-#ifdef __EMSCRIPTEN__
-    browser_yield();
-    wgpuInstanceProcessEvents(g_instance);
-#else
     if (g_device) wgpuDevicePoll(g_device, true, nullptr);
     else wgpuInstanceProcessEvents(g_instance);
-#endif
 }
 
 void wait_until(const bool &flag) {
@@ -2192,14 +2173,10 @@ void run(Job &j) {
     }
     if (j.view) {
         bool presented = false;
-#ifndef __EMSCRIPTEN__
         require_live_device();
         presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
-#endif
         acknowledge_present(j.present_frame, presented);
-#ifndef __EMSCRIPTEN__
         if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
-#endif
         wgpuTextureViewRelease(j.view);
         wgpuTextureRelease(j.texture);
     } else if (j.present_frame) {
@@ -2615,10 +2592,8 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         }
         wgpuRenderPassEncoderEnd(rp);
         wgpuRenderPassEncoderRelease(rp);
-#ifndef __EMSCRIPTEN__
         if (g_present_capture.armed())
             g_present_capture.encode(g_device, enc, post::g_present_texture, g_picture.capture_frame, post::g_blit, g_video_limits.maxBufferSize);
-#endif
     }
     if (async) {
         post::Job &j = post::slot();
@@ -2681,11 +2656,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     {
         wt::Scope s(wt::kPoll);
-#ifdef __EMSCRIPTEN__
-        wgpuInstanceProcessEvents(g_instance);
-#else
         wgpuDevicePoll(g_device, false, nullptr);
-#endif
     }
     }
     g_commands.clear();
@@ -3481,7 +3452,6 @@ struct BackendTry {
     const char *name;
 };
 
-#ifndef __EMSCRIPTEN__
 // Keep the routing rule CPU-testable. Vulkan emits SPIR-V directly, avoiding the
 // HLSL -> FXC/DXC compile at every process start. This is not a disk cache: the
 // v29.0.1.1 C API cannot create/export/attach a pipeline cache (cache: None in
@@ -3498,7 +3468,6 @@ static bool backend_order(std::string requested, bool windows, std::vector<Backe
     } else order.push_back({WGPUInstanceBackend_Primary, "the best API"});
     return true;
 }
-#endif
 
 static bool prepare_surface(const SurfaceTarget &target);
 
@@ -3515,9 +3484,6 @@ static bool surface_capabilities(WGPUAdapter adapter, WGPUSurfaceCapabilities &c
 // back, so the next API can be tried. A software adapter (Direct3D's WARP) is only taken when software_ok: a real graphics chip on
 // another API is better.
 static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *name, bool software_ok, [[maybe_unused]] const std::string &dxc_dll, const SurfaceTarget *target = nullptr) {
-#ifdef __EMSCRIPTEN__
-    g_instance = wgpuCreateInstance(nullptr);
-#else
     WGPUInstanceExtras extras = {};
     extras.chain.sType = static_cast<WGPUSType>(WGPUSType_InstanceExtras);
     extras.backends = backends;
@@ -3532,7 +3498,6 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
     WGPUInstanceDescriptor id = WGPU_INSTANCE_DESCRIPTOR_INIT;
     id.nextInChain = &extras.chain;
     g_instance = wgpuCreateInstance(&id);
-#endif
     if (!g_instance) {
         std::fprintf(stderr, "[gpu] %s: no instance\n", name);
         return false;
@@ -3583,7 +3548,6 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
         return give_up();
     }
     {
-#ifndef __EMSCRIPTEN__
         // Instance masks must not be mistaken for the actually selected API.
         if ((backends == WGPUInstanceBackend_Vulkan && info.backendType != WGPUBackendType_Vulkan) ||
             (backends == WGPUInstanceBackend_DX12 && info.backendType != WGPUBackendType_D3D12)) {
@@ -3591,7 +3555,6 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
             wgpuAdapterInfoFreeMembers(info);
             return give_up();
         }
-#endif
         selected_dx12 = info.backendType == WGPUBackendType_D3D12;
         g_vendor_id = info.vendorID;
         const char *api = info.backendType == WGPUBackendType_Vulkan ? "Vulkan" : info.backendType == WGPUBackendType_D3D12 ? "Direct3D 12" : info.backendType == WGPUBackendType_Metal ? "Metal" : "other";
@@ -3659,27 +3622,19 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
 static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *target = nullptr) {
     std::vector<BackendTry> order;
     bool forced = false;
-#ifdef __EMSCRIPTEN__
-    order.push_back({0, "WebGPU"});
-#else
     const std::string requested_backend = os::env("PS2_GPU_BACKEND");
     forced = !requested_backend.empty();
     if (!backend_order(requested_backend, windows, order)) {
         std::fprintf(stderr, "[gpu] invalid PS2_GPU_BACKEND=%s: expected vulkan, dx12 or d3d12; refusing implicit backend\n", requested_backend.c_str());
         std::exit(EXIT_FAILURE);
     }
-#endif
     // First round: real graphics chips only; second round (when there is more than one API to try): software adapters too.
     const BackendTry *chosen = nullptr;
     std::string dxc;
     bool dxc_checked = false;
     for (int round = 0; round < 2 && !chosen; ++round) {
         for (const BackendTry &t : order) {
-#ifdef __EMSCRIPTEN__
-            const bool dx12 = false;  // the browser picks the graphics API; the web build has no WGPUInstanceBackend flags
-#else
             const bool dx12 = (t.backends & WGPUInstanceBackend_DX12) != 0;
-#endif
             // Do not inspect/load a Windows HLSL compiler on a working Vulkan route.
             if (dx12 && !dxc_checked) {
                 dxc = find_dxc();
@@ -3710,10 +3665,8 @@ static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *t
     else if (chosen == &order[0] && order.size() > 1) std::fprintf(stderr, "[gpu] graphics API: %s (startup-first Windows default; PS2_GPU_BACKEND=dx12 restores the HLSL route)\n", chosen->name);
     else if (order.size() > 1) std::fprintf(stderr, "[gpu] graphics API: %s (%s could not be used, see above)\n", chosen->name, order[0].name);
     if (g_dx12_compiler) std::fprintf(stderr, "[gpu] Direct3D 12 shader compiler: %s (PS2_DX12_COMPILER=fxc|dxc picks)\n", g_dx12_compiler);
-#ifndef __EMSCRIPTEN__
     if (std::strcmp(g_shader_backend, "vulkan") == 0)
         std::fprintf(stderr, "[gpu] shader route: WGSL -> SPIR-V -> Vulkan driver (no FXC/DXC); application pipeline cache unavailable in wgpu-native C API\n");
-#endif
     return true;
 }
 
@@ -3865,9 +3818,6 @@ bool init(Mode m, const SurfaceTarget *target) {
     const bool explicit_fma = g_dx12_compiler && std::strcmp(g_dx12_compiler, "DXC") == 0 && os::env("PS2_EXPLICIT_FMA") != "0";
     if (explicit_fma) std::fprintf(stderr, "[gpu] shader sums written as fma() (DXC)\n");
     const auto compile_start = std::chrono::steady_clock::now();
-#ifdef __EMSCRIPTEN__
-    WGPUShaderModule module = wgpuDeviceCreateShaderModule(g_device, &md);
-#else
     // wgpu normally adds its own run-time checks to the shader: every buffer index clamped where the graphics API does not
     // bound it already, and a counter in every loop that breaks out after very many rounds. gs.wgsl keeps its indices inside
     // its buffers itself (the explicit bounds there) and all its loops end, so PS2_GPU_TRUSTED=1 makes
@@ -3881,7 +3831,6 @@ bool init(Mode m, const SurfaceTarget *target) {
     const bool trusted = trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
     if (trusted) std::fprintf(stderr, "[gpu] draw program without wgpu's run-time checks (%s)\n", trusted_why);
     WGPUShaderModule module = trusted ? wgpuDeviceCreateShaderModuleTrusted(g_device, &md, WGPUShaderRuntimeChecks_None) : wgpuDeviceCreateShaderModule(g_device, &md);
-#endif
     if (!module) {
         std::fprintf(stderr, "[gpu] shader module creation failed on %s; refusing partial renderer\n", g_shader_backend);
         std::exit(EXIT_FAILURE);
@@ -3934,7 +3883,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         return pipeline;
     };
     // The mipmap variant of the draw program: most games never use it, and on FXC it would double the start. Built in a thread beside the
-    // plain programs and the game's own start (the browser build has none and does it after them); a batch with a mipmap table waits for
+    // plain programs and the game's own start; a batch with a mipmap table waits for
     // it (pipeline_of).
     if (g_raster_mip_thread) {
         if (g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
@@ -3954,21 +3903,16 @@ bool init(Mode m, const SurfaceTarget *target) {
         std::fprintf(stderr, "[gpu] mipmap draw program compiled in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
         release_module();
     };
-#ifndef __EMSCRIPTEN__
     if (mip_enabled) {
         g_raster_mip_ready.store(false, std::memory_order_release);
         g_raster_mip_thread = new std::thread(build_mip);
     }
-#endif
     int compiled_pipelines = 0;
     for (int i = 0; i < kPipelines; ++i) {
         g_pipelines[i] = make_pipeline(i, false);
         ++compiled_pipelines;
     }
     std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", compiled_pipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
-#ifdef __EMSCRIPTEN__
-    if (mip_enabled) build_mip();  // the browser build has no threads
-#endif
     release_module();
     ensure_capacity();
 
@@ -4787,7 +4731,6 @@ void configure_surface() {
     config.height = std::max(g_surface_height, 1u);
     config.presentMode = g_present_mode;
     config.alphaMode = WGPUCompositeAlphaMode_Auto;
-#ifndef __EMSCRIPTEN__
     config.usage |= g_present_capture.extra_usage();
     WGPUSurfaceConfigurationExtras extras = {};
     if (g_frame_latency) {
@@ -4795,7 +4738,6 @@ void configure_surface() {
         extras.desiredMaximumFrameLatency = g_frame_latency;
         config.nextInChain = &extras.chain;
     }
-#endif
     require_live_device();
     wgpuSurfaceConfigure(g_surface, &config);
 }
@@ -4821,11 +4763,7 @@ static bool prepare_surface(const SurfaceTarget &target) {
         return same;
     }
     WGPUSurfaceDescriptor sd = WGPU_SURFACE_DESCRIPTOR_INIT;
-#ifdef __EMSCRIPTEN__
-    WGPUEmscriptenSurfaceSourceCanvasHTMLSelector canvas = WGPU_EMSCRIPTEN_SURFACE_SOURCE_CANVAS_HTML_SELECTOR_INIT;
-    canvas.selector = view(target.selector ? target.selector : "#canvas");
-    sd.nextInChain = &canvas.chain;
-#elif defined(_WIN32)
+#if defined(_WIN32)
     WGPUSurfaceSourceWindowsHWND hwnd = WGPU_SURFACE_SOURCE_WINDOWS_HWND_INIT;
     if (target.kind != SurfaceTarget::Win32) {
         std::fprintf(stderr, "[gpu] surface attach refused: expected Win32 target, kind=%d\n", int(target.kind));
@@ -4870,12 +4808,10 @@ static bool surface_attach_failed() {
         std::fprintf(stderr, "[video] output-driven raster cannot present to this surface; refusing SDL/software fallback\n");
         std::exit(EXIT_FAILURE);
     }
-#ifndef __EMSCRIPTEN__
     if (!os::env("PS2_GPU_BACKEND").empty()) {
         std::fprintf(stderr, "[gpu] requested PS2_GPU_BACKEND cannot present to this surface; refusing SDL/software fallback\n");
         std::exit(EXIT_FAILURE);
     }
-#endif
     return false;
 }
 
@@ -4899,9 +4835,7 @@ bool attach_surface(const SurfaceTarget &target) {
             g_surface_format = caps.formats[i];
             break;
         }
-#ifndef __EMSCRIPTEN__
     g_present_capture.configure(caps.usages, g_surface_format);
-#endif
     g_present_mode = WGPUPresentMode_Fifo;
     for (const WGPUPresentMode wanted : {WGPUPresentMode_Immediate, WGPUPresentMode_Mailbox})
         for (std::size_t i = 0; i < caps.presentModeCount; ++i)
@@ -5036,9 +4970,7 @@ const char *acquire_status_name(unsigned status) {
     case WGPUSurfaceGetCurrentTextureStatus_Outdated: return "Outdated";
     case WGPUSurfaceGetCurrentTextureStatus_Lost: return "Lost";
     case WGPUSurfaceGetCurrentTextureStatus_Error: return "Error";
-#ifndef __EMSCRIPTEN__
     case WGPUSurfaceGetCurrentTextureStatus_Occluded: return "Occluded";
-#endif
     default: return "unknown";
     }
 }
@@ -5051,9 +4983,7 @@ bool note_acquire(unsigned status, double ms) {
     bool reconfigure = false;
     if (!success) {
         reconfigure = status != WGPUSurfaceGetCurrentTextureStatus_Timeout
-#ifndef __EMSCRIPTEN__
                       && status != WGPUSurfaceGetCurrentTextureStatus_Occluded
-#endif
                       ;
         if (timeouts_in_row >= kTimeoutsBeforeReconfigure) {
             reconfigure = true;
@@ -5190,12 +5120,10 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     post::g_blit_pending = true;
     g_picture.available = true;
     g_picture.frame = frame;
-#ifndef __EMSCRIPTEN__
     // Seal diagnostic provenance at ingest. Never sample the EE clock in a
     // scheduled repeat or from the submit worker. Inline vblank owns the EE.
     if (g_present_capture.armed())
         g_picture.capture_frame = frame ? frame : (g_scheduled_presentation ? 0 : frame_count());
-#endif
     g_picture.widescreen = widescreen;
     std::memcpy(g_picture.blit, blit, sizeof blit);
     ++g_field;
@@ -5210,7 +5138,6 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
         log.picture();
         return true; // handled, NOT shown; the token stays with these fields
     }
-#ifndef __EMSCRIPTEN__
     // Admission belongs before acquire: vetoing an already acquired DX12 image
     // strands the swapchain. The previous async owner has drained above, and
     // capped sources still submit all compute/field work and retire their token.
@@ -5219,7 +5146,6 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
         if (frame) native_pointer_presented(frame, false); // cap retirement is not a native error
         return true;
     }
-#endif
     start_present(frame);
     static FakeStatus fake;
     WGPUSurfaceTexture st = WGPU_SURFACE_TEXTURE_INIT;
@@ -5259,19 +5185,15 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     if (log.on) log.lap(log.submit);
     if (!post::g_presented_async) {  // else the submit thread presents it and releases the texture (post)
         bool presented = false;
-#ifndef __EMSCRIPTEN__
         ps2::hitch::enter_present_stage("presenting the picture (wgpuSurfacePresent)");
         {
             wt::Scope s(wt::kPresent);
             require_live_device();
             presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
         }
-#endif
         // Browser implicit presentation is not an established native ack point.
         acknowledge_present(frame, presented);
-#ifndef __EMSCRIPTEN__
         if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
-#endif
         ps2::hitch::enter_present_stage(nullptr);
         if (log.on) log.lap(log.present);
         if (const double ms = std::chrono::duration<double, std::milli>(PresentLog::Clock::now() - submit_from).count(); ms > kSlowMs) {
@@ -5492,14 +5414,10 @@ bool present_again() {
     post::g_present_texture = nullptr;
     if (post::g_presented_async) return false; // not yet a known native success
     bool presented = false;
-#ifndef __EMSCRIPTEN__
     require_live_device();
     presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
-#endif
     acknowledge_present(frame, presented);
-#ifndef __EMSCRIPTEN__
     if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
-#endif
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);
     return presented;
@@ -5521,11 +5439,7 @@ std::uint64_t g_copy_order = 0;
 
 bool display_async(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height) {
     post::drain();
-#ifdef __EMSCRIPTEN__
-    wgpuInstanceProcessEvents(g_instance);
-#else
     wgpuDevicePoll(g_device, false, nullptr);
-#endif
     Copy *newest = nullptr;
     for (Copy &c : g_copies)
         if (c.ready && (!newest || c.order > newest->order)) newest = &c;
