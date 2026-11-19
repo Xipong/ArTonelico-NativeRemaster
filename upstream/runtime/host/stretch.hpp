@@ -124,7 +124,8 @@ public:
     bool full() const { return queued_ms() > pace_limit_ms_; }
     // The tempo now: 1 plays as made, 0.5 twice as slow.
     double tempo() const { return tempo_.load(std::memory_order_relaxed); }
-    // Drop what is waiting (a state was loaded); the device thread does it before its next block.
+    // Drop queued PCM and fade/tempo history (a state was loaded); the device
+    // thread applies the new timeline before its next block.
     void flush() { flush_.store(true, std::memory_order_relaxed); }
     // Output unplug/reopen: the next callback drops stale queued sound AND its
     // old fade/tempo history. Producer/game counters and source clocks continue.

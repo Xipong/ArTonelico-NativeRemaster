@@ -25,19 +25,23 @@ int main(){
     assert(!d.poll(649,ops));assert(d.poll(650,ops)&&d.id()==42); // reused SDL ID is valid
     d.stop(ops);assert(!d.id()&&!ops.running&&ops.closes==2);
     d.added(false,1000);assert(!d.poll(10000,ops)); // shutdown cannot reopen
-    for(bool stretch:{false,true}){
+    for(bool stretch:{false,true})for(bool device_reset:{false,true}){
         ps2sound::PipeConfig config;config.stretch=stretch;ps2sound::SoundPipe pipe(config);
         std::vector<std::int16_t> input(6000*2),out(1024*2);
         for(unsigned i=0;i<6000;++i){input[i*2]=12000;input[i*2+1]=-12000;}
         pipe.push(input.data(),6000,0);pipe.render(out.data(),1024,0);
         bool heard=false;for(auto s:out)heard|=s!=0;assert(heard);
-        const auto head=pipe.stats().pushed;pipe.device_discontinuity();
+        const auto head=pipe.stats().pushed,dry=pipe.stats().dry;
+        if(device_reset)pipe.device_discontinuity();else pipe.flush();
         pipe.render(out.data(),1024,10);
         for(auto sample:out)assert(sample==0); // no stale queue OR old adaptive fade sample
-        assert(pipe.stats().pushed==head&&pipe.queued_ms()==0);
+        assert(pipe.stats().pushed==head&&pipe.queued_ms()==0&&pipe.tempo()==1);
+        assert(pipe.stats().dry==dry); // state/device changes are not underruns
+        for(unsigned i=0;i<6000;++i){input[i*2]=-6000;input[i*2+1]=6000;}
         pipe.push(input.data(),6000,10.02);pipe.render(out.data(),1024,10.03);
         heard=false;for(auto s:out)heard|=s!=0;assert(heard);
+        for(unsigned i=0;i<1024;++i){assert(out[i*2]<=0);assert(out[i*2+1]>=0);}
         assert(pipe.stats().pushed==head+6000);
     }
-    std::cout<<"output retry/hotplug/shutdown and actual pipe discontinuity PASS\n";
+    std::cout<<"output retry/hotplug/shutdown and actual state/device audio discontinuities PASS\n";
 }
