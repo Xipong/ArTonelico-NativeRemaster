@@ -2,6 +2,7 @@
 #include "at1_widescreen.hpp"
 #include "ps2/generated.hpp"
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -73,18 +74,41 @@ int main(int argc,char**argv){try{
  struct Case{unsigned record;std::vector<std::uint64_t> original;};std::vector<Case> cases;
  for(unsigned r=0;r<1;++r){const auto t=ld16(0x418500+r*48+12);if(t!=15&&t!=20)cases.push_back({r,render(r,0)});}
  std::array<std::vector<std::uint64_t>,2> old_text{render_text(1),render_text(2)};
- std::string error;auto&p=at1_widescreen::session();check(p.bind_cold_boot(elf,error),error.c_str());check(p.begin_frame(1),"begin");
- for(const auto&t:cases){auto now=render(t.record,0);check(now.size()==t.original.size(),"packet size");check(render(t.record,1)==now,"sell composition equals buy");check(now.size()%10==0,"complete80-byte sprite packets");
-  for(unsigned i=0;i<now.size();++i){auto expected=t.original[i];check(now[i]==expected,"every actual XYZ transformed once, UV/color/Z/headers unchanged");}
-
-
+ std::string error;auto&p=at1_widescreen::session();check(p.bind_cold_boot(elf,error),error.c_str());
+ std::uint64_t frame_id=0;
+ // Packet equality cannot prove observer ownership: assert the frame-owned
+ // endpoint count independently, including zero for refused source callers.
+ auto observed=[&](auto draw,std::uint64_t endpoints){
+  check(p.begin_frame(++frame_id),"begin observation frame");auto result=draw();
+  const auto stamp=p.finish_frame(frame_id);
+  check(stamp.frame_id==frame_id&&stamp.ui_vertices==endpoints&&!stamp.movie_draws,"source endpoint observation count");
+  return result;
+ };
+ for(const auto&t:cases){
+  check(t.original.size()%10==0,"complete 80-byte sprite packets");
+  check(observed([&]{return render(t.record,0);},0)==t.original,"buy footer source packet changed");
+  check(observed([&]{return render(t.record,1);},0)==t.original,"sell footer source packet changed");
  }
- for(unsigned record=1;record<=2;++record){auto text=render_text(record);for(unsigned i=0;i<text.size();++i){auto expected=old_text[record-1][i];if(i>=8&&(i%4==1||i%4==3))expected=(expected&~65535ull)|((3*(expected&65535)+32768)/4);check(text[i]==expected,"cached name UV/color/Z preserved and only X once");}}
+ for(unsigned record=1;record<=2;++record)
+  check(observed([&]{return render_text(record);},6)==old_text[record-1],"cached footer source packet changed");
  Cpu fallback{};fallback.r[29].w[0]=0x1d00000;st32(0x1d00000+48,0x1320ac);fallback.r[18].w[0]=0x58ded0;fallback.r[19].w[0]=0x58dee0;
  Reg128 xyz{};xyz.w[0]=(1728+37)*16;xyz.w[1]=(1824+39)*16;xyz.w[2]=123;xyz.w[3]=456;
- auto changed=p.text_fallback_xyz(fallback,xyz);check(changed.w[0]==(3*xyz.w[0]+32768)/4&&changed.w[1]==xyz.w[1]&&changed.w[2]==123&&changed.w[3]==456,"fallback only X");
- st32(0x1d00000+48,0);changed=p.text_fallback_xyz(fallback,xyz);check(changed.w[0]==xyz.w[0],"unrelated rectangle refusal");
- p.finish_frame(1);for(const auto&t:cases)check(render(t.record,0)==t.original,"inactive unchanged");
- check(p.begin_frame(2),"movie frame");p.movie_packet();for(const auto&t:cases)check(render(t.record,0)==t.original,"movie unchanged");
- std::cout<<"PASS: inherited cached text packets and fallback lane guard, full-width footer background retains every packet byte, exact X-only packet preservation, mode/caller/frame/movie guards\n";
+ fallback.r[14].w[0]=0x1c00ff0;fallback.r[15]=xyz;st128(0x1c01000,xyz);
+ auto cache_miss=[&]{
+  std::array<std::uint8_t,sizeof(Cpu)> before{};std::memcpy(before.data(),&fallback,sizeof(fallback));
+  std::array<std::uint8_t,64> stack{};std::memcpy(stack.data(),g_ram+0x1d00000,stack.size());
+  p.observe_text_cache_miss(fallback);
+  check(!std::memcmp(before.data(),&fallback,sizeof(fallback)),"cache-miss observer changed source CPU");
+  check(!std::memcmp(stack.data(),g_ram+0x1d00000,stack.size()),"cache-miss observer changed source stack");
+  check(!std::memcmp(g_ram+0x1c01000,&xyz,sizeof(xyz)),"cache-miss observer changed packed XYZ");
+  return 0;
+ };
+ observed(cache_miss,1);st32(0x1d00000+48,0);observed(cache_miss,0);
+ check(p.text_xyz((1728+37)*16)==(1728+37)*16,"inactive host layout observation admitted");
+ for(const auto&t:cases)check(render(t.record,0)==t.original,"inactive source packet changed");
+ check(p.begin_frame(++frame_id),"movie frame");p.movie_packet();
+ for(const auto&t:cases)check(render(t.record,0)==t.original,"movie source packet changed");
+ const auto movie=p.finish_frame(frame_id);
+ check(movie.frame_id==frame_id&&movie.movie_draws==1&&!movie.ui_vertices&&movie.aspect==at1_widescreen::DisplayAspect::native_4_3,"movie refused UI observation");
+ std::cout<<"PASS: original packet bytes, cached text/cache-miss observations, full-width footer background and both cached labels, mode/caller/frame/movie guards\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}
