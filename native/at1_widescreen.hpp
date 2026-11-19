@@ -85,6 +85,11 @@ public:
     std::uint64_t party_panel_xyz(const Cpu&, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
+    // AFTER the unchanged original XYZ store. The source witness is independent
+    // of the widescreen preference; placement belongs to the native renderer.
+    void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original) noexcept;
+    void hud_number_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
+    void hud_bar_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 

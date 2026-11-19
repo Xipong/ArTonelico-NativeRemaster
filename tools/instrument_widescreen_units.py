@@ -89,6 +89,7 @@ GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
                (0x1cadb4, 0x1cae58, 18, 'prepare_fill'))
 GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n'
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
+                   'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                    'native/at1_battle_hud.hpp',
                    'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp')
 
@@ -223,6 +224,17 @@ def observed_store(store, expression):
     """
     return store + f'    (void){expression};\n'
 
+
+def hud_value_store(store, expression, base, offset, value='c.r[14].d[0]'):
+    """Preserve the source store and observe its owner only after it completes."""
+    result = observed_store(store, SESSION+'.'+expression)
+    if expression.startswith('party_panel_xyz(c, '):
+        sprite = expression[len('party_panel_xyz(c, '):expression.rfind(', ')]
+        result += f'    (void){SESSION}.hud_panel_store(c, {sprite}, (c.r[{base}].w[0] + {offset}u), {value});\n'
+    elif expression.startswith('party_number_xyz(c, '):
+        result += f'    (void){SESSION}.hud_number_store(c, (c.r[{base}].w[0] + {offset}u), {value});\n'
+    return result
+
 def category_arrow_stage(source, inverse=False):
     """Observe exact final stores without changing any packet fields."""
     start,end=source.index('L_0011449C:\n'),source.index('L_00114720:\n')
@@ -245,6 +257,7 @@ def party_bar_stage(source, inverse=False):
     body=source[a:b]
     old='    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
     new=observed_store(old, SESSION+'.party_bar_xyz(c, c.r[14].d[0])')
+    new+=f'    (void){SESSION}.hud_bar_store(c, (c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
     if inverse:
         if body.count(new)!=2 or body.count(old)!=3: raise ValueError('party bar inverse drift')
         body=body.replace(new,old)
@@ -270,12 +283,12 @@ def composition_original(name, source):
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        wrapped=observed_store(old,SESSION+'.'+expression)
+        wrapped=hud_value_store(old,expression,base,offset)
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if name=='unit_0006.cpp':
         old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
-        wrapped=observed_store(old,SESSION+'.party_number_xyz(c, c.r[17].d[0])')
+        wrapped=hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]')
         if raw.count(wrapped)!=1: raise ValueError('wide numeric inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if sha(raw.encode()) != COMPOSITION_UNITS[name]:
@@ -304,7 +317,7 @@ def composition_transform(files, apply):
         a, b = text.index(start), text.index(end)
         body = text[a:b]
         old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        new = observed_store(old, SESSION + '.' + expression)
+        new = hud_value_store(old,expression,base,offset)
         if body.count(old) != 1:
             raise ValueError(f'composition XYZ store drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'native XYZ observation', 'statement_sha256': sha(old.encode())}
@@ -315,12 +328,13 @@ def composition_transform(files, apply):
     old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
     if texts[name].count(old)!=1: raise ValueError('list numeric second XYZ store drift')
     hooks['0011A1B0']={'unit':name,'kind':'list numeric XYZ value','statement_sha256':sha(old.encode())}
-    if apply: texts[name]=texts[name].replace(old,observed_store(old,SESSION+'.party_number_xyz(c, c.r[17].d[0])'),1)
+    if apply: texts[name]=texts[name].replace(old,hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]'),1)
     for pc, src, offset in TILED_SITES:
         name = 'unit_0008.cpp'
         old = f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n'
         expression = f'{SESSION}.party_panel_xyz(c, ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
         new = observed_store(old, expression)
+        new += f'    (void){SESSION}.hud_panel_store(c, ld32(ld32((c.r[29].w[0] + 36u))), (c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n'
         text = texts[name]
         a, b = text.index('L_00120C80:\n'), text.index('L_00120CB0:\n')
         body = text[a:b]
@@ -342,6 +356,7 @@ def composition_transform(files, apply):
                               'statement_sha256': sha(old.encode())}
         if apply:
             new = observed_store(old, f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
+            new += f'    (void){SESSION}.hud_panel_store(c, 0x49d7c8u, (c.r[{base}].w[0] + {offset}u), {value});\n'
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     for pc, src in FALLBACK_SITES:
         name = 'unit_000C.cpp'
