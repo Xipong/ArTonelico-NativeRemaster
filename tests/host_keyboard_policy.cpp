@@ -3,6 +3,8 @@
 #include <cassert>
 #include <iostream>
 using keyboard_policy::Command;
+keymap::Config g_keys;
+#include "host_menu_keys.inc"
 int main() {
  auto c=keymap::defaults();
  assert(keyboard_policy::command(c,SDL_SCANCODE_RETURN)==Command::confirm);
@@ -51,6 +53,19 @@ int main() {
  auto reloaded=keymap::defaults();errors.clear();keymap::parse(saved,reloaded,errors);
  assert(errors.empty());assert(reloaded.inputs[keymap::Square]==live.inputs[keymap::Square]);
  assert(reloaded.inputs[keymap::Triangle]==custom.inputs[keymap::Triangle]);
+ // Explicit H/M host bindings must reach the real window consumers. They
+ // remain host-only, survive saving, and can be disabled without a migration.
+ g_keys=keymap::defaults();errors.clear();
+ keymap::parse("help = H\nmenu = M\n",g_keys,errors);assert(errors.empty());
+ assert(is_help_key(SDL_SCANCODE_H)&&is_menu_key(SDL_SCANCODE_M));
+ assert(is_menu_key(SDL_SCANCODE_F1)&&!is_help_key(SDL_SCANCODE_M));
+ desktop_input::Snapshot host_keys;host_keys.set(SDL_SCANCODE_H);host_keys.set(SDL_SCANCODE_M);
+ assert(desktop_input::buttons(g_keys,host_keys)==0);
+ auto host_text=keymap::with_inputs(keymap::with_inputs("; user controls\n",keymap::Help,g_keys.inputs[keymap::Help]),keymap::Menu,g_keys.inputs[keymap::Menu]);
+ g_keys=keymap::defaults();keymap::parse(host_text,g_keys,errors);
+ assert(errors.empty()&&is_help_key(SDL_SCANCODE_H)&&is_menu_key(SDL_SCANCODE_M));
+ keymap::parse("help = none\nmenu = none\n",g_keys,errors);
+ assert(!is_help_key(SDL_SCANCODE_H)&&!is_menu_key(SDL_SCANCODE_M)&&is_menu_key(SDL_SCANCODE_F1));
  // Authenticated source lease survives pointer-only redraws, never focus,
  // stale/future clocks, viewport changes or explicit revoke.
  desktop_input::KeyboardNavigation navigation;

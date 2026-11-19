@@ -307,10 +307,6 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
         std::vector<int> inputs;
-        // 'help = H' and 'menu = M' were the keys of earlier versions (H showed the key card and was easy to hit by mistake): files
-        // that still have them from the old default are not honoured; any other key written there is
-        if (squash(value) == "h" && it->second == Help) continue;
-        if (squash(value) == "m" && it->second == Menu) continue;
         const bool none = squash(value) == "none" || value.empty();
         std::size_t from = 0;
         while (!none && from <= value.size()) {
