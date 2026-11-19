@@ -29,15 +29,20 @@
 | Область | Удалено | Поддержанный путь |
 |---|---|---|
 | Запуск | Win32 frontend, отдельный launcher/process spawn | Встроенный entrypoint в `ArTonelico.exe` |
+| Старые приложения | Browser host/HTML player и универсальный WinForms disc builder | Один игровой entrypoint; сборка по корневому SOURCE-BUILD |
 | Renderer | Внешний GS bridge/DLL/vendor, CPU rasterizer, SDL software presenter | Native WGPU и GPU presenter |
+| GPU-платформа | Browser device/poll/canvas branches и browser tile-worker stubs | Native device, worker queues и идентичность реального окна |
 | Экспериментальная графика | `PS2_GPU_HW`, duplicate replay/targets, hwcache, probe shader branches | Один native sampler и ownership/submission pipeline |
 | Шейдер | Override/урезанный ABI и альтернативные depth-load/sampler entrypoints | Полный встроенный shader с обязательной валидацией |
 | Настройки | `renderer`, integer `scale`, отдельные frontend saves | `render_percent` и общий `player-settings.ini` |
+| Управление | Raw PS2/старые desktop defaults, автоматическая миграция раскладок и GoW Roll/Rage macros | Одна PC-схема; пользовательские назначения читаются буквально, включая Help/Menu |
 | Звук | Late KON/reverb bypass, V1/V2 music manifest, отдельное разрешение loops | Штатный SPU2 mixer и единый V3 provider |
+| VU | WebAssembly compiler, browser JIT cache и browser runtime stubs | Native AOT/live compilation с сохранёнными VU semantics |
+| Файлы и сохранения | Browser no-op locks, browser-исключения backups/durable writes и scheduler/yield API | Native Windows/POSIX IO, locks, backups и guards операций состояния |
 | Сборка | Opt-in наборы hooks, private альтернативные builders, browser/experimental targets | Полные 13 стадий, embedded SDL2/WGPU player |
 | Упаковка | Dual-renderer/sidecar/частичные профили и patch-list source bindings | Текущий SOURCE/PLAYER с полным source inventory |
 
-Архивные patch bundles и snapshot-привязки старых выпусков удалены из текущего дерева. Для нового изменённого runtime создаётся новый явный source-tree snapshot; для чистого Git используется его собственный inventory.
+Архивные patch bundles и snapshot-привязки старых выпусков удалены из текущего дерева. Для нового изменённого runtime создаётся новый явный source-tree snapshot; для чистого Git используется его собственный inventory. Все нативные ресурсы и их producer/consumer dependencies входят в обязательный профиль; сокращённые исторические inventories не являются отдельным вариантом PLAYER/SOURCE.
 
 ## Графика и звук, которые всё ещё нужны игре
 
