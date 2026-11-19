@@ -18,7 +18,9 @@ class InputLifecycle(unittest.TestCase):
             binary = str(Path(directory) / "input-lifecycle")
             subprocess.run([compiler, "-std=c++20", "-O1", "-Wall", "-Wextra", "-Werror",
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-no-pie",
-                            "-I" + str(ROOT / "native"), str(ROOT / "tests/input_lifecycle_cpu.cpp"),
+                            "-I" + str(ROOT / "native"),
+                            "-I" + str(ROOT / "upstream/runtime/host"),
+                            str(ROOT / "tests/input_lifecycle_cpu.cpp"),
                             "-o", binary], check=True)
             environment = os.environ.copy()
             environment["ASAN_OPTIONS"] = environment.get("ASAN_OPTIONS", "") + ":detect_leaks=0"

@@ -55,6 +55,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "keyboard_policy.hpp"
 #include "desktop_input.hpp"
 #include "at1_host_input.hpp"
+#include "controller_button_state.hpp"
 #include "at1_cursor.hpp"
 #include "presentation.hpp"
 #include "simulation_clock.hpp"
@@ -88,6 +89,7 @@ enum Button : std::uint16_t {
 
 at1_host_input::Activity g_input_activity;
 at1_host_input::PortGate g_port_gate[2];
+at1_host_input::ControllerButtons g_pad_buttons[2];
 at1_host_input::Cursor g_cursor;
 
 SDL_Window *g_window = nullptr;
@@ -296,6 +298,7 @@ void open_pad(int device) {
     for (int port = 0; port < 2; ++port)
         if (!g_pads[port]) {
             g_pads[port] = SDL_GameControllerOpen(device);
+            g_pad_buttons[port].reset();
             if (g_pads[port]) std::fprintf(stderr, "[pad] %s (%s) in port %d\n", or_unknown(SDL_GameControllerName(g_pads[port])), pad_kind(g_pads[port]), port + 1);
             else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
             return;
@@ -310,8 +313,20 @@ void close_pad(SDL_JoystickID id) {
         std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
         SDL_GameControllerClose(pad);
         pad = nullptr;
+        g_pad_buttons[port].reset();
         g_port_gate[port].reset_select();
         if (port == 0) g_input_activity.disconnected();
+    }
+}
+
+void controller_button_event(const SDL_Event &event, bool allowed) {
+    if (event.type != SDL_CONTROLLERBUTTONDOWN && event.type != SDL_CONTROLLERBUTTONUP) return;
+    for (int port = 0; port < 2; ++port) {
+        if (!g_pads[port] || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port])) != event.cbutton.which) continue;
+        // Select retains its deferred chord policy in PortGate.
+        const auto mask = std::uint16_t(at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button)) & ~kSelect);
+        g_pad_buttons[port].event(mask, event.type == SDL_CONTROLLERBUTTONDOWN, allowed && !g_port_gate[port].blocked());
+        return;
     }
 }
 
@@ -751,9 +766,14 @@ void poll_port(int port) {
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
     if (pad) {
+        std::uint16_t physical_buttons = 0;
         for (int b = SDL_CONTROLLER_BUTTON_A; b <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++b)
             if (b != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, SDL_GameControllerButton(b)))
-                pressed |= at1_host_input::pad_mask(SDL_GameControllerButton(b));
+                physical_buttons |= at1_host_input::pad_mask(SDL_GameControllerButton(b));
+        // Keep raw held buttons in the release-gate check as well: a blocked
+        // button must not appear neutral just because its pulse was suppressed.
+        pressed |= physical_buttons | g_pad_buttons[port].sample(physical_buttons, ps2::frames_run(),
+            game_allowed && !g_port_gate[port].blocked());
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (F3 by default) is not held back.
@@ -1260,6 +1280,7 @@ void open_menu(const char *why, bool root=false) {
     g_key_note.clear();
     g_menu.open(root);
     g_desktop.suppress();
+    for (auto &buttons : g_pad_buttons) buttons.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
     g_menu.set_key_rows(keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
@@ -1279,6 +1300,7 @@ void close_menu(const char *why) {
     if(!g_settings.cancel(set_player_video)) { menu_paint(); return; }
     g_menu.close();
     g_desktop.suppress();
+    for (auto &buttons : g_pad_buttons) buttons.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
     apply_mouse_mode();
@@ -1651,6 +1673,7 @@ void poll() {
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
                 g_desktop.suppress();g_port_gate[0].suspend();g_port_gate[1].suspend();
+                for (auto &buttons : g_pad_buttons) buttons.suppress();
                 if(g_menu.capturing()){g_menu.stop_capture();g_key_note="Focus lost: binding unchanged.";menu_paint();}
             }
         }
@@ -1661,7 +1684,9 @@ void poll() {
         }
         const auto cursor_pad = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
-        if (menu_event(e)) {
+        const bool menu_owned = menu_event(e);
+        controller_button_event(e, !menu_owned && !g_menu.is_open() && (g_desktop.focused() || !g_script.empty()));
+        if (menu_owned) {
             g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
             continue;
         }
