@@ -7,12 +7,13 @@
 #include <span>
 #include <string>
 
-// JP retail only. Hor+ projection plus selected source-bound dialogue/font
-// consumers. Not a blanket full-game HUD/art classifier; see widescreen-ui.md.
+// JP retail source observations and selected UI producer attribution. Camera
+// projection and the wide viewport belong to the native renderer. These hooks
+// never change the original projection matrices, registers or clipping planes.
 namespace ps2::at1_widescreen {
 inline constexpr char kElfSha256[] = "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
-inline constexpr std::uint32_t kProjection3dPc = 0x003424c0;
-inline constexpr std::uint32_t kProjection2dPc = 0x001a24e8;
+inline constexpr std::uint32_t kProjection3dObservationPc = 0x003424c0;
+inline constexpr std::uint32_t kProjection2dObservationPc = 0x001a2520;
 
 // Fitted 16:9 viewport coordinates STILL use the native 640 x 448 domain.
 // Map the UI layer only, never the world/mouse window to an invented 854 width.
@@ -24,28 +25,24 @@ enum class DisplayAspect : std::uint8_t { unchanged, hor_plus_16_9, native_4_3, 
 struct FramePresentation {
     std::uint64_t frame_id{}; // zero = invalid/missing frame ownership
     DisplayAspect aspect{DisplayAspect::unchanged};
-    std::uint64_t ui_vertices{}, movie_draws{};
+    std::uint64_t ui_vertices{}, movie_draws{}, scene_observations{};
 };
 
 class Patch {
 public:
     // EE owner only: AFTER load_elf, BEFORE boot/guest execution. Verifies the
-    // complete ELF hash and original RAM witnesses before either data write.
+    // complete ELF hash and original RAM witnesses without changing guest data.
     // Default is disabled; no hot toggle, state restore or warm ELF reload.
     bool bind_cold_boot(std::span<const std::uint8_t> elf, std::string &error);
     bool enabled() const noexcept { return enabled_; }
-    std::uint64_t projection_3d_hits() const noexcept { return hits_3d_; }
-    std::uint64_t projection_2d_hits() const noexcept { return hits_2d_; }
+    std::uint64_t observation_3d_hits() const noexcept { return hits_3d_; }
+    std::uint64_t observation_2d_hits() const noexcept { return hits_2d_; }
 
-    // Insert BETWEEN the two generated divs in L_00342450 (after 3424bc,
-    // before 3424c8). Replaces three NOPs; do NOT skip/return from the function.
-    // The moved LUI/MTC1 commute with the first div; EE FPU arithmetic retained.
-    void projection_3d(Cpu &cpu) noexcept;
-
-    // At 1a24e8, after f0 = [s1+e8]. TRUE means SKIP ONLY the six original
-    // instructions 1a24e8..1a24fc, then continue at 1a2500. FALSE = original.
-    // Does not change PC, RA, stack, budget, glyph data or any GS packet.
-    bool replace_2d_six_words(Cpu &cpu);
+    // Read-only markers at the original projection consumers. All source
+    // instructions run unchanged; the marker owns no guest camera or matrix.
+    // Native presentation uses frame-owned activity to leave a completed FMV.
+    void observe_projection_3d(const Cpu &cpu) noexcept;
+    void observe_projection_2d(const Cpu &cpu) noexcept;
 
     // EE owner ONLY, once around the packets belonging to one host frame.
     // No active frame => all NEW composition hooks are inert. IDs are positive
@@ -53,14 +50,15 @@ public:
     bool begin_frame(std::uint64_t frame_id) noexcept;
     FramePresentation finish_frame(std::uint64_t frame_id) noexcept;
 
-    // Inline VALUES at actual XYZ stores; NEVER alter GPR/FPU/UV/advance/origin.
+    // Read-only observers beside original XYZ stores. Return values describe
+    // host display geometry only; NEVER store them back into source packets.
     // Exact style-0 body/fill, name-frame/image and ordinary-tail resources;
     // no global sprite/portrait heuristic. See the bounded consumer coverage.
     std::uint64_t panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept;
     // Dynamic generic-list icons and alternate numeric font use exact saved
     // caller/template witnesses, never a global shared-atlas classification.
     std::uint64_t panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
-    // Complete category producer version. Old generated wrappers remain unchanged.
+    // Complete category producer observation with the original stores retained.
     std::uint64_t category_panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t category_arrow_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     void category_arrow_quad(const Cpu &) noexcept;
@@ -88,12 +86,11 @@ public:
     std::uint64_t party_number_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t party_bar_xyz(const Cpu&, std::uint64_t xyz) noexcept;
     std::uint64_t list_number_xyz(const Cpu &, std::uint64_t xyz) noexcept;
-    std::uint32_t field_marker_x(const Cpu &, std::uint32_t x) noexcept;
     std::uint64_t text_xyz(std::uint64_t xyz) noexcept;
 
     // Only cache-miss rectangle called by native text 1320a4 -> 13288c.
     // Packed GIF XYZ2 uses X/Y/Z in separate 32-bit lanes, not reglist packing.
-    Reg128 text_fallback_xyz(const Cpu &cpu, Reg128 xyz) noexcept;
+    void observe_text_cache_miss(const Cpu &cpu) noexcept;
 
     // PRE 14D554: common movie strip packet is built, immediately BEFORE its
     // queue submission (10694c). Survives native yields between strips without
@@ -113,7 +110,7 @@ private:
     std::array<EndpointPair,3> category_endpoints_{};
     bool enabled_{};
     std::uint64_t hits_3d_{}, hits_2d_{};
-    std::uint64_t last_frame_{}, active_frame_{}, frame_ui_{}, frame_movies_{};
+    std::uint64_t last_frame_{}, active_frame_{}, frame_ui_{}, frame_movies_{}, frame_scene_{};
     bool compose_ui() const noexcept { return enabled_ && active_frame_ && !frame_movies_; }
 };
 

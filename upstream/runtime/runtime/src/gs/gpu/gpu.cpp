@@ -77,7 +77,7 @@ namespace {
 // scratch. Only the render owner replaces this tuple, AFTER post::drain().
 struct RetainedPicture {
     bool available = false, widescreen = false;
-    bool pc_scene = false;
+    bool pc_scene = false, source_viewport_matches = true;
     std::uint64_t frame = 0;
     std::uint64_t capture_frame = 0; // inline vblank has no queued pointer ACK token
     std::uint32_t blit[8] = {};
@@ -97,12 +97,12 @@ void start_present(std::uint64_t frame) {
 // Presentation owner only: never read the EE's latest frame or mutable draw.
 // Zero is an untracked redraw, not a submitted choice snapshot.
 using WindowReceipts=std::array<at1::window_ui::PresentTicket,2>;
-void acknowledge_present(std::uint64_t frame, bool success,WindowReceipts receipts={}) {
+void acknowledge_present(std::uint64_t frame, bool success, WindowReceipts receipts={}, bool source_viewport_matches=true) {
     if (!g_present_inflight.exchange(false)) return; // terminal loss and completion cannot both retire it
     g_inflight_present_frame.store(0);
     host_presentation::completed(success);
     for(const auto &ticket:receipts)at1::window_ui::record_presented(ticket,success);
-    if (frame) native_pointer_presented(frame, success);
+    if (frame) native_pointer_presented(frame, success, source_viewport_matches);
 }
 void fail_lost_presentation() {
     if (g_present_inflight.exchange(false)) {
@@ -551,6 +551,7 @@ struct Job {
     WGPUTextureView view = nullptr;
     std::uint64_t present_frame = 0;  // travels with this encoder/texture, never a later global frame
     WindowReceipts window_receipts{};
+    bool source_viewport_matches = true; // exact retained source geometry for this encoder
     rb::Token readback_profile;  // diagnostic identity only; no guest/scheduling state
     WGPUBuffer data = nullptr, params = nullptr;
     bool measure = false, writes = false;  // writes: the job writes the arena, shape and parameter records first
@@ -2218,7 +2219,7 @@ void run(Job &j) {
         bool presented = false;
         require_live_device();
         presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
-        acknowledge_present(j.present_frame, presented,j.window_receipts);
+        acknowledge_present(j.present_frame, presented, j.window_receipts, j.source_viewport_matches);
         if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
         wgpuTextureViewRelease(j.view);
         wgpuTextureRelease(j.texture);
@@ -2651,6 +2652,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         if (present_view) j.view = present_view, j.texture = post::g_present_texture;
         j.present_frame = present_view ? present_frame : 0;
         j.window_receipts=g_encoded_window_receipts;
+        j.source_viewport_matches = !present_view || g_picture.source_viewport_matches;
         j.writes = post_writes;
         j.blit = post_blit;
         if (post_blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
@@ -4089,7 +4091,7 @@ bool init(Mode m, const SurfaceTarget *target) {
             const auto rect = native_video::fit(static_cast<int>(target->width), static_cast<int>(target->height), g_options.widescreen);
             const auto size = native_video::scene_extent(rect.width, rect.height, g_render_percent);
             if (size.width <= g_video_limits.maxTextureDimension2D && size.height <= g_video_limits.maxTextureDimension2D)
-                hw::scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight);
+                hw::scene_extent(size.width, size.height, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_options.widescreen);
         }
     }
     g_mode = m;
@@ -4148,7 +4150,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
         canvas.raster_scale, direct_high ? (canvas.wide_pc ? 7u : 6u) : at1::native_ui::high_glyphs(canvas) ? (canvas.wide_pc ? 5u : 4u) : canvas.wide_pc ? 3u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
-        scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height});
+        scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, std::uint32_t(scene.widescreen)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
     hd_written(written, target.psm);
     mark_rendered(written);
@@ -4278,6 +4280,34 @@ struct Window {
 }
 // end rt_trace
 
+// Preserve real source geometry before the fixed GS scissor discards it.
+// It shares the existing material resolver and immutable command ordering,
+// but never dispatches a GS raster or marks canonical VRAM as written.
+void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache &cache,
+                           std::uint32_t (&record)[kPrimWords]) {
+    if (!g_pc_scene || !hw::scene_unclipped_visible(cache.setup,record)) return;
+    emit_all();
+    auto &b=g_batch;
+    const auto *s=cache.setup;
+    b.fbp=s[1]; b.fbw=s[2]; b.fpsm=s[3]; b.zbp=s[5]; b.zpsm=s[6];
+    b.zte=(s[0]&512u)!=0; b.zwrite=b.zte && !(s[0]&32u);
+    // Material hazards conservatively cover the source target. These bounds
+    // are planner metadata only; native vertex/scissor selection uses raw XY.
+    b.minx=b.miny=0; b.maxx=int(b.fbw*64u)-1; b.maxy=native_video::kAt1RasterHeight-1;
+    b.setups.assign(s,s+kSetupWords);
+    b.mips.assign(cache.mip,cache.mip+kMipWords); b.any_mip=cache.mip[0]!=0;
+    if (hd_tracking()) b.hd.push_back(hd_request(st,attr));
+    record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
+    b.prims.append(record,kPrimWords);
+    const auto material=plan_hd(1);
+    hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
+    const hw::SceneBatch batch{b.prims.data(),1,b.setups.data(),1,b.fbp,b.fbw,b.fpsm,b.zbp,b.zpsm,b.zte,b.zwrite,
+                               b.minx,b.miny,b.maxx,b.maxy,nullptr,0,frame_count()};
+    const bool mip_selection=b.any_mip && scene_requires_mip_selection(b.setups,b.mips);
+    hw::scene_batch(batch,mip_selection,material,{g_arena.data(),g_arena.size()});
+    reset_batch(); // discard the temporary shape; canonical queue is unchanged
+}
+
 void draw(const State &st, const Vertex *v, int count) {
     if (g_image.active && !g_image.pending.empty()) flush_image();
     std::uint64_t attr = st.prim;
@@ -4337,10 +4367,6 @@ void draw(const State &st, const Vertex *v, int count) {
         miny = std::max(scay0, static_cast<int>(std::ceil(std::min(y0, y1))));
         maxy = std::min(scay1, static_cast<int>(std::ceil(std::max(y0, y1))) - 1);
         rec[1] = 1;
-        if (prim_setup::wide_point_grid(g_options.widescreen, g_scale, c, attr, v[0], v[1])) {
-            rec[1] |= 0x400u; // original atlas texel grid, not the narrowed console pixel grid
-            minx = std::max(scax0, static_cast<int>(std::floor(x0)));
-        }
         rec[4] = f2u(x0);
         rec[5] = f2u(y0);
         rec[6] = f2u(x1 - x0);
@@ -4388,7 +4414,10 @@ void draw(const State &st, const Vertex *v, int count) {
     miny = std::max(miny, 0);
     maxx = std::min(maxx, 2047);
     maxy = std::min(maxy, 2047);
-    if (minx > maxx || miny > maxy) return;
+    if (minx > maxx || miny > maxy) {
+        draw_native_unclipped(st,attr,cache,rec);
+        return;
+    }
     if (stat::g_on) stat::shape(st, attr, v, count, flags, minx, miny, maxx, maxy, cache.tex.lo, cache.tex.hi);
     if (g_batch_log_frame > 1 && frame_count() == g_batch_log_frame) {  // PS2_BATCH_LOG=<frame>: every shape of that frame, for working out how the batches could be cut differently offline
         int r[4] = {0, 0, 0, 0};
@@ -5482,7 +5511,7 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
     // never the mutable color/depth attachments. Resize takes effect next source.
     const bool logical = !src.halved && !src.overlay.active && !src.dbx && !src.dby && src.width && src.width == src.fbw * 64u && src.height && src.height <= 2048;
     hw::scene_extent(fits ? size.width : 0, fits ? size.height : 0,
-                     logical ? src.width : native_video::kAt1RasterWidth, logical ? src.height : native_video::kAt1RasterHeight);
+                     logical ? src.width : native_video::kAt1RasterWidth, logical ? src.height : native_video::kAt1RasterHeight, g_options.widescreen);
     return sealed;
 }
 
@@ -5502,13 +5531,22 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     const bool blend = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
     const std::uint32_t param = display_params(src, current);
     push_display(src, param);
-    const bool widescreen = aspect_override < 0 ? g_options.widescreen : aspect_override != 0;
-    const auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), widescreen);
+    const bool requested_wide = aspect_override < 0 ? g_options.widescreen : aspect_override != 0;
+    auto rect = native_video::fit(static_cast<int>(g_surface_width), static_cast<int>(g_surface_height), requested_wide);
     std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend ? 1u : 0u,
                                   static_cast<std::uint32_t>(rect.width), static_cast<std::uint32_t>(rect.height),
                                   native_video::presentation_options(ps2::video_options(), g_render_percent != 0)};
     g_picture.pc_scene = seal_pc_scene(src, rect, blit, frame, aspect_override == 1);
-    if (!g_picture.pc_scene) report_raster(src, rect);
+    // The canonical source is still original 4:3. Only a complete native
+    // scene may fill the wide view; a refused/unsupported frame is pillarboxed.
+    const bool widescreen = requested_wide && g_picture.pc_scene;
+    g_picture.source_viewport_matches = requested_wide == widescreen;
+    if (!g_picture.pc_scene) {
+        rect = native_video::fit(static_cast<int>(g_surface_width),static_cast<int>(g_surface_height),false);
+        blit[5] = static_cast<std::uint32_t>(rect.width);
+        blit[6] = static_cast<std::uint32_t>(rect.height);
+        report_raster(src,rect);
+    }
     post::drain();  // the last picture is presented before this one's acquire
     std::memcpy(post::g_blit, blit, sizeof blit);  // written by the next submit (its job with the submit thread), before the frame's other writes
     post::g_blit_pending = true;
@@ -5587,7 +5625,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
             presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
         }
         // Browser implicit presentation is not an established native ack point.
-        acknowledge_present(frame, presented,g_encoded_window_receipts);
+        acknowledge_present(frame, presented, g_encoded_window_receipts, g_picture.source_viewport_matches);
         if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
         ps2::hitch::enter_present_stage(nullptr);
         if (log.on) log.lap(log.present);
@@ -5813,7 +5851,7 @@ bool present_again() {
     bool presented = false;
     require_live_device();
     presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
-    acknowledge_present(frame, presented,g_encoded_window_receipts);
+    acknowledge_present(frame, presented, g_encoded_window_receipts, g_picture.source_viewport_matches);
     if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);

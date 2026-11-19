@@ -8,6 +8,7 @@ import sys
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_texture_label_units as hook
+from caption_fixture_source import native_packet_predecessor
 
 def read_canvases(path):
     raw=Path(path).read_bytes()
@@ -29,9 +30,8 @@ def test_native_scratch_caption():
     if not raw or not catalog or not elf.is_file():
         import pytest
         pytest.skip('retail ELF/AOT and exact caption catalog required')
-    raw=Path(raw);source=(raw/'unit_0005.cpp').read_text()
-    for off in (48,64):
-        source=source.replace(f'st64((c.r[13].w[0] + {off}u), c.r[14].d[0]);',f'st64((c.r[13].w[0] + {off}u), ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0]));')
+    raw=Path(raw)
+    source=native_packet_predecessor((raw/'unit_0005.cpp').read_text())
     transformed=hook.instrument_packet(source)
     p,digest=hook.profile();header=hook.prefix(elf.read_bytes(),p,digest)
     def block(s,a,b):return s[s.index(f'L_{a:08X}:\n'):s.index(f'L_{b:08X}:\n')]
@@ -89,6 +89,6 @@ def test_native_scratch_caption():
             assert all(a[0]==b[0] for a,b in zip(baseline,override))
             changed_rows={i for i,(a,b) in enumerate(zip(baseline,override)) if a[1]!=b[1]}
             # Two SPR banks for ring Attack and both copies of the Lyner
-            # sprite, plus heading, MP at both aspect paths and fractional names.
+            # sprite, plus heading and MP/name rows with both observer returns.
             assert changed_rows=={0,1,20,21,36,37,52,57,58,59,60,61,62}
             print('PASS typed attack, name, heading, and MP edits change only their real packet canvases')

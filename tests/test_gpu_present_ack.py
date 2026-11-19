@@ -68,7 +68,7 @@ def presentation_scopes(source: str) -> str:
             (void)src; (void)rect; (void)blit; (void)source_frame; (void)non_movie_source;
             // Scene resources are consumed only by the recording bodies omitted here.
             (void)g_scene_group; (void)g_scene_pixels; (void)g_scene_capacity;
-            return false;
+            return fake::scene_promoted;
         }'''),
         ('std::uint32_t display_params(const DisplaySource &src, std::uint32_t scratch_at) {', '{ (void)src; (void)scratch_at; return 0; }'),
         ('void push_display(const DisplaySource &src, std::uint32_t param) {', '{ (void)src; (void)param; ++fake::display_calls; }'),
@@ -132,6 +132,15 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         proc = self.run_case(mutant, 1)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn('queued frame token', proc.stderr)
+
+    def test_lost_queued_source_viewport_is_detected(self):
+        capture = 'j.source_viewport_matches = !present_view || g_picture.source_viewport_matches;'
+        self.assertEqual(self.scoped.count(capture), 1)
+        mutant = self.compile(self.scoped.replace(capture, 'j.source_viewport_matches = true;', 1),
+                              'gpu-present-lost-viewport')
+        proc = self.run_case(mutant, 1)
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn('ack viewport mismatch', proc.stderr)
 
     def test_lost_window_layer_ticket_is_detected(self):
         capture='j.window_receipts=g_encoded_window_receipts;'

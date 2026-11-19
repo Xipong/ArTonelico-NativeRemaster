@@ -1542,20 +1542,23 @@ std::uint32_t present_frame() { return g_present_frame; }
 int present_aspect() { return g_present_aspect; }
 
 static std::uint32_t submit_source_aspect(std::uint64_t frame) {
-    static std::uint64_t sealed_frame = 0, previous_3d = 0, previous_2d = 0;
+    static std::uint64_t sealed_frame = 0;
     static std::uint32_t queued_aspect = 0; // 0 inherit, 1 source4:3, 2 source16:9
     auto &wide = at1_widescreen::session();
     if (wide.enabled() && frame > sealed_frame) {
         const auto stamp = wide.finish_frame(frame);
-        const bool world_changed = wide.projection_3d_hits() != previous_3d || wide.projection_2d_hits() != previous_2d;
-        previous_3d = wide.projection_3d_hits(); previous_2d = wide.projection_2d_hits();
         const auto before = queued_aspect;
-        if (stamp.aspect == at1_widescreen::DisplayAspect::native_4_3) queued_aspect = 1;
+        if (stamp.frame_id != frame) {
+            queued_aspect = 1;
+            std::fprintf(stderr, "[at1-wide-frame] missing content stamp frame=%llu\n", static_cast<unsigned long long>(frame));
+        } else if (stamp.aspect == at1_widescreen::DisplayAspect::native_4_3) queued_aspect = 1;
         else if (stamp.aspect == at1_widescreen::DisplayAspect::hor_plus_16_9) {
             // A repeated FMV framebuffer does not become wide just because no
             // new movie strip was submitted this refresh. Switch on positively
-            // observed new UI/world content, retaining its last content stamp.
-            if (queued_aspect != 1 || stamp.ui_vertices || world_changed) queued_aspect = 2;
+            // observed UI/scene producers in this exact source frame. Camera
+            // observations are read-only; no patched matrix or global counter
+            // participates in presentation ownership.
+            if (queued_aspect != 1 || stamp.ui_vertices || stamp.scene_observations) queued_aspect = 2;
         } else if (stamp.aspect == at1_widescreen::DisplayAspect::unsupported_mixed) {
             queued_aspect = 1;
             std::fprintf(stderr, "[at1-wide-frame] unsupported_mixed frame=%llu\n", static_cast<unsigned long long>(frame));
@@ -1564,9 +1567,10 @@ static std::uint32_t submit_source_aspect(std::uint64_t frame) {
             std::fprintf(stderr, "[at1-wide-frame] missing content stamp frame=%llu\n", static_cast<unsigned long long>(frame));
         }
         if (before != queued_aspect)
-            std::fprintf(stderr, "[at1-wide-frame] frame=%llu dar=%s ui=%llu movie_strips=%llu\n",
+            std::fprintf(stderr, "[at1-wide-frame] frame=%llu dar=%s ui=%llu movie_strips=%llu scene_observations=%llu\n",
                 static_cast<unsigned long long>(frame), queued_aspect == 1 ? "4:3" : "16:9",
-                static_cast<unsigned long long>(stamp.ui_vertices), static_cast<unsigned long long>(stamp.movie_draws));
+                static_cast<unsigned long long>(stamp.ui_vertices), static_cast<unsigned long long>(stamp.movie_draws),
+                static_cast<unsigned long long>(stamp.scene_observations));
         sealed_frame = frame;
         if (!wide.begin_frame(frame + 1)) throw std::runtime_error("invalid next native presentation frame");
     }

@@ -9,6 +9,7 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_texture_label_units as hook
+from caption_fixture_source import native_packet_predecessor
 
 def test_actual_caption_packet_consumer():
     raw=os.environ.get('AT1_GENERATED');elf=Path(os.environ.get('AT1_ELF',ROOT/'game-data/boot.elf'))
@@ -16,12 +17,8 @@ def test_actual_caption_packet_consumer():
     if not raw or not catalog or not elf.is_file():
         import pytest
         pytest.skip('original ELF/AOT and exact user caption catalog required')
-    raw=Path(raw);source=(raw/'unit_0005.cpp').read_text()
-    # Exact existing production widescreen store wrappers, authenticated by the
-    # unchanged complete 1147e8 AOT hash inside instrument_packet.
-    for offset in (48,64):
-        source=source.replace(f'st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);',
-            f'st64((c.r[13].w[0] + {offset}u), ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0]));')
+    raw=Path(raw)
+    source=native_packet_predecessor((raw/'unit_0005.cpp').read_text())
     transformed=hook.instrument_packet(source)
     assert transformed.replace(hook.PACKET_INSERTION,'')==source
     try:hook.instrument_packet(transformed)

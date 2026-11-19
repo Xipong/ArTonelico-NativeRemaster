@@ -28,7 +28,8 @@ struct Gen {unsigned id;};
     prefix+=scope(cpp,'std::bitset<512> pages_bytes(')+'\nnamespace live {\nusing Pg=std::bitset<512>;\n'
     prefix+=scope(cpp,'struct Scene {')+' SC;\n'+scope(cpp,'struct DeferredScene {')+' SD;\n'
     prefix+='struct {std::vector<std::unique_ptr<Gen>> retired;} LV;\n'+scope(cpp,'void scene_refuse(')+'\n}\n'
-    prefix+=h[h.index('ScenePicture scene_picture('):h.index(';',h.index('ScenePicture scene_picture('))+1]+'\n'
+    for signature in ('ScenePicture scene_picture(', 'void scene_extent('):
+        prefix+=h[h.index(signature):h.index(';',h.index(signature))+1]+'\n'
     for sig in ['static void scene_reset_work(', 'void scene_reset()', 'void scene_extent(', 'void scene_writer(', 'ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit)']:
         prefix+=scope(cpp,sig)+'\n'
     # Run the exact production full-clear test and post-admission bookkeeping.

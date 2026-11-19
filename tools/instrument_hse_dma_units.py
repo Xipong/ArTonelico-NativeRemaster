@@ -8,27 +8,12 @@ SPANS={
 OWNERS=('unit_0001.cpp','unit_0009.cpp','unit_0036.cpp')
 HEADER='#include "at1_hse_dma_hooks.hpp"\n'
 once=owner_hooks.replace_once
-FIELD_MARKER_HEADER = '#include "at1_widescreen.hpp"\n'
-FIELD_MARKER_CALL = 'ps2::at1_widescreen::session().field_marker_x('
+
 
 def validate_body(source, unit):
-    # The widescreen producer changes exactly two store operands inside the
-    # unit 9 append span. Recover the old pinned bytes for validation only.
-    raw = source
-    edits = []
-    if unit == 'unit_0009.cpp' and FIELD_MARKER_CALL in source:
-        for offset, reg in ((64, 14), (96, 15)):
-            value = f'c.r[{reg}].w[0]'
-            raw_store = f'    st32((c.r[12].w[0] + {offset}u), {value});\n'
-            wide_store = raw_store.replace(value, f'{FIELD_MARKER_CALL}c, {value})')
-            raw = once(raw, wide_store, raw_store)
-            edits.append((raw_store, wide_store))
-    if hashlib.sha256(raw.encode()).hexdigest() != SPANS[unit][2]:
+    if hashlib.sha256(source.encode()).hexdigest() != SPANS[unit][2]:
         raise ValueError('HSE DMA source body drift')
-    for old, new in edits:
-        raw = once(raw, old, new)
-    if raw != source:
-        raise ValueError('HSE DMA field marker predecessor drift')
+
 
 def transform_body(original,unit):
     validate_body(original, unit)
@@ -47,14 +32,6 @@ def instrument(source,unit):
         lo,hi,*_=SPANS[unit];a=f'L_{lo:08X}:\n';b=f'L_{hi:08X}:\n'
         if source.count(a)!=1 or source.count(b)!=1:raise ValueError('HSE DMA source boundaries')
         original=source[source.index(a):source.index(b)]
-        if unit == 'unit_0009.cpp' and (FIELD_MARKER_HEADER in source or FIELD_MARKER_CALL in source):
-            # Accept the actual wide -> owner order, with or without the
-            # preceding resource sprite-capture insertion on this same unit.
-            prefixes = tuple(owner_hooks.HEADER + scene + FIELD_MARKER_HEADER + '#include "units.hpp"\n'
-                             for scene in ('', '#include "at1_scene_capture.hpp"\n'))
-            if (not source.startswith(prefixes) or source.count(FIELD_MARKER_HEADER) != 1 or
-                    source.count(FIELD_MARKER_CALL) != 2 or original.count(FIELD_MARKER_CALL) != 2):
-                raise ValueError('HSE DMA field marker composition drift')
         source=once(source,original,transform_body(original,unit))
     calls={'unit_0009.cpp':(('reset_begin','cancel_if_tracking'),),'unit_0036.cpp':(('draw_begin','cancel_if_tracking'),('draw_admit','begin_after_admit'),('draw_complete','complete_after_receipt'),('draw_abort','abort_after_wrapper'))}
     for before,after in calls.get(unit,()):

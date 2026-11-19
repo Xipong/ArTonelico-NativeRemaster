@@ -10,7 +10,7 @@
 |---|---|
 | `text` | Source-bound диалоговый текст |
 | `fastboot` | Native управление поддержанным открытием титульного экрана |
-| `widescreen` | Source-bound широкоэкранная проекция |
+| `widescreen` | Наблюдение источников кадра и UI для native-проекции без изменения камеры/XYZ |
 | `dialogue_pointer` | Мышиное управление диалогами |
 | `pointer` | Desktop pointer и модальные UI consumers |
 | `recipe_pointer` | Мышиное управление рецептами |
@@ -49,6 +49,8 @@
 Оригинальная AOT-логика, IOP/SPU2 transport, VU и GS VRAM semantics остаются частью работающей игры. Это не переключаемые альтернативные backend. Их нельзя удалить без замены соответствующих игровых consumers.
 
 Native PC scene target обслуживает поддержанные geometry/alpha/depth/PABE/feedback случаи; плотный UI и глифы компонуются в штатном renderer. Для ещё не перенесённых alias/mip/depth/feedback операций остаётся единственный compute GS pipeline. Полная перезапись всех эффектов и всей логики кампании этим переходом не заявляется.
+
+Проекция 16:9 выполняется на native scene target с сохранением исходной 4:3 GS-семантики. Ранние игровые проверки видимости ещё требуют переноса; при отказе native scene исходный кадр сохраняет 4:3. Подробности и границы проверки: [native-widescreen.md](native-widescreen.md).
 
 Музыкальный V3 provider проверяет фактические cue identity, ADX geometry, source window, loop points и порядок публикации. Оригинальные cue остаются источником музыки, когда replacement не установлен или не соответствует контракту. Это необходимое поведение необязательного музыкального пака. Qualification-only native CRI/control-plane модули не являются готовой заменой production IOP/SPU2.
 

@@ -1,5 +1,12 @@
 # Hor+ с исходными пропорциями dialogue/font и frame-tagged FMV
 
+> Историческое описание преобразования XYZ-пакетов. Текущие source stores
+> сохраняют оригинальные значения; host renderer применяет проекцию к своей
+> геометрии. Source witnesses остаются полезны для атрибуции, но описанные ниже
+> записи изменённых координат больше не выполняются. См.
+> [native-widescreen.md](native-widescreen.md) и
+> [native-ui-coordinates.md](native-ui-coordinates.md).
+
 ## Доставлено и ограничение режима
 
 `at1_widescreen` сохраняет доказанный Hor+ world core из [widescreen-research.md](widescreen-research.md), но теперь исправляет **конечные X обеих вершин** выбранных native UI primitives. Не изменяет только origin, ширину готового мира, общий GS renderer или FontList advance.

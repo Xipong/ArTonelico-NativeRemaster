@@ -980,13 +980,13 @@ static int run_game(int argc, char **argv) {
                          skip_title_opening ? "automatic skip armed" : "confirm-to-Start alias enabled (no automatic skip)");
         }
         if (ps2::g_options.widescreen) {
-            // Output DAR alone is not game widescreen. Bind the actual loaded
-            // Japanese ELF and the two generated projection seams together.
+            // Authenticate the original source producers before enabling the
+            // native view. Binding and camera observations never patch EE data.
             if (!ps2::at1_widescreen::session().bind_cold_boot(loaded_bytes, text_error)) {
                 std::fprintf(stderr, "[at1-wide] startup refused: %s\n", text_error.c_str());
                 return 2;
             }
-            std::fprintf(stderr, "[at1-wide] source-bound Hor+ projection core enabled; UI/FMV composition requires separate acceptance\n");
+            std::fprintf(stderr, "[at1-wide] native Hor+ view enabled; original camera matrices and source data remain unchanged\n");
         }
         // Bundled direct-ELF boot still owns a real logical disc. Bind text/UI/
         // names to the SAME loaded ELF bytes and its open RPK, not an extracted
@@ -1030,9 +1030,9 @@ static int run_game(int argc, char **argv) {
                 }
                 ps2::at1_fastboot::session().cancel();
                 if (ps2::at1_widescreen::session().enabled())
-                    std::fprintf(stderr, "[at1-wide] 3d_hits=%llu 2d_hits=%llu\n",
-                        static_cast<unsigned long long>(ps2::at1_widescreen::session().projection_3d_hits()),
-                        static_cast<unsigned long long>(ps2::at1_widescreen::session().projection_2d_hits()));
+                    std::fprintf(stderr, "[at1-wide] scene_3d_observations=%llu scene_2d_observations=%llu\n",
+                        static_cast<unsigned long long>(ps2::at1_widescreen::session().observation_3d_hits()),
+                        static_cast<unsigned long long>(ps2::at1_widescreen::session().observation_2d_hits()));
                 return status;
             } catch (const std::exception &error) {
                 std::fprintf(stderr, "[ee] session aborted: %s\n", error.what());

@@ -73,7 +73,10 @@ void native_pointer_submitted(std::uint64_t frame, bool viewport_matches) {
     pointer.frame_boundary({g_ram, kRamSize});
 }
 void native_pointer_presented(std::uint64_t frame, bool success) {
-    at1_desktop_pointer::session().on_frame_presented(frame, success);
+    native_pointer_presented(frame,success,true);
+}
+void native_pointer_presented(std::uint64_t frame, bool success, bool source_viewport_matches) {
+    at1_desktop_pointer::session().on_frame_presented(frame, success, source_viewport_matches);
 }
 
 bool frame_capture_requested(std::uint64_t frame) {

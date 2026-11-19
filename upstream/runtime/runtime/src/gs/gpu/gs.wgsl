@@ -1583,9 +1583,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             if (point && abs(dv) >= abs(dy) * 0.999) {
                 uy = f32(y);
             }
-            let wide_grid = (data[p+1u] & 0x400u) != 0u && point && !upscaled_source;
-            let sample_x = px + 0.5 / f32(SCALE);
-            let cx = select(f32(x), sample_x, wide_grid);
+            let cx = f32(x);
             let cy = f32(y);
             if (SCALE > 1u && (cx < min(x0, x0 + dx) || cx >= max(x0, x0 + dx) || cy < min(y0, y0 + dy) || cy >= max(y0, y0 + dy))) {
                 return;
@@ -1600,14 +1598,6 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
                 let ay = ceil(min(y0, y0 + dy));
                 ux = clamp(ux, ax, max(ax, ceil(max(x0, x0 + dx)) - 1.0));
                 uy = clamp(uy, ay, max(ay, ceil(max(y0, y0 + dy)) - 1.0));
-            }
-            // A compressed 1:1 atlas texel spans 3/4 of a guest pixel. At
-            // upscale, select its original column per output sub-sample;
-            // snapping to x instead drops a column in every four. Never
-            // sample the adjacent glyph on the atlas, including at the edge.
-            if (wide_grid) {
-                let column = clamp(floor((sample_x-x0)*du/dx), 0.0, du-1.0);
-                ux = x0 + column*(dx/du);
             }
             var tx = 0.0;
             var ty = 0.0;
@@ -2003,13 +1993,20 @@ fn pc_scene_high_coverage(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
 fn pc_scene_canvas_source(sample: vec2<u32>) -> vec4<u32> {
     let mode = prm(13u);
     let wide = mode == 3u || mode == 5u || mode == 7u;
-    let origin = vec2<f32>(select(f32(prm(2u)), 80.0 + 0.75 * f32(prm(16u)), wide), f32(prm(3u)));
-    let inverse_scale = vec2<f32>(f32(prm(17u)), f32(prm(18u))) / vec2<f32>(textureDimensions(pc_scene_color));
-    let inverse_affine = vec2<f32>(select(1.0, 4.0 / 3.0, wide), 1.0);
+    let native_wide = prm(23u) != 0u;
+    // The native scene owns projection. Source captions keep their original
+    // coordinates even when wide_pc still describes the canonical GS canvas.
+    let old_wide = wide && !native_wide;
+    let origin = vec2<f32>(select(select(f32(prm(2u)), f32(prm(16u)), wide),
+                                       80.0 + 0.75 * f32(prm(16u)), old_wide), f32(prm(3u)));
+    let source_extent = vec2<f32>(f32(prm(17u)), f32(prm(18u)));
+    let inverse_scale = source_extent / vec2<f32>(textureDimensions(pc_scene_color)) * vec2<f32>(select(1.0, 4.0/3.0, native_wide), 1.0);
+    let source_left = vec2<f32>(select(0.0, -source_extent.x/6.0, native_wide), 0.0);
+    let inverse_affine = vec2<f32>(select(1.0, 4.0 / 3.0, old_wide), 1.0);
     let width = select(prm(4u), prm(15u), wide);
     let extent = vec2<f32>(f32(width), f32(prm(5u)));
-    let lo = clamp((vec2<f32>(sample) * inverse_scale - origin) * inverse_affine, vec2<f32>(0.0), extent);
-    let hi = clamp((vec2<f32>(sample + 1u) * inverse_scale - origin) * inverse_affine, vec2<f32>(0.0), extent);
+    let lo = clamp((vec2<f32>(sample) * inverse_scale + source_left - origin) * inverse_affine, vec2<f32>(0.0), extent);
+    let hi = clamp((vec2<f32>(sample + 1u) * inverse_scale + source_left - origin) * inverse_affine, vec2<f32>(0.0), extent);
     if (any(hi <= lo)) { return vec4<u32>(0u); }
     let pixel_area = inverse_scale.x * inverse_scale.y * inverse_affine.x;
     if (mode >= 6u) {

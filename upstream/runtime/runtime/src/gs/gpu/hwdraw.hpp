@@ -40,7 +40,13 @@ struct SceneDisplay {
 // Presentation-only raster: the canonical painter still executes every GS
 // command. Only a complete, clear-owned sequence may replace scanout.
 bool scene_init(Context &ctx);
-void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h);
+// The GS storage extent is unchanged. A wide native view covers source X
+// [-width/6, 7*width/6], retaining vertical FOV and the original pixel aspect.
+void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logical_w, std::uint32_t logical_h,
+                  bool widescreen = false);
+// Raw projected geometry may be visible in the native view even when the
+// canonical GS scissor rejects it. No GS command or guest state is modified.
+bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *primitive);
 // hd_table is a word offset into this submit's immutable arena. The normal
 // planner has already authenticated the uploaded source and chosen the DDS.
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
@@ -49,6 +55,7 @@ void scene_writer(std::uint64_t lo, std::uint64_t hi);
 // Output clip in physical samples and the logical viewport that maps to them.
 struct SceneCanvas {
     std::uint32_t x = 0, y = 0, width = 0, height = 0, logical_w = 0, logical_h = 0;
+    bool widescreen = false;
 };
 SceneCanvas scene_canvas(const native_ui_bridge::Target &target, const at1::native_ui::Canvas &canvas,
                          std::uint32_t param_offset, std::uint64_t lo, std::uint64_t hi);

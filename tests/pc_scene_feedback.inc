@@ -13,7 +13,7 @@ auto*tex=s.data()+40;auto*shape=r.data()+28;
 check(scene_identity_feedback(tex,shape,false));check(!scene_identity_feedback(tex,shape,true));
 for(unsigned word:{12u,13u,14u}){auto v=tex[word];++tex[word];check(!scene_identity_feedback(tex,shape,false));tex[word]=v;}
 for(unsigned flag:{16384u}){tex[0]|=flag;check(!scene_identity_feedback(tex,shape,false));tex[0]&=~flag;}
-for(unsigned flag:{0x200u,0x400u}){shape[1]|=flag;check(!scene_identity_feedback(tex,shape,false));shape[1]&=~flag;}
+for(unsigned flag:{0x200u}){shape[1]|=flag;check(!scene_identity_feedback(tex,shape,false));shape[1]&=~flag;}
 shape[18]=std::bit_cast<unsigned>(639.f*16);check(!scene_identity_feedback(tex,shape,false));shape[18]=std::bit_cast<unsigned>(640.f*16);
 tex[7]=2u<<24;check(!scene_identity_feedback(tex,shape,false));tex[7]=0;
 // A late unsupported feedback must roll back ALL this batch's queued ops,

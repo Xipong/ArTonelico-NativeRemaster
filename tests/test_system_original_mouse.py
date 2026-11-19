@@ -10,6 +10,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tools'))
 import instrument_ui_text_units as ui
+import instrument_widescreen_units as wide
 from test_native_system_page import consumer_unit
 class OriginalSystemMouse(unittest.TestCase):
     def test_original_packets_and_handlers(self):
@@ -30,13 +31,13 @@ class OriginalSystemMouse(unittest.TestCase):
         for u in ('0001','0003','0004','0007','000E'):
             header+=f'void unit_{u}(Cpu &c,std::uint32_t e,std::uint32_t d){{fixture_external(c,0x{u}u,e,d);}}\n'
         sprite=sources['unit_0005.cpp']
-        # Compose the exact existing wide producer at its two bound stores.
+        # Compose the exact source stores and adjacent native layout observers.
         begin,end=sprite.index('L_001147E8:\n'),sprite.index('L_00114A28:\n')
         body=sprite[begin:end]
         for offset in (48,64):
             old=f'    st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);\n'
             self.assertEqual(body.count(old),1)
-            body=body.replace(old,old.replace('c.r[14].d[0]','ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])'),1)
+            body=body.replace(old,wide.observed_store(old,'ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0])'),1)
         sprite=sprite[:begin]+body+sprite[end:]
         header+=consumer_unit(sprite,'0005',[(0x1147e8,0x114a90)])
         header+=consumer_unit(ui.instrument_page(sources['unit_0073.cpp'],profile),'0073',[(0x2cd43c,0x2cd860)])

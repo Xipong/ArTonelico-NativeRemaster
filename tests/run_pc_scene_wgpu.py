@@ -79,13 +79,11 @@ def check_point_atlas(actual, width, height):
     sx = (np.arange(width) + 0.5) * 640 / width
     sy = (np.arange(height) + 0.5) * 448 / height
 
-    def axis(samples, start, stop, first_uv, last_uv, wide=False):
+    def axis(samples, start, stop, first_uv, last_uv):
         # Visit every originally covered GS pixel, independently of the
         # endpoint-only optimization used by the runtime.
         guest_pixels = range(int(np.ceil(min(start, stop))), int(np.ceil(max(start, stop))))
         valid = [int(np.floor(first_uv + (last_uv-first_uv) * (pixel-start)/(stop-start))) for pixel in guest_pixels]
-        if wide:
-            valid = range(int(first_uv), int(last_uv))
         src = first_uv + (last_uv-first_uv) * (samples-start)/(stop-start)
         eligible = np.flatnonzero((samples > min(start, stop) + 0.01) & (samples < max(start, stop) - 0.01)
                                   & (np.abs(src-np.round(src)) > 0.0002))
@@ -93,15 +91,15 @@ def check_point_atlas(actual, width, height):
         return eligible, nearest, np.clip(nearest, min(valid), max(valid))
 
     cases = (
-        ((180, 189, 1.5, 10.5), (140, 153, 1.5, 14.5), False),
-        ((211.25, 217.75, 13.5, 4.5), (142.375, 151.625, 14.5, 0.5), False),
-        ((244.75, 222.125, 13.5, 0.5), (151.625, 142.375, 0.5, 14.5), False),
-        ((250.125, 280.875, 8.5, 10.5), (140.25, 150.25, 8.5, 2.5), False),
-        ((295.25, 304.25, 2.5, 14.5), (141, 150, 3.5, 12.5), True),
+        ((180, 189, 1.5, 10.5), (140, 153, 1.5, 14.5)),
+        ((211.25, 217.75, 13.5, 4.5), (142.375, 151.625, 14.5, 0.5)),
+        ((244.75, 222.125, 13.5, 0.5), (151.625, 142.375, 0.5, 14.5)),
+        ((250.125, 280.875, 8.5, 10.5), (140.25, 150.25, 8.5, 2.5)),
+        ((295.25, 307.25, 2.5, 14.5), (141, 150, 3.5, 12.5)),
     )
     changed = unaltered = 0
-    for xs, ys, wide in cases:
-        x, u_old, u = axis(sx, *xs, wide)
+    for xs, ys in cases:
+        x, u_old, u = axis(sx, *xs)
         y, v_old, v = axis(sy, *ys)
         index = v[:, None] * 16 + u
         expect = np.stack(((index*47)&255, (index*137)&255, (index*71)&255), axis=-1)

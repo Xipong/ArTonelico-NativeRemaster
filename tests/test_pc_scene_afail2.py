@@ -16,7 +16,9 @@ class Admission(unittest.TestCase):
   }
   s[0]=2048|64;s[7]=6|(2<<4);auto no_z=classify(s,true);assert(no_z.ok&&!no_z.two_pass&&!no_z.zwrite);++n;
   s[3]=0;s[0]|=128;assert(!classify(s,true).ok);++n;s[0]&=~128u;s[3]=1;
-  s[0]|=1024;assert(!classify(s,true).ok);++n;s[0]&=~1024u;
+  // PABE is inert with ABE disabled; enabling ABE needs a proven equation.
+  s[0]|=1024;auto pabe_off=classify(s,true);assert(pabe_off.ok&&!pabe_off.pabe_pass);++n;
+  s[0]|=8;assert(!classify(s,true).ok);++n;s[0]&=~(1024u|8u);
   s[4]=1;assert(!classify(s,true).ok);++n;
   std::printf("PASS scene AFAIL2 admission %u cases\\n",n);
  }'''

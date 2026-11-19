@@ -27,6 +27,7 @@ namespace ps2 {
 Options g_options;
 std::uint32_t picture_frame(){return fixture_frame;}
 void native_pointer_presented(std::uint64_t frame,bool ok){acknowledgements.emplace_back(frame,ok);}
+void native_pointer_presented(std::uint64_t frame,bool ok,bool){native_pointer_presented(frame,ok);}
 double gpu_busy_ms(){return 0;}
 }
 namespace {
@@ -133,7 +134,7 @@ void presentation_cases() {
     check(acknowledgements.back()==std::make_pair(std::uint64_t(3004),false),"scheduled_unknown_async_pixels_never_ACK_current_frame");
     ps2::g_options.sync_pictures=true;
     for (int rate : {60,120,165,200,240}) {
-        g_sdl_picture.clear(ps2::native_pointer_presented);acknowledgements.clear();
+        g_sdl_picture.clear([](std::uint64_t frame,bool ok){ps2::native_pointer_presented(frame,ok);});acknowledgements.clear();
         hp::boundary.configure(rate);
         const auto before_rate=hp::boundary.snapshot();
         const auto start_rate=hp::Clock::now();auto source_due=start_rate;
@@ -154,7 +155,7 @@ void presentation_cases() {
         const auto after_rate=hp::boundary.snapshot();
         const auto shown=after_rate.presents-before_rate.presents;
         scheduled_measurements.push_back({rate,sources,shown,wall,process_cpu_seconds()-cpu_before});
-        g_sdl_picture.clear(ps2::native_pointer_presented);
+        g_sdl_picture.clear([](std::uint64_t frame,bool ok){ps2::native_pointer_presented(frame,ok);});
         bool exact=acknowledgements.size()==sources;
         for(std::size_t i=0;i<acknowledgements.size();++i)exact=exact&&acknowledgements[i].first==fixture_frame-sources+1+i;
         check(exact&&after_rate.ee-before_rate.ee==sources,"scheduled_all_source_tokens_retire_exactly_once_and_EE_fixture_count_is_independent");
@@ -166,7 +167,7 @@ void presentation_cases() {
     const auto paused_acks=acknowledgements.size(),paused_before=hp::boundary.snapshot().presents;
     hp::boundary.configure(240);service_sdl_presentation();
     check(hp::boundary.snapshot().presents==paused_before+1&&acknowledgements.size()==paused_acks,"live_cap_rearms_paused_picture_without_new_source_or_pointer_ACK");
-    g_sdl_picture.clear(ps2::native_pointer_presented);g_scheduled_sdl=false;
+    g_sdl_picture.clear([](std::uint64_t frame,bool ok){ps2::native_pointer_presented(frame,ok);});g_scheduled_sdl=false;
     SDL_DestroyTexture(g_texture);g_texture=nullptr;g_tex_w=g_tex_h=0;
     SDL_DestroyRenderer(g_renderer);g_renderer=nullptr;g_window=nullptr;
 }

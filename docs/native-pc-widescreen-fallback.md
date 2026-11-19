@@ -1,5 +1,11 @@
 # PC child page: widescreen alignment guard
 
+> Historical source-page fallback. Modern PC children now use their own
+> full-window canvas and exact presentation receipts; they do not depend on
+> this old source-text affine guard. See
+> [native-ui-coordinates.md](native-ui-coordinates.md) and
+> [native-widescreen.md](native-widescreen.md) for the current paths.
+
 The original text packet consumer applies the certified widescreen composition
 `x' = 80 + 0.75*x` inside the unchanged 640-wide game domain. The native PC glyph
 atlas currently bypasses that consumer and publishes an untransformed 432x268

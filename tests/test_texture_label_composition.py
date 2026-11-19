@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_texture_label_units as labels
 import instrument_name_text_units as names
+import instrument_widescreen_units as wide
+from caption_fixture_source import native_packet_predecessor
 
 
 @pytest.fixture(scope='module')
@@ -49,13 +51,9 @@ def test_actual_packet_preserves_current_producer_bytes(predecessor):
     assert labels.sha(labels.packet_validation_body(source).encode()) == '1df2930d27dea03904d84656ae2de88a3a51adc32f9f6ccece6c31406ef61e4d'
 
 
-def test_existing_standalone_packet_contract_is_preserved(predecessor):
+def test_current_standalone_packet_contract_is_preserved(predecessor):
     sources, _, elf = predecessor
-    source = labels.name_list_original(sources['unit_0005.cpp'], elf)
-    for offset in (48, 64):
-        old = f'st64((c.r[13].w[0] + {offset}u), c.r[14].d[0]);'
-        new = f'st64((c.r[13].w[0] + {offset}u), ps2::at1_widescreen::session().panel_xyz(c.r[17].w[0], c.r[14].d[0]));'
-        source = source.replace(old, new)
+    source = native_packet_predecessor(labels.name_list_original(sources['unit_0005.cpp'], elf))
     transformed = labels.instrument_packet(source)
     assert transformed.replace(labels.PACKET_INSERTION, '', 1) == source
     with pytest.raises(ValueError):
@@ -63,7 +61,7 @@ def test_existing_standalone_packet_contract_is_preserved(predecessor):
 
 
 @pytest.mark.parametrize('change', ('missing-ui', 'duplicate-ui', 'moved-ui',
-                                  'wide-argument', 'missing-target', 'duplicate-row', 'body'))
+                                  'wide-argument', 'mutating-store', 'missing-target', 'duplicate-row', 'body'))
 def test_changed_actual_packet_or_owner_is_refused(predecessor, change):
     sources, profile, elf = predecessor
     source = sources['unit_0005.cpp']
@@ -81,6 +79,12 @@ def test_changed_actual_packet_or_owner_is_refused(predecessor, change):
         old = 'ps2::at1_widescreen::session().party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'
         assert old in source
         changed = source.replace(old, old.replace('c.r[17]', 'c.r[16]'), 1)
+    elif change == 'mutating-store':
+        store = '    st64((c.r[13].w[0] + 48u), c.r[14].d[0]);\n'
+        expression = wide.SESSION + '.party_panel_xyz(c, c.r[17].w[0], c.r[14].d[0])'
+        current = wide.observed_store(store, expression)
+        assert source.count(current) == 1
+        changed = source.replace(current, store.replace('c.r[14].d[0]', expression), 1)
     elif change == 'missing-target':
         call = next(line + '\n' for line in source.splitlines() if '.items_target_observe(c, 0x11715cu,' in line)
         changed = source.replace(call, '', 1)

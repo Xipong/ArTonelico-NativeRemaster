@@ -511,9 +511,14 @@ void aspect() {
     for (const bool preference : {false, true}) {
         for (int override : {-1, 0, 1}) {
             ps2::g_options.widescreen = preference;
-            const auto expected = ps2::native_video::fit(1281, 721, override < 0 ? preference : override == 1);
+            const bool requested_wide = override < 0 ? preference : override == 1;
+            // This upload-only fixture has no admitted native scene. The
+            // canonical GS raster therefore stays 4:3 for either request.
+            const auto expected = ps2::native_video::fit(1281, 721, false);
             const auto frame = (std::uint64_t{1} << 40) + pictures.size() + 1;
             check(present(src, frame, override), "aspect override changed handled bool");
+            check(!g_picture.widescreen && g_picture.source_viewport_matches == !requested_wide,
+                  "canonical fallback retained the requested wide source geometry");
             check(ps2::g_options.widescreen == preference, "per-frame aspect wrote the host preference");
             ps2::g_options.widescreen = !preference; // queued job must not consult this newer preference
             post::drain();
@@ -525,7 +530,7 @@ void aspect() {
             check(acknowledgements.back() == std::pair<std::uint64_t, bool>(frame, true), "aspect override broke exact present acknowledgement");
         }
     }
-    std::printf("aspect mode=%d pictures=%zu (-1/0/1, both preferences, immutable queued viewport/blit)\n", post::mode(), pictures.size());
+    std::printf("aspect mode=%d pictures=%zu (-1/0/1, both preferences, canonical 4:3 fallback, immutable queued viewport/blit)\n", post::mode(), pictures.size());
 }
 void hazards() {
     const auto a = bytes(256, 500), b = bytes(256, 501);
@@ -557,6 +562,7 @@ namespace ps2::hitch { double thread_cpu_ms() { return 0; } }
 #endif
 namespace ps2 {
 void native_pointer_presented(std::uint64_t frame, bool success) { fake::acknowledgements.push_back({frame, success}); }
+void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_pointer_presented(frame,success); }
 }
 namespace ps2::gs::gpu::stat {
 bool g_on = false;
@@ -575,7 +581,8 @@ void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::u
 void scene_writer(std::uint64_t, std::uint64_t) { fake::forbidden(); }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
                          std::uint32_t, std::uint64_t, std::uint64_t) { fake::forbidden(); return {}; }
-void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { fake::forbidden(); }
+void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) { fake::forbidden(); }
+bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *) { return false; }
 ScenePicture scene_picture(const SceneDisplay &, bool, bool) { fake::forbidden(); return {}; }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 void scene_reset() { fake::forbidden(); }
@@ -708,6 +715,7 @@ WGPURenderPassEncoder wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder e, co
 void wgpuRenderPassEncoderSetViewport(WGPURenderPassEncoder p, float x, float y, float w, float h, float, float) {
     p->rect = {int(x), int(y), int(w), int(h)};
 }
+void wgpuRenderPassEncoderSetScissorRect(WGPURenderPassEncoder, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { fake::forbidden(); }
 void wgpuRenderPassEncoderSetPipeline(WGPURenderPassEncoder, WGPURenderPipeline) {}
 void wgpuRenderPassEncoderSetBindGroup(WGPURenderPassEncoder, std::uint32_t, WGPUBindGroup, std::size_t, const std::uint32_t *) {}
 void wgpuRenderPassEncoderDraw(WGPURenderPassEncoder p, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {

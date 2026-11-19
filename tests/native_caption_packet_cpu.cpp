@@ -1,5 +1,6 @@
 // Actual retail sprite/resource bodies; native sink is a controlled boundary.
 #include "../native/at1_texture_labels.cpp"
+#include "at1_system_menu.hpp"
 #include "ps2/mmi.hpp"
 #include <iostream>
 #include <cstring>
@@ -21,10 +22,14 @@ inline void set32(Reg128&r,std::uint32_t v){r.sd[0]=static_cast<std::int32_t>(v)
 // Static-AOT fixture: no live DLL has been loaded. RAM packet owners still refuse.
 namespace ps2::ee::live { bool has_loaded_libraries(){return false;} }
 namespace ps2::at1_widescreen {
-// Projection is a controlled boundary; both AOT bodies call the same owner.
-unsigned shift=0;struct Session { std::uint64_t panel_xyz(unsigned,std::uint64_t v){return v+shift;} };
+// The host observation return is a controlled boundary. Neither AOT body may
+// write it to the source packet, including when it differs from the input.
+unsigned shift=0;struct Session { std::uint64_t party_panel_xyz(const Cpu &,unsigned,std::uint64_t v){return v+shift;} };
 Session &session(){static Session s;return s;}
 }
+// This leaf fixture has no active System page; its canonical UI observer is inert.
+namespace ps2::at1_system_menu { void observe_root_sprite(Cpu &,const PageBinding &){} }
+constexpr ps2::at1_system_menu::PageBinding at1_system_page_binding{};
 #include "caption_packet_aot.inc"
 namespace {
 unsigned submits=0;bool reject=false;at1::native_ui::Canvas last;
@@ -59,8 +64,9 @@ int main(int argc,char **argv){try{
    std::memcpy(before.data(),g_ram,kRamSize);auto original=c;caption_aot::run_original(original);std::memcpy(expected.data(),g_ram,kRamSize);
    check(ld32(at1_texture_label_binding.global_pointer-17172)==102); // actual 10d908 residency owner ran
    const auto packet=ld32(ctx)-80;std::array<std::uint64_t,10> words{};std::memcpy(words.data(),g_ram+packet,80);
+   check((words[6]&65535)==c.r[6].d[0] && (words[8]&65535)==c.r[6].d[0]+ld16(sprite+10)*16u);
    std::memcpy(g_ram,before.data(),kRamSize);auto native=c;const auto old_submits=submits;reject=mode==3;caption_aot::run_native(native);reject=false;
-   check(!std::memcmp(&original,&native,sizeof c));const bool consumed=packet_contract_verified && mode==0;
+   check(!std::memcmp(&original,&native,sizeof c));const bool consumed=packet_contract_verified && (mode==0 || mode==5);
    if(consumed){++accepted;ps2::store(expected.data()+ctx,base);ps2::store(expected.data()+ctx+48,0u);
     check(submits==old_submits+1 && last.textured_state);check(last.texture_tail.tex0==words[3] && last.texture_tail.rgbaq==words[4]);
     check(last.texture_tail.uv0==words[5] && last.texture_tail.uv1==words[7] && last.texture_tail.xyz0==words[6] && last.texture_tail.xyz1==words[8]);
@@ -68,5 +74,5 @@ int main(int argc,char **argv){try{
    check(!std::memcmp(expected.data(),g_ram,kRamSize));check(ld32(at1_texture_label_binding.global_pointer-17172)==102);
   }
  }
- check(accepted==(packet_contract_verified ? 26u : 0u));std::cout<<"{\"checks\":"<<checks<<",\"cases\":"<<cases<<",\"accepted\":"<<accepted<<",\"actual_resource_accounting\":true,\"game_launched\":false}\n";
+ check(accepted==(packet_contract_verified ? 52u : 0u));std::cout<<"{\"checks\":"<<checks<<",\"cases\":"<<cases<<",\"accepted\":"<<accepted<<",\"actual_resource_accounting\":true,\"game_launched\":false}\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

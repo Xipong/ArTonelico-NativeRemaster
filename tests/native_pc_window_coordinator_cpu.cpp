@@ -36,11 +36,11 @@ struct CoordinatedPage {
         assert(p.frame==ps2::pc_frame);
         return p;
     }
-    bool ack(const page::PointerSnapshot &p,bool success=true,bool modal=true) {
+    bool ack(const page::PointerSnapshot &p,bool success=true,bool modal=true,bool renderer_viewport_matches=true) {
         bool accepted=false;
         std::thread render([&]{
             if(modal)ui::record_presented({p.frame,p.viewport,p.epoch},success);
-            accepted=coordinator.on_frame_presented(p.frame,success);
+            accepted=coordinator.on_frame_presented(p.frame,success,renderer_viewport_matches);
         });
         render.join();return accepted;
     }
@@ -88,6 +88,17 @@ int main() {
         assert(h.coordinator.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
         h.blocked();assert(h.ack(p));h.blocked(); // render only queues an ACK
         h.drain();assert(page::pointer_surface&&h.keys());
+        h.activate(p,0,page::Command::resolution);
+    }
+
+    // A queued 16:9 scene can be refused by native scene admission and shown
+    // as the original 4:3 image. That render-thread verdict must not revoke an
+    // independently successful full-window modal or its keyboard ownership.
+    for(bool source_matches:{false,true})for(bool renderer_matches:{false,true}) {
+        CoordinatedPage h({1920,1080,1920,1080,1},true);
+        const auto p=h.submit(source_matches);
+        assert(h.ack(p,true,true,renderer_matches));h.drain();
+        assert(page::pointer_surface&&h.keys());
         h.activate(p,0,page::Command::resolution);
     }
 
@@ -169,11 +180,11 @@ int main() {
 
     // The exception is specifically a modern child. A source child still
     // requires source-aspect proof and publishes the original coordinate space.
-    for(bool source_matches:{false,true}) {
+    for(bool source_matches:{false,true})for(bool renderer_matches:{false,true}) {
         CoordinatedPage h;ui::install(nullptr);const auto p=h.submit(source_matches);
         assert(!p.native_canvas&&!p.root&&legacy_calls);
-        assert(h.ack(p,true,false));h.drain();
-        if(!source_matches){h.blocked();continue;}
+        assert(h.ack(p,true,false,renderer_matches));h.drain();
+        if(!source_matches||!renderer_matches){h.blocked();continue;}
         const auto r=page::pointer_shown.bounds[0];
         const int x=int(std::int64_t(r[0]+r[2])*65536/(2*page::pointer_units*640));
         const int y=int(std::int64_t(r[1]+r[3])*65536/(2*page::pointer_units*448));
@@ -185,7 +196,7 @@ int main() {
     }
     // Installing the modern renderer does not change the appended entry in the
     // original System root: that entry and its hit map remain source-adapted.
-    for(bool wide:{false,true})for(bool source_matches:{false,true}) {
+    for(bool wide:{false,true})for(bool source_matches:{false,true})for(bool renderer_matches:{false,true}) {
         CoordinatedPage h({1920,1080,1920,1080,1},wide);
         auto &f=h.f;f.binding.widget_bytes=47*48;
         const auto label=f.header+page::root_offset+f.binding.widget_bytes;
@@ -193,8 +204,8 @@ int main() {
         page::text_widget(label,f.header,9,f.binding);page::write(label+48,0u);
         page::string(f.header,9,"  PC settings");f.cpu.r[16].d[0]=label;
         const auto p=h.submit(source_matches);assert(p.root&&!p.native_canvas&&legacy_calls&&!calls);
-        assert(h.ack(p,true,false));h.drain();
-        if(!source_matches){h.blocked();continue;}
+        assert(h.ack(p,true,false,renderer_matches));h.drain();
+        if(!source_matches||!renderer_matches){h.blocked();continue;}
         const auto r=p.bounds[0];
         const int x=int(std::int64_t(r[0]+r[2])*65536/(2*page::pointer_units*640));
         const int y=int(std::int64_t(r[1]+r[3])*65536/(2*page::pointer_units*448));

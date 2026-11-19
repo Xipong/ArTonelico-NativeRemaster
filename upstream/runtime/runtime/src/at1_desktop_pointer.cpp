@@ -1261,9 +1261,9 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 !s.pc.root || std::any_of(s.pc.original.begin(),s.pc.original.end(),[](const auto &t){return t.shown;})};
             surface.space=native_pc?desktop_input::PointerSpace::native_canvas:desktop_input::PointerSpace::source_scene;
             if(s.pc.root)for(unsigned i=0;i<2;++i)if(s.pc.original[18+i].shown) {
-                const auto &r=s.pc.original[18+i].bounds16;
+                const auto &r=s.pc.original[18+i].bounds64;
                 surface.drag_owner=epoch_;
-                surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,16)};
+                surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,64)};
             }
             transport_.publish(surface);
         } else if (native_menu_spec(owner_)!=nullptr) {
@@ -2357,8 +2357,8 @@ void Coordinator::on_frame_submitted(std::span<const std::uint8_t> ram, std::uin
     collection_token_=frame+1; dialogue_.begin_frame(collection_token_);
     if (!presentation_.submit(s)) revoke(); // bounded refusal, never latest-draw fallback
 }
-bool Coordinator::on_frame_presented(std::uint64_t frame, bool success) {
-    return presentation_.acknowledge(frame,success); // retired/unsubmitted ACK cannot clear the next owner
+bool Coordinator::on_frame_presented(std::uint64_t frame, bool success, bool source_viewport_matches) {
+    return presentation_.acknowledge(frame,success,source_viewport_matches); // retired/unsubmitted ACK cannot clear the next owner
 }
 Coordinator &session() {
     static Coordinator coordinator(desktop_input::pointer_bridge(),at1_pointer::session(),at1_dialogue_pointer::session());

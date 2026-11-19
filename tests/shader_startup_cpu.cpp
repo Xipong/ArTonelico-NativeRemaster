@@ -57,6 +57,7 @@ void reset() {
 namespace ps2 {
 Options g_options;
 void native_pointer_presented(std::uint64_t, bool) { fake::check(false, "startup retired an unowned picture"); }
+void native_pointer_presented(std::uint64_t frame, bool success, bool) { native_pointer_presented(frame,success); }
 }
 const char kBlitShader[] = "fake blit WGSL";
 const char kGsShader[] = "fake GS WGSL";
@@ -74,7 +75,8 @@ void init() {}
 }
 namespace ps2::gs::gpu::hw {
 bool scene_init(Context &) { return true; }
-void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
+void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) {}
+bool scene_unclipped_visible(const std::uint32_t *, const std::uint32_t *) { return false; }
 void scene_reset() {}
 }
 namespace at1::hd {

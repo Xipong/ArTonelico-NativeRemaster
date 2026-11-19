@@ -103,7 +103,7 @@ def contents(folder):
     return {p.name: p.read_bytes() for p in folder.iterdir()}
 
 
-def test_exact_transform_preserves_every_other_byte_and_continues_after_six_words(bound, tmp_path):
+def test_exact_transform_preserves_every_other_byte_and_original_projection(bound, tmp_path):
     source, elf, binding = bound
     before = contents(source)
     output = tmp_path / 'wide'
@@ -120,35 +120,43 @@ def test_exact_transform_preserves_every_other_byte_and_continues_after_six_word
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
     assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS}
     assert set(result['hooks']) == {
-        '003424C0', '001A24E8', '0010F784', '0010F7BC',
+        '003424C0', '001A2520', '0010F784', '0010F7BC',
         '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
-        '00120C90', '00120C98', '0012684C', '00126854', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
+        '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
         '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0',
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
     assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
         '    ps2::at1_encounter_gauge::prepare_tint(c);\n', '    // fake prep\n').replace(
         '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
-    owner = 'unit_0009.cpp'
-    expected = wide.INCLUDE + before[owner].decode()
-    for pc, offset, reg, word in [('0012684C', 64, 14, 'AD8E0040'), ('00126854', 96, 15, 'AD8F0060')]:
-        assert result['hooks'][pc]['unit'] == owner
-        assert binding['elf']['words'][pc] == word
-        rhs = f'c.r[{reg}].w[0]'
-        old = f'    st32((c.r[12].w[0] + {offset}u), {rhs});\n'
-        expected = expected.replace(old, old.replace(f', {rhs}', f', ps2::at1_widescreen::session().field_marker_x(c, {rhs})'), 1)
-    assert (output / owner).read_text() == expected
+    # The old field-marker patch is retired; widescreen must not touch its unit.
+    assert (output / 'unit_0009.cpp').read_bytes() == before['unit_0009.cpp']
+    # Strip only standalone host observations. Every original UI store and
+    # register operation, including packed glyph cache misses,
+    # must remain byte-identical. The encounter preparation is a separate
+    # existing native producer and is checked above.
+    import re
+    for owner in wide.COMPOSITION_UNITS:
+        if owner == wide.GAUGE_UNIT:
+            continue
+        restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
+        restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
+        restored = restored.replace(wide.ARROW_QUAD_CALL, '').replace(wide.MOVIE_CALL, '')
+        assert restored == before[owner].decode()
     text3 = (output / 'unit_0090.cpp').read_text()
     assert wide.DIV_1 + wide.CALL_3D + wide.DIV_2 in text3
     assert text3.count(wide.CALL_3D) == 1
     assert text3.removeprefix(wide.INCLUDE).replace(wide.CALL_3D, '') == before['unit_0090.cpp'].decode()
     text2 = (output / 'unit_0028.cpp').read_text()
-    guarded = wide.GUARD_2D + ''.join('    ' + l for l in wide.SIX_2D.splitlines(keepends=True)) + '    }\n'
-    assert wide.PREFIX_2D + guarded + wide.TAIL_2D in text2
-    assert text2.count(wide.GUARD_2D) == 1
-    assert text2.removeprefix(wide.INCLUDE).replace(guarded, wide.SIX_2D) == before['unit_0028.cpp'].decode()
+    original = wide.PREFIX_2D + wide.SIX_2D + wide.TAIL_2D
+    assert original + wide.CALL_2D in text2
+    assert text2.count(wide.CALL_2D) == 1
+    assert text2.removeprefix(wide.INCLUDE).replace(wide.CALL_2D, '') == before['unit_0028.cpp'].decode()
+    assert 'replace_2d_six_words' not in text2
+    assert result['hooks']['001A2520']['original_instructions_preserved']
     assert 'return' not in text2 and 'bind_cold_boot' not in text2 + text3
+
 
 
 @pytest.mark.parametrize('drift', ['unit', 'header', 'metadata', 'extra', 'missing', 'binding'])
@@ -207,7 +215,7 @@ def test_even_a_fresh_snapshot_refuses_unknown_statements_labels_or_owners(bound
     assert not (tmp_path / 'wide').exists()
 
 
-@pytest.mark.parametrize('kind', ['hash', 'word', 'marker-word', 'mapping', 'truncated'])
+@pytest.mark.parametrize('kind', ['hash', 'word', 'glyph-word', 'mapping', 'truncated'])
 def test_elf_full_hash_mapping_and_each_word_gate(bound, tmp_path, monkeypatch, kind):
     source, elf, _ = bound
     data = bytearray(elf.read_bytes())
@@ -215,17 +223,17 @@ def test_elf_full_hash_mapping_and_each_word_gate(bound, tmp_path, monkeypatch, 
         data[-1] ^= 1
     elif kind == 'word':
         data[0x3424c4 - 0xff000] ^= 1
-    elif kind == 'marker-word':
-        data[0x126854 - 0xff000] ^= 1
+    elif kind == 'glyph-word':
+        data[0x1329c8 - 0xff000] ^= 1
     elif kind == 'mapping':
         data[56] ^= 1
     else:
         data = data[:100]
     path = tmp_path / 'wrong.elf'
     path.write_bytes(data)
-    if kind in ['word', 'marker-word', 'mapping']:
+    if kind in ['word', 'glyph-word', 'mapping']:
         monkeypatch.setattr(wide, 'ELF_SHA256', wide.sha(data))
-    with pytest.raises(ValueError, match={'hash': 'SHA-256', 'word': 'instruction drift', 'marker-word': 'instruction drift',
+    with pytest.raises(ValueError, match={'hash': 'SHA-256', 'word': 'instruction drift', 'glyph-word': 'instruction drift',
                                          'mapping': 'mapping drift', 'truncated': 'SHA-256'}[kind]):
         wide.snapshot(source, path)
 
@@ -350,20 +358,21 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     auto &patch=at1_widescreen::session();check(!patch.enabled(),"default must be disabled");
     auto c=camera_cpu();native_projection_3d(c);auto base_cpu=c;
     std::array<std::uint32_t,16> base{};std::memcpy(base.data(),g_ram+0x1700000,64);
-    auto two=[&](float zoom,bool enabled){Cpu d{};d.budget=4567;d.pc=0x1a24e0;
+    auto two=[&](float zoom){Cpu d{};d.budget=4567;d.pc=0x1a24e0;
         d.r[17].w[0]=0x1600000;d.r[20].w[0]=0x1610000;st32(0x16000e8,bits(zoom));
-        native_projection_2d(d);check(ld32(0x1610090)==bits(zoom*(enabled?768:1024)),"X seam");
+        native_projection_2d(d);check(ld32(0x1610090)==bits(zoom*1024),"X seam");
         check(ld32(0x16100a4)==bits(zoom*1024)&&ld32(0x16100b8)==bits(zoom*-1024),"continued Y/Z");
         check(d.budget==4567&&d.pc==0x1a24e0,"no early return/control mutation");};
-    for(float z:{0.5f,1.0f,2.0f})two(z,false);
-    check(patch.projection_3d_hits()==0&&patch.projection_2d_hits()==0,"disabled counters");
+    for(float z:{0.5f,1.0f,2.0f})two(z);
+    check(patch.observation_3d_hits()==0&&patch.observation_2d_hits()==0,"disabled counters");
     std::string error;check(patch.bind_cold_boot(elf,error),error.c_str());
     c=camera_cpu();native_projection_3d(c);check(c.pc==base_cpu.pc&&c.budget==base_cpu.budget,"3D ABI/budget");
     std::array<std::uint32_t,16> result{};std::memcpy(result.data(),g_ram+0x1700000,64);
-    check(base[0]==bits(2)&&result[0]==bits(1.5f),"actual M00");
-    for(int i=1;i<16;++i)check(base[i]==result[i],"non-X matrix drift");
-    for(float z:{0.5f,1.0f,2.0f})two(z,true);
-    check(patch.projection_3d_hits()==1&&patch.projection_2d_hits()==3,"exact inline hook counts");
+    check(base[0]==bits(2),"original M00");
+    check(base==result,"original projection changed");
+    check(std::memcmp(&c,&base_cpu,sizeof c)==0,"projection Cpu changed");
+    for(float z:{0.5f,1.0f,2.0f})two(z);
+    check(patch.observation_3d_hits()==1&&patch.observation_2d_hits()==3,"exact inline hook counts");
     std::cout<<"PASS production inline session hooks: disabled/original, 3D matrix, 3 zooms Y/Z continuation; no game/window\n";
     return 0;
 }catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}}
@@ -383,7 +392,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     assert 'PASS production inline session hooks' in actual.stdout
 
 
-@pytest.mark.parametrize('unit', ['0003', '0005', '0006', '0008', '0009', '000C', '0013'])
+@pytest.mark.parametrize('unit', ['0003', '0005', '0006', '0008', '000C', '0013'])
 def test_composition_complete_unit_drift_is_refused_even_after_fresh_snapshot(bound, unit):
     source, elf, _ = bound
     p = source / f'unit_{unit}.cpp'

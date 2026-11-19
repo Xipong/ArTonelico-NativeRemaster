@@ -1,13 +1,13 @@
 // CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
 // Real present(), post job/worker/drain and async capture block are compiled.
-namespace fake { int display_calls = 0; bool window_layer_encoded=false; }
+namespace fake { int display_calls = 0; bool window_layer_encoded=false,scene_promoted=false; }
 #include "gpu_present_scopes.cpp"
 #include <stdexcept>
 
 namespace fake {
 int checks = 0;
 void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
-struct Ack { std::uint64_t frame; bool success; };
+struct Ack { std::uint64_t frame; bool success; bool source_viewport_matches=true; };
 std::mutex mutex;
 std::condition_variable cv;
 std::vector<Ack> acks;
@@ -22,10 +22,11 @@ std::uint64_t latest_ee_frame = 0;
 WGPUTexture texture = reinterpret_cast<WGPUTexture>(2);
 WGPUTextureView target = reinterpret_cast<WGPUTextureView>(3);
 std::vector<Ack> events() { std::lock_guard lock(mutex); return acks; }
-void expect_ack(std::size_t count, std::uint64_t frame, bool success) {
+void expect_ack(std::size_t count, std::uint64_t frame, bool success, bool source_viewport_matches=true) {
     auto values = events();
     check(values.size() == count, "expected exactly one acknowledgement per tracked present");
     check(values.back().frame == frame && values.back().success == success, "ack frame/status mismatch");
+    check(values.back().source_viewport_matches==source_viewport_matches,"ack viewport mismatch");
 }
 }
 
@@ -36,11 +37,14 @@ std::uint64_t frame_count() { return fake::latest_ee_frame; }
 }
 namespace ps2 {
 void native_pointer_presented(std::uint64_t frame, bool success) {
+    native_pointer_presented(frame,success,true);
+}
+void native_pointer_presented(std::uint64_t frame, bool success, bool source_viewport_matches) {
     std::lock_guard lock(fake::mutex);
     if (fake::inside_present) std::abort(); // an ack before surfacePresent returns is invalid
     if(frame==fake::expected_window_frame)
         fake::window_ack_valid=at1::window_ui::presented(frame,9,77)==fake::expected_window_receipt;
-    fake::acks.push_back({frame, success});
+    fake::acks.push_back({frame, success,source_viewport_matches});
 }
 }
 
@@ -241,6 +245,42 @@ int main() {
             fake::expect_ack(++expected,frame,kind!=2);
             check(ui::presented(frame,9,77)==(kind==0),"window receipt ignored render/present outcome");
         }
+        // Native scene refusal changes only the source image to centered 4:3.
+        // Surface completion and a separately encoded modal stay successful;
+        // source pointer geometry must carry the exact rendered viewport.
+        fake::present_status=WGPUStatus_Success;
+        ps2::g_options.widescreen=true;
+        for(bool promoted:{false,true}) {
+            const std::uint64_t frame=1000+unsigned(promoted);
+            auto layer=std::make_shared<WindowLayer>();layer->packet.space=ui::space();
+            layer->packet.frame=frame;layer->packet.owner_epoch=77;
+            check(g_window_pictures.stage(layer),"wide-source modal staging");
+            fake::scene_promoted=promoted;fake::window_layer_encoded=true;
+            fake::expected_window_frame=frame;fake::expected_window_receipt=true;
+            if(post::enabled()) {
+                std::lock_guard lock(fake::mutex);fake::block=true;fake::release=false;
+            }
+            check(present(src,frame,1),"wide-source native presentation not handled");
+            check(g_picture.widescreen==promoted && g_picture.source_viewport_matches==promoted,
+                  "native scene refusal retained wide source geometry");
+            check(g_picture.blit[5]==(promoted?1280u:960u) && g_picture.blit[6]==720,
+                  "native scene refusal stretched original 4:3 raster");
+            if(post::enabled()) {
+                std::unique_lock lock(fake::mutex);
+                check(fake::cv.wait_for(lock,std::chrono::seconds(3),[]{return fake::inside_present;}),
+                      "wide-source async present did not reach worker");
+                // A later mutable picture cannot change the submitted job's
+                // geometry verdict. The worker owns its immutable bool/receipt.
+                g_picture.source_viewport_matches=!promoted;
+                fake::release=true;fake::cv.notify_all();
+            }
+            post::drain();g_picture.source_viewport_matches=promoted;
+            fake::expect_ack(++expected,frame,true,promoted);
+            check(fake::window_ack_valid && ui::presented(frame,9,77),
+                  "source 4:3 fallback revoked independently presented native modal");
+            {std::lock_guard lock(fake::mutex);fake::block=false;}
+        }
+        ps2::g_options.widescreen=false;fake::scene_promoted=false;
         fake::window_layer_encoded=false;fake::expected_window_frame=0;fake::present_status=WGPUStatus_Success;
         ui::publish_display({1280,720,1280,720,10});
         check(!ui::presented(900,9,77),"viewport change retained native proof");

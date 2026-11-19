@@ -41,6 +41,7 @@ def integration_source() -> str:
 #include "ps2/native_video.hpp"
 #include "ps2/os.hpp"
 #include "at1_native_ui.hpp"
+#include "at1_window_ui.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -73,6 +74,9 @@ bool consume_native_packet(std::uint64_t, std::span<const std::uint8_t, 80>) {
 }
 bool submit_native_ui(const ::at1::native_ui::Canvas &) {
     throw std::runtime_error("startup must register, not execute, the canvas callback");
+}
+bool submit_window_ui(const ::at1::window_ui::Canvas &) {
+    throw std::runtime_error("startup must register, not execute, the window canvas callback");
 }
 
 namespace gpu {
@@ -157,6 +161,8 @@ int main(int argc, char **argv) {
         const bool native_ink = !refused;
         check(::at1::native_ui::submitter.load() == (native_ink ? ps2::gs::submit_native_ui : nullptr),
               "native canvas callback registration does not follow successful startup");
+        check(::at1::window_ui::submitter.load() == (native_ink ? ps2::gs::submit_window_ui : nullptr),
+              "native window canvas callback registration does not follow successful startup");
         check(::at1::native_ui::rasterizer.load() == (native_ink ? ps2::at1_system_menu::rasterize_pc_glyph : nullptr),
               "native font callback registration does not follow successful startup");
         check(::at1::native_ui::packet_consumer::consume.load() == (native_ink ? ps2::gs::consume_native_packet : nullptr),
