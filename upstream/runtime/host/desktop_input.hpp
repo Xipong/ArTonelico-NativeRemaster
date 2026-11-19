@@ -41,15 +41,14 @@ public:
         }
         const std::array<int, 4> geometry{w, h, pw, ph};
         const bool drawable_changed=pw!=geometry_[2] || ph!=geometry_[3];
-        if (!viewport_revision_ || geometry != geometry_ || widescreen != viewport_wide_) {
+        if (!viewport_revision_ || geometry != geometry_ || widescreen != viewport_wide_ || game_allowed!=game_allowed_) {
             ++viewport_revision_; geometry_ = geometry; viewport_wide_ = widescreen;
         }
+        game_allowed_=game_allowed;
         // A monitor/DPI change may leave SDL's client size unchanged. Resize
         // the drawable before publishing the matching native canvas metrics.
         if(drawable_changed && pw>0 && ph>0 && resize_sink_)resize_sink_(pw,ph);
-        ::at1::window_ui::publish_display({w,h,pw,ph,viewport_revision_});
-        pointer_bridge().publish_environment({true, focused_ && game_allowed && w > 0 && h > 0,
-                                             widescreen, viewport_revision_,w,h,pw,ph});
+        publish_current_environment();
     }
     bool owns(const SDL_Event &e) const { return event_window(e) == id_; }
     void set_focus(bool focused) {
@@ -59,16 +58,14 @@ public:
         for(int i=1;i<kInputCount;++i) if(event_sink_) event_sink_(i,false);
         slots_ = {};
         pointer_bridge().clear();
-        if (!focused_) {
-            auto environment = pointer_bridge().environment();
-            environment.focused = false;
-            pointer_bridge().publish_environment(environment);
-        }
+        revoke_presentation();
     }
     void suppress() {
         keyboard_navigation().revoke();
         for (int i=1;i<kInputCount;++i) { slots_[i].suppress(); if(event_sink_) event_sink_(i,false); }
         pointer_bridge().clear();
+        game_allowed_=false;
+        revoke_presentation();
     }
     void handle(const SDL_Event &e, bool game_allowed, bool widescreen, std::uint64_t frame) {
         if (!owns(e)) return;
@@ -142,6 +139,19 @@ public:
         return out;
     }
 private:
+    void publish_current_environment() {
+        const auto [w,h,pw,ph]=geometry_;
+        ::at1::window_ui::publish_display({w,h,pw,ph,viewport_revision_});
+        pointer_bridge().publish_environment({true,focused_&&game_allowed_&&w>0&&h>0,
+            viewport_wide_,viewport_revision_,w,h,pw,ph});
+    }
+    void revoke_presentation() {
+        // Focus/menu loss and regain may both occur before the EE next reads
+        // the host environment. Preserve that boundary in the same token as
+        // geometry; clearing the click queue alone cannot retire a queued ACK.
+        ++viewport_revision_;
+        publish_current_environment();
+    }
     void press(int input, bool allowed) {
         if (input <= 0 || input >= kInputCount) return;
         const bool fresh=!slots_[input].held();
@@ -169,7 +179,7 @@ private:
     std::function<void()> cancel_pointer_;
     SDL_Window *window_{};
     Uint32 id_{};
-    bool focused_{};
+    bool focused_{},game_allowed_{};
     std::array<int, 4> geometry_{};
     std::uint64_t viewport_revision_{};
     bool viewport_wide_{};

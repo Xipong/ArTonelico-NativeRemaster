@@ -19,6 +19,11 @@ class NativePcWindow(unittest.TestCase):
         spec.loader.exec_module(module)
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "native-pc-window-coordinator"
+            sdl = []
+            if os.environ.get("AT1_PC_WINDOW_SDL") == "1":
+                sdl = ["-DAT1_PC_WINDOW_SDL", "-I" + os.environ["SDL2_INCLUDE_DIR"],
+                       str(ROOT / "upstream/runtime/host/keymap.cpp"),
+                       os.environ.get("SDL2_LIBRARY", "-lSDL2")]
             subprocess.run([
                 *shlex.split(os.environ.get("CXX", "g++")), "-std=c++20", "-O1", "-g",
                 "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation", "-Wno-error=deprecated-declarations",
@@ -28,6 +33,7 @@ class NativePcWindow(unittest.TestCase):
                 "-I" + str(ROOT / "upstream/runtime/host"),
                 str(ROOT / "tests/native_pc_window_coordinator_cpu.cpp"),
                 *[str(ROOT / "native" / (name + ".cpp")) for name in module.PC_MOUSE_LINK_MODULES],
+                *sdl,
                 "-o", str(binary)
             ], check=True, timeout=180)
             subprocess.run([str(binary)], check=True, timeout=30,

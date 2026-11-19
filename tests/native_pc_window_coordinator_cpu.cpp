@@ -3,6 +3,9 @@
 #include "native_pc_window_fixture.hpp"
 #include "../native/at1_desktop_pointer.cpp"
 #include <thread>
+#ifdef AT1_PC_WINDOW_SDL
+#include "desktop_input.hpp"
+#endif
 
 namespace {
 struct CoordinatedPage {
@@ -201,5 +204,45 @@ int main() {
         unsigned row=99;bool cancel=true;
         assert(page::pointer_take(row,cancel)&&row==0&&!cancel);
     }
+#ifdef AT1_PC_WINDOW_SDL
+    // Actual SDL event queue and production State run through a complete focus
+    // loss/gain or menu cycle before Coordinator reads the host again.
+    SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");assert(SDL_Init(SDL_INIT_VIDEO)==0);
+    auto *window=SDL_CreateWindow("NO GAME queued native ACK lifecycle",0,0,1280,720,0);assert(window);
+    for(unsigned boundary=0;boundary<3;++boundary) {
+        CoordinatedPage h;
+        desktop_input::State state;state.bind(window);state.set_focus(true);state.publish_environment(false,true);
+        const auto first=h.submit(false);assert(h.ack(first));h.drain();
+        const auto [x,y]=h.f.center(first,0);assert(h.bridge.click(ps2::pc_frame,x,y,false).generation);
+        const auto old_click=h.dispatched.back(); // waits in the common action queue
+        const auto pending=h.submit(false);assert(h.ack(pending)); // waits in render ACK mailbox
+        const auto before=h.bridge.environment();
+        if(boundary==0) {
+            SDL_Event event{};while(SDL_PollEvent(&event)){}
+            for(Uint8 kind:{SDL_WINDOWEVENT_FOCUS_LOST,SDL_WINDOWEVENT_FOCUS_GAINED}) {
+                event={};event.type=SDL_WINDOWEVENT;event.window.windowID=SDL_GetWindowID(window);event.window.event=kind;
+                assert(SDL_PushEvent(&event)==1);
+            }
+            unsigned observed=0;
+            while(SDL_PollEvent(&event))if(event.type==SDL_WINDOWEVENT&&
+                (event.window.event==SDL_WINDOWEVENT_FOCUS_LOST||event.window.event==SDL_WINDOWEVENT_FOCUS_GAINED)) {
+                state.handle(event,true,false,ps2::pc_frame);++observed;
+            }
+            assert(observed==2);
+        } else if(boundary==1)state.suppress();
+        else state.publish_environment(false,false);
+        state.publish_environment(false,true);
+        const auto after=h.bridge.environment();
+        assert(after.focused&&after.viewport_revision>before.viewport_revision);
+        assert(ui::display().revision==after.viewport_revision);
+        assert(!ui::presented(pending.frame,pending.viewport,pending.epoch));
+        assert(!h.bridge.submit(old_click,ps2::pc_frame));
+        h.drain();h.blocked();assert(!h.ack(pending));
+        const auto fresh=h.submit(false);assert(h.ack(fresh));h.drain();
+        h.activate(fresh,0,page::Command::resolution);
+    }
+    SDL_DestroyWindow(window);SDL_Quit();
+    std::cout<<"modern PC SDL lifecycle PASS: focus loss+gain, suppress, host gate, stale queued ACK/dispatch and fresh recovery\n";
+#endif
     std::cout<<"modern PC Coordinator PASS: full-window space, modal-only receipt, queued ACK, raw metrics, focus/reset, source fallback\n";
 }
