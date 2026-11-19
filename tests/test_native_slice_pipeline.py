@@ -207,9 +207,7 @@ def export_fixture(composed):
         for n in native_files:
             ep.put(test.project,'native/'+n,(ROOT/'native'/n).read_bytes())
             ep.put(test.runtime,port.runtime_native_path(n),(ROOT/'native'/n).read_bytes())
-        slice_tools = port.slice_source_tools((ROOT/'tools/asset_registry.py').read_bytes(),
-            (ROOT/'tools/artonelico_resources.py').read_bytes(), (ROOT/'tools/instrument_resource_units.py').read_bytes(),
-            lambda name: (ROOT/name).read_bytes())
+        slice_tools = port.SLICE_TOOLS
         for n in (*slice_tools, *build.texture_label_source_files(ROOT), *port.COMPONENT_TOOLS,
                   'tools/input_source_profiles.py'): ep.put(test.project,n,(ROOT/n).read_bytes())
         for n in (*port.ADX_SOURCES,*port.COMPONENT_CONSUMERS,'host/main.cpp','host/music_capture_file.hpp','runtime/src/system.cpp'):

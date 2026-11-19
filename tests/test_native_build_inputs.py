@@ -96,9 +96,7 @@ def source_export(tmp_path, monkeypatch):
             data = (ROOT / 'native' / name).read_bytes()
             ep.put(test.project, 'native/' + name, data)
             ep.put(test.runtime, port.runtime_native_path(name), data)
-        slice_tools = port.slice_source_tools((ROOT/'tools/asset_registry.py').read_bytes(),
-            (ROOT/'tools/artonelico_resources.py').read_bytes(), (ROOT/'tools/instrument_resource_units.py').read_bytes(),
-            lambda name: (ROOT/name).read_bytes())
+        slice_tools = port.SLICE_TOOLS
         for name in (*slice_tools, *build.texture_label_source_files(ROOT)):
             ep.put(test.project, name, (ROOT / name).read_bytes())
         for name in port.ADX_SOURCES:

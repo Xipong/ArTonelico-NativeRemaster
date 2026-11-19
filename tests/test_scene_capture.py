@@ -114,7 +114,7 @@ def test_scene_capture_delivery():
     assert (ROOT/name).read_bytes()==(ROOT/'upstream/runtime/runtime/include/at1_scene_capture.hpp').read_bytes()
     assert profiles.adapter_sources(ROOT)[name]==hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
     module='tools/instrument_scene_units.py'
-    assert module in package.scene_source_tools((ROOT/'tools/instrument_resource_units.py').read_bytes())
+    assert module in package.SLICE_TOOLS
     assert profiles.adapter_sources(ROOT)[module]==hashlib.sha256((ROOT/module).read_bytes()).hexdigest()
     host=(ROOT/'upstream/runtime/host/window.cpp').read_text()
     assert 'at1_scene_capture::configure(!ps2::os::env("PS2_SCENE_CAPTURE").empty(),ps2::frames_run)' in host
