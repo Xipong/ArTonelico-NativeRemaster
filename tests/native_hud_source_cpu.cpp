@@ -148,11 +148,14 @@ void begin(bool wide=false) {
 struct Expected {unsigned offset,owner;hud::Family family;std::uint64_t original,actual;};
 unsigned packet_bytes(Kind kind){return kind==Kind::number?96:kind==Kind::bar?48:80;}
 void pair(Source s,unsigned offset,bool wide,std::vector<Expected> &expected,hud::Family family=hud::Family::party) {
+    check(window_ui::display().drawable_width==(wide?2560:1440));
     Guest before(s.cpu);
     for(unsigned i=0;i<2;++i) {
         const unsigned lane=s.kind==Kind::number?(i?88:72):s.kind==Kind::bar?(i?40:32):(i?64:48);
         const unsigned at=offset+lane;const auto original=xyz(primitives*2+i);
-        const auto actual=wide?at1_battle_hud::right_xyz(original):original;
+        // The native renderer owns placement. Neither display aspect may
+        // change the source bytes; retain all XYZ/Z bits from the guest store.
+        const auto actual=original;
         st64(kScratchpadBase+at,actual);
         std::memcpy(before.scratch.data()+at,&actual,8);
         callback(s,kScratchpadBase+at,original);
@@ -215,13 +218,12 @@ int main() try {
         for(unsigned row=0;row<3;++row)pair(encounter(row),row*80,wide,expected,hud::Family::encounter);
         sealed(0,240,expected); // frame + backing + mutable live fill
     }
-    // One complete animated quad, all six type30 phases. Its source wide path
-    // is right-anchored, exactly like the existing dialogue-advance adapter.
+    // One complete animated quad, all six type30 phases. Source XYZ remains
+    // identical in both display aspects; anchoring belongs to the renderer.
     for(bool wide:{false,true})for(unsigned phase=0;phase<6;++phase) {
         begin(wide);std::vector<Expected> expected;
         pair(dialogue_advance(phase),0,wide,expected,hud::Family::dialogue_advance);
-        if(wide)for(const auto &v:expected)
-            check(v.actual==((v.original&~0xffffull)|at1_encounter_gauge::wide_x(unsigned(v.original&0xffff))));
+        for(const auto &v:expected)check(v.actual==v.original);
         sealed(0,80,expected);
     }
 
@@ -297,6 +299,17 @@ int main() try {
         if(bad==6)window_ui::publish_display({});
         reject(s,address);
     }
+    // No stale legacy transform or mismatched upper XYZ bits can certify the
+    // current source contract, including otherwise valid family/owner chains.
+    for(bool wide:{false,true})for(unsigned family=0;family<5;++family)for(unsigned high=0;high<2;++high) {
+        begin(wide);auto s=family==0?panel(hp,2):family==1?number(hp,3):
+            family==2?bar(hp,7,0x1246d8):family==3?encounter(1):dialogue_advance(2);
+        const auto original=xyz(0);
+        const std::uint64_t actual=high?(original^(1ull<<45)):at1_battle_hud::right_xyz(original);
+        check(actual!=original);st64(kScratchpadBase+48,actual);
+        Guest before(s.cpu);callback(s,kScratchpadBase+48,original);before.unchanged(s.cpu);
+        check(hud::seal(0,{g_spr,80}).count==0);++rejections;
+    }
     // Lane provenance: an adjacent UV write preserves XYZ; any rewrite of its
     // own lane, even with identical bits, retires the post-store witness.
     for(unsigned rewrite=0;rewrite<3;++rewrite) {
@@ -307,7 +320,7 @@ int main() try {
         const auto claims=hud::seal(0,{g_spr,80});check(claims.count==(rewrite==0?1u:0u));hud::drop(claims);
     }
 
-    // These functions are the actual two statements extracted from the
+    // These functions are the actual three statements extracted from the
     // instrumenter's output, not hand-written equivalents. Each original
     // source register, address register, CPU budget and other guest byte stays.
     check(hooks.size()==16);
@@ -342,10 +355,10 @@ int main() try {
     check(advance_seams==12);
     // Negative ordering control: moving the real callback before its store
     // must lose the witness, even though the final packet bytes are identical.
-    begin();{auto s=panel(hp,2);st64(kScratchpadBase+48,xyz(9));
+    begin();{auto s=panel(hp,2);st64(kScratchpadBase+48,xyz(0));
         callback(s,kScratchpadBase+48,xyz(0));st64(kScratchpadBase+48,xyz(0));
         check(hud::seal(0,{g_spr,80}).count==0);}
     std::cout<<"native HUD source PASS: "<<primitives<<" primitive pairs, "<<rejections<<" refusals, "<<hooks.size()
         <<" actual instrumented store seams; "<<checks<<" checks; CPU/RAM unchanged, owned original/actual XYZ\n";
-    std::cout<<"dialogue advance source PASS: six phases, original/right-wide XYZ, complete caller chain and12 actual store invocations\n";
+    std::cout<<"dialogue advance source PASS: six phases, identity XYZ at both display aspects, complete caller chain and12 actual store invocations\n";
 } catch(const std::exception &e){std::cerr<<e.what()<<'\n';return 1;}

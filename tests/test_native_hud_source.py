@@ -2,7 +2,8 @@
 
 Tiny invented AOT units reuse the established instrumentation fixture. Only
 their complete hashes are pinned inside this test; shipped retail pins are
-unchanged. The compiled two-line seams come from the production transformer.
+unchanged. The compiled three-line seams come from the production transformer:
+the original store, its host geometry observation, and the HUD source witness.
 """
 from pathlib import Path
 import importlib.util
@@ -52,28 +53,29 @@ def transformed(tmp_path, monkeypatch):
         lines = data.decode().splitlines()
         for index, line in enumerate(lines):
             if re.search(r"\.hud_(panel|number|bar)_store\(", line):
-                assert index and lines[index - 1].strip().startswith("st64(")
-                pairs.append((name, lines[index - 1].strip(), line.strip()))
+                assert index >= 2 and lines[index - 2].strip().startswith("st64(")
+                pairs.append((name, lines[index - 2].strip(), lines[index - 1].strip(), line.strip()))
     assert len(pairs) == len(SITES)
     functions, entries, edits = [], [], []
-    for (unit, store, callback), (pc, base, offset, value, sprite) in zip(pairs, SITES):
+    for (unit, store, observer, callback), (pc, base, offset, value, sprite) in zip(pairs, SITES):
         address = f"(c.r[{base}].w[0] + {offset}u)"
         original = f"c.r[{value}].d[0]"
         assert f"{pc:08X}" in witnesses
         if sprite in ("bar", "number"):
             expression = f"{wide.SESSION}.party_{sprite}_xyz(c, {original})"
-            expected = f"{wide.SESSION}.hud_{sprite}_store(c, {address}, {original});"
+            expected = f"(void){wide.SESSION}.hud_{sprite}_store(c, {address}, {original});"
             kind, register = sprite, 0
         else:
             expression = f"{wide.SESSION}.party_panel_xyz(c, {sprite}, {original})"
-            expected = f"{wide.SESSION}.hud_panel_store(c, {sprite}, {address}, {original});"
+            expected = f"(void){wide.SESSION}.hud_panel_store(c, {sprite}, {address}, {original});"
             match = re.fullmatch(r"c\.r\[(\d+)\]\.w\[0\]", sprite)
             kind, register = ("panel", int(match[1])) if match else ("frame", 0)
-        assert store == f"st64({address}, {expression});"
+        assert store == f"st64({address}, {original});"
+        assert observer == f"(void){expression};"
         assert callback == expected
-        edits.append((unit, store, callback, f"st64({address}, {original});"))
+        edits.append((unit, store, observer, callback))
         name = f"store_{pc:08x}"
-        functions.append(f"void {name}(Cpu &c) {{\n    {store}\n    {callback}\n}}\n")
+        functions.append(f"void {name}(Cpu &c) {{\n    {store}\n    {observer}\n    {callback}\n}}\n")
         entries.append(f"Hook{{{name},Kind::{kind},{base},{offset},{value},{register},0x{pc:x}}}")
     generated = "".join(functions) + "const std::array hooks{\n" + ",\n".join(entries) + "\n};\n"
     return wide, files, output, generated, edits
@@ -86,17 +88,17 @@ def test_post_store_binding_and_inverse(transformed):
     bar = output["unit_0003.cpp"].decode()
     body = bar[bar.index("L_0010F6A4:"):bar.index("L_0010F7E0:")]
     assert body.count(".hud_bar_store(") == 2
-    assert body.count("st64((c.r[13].w[0] + 8u), c.r[14].d[0]);") == 1
+    assert body.count("st64((c.r[13].w[0] + 8u), c.r[14].d[0]);") == 3
     # The first (RGBA) store remains outside the two endpoint callbacks.
     assert body.index("st64((c.r[13].w[0] + 8u), c.r[14].d[0]);") < body.index(".party_bar_xyz(")
-    # Unit 0008 has no inverse API; remove only the exact checked two-line
-    # replacements and demand every other byte (labels/budget/registers) back.
+    # Unit 0008 has no inverse API; remove only the exact checked observations
+    # and demand every original byte (stores/labels/budget/registers) back.
     restored = output["unit_0008.cpp"].decode().removeprefix(wide.INCLUDE)
-    for unit, store, callback, old in edits:
+    for unit, store, observer, callback in edits:
         if unit == "unit_0008.cpp":
-            pair = f"    {store}\n    {callback}\n"
+            pair = f"    {store}\n    {observer}\n    {callback}\n"
             assert restored.count(pair) == 1
-            restored = restored.replace(pair, f"    {old}\n", 1)
+            restored = restored.replace(pair, f"    {store}\n", 1)
     assert restored.encode() == original["unit_0008.cpp"]
     for name in ("unit_0003.cpp", "unit_0005.cpp", "unit_0006.cpp", "unit_0008.cpp"):
         changed = dict(original)
@@ -125,7 +127,7 @@ def test_actual_hud_source_and_store_callbacks(tmp_path, transformed):
     assert result.returncode == 0, result.stdout + result.stderr
     assert "16 actual instrumented store seams" in result.stdout
     assert "CPU/RAM unchanged, owned original/actual XYZ" in result.stdout
-    assert "dialogue advance source PASS: six phases, original/right-wide XYZ" in result.stdout
+    assert "dialogue advance source PASS: six phases, identity XYZ at both display aspects" in result.stdout
     print(result.stdout)
 
 
