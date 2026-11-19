@@ -122,17 +122,30 @@ Hash source_hash(const SourceReader &source) {
 #else
     Sha hash;
 #endif
-    std::array<std::uint8_t,65536> buffer;
-    for(std::uint64_t offset=0;offset<source.size;){
-        const auto size=std::size_t(std::min<std::uint64_t>(buffer.size(),source.size-offset));
-        require(source.read(offset,std::span(buffer).first(size)),"source input read failed");
+    // Heap storage avoids the Windows thread's small default stack. A split
+    // RPK scan keeps one member open while feeding bounded chunks to CNG.
+    Bytes buffer(1u << 20);
+    std::uint64_t consumed = 0;
+    const SourceChunkSink consume = [&](std::span<const std::uint8_t> bytes) {
+        require(!bytes.empty() && bytes.size() <= buffer.size() && bytes.size() <= source.size - consumed,
+                "source scan byte count drift");
 #ifdef _WIN32
-        require(BCryptHashData(native.hash,buffer.data(),static_cast<ULONG>(size),0)>=0,"CNG SHA256 update failed");
+        require(BCryptHashData(native.hash,const_cast<PUCHAR>(bytes.data()),static_cast<ULONG>(bytes.size()),0)>=0,"CNG SHA256 update failed");
 #else
-        hash.add(buffer.data(),size);
+        hash.add(bytes.data(),bytes.size());
 #endif
-        offset+=size;
+        consumed += bytes.size();
+    };
+    if (source.scan) {
+        source.scan(buffer, consume);
+    } else {
+        while (consumed < source.size) {
+            const auto size = std::size_t(std::min<std::uint64_t>(buffer.size(), source.size - consumed));
+            require(source.read(consumed, std::span(buffer).first(size)), "source input read failed");
+            consume(std::span<const std::uint8_t>(buffer).first(size));
+        }
     }
+    require(consumed == source.size, "incomplete source scan");
 #ifdef _WIN32
     Hash result{};require(BCryptFinishHash(native.hash,result.data(),ULONG(result.size()),0)>=0,"CNG SHA256 finish failed");return result;
 #else
@@ -597,9 +610,9 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         Bytes elf_bytes(elf.begin(),elf.end());require(hash(elf_bytes.data(),elf_bytes.size())==unhex(kElf),"actual ELF hash drift");
         const auto binding_started=std::chrono::steady_clock::now();
         require(source_hash(rpk)==unhex(kRpk),"actual RPK hash drift");
-        std::fprintf(stderr,"[at1-text-bind] rpk_sha256_ms=%llu bytes=%llu\n",
+        std::fprintf(stderr,"[at1-text-bind] rpk_sha256_ms=%llu bytes=%llu reader=%s\n",
             static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-binding_started).count()),
-            static_cast<unsigned long long>(rpk.size));
+            static_cast<unsigned long long>(rpk.size), rpk.scan ? "sequential" : "positioned");
         Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();require(count<=4096,"target count bound");
         unsigned edited_parts=0,edited_records=0;
         next.font=Bytes(elf_bytes.begin()+0x545ef0,elf_bytes.begin()+0x545ef0+4558);

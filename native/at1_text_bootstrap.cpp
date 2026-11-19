@@ -48,6 +48,8 @@ SourceReader disc_rpk_source() {
             if (offset > entry.size || out.size() > entry.size - offset) return false;
             if (!out.empty()) disc::read_native_file(entry, offset, out.data(), out.size());
             return true;
+        }, [entry = *entry](std::span<std::uint8_t> buffer, const SourceChunkSink &sink) {
+            disc::scan_native_file(entry, buffer, sink);
         }};
     }
     // The Web/developer callback still exposes sectors, not named files.

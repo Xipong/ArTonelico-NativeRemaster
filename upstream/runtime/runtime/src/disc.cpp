@@ -368,6 +368,15 @@ void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::s
     }
 }
 
+void scan_native_file(const Entry &file, std::span<std::uint8_t> buffer, const ScanSink &sink) {
+    if (!g_native_layout || file.directory || !file.component || file.mount != g_mount)
+        throw std::runtime_error("[disc] scan requires a named file from the current mount");
+    if (buffer.empty() || !sink) throw std::runtime_error("[disc] scan requires a buffer and sink");
+    const cost::Timer time_it(cost::kDisc);
+    if (cost::g_on) cost::g_disc_bytes += file.size;
+    g_native_layout->scan_component(file.component - 1, buffer, sink);
+}
+
 bool read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink) {
     if (!g_native_layout && !file.component) return false;
     if (offset > file.size || size > file.size - offset || (size && !sink))

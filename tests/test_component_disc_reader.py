@@ -166,6 +166,14 @@ def named_package(root):
     return layout, rows
 
 
+def test_native_scan_exact_bytes_scope_and_failure_boundaries(executable, package):
+    _, raw, _ = package
+    layout, _ = named_package(raw.parent / 'данные с пробелами')
+    rpk = layout.parent / 'assets/RPK.BIN'
+    rpk.write_bytes(bytes((i * 17 + i // 37) % 251 for i in range(SECTOR)))
+    witness(executable, 'scan-native', layout, raw)
+
+
 @pytest.mark.parametrize('mode', ['boot-explicit', 'boot-auto'])
 def test_direct_boot_uses_original_guest_identity(executable, package, mode):
     _, raw, _ = package

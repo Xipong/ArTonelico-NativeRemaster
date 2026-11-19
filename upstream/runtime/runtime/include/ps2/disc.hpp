@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -56,6 +57,10 @@ bool read_native_movie(std::uint32_t sector, std::uint32_t count, const ByteSink
 // File-relative reads select a single held component, not the LBA reader.
 void read_native_file(const Entry &file, std::uint64_t offset, void *out, std::size_t size);
 bool read_native_file(const Entry &file, std::uint64_t offset, std::size_t size, const ByteSink &sink);
+using ScanSink = std::function<void(std::span<const std::uint8_t>)>;
+// Full mounted component stream for source authentication. The sink runs under
+// the mount lock and must not reenter disc I/O. No cached hash or source bytes.
+void scan_native_file(const Entry &file, std::span<std::uint8_t> buffer, const ScanSink &sink);
 // Reattach an old save's sector + size to an exact file in the current roster.
 Entry restore_file(Entry saved);
 // Bounded whole-file load for existing module/LOADFILE consumers. Native data

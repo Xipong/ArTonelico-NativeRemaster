@@ -122,3 +122,27 @@ shipping header under a 32-FD limit. The controls cover nonzero gaps, corrupt
 compatibility and payloads, unsafe names, symlink and same-size file swaps,
 short members, and EOF. This qualifies the splitter and backing reader, not a
 full PLAYER build or gameplay run.
+
+### Localized startup scan
+
+Localized text still authenticates all **1,366,632,448 original RPK bytes** on
+each requested cold boot and compares the unchanged retail SHA-256. The native
+mount now supplies its complete sequential byte stream to that hasher. A scan
+opens each of the **2,805 members once**, rather than reopening a member for
+each 64 KiB hash request. The hasher uses a bounded 1 MiB heap buffer and the
+Windows CNG provider; it creates no persistent hash cache. Random gameplay
+reads keep their existing per-request admission checks.
+
+The `[at1-text-bind]` log line reports `rpk_sha256_ms`, exact `bytes`, and
+`reader=sequential` for the installed scan. A failed, empty, short or oversized
+scan fails source authentication; it is never resumed through another reader.
+This removes redundant handle opens and directory validation. Actual startup
+time still depends on the installation and storage; the previous 128-second
+Windows measurement is not a post-fix benchmark.
+
+Without retail inputs, run `test_installed_rpk_scan.py`,
+`test_text_source_hash.py`, and `test_component_disc_reader.py` for real-file
+traversal, independent SHA-256 checks and the mounted scan boundary. The
+bootstrap fixture also checks selection of the scanner from the actual host
+call. The opt-in retail differential above now checks the complete scan and
+its exact per-member open count against the source RPK.
