@@ -5,6 +5,9 @@
 #include "at1_hud_packets.hpp"
 #include "at1_window_ui.hpp"
 #include "ps2/memory.hpp"
+#include "ps2/fpu.hpp"
+#include "at1_model_visibility.hpp"
+#include "at1_model_visibility_sources.hpp"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -173,6 +176,85 @@ bool Patch::native_sprite_visible(const Cpu &c, std::uint32_t continuation) noex
         reaches_right |= x64 < 640 * 64;
     }
     if (!reaches_left || !reaches_right) return false;
+    ++frame_scene_;
+    return true;
+}
+
+bool Patch::native_model_visible(const Cpu &c, std::uint32_t continuation) noexcept {
+    if (!enabled_ || !active_frame_ || frame_movies_ ||
+        continuation != 0x14fcec ||
+        c.pc != continuation || c.r[31].w[0] != continuation ||
+        c.r[2].d[0] != 1 || c.r[13].d[0] != 2 || c.r[11].d[0] != 1)
+        return false;
+    const auto sp = c.r[29].w[0], owner = c.r[16].w[0];
+    if (sp < 0x100000 + 208 || (sp & 15) || sp > kRamSize - 16 ||
+        owner < 0x100000 || owner > kRamSize - 4 || (owner & 3)) return false;
+    const auto local = sp - 208;
+    const auto object = owner, list = c.r[17].w[0], count = c.r[18].w[0];
+    const auto index = ld32(sp), parent = ld32(sp + 8);
+    if (!count || count > 4096 || index >= count || list < 0x100000 ||
+        (list & 3) || list > kRamSize - 4 * count || ld32(list + 4 * index) != object ||
+        (parent != 0x14ff18 && parent != 0x150018)) return false;
+    if (object < 0x100000 || (object & 15) || object > kRamSize - 608 ||
+        ld32(local + 192) != continuation || ld32(local + 160) != owner ||
+        c.r[7].w[0] != local + 128 || c.r[9].w[0] != 0x592da0 || c.r[10].w[0] != 0x592da0 ||
+        ld32(object + 596) != 1 || !ld32(object + 512) || ld32(object + 96) ||
+        ld32(object + 288) || ld32(object + 304) || ld32(object + 568) ||
+        !(ld32(object + 520) & 0x80000000u) || ld32(object + 592)) return false;
+    if (ld32(object + 88) != (parent == 0x14ff18 ? 5u : 0u)) return false;
+    const auto material = ld32(object + 44);
+    if (material > 10 || material == 7 || material == 8 || material == 10) return false;
+    // A completed axis loop is distinct from the all-far/all-behind exits.
+    // Custom clip records and billboard matrices retain their original path.
+    constexpr std::uint32_t viewport[8] = {27648,29184,1,0,37888,36352,65000,0};
+    if (std::memcmp(PS2_RAM + 0x592da0, viewport, sizeof viewport)) return false;
+    constexpr unsigned spans[][3] = {
+        {0x14f4bc,0x308,0x4443d8d3}, {0x14fccc,0x60,0x826fe48a},
+        {0x14fe1c,0x29c,0x1d83ab9c}, {0x151898,0x1a4,0xb868a1b5},
+    };
+    for (const auto &span : spans) {
+        unsigned hash = 2166136261u;
+        for (unsigned i = 0; i < span[1]; ++i)
+            hash = (hash ^ PS2_RAM[span[0] + i]) * 16777619u;
+        if (hash != span[2]) return false;
+    }
+    const auto finite = [](std::uint32_t value) { return (value & 0x7f800000u) != 0x7f800000u; };
+    for (const auto address : {0xc26930u, object + 320})
+        for (unsigned i = 0; i < 16; ++i)
+            if (!finite(ld32(address + 4 * i))) return false;
+    for (unsigned i = 0; i < 32; ++i)
+        if (!finite(ld32(object + 144 + 4 * i))) return false;
+    const auto far = ld32(0xc26870 + 456);
+    if (!finite(far) || (far & 0x80000000u) || !(far & 0x7fffffff)) return false;
+    std::array<std::int32_t,4> minimum{}, maximum{};
+    bool before_far = false;
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto vertex = local + 16 * i;
+        const auto x = ld32(vertex), y = ld32(vertex + 4), w = ld32(vertex + 12);
+        if (x > 65535 || y > 65535 || !w || (w & 0x80000000u)) return false;
+        before_far |= fp::key(fp::cvt_s_w(w)) <= fp::key(far);
+        for (unsigned lane = 0; lane < 4; ++lane) {
+            const auto value = std::bit_cast<std::int32_t>(ld32(vertex + 4 * lane));
+            if (!i) minimum[lane] = maximum[lane] = value;
+            else { minimum[lane] = std::min(minimum[lane], value); maximum[lane] = std::max(maximum[lane], value); }
+        }
+    }
+    if (!before_far || std::memcmp(PS2_RAM + local + 128, minimum.data(), 16) ||
+        std::memcmp(PS2_RAM + local + 144, maximum.data(), 16)) return false;
+    const auto intersects = [](std::int64_t lo, std::int64_t hi, std::int64_t first, std::int64_t last) {
+        if (lo < first) return first < hi;
+        if (last < hi) return lo < last;
+        return true;
+    };
+    if (intersects(minimum[0],maximum[0],27648,37888) ||
+        !intersects(minimum[1],maximum[1],29184,36352) ||
+        !intersects(3ll * minimum[0] - 77824, 3ll * maximum[0] - 77824, 0, 640 * 64)) return false;
+    for(const auto &span: ::at1::model_visibility::detail::source_spans) {
+        unsigned hash=2166136261u;
+        for(unsigned i=0;i<span.size;++i)hash=(hash^PS2_RAM[span.begin+i])*16777619u;
+        if(hash!=span.fnv)return false;
+    }
+    if(!::at1::model_visibility::render_graph({PS2_RAM,kRamSize},object,list,count,sp))return false;
     ++frame_scene_;
     return true;
 }

@@ -51,6 +51,10 @@ public:
     // original material setup and packet writer run once for the native view.
     bool native_sprite_visible(const Cpu &, std::uint32_t continuation) noexcept;
 
+    // The model manager has a separate eight-corner viewport test. Inspect its
+    // completed bounds after the original return; keep r2 and all source data.
+    bool native_model_visible(const Cpu &, std::uint32_t continuation) noexcept;
+
     // EE owner ONLY, once around the packets belonging to one host frame.
     // No active frame => all NEW composition hooks are inert. IDs are positive
     // and strictly increasing; a bad begin retires the previous open frame.

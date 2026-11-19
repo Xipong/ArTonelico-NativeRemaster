@@ -237,6 +237,8 @@ SLICE_NATIVE_SOURCES['native/at1_hse_dma_hooks.hpp'] = 'runtime/include/at1_hse_
 SLICE_NATIVE_SOURCES['native/at1_model_resource.hpp'] = 'runtime/include/at1_model_resource.hpp'
 SLICE_NATIVE_SOURCES['native/at1_model_sha256.hpp'] = 'runtime/include/at1_model_sha256.hpp'
 SLICE_NATIVE_SOURCES['native/at1_model_resource_hooks.hpp'] = 'runtime/include/at1_model_resource_hooks.hpp'
+SLICE_NATIVE_SOURCES['native/at1_model_visibility.hpp'] = 'runtime/include/at1_model_visibility.hpp'
+SLICE_NATIVE_SOURCES['native/at1_model_visibility_sources.hpp'] = 'runtime/include/at1_model_visibility_sources.hpp'
 
 SLICE_NATIVE_SOURCES['native/at1_scene_provenance.hpp'] = 'runtime/include/at1_scene_provenance.hpp'
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
