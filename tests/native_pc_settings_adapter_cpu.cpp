@@ -110,22 +110,20 @@ int main() {
     menu::host_publish(host);menu::decorate_page(c,binding);assert(line(8)=="REVERT FAILED: error");
     const auto chrome=h+menu::child_offset;
     host.widescreen=true;menu::host_publish(host);menu::decorate_page(c,binding);
-    // Wide is a separate composition in the displayed 640px domain, not
-    // the 322px classic plate squeezed into the safe area (242px).
+    // Wide preserves the retail width and a shallower staircase in the
+    // source domain. Both halves of the original chrome share the step.
     for(unsigned i=0;i<8;++i) {
-        assert(ld16(chrome+i*48+4)==43 && ld32(chrome+i*48+16)==352);
-        assert(ld16(chrome+(9+i)*48+4)==43 && ld32(chrome+(9+i)*48+16)==352);
+        assert(ld16(chrome+i*48+4)==43+4*i && ld32(chrome+i*48+16)==322);
+        assert(ld16(chrome+(9+i)*48+4)==43+4*i && ld32(chrome+(9+i)*48+16)==322);
     }
-    assert(ld16(chrome+8*48+4)==43 && ld32(chrome+8*48+16)==352);
-    assert(ld16(chrome+17*48+4)==27 && ld16(chrome+18*48+4)==399);
+    assert(ld16(chrome+8*48+4)==51 && ld32(chrome+8*48+16)==322);
+    assert(ld16(chrome+17*48+4)==31 && ld16(chrome+18*48+4)==377);
     const auto title=h+menu::child_text_offset;
-    assert(ld16(title+4)==32 && ld16(title+6)==4 && ld32(title+20)==14);
-    assert(ld16(title+48+4)==32 && ld16(title+48+6)==35 && ld32(title+48+20)==10);
-    for(const auto &[slot,scaled]:std::array<std::pair<unsigned,unsigned>,5>{{{0,3},{8,15},{9,6},{17,12},{18,12}}}) {
-        const auto clone=ld32(chrome+slot*48);
-        assert(clone>title+9*48 && clone+20<=h+menu::extra_bytes);
-        assert(ld16(clone+2)==111 && ld16(clone+6)==222 && ld16(clone+10)==scaled && ld16(clone+12)==20);
-    }
+    assert(ld16(title+4)==53 && ld16(title+6)==4 && ld32(title+20)==14);
+    assert(ld16(title+48+4)==53 && ld16(title+48+6)==35 && ld32(title+48+20)==10);
+    assert(ld16(title+2*48+4)==57 && ld16(title+3*48+4)==61);
+    for(const auto &[slot,art]:std::array<std::pair<unsigned,unsigned>,5>{{{0,0},{8,1},{9,2},{17,3},{18,4}}})
+        assert(ld32(chrome+slot*48)==arts[art]);
     assert(std::equal(originals.begin(),originals.end(),g_ram+arts[0]));
     host.widescreen=false;menu::host_publish(host);menu::decorate_page(c,binding);
     assert(ld16(chrome+4)==56 && ld32(chrome+16)==322);

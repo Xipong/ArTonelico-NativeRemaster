@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -222,7 +223,6 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     # register operation, including packed glyph cache misses,
     # must remain byte-identical. The encounter preparation is a separate
     # existing native producer and is checked above.
-    import re
     for owner in wide.COMPOSITION_UNITS:
         if owner == wide.GAUGE_UNIT:
             continue
@@ -408,7 +408,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     """Execute production-generated hooks, not a separately hand-inserted callback."""
     elf = PRIVATE / 'retail-files/SLPS_256.04'
     source = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
-    include = PRIVATE / 'runtime-desktop-v2/runtime/include'
+    include = ROOT / 'upstream/runtime/runtime/include'
     if not elf.is_file() or not source.is_dir():
         pytest.skip('requires private exact-retail ELF/AOT; never downloads game data')
     output = tmp_path / 'actual-wide'
@@ -416,20 +416,23 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     assert binding['files']['unit_0090.cpp'] == 'e8b4bb0aba3a9eb45fb597e37ed6b7d7a4d648de078ca522cb6974a094a3416f'
     assert binding['files']['unit_0028.cpp'] == 'abb3d488bd063d72309291d8f13f09873ae90608afe2aa00d7a0e539df4c12c4'
     result = wide.instrument(source, output, elf, binding)
-    guards_before = guards_after = 0
+    guards = []
+    text_guard = re.compile(rb'if \(ps2::at1_text::observe\(c, 0x[0-9A-F]+u\)\) return;')
     for name in binding['files']:
         before, after = (source / name).read_bytes(), (output / name).read_bytes()
-        guards_before += before.count(b'if (ps2::at1_text::observe')
-        guards_after += after.count(b'if (ps2::at1_text::observe')
-        if name not in ['unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS]:
+        before_guards = text_guard.findall(before)
+        assert text_guard.findall(after) == before_guards, name
+        guards.extend(before_guards)
+        if name in wide.VISIBILITY_UNITS:
+            assert wide.visibility_original(after.decode(), name).encode() == before
+        elif name not in ('unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS):
             assert before == after
-    assert guards_before == guards_after == 9
+    assert len(guards) == 9
     assert result['input'] == wide.snapshot(source, elf)  # complete source unchanged
     text3 = (output / 'unit_0090.cpp').read_text()
     def part(lo, hi):
         return text3[text3.index(f'L_{lo:08X}:'):text3.index(f'L_{hi:08X}:')]
     body = ''.join(part(lo, hi) for lo, hi in [(0x341c70, 0x341cb8), (0x341f68, 0x341f90), (0x342450, 0x342788)])
-    import re
     labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
     cases = [(i, label) for i, label in re.findall(r'case (\d+)u: goto (L_[0-9A-F]+);', text3) if label in labels]
     entry = dict((label, i) for i, label in cases)['L_00342450']
@@ -497,10 +500,9 @@ def test_composition_complete_unit_drift_is_refused_even_after_fresh_snapshot(bo
 
 def test_actual_private_ui_geometry_movie_frames_and_composition(tmp_path):
     """Run transformed consumers to their real packet writes, with no GS/game loop."""
-    import re
     elf = PRIVATE / 'retail-files/SLPS_256.04'
     source = PRIVATE / 'generated/retail-2f0a3fe2-text-ascii'
-    include = PRIVATE / 'runtime-desktop-v2/runtime/include'
+    include = ROOT / 'upstream/runtime/runtime/include'
     if not elf.is_file() or not source.is_dir():
         pytest.skip('private retail input required')
     sys.path.insert(0, str(ROOT / 'tools'))

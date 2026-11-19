@@ -1,8 +1,8 @@
 # PC child page: widescreen alignment guard
 
-> Historical source-page fallback. Modern PC children now use their own
-> full-window canvas and exact presentation receipts; they do not depend on
-> this old source-text affine guard. See
+> Historical source-text refusal before the glyph canvas learned the affine.
+> The PC child now retains the original plates and submits source-positioned
+> glyphs in both aspects. See
 > [native-ui-coordinates.md](native-ui-coordinates.md) and
 > [native-widescreen.md](native-widescreen.md) for the current paths.
 

@@ -66,7 +66,7 @@ bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
     const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==4;});
     const bool wide_child=widescreen && child;
     check(at1::native_ui::valid(canvas) && !canvas.wide_pc && canvas.y == 52 &&
-          canvas.x==(wide_child?211:179) && canvas.width==(wide_child?426u:432u),
+          canvas.x==179 && canvas.width==432,
           "native canvas lost actual original pixel wrapper geometry");
     check(ps2::ld32(draw_context + 48) == 0 && native_flushes > 0,
           "native canvas overtook the original guest DMA submission");
@@ -252,7 +252,7 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
             constexpr unsigned source_indices[]{1,2,4,5,6};
             const auto base = at1_system_page_binding.widgets;
             const auto type = ld16(widget+12);
-            const unsigned panel_width=widescreen?352:322;
+            constexpr unsigned panel_width=322;
             if (chrome_slot || (type == 11 && ld32(widget+16) == panel_width && ld16(widget+6) == 27)) {
                 const unsigned slot = chrome_slot++;
                 if (!slot) chrome_start = widget;
@@ -262,18 +262,10 @@ void fixture_external(Cpu &c, unsigned unit, unsigned entry, unsigned depth) {
                 const unsigned source=ld32(original), desc=ld32(widget);
                 check(type == ld16(original+12) && ld32(widget+24) == ld32(original+24),
                       "child chrome changed its original draw family");
-                if (!widescreen) check(desc==source,"4:3 chrome did not use the retail descriptor");
-                else {
-                    check(desc>=0x01800000-6144 && desc+20<=0x01800000,"wide chrome is not stack-owned");
-                    for(unsigned i=0;i<(art<3?9u:1u);++i) {
-                        const auto from=source+20*i,to=desc+20*i;
-                        check(std::memcmp(PS2_RAM+from,PS2_RAM+to,10)==0 &&
-                              std::memcmp(PS2_RAM+from+12,PS2_RAM+to+12,8)==0 &&
-                              ld16(to+10)==(3*ld16(from+10)+2)/4,"wide chrome changed UVs or lost aspect scaling");
-                    }
-                }
-                if (slot<8) check(ld16(widget+8)==0 && ld32(widget+16)==panel_width && (!widescreen || ld16(widget+4)==43),
-                                  "child retail plate was not visible at the authored width");
+                check(desc==source,"chrome did not use its unmodified retail descriptor");
+                if (slot<8) check(ld16(widget+8)==0 && ld32(widget+16)==panel_width &&
+                                  (!widescreen || ld16(widget+4)==43+4*slot),
+                                  "child retail plate was not visible at the authored width and stagger");
                 ++chrome_records;
                 if (chrome_slot == 19) { ++chrome_lists; chrome_slot = 0; }
             }

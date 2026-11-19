@@ -98,7 +98,7 @@ RU_NATIVE_SOURCES = {
 
 SYSTEM_NATIVE_SOURCES = {
     'native/' + name: 'runtime/' + ('src/' if name.endswith('.cpp') else 'include/') + name
-    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp', 'at1_pc_layout.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp')}
+    for name in ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp')}
 SYSTEM_NATIVE_SOURCES['native/at1_native_ui_bridge.hpp'] = 'runtime/src/gs/gpu/at1_native_ui_bridge.hpp'
 
 
@@ -263,7 +263,7 @@ CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for siz
 
 HOST_SUPPORT_HEADERS = {
     'at1_window_ui.hpp': ('host/desktop_input.hpp', 'runtime/src/gs/gs.cpp', 'runtime/src/gs/gpu/gpu.hpp',
-                          'runtime/include/at1_pc_layout.hpp', 'runtime/include/at1_hud_canvas.hpp'),
+                          'runtime/include/at1_hud_canvas.hpp'),
     'at1_ui_coordinates.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp',
                                'runtime/include/at1_hud_packets.hpp'),
     'at1_native_ui.hpp': ('host/desktop_input.hpp', 'runtime/include/at1_window_ui.hpp'),

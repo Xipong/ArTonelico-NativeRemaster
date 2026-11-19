@@ -6,6 +6,39 @@ namespace original_desktop_input { using namespace desktop_input; }
 #include <cassert>
 #include <iostream>
 
+// Both host adapters use the production singleton PointerBridge. Give each
+// adapter its own complete input lifecycle before replaying it in the other:
+// the legacy adapter publishes no drawable dimensions, which would revoke an
+// active modern surface if alternated with the modern publication.
+template<class State>
+desktop_input::Snapshot dialogue_click(SDL_Window *window, bool cancel, int fault) {
+    State host;
+    host.bind(window);
+    host.set_focus(true);
+    host.publish_environment(false,true);
+    auto &bridge=desktop_input::pointer_bridge();
+    bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,true,true});
+    assert(bridge.dialogue_current(10,7,cancel));
+    SDL_Event e{};e.type=SDL_MOUSEBUTTONDOWN;e.button.windowID=SDL_GetWindowID(window);
+    e.button.button=cancel?SDL_BUTTON_RIGHT:SDL_BUTTON_LEFT;e.button.x=320;e.button.y=224;
+    host.handle(e,true,false,10);
+    e.type=SDL_MOUSEBUTTONUP;host.handle(e,true,false,10);
+    if(fault==1)bridge.publish({desktop_input::SurfaceKind::dialogue,8,10,true,true});
+    if(fault==2)bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,false,false});
+    if(fault==3)bridge.publish({desktop_input::SurfaceKind::menu,7,10,true,true});
+    if(fault==5) {
+        SDL_Event lost{};lost.type=SDL_WINDOWEVENT;lost.window.windowID=SDL_GetWindowID(window);
+        lost.window.event=SDL_WINDOWEVENT_FOCUS_LOST;host.handle(lost,true,false,10);
+    }
+    const std::uint64_t frame=fault==4?13:10;
+    const auto snapshot=host.sample(frame);
+    assert(snapshot.test(cancel?desktop_input::kPointerCancel:desktop_input::kPointerConfirm)==(fault==0));
+    assert(host.sample(frame)==snapshot);
+    assert(host.sample(frame+1).none());
+    bridge.clear();
+    return snapshot;
+}
+
 int main() {
     SDL_SetHint(SDL_HINT_VIDEODRIVER,"dummy");
     assert(SDL_Init(SDL_INIT_VIDEO|SDL_INIT_EVENTS)==0);
@@ -53,26 +86,11 @@ int main() {
     }
     // Keep semantic dialogue validation outside the value component. Compare
     // the original and refactored host on the same source-owned surface.
-    for (bool cancel : {false,true}) for (int fault=0;fault<5;++fault) {
-        desktop_input::State a; original_desktop_input::State b;
-        a.bind(w);b.bind(w);a.set_focus(true);b.set_focus(true);
-        a.publish_environment(false,true);b.publish_environment(false, true);
-        auto &bridge=desktop_input::pointer_bridge();
-        bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,true,true});
-        SDL_Event e{};e.type=SDL_MOUSEBUTTONDOWN;e.button.windowID=SDL_GetWindowID(w);
-        e.button.button=cancel?SDL_BUTTON_RIGHT:SDL_BUTTON_LEFT;e.button.x=320;e.button.y=224;
-        a.handle(e,true,false,10);b.handle(e,true,false,10);
-        e.type=SDL_MOUSEBUTTONUP;a.handle(e,true,false,10);b.handle(e,true,false,10);
-        if(fault==1)bridge.publish({desktop_input::SurfaceKind::dialogue,8,10,true,true});
-        if(fault==2)bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,false,false});
-        if(fault==3)bridge.publish({desktop_input::SurfaceKind::menu,7,10,true,true});
-        const auto f=fault==4?13:10;
-        auto x=a.sample(f),y=b.sample(f);assert(x==y);
+    for (bool cancel : {false,true}) for (int fault=0;fault<6;++fault) {
+        const auto x=dialogue_click<desktop_input::State>(w,cancel,fault);
+        const auto y=dialogue_click<original_desktop_input::State>(w,cancel,fault);
+        assert(x==y);
         assert(desktop_input::buttons(config,x)==original_desktop_input::buttons(config,y));
-        assert(x.test(cancel?desktop_input::kPointerCancel:desktop_input::kPointerConfirm)==(fault==0));
-        assert(a.sample(f)==b.sample(f));
-        assert(a.sample(f+1)==b.sample(f+1));
-        assert(a.sample(f+1).none());
     }
     SDL_DestroyWindow(w);SDL_Quit();
     std::cout<<"actual SDL action parity "<<samples<<" samples\n";

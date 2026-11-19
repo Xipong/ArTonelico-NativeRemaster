@@ -85,8 +85,8 @@ int main() {
     check(page::draw_native_list(c,b)==0 && submissions==1 && c.r[4].d[0]==context);
     accept=true;
     check(page::draw_native_list(c,b)==2 && submissions==2);
-    check(!captured.wide_pc && ui::target_x(captured)==211 && ui::target_width(captured)==426);
-    check(captured.x==211 && captured.width==426);
+    check(!captured.wide_pc && ui::target_x(captured)==179 && ui::target_width(captured)==432);
+    check(captured.x==179 && captured.width==432);
     const auto wide=captured;
     const auto extremes=[](const ui::Canvas &canvas,int y) {
         // Compare submitted source glyph quads in exact 1/96 logical pixels.
@@ -98,8 +98,11 @@ int main() {
         }
         return result;
     };
-    check(extremes(wide,4)[0]==211*96 && extremes(wide,35)==std::array{211*96,637*96});
-    check(extremes(wide,64)==extremes(wide,35));
+    // Relayout the rows by four source units, without an inverse display
+    // transform or source-glyph compression. The sprite owners use these
+    // same source anchors and are projected together with the text.
+    check(extremes(wide,4)[0]==232*96 && extremes(wide,35)==std::array{232*96,534*96});
+    check(extremes(wide,64)==std::array{236*96,538*96});
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
     page::decorate_child_chrome(h,b,host,0,false);

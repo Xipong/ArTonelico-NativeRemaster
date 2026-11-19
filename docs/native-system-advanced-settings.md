@@ -3,6 +3,14 @@
 Open **Options → PC Settings** from the title screen or **System → PC Settings**
 while playing. Choose **Resolution** for the window size. The basic page also
 holds Fullscreen, Present cap, Game & display settings, and Audio settings.
+The PC submenu retains the original System artwork, selection plates and arrows.
+Only the labels are replaced by the native glyph path; there is no separate
+full-window settings panel. The font and settings transaction are unchanged.
+Rows keep the original shallow staircase in both 4:3 and 16:9. Each row's text,
+selection highlight, arrow positions and pointer bounds follow that row.
+On the native wide route, the original plates and the glyph canvas are
+projected together once. On the original 4:3 route, the same source rows and
+pointer bounds are resolved against the fitted 4:3 picture.
 **Game & display settings** holds Aspect, Render, Advanced display, and Language.
 **Advanced display** holds cursor size, presentation mode, frame queue, and the
 wall texture choice when the reviewed Q38 pack is installed. The views reuse

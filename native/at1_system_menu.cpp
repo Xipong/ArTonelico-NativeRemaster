@@ -4,7 +4,6 @@
 #include "ps2/system.hpp"
 #include "desktop_pointer.hpp"
 #include "at1_input_prompts.hpp"
-#include "at1_pc_layout.hpp"
 #include <cstddef>
 #include <cstdlib>
 #include <cstdio>
@@ -172,28 +171,21 @@ constexpr Plate row_plate(unsigned row) {
     return {std::uint16_t(56 + 6 * row), std::uint16_t(27 + 29 * row), 322, 26};
 }
 constexpr Plate help_plate{96, 235, 322, 30};
-// Compose the wide child in displayed GS pixels, not in the retail 4:3
-// safe area. Keep the city artwork to the left and align both columns and
-// the help strip to one panel. The original owner still supplies its origin.
-constexpr int wide_left = 43, wide_width = 352, wide_inset = 16;
+// Keep the original chrome and a shallow stagger in source coordinates.
+// The native scene projects these sprites and the glyph canvas together.
+constexpr int wide_left = 43, wide_step = 4;
 constexpr Plate child_plate(unsigned i, bool wide) {
     auto p = i == rows ? help_plate : row_plate(i);
-    if (wide) { p.x = wide_left; p.width = wide_width; }
+    if (wide) p.x = std::uint16_t(wide_left + wide_step * i);
     return p;
 }
-// Invert only the column anchors. The glyph packet's existing 3/4 X sampling
-// still preserves the physical aspect of the 14px font at 16:9.
-constexpr int wide_text_left(int origin) { return (4*(origin+wide_left+wide_inset)-320+2)/3; }
-constexpr int wide_text_right(int origin) { return (4*(origin+wide_left+wide_width-wide_inset)-320)/3; }
-static_assert((wide_width-2*wide_inset)*4/3 <= 432);
+constexpr unsigned wide_text_row(unsigned line) { return line ? line-1 : 0; }
 
-constexpr int aspect_width(int width) { return (3*width+2)/4; }
 constexpr int arrow_width = 16, arrow_height = 20, wide_arrow_gap = 4;
 constexpr Plate child_arrow(Plate p, bool right, bool wide) {
-    const int w = wide ? aspect_width(arrow_width) : arrow_width;
-    const int x = wide ? (right ? p.x+p.width+wide_arrow_gap : p.x-wide_arrow_gap-w)
-                       : (right ? p.x+p.width+4 : p.x-21);
-    return {std::uint16_t(x), std::uint16_t(p.y+3), std::uint16_t(w), arrow_height};
+    const int x = right ? p.x+p.width+wide_arrow_gap :
+        (wide ? p.x-wide_arrow_gap-arrow_width : p.x-21);
+    return {std::uint16_t(x), std::uint16_t(p.y+3), arrow_width, arrow_height};
 }
 struct TextStyle { std::uint16_t x, y; unsigned size; };
 constexpr TextStyle text_style(unsigned i) {
@@ -205,11 +197,7 @@ constexpr TextStyle text_style(unsigned i) {
 static_assert(line_glyphs==::at1::pc_settings::source_line_glyphs);
 enum Chrome : unsigned { plate, selection, bezel, arrow_left, arrow_right };
 constexpr unsigned sprite_bytes = 20, slice_bytes = 9 * sprite_bytes;
-// Only the zero word is read after the final widget. Use its tail and the
-// remaining extension for private scaled chrome descriptors. Offsets of the
-// guest list, strings, wrapper and original stack restoration do not change.
-constexpr auto child_art_offset = child_text_offset + text_lines * widget_bytes + 4;
-static_assert(child_art_offset + 3*slice_bytes + sprite_bytes <= extra_bytes);
+static_assert(child_text_offset + text_lines * widget_bytes + 4 <= extra_bytes);
 static_assert(20 + compact_glyph_pixels * line_glyphs <= help_plate.width);
 static_assert(2 * line_glyphs + 1 <= string_bytes);
 // Printable host ASCII is an input protocol, NOT native display encoding.
@@ -314,15 +302,13 @@ void string(std::uint32_t h, unsigned index, const char *value) {
     }
     put(address + 2 * i, std::uint8_t(0));
 }
-std::uint16_t fallback_text_x(unsigned index, const PageBinding &b, bool wide) {
-    // Keep the authentic original renderer as a fallback inside the same
-    // wide panel (its font packets already apply the widescreen affine).
-    return wide ? std::uint16_t(wide_text_left(int(b.pc_origin_x)) - int(b.pc_origin_x)) : text_style(index).x;
+constexpr std::uint16_t child_text_x(unsigned index, bool wide) {
+    return wide ? std::uint16_t(child_plate(wide_text_row(index),true).x + 10) : text_style(index).x;
 }
 std::array<std::uint8_t,widget_bytes> text_record(std::uint32_t h, unsigned index, const PageBinding &b, bool wide = false) {
     auto record = b.text_widget;
     const auto style = text_style(index);
-    ps2::store(record.data() + 4, fallback_text_x(index,b,wide)); ps2::store(record.data() + 6, style.y);
+    ps2::store(record.data() + 4, child_text_x(index,wide)); ps2::store(record.data() + 6, style.y);
     ps2::store(record.data() + 8, std::uint16_t(0));
     // Type-15 +20 is native glyph size (default18); +16 low byte is N.
     // One spare column avoids the original final-NUL wrap at an exact N.
@@ -342,22 +328,8 @@ std::uint32_t chrome_source(const PageBinding &b, Chrome art) {
     return ps2::load<std::uint32_t>(b.pc_chrome.data() + art*widget_bytes);
 }
 constexpr unsigned chrome_bytes(Chrome art) { return art < arrow_left ? slice_bytes : sprite_bytes; }
-constexpr auto chrome_copy(std::uint32_t h, Chrome art) { return h+child_art_offset+std::min(art,arrow_left)*slice_bytes; }
-bool chrome_can_scale(std::uint32_t source, Chrome art) {
+bool chrome_descriptor_valid(std::uint32_t source, Chrome art) {
     return source && span(source,chrome_bytes(art));
-}
-void clone_wide_chrome(std::uint32_t h, const PageBinding &b) {
-    // Both arrows use the same sprite, flipped by the right arrow's existing
-    // widget type. Keep all UVs and heights; scale only destination widths.
-    for (auto art : {plate, selection, bezel, arrow_left}) {
-        const auto source = chrome_source(b,art), dest = chrome_copy(h,art);
-        if (!chrome_can_scale(source,art)) continue;
-        copy(dest,PS2_RAM+source,chrome_bytes(art));
-        for (unsigned i=0;i<chrome_bytes(art);i+=sprite_bytes) {
-            const auto width=read<std::uint16_t>(source+i+10);
-            put(dest+i+10,std::uint16_t(aspect_width(width)));
-        }
-    }
 }
 void place_chrome(std::uint32_t addr, Plate p, bool visible) {
     put(addr + 4, p.x); put(addr + 6, p.y);
@@ -386,7 +358,6 @@ void create_child(std::uint32_t h, const PageBinding &b) {
     for (unsigned i = 0; i < text_lines; ++i)
         text_widget(h + child_text_offset + i * widget_bytes, h, i, b);
     put(h + child_text_offset + text_lines * widget_bytes, std::uint32_t(0));
-    clone_wide_chrome(h,b);
 }
 bool child_adjustable(const HostView &v, unsigned selected, bool waiting) {
     const auto commands = row_commands(v.advanced,v.audio,v.walls_available,v.soundtrack_available,v.controls,v.packs,v.packs_available);
@@ -397,12 +368,17 @@ bool child_chrome_at(std::uint32_t h,unsigned slot,Plate p,bool arrow) {
     if (read<std::uint16_t>(addr+4)!=p.x || read<std::uint16_t>(addr+6)!=p.y || read<std::uint16_t>(addr+8)) return false;
     if (!arrow) return read<std::uint32_t>(addr+16)==p.width && read<std::uint32_t>(addr+20)==p.height;
     const auto sprite=read<std::uint32_t>(addr);
-    return chrome_can_scale(sprite,arrow_left) && read<std::uint16_t>(sprite+10)==p.width &&
+    return chrome_descriptor_valid(sprite,arrow_left) && read<std::uint16_t>(sprite+10)==p.width &&
         read<std::uint16_t>(sprite+12)==p.height;
 }
-constexpr std::array<int,4> plate_box(Plate p,int x,int y) {
-    return {pointer_units*(x+p.x),pointer_units*(y+p.y),
-            pointer_units*(x+p.x+p.width),pointer_units*(y+p.y+p.height)};
+constexpr int presented_x24(std::int64_t x24,bool wide) {
+    // Native scene uses x * 3/4 + 80. Keep the exact fractional hit edge in
+    // fixed96, instead of sizing the widget itself for the presentation.
+    return int(wide ? ::at1::ui_coordinates::source::wide_numerator(x24,320*24) : 4*x24);
+}
+constexpr std::array<int,4> plate_box(Plate p,int x,int y,bool wide) {
+    return {presented_x24(24*(x+p.x),wide),pointer_units*(y+p.y),
+            presented_x24(24*(x+p.x+p.width),wide),pointer_units*(y+p.y+p.height)};
 }
 void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView &v,
                            unsigned selected, bool waiting) {
@@ -410,9 +386,7 @@ void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView
     const auto place = [&](unsigned slot, Chrome art, Plate p, bool visible) {
         const auto addr = list + slot * widget_bytes;
         const auto source = chrome_source(b,art);
-        const bool scaled = v.widescreen && chrome_can_scale(source,art) &&
-            (art!=arrow_right || source==chrome_source(b,arrow_left));
-        put(addr,scaled ? chrome_copy(h,art) : source);
+        put(addr,source);
         if (art < arrow_left) put(addr + 16, std::uint32_t(p.width));
         place_chrome(addr, p, visible);
     };
@@ -427,7 +401,7 @@ void decorate_child_chrome(std::uint32_t h, const PageBinding &b, const HostView
     place(arrow_slot,arrow_left,child_arrow(p,false,v.widescreen),adjust);
     place(arrow_slot+1,arrow_right,child_arrow(p,true,v.widescreen),adjust);
     for (unsigned i=0;i<text_lines;++i)
-        put(h+child_text_offset+i*widget_bytes+4,fallback_text_x(i,b,v.widescreen));
+        put(h+child_text_offset+i*widget_bytes+4,child_text_x(i,v.widescreen));
 }
 void root(std::uint32_t owner, std::uint32_t h, const PageBinding &b) {
     pointer_reset();
@@ -917,14 +891,14 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     root_list_step(c,b);
     namespace ui = at1::native_ui;
     const auto list = c.r[16].w[0], sp = c.r[29].w[0], context = c.r[19].w[0];
-    // Only replace the text suffix; the root widgets and the child's retail
-    // plates, bezels and arrows have already used the original sprite path.
+    // Only replace the text suffix. Never cover the retail System artwork:
+    // the background, plates, bezels and arrows use the original sprite path.
     const auto root_delta=root_offset+b.widget_bytes+b.owner_bytes;
     const auto root_owner=list>=root_delta?list-root_delta:0;
     const auto root_h=root_owner?header(root_owner,b):0;
     const bool is_root=root_h && read<std::uint32_t>(root_h+12)==1 &&
         read<std::uint32_t>(root_owner)==root_h+root_offset;
-    const bool modern_child=!is_root && ::at1::window_ui::available();
+
     const auto list_offset=is_root?root_offset+b.widget_bytes:child_text_offset;
     // At most one diagnostic per guard, only for our authenticated child.
     // The normal accepted path does not do extra guest reads for diagnostics.
@@ -957,7 +931,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         }
         return 0;
     };
-    if ((!ui::available()&&!modern_child) || g_watch_on || c.budget < 0 || !b.native_list_resume || !b.native_list_caller ||
+    if (!ui::available() || g_watch_on || c.budget < 0 || !b.native_list_resume || !b.native_list_caller ||
         c.r[28].d[0] != b.global_pointer || c.r[16].d[0] != c.r[16].w[0]) return refuse(0);
     // The context itself is ordinary RAM, but the retail 1068c0/1069d0
     // producer selects packet buffers 70000000/70002000 from gp-32408.
@@ -981,9 +955,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const auto capture_view=view();
     const bool wide_child = !is_root && capture_view.view.widescreen;
     const int origin_x=int(fx/16-1728), origin_y=int(fy/16-1824);
-    const int canvas_x=wide_child ? wide_text_left(origin_x) : origin_x;
-    const auto canvas_width=wide_child ? unsigned(wide_text_right(origin_x)-canvas_x) : 432u;
-    ui::Canvas canvas{canvas_x,origin_y,canvas_width,268,{},2};
+    ui::Canvas canvas{origin_x,origin_y,432,268,{},2};
     std::vector<ui::Quad> quads;
     const auto language = std::atomic_load_explicit(&pc_settings_text, std::memory_order_acquire);
     const auto original_raster = ui::rasterizer.load();
@@ -991,8 +963,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const bool licensed = language && rasterize_independent_pc_glyph<16>(U' ', probe);
     const auto raster = !language ? original_raster :
         licensed ? rasterize_independent_pc_glyph<16> : language->bitmap;
-    ::at1::pc_layout::Text modern_text;
-    std::array<std::string,text_lines> modern_source;
+
     PointerSnapshot pointer;pointer.owner=owner;pointer.header=h;pointer.root=is_root;
     pointer.epoch=capture_view.epoch;pointer.wide=capture_view.view.widescreen;pointer.advanced=!is_root&&capture_view.view.advanced;pointer.audio=!is_root&&capture_view.view.audio;pointer.controls=!is_root&&capture_view.view.controls;pointer.controls_page=capture_view.view.controls_page;pointer.key_capture=capture_view.view.key_capture;
     pointer.walls_available=!is_root&&capture_view.view.walls_available;
@@ -1027,19 +998,12 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const auto first=quads.size();
         const bool row = !is_root && i>=1 && i<=rows;
         const auto draw_line = [&] {
-            if (!row) return ui::line(text, wide_child ? 0 : x, y, raster, quads);
+            if (!row) return ui::line(text, wide_child ? child_text_x(i,true) : x, y, raster, quads);
             const auto plate = child_plate(i - 1, wide_child);
-            const int left = wide_child ? 0 : plate.x + 10;
-            const int right = wide_child ? int(canvas.width) : plate.x + plate.width - 10;
-            return draw_pc_row(text, left, right, y, raster, quads);
+            return draw_pc_row(text, plate.x + 10, plate.x + plate.width - 10, y, raster, quads);
         };
         if (!pc_line(i, ascii, text, language ? &language->catalog : nullptr)) return refuse(8);
-        if (modern_child) {
-            modern_source[i]=ascii;
-            if(i==0)modern_text.title=text;
-            else if(i==text_lines-1)modern_text.note=text;
-            else modern_text.rows[i-1]=text;
-        } else if (!draw_line()) {
+        if (!draw_line()) {
             if (!language) return refuse(8);
             // An edited line can exceed its pixel budget even with 30 glyphs.
             // Retry the built-in line with the same independent face.
@@ -1052,18 +1016,13 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             }
         }
         if (is_root || row) {
-            if(!modern_child) {
-                if (quads.size()==first) return refuse(8);
-                auto &box=pointer.bounds[is_root?0:i-1];
-                if (wide_child) box=plate_box(child_plate(i-1,true),origin_x,origin_y);
-                else {
-                    const auto left=canvas.x*24+ui::origin24(quads[first]),right=canvas.x*24+ui::right24(quads.back());
-                    const auto screen_x=[&](std::int64_t x24) {
-                        return int(pointer.wide?::at1::ui_coordinates::source::wide_numerator(x24,320*24):4*x24);
-                    };
-                    box={screen_x(left),pointer_units*(canvas.y+y),
-                         screen_x(right),pointer_units*(canvas.y+y+14)};
-                }
+            if (quads.size()==first) return refuse(8);
+            auto &box=pointer.bounds[is_root?0:i-1];
+            if (wide_child) box=plate_box(child_plate(i-1,true),origin_x,origin_y,true);
+            else {
+                const auto left=canvas.x*24+ui::origin24(quads[first]),right=canvas.x*24+ui::right24(quads.back());
+                box={presented_x24(left,pointer.wide),pointer_units*(canvas.y+y),
+                     presented_x24(right,pointer.wide),pointer_units*(canvas.y+y+14)};
             }
             std::copy_n(PS2_RAM+source,61,pointer.text[is_root?0:i-1].begin());
         }
@@ -1074,62 +1033,12 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             const auto p=child_plate(selected,true), left=child_arrow(p,false,true), right=child_arrow(p,true,true);
             if (child_chrome_at(h,arrow_slot,left,true) && child_chrome_at(h,arrow_slot+1,right,true)) {
                 pointer.arrow_row=selected;
-                pointer.arrows={plate_box(left,origin_x,origin_y),plate_box(right,origin_x,origin_y)};
+                pointer.arrows={plate_box(left,origin_x,origin_y,true),plate_box(right,origin_x,origin_y,true)};
             }
         }
     }
     if (read<std::uint32_t>(list + (is_root?1u:text_lines) * widget_bytes) || read<std::uint8_t>(b.fade) > 128) return refuse(9);
-    if(modern_child) {
-        namespace coordinates=::at1::ui_coordinates;
-        if(!pointer_environment.published)return refuse(10);
-        const auto space=coordinates::make_canvas({pointer_environment.client_width,pointer_environment.client_height,
-            pointer_environment.drawable_width,pointer_environment.drawable_height,pointer.viewport});
-        const auto selected=read<std::uint16_t>(owner+b.selected_offset);
-        const bool adjustable=child_adjustable(capture_view.view,selected,read<std::uint64_t>(h+24)!=0);
-        ::at1::window_ui::Canvas modern;
-        ::at1::pc_layout::Layout layout;
-        const auto compose=[&] {return ::at1::pc_layout::compose(space,pointer.frame,pointer.epoch,
-            modern_text,selected,adjustable,read<std::uint8_t>(b.fade),raster,modern,layout);};
-        if(!compose()) {
-            if(!language)return refuse(10);
-            // An edited label may exceed the native width or chosen alphabet.
-            // Retry the complete built-in page with the same immutable face.
-            for(unsigned i=0;i<text_lines;++i) {
-                std::u32string text;
-                if(licensed) {if(!pc_line(i,modern_source[i],text))return refuse(10);}
-                else text.assign(modern_source[i].begin(),modern_source[i].end());
-                if(i==0)modern_text.title=std::move(text);
-                else if(i==text_lines-1)modern_text.note=std::move(text);
-                else modern_text.rows[i-1]=std::move(text);
-            }
-            if(!compose())return refuse(10);
-        }
-        // The authenticated source hook retains its original flush/resume
-        // protocol. Only the final owned layer is expressed in window units.
-        if(c.r[31].d[0]!=b.native_list_resume)return 1;
-        if(!::at1::window_ui::submit(modern)){pointer_pending_draw=false;return refuse(11);}
-        pointer.native_canvas=true;pointer.canvas_space=space;
-        pointer.logical_bounds=layout.rows;pointer.logical_arrows=layout.arrows;pointer.arrow_row=layout.arrow_row;
-        const bool same=pointer_draw.native_canvas &&
-            ::at1::pc_layout::same_space(pointer_draw.canvas_space,space) &&
-            ::at1::pc_layout::same_rects(pointer_draw.logical_bounds,pointer.logical_bounds) &&
-            ::at1::pc_layout::same_rects(pointer_draw.logical_arrows,pointer.logical_arrows) &&
-            pointer_draw.arrow_row==pointer.arrow_row && pointer_draw.owner==pointer.owner &&
-            pointer_draw.header==pointer.header && pointer_draw.epoch==pointer.epoch &&
-            pointer_draw.wide==pointer.wide && pointer_draw.controls==pointer.controls &&
-            pointer_draw.packs==pointer.packs && pointer_draw.packs_available==pointer.packs_available &&
-            pointer_draw.controls_page==pointer.controls_page && pointer_draw.key_capture==pointer.key_capture &&
-            pointer_draw.advanced==pointer.advanced && pointer_draw.audio==pointer.audio &&
-            pointer_draw.walls_available==pointer.walls_available && pointer_draw.soundtrack_available==pointer.soundtrack_available &&
-            pointer_draw.text==pointer.text;
-        if(!same) {
-            if(pointer_serial==UINT64_MAX){pointer_reset();return 2;}
-            ++pointer_serial;
-        }
-        pointer.generation=pointer_serial;pointer_draw=pointer;pointer_binding=b;
-        pointer_pending_draw=read<std::uint8_t>(b.fade)==128;
-        return 2;
-    }
+
     canvas.glyphs = std::move(quads);
     canvas.glyph_opacity = read<std::uint8_t>(b.fade);
     canvas.glyph_mode = true;
@@ -1142,7 +1051,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     if (c.r[31].d[0] != b.native_list_resume) return 1;
     const auto submit = ui::submitter.load();
     if (!submit || !submit(canvas)) { pointer_pending_draw=false;return refuse(11); }
-    const bool same=!pointer_draw.native_canvas && pointer_draw.controls==pointer.controls && pointer_draw.packs==pointer.packs && pointer_draw.packs_available==pointer.packs_available && pointer_draw.controls_page==pointer.controls_page && pointer_draw.key_capture==pointer.key_capture && pointer_draw.advanced==pointer.advanced && pointer_draw.audio==pointer.audio && pointer_draw.walls_available==pointer.walls_available && pointer_draw.soundtrack_available==pointer.soundtrack_available &&
+    const bool same=pointer_draw.controls==pointer.controls && pointer_draw.packs==pointer.packs && pointer_draw.packs_available==pointer.packs_available && pointer_draw.controls_page==pointer.controls_page && pointer_draw.key_capture==pointer.key_capture && pointer_draw.advanced==pointer.advanced && pointer_draw.audio==pointer.audio && pointer_draw.walls_available==pointer.walls_available && pointer_draw.soundtrack_available==pointer.soundtrack_available &&
         pointer_draw.root==pointer.root && pointer_draw.owner==pointer.owner && pointer_draw.epoch==pointer.epoch &&
         pointer_draw.viewport==pointer.viewport && pointer_draw.wide==pointer.wide &&
         pointer_draw.bounds==pointer.bounds && pointer_draw.arrows==pointer.arrows && pointer_draw.arrow_row==pointer.arrow_row &&
@@ -1172,20 +1081,8 @@ bool pointer_live() {
         read<std::uint32_t>(p.owner)==p.header+(p.root?root_offset:child_offset);
 }
 namespace {
-bool native_pointer_space_matches(const PointerSnapshot &p) {
-    if(!p.native_canvas)return true;
-    const auto env=desktop_input::pointer_bridge().environment();
-    const auto current=::at1::ui_coordinates::make_canvas({env.client_width,env.client_height,
-        env.drawable_width,env.drawable_height,env.viewport_revision});
-    return !p.root && env.published && ::at1::ui_coordinates::valid(current) &&
-        ::at1::pc_layout::same_space(current,p.canvas_space);
-}
 bool pointer_matches(const PointerSnapshot &p) {
     if (g_watch_on || !pointer_live() || p.generation!=pointer_draw.generation ||
-        p.native_canvas!=pointer_draw.native_canvas || !native_pointer_space_matches(p) ||
-        (p.native_canvas&&(!::at1::pc_layout::same_space(p.canvas_space,pointer_draw.canvas_space) ||
-            !::at1::pc_layout::same_rects(p.logical_bounds,pointer_draw.logical_bounds) ||
-            !::at1::pc_layout::same_rects(p.logical_arrows,pointer_draw.logical_arrows))) ||
         p.viewport!=pointer_draw.viewport || read<std::uint64_t>(p.header+24) ||
         !span(pointer_binding.fade,1) || read<std::uint8_t>(pointer_binding.fade)!=128) return false;
     for(unsigned i=0;i<(p.root?1u:7u);++i)if(!std::equal(p.text[i].begin(),p.text[i].end(),
@@ -1210,7 +1107,6 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
     const auto frame=ps2::frame_count();const auto p=pointer_shown;
     if (!pointer_surface) return false;
     if (frame!=ps2::frames_run() || !pointer_matches(p) || !env.focused ||
-        (p.native_canvas&&!::at1::window_ui::presented(p.frame,p.viewport,p.epoch)) ||
         env.widescreen!=p.wide || env.viewport_revision!=p.viewport || frame<p.frame || frame-p.frame>2) {
         pointer_revoke();bridge.clear();return false; // never replay a refused click later
     }
@@ -1233,14 +1129,13 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
             return ::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,pointer_units);
         };
         if(cmd.action==desktop_input::PointerAction::activate && p.arrow_row<rows)
-            for(unsigned i=0;i<p.arrows.size();++i)if(p.native_canvas?
-                ::at1::pc_layout::hit(p.canvas_space,p.logical_arrows[i],cmd.x,cmd.y):within(p.arrows[i])) {
+            for(unsigned i=0;i<p.arrows.size();++i)if(within(p.arrows[i])) {
                 row=p.arrow_row;cancel=false;if(step)*step=i?1:-1;pointer_revoke();bridge.clear();return true;
             }
         for(unsigned i=0;i<(p.root?1u:7u);++i){const auto &r=p.bounds[i];
             const bool adjustment=cmd.action==desktop_input::PointerAction::increment || cmd.action==desktop_input::PointerAction::decrement;
             if(adjustment && (p.packs || (p.controls && i<4) || p.root || i>=5 || navigation_command(row_commands(p.advanced,p.audio,p.walls_available,p.soundtrack_available,p.controls,p.packs,p.packs_available)[i])))continue; // never scroll Apply/Back/page navigation
-            if(p.native_canvas?::at1::pc_layout::hit(p.canvas_space,p.logical_bounds[i],cmd.x,cmd.y):within(r)){
+            if(within(r)){
                 row=i;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:1;pointer_revoke();bridge.clear();return true;
             }
         }
@@ -1260,14 +1155,20 @@ bool pointer_collect(std::uint64_t frame,std::uint64_t viewport,PointerSnapshot 
     const bool valid=pointer_pending_draw && pointer_draw.frame==frame && pointer_draw.viewport==viewport && pointer_matches(pointer_draw);
     pointer_pending_draw=false;if(valid)out=pointer_draw;return valid;
 }
-bool pointer_present(const PointerSnapshot &p,std::uint64_t surface) {
-    if(!surface || !pointer_matches(p))return false;
-    // A game-picture ACK cannot grant clicks to a missing/rejected native
-    // layer. Render records this exact ticket only after successful present.
-    if(p.native_canvas&&!::at1::window_ui::presented(p.frame,p.viewport,p.epoch)) {
-        pointer_revoke();navigation_revoke();return false;
-    }
+bool pointer_present(const PointerSnapshot &p,std::uint64_t surface,bool source_classic) {
+    if(!surface || !pointer_matches(p) || (source_classic && (!p.wide || p.root)))return false;
     pointer_shown=p;pointer_surface=surface;
+    if(source_classic) {
+        // A completed classic fallback used the unchanged source geometry.
+        // Only this ACK may select that hit map. The wide fixed96 edges came
+        // from exact fixed24 coordinates, so the inverse has no rounding.
+        const auto source_rect=[](auto &r) {
+            if(r[0]>=r[2] || r[1]>=r[3])return;
+            for(unsigned i:{0u,2u})r[i]=int((std::int64_t(r[i])-80*pointer_units)*4/3);
+        };
+        for(auto &r:pointer_shown.bounds)source_rect(r);
+        for(auto &r:pointer_shown.arrows)source_rect(r);
+    }
     navigation_owner={p.owner,p.header,p.root?1u:2u,p.epoch,p.viewport,p.wide,p.advanced,p.audio,p.controls,p.packs,p.packs_available,p.controls_page,p.key_capture};
     navigation_renew(p.owner,p.header,pointer_binding,true);return true;
 }
