@@ -19,6 +19,7 @@
 #include <vector>
 #include "at1_player_settings.hpp"
 #include "at1_battle_text.hpp"
+#include "at1_dds_file.hpp"
 
 namespace port {
 using W = std::wstring;
@@ -326,19 +327,14 @@ DesktopDisplay desktop_display() {
 }
 
 W installed_wall_textures(const W &root, const W &player_data) {
-    // The reviewed pack contains three lossless 1024² RGBA8 derivatives of
-    // the Japanese Q38 wall and railing textures. Restrict auto-discovery to
-    // this exact set; an explicit --textures path remains the advanced route.
-    struct Wall { const wchar_t *name; const char *sha256; };
+    // Auto-discovery is limited to three Q38 texture keys, not specific artwork.
+    // Use the renderer's bounded DDS intake; validating the header and extent
+    // does not load or hash the image payload.
     constexpr std::array walls{
-        Wall{L"94267fbc865d69a-2d95cb0f088b0fa7-0000221b.dds",
-             "3fb2a6aac9ff92d66bd210eea35fb744be15d17c766f2d8a35062fb7647d78ac"},
-        Wall{L"30436e07a974b473-2d95cb0f088b0fa7-0000221b.dds",
-             "6680bfda5030625ec8c6dac96802c7686010f6c757f388b53f9002af59af3381"},
-        Wall{L"25bded2d9a186ef0-2d95cb0f088b0fa7-00002213.dds",
-             "0c0c904ea1cbc6876beedb7578a8de8d49447c58fcb3f4b979b85351b6db9116"},
+        L"94267fbc865d69a-2d95cb0f088b0fa7-0000221b.dds",
+        L"30436e07a974b473-2d95cb0f088b0fa7-0000221b.dds",
+        L"25bded2d9a186ef0-2d95cb0f088b0fa7-00002213.dds",
     };
-    constexpr uint64_t dds_bytes = 128 + 1024 * 1024 * 4;
     try {
         const W pack = join(root, L"Q38-Wall-Textures");
         const W replacements = join(pack, L"replacements");
@@ -351,16 +347,15 @@ W installed_wall_textures(const W &root, const W &player_data) {
         std::size_t files = 0;
         for (const auto &entry : fs::directory_iterator(fs::path(replacements))) {
             const auto name = entry.path().filename().wstring();
-            if (++files > walls.size() ||
-                std::none_of(walls.begin(), walls.end(), [&](const auto &wall) { return name == wall.name; }))
+            if (++files > walls.size() || std::find(walls.begin(), walls.end(), name) == walls.end())
                 return {};
         }
         if (files != walls.size()) return {};
-        for (const auto &wall : walls) {
-            const W path = join(replacements, wall.name);
+        for (auto wall : walls) {
+            const W path = join(replacements, wall);
             no_reparse(path);
-            Reader input(path);
-            if (input.size != dds_bytes || hash_input_sha256(input) != wall.sha256) return {};
+            std::uint64_t header_bytes = 0;
+            const at1::dds::File input(fs::path(path), header_bytes);
         }
         return replacements;
     } catch (const std::exception &) {

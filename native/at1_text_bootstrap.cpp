@@ -43,14 +43,14 @@ SourceReader disc_rpk_source() {
         throw std::runtime_error("open ISO has no nonempty regular RPK.BIN");
     if (entry->component) {
         // The installed RPK is already admitted and held by the mount. Use
-        // file-relative reads for source hashing and slices, not ISO sectors.
+        // file-relative reads for exact EVD slices, not ISO sectors.
         return {entry->size, [entry = *entry](std::uint64_t offset, std::span<std::uint8_t> out) {
             if (offset > entry.size || out.size() > entry.size - offset) return false;
             if (!out.empty()) disc::read_native_file(entry, offset, out.data(), out.size());
             return true;
         }};
     }
-    // The Web/developer callback still exposes sectors, not named files.
+    // The developer callback still exposes sectors, not named files.
     const auto sectors = (std::uint64_t{entry->size} + disc::kSector - 1) / disc::kSector;
     const auto end = std::uint64_t{entry->sector} + sectors;
     if (end > disc::sector_count() || end > std::uint64_t{std::numeric_limits<std::uint32_t>::max()} + 1)
@@ -69,8 +69,7 @@ SourceReader disc_rpk_source() {
                 bytes = std::min(out.size(), edge.size() - skip);
                 std::copy_n(edge.data() + skip, bytes, out.data());
             } else {
-                // At most 128 KiB per disc call, even when the core requests a
-                // large hash chunk. No allocation proportional to the RPK size.
+                // At most 128 KiB per disc call, including for large EVDs.
                 const auto count = static_cast<std::uint32_t>(std::min<std::size_t>(out.size() / disc::kSector, 64));
                 if (!disc::read(sector, count, out.data())) return false;
                 bytes = std::size_t{count} * disc::kSector;

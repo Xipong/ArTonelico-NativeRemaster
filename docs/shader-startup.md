@@ -1,5 +1,46 @@
 # Native shader startup: поддержанный Vulkan/SPIR-V маршрут
 
+## PR5: полная проверка текущих шейдеров
+
+В `ded7f4f` канонический `native/at1_hd_sampling.wgsl` отстал от встроенного
+фрагмента `gs.wgsl` на две строки: не отделял формат DDS от флага nearest и не
+учитывал этот флаг при выборе фильтра. Production-проверка источников поэтому
+останавливала сборку с `canonical native HD sampling/runtime shader mismatch`.
+PR5 синхронизирует канонический фрагмент с уже используемой runtime-семантикой.
+Это исправление source binding, а не обнаруженная синтаксическая ошибка WGSL.
+
+`tests/run_texture_style_wgpu.py` теперь исполняет оба источника независимо,
+вместе с PC scene sampler. Старый канонический BC3 sampler при установленном
+флаге nearest возвращал `0` вместо ожидаемого `0x000000ff`; встроенный sampler
+возвращал правильный пиксель. После синхронизации проверяются 16 сочетаний
+источника, BC3/RGBA8, nearest и GS bilinear с точным цветом и alpha.
+
+`tests/run_shader_startup_wgpu.py` дополняет CPU fixture настоящим wgpu-native.
+Он читает полные shipping-модули GS, HW scene, blit и inline overlay, использует
+production ABI групп ресурсов и создаёт все стартовые compute pipelines,
+отдельный mip pipeline, PC canvas, HW single/dual и оба формата presentation.
+Версия native library сверяется с `tests/vendor/wgpu-native/manifest.json`.
+Отсутствующая зависимость, недоступный явно выбранный backend, ошибочный WGSL
+или pipeline layout завершают команду ошибкой. JSON-отчёт включает фактический
+adapter/backend и SHA-256 всех входных исходников; старый отчёт не сохраняется
+после неудачного повторного запуска.
+
+```bash
+python -m pip install wgpu==0.33.0
+python tests/run_shader_startup_wgpu.py --backend vulkan --require-dual-source \
+  --work-dir "$AGENT_OUT_DIR/shader-validation"
+python tests/run_texture_style_wgpu.py --work-dir "$AGENT_OUT_DIR/sampler-validation"
+```
+
+В PR5 полная проверка прошла **23 module/pipeline cases** на **wgpu-native
+29.0.1.1, Vulkan, Mesa 25.0.7 llvmpipe**. Это software Vulkan, не физическая
+RX 6800 XT и не запуск Windows PLAYER. Отдельный CPU startup fixture сохранён
+с `-Werror`: удалено устаревшее неиспользуемое `g_settings`, мешавшее Clang;
+10 тестов проходят, основной сценарий содержит 714 assertions.
+
+Ниже сохранён исторический отчёт реализации Vulkan startup; его старые
+параметры, ограничения и результаты относятся к указанной в нём ревизии.
+
 ## Результат и границы
 
 В изменяемом `private/runtime-desktop-v2/runtime/src/gs/gpu/gpu.cpp` Windows native painter теперь сначала пробует **Vulkan**, затем при отказе instance/adapter/device — DX12. Это кандидат на устранение долгого **FXC** startup, не заявленное измерение ускорения. Явный `PS2_GPU_BACKEND=dx12` сохраняет прежний HLSL маршрут. Default renderer launcher, external GS, host/input, CMake, WGSL и замороженный `runtime-port` не менялись.

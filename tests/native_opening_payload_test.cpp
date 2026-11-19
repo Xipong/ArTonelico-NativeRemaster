@@ -154,25 +154,7 @@ void choice_cases(Cpu &c){
     std::cout<<"{\"case\":\"source_bound_choice_publication\",\"unique_labels\":"<<unique.size()<<",\"events\":"<<events.size()<<",\"groups\":"<<groups<<",\"publication_passes\":"<<events.size()*2<<",\"ui_scopes\":"<<scopes<<",\"reload_revocations\":"<<reloads<<",\"wrong_group_and_owner_flag_refused\":true,\"source_vm_counts_null_order_unchanged\":true,\"native_result_registers_unchanged\":true,\"native_outcomes_executed\":false,\"heap_allocations\":"<<kernel::allocations<<"}\n";
 }
 }
-void streamed_digest_contracts(){
-    for(std::size_t n:{std::size_t(1),std::size_t(55),std::size_t(56),std::size_t(63),std::size_t(64),std::size_t(65),std::size_t(65535),std::size_t(65536),std::size_t(65537),std::size_t(131089)}){
-        Bytes bytes(n);for(std::size_t i=0;i<n;++i)bytes[i]=std::uint8_t(i*29+i/251+17);
-        auto expected=ps2::at1_text::hash(bytes.data(),bytes.size());std::size_t calls=0;
-        SourceReader reader{n,[&](std::uint64_t offset,std::span<std::uint8_t> out){
-            check(offset<=n&&out.size()<=n-offset&&out.size()<=65536,"bounded digest callback");
-            ++calls;std::copy_n(bytes.data()+offset,out.size(),out.data());return true;
-        }};
-        check(source_hash(reader)==expected&&calls==(n+65535)/65536,"streamed SHA256/native provider differs from portable SHA256");
-        if(n>65536){
-            auto good=reader.read;reader.read=[&](std::uint64_t offset,std::span<std::uint8_t> out){return offset==0&&good(offset,out);};
-            bool failed=false;try{(void)source_hash(reader);}catch(const std::runtime_error &e){failed=std::string(e.what()).find("source input read failed")!=std::string::npos;}
-            check(failed,"source hash ignored callback failure");reader.read=good;
-            check(source_hash(reader)==expected,"source hash did not recover after released failed stream");
-        }
-    }
-}
 int main(int argc,char **argv){try{
-    streamed_digest_contracts();
     check(argc==7,"MODE PACKAGE UI ELF RPK TTF");std::string mode=argv[1],why;
     NativeFontConfig font{std::filesystem::u8path(argv[6]),"Rounded Mplus 1c Medium",500,20,19};font.proportional=true;
     const auto configure_start=std::chrono::steady_clock::now();
