@@ -290,6 +290,14 @@ const char *pad_kind(SDL_GameController *pad) {
 
 const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 
+void sync_menu_stick(int port) {
+    const int value = g_pads[port] ? SDL_GameControllerGetAxis(g_pads[port], SDL_CONTROLLER_AXIS_LEFTY) : 0;
+    // Releases outside the PC menu have no menu event consumer. Re-seed the
+    // hysteresis when entering it, without treating an already held stick as
+    // a new push. That stick must cross the neutral band before it moves a row.
+    g_stick_step[port] = value < -8000 ? -1 : value > 8000 ? 1 : 0;
+}
+
 // a new controller takes the first free port, the second one plugs in player 2
 void open_pad(int device) {
     const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device);
@@ -299,6 +307,7 @@ void open_pad(int device) {
         if (!g_pads[port]) {
             g_pads[port] = SDL_GameControllerOpen(device);
             g_pad_buttons[port].reset();
+            sync_menu_stick(port);
             if (g_pads[port]) std::fprintf(stderr, "[pad] %s (%s) in port %d\n", or_unknown(SDL_GameControllerName(g_pads[port])), pad_kind(g_pads[port]), port + 1);
             else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
             return;
@@ -314,6 +323,7 @@ void close_pad(SDL_JoystickID id) {
         SDL_GameControllerClose(pad);
         pad = nullptr;
         g_pad_buttons[port].reset();
+        g_stick_step[port] = 0;
         g_port_gate[port].reset_select();
         if (port == 0) g_input_activity.disconnected();
     }
@@ -1279,6 +1289,7 @@ void open_menu(const char *why, bool root=false) {
     g_note_text.clear();
     g_key_note.clear();
     g_menu.open(root);
+    sync_menu_stick(0); sync_menu_stick(1);
     g_desktop.suppress();
     for (auto &buttons : g_pad_buttons) buttons.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
@@ -1718,6 +1729,7 @@ void poll() {
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
             if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                 g_focus_gained_ticks = SDL_GetTicks();
+                sync_menu_stick(0); sync_menu_stick(1);
                 reload_keys_if_changed();
             }
             apply_mouse_mode();
