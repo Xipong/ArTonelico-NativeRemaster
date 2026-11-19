@@ -4653,6 +4653,10 @@ void draw(const State &st, const Vertex *v, int count) {
 void draw_native_vu(const State &st, const Vertex *v, int count) {
     const auto prim=st.prim&7u;
     if (!g_pc_scene || count!=3 || prim<3 || prim>5) return;
+    const auto attr=(st.prmodecont&1u)?st.prim:(st.prim&7u)|(st.prmode&~7ull);
+    // The certified VU program centers CLIP.x at GS x=2048. The host affine
+    // centers the 640-wide source domain at x=320; both must be the same point.
+    if ((st.ctx[(attr>>9)&1u].xyoffset&65535u)!=1728u*16u) return;
     draw_impl(st,v,count,true);
 }
 
