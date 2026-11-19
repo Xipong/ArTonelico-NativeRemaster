@@ -6,6 +6,8 @@ holds Fullscreen, Present cap, Game & display settings, and Audio settings.
 The PC submenu retains the original System artwork, selection plates and arrows.
 Only the labels are replaced by the native glyph path; there is no separate
 full-window settings panel. The font and settings transaction are unchanged.
+Rows keep the original shallow staircase in both 4:3 and 16:9. Each row's text,
+selection highlight, arrow positions and pointer bounds follow that row.
 **Game & display settings** holds Aspect, Render, Advanced display, and Language.
 **Advanced display** holds cursor size, presentation mode, frame queue, and the
 wall texture choice when the reviewed Q38 pack is installed. The views reuse

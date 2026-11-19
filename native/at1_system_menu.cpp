@@ -171,20 +171,25 @@ constexpr Plate row_plate(unsigned row) {
     return {std::uint16_t(56 + 6 * row), std::uint16_t(27 + 29 * row), 322, 26};
 }
 constexpr Plate help_plate{96, 235, 322, 30};
-// Compose the wide child in displayed GS pixels, not in the retail 4:3
-// safe area. Keep the city artwork to the left and align both columns and
-// the help strip to one panel. The original owner still supplies its origin.
-constexpr int wide_left = 43, wide_width = 352, wide_inset = 16;
+// Keep the retail stagger in displayed GS pixels, with a smaller step in
+// wide mode. Leave space on the right for the original selection arrows.
+constexpr int wide_left = 43, wide_step = 4, wide_inset = 16;
 constexpr Plate child_plate(unsigned i, bool wide) {
     auto p = i == rows ? help_plate : row_plate(i);
-    if (wide) { p.x = wide_left; p.width = wide_width; }
+    if (wide) p.x = std::uint16_t(wide_left + wide_step * i);
     return p;
 }
 // Invert only the column anchors. The glyph packet's existing 3/4 X sampling
 // still preserves the physical aspect of the 14px font at 16:9.
-constexpr int wide_text_left(int origin) { return (4*(origin+wide_left+wide_inset)-320+2)/3; }
-constexpr int wide_text_right(int origin) { return (4*(origin+wide_left+wide_width-wide_inset)-320)/3; }
-static_assert((wide_width-2*wide_inset)*4/3 <= 432);
+constexpr int wide_text_left(int origin, unsigned row) {
+    return (4*(origin+child_plate(row,true).x+wide_inset)-320+2)/3;
+}
+constexpr int wide_text_right(int origin, unsigned row) {
+    const auto p=child_plate(row,true);
+    return (4*(origin+p.x+p.width-wide_inset)-320)/3;
+}
+constexpr unsigned wide_text_row(unsigned line) { return line ? line-1 : 0; }
+static_assert((child_plate(rows,true).x + child_plate(rows,true).width - wide_left - 2*wide_inset)*4 <= 432*3);
 
 constexpr int aspect_width(int width) { return (3*width+2)/4; }
 constexpr int arrow_width = 16, arrow_height = 20, wide_arrow_gap = 4;
@@ -316,7 +321,7 @@ void string(std::uint32_t h, unsigned index, const char *value) {
 std::uint16_t fallback_text_x(unsigned index, const PageBinding &b, bool wide) {
     // Keep the authentic original renderer as a fallback inside the same
     // wide panel (its font packets already apply the widescreen affine).
-    return wide ? std::uint16_t(wide_text_left(int(b.pc_origin_x)) - int(b.pc_origin_x)) : text_style(index).x;
+    return wide ? std::uint16_t(wide_text_left(int(b.pc_origin_x),wide_text_row(index)) - int(b.pc_origin_x)) : text_style(index).x;
 }
 std::array<std::uint8_t,widget_bytes> text_record(std::uint32_t h, unsigned index, const PageBinding &b, bool wide = false) {
     auto record = b.text_widget;
@@ -980,8 +985,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     const auto capture_view=view();
     const bool wide_child = !is_root && capture_view.view.widescreen;
     const int origin_x=int(fx/16-1728), origin_y=int(fy/16-1824);
-    const int canvas_x=wide_child ? wide_text_left(origin_x) : origin_x;
-    const auto canvas_width=wide_child ? unsigned(wide_text_right(origin_x)-canvas_x) : 432u;
+    const int canvas_x=wide_child ? wide_text_left(origin_x,0) : origin_x;
+    const auto canvas_width=wide_child ? unsigned(wide_text_right(origin_x,rows)-canvas_x) : 432u;
     ui::Canvas canvas{canvas_x,origin_y,canvas_width,268,{},2};
     std::vector<ui::Quad> quads;
     const auto language = std::atomic_load_explicit(&pc_settings_text, std::memory_order_acquire);
@@ -1025,10 +1030,11 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
         const auto first=quads.size();
         const bool row = !is_root && i>=1 && i<=rows;
         const auto draw_line = [&] {
-            if (!row) return ui::line(text, wide_child ? 0 : x, y, raster, quads);
+            const int wide_line_x=wide_child ? wide_text_left(origin_x,wide_text_row(i))-canvas_x : 0;
+            if (!row) return ui::line(text, wide_child ? wide_line_x : x, y, raster, quads);
             const auto plate = child_plate(i - 1, wide_child);
-            const int left = wide_child ? 0 : plate.x + 10;
-            const int right = wide_child ? int(canvas.width) : plate.x + plate.width - 10;
+            const int left = wide_child ? wide_line_x : plate.x + 10;
+            const int right = wide_child ? wide_text_right(origin_x,i-1)-canvas_x : plate.x + plate.width - 10;
             return draw_pc_row(text, left, right, y, raster, quads);
         };
         if (!pc_line(i, ascii, text, language ? &language->catalog : nullptr)) return refuse(8);

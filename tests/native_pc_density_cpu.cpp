@@ -85,8 +85,8 @@ int main() {
     check(page::draw_native_list(c,b)==0 && submissions==1 && c.r[4].d[0]==context);
     accept=true;
     check(page::draw_native_list(c,b)==2 && submissions==2);
-    check(captured.wide_pc && ui::target_x(captured)==238 && ui::target_width(captured)==320);
-    check(captured.x==211 && captured.width==426);
+    check(captured.wide_pc && ui::target_x(captured)==238 && ui::target_width(captured)==318);
+    check(captured.x==211 && captured.width==423);
     const auto wide=captured;
     const auto extremes=[](const ui::Canvas &canvas,int y) {
         // Compare actual submitted glyph quads in exact 1/96 logical pixels,
@@ -99,8 +99,8 @@ int main() {
         }
         return result;
     };
-    check(extremes(wide,4)[0]==953*24 && extremes(wide,35)==std::array{953*24,2231*24});
-    check(extremes(wide,64)==extremes(wide,35));
+    check(extremes(wide,4)[0]==953*24 && extremes(wide,35)==std::array{953*24,2111*24});
+    check(extremes(wide,64)==std::array{968*24,2126*24});
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
     page::decorate_child_chrome(h,b,host,0,false);

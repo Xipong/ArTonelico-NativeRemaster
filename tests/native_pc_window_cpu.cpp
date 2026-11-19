@@ -32,6 +32,12 @@ int main() {
         assert(captured.wide_pc==wide&&captured.glyph_opacity==128);
         for(unsigned i=0;i<page::plates;++i) {
             check_chrome(f,i,0);check_chrome(f,page::bezel_slot+i,2);
+            if(i && i<page::rows) {
+                const auto x=page::read<std::uint16_t>(f.widget(i)+4);
+                const auto previous=page::read<std::uint16_t>(f.widget(i-1)+4);
+                assert(x==previous+(wide?4:6));
+                assert(x==page::read<std::uint16_t>(f.widget(page::bezel_slot+i)+4));
+            }
         }
         check_chrome(f,page::highlight_slot,1);
         check_chrome(f,page::arrow_slot,3);check_chrome(f,page::arrow_slot+1,4);
@@ -48,6 +54,13 @@ int main() {
         assert(captured.y+captured.glyphs.front().y==glyph_y+3);
         for(unsigned i=0;i<page::rows;++i) {
             const auto r=p.bounds[i];assert(r[0]<r[2]&&r[1]<r[3]);
+            if (wide) {
+                const int left=179+page::read<std::uint16_t>(f.widget(i)+4);
+                assert(r[0]==left*page::pointer_units && r[2]==(left+322)*page::pointer_units);
+                const auto fallback=page::read<std::uint16_t>(f.list+(i+1)*48+4);
+                const auto displayed=320+3*(179+fallback);
+                assert(displayed>=4*(left+16) && displayed<4*(left+17));
+            }
             assert(moved.bounds[i]==(std::array{r[0]+12*page::pointer_units,r[1]+3*page::pointer_units,
                                                r[2]+12*page::pointer_units,r[3]+3*page::pointer_units}));
         }
