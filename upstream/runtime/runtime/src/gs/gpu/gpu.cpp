@@ -47,6 +47,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #ifdef __linux__
 #include <pthread.h>
@@ -124,6 +125,13 @@ constexpr std::uint32_t kDecodePrims = 64;
 
 
 Mode g_mode = Mode::off;
+// Only the synchronous startup owner may unwind to the player launcher. A
+// driver callback or background worker must keep its existing fatal policy.
+thread_local bool g_initializing = false;
+[[noreturn]] void initialization_failure(const char *message) {
+    if (g_initializing) throw std::runtime_error(message);
+    std::exit(EXIT_FAILURE);
+}
 std::uint64_t g_dispatches[kPipelines] = {}, g_submits = 0;
 std::uint64_t g_mip_setups = 0, g_mip_shapes = 0, g_filter_setups = 0, g_filter_shapes = 0;  // the mipmaps line of stats(): setups and shapes that read levels above 0 / only pick the filter per pixel
 
@@ -2257,7 +2265,7 @@ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
         std::fprintf(stderr, "[video] buffer %llu bytes exceeds device bounds (storage %llu, buffer %llu); reduce output resolution or workload\n",
                      static_cast<unsigned long long>(size), static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize),
                      static_cast<unsigned long long>(g_video_limits.maxBufferSize));
-        std::exit(EXIT_FAILURE);
+        initialization_failure("GPU buffer exceeds device limits; reduce the output resolution");
     }
     WGPUBufferDescriptor d = WGPU_BUFFER_DESCRIPTOR_INIT;
     d.size = size;
@@ -2265,7 +2273,7 @@ WGPUBuffer make_buffer(std::uint64_t size, WGPUBufferUsage usage) {
     WGPUBuffer buffer = wgpuDeviceCreateBuffer(g_device, &d);
     if (!buffer) {
         std::fprintf(stderr, "[video] GPU buffer allocation failed (%llu bytes); reduce output resolution\n", static_cast<unsigned long long>(size));
-        std::exit(EXIT_FAILURE);
+        initialization_failure("GPU buffer allocation failed; reduce the output resolution");
     }
     return buffer;
 }
@@ -3624,7 +3632,7 @@ static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *t
     forced = !requested_backend.empty();
     if (!backend_order(requested_backend, windows, order)) {
         std::fprintf(stderr, "[gpu] invalid PS2_GPU_BACKEND=%s: expected vulkan, dx12 or d3d12; refusing implicit backend\n", requested_backend.c_str());
-        std::exit(EXIT_FAILURE);
+        return false;
     }
     // First round: real graphics chips only; second round (when there is more than one API to try): software adapters too.
     const BackendTry *chosen = nullptr;
@@ -3655,7 +3663,6 @@ static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *t
     if (!chosen) {
         if (forced) {
             std::fprintf(stderr, "[gpu] requested PS2_GPU_BACKEND=%s is unavailable; refusing another API or software GS\n", order[0].name);
-            std::exit(EXIT_FAILURE);
         }
         return false;
     }
@@ -3670,11 +3677,28 @@ static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *t
 
 bool init(Mode m, const SurfaceTarget *target) {
     if (m == Mode::off) return false;
+    struct Startup {
+        bool completed = false;
+        Startup() { g_initializing = true; }
+        ~Startup() {
+            g_initializing = false;
+            if (completed) return;
+            // No render/submit work is live yet. Do not drain an incomplete
+            // renderer; only join the shader worker before launcher unwind
+            // can destroy the globals that its compiler still references.
+            if (g_raster_mip_thread) {
+                if (g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
+                delete g_raster_mip_thread;
+                g_raster_mip_thread = nullptr;
+            }
+            g_mode = g_current_mode = Mode::off;
+        }
+    } startup;
     int render_percent = 100;
     if (const auto requested = os::env("PS2_RENDER_PERCENT"); !requested.empty() &&
         (!native_video::render_percent(requested.c_str(), render_percent) || !render_percent)) {
         std::fprintf(stderr, "[video] PS2_RENDER_PERCENT must be 50, 75, 100, 125, 150 or 200\n");
-        std::exit(EXIT_FAILURE);
+        return false;
     }
     g_render_percent = m == Mode::primary && target ? render_percent : 0;
     reset_downloads(true);
@@ -3690,8 +3714,12 @@ bool init(Mode m, const SurfaceTarget *target) {
     if (!select_backend(windows, target)) {
         if (g_render_percent) {
             std::fprintf(stderr, "[video] output-driven raster requires a surface-compatible GPU; refusing software GS fallback\n");
-            std::exit(EXIT_FAILURE);
         }
+        return false;
+    }
+    if (target && (target->width > g_video_limits.maxTextureDimension2D || target->height > g_video_limits.maxTextureDimension2D)) {
+        std::fprintf(stderr, "[video] initial drawable %ux%u exceeds granted maxTextureDimension2D=%u; choose a smaller client size/desktop mode\n",
+                     target->width, target->height, g_video_limits.maxTextureDimension2D);
         return false;
     }
     g_queue = wgpuDeviceGetQueue(g_device);
@@ -3729,7 +3757,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         const auto plan = native_video::raster_plan(rect, native_video::kAt1RasterWidth, native_video::kAt1RasterHeight, g_render_percent, limit);
         if (!plan.scale) {
             std::fprintf(stderr, "[video] output-driven raster requires a nonempty drawable and device capacity for the GS sample grid\n");
-            std::exit(EXIT_FAILURE);
+            return false;
         }
         requested_scale = plan.scale;
         std::fprintf(stderr, "[video] render %d%%: fitted %dx%d, target %ux%u, AT1 reference %ux%u, requested grid %ux, selected %dx (cap %dx; cold)%s\n",
@@ -3745,7 +3773,7 @@ bool init(Mode m, const SurfaceTarget *target) {
                      requested_scale, static_cast<unsigned long long>(required.scratch), static_cast<unsigned long long>(required.vram),
                      static_cast<unsigned long long>(g_video_limits.maxStorageBufferBindingSize), static_cast<unsigned long long>(g_video_limits.maxBufferSize),
                      limit);
-        std::exit(EXIT_FAILURE);
+        return false;
     }
     std::fprintf(stderr, "[video] internal scale %ux (not output resolution); VRAM %llu, scratch %llu bytes; granted storage %llu, buffer %llu, texture2D %u\n",
                  g_scale, static_cast<unsigned long long>(required.vram), static_cast<unsigned long long>(required.scratch),
@@ -3763,7 +3791,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     swizzle_tables(tables);
     g_swizzle = tables;
     try { g_hd.configure(os::env("PS2_NATIVE_TEXTURES"), os::env("PS2_AT1_TEXTURE_LOCALE_ROOT"), os::env("PS2_AT1_TEXTURE_FIXES_ROOT")); }
-    catch (const std::exception &e) { std::fprintf(stderr, "[native-hd] config error: %s\n", e.what()); std::exit(EXIT_FAILURE); }
+    catch (const std::exception &e) { std::fprintf(stderr, "[native-hd] config error: %s\n", e.what()); throw; }
     if (!os::env("PS2_EXACT_SELFTEST").empty()) exact_selftest();
     g_tables = make_buffer(tables.size() * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst | replay_copy_source);
     wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
@@ -3828,10 +3856,14 @@ bool init(Mode m, const SurfaceTarget *target) {
     const char *trusted_why = "";
     const bool trusted = trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
     if (trusted) std::fprintf(stderr, "[gpu] draw program without wgpu's run-time checks (%s)\n", trusted_why);
-    WGPUShaderModule module = trusted ? wgpuDeviceCreateShaderModuleTrusted(g_device, &md, WGPUShaderRuntimeChecks_None) : wgpuDeviceCreateShaderModule(g_device, &md);
+    // Both compilation owners retain the module. Exceptions or thread-start
+    // failures release the owner's reference without racing the mip compiler.
+    const auto module = std::shared_ptr<std::remove_pointer_t<WGPUShaderModule>>(
+        trusted ? wgpuDeviceCreateShaderModuleTrusted(g_device, &md, WGPUShaderRuntimeChecks_None) : wgpuDeviceCreateShaderModule(g_device, &md),
+        [](WGPUShaderModule value) { if (value) wgpuShaderModuleRelease(value); });
     if (!module) {
         std::fprintf(stderr, "[gpu] shader module creation failed on %s; refusing partial renderer\n", g_shader_backend);
-        std::exit(EXIT_FAILURE);
+        throw std::runtime_error("GPU shader module creation failed");
     }
     std::fprintf(stderr, "[shader-startup] backend=%s compiler=%s stage=module ms=%.0f\n", g_shader_backend, g_dx12_compiler ? g_dx12_compiler : "native",
                  std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
@@ -3850,7 +3882,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         WGPUComputePipelineDescriptor cd = WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;
         cd.label = view(kEntryPoints[entry]);
         cd.layout = g_pipeline_layout;
-        cd.compute.module = module;
+        cd.compute.module = module.get();
         cd.compute.entryPoint = view(kEntryPoints[entry]);
         WGPUConstantEntry constants[7];
         std::size_t count = 0;
@@ -3876,7 +3908,7 @@ bool init(Mode m, const SurfaceTarget *target) {
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), pipeline ? "ok" : "failed");
         if (!pipeline) {
             std::fprintf(stderr, "[gpu] required %s shader (mip=%d) failed; refusing partial renderer or reduced quality\n", kEntryPoints[entry], mip ? 1 : 0);
-            std::exit(EXIT_FAILURE);
+            initialization_failure("Required GPU shader compilation failed");
         }
         return pipeline;
     };
@@ -3890,16 +3922,10 @@ bool init(Mode m, const SurfaceTarget *target) {
     }
     g_raster_mip = nullptr;
     g_raster_mip_ready.store(true, std::memory_order_release);  // nothing to wait for unless the thread below starts
-    // the module is released by whoever finishes last: this function after the plain programs, the thread after its one
-    auto users = std::make_shared<std::atomic<int>>(mip_enabled ? 2 : 1);
-    const auto release_module = [users, module]() {
-        if (users->fetch_sub(1) == 1) wgpuShaderModuleRelease(module);
-    };
-    const auto build_mip = [make_pipeline, release_module]() {
+    const auto build_mip = [make_pipeline]() {
         const auto start = std::chrono::steady_clock::now();
         g_raster_mip = make_pipeline(kRaster, true);
         std::fprintf(stderr, "[gpu] mipmap draw program compiled in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-        release_module();
     };
     if (mip_enabled) {
         g_raster_mip_ready.store(false, std::memory_order_release);
@@ -3911,7 +3937,6 @@ bool init(Mode m, const SurfaceTarget *target) {
         ++compiled_pipelines;
     }
     std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", compiled_pipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
-    release_module();
     ensure_capacity();
 
     if (g_render_percent && !g_bench.configured && !g_profile_out &&
@@ -3928,6 +3953,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     }
     g_mode = m;
     g_current_mode = m;
+    startup.completed = true;
     return true;
 }
 

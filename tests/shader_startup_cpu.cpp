@@ -1,5 +1,5 @@
-// CPU-only: actual production routing/adapter checks, with a fake WebGPU C API.
-// Linker GC discards the game, shader compiler and draw paths. No GPU/SDK library.
+// CPU-only: actual production GPU initialization with a fake WebGPU C API.
+// Linker GC discards the game and draw paths. No GPU/SDK library.
 #include "gs/gpu/gpu.cpp"
 #include <stdexcept>
 
@@ -20,6 +20,10 @@ WGPUBackendType backend = WGPUBackendType_Vulkan;
 std::uint32_t mask = 0, fail_mask = 0;
 int fail_stage = 0, instances_released = 0, adapters_released = 0, devices_released = 0, infos_freed = 0;
 bool software_vulkan = false, software_all = false, timestamp = true, dual = true;
+std::string init_failure;
+std::atomic<int> module_releases{0}, mip_started{0}, mip_finished{0};
+std::atomic<bool> primary_failed{false};
+int buffers_created = 0, plain_pipelines = 0;
 std::vector<std::uint32_t> attempts;
 void limits(WGPULimits *v) {
     *v = WGPU_LIMITS_INIT;
@@ -39,9 +43,12 @@ void reset() {
     g_dx12_compiler = nullptr;
     attempts.clear(); fail_mask = 0; fail_stage = 0;
     software_vulkan = software_all = false; timestamp = dual = true;
+    init_failure.clear(); buffers_created = plain_pipelines = 0;
+    module_releases = mip_started = mip_finished = 0; primary_failed = false;
     instances_released = adapters_released = devices_released = infos_freed = 0;
     unsetenv("PS2_GPU_BACKEND"); unsetenv("PS2_GPU_FALLBACK"); unsetenv("PS2_GPU_LOW_POWER");
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
+    unsetenv("PS2_RENDER_PERCENT"); unsetenv("PS2_MIPMAP");
 }
 }
 namespace ps2 {
@@ -49,6 +56,29 @@ Options g_options;
 void native_pointer_presented(std::uint64_t, bool) { fake::check(false, "startup retired an unowned picture"); }
 }
 const char kBlitShader[] = "fake blit WGSL";
+const char kGsShader[] = "fake GS WGSL";
+namespace ps2::gs {
+void swizzle_tables(std::vector<std::uint32_t> &out) { out.assign(8, 0); }
+std::uint32_t address32(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { std::abort(); }
+}
+namespace ps2::gs::gpu::tiles {
+void configure(int, int) {}
+void cancel(Job *) { std::abort(); }
+std::size_t backlog() { std::abort(); }
+}
+namespace ps2::gs::gpu::stat {
+void init() {}
+}
+namespace ps2::gs::gpu::hw {
+bool scene_init(Context &) { return true; }
+void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) {}
+void scene_reset() {}
+}
+namespace at1::hd {
+void Consumer::configure(const std::string &, const std::string &, const std::string &) {
+    if (fake::init_failure == "hd") throw std::runtime_error("injected texture configuration error");
+}
+}
 extern "C" {
 WGPUInstance wgpuCreateInstance(const WGPUInstanceDescriptor *d) {
     using namespace fake;
@@ -134,7 +164,9 @@ WGPUFuture wgpuAdapterRequestDevice(WGPUAdapter, const WGPUDeviceDescriptor *d, 
     return {};
 }
 WGPUStatus wgpuDeviceGetLimits(WGPUDevice, WGPULimits *l) {
-    fake::limits(l); return fake::fail_stage == 6 ? WGPUStatus_Error : WGPUStatus_Success;
+    fake::limits(l);
+    if (fake::init_failure == "capacity") l->maxStorageBufferBindingSize = 1;
+    return fake::fail_stage == 6 ? WGPUStatus_Error : WGPUStatus_Success;
 }
 void wgpuInstanceRelease(WGPUInstance) {
     fake::check(!fake::live_surface, "instance released before its surface");
@@ -150,19 +182,52 @@ void wgpuSurfaceConfigure(WGPUSurface s, const WGPUSurfaceConfiguration *c) {
     check(c->width == target.width && c->height == target.height, "drawable dimensions changed");
     check(c->format == WGPUTextureFormat_BGRA8Unorm && c->presentMode == WGPUPresentMode_Mailbox, "format/present preference changed");
 }
-WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice, const WGPUShaderModuleDescriptor *) { return reinterpret_cast<WGPUShaderModule>(10); }
+WGPUShaderModule wgpuDeviceCreateShaderModule(WGPUDevice, const WGPUShaderModuleDescriptor *) {
+    return fake::init_failure == "module" ? nullptr : reinterpret_cast<WGPUShaderModule>(10);
+}
+WGPUShaderModule wgpuDeviceCreateShaderModuleTrusted(WGPUDevice device, const WGPUShaderModuleDescriptor *d, WGPUShaderRuntimeChecks) {
+    return wgpuDeviceCreateShaderModule(device, d);
+}
 WGPUBindGroupLayout wgpuDeviceCreateBindGroupLayout(WGPUDevice, const WGPUBindGroupLayoutDescriptor *) { return reinterpret_cast<WGPUBindGroupLayout>(11); }
 WGPUPipelineLayout wgpuDeviceCreatePipelineLayout(WGPUDevice, const WGPUPipelineLayoutDescriptor *) { return reinterpret_cast<WGPUPipelineLayout>(12); }
 WGPURenderPipeline wgpuDeviceCreateRenderPipeline(WGPUDevice, const WGPURenderPipelineDescriptor *) { return reinterpret_cast<WGPURenderPipeline>(13); }
-WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *) { return reinterpret_cast<WGPUBuffer>(14); }
+WGPUBuffer wgpuDeviceCreateBuffer(WGPUDevice, const WGPUBufferDescriptor *) {
+    ++fake::buffers_created;
+    return fake::init_failure == "buffer" ? nullptr : reinterpret_cast<WGPUBuffer>(14);
+}
 WGPUBindGroup wgpuDeviceCreateBindGroup(WGPUDevice, const WGPUBindGroupDescriptor *) { return reinterpret_cast<WGPUBindGroup>(15); }
 void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) {}
+void wgpuBindGroupRelease(WGPUBindGroup) {}
 void wgpuPipelineLayoutRelease(WGPUPipelineLayout) {}
 void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
-// GCC's sanitizer/vtable retention keeps the unused mip-worker thunk; fail if
-// it is ever executed rather than linking a native shader compiler for this test.
-WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *) { std::abort(); }
-void wgpuShaderModuleRelease(WGPUShaderModule) {}
+WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *d) {
+    bool mip = false;
+    for (std::size_t i = 0; i < d->compute.constantCount; ++i) {
+        const auto key = d->compute.constants[i].key;
+        if (std::string_view(key.data, key.length == WGPU_STRLEN ? std::strlen(key.data) : key.length) == "HAS_MIP")
+            mip = d->compute.constants[i].value != 0;
+    }
+    if (mip) {
+        fake::mip_started = 1;
+        if (fake::init_failure == "pipeline")
+            while (!fake::primary_failed.load()) std::this_thread::yield();
+        fake::mip_finished = 1;
+    } else {
+        ++fake::plain_pipelines;
+        if (fake::init_failure == "pipeline") {
+            while (!fake::mip_started.load()) std::this_thread::yield();
+            fake::primary_failed = true;
+            return nullptr;
+        }
+    }
+    return reinterpret_cast<WGPUComputePipeline>(16);
+}
+void wgpuShaderModuleRelease(WGPUShaderModule) { ++fake::module_releases; }
+WGPUQueue wgpuDeviceGetQueue(WGPUDevice) { return reinterpret_cast<WGPUQueue>(17); }
+WGPUQuerySet wgpuDeviceCreateQuerySet(WGPUDevice, const WGPUQuerySetDescriptor *) { return reinterpret_cast<WGPUQuerySet>(18); }
+void wgpuQueueWriteBuffer(WGPUQueue, WGPUBuffer, std::uint64_t, const void *, std::size_t) {}
+void wgpuBufferUnmap(WGPUBuffer) { std::abort(); }
+const void *wgpuBufferGetConstMappedRange(WGPUBuffer, std::size_t, std::size_t) { std::abort(); }
 void wgpuInstanceProcessEvents(WGPUInstance) { fake::check(false, "unexpected asynchronous callback"); }
 WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *) { fake::check(false, "unexpected GPU poll"); return true; }
 }
@@ -174,25 +239,59 @@ int main(int argc, char **argv) {
         fake::reset();
         if (argc == 2) {
             const std::string which = argv[1];
+            if (which.starts_with("init-")) {
+                fake::expect_surface = true;
+                fake::init_failure = which.substr(5);
+                if (fake::init_failure == "unavailable") fake::fail_mask = ~0u;
+                if (fake::init_failure == "render") setenv("PS2_RENDER_PERCENT", "51", 1);
+                if (fake::init_failure == "drawable") fake::target.width = 20000;
+                bool ready = false, caught = false;
+                try { ready = init(Mode::primary, &fake::target); }
+                catch (const std::runtime_error &) { caught = true; }
+                const bool expected_ready = fake::init_failure == "success";
+                check(ready == expected_ready, "production initialization failure did not reach its caller");
+                check(!g_initializing, "startup owner flag survived return/unwind");
+                check((g_mode == Mode::primary) == ready && (g_current_mode == Mode::primary) == ready,
+                      "partial renderer was published as ready");
+                check(!post::g_state, "initialization started the renderer submit worker");
+                if (expected_ready) {
+                    check(!caught && fake::plain_pipelines == kPipelines, "successful startup skipped required shaders");
+                    check(g_raster_mip_thread != nullptr, "successful startup lost background mip compilation");
+                    g_raster_mip_thread->join();
+                    delete g_raster_mip_thread;
+                    g_raster_mip_thread = nullptr;
+                    check(fake::module_releases == 1 && fake::mip_finished == 1, "successful startup leaked shader module ownership");
+                } else {
+                    check(!g_raster_mip_thread, "failed startup left an unjoined shader worker");
+                    if (fake::init_failure == "pipeline")
+                        check(caught && fake::mip_started == 1 && fake::mip_finished == 1 && fake::module_releases == 1,
+                              "primary failure did not join the existing mip worker/release its module");
+                    else if (fake::init_failure == "module" || fake::init_failure == "buffer" || fake::init_failure == "hd")
+                        check(caught && fake::module_releases == 0 && !fake::mip_started, "early exception started shader work");
+                    else
+                        check(!caught && fake::buffers_created == 0, "early refusal allocated renderer resources");
+                }
+                std::printf("production initialization returned to launcher: PASS (%s)\n", which.c_str());
+                return 0;
+            }
+            bool returned = false;
             if (which == "invalid") {
                 setenv("PS2_GPU_BACKEND", "vulakn", 1);
-                select_backend(true);
+                returned = !select_backend(true);
             } else if (which == "unavailable") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
                 fake::fail_mask = WGPUInstanceBackend_Vulkan;
-                select_backend(true);
+                returned = !select_backend(true);
             } else if (which == "surface-unavailable" || which == "surface-empty-caps") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
                 fake::expect_surface = true;
                 fake::incompatible_mask = which == "surface-unavailable" ? WGPUInstanceBackend_Vulkan : 0;
                 fake::empty_caps_mask = which == "surface-empty-caps" ? WGPUInstanceBackend_Vulkan : 0;
-                std::atexit([] {
-                    fake::check(fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan}, "forced incompatible API tried another backend");
-                    fake::check(fake::devices_requested == 0 && !fake::live_surface && !g_surface && !g_adapter && !g_device && !g_instance,
-                                "forced incompatible API created device or left resources");
-                    std::fprintf(stderr, "forced surface refusal cleanup: PASS\n");
-                });
-                select_backend(true, &fake::target);
+                returned = !select_backend(true, &fake::target);
+                check(fake::attempts == std::vector<std::uint32_t>{WGPUInstanceBackend_Vulkan}, "forced incompatible API tried another backend");
+                check(fake::devices_requested == 0 && !fake::live_surface && !g_surface && !g_adapter && !g_device && !g_instance,
+                      "forced incompatible API created device or left resources");
+                std::fprintf(stderr, "forced surface refusal cleanup: PASS\n");
             } else if (which == "surface-late-failure") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
                 fake::expect_surface = true;
@@ -203,14 +302,18 @@ int main(int argc, char **argv) {
             } else if (which == "software-only") {
                 setenv("PS2_GPU_BACKEND", "vulkan", 1);
                 fake::software_all = true;
-                select_backend(true);
+                returned = !select_backend(true);
             } else if (which == "mip-missing") {
                 g_raster_mip_ready.store(true); g_raster_mip = nullptr;
                 pipeline_of({kRaster, 1, 1, 0, true});
             } else if (which == "uncaptured-error") {
                 on_error(nullptr, WGPUErrorType_Validation, {"injected validation error", WGPU_STRLEN}, nullptr, nullptr);
             } else return 3;
-            return 2; // All four production refusal paths must terminate with EXIT_FAILURE.
+            if (returned) {
+                std::fprintf(stderr, "startup refusal returned to caller\n");
+                return 1;
+            }
+            return 2; // Runtime/driver fatal paths must still terminate with EXIT_FAILURE.
         }
         std::vector<BackendTry> order;
         check(backend_order("", true, order) && order.size() == 2 && order[0].backends == WGPUInstanceBackend_Vulkan && order[1].backends == WGPUInstanceBackend_DX12, "Windows startup route");
