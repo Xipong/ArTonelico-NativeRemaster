@@ -27,6 +27,10 @@ std::uint32_t top();
 std::uint32_t itop();
 std::uint32_t itop(int unit);  // VU0 reads VIF0; the no-argument form retains the VU1 live-library ABI.
 void interpret(int unit, std::uint32_t pc);
+// Read-only observers emitted only for the authenticated retail ADC producer.
+void native_visibility_clip(const Vu0Regs &r);
+void native_visibility_write(std::uint32_t address);
+void native_visibility_store(std::uint32_t address, const std::uint8_t *mem);
 // AOT VU0 checks for a host stop at the same interval as the reference loop.
 bool stopped();
 // A compiled VU0 program that calls subroutines (vurecomp_gen.cpp, vu0_calls): the key of the program that starts at `entry` in the VU0
@@ -46,12 +50,15 @@ struct Program {
 void register_programs(const Program *programs, std::uint32_t count);
 
 // The functions of the runner that generated code calls. A library made while the game runs (runtime/src/vu_live.cpp) is not
-// linked to the runner: it gets these four in a table when it is loaded.
+// linked to the runner: it gets these functions in a table when it is loaded.
 struct LiveHost {
     void (*interpret)(int unit, std::uint32_t pc);
     void (*kick)(int unit, std::uint32_t address);
     std::uint32_t (*top)();
     std::uint32_t (*itop)();
+    void (*native_visibility_clip)(const Vu0Regs &r);
+    void (*native_visibility_write)(std::uint32_t address);
+    void (*native_visibility_store)(std::uint32_t address, const std::uint8_t *mem);
 };
 
 inline std::uint32_t lower_major(std::uint32_t lo) { return lo >> 25; }

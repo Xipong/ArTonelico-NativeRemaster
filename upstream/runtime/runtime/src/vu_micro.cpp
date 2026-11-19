@@ -10,6 +10,7 @@
 #include "ps2/vu.hpp"
 #include "ps2/vu_live.hpp"
 #include "ps2/vu_ops.hpp"
+#include "at1_vu_visibility.hpp"
 
 #include "ps2/state.hpp"
 
@@ -78,6 +79,18 @@ void read_q(const Unit &u, vuops::FlagPipe &pipe, Vu0Regs &r, std::uint32_t pc, 
 
 std::uint64_t g_reported = 0;
 bool g_reference_dry = false;
+at1::vu_visibility::Sender g_native_visibility;
+std::uint32_t g_native_visibility_generation=0;
+bool g_native_visibility_code=false;
+void begin_native_visibility(std::uint32_t entry) {
+    if(g_reference_dry)return;
+    if(entry!=0x220u && entry!=0x780u) { g_native_visibility.finish();return; }
+    if(g_native_visibility_generation!=g_generation[1]) {
+        g_native_visibility_generation=g_generation[1];
+        g_native_visibility_code=at1::vu_visibility::known_code({g_vu1_code,16384});
+    }
+    g_native_visibility.begin(g_native_visibility_code,entry);
+}
 
 Unit unit_of(int n) {
     if (n == 0) return Unit{&g_cpu.vu0, g_vu0_code, g_vu0_mem, 4095u, 256u, g_cpu.vu0.tpc};
@@ -535,7 +548,10 @@ void xgkick(Unit &u, std::uint32_t address) {
     }
     g_kicks[g_kick_count++ & 7u] = KickNote{first, count, g_trace_vu1_pc & 16383u, cut || !done};
     if (count) {
-        if (first + count <= qwords) gif::transfer(1, u.data + first * 16, count);
+        static at1::vu_visibility::Message native_message;
+        if (u.code==g_vu1_code && done && !cut && g_native_visibility.seal(u.data,first,count,native_message))
+            gif::transfer_vu_visibility(native_message);
+        else if (first + count <= qwords) gif::transfer(1, u.data + first * 16, count);
         else xgkick_wrapped(u, first, count);
     }
     // More than the whole memory is never a real packet: the GIF met a "tag" that is not one. The packet ends with this kick, as the
@@ -591,6 +607,10 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
     const unsigned dest = (w >> 21) & 15u, it = (w >> 16) & 15u, is = (w >> 11) & 15u, id = (w >> 6) & 15u;
     const std::uint32_t ft = (w >> 16) & 31u, fs = (w >> 11) & 31u;
     const std::int32_t imm11 = static_cast<std::int32_t>(w << 21) >> 21;
+    if(u.code==g_vu1_code && ((w>>25)==1u || (w>>25)==5u)) {
+        const auto base=(w>>25)==1u?it:is;
+        native_visibility_write(((r.vi[base]+static_cast<std::uint32_t>(imm11))&1023u)*16u);
+    }
     const auto clip_flags = [&]() { return u.pipe ? u.pipe->clip() : r.clip; };
     const auto status_flags = [&]() { return u.pipe ? u.pipe->status() : r.status; };
     const auto mac_flags_now = [&]() { return u.pipe ? u.pipe->mac() : r.mac; };
@@ -731,6 +751,7 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool 
         std::uint8_t *q = qword(u, r.vi[is] + static_cast<std::uint32_t>(imm11));
         const std::uint32_t v = r.vi[it];
         for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) std::memcpy(q + i * 4, &v, 4);
+        if(u.code==g_vu1_code && pc==0x4B0u) native_visibility_store(static_cast<std::uint32_t>(q-u.data),u.data);
         break;
     }
     case 0x08: store_vi(r, it, r.vi[is] + (((w >> 10) & 0x7800u) | (w & 0x7FFu))); break;
@@ -780,6 +801,8 @@ void reset() {
         return;
     }
     std::memset(&g_vu1, 0, sizeof g_vu1);
+    g_native_visibility.reset();
+    g_native_visibility_generation=0;
     g_vu1.vf[0].w[3] = fp::kOne;
     g_top = g_itop = 0;
 }
@@ -965,6 +988,7 @@ std::int64_t *g_capture = nullptr;
 EntryCache g_entries[2048];
 
 void code_changed(int unit) {
+    if(unit==1) { g_native_visibility.finish();g_native_visibility_generation=0; }
     g_scan[unit & 1] = true;
     ++g_generation[unit & 1];
 }
@@ -990,6 +1014,16 @@ void install_live() {
 void kick(int unit, std::uint32_t address) {
     Unit u = unit_of(unit);
     xgkick(u, address);
+}
+
+void native_visibility_clip(const Vu0Regs &r) {
+    if(!g_reference_dry && &r==&g_vu1)g_native_visibility.clip(r);
+}
+void native_visibility_write(std::uint32_t address) {
+    if(!g_reference_dry)g_native_visibility.write(address);
+}
+void native_visibility_store(std::uint32_t address,const std::uint8_t *mem) {
+    if(!g_reference_dry && mem==g_vu1_mem)g_native_visibility.store(address,mem);
 }
 
 static void current_program(std::uint32_t &entry, std::uint64_t &key, bool &compiled) {
@@ -1156,6 +1190,7 @@ void time_note(std::uint64_t key, std::uint64_t ticks) {
 }
 
 void run_entry(int unit, std::uint32_t pc) {
+    if(unit==1)begin_native_visibility(pc&16383u);
     if (unit == 1) g_trace_vu1_pc = pc;
     if (unit == 1) { static const bool log_runs = std::getenv("PS2_TRACE_VU1RUN") != nullptr; if (log_runs) std::fprintf(stderr, "[vu1-run] pc %X\n", pc); }
     // Compiled programs are the default; retain an interpreter override for
@@ -1324,6 +1359,7 @@ void run_fast(int n, std::uint32_t address) {
             ++pipe.t;
         }
         read_q(u, pipe, r, current, hi);
+        if(n==1 && current==0x480u)native_visibility_clip(r);
         fast_upper(r, d, out);
         std::uint16_t was[16];
         view.snapshot(r, was);
@@ -1408,6 +1444,7 @@ void run(int n, std::uint32_t address) {
 }
 
 void run_reference(int n, std::uint32_t address) {
+    if(n==1)begin_native_visibility(address&16383u);
     Unit u = unit_of(n);
     Vu0Regs &r = *u.regs;
     if (g_scan[n]) scan_flags(n, u.code, u.code_mask + 1);
@@ -1445,6 +1482,7 @@ void run_reference(int n, std::uint32_t address) {
             ++pipe.t;
         }
         read_q(u, pipe, r, current, hi);
+        if(n==1 && current==0x480u)native_visibility_clip(r);
         UpperOut out = upper(r, hi);
         bool branch = false;
         std::uint16_t was[16];
@@ -1540,6 +1578,7 @@ void state(ps2::state::Stream &s) {
     s.bytes(g_vu1_code, sizeof g_vu1_code);
     s.bytes(g_vu1_mem, sizeof g_vu1_mem);
     if (s.loading()) {
+        g_native_visibility.reset();
         code_changed(0);
         code_changed(1);
     }

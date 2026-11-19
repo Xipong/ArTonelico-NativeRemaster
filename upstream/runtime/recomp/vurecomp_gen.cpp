@@ -2,6 +2,7 @@
 
 #include "ps2/os.hpp"
 #include "ps2/vu_ops.hpp"
+#include "at1_vu_visibility.hpp"
 
 #include <algorithm>
 #include <array>
@@ -674,6 +675,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         }
     }
     const Program &p = dyn ? merged : p0;
+    const bool native_visibility = p.unit == 1 && at1::vu_visibility::known_code(p.code);
     const ps2::vu::StallPlan plan = ps2::vu::stall_plan(p.code.data(), kMask, pcs, p.entry, dyn ? &calls.targets : nullptr);
     if (!plan.ok) return {};
     std::set<std::uint32_t> in(pcs.begin(), pcs.end());
@@ -997,6 +999,12 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
             body += flush(lanes, pc);
         }
         if (const auto kb = keep_bk.find(pc); kb != keep_bk.end()) body += std::format("next_bk = r.vi[{}]; ", kb->second);
+        if (native_visibility && !(hi & 0x80000000u) && ((lo>>25)==1u || (lo>>25)==5u)) {
+            const auto base=(lo>>25)==1u?((lo>>16)&15u):((lo>>11)&15u);
+            const auto offset=static_cast<std::uint32_t>(static_cast<std::int32_t>(lo<<21)>>21);
+            body += std::format("vu::native_visibility_write(((r.vi[{}] + {}u) & 1023u) * 16u); ",base,offset);
+        }
+        if (native_visibility && pc == 0x480u) body += "vu::native_visibility_clip(r); ";
         body += u.pre;
         std::string lcode = l.code;
         if (const auto d = delay.find(pc); d != delay.end()) {
@@ -1014,6 +1022,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
         if (keep_bk.count(pc)) body += "bk = next_bk; ";
         if (set_bi.count(pc)) body += std::format("bi = {}u; ", std::max(def[pc], 0));
         body += u.post;
+        if (native_visibility && pc == 0x4B0u) body += "vu::native_visibility_store(((r.vi[4] + 2u) & 1023u) * 16u, mem); ";
         if (!(hi & 0x80000000u) && l.supported) body += l.after_upper;
         std::string stop;
         if (p.unit == 0) {
@@ -1131,7 +1140,7 @@ namespace ps2::vurecomp {
 
 // Bump this when the generated code changes in a way the headers do not show (a change in this file): libraries made earlier
 // are then left alone and built again (vu_live.cpp).
-const char *const kGeneratorVersion = "vurecomp 15";
+const char *const kGeneratorVersion = "vurecomp 16 native visibility observers";
 
 Result generate_files(std::vector<Input> inputs, const fs::path &out_dir, std::uint64_t live_stamp, std::size_t per_file, bool with_targets) {
     std::vector<Program> programs;
@@ -1258,6 +1267,9 @@ void interpret(int unit, std::uint32_t pc) {{ g_host.interpret(unit, pc); }}
 void kick(int unit, std::uint32_t address) {{ g_host.kick(unit, address); }}
 std::uint32_t top() {{ return g_host.top(); }}
 std::uint32_t itop() {{ return g_host.itop(); }}
+void native_visibility_clip(const Vu0Regs &r) {{ g_host.native_visibility_clip(r); }}
+void native_visibility_write(std::uint32_t address) {{ g_host.native_visibility_write(address); }}
+void native_visibility_store(std::uint32_t address, const std::uint8_t *mem) {{ g_host.native_visibility_store(address, mem); }}
 }}
 
 PS2_LIVE_EXPORT std::uint64_t ps2_vu_live_stamp() {{ return 0x{:016X}ull; }}
