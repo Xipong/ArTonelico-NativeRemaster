@@ -95,7 +95,11 @@ public:
             (v.render_percent&&(v.fullscreen!=boot.fullscreen||(!v.fullscreen&&(v.width!=boot.width||v.height!=boot.height))));
     }
     bool tick(std::uint32_t now,bool focused,const Setter &set) {
-        if(!preview || (focused&&static_cast<std::int32_t>(now-deadline)<0))return false;
+        // A failed rollback already exposes Retry restore / Back. Retrying it
+        // on every UI poll can continuously reset a refusing window/device and
+        // replace the original error before the player can act. Keep recovery
+        // latched until an explicit Apply/Cancel (or shutdown) retries it.
+        if(!preview || recovery || (focused&&static_cast<std::int32_t>(now-deadline)<0))return false;
         if(cancel(set))note=focused?"Preview timed out; previous settings restored.":"Focus lost; previous settings restored.";
         return true;
     }

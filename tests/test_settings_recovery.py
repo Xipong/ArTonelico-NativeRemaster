@@ -47,6 +47,28 @@ int main(int argc, char **argv) {
     assert(session.note.find("Not saved:") == 0);
     assert(session.note.find("REVERT FAILED") == std::string::npos);
     assert(at1_player_settings::read_player(session.path) == external);
+
+    // An expired preview attempts restoration once. If the display still
+    // refuses it, the Retry restore page must remain usable; the UI poll must
+    // not keep changing the device/window or erase the original diagnostic.
+    session.edit(); session.draft.fps = 120;
+    assert(session.apply(300, setter));
+    reject_restore = true;
+    assert(session.tick(15300, true, setter));
+    assert(session.preview && session.recovery && live == 120);
+    const int failed_calls = calls;
+    const std::string failure = session.note;
+    for (unsigned now = 15301; now < 15500; ++now)
+        assert(!session.tick(now, (now & 1) != 0, setter));
+    assert(calls == failed_calls && session.note == failure);
+    // Explicit Apply means Retry restore in recovery, never Keep/save.
+    assert(!session.apply(15500, setter) && calls == failed_calls + 1);
+    assert(session.preview && session.recovery);
+    reject_restore = false;
+    assert(!session.apply(15501, setter) && calls == failed_calls + 2);
+    assert(!session.preview && !session.recovery && live == original);
+    assert(session.note == "Previous settings restored; edit again.");
+    assert(at1_player_settings::read_player(session.path) == external);
 }
 ''')
     exe = tmp_path / 'recovery'
