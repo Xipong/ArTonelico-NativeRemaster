@@ -1,71 +1,139 @@
-# Shared native 2D coordinates
+# Native window UI and original source coordinates
 
-`native/at1_ui_coordinates.hpp` defines the native 640 × 448 logical domain.
-The copied runtime header is used by current pointer consumers, native PC page
-composition, source-bound widescreen HUD packets and the native canvas bridge.
-Changing the fitted viewport, monitor resolution or DPI does not change a row's
-logical position. No new full-screen scale or font replacement is introduced.
+The outer `at1::ui_coordinates` domain is a **1080-high logical window**.
+Its width is `1080 * drawable_width / drawable_height`: 1920 at 16:9 and 1440
+at 4:3. Layout positions remain fractional and both axes use one uniform scale.
+`DisplayMetrics` retains client and drawable dimensions separately, plus the
+viewport revision; a DPI change therefore invalidates old geometry even when
+one pair of dimensions happens to remain equal.
 
-## Coordinate boundaries
+The original GS 640 × 448 domain is confined to `ui_coordinates::source`.
+Those adapters describe original packets and controls. They are not the window
+canvas and are not enlarged by replacing their constants globally.
 
-| Boundary | Units and rule |
-| --- | --- |
-| Layout and hit testing | Logical 640 × 448, fractional positions retained |
-| OS input | Coordinates in the same units as its fitted viewport |
-| Host-to-game pointer transport | Half-open integer domain `[0, 65536)` on each axis |
-| Original GS packet stores | 1/16 logical pixels plus the original XYOFFSET |
-| Native PC glyph positions | 1/24 logical pixels, including alignment and advances |
-| Native PC pointer rectangles | 1/96 logical pixels after the 3/4 affine; fixed16 for captured original controls |
-| Raster bounds | Floor the first edge and ceil the last edge, once at the raster boundary |
+## Window canvas and actual compositor
 
-`Viewport` and `Rect` are shared types. The EVD, main menu, battle, shop, recipe,
-items, item category, confirmation and target consumers use the same viewport
-validation and inverse map. Non-finite, zero, negative and collapsed viewports
-are rejected. Bounds remain half open, so a click on a bottom/right edge cannot
-select both adjacent rows. Existing frame, owner and viewport-revision checks
-still decide whether a published layout is current.
+`native/at1_window_ui.hpp` is mirrored into the runtime include directory.
+`window_ui::Canvas` carries one captured `CanvasSpace`, source `frame`,
+`owner_epoch` and a layer kind. Its owned payload contains vector fills,
+arbitrary-size glyph tiles and RGBA images. `GlyphQuad::tile_size` is the tile
+side in logical units, not a font em; original 24- or optional 96-pixel atlas
+coverage is sampled directly at the output pixel footprint. There is no
+intermediate 14-pixel text bitmap or 640 × 448 window page.
 
-The centered safe-area affine is `x' = 80 + 3x/4`; the battle HUD uses the same
-scale around its established right anchor. The code names these two anchors
-instead of giving each producer a separate expression. Widescreen eligibility
-remains source-bound: this does not classify arbitrary sprites as HUD.
-The inverse pointer viewport and emitted packet endpoints use the same affine.
+The producer calls `window_ui::submit`; `gs.cpp` transports the complete canvas
+to its render owner through the existing acknowledged native request queue.
+`gpu::draw_window_ui` validates the captured dimensions/revision against the
+current drawable, copies every glyph/image byte, and allocates a distinct
+immutable GPU payload before admitting it. Finite bounds, payload size,
+nonzero frame/owner, image dimensions and device storage limits are checked.
+Admission failure publishes no replacement page.
 
-## Fixed-point picking and drag edges
+The GPU submit path draws these payloads **after the game-image blit and before
+the existing quick-menu overlay**, using a full-window viewport/scissor.
+It works independently of whether the game image came from the GS fallback or
+the native scene renderer. The new `window_ui.wgsl` vertex/fragment pipeline has
+no game aspect, GS XYOFFSET or source framebuffer dimensions in its ABI.
+Logical bounds remain floating point; only raster coverage expands to physical
+pixel boundaries. Partial edge pixels retain their measured area coverage.
 
-PC settings and dialogue compare normalized input directly against their actual
-logical rectangles by integer cross multiplication. A rectangle with fractional
-endpoints uses `ceil` for both normalized half-open endpoints: the integer
-condition `n < right` is equivalent to `n < ceil(right)`. The old drag-region
-conversion used `floor` for its last endpoint and discarded the final valid
-sample when that endpoint was fractional. The shared conversion removes that
-one-sample gap without enlarging the logical control.
+HUD and modal are separate complete layers. HUD is drawn first, then the PC
+modal, independent of submission order. Images within a layer retain their
+vector order; a producer that must interleave bars and artwork can represent
+an untextured bar as a 1 × 1 RGBA image. Native PC chrome can cover the original
+child plate already emitted before its source-admitted suffix.
 
-The CPU fixture checks 720p, 1080p, 1440p, 2160p and odd-sized viewports at four
-DPI scales, fractional logical positions, out-of-viewport events, centered/right
-packet transforms and exhaustive normalized edge comparisons. It also compiles
-the production consumers. These checks establish geometry, not the appearance
-of battle names or every retail scene.
+## Source images and sampling
 
-The native glyph stream carries exact `x24,y24` origins (1/24 logical pixels)
-through its owned atlas records. Both density-grid and direct 96px coverage
-renderers consume that same position; the scene-canvas consumer converts it to
-floating point only at its raster boundary. A fractional trailing cell belongs
-to its spatial bucket and cannot disappear through integer bounds truncation.
-The current PC-page producer keeps those fractions when measuring a row,
-centering an action or aligning a setting value against the existing right
-inset. Its published pointer bounds use the same submitted glyph endpoints;
-the wider plate hit areas keep their existing plate geometry. Original captured
-controls retain their original fixed16 source bounds.
+`ImageQuad::pixels` owns conventional straight-alpha RGBA8 (`0xAABBGGRR`,
+alpha 0–255). `source_uv`, when present, describes the endpoints in texel
+coordinates within that owned image. An omitted rectangle means the full image.
+Decreasing endpoints mirror an axis. Equal, nonfinite or out-of-image endpoints
+are refused. A source producer may crop an atlas first and translate its UVs
+into the crop, without resampling the source pixels.
 
-The offscreen Vulkan fixture includes fractional origins and rejects a deliberate
-shader change that rounds them back to whole logical pixels. This exercises the
-shipping shader at scales 1–6; it does not establish retail font appearance.
-The admitted PC-page fixture uses current settings-model rows and checks exact
-13/24-em advances, centered and right-aligned labels, and the resulting pointer
-snapshot. It also verifies that an overflowing fractional glyph rejects the
-whole line without publishing a partial label. No font family, row height or
-combat-name offset is selected from a screenshot.
+`ImageSampling::area` integrates source cells over each output pixel footprint.
+`ImageSampling::nearest` preserves explicit source-centre/half-texel UV endpoints
+and samples the selected original texel. It is the intended admitted-GS-art
+mode. Color and alpha use ordinary source-over blending; this renderer does not
+infer or emulate arbitrary GS ALPHA, TEST, depth or texture-environment state.
+A HUD adapter must authenticate and validate those states before suppressing
+an original draw. A complete candidate can be staged after each accepted
+primitive so allocation failure keeps the preceding admitted layer and leaves
+the current primitive on its original path.
+
+## Exact picture and interaction ownership
+
+A staged page belongs to one source frame. `Pictures::seal(frame)` consumes only
+that frame's pending layer; the next source without a layer clears the preceding
+page. Repeating a retained picture keeps its original page and token rather than
+sampling future pending UI. Reset/load clears pending/shown layers and receipt
+state. Immutable buffers can remain referenced by an encoded asynchronous job
+after producer catalogs or CPU source bytes change.
+
+Successful canvas submission is not evidence of display. The compositor emits
+a `PresentTicket{frame, revision, owner_epoch, layer}` only for a layer actually
+encoded against the current dimensions. The ticket travels with the async job
+or the synchronous present. Native completion records it **before** publishing
+the matching pointer presentation acknowledgement. A successful game blit with
+a skipped native layer cannot certify native hit boxes. HUD tickets cannot
+certify a modal with coincident numeric frame/owner fields. Display changes,
+reset and a newly sealed source retire old receipts.
+
+## Original source adapters
+
+Existing dialogue, main-menu, battle, shop, recipe, item, category,
+confirmation and target controls that are still captured from original packets
+use the explicit source inverse map. Their original 640 × 448 geometry,
+XYOFFSET and settled-state admission remain unchanged. The source affine
+`x' = 80 + 3*x/4` and established right HUD anchor are adapter rules only.
+They are not applied to modern `WindowCanvas` positions or modern PC-page hits.
+
+The source-native glyph path retains `x24,y24` origins through its owned atlas,
+density-grid, direct 96-pixel and scene-canvas consumers. Original captured
+controls use fixed16; legacy native-page records used fixed96 after their affine.
+Those fixed-point encodings remain source contracts, not the modern window ABI.
+Their normalized half-open bounds use ceil at both integer-normalized endpoints
+so a valid fractional last sample is not discarded. Original text, effects and
+combat-name placement have not been globally reauthored.
+
+## Reproducible evidence
+
+The CPU fixtures cover finite/invalid geometry, owned low/high glyph and image
+bytes, UV mirrors/refusals, same-frame HUD/modal priority, source supersession,
+repeats, reset, display/DPI changes and layer-specific completion receipts.
+The production presentation fixture exercises synchronous and both asynchronous
+submit modes; it preserves the real job/capture/completion functions while
+controlling the raster/API boundary. Its negative control removes the queued
+window ticket and must fail. It does not claim a real native-window present.
+
+Run the actual shader tests with the pinned wgpu-native SDK and an explicitly
+selected backend:
+
+```sh
+python tests/run_shader_startup_wgpu.py --work-dir <outside-repo>/window-startup --backend vulkan
+python tests/run_window_ui_wgpu.py --work-dir <outside-repo>/window-readback --backend vulkan
+```
+
+The latter compiles the shipping C++ packet encoder and complete standalone
+window shader, draws into both RGBA8 and BGRA8 targets, and reads the pixels back.
+The independent reference starts with original source cells and logical bounds,
+not the encoded GPU records. It checks vector edges, mixed 24/96 glyphs with
+arbitrary tile sizes, translucent image coverage, cropped/mirrored UVs and
+nearest source-centre sampling.
+
+The software Vulkan acceptance covers **12 cases / 37,215,602 pixels**:
+1280 × 720, 1920 × 1080, 2560 × 1440, 3840 × 2160, 1440 × 1080 and the odd
+1921 × 1081 drawable, in both formats, including differing client/drawable DPI.
+All pixels are within 2/255 per channel of the independently rounded source-over
+reference. Three deliberate regressions are detected: source-640 × 448 mapping,
+early rounding of logical bounds, and ignored source UVs. Shipping shader and
+pipeline startup covers 26 cases including both new window surface formats.
+Reports record source hashes and the actual adapter (Vulkan llvmpipe software).
+This establishes connected geometry, coverage and packet/completion behavior;
+live gameplay layout, original-HUD visual acceptance and hardware timing still
+need the corresponding gameplay evidence. The old source-path checks are not
+substitutes for this modern-window readback.
 
 ## Camera interpolation remains a separate scene-ownership change
 

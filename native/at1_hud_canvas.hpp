@@ -1,0 +1,167 @@
+#pragma once
+// Authenticated original HUD sprites -> owned modern window primitives.
+// Source GS material/scissor admission remains the graphics owner's job.
+#include "at1_hud_packets.hpp"
+#include "at1_window_ui.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <new>
+#include <optional>
+#include <span>
+
+namespace at1::hud_canvas {
+using ui_coordinates::CanvasSpace;
+using ui_coordinates::RectD;
+using hud_packets::Pair;
+using window_ui::ImageQuad;
+using Submit=window_ui::Submit;
+
+struct TextureView {
+    std::span<const std::uint32_t> pixels;
+    std::uint32_t width{},height{}; // actual original or selected HD pixel extent
+    RectD source_rect; // rectangle in original GS UV texels represented by pixels
+};
+struct Material {
+    std::uint32_t rgba=0x80808080u; // raw GS vertex RGBA; 128 is modulation unity
+    unsigned tfx=0; // TEX0: 0 modulate, 1 decal; highlight modes are not admitted
+    bool tcc=true;
+};
+
+inline bool finite(RectD r) {
+    return std::isfinite(r.left) && std::isfinite(r.top) && std::isfinite(r.right) && std::isfinite(r.bottom);
+}
+inline bool rectangle(RectD r) {return finite(r) && r.left<r.right && r.top<r.bottom;}
+inline bool metadata(const Pair &p,const CanvasSpace &space) {
+    const auto &a=p.first;const auto &b=p.second;
+    return ui_coordinates::valid(space) && a.owner && a.frame && a.epoch &&
+        !a.reserved && !b.reserved && hud_packets::same_owner(a,b) && a.display==space.display &&
+        (a.family==hud_packets::Family::party || a.family==hud_packets::Family::encounter) &&
+        (a.original>>32)==(b.original>>32);
+}
+
+struct Mapping {
+    RectD bounds;   // clipped modern logical quad
+    RectD fraction; // location on the original oriented source pair, for UVs
+};
+inline bool geometry(const Pair &p,const CanvasSpace &space,Mapping &out,std::optional<RectD> source_clip={}) {
+    if(!metadata(p,space) || (source_clip && !rectangle(*source_clip)))return false;
+    const auto source_point=[](std::uint64_t xyz) {
+        return ui_coordinates::Point{(int(xyz&65535u)-1728*16)/16.0,
+            (int((xyz>>16)&65535u)-1824*16)/16.0};
+    };
+    const auto a=source_point(p.first.original),b=source_point(p.second.original);
+    if(a.x==b.x || a.y==b.y)return false;
+    const double anchor=space.width-1440.0;
+    constexpr double sx=2.25,sy=1080.0/448.0;
+    RectD clipped{std::min(a.x,b.x),std::min(a.y,b.y),std::max(a.x,b.x),std::max(a.y,b.y)};
+    const auto intersect=[&](RectD r) {
+        clipped={std::max(clipped.left,r.left),std::max(clipped.top,r.top),
+                 std::min(clipped.right,r.right),std::min(clipped.bottom,r.bottom)};
+    };
+    if(source_clip)intersect(*source_clip);
+    intersect({-anchor/sx,0,(space.width-anchor)/sx,448});
+    if(!rectangle(clipped))return false;
+    Mapping next;
+    next.bounds={std::clamp(anchor+clipped.left*sx,0.0,space.width),std::clamp(clipped.top*sy,0.0,space.height),
+                 std::clamp(anchor+clipped.right*sx,0.0,space.width),std::clamp(clipped.bottom*sy,0.0,space.height)};
+    next.fraction={std::clamp((clipped.left-a.x)/(b.x-a.x),0.0,1.0),std::clamp((clipped.top-a.y)/(b.y-a.y),0.0,1.0),
+                   std::clamp((clipped.right-a.x)/(b.x-a.x),0.0,1.0),std::clamp((clipped.bottom-a.y)/(b.y-a.y),0.0,1.0)};
+    if(!window_ui::valid_bounds(space,next.bounds))return false;
+    out=next;return true;
+}
+
+inline std::uint32_t conventional_alpha(std::uint32_t rgba) {
+    // Round the explicit GS [0,128] coverage to conventional [0,255]. RGB is
+    // straight; source-over happens once, in the window compositor.
+    return (rgba&0x00ffffffu)|((((rgba>>24)*255u+64u)/128u)<<24);
+}
+inline bool material_pixel(std::uint32_t texel,Material m,std::uint32_t &out) {
+    const unsigned vertex_alpha=m.rgba>>24,texture_alpha=texel>>24;
+    if(m.tfx>1 || vertex_alpha>128 || (m.tcc && texture_alpha>128))return false;
+    unsigned alpha=vertex_alpha;
+    std::uint32_t rgb=texel&0x00ffffffu;
+    if(m.tfx==0) {
+        rgb=0;
+        for(unsigned shift:{0u,8u,16u}) {
+            const unsigned channel=std::min(255u,((texel>>shift)&255u)*((m.rgba>>shift)&255u)/128u);
+            rgb|=channel<<shift;
+        }
+        if(m.tcc)alpha=texture_alpha*vertex_alpha/128u;
+    } else if(m.tcc)alpha=texture_alpha;
+    if(alpha>128)return false;
+    out=conventional_alpha(rgb|(alpha<<24));return true;
+}
+
+inline bool image(const Pair &p,const CanvasSpace &space,const TextureView &texture,RectD source_uv,
+                  Material material,ImageQuad &out,std::optional<RectD> source_clip={}) {
+    Mapping mapping;
+    if(!geometry(p,space,mapping,source_clip) || !texture.width || !texture.height ||
+       texture.width>4096 || texture.height>4096 || std::uint64_t(texture.width)*texture.height!=texture.pixels.size() ||
+       !rectangle(texture.source_rect) || texture.source_rect.left<0 || texture.source_rect.top<0 ||
+       !finite(source_uv) || source_uv.left==source_uv.right || source_uv.top==source_uv.bottom ||
+       material.tfx>1 || (material.rgba>>24)>128)return false;
+    // Refuse wrapping/clamping outside the explicitly owned source image. The
+    // GPU gate may admit a separately cropped source only after proving it.
+    if(std::min(source_uv.left,source_uv.right)<texture.source_rect.left ||
+       std::max(source_uv.left,source_uv.right)>texture.source_rect.right ||
+       std::min(source_uv.top,source_uv.bottom)<texture.source_rect.top ||
+       std::max(source_uv.top,source_uv.bottom)>texture.source_rect.bottom)return false;
+    const auto f=mapping.fraction;
+    const auto to_x=[&](double u){return std::clamp((u-texture.source_rect.left)*texture.width/
+        (texture.source_rect.right-texture.source_rect.left),0.0,double(texture.width));};
+    const auto to_y=[&](double v){return std::clamp((v-texture.source_rect.top)*texture.height/
+        (texture.source_rect.bottom-texture.source_rect.top),0.0,double(texture.height));};
+    RectD uv{to_x(std::lerp(source_uv.left,source_uv.right,f.left)),to_y(std::lerp(source_uv.top,source_uv.bottom,f.top)),
+             to_x(std::lerp(source_uv.left,source_uv.right,f.right)),to_y(std::lerp(source_uv.top,source_uv.bottom,f.bottom))};
+    if(uv.left==uv.right || uv.top==uv.bottom)return false;
+    const auto x0=unsigned(std::floor(std::min(uv.left,uv.right))),x1=unsigned(std::ceil(std::max(uv.left,uv.right)));
+    const auto y0=unsigned(std::floor(std::min(uv.top,uv.bottom))),y1=unsigned(std::ceil(std::max(uv.top,uv.bottom)));
+    if(x0>=x1 || y0>=y1 || x1>texture.width || y1>texture.height || std::uint64_t(x1-x0)*(y1-y0)>4u*1024u*1024u)return false;
+    try {
+        ImageQuad next;next.bounds=mapping.bounds;next.width=x1-x0;next.height=y1-y0;
+        next.pixels.reserve(std::size_t(next.width)*next.height);
+        for(unsigned y=y0;y<y1;++y)for(unsigned x=x0;x<x1;++x) {
+            std::uint32_t pixel;
+            if(!material_pixel(texture.pixels[std::size_t(y)*texture.width+x],material,pixel))return false;
+            next.pixels.push_back(pixel);
+        }
+        next.source_uv=RectD{uv.left-x0,uv.top-y0,uv.right-x0,uv.bottom-y0};
+        next.sampling=window_ui::ImageSampling::nearest;
+        out=std::move(next);return true;
+    } catch(const std::bad_alloc &) {return false;}
+}
+
+inline bool solid(const Pair &p,const CanvasSpace &space,std::uint32_t rgba,ImageQuad &out,
+                  std::optional<RectD> source_clip={}) {
+    Mapping mapping;
+    if(!geometry(p,space,mapping,source_clip) || (rgba>>24)>128)return false;
+    try {
+        ImageQuad next;next.bounds=mapping.bounds;next.width=next.height=1;
+        next.pixels.push_back(conventional_alpha(rgba));next.sampling=window_ui::ImageSampling::nearest;
+        out=std::move(next);return true;
+    } catch(const std::bad_alloc &) {return false;}
+}
+
+class Builder {
+    window_ui::Canvas pending_;
+public:
+    const window_ui::Canvas &pending() const noexcept {return pending_;}
+    void reset() noexcept {pending_={};} // renderer reset owns the displayed slot
+    bool append(const Pair &p,const CanvasSpace &space,const ImageQuad &image,Submit submit) {
+        if(!submit || !metadata(p,space) || !hud_packets::current(p) ||
+           space.display!=window_ui::display())return false;
+        if(pending_.frame && p.first.epoch==pending_.owner_epoch && p.first.frame<pending_.frame)return false;
+        const bool continuation=pending_.frame==p.first.frame && pending_.owner_epoch==p.first.epoch && pending_.space==space;
+        if(continuation && pending_.images.size()>=256)return false;
+        try {
+            window_ui::Canvas candidate;
+            if(continuation)candidate=pending_;
+            else {candidate.space=space;candidate.frame=p.first.frame;candidate.owner_epoch=p.first.epoch;candidate.layer=window_ui::Layer::hud;}
+            candidate.images.push_back(image);
+            if(!window_ui::valid(candidate) || !submit(candidate))return false;
+            pending_=std::move(candidate);return true;
+        } catch(const std::bad_alloc &) {return false;}
+    }
+};
+} // namespace at1::hud_canvas

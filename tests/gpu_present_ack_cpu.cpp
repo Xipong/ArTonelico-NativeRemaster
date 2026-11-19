@@ -1,6 +1,6 @@
 // CPU fake C API; draw recording alone is stubbed by test_gpu_present_ack.py.
 // Real present(), post job/worker/drain and async capture block are compiled.
-namespace fake { int display_calls = 0; }
+namespace fake { int display_calls = 0; bool window_layer_encoded=false; }
 #include "gpu_present_scopes.cpp"
 #include <stdexcept>
 
@@ -17,6 +17,7 @@ bool outstanding_image = false;
 WGPUSurfaceGetCurrentTextureStatus acquire = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
 WGPUStatus present_status = WGPUStatus_Success;
 bool missing_texture = false, missing_view = false;
+std::uint64_t expected_window_frame=0;bool expected_window_receipt=false,window_ack_valid=true;
 std::uint64_t latest_ee_frame = 0;
 WGPUTexture texture = reinterpret_cast<WGPUTexture>(2);
 WGPUTextureView target = reinterpret_cast<WGPUTextureView>(3);
@@ -37,6 +38,8 @@ namespace ps2 {
 void native_pointer_presented(std::uint64_t frame, bool success) {
     std::lock_guard lock(fake::mutex);
     if (fake::inside_present) std::abort(); // an ack before surfacePresent returns is invalid
+    if(frame==fake::expected_window_frame)
+        fake::window_ack_valid=at1::window_ui::presented(frame,9,77)==fake::expected_window_receipt;
     fake::acks.push_back({frame, success});
 }
 }
@@ -67,6 +70,7 @@ WGPUStatus wgpuSurfacePresent(WGPUSurface) {
 }
 void wgpuSurfaceConfigure(WGPUSurface, const WGPUSurfaceConfiguration *) {}
 void wgpuTextureViewRelease(WGPUTextureView) { ++fake::view_releases; }
+void wgpuBindGroupRelease(WGPUBindGroup) {}
 void wgpuTextureRelease(WGPUTexture) {
     // A failed view is an explicit discard in this fixture; a successful view
     // must reach native present, not be abandoned by a late cap veto.
@@ -219,6 +223,27 @@ int main() {
               "second capped menu redraw acquired an image");
         check(fake::events().size() == expected, "menu redraw acknowledged an unrelated source");
         host_presentation::boundary.configure(0);
+        // A native page needs its own encoded layer and native completion.
+        // Successful presentation of the game image alone is insufficient.
+        namespace ui=at1::window_ui;
+        ui::publish_display({1280,720,1280,720,9});
+        for(unsigned kind=0;kind<3;++kind) {
+            const std::uint64_t frame=900+kind;
+            auto layer=std::make_shared<WindowLayer>();layer->packet.space=ui::space();
+            layer->packet.frame=frame;layer->packet.owner_epoch=77;
+            check(g_window_pictures.stage(layer),"window layer source staging");
+            check(!ui::presented(frame,9,77),"submission invented a native receipt");
+            fake::window_layer_encoded=kind!=1;
+            fake::expected_window_frame=frame;fake::expected_window_receipt=kind==0;
+            fake::present_status=kind==2?WGPUStatus_Error:WGPUStatus_Success;
+            check(present(src,frame),"window layer source not handled");post::drain();
+            check(fake::window_ack_valid,"window layer native acknowledgement must precede pointer ACK");
+            fake::expect_ack(++expected,frame,kind!=2);
+            check(ui::presented(frame,9,77)==(kind==0),"window receipt ignored render/present outcome");
+        }
+        fake::window_layer_encoded=false;fake::expected_window_frame=0;fake::present_status=WGPUStatus_Success;
+        ui::publish_display({1280,720,1280,720,10});
+        check(!ui::presented(900,9,77),"viewport change retained native proof");
         g_surface = nullptr;
         check(!present(src, 600), "no-surface must preserve handled=false");
         check(fake::events().size() == expected, "unhandled source stole fallback ACK ownership");

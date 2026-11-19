@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 namespace at1::window_ui {
@@ -22,11 +23,16 @@ struct GlyphQuad {
     native_ui::Glyph glyph;
     std::uint32_t rgba = 0xffffffffu;
 };
+enum class ImageSampling { area, nearest };
 struct ImageQuad {
     ui_coordinates::RectD bounds;
     std::uint32_t width{},height{};
     std::vector<std::uint32_t> pixels; // owned straight-alpha RGBA8 source texels
     std::uint32_t rgba=0xffffffffu;
+    // Texel coordinates in this owned image. Absent means the whole image;
+    // decreasing endpoints mirror an axis without changing source pixels.
+    std::optional<ui_coordinates::RectD> source_uv{};
+    ImageSampling sampling=ImageSampling::area;
 };
 enum class Layer { hud, modal };
 struct Canvas {
@@ -39,6 +45,7 @@ struct Canvas {
 };
 struct PresentTicket {
     std::uint64_t frame{},revision{},owner_epoch{};
+    Layer layer=Layer::modal;
     bool operator==(const PresentTicket &) const = default;
 };
 inline std::mutex display_mutex;
@@ -68,10 +75,10 @@ inline void record_presented(PresentTicket ticket,bool success) {
     if(!success) {if(it!=successful_presents.end())*it={};return;}
     if(it==successful_presents.end())successful_presents[present_cursor++%successful_presents.size()]=ticket;
 }
-inline bool presented(std::uint64_t frame,std::uint64_t revision,std::uint64_t owner_epoch) {
+inline bool presented(std::uint64_t frame,std::uint64_t revision,std::uint64_t owner_epoch,Layer layer=Layer::modal) {
     std::lock_guard lock(display_mutex);
     if(!frame || !owner_epoch || revision!=current_display.revision)return false;
-    return std::find(successful_presents.begin(),successful_presents.end(),PresentTicket{frame,revision,owner_epoch})!=successful_presents.end();
+    return std::find(successful_presents.begin(),successful_presents.end(),PresentTicket{frame,revision,owner_epoch,layer})!=successful_presents.end();
 }
 inline bool valid_bounds(const ui_coordinates::CanvasSpace &s,ui_coordinates::RectD r) {
     return std::isfinite(r.left) && std::isfinite(r.top) && std::isfinite(r.right) && std::isfinite(r.bottom) &&
@@ -79,6 +86,7 @@ inline bool valid_bounds(const ui_coordinates::CanvasSpace &s,ui_coordinates::Re
 }
 inline bool valid(const Canvas &c) {
     if(!ui_coordinates::valid(c.space) || !c.frame || !c.owner_epoch ||
+       (c.layer!=Layer::hud && c.layer!=Layer::modal) ||
        c.fills.size()>1024 || c.glyphs.size()>2048 || c.images.size()>256 ||
        (c.fills.empty() && c.glyphs.empty() && c.images.empty()))return false;
     for(const auto &f:c.fills)if(!valid_bounds(c.space,f.bounds))return false;
@@ -89,6 +97,14 @@ inline bool valid(const Canvas &c) {
     for(const auto &q:c.images) {
         if(!q.width || !q.height || q.width>4096 || q.height>4096 ||
            std::uint64_t(q.width)*q.height!=q.pixels.size() || !valid_bounds(c.space,q.bounds))return false;
+        if(q.sampling!=ImageSampling::area && q.sampling!=ImageSampling::nearest)return false;
+        if(q.source_uv) {
+            const auto uv=*q.source_uv;
+            if(!std::isfinite(uv.left) || !std::isfinite(uv.top) || !std::isfinite(uv.right) || !std::isfinite(uv.bottom) ||
+               uv.left==uv.right || uv.top==uv.bottom ||
+               std::min(uv.left,uv.right)<0 || std::max(uv.left,uv.right)>q.width ||
+               std::min(uv.top,uv.bottom)<0 || std::max(uv.top,uv.bottom)>q.height)return false;
+        }
         image_pixels+=q.pixels.size();
     }
     if(image_pixels>4*1024*1024)return false;
@@ -103,13 +119,14 @@ inline bool submit(const Canvas &c) {
     return fn && valid(c) && fn(c);
 }
 
-// The vertex/fragment pipeline reads this 32-byte immutable record. Its bounds
+// The vertex/fragment pipeline reads this 48-byte immutable record. Its bounds
 // are modern logical positions; physical edge coverage is evaluated on GPU.
 struct Draw {
     float left{},top{},right{},bottom{};
     std::uint32_t rgba{},side{},offset{},reserved{}; // side=0 fill, else24/96
+    float u0{},v0{},u1{},v1{};
 };
-static_assert(sizeof(Draw)==32);
+static_assert(sizeof(Draw)==48);
 struct Packet {
     ui_coordinates::CanvasSpace space;
     std::uint64_t frame{},owner_epoch{};
@@ -128,8 +145,10 @@ inline bool encode(const Canvas &c,Packet &out) {
     for(const auto &q:c.images) {
         const auto offset=unsigned(next.atlas.size());
         next.atlas.insert(next.atlas.end(),q.pixels.begin(),q.pixels.end());
+        const auto uv=q.source_uv.value_or(ui_coordinates::RectD{0,0,double(q.width),double(q.height)});
         next.draws.push_back({float(q.bounds.left),float(q.bounds.top),float(q.bounds.right),float(q.bounds.bottom),
-            q.rgba,0x80000000u|q.width,offset,q.height});
+            q.rgba,0x80000000u|(q.sampling==ImageSampling::nearest?0x40000000u:0u)|q.width,offset,q.height,
+            float(uv.left),float(uv.top),float(uv.right),float(uv.bottom)});
     }
     struct Tile {const native_ui::Glyph *glyph;unsigned offset;};
     std::vector<Tile> tiles;
@@ -148,8 +167,9 @@ inline bool encode(const Canvas &c,Packet &out) {
             for(unsigned i=0;i<count;i+=4)next.atlas.push_back(unsigned(bytes[i]) | unsigned(bytes[i+1])<<8 |
                 unsigned(bytes[i+2])<<16 | unsigned(bytes[i+3])<<24);
         }
+        const auto side=high?96u:24u;
         next.draws.push_back({float(q.x),float(q.y),float(q.x+q.tile_size),float(q.y+q.tile_size),
-            q.rgba,high?96u:24u,offset,0});
+            q.rgba,side,offset,0,0,0,float(side),float(side)});
     }
     // Every bind group has a valid nonempty storage binding, including a page
     // that contains only vector plates. No shader reads this padding as ink.
@@ -169,6 +189,9 @@ public:
     }
     void seal(std::uint64_t frame) {
         if(frame && frame==last_frame_)return; // same retained source
+        // Caller has drained the preceding presentation. A new source cannot
+        // keep interaction proof for a page absent from this picture.
+        reset_presented();
         shown_={};
         for(unsigned i=0;i<2;++i) {
             if(frame && pending_[i] && pending_[i]->packet.frame==frame)shown_[i]=std::move(pending_[i]);

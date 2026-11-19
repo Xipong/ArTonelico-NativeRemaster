@@ -1205,11 +1205,15 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
     for (const auto &s:ready) {
         if (!s.frame || s.epoch!=epoch_ || s.owner!=owner_) continue;
         if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) { revoke(); continue; }
+        // Native PC children own a separately presented full-window canvas.
+        // Its exact display/geometry/modal receipt is checked by pointer_present;
+        // the game's fitted source aspect cannot admit or reject that layer.
+        const bool native_pc=owner_==Owner::pc_page && !s.pc.root && s.pc.native_canvas;
         // Source keyboard ownership does not depend on a coordinate transform.
-        // Pointer admission does: movie/mixed fallback may use another aspect.
-        if (!s.viewport_matches && owner_!=Owner::main_menu &&
+        // Source pointer admission does: movie/mixed fallback may use another aspect.
+        if (!s.viewport_matches && !native_pc && owner_!=Owner::main_menu &&
             owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && owner_!=Owner::movie_theater && owner_!=Owner::gallery && owner_!=Owner::grathnode && owner_!=Owner::reyvateil && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
-        if (!s.viewport_matches) {
+        if (!s.viewport_matches && !native_pc) {
             main_cancel_pending_=false;main_cancel_image_={};
             transport_.clear();menu_.cancel();recipe_.cancel();items_.cancel();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
@@ -1255,6 +1259,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             pc_presented_generation_=s.pc.generation;
             desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!s.pc.root,
                 !s.pc.root || std::any_of(s.pc.original.begin(),s.pc.original.end(),[](const auto &t){return t.shown;})};
+            surface.space=native_pc?desktop_input::PointerSpace::native_canvas:desktop_input::PointerSpace::source_scene;
             if(s.pc.root)for(unsigned i=0;i<2;++i)if(s.pc.original[18+i].shown) {
                 const auto &r=s.pc.original[18+i].bounds16;
                 surface.drag_owner=epoch_;

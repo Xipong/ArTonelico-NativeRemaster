@@ -36,6 +36,7 @@ int main() {
     assert(window);
     State state;state.bind(window);state.set_focus(true);
     /*RESIZE_WIRING*/
+    const auto before_initial=at1::window_ui::display();
     state.publish_environment(false,true);
     auto &bridge=pointer_bridge();
     const auto first=bridge.environment();
@@ -46,7 +47,7 @@ int main() {
     assert(metrics.revision==first.viewport_revision);
     assert(at1::window_ui::space().width==1920 && at1::window_ui::space().height==1080);
     assert(ps2::resized.size()==1 && ps2::resized.back()==(std::array<unsigned,2>{1600,900}));
-    assert(ps2::before_resize.back().revision==0); // resize precedes publication
+    assert(ps2::before_resize.back()==before_initial); // resize precedes geometry publication
     state.publish_environment(false,true);
     assert(bridge.environment().viewport_revision==first.viewport_revision && ps2::resized.size()==1);
 
@@ -113,6 +114,39 @@ int main() {
     assert(odd.display.client_width==1281 && odd.display.client_height==721);
     assert(odd.display.revision==bridge.environment().viewport_revision && ps2::resized.size()==3);
 
+    // Loss+gain and host-menu suppression are observable even if the EE never
+    // sampled the intermediate unavailable state. Both publications share the
+    // new token immediately, while an unchanged later geometry poll preserves it.
+    surface.drag_owner=0;surface.drag_regions={};
+    for(unsigned boundary=0;boundary<3;++boundary) {
+        state.publish_environment(false,true);bridge.publish(surface);
+        const auto before=bridge.environment();
+        at1::window_ui::record_presented({frame,before.viewport_revision,99},true);
+        mouse(SDL_MOUSEBUTTONDOWN,50,360);
+        assert(at1::window_ui::presented(frame,before.viewport_revision,99));
+        if(boundary==0) {
+            state.set_focus(false);
+            assert(!bridge.environment().focused);
+            assert(bridge.environment().viewport_revision>before.viewport_revision);
+            assert(!at1::window_ui::presented(frame,before.viewport_revision,99));
+            state.set_focus(true);
+        } else if(boundary==1)state.suppress();
+        else state.publish_environment(false,false);
+        assert(bridge.environment().viewport_revision>before.viewport_revision);
+        assert(at1::window_ui::display().revision==bridge.environment().viewport_revision);
+        assert(!at1::window_ui::presented(frame,before.viewport_revision,99));
+        state.publish_environment(false,true);
+        const auto resumed=bridge.environment();
+        assert(resumed.focused&&resumed.viewport_revision>before.viewport_revision);
+        assert(resumed.client_width==before.client_width&&resumed.drawable_width==before.drawable_width);
+        state.set_focus(true);state.publish_environment(false,true);
+        assert(bridge.environment().viewport_revision==resumed.viewport_revision);
+        drain(false);assert(!bridge.take(frame,generation,command));
+        mouse(SDL_MOUSEBUTTONUP,50,360);
+        bridge.publish(surface);mouse(SDL_MOUSEBUTTONDOWN,50,360);mouse(SDL_MOUSEBUTTONUP,50,360);drain();
+        assert(bridge.take(frame,generation,command));
+    }
+
     // Rendering metrics remain available without input focus. A minimized or
     // invalid drawable cannot admit a native pointer surface or resize to zero.
     state.set_focus(false);state.publish_environment(false,true);
@@ -120,5 +154,5 @@ int main() {
     drawable={0,0};state.publish_environment(false,true);
     assert(!at1::ui_coordinates::valid(at1::window_ui::space()) && ps2::resized.size()==3);
     bridge.set_event_sink({});SDL_DestroyWindow(window);SDL_Quit();
-    std::puts("host display metrics PASS: real SDL events, whole-window canvas, source bars, DPI resize and shared epochs");
+    std::puts("host display metrics PASS: real SDL events, whole-window canvas, source bars, DPI resize, focus/menu revocation and shared epochs");
 }

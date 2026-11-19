@@ -5,6 +5,7 @@
 #include "at1_widescreen.hpp"
 #include "at1_system_menu.hpp"
 #include "at1_caption_transport.hpp"
+#include "at1_window_ui.hpp"
 
 #include "gif.hpp"
 #include "queue.hpp"
@@ -73,6 +74,7 @@ constexpr bool gpu_on() { return false; }
 // includes the VU outbox, and no pointer/pending native work enters a savestate.
 struct NativeUiRequest : std::enable_shared_from_this<NativeUiRequest> {
     const at1::native_ui::Canvas *canvas = nullptr;
+    const at1::window_ui::Canvas *window = nullptr;
     std::atomic<std::uint32_t> done{0};
     bool accepted = false;
 };
@@ -147,6 +149,26 @@ bool submit_native_ui(const at1::native_ui::Canvas &canvas) {
     queue::outbox().flush();
     for (auto done = request->done.load(std::memory_order_acquire); !done; done = request->done.load(std::memory_order_acquire))
         queue::wait(request->done, done);
+    return request->accepted;
+}
+
+bool render_window_ui(const at1::window_ui::Canvas &canvas) {
+#ifdef PS2_GPU
+    return gpu::draw_window_ui(canvas);
+#else
+    (void)canvas;return false;
+#endif
+}
+bool submit_window_ui(const at1::window_ui::Canvas &canvas) {
+    if(!at1::window_ui::valid(canvas))return false;
+    if(!queue::active())return render_window_ui(canvas);
+    if(queue::role()!=queue::Role::Emulation)return false;
+    auto request=std::make_shared<NativeUiRequest>();request->window=&canvas;
+    const auto pointer=reinterpret_cast<std::uintptr_t>(request.get());
+    queue::post(queue::kNativeUi,0,0,&pointer,sizeof pointer);
+    queue::outbox().flush();
+    for(auto done=request->done.load(std::memory_order_acquire);!done;done=request->done.load(std::memory_order_acquire))
+        queue::wait(request->done,done);
     return request->accepted;
 }
 
@@ -569,6 +591,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
     if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
+    at1::window_ui::install(submit_window_ui);
     at1::native_ui::packet_consumer::invalidate_claims.store(at1::native_packets::reset);
     at1::native_ui::packet_consumer::consume.store(consume_native_packet);
 #else
@@ -1648,7 +1671,7 @@ Rendered render_pending(const std::function<void(const DisplayRegs &)> &on_prese
             std::uintptr_t pointer;
             std::memcpy(&pointer, payload, sizeof pointer);
             auto request = reinterpret_cast<NativeUiRequest *>(pointer)->shared_from_this();
-            request->accepted = !h.arg0 && render_native_ui(*request->canvas);
+            request->accepted = !h.arg0 && (request->window?render_window_ui(*request->window):render_native_ui(*request->canvas));
             request->done.store(1, std::memory_order_release);
             queue::notify(request->done);
             break;

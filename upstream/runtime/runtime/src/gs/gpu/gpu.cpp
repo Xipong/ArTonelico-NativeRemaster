@@ -62,6 +62,7 @@
 
 extern const char kGsShader[];
 extern const char kBlitShader[];
+extern const char kWindowUiShader[];
 
 namespace ps2::gs {
 void swizzle_tables(std::vector<std::uint32_t> &out);
@@ -95,10 +96,12 @@ void start_present(std::uint64_t frame) {
 }
 // Presentation owner only: never read the EE's latest frame or mutable draw.
 // Zero is an untracked redraw, not a submitted choice snapshot.
-void acknowledge_present(std::uint64_t frame, bool success) {
+using WindowReceipts=std::array<at1::window_ui::PresentTicket,2>;
+void acknowledge_present(std::uint64_t frame, bool success,WindowReceipts receipts={}) {
     if (!g_present_inflight.exchange(false)) return; // terminal loss and completion cannot both retire it
     g_inflight_present_frame.store(0);
     host_presentation::completed(success);
+    for(const auto &ticket:receipts)at1::window_ui::record_presented(ticket,success);
     if (frame) native_pointer_presented(frame, success);
 }
 void fail_lost_presentation() {
@@ -187,6 +190,22 @@ struct Overlay {
     std::uint32_t x = 0, y = 0, width = 0, height = 0;
     bool on = false;
 } g_overlay;
+struct WindowLayer {
+    at1::window_ui::Packet packet;
+    WGPUBindGroup group=nullptr;
+    WGPUBuffer surface=nullptr,draws=nullptr,atlas=nullptr;
+    ~WindowLayer() {
+        if(group)wgpuBindGroupRelease(group);
+        if(surface)wgpuBufferRelease(surface);
+        if(draws)wgpuBufferRelease(draws);
+        if(atlas)wgpuBufferRelease(atlas);
+    }
+};
+at1::window_ui::Pictures<WindowLayer> g_window_pictures;
+WGPURenderPipeline g_window_pipeline=nullptr;
+WGPUBindGroupLayout g_window_layout=nullptr;
+WindowReceipts encode_window_ui(WGPURenderPassEncoder pass);
+WindowReceipts g_encoded_window_receipts{}; // sync completion only; async copies into its job
 std::uint32_t g_field = 0, g_last_width = 0, g_last_height = 0;
 bool g_have_previous = false;
 std::uint32_t g_scale = 1, g_copy_words = 1u << 20, g_field_words = 1u << 19;
@@ -531,6 +550,7 @@ struct Job {
     WGPUTexture texture = nullptr;  // present this surface texture after the submit (with its view)
     WGPUTextureView view = nullptr;
     std::uint64_t present_frame = 0;  // travels with this encoder/texture, never a later global frame
+    WindowReceipts window_receipts{};
     rb::Token readback_profile;  // diagnostic identity only; no guest/scheduling state
     WGPUBuffer data = nullptr, params = nullptr;
     bool measure = false, writes = false;  // writes: the job writes the arena, shape and parameter records first
@@ -2198,16 +2218,17 @@ void run(Job &j) {
         bool presented = false;
         require_live_device();
         presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
-        acknowledge_present(j.present_frame, presented);
+        acknowledge_present(j.present_frame, presented,j.window_receipts);
         if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
         wgpuTextureViewRelease(j.view);
         wgpuTextureRelease(j.texture);
     } else if (j.present_frame) {
         // A tracked presentation that lost its view must retire negatively;
         // ordinary compute-only jobs are not failed presentation attempts.
-        acknowledge_present(j.present_frame, false);
+        acknowledge_present(j.present_frame, false,j.window_receipts);
     }
     j.present_frame = 0;
+    j.window_receipts={};
     j.enc = nullptr;
     j.view = nullptr;
     j.texture = nullptr;
@@ -2583,6 +2604,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuCommandEncoderResolveQuerySet(enc, g_queries, 0, 2, g_query_resolve, 0);
         wgpuCommandEncoderCopyBufferToBuffer(enc, g_query_resolve, 0, g_query_read, 0, 16);
     }
+    g_encoded_window_receipts={};
     if (present_view) {
         wt::Scope s(wt::kRenderPass);
         WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
@@ -2604,6 +2626,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         wgpuRenderPassEncoderSetPipeline(rp, g_blit);
         wgpuRenderPassEncoderSetBindGroup(rp, 0, g_picture.pc_scene ? g_scene_group : g_blit_group, 0, nullptr);
         wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
+        g_encoded_window_receipts=encode_window_ui(rp);
         if (g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
             // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
             const std::uint32_t ox = std::min(g_overlay.x, g_surface_width - 1), oy = std::min(g_overlay.y, g_surface_height - 1);
@@ -2627,6 +2650,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         j.params = g_params;
         if (present_view) j.view = present_view, j.texture = post::g_present_texture;
         j.present_frame = present_view ? present_frame : 0;
+        j.window_receipts=g_encoded_window_receipts;
         j.writes = post_writes;
         j.blit = post_blit;
         if (post_blit) std::memcpy(j.blit_words, post::g_blit, sizeof post::g_blit), post::g_blit_pending = false;
@@ -4132,6 +4156,98 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     return true;
 }
 
+namespace {
+bool make_window_ui_pipeline() {
+    if(g_window_pipeline)return true;
+    WGPUShaderSourceWGSL source=WGPU_SHADER_SOURCE_WGSL_INIT;source.code=view(kWindowUiShader);
+    WGPUShaderModuleDescriptor md=WGPU_SHADER_MODULE_DESCRIPTOR_INIT;md.nextInChain=&source.chain;
+    const auto module=wgpuDeviceCreateShaderModule(g_device,&md);
+    if(!module)return false;
+    WGPUBindGroupLayoutEntry entries[3]={WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    for(unsigned i=0;i<3;++i) {
+        entries[i].binding=i;
+        entries[i].visibility=i==2?WGPUShaderStage_Fragment:WGPUShaderStage_Vertex|WGPUShaderStage_Fragment;
+        entries[i].buffer.type=i?WGPUBufferBindingType_ReadOnlyStorage:WGPUBufferBindingType_Uniform;
+    }
+    entries[0].buffer.minBindingSize=16;
+    WGPUBindGroupLayoutDescriptor ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=3;ld.entries=entries;
+    const auto layout=wgpuDeviceCreateBindGroupLayout(g_device,&ld);
+    if(!layout){wgpuShaderModuleRelease(module);return false;}
+    WGPUPipelineLayoutDescriptor pld=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pld.bindGroupLayoutCount=1;pld.bindGroupLayouts=&layout;
+    const auto pipeline_layout=wgpuDeviceCreatePipelineLayout(g_device,&pld);
+    if(!pipeline_layout){wgpuBindGroupLayoutRelease(layout);wgpuShaderModuleRelease(module);return false;}
+    WGPUBlendState blend=WGPU_BLEND_STATE_INIT;
+    blend.color.operation=blend.alpha.operation=WGPUBlendOperation_Add;
+    blend.color.srcFactor=WGPUBlendFactor_SrcAlpha;blend.color.dstFactor=WGPUBlendFactor_OneMinusSrcAlpha;
+    blend.alpha.srcFactor=WGPUBlendFactor_One;blend.alpha.dstFactor=WGPUBlendFactor_OneMinusSrcAlpha;
+    WGPUColorTargetState color=WGPU_COLOR_TARGET_STATE_INIT;color.format=g_surface_format;color.blend=&blend;
+    WGPUFragmentState fragment=WGPU_FRAGMENT_STATE_INIT;fragment.module=module;fragment.entryPoint=view("fs");fragment.targetCount=1;fragment.targets=&color;
+    WGPURenderPipelineDescriptor rd=WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
+    rd.layout=pipeline_layout;rd.vertex.module=module;rd.vertex.entryPoint=view("vs");rd.fragment=&fragment;
+    rd.primitive.topology=WGPUPrimitiveTopology_TriangleList;rd.primitive.cullMode=WGPUCullMode_None;
+    g_window_pipeline=wgpuDeviceCreateRenderPipeline(g_device,&rd);
+    wgpuPipelineLayoutRelease(pipeline_layout);wgpuShaderModuleRelease(module);
+    if(!g_window_pipeline){wgpuBindGroupLayoutRelease(layout);return false;}
+    g_window_layout=layout;return true;
+}
+WindowReceipts encode_window_ui(WGPURenderPassEncoder pass) {
+    WindowReceipts receipts{};
+    if(!g_window_pipeline || !g_surface_width || !g_surface_height)return receipts;
+    const auto current=at1::window_ui::display();
+    if(current.drawable_width!=int(g_surface_width) || current.drawable_height!=int(g_surface_height))return receipts;
+    const auto layers=g_window_pictures.shown(current);
+    for(unsigned i=0;i<layers.size();++i)if(const auto &layer=layers[i];layer && layer->group) {
+        wgpuRenderPassEncoderSetViewport(pass,0,0,float(g_surface_width),float(g_surface_height),0,1);
+        wgpuRenderPassEncoderSetScissorRect(pass,0,0,g_surface_width,g_surface_height);
+        wgpuRenderPassEncoderSetPipeline(pass,g_window_pipeline);
+        wgpuRenderPassEncoderSetBindGroup(pass,0,layer->group,0,nullptr);
+        wgpuRenderPassEncoderDraw(pass,6,std::uint32_t(layer->packet.draws.size()),0,0);
+        receipts[i]={layer->packet.frame,layer->packet.space.display.revision,layer->packet.owner_epoch,layer->packet.layer};
+    }
+    return receipts;
+}
+}
+
+bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **reason) {
+    if(reason)*reason=nullptr;
+    const auto refuse=[&](const char *why){if(reason)*reason=why;return false;};
+    if(g_mode!=Mode::primary || !g_device || !g_surface || g_device_lost.load(std::memory_order_acquire))return refuse("window-renderer-unavailable");
+    if(!at1::window_ui::valid(canvas))return refuse("invalid-window-canvas");
+    const auto current=at1::window_ui::display();
+    if(!at1::window_ui::same_display(canvas.space.display,current) ||
+       current.drawable_width!=int(g_surface_width) || current.drawable_height!=int(g_surface_height))return refuse("stale-window-geometry");
+    try {
+        auto layer=std::make_shared<WindowLayer>();
+        if(!at1::window_ui::encode(canvas,layer->packet))return refuse("window-payload-invalid");
+        const auto draw_bytes=layer->packet.draws.size()*sizeof(at1::window_ui::Draw);
+        const auto atlas_bytes=layer->packet.atlas.size()*sizeof(std::uint32_t);
+        const auto limit=std::min(g_video_limits.maxBufferSize,g_video_limits.maxStorageBufferBindingSize);
+        if(draw_bytes>limit || atlas_bytes>limit)return refuse("window-payload-device-limit");
+        if(!make_window_ui_pipeline())return refuse("window-pipeline-unavailable");
+        const auto buffer=[&](std::size_t bytes,WGPUBufferUsage usage) {
+            WGPUBufferDescriptor desc=WGPU_BUFFER_DESCRIPTOR_INIT;desc.size=bytes;desc.usage=usage|WGPUBufferUsage_CopyDst;
+            return wgpuDeviceCreateBuffer(g_device,&desc);
+        };
+        layer->surface=buffer(16,WGPUBufferUsage_Uniform);
+        layer->draws=buffer(draw_bytes,WGPUBufferUsage_Storage);layer->atlas=buffer(atlas_bytes,WGPUBufferUsage_Storage);
+        if(!layer->surface || !layer->draws || !layer->atlas)return refuse("window-buffer-allocation");
+        const float surface[]{float(current.drawable_width),float(current.drawable_height),float(canvas.space.width),float(canvas.space.height)};
+        wgpuQueueWriteBuffer(g_queue,layer->surface,0,surface,sizeof surface);
+        wgpuQueueWriteBuffer(g_queue,layer->draws,0,layer->packet.draws.data(),draw_bytes);
+        wgpuQueueWriteBuffer(g_queue,layer->atlas,0,layer->packet.atlas.data(),atlas_bytes);
+        WGPUBindGroupEntry entries[3]={WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+        const WGPUBuffer buffers[]{layer->surface,layer->draws,layer->atlas};
+        for(unsigned i=0;i<3;++i){entries[i].binding=i;entries[i].buffer=buffers[i];entries[i].size=WGPU_WHOLE_SIZE;}
+        WGPUBindGroupDescriptor desc=WGPU_BIND_GROUP_DESCRIPTOR_INIT;desc.layout=g_window_layout;desc.entryCount=3;desc.entries=entries;
+        layer->group=wgpuDeviceCreateBindGroup(g_device,&desc);
+        if(!layer->group)return refuse("window-group-allocation");
+        // A late/dropped source cannot overwrite a retained page. Each GPU
+        // allocation is immutable; an encoded async job owns its references.
+        if(!g_window_pictures.stage(std::move(layer)))return refuse("window-source-retired");
+        return true;
+    } catch(const std::bad_alloc &) {return refuse("window-payload-allocation");}
+}
+
 namespace native_rt_nearest = ::ps2::gs::compat::rt_nearest;
 
 namespace rt_trace {
@@ -5429,6 +5545,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
     post::g_blit_pending = true;
     g_picture.available = true;
     g_picture.frame = frame;
+    g_window_pictures.seal(frame);
     // Seal diagnostic provenance at ingest. Never sample the EE clock in a
     // scheduled repeat or from the submit worker. Inline vblank owns the EE.
     if (g_present_capture.armed())
@@ -5501,7 +5618,7 @@ bool present(const DisplaySource &src, std::uint64_t frame, int aspect_override)
             presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
         }
         // Browser implicit presentation is not an established native ack point.
-        acknowledge_present(frame, presented);
+        acknowledge_present(frame, presented,g_encoded_window_receipts);
         if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
         ps2::hitch::enter_present_stage(nullptr);
         if (log.on) log.lap(log.present);
@@ -5653,6 +5770,8 @@ void suspend_presentation() {
 void reset_presentation() {
     suspend_presentation();
     g_picture = {};
+    g_window_pictures.reset();
+    at1::window_ui::reset_presented();
     if (g_pc_scene) hw::scene_reset();
     g_field = g_last_width = g_last_height = 0;
     g_have_previous = false;
@@ -5725,7 +5844,7 @@ bool present_again() {
     bool presented = false;
     require_live_device();
     presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;
-    acknowledge_present(frame, presented);
+    acknowledge_present(frame, presented,g_encoded_window_receipts);
     if (g_present_capture.pending()) g_present_capture.complete(g_device, presented);
     wgpuTextureViewRelease(target);
     wgpuTextureRelease(st.texture);

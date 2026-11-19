@@ -60,7 +60,7 @@ class HostPresentation(unittest.TestCase):
         self.assertIn('reset_presentation();', reset)  # hard/soft reset and load's existing seam
         self.assertIn('reset_downloads(true); // before direct queue writes', source)
         self.assertIn('j.present_frame = present_view ? present_frame : 0;', source)
-        self.assertIn('acknowledge_present(j.present_frame, presented);', source)
+        self.assertIn('acknowledge_present(j.present_frame, presented,j.window_receipts);', source)
         self.assertIn('fail_lost_presentation();', source)
         self.assertIn('static_cast<int>(post::g_blit[5])', source)  # viewport and shader agree
         self.assertIn('g_picture.widescreen', source)
