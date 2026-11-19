@@ -51,8 +51,14 @@ def put_sources(folder):
                          '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n')
         (folder / f'unit_{unit}.cpp').write_text(text)
     tiles = {}
-    for _, start, end, base, src, offset in wide.BATTLE_HUD_TILES:
-        tiles.setdefault((start, end), []).append(f'    st64((c.r[{base}].w[0] + {offset}u), c.r[{src}].d[0]);\n')
+    for pc, start, end, base, src, offset in wide.BATTLE_HUD_TILES:
+        store = f'st64((c.r[{base}].w[0] + {offset}u), c.r[{src}].d[0]);'
+        if pc == 0x1205c0:
+            line = ('    { const bool t = c.r[23].d[0] != c.r[15].d[0]; '
+                    + store + '  if (t) { goto L_00120724; } }\n')
+        else:
+            line = '    '+store+'\n'
+        tiles.setdefault((start, end), []).append(line)
     (folder / 'unit_0008.cpp').write_text('#include "units.hpp"\nL_00120C80:\n' + ''.join(
         f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n' for _, src, offset in wide.TILED_SITES) + 'L_00120CB0:\n' + ''.join(
         f'L_{start}:\n'+''.join(stores)+f'L_{end}:\n' for (start,end),stores in tiles.items()))
@@ -66,7 +72,16 @@ def put_sources(folder):
         'L_0012687C:\n'
         '    st32((c.r[12].w[0] + 68u), c.r[14].w[0]);\n'
         '    st32((c.r[12].w[0] + 100u), c.r[15].w[0]);\n')
-    (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR)
+    for owner in wide.VISIBILITY_UNITS:
+        path = folder / owner
+        source = path.read_text() if path.exists() else '#include "units.hpp"\n'
+        for pc, unit in wide.VISIBILITY_SITES:
+            if unit == owner:
+                source += (f'L_{pc:08X}:\n    {{ const bool t = c.r[2].d[0] != 0ull; '
+                           'if (t) { return; } }\n' + f'L_{pc+8:08X}:\n')
+        path.write_text(source)
+    (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR +
+        'L_0014FCCC:\nL_0014FCEC:\n' + wide.MODEL_VISIBILITY_OLD + 'L_0014FD2C:\n')
     (folder / wide.GAUGE_UNIT).write_text('#include "units.hpp"\n' + ''.join(
         f'L_{start:08X}:\n    // fake prep\n    c.budget -= {budget};\n'
         f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{resume:08X}u); fake_draw(); }}\n'
@@ -96,11 +111,80 @@ def bound(tmp_path, synthetic_elf, monkeypatch):
     monkeypatch.setattr(wide, 'ELF_SHA256', digest)
     source = put_sources(tmp_path / 'raw')
     monkeypatch.setattr(wide, 'COMPOSITION_UNITS', {n: wide.sha((source/n).read_bytes()) for n in wide.COMPOSITION_UNITS})
+    monkeypatch.setattr(wide, 'VISIBILITY_UNITS', {n: wide.sha((source/n).read_bytes()) for n in wide.VISIBILITY_UNITS})
     return source, elf, wide.snapshot(source, elf)
 
 
 def contents(folder):
     return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def test_battle_hud_delay_slot_observes_both_branch_outcomes(bound, tmp_path):
+    """Compile the emitted delay-slot seam; neither branch may skip its observer."""
+    source, _, _ = bound
+    transformed, _ = wide.composition_transform(contents(source), apply=True)
+    unit = transformed['unit_0008.cpp'].decode()
+    body = unit[unit.index('L_00120570:\n'):unit.index('L_00120620:\n')]
+    condition = 'const bool t = c.r[23].d[0] != c.r[15].d[0];'
+    store = 'st64((c.r[13].w[0] + 88u), c.r[14].d[0]);'
+    observe = 'hud_panel_store(c, 0x49d7c8u, (c.r[13].w[0] + 88u)'
+    assert body.count(condition) == 1
+    assert body.index(condition) < body.index(store) < body.index(observe) < body.index('if (t)')
+    cpp = tmp_path / 'delay-slot.cpp'
+    cpp.write_text(r'''
+#include <array>
+#include <cassert>
+#include <cstdint>
+#include <cstring>
+union Register { std::uint64_t d[2]; std::uint32_t w[4]; };
+struct Cpu { std::array<Register,32> r{}; };
+std::array<std::uint64_t,2> packet{};
+unsigned observations{}, stamps{};
+void st64(std::uint32_t address,std::uint64_t value) {
+    assert(address==0x148 || address==0x158);
+    packet[address==0x158]=value;
+}
+namespace ps2::at1_widescreen {
+struct Observer {
+    std::uint64_t party_panel_xyz(Cpu &,std::uint32_t owner,std::uint64_t value) {
+        assert(owner==0x49d7c8 && packet[observations]==value);
+        ++observations;
+        return value ^ 0x1234u; // The host result must not replace source bytes.
+    }
+    void hud_panel_store(Cpu &,std::uint32_t owner,std::uint32_t address,std::uint64_t value) {
+        assert(owner==0x49d7c8 && address==(stamps ? 0x158u : 0x148u));
+        assert(packet[stamps]==value);
+        ++stamps;
+    }
+};
+Observer &session() { static Observer value; return value; }
+}
+bool transformed(Cpu &c) {
+''' + body + r'''
+L_00120620: return false;
+L_00120724: return true;
+}
+int main() {
+    for (bool taken : {false,true}) {
+        Cpu cpu{};
+        cpu.r[13].w[0]=0x100;
+        cpu.r[14].d[0]=0x0012003400560078ull;
+        cpu.r[15].d[0]=0x009A00BC00DE00F0ull;
+        cpu.r[23].d[0]=cpu.r[15].d[0]+taken;
+        const auto before=cpu;
+        observations=stamps=0;
+        assert(transformed(cpu)==taken);
+        assert(observations==2 && stamps==2);
+        assert(packet[0]==cpu.r[15].d[0] && packet[1]==cpu.r[14].d[0]);
+        assert(std::memcmp(&before,&cpu,sizeof cpu)==0);
+    }
+}
+''')
+    cxx = shutil.which('g++') or shutil.which('clang++')
+    assert cxx, 'requires existing C++ compiler'
+    binary = tmp_path / 'delay-slot'
+    subprocess.run([cxx, '-std=c++20', '-O1', str(cpp), '-o', str(binary)], check=True)
+    subprocess.run([str(binary)], check=True)
 
 
 def test_exact_transform_preserves_every_other_byte_and_original_projection(bound, tmp_path):
@@ -118,21 +202,23 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     assert json.loads((output / wide.RECEIPT_NAME).read_text()) == result
     assert {n: wide.sha((output / n).read_bytes()) for n in before} == result['files']
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
-    assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS}
+    assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS}
     assert set(result['hooks']) == {
-        '003424C0', '001A2520', '0010F784', '0010F7BC',
+        '003424C0', '001A2520', '0010F784', '0010F7BC', '00127E40', '00128144', '001284F8',
         '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
-        '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0',
+        '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
     assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
         '    ps2::at1_encounter_gauge::prepare_tint(c);\n', '    // fake prep\n').replace(
         '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
-    # The old field-marker patch is retired; widescreen must not touch its unit.
-    assert (output / 'unit_0009.cpp').read_bytes() == before['unit_0009.cpp']
-    # Strip only standalone host observations. Every original UI store and
+    # The old field-marker patch remains retired. Only three authenticated
+    # actor visibility conditions change in these complete source units.
+    for owner in wide.VISIBILITY_UNITS:
+        assert wide.visibility_original((output / owner).read_text(), owner) == before[owner].decode()
+    # Strip only exact standalone and delay-slot observations. Every original UI store and
     # register operation, including packed glyph cache misses,
     # must remain byte-identical. The encounter preparation is a separate
     # existing native producer and is checked above.
@@ -141,7 +227,15 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         if owner == wide.GAUGE_UNIT:
             continue
         restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
+        if owner == 'unit_0013.cpp':
+            restored = wide.model_visibility_stage(restored, inverse=True)
+        if owner == 'unit_0008.cpp':
+            delay_observation = ('\n    (void)ps2::at1_widescreen::session().party_panel_xyz(c, 0x49d7c8u, c.r[14].d[0]);\n'
+                                 '    ps2::at1_widescreen::session().hud_panel_store(c, 0x49d7c8u, (c.r[13].w[0] + 88u), c.r[14].d[0]);')
+            assert restored.count(delay_observation) == 1
+            restored = restored.replace(delay_observation, '', 1)
         restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
+        restored = re.sub(r'^    ps2::at1_widescreen::session\(\)\.hud_(?:panel|number|bar)_store\([^\n]+;\n', '', restored, flags=re.M)
         restored = restored.replace(wide.ARROW_QUAD_CALL, '').replace(wide.MOVIE_CALL, '')
         assert restored == before[owner].decode()
     text3 = (output / 'unit_0090.cpp').read_text()
@@ -329,7 +423,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
         guards_after += after.count(b'if (ps2::at1_text::observe')
         if name not in ['unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS]:
             assert before == after
-    assert guards_before == guards_after == 7
+    assert guards_before == guards_after == 9
     assert result['input'] == wide.snapshot(source, elf)  # complete source unchanged
     text3 = (output / 'unit_0090.cpp').read_text()
     def part(lo, hi):
@@ -515,12 +609,11 @@ const char *stage="sprites";unsigned case_id=0;
 void fixture(){std::memcpy(g_ram,saved.data(),saved.size());st32(Q,BUF);st32(Q+48,0);}
 Cpu cpu(){Cpu c{};c.budget=1000000;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;c.r[4].w[0]=Q;return c;}
 std::vector<std::uint8_t> packet(unsigned bytes){return {g_ram+BUF,g_ram+BUF+bytes};}
-void compare(const std::vector<std::uint8_t> &base,const std::vector<std::uint8_t> &wide,std::vector<unsigned> offsets){
- check(base.size()==wide.size(),"packet size");auto expected=base;
- for(auto off:offsets){unsigned x=unsigned(base[off])|(unsigned(base[off+1])<<8);x=corrected(x);expected[off]=x&255;expected[off+1]=x>>8;}
- if(expected!=wide){for(unsigned i=0;i<expected.size();++i)if(expected[i]!=wide[i]){
-  std::cerr<<stage<<" case="<<case_id<<" packet byte "<<i<<" expected="<<unsigned(expected[i])<<" actual="<<unsigned(wide[i])<<'\n';break;}}
- check(expected==wide,"UV/Y/Z/colour/tag or XYZ output mismatch");
+void compare(const std::vector<std::uint8_t> &base,const std::vector<std::uint8_t> &wide){
+ check(base.size()==wide.size(),"packet size");
+ if(base!=wide){for(unsigned i=0;i<base.size();++i)if(base[i]!=wide[i]){
+  std::cerr<<stage<<" case="<<case_id<<" packet byte "<<i<<" expected="<<unsigned(base[i])<<" actual="<<unsigned(wide[i])<<'\n';break;}}
+ check(base==wide,"native observation changed original packet bytes");
 }
 int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream input(argv[1],std::ios::binary);
@@ -538,33 +631,33 @@ int main(int argc,char **argv){try{
   c.r[8].w[0]=186*16;c.r[9].w[0]=66*16;auto initial=c;
   native5(c,e,0);auto base=packet(80);auto original_cpu=c;
   fixture();c=initial;check(p.begin_frame(++frame),"frame begin");native5(c,e,0);
-  compare(base,packet(80),{48,64});check(std::memcmp(&c,&original_cpu,sizeof c)==0,"UI CPU ABI drift");
+  compare(base,packet(80));check(std::memcmp(&c,&original_cpu,sizeof c)==0,"UI CPU ABI drift");
   auto f=p.finish_frame(frame);check(f.ui_vertices==2&&f.aspect==DisplayAspect::hor_plus_16_9,"panel coverage");
  }
  // Actual corner placement producer feeds the full low-level consumer, not a capture stub.
  auto corners=[&](){auto c=cpu();c.r[11].w[0]=CTX;st32(CTX,0x410dd0);st32(CTX+4,gsx(102));st32(CTX+8,gsy(203));
   st32(CTX+12,200*16);st32(CTX+16,80*16);st32(SP+32,Q);st32(SP+36,CTX);native_corners(c,0,0);};
  stage="corners";fixture();corners();auto corners_base=packet(320);fixture();p.begin_frame(++frame);corners();
- compare(corners_base,packet(320),{48,64,128,144,208,224,288,304});check(p.finish_frame(frame).ui_vertices==8,"four corners");
+ compare(corners_base,packet(320));check(p.finish_frame(frame).ui_vertices==8,"four corners");
  // Native tiled emitter: two rows, no origin/register scaling or UV changes.
  auto tiles=[&](){auto c=cpu();st32(SP+36,CTX);st32(CTX,0x410dd0);c.r[13].w[0]=BUF;c.r[19].w[0]=2;
   c.r[17].d[0]=std::uint64_t(gsx(126))|(std::uint64_t(gsy(203))<<16);c.r[16].d[0]=std::uint64_t(gsx(150))|(std::uint64_t(gsy(227))<<16);
   c.r[12].d[0]=std::uint64_t(24*16)<<16;native_tiles(c,0,0);};
  stage="tiles";fixture();tiles();auto tilebase=packet(128);fixture();p.begin_frame(++frame);tiles();
- compare(tilebase,packet(128),{72,88,104,120});check(p.finish_frame(frame).ui_vertices==4,"tiled endpoints");
+ compare(tilebase,packet(128));check(p.finish_frame(frame).ui_vertices==4,"tiled endpoints");
  // Actual native font batch math (two cached CP932 glyph slots; different X).
  auto glyphs=[&](){auto c=cpu();c.r[5].w[0]=T;c.r[6].w[0]=CTX;
   st32(CTX+2096,2);st16(T+22,384);st16(T+24,384);st16(T+174,100);st16(T+176,100);st16(CTX+60,100);st16(CTX+62,100);
   for(unsigned i=0;i<2;++i){st32(CTX+64+i*16,gsx(110)+i*384);st32(CTX+68+i*16,gsy(210));st32(CTX+72+i*16,i+10);}
   native_glyphs(c,0,0);return c;};
  stage="glyphs";fixture();auto baseline_cpu=glyphs();auto glyphbase=packet(128);fixture();p.begin_frame(++frame);auto wide_cpu=glyphs();
- compare(glyphbase,packet(128),{72,88,104,120});check(std::memcmp(&baseline_cpu,&wide_cpu,sizeof(Cpu))==0,"glyph CPU/typewriter ABI");
+ compare(glyphbase,packet(128));check(std::memcmp(&baseline_cpu,&wide_cpu,sizeof(Cpu))==0,"glyph CPU/typewriter ABI");
  check(ld16(T+22)==384&&p.finish_frame(frame).ui_vertices==4,"font metric mutated");
  // Cache-miss packed GIF endpoints: separate 32-bit X/Y/Z lanes, no UV.
  auto fallback=[&](unsigned caller){auto c=cpu();c.r[31].w[0]=caller;c.r[5].w[0]=0x58ded0;c.r[6].w[0]=0x58dee0;
   st32(0x58ded0,gsx(110));st32(0x58ded4,gsy(210));st32(0x58dee0,gsx(134));st32(0x58dee4,gsy(234));native_fallback(c,0,0);};
  stage="fallback";fixture();fallback(0x1320ac);auto missbase=packet(64);fixture();p.begin_frame(++frame);fallback(0x1320ac);
- compare(missbase,packet(64),{32,48});check(p.finish_frame(frame).ui_vertices==2,"cache miss");
+ compare(missbase,packet(64));check(p.finish_frame(frame).ui_vertices==2,"cache miss");
  fixture();p.begin_frame(++frame);fallback(0x9999);check(packet(64)==missbase&&p.finish_frame(frame).ui_vertices==0,"foreign rectangle");
  // Resource/edge identity and all fixed-point residues, independent of counters.
  p.begin_frame(++frame);for(unsigned x=0;x<65536;++x){auto v=std::uint64_t(0xaabbccddeeff0000ull)|x;

@@ -105,6 +105,7 @@ def test_real_lzr_aot_cpu_ram_allocation_and_continuations(tmp_path):
         'native/at1_native_strings.hpp', 'native/at1_native_strings.cpp',
         'native/at1_model_resource_hooks.hpp', 'native/at1_model_resource.hpp',
         'native/at1_model_sha256.hpp',
+        'native/at1_model_visibility.hpp', 'native/at1_model_visibility_sources.hpp',
         'tests/test_native_lzr.py', 'tests/native_lzr_fixture.cpp',
         'tools/instrument_resource_units.py', 'tools/resource_profile.py',
         *('upstream/runtime/runtime/include/ps2/' + name for name in

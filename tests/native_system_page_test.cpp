@@ -65,7 +65,7 @@ bool fixture_canvas(const at1::native_ui::Canvas &canvas) {
     ++native_attempts;
     const auto child=std::any_of(canvas.glyphs.begin(),canvas.glyphs.end(),[](const auto &q){return q.y==4;});
     const bool wide_child=widescreen && child;
-    check(at1::native_ui::valid(canvas) && canvas.wide_pc==widescreen && canvas.y == 52 &&
+    check(at1::native_ui::valid(canvas) && !canvas.wide_pc && canvas.y == 52 &&
           canvas.x==(wide_child?211:179) && canvas.width==(wide_child?426u:432u),
           "native canvas lost actual original pixel wrapper geometry");
     check(ps2::ld32(draw_context + 48) == 0 && native_flushes > 0,

@@ -13,6 +13,7 @@ import re
 import shutil
 import struct
 import subprocess
+import sys
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,8 +32,13 @@ def test_actual_common_named_balloon_resource_closure(tmp_path):
     output = tmp_path/'wide'
     wide.instrument(baseline, output, elf, wide.snapshot(baseline, elf))
     # Auxiliary consumers are NOT trusted merely because a fresh snapshot exists.
+    sys.path.insert(0, str(ROOT/'tools'))
+    import instrument_dialogue_pointer_units as dialogue
     for unit, digest in AUXILIARY_PINS.items():
-        assert hashlib.sha256((baseline/f'unit_{unit}.cpp').read_bytes()).hexdigest() == digest
+        original = (baseline/f'unit_{unit}.cpp').read_bytes()
+        if unit == '0010':
+            original = dialogue.original_unit('unit_0010.cpp', original.decode()).encode()
+        assert hashlib.sha256(original).hexdigest() == digest
     text = {u: (output/f'unit_{u}.cpp').read_text() for u in ('0005','0006','0007','0008','000F','0010')}
     def part(u, lo, hi):
         t = text[u]
@@ -50,10 +56,18 @@ def test_actual_common_named_balloon_resource_closure(tmp_path):
         return 'switch(entry){'+''.join(f'case {entries[pc]}u:goto L_{pc:08X};' for pc in selected)+f'default:throw std::runtime_error("unselected entry {u}:"+std::to_string(entry));}}'
 
     code = '''#include "ps2/generated.hpp"
+#include "at1_text_overlay.hpp"
 #include "at1_widescreen.hpp"
 #include <stdexcept>
 #include <vector>
 using namespace ps2;
+// This source-geometry fixture has no loaded native text overlay. Keep the
+// current guard in the emitted slice and exercise its inactive continuation.
+namespace ps2::at1_text {
+bool observe(Cpu &,std::uint32_t pc) {
+ if(pc!=0x1401e0)throw std::runtime_error("unexpected text guard");return false;
+}
+}
 void native5(Cpu&,std::uint32_t,std::uint32_t);
 void native6(Cpu&,std::uint32_t,std::uint32_t);
 void native7(Cpu&,std::uint32_t,std::uint32_t);
@@ -145,12 +159,8 @@ std::vector<std::uint8_t> saved;
 void fixture(){std::memcpy(g_ram,saved.data(),saved.size());st32(Q,BUF);st32(Q+48,0);drawn_records.clear();}
 Cpu cpu(){Cpu c{};c.budget=1000000;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;return c;}
 std::vector<std::uint8_t> packet(){return {g_ram+BUF,g_ram+ld32(Q)};}
-void compare(std::vector<std::uint8_t> base,const std::vector<std::uint8_t>&wide){
+void compare(const std::vector<std::uint8_t>&base,const std::vector<std::uint8_t>&wide){
  check(base.size()==wide.size()&&base.size()%80==0,"packet size/native primitive count");
- for(unsigned off=0;off<base.size();off+=80)for(unsigned field:{48u,64u}){
-  unsigned x=base[off+field]|(unsigned(base[off+field+1])<<8);x=(3*x+32768)/4;
-  base[off+field]=x&255;base[off+field+1]=x>>8;
- }
  if(base!=wide){for(unsigned i=0;i<base.size();++i)if(base[i]!=wide[i]){std::cerr<<"packet byte="<<i<<" expected="<<unsigned(base[i])<<" got="<<unsigned(wide[i])<<'\n';break;}}
  check(base==wide,"complete named packet X/UV/Y/Z/colour/tag mismatch");
 }

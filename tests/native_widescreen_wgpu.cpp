@@ -117,6 +117,22 @@ void vram_snapshot(const std::string &name) {
     dump(pixels,bytes,name+".vram");
     wgpuCommandBufferRelease(cmd); wgpuCommandEncoderRelease(enc); wgpuBufferRelease(pixels);
 }
+void refused_snapshot(const std::string &name,std::uint64_t frame) {
+    const DisplaySource source{0,10,0,0,0,logical_w,logical_h,false,{}};
+    U blit[8]{logical_w,logical_h,0,0,0,1280,720,0};
+    // Without an authenticated non-movie source decision, the wide scene
+    // must be refused. Read the shipping GPU scanout used by that fallback;
+    // this fixture has no OS swapchain or private source assets.
+    require(!seal_pc_scene(source,{0,0,1280,720},blit,frame,false),"unowned wide scene was promoted");
+    require(!(blit[7]&kBlitScene),"refused scene retained native blit source");
+    std::vector<U> rgba;
+    U width=0,height=0;
+    require(display(source,rgba,width,height) && width==logical_w && height==logical_h,
+            "canonical GPU fallback scanout");
+    std::ofstream f(name+".rgba",std::ios::binary);
+    f.write(reinterpret_cast<const char *>(rgba.data()),rgba.size()*sizeof(U));
+    require(bool(f),"fallback scanout write");
+}
 int run(const std::string &dir) {
     build_tables();
     require(init(Mode::primary),"headless GPU init");
@@ -137,6 +153,13 @@ int run(const std::string &dir) {
     source_draws();
     snapshot(dir+"/source",896,672,1);
     vram_snapshot(dir+"/source");
+    canvas(false);
+    snapshot(dir+"/canvas-source",896,672,1);
+    vram_snapshot(dir+"/canvas-source");
+    reset(896,672,false);
+    source_draws();canvas(true);
+    snapshot(dir+"/canvas-source-metadata",896,672,1);
+    vram_snapshot(dir+"/canvas-source-metadata");
     reset(1280,720,true);
     source_draws();
     const hw::SceneDisplay unknown{0,10,0,0,0,logical_w,logical_h,0,false,false,2};
@@ -145,12 +168,16 @@ int run(const std::string &dir) {
     vram_snapshot(dir+"/wide");
     identity();
     snapshot(dir+"/identity",1280,720,2);
+    reset(1280,720,true);
+    source_draws();
     canvas(false);
     snapshot(dir+"/canvas",1280,720,2);
+    vram_snapshot(dir+"/canvas");
     reset(1280,720,true);
     source_draws();
     canvas(true);
     snapshot(dir+"/canvas-metadata",1280,720,2);
+    vram_snapshot(dir+"/canvas-metadata");
     fade();
     snapshot(dir+"/fade",1280,720,2);
     // A different render extent keeps the same native view and pixel aspect.
@@ -161,7 +188,12 @@ int run(const std::string &dir) {
     reset(896,672,false);
     source_draws();
     snapshot(dir+"/restored",896,672,4);
-    std::cout<<"PASS native widescreen: source VRAM, fringe, clipping, texels, canvas, feedback, fade, resize, source gate\n";
+    for(bool metadata:{false,true}) {
+        reset(1280,720,true);
+        source_draws();canvas(metadata);
+        refused_snapshot(dir+(metadata?"/fallback-metadata":"/fallback"),5+unsigned(metadata));
+    }
+    std::cout<<"PASS native widescreen: source VRAM, fringe, clipping, texels, canonical canvas, unsquashed fallback, feedback, fade, resize, source gate\n";
     return 0;
 }
 } // namespace

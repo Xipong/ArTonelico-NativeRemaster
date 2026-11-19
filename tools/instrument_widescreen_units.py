@@ -55,6 +55,15 @@ COMPOSITION_UNITS = {
     'unit_0013.cpp': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
     'unit_0032.cpp': '6d832a62aaf209d4814ca47c027e851bb5065b77597118d7773bfa38e75229d5',
 }
+# Exact unmodified actor sprite producer/projector units. The native predicate
+# replaces only the X-only rejection in three caller branches; it never edits
+# the source projector or its return register.
+VISIBILITY_UNITS = {
+    'unit_0009.cpp': '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818',
+    'unit_000A.cpp': '8d528cccc6833abaae878ccb6eeadb0a86068796f5fef5a7930f662890de675b',
+}
+VISIBILITY_SITES = ((0x127e40, 'unit_0009.cpp'), (0x128144, 'unit_000A.cpp'),
+                    (0x1284f8, 'unit_000A.cpp'))
 # Exact result of the UNMODIFIED fastboot helper on the pinned unit above.
 # Do not strip arbitrary prior hooks or let a caller snapshot bless new bytes.
 # Since fastboot refuses widescreen's new 0013, order text -> fastboot -> wide.
@@ -82,6 +91,10 @@ BATTLE_HUD_TILES = ((0x120590, '00120570', '00120620', 13, 15, 72),
 FALLBACK_SITES = ((0x1329b4, 18), (0x1329c8, 19))
 MOVIE_ANCHOR = 'L_0014D554:\n    c.budget -= 2;\n'
 MOVIE_CALL = f'    {SESSION}.movie_packet();\n'
+MODEL_VISIBILITY_OLD = ('    if (c.r[2].d[0] != 0ull) { c.r[16].d[0] = '
+                        'ld64((c.r[29].w[0]));  goto L_0014FD20; }\n')
+MODEL_VISIBILITY_NEW = MODEL_VISIBILITY_OLD.replace(
+    '!= 0ull)', f'!= 0ull && !{SESSION}.native_model_visible(c, 0x0014FCECu))')
 GAUGE_UNIT = 'unit_0032.cpp'
 # Start label, the original call's return PC, and the call's budget (including
 # its delay slot). Keep that jal and its continuation, remove only data prep.
@@ -89,6 +102,8 @@ GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
                (0x1cadb4, 0x1cae58, 18, 'prepare_fill'))
 GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n'
 ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
+                   'native/at1_model_visibility.hpp', 'native/at1_model_visibility_sources.hpp',
+                   'native/at1_hud_packets.hpp', 'native/at1_window_ui.hpp', 'native/at1_native_ui.hpp',
                    'native/at1_battle_hud.hpp',
                    'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp')
 
@@ -208,7 +223,57 @@ def sites(files):
     }
 
     _, composition = composition_transform(files, apply=False)
-    return dict(hooks, **composition)
+    for owner, digest in VISIBILITY_UNITS.items():
+        if owner not in files or sha(files[owner]) != digest:
+            raise ValueError('pinned native visibility unit drift: ' + owner)
+        visibility_transform(files[owner].decode(), owner)
+    visibility = {f'{pc:08X}': {'unit': owner, 'kind': 'native actor horizontal visibility',
+                  'source_projector_unchanged': True} for pc, owner in VISIBILITY_SITES}
+    return dict(hooks, **composition, **visibility)
+
+
+def visibility_transform(source, owner, inverse=False):
+    """Exact caller-side renderer predicate; the complete raw unit stays pinned."""
+    if owner not in VISIBILITY_UNITS:
+        raise ValueError('unknown visibility owner')
+    original = source
+    if inverse:
+        if not source.startswith(INCLUDE):
+            raise ValueError('native visibility include drift')
+        source = source[len(INCLUDE):]
+    elif sha(source.encode()) != VISIBILITY_UNITS[owner] or 'native_sprite_visible' in source:
+        raise ValueError('native visibility complete AOT drift')
+    for pc, unit in VISIBILITY_SITES:
+        if unit != owner:
+            continue
+        label = f'L_{pc:08X}:\n'
+        if source.count(label) != 1:
+            raise ValueError('native visibility continuation drift')
+        start = source.index(label)
+        end = source.find('\nL_', start + len(label))
+        if end < 0:
+            raise ValueError('native visibility continuation boundary drift')
+        block = source[start:end]
+        before = 'const bool t = c.r[2].d[0] != 0ull;'
+        after = f'const bool t = c.r[2].d[0] != 0ull && !{SESSION}.native_sprite_visible(c, 0x{pc:08X}u);'
+        if inverse:
+            before, after = after, before
+        if block.count(before) != 1:
+            raise ValueError('native visibility rejection branch drift')
+        source = source[:start] + block.replace(before, after, 1) + source[end:]
+    if inverse:
+        if sha(source.encode()) != VISIBILITY_UNITS[owner] or visibility_transform(source, owner) != original:
+            raise ValueError('native visibility inverse complete AOT drift')
+        return source
+    return INCLUDE + source
+
+
+def visibility_original(source, owner):
+    if owner not in VISIBILITY_UNITS:
+        raise ValueError('unknown visibility owner')
+    if sha(source.encode()) == VISIBILITY_UNITS[owner]:
+        return source
+    return visibility_transform(source, owner, inverse=True)
 
 
 ARROW_QUAD_ANCHOR = 'L_00114490:\n'
@@ -240,11 +305,23 @@ def category_arrow_stage(source, inverse=False):
     return source.replace(before,after,1)
 
 
+def hud_value_store(old, expression, base, offset, value='c.r[14].d[0]'):
+    """Preserve source bytes, then observe layout and stamp the stored endpoint."""
+    new = observed_store(old, SESSION+'.'+expression)
+    if expression.startswith('party_panel_xyz(c, '):
+        sprite = expression[len('party_panel_xyz(c, '):expression.rfind(', ')]
+        new += f'    {SESSION}.hud_panel_store(c, {sprite}, (c.r[{base}].w[0] + {offset}u), {value});\n'
+    elif expression.startswith('party_number_xyz(c, '):
+        new += f'    {SESSION}.hud_number_store(c, (c.r[{base}].w[0] + {offset}u), {value});\n'
+    return new
+
+
 def party_bar_stage(source, inverse=False):
     a,b=source.index('L_0010F6A4:\n'),source.index('L_0010F7E0:\n')
     body=source[a:b]
     old='    st64((c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
     new=observed_store(old, SESSION+'.party_bar_xyz(c, c.r[14].d[0])')
+    new+=f'    {SESSION}.hud_bar_store(c, (c.r[13].w[0] + 8u), c.r[14].d[0]);\n'
     if inverse:
         if body.count(new)!=2 or body.count(old)!=3: raise ValueError('party bar inverse drift')
         body=body.replace(new,old)
@@ -256,9 +333,19 @@ def party_bar_stage(source, inverse=False):
 
 
 def composition_original(name, source):
-    """Inverse only the exact 0003/0005/0006 producer; authenticate the full original."""
-    if name not in ('unit_0003.cpp','unit_0005.cpp','unit_0006.cpp'):
+    """Inverse exact supported producers; authenticate each complete original."""
+    if name not in ('unit_0003.cpp','unit_0005.cpp','unit_0006.cpp','unit_0013.cpp'):
         raise ValueError('unsupported wide inverse unit')
+    if name == 'unit_0013.cpp':
+        accepted = (COMPOSITION_UNITS[name], FASTBOOT_0013_SHA256)
+        if sha(source.encode()) in accepted: return source
+        if not source.startswith(INCLUDE): raise ValueError('missing canonical model wide prefix')
+        raw = model_visibility_stage(source[len(INCLUDE):], inverse=True)
+        movie = MOVIE_ANCHOR.replace('\n', '\n' + MOVIE_CALL, 1)
+        if raw.count(movie) != 1: raise ValueError('model inverse movie seam drift')
+        raw = raw.replace(movie, MOVIE_ANCHOR, 1)
+        if sha(raw.encode()) not in accepted: raise ValueError('model inverse complete source drift')
+        return raw
     if sha(source.encode()) == COMPOSITION_UNITS[name]:
         return source
     if not source.startswith(INCLUDE):
@@ -270,17 +357,26 @@ def composition_original(name, source):
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        wrapped=observed_store(old,SESSION+'.'+expression)
+        wrapped=hud_value_store(old,expression,base,offset)
         if raw.count(wrapped)!=1: raise ValueError('wide inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if name=='unit_0006.cpp':
         old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
-        wrapped=observed_store(old,SESSION+'.party_number_xyz(c, c.r[17].d[0])')
+        wrapped=hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]')
         if raw.count(wrapped)!=1: raise ValueError('wide numeric inverse seam drift')
         raw=raw.replace(wrapped,old,1)
     if sha(raw.encode()) != COMPOSITION_UNITS[name]:
         raise ValueError('wide inverse complete source drift')
     return raw
+
+
+def model_visibility_stage(source, inverse=False):
+    a, b = source.index('L_0014FCCC:\n'), source.index('L_0014FD2C:\n')
+    body = source[a:b]
+    old, new = (MODEL_VISIBILITY_NEW, MODEL_VISIBILITY_OLD) if inverse else (MODEL_VISIBILITY_OLD, MODEL_VISIBILITY_NEW)
+    if body.count(old) != 1 or (not inverse and 'native_model_visible' in source):
+        raise ValueError('model visibility branch drift')
+    return source[:a] + body.replace(old, new, 1) + source[b:]
 
 
 def composition_transform(files, apply):
@@ -304,7 +400,7 @@ def composition_transform(files, apply):
         a, b = text.index(start), text.index(end)
         body = text[a:b]
         old = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
-        new = observed_store(old, SESSION + '.' + expression)
+        new = hud_value_store(old,expression,base,offset)
         if body.count(old) != 1:
             raise ValueError(f'composition XYZ store drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'native XYZ observation', 'statement_sha256': sha(old.encode())}
@@ -315,12 +411,12 @@ def composition_transform(files, apply):
     old='    st64((c.r[19].w[0] + 88u), c.r[17].d[0]);\n'
     if texts[name].count(old)!=1: raise ValueError('list numeric second XYZ store drift')
     hooks['0011A1B0']={'unit':name,'kind':'list numeric XYZ value','statement_sha256':sha(old.encode())}
-    if apply: texts[name]=texts[name].replace(old,observed_store(old,SESSION+'.party_number_xyz(c, c.r[17].d[0])'),1)
+    if apply: texts[name]=texts[name].replace(old,hud_value_store(old,'party_number_xyz(c, c.r[17].d[0])',19,88,'c.r[17].d[0]'),1)
     for pc, src, offset in TILED_SITES:
         name = 'unit_0008.cpp'
         old = f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n'
-        expression = f'{SESSION}.party_panel_xyz(c, ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
-        new = observed_store(old, expression)
+        expression = f'party_panel_xyz(c, ld32(ld32((c.r[29].w[0] + 36u))), c.r[{src}].d[0])'
+        new = hud_value_store(old,expression,15,offset,f'c.r[{src}].d[0]')
         text = texts[name]
         a, b = text.index('L_00120C80:\n'), text.index('L_00120CB0:\n')
         body = text[a:b]
@@ -336,12 +432,24 @@ def composition_transform(files, apply):
         body = text[a:b]
         value = f'c.r[{source}].d[0]'
         old = f'    st64((c.r[{base}].w[0] + {offset}u), {value});\n'
+        # The second endpoint is the delay slot of a conditional branch.
+        # Keep the condition captured before the store and observe the stored
+        # value before either branch outcome, without changing the packet.
+        delay_store = None
+        if pc == 0x1205c0:
+            delay_store = old.strip()
+            old = ('    { const bool t = c.r[23].d[0] != c.r[15].d[0]; '
+                   + delay_store + '  if (t) { goto L_00120724; } }\n')
         if body.count(old) != 1:
             raise ValueError(f'battle HUD XYZ seam drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'scoped battle HUD XYZ',
                               'statement_sha256': sha(old.encode())}
         if apply:
-            new = observed_store(old, f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
+            new = hud_value_store(old,f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value)
+            if delay_store is not None:
+                observed = hud_value_store(delay_store+'\n',
+                    f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value)
+                new = old.replace(delay_store, observed.rstrip('\n'), 1)
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     for pc, src in FALLBACK_SITES:
         name = 'unit_000C.cpp'
@@ -361,6 +469,10 @@ def composition_transform(files, apply):
     if apply:
         label, first = MOVIE_ANCHOR.splitlines(keepends=True)
         texts['unit_0013.cpp'] = texts['unit_0013.cpp'].replace(MOVIE_ANCHOR, label + MOVIE_CALL + first, 1)
+    model = model_visibility_stage(texts['unit_0013.cpp'])
+    hooks['0014FCEC'] = {'unit': 'unit_0013.cpp', 'kind': 'native static model horizontal visibility',
+                          'statement_sha256': sha(MODEL_VISIBILITY_OLD.encode())}
+    if apply: texts['unit_0013.cpp'] = model
     original_arrow=texts['unit_0005.cpp']
     changed_arrow=category_arrow_stage(original_arrow)
     for pc in ('00114490','001146EC','0011471C'):
@@ -415,6 +527,8 @@ def instrument(folder, output, elf, binding):
     transformed[owner] = (INCLUDE + text).encode('utf-8')
     composed, _ = composition_transform(files, apply=True)
     transformed.update(composed)
+    for owner in VISIBILITY_UNITS:
+        transformed[owner] = visibility_transform(files[owner].decode(), owner).encode()
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),

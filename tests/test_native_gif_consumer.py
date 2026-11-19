@@ -31,4 +31,3 @@ def test_actual_gif_consumer_boundary():
     # serialization remains byte-for-byte the original format.
     for signature in ('void reset() {', 'void render_reset() {', 'void state(ps2::state::Stream &s) {'):
         assert 'packet_consumer::invalidate();' in scope(gif, signature)
-    assert 'native_packet' not in scope(gif, 'struct ExternalSink {')

@@ -98,6 +98,10 @@ def authenticate(name, text):
     digest = sha(text.encode())
     if digest == UNIT_SHA256.get(name):
         return
+    if name == 'unit_000A.cpp':
+        import instrument_widescreen_units as wide
+        if sha(wide.visibility_original(text, name).encode()) == UNIT_SHA256[name]:
+            return
     if name == 'unit_0007.cpp':
         if digest == V14_SELECTOR_SHA256:
             return
@@ -130,7 +134,8 @@ def observer_original(name, current):
         label = f'L_{pc:08X}:\n'
         call = f'    {SESSION}::notify(c, {SESSION}::Seam::{seam});\n'
         raw = raw.replace(label + call, label, 1)
-    if sha(raw.encode()) != UNIT_SHA256[name] or transform_unit(name, raw) != current:
+    authenticate(name, raw)
+    if transform_unit(name, raw) != current:
         raise ValueError('pinned complete battle observer unit drift')
     return raw
 

@@ -6,26 +6,33 @@ import tempfile
 ROOT=Path(__file__).resolve().parents[1]
 RT=ROOT/'upstream/runtime/runtime'
 
-def test_native_packet_transport():
+def production_transport_source():
+    """Keep the actual DMA/GIF owners shared by caption and HUD regressions."""
     from test_gpu_present_ack import scope
     gif=(RT/'src/gs/gif.cpp').read_text()
     pieces=[scope(gif,'struct Path {')+';',
         'Path g_paths[4],g_scan[4]; std::uint64_t g_tags[4][4]{},g_last_tag[4][2]{}; int g_missing[4]{},g_runaway[4]{};',
         'constexpr int kEndPacket=0x100; unsigned g_stat=0; void note(int&,int,unsigned,char,unsigned){} bool exists(unsigned){return true;}',
         'template<typename Sink>\n'+scope(gif,'void walk(Path &p,'),
-        scope(gif,'struct GsSink {')+';',scope(gif,'struct ExternalSink {')+';',
+        scope(gif,'struct GsSink {')+';',
         scope(gif,'void scan(Path &p,'),scope(gif,'struct Held {')+' g_held;',
         scope(gif,'bool hold_here() {'),scope(gif,'void out(int path,'),
         scope(gif,'std::uint32_t packet_length('),scope(gif,'void release(bool only_one)'),
-        scope(gif,'bool native_ui_transfer_ready() {'),scope(gif,'void drop_held() {'),scope(gif,'void reset_scan() {'),
+        scope(gif,'bool native_ui_transfer_ready() {'),scope(gif,'bool native_ui_render_ready() {'),
+        scope(gif,'void drop_held() {'),scope(gif,'void reset_scan() {'),
         scope(gif,'void reset() {'),scope(gif,'void render_reset() {'),scope(gif,'void render(int path,'),
         scope(gif,'void transfer_native('),scope(gif,'bool native_packet_render_ready() {'),
-        scope(gif,'void render_native('),scope(gif,'void transfer(int path,')]
+        scope(gif,'void render_native('),scope(gif,'void transfer_scene('),scope(gif,'void render_scene('),
+        scope(gif,'void transfer(int path,')]
     gs=(RT/'src/gs/gs.cpp').read_text()
     source=(ROOT/'tests/native_packet_transport_cpu.cpp').read_text()
     source=source.replace('/* ACTUAL_GIF */','\n'.join(pieces))
     source=source.replace('/* ACTUAL_CONSUME */',scope(gs,'bool consume_native_packet('))
     source=source.replace('/* ACTUAL_DMA */',scope((RT/'src/dmac.cpp').read_text(),'void deliver(int ch,'))
+    return source
+
+def test_native_packet_transport():
+    source=production_transport_source()
     with tempfile.TemporaryDirectory() as tmp:
         tmp=Path(tmp);(tmp/'test.cpp').write_text(source)
         p=subprocess.run(['g++','-std=c++20','-DPS2_GPU','-O1','-g','-Wall','-Wextra','-Werror',

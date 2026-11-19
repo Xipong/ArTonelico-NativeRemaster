@@ -54,6 +54,9 @@ def instrument_sprite_capture(source,owner):
     if owner == 'unit_000A.cpp' and source.startswith('#include "at1_battle_pointer.hpp"\n'):
         import instrument_battle_pointer_units as battle
         original = battle.observer_original(owner, source)
+    if 'native_sprite_visible' in original:
+        import instrument_widescreen_units as wide
+        original = wide.visibility_original(original, owner)
     if sha(sprite_block(original,row[1],row[2]).encode())!=row[3]:raise ValueError('sprite complete AOT drift')
     pc,call=(0x127f08,'sprite_begin') if owner=='unit_0009.cpp' else (0x128728,'sprite_end')
     label=f'L_{pc:08X}:\n'

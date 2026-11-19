@@ -36,8 +36,39 @@ inline bool metadata(const Pair &p,const CanvasSpace &space) {
     const auto &a=p.first;const auto &b=p.second;
     return ui_coordinates::valid(space) && a.owner && a.frame && a.epoch &&
         !a.reserved && !b.reserved && hud_packets::same_owner(a,b) && a.display==space.display &&
-        (a.family==hud_packets::Family::party || a.family==hud_packets::Family::encounter) &&
+        (a.family==hud_packets::Family::party || a.family==hud_packets::Family::encounter ||
+         a.family==hud_packets::Family::dialogue_advance) &&
         (a.original>>32)==(b.original>>32);
+}
+
+// Explicit GS sampling boundary. In gpu.cpp the sprite covers integer samples
+// ceil(minXY)..ceil(maxXY)-1; shade_at in gs.wgsl interpolates its UV at that
+// integer X/Y. A corresponding window pixel centre is X+0.5/Y+0.5. Therefore
+// Uwindow(P)=Ugs(P-0.5): shift BOTH UV endpoints by -0.5*dU/dX (and dV/dY),
+// using the original pre-wide fixed16 slope. A positive authored1:1 caption
+// has raw endpoints slot.x+0.5..slot.right+0.5, so becomes slot.x..slot.right.
+// A mirrored or scaled axis needs its own signed slope, not a blanket -0.5.
+// This maps source sample centres, not an enlarged640x448 buffer. The old
+// non-HD upscaled point-snapping/coverage is a separate GS raster policy.
+inline bool gs_uv_to_window(const Pair &p,RectD raw_uv,RectD &out) {
+    if(!metadata(p,ui_coordinates::make_canvas(p.first.display)) || !finite(raw_uv))return false;
+    const auto fixed_uv=[](double value) {
+        return value>=0 && value<=16383.0/16.0 && value*16.0==std::floor(value*16.0);
+    };
+    if(!fixed_uv(raw_uv.left) || !fixed_uv(raw_uv.top) || !fixed_uv(raw_uv.right) || !fixed_uv(raw_uv.bottom) ||
+       raw_uv.left==raw_uv.right || raw_uv.top==raw_uv.bottom)return false;
+    const int dx=int(p.second.original&65535u)-int(p.first.original&65535u);
+    const int dy=int((p.second.original>>16)&65535u)-int((p.first.original>>16)&65535u);
+    if(!dx || !dy)return false;
+    // dUV16/(2*dXY16) is already a displacement in texels. Keep the source
+    // inputs exact until this final rational-to-double layout conversion.
+    const double shift_x=((raw_uv.right-raw_uv.left)*16.0)/(2.0*dx);
+    const double shift_y=((raw_uv.bottom-raw_uv.top)*16.0)/(2.0*dy);
+    const RectD next{raw_uv.left-shift_x,raw_uv.top-shift_y,raw_uv.right-shift_x,raw_uv.bottom-shift_y};
+    if(!finite(next) || next.left==next.right || next.top==next.bottom)return false;
+    // Do not clamp a shifted endpoint to a material slot: such a clamp would
+    // change every interpolation sample. image() separately proves ownership.
+    out=next;return true;
 }
 
 struct Mapping {

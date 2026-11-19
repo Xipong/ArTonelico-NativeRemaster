@@ -18,7 +18,7 @@ def native_packet_predecessor(source):
     for _, _, _, _, base, offset, expression in sites:
         store = f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
         assert body.count(store) == 1
-        body = body.replace(store, wide.observed_store(store, wide.SESSION + '.' + expression), 1)
+        body = body.replace(store, wide.hud_value_store(store, expression, base, offset), 1)
     predecessor = source[:a] + body + source[b:]
     # The current leaf validator requires the canonical UI producer. Its
     # unchanged source hashes and exact inverse/replay authenticate all seams.

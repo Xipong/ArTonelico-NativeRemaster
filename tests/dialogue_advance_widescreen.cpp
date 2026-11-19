@@ -104,7 +104,6 @@ Draw draw(const std::vector<std::uint8_t> &elf,unsigned phase, Route route=Route
     return out;
 }
 
-unsigned fixed_x(std::uint64_t xyz) { return xyz&0xffff; }
 void compare_draw(const Draw &expected,const Draw &actual) {
     check(expected.packet==actual.packet && expected.emitted==actual.emitted,"advance changed an unrelated packet byte");
     check(expected.descriptor==actual.descriptor && expected.pending==actual.pending,"advance changed guest animation/flags");
@@ -134,14 +133,9 @@ int main(int argc,char **argv) { try {
     check(patch.bind_cold_boot(elf,error),error.c_str());
     compare_draw(classic[3],draw(elf,3,Route::dialogue,true,5)); // No live frame.
     check(patch.begin_frame(9000),"wide frame");
-    constexpr unsigned x0=37192,x1=37576; // Guest X=596.5, 620.5, respectively.
     for (unsigned i=0;i<classic.size();++i) {
-        auto expected=classic[i];
         const auto actual=draw(elf,i,Route::dialogue,true,5);
-        check(fixed_x(actual.packet[6])==x0 && fixed_x(actual.packet[8])==x1,"missing right-anchored dialogue advance XYZ");
-        expected.packet[6]=(expected.packet[6]&~0xffffull)|x0;
-        expected.packet[8]=(expected.packet[8]&~0xffffull)|x1;
-        compare_draw(expected,actual);
+        compare_draw(classic[i],actual);
     }
     compare_draw(foreign,draw(elf,3,Route::foreign_caller));
     compare_draw(clone,draw(elf,3,Route::cloned_list));
@@ -154,6 +148,6 @@ int main(int argc,char **argv) { try {
     compare_draw(classic[3],draw(elf,3,Route::dialogue,true,5));
     const auto movie=patch.finish_frame(9001);
     check(movie.aspect==DisplayAspect::native_4_3 && movie.ui_vertices==0,"advance changed movie presentation");
-    std::cout<<"PASS dialogue advance: retail XYZ 36960..37472 -> 37192..37576 wide; all six phases, non-X bytes and ownership controls\n";
+    std::cout<<"PASS dialogue advance: original packet bytes in native widescreen; all six phases, guest state and ownership controls\n";
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

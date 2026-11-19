@@ -85,21 +85,20 @@ int main() {
     check(page::draw_native_list(c,b)==0 && submissions==1 && c.r[4].d[0]==context);
     accept=true;
     check(page::draw_native_list(c,b)==2 && submissions==2);
-    check(captured.wide_pc && ui::target_x(captured)==238 && ui::target_width(captured)==320);
+    check(!captured.wide_pc && ui::target_x(captured)==211 && ui::target_width(captured)==426);
     check(captured.x==211 && captured.width==426);
     const auto wide=captured;
     const auto extremes=[](const ui::Canvas &canvas,int y) {
-        // Compare actual submitted glyph quads in exact 1/96 logical pixels,
-        // independent of the dispatch bounding box and source widget fields.
+        // Compare submitted source glyph quads in exact 1/96 logical pixels.
+        // Native scene projection occurs after these canonical writes.
         std::array<int,2> result{96*640,0};
-        const int offset=canvas.wide_pc?320*24:0, step=canvas.wide_pc?3:4;
         for(const auto &q:canvas.glyphs)if(q.y==y) {
-            result[0]=std::min(result[0],int(offset+step*(canvas.x*24+ui::origin24(q))));
-            result[1]=std::max(result[1],int(offset+step*(canvas.x*24+ui::right24(q))));
+            result[0]=std::min(result[0],int(4*(canvas.x*24+ui::origin24(q))));
+            result[1]=std::max(result[1],int(4*(canvas.x*24+ui::right24(q))));
         }
         return result;
     };
-    check(extremes(wide,4)[0]==953*24 && extremes(wide,35)==std::array{953*24,2231*24});
+    check(extremes(wide,4)[0]==211*96 && extremes(wide,35)==std::array{211*96,637*96});
     check(extremes(wide,64)==extremes(wide,35));
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);

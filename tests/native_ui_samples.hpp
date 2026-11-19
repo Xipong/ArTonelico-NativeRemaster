@@ -63,36 +63,19 @@ inline at1::native_ui::Canvas glyph_grid(unsigned density, unsigned pattern) {
 }
 
 namespace native_ui_samples {
-// Independent unit-cell integration, not the shader's rectangle intersections.
-inline unsigned affine_sample(const Canvas &c, unsigned dx, unsigned dy, unsigned k, unsigned scale) {
-    const int d=int(c.raster_scale);
-    const int lx=int(dx*scale+k%scale)*4*d-(320+3*c.x)*d*int(scale);
-    const int ly=int(dy*scale+k/scale)*d;
-    unsigned sum=0;
-    for (int yy=0;yy<d;++yy) for(int xx=0;xx<4*d;++xx) {
-        const int nx=lx+xx, ny=ly+yy;
-        if(nx<0 || ny<0) continue;
-        const unsigned sx=unsigned(nx)/(3*scale), sy=unsigned(ny)/scale;
-        if(sx<c.width*d && sy<c.height*d) sum+=c.rgba[sy*c.width*d+sx]>>24;
-    }
-    const unsigned area=4*d*d, a=(sum+area/2)/area;
-    return a ? 0x00ffffffu | (a<<24) : 0;
-}
-}
-
-namespace native_ui_samples {
 // Independent source-driven area oracle. Production walks destination samples
 // and atlas spatial references; here each 96px source cell distributes its exact
-// rectangular coverage into the output lattice, without using tile metadata.
+// rectangular coverage into the canonical source lattice, without using tile
+// metadata, target helpers or legacy widescreen metadata.
 inline std::vector<unsigned> direct_samples(const Canvas &c, unsigned scale) {
     using I=std::int64_t;
-    const I ux=c.wide_pc?64:48, uy=48;
-    const I tx=at1::native_ui::target_x(c), width=at1::native_ui::target_width(c);
+    const I ux=48, uy=48;
+    const I tx=c.x, width=c.width;
     const I sw=width*scale, sh=I(c.height)*scale;
     std::vector<I> coverage(std::size_t(sw*sh));
     const auto floor_div=[](I n,I d){return n/d-(n%d<0);};
     for(const auto &q:c.glyphs) {
-        const I ox=((c.wide_pc?5120:0)+48*I(c.x+q.x)+2*q.fraction24)*scale-tx*scale*ux;
+        const I ox=(48*I(c.x+q.x)+2*q.fraction24)*scale-tx*scale*ux;
         const I oy=I(q.y)*48*scale;
         for(I y=0;y<96;++y)for(I x=0;x<96;++x) {
             const I a=((*q.glyph.high)[std::size_t(y*48+x/2)]>>((x&1)*4))&15;

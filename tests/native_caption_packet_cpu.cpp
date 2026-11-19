@@ -24,7 +24,10 @@ namespace ps2::ee::live { bool has_loaded_libraries(){return false;} }
 namespace ps2::at1_widescreen {
 // The host observation return is a controlled boundary. Neither AOT body may
 // write it to the source packet, including when it differs from the input.
-unsigned shift=0;struct Session { std::uint64_t party_panel_xyz(const Cpu &,unsigned,std::uint64_t v){return v+shift;} };
+unsigned shift=0;struct Session {
+    std::uint64_t party_panel_xyz(const Cpu &,unsigned,std::uint64_t v){return v+shift;}
+    void hud_panel_store(const Cpu &,unsigned,unsigned,std::uint64_t){} // no window HUD in this fixture
+};
 Session &session(){static Session s;return s;}
 }
 // This leaf fixture has no active System page; its canonical UI observer is inert.

@@ -11,6 +11,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import instrument_widescreen_units as wide
+import instrument_dialogue_pointer_units as dialogue
 
 PINS = {
     '000F': '1906c1a609a5072574c26a225e2b30d93f13a4026809f4ebe65bd25c52229e85',
@@ -36,7 +37,9 @@ def test_retail_dialogue_advance_packets(tmp_path):
     units = {unit: transformed[f'unit_{unit}.cpp'].decode() for unit in ('0005', '0006')}
     for unit, digest in PINS.items():
         contents = (seed / f'unit_{unit}.cpp').read_bytes()
-        assert wide.sha(contents) == digest, f'{unit} AOT drift'
+        original = (dialogue.original_unit('unit_0010.cpp', contents.decode()).encode()
+                    if unit == '0010' else contents)
+        assert wide.sha(original) == digest, f'{unit} AOT drift'
         units[unit] = contents.decode()
 
     include = ROOT / 'upstream/runtime/runtime/include'

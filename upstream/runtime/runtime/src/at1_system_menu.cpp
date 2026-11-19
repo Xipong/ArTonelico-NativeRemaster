@@ -1134,9 +1134,8 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     canvas.glyph_opacity = read<std::uint8_t>(b.fade);
     canvas.glyph_mode = true;
     if(ui::high_glyphs(canvas)) canvas.raster_scale=4;
-    // This affine shapes the glyphs at the display aspect, not the layout.
-    // The GPU integrates fractional coverage rather than rounding letters.
-    canvas.wide_pc = pointer.wide;
+    // Keep original source coordinates in both canonical writes and native
+    // submission. The native scene alone applies the display aspect.
     if (!ui::valid(canvas)) return refuse(10);
     // Caller-saved RA is a durable continuation marker. The real list saved its
     // original caller before this hook; no native pending pointer survives yield.

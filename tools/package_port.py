@@ -65,7 +65,7 @@ TEXT_NATIVE_FILES = ('at1_text_bootstrap.cpp', 'at1_text_overlay.cpp', 'at1_text
 RU_NATIVE_FILES = ('at1_text_source.hpp', 'at1_text_heap.hpp', 'at1_font_raster.hpp', 'at1_font_raster.cpp',
                    'at1_ui_text.hpp', 'at1_ui_text.cpp', 'at1_story_controls.hpp', 'at1_story_controls.cpp',
                    'at1_input_prompts.hpp', 'at1_input_prompts.cpp', 'at1_text_layout.hpp')
-SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp', 'at1_pc_settings_model.hpp')
+SYSTEM_UI_FILES = ('at1_system_menu.hpp', 'at1_system_menu.cpp', 'at1_native_ui.hpp', 'at1_ui_coordinates.hpp', 'at1_pc_layout.hpp', 'at1_window_ui.hpp', 'at1_pc_settings_model.hpp')
 SYSTEM_NATIVE_FILES = (*SYSTEM_UI_FILES, 'at1_native_ui_bridge.hpp')
 NAME_NATIVE_FILES = ('at1_name_text.hpp', 'at1_name_text.cpp')
 TEXTURE_LABEL_NATIVE_FILES = ('at1_texture_labels.hpp', 'at1_texture_labels.cpp', 'at1_ui_coordinates.hpp',
@@ -88,6 +88,7 @@ SLICE_NATIVE_FILES = ('at1_native_resources.hpp', 'at1_native_resources.cpp', 'a
                       'at1_hse_owner_epoch.hpp', 'at1_hse_actor_session.hpp', 'at1_hse_owner_layout.hpp', 'at1_hse_source_signatures.hpp', 'at1_hse_hook_contexts.hpp', 'at1_hse_register_bridge.hpp', 'at1_hse_source_calls.hpp', 'at1_hse_owner_hooks.hpp', 'at1_hse_source_adapter.hpp', 'at1_hse_owner_observation.hpp',
                       'at1_hse_provisional_ranges.hpp', 'at1_hse_dma_hooks.hpp',
                       'at1_model_resource.hpp', 'at1_model_sha256.hpp', 'at1_model_resource_hooks.hpp',
+                      'at1_model_visibility.hpp', 'at1_model_visibility_sources.hpp',
                       'at1_resource_manifest.hpp', 'at1_resource_identity.hpp', 'at1_resource_provider.hpp', 'at1_resource_package.hpp', 'at1_resource_package.cpp', 'at1_resource_file.hpp', 'at1_resource_file.cpp', 'at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp','at1_audio_codec.hpp', 'at1_audio_trace.hpp','at1_audio_loop_contract.hpp',
                       'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc', 'at1_audio_loop.inc', 'at1_audio_adx.inc',
                       *(name for group in SLICE_OPTIONAL_GROUPS for name in group))
@@ -2309,7 +2310,7 @@ def verify_archive(path: Path) -> dict:
                         adapters['native/at1_scene_registry.hpp'] = canonical['native/at1_scene_registry.hpp']
                         adapters['native/at1_scene_capture.hpp'] = canonical['native/at1_scene_capture.hpp']
                         adapters['native/at1_scene_provenance.hpp'] = canonical['native/at1_scene_provenance.hpp']
-                        for name in ('at1_hse_owner_epoch.hpp','at1_hse_actor_session.hpp','at1_hse_owner_layout.hpp','at1_hse_source_signatures.hpp','at1_hse_hook_contexts.hpp','at1_hse_register_bridge.hpp','at1_hse_source_calls.hpp','at1_hse_owner_hooks.hpp','at1_hse_owner_observation.hpp','at1_hse_provisional_ranges.hpp','at1_hse_dma_hooks.hpp','at1_model_resource.hpp','at1_model_sha256.hpp','at1_model_resource_hooks.hpp'):
+                        for name in ('at1_hse_owner_epoch.hpp','at1_hse_actor_session.hpp','at1_hse_owner_layout.hpp','at1_hse_source_signatures.hpp','at1_hse_hook_contexts.hpp','at1_hse_register_bridge.hpp','at1_hse_source_calls.hpp','at1_hse_owner_hooks.hpp','at1_hse_owner_observation.hpp','at1_hse_provisional_ranges.hpp','at1_hse_dma_hooks.hpp','at1_model_resource.hpp','at1_model_sha256.hpp','at1_model_resource_hooks.hpp','at1_model_visibility.hpp','at1_model_visibility_sources.hpp'):
                             adapters['native/'+name]=canonical['native/'+name]
                         if 'at1_hse_source_adapter.hpp' in archived_slice_files:
                             adapters['native/at1_hse_source_adapter.hpp'] = canonical['native/at1_hse_source_adapter.hpp']
