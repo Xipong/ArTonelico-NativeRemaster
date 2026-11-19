@@ -165,7 +165,6 @@ public:
         // No bundled text group or installed art/music may complete this pack.
         settings[key("wall_textures")]=key("original");settings[key("soundtrack")]=key("original");
         settings.erase(key("native_battle_names"));settings.erase(key("native_battle_commands"));
-        settings.erase(key("text_source"));
         if(source(Slot::text).replaced()) {
             settings[key("text_mode")]=key("present");
             settings[key("text_proportional")]=key("1");

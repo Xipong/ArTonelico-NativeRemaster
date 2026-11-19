@@ -833,11 +833,16 @@ void hud_store(const Cpu &c,std::uint32_t address,std::uint64_t original,
                ::at1::hud_packets::Family family) noexcept {
     namespace hud=::at1::hud_packets;
     if(!hud::enabled.load(std::memory_order_acquire) ||
-       address<kScratchpadBase || address>kScratchpadBase+kScratchpadSize-8 || (address&7) ||
-       !hud::source_frame())return;
+       address<kScratchpadBase || address>kScratchpadBase+kScratchpadSize-8 || (address&7))return;
+    const auto frame=hud::source_frame();
+    if(!frame)return;
+    const auto actual=ld64(address);
+    // The current producer stores the original source packet unchanged.
+    // A legacy transformed endpoint cannot certify this native HUD source.
+    if(actual!=original)return;
     hud::Vertex v;
     v.offset=address-kScratchpadBase;v.owner=c.r[29].w[0];v.family=family;
-    v.original=original;v.actual=ld64(address);v.frame=hud::source_frame();
+    v.original=original;v.actual=actual;v.frame=frame;
     v.display=::at1::window_ui::display();
     hud::stage(v);
 }
@@ -847,6 +852,9 @@ void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t addr
     const auto sp=c.r[29].w[0];
     if(at1_battle_hud::panel(sp,sprite)) {
         hud_store(c,address,original,::at1::hud_packets::Family::party);return;
+    }
+    if(dialogue_advance_sprite(sp,sprite)) {
+        hud_store(c,address,original,::at1::hud_packets::Family::dialogue_advance);return;
     }
     if(stack_fits(sp,96) && ld64(sp+48)==0x114a70 && ld64(sp+80)==0x118b90 &&
        encounter_gauge_sprite(sp,ld32(sp+40),sprite))

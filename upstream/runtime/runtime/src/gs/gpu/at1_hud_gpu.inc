@@ -2,7 +2,9 @@
 // no stack or EE memory is consulted here, and no GPU pixels are read back.
 namespace {
 at1::hud_canvas::Builder g_hud_builder;
-std::uint64_t g_hud_accepted=0,g_hud_refused=0;
+// stats() can sample these on the emulation thread while the renderer
+// owns admission. They do not order any render data.
+std::atomic<std::uint64_t> g_hud_accepted{0},g_hud_refused{0};
 
 bool stage_hud_canvas(const at1::window_ui::Canvas &canvas) {
     return draw_window_ui(canvas);
@@ -12,7 +14,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
     if(!proof)return false;
     const auto &pair=*proof;
     at1::hud_bridge::Draw draw;
-    const auto refused=[](){++g_hud_refused;return false;};
+    const auto refused=[](){g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
     if(g_mode!=Mode::primary || !g_device || !g_surface ||
        !at1::hud_bridge::admit(state,vertices,count,pair,draw))return refused();
     // Previous queued GS writes must invalidate uploaded CPU shadow pages
@@ -54,7 +56,13 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
                 }
             }
             if(!prepared) {
-                const auto snapshot=g_hd.snapshot(request);
+                const auto left=std::floor(std::min(uv.left,uv.right));
+                const auto top=std::floor(std::min(uv.top,uv.bottom));
+                const auto right=std::ceil(std::max(uv.left,uv.right));
+                const auto bottom=std::ceil(std::max(uv.top,uv.bottom));
+                if(left<0 || top<0 || right>1024 || bottom>1024 || left>=right || top>=bottom)return refused();
+                const at1::hd::TextureRect required{unsigned(left),unsigned(top),unsigned(right-left),unsigned(bottom-top)};
+                const auto snapshot=g_hd.snapshot(request,required);
                 if(!snapshot)return refused();
                 const auto &r=snapshot->source_rect;
                 const at1::hud_canvas::TextureView texture{snapshot->pixels,snapshot->width,snapshot->height,
@@ -65,7 +73,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
         // Allocation/admission succeeds before the caller suppresses its GS
         // primitive. A failed append preserves every earlier accepted image.
         if(!g_hud_builder.append(pair,draw.space,image,stage_hud_canvas))return refused();
-        ++g_hud_accepted;return true;
+        g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &) {return refused();}
 }
 
@@ -73,7 +81,7 @@ bool draw_original_hud(const State &state,const Vertex *vertices,int count) {
 // Carry those exact high-density pixels into the same ordered HUD as its
 // frame. The existing source fallback remains available until admission.
 bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,const char **reason) {
-    const auto fail=[&](const char *why){if(reason)*reason=why;++g_hud_refused;return false;};
+    const auto fail=[&](const char *why){if(reason)*reason=why;g_hud_refused.fetch_add(1,std::memory_order_relaxed);return false;};
     const auto *proof=at1::hud_packets::active;
     if(!proof || !at1::hud_packets::current(*proof) || !canvas.textured_state || canvas.glyph_mode ||
        canvas.texture_tail.xyz0!=proof->first.actual || canvas.texture_tail.xyz1!=proof->second.actual ||
@@ -108,7 +116,7 @@ bool draw_hud_caption(const State &state,const at1::native_ui::Canvas &canvas,co
             (clipped.bottom-bounds.top)/(bounds.bottom-bounds.top)*image.height};
         image.sampling=at1::window_ui::ImageSampling::area;
         if(!g_hud_builder.append(*proof,space,image,stage_hud_canvas))return fail("window-hud-caption-admission");
-        ++g_hud_accepted;return true;
+        g_hud_accepted.fetch_add(1,std::memory_order_relaxed);return true;
     } catch(const std::bad_alloc &){return fail("window-hud-caption-allocation");}
 }
 }

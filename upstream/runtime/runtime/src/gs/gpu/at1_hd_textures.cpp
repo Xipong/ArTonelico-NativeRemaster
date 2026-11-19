@@ -14,6 +14,7 @@
 static_assert(std::endian::native == std::endian::little, "native GS/BC payload stream requires little endian");
 #include <cstdio>
 #include <cstring>
+#include <numeric>
 #include <sstream>
 #include <stdexcept>
 
@@ -34,6 +35,22 @@ bool known_transfer_psm(std::uint32_t psm) {
     case 0x24: case 0x2c: case 0x30: case 0x31: case 0x32: case 0x3a: return true;
     default: return false;
     }
+}
+struct SnapshotAxis {
+    std::uint32_t source, extent, pixel, count;
+};
+// Pick the smallest enclosing source rectangle whose boundaries are also DDS
+// pixel boundaries. Integer HD scales have a one-source-texel grid. For a
+// fractional scale, this retains exact density without inventing a stretched
+// crop or rounding its origin to a different source UV.
+SnapshotAxis snapshot_axis(std::uint32_t first,std::uint32_t count,std::uint32_t origin,
+                           std::uint32_t extent,std::uint32_t pixels) {
+    const auto step=extent/std::gcd(extent,pixels);
+    const auto lo=(first-origin)/step*step;
+    const auto hi=((first-origin+count+step-1)/step)*step;
+    const auto pixel=std::uint32_t(std::uint64_t(lo)*pixels/extent);
+    const auto end=std::uint32_t(std::uint64_t(hi)*pixels/extent);
+    return {origin+lo,hi-lo,pixel,end-pixel};
 }
 std::uint64_t number(std::string_view s, int base) {
     std::uint64_t n = 0;
@@ -550,6 +567,12 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
     return it->second.image;
 }
 std::shared_ptr<const TextureSnapshot> Consumer::snapshot(const Request &r,SnapshotStatus *status) {
+    return snapshot_region(r,nullptr,status);
+}
+std::shared_ptr<const TextureSnapshot> Consumer::snapshot(const Request &r,TextureRect required,SnapshotStatus *status) {
+    return snapshot_region(r,&required,status);
+}
+std::shared_ptr<const TextureSnapshot> Consumer::snapshot_region(const Request &r,const TextureRect *required,SnapshotStatus *status) {
     const auto fail=[&](SnapshotStatus why)->std::shared_ptr<const TextureSnapshot> {
         if (status) *status=why;
         return {};
@@ -565,6 +588,10 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot(const Request &r,Snaps
     const auto tw=std::uint32_t((r.tex0>>26)&15), th=std::uint32_t((r.tex0>>30)&15);
     if (tw>10 || th>10) return fail(SnapshotStatus::invalid_dimensions);
     const auto source_width=1u<<tw, source_height=1u<<th;
+    if (required && (!required->width || !required->height ||
+        required->x>=source_width || required->y>=source_height ||
+        required->width>source_width-required->x || required->height>source_height-required->y))
+        return fail(SnapshotStatus::invalid_region);
     const auto bp=std::uint32_t(r.tex0&16383), bw=std::uint32_t((r.tex0>>14)&63);
     const auto ta0=std::uint32_t(r.texa&255), ta1=std::uint32_t((r.texa>>32)&255);
     const bool aem=(r.texa&0x8000)!=0;
@@ -576,7 +603,8 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot(const Request &r,Snaps
         bool refused=false;
         auto replacement=lookup_selected(r,nullptr,&refused);
         if (!replacement && refused) return fail(SnapshotStatus::replacement_unavailable);
-        TextureRect rect{0,0,source_width,source_height};
+        TextureRect rect=required?*required:TextureRect{0,0,source_width,source_height};
+        TextureRect pixels{};
         if (replacement) {
             const auto region=stream::source_region(r.tex0,r.clamp);
             rect={region.x,region.y,region.width?region.width:source_width,
@@ -584,9 +612,21 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot(const Request &r,Snaps
             if (rect.x>1023 || rect.y>1023 || rect.width>1024 || rect.height>1024 ||
                 rect.x+rect.width>1024 || rect.y+rect.height>1024)
                 return fail(SnapshotStatus::invalid_region);
+            pixels={0,0,replacement->width,replacement->height};
+            if (required) {
+                if (required->x<rect.x || required->y<rect.y ||
+                    std::uint64_t(required->x)+required->width>std::uint64_t(rect.x)+rect.width ||
+                    std::uint64_t(required->y)+required->height>std::uint64_t(rect.y)+rect.height)
+                    return fail(SnapshotStatus::invalid_region);
+                const auto x=snapshot_axis(required->x,required->width,rect.x,rect.width,replacement->width);
+                const auto y=snapshot_axis(required->y,required->height,rect.y,rect.height,replacement->height);
+                rect={x.source,y.source,x.extent,y.extent};
+                pixels={x.pixel,y.pixel,x.count,y.count};
+            }
         }
-        const auto width=replacement?replacement->width:source_width;
-        const auto height=replacement?replacement->height:source_height;
+        const auto used=required?*required:rect;
+        const auto width=replacement?pixels.width:rect.width;
+        const auto height=replacement?pixels.height:rect.height;
         if (!width || !height || width>4096 || height>4096 ||
             std::uint64_t(width)*height>snapshot_pixel_limit)
             return fail(SnapshotStatus::invalid_dimensions);
@@ -598,9 +638,9 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot(const Request &r,Snaps
         // Even a cached DDS must still have coherent source texels. The legacy
         // key can read different padding/bytes from the texels a GS draw uses;
         // neither that key nor a prior snapshot certifies GPU-written memory.
-        for (std::uint32_t y=0;y<rect.height;++y) for (std::uint32_t x=0;x<rect.width;++x) {
+        for (std::uint32_t y=0;y<used.height;++y) for (std::uint32_t x=0;x<used.width;++x) {
             bool known=true;
-            auto v=read(locate_(psm,bp,bw,rect.x+x,rect.y+y),known);
+            auto v=read(locate_(psm,bp,bw,used.x+x,used.y+y),known);
             if (!known) return fail(SnapshotStatus::unknown_texel);
             if (count) {
                 const auto index=count==256?(v&255u):(((std::uint32_t(r.tex0>>56)&15)*16+(v&15u))&511u);
@@ -620,7 +660,7 @@ std::shared_ptr<const TextureSnapshot> Consumer::snapshot(const Request &r,Snaps
             result->art_profile=replacement->art_profile;
             result->pixels.reserve(std::size_t(width)*height);
             for (std::uint32_t y=0;y<height;++y) for (std::uint32_t x=0;x<width;++x)
-                result->pixels.push_back(decode_texel(*replacement,x,y));
+                result->pixels.push_back(decode_texel(*replacement,pixels.x+x,pixels.y+y));
         }
         if (status) *status=SnapshotStatus::ready;
         return result;

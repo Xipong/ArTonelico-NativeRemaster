@@ -84,7 +84,7 @@ int observe_game(int argc, char **argv) {
     for (auto key : {L"PS2_GS", L"PS2_NATIVE_SNAPSHOT", L"PS2_NATIVE_TEXTURES", L"PS2_AT1_TEXTURE_LOCALE_ROOT", L"PS2_GS_BACKEND", L"PS2_PCSX2_GS_DLL", L"PS2_PCSX2_GS_RESOURCES", L"PS2_PCSX2_GS_CACHE",
                     L"PS2_PCSX2_GS_TEXTURES", L"PS2_EE_LIVE", L"PS2_VU_LIVE", L"PS2_WINDOW_WIDTH", L"PS2_WINDOW_HEIGHT",
                     L"PS2_FULLSCREEN", L"PS2_SCALE", L"PS2_RENDER_PERCENT", L"PS2_WINDOW_TITLE", L"PS2_PCSX2_GS_SNAPSHOT",
-                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER",
+                    L"PS2_PLAYER_SETTINGS", L"PS2_PLAYER_MENU", L"PS2_PRESENT_FPS", L"PS2_CURSOR_SCALE", L"PS2_NO_LIMIT", L"PS2_PC_DEFAULT_CARD", L"PS2_VU_CXX", L"PS2_PAD_SCRIPT", L"DOD_TEST", L"SDL_AUDIODRIVER", L"SDL_VIDEODRIVER", L"AT1_LOSSLESS_MUSIC",
                     L"PS2_AT1_TEXT_PACKAGE", L"PS2_AT1_TEXT_SOURCE", L"PS2_AT1_TEXT_MODE", L"PS2_AT1_TEXT_FONT_PROFILE",
                     L"PS2_AT1_TEXT_FONT", L"PS2_AT1_TEXT_PROPORTIONAL", L"PS2_AT1_UI_PACKAGE", L"PS2_AT1_NATIVE_LABELS",
                     L"PS2_AT1_NATIVE_BATTLE_NAMES", L"PS2_AT1_NATIVE_BATTLE_COMMANDS",
@@ -148,10 +148,6 @@ class LauncherTests(unittest.TestCase):
             target = cls.fixture / 'assets/fonts' / font
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b'synthetic font; callback does not rasterize glyphs')
-        cls.text_source = cls.fixture / 'text source 源'
-        cls.text_source.mkdir()
-        (cls.text_source / 'SLPS_256.04').write_bytes(ELF)
-        (cls.text_source / 'RPK.BIN').write_bytes(b'synthetic source; never consumed by runtime')
         cls.text_package = cls.fixture / 'optional пакет.at1ru'
         cls.text_package.write_bytes(b'synthetic package; embedded callback observes environment only')
         cls.ru_story = cls.fixture / 'localization/ru-opening/opening.at1ru'
@@ -765,13 +761,12 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(snapshot.exists())  # This child observes API only; it is not a GS capture.
 
     def text_args(self, **overrides):
-        values = {'--text-package': self.text_package.name, '--text-source': self.text_source.name,
+        values = {'--text-package': self.text_package.name,
                   '--text-mode': 'present'}
         values.update(overrides)
         return [part for key, value in values.items() if value is not None for part in (key, value)]
 
     def test_optional_text_plan_ini_profiles_and_validation(self):
-        original = {p.name: p.read_bytes() for p in self.text_source.iterdir()}
         for profile, font in [('mplus-rounded-medium', 'mplusrounded1c/MPLUSRounded1c-Medium.ttf'),
                               ('pt-serif-caption', 'ptserifcaption/PT_Serif-Caption-Web-Regular.ttf')]:
             with self.subTest(profile=profile):
@@ -779,14 +774,14 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, payload)
                 env = payload['environment']
                 self.assertEqual(env['PS2_AT1_TEXT_PACKAGE'], builder.winpath(self.text_package))
-                self.assertEqual(env['PS2_AT1_TEXT_SOURCE'], builder.winpath(self.text_source))
+                self.assertNotIn('PS2_AT1_TEXT_SOURCE', env)
                 self.assertEqual(env['PS2_AT1_TEXT_MODE'], 'present')
                 self.assertEqual(env['PS2_AT1_TEXT_FONT_PROFILE'], profile)
                 self.assertEqual(env['PS2_AT1_TEXT_FONT'], builder.winpath(self.fixture / 'assets/fonts' / font))
                 self.assertEqual(env['PS2_AT1_TEXT_PROPORTIONAL'], '1')
                 self.assertFalse(payload['launched'])
         config = self.root / 'text settings.ini'
-        config.write_text('[launcher]\ntext_package=' + self.text_package.name + '\ntext_source=' + self.text_source.name +
+        config.write_text('[launcher]\ntext_package=' + self.text_package.name +
                           '\ntext_mode=observe\ntext_font_profile=pt-serif-caption\ntext_proportional=0\n', encoding='utf-8')
         result, payload = self.call('--dry-run', '--config', builder.winpath(config))
         self.assertEqual(result.returncode, 0, payload)
@@ -801,23 +796,20 @@ class LauncherTests(unittest.TestCase):
         result, payload = self.call('--validate', *self.text_args())
         self.assertEqual(result.returncode, 0, payload)
         self.assertFalse((self.fixture / 'user-data').exists())
-        self.assertEqual({p.name: p.read_bytes() for p in self.text_source.iterdir()}, original)
 
     def test_optional_text_rejects_incomplete_invalid_and_writable_sources(self):
         bundle = make_bundle(self.root / 'text-guard game-data')
-        for args, fragment in [(['--text-source', self.text_source.name], 'requires text_package'),
+        for args, fragment in [(['--text-source', 'ignored'], 'unknown argument'),
                                (self.text_args(**{'--text-mode': None}), 'text_mode'),
                                (self.text_args(**{'--text-mode': 'PRESENT'}), 'text_mode'),
                                (self.text_args(**{'--text-mode': ''}), 'text_mode'),
                                (self.text_args(**{'--text-package': 'absent.at1ru'}), 'text_package'),
-                               (self.text_args(**{'--text-source': 'absent source'}), 'text_source'),
                                (self.text_args(**{'--text-font-profile': 'arial'}), 'text_font_profile'),
                                (self.text_args(**{'--text-proportional': 'true'}), 'text_proportional'),
                                (self.text_args(**{'--text-proportional': '01'}), 'text_proportional'),
                                (self.text_args(**{'--text-proportional': '2'}), 'text_proportional'),
                                (self.text_args(**{'--text-package': 'C:relative.at1ru'}), 'drive-relative'),
                                (self.text_args(**{'--text-package': self.text_package.name + ':stream'}), 'alternate data'),
-                               (self.text_args() + ['--user-data', self.text_source.name + '/new-data'], 'overlap'),
                                (self.text_args() + ['--user-data', builder.winpath(self.fixture), '--game-data', builder.winpath(bundle)], 'text_package must be outside user-data'),
                                (self.text_args() + ['--text-mode', 'observe'], 'duplicate argument')]:
             with self.subTest(args=args):
@@ -825,18 +817,6 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, payload)
                 self.assertIn(fragment, payload['error'])
                 self.assertFalse(payload['launched'])
-        # If the optional extracted source is explicit, validate both members;
-        # the component data path must not excuse a malformed explicit directory.
-        for member in ['SLPS_256.04', 'RPK.BIN']:
-            source = self.text_source / member
-            saved = source.read_bytes()
-            source.unlink()
-            try:
-                result, payload = self.call('--validate', *self.text_args())
-                self.assertEqual(result.returncode, 2, payload)
-                self.assertIn(member, payload['error'])
-            finally:
-                source.write_bytes(saved)
         font = self.fixture / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf'
         missing = font.with_suffix('.saved')
         font.rename(missing)
@@ -847,13 +827,13 @@ class LauncherTests(unittest.TestCase):
         finally:
             missing.rename(font)
         self.assertFalse((self.fixture / 'user-data').exists())
-        self.assertFalse((self.text_source / 'new-data').exists())
 
     def test_optional_text_native_child_explicit_and_default_inert(self):
         text_keys = ['PS2_AT1_TEXT_' + name for name in ['PACKAGE', 'SOURCE', 'MODE', 'FONT_PROFILE', 'FONT', 'PROPORTIONAL']] + ['PS2_AT1_UI_PACKAGE']
         env = self.winenv.copy()
         env.update({key: 'inherited-must-not-enable' for key in text_keys})
-        env['WSLENV'] += ':' + ':'.join(text_keys)
+        env['AT1_LOSSLESS_MUSIC'] = 'inherited-must-not-enable'
+        env['WSLENV'] += ':' + ':'.join(text_keys + ['AT1_LOSSLESS_MUSIC'])
         for name, args in [('default', []), ('primary', self.text_args()),
                            ('alternative', self.text_args(**{'--text-mode': 'observe', '--text-font-profile': 'pt-serif-caption',
                                                            '--text-proportional': '0'}))]:
@@ -863,12 +843,13 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 37, payload)
                 log = data / 'logs' / Path(payload['log'].replace('\\', '/')).name
                 observed = json.loads(log.read_text(encoding='utf-8'))['environment']
+                self.assertEqual(observed['AT1_LOSSLESS_MUSIC'], '')
                 if name == 'default':
                     self.assertEqual({key: observed[key] for key in text_keys}, {key: '' for key in text_keys})
                 else:
                     self.assertEqual(observed['PS2_AT1_UI_PACKAGE'], '')
                     self.assertEqual(observed['PS2_AT1_TEXT_PACKAGE'], builder.winpath(self.text_package))
-                    self.assertEqual(observed['PS2_AT1_TEXT_SOURCE'], builder.winpath(self.text_source))
+                    self.assertEqual(observed['PS2_AT1_TEXT_SOURCE'], '')
                     profile, font = (('mplus-rounded-medium', 'mplusrounded1c/MPLUSRounded1c-Medium.ttf') if name == 'primary'
                                      else ('pt-serif-caption', 'ptserifcaption/PT_Serif-Caption-Web-Regular.ttf'))
                     self.assertEqual(observed['PS2_AT1_TEXT_FONT_PROFILE'], profile)
@@ -1175,7 +1156,7 @@ class LauncherTests(unittest.TestCase):
         config = self.root / 'advanced-ui.ini'
         config.write_text('[launcher]\ntext_package=' + self.text_package.name + '\nui_text_package=' + self.ui_package.name +
                           '\ntext_mode=observe\n', encoding='utf-8')
-        for args in [self.text_args(**{'--text-source': None}) + ['--ui-text-package', self.ui_package.name],
+        for args in [self.text_args() + ['--ui-text-package', self.ui_package.name],
                      ['--config', builder.winpath(config)]]:
             result, payload = self.call('--dry-run', *args)
             self.assertEqual(result.returncode, 0, payload)
@@ -1201,7 +1182,6 @@ class LauncherTests(unittest.TestCase):
         for target, args in [(self.ru_story, ['--language', 'ru-opening']),
                              (self.ru_ui, ['--language', 'ru-opening']),
                              (self.ru_story.parent, ['--language', 'ru-opening']),
-                             (self.text_source / 'RPK.BIN', self.text_args()),
                              (self.fixture / 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf', ['--language', 'ru-opening'])]:
             with self.subTest(target=target):
                 saved = target.with_name(target.name + '.saved')

@@ -57,7 +57,9 @@ bool admit(const State &state,const Vertex *vertices,int count,const hud_packets
     next.space=ui_coordinates::make_canvas(pair.first.display);
     next.source_clip={std::min(x0,x1),std::min(y0,y1),std::max(x0,x1),std::max(y0,y1)};
     next.textured=attr==0x156u;next.tcc=bool((c.tex0>>34)&1u);next.tfx=unsigned(c.tex0>>35)&3u;
-    if(next.textured && (next.tfx>1 || vertices[0].u>0x3fff || vertices[0].v>0x3fff ||
+    // The current native image sampler preserves the authored nearest taps.
+    // Linear and mip filters need their own explicit window sampling adapter.
+    if(next.textured && (next.tfx>1 || (c.tex1&0x1e0u) || vertices[0].u>0x3fff || vertices[0].v>0x3fff ||
        vertices[1].u>0x3fff || vertices[1].v>0x3fff))return false;
     next.uv={vertices[0].u/16.0,vertices[0].v/16.0,vertices[1].u/16.0,vertices[1].v/16.0};
     const auto &color=vertices[1];

@@ -50,7 +50,7 @@ int main() {
     ps2::at1_input_prompts::accepted_input(prompts::Device::playstation);
     activity.disconnected();
     assert(prompts::active==prompts::Device::keyboard_mouse);
-    auto config=keymap::defaults(); desktop_input::Snapshot accepted;
+    auto config=keymap::defaults();
     assert(key_label(config,keymap::Circle).mark==prompts::Mark::enter);
     assert(key_label(config,keymap::Circle).text=="ENTER");
     assert(key_label(config,keymap::Cross).mark==prompts::Mark::keycap);
@@ -74,12 +74,12 @@ int main() {
     auto unbound=config;unbound.inputs[keymap::Circle].clear();
     assert(key_label(unbound,keymap::Circle).mark==prompts::Mark::none);
     SDL_Event e{}; e.type=SDL_CONTROLLERDEVICEADDED;
-    activity.event(e,config,accepted,7,prompts::Device::xbox,true);
+    activity.motion(e,config,7,prompts::Device::xbox,true);
     assert(prompts::active==prompts::Device::keyboard_mouse);
-    e={}; e.type=SDL_CONTROLLERBUTTONDOWN; e.cbutton.which=7;e.cbutton.button=SDL_CONTROLLER_BUTTON_A;
-    activity.event(e,config,accepted,7,prompts::Device::xbox,false);
+    e={}; e.type=SDL_CONTROLLERAXISMOTION; e.caxis.which=7;e.caxis.axis=SDL_CONTROLLER_AXIS_LEFTX;e.caxis.value=20000;
+    activity.motion(e,config,7,prompts::Device::xbox,false);
     assert(prompts::active==prompts::Device::keyboard_mouse);
-    activity.event(e,config,accepted,7,prompts::Device::xbox,true);
+    activity.motion(e,config,7,prompts::Device::xbox,true);
     assert(prompts::active==prompts::Device::xbox);
     assert(pad_mask(SDL_CONTROLLER_BUTTON_A)==8192 && pad_mask(SDL_CONTROLLER_BUTTON_B)==16384);
 

@@ -34,12 +34,12 @@ int main(int argc,char **argv) {
     assert(environment.at("AT1_LOSSLESS_MUSIC")==selection::utf8_path(root/"music/manifest.txt"));
     assert(environment.at("PS2_AT1_TEXTURE_FIXES_ROOT").empty());
     at1_player_settings::Settings settings{{"resource_pack","sources.at1pack"},{"textures","previous"},
-        {"music_pack","old"},{"text_source","unrelated"},{"battle_text","old"},{"native_battle_names","1"}};
+        {"music_pack","old"},{"battle_text","old"},{"native_battle_names","1"}};
     first.apply_settings(settings);
     assert(settings.at("textures")==selection::utf8_path(root/"art"));
     assert(settings.at("text_edits")==selection::utf8_path(root/"text/edit.at1text"));
     assert(settings.at("battle_text")=="off" && !settings.contains("native_battle_names"));
-    assert(settings.at("text_mode")=="present" && !settings.contains("text_source"));
+    assert(settings.at("text_mode")=="present");
     // Omitted sources stay original even after a previous selected pack.
     save(pack,header+"music original\ntextures original\n");
     const auto original=selection::Pack::load(pack);original.apply_settings(settings);

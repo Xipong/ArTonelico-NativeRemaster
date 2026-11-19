@@ -4307,7 +4307,7 @@ void draw_native_unclipped(const State &st, std::uint64_t attr, const SetupCache
     b.minx=b.miny=0; b.maxx=int(b.fbw*64u)-1; b.maxy=native_video::kAt1RasterHeight-1;
     b.setups.assign(s,s+kSetupWords);
     b.mips.assign(cache.mip,cache.mip+kMipWords); b.any_mip=cache.mip[0]!=0;
-    if (hd_tracking()) b.hd.push_back(hd_request(st,attr));
+    if (hd_material_tracking()) b.hd.push_back(hd_request(st,attr));
     record[0]=0; record[2]=0; record[3]=std::uint32_t(b.maxx)|(std::uint32_t(b.maxy)<<16);
     b.prims.append(record,kPrimWords);
     const auto material=plan_hd(1);
@@ -4519,7 +4519,7 @@ void draw(const State &st, const Vertex *v, int count) {
     b.zte = b.zte || zte;
     b.zwrite = b.zwrite || (zte && !(flags & 32u));
     const std::size_t setups = b.setups.size() / kSetupWords;
-    const bool track_texture = hd_tracking();
+    const bool track_texture = hd_material_tracking();
     const auto request = track_texture ? hd_request(st, attr) : at1::hd::Request{};
     const bool track_battle = g_battle_probe.tracking();
     // A newly served battle resource can arm this observer while a prior
@@ -5007,6 +5007,11 @@ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, co
 }
 
 void stats() {
+    const auto hud_accepted = g_hud_accepted.load(std::memory_order_relaxed);
+    const auto hud_refused = g_hud_refused.load(std::memory_order_relaxed);
+    if(hud_accepted || hud_refused)
+        std::fprintf(stderr,"[native-hud] admitted=%llu fallback=%llu (draw admission, not present count)\n",
+            static_cast<unsigned long long>(hud_accepted),static_cast<unsigned long long>(hud_refused));
     if (g_mode == Mode::off) return;
     if (tiles::owner()) finish_tiles(true);  // the lists of the batches that were flushed but not submitted yet count in the fingerprint below; not from the emulation thread,
                                              // which calls this at the end of a run while the window thread may still be placing jobs (a crash at the end, 2026-11-11)

@@ -8,6 +8,36 @@ import unittest
 ROOT=Path(__file__).resolve().parents[1]
 
 class ResourcePackLauncher(unittest.TestCase):
+    def test_removed_resource_side_doors(self):
+        source=(ROOT/'native/port_launcher.cpp').read_text()
+        sanitize=source[source.index('bool replaced_environment('):
+                        source.index('Settings current_environment()')]
+        self.assertNotIn('GetEnvironmentVariableW(L"AT1_LOSSLESS_MUSIC"',source)
+        self.assertNotIn('L"--text-source"',source)
+        settings=(ROOT/'native/at1_player_settings.hpp').read_text()
+        self.assertNotIn('"text_source"',settings)
+        code=r'''
+#include <cassert>
+#include <cwctype>
+#include <string>
+using W=std::wstring;
+W lower(W value){for(auto &c:value)c=static_cast<wchar_t>(std::towlower(c));return value;}
+'''+sanitize+r'''
+int main(){
+    assert(replaced_environment(L"AT1_LOSSLESS_MUSIC"));
+    assert(replaced_environment(L"At1_Lossless_Music"));
+    assert(replaced_environment(L"PS2_AT1_TEXT_SOURCE"));
+    assert(!replaced_environment(L"SteamAppId"));
+    assert(!replaced_environment(L"SDL_GAMECONTROLLERCONFIG"));
+}
+'''
+        with tempfile.TemporaryDirectory(prefix='at1-source-env-') as temporary:
+            work=Path(temporary);cpp=work/'env.cpp';cpp.write_text(code)
+            binary=work/'env'
+            subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-Wall','-Wextra','-Werror',
+                            str(cpp),'-o',str(binary)],check=True,timeout=90)
+            subprocess.run([str(binary)],check=True,timeout=30)
+
     def test_single_manifest_owns_source_handoff_and_cli_conflicts(self):
         source=(ROOT/'native/port_launcher.cpp').read_text()
         selection=source[source.index('    std::optional<at1::resource_selection::Pack> sources;'):
