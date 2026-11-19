@@ -14,7 +14,7 @@ def test_real_host_advanced_transaction(tmp_path):
 namespace page=ps2::at1_system_menu;
 
 bool select_audio_output(host_settings::Video&,int,std::string&){return false;} // audio selector covered by its own actual-route test
-host_settings::Session g_settings;bool g_system_settings=false,g_system_advanced=false,g_system_audio=false;
+host_settings::Session g_settings;bool g_system_settings=false,g_system_advanced=false,g_system_audio=false,g_system_packs=false;
 unsigned calls=0;
 bool setter(const host_settings::Video&,std::string&){++calls;return true;}
 bool edit_player_setting(quickmenu::Command action,int){
