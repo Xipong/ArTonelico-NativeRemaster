@@ -1,6 +1,8 @@
 """Component PLAYER/SOURCE seam with the real producer and invented game bytes."""
 import configparser
+import contextlib
 import hashlib
+import io
 import json
 from pathlib import Path
 import re
@@ -26,7 +28,7 @@ MIRRORS = {'native/at1_game_data_layout.hpp': 'runtime/include/at1_game_data_lay
 
 
 @pytest.fixture
-def component(disc):
+def component(disc, monkeypatch):
     iso, logical_bytes, sources = disc
     case = base.ExportTests()
     try:
@@ -65,21 +67,36 @@ def component(disc):
         launcher_name = 'native/port_launcher.cpp'
         launcher = base.put(case.project, launcher_name, 'const char* layout = "disc.at1layout";\n')
         elf = port.digest(input_dir / 'boot.elf')
-        case.native_receipt['elf_sha256'] = elf
-        case.launcher_receipt['accepted_elf_sha256'] = elf
-        case.launcher_receipt['source_files'][launcher_name] = port.digest(launcher)
-
-        case.launcher_receipt['game_data'] = {'magic': 'AT1LAY01', 'requires': ['boot.elf', 'disc.at1layout']}
-        base.json_put(case.lb, 'launcher-build.json', case.launcher_receipt)
+        case.native_receipt['entrypoint_source_files'][launcher_name] = port.digest(launcher)
         for name in ('host/game_data_boot.hpp', 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp'):
             base.put(case.runtime, name, (base.PROJECT / 'upstream/runtime' / name).read_bytes())
         with (case.runtime / 'CMakeLists.txt').open('a') as cmake:
             cmake.write('add_library(layout runtime/src/at1_game_data_layout.cpp)\n')
-        case.rebind_runtime_receipt()
+        from native_package_profile_fixture import bind_invented_elf
+        bind_invented_elf(case, port, elf, base.json_put)
+        # All policy and hash checks stay live; only the exact retail identity
+        # is replaced at this component-format seam with the invented input.
+        monkeypatch.setattr(port, 'RESOURCE_ELF_SHA', elf)
+        monkeypatch.setattr(case, 'call', lambda *a, **kw: component_call(case, *a, **kw))
         yield case, input_dir, {'game-data/' + row['path']: {'size': row['size'], 'sha256': row['sha256']}
                                 for row in produced['files']}
     finally:
         case.doCleanups()
+
+
+def component_call(case, *extra, source=False, success=True):
+    argv = ['--source-only' if source else '--player']
+    values = {'project': case.project, 'runtime_source': case.runtime,
+              'runtime_binding': case.project / 'config/runtime-text-binding.json', 'destination': case.destination}
+    if not source:
+        values.update(runtime_build=case.nb, mingw_root=case.mingw, sdl_root=case.sdl, wgpu_notices=case.notices)
+    for key, value in values.items():
+        argv.extend(('--' + key.replace('_', '-'), str(value)))
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+        status = port.main([*argv, *extra])
+    case.assertEqual(status, 0 if success else 2, output.getvalue())
+    return json.loads(output.getvalue())
 
 
 def export_data(case, data, *extra, **kwargs):
@@ -100,7 +117,7 @@ def test_player_exports_exact_component_inventory_and_native_defaults(component)
         assert {n for n in archive.namelist() if n.startswith('game-data/')} == files.keys()
         cfg = configparser.ConfigParser()
         cfg.read_string(archive.read('config/launcher-defaults.ini').decode())
-        assert cfg['launcher']['renderer'] == 'native'
+        assert 'renderer' not in cfg['launcher']
         assert 'iso' not in cfg['launcher']
     assert port.verify_archive(case.destination)['provenance']['game_data'] == record
 
@@ -167,25 +184,25 @@ def test_source_binds_tools_and_readers_without_including_component_tree(compone
     for member in ('tools/asset_filesystem.py', 'tools/install_stream_audio.py', 'tools/install_rpk_assets.py',
                    'native/at1_game_data_layout.hpp', 'native/at1_installed_rpk.hpp',
                    'upstream/runtime/runtime/src/at1_game_data_layout.cpp'):
-        with pytest.raises(ValueError, match='required archive inventory missing'):
+        with pytest.raises(ValueError, match='required archive inventory missing|archive complete runtime source inventory mismatch'):
             port.verify_archive(case.rewrite_archive({member: None}))
-    with pytest.raises(ValueError, match='runtime consumer binding mismatch'):
+    with pytest.raises(ValueError, match='archive complete runtime source binding mismatch'):
         port.verify_archive(case.rewrite_archive({'upstream/runtime/host/game_data_boot.hpp': b'unbound consumer'}))
 
 
-def test_missing_runtime_or_launcher_component_support_refuses_export(component):
+def test_missing_runtime_or_embedded_component_support_refuses_export(component):
     case, data, _ = component
     sources = case.native_receipt['canonical_native_sources']
     original = sources.pop('native/at1_game_data_layout.cpp')
     base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
-    assert 'producer/source support missing' in export_data(case, data, '--check', success=False)['error']
+    assert 'complete native producer/source inventory mismatch' in export_data(case, data, '--check', success=False)['error']
     sources['native/at1_game_data_layout.cpp'] = original
     base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
     for stale in (None, {'magic': {'disc.at1layout': 'AT1LAY01', 'disc.at1pak': 'AT1PAK01'},
                          'requires': ['boot.elf', 'disc.at1layout or disc.at1pak']}):
-        case.launcher_receipt['game_data'] = stale
-        base.json_put(case.lb, 'launcher-build.json', case.launcher_receipt)
-        assert 'launcher producer support missing' in export_data(case, data, '--check', success=False)['error']
+        case.native_receipt['entrypoint_game_data'] = stale
+        base.json_put(case.nb, 'build-receipt.json', case.native_receipt)
+        assert 'embedded Windows startup receipt with component data support' in export_data(case, data, '--check', success=False)['error']
     assert not case.destination.exists()
 
 
@@ -248,8 +265,9 @@ def test_native_player_writes_split_stream_and_verifies_physical_and_logical_byt
     expected = {f'{stream_name}/{name}': content for name, content in (tracks | {streams.COMPAT_FILE: compat}).items()}
     archive = data / streams.COMPONENT_PATH
     before = archive.stat()
-    args = ['--player', '--native-only', '--project', case.project, '--runtime-source', case.runtime,
-            '--runtime-build', case.nb, '--launcher-build', case.lb, '--mingw-root', case.mingw,
+    args = ['--player', '--project', case.project, '--runtime-source', case.runtime,
+            '--runtime-binding', case.project / 'config/runtime-text-binding.json',
+            '--runtime-build', case.nb, '--mingw-root', case.mingw,
             '--sdl-root', case.sdl, '--wgpu-notices', case.notices, '--game-data', data, '--destination', case.destination]
     args = [str(value) for value in args]
     original_binding = case.native_receipt['canonical_native_sources'].pop('native/at1_installed_stream.hpp')
@@ -322,9 +340,9 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
     absent = {original_rpk, 'game-data/' + streams.COMPONENT_PATH}
     state = (data / rpk.COMPONENT_PATH).stat()
     args = port.parser().parse_args(list(map(str, [
-        '--player', '--native-only', '--project', case.project, '--runtime-source', case.runtime,
+        '--player', '--project', case.project, '--runtime-source', case.runtime,
         '--runtime-binding', case.project / 'config/runtime-text-binding.json',
-        '--runtime-build', case.nb, '--launcher-build', case.lb, '--mingw-root', case.mingw,
+        '--runtime-build', case.nb, '--mingw-root', case.mingw,
         '--sdl-root', case.sdl, '--wgpu-notices', case.notices, '--game-data', data, '--destination', case.destination,
     ])))
     # A staged/bound header alone does not prove that this build mounts RPK.
@@ -398,7 +416,7 @@ def test_player_exports_both_virtual_extents_and_verifies_rpk(component, disc, m
 
     def unbound_reader(manifest):
         manifest['provenance']['canonical_native_sources']['native/' + port.RPK_NATIVE] = '1' * 64
-    with pytest.raises(ValueError, match='canonical/runtime source binding mismatch: at1_installed_rpk.hpp'):
+    with pytest.raises(ValueError, match='canonical native source binding mismatch: native/at1_installed_rpk.hpp'):
         port.verify_archive(case.rewrite_archive({}, unbound_reader))
 
     shutil.copyfile(data / rpk.COMPONENT_PATH, extracted / original_rpk)

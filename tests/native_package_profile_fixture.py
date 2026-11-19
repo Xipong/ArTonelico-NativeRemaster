@@ -120,3 +120,38 @@ def install(test, port, project, put, json_put):
     test.native_receipt['native_slices'] = build.validate_slice_receipts(generated, test.runtime, test.native_receipt, test.project)
     test.rebind_runtime_receipt()
     test.complete_native_profile = True
+
+
+def bind_invented_elf(test, port, elf_sha256, json_put):
+    """Bind synthetic component bytes without bypassing producer validators.
+
+    Component import/export tests substitute one exact tiny ELF identity at the
+    test seam. Every generated-stage digest and texture profile follows that
+    identity. This does not qualify retail hooks, compiled code or gameplay.
+    """
+    build = port.build_helper()
+    generated = Path(test.native_receipt['generated'])
+    test.native_receipt['elf_sha256'] = elf_sha256
+    profile = json.loads((test.project / build.TEXTURE_LABEL_PROFILE).read_text())
+    profile['elf_sha256'] = elf_sha256
+    json_put(test.project, build.TEXTURE_LABEL_PROFILE, profile)
+    sources = build.texture_label_source_files(test.project)
+    test.native_receipt['texture_label_hooks']['source_files'] = sources
+    inputs = {p.name: port.digest(p) for p in generated.iterdir() if p.suffix in build.CPP_SUFFIXES}
+    for mode, filename in build.NATIVE_TRANSFORMS:
+        path = generated / filename
+        record = json.loads(path.read_text())
+        record['input'].update(elf_sha256=elf_sha256, files=dict(inputs))
+        record['files'] = dict(inputs)
+        if mode == 'texture_label':
+            record['profile_sha256'] = sources[build.TEXTURE_LABEL_PROFILE]['sha256']
+            record['input']['profile_sha256'] = record['profile_sha256']
+        json_put(generated, filename, record)
+        hooks = test.native_receipt[mode + '_hooks']
+        hooks['receipt'] = {'path': str(path), **port.binding(path)}
+        hooks['raw_inputs'] = {'generated_files': {name: {'sha256': value} for name, value in inputs.items()
+                                                 if Path(name).suffix in build.CPP_SUFFIXES}}
+        inputs[filename] = port.digest(path)
+    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
+    test.native_receipt['native_slices'] = build.validate_slice_receipts(generated, test.runtime, test.native_receipt, test.project)
+    test.rebind_runtime_receipt()
