@@ -24,6 +24,68 @@ WGPUBuffer buffer(WGPUDevice d, std::uint64_t bytes, WGPUBufferUsage usage) {
     desc.size = bytes; desc.usage = usage;
     auto b = wgpuDeviceCreateBuffer(d, &desc); require(b != nullptr, "create buffer failed"); return b;
 }
+
+void ct24_patch(WGPUInstance instance, WGPUDevice device, WGPUQueue queue, WGPUShaderModule module,
+                WGPUBindGroupLayout layout, WGPUBindGroup group, WGPUBuffer *buffers) {
+    constexpr unsigned w=40,h=8,pitch=64; // read back a hand-authored 6x3 non-integer 16:9 crop
+    auto td=WGPU_TEXTURE_DESCRIPTOR_INIT;td.dimension=WGPUTextureDimension_2D;td.size={w,h,1};td.format=WGPUTextureFormat_RGBA8Unorm;
+    td.usage=WGPUTextureUsage_TextureBinding|WGPUTextureUsage_CopyDst;
+    const auto color=wgpuDeviceCreateTexture(device,&td);
+    td.size={6,3,1};td.usage=WGPUTextureUsage_StorageBinding|WGPUTextureUsage_CopySrc;
+    const auto output=wgpuDeviceCreateTexture(device,&td);
+    const auto cv=wgpuTextureCreateView(color,nullptr), ov=wgpuTextureCreateView(output,nullptr);
+    WGPUBindGroupLayoutEntry le[]{WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT,WGPU_BIND_GROUP_LAYOUT_ENTRY_INIT};
+    le[0].visibility=le[1].visibility=WGPUShaderStage_Compute;le[1].binding=1;
+    le[0].texture.sampleType=WGPUTextureSampleType_UnfilterableFloat;le[0].texture.viewDimension=WGPUTextureViewDimension_2D;
+    le[1].storageTexture.access=WGPUStorageTextureAccess_WriteOnly;le[1].storageTexture.format=td.format;
+    le[1].storageTexture.viewDimension=WGPUTextureViewDimension_2D;
+    auto ld=WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;ld.entryCount=2;ld.entries=le;
+    const auto image_layout=wgpuDeviceCreateBindGroupLayout(device,&ld);
+    WGPUBindGroupLayout layouts[]{layout,image_layout};
+    auto pd=WGPU_PIPELINE_LAYOUT_DESCRIPTOR_INIT;pd.bindGroupLayoutCount=2;pd.bindGroupLayouts=layouts;
+    const auto pl=wgpuDeviceCreatePipelineLayout(device,&pd);
+    auto cd=WGPU_COMPUTE_PIPELINE_DESCRIPTOR_INIT;cd.layout=pl;cd.compute.module=module;cd.compute.entryPoint=text("pc_scene_canvas");
+    const auto pipeline=wgpuDeviceCreateComputePipeline(device,&cd);
+    WGPUBindGroupEntry entries[]{WGPU_BIND_GROUP_ENTRY_INIT,WGPU_BIND_GROUP_ENTRY_INIT};
+    entries[0].textureView=cv;entries[1].textureView=ov;entries[1].binding=1;
+    auto bd=WGPU_BIND_GROUP_DESCRIPTOR_INIT;bd.layout=image_layout;bd.entryCount=2;bd.entries=entries;
+    const auto texture_group=wgpuDeviceCreateBindGroup(device,&bd);
+    const auto readback=buffer(device,256*3,WGPUBufferUsage_MapRead|WGPUBufferUsage_CopyDst);
+    unsigned initial[w*h];for(unsigned i=0;i<w*h;++i)initial[i]=(i%256)<<24|0x484442;
+    auto src=WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;src.texture=color;
+    auto rows=WGPU_TEXEL_COPY_BUFFER_LAYOUT_INIT;rows.bytesPerRow=w*4;rows.rowsPerImage=h;
+    const WGPUExtent3D color_size{w,h,1};wgpuQueueWriteTexture(queue,&src,initial,sizeof initial,&rows,&color_size);
+    // 4 RGB texels packed at word 1, first texel at bit 8. Width/height = 2x2.
+    const std::uint8_t rgb[]{0,0,0,0,0xff,1,2,3,11,12,13,21,22,23,31,32,33,0,0,0};
+    for(bool cached:{false,true}) {
+        unsigned prm[64]{};prm[2]=2;prm[3]=1;prm[4]=2;prm[5]=2;prm[6]=1;prm[7]=8;prm[8]=24u|(cached?0x80000000u:0u);
+        prm[17]=10;prm[18]=5;prm[19]=11;prm[20]=2;prm[21]=6;prm[22]=3;prm[23]=1;prm[24]=1;
+        wgpuQueueWriteBuffer(queue,buffers[2],0,prm,sizeof prm);wgpuQueueWriteBuffer(queue,buffers[cached?6:3],0,rgb,sizeof rgb);
+        const auto enc=wgpuDeviceCreateCommandEncoder(device,nullptr);
+        const auto pass=wgpuCommandEncoderBeginComputePass(enc,nullptr);
+        wgpuComputePassEncoderSetPipeline(pass,pipeline);wgpuComputePassEncoderSetBindGroup(pass,0,group,0,nullptr);
+        wgpuComputePassEncoderSetBindGroup(pass,1,texture_group,0,nullptr);
+        wgpuComputePassEncoderDispatchWorkgroups(pass,1,1,1);wgpuComputePassEncoderEnd(pass);
+        src.texture=output;auto dst=WGPU_TEXEL_COPY_BUFFER_INFO_INIT;dst.buffer=readback;dst.layout.bytesPerRow=256;dst.layout.rowsPerImage=3;
+        wgpuCommandEncoderCopyTextureToBuffer(enc,&src,&dst,&td.size);
+        const auto cmd=wgpuCommandEncoderFinish(enc,nullptr);wgpuQueueSubmit(queue,1,&cmd);
+        MapReply mr;auto cb=WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;cb.mode=WGPUCallbackMode_AllowProcessEvents;cb.userdata1=&mr;
+        cb.callback=[](WGPUMapAsyncStatus s,WGPUStringView,void *p,void *){auto &r=*static_cast<MapReply*>(p);r.status=s;r.done=true;};
+        wgpuBufferMapAsync(readback,WGPUMapMode_Read,0,256*3,cb);wgpuDevicePoll(device,true,nullptr);wgpuInstanceProcessEvents(instance);
+        require(mr.done&&mr.status==WGPUMapAsyncStatus_Success&&!errors,"CT24 patch dispatch/readback");
+        const auto *pixels=static_cast<const unsigned*>(wgpuBufferGetConstMappedRange(readback,0,256*3));require(pixels,"CT24 patch map");
+        const unsigned colors[]{0x030201,0x0d0c0b,0x171615,0x21201f};
+        for(unsigned y=0;y<3;++y)for(unsigned x=0;x<6;++x) {
+            const auto a=initial[(y+2)*w+x+11]&0xff000000u;
+            require(pixels[y*pitch+x]==(a|colors[(y!=0)*2+(x>=3)]),"CT24 changed RGB source or destination alpha");
+        }
+        wgpuBufferUnmap(readback);wgpuCommandBufferRelease(cmd);wgpuComputePassEncoderRelease(pass);wgpuCommandEncoderRelease(enc);
+    }
+    wgpuBufferRelease(readback);wgpuBindGroupRelease(texture_group);wgpuComputePipelineRelease(pipeline);
+    wgpuPipelineLayoutRelease(pl);wgpuBindGroupLayoutRelease(image_layout);
+    wgpuTextureViewRelease(cv);wgpuTextureViewRelease(ov);wgpuTextureRelease(color);wgpuTextureRelease(output);
+    std::cout << "PASS CT24 upload arena+cache: exact packed RGB and destination alpha\n";
+}
 }
 
 int main(int argc, char **argv) {
@@ -112,7 +174,7 @@ int main(int argc, char **argv) {
     const unsigned samples = scale * scale, words = 32768 / 4;
     const std::uint64_t bytes = std::uint64_t(words) * samples * 4;
     // The full shader ABI is kept, even for storage unused by this entrypoint.
-    std::uint64_t sizes[] = {bytes, tables.size() * 4, 256, 65536 * 4, 512 * 4, 4, 4, 4};
+    std::uint64_t sizes[] = {bytes, tables.size() * 4, 256, 65536 * 4, 512 * 4, 4, 32, 4};
     WGPUBuffer buffers[8]; WGPUBindGroupEntry bindings[8];
     for (unsigned i = 0; i < 8; ++i) {
         buffers[i] = buffer(device, sizes[i], (i == 2 ? WGPUBufferUsage_Uniform : WGPUBufferUsage_Storage) |
@@ -125,6 +187,7 @@ int main(int argc, char **argv) {
     bd.layout = layout; bd.entryCount = 8; bd.entries = bindings;
     auto group = wgpuDeviceCreateBindGroup(device, &bd);
     wgpuQueueWriteBuffer(queue, buffers[1], 0, tables.data(), tables.size() * 4);
+    if (scale == 1) ct24_patch(instance,device,queue,module,layout,group,buffers);
     std::vector<at1::native_ui::Canvas> prompt_canvases;
     const char *prompt_path=std::getenv("AT1_PROMPT_CANVASES");
     const char *caption_path=std::getenv("AT1_CAPTION_CANVASES");

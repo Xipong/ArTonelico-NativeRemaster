@@ -92,6 +92,8 @@ def main():
                     raise RuntimeError('native WGPU gate failed (see native-ui-wgpu.json)')
                 if expected == 0 and marker + 'mismatches=0' not in output:
                     raise RuntimeError('production pixels differ from the independent oracle')
+                if scale == 1 and 'PASS CT24 upload arena+cache:' not in output:
+                    raise RuntimeError('CT24 direct color upload was not checked')
                 if not report['inputs_unchanged']:
                     raise RuntimeError('inputs changed during acceptance')
         report['status'] = 'passed'
