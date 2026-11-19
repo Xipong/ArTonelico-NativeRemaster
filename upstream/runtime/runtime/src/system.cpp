@@ -653,6 +653,7 @@ bool save_state(const std::string &path) {
 }
 
 bool load_state(const std::uint8_t *data, std::size_t size) {
+    iop::spu2::output_discontinuity(); // revoke prior host PCM even when parsing fails before the SPU section
     at1_native_music::invalidate_replacement_bindings(); // even a partial failed load invalidates source position
     at1_native_music::invalidate_loop_capture_owners();
     try {
@@ -1319,6 +1320,7 @@ void set_pad_connected(int pad, bool connected) {
 void latch_pads_now() { latch_pads(); }
 std::uint16_t pad_rumble(int pad) { return iop::sio2::rumble(pad); }
 void set_audio_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { iop::spu2::set_sink(std::move(sink)); }
+void set_audio_discontinuity_sink(std::function<void()> sink) { iop::spu2::set_output_discontinuity_sink(std::move(sink)); }
 
 
 // ---------------------------------------------------------------------------------------------------------------- crash information

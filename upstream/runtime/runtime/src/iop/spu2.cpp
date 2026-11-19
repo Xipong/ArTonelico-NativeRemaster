@@ -116,6 +116,7 @@ bool *block_end(const Voice &v) {
 }
 std::uint16_t g_spdif_out = 0, g_spdif_mode = 0, g_spdif_media = 0;
 std::function<void(const std::int16_t *, std::size_t)> g_sink;
+std::function<void()> g_output_discontinuity_sink;
 std::uint64_t g_next_tick = 0;
 bool g_tick_pending = false;
 std::uint64_t g_first_tick = 0, g_last_tick = 0;
@@ -953,6 +954,7 @@ void write_global(std::uint32_t off, std::uint32_t value) {
 }
 
 void reset() {
+    output_discontinuity();
     audio_clock::discontinuity();
     kernel::register_job(kernel::kJobSpuTick, [](const kernel::Job &) { tick(); });
     std::fill(g_ram.begin(), g_ram.end(), 0);
@@ -1073,6 +1075,8 @@ void dma_stop(int core) {
 }
 
 void set_sink(std::function<void(const std::int16_t *, std::size_t)> sink) { g_sink = std::move(sink); }
+void set_output_discontinuity_sink(std::function<void()> sink) { g_output_discontinuity_sink = std::move(sink); }
+void output_discontinuity() { if (g_output_discontinuity_sink) g_output_discontinuity_sink(); }
 
 void dump_voices() {
     for (int c = 0; c < 2; ++c) {
@@ -1106,7 +1110,10 @@ void dump_audio(const char *) {
 namespace ps2::iop::spu2 {
 
 void state(ps2::state::Stream &s) {
-    if(s.loading())audio_clock::discontinuity(true);
+    if(s.loading()) {
+        output_discontinuity();
+        audio_clock::discontinuity(true);
+    }
     s.tag("spu2");
     // Preserve the old counted RAM-vector framing and every following POD.
     // Counted non-addressable trailer: g01 carried Gaussian history; g02 also
