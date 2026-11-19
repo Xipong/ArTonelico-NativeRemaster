@@ -26,6 +26,43 @@ check(LV.ops[1].rect[2]==scene_edge(201,2557,640)-scene_edge(100,2557,640));
 check(LV.ops[1].rect[3]==scene_edge(100,1439,448)-scene_edge(50,1439,448));
 reset();{SceneBatch b{};b.prims=r.data();b.prim_count=3;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;b.frozen_snapshot=true;scene_batch(b,false,~0u,{});}
 check(!SC.valid&&LV.ops.empty()); // frozen mixed batch must not gain fresh identity snapshots
+// A full-surface feedback effect also owns the widescreen gutters. Its copy
+// must not be narrowed by the ordinary 4:3-centered sprite projection.
+reset();SC.widescreen=true;run(2);check(SC.valid&&LV.ops.size()==3);
+check(LV.ops[1].rect[0]==0&&LV.ops[1].rect[1]==0&&LV.ops[1].rect[2]==2557&&LV.ops[1].rect[3]==1439);
+// Fourteen source-height strips with a whole-frame GS scissor must snapshot
+// only the covered native rows. Fractional endpoints leave room for both the
+// continuous PC rectangle and the GS cell-coverage envelope.
+for (const auto size : {std::pair{1920u,1080u},std::pair{2557u,1439u},std::pair{3840u,2160u}}) {
+ for (const bool wide : {false,true}) {
+  reset();SC.width=size.first;SC.height=size.second;SC.widescreen=wide;run(1);
+  std::uint64_t copied=0;unsigned copies=0;
+  for(unsigned strip=0;strip<14;++strip) {
+   auto *part=r.data()+28;const float y=32.f*strip;
+   part[5]=std::bit_cast<unsigned>(y);part[7]=std::bit_cast<unsigned>(31.9375f);
+   part[16]=std::bit_cast<unsigned>(y*16);part[19]=std::bit_cast<unsigned>((y+31.9375f)*16);
+   SceneBatch b{};b.prims=part;b.prim_count=1;b.setups=s.data();b.setup_count=2;
+   b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;scene_batch(b,false,~0u,{});
+   check(SC.valid);
+  }
+  for(const auto &op:LV.ops)if(op.kind==LOp::Copy){
+   const auto strip=copies++;
+   const auto begin=scene_edge(strip*32,SC.height,448),end=scene_edge((strip+1)*32,SC.height,448);
+   check(op.rect[1]<=begin&&op.rect[1]+op.rect[3]>=end);
+   check(op.rect[3]<SC.height/10);
+   copied+=std::uint64_t(op.rect[2])*op.rect[3];
+  }
+  const auto full=14ull*SC.width*SC.height;
+  check(copies==14&&copied<full/10);
+  std::printf("feedback strips %ux%u wide=%u: %llu -> %llu copied pixels\n",SC.width,SC.height,unsigned(wide),
+   static_cast<unsigned long long>(full),static_cast<unsigned long long>(copied));
+ }
+}
+// Clipped-away feedback does not need a copy, but its preceding clear stays
+// intact. This must not turn an otherwise owned frame into a refusal.
+reset();r[28+4]=std::bit_cast<unsigned>(300.f);r[28+6]=std::bit_cast<unsigned>(20.f);
+r[28+15]=std::bit_cast<unsigned>(300.f*16);r[28+18]=std::bit_cast<unsigned>(320.f*16);
+s[50]=100|(199u<<16);run(2);check(SC.valid&&LV.ops.size()==1&&LV.ops[0].clear);
 // Signed rational point mapping, including both signs and half ties.
 for(unsigned logical:{448u,640u})for(unsigned physical:{1280u,2557u,2560u,3840u,4093u})
  for(int d=-32768;d<=32768;d+=31){auto want=static_cast<int>(std::floor(.5+double(d)*physical/(logical*16.0)));check(scene_feedback_shift(d,physical,logical)==want);}

@@ -1098,6 +1098,35 @@ bool scene_feedback_copy(const std::uint32_t (&sc)[4], const std::int32_t (&offs
     return true;
 }
 
+// A feedback sprite reads only where its geometry can rasterize, even when
+// its GS scissor covers the whole frame. Bound the geometry before adding the
+// translated/bilinear source fringe. Keep one logical-cell envelope and one
+// physical pixel of slack: GS cell coverage and hardware subpixel rounding
+// can extend fractional edges, but neither can reach outside this envelope.
+bool scene_feedback_destination(const std::uint32_t *s, const std::uint32_t *r,
+                                const std::uint32_t (&sc)[4], std::uint32_t (&dst)[4]) {
+    const bool full_surface = !(s[10] & 65535u) && (s[10] >> 16) >= SC.logical_w - 1 &&
+        !(s[11] & 65535u) && (s[11] >> 16) >= SC.logical_h - 1 &&
+        f(r[4]) <= 0 && f(r[5]) <= 0 &&
+        f(r[4]) + f(r[6]) >= SC.logical_w && f(r[5]) + f(r[7]) >= SC.logical_h;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        double lo = std::floor(double(f(r[4 + axis])));
+        double hi = std::ceil(double(f(r[4 + axis])) + double(f(r[6 + axis])));
+        if (!axis && SC.widescreen && !full_surface) {
+            lo = 0.75 * lo + 0.125 * SC.logical_w;
+            hi = 0.75 * hi + 0.125 * SC.logical_w;
+        }
+        const auto logical = axis ? SC.logical_h : SC.logical_w;
+        const auto physical = axis ? SC.height : SC.width;
+        lo = std::max(double(sc[axis]), std::floor(lo * physical / logical) - 1.0);
+        hi = std::min(double(sc[axis]) + sc[axis + 2], std::ceil(hi * physical / logical) + 1.0);
+        if (hi <= lo) return false; // fully clipped: no snapshot or feedback draw
+        dst[axis] = static_cast<std::uint32_t>(lo);
+        dst[axis + 2] = static_cast<std::uint32_t>(hi - lo);
+    }
+    return true;
+}
+
 // Real scene feedback is not sampled from a downconverted PC picture. The
 // canonical CT24 target does not write the high lane read by AT1's T8H/T4H.
 bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<const std::uint32_t> rgba8) {
@@ -1605,8 +1634,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         if (!sc[2] || !sc[3]) continue;
         if (feedback) {
-            std::uint32_t source_copy[4];
-            if (!scene_feedback_copy(sc,feedback_offset,source_copy,feedback_phase)) return fail("scene feedback source footprint");
+            std::uint32_t destination[4], source_copy[4];
+            if (!scene_feedback_destination(s,r,sc,destination)) continue;
+            if (!scene_feedback_copy(destination,feedback_offset,source_copy,feedback_phase)) return fail("scene feedback source footprint");
             if (!SC.gen->shadow) {
                 const auto bytes = std::uint64_t(SC.width) * SC.height * 4;
                 if (g_scene_shadow_bytes > LV.cap_bytes ||
