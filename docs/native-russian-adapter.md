@@ -89,7 +89,7 @@ if ($LASTEXITCODE) { throw 'workbook import failed' }
 
 ## Source identity и владение
 
-Story-пакет несёт точные исходные EVD и хеши ELF/RPK/index, Event/record identity, смещение и длину исходной строки; UI-пакет — ELF hash, file offset, исходные и целевые C-строки. Поэтому `.at1ru/.at1ui` — **не только авторский русский текст**. На загрузке источники проверяются повторно; при несовпадении enabled-RU startup должен завершаться с явной причиной, не называться успешным русским режимом.
+Story-пакет несёт точные исходные EVD и хеши ELF/RPK/index, Event/record identity, смещение и длину исходной строки; UI-пакет — ELF hash, file offset, исходные и целевые C-строки. Поэтому `.at1ru/.at1ui` — **не только авторский русский текст**. При запуске сверяются ELF и исходные байты EVD каждого переводимого события, но не весь RPK. Полная сверка RPK остаётся на импорте и в офлайн-валидаторе. При несовпадении запуск в русском режиме должен сообщать причину, а не считаться успешным.
 
 Dialogue-путь: исходный EVD → наблюдённая descriptor/record generation → один проверенный guest heap block → подмена presentation `$s0` после original copy **перед `0x13f2e8`** → исходные store, measure, preload, typewriter, draw и completion. Пять message slots имеют свои reusable derived slices; повторное использование одного не освобождает остальные. Размер японской строки в байтах не ограничивает перевод.
 

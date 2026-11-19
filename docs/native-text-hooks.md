@@ -14,13 +14,13 @@
 |---|---|
 | ELF | `/home/xipong/agent-work-main/builds/ArTonelicoNative/private/retail-files/SLPS_256.04` |
 | ELF SHA-256, rechecked | `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15` |
-| RPK SHA-256, rechecked | `d8de9ee3f846e7e5db2561a25f355742c118916fe08815731a21be607e3c7784` |
+| RPK SHA-256, rechecked on import or offline | `d8de9ee3f846e7e5db2561a25f355742c118916fe08815731a21be607e3c7784` |
 | Canonical index SHA-256, catalog binding | `d48a70e04ab8020748684f547d0bfe8f1b8307d4f6c4ca9690221479e41a353c` |
 | Recompiler/runtime source | `/home/xipong/agent-work-main/toolchains/ps2-native-recomp`, commit `5d1ebbcf133cb3c31df75a294dbe38e30734c1ce` |
 
 The actual ELF32 little-endian `PT_LOAD` has file offset `0x1000`, VMA `0x100000`, file size `0x97a6b8`, memory size `0xc27c6a`. Consequently **within this file-backed segment only**, file offset = VMA − `0xff000`. BSS addresses below are runtime guest addresses, not file offsets. ELF `.reginfo` supplies `$gp = 0x00a7ea70`.
 
-Reject other hashes, including the prototype with the same serial. Require the compiled overlay's ELF/RPK/index binding and per-record source hashes before any substitution. See [localization research](localization-research.md) and [localization workflow](../localization/README.md).
+At import reject other retail images, including prototypes with the same serial. At launch require the exact ELF, the compiled overlay’s ELF/RPK/index binding, and byte-exact original EVDs for translated events before any substitution. See [localization research](localization-research.md) and [localization workflow](../localization/README.md).
 
 ## 2. Private evidence and interpretation limits
 

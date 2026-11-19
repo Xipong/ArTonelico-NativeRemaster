@@ -114,3 +114,11 @@ shipping header under a 32-FD limit. The controls cover nonzero gaps, corrupt
 compatibility and payloads, unsafe names, symlink and same-size file swaps,
 short members, and EOF. This qualifies the splitter and backing reader, not a
 full PLAYER build or gameplay run.
+
+
+### Localized startup
+
+The translation package retains its retail archive identity, but startup does
+not hash or scan the full RPK. It reads the complete original EVD for each
+distinct translated event via the verified ELF index and rejects a size or byte
+mismatch. Full archive verification stays in the offline importer/validator.

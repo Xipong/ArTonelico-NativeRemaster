@@ -508,6 +508,50 @@ class LauncherTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn('must not overlap', payload['error'])
 
+    def test_q38_wall_pack_accepts_edited_artwork_but_rejects_invalid_dds(self):
+        root = self.root / 'q38-modified-walls'
+        root.mkdir()
+        exe = root / 'ArTonelico.exe'
+        shutil.copy2(self.exe, exe)
+        exe.chmod(0o755)
+        make_bundle(root / 'game-data')
+        config = root / 'use-installed-walls.ini'
+        config.write_text('[launcher]\nwall_textures=installed\n', encoding='utf-8')
+        pack = root / 'Q38-Wall-Textures'
+        textures = pack / 'replacements'
+        textures.mkdir(parents=True)
+        (pack / 'manifest.json').write_text('{}\n', encoding='utf-8')
+        names = ('94267fbc865d69a-2d95cb0f088b0fa7-0000221b.dds',
+                 '30436e07a974b473-2d95cb0f088b0fa7-0000221b.dds',
+                 '25bded2d9a186ef0-2d95cb0f088b0fa7-00002213.dds')
+        header = bytearray(128)
+        struct.pack_into('<4s5I', header, 0, b'DDS ', 124, 0x100f, 1, 1, 4)
+        struct.pack_into('<8I', header, 76, 32, 0x41, 0, 32,
+                         0xff, 0xff00, 0xff0000, 0xff000000)
+        struct.pack_into('<I', header, 108, 0x1000)
+        for red, name in enumerate(names, 1):
+            (textures / name).write_bytes(header + bytes((red, 2, 3, 255)))
+
+        def plan(*extra):
+            result, payload = native_json(exe, '--dry-run', '--config', builder.winpath(config), *extra,
+                                          env=self.winenv, cwd=self.root)
+            self.assertEqual(result.returncode, 0, payload)
+            return payload['environment']
+
+        self.assertEqual(plan()['PS2_NATIVE_TEXTURES'], builder.winpath(textures))
+        edited = textures / names[0]
+        edited.write_bytes(header + bytes((255, 3, 2, 1)))
+        self.assertEqual(plan()['PS2_NATIVE_TEXTURES'], builder.winpath(textures))
+        self.assertNotIn('PS2_NATIVE_TEXTURES', plan('--no-hd'))
+        unrelated = textures / 'extra.dds'
+        unrelated.write_bytes(edited.read_bytes())
+        self.assertNotIn('PS2_NATIVE_TEXTURES', plan())
+        unrelated.unlink()
+        edited.write_bytes(header + b'\xff')  # truncated payload
+        self.assertNotIn('PS2_NATIVE_TEXTURES', plan())
+        edited.write_bytes(b'NOT ' + header[4:] + bytes(4))
+        self.assertNotIn('PS2_NATIVE_TEXTURES', plan())
+
     def test_native_hd_pack_actual_child_environment_is_explicit(self):
         textures = self.root / 'native HD actual/SLUS-21445/replacements'
         textures.mkdir(parents=True)
@@ -1394,4 +1438,3 @@ if __name__ == '__main__':
     if os.environ.get('AGENT_OUT_DIR'):
         (Path(os.environ['AGENT_OUT_DIR']) / 'launcher-tests.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     sys.exit(not result.wasSuccessful())
-

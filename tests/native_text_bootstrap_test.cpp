@@ -102,7 +102,9 @@ bool supports_elf(std::span<const std::uint8_t> elf) {
     return std::equal(elf.begin(), elf.end(), supported_elf.begin(), supported_elf.end());
 }
 bool configure(const std::filesystem::path &package, std::span<const std::uint8_t> elf,
-               const SourceReader &rpk, Mode mode, const NativeFontConfig &font, std::string &error) {
+               const SourceReader &rpk, Mode mode, const NativeFontConfig &font, std::string &error,
+               const std::filesystem::path &edits) {
+    check(edits.empty(), "unexpected editable input");
     ++source_calls;
     stages.push_back("core");
     check_common(package, mode, font);
@@ -144,7 +146,9 @@ bool configure(const std::filesystem::path &package, std::span<const std::uint8_
     return true;
 }
 bool configure(const std::filesystem::path &package, const std::filesystem::path &elf,
-               const std::filesystem::path &rpk, Mode mode, const NativeFontConfig &font, std::string &) {
+               const std::filesystem::path &rpk, Mode mode, const NativeFontConfig &font, std::string &,
+               const std::filesystem::path &edits) {
+    check(edits.empty(), "unexpected editable input");
     ++file_calls;
     stages.push_back("core");
     check_common(package, mode, font);
@@ -193,7 +197,7 @@ int main(int argc, char **argv) {
         check(argc == 2, "one case name required");
         const std::string name = argv[1];
         for (const auto *key : {"PS2_AT1_UI_PACKAGE", "PS2_AT1_TEXT_PACKAGE", "PS2_AT1_TEXT_SOURCE", "PS2_AT1_TEXT_MODE",
-                                "PS2_AT1_TEXT_FONT", "PS2_AT1_TEXT_FONT_PROFILE", "PS2_AT1_TEXT_PROPORTIONAL"})
+                                "PS2_AT1_TEXT_FONT", "PS2_AT1_TEXT_FONT_PROFILE", "PS2_AT1_TEXT_PROPORTIONAL", "PS2_AT1_TEXT_EDITS"})
             setting(key, "");
         setting("PS2_AT1_TEXT_PACKAGE", "/fixture/перевод/opening.at1ru");
         setting("PS2_AT1_TEXT_MODE", "present");
