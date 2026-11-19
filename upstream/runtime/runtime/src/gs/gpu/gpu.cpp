@@ -4367,10 +4367,6 @@ void draw(const State &st, const Vertex *v, int count) {
         miny = std::max(scay0, static_cast<int>(std::ceil(std::min(y0, y1))));
         maxy = std::min(scay1, static_cast<int>(std::ceil(std::max(y0, y1))) - 1);
         rec[1] = 1;
-        if (prim_setup::wide_point_grid(g_options.widescreen, g_scale, c, attr, v[0], v[1])) {
-            rec[1] |= 0x400u; // original atlas texel grid, not the narrowed console pixel grid
-            minx = std::max(scax0, static_cast<int>(std::floor(x0)));
-        }
         rec[4] = f2u(x0);
         rec[5] = f2u(y0);
         rec[6] = f2u(x1 - x0);

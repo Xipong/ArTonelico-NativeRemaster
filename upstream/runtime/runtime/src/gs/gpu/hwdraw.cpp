@@ -869,13 +869,8 @@ bool scene_indexed_point_sprite(const std::uint32_t *s, const std::uint32_t *r, 
     }
 }
 
-std::uint32_t scene_point_span(float origin, float size, float uv0, float uv1, bool wide_grid) {
+std::uint32_t scene_point_span(float origin, float size, float uv0, float uv1) {
     const auto texel = [](float uv) { return static_cast<std::uint32_t>(std::floor(uv / 16.0f)); };
-    if (wide_grid) {
-        // The recognized 3/4-width sprites retain the entire authored atlas
-        // interval, including columns that the narrowed GS grid would miss.
-        return texel(uv0) | ((texel(uv1) - 1) << 16);
-    }
     const float begin = std::ceil(std::min(origin, origin + size));
     const float end = std::ceil(std::max(origin, origin + size)) - 1.0f;
     const auto sample = [&](float pixel) { return texel(uv0 + (uv1 - uv0) * ((pixel - origin) / size)); };
@@ -994,7 +989,7 @@ bool scene_replacement_payload(std::span<const std::uint32_t> h, std::uint32_t e
 // ownership is inferred. Each admitted draw snapshots the current PC pixels.
 bool scene_identity_feedback(const std::uint32_t *s, const std::uint32_t *r, bool replacement) {
     if (replacement || !SC.valid || !SC.gen || SC.fpsm > 1 ||
-        (r[1] & 255u) != 1 || (r[1] & (0x200u | 0x400u)) ||
+        (r[1] & 255u) != 1 || (r[1] & 0x200u) ||
         (s[0] & (2u | 16u | 16384u)) != (2u | 16u) ||
         s[12] != SC.fbp || s[13] != SC.fbw || s[14] != SC.fpsm)
         return false;
@@ -1646,8 +1641,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             std::memcpy(w+44,effect.shift,sizeof effect.shift);
         } else if (atlas_bounds) {
             w[41] = 4u; // original indexed sprite footprint in words 42 and 43
-            w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]), (r[1] & 0x400u) != 0);
-            w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]), false);
+            w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]));
+            w[43] = scene_point_span(f(r[5]), f(r[7]), f(r[16]), f(r[19]));
         } else {
             w[42] = record; // PC_SCENE_RGBA8 reads the descriptor from the submit arena
         }

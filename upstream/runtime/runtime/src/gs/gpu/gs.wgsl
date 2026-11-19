@@ -1583,9 +1583,7 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
             if (point && abs(dv) >= abs(dy) * 0.999) {
                 uy = f32(y);
             }
-            let wide_grid = (data[p+1u] & 0x400u) != 0u && point && !upscaled_source;
-            let sample_x = px + 0.5 / f32(SCALE);
-            let cx = select(f32(x), sample_x, wide_grid);
+            let cx = f32(x);
             let cy = f32(y);
             if (SCALE > 1u && (cx < min(x0, x0 + dx) || cx >= max(x0, x0 + dx) || cy < min(y0, y0 + dy) || cy >= max(y0, y0 + dy))) {
                 return;
@@ -1600,14 +1598,6 @@ fn shade_at(p: u32, s: Setup, x: i32, y: i32, k: u32, px: f32, py: f32) {
                 let ay = ceil(min(y0, y0 + dy));
                 ux = clamp(ux, ax, max(ax, ceil(max(x0, x0 + dx)) - 1.0));
                 uy = clamp(uy, ay, max(ay, ceil(max(y0, y0 + dy)) - 1.0));
-            }
-            // A compressed 1:1 atlas texel spans 3/4 of a guest pixel. At
-            // upscale, select its original column per output sub-sample;
-            // snapping to x instead drops a column in every four. Never
-            // sample the adjacent glyph on the atlas, including at the edge.
-            if (wide_grid) {
-                let column = clamp(floor((sample_x-x0)*du/dx), 0.0, du-1.0);
-                ux = x0 + column*(dx/du);
             }
             var tx = 0.0;
             var ty = 0.0;
