@@ -11,7 +11,6 @@ inline std::uint16_t project_source_pad(const ActionSnapshot &actions) {
     std::uint16_t result = 0;
     for (int i = 0; i <= keymap::Select; ++i)
         if (actions.down.test(i)) result |= masks[i];
-    if (actions.down.test(keymap::Rage)) result |= (1u<<1) | (1u<<2);
     if (actions.pointer_confirm) result |= 1u<<13;
     if (actions.pointer_cancel) result |= 1u<<14;
     return result;

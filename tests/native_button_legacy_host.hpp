@@ -226,7 +226,6 @@ inline std::uint16_t buttons(const keymap::Config &config, const Snapshot &state
     std::uint16_t result = 0;
     for (int i = 0; i <= keymap::Select; ++i)
         if (action_down(config, state, i)) result |= masks[i];
-    if (action_down(config, state, keymap::Rage)) result |= (1u<<1) | (1u<<2);
     if (state.test(kPointerConfirm)) result |= 1u<<13;
     if (state.test(kPointerCancel)) result |= 1u<<14;
     return result;

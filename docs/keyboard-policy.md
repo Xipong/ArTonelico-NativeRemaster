@@ -43,6 +43,14 @@ actions do not produce gamepad-button presses; F1 remains available independentl
 of the optional menu binding. The compiled policy test executes the actual
 `is_help_key`/`is_menu_key` consumers and verifies save/reload and explicit `none`.
 
+The Controls pages expose the same 24 physical actions in both player and debug
+menus. The generic runtime's God of War Roll/Rage macros and their synthetic
+right-stick and L3+R3 consumers are removed. Old `roll`/`rage` INI lines are
+reported as unknown and ignored; they never become another action. Bindings are
+stored by name, and the physical action indices 0–23 remain unchanged. Explicit
+L3, R3 and right-stick remaps continue to work. Help/Menu remain independent host
+bindings and survive Restore Defaults.
+
 ## Authenticated original-menu navigation seam
 
 The host has a separate `KeyboardNavigation` lease, initially disabled. A verified

@@ -16,13 +16,6 @@ inline std::string edited_file_text(const std::string &text,const keymap::Config
     for(int a:changed)out=keymap::with_inputs(out,a,effective.inputs[a]);
     return out;
 }
-// Public Ar tonelico controls expose physical pad actions only. The two
-// upstream synthetic Roll/Rage macros remain loadable and debug-editable.
-inline constexpr int public_action_count=keymap::Select+1;
-inline void restore(keymap::Config &c,std::vector<int> &changed,int count=keymap::kChangeableCount) {
-    const auto d=keymap::defaults();changed.clear();
-    for(int i=0;i<std::clamp(count,0,keymap::kChangeableCount);++i)if(c.inputs[i]!=d.inputs[i]){c.inputs[i]=d.inputs[i];changed.push_back(i);}
-}
 inline prompts::Label key_label(const keymap::Config &c,int action) {
     // Display the actual first bound input, not a hardcoded action synonym.
     if(c.inputs[action].empty())return {};
@@ -122,13 +115,13 @@ public:
             if(e.type==SDL_KEYDOWN || e.type==SDL_MOUSEBUTTONDOWN) {
                 int input=e.type==SDL_KEYDOWN?int(e.key.keysym.scancode):desktop_input::mouse_input(e.button.button);
                 if(input>0 && input<desktop_input::kInputCount && accepted.test(input))
-                    for(int a=0;a<=keymap::Rage;++a)
+                    for(int a=0;a<keymap::kChangeableCount;++a)
                         if(std::find(c.inputs[a].begin(),c.inputs[a].end(),input)!=c.inputs[a].end())meaningful=true;
                 if(e.type==SDL_MOUSEBUTTONDOWN && ((accepted.test(desktop_input::kPointerConfirm)&&!before.test(desktop_input::kPointerConfirm)) ||
                     (accepted.test(desktop_input::kPointerCancel)&&!before.test(desktop_input::kPointerCancel))))meaningful=true;
             } else {
                 for(int input:{keymap::kWheelUp,keymap::kWheelDown})if(accepted.test(input))
-                    for(int a=0;a<=keymap::Rage;++a)if(std::find(c.inputs[a].begin(),c.inputs[a].end(),input)!=c.inputs[a].end())meaningful=true;
+                    for(int a=0;a<keymap::kChangeableCount;++a)if(std::find(c.inputs[a].begin(),c.inputs[a].end(),input)!=c.inputs[a].end())meaningful=true;
             }
             if(meaningful)prompts::accepted_input(prompts::Device::keyboard_mouse);
         } else if(e.type==SDL_MOUSEMOTION && c.mouse_stick && (e.motion.xrel||e.motion.yrel)) {

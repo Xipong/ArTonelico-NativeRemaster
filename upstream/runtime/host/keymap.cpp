@@ -29,7 +29,7 @@ constexpr Info kInfo[ActionCount] = {
     {"left_down", ""},
     {"left_left", ""},
     {"left_right", ""},
-    {"right_up", "right stick (God of War II: the evade roll; most games: the camera)"},
+    {"right_up", "right stick"},
     {"right_down", ""},
     {"right_left", ""},
     {"right_right", ""},
@@ -45,8 +45,6 @@ constexpr Info kInfo[ActionCount] = {
     {"r3", ""},
     {"start", "Start and Select"},
     {"select", ""},
-    {"roll", "roll: while it is held, the walk keys push the right stick as well, which is God of War's evade roll"},
-    {"rage", "one key that presses L3 and R3 together (God of War's rage)"},
     {"help", "a key that shows the key card at once (none by default: F1 opens the quick menu, whose Keys entry shows the card)"},
     {"menu", "another key for the quick menu (none by default: F1 opens it; on a controller: hold Select, then press Start, or press the Guide button)"},
 };
@@ -191,8 +189,6 @@ Config defaults() {
     set(R3, {SDL_SCANCODE_C});
     set(Start, {SDL_SCANCODE_P});
     set(Select, {SDL_SCANCODE_F3});
-    set(Roll, {SDL_SCANCODE_LCTRL, kMouseX1});
-    set(Rage, {SDL_SCANCODE_V});
     set(Help, {});  // F1 opens the PC menu; a direct help binding is optional.
     set(Menu, {});
     return c;
@@ -396,18 +392,14 @@ std::string card_text(const Config &c) {
     std::string t = "The game window must be in front.\n\n";
     const auto line = [&](const std::string &label, const std::string &keys) { t += label + ":  " + keys + "\n"; };
     line("Walk (up, left, down, right)", list(c, LeftUp) + ", " + list(c, LeftLeft) + ", " + list(c, LeftDown) + ", " + list(c, LeftRight));
-    std::string roll;
-    for (int input : c.inputs[Roll]) roll += (roll.empty() ? "" : " or ") + input_name(input);
-    line("Roll (evade)", roll.empty() ? "none" : "hold " + roll + " and press a walk key");
     line("Cross (JA cancel)", list(c, Cross));
-    line("Square (light attack)", list(c, Square));
+    line("Square", list(c, Square));
     line("Triangle", list(c, Triangle));
     line("Circle (JA confirm / dialogue)", list(c, Circle));
-    line("L1 (block)", list(c, L1));
-    line("R1 (use, open, climb)", list(c, R1));
-    line("L2 (magic)", list(c, L2));
-    line("R2 (sub-weapon)", list(c, R2));
-    line("Rage (L3 and R3 together)", list(c, Rage));
+    line("L1", list(c, L1));
+    line("R1", list(c, R1));
+    line("L2", list(c, L2));
+    line("R2", list(c, R2));
     line("Start (pause, press start)", list(c, Start));
     line("Select", list(c, Select));
     line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
@@ -426,7 +418,7 @@ const char *action_label(int action) {
     static const char *const labels[kChangeableCount] = {
         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left stick Up", "Left stick Down", "Left stick Left", "Left stick Right",
         "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "Cross", "Circle", "Square", "Triangle",
-        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "Roll", "Rage (L3 + R3)"};
+        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select"};
     return action >= 0 && action < kChangeableCount ? labels[action] : action_name(action);
 }
 

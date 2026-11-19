@@ -133,8 +133,6 @@ int g_mouse_sum_x = 0, g_mouse_sum_y = 0;  // mouse counts since the last sample
 Uint32 g_mouse_sample = 0;
 double g_mouse_vx = 0.0, g_mouse_vy = 0.0;  // counts per millisecond, smoothed
 
-int g_last_dx = 0, g_last_dy = -1;  // the last direction the walk keys gave, for a roll without one
-
 // The picture look (F2): how the picture is enlarged and smoothed for the window (display only, the game and the saved pictures do not
 // change). The choice sits in keys.ini ('look = ...'); PS2_LOOK=0..5 or a look word overrides it for a run and is not written.
 int g_look = keymap::kDefaultLook;
@@ -730,16 +728,6 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
     const int rdy = (any(keymap::RightDown) ? 1 : 0) - (any(keymap::RightUp) ? 1 : 0);
     if(!native_menu)push_stick(ldx, ldy, lx, ly);
     push_stick(rdx, rdy, rx, ry);
-    if (ldx || ldy) {
-        g_last_dx = ldx;
-        g_last_dy = ldy;
-    }
-    // The roll: God of War's evade is a push of the right stick. While the roll key is held the walk keys push it too (the left
-    // stick keeps its push, so Kratos faces the way he rolls); held with no walk key, it rolls the way he was last walking.
-    if (any(keymap::Roll)) {
-        const bool walking = ldx || ldy;
-        push_stick(walking ? ldx : g_last_dx, walking ? ldy : g_last_dy, rx, ry);
-    }
     if (g_keys.mouse_stick && g_desktop.focused()) {
         std::uint8_t mx = 0x80, my = 0x80;
         mouse_stick_value(mx, my);
@@ -1208,7 +1196,7 @@ void menu_paint(bool show_again = true) {
         v.sharp_locked = g_sharp_locked;
         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
         if (g_menu.on_keys_page()) {
-            for (int a = 0, count=g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount; a < count; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
+            for (int a = 0; a < keymap::kChangeableCount; ++a) v.key_rows.push_back({keymap::action_label(a), keymap::keys_text(g_keys, a)});
             v.key_note = g_key_note;
         }
         g_menu.draw(w, h, v, g_menu_picture);
@@ -1273,7 +1261,7 @@ void open_menu(const char *why, bool root=false) {
     g_menu.open(root);
     g_desktop.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
-    g_menu.set_key_rows(root?at1_host_input::public_action_count:keymap::kChangeableCount);
+    g_menu.set_key_rows(keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
     g_menu_opened_ticks = SDL_GetTicks();
     SDL_SetRelativeMouseMode(SDL_FALSE);  // the pointer can click the entries
@@ -1416,15 +1404,14 @@ void menu_command(quickmenu::Command c, int step) {
     case Command::key_edit: g_key_note.clear(); break;     // (the highlighted line waits for a key now)
     case Command::key_save: {
         std::vector<int> actions;
-        const int count=g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount;
-        for(int action=0;action<count;++action)actions.push_back(action);
+        for(int action=0;action<keymap::kChangeableCount;++action)actions.push_back(action);
         if(write_key_lines(actions))g_key_note="Displayed bindings saved.";
         else g_key_note="Not saved: "+g_keys_save_error+". Session only.";
         break;
     }
     case Command::key_defaults: {
         std::vector<int> changed;
-        at1_host_input::restore(g_keys, changed,g_menu.public_controls()?at1_host_input::public_action_count:keymap::kChangeableCount);
+        keymap::restore_default_inputs(g_keys, changed);
         const bool saved=write_key_lines(changed);
         g_key_note = changed.empty() ? "These are the default keys already." : "The default keys are back.";
         if(!saved)g_key_note="Not saved: session only. "+g_key_note;
