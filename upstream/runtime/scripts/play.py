@@ -85,7 +85,7 @@ def find_program(game):
     for path in sorted(disc.iterdir()) if disc.is_dir() else []:
         if re.fullmatch(r"[A-Z]{4}_\d{3}\.\d{2}", path.name) or path.name == "core.elf":
             return path
-    sys.exit(f"no game program in {disc}: build the game first (scripts/port.sh)")
+    sys.exit(f"no game program in {disc}: provide the prepared game program and an existing runner")
 
 
 def contact_sheet(pngs, sheet, columns):

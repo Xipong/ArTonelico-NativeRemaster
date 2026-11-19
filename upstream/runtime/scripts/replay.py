@@ -148,7 +148,7 @@ def main():
             if exe:
                 break
     if exe is None or not exe.exists():
-        sys.exit("replay: no ps2run found; give --exe (build one with scripts/port.sh, this script builds nothing)")
+        sys.exit("replay: no ps2run found; give --exe for an existing runner; this script builds nothing")
 
     work = Path(tempfile.mkdtemp(prefix="replay_"))
     try:

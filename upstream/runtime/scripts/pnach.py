@@ -350,7 +350,7 @@ def scan(path):
 
 
 def reasons_of(skipped):
-    return collections.Counter('conditional code (not checked here; port.sh follows a simple test of a variable the file sets itself or of one instruction, the rest applies always)' if s.split(' ', 1)[1].startswith('conditional code')
+    return collections.Counter('conditional code (not checked here; apply follows a simple test of a variable the file sets itself or of one instruction, the rest applies always)' if s.split(' ', 1)[1].startswith('conditional code')
                                else re.sub(r'^address [0-9A-F]{8}', 'address', s.split(' ', 1)[1]) for s in skipped)
 
 
@@ -453,24 +453,6 @@ def shown(path):
     return '"%s"' % text if re.search(r'[\s&()]', text) else text
 
 
-def suggest(found, options, image=None):
-    wide = [n for n, i in found.items() if is_wide(n, i)]
-    choose = ' --pnach-section "%s"' % wide[0] if wide else ''
-    print()
-    if wide:
-        print('To try the wide screen set%s:' % (' (the first of %d that look like it)' % len(wide) if len(wide) > 1 else ''))
-    else:
-        print('No section of this file says 16:9. Pick sections with --pnach-section "NAME" (repeat it for several); the file as a whole is:')
-    if image:
-        name = re.sub(r'[^A-Za-z0-9._-]', '_', os.path.splitext(os.path.basename(image))[0])[:61].lstrip('._-') or 'game'
-        print('  python scripts/report.py %s %s %s%s' % (name, shown(image), options, choose))
-        print('  scripts/port.sh %s %s --native-only %s%s' % (name, shown(image), options, choose))
-    else:
-        print('  %s%s' % (options, choose))
-    if found[None]['lines']:
-        print('(the lines outside any section apply in every case)')
-
-
 def usage(text):
     print(text, file=sys.stderr)
     sys.exit(2)
@@ -511,8 +493,7 @@ def fetch_command(args, as_json=False):
         print('note:      ' + note)
     print()
     print('Sections (PCSX2 shows them as tick boxes):')
-    found = describe(target, list(segments(data)))
-    suggest(found, '--pnach ' + shown(target), rest[0])
+    describe(target, list(segments(data)))
 
 
 def sections_command(args, as_json=False):
@@ -537,8 +518,7 @@ def sections_command(args, as_json=False):
         report.update(sections_data(found, rows))
         print(json.dumps(report))
         return
-    found = describe(args[0], loads)
-    suggest(found, '--pnach ' + shown(args[0]), args[1] if len(args) == 2 else None)
+    describe(args[0], loads)
 
 
 def plain(command, args):

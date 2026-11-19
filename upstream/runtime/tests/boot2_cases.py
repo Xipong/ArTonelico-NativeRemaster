@@ -1,13 +1,12 @@
 """No game data: SYSTEM.CNF files written in odd but valid ways must name the same boot program.
 
 Writes made-up discs with scripts/mkiso.py (tabs, lower case, a leading space, CR alone as line end, a byte order mark, no
-folder separator, a name that tries a wildcard) and runs scripts/port.sh up to its disc step (PS2_PORT_STOP=disc) and
-scripts/pnach.py's reader on each. Run from the repository root: python3 tests/boot2_cases.py (prints "boot2 cases: 0 failed").
+folder separator, a name that tries a wildcard) and runs scripts/pnach.py's source reader on each.
+Run from the repository root: python3 tests/boot2_cases.py (prints "boot2 cases: 0 failed").
 """
 import importlib.util
 import os
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -60,21 +59,11 @@ def main():
     spec = importlib.util.spec_from_file_location('pnach', os.path.join(ROOT, 'scripts', 'pnach.py'))
     pnach = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(pnach)
-    env = dict(os.environ, PS2_PORT_STOP='disc')
-    game = 'boot2-case'
     try:
         for label, cnf, good in CASES:
             iso = os.path.join(work, 'case.iso')
             with open(iso, 'wb') as f:
                 f.write(mkiso.build(elf, [], cnf))
-            shutil.rmtree(os.path.join(ROOT, 'games', game), ignore_errors=True)
-            run = subprocess.run(['bash', os.path.join(ROOT, 'scripts', 'port.sh'), game, iso, '--native-only'],
-                                 capture_output=True, text=True, env=env)
-            boots = [l for l in run.stdout.splitlines() if l.startswith('boots ')]
-            check((run.returncode == 0 and bool(boots)) == good, '%s: port.sh %s (%s)' % (
-                label, 'stopped' if good else 'went on', (run.stderr.strip().splitlines() or ['no message'])[-1][:100]))
-            if good and boots:
-                check(os.path.isfile(os.path.join(ROOT, 'games', game, 'disc', 'TEST.ELF')), label + ': program not extracted')
             try:
                 found = pnach.read_program(iso)[1]
             except pnach.Problem as problem:
@@ -83,9 +72,9 @@ def main():
                     check(False, '%s: pnach.py failed: %s' % (label, str(problem)[:100]))
             if good:
                 check(found == 'TEST.ELF', '%s: pnach.py read %r' % (label, found))
+            else:
+                check(found is None, '%s: malformed BOOT2 was admitted' % label)
     finally:
-        shutil.rmtree(os.path.join(ROOT, 'games', game), ignore_errors=True)
-        shutil.rmtree(os.path.join(ROOT, 'generated', game), ignore_errors=True)
         shutil.rmtree(work, ignore_errors=True)
     print('boot2 cases: %d failed (%d checks)' % (failed, checks))
     sys.exit(1 if failed else 0)

@@ -15,7 +15,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(PS2_GENERATED "" CACHE PATH "Folder with the C++ generated for a game")
 set(PS2_GAME_LIB "" CACHE FILEPATH "Source-bound libps2game.a already compiled for PS2_GENERATED (validated by caller)")
-set(PS2_RUNTIME_LIB "" CACHE FILEPATH "libps2runtime.a built earlier from this source tree (scripts/runtime.sh); a game links it instead of compiling the runtime again")
+set(PS2_RUNTIME_LIB "" CACHE FILEPATH "libps2runtime.a built earlier from this source tree; a game links it instead of compiling the runtime again")
 
 if(WIN32)
     add_link_options(-static-libgcc -static-libstdc++)
