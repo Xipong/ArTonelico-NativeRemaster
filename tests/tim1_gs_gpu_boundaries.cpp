@@ -19,6 +19,7 @@ void wait(std::atomic<unsigned>&,unsigned){throw std::runtime_error("unexpected 
 namespace ps2::gif {bool native_ui_render_ready(){throw std::runtime_error("unexpected native UI");}bool native_packet_render_ready(){throw std::runtime_error("unexpected native packet");}bool native_ui_transfer_ready(){throw std::runtime_error("unexpected native UI transfer");}}
 namespace ps2::at1_system_menu {bool rasterize_pc_glyph(char32_t,at1::native_ui::Glyph&){throw std::runtime_error("unexpected native glyph");}}
 namespace ps2 {void native_pointer_presented(std::uint64_t token,bool){if(token)throw std::runtime_error("unexpected live present token");}}
+namespace ps2 {void native_pointer_presented(std::uint64_t token,bool success,bool){native_pointer_presented(token,success);}}
 namespace ps2::crash {void enter_thread(Thread){}}
 // Experimental hardware raster route is OFF. These are deliberately invalid if
 // unexpectedly reached; the tested compute painter uses the complete gs.wgsl.

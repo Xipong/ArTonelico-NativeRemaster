@@ -21,6 +21,7 @@ std::uint64_t ee_frame=1234;
 std::uint64_t frame_count() { return ee_frame; }
 std::vector<std::pair<std::uint64_t,bool>> acks;
 void native_pointer_presented(std::uint64_t frame,bool success) { acks.emplace_back(frame,success); }
+void native_pointer_presented(std::uint64_t frame,bool success,bool) { native_pointer_presented(frame,success); }
 namespace hitch {
 bool on(){return false;}
 void enter_present_stage(const char*){}
@@ -95,7 +96,7 @@ WGPUStatus wgpuSurfacePresent(void*){++native_presents;return present_ok?WGPUSta
 namespace post {
 std::uint32_t g_blit[8]={};bool g_blit_pending=false,g_presented_async=false;
 WGPUTexture g_present_texture=nullptr;
-struct {bool busy=false;std::uint64_t frame=0;std::array<std::uint32_t,8> blit{};} job;
+struct {bool busy=false;std::uint64_t frame=0;std::array<std::uint32_t,8> blit{};bool source_viewport_matches=true;} job;
 void drain();
 }
 void submit(WGPUTextureView view=nullptr,std::uint64_t frame=0);
@@ -108,7 +109,7 @@ void drain(){
     if(!job.busy)return;
     // Deterministic completion of a native async attempt, never enqueue success.
     const bool ok=wgpuSurfacePresent(g_surface)==WGPUStatus_Success;
-    acknowledge_present(job.frame,ok);job.busy=false;
+    acknowledge_present(job.frame,ok,{},job.source_viewport_matches);job.busy=false;
 }
 }
 void submit(WGPUTextureView view,std::uint64_t frame){
@@ -116,6 +117,7 @@ void submit(WGPUTextureView view,std::uint64_t frame){
     ++submits;post::g_presented_async=false;
     if(view&&async&&post::g_present_texture){
         post::job.busy=true;post::job.frame=frame;
+        post::job.source_viewport_matches=g_picture.source_viewport_matches;
         std::copy(post::g_blit,post::g_blit+8,post::job.blit.begin());post::g_presented_async=true;
     }
     post::g_blit_pending=false;
@@ -147,7 +149,8 @@ int main(){
         check(!present_again()&&acquires==old_acquires&&g_pending_present_frame==103,"closed native slot retains new source without acquiring");
         check(hp::boundary.snapshot().failed==before_cap.failed,"capped attempt is not completed/failed native present");
         hp::boundary.configure(0);present_again();
-        check(acks.back()==std::make_pair(std::uint64_t(103),true)&&post::g_blit[5]==1920,"live cap rearm shows source with immutable widescreen");
+        check(acks.back()==std::make_pair(std::uint64_t(103),true)&&post::g_blit[5]==1440&&!g_picture.source_viewport_matches,
+              "live cap rearm preserves canonical 4:3 fallback and its source geometry verdict");
         for(int error=0;error<4;++error){
             present(src,200+error,0);auto count=acks.size();auto snap=hp::boundary.snapshot();
             acquire_ok=error!=0;texture_ok=error!=1;view_ok=error!=2;present_ok=error!=3;
@@ -196,10 +199,11 @@ int main(){
         g_render_percent=100;g_scale=4;g_surface_width=2560;g_surface_height=1440;look_options=0;
         g_present_capture.enabled=true;
         present(src,601,1);
-        check(g_picture.blit[0]==2560&&g_picture.blit[1]==1792&&g_picture.blit[5]==2560&&g_picture.blit[6]==1440&&g_picture.blit[7]==0x80000000u,
-              "native source seals current geometry and high-resolution resolve options");
+        check(g_picture.blit[0]==2560&&g_picture.blit[1]==1792&&g_picture.blit[5]==1920&&g_picture.blit[6]==1440&&g_picture.blit[7]==0x80000000u&&
+              !g_picture.widescreen&&!g_picture.source_viewport_matches,
+              "canonical source seals 4:3 fallback geometry and high-resolution resolve options");
         const auto held_field=g_field;g_surface_width=3440;g_surface_height=1800;look_options=3;
-        check(present_again()&&post::g_blit[0]==2560&&post::g_blit[1]==1792&&post::g_blit[5]==3200&&post::g_blit[6]==1800&&
+        check(present_again()&&post::g_blit[0]==2560&&post::g_blit[1]==1792&&post::g_blit[5]==2400&&post::g_blit[6]==1800&&
               post::g_blit[7]==0x80000003u&&g_picture.blit[7]==0x80000000u&&g_field==held_field,
               "resize/looks change output resolve without rerasterizing or advancing held field");
         check(g_picture.capture_frame==601,"scheduled capture keeps the queued source frame across redraws");
@@ -207,7 +211,7 @@ int main(){
         present(src,602,1);
         const auto pc_field=g_field;
         scene_ready=false; // next source's unowned candidate is not part of the retained picture
-        check(g_picture.pc_scene&&present_again()&&post::g_blit[1]==1800&&post::g_blit[4]==0&&
+        check(g_picture.pc_scene&&g_picture.widescreen&&g_picture.source_viewport_matches&&present_again()&&post::g_blit[1]==1800&&post::g_blit[4]==0&&
               (post::g_blit[7]&kBlitScene)&&g_field==pc_field,"repeat keeps the sealed PC source and never uses another field");
         present(src,603,1);
         check(!g_picture.pc_scene&&g_picture.blit[1]==1792&&!(g_picture.blit[7]&kBlitScene),"unowned next source replaces the PC picture with canonical GS scanout");
