@@ -1,10 +1,11 @@
 """Private Windows Actions build bundle, not a PLAYER/release acceptance.
 
-Fresh, SHA-bound build following docs/portable-package.md. Never packages the
+SHA-bound build with a persistent compiler workspace. Never packages the
 ELF, generated game code, game assets, localization, or private font catalogs.
 """
 import argparse
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import urllib.request
 import zipfile
 
@@ -44,6 +46,88 @@ def inventory(root):
             raise ValueError('unapproved artifact file: '+rel)
         result[rel]=digest(p)
     return result
+
+
+def build_helpers():
+    """Also support the absolute-path imports used by offline build fixtures."""
+    path = Path(__file__).with_name('build_workspace.py')
+    spec = importlib.util.spec_from_file_location('_at1_ci_build_workspace', path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def dependency_key():
+    return hashlib.sha256(json.dumps(DEPS, sort_keys=True).encode()).hexdigest()[:20]
+
+
+def notice_key():
+    names = ('ci_wgpu_notices.py', 'ci_wgpu_legal_pins.json')
+    return hashlib.sha256(json.dumps({name: digest(Path(__file__).with_name(name))
+                                    for name in names}, sort_keys=True).encode()).hexdigest()[:20]
+
+
+def sdk_paths(root):
+    llvm=root/'llvm/llvm-mingw-20260616-ucrt-x86_64'
+    sdl=root/'sdl/SDL2-2.32.10/x86_64-w64-mingw32'
+    return {'llvm':llvm, 'cc':llvm/'bin/clang++.exe',
+            'cmake':root/'cmake/cmake-3.31.8-windows-x86_64/bin/cmake.exe',
+            'ninja':root/'ninja/ninja.exe', 'sdl':sdl, 'wgpu':root/'wgpu'}
+
+
+def sdk_complete(root):
+    paths=sdk_paths(root)
+    required=[paths[name] for name in ('cc','cmake','ninja')]
+    required.extend([paths['sdl']/'bin/SDL2.dll',
+                     paths['sdl']/'lib/cmake/SDL2/sdl2-config.cmake',
+                     paths['wgpu']/'lib/libwgpu_native.a',
+                     paths['wgpu']/'include/webgpu/webgpu.h'])
+    return all(path.is_file() for path in required)
+
+
+def prepare_dependencies(root, download=None):
+    """Install pinned archives once; an interrupted/incomplete install is a miss.
+
+    The caller holds the SDK Workspace lock. The completion marker is written
+    only after all SDKs are present, so a failed download never becomes a hit.
+    """
+    download=download or urllib.request.urlretrieve
+    expected={'format':'at1-ci-sdk-v1','dependencies':{k:list(v) for k,v in DEPS.items()}}
+    marker=root/'ready.json'
+    try:
+        if json.loads(marker.read_text())==expected and sdk_complete(root):
+            return sdk_paths(root), True
+    except (OSError, ValueError):
+        pass
+    if root.exists():shutil.rmtree(root)
+    root.mkdir(parents=True)
+    for name,(url,sha) in DEPS.items():
+        archive=root/(name+'.zip');download(url,archive)
+        if digest(archive)!=sha:raise ValueError('dependency hash mismatch: '+name)
+        unpack(archive,root/name);archive.unlink()
+    if not sdk_complete(root):raise ValueError('incomplete pinned SDK installation')
+    marker.write_text(json.dumps(expected,sort_keys=True)+'\n',encoding='utf-8')
+    return sdk_paths(root), False
+
+
+def prepare_notices(root, output, prepare):
+    """Keep the verified notice collection beside SDKs, outside the artifact."""
+    cache=root/notice_key()
+    marker=cache/'ready.json'
+    required=('LICENSE.MIT.txt','LICENSE.APACHE.txt','NOTICE.txt','source-inventory.txt')
+    try:
+        record=json.loads(marker.read_text())
+        if record['key']==notice_key() and all((cache/name).is_file() for name in required):
+            shutil.copytree(cache,output,ignore=shutil.ignore_patterns('ready.json'))
+            return record['packages'], True
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    if cache.exists():shutil.rmtree(cache)
+    count=prepare(cache)
+    marker.write_text(json.dumps({'key':notice_key(),'packages':count})+'\n',encoding='utf-8')
+    shutil.copytree(cache,output,ignore=shutil.ignore_patterns('ready.json'))
+    return count, False
 
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--sha',required=True);ap.add_argument('--work',type=Path,required=True);ap.add_argument('--output',type=Path,required=True);a=ap.parse_args()
