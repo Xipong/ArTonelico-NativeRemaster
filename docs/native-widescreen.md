@@ -101,3 +101,20 @@ effects. Synthetic geometry checks establish those rendering contracts; they
 do not establish full retail scene coverage or prove the missing pre-render
 visibility migration. Retail gameplay and Windows PLAYER acceptance require
 the corresponding original assets and executable build.
+
+The asset-free production GPU fixture can be repeated with a C++20 compiler,
+NumPy and the pinned wgpu-native 29.0.1.1 shared library:
+
+```sh
+python tests/run_native_widescreen_wgpu.py \
+  --work-dir <outside-repo>/native-wide-readback \
+  --wgpu-library <wgpu-sdk>/libwgpu_native.so
+```
+
+Its independent pixel oracle covers a 4:3 baseline, 1280 × 720 and 1600 × 900
+wide targets, return to 4:3, fringe triangles, partial scissors, 256 authored
+texels, identity feedback, dense/glyph canvases and a full-target fade. It also
+compares all 4 MiB of canonical VRAM between aspect modes and rejects an
+unknown/movie source stamp. The report records source hashes, the actual GPU
+adapter, stable pixel counts and channel error. Software Vulkan is a valid
+raster correctness check; it does not establish hardware performance.
