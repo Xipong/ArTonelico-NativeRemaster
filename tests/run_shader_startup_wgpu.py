@@ -49,7 +49,7 @@ def validate(backend: str, require_dual_source: bool) -> dict:
                          'max-compute-workgroup-size-x': 256,
                          'max-compute-workgroup-size-y': 256},
     )
-    paths = [GPU / name for name in ('gs.wgsl', 'hwdraw.wgsl', 'blit.wgsl', 'gpu.cpp', 'hwdraw.cpp')]
+    paths = [GPU / name for name in ('gs.wgsl', 'hwdraw.wgsl', 'blit.wgsl', 'window_ui.wgsl', 'gpu.cpp', 'hwdraw.cpp')]
     paths.extend([pin, Path(__file__)])
     hashes = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     cases = []
@@ -151,6 +151,19 @@ def validate(backend: str, require_dual_source: bool) -> dict:
             check(label + '/' + fmt, lambda: device.create_render_pipeline(
                 layout=present_layout, vertex={'module': module, 'entry_point': 'vs'},
                 fragment={'module': module, 'entry_point': 'fs', 'targets': [{'format': fmt}]}))
+
+    window_group=device.create_bind_group_layout(entries=[
+        {'binding':i,'visibility':wgpu.ShaderStage.FRAGMENT if i==2 else wgpu.ShaderStage.VERTEX|wgpu.ShaderStage.FRAGMENT,
+         'buffer':{'type':'read-only-storage' if i else 'uniform',**({'min_binding_size':16} if i==0 else {})}}
+        for i in range(3)])
+    window_layout=device.create_pipeline_layout(bind_group_layouts=[window_group])
+    window=check('module/window-ui',lambda:device.create_shader_module(code=(GPU/'window_ui.wgsl').read_text()))
+    for fmt in ('bgra8unorm','rgba8unorm'):
+        check('window-ui/'+fmt,lambda:device.create_render_pipeline(layout=window_layout,
+            vertex={'module':window,'entry_point':'vs'},primitive={'topology':'triangle-list','cull_mode':'none'},
+            fragment={'module':window,'entry_point':'fs','targets':[{'format':fmt,'blend':{
+                'color':{'src_factor':'src-alpha','dst_factor':'one-minus-src-alpha','operation':'add'},
+                'alpha':{'src_factor':'one','dst_factor':'one-minus-src-alpha','operation':'add'}}}]}))
 
     if any(hashlib.sha256(path.read_bytes()).hexdigest() != hashes[str(path.relative_to(ROOT))] for path in paths):
         raise RuntimeError('shipping source changed during shader validation')

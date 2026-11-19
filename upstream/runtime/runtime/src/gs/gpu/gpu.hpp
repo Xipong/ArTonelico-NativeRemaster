@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 #include "at1_native_ui.hpp"
+#include "at1_window_ui.hpp"
 
 namespace ps2::gs::gpu {
 
@@ -30,6 +31,8 @@ bool init(Mode m, const SurfaceTarget *target = nullptr);
 void draw(const State &s, const Vertex *v, int count);
 // Render owner: atomic admission, owned canvas copy, ordered framebuffer write.
 bool draw_native_ui(const State &, const at1::native_ui::Canvas &, const char **reason = nullptr);
+// Render owner: owned full-window layer, sealed only with its exact source frame.
+bool draw_window_ui(const at1::window_ui::Canvas &, const char **reason = nullptr);
 void image_begin(const State &s);
 void image_data(const std::uint8_t *data, std::size_t bytes);
 void local_copy(const State &s);
