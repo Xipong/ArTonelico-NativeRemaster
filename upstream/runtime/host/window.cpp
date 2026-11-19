@@ -58,6 +58,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "keyboard_policy.hpp"
 #include "desktop_input.hpp"
 #include "at1_host_input.hpp"
+#include "controller_button_state.hpp"
 #include "at1_cursor.hpp"
 #include "presentation.hpp"
 #include "simulation_clock.hpp"
@@ -93,6 +94,7 @@ enum Button : std::uint16_t {
 
 at1_host_input::Activity g_input_activity;
 at1_host_input::PortGate g_port_gate[2];
+at1_host_input::ControllerButtons g_pad_buttons[2];
 at1_host_input::Cursor g_cursor;
 
 SDL_Window *g_window = nullptr;
@@ -301,6 +303,26 @@ const char *pad_kind(SDL_GameController *pad) {
 
 const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 
+// Only deflections past the activation threshold count as a held direction
+// at menu entry, focus regain or reconnect. The smaller neutral threshold is
+// for hysteresis once a direction has already been recognized.
+constexpr int menu_stick_direction(int value) {
+    return value < -20000 ? -1 : value > 20000 ? 1 : 0;
+}
+
+int step_menu_stick(int value, int &was) {
+    const int direction = menu_stick_direction(value);
+    const int now = direction ? direction : (std::abs(value) < 8000 ? 0 : was);
+    const int step = now != was ? now : 0;
+    was = now;
+    return step;
+}
+
+void sync_menu_stick(int port) {
+    const int value = g_pads[port] ? SDL_GameControllerGetAxis(g_pads[port], SDL_CONTROLLER_AXIS_LEFTY) : 0;
+    g_stick_step[port] = menu_stick_direction(value);
+}
+
 // a new controller takes the first free port, the second one plugs in player 2
 void open_pad(int device) {
     const SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(device);
@@ -309,6 +331,8 @@ void open_pad(int device) {
     for (int port = 0; port < 2; ++port)
         if (!g_pads[port]) {
             g_pads[port] = SDL_GameControllerOpen(device);
+            g_pad_buttons[port].reset();
+            sync_menu_stick(port);
             if (g_pads[port]) std::fprintf(stderr, "[pad] %s (%s) in port %d\n", or_unknown(SDL_GameControllerName(g_pads[port])), pad_kind(g_pads[port]), port + 1);
             else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
             return;
@@ -323,8 +347,22 @@ void close_pad(SDL_JoystickID id) {
         std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
         SDL_GameControllerClose(pad);
         pad = nullptr;
+        g_pad_buttons[port].reset();
+        g_stick_step[port] = 0;
         g_port_gate[port].reset_select();
         if (port == 0) g_input_activity.disconnected();
+    }
+}
+
+void controller_button_event(const SDL_Event &event, bool allowed) {
+    if (event.type != SDL_CONTROLLERBUTTONDOWN && event.type != SDL_CONTROLLERBUTTONUP) return;
+    for (int port = 0; port < 2; ++port) {
+        if (!g_pads[port] || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port])) != event.cbutton.which) continue;
+        // Track Select for ordered chord recognition. Only PortGate may
+        // deliver it to gameplay, with the existing deferred Select policy.
+        const auto mask = at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button));
+        g_pad_buttons[port].event(mask, event.type == SDL_CONTROLLERBUTTONDOWN, allowed && !g_port_gate[port].blocked());
+        return;
     }
 }
 
@@ -765,9 +803,14 @@ void poll_port(int port) {
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
     if (pad) {
+        std::uint16_t physical_buttons = 0;
         for (int b = SDL_CONTROLLER_BUTTON_A; b <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++b)
-            if (b != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, SDL_GameControllerButton(b)))
-                pressed |= at1_host_input::pad_mask(SDL_GameControllerButton(b));
+            if (SDL_GameControllerGetButton(pad, SDL_GameControllerButton(b)))
+                physical_buttons |= at1_host_input::pad_mask(SDL_GameControllerButton(b));
+        // Keep raw held buttons in the release-gate check as well: a blocked
+        // button must not appear neutral just because its pulse was suppressed.
+        pressed |= (physical_buttons | g_pad_buttons[port].sample(physical_buttons, ps2::frames_run(),
+            game_allowed && !g_port_gate[port].blocked())) & ~kSelect;
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (F3 by default) is not held back.
@@ -1457,7 +1500,9 @@ void open_menu(const char *why, bool root=false) {
     g_note_text.clear();
     g_key_note.clear();
     g_menu.open(root);
+    sync_menu_stick(0); sync_menu_stick(1);
     g_desktop.suppress();
+    for (auto &buttons : g_pad_buttons) buttons.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
     g_menu.set_key_rows(keymap::kChangeableCount);
     g_menu_hold.store(true, std::memory_order_release);
@@ -1477,6 +1522,7 @@ void close_menu(const char *why) {
     if(!g_settings.cancel(set_player_video)) { menu_paint(); return; }
     g_menu.close();
     g_desktop.suppress();
+    for (auto &buttons : g_pad_buttons) buttons.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
     apply_mouse_mode();
@@ -1704,11 +1750,16 @@ bool menu_event(const SDL_Event &e) {
             return true;
         }
         if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-            SDL_GameController *pad = SDL_GameControllerFromInstanceID(e.cbutton.which);
             const int b = e.cbutton.button;
-            const bool both = pad && ((b == SDL_CONTROLLER_BUTTON_START && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK)) ||
-                                      (b == SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START)));
+            const bool both = (b == SDL_CONTROLLER_BUTTON_START || b == SDL_CONTROLLER_BUTTON_BACK) &&
+                (g_pad_buttons[0].held() & (kSelect | kStart)) == (kSelect | kStart);
             if (b == SDL_CONTROLLER_BUTTON_GUIDE || both) {
+                if (both) {
+                    // Own the complete chord even if settings recovery
+                    // refuses to open the menu; retained Start is not gameplay.
+                    g_pad_buttons[0].suppress();
+                    g_port_gate[0].suspend();
+                }
                 open_menu(b == SDL_CONTROLLER_BUTTON_GUIDE ? "the controller's Guide button" : "Select + Start on the controller");
                 return true;
             }
@@ -1781,9 +1832,7 @@ bool menu_event(const SDL_Event &e) {
         if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
             // the left stick moves the highlight once per push
             int &was = g_stick_step[g_pads[1] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[1])) == e.caxis.which ? 1 : 0];
-            const int now = e.caxis.value < -20000 ? -1 : e.caxis.value > 20000 ? 1 : (std::abs(e.caxis.value) < 8000 ? 0 : was);
-            if (now && now != was) move(now);
-            was = now;
+            if (const int step = step_menu_stick(e.caxis.value, was)) move(step);
         }
         return true;
     case SDL_MOUSEMOTION:
@@ -1879,6 +1928,7 @@ void poll() {
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
                 g_desktop.suppress();g_port_gate[0].suspend();g_port_gate[1].suspend();
+                for (auto &buttons : g_pad_buttons) buttons.suppress();
                 if(g_controls_capture>=0){g_controls_capture=-1;g_controls_note="Binding cancelled";}
                 if(g_menu.capturing()){g_menu.stop_capture();g_key_note="Focus lost: binding unchanged.";menu_paint();}
             }
@@ -1890,7 +1940,9 @@ void poll() {
         }
         const auto cursor_pad = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
-        if (system_controls_event(e) || menu_event(e)) {
+        controller_button_event(e, g_controls_capture<0 && !g_menu.is_open() && (g_desktop.focused() || !g_script.empty()));
+        const bool menu_owned = system_controls_event(e) || menu_event(e);
+        if (menu_owned) {
             g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
             continue;
         }
@@ -1922,6 +1974,7 @@ void poll() {
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED || e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
             if (e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) {
                 g_focus_gained_ticks = SDL_GetTicks();
+                sync_menu_stick(0); sync_menu_stick(1);
                 reload_keys_if_changed();
             }
             apply_mouse_mode();
@@ -2360,6 +2413,12 @@ struct AudioOutputOps {
     }
     std::uint16_t buffer_frames=1024; // frozen startup request; hotplug keeps it
     std::uint32_t open() {
+        // Audio is optional for starting the player. A missing backend can
+        // recover on a later poll without recreating the window or game state.
+        if(!(SDL_WasInit(SDL_INIT_AUDIO)&SDL_INIT_AUDIO)&&SDL_InitSubSystem(SDL_INIT_AUDIO)!=0) {
+            if(!missing_reported)std::fprintf(stderr,"[audio] backend unavailable, game stays clock-paced; retrying: %s\n",SDL_GetError());
+            missing_reported=true;return 0;
+        }
         SDL_AudioSpec want{},have{};want.freq=48000;want.format=AUDIO_S16SYS;
         want.channels=2;want.samples=buffer_frames;want.callback=audio_callback;
         if(!requested_name.empty()) {
@@ -2613,7 +2672,7 @@ bool open_window(bool fullscreen) {
     g_beep_on = no_beep.empty() || no_beep == "0";
     g_pad_log = !pad_log.empty() && pad_log != "0";
     if (!script.empty()) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return false;
     }

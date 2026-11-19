@@ -213,6 +213,14 @@ class ShaderStartupCPU(unittest.TestCase):
                 self.assertIn('graphics startup integration CPU: PASS', proc.stdout)
                 print(proc.stdout.strip())
 
+    def test_synchronous_production_init_returns_to_launcher_and_joins_failed_shader_work(self):
+        for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module', 'pipeline',
+                        'mip-null', 'mip-validation', 'mip-oom', 'success', 'success-no-mip'):
+            with self.subTest(failure=failure):
+                proc = self.run_case('init-' + failure)
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn('production initialization returned to launcher: PASS', proc.stdout)
+
     def test_production_selection_cleanup_features_and_mip_routes(self):
         proc = self.run_case()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
@@ -226,15 +234,18 @@ class ShaderStartupCPU(unittest.TestCase):
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn(diagnostic, proc.stderr)
         self.assertNotIn('graphics API:', proc.stderr)
+        return proc
 
     def test_invalid_backend_refused(self):
-        self.assert_refusal('invalid', 'invalid PS2_GPU_BACKEND=vulakn')
+        proc = self.assert_refusal('invalid', 'invalid PS2_GPU_BACKEND=vulakn')
+        self.assertIn('startup refusal returned to caller', proc.stderr)
 
     def test_explicit_unavailable_backend_has_no_software_or_other_api_fallback(self):
         proc = self.run_case('unavailable')
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn('refusing another API or software GS', proc.stderr)
         self.assertNotIn('Direct3D', proc.stderr)
+        self.assertIn('startup refusal returned to caller', proc.stderr)
 
     def test_explicit_surface_incompatibility_refuses_before_device_and_cleans_up(self):
         for mode in ('surface-unavailable', 'surface-empty-caps'):
@@ -245,6 +256,7 @@ class ShaderStartupCPU(unittest.TestCase):
                 self.assertIn('forced surface refusal cleanup: PASS', proc.stderr)
                 self.assertNotIn('Direct3D', proc.stderr)
                 self.assertNotIn('graphics API:', proc.stderr)
+                self.assertIn('startup refusal returned to caller', proc.stderr)
 
     def test_explicit_backend_never_silently_enters_sdl_on_late_attach_failure(self):
         proc = self.run_case('surface-late-failure')

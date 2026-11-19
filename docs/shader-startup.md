@@ -32,12 +32,12 @@
 | `PS2_GPU_LOW_POWER` присутствует | Прежний low-power adapter preference; для сравнения удалить, если он не является намеренным условием. |
 | `PS2_DX12_COMPILER=fxc|dxc` | Прежняя логика только на DX12. DXC ищется рядом с EXE; при его недоступности/отказе возможен **сообщённый** FXC fallback, поэтому проверять фактический compiler log. На успешном Vulkan пути DXC даже не ищется. |
 | `PS2_SCALE`, `PS2_SHARP_2D`, `PS2_TILE` | Прежние валидаторы/значения/ресурсные границы, без уменьшения качества ради скорости. |
-| `PS2_MIPMAP` | Default остаётся включённым. Предыдущий `PS2_MIPMAP=0` skip-unused-worker/refcount patch сохранён; это только отдельный диагностический A/B, не новый default. |
+| `PS2_MIPMAP` | Default остаётся включённым. `PS2_MIPMAP=0` не запускает mip worker; это только отдельный диагностический A/B, не новый default. |
 | `PS2_GS_SHADER`, `PS2_GS_SHADER_TRUSTED`, `PS2_GPU_TRUSTED`, `PS2_EXPLICIT_FMA` | Прежняя source loading/trust/FMA логика; точные bytes WGSL, overrides и bindings не изменены. Vulkan использует прежнее для Vulkan значение EXPLICIT_FMA; DXC по-прежнему использует свою существующую ветку. |
 
 При single-backend request сверяется **реальный `WGPUAdapterInfo.backendType`**, а не только instance mask. Отказ query info/limits/device освобождает созданные ресурсы. Явный backend failure завершает процесс даже при scale 1, исключая незаметный CPU GS. В default mode до создания shaders остаётся сообщённый DX12 fallback; после ошибки shader compilation renderer не перезапускается на другом API и не продолжает с неполным набором программ.
 
-Mipmap pipeline failure больше не превращается в plain raster с игнорированием mip levels. Null module/pipeline и uncaptured GPU errors — fatal. Существующие timestamp/dual-source feature checks и granted-limits guards сохранены.
+Mipmap pipeline failure не превращается в plain raster с игнорированием mip levels. Первичные и mip-шейдеры по-прежнему компилируются параллельно, но владелец старта дожидается обоих до запуска игры. Нулевой pipeline handle или перехваченная через WebGPU error scope ошибка validation/OOM (даже с ненулевым handle) возвращаются в обработчик запуска PLAYER. При медленном mip-шейдере первый кадр может появиться позже. Ошибки уже запущенного GPU не меняют политику завершения. Тайминги и изображение на реальном GPU нужно проверить отдельно.
 
 ### Логи для parent prober
 
@@ -49,7 +49,7 @@ Mipmap pipeline failure больше не превращается в plain rast
 [shader-startup] backend=vulkan compiler=native entry=raster mip=1 ms=… result=ok
 ```
 
-`backend`: `vulkan|dx12|metal|other|webgpu`; `compiler`: `native|FXC|DXC` (`native` означает не DX HLSL compiler, **не** отсутствие driver compile); `entry`: upload/copy_read/copy_write/load_clut/display/raster/resolve/snapshot/decode; `mip`: 0/1; `ms`: wall-clock integer milliseconds. Для module record нет `entry/mip/result`. Девять plain pipelines + один mip при enabled default. Mip worker параллелен plain compile: времена нельзя складывать в общий elapsed. `result=ok` — возврат pipeline handle при fatal uncaptured-error policy, не GPU/visual acceptance.
+`backend`: `vulkan|dx12|metal|other|webgpu`; `compiler`: `native|FXC|DXC` (`native` означает не DX HLSL compiler, **не** отсутствие driver compile); `entry`: upload/copy_read/copy_write/load_clut/display/raster/resolve/snapshot/decode; `mip`: 0/1; `ms`: wall-clock integer milliseconds. Для module record нет `entry/mip/result`. Девять plain pipelines + один mip при enabled default. Mip worker параллелен plain compile: времена нельзя складывать в общий elapsed. `result=ok` — ненулевой pipeline handle, не подтверждение отсутствия scoped errors или готовности GPU.
 
 ## Выполненные source/CPU проверки
 
@@ -73,7 +73,7 @@ Mipmap pipeline failure больше не превращается в plain rast
   -s tests -p test_shader_startup.py -v
 ```
 
-Runner допускает `AT1_RUNTIME_ROOT`, `AT1_WGPU_ROOT`, `CXX`; outputs только в обязательном `AGENT_OUT_DIR`. Изначальные compile failures устранены без изменения production: inherited missing-field warning подавлен локально в harness; GCC sanitizer удерживал unused mip-thread thunk, поэтому два compiler/release stubs немедленно abort при неожиданном вызове.
+Runner допускает `AT1_RUNTIME_ROOT`, `AT1_WGPU_ROOT`, `CXX`; outputs только в обязательном `AGENT_OUT_DIR`. Изначальные compile failures устранены без изменения production: inherited missing-field warning подавлен локально в harness; Инъекции startup отказов проверяют null mip handle, validation и OOM с ненулевым handle, join при отказе plain pipeline, освобождение промежуточных handles и отключённый диагностический mip worker.
 
 ## Обязательный GPU acceptance у родителя
 

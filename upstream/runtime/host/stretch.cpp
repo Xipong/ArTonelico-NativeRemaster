@@ -345,19 +345,16 @@ void SoundPipe::render(std::int16_t *out, std::size_t frames, double now, void (
     const bool mode_changed=adaptive!=adaptive_active_;
     adaptive_active_=adaptive;
     device_block_ms_.store(frames * 1000.0 / kRate, std::memory_order_relaxed);
-    if (device_reset_.exchange(false, std::memory_order_relaxed) || mode_changed) {
-        flush_.store(true, std::memory_order_relaxed);
+    const bool device_changed=device_reset_.exchange(false, std::memory_order_relaxed);
+    if (flush_.exchange(false, std::memory_order_relaxed) || device_changed || mode_changed) {
+        // A state load starts a different audio timeline just like a reopened
+        // output or mode change. Drop its old fade sample and tempo history as
+        // well as queued PCM, so the previous scene cannot leak into silence.
+        stretcher_.flush();
         level_ms_=-1.0;last_render_=-1.0;starved_=true;
         prev_complete_=false;last_live_=false;last_[0]=last_[1]=0;
         fade_in_=adaptive_active_&&playing_;
         tempo_.store(1.0,std::memory_order_relaxed);
-    }
-    if (flush_.exchange(false, std::memory_order_relaxed)) {
-        stretcher_.flush();
-        if (adaptive_active_ && playing_) {
-            starved_ = true;
-            fade_in_ = true;
-        }
     }
     const double waiting_ms = stretcher_.waiting() / (kRate / 1000.0);
     const double dt = last_render_ >= 0.0 ? std::max(0.0, now - last_render_) : 0.0;

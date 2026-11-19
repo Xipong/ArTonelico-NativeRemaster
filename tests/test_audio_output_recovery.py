@@ -25,4 +25,6 @@ class OutputRecovery(unittest.TestCase):
   self.assertIn('g_audio.stop(g_audio_ops); // callback finishes',source)
   self.assertIn('if (g_audio.id() &&',source)
   self.assertIn('else if (kind > 0)',source)
+  self.assertIn('SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)',source)
+  self.assertNotIn('SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO',source)
 if __name__=='__main__':unittest.main()

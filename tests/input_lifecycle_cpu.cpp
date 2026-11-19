@@ -1,4 +1,5 @@
 #include "at1_input_lifecycle.hpp"
+#include "controller_button_state.hpp"
 #include <cassert>
 #include <iostream>
 
@@ -57,5 +58,44 @@ int main() {
     assert(!gate.select(false,false,1502,true));
     assert(!gate.select(true,false,1600,true));gate.reset_select();
     assert(!gate.select(false,false,1601,true)); // detached controller has no pending tap
+
+    // A controller confirm pressed and released during a host hitch must
+    // survive the final neutral SDL poll until the game samples a frame.
+    at1_host_input::ControllerButtons buttons;
+    constexpr std::uint16_t confirm = 1u << 13, cancel = 1u << 14;
+    buttons.event(confirm, true, true);
+    buttons.event(confirm, false, true);
+    assert(buttons.sample(0, 40, true) == confirm);
+    assert(buttons.sample(0, 40, true) == confirm);
+    assert(buttons.sample(0, 41, true) == 0);
+    // Holding still uses the original physical state across game frames.
+    assert(buttons.sample(confirm, 42, true) == confirm);
+    assert(buttons.sample(confirm, 43, true) == confirm);
+    assert(buttons.sample(0, 43, true) == 0);
+    // Independent taps in one event batch do not overwrite one another.
+    buttons.event(confirm, true, true); buttons.event(confirm, false, true);
+    buttons.event(cancel, true, true); buttons.event(cancel, false, true);
+    assert(buttons.sample(0, 44, true) == (confirm | cancel));
+    assert(buttons.sample(0, 45, true) == 0);
+    // Opening PC settings or losing focus revokes queued gameplay immediately.
+    buttons.event(confirm, true, true); buttons.event(confirm, false, true);
+    buttons.suppress();
+    assert(buttons.sample(0, 45, true) == 0);
+    buttons.event(confirm, true, false); buttons.event(confirm, false, false);
+    assert(buttons.sample(0, 46, true) == 0);
+    // Closing the PC menu with a held pad cannot retire the physical release
+    // gate just because the menu consumed its press.
+    gate.suspend();
+    buttons.event(confirm, true, false);
+    auto pressed = std::uint16_t(confirm | buttons.sample(confirm, 47, false));
+    assert(!gate.deliver(true, pressed == 0, false)); assert(gate.blocked());
+    buttons.event(confirm, false, false);
+    pressed = buttons.sample(0, 48, false);
+    assert(!gate.deliver(true, pressed == 0, false)); assert(!gate.blocked());
+    buttons.event(cancel, true, true); buttons.event(cancel, false, true);
+    pressed = buttons.sample(0, 49, true);
+    assert(gate.deliver(true, pressed == 0, false)); assert(pressed == cancel);
+    // A removed controller cannot leave a queued command for its replacement.
+    buttons.reset(); assert(buttons.sample(0, 49, true) == 0);
     std::cout << "input lifecycle PASS: delayed Select, release, focus, menus, drift, reconnect and wrapping clock\n";
 }

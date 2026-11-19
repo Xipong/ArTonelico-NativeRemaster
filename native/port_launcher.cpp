@@ -275,6 +275,7 @@ struct Plan {
     Settings environment;
     W language = L"japanese";
     bool widescreen = true, skip_opening = false;
+    bool show_failure = false;
     int width = 1920, height = 1080, render_percent = 100, fullscreen = 0;
     int fps_limit = 60; W cursor_scale = L"auto"; bool no_limit = false;
 };
@@ -715,14 +716,25 @@ using GameMain = int (*)(int, char **);
 struct EmbeddedCompletion {
     HANDLE caller_output;
     const W &logpath;
+    bool show_failure = false;
     bool sent = false;
 
-    void publish(int code) {
-        if (sent || !caller_output || caller_output == INVALID_HANDLE_VALUE) return;
+    void publish(int code, const char *detail = nullptr) {
+        if (sent) return;
         sent = true;
-        output("{\"ok\":" + std::string(code == 0 ? "true" : "false") +
-               ",\"launched\":true,\"source_kind\":\"game-data\",\"child_exit_code\":" +
-               std::to_string(static_cast<DWORD>(code)) + ",\"log\":" + json(logpath) + "}\n", caller_output);
+        if (caller_output && caller_output != INVALID_HANDLE_VALUE)
+            output("{\"ok\":" + std::string(code == 0 ? "true" : "false") +
+                   ",\"launched\":true,\"source_kind\":\"game-data\",\"child_exit_code\":" +
+                   std::to_string(static_cast<DWORD>(code)) + ",\"log\":" + json(logpath) + "}\n", caller_output);
+        // Explorer normally supplies no stdout. Report failed startup and game
+        // exits on the window thread, including the path that ends with _Exit.
+        if (show_failure && code != 0) {
+            W message = L"Ar tonelico stopped with an error.";
+            if (detail && *detail) message += L"\n\n" + wide(detail);
+            message += L"\n\nExit code: " + std::to_wstring(static_cast<DWORD>(code)) +
+                       L"\nDetails were saved to:\n" + logpath;
+            MessageBoxW(nullptr, message.c_str(), L"Ar tonelico", MB_OK | MB_ICONERROR);
+        }
     }
 };
 static thread_local EmbeddedCompletion *active_completion = nullptr;
@@ -807,12 +819,22 @@ DWORD launch_embedded(const Plan &p, GameMain run_game) {
     require(SetStdHandle(STD_INPUT_HANDLE, input.h) && SetStdHandle(STD_OUTPUT_HANDLE, log.h) &&
             SetStdHandle(STD_ERROR_HANDLE, log.h), "cannot attach game log handles");
 
-    EmbeddedCompletion completion{caller_output.saved.h, logpath};
+    EmbeddedCompletion completion{caller_output.saved.h, logpath, p.show_failure};
     struct RegisterCompletion {
         explicit RegisterCompletion(EmbeddedCompletion &value) { active_completion = &value; }
         ~RegisterCompletion() { active_completion = nullptr; }
     } registration(completion);
-    const int result = invoke_game(p.args, run_game);
+    int result = 0;
+    try {
+        result = invoke_game(p.args, run_game);
+    } catch (const std::exception &error) {
+        // A synchronous SDL/GPU/data failure must keep the already-created log
+        // and reach the same completion as a nonzero runtime return.
+        std::fprintf(stderr, "[player] %s\n", error.what());
+        std::fflush(nullptr);
+        completion.publish(2, error.what());
+        return 2;
+    }
     std::fflush(nullptr);
     completion.publish(result);
     return static_cast<DWORD>(result);
@@ -956,7 +978,9 @@ DWORD main(const std::vector<W> &args, GameMain run_game, MusicPackCheck check_m
     // unless a saved/CLI music_pack setting already controls it.
     diagnostics.music_pack_override = cli.count(L"music_pack") ||
         (!settings.count(L"music_pack") && GetEnvironmentVariableW(L"AT1_LOSSLESS_MUSIC", nullptr, 0) > 1);
-    Plan p = plan(root, settings, diagnostics); CheckedSource checked(p);
+    Plan p = plan(root, settings, diagnostics);
+    p.show_failure = args.size() == 1;
+    CheckedSource checked(p);
     if (validate) { output("{\"ok\":true,\"launched\":false,\"mode\":\"validate\"," + source_json(p, checked) + "}\n"); return 0; }
     payload(p);
     if (dry) { output(plan_json(p, checked)); return 0; }

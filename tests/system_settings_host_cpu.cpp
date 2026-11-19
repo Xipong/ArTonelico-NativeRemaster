@@ -1,6 +1,7 @@
 // Execute the actual window.cpp bridge and settings transaction. SDL/window,
 // page transport and quickload are controlled boundaries; this is not game QA.
 #include "settings.hpp"
+#include "audio_output_device.hpp"
 #include "presentation.hpp"
 #include "quickmenu.hpp"
 #include "at1_system_menu.hpp"
@@ -20,6 +21,14 @@ unsigned window_flags=0;
 Uint32 now=100;
 unsigned SDL_GetWindowFlags(int *) { return window_flags; }
 Uint32 SDL_GetTicks() { return now; }
+std::uint64_t SDL_GetTicks64() { return now; }
+struct AudioOutputOps {
+    static inline unsigned calls=0;
+    static bool enumerate(std::vector<std::string> &names) {
+        ++calls;names={"USB headphones","Наушники 音楽"};return true;
+    }
+};
+ps2sound::OutputChoiceCache g_audio_choices;
 int client_w=1920,client_h=1080;
 void SDL_GetWindowSize(int *,int *w,int *h) { *w=client_w;*h=client_h; }
 struct SDL_DisplayMode {int w=1920,h=1080,refresh_rate=60;};
@@ -52,9 +61,6 @@ bool host_take(HostRequest &v){if(!queued)return false;v=request;queued=false;re
 bool host_complete(const HostRequest &r,const HostView &v,bool ok){assert(r.id==request.id);++completions;snapshot=v;accepted=ok;return true;}
 void host_reset(){++resets;queued=false;snapshot={};}
 }
-// This fixture never selects an audio device; the real selector and its SDL
-// enumeration boundary are exercised by test_system_audio_settings.py.
-bool select_audio_output(host_settings::Video&,int,std::string&){std::abort();}
 #include "system-settings-owner.inc"
 
 bool send(page::Command c,int step=1){
@@ -71,8 +77,19 @@ int main(int argc,char **argv){
     g_settings.boot=g_settings.current;
     g_live_video=g_settings.current;
     service_system_settings();assert(page::snapshot.available && !g_system_settings);
+    assert(AudioOutputOps::calls==0); // basic page does not enumerate outputs
     assert(!send(page::Command::fps)); // cannot edit outside transaction
     assert(send(page::Command::begin) && g_system_settings);
+    assert(send(page::Command::audio));
+    assert(std::string(page::snapshot.audio_output_name.data())=="System default");
+    assert(send(page::Command::audio_output) && g_settings.draft.audio_device=="USB headphones");
+    assert(send(page::Command::audio_output) && g_settings.draft.audio_device=="Наушники 音楽");
+    assert(std::string(page::snapshot.audio_output_name.data())=="#2/2: Naushniki ??");
+    const auto enumerations=AudioOutputOps::calls;
+    for(int i=0;i<300;++i)service_system_settings();
+    assert(AudioOutputOps::calls==enumerations && g_settings.draft.audio_device=="Наушники 音楽");
+    assert(send(page::Command::cancel) && g_settings.current.audio_device.empty());
+    assert(send(page::Command::begin));
     assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);
     assert(send(page::Command::fps));assert(g_settings.draft.fps==90 && g_live_video.fps==60);
     assert(send(page::Command::fps));assert(g_settings.draft.fps==120);
