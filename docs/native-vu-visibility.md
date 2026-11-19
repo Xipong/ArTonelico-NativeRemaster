@@ -1,136 +1,150 @@
-# Authenticated VU visibility receipts
+# Original VU clipping is a hardware guardband
 
-The native renderer can receive a separate permission to draw an original
-ADC-suppressed triangle. The source VU state, clip flag pipeline, VU data memory,
-and GIF bytes retain their original values. This is a narrowly authenticated
-render decision, with a separate native-only GPU destination.
+The standard model path supplies the VU programs with a GS coordinate
+guardband of approximately **2048 ± 2047.5 pixels**. It does not supply the
+640-pixel visible viewport. This guardband already contains the extra horizontal
+region of the native 16:9 view, whose half-width is about 426.67 source pixels.
+Widescreen therefore preserves the original VU CLIP, ADC, registers, data
+memory, and GIF output. There is no native VU clip override or recovery-message
+path in the production renderer.
 
-The current producer recognizes one retail microprogram. That is a statement
-about the verified observer registry, **not a claim that this program is the
-game's active widescreen bottleneck**. A synthetic execution proves the producer
-contract; actual scene coverage also depends on the game's VIF inputs and its
-earlier CPU visibility decisions.
+The earlier CPU model visibility test is different: it rejects against the
+actual 640 × 448 viewport. Its native render admission belongs at that CPU
+decision, before the original model render path runs. Changing the VU guardband
+would not recover a model that this earlier test has already rejected.
 
-## Source identity and decision
+## Source identity
 
-The private retail ELF used for verification has SHA-256
+This audit uses the original 9,974,324-byte retail ELF with SHA-256
 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`.
-Its upload packet at EE address `0x003E0FF0` contains 1,936 bytes of VU1 code.
-Those code bytes have SHA-256
-`8a59f2538101ad7b8b1c2f1990e73285a539bc1a82850bc22c6754424186463e`.
-The production registry authenticates the complete loaded program, rather than
-an initialization key shared by several SDK variants.
+Addresses below are EE virtual addresses unless labelled as VU PCs. Game bytes,
+extracted microprograms, and generated game code are private inputs, not
+repository contents.
 
-The admitted entry points are `0x0220` and `0x0780`. The relevant source sequence
-is CLIP at `0x0480`, FCAND with mask `0x3FFFF` at `0x04A0`, addition of 32767 at
-`0x04A8`, and ISW.W at `0x04B0`. XGKICK occurs at `0x0768`. The clip result feeds
-the ADC word; it does not change the control flow or generate intersection
-vertices in this program.
+## Camera to VU qword 30
 
-The host observer computes an additional clip history with X multiplied by
-3/4. It preserves the source Y and Z tests. It does not install the additional
-history into VU registers or the source flag pipeline. The actual original ADC
-store must equal the value independently expected from the original clip
-history. Only an original ADC-one vertex whose native decision is ADC-zero can
-receive permission.
+The model camera is the global object at `0x00C26870`. In camera routine
+`0x0012C8B8`, the arithmetic at `0x0012C914..0x0012C970` derives the following
+vector from near and far depth at camera offsets 452 and 456:
 
-The renderer only admits the original full scene viewport. The producer proves
-that relationship with both `vf7.x == 2048` and
-`fp::mul(abs(vf8.x), 320.0f) == vf7.w`, with a positive finite normal W and finite
-normal nonzero X scale. This equality allows equivalent scaled clip equations;
-it refuses custom viewports and hardware guardbands. Exceptional source XYZ
-values are refused. The final GPU admission also verifies its own scene,
-viewport, and XYOFFSET requirements.
+| Camera offset | Common offset | Original value |
+| --- | --- | --- |
+| 464 | 224 | `(far - near) / 4095` |
+| 468 | 228 | `(far - near) / 4095` |
+| 472 | 232 | `(far + near) * 0.5` |
+| 476 | 236 | `(far - near) * 0.5` |
 
-The initializer overwrites `vf7.xy` with 2048 at VU PC `0x01E0`. Its clip scale
-and bound come from VU data qword 30: XY is loaded into `vf8.xy`, and ZW into
-`vf7.zw`, at PCs `0x0110` and `0x0108`. Identifying the real VIF data that reaches
-qword 30 remains necessary when measuring production scene coverage. In
-particular, a guardband greater than the wide visible region does not need a
-widescreen change.
+The original constants are `4095.0f` at `0x00A76EA0` and `0.5f` at
+`0x00A76EA4`. For ordinary positive `far - near`, the horizontal and vertical
+half-extents are `W / X` and `W / Y`: approximately 2047.5 after normal floating
+rounding. A degenerate or exceptional camera input is not evidence for a
+different intended viewport.
 
-If the game's actual inputs consistently describe such a guardband, the strict
-viewport predicate will never issue a receipt for this program. The controlled
-tests below do not establish that a qualifying 320-pixel clip input occurs in a
-real scene. The earlier CPU model viewport rejection is a separate visibility
-boundary and must be handled independently.
+The common-block and upload chain is explicit in the original source:
 
-## Binding a permission to the original geometry
+| Original source | Verified relationship |
+| --- | --- |
+| `0x0014F2A4..0x0014F2AC` | Resolves the model resource's common block through `0x0033BAA8` and stores it at `model + 20`. |
+| `0x0014FA14..0x0014FA28` | Calls the 16-byte copy helper `0x00341EF0` with destination `[model + 20] + 224` and source `0x00C26A40`, which is `camera + 464`. |
+| `0x00336134..0x0033613C` | The standard microprogram callback `0x003360D0` resolves the same common block through `0x0033BAA8`. |
+| `0x00336258..0x00336260` | Builds the common upload chain through `0x00335F60` and stores its handle at callback state offset 44. |
+| `0x00335F74..0x00335F88` | Calls `0x0032EDB8(16, common, 52)`: destination VU qword 16, source common pointer, 52 source qwords. |
+| `0x0032D158..0x0032D1B0` | SDK initialization sets the format at `0x008BE348` to 12 (`V4_32`), disables IRQ, and selects the default vector count. |
+| `0x0032EED0..0x0032EF40` | The non-TOP builder writes DMA REF `0x30000034`, the common source pointer, STCYCL `0x01000101`, and UNPACK `0x6C340010`. |
+| Callback mode 3 at `0x00336310` | Dispatches the selected microprogram and the saved common upload chain through the original DMA CALL builder `0x0032D230`. |
 
-An authenticated program alone is insufficient: its input also supplies GIF
-tags. The sender therefore verifies the complete assembled vertex sequence.
+`0x6C340010` is an absolute V4_32 UNPACK of 52 vectors at qword 16. Consequently,
+common offset 224 is source qword 14 and reaches **VU data qword 30**. The SDK
+also contains a TOP-relative builder branch; the audit above identifies the
+standard initialized, non-TOP common chain. It does not assume that arbitrary
+callers or later format changes use the same chain.
 
-- Every source SQ and ISW is observed before the original write. A write to a
-  previously certified qword invalidates its receipt, including a write that
-  restores identical bytes.
-- The observer records each original ISW.W result and its complete source
-  qword. Full X and Y words must fit in 16 bits; GS narrowing must not turn an
-  originally discarded overflow or negative coordinate into visible geometry.
-- The packet may have state-only A+D setup tags. Such setup cannot contain
-  XYZF2, XYZ2, XYZF3, or XYZ3 writes.
-- The vertex tag must be a single final EOP/PRE PACKED tag with three registers
-  in ST/RGBAQ/XYZ2 order (`REGS=0x512`), with triangle-list or triangle-strip
-  assembly. Every XYZ qword, including the unmarked first two, must match the
-  next certified store in execution order. All store records must be consumed.
-- Triangle fans are refused because their anchor differs from the latest
-  three vertices used by FCAND. XYZF2 is refused because the source's complete
-  ADC-word store also changes the packed fog bits.
-- The first two observed vertices cannot receive a recovery permission. An
-  accepted packet owns a complete immutable copy of the original bytes and a
-  permission array indexed by original qword offset.
+For example, `near = 0` and `far = 4095` produce the exactly representable
+vector `(1, 1, 2047.5, 2047.5)`. This describes the GS guardband, including a
+vertex 350 source pixels right of the center: GS X = 2398, or source image
+X = 670. That point is outside the old 4:3 viewport but inside a 16:9 view.
+The standard VU clipping already permits that coordinate.
 
-The message has a monotonic serial and a positive reset epoch. Reset and state
-loading retire sender state; serials remain monotonic. The consumer independently
-checks framing, qword bounds, original ADC witnesses, replay ordering, and its
-own GS primitive ownership. Invalid metadata falls back to exactly the original
-transfer. A permission never changes canonical VRAM writes or guest bytes.
+## Microprogram inventory and limits
 
-## Other programs in this ELF
+All twelve upload packets below are present in the ELF. The first eleven are
+the standard bank listed at `0x00592D40` and installed by the game at
+`0x0014F228`. The last packet has a separate reference at `0x008BE6B0`; its
+microcode has the same qword-30 input convention, but the separate uploader
+binding has not been established by this audit.
 
-The ELF contains all of the following loaded VU1 programs; external game assets
-are not required to inspect their code. The first eleven are in the standard
-upload table at `0x00592D40`; `0x003E64B0` is an additional upload packet.
+| Upload packet | Code bytes | CLIP instructions | Bound VF / scale VF | q30 ZW load / XY load, VU PC |
+| --- | ---: | ---: | --- | --- |
+| `0x003DF5A0` | 1,392 | 0 | — | — |
+| `0x003DFB20` | 3,080 | 8 | 10 / 11 | `0x0088` / `0x0090` |
+| `0x003E0740` | 2,200 | 7 | 8 / 9 | `0x0098` / `0x00A8` |
+| `0x003E0FF0` | 1,936 | 1 | 7 / 8 | `0x0108` / `0x0110` |
+| `0x003E1790` | 6,792 | 7 | 9 / 10 | `0x0108` / `0x0110` |
+| `0x003E3240` | 1,904 | 0 | — | — |
+| `0x003E39C0` | 1,984 | 7 | 8 / 9 | `0x0098` / `0x00A8` |
+| `0x003E4190` | 1,568 | 5 | 6 / 7 | `0x0098` / `0x0090` |
+| `0x003E47C0` | 1,568 | 5 | 6 / 7 | `0x0098` / `0x0090` |
+| `0x003E4DF0` | 2,000 | 7 | 8 / 9 | `0x0098` / `0x0090` |
+| `0x003E55D0` | 1,568 | 5 | 6 / 7 | `0x0098` / `0x0090` |
+| `0x003E64B0` | 2,152 | 5 | 8 / 9 | `0x0088` / `0x0090` |
 
-| Upload packet | Loaded code bytes | CLIP instructions | Clip-dependent ISW.W sites | Current producer |
-| --- | ---: | ---: | ---: | --- |
-| `0x003DF5A0` | 1,392 | 0 | 0 | No CLIP decision to replace |
-| `0x003DFB20` | 3,080 | 8 | 7 | Not registered |
-| `0x003E0740` | 2,200 | 7 | 6 | Not registered |
-| `0x003E0FF0` | 1,936 | 1 | 1 | Verified under the guards above |
-| `0x003E1790` | 6,792 | 7 | 6 | Not registered |
-| `0x003E3240` | 1,904 | 0 | 0 | No CLIP decision to replace |
-| `0x003E39C0` | 1,984 | 7 | 6 | Not registered |
-| `0x003E4190` | 1,568 | 5 | 4 | Not registered |
-| `0x003E47C0` | 1,568 | 5 | 4 | Not registered |
-| `0x003E4DF0` | 2,000 | 7 | 6 | Not registered |
-| `0x003E55D0` | 1,568 | 5 | 4 | Not registered |
-| `0x003E64B0` | 2,152 | 5 | 4 | Not registered |
+Every CLIP-bearing program loads its bound W and X scale from qword 30. The
+subsequent source code does not overwrite those lanes. In `0x003E0FF0`, the
+initializer sets the screen center to 2048 at VU PC `0x01E0`; CLIP at `0x0480`
+feeds FCAND at `0x04A0` and an ADC-word store at `0x04B0`. This is a guardband
+decision. It does not provide a reason to replace the clip equation for a
+wider visible viewport.
 
-A conservative scalar dataflow audit of the ten CLIP programs found FCAND
-results flowing to output ISW.W operations, without a dependent branch, memory
-address, or vector-geometry consumer. This supports an ADC-based design; it is
-not a complete certificate for the other nine programs. They combine masks of
-one, two, and three clip records through 31–45 scalar operations, including
-backface/MAC terms in some variants. Each requires its own source-input,
-pipeline-history, geometry-order, and non-clip-term proof before registration.
-First establish whether its real input describes the visible viewport at all.
+The other nine CLIP-bearing programs retain all their original behavior.
+They use different clip histories and scalar combinations, sometimes including
+backface/MAC terms. A source dataflow audit found their clip-dependent results
+feeding output ISW.W operations, but this is not a complete proof of every
+possible geometry input or runtime job. None is registered for an override.
+The shared standard-bank input explains why widening that bank's VU clip
+bound would address the wrong boundary. The separate `0x003E64B0` upload path
+and nonstandard common inputs remain outside the established binding.
 
-## Reproducible verification
+## CPU guardband and CPU visible viewport are different
 
-`tests/test_native_vu_visibility.py` always builds and runs the asset-free CPU
-receipt checks. With local `AT1_ELF` and `AT1_VURECOMP`, it verifies the full ELF
-and program hashes, reconstructs a private VU recording, runs the current
-vurecomp, and executes the generated retail draw routine. Use a compatible
-Clang C++20 compiler in `CXX` for this generated-code stage. The driver keeps
-source bytes, generated code, and compiler output in its private temporary
-directory and does not commit or print them.
+The SDK's HiPClip callback `0x0033C190` calls `0x0033BDF8..0x0033C018` in mode 2.
+It uses the same common block and computes bounds:
 
-The verified producer revision passes 424 CPU checks with the private ELF and
-135 checks through generated retail VU code. The latter executes the same
-original program with observers disabled and enabled, comparing every VU
-register byte and all 16 KiB of VU data memory. It includes left and right fringe
-cases, source Y/depth rejection, malformed input tags, reordered or missing
-witnesses, fog-layout rejection, custom clip extents, packed-coordinate wrap,
-and equivalent scaled full-viewport equations. Both stages also pass under
-ASan and UBSan. These are controlled source-program inputs, not gameplay
-captures or evidence that every scene has been exercised.
+- X: `2048 ± common[236] / common[224]`;
+- Y: `2048 ± common[236] / common[228]`;
+- Z: `common[232] ± common[236]`.
+
+It writes a rejection bit at offset 8 of each 144-byte micro record. With the
+camera vector above, this is another guardband test. Its existence does not
+justify expanding it to recover objects outside the visible viewport.
+
+The earlier model test `0x0014F4BC..0x0014F7C4`, called from `0x0014FCE4` and
+`0x0015018C`, projects eight model bounds and compares them with table
+`0x00592DA0`. The table is `(27648, 29184)..(37888, 36352)` in packed GS units,
+which is a 640 × 448 visible rectangle. This is the relevant early model
+viewport rejection. Native admission at this boundary still requires its own
+render-call and state-ownership proof; the VU source audit does not substitute
+for that proof or for scene validation with game assets.
+
+## Reproducing the private source audit
+
+Run the standalone source audit with the original ELF stored locally:
+
+```sh
+AT1_ELF=/path/to/original.elf python3 -m pytest -q tests/test_native_vu_source_audit.py
+```
+
+Without `AT1_ELF`, its three tests explicitly skip. With the pinned ELF, the
+three tests pass. They evaluate bounded blocks of the original camera
+arithmetic, copy, format initialization, and DMA/VIF writer; reconstruct the
+twelve private MPG uploads; and check CLIP counts, qword-30 inputs, and the
+unchanged bound-W / scale-X lanes. Unsupported instructions or unexpected
+upload formats fail the audit. The evaluator never executes an external game
+process, prints source bytes, or writes extracted code to the repository.
+
+A retired prototype had separately passed 424 host checks and 135 paired
+executions of the original `0x003E0FF0` program, including ASan/UBSan runs and
+byte-for-byte comparisons of registers and VU data memory. Those controlled
+tests established the prototype's state-preservation behavior. They did not
+establish that a real scene supplied a 320-pixel VU clip extent. Following the
+source-input proof above, the unnecessary observer and transport machinery was
+removed; those experiments remain in git history rather than the runtime.
