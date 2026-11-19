@@ -22,7 +22,7 @@ struct Original {
     void packed_run(const std::uint8_t*,unsigned,std::uint64_t,unsigned,unsigned){throw std::runtime_error("unexpected run");}
     void image(const std::uint8_t*,unsigned n){result.images+=n;}
 };
-struct Native:Original { const std::uint8_t *native_batch=nullptr; std::span<const at1::native_packets::Claim> native_claims{};/* ACTUAL_CLAIM */};
+struct Native:Original { const std::uint8_t *native_batch=nullptr; std::span<const at1::native_packets::Claim> native_claims{};at1::hud_packets::Walker hud{};/* ACTUAL_CLAIM */};
 Native* current=nullptr;
 unsigned accepted=0, attempts=0, invalidations=0;
 bool reject=false;
