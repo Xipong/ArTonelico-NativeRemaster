@@ -2,6 +2,7 @@
 #include "at1_text_source.hpp"
 #include "at1_ui_text.hpp"
 #include "at1_name_text.hpp"
+#include "at1_resource_selection.hpp"
 #include "ps2/disc.hpp"
 #include "ps2/os.hpp"
 #include <algorithm>
@@ -20,10 +21,13 @@ namespace ps2::at1_text {
 namespace {
 std::filesystem::path absolute_setting(const char *name) {
     const auto value = os::env(name);
-    const auto path = os::path(value);
-    if (value.empty() || !path.is_absolute())
-        throw std::runtime_error(std::string(name) + " requires an explicit absolute path");
-    return path;
+    try {
+        const auto source = at1::resource_selection::select_utf8(value);
+        if (source.replaced()) return source.path;
+    } catch (const std::exception &) {
+        // Retain the setting name in actionable startup diagnostics.
+    }
+    throw std::runtime_error(std::string(name) + " requires an explicit absolute path");
 }
 std::filesystem::path distribution() {
 #ifdef _WIN32

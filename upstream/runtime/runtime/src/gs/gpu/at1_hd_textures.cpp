@@ -1,6 +1,7 @@
 #include "at1_hd_textures.hpp"
 #include "at1_dds.hpp"
 #include "at1_dds_file.hpp"
+#include "at1_resource_selection.hpp"
 #include "at1_model_sha256.hpp"
 #include <fstream>
 #include "replacement_stream.hpp"
@@ -144,12 +145,10 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
     std::unordered_map<std::string,OverrideSource> combined;
     Counts counts;
     auto index=[&](const std::string &value, OverrideLayer layer) {
-        if (value.empty()) return std::size_t(0);
-        auto p=std::filesystem::path(std::u8string(value.begin(),value.end()));
-        require(p.is_absolute() && std::filesystem::is_directory(p) && !std::filesystem::is_symlink(p),
-                layer==OverrideLayer::localization ? "PS2_AT1_TEXTURE_LOCALE_ROOT must be an absolute existing non-symlink DDS directory" :
-                layer==OverrideLayer::native_fix ? "PS2_AT1_TEXTURE_FIXES_ROOT must be an absolute existing non-symlink DDS directory" :
-                                                   "PS2_NATIVE_TEXTURES must be an absolute existing non-symlink directory");
+        const auto selected=at1::resource_selection::select_utf8(value);
+        if (!selected.replaced()) return std::size_t(0);
+        at1::resource_selection::verify(selected,at1::resource_selection::Shape::directory);
+        auto p=selected.path;
         if (layer==OverrideLayer::user_hd && std::filesystem::is_directory(p/"replacements")) p/="replacements";
         require(!std::filesystem::is_symlink(p),"replacement root must not be a symlink");
         std::unordered_map<std::string,std::filesystem::path> lane;
