@@ -298,12 +298,24 @@ const char *pad_kind(SDL_GameController *pad) {
 
 const char *or_unknown(const char *name) { return name ? name : "a controller"; }
 
+// Only deflections past the activation threshold count as a held direction
+// at menu entry, focus regain or reconnect. The smaller neutral threshold is
+// for hysteresis once a direction has already been recognized.
+constexpr int menu_stick_direction(int value) {
+    return value < -20000 ? -1 : value > 20000 ? 1 : 0;
+}
+
+int step_menu_stick(int value, int &was) {
+    const int direction = menu_stick_direction(value);
+    const int now = direction ? direction : (std::abs(value) < 8000 ? 0 : was);
+    const int step = now != was ? now : 0;
+    was = now;
+    return step;
+}
+
 void sync_menu_stick(int port) {
     const int value = g_pads[port] ? SDL_GameControllerGetAxis(g_pads[port], SDL_CONTROLLER_AXIS_LEFTY) : 0;
-    // Releases outside the PC menu have no menu event consumer. Re-seed the
-    // hysteresis when entering it, without treating an already held stick as
-    // a new push. That stick must cross the neutral band before it moves a row.
-    g_stick_step[port] = value < -8000 ? -1 : value > 8000 ? 1 : 0;
+    g_stick_step[port] = menu_stick_direction(value);
 }
 
 // a new controller takes the first free port, the second one plugs in player 2
@@ -1669,9 +1681,7 @@ bool menu_event(const SDL_Event &e) {
         if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
             // the left stick moves the highlight once per push
             int &was = g_stick_step[g_pads[1] && SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[1])) == e.caxis.which ? 1 : 0];
-            const int now = e.caxis.value < -20000 ? -1 : e.caxis.value > 20000 ? 1 : (std::abs(e.caxis.value) < 8000 ? 0 : was);
-            if (now && now != was) move(now);
-            was = now;
+            if (const int step = step_menu_stick(e.caxis.value, was)) move(step);
         }
         return true;
     case SDL_MOUSEMOTION:
