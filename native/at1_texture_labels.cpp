@@ -516,34 +516,15 @@ bool caption_texels(std::uint32_t sprite,const ui::TextureTail &tail,
     return tail.uv0==uv(x,y) && tail.uv1==uv(x+width,y+height);
 }
 
-// The corrected party HUD keeps the retail right-edge anchor and emits
-// fractional GS endpoints. Integrate the owned source canvas into that exact
-// footprint, without moving the half-covered edge or reading hidden RGB.
-void place_wide_caption(ui::Canvas &canvas,std::uint32_t x0) {
-    const unsigned source_stride = canvas.width*4;
-    const unsigned offset = x0%16;
-    const unsigned width = (offset + source_stride*3 + 15)/16;
-    const unsigned stride = width*4;
-    std::vector<std::uint32_t> pixels(std::size_t(stride)*canvas.height*4);
-    for (unsigned y=0; y<canvas.height*4; ++y) for (unsigned x=0; x<stride; ++x) {
-        const int lo = int(x*4) - int(offset), hi = lo+4;
-        unsigned alpha = 0;
-        std::array<unsigned,3> rgb{};
-        for (int i=std::max(lo,0)/3; i<(std::max(hi,0)+2)/3 && unsigned(i)<source_stride; ++i) {
-            const unsigned weight = unsigned(std::max(0,std::min(hi,(i+1)*3)-std::max(lo,i*3)));
-            const auto c = canvas.rgba[y*source_stride+unsigned(i)];
-            const auto a = (c>>24)*weight;
-            alpha += a;
-            for (unsigned k=0; k<3; ++k) rgb[k] += ((c>>(8*k))&255)*a;
-        }
-        const auto opacity = (alpha+2)/4;
-        if (!opacity) continue;
-        pixels[y*stride+x] = opacity<<24;
-        for (unsigned k=0; k<3; ++k) pixels[y*stride+x] |= ((rgb[k]+alpha/2)/alpha)<<(8*k);
-    }
-    canvas.width=width;
-    canvas.x=int(x0/16)-1728;
-    canvas.rgba=std::move(pixels);
+// Caption ownership is tied to the unchanged source packet. The native HUD
+// compositor applies display layout after the packet and caption are admitted.
+bool source_packet_bounds(const ui::TextureTail &tail,std::int64_t x,std::int64_t y,
+                          int width,int height) noexcept {
+    if(width<=0 || height<=0 || x<0 || y<0 || x>65535 || y>65535)return false;
+    return (tail.xyz0&65535u)==std::uint64_t(x) &&
+        (tail.xyz1&65535u)==std::uint64_t(x+std::int64_t(width)*16) &&
+        ((tail.xyz0>>16)&65535u)==std::uint64_t(y) &&
+        ((tail.xyz1>>16)&65535u)==std::uint64_t(y+std::int64_t(height)*16);
 }
 
 struct Positioned { ui::Glyph glyph; int x{}, y{}, line{}; };
@@ -804,8 +785,8 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     const auto fx = c.r[22].sd[0] + (std::int64_t(read<std::int16_t>(widget + 4)) - (seam == 0x116690 ? (row->layout ? row->width : ps2::load<std::int16_t>(source->bytes.data()+10)) / 2 : 0)) * 16;
     const auto fy = c.r[30].sd[0] + std::int64_t(read<std::int16_t>(widget + 6)) * 16;
     if (fx % 16 || fy % 16 || fx < 1728 * 16 || fy < 1824 * 16 || fx > 3775 * 16 || fy > 3871 * 16) return 0;
-    // Use the final packet's bounds. The party status list can carry its
-    // authenticated right-anchored 3/4 transform at this point.
+    // Require the original packet bounds. Native display geometry never
+    // changes the guest endpoints or the source-size caption bitmap.
     const auto original_width=read<std::int16_t>(sprite+10);
     const auto original_height=read<std::int16_t>(sprite+12);
     const auto packet_x=c.r[22].sd[0]+(std::int64_t(read<std::int16_t>(widget+4))-
@@ -814,10 +795,6 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
     const auto actual_x0 = tail.xyz0&0xffff;
     const auto actual_x1 = tail.xyz1&0xffff;
     const auto right = packet_x + original_width*16;
-    const bool wide_party = (name || stat>=0) && packet_x>=1728*16 && right<=65535 &&
-        sp>=96 && at1_battle_hud::panel(sp-96,sprite) && actual_x0!=std::uint64_t(packet_x) &&
-        actual_x0==at1_battle_hud::right_xyz(std::uint64_t(packet_x)) &&
-        actual_x1==at1_battle_hud::right_xyz(std::uint64_t(right));
     static const bool geometry_trace=os::env("PS2_AT1_TEXT_GEOMETRY_TRACE")=="1";
     static at1::caption_geometry::Trace trace;
     const auto geometry=[&](at1::caption_geometry::Result result) {
@@ -825,19 +802,14 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
         using GeometrySource=at1::caption_geometry::Source;
         const auto source = command ? GeometrySource::battle_command : name ? GeometrySource::battle_name :
             heading ? GeometrySource::battle_heading : stat>=0 ? GeometrySource::battle_stat : GeometrySource::menu;
-        const int prepared_width = row->preset ? int(row->prepared.width) : row->width;
-        const int canvas_width = wide_party ? int((actual_x1+15)/16-actual_x0/16) : prepared_width;
-        const auto canvas_x = wide_party ? std::int64_t(actual_x0/16*16) : fx;
+        const int canvas_width = row->preset ? int(row->prepared.width) : row->width;
         trace.write(stderr,{source,result,widget,sprite,stat>=0 ? stat : index,
             canvas_width,row->preset?int(row->prepared.height):row->height,
             packet_x,packet_y,right,packet_y+original_height*16,
             std::int64_t(actual_x0),std::int64_t((tail.xyz0>>16)&0xffff),
-            std::int64_t(actual_x1),std::int64_t((tail.xyz1>>16)&0xffff),canvas_x,fy});
+            std::int64_t(actual_x1),std::int64_t((tail.xyz1>>16)&0xffff),fx,fy});
     };
-    if(original_width<=0 || original_height<=0 || packet_x<0 || packet_y<0 ||
-       (!wide_party && (actual_x0!=std::uint64_t(packet_x) || actual_x1!=std::uint64_t(right))) ||
-       ((tail.xyz0>>16)&0xffff)!=std::uint64_t(packet_y) ||
-       ((tail.xyz1>>16)&0xffff)!=std::uint64_t(packet_y+original_height*16)) {
+    if(!source_packet_bounds(tail,packet_x,packet_y,original_width,original_height)) {
         geometry(at1::caption_geometry::Result::packet_mismatch);return 0;
     }
     const auto rgba = read<std::uint32_t>(0xa7a778);
@@ -847,7 +819,6 @@ static int draw_prepared(Cpu &c, const Binding &b, std::uint32_t seam,
         if (row->prepared.rgba.empty()) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return 0; }
         const auto x=canvas.x,y=canvas.y; canvas=row->prepared; canvas.x=x; canvas.y=y;
     } else if (!layout(*row, caption_font.raster, caption_font.em, canvas)) { geometry(at1::caption_geometry::Result::layout_refused); ++stats.layout_refused; return 0; }
-    if (wide_party) place_wide_caption(canvas,std::uint32_t(actual_x0));
     geometry(at1::caption_geometry::Result::prepared);
     for (auto &pixel : canvas.rgba) {
         const auto a = (pixel >> 24) * (rgba >> 24) / 128;
