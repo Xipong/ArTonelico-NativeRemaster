@@ -9,18 +9,23 @@ stores for widescreen.
 ## Current scope
 
 This moves presentation of **submitted geometry** to a native wide viewport.
-It does not yet replace the game's earlier object/VU visibility decisions.
+The native renderer also owns horizontal visibility at three authenticated
+scene-actor sprite continuations; see [native actor visibility](native-actor-visibility.md).
+Other earlier object/VU visibility decisions remain outside this migration.
 An object rejected before it produces geometry cannot be reconstructed from
 the GS command stream. Full horizontal scene coverage therefore remains an
 open migration requirement, and this change must not be presented as complete
 native world rendering.
 
-The remaining visibility seam needs the exact retail `game-data/boot.elf`
+Source investigation and the original-AOT tests use the exact retail `game-data/boot.elf`
 (`SLPS-25604`, 9,974,324 bytes, SHA-256
 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`),
-its generated AOT source, and gameplay evidence. The source observations retain
+and its generated AOT source. Further coverage requires gameplay evidence.
+The source observations and native visibility predicate retain
 the exact ELF/instruction guards. Missing source bytes are not replaced with
-guessed branch patches or a generic VU clipping override.
+guessed branch patches or a generic VU clipping override. The actor visibility
+predicate leaves projection/packet data unchanged while allowing additional
+original material and draw work for an admitted horizontal fringe.
 
 ## Projection and source ownership
 

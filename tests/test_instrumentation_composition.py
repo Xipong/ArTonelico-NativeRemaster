@@ -145,7 +145,8 @@ def test_current_thirteen_stage_pipeline_preserves_real_callbacks(composed):
         'native/at1_ui_text.cpp', 'native/at1_ui_text.hpp',
         'native/at1_input_prompts.cpp', 'native/at1_input_prompts.hpp',
         'native/at1_system_menu.cpp', 'native/at1_system_menu.hpp', 'native/at1_native_ui.hpp',
-        'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp'}
+        'native/at1_text_layout.hpp', 'native/at1_pc_settings_model.hpp',
+        'native/at1_window_ui.hpp', 'native/at1_pc_layout.hpp', 'native/at1_ui_coordinates.hpp'}
     assert final['unit_0005.cpp'].count('L_001163E4:\n' + ui.native_list_insertion()) == 1
     system = receipts['ui_text']['system_widgets']
     assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
