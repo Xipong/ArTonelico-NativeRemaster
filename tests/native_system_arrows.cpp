@@ -134,10 +134,10 @@ int main(int argc,char **argv){try{
             page::write(b.input+8,step<0?128u:32u);const auto f0=gen::feedback;
             update();const auto expected=page::read<std::uint8_t>(settings+offsets[row]);const auto feedback=gen::feedback-f0;
             page::write<std::uint8_t>(settings+offsets[row],std::uint8_t(value));page::write(b.input+8,0u);
-            draw();const auto target=6+2*row+(step>0);const auto &r=page::pointer_shown.original[target].bounds16;
+            draw();const auto target=6+2*row+(step>0);const auto &r=page::pointer_shown.original[target].bounds64;
             check(page::pointer_shown.original[target].shown);
             for(unsigned i=6;i<18;++i)check(page::pointer_shown.original[i].shown==((i-6)/2==row));
-            const int x=int(std::int64_t(r[0]+r[2])*65536/(32*640)),y=int(std::int64_t(r[1]+r[3])*65536/(32*448));
+            const int x=int(std::int64_t(r[0]+r[2])*65536/(128*640)),y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
             check(transport.click(ps2::pc_frame,x,y,false).owned);const auto f1=gen::feedback;update();
             check(page::read<std::uint8_t>(settings+offsets[row])==expected && gen::feedback-f1==feedback);
             update();check(page::read<std::uint8_t>(settings+offsets[row])==expected);++actions;
@@ -149,8 +149,8 @@ int main(int argc,char **argv){try{
     {
         const auto row=page::read<std::uint16_t>(owner+b.selected_offset);
         const auto slot=6+2*row+1;
-        const auto &r=page::pointer_shown.original[slot].bounds16;
-        const int x=int(std::int64_t(r[0]+r[2])*65536/(32*640)),y=int(std::int64_t(r[1]+r[3])*65536/(32*448));
+        const auto &r=page::pointer_shown.original[slot].bounds64;
+        const int x=int(std::int64_t(r[0]+r[2])*65536/(128*640)),y=int(std::int64_t(r[1]+r[3])*65536/(128*448));
         check(transport.click(ps2::pc_frame,x,y,false).owned);
         const auto address=root+b.root_arrow_indices[slot-6]*48+8;
         const auto before=page::read<std::uint8_t>(settings+offsets[row]);
@@ -164,8 +164,8 @@ int main(int argc,char **argv){try{
     // Source mutation after a successful ACK consumes/refuses queued input,
     // rather than replaying it after the source is restored.
     draw();const auto original=page::pointer_shown.original[0];
-    const auto x=int(std::int64_t(original.bounds16[0]+original.bounds16[2])*65536/(32*640));
-    const auto y=int(std::int64_t(original.bounds16[1]+original.bounds16[3])*65536/(32*448));
+    const auto x=int(std::int64_t(original.bounds64[0]+original.bounds64[2])*65536/(128*640));
+    const auto y=int(std::int64_t(original.bounds64[1]+original.bounds64[3])*65536/(128*448));
     check(transport.wheel(ps2::pc_frame,x,y,1).owned);
     const auto widget=root+b.root_label_indices[0]*48;
     const auto old=page::read<std::uint16_t>(widget+4);page::write<std::uint16_t>(widget+4,old+1);
