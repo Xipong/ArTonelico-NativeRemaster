@@ -80,5 +80,13 @@ int main(){
         auto native=original;run(original,false);run(native,true);
         check(!std::memcmp(&original.regs,&native.regs,sizeof original.regs));check(original.memory==native.memory);check(receipts.empty());
     }
+    for(unsigned kind=0;kind<3;++kind){
+        auto original=setup(350);
+        if(kind==0)put(original,9,8,std::uint64_t(0x555));
+        if(kind==1)put(original,9,4,std::uint32_t(((1ull<<46)|(5ull<<47)|(3ull<<60))>>32));
+        if(kind==2)put(original,9,4,std::uint32_t(((4ull<<47)|(3ull<<60))>>32));
+        auto native=original;run(original,false);run(native,true);
+        check(!std::memcmp(&original.regs,&native.regs,sizeof original.regs));check(original.memory==native.memory);check(receipts.empty());
+    }
     std::cout<<"retail VU source and native visibility: "<<checks<<" checks passed\n";
 }

@@ -49,6 +49,24 @@ int main(int argc,char**argv){
     f.start(1.1f,0,0,0,false);for(unsigned i=0;i<3;++i)f.vertex(i);check(!f.seal(m));
     f.start(1.1f,0,0,0,true,0);for(unsigned i=0;i<3;++i)f.vertex(i);check(!f.seal(m));
     f.start();f.regs.vf[19].w[0]=0x7f800000;for(unsigned i=0;i<3;++i)f.vertex(i);check(!f.seal(m));
+    // The GIF register list is supplied by the caller, not fixed by the
+    // authenticated microcode. A marked XYZ cannot borrow unobserved vertices.
+    for(auto regs:{0x555ull,0x542ull,0x502ull,0x152ull,0x51512ull}) {
+        f.start();put(f.mem,8,regs);for(unsigned i=0;i<3;++i)f.vertex(i);check(!f.seal(m));
+    }
+    for(unsigned prim:{0u,1u,2u,5u,6u,7u}) {
+        f.start();auto tag=dword(f.mem.data());tag=(tag&~(7ull<<47))|(std::uint64_t(prim)<<47);put(f.mem,0,tag);
+        for(unsigned i=0;i<3;++i)f.vertex(i);check(!f.seal(m));
+    }
+    f.start();put(f.mem,0,dword(f.mem.data())&~(1ull<<46));for(unsigned i=0;i<3;++i)f.vertex(i);check(!f.seal(m));
+    f.start();f.vertex(1);f.vertex(0);f.vertex(2);check(!f.seal(m));
+    f.start();f.vertex(0);f.vertex(2);f.vertex(3);check(!f.seal(m));
+    for(unsigned address:{0u,4u,5u,12u,13u}) {
+        f.start(1.1f,0,0,2);put(f.mem,0,1ull|(1ull<<60));put(f.mem,8,0xEull);put(f.mem,24,address);
+        for(unsigned i=0;i<3;++i)f.vertex(i);
+        check(f.sender.seal(f.mem.data(),0,12,m)==(address==0));
+    }
+    f.start();put(f.mem,0,(dword(f.mem.data())&~(7ull<<47))|(3ull<<47));for(unsigned i=0;i<3;++i)f.vertex(i);check(f.seal(m));
     f.start();for(unsigned i=0;i<3;++i)f.vertex(i);check(f.seal(m));const auto serial=m.serial,epoch=m.epoch;
     f.sender.reset();f.start();for(unsigned i=0;i<3;++i)f.vertex(i);check(f.seal(m));check(m.serial>serial&&m.epoch>epoch);
     const auto good=m;

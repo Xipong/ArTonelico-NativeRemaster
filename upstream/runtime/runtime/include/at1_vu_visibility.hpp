@@ -116,6 +116,7 @@ public:
         if(!active_ || pending_ || !count_ || clips_!=count_ || !count || count>kMaxQwc || first>=kMaxQwc || serial_==UINT64_MAX) { finish();return false; }
         Message next{};next.epoch=epoch_;next.serial=serial_+1;next.qwc=count;
         for(std::uint32_t i=0;i<count;++i)std::memcpy(next.stream.data()+16*i,mem+16*((first+i)%kMaxQwc),16);
+        if(!source_sequence(next,first)) { finish();return false; }
         bool any=false;
         for(std::uint32_t i=0;i<count_;++i) {
             const auto&r=records_[i];
@@ -130,6 +131,36 @@ public:
         ++serial_;out=next;return true;
     }
 private:
+    // The input owns GIF tags, so authenticating the microcode alone does not
+    // authenticate how GS assembles its vertices. Bind the entire XYZ sequence
+    // to the ordered CLIP/store witnesses, including the two unmarked vertices
+    // of every recovered triangle. Only the proven ST/RGBA/XYZ list/strip layout
+    // is accepted; a fan would use a different anchor after its first triangle.
+    bool source_sequence(const Message&m,std::uint32_t first) const noexcept {
+        std::uint32_t pos=0;
+        while(pos<m.qwc) {
+            const auto tag=dword(m.stream.data()+16*pos),regs=dword(m.stream.data()+16*pos+8);
+            const auto loops=std::uint32_t(tag&32767),flg=std::uint32_t((tag>>58)&3),nreg=std::uint32_t(tag>>60);
+            ++pos;
+            if(flg || !nreg || loops*nreg>m.qwc-pos)return false;
+            if(nreg==1 && regs==0xE && !(tag&32768)) {
+                // A+D state setup may precede the vertex tag, but cannot add
+                // unobserved XYZ vertices to the same authenticated packet.
+                for(std::uint32_t i=0;i<loops;++i) {
+                    const auto address=word(m.stream.data()+16*(pos+i)+8)&255u;
+                    if(address==4 || address==5 || address==12 || address==13)return false;
+                }
+                pos+=loops;continue;
+            }
+            const auto prim=std::uint32_t((tag>>47)&7);
+            if(nreg!=3 || (regs!=0x412 && regs!=0x512) || !(tag&(1ull<<46)) ||
+               (prim!=3 && prim!=4) || !(tag&32768) || loops!=count_ || pos+3*loops!=m.qwc)return false;
+            for(std::uint32_t i=0;i<loops;++i)
+                if(records_[i].address!=16*((first+pos+3*i+2)%kMaxQwc))return false;
+            return true;
+        }
+        return false;
+    }
     struct Record { std::uint32_t address{};std::array<std::uint8_t,16> bytes{};bool allow{}; };
     std::array<Record,kMaxQwc>records_{};
     std::array<bool,kMaxQwc>seen_{};
