@@ -9,7 +9,6 @@
 #include <cstring>
 #include <functional>
 #include <map>
-#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -42,52 +41,10 @@ struct FileInfo {
     bool operator==(const FileInfo &) const = default;
 };
 
-namespace detail {
-// Visit the authenticated range table in archive order. The handle belongs to
-// this one scan, never to a path/mtime trust cache or the lifetime of the bank.
-// Kept independent of retail table parsing so small disposable files exercise
-// the same traversal, identity checks and exception cleanup as a full RPK.
-template<class Members, class Open, class Inspect, class Read, class Sink>
-void scan_members(const Members &members, std::span<const std::uint8_t> compatibility,
-                  std::uint64_t total, std::span<std::uint8_t> buffer, const Sink &sink,
-                  const Open &open, Inspect inspect, Read read) {
-    if (buffer.empty() || !sink) throw std::runtime_error("installed RPK: missing scan buffer or sink");
-    std::uint64_t offset = 0;
-    const auto gap = [&](std::uint64_t end, std::size_t gap_end) {
-        while (offset < end) {
-            const auto left = end - offset;
-            const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), left));
-            sink(compatibility.subspan(gap_end - static_cast<std::size_t>(left), n));
-            offset += n;
-        }
-    };
-    for (const auto &member : members) {
-        gap(member.offset, member.gap_end);
-        const auto file = open(member.path);
-        const auto unchanged = [&] {
-            if (inspect(file) != member.info)
-                throw std::runtime_error("installed RPK member changed during scan: " + member.path);
-        };
-        while (offset < member.end) {
-            unchanged();
-            const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), member.end - offset));
-            read(file, offset - member.offset, reinterpret_cast<char *>(buffer.data()), n);
-            unchanged();
-            sink(std::span<const std::uint8_t>(buffer).first(n));
-            offset += n;
-        }
-        // A sink may throw or mutate a file; keep handle ownership scoped and
-        // reject a last-chunk change too, before accepting the complete scan.
-        unchanged();
-    }
-    gap(total, compatibility.size());
-}
-} // namespace detail
-
 // The mount supplies an owning, persistent no-follow opening capability for
 // slash-separated paths relative to its physical RPK tree, including parents.
-// No member handles survive an operation. Admission and random reads inspect
-// one open leaf; a sequential scan retains only its current member. Use under the Layout lock
+// No member handles are retained. Admission and every span inspect a single
+// open leaf and release it before the next one. Use under the Layout lock
 // (Windows exact read uses seek + read). Failed requests can dirty out; the
 // guest-facing caller stages bytes before publishing them.
 template<class Handle>
@@ -155,15 +112,6 @@ public:
             *output = std::move(bytes);
         }
         return size;
-    }
-
-    // Full original byte stream, including all pinned gaps, in bounded chunks.
-    // The sink may only use a span during the callback. Each independent scan
-    // reopens every member, authenticates its admission identity and closes it.
-    using ScanSink = std::function<void(std::span<const std::uint8_t>)>;
-    void scan(std::span<std::uint8_t> buffer, const ScanSink &sink) const {
-        detail::scan_members(members_, compatibility_, component_bytes, buffer, sink,
-                             open_, inspect_, read_file_);
     }
 
     std::size_t read(std::uint64_t offset, void *out, std::size_t bytes) const {

@@ -20,8 +20,10 @@ When changing the data layout, follow the host→text-bootstrap call as well as 
 
 Exercise the source-extracted production bootstrap call. A direct API fixture supplied with the right source kind can miss a stale public caller; successful Japanese boot does not exercise this opt-in localization branch.
 
-## Large-source hashing
+## Original source checks
 
-If full-source SHA-256 is CPU-bound on Windows, use bounded streaming through Windows CNG (`BCryptHashData`, linked with `bcrypt`) rather than weakening binding or trusting path/size/mtime. Compare with a portable digest at padding/block and reader-chunk boundaries and test reader failure followed by clean retry.
-
-Measure the actual player reader separately from fixture I/O: extracted data through UNC may dominate elapsed time even when the same ISO bytes hash quickly.
+Verify the complete retail archive during import or offline validation, not on
+each localized launch. At startup bind the executable and package to the
+reviewed retail identity, then read and compare only the original EVDs actually
+used by the translation. A path, size or timestamp alone does not prove the
+translated event is unchanged.

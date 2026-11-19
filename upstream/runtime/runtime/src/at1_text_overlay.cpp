@@ -12,7 +12,6 @@
 #include "ps2/text_guest_heap.hpp"
 #include <algorithm>
 #include <charconv>
-#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -21,12 +20,6 @@
 #include <stdexcept>
 #include <string_view>
 #include <vector>
-#ifdef _WIN32
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <bcrypt.h>
-#endif
 
 namespace ps2::at1_text {
 namespace {
@@ -103,54 +96,6 @@ void require(bool yes,const char *s){if(!yes)throw std::runtime_error(s);}
 Bytes read_source(const SourceReader &source,std::uint64_t offset,std::size_t size) {
     require(source.read && offset<=source.size && size<=source.size-offset,"source slice bound");
     Bytes bytes(size);require(source.read(offset,bytes),"source input read failed");return bytes;
-}
-Hash source_hash(const SourceReader &source) {
-    require(source.read && source.size>0 && source.size<=(8ull<<30),"source size/reader bound");
-    // Verify the ENTIRE same source on every requested cold boot, without a
-    // persistent trust cache. Windows' SHA provider avoids a scalar 1.3GB loop.
-#ifdef _WIN32
-    struct NativeHash {
-        BCRYPT_ALG_HANDLE algorithm{};BCRYPT_HASH_HANDLE hash{};Bytes object;
-        ~NativeHash(){if(hash)BCryptDestroyHash(hash);if(algorithm)BCryptCloseAlgorithmProvider(algorithm,0);}
-    } native;
-    require(BCryptOpenAlgorithmProvider(&native.algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0,"CNG SHA256 provider failed");
-    ULONG object_size=0,digest_size=0,written=0;
-    require(BCryptGetProperty(native.algorithm,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&object_size),sizeof object_size,&written,0)>=0&&written==sizeof object_size&&object_size>0&&object_size<=(1u<<20),"CNG SHA256 object bound");
-    require(BCryptGetProperty(native.algorithm,BCRYPT_HASH_LENGTH,reinterpret_cast<PUCHAR>(&digest_size),sizeof digest_size,&written,0)>=0&&written==sizeof digest_size&&digest_size==32,"CNG SHA256 digest bound");
-    native.object.resize(object_size);
-    require(BCryptCreateHash(native.algorithm,&native.hash,native.object.data(),object_size,nullptr,0,0)>=0,"CNG SHA256 create failed");
-#else
-    Sha hash;
-#endif
-    // Heap storage avoids the Windows thread's small default stack. A split
-    // RPK scan keeps one member open while feeding bounded chunks to CNG.
-    Bytes buffer(1u << 20);
-    std::uint64_t consumed = 0;
-    const SourceChunkSink consume = [&](std::span<const std::uint8_t> bytes) {
-        require(!bytes.empty() && bytes.size() <= buffer.size() && bytes.size() <= source.size - consumed,
-                "source scan byte count drift");
-#ifdef _WIN32
-        require(BCryptHashData(native.hash,const_cast<PUCHAR>(bytes.data()),static_cast<ULONG>(bytes.size()),0)>=0,"CNG SHA256 update failed");
-#else
-        hash.add(bytes.data(),bytes.size());
-#endif
-        consumed += bytes.size();
-    };
-    if (source.scan) {
-        source.scan(buffer, consume);
-    } else {
-        while (consumed < source.size) {
-            const auto size = std::size_t(std::min<std::uint64_t>(buffer.size(), source.size - consumed));
-            require(source.read(consumed, std::span(buffer).first(size)), "source input read failed");
-            consume(std::span<const std::uint8_t>(buffer).first(size));
-        }
-    }
-    require(consumed == source.size, "incomplete source scan");
-#ifdef _WIN32
-    Hash result{};require(BCryptFinishHash(native.hash,result.data(),ULONG(result.size()),0)>=0,"CNG SHA256 finish failed");return result;
-#else
-    return hash.finish();
-#endif
 }
 Bytes read_file(const std::filesystem::path &p,std::size_t bound) {
     std::ifstream f(p,std::ios::binary|std::ios::ate);require(bool(f),"cannot open package/ELF");auto n=f.tellg();
@@ -243,6 +188,23 @@ std::vector<Bytes> tokens(const Bytes &b,bool target,unsigned version=2) {
         }else{auto n=control(b,i,version);out.emplace_back(b.begin()+i,b.begin()+i+n);i+=n;}
     }
     return out;
+}
+// Index offsets and sizes come from the independently verified retail ELF.
+void validate_rpk_event(const Target &t,const Bytes &elf,const SourceReader &rpk) {
+    const std::string name="Event/"+std::to_string(t.event)+".evd";
+    std::size_t matched=0;
+    for(unsigned i=0;i<2805;++i){
+        const std::size_t at=0x2e7d88+i*12;
+        const auto ptr=word(elf,at);
+        require(ptr>=0x100000&&ptr-0xff000<elf.size(),"ELF index pointer bound");
+        const std::size_t off=ptr-0xff000;
+        if(name.size()+1>elf.size()-off||std::memcmp(elf.data()+off,name.c_str(),name.size()+1))continue;
+        require(!matched,"duplicate source event index");matched=at;
+    }
+    require(matched,"event number absent from ELF index");
+    require(word(elf,matched+8)==t.evd.size(),"RPK event size drift");
+    auto actual=read_source(rpk,std::uint64_t(word(elf,matched+4))*2048,t.evd.size());
+    require(actual==t.evd,"actual RPK EVD source drift");
 }
 void validate_target(Target &c,const Bytes &font) {
     for(std::size_t k=0;k+1<font.size();k+=2)
@@ -608,11 +570,9 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
         require(r.sha()==unhex(kElf)&&r.sha()==unhex(kRpk)&&r.sha()==unhex(kIndex),"package retail binding drift");
         require(!elf.empty() && elf.size()<=(16u<<20),"ELF size bound");
         Bytes elf_bytes(elf.begin(),elf.end());require(hash(elf_bytes.data(),elf_bytes.size())==unhex(kElf),"actual ELF hash drift");
-        const auto binding_started=std::chrono::steady_clock::now();
-        require(source_hash(rpk)==unhex(kRpk),"actual RPK hash drift");
-        std::fprintf(stderr,"[at1-text-bind] rpk_sha256_ms=%llu bytes=%llu reader=%s\n",
-            static_cast<unsigned long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now()-binding_started).count()),
-            static_cast<unsigned long long>(rpk.size), rpk.scan ? "sequential" : "positioned");
+        // Full archive provenance is checked at import/offline. Startup only
+        // needs the source EVDs this package will actually translate.
+        require(rpk.read && rpk.size>0 && rpk.size<=(8ull<<30),"source size/reader bound");
         Config next;next.mode=mode;next.proportional=font.proportional;auto count=r.u32();require(count<=4096,"target count bound");
         unsigned edited_parts=0,edited_records=0;
         next.font=Bytes(elf_bytes.begin()+0x545ef0,elf_bytes.begin()+0x545ef0+4558);
@@ -623,15 +583,13 @@ bool configure(const std::filesystem::path &package,std::span<const std::uint8_t
                 require(v3||!t.is_choice(),"choice target requires package V3");
                 t.evd=r.take(evdlen);t.replacement=r.take(len);parse_source(t);
                 require(hash(t.evd.data(),t.evd.size())==evdhash&&hash(t.evd.data()+t.offset,t.source_length)==sourcehash,"source identity hash drift");
-                for(auto &old:next.targets)if(t.event==old.event){require(t.ordinal!=old.ordinal,"duplicate target identity");require(t.evd==old.evd,"same resource source drift");}
-                std::string name="Event/"+std::to_string(t.event)+".evd";bool found=false;
-                for(unsigned i=0;i<2805;++i){std::size_t at=0x2e7d88+i*12;auto ptr=word(elf_bytes,at);require(ptr>=0x100000&&ptr-0xff000<elf_bytes.size(),"ELF index pointer bound");
-                    std::size_t off=ptr-0xff000;if(off+name.size()+1>elf_bytes.size()||std::memcmp(elf_bytes.data()+off,name.c_str(),name.size()+1))continue;
-                    require(!found,"duplicate source event index");found=true;require(word(elf_bytes,at+8)==t.evd.size(),"RPK event size drift");
-                    auto actual=read_source(rpk,std::uint64_t(word(elf_bytes,at+4))*2048,t.evd.size());
-                    require(actual==t.evd,"actual RPK EVD source drift");
+                bool previously_checked=false;
+                for(const auto &old:next.targets)if(t.event==old.event){
+                    require(t.ordinal!=old.ordinal,"duplicate target identity");
+                    require(t.evd==old.evd,"same resource source drift");previously_checked=true;
                 }
-                require(found,"event number absent from ELF index");validate_target(t,next.font);
+                if(!previously_checked)validate_rpk_event(t,elf_bytes,rpk);
+                validate_target(t,next.font);
                 if(auto edit=edits.find(t.id());edit!=edits.end()) {
                     const auto changed=apply_edits(t,edit->second,next.font);
                     edited_parts+=changed;

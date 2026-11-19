@@ -467,31 +467,6 @@ void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out
 #endif
 }
 
-void Layout::scan_component(std::size_t ordinal, std::span<std::uint8_t> buffer, const ScanSink &sink) {
-    const std::lock_guard lock(mutex_);
-#if defined(_WIN32) || defined(__linux__)
-    if (!state_ || ordinal >= state_->extents.size()) fail("invalid component ordinal or closed reader");
-    if (buffer.empty() || !sink) fail("missing component scan buffer or sink");
-    const auto &extent = state_->extents[ordinal];
-    if (extent.rpk) {
-        extent.rpk->scan(buffer, sink);
-        return;
-    }
-    const auto length = extent.end - (ordinal ? state_->extents[ordinal - 1].end : 0);
-    for (std::uint64_t offset = 0; offset < length;) {
-        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), length - offset));
-        extent.read(offset, reinterpret_cast<char *>(buffer.data()), n);
-        sink(std::span<const std::uint8_t>(buffer).first(n));
-        offset += n;
-    }
-#else
-    (void)ordinal;
-    (void)buffer;
-    (void)sink;
-    throw std::runtime_error("AT1LAY01 requires Windows or Linux");
-#endif
-}
-
 std::size_t Layout::read(std::uint64_t offset, void *out, std::size_t size) {
     const std::lock_guard lock(mutex_);
 #if defined(_WIN32) || defined(__linux__)

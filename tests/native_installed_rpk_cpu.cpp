@@ -106,21 +106,6 @@ int main(int argc, char **argv) try {
     for (std::uint64_t at = 0; at < rpk::component_bytes; at += block_bytes)
         compare(at, std::min<std::uint64_t>(block_bytes, rpk::component_bytes - at));
 
-    // The source-authentication route must emit the same full RPK while
-    // opening each member only once, even when a member spans many chunks.
-    std::vector<std::uint8_t> scan_buffer(65536);
-    const auto opens_before_scan = opens;
-    std::uint64_t scanned = 0;
-    bank.scan(scan_buffer, [&](std::span<const std::uint8_t> bytes) {
-        check(!bytes.empty() && bytes.size() <= scan_buffer.size(), "unbounded scan chunk");
-        read_exact(original, scanned, expected.data(), bytes.size());
-        check(std::equal(bytes.begin(), bytes.end(), reinterpret_cast<const std::uint8_t *>(expected.data())),
-              "scan differs from original RPK bytes");
-        scanned += bytes.size();
-    });
-    check(scanned == rpk::component_bytes && opens - opens_before_scan == rpk::member_count,
-          "incomplete scan or repeated member opens");
-
     std::ifstream file(argv[3]);
     check(file.good(), "missing independent range list");
     std::uint64_t at = 0, size = 0, last_size = 0;

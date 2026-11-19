@@ -45,45 +45,6 @@ int witness(const std::string &test, const fs::path &input, const fs::path &raw,
             return size;
         });
     };
-    if (test == "scan-native") {
-        assert(disc::open(ps2::os::utf8(input)) && disc::is_native_data());
-        const auto file = *disc::find("RPK.BIN");
-        std::ifstream payload(input.parent_path() / "assets/RPK.BIN", std::ios::binary);
-        const std::vector<std::uint8_t> bytes(std::istreambuf_iterator<char>{payload}, {});
-        std::array<std::uint8_t, 257> buffer{};
-        std::vector<std::uint8_t> received;
-        const disc::ScanSink sink = [&](std::span<const std::uint8_t> chunk) {
-            assert(!chunk.empty() && chunk.size() <= buffer.size());
-            received.insert(received.end(), chunk.begin(), chunk.end());
-        };
-        const auto refused = [&](const auto &run) {
-            try { run(); } catch (const std::runtime_error &) { return; }
-            throw std::runtime_error("invalid native scan accepted");
-        };
-        for (unsigned repeat = 0; repeat < 2; ++repeat) {
-            received.clear(); disc::scan_native_file(file, buffer, sink); assert(received == bytes);
-        }
-        auto invalid = file; invalid.directory = true;
-        refused([&] { disc::scan_native_file(invalid, buffer, sink); });
-        invalid = file; invalid.component = 0;
-        refused([&] { disc::scan_native_file(invalid, buffer, sink); });
-        refused([&] { disc::scan_native_file(file, {}, sink); });
-        refused([&] { disc::scan_native_file(file, buffer, {}); });
-        unsigned calls = 0;
-        refused([&] { disc::scan_native_file(file, buffer, [&](auto) {
-            ++calls; throw std::runtime_error("sink failure");
-        }); });
-        assert(calls == 1);
-        received.clear(); disc::scan_native_file(file, buffer, sink); assert(received == bytes);
-        disc::close();
-        refused([&] { disc::scan_native_file(file, buffer, sink); });
-        assert(disc::open(ps2::os::utf8(input)));
-        refused([&] { disc::scan_native_file(file, buffer, sink); });
-        const auto fresh = *disc::find("RPK.BIN");
-        fs::resize_file(input.parent_path() / "assets/RPK.BIN", 300);
-        refused([&] { disc::scan_native_file(fresh, buffer, sink); });
-        return 0;
-    }
     if (test.starts_with("boot-")) {
         assert(mount_fixture()); // refusal must not leave a previously mounted disc visible
         auto path = test.ends_with("auto") ? std::string{} : ps2::os::utf8(input);

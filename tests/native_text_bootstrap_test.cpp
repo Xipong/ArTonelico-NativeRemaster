@@ -21,7 +21,7 @@ ps2::disc::Entry entry{37, 1'360'000'123, false};
 std::uint64_t disc_sectors = 2'000'000;
 bool opened = true, native_data = false, missing = false, fail_read = false, fail_core = false;
 bool fail_ui = false, fail_name = false, ui_ready = false;
-int searches = 0, reads = 0, scans = 0, supports_calls = 0, source_calls = 0, file_calls = 0;
+int searches = 0, reads = 0, supports_calls = 0, source_calls = 0, file_calls = 0;
 int ui_calls = 0, ui_file_calls = 0;
 int name_calls = 0, name_file_calls = 0;
 std::vector<std::string> stages;
@@ -79,15 +79,6 @@ void read_native_file(const Entry &file, std::uint64_t at, void *out, std::size_
     if (fail_read) throw std::runtime_error("fixture core: RPK source read failed");
     for (std::size_t i = 0; i < n; ++i) static_cast<std::uint8_t *>(out)[i] = source_byte(at + i);
 }
-void scan_native_file(const Entry &file, std::span<std::uint8_t> buffer, const ScanSink &sink) {
-    check(native_data && file.component == 1 && !buffer.empty() && bool(sink), "bad named file scan");
-    ++scans;
-    for (std::uint64_t at = 0; at < file.size;) {
-        const auto n = std::size_t(std::min<std::uint64_t>(buffer.size(), file.size - at));
-        read_native_file(file, at, buffer.data(), n);
-        sink(std::span<const std::uint8_t>(buffer).first(n)); at += n;
-    }
-}
 bool read(std::uint32_t sector, std::uint32_t count, void *out) {
     check(!native_data, "installed RPK fell back to a sector read");
     ++reads;
@@ -123,23 +114,9 @@ bool configure(const std::filesystem::path &package, std::span<const std::uint8_
     if (fail_core) { error = "fixture core: binding mismatch"; return false; }
     if (fail_read) {
         std::array<std::uint8_t, 1> byte{};
-        if (native_data) { rpk.scan(byte, [](auto) {}); check(false, "named scan failure ignored"); }
         check(!rpk.read(0, byte), "disc read failure ignored");
         error = "fixture core: RPK source read failed";
         return false;
-    }
-    check(bool(rpk.scan) == native_data, "full scan attached to wrong source kind");
-    if (native_data) {
-        std::array<std::uint8_t, 65536> scratch{};
-        std::uint64_t seen = 0;
-        rpk.scan(scratch, [&](std::span<const std::uint8_t> chunk) {
-            check(!chunk.empty() && chunk.size() <= scratch.size() && chunk.size() <= rpk.size - seen,
-                  "incorrect native scan chunk");
-            for (std::size_t i = 0; i < chunk.size(); ++i)
-                check(chunk[i] == source_byte(seen + i), "native scan byte order changed");
-            seen += chunk.size();
-        });
-        check(seen == rpk.size && scans == 1, "native scan incomplete or repeated");
     }
     auto range = [&](std::uint64_t offset, std::size_t count) {
         std::vector<std::uint8_t> guarded(count + 2, 0xa5);
@@ -236,7 +213,7 @@ int main(int argc, char **argv) {
             setting("PS2_AT1_UI_PACKAGE", "/fixture/перевод/basic-ui.at1ui");
             boot.clear(); opened = false;
         } else if (name.starts_with("native-data")) {
-            from_disc = false; native_data = true; entry.component = 1; entry.size = 1'360'123;
+            from_disc = false; native_data = true; entry.component = 1;
             if (name == "native-data" || name == "native-data-source-ignored") {
                 use_ui = true; setting("PS2_AT1_UI_PACKAGE", "/fixture/перевод/basic-ui.at1ui");
                 if (name.ends_with("source-ignored")) setting("PS2_AT1_TEXT_SOURCE", "relative/unused-for-native-data");

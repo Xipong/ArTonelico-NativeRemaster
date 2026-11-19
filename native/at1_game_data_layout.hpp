@@ -3,10 +3,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
-#include <functional>
 #include <memory>
 #include <mutex>
-#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,11 +31,6 @@ public:
     // Ordinals select the validated held files, without crossing extents.
     std::vector<Component> components() const;
     void read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size);
-    using ScanSink = std::function<void(std::span<const std::uint8_t>)>;
-    // Complete file-relative stream, in order, with bounded temporary storage.
-    // Sink spans live only during the callback. The layout lock remains held;
-    // callbacks must not reenter this Layout or mount/disc operations.
-    void scan_component(std::size_t ordinal, std::span<std::uint8_t> buffer, const ScanSink &sink);
     std::uint32_t named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const;
     // Exact logical read or exception. Failure may have filled part of out.
     std::size_t read(std::uint64_t offset, void *out, std::size_t size);

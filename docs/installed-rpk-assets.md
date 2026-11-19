@@ -97,14 +97,6 @@ seek; the offline reconstruction verifies complete content. As with other
 installed components, treat mounted payloads as immutable; this is not a
 snapshot or a defense against a writer able to spoof file identity/stamps.
 
-For a complete verification pass, `Bank::scan(buffer, sink)` visits the exact
-original byte stream, including the pinned gaps, while retaining only the
-current member handle. It opens each member once per scan and checks the
-admission identity before and after every chunk and again before closing it.
-Exceptions from opening, reading, inspection or the sink release that handle.
-Every new scan reopens members; no hash receipt or trusted content cache is
-created. The sink consumes each span synchronously under the layout lock.
-
 ## Focused verification
 
 From the source tree (Linux/WSL), point `AT1_RPK_SOURCE` and `AT1_RPK_ELF` at
@@ -123,26 +115,10 @@ compatibility and payloads, unsafe names, symlink and same-size file swaps,
 short members, and EOF. This qualifies the splitter and backing reader, not a
 full PLAYER build or gameplay run.
 
-### Localized startup scan
 
-Localized text still authenticates all **1,366,632,448 original RPK bytes** on
-each requested cold boot and compares the unchanged retail SHA-256. The native
-mount now supplies its complete sequential byte stream to that hasher. A scan
-opens each of the **2,805 members once**, rather than reopening a member for
-each 64 KiB hash request. The hasher uses a bounded 1 MiB heap buffer and the
-Windows CNG provider; it creates no persistent hash cache. Random gameplay
-reads keep their existing per-request admission checks.
+### Localized startup
 
-The `[at1-text-bind]` log line reports `rpk_sha256_ms`, exact `bytes`, and
-`reader=sequential` for the installed scan. A failed, empty, short or oversized
-scan fails source authentication; it is never resumed through another reader.
-This removes redundant handle opens and directory validation. Actual startup
-time still depends on the installation and storage; the previous 128-second
-Windows measurement is not a post-fix benchmark.
-
-Without retail inputs, run `test_installed_rpk_scan.py`,
-`test_text_source_hash.py`, and `test_component_disc_reader.py` for real-file
-traversal, independent SHA-256 checks and the mounted scan boundary. The
-bootstrap fixture also checks selection of the scanner from the actual host
-call. The opt-in retail differential above now checks the complete scan and
-its exact per-member open count against the source RPK.
+The translation package retains its retail archive identity, but startup does
+not hash or scan the full RPK. It reads the complete original EVD for each
+distinct translated event via the verified ELF index and rejects a size or byte
+mismatch. Full archive verification stays in the offline importer/validator.
