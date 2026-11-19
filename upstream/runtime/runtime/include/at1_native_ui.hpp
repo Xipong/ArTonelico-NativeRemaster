@@ -47,7 +47,7 @@ struct Quad {
 inline std::int64_t origin24(const Quad &q) { return std::int64_t(q.x)*24+q.fraction24; }
 inline std::int64_t right24(const Quad &q) { return origin24(q)+std::int64_t(q.size)*24; }
 inline void position24(Quad &q, std::int64_t x) {
-    q.x=int(ui_coordinates::floor_div(x,24));q.fraction24=unsigned(x-std::int64_t(q.x)*24);
+    q.x=int(ui_coordinates::source::floor_div(x,24));q.fraction24=unsigned(x-std::int64_t(q.x)*24);
 }
 inline bool valid_quad(const Quad &q, unsigned width, unsigned height) {
     return q.size==14 && q.x>=0 && q.y>=0 && q.fraction24<24 &&
@@ -123,9 +123,9 @@ inline bool valid_texture_tail(const Canvas &c) {
         x1 <= (1728+2048)*16 && y1 <= (1824+2048)*16 &&
         (t.xyz0 >> 32) == (t.xyz1 >> 32);
 }
-inline int target_x(const Canvas &c) { return c.wide_pc ? ui_coordinates::wide_floor(c.x) : c.x; }
+inline int target_x(const Canvas &c) { return c.wide_pc ? ui_coordinates::source::wide_floor(c.x) : c.x; }
 inline unsigned target_width(const Canvas &c) {
-    return c.wide_pc ? unsigned(ui_coordinates::wide_ceil(c.x + int(c.width)) - target_x(c)) : c.width;
+    return c.wide_pc ? unsigned(ui_coordinates::source::wide_ceil(c.x + int(c.width)) - target_x(c)) : c.width;
 }
 inline bool valid(const Canvas &c) {
     return (!c.wide_pc || (c.glyph_mode && !c.sprite_state && !c.textured_state)) &&
@@ -349,8 +349,8 @@ inline bool paint(std::span<const Quad> quads, unsigned opacity, Canvas &out) {
     for (const auto &q : quads) {
         const int side = q.glyph.high ? 96 : 24;
         const auto *tile = q.glyph.high ? q.glyph.high->data() : q.glyph.alpha4.data();
-        const auto first=ui_coordinates::ceil_div(origin24(q)*scale,24);
-        const auto last=ui_coordinates::ceil_div(right24(q)*scale,24);
+        const auto first=ui_coordinates::source::ceil_div(origin24(q)*scale,24);
+        const auto last=ui_coordinates::source::ceil_div(right24(q)*scale,24);
         for (int y=0;y<q.size*scale;++y) for (auto x=first;x<last;++x) {
             const auto sx=(x*24-origin24(q)*scale)*side/(q.size*24*scale);
             const auto sy=y*side/(q.size*scale);

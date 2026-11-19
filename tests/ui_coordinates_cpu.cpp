@@ -6,7 +6,7 @@
 #include <iostream>
 #include <limits>
 
-namespace ui = at1::ui_coordinates;
+namespace ui = at1::ui_coordinates::source;
 int main() {
     unsigned checks = 0;
     const auto check = [&](bool ok) { ++checks; assert(ok); };

@@ -9,7 +9,7 @@ bool fits(Ram r, std::uint32_t p, std::uint32_t n) { return p <= r.size() && n <
 unsigned u16(Ram r, unsigned p) { return r[p] | (unsigned(r[p+1])<<8); }
 int s16(Ram r, unsigned p) { return static_cast<std::int16_t>(u16(r,p)); }
 unsigned u32(Ram r, unsigned p) { return u16(r,p) | (u16(r,p+2)<<16); }
-bool viewport(Viewport v) { return ::at1::ui_coordinates::valid(v); }
+bool viewport(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
 bool same_view(Viewport a, Viewport b) {
     return a.revision==b.revision && a.left==b.left && a.top==b.top && a.width==b.width && a.height==b.height;
 }
@@ -119,7 +119,7 @@ Action Bridge::handle(Event e,const Snapshot &p,Binding live,Ram ram,Update c) {
         e.viewport_revision!=p.viewport.revision || !std::isfinite(e.x) || !std::isfinite(e.y) ||
         !state(ram,live,now) || !same_state(p,now)) return refuse();
     if (e.kind==EventKind::cancel) return refuse();
-    const auto point = ::at1::ui_coordinates::to_logical(p.viewport, {e.x,e.y});
+    const auto point = ::at1::ui_coordinates::source::to_logical(p.viewport, {e.x,e.y});
     const auto x=point.x, y=point.y;
     int row=-1;
     for (int i=0;i<p.visible;++i) {
@@ -237,7 +237,7 @@ bool QuantityBridge::finish(Ram r,unsigned sp,unsigned object,QuantitySnapshot&o
 }
 unsigned QuantityBridge::direction(Ram r,const QuantitySnapshot&p,double x,double y,int action,std::uint64_t revision)const{
  if(!supported_||revision!=p.viewport.revision||!viewport(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!quantity_matches(r,p))return 0;
- const auto point=::at1::ui_coordinates::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
+ const auto point=::at1::ui_coordinates::source::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
  const auto hit=[&](Rect a){return x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom;};
  if(action)return hit(p.panel)?(action>0?0x20:0x80):0;
  return hit(p.decrement)?0x80:hit(p.increment)?0x20:0;
@@ -302,7 +302,7 @@ bool ConfirmationBridge::finish(Ram r,unsigned sp,unsigned object,ConfirmationSn
 }
 int ConfirmationBridge::hit(Ram r,const ConfirmationSnapshot&p,double x,double y,std::uint64_t revision)const{
  if(!supported_||revision!=p.viewport.revision||!viewport(p.viewport)||!std::isfinite(x)||!std::isfinite(y)||!confirmation_matches(r,p,p.selected))return -1;
- const auto point=::at1::ui_coordinates::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
+ const auto point=::at1::ui_coordinates::source::to_logical(p.viewport,{x,y});x=point.x;y=point.y;
  int hit=-1;for(int i=0;i<2;++i){auto a=p.rows[i];if(x>=a.left&&x<a.right&&y>=a.top&&y<a.bottom){if(hit>=0)return -1;hit=i;}}
  return hit>=0&&(p.enabled[hit]&1)?hit:-1;
 }

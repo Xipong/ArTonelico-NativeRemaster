@@ -1034,7 +1034,7 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
             else {
                 const auto left=canvas.x*24+ui::origin24(quads[first]),right=canvas.x*24+ui::right24(quads.back());
                 const auto screen_x=[&](std::int64_t x24) {
-                    return int(pointer.wide?::at1::ui_coordinates::wide_numerator(x24,320*24):4*x24);
+                    return int(pointer.wide?::at1::ui_coordinates::source::wide_numerator(x24,320*24):4*x24);
                 };
                 box={screen_x(left),pointer_units*(canvas.y+y),
                      screen_x(right),pointer_units*(canvas.y+y+14)};
@@ -1141,7 +1141,7 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
         if(cmd.action==desktop_input::PointerAction::cancel){if(p.root)continue;cancel=true;pointer_revoke();bridge.clear();return true;}
         // Compare fixed-point intervals directly in the normalized viewport.
         const auto within=[&](const std::array<int,4> &r) {
-            return ::at1::ui_coordinates::normalized_hit(cmd.x,cmd.y,r,pointer_units);
+            return ::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,pointer_units);
         };
         if(cmd.action==desktop_input::PointerAction::activate && p.arrow_row<rows)
             for(unsigned i=0;i<p.arrows.size();++i)if(within(p.arrows[i])) {
@@ -1156,7 +1156,7 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
         }
         if(p.root)for(unsigned i=0;i<18;++i)if(p.original[i].shown) {
             const auto &r=p.original[i].bounds16;
-            if(::at1::ui_coordinates::normalized_hit(cmd.x,cmd.y,r,16)) {
+            if(::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,16)) {
                 row=(i<6?i:(i-6)/2)+1;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:
                     cmd.action==desktop_input::PointerAction::increment?1:i<6?0:(i%2?1:-1);
                 pointer_revoke();bridge.clear();return true;

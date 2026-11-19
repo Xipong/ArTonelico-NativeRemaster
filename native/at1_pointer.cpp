@@ -24,7 +24,7 @@ bool eq16(std::span<const std::uint8_t> r, std::uint64_t a, unsigned expected) {
 bool eq32(std::span<const std::uint8_t> r, std::uint64_t a, std::uint32_t expected) {
     std::uint32_t v; return u32(r, a, v) && v == expected;
 }
-bool viewport_ok(Viewport v) { return ::at1::ui_coordinates::valid(v); }
+bool viewport_ok(Viewport v) { return ::at1::ui_coordinates::source::valid(v); }
 bool same(Rect a, Rect b) {
     return a.left == b.left && a.top == b.top && a.right == b.right && a.bottom == b.bottom;
 }
@@ -85,7 +85,7 @@ bool layout(std::span<const std::uint8_t> r, Binding b, Rect bounds, Snapshot &s
 }
 int hit(Event e, const Snapshot &s) {
     if (!std::isfinite(e.x) || !std::isfinite(e.y) || !viewport_ok(s.viewport)) return -1;
-    const auto point = ::at1::ui_coordinates::to_logical(s.viewport, {e.x,e.y});
+    const auto point = ::at1::ui_coordinates::source::to_logical(s.viewport, {e.x,e.y});
     const auto x=point.x, y=point.y;
     if (!(x >= 0 && x < 640 && y >= 0 && y < 448)) return -1;
     for (int i = 0; i != s.count; ++i) {

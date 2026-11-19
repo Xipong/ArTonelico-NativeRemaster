@@ -9,8 +9,8 @@
 namespace ps2::at1_pointer {
 inline constexpr std::string_view retail_sha256 =
     "2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15";
-using Rect = ::at1::ui_coordinates::Rect;
-using Viewport = ::at1::ui_coordinates::Viewport;
+using Rect = ::at1::ui_coordinates::source::Rect;
+using Viewport = ::at1::ui_coordinates::source::Viewport;
 struct Binding {
     std::uint32_t descriptor{};
     std::uint64_t generation{}; // parent owns setup-entry/reload/free/reset invalidation

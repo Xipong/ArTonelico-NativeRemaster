@@ -1,15 +1,95 @@
 #pragma once
-// One logical 2D domain for native layout, source-bound HUD composition and
-// pointer picking. Display size/DPI changes the viewport, never the layout.
+// Window-native layout uses a 1080-high, aspect-responsive logical canvas.
+// Original GS geometry is confined to the explicit source adapter below.
 #include <array>
 #include <cmath>
 #include <cstdint>
 
 namespace at1::ui_coordinates {
+inline constexpr double reference_height = 1080.0;
+inline constexpr int normalized_extent = 65536;
+struct Point { double x{}, y{}; };
+struct RectD {
+    double left{}, top{}, right{}, bottom{}; // half-open logical units
+    bool operator==(const RectD &) const = default;
+};
+// Capture client and drawable dimensions together. SDL events use client
+// units; rendering uses drawable pixels. A DPI transition can change either.
+struct DisplayMetrics {
+    int client_width{}, client_height{}, drawable_width{}, drawable_height{};
+    std::uint64_t revision{};
+    bool operator==(const DisplayMetrics &) const = default;
+};
+struct CanvasSpace {
+    double width{}, height{};
+    DisplayMetrics display{};
+    bool operator==(const CanvasSpace &) const = default;
+};
+constexpr bool valid(DisplayMetrics d) noexcept {
+    return d.revision && d.client_width>0 && d.client_height>0 &&
+        d.drawable_width>0 && d.drawable_height>0 &&
+        d.client_width<=32768 && d.client_height<=32768 &&
+        d.drawable_width<=32768 && d.drawable_height<=32768;
+}
+constexpr CanvasSpace make_canvas(DisplayMetrics d) noexcept {
+    return valid(d) ? CanvasSpace{reference_height*d.drawable_width/d.drawable_height,reference_height,d}
+                    : CanvasSpace{};
+}
+inline bool valid(CanvasSpace s) noexcept {
+    if(!valid(s.display) || !std::isfinite(s.width) || !std::isfinite(s.height))return false;
+    const auto expected=make_canvas(s.display);
+    return s.height==reference_height && s.width==expected.width;
+}
+inline bool valid(RectD r) noexcept {
+    return std::isfinite(r.left) && std::isfinite(r.top) &&
+        std::isfinite(r.right) && std::isfinite(r.bottom) &&
+        r.left<r.right && r.top<r.bottom;
+}
+inline bool inside(CanvasSpace s,Point p) noexcept {
+    return p.x>=0 && p.x<s.width && p.y>=0 && p.y<s.height;
+}
+inline bool contains(RectD r,Point p) noexcept {
+    return p.x>=r.left && p.x<r.right && p.y>=r.top && p.y<r.bottom;
+}
+// The owner validates the immutable space once before these transforms. Keep
+// fractions throughout layout; the renderer alone selects physical samples.
+inline Point window_to_logical(CanvasSpace s,Point p) noexcept {
+    return {p.x/s.display.client_width*s.width,p.y/s.display.client_height*s.height};
+}
+inline Point logical_to_window(CanvasSpace s,Point p) noexcept {
+    return {p.x/s.width*s.display.client_width,p.y/s.height*s.display.client_height};
+}
+inline Point logical_to_drawable(CanvasSpace s,Point p) noexcept {
+    const double scale=s.display.drawable_height/reference_height;
+    return {p.x*scale,p.y*scale};
+}
+inline bool pick_window(CanvasSpace s,Point client,Point &logical) noexcept {
+    if(!valid(s) || !std::isfinite(client.x) || !std::isfinite(client.y) ||
+       client.x<0 || client.y<0 || client.x>=s.display.client_width || client.y>=s.display.client_height)return false;
+    const auto point=window_to_logical(s,client);
+    if(!inside(s,point))return false;
+    logical=point;return true;
+}
+inline bool normalized_hit(CanvasSpace s,int x,int y,RectD bounds) noexcept {
+    if(!valid(s) || !valid(bounds) || x<0 || y<0 || x>=normalized_extent || y>=normalized_extent)return false;
+    const double px=double(x)*s.width,py=double(y)*s.height;
+    return px>=bounds.left*normalized_extent && px<bounds.right*normalized_extent &&
+        py>=bounds.top*normalized_extent && py<bounds.bottom*normalized_extent;
+}
+inline std::array<int,4> normalized_bounds(CanvasSpace s,RectD r) noexcept {
+    if(!valid(s) || !valid(r) || r.left<0 || r.top<0 || r.right>s.width || r.bottom>s.height)return {};
+    return {int(std::ceil(r.left/s.width*normalized_extent)),int(std::ceil(r.top/s.height*normalized_extent)),
+            int(std::ceil(r.right/s.width*normalized_extent)),int(std::ceil(r.bottom/s.height*normalized_extent))};
+}
+
+// Authenticated original packets, captured widget bounds and source captions
+// use the original coordinate system only at this hardware/game boundary.
+// It is independent of the window canvas and never determines native layout.
+namespace source {
 inline constexpr int width = 640, height = 448;
 inline constexpr int normalized_extent = 65536;
 inline constexpr int gs_units = 16, gs_origin_x = 1728, gs_origin_y = 1824;
-struct Point { double x{}, y{}; };
+using Point = ::at1::ui_coordinates::Point;
 struct Rect { int left{}, top{}, right{}, bottom{}; }; // half-open logical pixels
 struct Viewport {
     double left{}, top{}, width{}, height{}; // same host units as the event
@@ -110,4 +190,5 @@ constexpr std::array<int,4> normalized_bounds(const std::array<int,4> &bounds, i
             int(ceil_div(std::int64_t(bounds[2]) * normalized_extent, width * units)),
             int(ceil_div(std::int64_t(bounds[3]) * normalized_extent, height * units))};
 }
-}
+} // namespace source
+} // namespace at1::ui_coordinates

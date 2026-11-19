@@ -9,7 +9,7 @@ namespace ps2::at1_battle_hud {
 // Screen coordinates are 12.4 GS XYZ, still in the original 640-wide raster.
 // Undo the 4/3 present stretch about its right edge, not the panel's edge.
 constexpr std::uint64_t right_xyz(std::uint64_t xyz) noexcept {
-    return ::at1::ui_coordinates::wide_gs_xyz(xyz, ::at1::ui_coordinates::Anchor::right);
+    return ::at1::ui_coordinates::source::wide_gs_xyz(xyz, ::at1::ui_coordinates::source::Anchor::right);
 }
 
 namespace detail {

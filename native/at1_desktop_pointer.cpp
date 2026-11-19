@@ -1258,7 +1258,7 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             if(s.pc.root)for(unsigned i=0;i<2;++i)if(s.pc.original[18+i].shown) {
                 const auto &r=s.pc.original[18+i].bounds16;
                 surface.drag_owner=epoch_;
-                surface.drag_regions[i]={4+i,::at1::ui_coordinates::normalized_bounds(r,16)};
+                surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,16)};
             }
             transport_.publish(surface);
         } else if (native_menu_spec(owner_)!=nullptr) {
@@ -1427,7 +1427,7 @@ void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, std::span<const s
     if (pc==0x2bee10 && owner_==Owner::main_menu) {
         collected_valid_=menu_.capture(ram,main_menu_binding(),{pc,c.r[16].w[0],c.r[29].w[0],collection_token_},
                                       // Same source-bound cap/fill/text affine, in normalized fitted-viewport units.
-                                      ::at1::ui_coordinates::normalized_viewport(environment_.wide_layout(),environment_.revision()),collected_);
+                                      ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),collected_);
     }
 }
 void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::span<const std::uint8_t> ram) {
@@ -1657,7 +1657,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
             items_collected_valid_=false;
             items_packet_proven_=false;
             if (environment_.wide_layout()) at1_widescreen::session().begin_list_capture();
-            items_.begin_draw(b,collection_token_,::at1::ui_coordinates::normalized_viewport(environment_.wide_layout(),environment_.revision()));
+            items_.begin_draw(b,collection_token_,::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()));
         } else if (seam==Seam::row_rendered && range(ram,sp,2288) &&
                    u32(ram,sp+2216)==0x1163f4 && u32(ram,sp+2232)==g && u32(ram,sp+2256)==0x1425fc) {
             const bool captured=items_.row_draw(ram,{0x117e68,sp,c.r[21].w[0]});
@@ -1674,7 +1674,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         recipe_collected_valid_=false;
         recipe_packet_proven_=false;
             if (environment_.wide_layout()) at1_widescreen::session().begin_list_capture();
-            recipe_.begin_draw(b,collection_token_,::at1::ui_coordinates::normalized_viewport(environment_.wide_layout(),environment_.revision()));
+            recipe_.begin_draw(b,collection_token_,::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()));
     } else if (seam==Seam::row_rendered && range(ram,sp,2288) &&
                u32(ram,sp+2216)==0x1163f4 && u32(ram,sp+2232)==g && u32(ram,sp+2256)==0x1425fc) {
         const bool captured=recipe_.row_draw(ram,{0x117e68,sp,c.r[21].w[0]});
@@ -1754,7 +1754,7 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
     if(pc==0x2c22a4){
         if(u32(ram,pc)!=0x27bdffe0){cancel();return;}
         item_target_collected_valid_=false;target_packet_proven_=false;
-        const bool began=item_target_.begin(ram,collection_token_,::at1::ui_coordinates::normalized_viewport(environment_.wide_layout(),environment_.revision()),c.r[5].w[0],c.r[31].w[0]);
+        const bool began=item_target_.begin(ram,collection_token_,::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),c.r[5].w[0],c.r[31].w[0]);
         if(environment_.wide_layout())at1_widescreen::session().begin_party_capture(began?c.r[5].w[0]:0);return;
     }
     if(pc==0x11715c){
@@ -1971,7 +1971,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         item_tabs_collected_valid_=false;
         if(environment_.wide_layout())at1_widescreen::session().begin_category_capture();
         category_packet_proven_=item_tabs_.begin(ram,binding,collection_token_,
-            ::at1::ui_coordinates::normalized_viewport(environment_.wide_layout(),environment_.revision()),c.r[5].w[0],c.r[31].w[0]);return;
+            ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),c.r[5].w[0],c.r[31].w[0]);return;
     }
     if(pc==0x2c479c) {
         if(u32(ram,pc)!=0xdfb00000) {cancel();return;}

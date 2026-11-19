@@ -228,7 +228,7 @@ std::uint32_t Bridge::pressed_read(std::span<const std::uint8_t> r, std::uint32_
         if (command.action!=desktop_input::PointerAction::activate || command.x<0 || command.x>65535 ||
             command.y<0 || command.y>65535) continue;
         const auto b=presented_.rect;
-        if (!::at1::ui_coordinates::normalized_hit(command.x,command.y,
+        if (!::at1::ui_coordinates::source::normalized_hit(command.x,command.y,
                 {b.left,b.top,b.right,b.bottom})) continue;
         injected_=true; last_injected_frame_=frame;
         // Retire this publication/queue even if the original edge was already
