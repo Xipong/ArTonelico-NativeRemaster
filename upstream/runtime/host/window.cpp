@@ -2050,6 +2050,9 @@ void poll() {
     show_speed();
     window_stage("window thread: starting a pass of poll()");
     at1_host_input::publish(g_keys);
+    g_desktop.set_resize_sink([](int width,int height) {
+        if(g_gpu_present)ps2::resize_window(static_cast<std::uint32_t>(width),static_cast<std::uint32_t>(height));
+    });
     desktop_input::pointer_bridge().set_event_sink([](const desktop_input::PointerDispatch &command) {
         g_action_queue.pointer(command,SDL_GetTicks());
     });
@@ -2129,11 +2132,6 @@ void poll() {
             if (e.key.keysym.scancode == SDL_SCANCODE_F5) request_quick(ps2::QuickKey::save);
             else if (e.key.keysym.scancode == SDL_SCANCODE_F8) request_quick(ps2::QuickKey::load);
             else if (e.key.keysym.scancode == SDL_SCANCODE_F9) request_quick(ps2::QuickKey::report);
-        }
-        if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED && g_gpu_present) {
-            int w = 0, h = 0;
-            SDL_GetWindowSizeInPixels(g_window, &w, &h);
-            if (w > 0 && h > 0) ps2::resize_window(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h));
         }
         if (e.type == SDL_WINDOWEVENT && (e.window.event == SDL_WINDOWEVENT_SIZE_CHANGED || e.window.event == SDL_WINDOWEVENT_EXPOSED) && g_overlay_on)
             menu_paint();  // the panel for the new size
