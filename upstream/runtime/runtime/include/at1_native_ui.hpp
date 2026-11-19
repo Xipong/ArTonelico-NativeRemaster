@@ -38,7 +38,21 @@ struct Glyph {
     std::shared_ptr<const HighGlyph> high{};
 };
 using Raster = bool (*)(char32_t, Glyph &);
-struct Quad { int x{}, y{}, size = 14; Glyph glyph; };
+struct Quad {
+    int x{}, y{}, size = 14; Glyph glyph;
+    // Fractional logical X survives layout and atlas transport. Raster bounds
+    // use x=floor(origin); no display scale is applied at this boundary.
+    unsigned fraction24{};
+};
+inline std::int64_t origin24(const Quad &q) { return std::int64_t(q.x)*24+q.fraction24; }
+inline std::int64_t right24(const Quad &q) { return origin24(q)+std::int64_t(q.size)*24; }
+inline void position24(Quad &q, std::int64_t x) {
+    q.x=int(ui_coordinates::floor_div(x,24));q.fraction24=unsigned(x-std::int64_t(q.x)*24);
+}
+inline bool valid_quad(const Quad &q, unsigned width, unsigned height) {
+    return q.size==14 && q.x>=0 && q.y>=0 && q.fraction24<24 &&
+        right24(q)<=std::int64_t(width)*24 && q.y<=int(height)-14;
+}
 struct SpriteTail {
     // Last source span in logical fixed16 coordinates, not a guest address or
     // encoded GS register. The renderer owns compatibility state retirement.
@@ -87,7 +101,7 @@ inline bool high_glyphs(const Canvas &c) { return !c.glyphs.empty() && bool(c.gl
 inline bool valid_glyphs(const Canvas &c) {
     if (!c.rgba.empty() || c.glyph_opacity > 128 || c.glyphs.size() > 540) return false;
     for (const auto &q : c.glyphs)
-        if (bool(q.glyph.high) != high_glyphs(c) || q.size != 14 || q.x < 0 || q.y < 0 || q.x > int(c.width)-14 || q.y > int(c.height)-14) return false;
+        if (bool(q.glyph.high) != high_glyphs(c) || !valid_quad(q,c.width,c.height)) return false;
     return true;
 }
 inline bool valid_sprite_tail(const Canvas &c) {
@@ -175,7 +189,8 @@ inline bool make_pixel_stream(const Canvas &c, PixelStream &out) {
 }
 // Owned glyph-atlas transport. Header: tile columns, quad offset, atlas offset,
 // opacity (high mode adds side=96). Each 16x16 logical tile has {reference offset,count}; each quad is
-// {x,y,glyph index}; a deduplicated 24px/96px alpha4 glyph uses 72/1152 words.
+// {x24,y24,glyph index}; positions are fixed24 logical pixels, never rounded
+// glyph origins. A deduplicated 24px/96px alpha4 glyph uses 72/1152 words.
 // Offsets are relative words, never producer pointers. Build before publication.
 // Cheap rejection hint, never an identity or authority: unequal unsampled
 // cells still reach the full byte comparison. No cross-frame cached state.
@@ -217,7 +232,7 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
     // for every glyph. Quad iteration preserves original reference order.
     for(const auto &q:c.glyphs)
         for(unsigned ty=unsigned(q.y)/16;ty<=unsigned(q.y+13)/16;++ty)
-            for(unsigned tx=unsigned(q.x)/16;tx<=unsigned(q.x+13)/16;++tx)
+            for(unsigned tx=unsigned(q.x)/16;tx<=unsigned((right24(q)-1)/(16*24));++tx)
                 ++counts[ty*columns+tx];
     unsigned words=header+tiles*2;
     for(unsigned n:counts) words+=n;
@@ -237,12 +252,12 @@ inline bool make_glyph_stream(const Canvas &c, std::vector<std::uint32_t> &out) 
     for(unsigned i=0;i<c.glyphs.size();++i) {
         const auto &q=c.glyphs[i];
         for(unsigned ty=unsigned(q.y)/16;ty<=unsigned(q.y+13)/16;++ty)
-            for(unsigned tx=unsigned(q.x)/16;tx<=unsigned(q.x+13)/16;++tx)
+            for(unsigned tx=unsigned(q.x)/16;tx<=unsigned((right24(q)-1)/(16*24));++tx)
                 next[cursors[ty*columns+tx]++]=i;
     }
     next[1] = unsigned(next.size());
     for (unsigned i=0;i<c.glyphs.size();++i) {
-        next.push_back(unsigned(c.glyphs[i].x)); next.push_back(unsigned(c.glyphs[i].y)); next.push_back(indices[i]);
+        next.push_back(unsigned(origin24(c.glyphs[i]))); next.push_back(unsigned(c.glyphs[i].y)*24); next.push_back(indices[i]);
     }
     next[2] = unsigned(next.size());
     for (const auto *g : atlas) {
@@ -293,7 +308,7 @@ inline bool direct_high_coverage(const Canvas &c) {
         }
         const auto &ink=it->ink;
         if(ink.x0>=ink.x1 || ink.y0>=ink.y1) continue;
-        Bounds b{q.x*48+ink.x0*7,q.y*48+ink.y0*7,q.x*48+ink.x1*7,q.y*48+ink.y1*7};
+        Bounds b{int(origin24(q)*2)+ink.x0*7,q.y*48+ink.y0*7,int(origin24(q)*2)+ink.x1*7,q.y*48+ink.y1*7};
         for(const auto &other:boxes)
             if(b.x0<other.x1 && other.x0<b.x1 && b.y0<other.y1 && other.y0<b.y1) return false;
         boxes.push_back(b);
@@ -324,20 +339,24 @@ inline bool line(std::u32string_view text, int x, int y, Raster raster, std::vec
 inline bool paint(std::span<const Quad> quads, unsigned opacity, Canvas &out) {
     if (!valid(out) || out.glyph_mode || opacity > 128 || quads.size() > 540) return false;
     for (const auto &q : quads)
-        if (q.size != 14 || q.x < 0 || q.y < 0 || q.x > int(out.width) - q.size || q.y > int(out.height) - q.size) return false;
+        if (!valid_quad(q,out.width,out.height)) return false;
     std::fill(out.rgba.begin(), out.rgba.end(), 0);
     // CPU oracle samples the selected immutable 24px or 96px source.
     // Source metrics remain logical; raster density never changes anchors.
     const int scale = int(out.raster_scale);
-    for (const auto &q : quads) for (int y = 0; y < q.size * scale; ++y) for (int x = 0; x < q.size * scale; ++x) {
+    for (const auto &q : quads) {
         const int side = q.glyph.high ? 96 : 24;
         const auto *tile = q.glyph.high ? q.glyph.high->data() : q.glyph.alpha4.data();
-        const auto sx = x * side / (q.size * scale), sy = y * side / (q.size * scale);
-        const auto a = ((tile[sy * (side/2) + sx / 2] >> ((sx & 1) * 4)) & 15) * opacity / 15;
-        auto &pixel = out.rgba[(q.y * scale + y) * (out.width * scale) + q.x * scale + x];
-        // The page uses one white ink. Union coverage prevents a later tile's
-        // transparent bearing from erasing an earlier proportional glyph.
-        if (a > (pixel >> 24)) pixel = 0x00ffffffu | (a << 24);
+        const auto first=ui_coordinates::ceil_div(origin24(q)*scale,24);
+        const auto last=ui_coordinates::ceil_div(right24(q)*scale,24);
+        for (int y=0;y<q.size*scale;++y) for (auto x=first;x<last;++x) {
+            const auto sx=(x*24-origin24(q)*scale)*side/(q.size*24*scale);
+            const auto sy=y*side/(q.size*scale);
+            const auto a=((tile[sy*(side/2)+sx/2]>>((sx&1)*4))&15)*opacity/15;
+            auto &pixel=out.rgba[(q.y*scale+y)*(out.width*scale)+x];
+            // Match the atlas renderer's max-coverage rule for overlapping ink.
+            if (a>(pixel>>24)) pixel=0x00ffffffu|(a<<24);
+        }
     }
     return true;
 }

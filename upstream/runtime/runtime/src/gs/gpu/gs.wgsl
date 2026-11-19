@@ -1774,9 +1774,11 @@ fn native_ui_glyph_at(logical: vec2<u32>, sub: vec2<u32>) -> u32 {
     var alpha = 0u;
     for (var i=0u; i<count; i+=1u) {
         let q = base + data[base+1u] + data[base+refs+i] * 3u;
-        let origin = vec2<u32>(data[q], data[q+1u]);
-        if (any(logical < origin) || any(logical >= origin + vec2<u32>(14u))) { continue; }
-        let src = ((logical-origin)*density + sub) * side / (14u*density);
+        let origin = vec2<u32>(data[q], data[q+1u]) * density;
+        let position = (logical*density + sub) * 24u;
+        let extent = 14u*24u*density;
+        if (any(position < origin) || any(position >= origin + vec2<u32>(extent))) { continue; }
+        let src = (position-origin) * side / extent;
         let nibble = src.y*side + src.x;
         let packed = data[base + data[base+2u] + data[q+2u]*(side*side/8u) + nibble/8u];
         let a = ((packed >> ((nibble%8u)*4u)) & 15u) * data[base+3u] / 15u;
@@ -1849,8 +1851,8 @@ fn native_ui_high_source(pixel: u32, k: u32) -> u32 {
             let x=i32(data[q]);let y=i32(data[q+1u]);
             // A wide sample may touch two atlas tiles. Integrate each owned
             // quad once, even if its spatial reference appears in both lists.
-            if(tx!=first && x<(first+1)*16 && x+14>first*16) { continue; }
-            let start=vec2<i32>(x,y)*48*scale;
+            if(tx!=first && x<(first+1)*16*24 && x+14*24>first*16*24) { continue; }
+            let start=vec2<i32>(x,y)*2*scale;
             let lower=max(lo-start,vec2<i32>(0));
             let upper=min(hi-start,vec2<i32>(96*cell));
             if(any(upper<=lower)) { continue; }
@@ -1976,7 +1978,7 @@ fn pc_scene_high_coverage(lo: vec2<f32>, hi: vec2<f32>) -> f32 {
             let count = data[base + tile + 1u];
             for (var i = 0u; i < count; i += 1u) {
                 let q = base + data[base + 1u] + data[base + refs + i] * 3u;
-                let origin = vec2<f32>(f32(data[q]), f32(data[q + 1u]));
+                let origin = vec2<f32>(f32(data[q]), f32(data[q + 1u])) / 24.0;
                 let lower = clamp((tile_lo - origin) * atlas_scale, vec2<f32>(0.0), vec2<f32>(96.0));
                 let upper = clamp((tile_hi - origin) * atlas_scale, vec2<f32>(0.0), vec2<f32>(96.0));
                 if (any(upper <= lower)) { continue; }

@@ -46,6 +46,15 @@ packet transforms and exhaustive normalized edge comparisons. It also compiles
 the production consumers. These checks establish geometry, not the appearance
 of battle names or every retail scene.
 
+The native glyph stream carries exact `x24,y24` origins (1/24 logical pixels)
+through its owned atlas records. Both density-grid and direct 96px coverage
+renderers consume that same position; the scene-canvas consumer converts it to
+floating point only at its raster boundary. A fractional trailing cell belongs
+to its spatial bucket and cannot disappear through integer bounds truncation.
+The offscreen Vulkan fixture includes fractional origins and rejects a deliberate
+shader change that rounds them back to whole logical pixels. This exercises the
+shipping shader at scales 1–6; it does not establish retail font appearance.
+
 ## Camera interpolation remains a separate scene-ownership change
 
 This PR does not enable camera interpolation or claim extra animation poses.

@@ -107,6 +107,8 @@ def main():
             baseline = shader.read_text()
             mutations = (
                 ('wrong_glyph_alpha', 'alpha = max(alpha,a);', 'alpha = 0u;', [2]),
+                ('rounded_glyph_pen', 'let origin = vec2<u32>(data[q], data[q+1u]) * density;',
+                 'let origin = (vec2<u32>(data[q], data[q+1u]) / 24u) * 24u * density;', [3]),
                 ('wrong_source', '    let src = native_ui_source(pixel, k);',
                  '    let src = data[prm(6u) + pixel];', [4]),
                 ('nearest_fractional_scaling', 'if (SCALE % density == 0u) {', 'if (true) {', [1, 3, 5, 6]),
