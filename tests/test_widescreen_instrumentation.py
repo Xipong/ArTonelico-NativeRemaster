@@ -51,8 +51,11 @@ def put_sources(folder):
                          '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n')
         (folder / f'unit_{unit}.cpp').write_text(text)
     tiles = {}
-    for _, start, end, base, src, offset in wide.BATTLE_HUD_TILES:
-        tiles.setdefault((start, end), []).append(f'    st64((c.r[{base}].w[0] + {offset}u), c.r[{src}].d[0]);\n')
+    for pc, start, end, base, src, offset in wide.BATTLE_HUD_TILES:
+        store = f'st64((c.r[{base}].w[0] + {offset}u), c.r[{src}].d[0]);'
+        line = ('    { const bool t = c.r[23].d[0] != c.r[15].d[0]; ' + store +
+                '  if (t) { goto L_00120724; } }\n') if pc == 0x1205C0 else '    ' + store + '\n'
+        tiles.setdefault((start, end), []).append(line)
     (folder / 'unit_0008.cpp').write_text('#include "units.hpp"\nL_00120C80:\n' + ''.join(
         f'    st64((c.r[15].w[0] + {offset}u), c.r[{src}].d[0]);\n' for _, src, offset in wide.TILED_SITES) + 'L_00120CB0:\n' + ''.join(
         f'L_{start}:\n'+''.join(stores)+f'L_{end}:\n' for (start,end),stores in tiles.items()))
@@ -132,7 +135,10 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
     # The old field-marker patch is retired; widescreen must not touch its unit.
     assert (output / 'unit_0009.cpp').read_bytes() == before['unit_0009.cpp']
-    # Strip only standalone host observations. Every original UI store and
+    delay_observer = ' (void)ps2::at1_widescreen::session().party_panel_xyz(c, 0x49d7c8u, c.r[14].d[0]);'
+    assert ('st64((c.r[13].w[0] + 88u), c.r[14].d[0]);' + delay_observer +
+            '  if (t) { goto L_00120724; } }\n') in (output / 'unit_0008.cpp').read_text()
+    # Strip only added host observations. Every original UI store and
     # register operation, including packed glyph cache misses,
     # must remain byte-identical. The encounter preparation is a separate
     # existing native producer and is checked above.
@@ -142,6 +148,8 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
             continue
         restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
         restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
+        if owner == 'unit_0008.cpp':
+            restored = restored.replace(delay_observer, '', 1)
         restored = restored.replace(wide.ARROW_QUAD_CALL, '').replace(wide.MOVIE_CALL, '')
         assert restored == before[owner].decode()
     text3 = (output / 'unit_0090.cpp').read_text()

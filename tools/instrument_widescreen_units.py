@@ -335,13 +335,23 @@ def composition_transform(files, apply):
         a, b = text.index('L_'+start+':\n'), text.index('L_'+end+':\n')
         body = text[a:b]
         value = f'c.r[{source}].d[0]'
-        old = f'    st64((c.r[{base}].w[0] + {offset}u), {value});\n'
+        store = f'st64((c.r[{base}].w[0] + {offset}u), {value});'
+        observe = f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})'
+        if pc == 0x1205C0:
+            # This SD is a branch delay slot. Keep both the precomputed
+            # condition and the source store; observe before either successor.
+            prefix = '    { const bool t = c.r[23].d[0] != c.r[15].d[0]; '
+            tail = '  if (t) { goto L_00120724; } }\n'
+            old = prefix + store + tail
+            new = prefix + store + f' (void){observe};' + tail
+        else:
+            old = '    ' + store + '\n'
+            new = observed_store(old, observe)
         if body.count(old) != 1:
             raise ValueError(f'battle HUD XYZ seam drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'scoped battle HUD XYZ',
                               'statement_sha256': sha(old.encode())}
         if apply:
-            new = observed_store(old, f'{SESSION}.party_panel_xyz(c, 0x49d7c8u, {value})')
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
     for pc, src in FALLBACK_SITES:
         name = 'unit_000C.cpp'
