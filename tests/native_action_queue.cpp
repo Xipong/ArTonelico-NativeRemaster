@@ -1,0 +1,96 @@
+#include "native_action_queue.hpp"
+#include "desktop_pointer.hpp"
+#include <cassert>
+#include <cstdio>
+#include <vector>
+
+using namespace at1_host_input;
+int main() {
+    ActionQueue queue;
+    at1::input::Timeline<> game;
+    std::vector<RoutedAction> menu;
+    const auto drain=[&] {
+        queue.drain([&](RoutedAction event) {
+            if(event.target==Target::menu)menu.push_back(event);
+            else if(event.event.edge==Edge::reset)game.revoke(event.event.source,event.event.port);
+            else game.submit(event.event);
+        });
+    };
+    keymap::Config keys;
+    keys.inputs[keymap::Circle]={10,11};keys.inputs[keymap::Cross]={keymap::kMouseRight};
+    queue.desktop(keys,10,true);queue.desktop(keys,11,true);drain();
+    auto frame=game.latch();assert(frame.count==1 && frame.down[0]==at1::input::bit(Action::confirm));
+    queue.desktop(keys,10,false);drain();assert(game.latch().down[0]==at1::input::bit(Action::confirm));
+    queue.desktop(keys,11,false);drain();assert(!game.latch().down[0]);
+    // Keyboard, mapped mouse and controller all reach the same ordered stream.
+    queue.desktop(keys,10,true);queue.desktop(keys,10,false);
+    queue.desktop(keys,keymap::kMouseRight,true);queue.desktop(keys,keymap::kMouseRight,false);
+    queue.controller(0,1u<<15);queue.controller(0,0);drain();
+    frame=game.latch();assert(frame.count==6 && frame.buttons(0)==((1u<<13)|(1u<<14)|(1u<<15)));
+    assert(!game.latch().buttons(0));
+    // Semantic pointer intent has its own revocable lifetime, preserving keys.
+    queue.desktop(keys,10,true);
+    queue.desktop(keys,desktop_input::kPointerCancel,true);queue.desktop(keys,desktop_input::kPointerCancel,false);
+    queue.revoke(Source::pointer,0);drain();frame=game.latch();
+    assert(frame.buttons(0)==(1u<<13));
+    queue.revoke(Source::desktop,0);drain();assert(!game.latch().buttons(0));
+    // Identical menu actions from each device retain both edges and order.
+    for(const auto source:{Source::desktop,Source::controller,Source::pointer}) {
+        queue.menu(Action::confirm,Edge::press,9,false,source);
+        queue.menu(Action::confirm,Edge::release,10,false,source);
+    }
+    drain();assert(menu.size()==6);
+    for(std::size_t i=0;i<menu.size();++i) {
+        assert(menu[i].event.edge==(i%2?Edge::release:Edge::press));
+        if(i)assert(menu[i].event.sequence>menu[i-1].event.sequence);
+    }
+    // Regression: overflow midway through a multi-action update must abort the
+    // whole update. A surviving press after the reset would have no tracked
+    // owner and its later physical release could never clear it.
+    for(int i=0;i<255;++i)queue.menu(Action::up,Edge::press);
+    queue.controller(0,(1u<<14)|(1u<<13)|(1u<<15));drain();game.latch();
+    queue.controller(0,0);drain();assert(!game.latch().buttons(0));
+    queue.controller(0,1u<<13);drain();assert(game.latch().buttons(0)==(1u<<13));
+    queue.revoke(Source::controller,0);drain();assert(!game.latch().buttons(0));
+    // The authenticated source menu projects walking keys into directions;
+    // closing the lease retires an unconsumed menu tap without moving gameplay.
+    keys.inputs[keymap::LeftUp]={20};keys.inputs[keymap::LeftDown]={21};
+    keys.inputs[keymap::DpadUp]={22};
+    queue.set_menu_navigation(keys,true);
+    queue.desktop(keys,20,true);drain();frame=game.latch();assert(frame.buttons(0)==(1u<<4));
+    queue.desktop(keys,21,true);drain();frame=game.latch();assert(frame.buttons(0)==0);
+    queue.desktop(keys,21,false);drain();assert(game.latch().buttons(0)==(1u<<4));
+    queue.set_menu_navigation(keys,false);drain();assert(game.latch().buttons(0)==0);
+    queue.desktop(keys,20,false);drain();game.latch();
+    queue.set_menu_navigation(keys,true);queue.desktop(keys,20,true);queue.desktop(keys,20,false);drain();
+    queue.set_menu_navigation(keys,false);drain();assert(!game.latch().buttons(0));
+    queue.desktop(keys,22,true);drain();game.latch();
+    queue.set_menu_navigation(keys,true);drain();frame=game.latch();
+    assert(frame.down[0]==at1::input::bit(Action::up) && !frame.pressed[0] && !frame.released[0]);
+    queue.set_menu_navigation(keys,false);drain();frame=game.latch();
+    assert(frame.down[0]==at1::input::bit(Action::up) && !frame.pressed[0] && !frame.released[0]);
+    queue.revoke(Source::desktop,0);drain();game.latch();
+    // Delayed pointer dispatch retains the old two-frame acceptance window and
+    // the source-owned drag retarget rule, while focus/owner resets stay final.
+    desktop_input::PointerBridge bridge;
+    bridge.publish_environment({true,true,false,1});
+    desktop_input::Surface surface{desktop_input::SurfaceKind::menu,77,10,true,true};
+    bridge.publish(surface);
+    bridge.set_event_sink([&](const desktop_input::PointerDispatch &dispatch){queue.pointer(dispatch);});
+    bridge.click(10,1000,2000,false);
+    surface.frame=11;bridge.publish(surface);
+    queue.drain([&](const RoutedAction &action){assert(bridge.submit(action.pointer,11));});
+    desktop_input::PointerCommand command;
+    assert(bridge.take(11,77,command)&&command.frame==10);
+    bridge.click(11,1000,2000,false);bridge.clear();bridge.publish(surface);
+    queue.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,11));});
+    surface.frame=12;surface.generation=78;surface.drag_owner=9;
+    surface.drag_regions[0]={42,{0,0,65536,65536}};bridge.publish(surface);
+    bridge.click(12,100,100,false);bridge.drag(12,50000,100,true);
+    surface.frame=13;surface.generation=79;bridge.publish(surface);
+    queue.drain([&](const RoutedAction &action){assert(bridge.submit(action.pointer,13));});
+    assert(bridge.take(13,79,command)&&command.action==desktop_input::PointerAction::position&&command.x==50000);
+    bridge.click(13,100,100,false);bridge.cancel_drag();
+    queue.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,13));});
+    std::puts("native action queue PASS: keyboard/mouse/pad, duplicate bindings, pointer leases, menu edges and overflow");
+}

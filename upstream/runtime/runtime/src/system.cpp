@@ -34,6 +34,7 @@
 #include "at1_native_music.hpp"
 #include "at1_desktop_pointer.hpp"
 #include "ps2/native_pointer.hpp"
+#include "../../host/desktop_pointer.hpp"
 
 #include <algorithm>
 #ifndef _WIN32
@@ -221,6 +222,10 @@ std::uint16_t g_replay_buttons[2]{};
 unsigned g_pad_dirty = 0;  // ports whose state the host changed since the last frame
 
 void clear_native_input_locked() {
+    // The pointer mailbox shares the same timeline lifetime as button events.
+    // These owners are independently locked and never call a pad setter.
+    desktop_input::keyboard_navigation().revoke();
+    desktop_input::pointer_bridge().clear();
     g_input_events.reset_all();
     g_input_frame = {};
     for (auto &buttons : g_replay_buttons) buttons = 0;
@@ -1319,6 +1324,10 @@ void revoke_native_input(at1::input::Source source, int port) {
 void reset_native_input() {
     std::lock_guard<std::mutex> hold(g_pad_lock);
     clear_native_input_locked();
+}
+bool native_input_replaying() {
+    std::lock_guard<std::mutex> hold(g_pad_lock);
+    return g_input_replaying;
 }
 at1::input::Frame native_input_frame() {
     std::lock_guard<std::mutex> hold(g_pad_lock);

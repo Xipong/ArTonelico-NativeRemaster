@@ -12,6 +12,7 @@
 #include <array>
 #include <bitset>
 #include <cstdint>
+#include <functional>
 
 namespace desktop_input {
 
@@ -19,6 +20,10 @@ namespace desktop_input {
 // existing atomic pad setters; it never calls SDL or polls global Windows keys.
 class State {
 public:
+    using EventSink=std::function<void(int,bool)>;
+    void set_event_sink(EventSink sink,std::function<void()> cancel_pointer={}) {
+        event_sink_=std::move(sink);cancel_pointer_=std::move(cancel_pointer);
+    }
     void bind(SDL_Window *window) {
         window_ = window;
         id_ = window ? SDL_GetWindowID(window) : 0;
@@ -43,6 +48,7 @@ public:
         if (focused_ == focused) return;
         focused_ = focused;
         keyboard_navigation().revoke();
+        for(int i=1;i<kInputCount;++i) if(event_sink_) event_sink_(i,false);
         slots_ = {};
         pointer_bridge().clear();
         if (!focused_) {
@@ -53,7 +59,7 @@ public:
     }
     void suppress() {
         keyboard_navigation().revoke();
-        for (auto &s : slots_) s.suppress();
+        for (int i=1;i<kInputCount;++i) { slots_[i].suppress(); if(event_sink_) event_sink_(i,false); }
         pointer_bridge().clear();
     }
     void handle(const SDL_Event &e, bool game_allowed, bool widescreen, std::uint64_t frame) {
@@ -120,7 +126,7 @@ public:
         for (int i = 1; i < kInputCount; ++i) {
             auto &s = slots_[i];
             if (s.pulse() && (i == kPointerConfirm || i == kPointerCancel) &&
-                !pointer_bridge().dialogue_current(frame, s.generation(), i == kPointerCancel)) { s = {}; continue; }
+                !pointer_bridge().dialogue_current(frame, s.generation(), i == kPointerCancel)) { s = {}; if(cancel_pointer_)cancel_pointer_(); continue; }
             // Preserve a DOWN/UP pulse until a later game frame is sampled.
             if (s.sample(frame)) out.set(i);
         }
@@ -129,14 +135,18 @@ public:
 private:
     void press(int input, bool allowed) {
         if (input <= 0 || input >= kInputCount) return;
+        const bool fresh=!slots_[input].held();
         slots_[input].press(allowed);
+        if(fresh && allowed && event_sink_) event_sink_(input,true);
     }
     void release(int input) {
         if (input <= 0 || input >= kInputCount) return;
         slots_[input].release();
+        if(event_sink_) event_sink_(input,false);
     }
     void tap(int input, std::uint64_t generation = 0) {
         slots_[input].tap(generation);
+        if(event_sink_) { event_sink_(input,true); event_sink_(input,false); }
     }
     bool viewport(int x, int y, bool widescreen, int &nx, int &ny) const {
         int width = 0, height = 0;
@@ -144,6 +154,8 @@ private:
         const auto r = ps2::native_video::fit(width, height, widescreen);
         return normalize_pointer({r.x, r.y, r.width, r.height}, x, y, nx, ny);
     }
+    EventSink event_sink_;
+    std::function<void()> cancel_pointer_;
     SDL_Window *window_{};
     Uint32 id_{};
     bool focused_{};

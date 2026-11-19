@@ -33,4 +33,13 @@ struct HostEnvironment {
     std::uint64_t viewport_revision{};
 };
 
+// Host action-queue envelope. PointerCommand remains the unchanged source
+// consumer ABI; the envelope carries the lease needed across deferred dispatch.
+struct PointerDispatch {
+    PointerCommand command{};
+    std::uint64_t epoch{}, viewport_revision{}, drag_owner{};
+    bool widescreen{};
+    std::array<DragRegion,2> drag_regions{};
+};
+
 } // namespace desktop_input

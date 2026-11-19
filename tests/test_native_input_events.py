@@ -15,7 +15,7 @@ class NativeInputEvents(unittest.TestCase):
             exe=path/'events'
             subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O1','-Wall','-Wextra','-Werror',
                 '-fsanitize=address,undefined','-fno-sanitize-recover=all','-no-pie','-pthread',
-                '-I'+str(ROOT/'native'),str(cpp),'-o',str(exe)],check=True,timeout=60)
+                '-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/host'),str(cpp),'-o',str(exe)],check=True,timeout=60)
             subprocess.run([str(exe)],check=True,timeout=30,env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0'})
 
     def test_timeline(self):
@@ -28,6 +28,7 @@ class NativeInputEvents(unittest.TestCase):
         setters=code[code.index('void submit_native_input('):code.index('std::uint16_t pad_rumble(')]
         self.compile_run('''
 #include "at1_input_events.hpp"
+#include "desktop_pointer.hpp"
 #include <mutex>
 #include <cstring>
 #include <cassert>
@@ -64,7 +65,15 @@ int main(){
  assert(native_input_frame().down[0]==bit(Action::confirm));
  submit_native_input({Action::cancel,Edge::press,Source::desktop});
  submit_native_input({Action::cancel,Edge::release,Source::desktop});
- reset_native_input();assert(native_input_frame().count==0 && native_input_frame().down[0]==0);
+ auto &bridge=desktop_input::pointer_bridge();
+ bridge.publish_environment({true,true,false,1});
+ bridge.publish({desktop_input::SurfaceKind::menu,77,20,true,true});
+ bridge.click(20,1000,1000,false);
+ desktop_input::keyboard_navigation().publish(20,1);
+ reset_native_input();
+ desktop_input::PointerCommand old_click;assert(!bridge.take(20,77,old_click));
+ assert(!desktop_input::keyboard_navigation().active(20,bridge.environment()));
+ assert(native_input_frame().count==0 && native_input_frame().down[0]==0);
  latch_pads_now();assert(observed[1].axes[0]==128 && observed[0].buttons==0);
  std::puts("actual runtime input latch PASS");
 }
@@ -81,6 +90,7 @@ int main(){
         hook=quick[quick.index('void pads_hook('):quick.index('\nvoid frame_check()')]
         self.compile_run('''
 #include "at1_input_events.hpp"
+#include "desktop_pointer.hpp"
 #include <mutex>
 #include <cstring>
 #include <cassert>
@@ -114,7 +124,7 @@ int main(){
  PadSample first,second;first.connected=second.connected=true;
  first.buttons=1u<<13;first.axes[0]=211;second.buttons=1u<<14;
  quick::g_rep.active=true;quick::g_rep.pads[1]={{0,first},{1,second}};
- latch_pads_now();auto frame=native_input_frame();
+ latch_pads_now();auto frame=native_input_frame();assert(native_input_replaying());
  assert(frame.down[0]==bit(Action::confirm)&&frame.down[1]==bit(Action::cancel));
  assert(observed[0].buttons==first.buttons&&observed[0].axes[0]==211);
  // Producers consult only the locked replay flag, even from another thread.
@@ -135,7 +145,7 @@ int main(){
  ++g_frames;latch_pads_now();frame=native_input_frame();
  assert(!frame.down[0]&&frame.released[0]==bit(Action::confirm));
  // Leaving replay starts neutral; ignored live events cannot be replayed later.
- quick::g_rep.active=false;++g_frames;latch_pads_now();
+ quick::g_rep.active=false;++g_frames;latch_pads_now();assert(!native_input_replaying());
  assert(!native_input_frame().pressed[0]&&!observed[0].buttons&&observed[0].axes[0]==128);
  assert(!observed[0].connected); // physical disconnect during replay is retained
  set_pad_connected(0,true);

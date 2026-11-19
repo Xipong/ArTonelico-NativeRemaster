@@ -1,9 +1,11 @@
 // Real SDL event structs/window and production desktop/pad policies; no game data.
 #include "at1_host_input.hpp"
+#include "native_action_queue.hpp"
 #include <cassert>
 #include <iostream>
 #include <limits>
 
+namespace ps2 { std::uint64_t frames_run(){return 20;} }
 namespace ps2::at1_input_prompts {
 // Only the thread-safe publication sink is replaced; activity/desktop handling
 // under test are the exact host owners used by window.cpp.
@@ -117,6 +119,44 @@ int main() {
     e.type=SDL_MOUSEBUTTONDOWN;e.button.x=640;state.handle(e,true,false,frame);
     state.set_focus(false);assert(!bridge.take(frame,generation,command));
     assert(state.sample(frame).none());
+    // Actual SDL desktop producer -> shared action queue -> game timeline.
+    ActionQueue actions;at1::input::Timeline<> game;
+    keymap::Config stream_keys;stream_keys.inputs[keymap::Circle]={SDL_SCANCODE_A};
+    stream_keys.inputs[keymap::Cross]={keymap::kMouseX1};
+    desktop_input::State streamed;streamed.bind(window);streamed.set_focus(true);
+    auto &g_action_queue=actions;const auto &g_keys=stream_keys;
+    /*NATIVE_DESKTOP_SINK*/
+    SDL_Event edge{};edge.type=SDL_KEYDOWN;edge.key.windowID=SDL_GetWindowID(window);edge.key.keysym.scancode=SDL_SCANCODE_A;
+    streamed.handle(edge,true,false,20);edge.type=SDL_KEYUP;streamed.handle(edge,true,false,20);
+    edge={};edge.type=SDL_MOUSEBUTTONDOWN;edge.button.windowID=SDL_GetWindowID(window);
+    edge.button.button=SDL_BUTTON_X1;edge.button.x=640;edge.button.y=360;
+    streamed.handle(edge,true,false,20);edge.type=SDL_MOUSEBUTTONUP;streamed.handle(edge,true,false,20);
+    actions.drain([&](const RoutedAction &action){game.submit(action.event);});
+    auto input_frame=game.latch();assert(input_frame.count==4);
+    assert(input_frame.buttons(0)==((1u<<13)|(1u<<14)) && !input_frame.down[0]);
+    assert(!game.latch().buttons(0));
+    // Grant the lease immediately before the first event, without an earlier
+    // read_keyboard/poll_port call. A whole W tap must still become menu Up.
+    stream_keys.inputs[keymap::LeftUp]={SDL_SCANCODE_W};
+    streamed.publish_environment(false,true);
+    desktop_input::keyboard_navigation().publish(20,bridge.environment().viewport_revision);
+    edge={};edge.type=SDL_KEYDOWN;edge.key.windowID=SDL_GetWindowID(window);edge.key.keysym.scancode=SDL_SCANCODE_W;
+    streamed.handle(edge,true,false,20);edge.type=SDL_KEYUP;streamed.handle(edge,true,false,20);
+    actions.drain([&](const RoutedAction &action){
+        if(action.event.edge==Edge::reset)game.revoke(action.event.source,action.event.port);else game.submit(action.event);
+    });
+    assert(game.latch().buttons(0)==(1u<<4));assert(!game.latch().buttons(0));
+    desktop_input::keyboard_navigation().revoke();
+    // Native row clicks use that same queue; the final owner rechecks the lease.
+    bridge.publish_environment({true,true,false,7});
+    bridge.publish({desktop_input::SurfaceKind::menu,99,20,true,true});
+    bridge.set_event_sink([&](const desktop_input::PointerDispatch &command){actions.pointer(command);});
+    bridge.click(20,32768,32768,false);assert(!bridge.take(20,99,command));
+    actions.drain([&](const RoutedAction &action){assert(action.target==Target::pointer);assert(bridge.submit(action.pointer,20));});
+    assert(bridge.take(20,99,command)&&command.action==desktop_input::PointerAction::activate);
+    bridge.click(20,32768,32768,false);bridge.clear();
+    actions.drain([&](const RoutedAction &action){assert(!bridge.submit(action.pointer,20));});
+    bridge.set_event_sink({});
     SDL_DestroyWindow(window);SDL_Quit();
     std::cout << "host input lifecycle PASS: Select/reconnect, device prompts, blocked mouse, viewport, focus\n";
 }

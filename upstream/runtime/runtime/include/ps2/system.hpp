@@ -176,6 +176,7 @@ void submit_native_input(at1::input::Event event);
 void revoke_native_input(at1::input::Source source, int port);
 void reset_native_input();
 at1::input::Frame native_input_frame();
+bool native_input_replaying();
 void set_pad_buttons(std::uint16_t pressed, int pad = 0);
 void set_pad_axis(int axis, std::uint8_t value, int pad = 0);
 void set_pad_pressure(int button, std::uint8_t value, int pad = 0);

@@ -59,6 +59,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "desktop_input.hpp"
 #include "at1_host_input.hpp"
 #include "controller_button_state.hpp"
+#include "native_action_queue.hpp"
 #include "at1_cursor.hpp"
 #include "presentation.hpp"
 #include "simulation_clock.hpp"
@@ -93,8 +94,22 @@ enum Button : std::uint16_t {
 };
 
 at1_host_input::Activity g_input_activity;
+at1_host_input::ActionQueue g_action_queue;
+void drain_native_actions();
+void revoke_gameplay_actions() {
+    using at1::input::Source;
+    for(unsigned port=0;port<2;++port) {
+        g_action_queue.revoke(Source::desktop,port);
+        g_action_queue.revoke(Source::pointer,port);
+        g_action_queue.revoke(Source::navigation,port);
+        g_action_queue.revoke(Source::controller,port);
+    }
+    // Invalidate already transferred taps before a paused/menu frame can run.
+    ps2::reset_native_input();
+}
 at1_host_input::PortGate g_port_gate[2];
 at1_host_input::ControllerButtons g_pad_buttons[2];
+std::uint16_t g_pad_triggers[2]{};
 at1_host_input::Cursor g_cursor;
 
 SDL_Window *g_window = nullptr;
@@ -332,6 +347,7 @@ void open_pad(int device) {
         if (!g_pads[port]) {
             g_pads[port] = SDL_GameControllerOpen(device);
             g_pad_buttons[port].reset();
+            g_pad_triggers[port]=0;
             sync_menu_stick(port);
             if (g_pads[port]) std::fprintf(stderr, "[pad] %s (%s) in port %d\n", or_unknown(SDL_GameControllerName(g_pads[port])), pad_kind(g_pads[port]), port + 1);
             else std::fprintf(stderr, "[pad] cannot open controller %d: %s\n", device, SDL_GetError());
@@ -348,20 +364,37 @@ void close_pad(SDL_JoystickID id) {
         SDL_GameControllerClose(pad);
         pad = nullptr;
         g_pad_buttons[port].reset();
+        g_pad_triggers[port]=0;
         g_stick_step[port] = 0;
         g_port_gate[port].reset_select();
+        g_action_queue.revoke(at1::input::Source::controller,unsigned(port));
+        ps2::revoke_native_input(at1::input::Source::controller,port);
         if (port == 0) g_input_activity.disconnected();
     }
 }
 
 void controller_button_event(const SDL_Event &event, bool allowed) {
-    if (event.type != SDL_CONTROLLERBUTTONDOWN && event.type != SDL_CONTROLLERBUTTONUP) return;
+    const bool button=event.type==SDL_CONTROLLERBUTTONDOWN || event.type==SDL_CONTROLLERBUTTONUP;
+    const bool trigger=event.type==SDL_CONTROLLERAXISMOTION &&
+        (event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT || event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERRIGHT);
+    if(!button && !trigger)return;
+    const auto id=button?event.cbutton.which:event.caxis.which;
     for (int port = 0; port < 2; ++port) {
-        if (!g_pads[port] || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port])) != event.cbutton.which) continue;
-        // Track Select for ordered chord recognition. Only PortGate may
-        // deliver it to gameplay, with the existing deferred Select policy.
-        const auto mask = at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button));
-        g_pad_buttons[port].event(mask, event.type == SDL_CONTROLLERBUTTONDOWN, allowed && !g_port_gate[port].blocked());
+        if (!g_pads[port] || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port])) != id) continue;
+        if(button) {
+            const auto mask=at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button));
+            g_pad_buttons[port].event(mask,event.type==SDL_CONTROLLERBUTTONDOWN,allowed && !g_port_gate[port].blocked());
+        } else {
+            const auto mask=event.caxis.axis==SDL_CONTROLLER_AXIS_TRIGGERLEFT?kL2:kR2;
+            if(event.caxis.value>2000)g_pad_triggers[port]|=mask;else g_pad_triggers[port]&=~mask;
+        }
+        const auto held=g_pad_buttons[port].held();
+        // Feed BOTH Select edges into its deferred policy; a complete tap can
+        // be absent from SDL's final device snapshot after an event backlog.
+        const bool select=g_port_gate[port].select((held&kSelect)!=0,(held&kStart)!=0,
+            event.common.timestamp,allowed);
+        if(allowed && !g_port_gate[port].blocked())
+            g_action_queue.controller(unsigned(port),std::uint16_t((held&~kSelect)|g_pad_triggers[port]|(select?kSelect:0)),event.common.timestamp);
         return;
     }
 }
@@ -772,6 +805,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
         return desktop_input::action_down(g_keys, state, action);
     };
     const bool native_menu=desktop_input::keyboard_navigation().active(ps2::frames_run(),desktop_input::pointer_bridge().environment());
+    g_action_queue.set_menu_navigation(g_keys,native_menu,SDL_GetTicks());
     pressed |= native_menu ? at1_host_input::menu_keyboard_buttons(g_keys,state) : desktop_input::buttons(g_keys, state);
     // two opposite keys together cancel each other
     const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
@@ -798,7 +832,7 @@ void poll_port(int port) {
     }
     const bool game_allowed = g_controls_capture<0 && !g_menu.is_open() && (g_desktop.focused() || !g_script.empty());
     bool physical_select = false;
-    std::uint16_t pressed = 0;
+    std::uint16_t pressed = 0, controller_buttons = 0;
     std::uint8_t l2 = 0xFF, r2 = 0xFF;
     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
     if (port == 0) read_keyboard(pressed, lx, ly, rx, ry);
@@ -818,9 +852,7 @@ void poll_port(int port) {
         physical_select = sel;
         const bool select_delivered = g_port_gate[port].select(sel, st, SDL_GetTicks(), game_allowed);
         if (select_delivered) pressed |= kSelect;
-        if (port == 0) g_input_activity.select_delivered(select_delivered,
-            at1_host_input::family(SDL_GameControllerGetType(pad), SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)),
-            !g_menu.is_open() && !g_port_gate[0].blocked() && (g_desktop.focused() || !g_script.empty()));
+        controller_buttons=std::uint16_t((physical_buttons&~kSelect)|(select_delivered?kSelect:0));
         if (sel && st) pressed &= ~kStart;
         const auto trigger = [&](SDL_GameControllerAxis a, std::uint16_t bit, std::uint8_t &pressure) {
             const int v = SDL_GameControllerGetAxis(pad, a);
@@ -830,6 +862,8 @@ void poll_port(int port) {
         };
         trigger(SDL_CONTROLLER_AXIS_TRIGGERLEFT, kL2, l2);
         trigger(SDL_CONTROLLER_AXIS_TRIGGERRIGHT, kR2, r2);
+        if(SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERLEFT)>2000) controller_buttons|=kL2;
+        if(SDL_GameControllerGetAxis(pad,SDL_CONTROLLER_AXIS_TRIGGERRIGHT)>2000) controller_buttons|=kR2;
         if (lx == 0x80) lx = axis(pad, SDL_CONTROLLER_AXIS_LEFTX);
         if (ly == 0x80) ly = axis(pad, SDL_CONTROLLER_AXIS_LEFTY);
         if (rx == 0x80) rx = axis(pad, SDL_CONTROLLER_AXIS_RIGHTX);
@@ -847,6 +881,15 @@ void poll_port(int port) {
     static std::uint64_t last[2] = {~0ull, ~0ull};
     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
                                 (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
+    // Reconcile missed device events and the Select timer through the same
+    // action producer. Keyboard and pointer own separate contributions.
+    const bool admitted=game_allowed && !g_port_gate[port].blocked();
+    if(pad && admitted) {
+        g_pad_triggers[port]=controller_buttons&(kL2|kR2);
+        g_action_queue.controller(unsigned(port),controller_buttons,SDL_GetTicks());
+    } else if(!admitted) {
+        g_action_queue.revoke(at1::input::Source::controller,unsigned(port),SDL_GetTicks());
+    }
     if (state == last[port]) return;
     last[port] = state;
     if (g_pad_log) {
@@ -861,7 +904,8 @@ void poll_port(int port) {
     }
     ps2::set_pad_pressure(8, l2, port);
     ps2::set_pad_pressure(9, r2, port);
-    ps2::set_pad_buttons(pressed, port);
+    // Button edges are delivered by drain_native_actions(), never overwritten
+    // by this later aggregate snapshot.
     ps2::set_pad_axis(0, rx, port);
     ps2::set_pad_axis(1, ry, port);
     ps2::set_pad_axis(2, lx, port);
@@ -1526,6 +1570,7 @@ void open_menu(const char *why, bool root=false) {
     g_menu.open(root);
     sync_menu_stick(0); sync_menu_stick(1);
     g_desktop.suppress();
+    revoke_gameplay_actions();
     for (auto &buttons : g_pad_buttons) buttons.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
     g_menu.set_key_rows(keymap::kChangeableCount);
@@ -1546,6 +1591,7 @@ void close_menu(const char *why) {
     if(!g_settings.cancel(set_player_video)) { menu_paint(); return; }
     g_menu.close();
     g_desktop.suppress();
+    revoke_gameplay_actions();
     for (auto &buttons : g_pad_buttons) buttons.suppress();
     g_port_gate[0].suspend();g_port_gate[1].suspend();
     menu_paint();  // takes the panel away (shown at once, before the game's next picture)
@@ -1749,9 +1795,65 @@ bool menu_pointer_select(const SDL_Event &e) {
     return g_menu.select_at(x * pw / std::max(ww, 1), y * ph / std::max(wh, 1));
 }
 
+// One semantic consumer for PC navigation, regardless of its physical device.
+void native_menu_action(const at1_host_input::RoutedAction &action) {
+    using A=at1::input::Action;
+    if(action.event.edge!=at1::input::Edge::press)return;
+    if(action.event.action==A::menu) {
+        if(g_menu.is_open())close_menu("native menu action");
+        else open_menu("native menu action");
+        return;
+    }
+    if(!g_menu.is_open())return;
+    switch(action.event.action) {
+    case A::up:g_menu.move(-1);menu_paint();break;
+    case A::down:g_menu.move(1);menu_paint();break;
+    case A::left:menu_command(g_menu.side(),-1);break;
+    case A::right:menu_command(g_menu.side(),1);break;
+    case A::confirm:if(!action.repeat)menu_command(g_menu.choose(),1);break;
+    case A::cancel:
+        if(action.repeat)break;
+        if(g_menu.on_settings_page()&&!g_settings.cancel(set_player_video)){menu_paint();break;}
+        if(g_menu.back())menu_paint();else close_menu("native cancel action");
+        break;
+    case A::help:if(!action.repeat)menu_command(quickmenu::Command::keys,1);break;
+    default:break;
+    }
+}
+
+void drain_native_actions() {
+    g_action_queue.drain([](const at1_host_input::RoutedAction &action) {
+        const auto &event=action.event;
+        if(action.target==at1_host_input::Target::menu) {
+            native_menu_action(action);
+        } else if(action.target==at1_host_input::Target::pointer) {
+            if(ps2::native_input_replaying())return;
+            if(!desktop_input::pointer_bridge().submit(action.pointer,ps2::frames_run()))return;
+        } else if(event.edge==at1::input::Edge::reset) {
+            ps2::revoke_native_input(event.source,event.port);
+        } else {
+            ps2::submit_native_input(event);
+        }
+        if(!action.device_activity || event.edge!=at1::input::Edge::press || event.port!=0)return;
+        if(event.source==at1::input::Source::controller) {
+            if(g_pads[0])ps2::at1_input_prompts::accepted_input(at1_host_input::family(
+                SDL_GameControllerGetType(g_pads[0]),SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS,SDL_TRUE)));
+        } else if(event.source==at1::input::Source::desktop || event.source==at1::input::Source::pointer || event.source==at1::input::Source::navigation) {
+            ps2::at1_input_prompts::accepted_input(ps2::at1_input_prompts::Device::keyboard_mouse);
+        }
+    });
+}
+
 // Keys, buttons and the mouse for the menu. True when the event was the menu's (while it is open every key and button is).
 bool menu_event(const SDL_Event &e) {
     using quickmenu::Command;
+    using A=at1::input::Action;
+    using E=at1::input::Edge;
+    const auto source=(e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION)
+        ? at1::input::Source::controller : at1::input::Source::desktop;
+    const auto queue=[&](A action,E edge=E::press,bool repeat=false) {
+        g_action_queue.menu(action,edge,e.common.timestamp,repeat,source);
+    };
     if(desktop_input::desktop_event(e) && !g_desktop.owns(e))return false;
     const bool input=e.type==SDL_KEYDOWN||e.type==SDL_KEYUP||e.type==SDL_MOUSEMOTION||e.type==SDL_MOUSEBUTTONDOWN||e.type==SDL_MOUSEBUTTONUP||e.type==SDL_MOUSEWHEEL||e.type==SDL_CONTROLLERBUTTONDOWN||e.type==SDL_CONTROLLERBUTTONUP||e.type==SDL_CONTROLLERAXISMOTION;
     if(input&&!g_desktop.focused())return g_menu.is_open();
@@ -1770,7 +1872,7 @@ bool menu_event(const SDL_Event &e) {
             if(x>=p.x&&x<p.x+p.width&&y>=p.y&&y<p.y+p.height){open_menu("visible PC settings entry",true);return true;}
         }
         if (e.type == SDL_KEYDOWN && !e.key.repeat && is_menu_key(e.key.keysym.scancode)) {
-            open_menu((std::string("key ") + SDL_GetScancodeName(e.key.keysym.scancode)).c_str());
+            queue(A::menu);
             return true;
         }
         if (e.type == SDL_CONTROLLERBUTTONDOWN) {
@@ -1783,30 +1885,24 @@ bool menu_event(const SDL_Event &e) {
                     // refuses to open the menu; retained Start is not gameplay.
                     g_pad_buttons[0].suppress();
                     g_port_gate[0].suspend();
+                    g_action_queue.revoke(at1::input::Source::controller,0);
+                    ps2::revoke_native_input(at1::input::Source::controller,0);
                 }
-                open_menu(b == SDL_CONTROLLER_BUTTON_GUIDE ? "the controller's Guide button" : "Select + Start on the controller");
+                queue(A::menu);
                 return true;
             }
         }
         return false;
     }
-    const auto side = [](int step) { menu_command(g_menu.side(), step); };
-    const auto move = [](int step) {
-        g_menu.move(step);
-        menu_paint();
-    };
-    // Esc, Circle, the right mouse button: one page back on the keys page, else the menu closes
-    const auto back = [](const char *why) {
-        if(g_menu.on_settings_page()&&!g_settings.cancel(set_player_video)){menu_paint();return;}
-        if (g_menu.back()) menu_paint();
-        else close_menu(why);
-    };
+    const auto side = [&](int step) { queue(step<0?A::left:A::right); };
+    const auto move = [&](int step) { queue(step<0?A::up:A::down); };
+    const auto back = [&](const char *) { queue(A::cancel); };
     if (g_menu.capturing()) return capture_event(e);
     switch (e.type) {
     case SDL_KEYDOWN: {
         const SDL_Scancode k = e.key.keysym.scancode;
         if (!e.key.repeat && is_menu_key(k)) {
-            close_menu("its key");
+            queue(A::menu);
             return true;
         }
         using K=keyboard_policy::Command;
@@ -1815,7 +1911,7 @@ bool menu_event(const SDL_Event &e) {
         case K::down:move(1);return true;
         case K::left:side(-1);return true;
         case K::right:side(1);return true;
-        case K::confirm:menu_command(g_menu.choose(),1);return true;
+        case K::confirm:queue(A::confirm);return true;
         case K::cancel:back("bound keyboard cancel");return true;
         case K::none:break;
         }
@@ -1832,26 +1928,49 @@ bool menu_event(const SDL_Event &e) {
             break;
         case SDL_SCANCODE_F11: if (!e.key.repeat) menu_command(Command::fullscreen, 1); break;
         default:
-            if (!e.key.repeat && is_help_key(k)) menu_command(Command::keys, 1);
+            if (!e.key.repeat && is_help_key(k)) queue(A::help);
             break;
         }
         return true;
     }
-    case SDL_KEYUP: return true;
+    case SDL_KEYUP: {
+        using K=keyboard_policy::Command;
+        switch(keyboard_policy::command(g_keys,e.key.keysym.scancode,false)) {
+        case K::up:queue(A::up,E::release);break;
+        case K::down:queue(A::down,E::release);break;
+        case K::left:queue(A::left,E::release);break;
+        case K::right:queue(A::right,E::release);break;
+        case K::confirm:queue(A::confirm,E::release);break;
+        case K::cancel:queue(A::cancel,E::release);break;
+        case K::none:break;
+        }
+        return true;
+    }
     case SDL_CONTROLLERBUTTONDOWN:
         switch (e.cbutton.button) {
         case SDL_CONTROLLER_BUTTON_DPAD_UP: move(-1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_DOWN: move(1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_LEFT: side(-1); break;
         case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: side(1); break;
-        case SDL_CONTROLLER_BUTTON_A: menu_command(g_menu.choose(), 1); break;  // Cross (the bottom button)
+        case SDL_CONTROLLER_BUTTON_A: queue(A::confirm); break;  // Cross (the bottom button)
         case SDL_CONTROLLER_BUTTON_B: back("Circle"); break;              // Circle (the right one)
-        case SDL_CONTROLLER_BUTTON_GUIDE: close_menu("the Guide button"); break;
-        case SDL_CONTROLLER_BUTTON_START: close_menu("Start"); break;
+        case SDL_CONTROLLER_BUTTON_GUIDE: queue(A::menu); break;
+        case SDL_CONTROLLER_BUTTON_START: queue(A::menu); break;
         default: break;
         }
         return true;
-    case SDL_CONTROLLERBUTTONUP: return true;
+    case SDL_CONTROLLERBUTTONUP:
+        switch(e.cbutton.button) {
+        case SDL_CONTROLLER_BUTTON_DPAD_UP:queue(A::up,E::release);break;
+        case SDL_CONTROLLER_BUTTON_DPAD_DOWN:queue(A::down,E::release);break;
+        case SDL_CONTROLLER_BUTTON_DPAD_LEFT:queue(A::left,E::release);break;
+        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:queue(A::right,E::release);break;
+        case SDL_CONTROLLER_BUTTON_A:queue(A::confirm,E::release);break;
+        case SDL_CONTROLLER_BUTTON_B:queue(A::cancel,E::release);break;
+        case SDL_CONTROLLER_BUTTON_START:case SDL_CONTROLLER_BUTTON_GUIDE:queue(A::menu,E::release);break;
+        default:break;
+        }
+        return true;
     case SDL_CONTROLLERAXISMOTION:
         if (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY) {
             // the left stick moves the highlight once per push
@@ -1863,10 +1982,13 @@ bool menu_event(const SDL_Event &e) {
         if ((e.motion.xrel || e.motion.yrel) && menu_pointer_select(e)) menu_paint();  // only a pointer that moved (not one that the window moved under)
         return true;
     case SDL_MOUSEBUTTONDOWN:
-        if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select(e)) menu_command(g_menu.choose(), 1);
+        if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select(e)) queue(A::confirm);
         else if (e.button.button == SDL_BUTTON_RIGHT) back("the right mouse button");
         return true;
-    case SDL_MOUSEBUTTONUP: return true;
+    case SDL_MOUSEBUTTONUP:
+        if(e.button.button==SDL_BUTTON_LEFT)queue(A::confirm,E::release);
+        else if(e.button.button==SDL_BUTTON_RIGHT)queue(A::cancel,E::release);
+        return true;
     case SDL_MOUSEWHEEL:
         if (const int direction=desktop_input::wheel_vertical(e.wheel)) move(-direction);
         return true;
@@ -1928,7 +2050,24 @@ void poll() {
     show_speed();
     window_stage("window thread: starting a pass of poll()");
     at1_host_input::publish(g_keys);
-    g_desktop.set_focus(g_window && SDL_GetKeyboardFocus() == g_window);
+    desktop_input::pointer_bridge().set_event_sink([](const desktop_input::PointerDispatch &command) {
+        g_action_queue.pointer(command,SDL_GetTicks());
+    });
+    g_desktop.set_event_sink([](int input,bool down) {
+        // The EE owner can grant the lease between polls. Resolve a complete
+        // DOWN/UP batch against that lease before either edge is translated.
+        const bool navigation=desktop_input::keyboard_navigation().active(ps2::frames_run(),
+            desktop_input::pointer_bridge().environment());
+        g_action_queue.set_menu_navigation(g_keys,navigation,SDL_GetTicks());
+        g_action_queue.desktop(g_keys,input,down,SDL_GetTicks());
+    },[] { g_action_queue.revoke(at1::input::Source::pointer,0); });
+    const bool focused=g_window && SDL_GetKeyboardFocus()==g_window;
+    if(g_desktop.focused() && !focused) {
+        g_desktop.set_focus(false);
+        g_port_gate[0].suspend();g_port_gate[1].suspend();
+        for(auto &buttons:g_pad_buttons)buttons.suppress();
+        revoke_gameplay_actions();
+    } else g_desktop.set_focus(focused);
     if(g_player_root_pending&&ps2::picture_frame()) {
         g_player_root_pending=false;open_menu("public in-window PC root",true);
     }
@@ -1951,6 +2090,7 @@ void poll() {
             if(e.window.event==SDL_WINDOWEVENT_FOCUS_LOST||e.window.event==SDL_WINDOWEVENT_MINIMIZED) {
                 if(g_settings.tick(SDL_GetTicks(),false,set_player_video))menu_paint();
                 g_desktop.suppress();g_port_gate[0].suspend();g_port_gate[1].suspend();
+                revoke_gameplay_actions();
                 for (auto &buttons : g_pad_buttons) buttons.suppress();
                 if(g_controls_capture>=0){g_controls_capture=-1;g_controls_note="Binding cancelled";}
                 if(g_menu.capturing()){g_menu.stop_capture();g_key_note="Focus lost: binding unchanged.";menu_paint();}
@@ -1965,8 +2105,10 @@ void poll() {
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
         controller_button_event(e, g_controls_capture<0 && !g_menu.is_open() && (g_desktop.focused() || !g_script.empty()));
         const bool menu_owned = system_controls_event(e) || menu_event(e);
+        drain_native_actions();
         if (menu_owned) {
             g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
+            drain_native_actions();
             continue;
         }
         const auto before_desktop_event = g_desktop.sample(ps2::frames_run());
@@ -1974,8 +2116,9 @@ void poll() {
         const auto pad_id = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         const auto pad_family = g_pads[0] ? at1_host_input::family(SDL_GameControllerGetType(g_pads[0]),
             SDL_GetHintBoolean(SDL_HINT_GAMECONTROLLER_USE_BUTTON_LABELS, SDL_TRUE)) : ps2::at1_input_prompts::Device::unknown_pad;
-        g_input_activity.event(e, g_keys, g_desktop.sample(ps2::frames_run()), pad_id, pad_family,
+        if(e.type==SDL_CONTROLLERAXISMOTION || e.type==SDL_MOUSEMOTION) g_input_activity.event(e, g_keys, g_desktop.sample(ps2::frames_run()), pad_id, pad_family,
             !g_menu.is_open() && !g_port_gate[0].blocked() && (g_desktop.focused() || (!g_script.empty() && !desktop_input::desktop_event(e))), before_desktop_event);
+        drain_native_actions();
         if (keyboard_policy::host_keydown(e, SDL_GetWindowID(g_window), g_desktop.focused()) && e.key.keysym.scancode == SDL_SCANCODE_F11) toggle_fullscreen();
         // F1 the quick menu (menu_event), F5 quick save, F8 quick load, F9 "something is wrong here" (the game's own buttons: keys.ini,
         // host/keymap.cpp); a help key of the player's own shows the key card at once
@@ -2028,6 +2171,7 @@ void poll() {
     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
     poll_port(0);
     poll_port(1);
+    drain_native_actions();
     g_cursor.update(g_window);
     show_notice();
     if (g_menu_redraw && !g_scheduled_gpu) menu_show_again();
