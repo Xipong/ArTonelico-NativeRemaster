@@ -210,13 +210,9 @@ WGPUBindGroupLayout g_layout = nullptr;
 WGPUPipelineLayout g_pipeline_layout = nullptr;
 WGPUBindGroup g_group = nullptr;
 WGPUComputePipeline g_pipelines[kPipelines] = {};
-// The draw program with mipmap levels (HAS_MIP = true in gs.wgsl) takes as long to translate as all the others together on FXC, so it is built
-// in the background after the plain programs; a batch that needs it waits for it (pipeline_of), every other batch never does.
+// This variant can take as long as all the plain programs together on FXC.
+// Compile it in parallel with them and join before starting the renderer.
 WGPUComputePipeline g_raster_mip = nullptr;
-std::thread *g_raster_mip_thread = nullptr;  // never destroyed: a running thread's destructor at exit would end the program
-std::atomic<bool> g_raster_mip_ready{false};
-std::mutex g_raster_mip_lock;
-
 struct Command {
     Pipeline pipeline;
     std::uint32_t x, y;
@@ -224,18 +220,9 @@ struct Command {
     bool mip = false;  // kRaster only: the batch carries a mipmap table, so it needs the draw program built with HAS_MIP (g_raster_mip)
 };
 
-// The program a draw command runs. A batch with a mipmap table runs the HAS_MIP program, and waits here, once, until it is built.
+// A batch carrying a mipmap table requires the HAS_MIP program.
 WGPUComputePipeline pipeline_of(const Command &c) {
     if (!c.mip || c.pipeline != kRaster) return g_pipelines[c.pipeline];
-    if (!g_raster_mip_ready.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(g_raster_mip_lock);
-        if (!g_raster_mip_ready.load(std::memory_order_acquire)) {
-            const auto start = std::chrono::steady_clock::now();
-            if (g_raster_mip_thread && g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
-            g_raster_mip_ready.store(true, std::memory_order_release);
-            std::fprintf(stderr, "[gpu] waited %.0f ms for the mipmap draw program\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-        }
-    }
     if (!g_raster_mip) {
         std::fprintf(stderr, "[gpu] mipmap draw program unavailable: refusing to ignore requested levels\n");
         std::exit(EXIT_FAILURE);
@@ -3732,6 +3719,48 @@ static bool select_backend([[maybe_unused]] bool windows, const SurfaceTarget *t
     return true;
 }
 
+// The pinned wgpu-native error scopes are shared by all threads on the
+// device. Only the startup owner pushes/pops them, around both compilers.
+// A validation error can return a non-null error pipeline, not just nullptr.
+struct ShaderStartupScopes {
+    ShaderStartupScopes() {
+        wgpuDevicePushErrorScope(g_device, WGPUErrorFilter_OutOfMemory);
+        wgpuDevicePushErrorScope(g_device, WGPUErrorFilter_Validation);
+    }
+    ~ShaderStartupScopes() { finish(); }
+
+    bool finish() noexcept {
+        while (remaining) {
+            --remaining;
+            struct Result {
+                std::atomic<bool> done{false};
+                bool failed = false;
+            } result;
+            WGPUPopErrorScopeCallbackInfo callback = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
+            callback.mode = WGPUCallbackMode_AllowSpontaneous;
+            callback.userdata1 = &result;
+            callback.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void *data, void *) {
+                auto &result = *static_cast<Result *>(data);
+                result.failed = status != WGPUPopErrorScopeStatus_Success || type != WGPUErrorType_NoError;
+                if (result.failed) {
+                    std::fprintf(stderr, "[gpu] shader compilation error (status %d, type %d): %.*s\n",
+                                 static_cast<int>(status), static_cast<int>(type),
+                                 message.data ? static_cast<int>(message.length == WGPU_STRLEN ? std::strlen(message.data) : message.length) : 0,
+                                 message.data ? message.data : "");
+                }
+                result.done.store(true, std::memory_order_release);
+            };
+            wgpuDevicePopErrorScope(g_device, callback);
+            while (!result.done.load(std::memory_order_acquire)) pump();
+            failed |= result.failed;
+        }
+        return !failed;
+    }
+private:
+    unsigned remaining = 2;
+    bool failed = false;
+};
+
 bool init(Mode m, const SurfaceTarget *target) {
     if (m == Mode::off) return false;
     struct Startup {
@@ -3739,16 +3768,7 @@ bool init(Mode m, const SurfaceTarget *target) {
         Startup() { g_initializing = true; }
         ~Startup() {
             g_initializing = false;
-            if (completed) return;
-            // No render/submit work is live yet. Do not drain an incomplete
-            // renderer; only join the shader worker before launcher unwind
-            // can destroy the globals that its compiler still references.
-            if (g_raster_mip_thread) {
-                if (g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
-                delete g_raster_mip_thread;
-                g_raster_mip_thread = nullptr;
-            }
-            g_mode = g_current_mode = Mode::off;
+            if (!completed) g_mode = g_current_mode = Mode::off;
         }
     } startup;
     int render_percent = 100;
@@ -3913,8 +3933,7 @@ bool init(Mode m, const SurfaceTarget *target) {
     const char *trusted_why = "";
     const bool trusted = trusted_shader(g_vendor_id, is_windows, os::env("PS2_GPU_TRUSTED"), &trusted_why);
     if (trusted) std::fprintf(stderr, "[gpu] draw program without wgpu's run-time checks (%s)\n", trusted_why);
-    // Both compilation owners retain the module. Exceptions or thread-start
-    // failures release the owner's reference without racing the mip compiler.
+    // The joined worker completes before this local module can be released.
     const auto module = std::shared_ptr<std::remove_pointer_t<WGPUShaderModule>>(
         trusted ? wgpuDeviceCreateShaderModuleTrusted(g_device, &md, WGPUShaderRuntimeChecks_None) : wgpuDeviceCreateShaderModule(g_device, &md),
         [](WGPUShaderModule value) { if (value) wgpuShaderModuleRelease(value); });
@@ -3963,35 +3982,49 @@ bool init(Mode m, const SurfaceTarget *target) {
         std::fprintf(stderr, "[shader-startup] backend=%s compiler=%s entry=%s mip=%d ms=%.0f result=%s\n",
                      g_shader_backend, g_dx12_compiler ? g_dx12_compiler : "native", kEntryPoints[entry], mip ? 1 : 0,
                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count(), pipeline ? "ok" : "failed");
-        if (!pipeline) {
+        if (!pipeline)
             std::fprintf(stderr, "[gpu] required %s shader (mip=%d) failed; refusing partial renderer or reduced quality\n", kEntryPoints[entry], mip ? 1 : 0);
-            initialization_failure("Required GPU shader compilation failed");
-        }
         return pipeline;
     };
-    // The mipmap variant of the draw program: most games never use it, and on FXC it would double the start. Built in a thread beside the
-    // plain programs and the game's own start; a batch with a mipmap table waits for
-    // it (pipeline_of).
-    if (g_raster_mip_thread) {
-        if (g_raster_mip_thread->joinable()) g_raster_mip_thread->join();
-        delete g_raster_mip_thread;
-        g_raster_mip_thread = nullptr;
-    }
+
+    ShaderStartupScopes shader_errors;
+    // Compile in parallel as before, but join before the game/render threads
+    // start. Only the startup owner converts failure into a PLAYER diagnostic.
+    // Declare after shader_errors so even an exception joins before scopes pop.
+    struct MipWorker {
+        std::thread thread;
+        void join() { if (thread.joinable()) thread.join(); }
+        ~MipWorker() { join(); }
+    } mip_worker;
     g_raster_mip = nullptr;
-    g_raster_mip_ready.store(true, std::memory_order_release);  // nothing to wait for unless the thread below starts
-    const auto build_mip = [make_pipeline]() {
+    if (mip_enabled) mip_worker.thread = std::thread([&make_pipeline] {
         const auto start = std::chrono::steady_clock::now();
         g_raster_mip = make_pipeline(kRaster, true);
-        std::fprintf(stderr, "[gpu] mipmap draw program compiled in %.0f ms\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
-    };
-    if (mip_enabled) {
-        g_raster_mip_ready.store(false, std::memory_order_release);
-        g_raster_mip_thread = new std::thread(build_mip);
-    }
+        if (g_raster_mip)
+            std::fprintf(stderr, "[gpu] mipmap draw program compiled in %.0f ms\n",
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    });
     int compiled_pipelines = 0;
     for (int i = 0; i < kPipelines; ++i) {
         g_pipelines[i] = make_pipeline(i, false);
+        if (!g_pipelines[i]) break;
         ++compiled_pipelines;
+    }
+    mip_worker.join();
+    const bool no_shader_errors = shader_errors.finish();
+    const bool mip_ok = !mip_enabled || g_raster_mip;
+    if (!no_shader_errors || compiled_pipelines != kPipelines || !mip_ok) {
+        if (g_raster_mip) {
+            wgpuComputePipelineRelease(g_raster_mip);
+            g_raster_mip = nullptr;
+        }
+        for (int i = 0; i < compiled_pipelines; ++i) {
+            wgpuComputePipelineRelease(g_pipelines[i]);
+            g_pipelines[i] = nullptr;
+        }
+        throw std::runtime_error(mip_enabled && !mip_ok
+            ? "Required mipmap GPU shader compilation failed"
+            : "Required GPU shader compilation failed");
     }
     std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", compiled_pipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
     ensure_capacity();

@@ -214,7 +214,8 @@ class ShaderStartupCPU(unittest.TestCase):
                 print(proc.stdout.strip())
 
     def test_synchronous_production_init_returns_to_launcher_and_joins_failed_shader_work(self):
-        for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module', 'pipeline', 'success'):
+        for failure in ('render', 'unavailable', 'capacity', 'drawable', 'buffer', 'hd', 'module', 'pipeline',
+                        'mip-null', 'mip-validation', 'mip-oom', 'success', 'success-no-mip'):
             with self.subTest(failure=failure):
                 proc = self.run_case('init-' + failure)
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)

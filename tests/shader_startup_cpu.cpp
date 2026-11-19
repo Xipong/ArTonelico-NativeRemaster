@@ -23,7 +23,9 @@ bool software_vulkan = false, software_all = false, timestamp = true, dual = tru
 std::string init_failure;
 std::atomic<int> module_releases{0}, mip_started{0}, mip_finished{0};
 std::atomic<bool> primary_failed{false};
-int buffers_created = 0, plain_pipelines = 0;
+int buffers_created = 0, plain_pipelines = 0, pipeline_releases = 0;
+std::vector<WGPUErrorFilter> shader_scopes;
+std::atomic<WGPUErrorType> shader_error{WGPUErrorType_NoError};
 std::vector<std::uint32_t> attempts;
 void limits(WGPULimits *v) {
     *v = WGPU_LIMITS_INIT;
@@ -43,7 +45,8 @@ void reset() {
     g_dx12_compiler = nullptr;
     attempts.clear(); fail_mask = 0; fail_stage = 0;
     software_vulkan = software_all = false; timestamp = dual = true;
-    init_failure.clear(); buffers_created = plain_pipelines = 0;
+    init_failure.clear(); buffers_created = plain_pipelines = pipeline_releases = 0;
+    shader_scopes.clear(); shader_error = WGPUErrorType_NoError;
     module_releases = mip_started = mip_finished = 0; primary_failed = false;
     instances_released = adapters_released = devices_released = infos_freed = 0;
     unsetenv("PS2_GPU_BACKEND"); unsetenv("PS2_GPU_FALLBACK"); unsetenv("PS2_GPU_LOW_POWER");
@@ -200,6 +203,29 @@ void wgpuBindGroupLayoutRelease(WGPUBindGroupLayout) {}
 void wgpuBindGroupRelease(WGPUBindGroup) {}
 void wgpuPipelineLayoutRelease(WGPUPipelineLayout) {}
 void wgpuBufferRelease(WGPUBuffer) { std::abort(); }
+void wgpuDevicePushErrorScope(WGPUDevice, WGPUErrorFilter f) {
+    fake::shader_scopes.push_back(f);
+}
+WGPUFuture wgpuDevicePopErrorScope(WGPUDevice, WGPUPopErrorScopeCallbackInfo callback) {
+    fake::check(!fake::shader_scopes.empty(), "error scopes unbalanced");
+    const auto filter = fake::shader_scopes.back();
+    fake::shader_scopes.pop_back();
+    auto error = fake::shader_error.load();
+    if ((filter == WGPUErrorFilter_Validation && error == WGPUErrorType_Validation) ||
+        (filter == WGPUErrorFilter_OutOfMemory && error == WGPUErrorType_OutOfMemory)) {
+        fake::shader_error = WGPUErrorType_NoError;
+        callback.callback(WGPUPopErrorScopeStatus_Success, error, {"scoped mip failure with non-null handle", WGPU_STRLEN},
+                          callback.userdata1, callback.userdata2);
+    } else {
+        callback.callback(WGPUPopErrorScopeStatus_Success, WGPUErrorType_NoError, WGPU_STRING_VIEW_INIT,
+                          callback.userdata1, callback.userdata2);
+    }
+    return WGPUFuture{};
+}
+void wgpuComputePipelineRelease(WGPUComputePipeline p) {
+    fake::check(p != nullptr, "released a null pipeline");
+    ++fake::pipeline_releases;
+}
 WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComputePipelineDescriptor *d) {
     bool mip = false;
     for (std::size_t i = 0; i < d->compute.constantCount; ++i) {
@@ -212,6 +238,15 @@ WGPUComputePipeline wgpuDeviceCreateComputePipeline(WGPUDevice, const WGPUComput
         if (fake::init_failure == "pipeline")
             while (!fake::primary_failed.load()) std::this_thread::yield();
         fake::mip_finished = 1;
+        if (fake::init_failure == "mip-null") return nullptr;
+        if (fake::init_failure == "mip-validation" || fake::init_failure == "mip-oom") {
+            const bool oom = fake::init_failure == "mip-oom";
+            const auto filter = oom ? WGPUErrorFilter_OutOfMemory : WGPUErrorFilter_Validation;
+            const auto type = oom ? WGPUErrorType_OutOfMemory : WGPUErrorType_Validation;
+            if (std::find(fake::shader_scopes.begin(), fake::shader_scopes.end(), filter) == fake::shader_scopes.end())
+                ps2::gs::gpu::on_error(nullptr, type, {"unscoped mip error", WGPU_STRLEN}, nullptr, nullptr);
+            fake::shader_error = type;
+        }
     } else {
         ++fake::plain_pipelines;
         if (fake::init_failure == "pipeline") {
@@ -245,27 +280,39 @@ int main(int argc, char **argv) {
                 if (fake::init_failure == "unavailable") fake::fail_mask = ~0u;
                 if (fake::init_failure == "render") setenv("PS2_RENDER_PERCENT", "51", 1);
                 if (fake::init_failure == "drawable") fake::target.width = 20000;
-                bool ready = false, caught = false;
+                const bool no_mip = fake::init_failure == "success-no-mip";
+                if (no_mip) setenv("PS2_MIPMAP", "0", 1);
+                bool ready = false;
+                std::string failure;
                 try { ready = init(Mode::primary, &fake::target); }
-                catch (const std::runtime_error &) { caught = true; }
-                const bool expected_ready = fake::init_failure == "success";
+                catch (const std::runtime_error &e) { failure = e.what(); }
+                const bool caught = !failure.empty();
+                const bool expected_ready = fake::init_failure == "success" || no_mip;
                 check(ready == expected_ready, "production initialization failure did not reach its caller");
                 check(!g_initializing, "startup owner flag survived return/unwind");
                 check((g_mode == Mode::primary) == ready && (g_current_mode == Mode::primary) == ready,
                       "partial renderer was published as ready");
                 check(!post::g_state, "initialization started the renderer submit worker");
+                check(fake::shader_scopes.empty(), "shader startup left active error scopes");
+                check(fake::shader_error == WGPUErrorType_NoError, "shader startup lost a scoped error");
                 if (expected_ready) {
                     check(!caught && fake::plain_pipelines == kPipelines, "successful startup skipped required shaders");
-                    check(g_raster_mip_thread != nullptr, "successful startup lost background mip compilation");
-                    g_raster_mip_thread->join();
-                    delete g_raster_mip_thread;
-                    g_raster_mip_thread = nullptr;
-                    check(fake::module_releases == 1 && fake::mip_finished == 1, "successful startup leaked shader module ownership");
+                    check((g_raster_mip != nullptr) == !no_mip && fake::module_releases == 1 &&
+                          fake::mip_finished == int(!no_mip), "ready renderer lacks required shader or released its module early");
+                    check(fake::pipeline_releases == 0, "ready renderer lost compiled pipeline ownership");
                 } else {
-                    check(!g_raster_mip_thread, "failed startup left an unjoined shader worker");
+                    check(!g_raster_mip, "failed shader startup published a mip pipeline");
                     if (fake::init_failure == "pipeline")
-                        check(caught && fake::mip_started == 1 && fake::mip_finished == 1 && fake::module_releases == 1,
-                              "primary failure did not join the existing mip worker/release its module");
+                        check(caught && fake::mip_started == 1 && fake::mip_finished == 1 && fake::module_releases == 1 &&
+                              fake::pipeline_releases == 1, "plain failure did not join/release concurrent mip compilation");
+                    else if (fake::init_failure.starts_with("mip-")) {
+                        const bool null_handle = fake::init_failure == "mip-null";
+                        check(caught && failure.find("shader compilation failed") != std::string::npos &&
+                              fake::mip_started == 1 && fake::mip_finished == 1 && fake::module_releases == 1,
+                              "mip failure bypassed startup caller or freed the module early");
+                        check(fake::pipeline_releases == kPipelines + int(!null_handle),
+                              "failed shader compilation retained partial/error pipelines");
+                    }
                     else if (fake::init_failure == "module" || fake::init_failure == "buffer" || fake::init_failure == "hd")
                         check(caught && fake::module_releases == 0 && !fake::mip_started, "early exception started shader work");
                     else
@@ -304,7 +351,7 @@ int main(int argc, char **argv) {
                 fake::software_all = true;
                 returned = !select_backend(true);
             } else if (which == "mip-missing") {
-                g_raster_mip_ready.store(true); g_raster_mip = nullptr;
+                g_raster_mip = nullptr;
                 pipeline_of({kRaster, 1, 1, 0, true});
             } else if (which == "uncaptured-error") {
                 on_error(nullptr, WGPUErrorType_Validation, {"injected validation error", WGPU_STRLEN}, nullptr, nullptr);
@@ -390,7 +437,6 @@ int main(int argc, char **argv) {
         }
         g_pipelines[kRaster] = reinterpret_cast<WGPUComputePipeline>(4);
         g_raster_mip = reinterpret_cast<WGPUComputePipeline>(5);
-        g_raster_mip_ready.store(true);
         check(pipeline_of({kRaster, 1, 1, 0, false}) == g_pipelines[kRaster], "plain draw changed");
         check(pipeline_of({kRaster, 1, 1, 0, true}) == g_raster_mip, "mip draw lost quality");
         std::printf("shader startup CPU: PASS (%d assertions; fake C API only)\n", fake::checks);
