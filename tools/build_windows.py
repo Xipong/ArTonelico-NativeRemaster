@@ -118,7 +118,7 @@ TEXTURE_LABEL_TOOLS = ('tools/instrument_texture_label_units.py', 'tools/build_n
 # Known composition helpers only. Read the bundled consumer bytes: historical
 # self-contained producers must not acquire today's lazy-import dependencies.
 COMPOSITION_IMPORTS = {
-    'instrument_scene_units': ('instrument_battle_pointer_units',),
+    'instrument_scene_units': ('instrument_battle_pointer_units', 'instrument_widescreen_units'),
     'instrument_texture_label_units': ('instrument_ui_text_units', 'instrument_name_text_units', 'instrument_widescreen_units', 'instrument_hse_dma_units'),
     'instrument_hse_dma_units': ('instrument_hse_owner_units',),
     'instrument_name_text_units': ('compile_native_text_overlay', 'compile_native_ui_text', 'instrument_text_units',
@@ -130,7 +130,7 @@ COMPOSITION_IMPORTS = {
     'instrument_dialogue_pointer_units': ('instrument_fastboot_units',),
     # Scene uses observer_original on unit_000A, which replays the raw observer
     # producer. The selector's recipe dependency is owned by the UI path above.
-    'instrument_battle_pointer_units': ('instrument_fastboot_units',),
+    'instrument_battle_pointer_units': ('instrument_fastboot_units', 'instrument_widescreen_units'),
     'instrument_text_units': ('compile_native_text_overlay',),
     'compile_native_ui_text': ('compile_native_text_overlay',),
     'compile_native_text_overlay': ('artonelico_resources',),

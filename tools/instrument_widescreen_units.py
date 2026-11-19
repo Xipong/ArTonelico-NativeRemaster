@@ -55,6 +55,15 @@ COMPOSITION_UNITS = {
     'unit_0013.cpp': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
     'unit_0032.cpp': '6d832a62aaf209d4814ca47c027e851bb5065b77597118d7773bfa38e75229d5',
 }
+# Exact unmodified actor sprite producer/projector units. The native predicate
+# replaces only the X-only rejection in three caller branches; it never edits
+# the source projector or its return register.
+VISIBILITY_UNITS = {
+    'unit_0009.cpp': '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818',
+    'unit_000A.cpp': '8d528cccc6833abaae878ccb6eeadb0a86068796f5fef5a7930f662890de675b',
+}
+VISIBILITY_SITES = ((0x127e40, 'unit_0009.cpp'), (0x128144, 'unit_000A.cpp'),
+                    (0x1284f8, 'unit_000A.cpp'))
 # Exact result of the UNMODIFIED fastboot helper on the pinned unit above.
 # Do not strip arbitrary prior hooks or let a caller snapshot bless new bytes.
 # Since fastboot refuses widescreen's new 0013, order text -> fastboot -> wide.
@@ -209,7 +218,57 @@ def sites(files):
     }
 
     _, composition = composition_transform(files, apply=False)
-    return dict(hooks, **composition)
+    for owner, digest in VISIBILITY_UNITS.items():
+        if owner not in files or sha(files[owner]) != digest:
+            raise ValueError('pinned native visibility unit drift: ' + owner)
+        visibility_transform(files[owner].decode(), owner)
+    visibility = {f'{pc:08X}': {'unit': owner, 'kind': 'native actor horizontal visibility',
+                  'source_projector_unchanged': True} for pc, owner in VISIBILITY_SITES}
+    return dict(hooks, **composition, **visibility)
+
+
+def visibility_transform(source, owner, inverse=False):
+    """Exact caller-side renderer predicate; the complete raw unit stays pinned."""
+    if owner not in VISIBILITY_UNITS:
+        raise ValueError('unknown visibility owner')
+    original = source
+    if inverse:
+        if not source.startswith(INCLUDE):
+            raise ValueError('native visibility include drift')
+        source = source[len(INCLUDE):]
+    elif sha(source.encode()) != VISIBILITY_UNITS[owner] or 'native_sprite_visible' in source:
+        raise ValueError('native visibility complete AOT drift')
+    for pc, unit in VISIBILITY_SITES:
+        if unit != owner:
+            continue
+        label = f'L_{pc:08X}:\n'
+        if source.count(label) != 1:
+            raise ValueError('native visibility continuation drift')
+        start = source.index(label)
+        end = source.find('\nL_', start + len(label))
+        if end < 0:
+            raise ValueError('native visibility continuation boundary drift')
+        block = source[start:end]
+        before = 'const bool t = c.r[2].d[0] != 0ull;'
+        after = f'const bool t = c.r[2].d[0] != 0ull && !{SESSION}.native_sprite_visible(c, 0x{pc:08X}u);'
+        if inverse:
+            before, after = after, before
+        if block.count(before) != 1:
+            raise ValueError('native visibility rejection branch drift')
+        source = source[:start] + block.replace(before, after, 1) + source[end:]
+    if inverse:
+        if sha(source.encode()) != VISIBILITY_UNITS[owner] or visibility_transform(source, owner) != original:
+            raise ValueError('native visibility inverse complete AOT drift')
+        return source
+    return INCLUDE + source
+
+
+def visibility_original(source, owner):
+    if owner not in VISIBILITY_UNITS:
+        raise ValueError('unknown visibility owner')
+    if sha(source.encode()) == VISIBILITY_UNITS[owner]:
+        return source
+    return visibility_transform(source, owner, inverse=True)
 
 
 ARROW_QUAD_ANCHOR = 'L_00114490:\n'
@@ -440,6 +499,8 @@ def instrument(folder, output, elf, binding):
     transformed[owner] = (INCLUDE + text).encode('utf-8')
     composed, _ = composition_transform(files, apply=True)
     transformed.update(composed)
+    for owner in VISIBILITY_UNITS:
+        transformed[owner] = visibility_transform(files[owner].decode(), owner).encode()
     project = Path(__file__).resolve().parents[1]
     receipt = {'format': 'at1-widescreen-unit-output-v1', 'input': binding,
                'instrumenter_sha256': sha(Path(__file__).read_bytes()),

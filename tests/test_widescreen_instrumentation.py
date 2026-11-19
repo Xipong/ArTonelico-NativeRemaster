@@ -72,6 +72,14 @@ def put_sources(folder):
         'L_0012687C:\n'
         '    st32((c.r[12].w[0] + 68u), c.r[14].w[0]);\n'
         '    st32((c.r[12].w[0] + 100u), c.r[15].w[0]);\n')
+    for owner in wide.VISIBILITY_UNITS:
+        path = folder / owner
+        source = path.read_text() if path.exists() else '#include "units.hpp"\n'
+        for pc, unit in wide.VISIBILITY_SITES:
+            if unit == owner:
+                source += (f'L_{pc:08X}:\n    {{ const bool t = c.r[2].d[0] != 0ull; '
+                           'if (t) { return; } }\n' + f'L_{pc+8:08X}:\n')
+        path.write_text(source)
     (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR)
     (folder / wide.GAUGE_UNIT).write_text('#include "units.hpp"\n' + ''.join(
         f'L_{start:08X}:\n    // fake prep\n    c.budget -= {budget};\n'
@@ -102,6 +110,7 @@ def bound(tmp_path, synthetic_elf, monkeypatch):
     monkeypatch.setattr(wide, 'ELF_SHA256', digest)
     source = put_sources(tmp_path / 'raw')
     monkeypatch.setattr(wide, 'COMPOSITION_UNITS', {n: wide.sha((source/n).read_bytes()) for n in wide.COMPOSITION_UNITS})
+    monkeypatch.setattr(wide, 'VISIBILITY_UNITS', {n: wide.sha((source/n).read_bytes()) for n in wide.VISIBILITY_UNITS})
     return source, elf, wide.snapshot(source, elf)
 
 
@@ -192,9 +201,9 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     assert json.loads((output / wide.RECEIPT_NAME).read_text()) == result
     assert {n: wide.sha((output / n).read_bytes()) for n in before} == result['files']
     changed = {n for n in before if (output / n).read_bytes() != before[n]}
-    assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS}
+    assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS}
     assert set(result['hooks']) == {
-        '003424C0', '001A2520', '0010F784', '0010F7BC',
+        '003424C0', '001A2520', '0010F784', '0010F7BC', '00127E40', '00128144', '001284F8',
         '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
@@ -204,9 +213,11 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
         '    ps2::at1_encounter_gauge::prepare_tint(c);\n', '    // fake prep\n').replace(
         '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
-    # The old field-marker patch is retired; widescreen must not touch its unit.
-    assert (output / 'unit_0009.cpp').read_bytes() == before['unit_0009.cpp']
-    # Strip only the exact standalone and delay-slot host observations. Every original UI store and
+    # The old field-marker patch remains retired. Only three authenticated
+    # actor visibility conditions change in these complete source units.
+    for owner in wide.VISIBILITY_UNITS:
+        assert wide.visibility_original((output / owner).read_text(), owner) == before[owner].decode()
+    # Strip only exact standalone and delay-slot observations. Every original UI store and
     # register operation, including packed glyph cache misses,
     # must remain byte-identical. The encounter preparation is a separate
     # existing native producer and is checked above.

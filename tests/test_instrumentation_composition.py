@@ -303,7 +303,12 @@ def test_scene_sprite_preserves_the_authenticated_battle_observer(composed):
     raw = (stages['raw']/name).read_text()
     predecessor = (stages['name_text']/name).read_text()
     current = (stages['resource']/name).read_text()
-    assert battle.observer_original(name, predecessor) == raw
+    # The battle inverse preserves the earlier native visibility predicate.
+    # Its separate strict inverse must still recover the complete raw unit.
+    wide = modules['widescreen']
+    native_predecessor = battle.observer_original(name, predecessor)
+    assert wide.visibility_original(native_predecessor, name) == raw
+    assert native_predecessor == (stages['widescreen']/name).read_text()
     assert resource.instrument_sprite_capture(predecessor, name) == current
     assert resource.inverse_sprite_capture(current) == predecessor
     observer = '    ps2::at1_battle_pointer::notify(c, ps2::at1_battle_pointer::Seam::body_drawn);\n'
