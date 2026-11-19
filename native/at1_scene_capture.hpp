@@ -33,6 +33,8 @@ struct SpritePacket {
 };
 struct Frame {
     std::uint64_t transaction{}, source_frame{};
+    // EE-copied lifecycle witnesses, never read scratch state on render thread.
+    std::uint64_t scratch_epoch{}, serial_floor{};
     std::array<Actor, kActors> actors{};
     std::array<std::uint8_t, kContextBytes> context_before{}, context_after{};
     std::array<std::uint8_t,16> origin_before{}, origin_after{};
@@ -43,14 +45,14 @@ struct Frame {
 };
 struct Stats { std::uint64_t begun{}, completed{}, rejected{}, interrupted{}; };
 // One EE producer owns pending state, the report reader receives a value copy.
-// Size is fixed. There is no history queue, per-frame heap allocation or I/O.
+// Two bounded immutable source endpoints; no per-frame allocation or I/O.
 inline std::atomic<bool> enabled{false};
 inline std::uint64_t (*frame_number)() = nullptr; // set before EE startup
-inline Frame pending, retained;
+inline Frame pending, retained, previous;
 inline Stats stats;
 inline std::uint32_t pending_sp{}, pending_ra{};
 inline std::uint64_t pending_epoch{};
-inline bool active{}, have_retained{};
+inline bool active{}, have_retained{}, have_previous{};
 struct SpritePending { unsigned stack{}, actor{}, component{}, index{}, packet{}, context{}; bool active{}; };
 inline SpritePending sprite_pending;
 
@@ -61,8 +63,8 @@ inline void configure(bool on, std::uint64_t (*number)() = nullptr) {
     at1_scene_provenance::configure(on);
     scene_registry_revision::configure(on);
     frame_number = number;
-    active = have_retained = false;
-    pending = {}; retained = {}; stats = {};sprite_pending={};
+    active = have_retained = have_previous = false;
+    pending = {}; retained = {}; previous = {}; stats = {};sprite_pending={};
 }
 inline bool range(unsigned address, unsigned size) {
     return address >= 0x100000 && address <= kRamSize-size && !(address & 15);
@@ -90,6 +92,8 @@ inline void begin(const Cpu &c) {
     pending={};sprite_pending={};pending.transaction=stats.begun;
     pending.source_frame=frame_number?frame_number():0;
     pending_epoch=scratch_revision::snapshot80(0).epoch;
+    pending.scratch_epoch=pending_epoch;
+    pending.serial_floor=at1_scene_provenance::minimum_serial.load();
     pending_sp=c.r[29].w[0];pending_ra=c.r[31].w[0];
     for(unsigned i=0;i<kActors;++i){
         auto &actor=pending.actors[i];actor.registry_revision=scene_registry_revision::snapshot(i);actor.source_address=load<std::uint32_t>(PS2_RAM+0xd11e20+i*4);
@@ -144,6 +148,27 @@ inline void sprite_end(const Cpu &c) {
     std::memcpy(out.projected_origin.data(),PS2_RAM+owner.context+384,16);
     at1_scene_provenance::stage(out.scratch_offset,out.packet,{pending.transaction,pending.source_frame,slot,owner.actor,owner.component,owner.index});
 }
+// One EE writer, value-copy readers. A rejected/interrupted observation leaves a
+// transaction gap, so it cannot accidentally bridge motion over the failure.
+inline void retain_completed(const Frame &frame) {
+    std::lock_guard lock(report_mutex);
+    have_previous=have_retained;
+    if(have_retained)previous=retained;
+    retained=frame;have_retained=true;++stats.completed;
+}
+struct Pair { Frame before{}, after{}; };
+inline bool consecutive(const Frame &a,const Frame &b) {
+    return a.transaction && a.transaction!=~std::uint64_t{} && b.transaction==a.transaction+1 &&
+        a.source_frame!=~std::uint64_t{} && b.source_frame==a.source_frame+1 &&
+        a.scratch_epoch && a.scratch_epoch==b.scratch_epoch &&
+        a.serial_floor && a.serial_floor==b.serial_floor &&
+        a.serial_floor==at1_scene_provenance::minimum_serial.load();
+}
+inline bool latest_pair(Pair &out) {
+    std::lock_guard lock(report_mutex);
+    if(!have_previous||!have_retained||!consecutive(previous,retained))return false;
+    out={previous,retained};return true;
+}
 inline void end(const Cpu &c) {
     if(!enabled.load(std::memory_order_relaxed)||!active)return;
     active=false;
@@ -161,8 +186,7 @@ inline void end(const Cpu &c) {
     std::memcpy(pending.context_after.data(),PS2_RAM+0xd01850,kContextBytes);
     std::memcpy(pending.origin_after.data(),PS2_RAM+kOriginAddress,16);
     pending.origin_unchanged=pending.origin_before==pending.origin_after;
-    std::lock_guard lock(report_mutex);
-    retained=pending;have_retained=true;++stats.completed;
+    retain_completed(pending);
 }
 inline bool latest(Frame &out) {
     std::lock_guard lock(report_mutex);

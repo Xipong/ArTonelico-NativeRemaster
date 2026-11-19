@@ -18,6 +18,9 @@ std::optional<SpriteMotionCandidate> sprite_motion_candidate(
     if(!std::isfinite(alpha)||alpha<0||alpha>1||!a.transaction||
        a.transaction==~std::uint64_t{}||b.transaction!=a.transaction+1||
        a.source_frame==~std::uint64_t{}||b.source_frame!=a.source_frame+1||
+       !a.scratch_epoch||a.scratch_epoch!=b.scratch_epoch||
+       !a.serial_floor||a.serial_floor!=b.serial_floor||
+       a.serial_floor!=at1_scene_provenance::minimum_serial.load()||
        !a.table_unchanged||!b.table_unchanged||!a.actor_positions_restored||!b.actor_positions_restored||
        !a.origin_unchanged||!b.origin_unchanged||a.origin_before!=a.origin_after||
        b.origin_before!=b.origin_after||a.origin_before!=b.origin_before||

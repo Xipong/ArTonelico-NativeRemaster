@@ -2,6 +2,8 @@
 #include "isolated_replay.hpp"
 #include "bounded_readback.hpp"
 #include "at1_scene_provenance.hpp"
+#include "at1_scene_capture.hpp"
+#include "sprite_motion_candidate.hpp"
 #include "gpu.hpp"
 #include "../readback_profile.hpp"
 #include "hwdraw.hpp"
@@ -2877,8 +2879,52 @@ std::uint64_t fnv_hash(const std::vector<std::uint32_t> &words, std::size_t firs
 
 std::uint64_t bytes_of_vram() { return static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale; }
 
+// Diagnostic only: source endpoints are copied under the EE observation lock.
+// Never read guest memory or borrow a current actor pointer on this thread.
+// Re-run only the owned prefix ending at the first endpoint's submission. This
+// is not a complete interpolated scene or permission to display the result.
+bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints) {
+    const auto *pair=&endpoints;
+    unsigned examined=0;
+    for(std::size_t i=0;i<g_bench.subs.size();++i) {
+        auto &sub=g_bench.subs[i];
+        for(const auto &a:sub.scene) {
+            if(a.source.identity.transaction!=pair->before.transaction||
+               a.source.identity.source_frame!=pair->before.source_frame)continue;
+            for(std::size_t j=i+1;j<g_bench.subs.size();++j)for(const auto &b:g_bench.subs[j].scene) {
+                if(++examined>256)return false; // bounded opt-in work
+                const auto candidate=isolated_replay::sprite_motion_candidate(pair->before,a,pair->after,b,0.5f);
+                if(!candidate||(!candidate->dx&&!candidate->dy))continue;
+                const std::uint64_t at=std::uint64_t(a.params[1])+a.source.shape-a.source.batch;
+                // translate_sprite validates all bounds before changing anything.
+                if(!isolated_replay::replay_sprite_candidate(sub,pair->before,a,pair->after,b,
+                       0.5f,g_scale,g_tile,kRaster))continue;
+                struct Restore {
+                    BenchSubmit &sub;std::size_t at;std::array<std::uint32_t,28> words;
+                    ~Restore(){std::copy(words.begin(),words.end(),sub.arena.begin()+at);}
+                } restore{sub,static_cast<std::size_t>(at),a.shape};
+                // Resources::run resets private working bindings from the owned
+                // initial image; cache writes are versioned in these submissions.
+                const bool ran=g_replay->run(std::span<const BenchSubmit>(g_bench.subs.data(),i+1),
+                    [](const Command &c){return pipeline_of(c);})&&wait_gpu();
+                std::fprintf(stderr,"[gpu-motion] owned midpoint prefix %s; source=%llu->%llu; presentation-disabled\n",
+                    ran?"RERASTERED":"REFUSED",(unsigned long long)pair->before.source_frame,
+                    (unsigned long long)pair->after.source_frame);
+                return ran;
+            }
+        }
+    }
+    return false;
+}
+
 void verify_isolated_replay_impl() {
     g_bench.capturing=false;g_bench.done=true;
+    // Snapshot before queue waits/readbacks while the EE may advance independently.
+    std::unique_ptr<at1_scene_capture::Pair> endpoints;
+    if(at1_scene_capture::enabled.load(std::memory_order_relaxed)) {
+        endpoints=std::make_unique<at1_scene_capture::Pair>();
+        if(!at1_scene_capture::latest_pair(*endpoints))endpoints.reset();
+    }
     if(g_replay_refusal||!g_replay||!g_replay->ready()) {
         std::fprintf(stderr,"[gpu-replay] refused %s; original presentation retained\n",g_replay_refusal?g_replay_refusal:"missing-initial-state");
         g_replay.reset();g_bench.subs.clear();return;
@@ -2919,6 +2965,17 @@ void verify_isolated_replay_impl() {
         if(unchanged!=expected[i])mutated|=1u<<i;
     }
     std::fprintf(stderr,"[gpu-replay] fixed-command reraster %s; mismatch-bindings=0x%x live-mutated=0x%x; NOT animation interpolation\n",ok&&!mismatched&&!mutated?"MATCH":"NOT VERIFIED",mismatched,mutated);
+    if(ok&&!mismatched&&!mutated&&at1_scene_capture::enabled.load(std::memory_order_relaxed)) {
+        const bool motion=endpoints&&verify_owned_motion_prefix(*endpoints);
+        // Independently re-check every live binding after the private reraster.
+        unsigned motion_mutated=0;
+        for(unsigned i=0;i<8;++i)if(i!=2&&i!=3) {
+            std::vector<std::uint32_t> unchanged(expected[i].size());
+            if(!read_replay_buffer(live[i],g_replay->bytes(i),unchanged.data())||unchanged!=expected[i])motion_mutated|=1u<<i;
+        }
+        std::fprintf(stderr,"[gpu-motion] source-pair=%s live-mutated=0x%x; no display authorization\n",
+            motion?"RERASTERED":"UNQUALIFIED",motion_mutated);
+    }
     g_replay.reset();g_replay_writes.clear();g_bench.subs.clear();
 }
 
@@ -4470,7 +4527,12 @@ void flush() {
     }
     if (!g_bench.configured || g_bench.done) return;
     ++g_vblanks;
-    if (g_bench.capturing) bench_run();
+    if (g_bench.capturing) {
+        // Two source boundaries only for the explicitly enabled motion probe.
+        // Ordinary benchmarking/fixed-frame verification retain their duration.
+        if(!g_replay_verify||!at1_scene_capture::enabled.load(std::memory_order_relaxed)||g_vblanks>g_bench.vblank)
+            bench_run();
+    }
     else if (g_vblanks + 1 == g_bench.vblank) bench_start();
 }
 
