@@ -99,6 +99,7 @@ struct Stats {
     std::uint64_t lookup = 0, hit = 0, load = 0, draw = 0, reject = 0,
                   incoherent = 0, unsupported = 0, bad_dds = 0, evict = 0,
                   cache_pressure = 0, over_budget = 0, dds_read_bytes = 0;
+    std::uint64_t streamed = 0, queue_full = 0;
     std::size_t cachebytes = 0;
 };
 std::string normalize_name(const std::string &name); // empty for unsupported/malformed base names
@@ -109,14 +110,20 @@ class Consumer {
 public:
     static constexpr std::uint32_t memory_words = 1u << 20, slots = 2048;
     static constexpr std::size_t default_budget = 64u << 20;
-    explicit Consumer(Locate locate, std::size_t budget = default_budget):locate_(std::move(locate)),budget_(budget) {}
+    enum class UserHdLoading { immediate, background };
+    explicit Consumer(Locate locate, std::size_t budget = default_budget);
+    ~Consumer();
     // Independent roots: locale > native corrections > user HD, by exact key.
     // A corrupt locale hit falls back to native, never a differently worded HD label.
     // All empty disables replacements; original/source tracking can continue.
     // Explicit invalid roots are errors, never silent no-pack.
     // Locale root is the DDS directory, NOT its parent/manifest (validated at export).
     void configure(const std::string &absolute_utf8_root, const std::string &locale_utf8_root = {},
-                   const std::string &native_fixes_utf8_root = {});
+                   const std::string &native_fixes_utf8_root = {},
+                   UserHdLoading = UserHdLoading::immediate);
+    // Render owner calls once after the source frame, so a file that finishes
+    // mid-frame cannot change later draws of the same image in that frame.
+    void publish_ready();
     bool enabled() const { return enabled_; }
     bool source_keys() const { return overrides_.source_keys(); }
     bool tracking() const { return !memory_.empty(); }
@@ -166,11 +173,14 @@ private:
     struct Cached {
         std::shared_ptr<Image> image;
         std::uint64_t used = 0;
+        bool pending = false;
         // Zero + no image is a persistent intake refusal; nonzero is transient
         // pin pressure, retried when ownership permits admission, without I/O
         // while pressure persists. Neither state certifies GPU residency.
         std::size_t waiting_for_bytes = 0;
     };
+    struct Intake;
+    class Worker;
     struct Memo { std::string key; std::uint64_t revision = 0; };
     struct RequestHash { std::size_t operator()(const Request &) const noexcept; };
     struct MatchMemo { std::uint64_t revision = 0; SourceMatch match; };
@@ -201,6 +211,7 @@ private:
     std::vector<Palette> palettes_;
     OverrideResolver overrides_;
     std::unordered_map<std::string,Cached> cache_;
+    std::unique_ptr<Worker> worker_;
     std::unordered_map<Request,Memo,RequestHash> memo_;
     std::shared_ptr<const at1::resources::SourceCatalog> source_catalog_;
     std::unordered_map<Request,MatchMemo,RequestHash> matches_;
@@ -217,5 +228,6 @@ private:
     std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused);
     std::shared_ptr<const TextureSnapshot> snapshot_region(const Request &, const TextureRect *, SnapshotStatus *);
     bool can_fit(std::size_t bytes) const;
+    bool finish_intake(Cached &, const OverrideSource &, Intake);
 };
 } // namespace at1::hd

@@ -13,10 +13,26 @@
 #include <bit>
 static_assert(std::endian::native == std::endian::little, "native GS/BC payload stream requires little endian");
 #include <cstdio>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
+#include <exception>
+#include <mutex>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
+#include <thread>
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#elif defined(__linux__)
+#include <sys/resource.h>
+#endif
 
 namespace at1::hd {
 namespace {
@@ -191,8 +207,138 @@ void OverrideResolver::configure(const std::string &root, const std::string &loc
     paths_=std::move(combined); counts_=counts;
     for (const auto &[key,path]:paths_) { (void)path; source_keys_|=key.starts_with("asset-"); }
 }
+
+struct Consumer::Intake {
+    std::shared_ptr<Image> image;
+    std::exception_ptr error;
+    std::size_t bytes = 0;
+    std::uint64_t read_bytes = 0;
+
+    template<class Admit>
+    static Intake read(const OverrideSource &source, const Admit &admit) {
+        Intake result;
+        try {
+            dds::File input(source.path, result.read_bytes);
+            const auto &layout = input.layout();
+            result.bytes = layout.bytes;
+            if (!admit(result.bytes)) return result;
+            auto image = std::make_shared<Image>();
+            image->key = source.key;
+            image->width = layout.width;
+            image->height = layout.height;
+            image->format = layout.format;
+            image->blocks.resize(layout.bytes / 4);
+            image->source = source;
+            input.read_base(image->blocks);
+            image->art_profile = read_art_profile(source, *image);
+            result.image = std::move(image);
+        } catch (...) {
+            result.error = std::current_exception();
+        }
+        return result;
+    }
+};
+
+// The worker receives resolved file identities only. The render owner alone
+// touches VRAM evidence, the replacement cache, and frame batch data.
+class Consumer::Worker {
+public:
+    struct Job {
+        OverrideSource source;
+        Intake intake{};
+        bool ready = false;
+    };
+
+    explicit Worker(std::size_t cache_budget)
+        : cache_budget_(cache_budget), thread_([this] { run(); }) {}
+    ~Worker() {
+        {
+            std::lock_guard lock(mutex_);
+            stop_ = true;
+        }
+        changed_.notify_one();
+        thread_.join();
+    }
+
+    bool enqueue(const OverrideSource &source) {
+        {
+            std::lock_guard lock(mutex_);
+            if (jobs_.size() == job_limit) return false;
+            jobs_.push_back(std::make_unique<Job>(Job{source}));
+        }
+        changed_.notify_one();
+        return true;
+    }
+
+    std::unique_ptr<Job> take(std::size_t remaining, bool first) {
+        std::unique_ptr<Job> job;
+        {
+            std::lock_guard lock(mutex_);
+            if (jobs_.empty() || !jobs_.front()->ready) return {};
+            const auto &intake = jobs_.front()->intake;
+            const auto payload = intake.image ? intake.bytes : 0;
+            if (!first && payload > remaining) return {};
+            job = std::move(jobs_.front());
+            jobs_.pop_front();
+            --started_;
+            staged_ -= payload;
+        }
+        changed_.notify_one();
+        return job;
+    }
+
+private:
+    static constexpr std::size_t job_limit = 16;
+    static constexpr std::size_t staging_budget = 16u << 20;
+    const std::size_t cache_budget_;
+    std::mutex mutex_;
+    std::condition_variable changed_;
+    std::deque<std::unique_ptr<Job>> jobs_;
+    std::size_t started_ = 0, staged_ = 0;
+    bool stop_ = false;
+    std::thread thread_;
+
+    void run() {
+#if defined(_WIN32)
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__linux__)
+        setpriority(PRIO_PROCESS, 0, 5);
+#endif
+        for (;;) {
+            Job *job;
+            {
+                std::unique_lock lock(mutex_);
+                changed_.wait(lock, [this] { return stop_ || started_ < jobs_.size(); });
+                if (stop_) return;
+                job = jobs_[started_++].get();
+            }
+            std::size_t reserved = 0;
+            auto intake = Intake::read(job->source, [&](std::size_t bytes) {
+                if (bytes > cache_budget_) return false;
+                std::unique_lock lock(mutex_);
+                changed_.wait(lock, [&] {
+                    return stop_ || staged_ == 0 ||
+                           (bytes <= staging_budget && staged_ <= staging_budget - bytes);
+                });
+                if (stop_) return false;
+                staged_ += bytes;
+                reserved = bytes;
+                return true;
+            });
+            std::lock_guard lock(mutex_);
+            if (!intake.image) staged_ -= reserved;
+            job->intake = std::move(intake);
+            job->ready = true;
+        }
+    }
+};
+
+Consumer::Consumer(Locate locate, std::size_t budget) : locate_(std::move(locate)), budget_(budget) {}
+Consumer::~Consumer() = default;
+
 void Consumer::configure(const std::string &root, const std::string &locale_root,
-                         const std::string &native_fixes_root) {
+                         const std::string &native_fixes_root, UserHdLoading user_hd_loading) {
+    worker_.reset();
     enabled_=false; ++generation_; overrides_={}; cache_.clear(); memo_.clear(); stats_={};
     // Changing an art selection does not write GS memory. Keep original HUD
     // evidence across pack changes; retain the existing no-HUD reset contract.
@@ -203,8 +349,34 @@ void Consumer::configure(const std::string &root, const std::string &locale_root
     if (enabled_ || source_catalog_ || original_tracking_) ensure_tracking();
     if (!enabled_) return;
     const auto &n=overrides_.counts();
+    if (n.user_hd && user_hd_loading == UserHdLoading::background) {
+        try {
+            worker_ = std::make_unique<Worker>(budget_);
+        } catch (const std::exception &e) {
+            std::fprintf(stderr, "[native-hd] could not start texture reader: %s\n", e.what());
+        }
+    }
     std::fprintf(stderr,"[native-hd] indexed=%zu hd=%zu locale=%zu fixes=%zu budget=%zu bytes (no preload)\n",
                  overrides_.indexed(),n.user_hd,n.localization,n.native_fix,budget_);
+}
+
+void Consumer::publish_ready() {
+    if (!worker_) return;
+    constexpr std::size_t frame_budget = 4u << 20;
+    std::size_t remaining = frame_budget;
+    // One larger base level may progress by itself. The limit applies to new
+    // cache arrivals, never to images already visible in successive frames.
+    while (auto job = worker_->take(remaining, remaining == frame_budget)) {
+        const auto it = cache_.find(job->source.key);
+        auto &entry = it->second; // a pending entry is retained until its job completes
+        entry.pending = false;
+        const auto bytes = job->intake.image ? job->intake.bytes : 0;
+        if (!finish_intake(entry, job->source, std::move(job->intake)))
+            cache_.erase(it);
+        else if (entry.image)
+            ++stats_.streamed;
+        remaining -= std::min(remaining, bytes);
+    }
 }
 void Consumer::reset() {
     if (!enabled_ && !source_catalog_ && !original_tracking_) { clear_tracking(); return; }
@@ -512,6 +684,7 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
     auto it=cache_.find(cache_key);
     if (it!=cache_.end() && it->second.waiting_for_bytes) {
         if (!can_fit(it->second.waiting_for_bytes)) {
+            if (refused && worker_ && file->layer==OverrideLayer::user_hd) *refused=false;
             ++stats_.cache_pressure; ++stats_.reject;
             return {}; // no repeated disk read/decode while the same pins block admission
         }
@@ -524,32 +697,20 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
             // refusal states: can_fit and eviction ignore their absent payload.
             it=cache_.try_emplace(cache_key).first;
             auto &c=it->second;
-            dds::File input(file->path,stats_.dds_read_bytes);
-            const auto &layout=input.layout();
-            const auto n=layout.bytes;
-            if (n>budget_) {
-                ++stats_.over_budget; ++stats_.reject;
-                if (stats_.over_budget<=8) std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",cache_key.c_str(),n,budget_);
-            } else if (!can_fit(n)) {
-                c.waiting_for_bytes=n; ++stats_.cache_pressure; ++stats_.reject;
-            } else {
-                // Admit only after header/budget checks. Read straight into the
-                // retained base level: the renderer never consumes file mips,
-                // and a second whole-file allocation serves no consumer.
-                auto im=std::make_shared<Image>();
-                im->width=layout.width; im->height=layout.height; im->format=layout.format;
-                im->blocks.resize(n/4); im->key=cache_key; im->source=*file;
-                input.read_base(im->blocks);
-                im->art_profile=read_art_profile(*file,*im);
-                while (stats_.cachebytes>budget_-n) {
-                    auto victim=cache_.end();
-                    for (auto v=cache_.begin();v!=cache_.end();++v)
-                        if (v->second.image && v->second.image.use_count()==1 && (victim==cache_.end() || v->second.used<victim->second.used)) victim=v;
-                    require(victim!=cache_.end(),"HD cache ownership changed during admission");
-                    stats_.cachebytes-=victim->second.image->blocks.size()*4; cache_.erase(victim); ++stats_.evict;
+            if (worker_ && file->layer==OverrideLayer::user_hd) {
+                if (!worker_->enqueue(*file)) {
+                    cache_.erase(it);
+                    if (refused) *refused=false;
+                    ++stats_.queue_full;
+                    return {};
                 }
-                stats_.cachebytes+=n; c.image=std::move(im); ++stats_.load;
-                if (stats_.load<=16) std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u format=%s layer=%s\n",cache_key.c_str(),c.image->width,c.image->height,(c.image->format==1 ? "BC1" : c.image->format==2 ? "BC2" : c.image->format==3 ? "BC3" : c.image->format==4 ? "RGBA8" : "BGRA8"),override_layer_name(c.image->source.layer));
+                c.pending=true;
+            } else {
+                auto intake=Intake::read(*file, [this](std::size_t bytes) { return can_fit(bytes); });
+                if (!finish_intake(c, *file, std::move(intake))) {
+                    cache_.erase(it);
+                    return {};
+                }
             }
         } catch (const std::bad_alloc &) {
             // Resource pressure is not evidence that these bytes are corrupt.
@@ -557,14 +718,64 @@ std::shared_ptr<const Image> Consumer::lookup_selected(const Request &r,std::str
             // allocation failure. All throwing allocations precede eviction.
             if (it!=cache_.end()) cache_.erase(it);
             ++stats_.cache_pressure; ++stats_.reject; return {};
-        } catch (const std::exception &e) {
-            ++stats_.bad_dds; ++stats_.reject;
-            if (stats_.bad_dds<=8) std::fprintf(stderr,"[native-hd] reject key=%s layer=%s: %s\n",cache_key.c_str(),override_layer_name(file->layer),e.what());
         }
     }
     it->second.used=++clock_;
-    if (refused) *refused=!it->second.image;
+    // A pending optional image can still use the certified original snapshot.
+    // A corrupt selected image retains the existing GS fallback contract.
+    if (refused) *refused=!it->second.image && !it->second.pending;
     return it->second.image;
+}
+
+bool Consumer::finish_intake(Cached &entry, const OverrideSource &source, Intake intake) {
+    stats_.dds_read_bytes += intake.read_bytes;
+    if (intake.error) {
+        try {
+            std::rethrow_exception(intake.error);
+        } catch (const std::bad_alloc &) {
+            // A transient allocation failure must never poison the key.
+            ++stats_.cache_pressure; ++stats_.reject;
+            return false;
+        } catch (const std::exception &e) {
+            ++stats_.bad_dds; ++stats_.reject;
+            if (stats_.bad_dds<=8)
+                std::fprintf(stderr,"[native-hd] reject key=%s layer=%s: %s\n",source.key.c_str(),override_layer_name(source.layer),e.what());
+            return true;
+        }
+    }
+    const auto n = intake.bytes;
+    if (n > budget_) {
+        ++stats_.over_budget; ++stats_.reject;
+        if (stats_.over_budget<=8)
+            std::fprintf(stderr,"[native-hd] budget refusal key=%s bytes=%zu budget=%zu\n",source.key.c_str(),n,budget_);
+        return true;
+    }
+    if (!intake.image || !can_fit(n)) {
+        entry.waiting_for_bytes=n;
+        ++stats_.cache_pressure; ++stats_.reject;
+        return true;
+    }
+    // Publish only a fully validated image. The worker cannot evict anything,
+    // and a pinned cache at the frame boundary leaves its residents intact.
+    while (stats_.cachebytes > budget_-n) {
+        auto victim=cache_.end();
+        for (auto v=cache_.begin();v!=cache_.end();++v)
+            if (v->second.image && v->second.image.use_count()==1 &&
+                (victim==cache_.end() || v->second.used<victim->second.used)) victim=v;
+        require(victim!=cache_.end(),"HD cache ownership changed during admission");
+        stats_.cachebytes-=victim->second.image->blocks.size()*4;
+        cache_.erase(victim);
+        ++stats_.evict;
+    }
+    stats_.cachebytes+=n;
+    entry.image=std::move(intake.image);
+    entry.used=++clock_;
+    ++stats_.load;
+    if (stats_.load<=16)
+        std::fprintf(stderr,"[native-hd] load key=%s size=%ux%u format=%s layer=%s\n",source.key.c_str(),entry.image->width,entry.image->height,
+                     (entry.image->format==1 ? "BC1" : entry.image->format==2 ? "BC2" : entry.image->format==3 ? "BC3" : entry.image->format==4 ? "RGBA8" : "BGRA8"),
+                     override_layer_name(source.layer));
+    return true;
 }
 std::shared_ptr<const TextureSnapshot> Consumer::snapshot(const Request &r,SnapshotStatus *status) {
     return snapshot_region(r,nullptr,status);
@@ -756,9 +967,10 @@ bool Consumer::can_fit(std::size_t bytes) const {
 void Consumer::report() const {
     if (!enabled_) return;
     const auto &s=stats_;
-    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu\n",
+    std::fprintf(stderr,"[native-hd] lookup=%llu hit=%llu load=%llu draw=%llu reject=%llu cachebytes=%zu incoherent=%llu unsupported=%llu bad_dds=%llu evict=%llu cache_pressure=%llu over_budget=%llu dds_read_bytes=%llu streamed=%llu queue_full=%llu\n",
         (unsigned long long)s.lookup,(unsigned long long)s.hit,(unsigned long long)s.load,(unsigned long long)s.draw,(unsigned long long)s.reject,s.cachebytes,
         (unsigned long long)s.incoherent,(unsigned long long)s.unsupported,(unsigned long long)s.bad_dds,(unsigned long long)s.evict,
-        (unsigned long long)s.cache_pressure,(unsigned long long)s.over_budget,(unsigned long long)s.dds_read_bytes);
+        (unsigned long long)s.cache_pressure,(unsigned long long)s.over_budget,(unsigned long long)s.dds_read_bytes,
+        (unsigned long long)s.streamed,(unsigned long long)s.queue_full);
 }
 } // namespace at1::hd
