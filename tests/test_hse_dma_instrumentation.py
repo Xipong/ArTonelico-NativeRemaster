@@ -22,7 +22,7 @@ def test_composed_source():
         if name in owner.SPANS:assert owner.inverse(dma.inverse(changed,name),name)==original
 
 @pytest.mark.parametrize('sprite_capture', [False, True])
-def test_exact_field_marker_predecessor_preserves_hse_routing(sprite_capture):
+def test_unmodified_field_marker_predecessor_preserves_hse_routing(sprite_capture):
     import instrument_widescreen_units as wide
     from instrument_scene_units import instrument_sprite_capture
 
@@ -33,38 +33,31 @@ def test_exact_field_marker_predecessor_preserves_hse_routing(sprite_capture):
     name = 'unit_0009.cpp'
     files = {n: (generated / n).read_bytes() for n in wide.COMPOSITION_UNITS}
     transformed, _ = wide.composition_transform(files, apply=True)
+    assert name not in transformed
 
-    def predecessor(source):
-        if sprite_capture:
-            source = instrument_sprite_capture(source, name)
-        return owner.instrument(source, name)
-
-    raw = predecessor(files[name].decode())
-    wide_input = predecessor(transformed[name].decode())
-    standalone = dma.instrument(raw, name)
-    composed = dma.instrument(wide_input, name)
-    assert dma.inverse(standalone, name) == raw
-    assert dma.inverse(composed, name) == wide_input
-
-    unwrapped = composed.replace(wide.INCLUDE, '', 1)
+    original = (generated / name).read_text()
+    if sprite_capture:
+        original = instrument_sprite_capture(original, name)
+    before = owner.instrument(original, name)
+    changed = dma.instrument(before, name)
+    assert dma.inverse(changed, name) == before
+    assert wide.INCLUDE not in changed
     for offset, reg in ((64, 14), (96, 15)):
-        value = f'c.r[{reg}].w[0]'
-        call = f'ps2::at1_widescreen::session().field_marker_x(c, {value})'
-        store = f'    st32((c.r[12].w[0] + {offset}u), {value});\n'
-        observed = wide.observed_store(store, call)
-        assert unwrapped.count(observed) == 1
-        unwrapped = unwrapped.replace(observed, store, 1)
-    assert unwrapped == standalone
+        store = f'    st32((c.r[12].w[0] + {offset}u), c.r[{reg}].w[0]);\n'
+        assert changed.count(store) == before.count(store) > 0
+    with pytest.raises(ValueError, match='source body drift'):
+        dma.instrument(before.replace('L_00126790:\n', 'L_00126790:\n    // append-span drift\n', 1), name)
 
-    for drift in (
-        wide_input.replace(wide.INCLUDE, '', 1),
-        wide_input.replace('field_marker_x(c, c.r[14]', 'field_marker_x(c, c.r[13]', 1),
-        wide_input.replace('    (void)ps2::at1_widescreen::session().field_marker_x(c, c.r[15].w[0]);\n', '', 1),
-        wide_input.replace('L_00126790:\n', 'L_00126790:\n    // unrelated append-span drift\n', 1),
-    ):
-        assert drift != wide_input
-        with pytest.raises(ValueError):
-            dma.instrument(drift, name)
+
+def test_append_span_does_not_accept_added_legacy_observers(monkeypatch):
+    name = 'unit_0009.cpp'
+    lo, hi, _, elf_hash = dma.SPANS[name]
+    raw = '    st32((c.r[12].w[0] + 64u), c.r[14].w[0]);\n'
+    monkeypatch.setitem(dma.SPANS, name, (lo, hi, hashlib.sha256(raw.encode()).hexdigest(), elf_hash))
+    dma.validate_body(raw, name)
+    with pytest.raises(ValueError, match='source body drift'):
+        dma.validate_body(raw + '    (void)ps2::at1_widescreen::session().field_marker_x(c, c.r[14].w[0]);\n', name)
+
 
 def test_delivery():
     for name in ('resource_profile.py','package_port.py','build_windows.py','instrument_resource_units.py'):

@@ -36,7 +36,6 @@ WORDS = {
     0x11a110: 0xfe6e0048, 0x11a1b0: 0xfe710058,
     0x114e98: 0xfd8e0030, 0x114f14: 0xfd8e0040,
     0x120c90: 0xfdf10048, 0x120c98: 0xfdf00058,
-    0x12684c: 0xad8e0040, 0x126854: 0xad8f0060,
     0x131e28: 0xfd8e0048, 0x131ed8: 0xfd8e0058,
     0x1329b4: 0x7dcf0010, 0x1329c8: 0x7dcf0010,
     0x14d548: 0x0280202d, 0x14d54c: 0x0c044611, 0x14d550: 0x0200282d,
@@ -52,7 +51,6 @@ COMPOSITION_UNITS = {
     'unit_0005.cpp': '54a7949da91f9bf48d99fa5b0fcc4754b7656c11ed64c233ce1283999ef01c69',
     'unit_0006.cpp': '1455e7f249d701dc09bfd907d0c158a4bf6ecf8fbe7746656a4a887282070934',
     'unit_0008.cpp': 'a83d52803315076f17d341923b2a6d2c9a44f2e7b81ad9cfee3adc287c77bbdc',
-    'unit_0009.cpp': '558487100037d16ad62720edff311d2019a7a3d303c5327199f9893178f27818',
     'unit_000C.cpp': '2b998140d4d3a91928c6cd25d1731558f7feaa15f116411f0733ab5b2d60cd68',
     'unit_0013.cpp': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
     'unit_0032.cpp': '6d832a62aaf209d4814ca47c027e851bb5065b77597118d7773bfa38e75229d5',
@@ -81,9 +79,6 @@ BATTLE_HUD_TILES = ((0x120590, '00120570', '00120620', 13, 15, 72),
                     (0x1205c0, '00120570', '00120620', 13, 14, 88),
                     (0x1209c8, '001209B8', '001209E8', 15, 17, 72),
                     (0x1209d0, '001209B8', '001209E8', 15, 16, 88))
-FIELD_MARKER_UNIT = 'unit_0009.cpp'
-FIELD_MARKER_START, FIELD_MARKER_END = 'L_00126844:\n', 'L_0012687C:\n'
-FIELD_MARKER_SITES = ((0x12684c, 14, 64), (0x126854, 15, 96))
 FALLBACK_SITES = ((0x1329b4, 18), (0x1329c8, 19))
 MOVIE_ANCHOR = 'L_0014D554:\n    c.budget -= 2;\n'
 MOVIE_CALL = f'    {SESSION}.movie_packet();\n'
@@ -361,34 +356,12 @@ def composition_transform(files, apply):
         if apply:
             new = hud_value_store(old,f'party_panel_xyz(c, 0x49d7c8u, {value})',base,offset,value)
             texts[name] = text[:a] + body.replace(old, new, 1) + text[b:]
-    # The source-scoped field marker uses separate 32-bit X lanes, not packed
-    # XYZ. Observe the two final stores, leaving their values, guest registers,
-    # neighboring Y/Z/UV writes, branch destinations and budget untouched.
-    name = FIELD_MARKER_UNIT
-    text = texts[name]
-    if text.count(FIELD_MARKER_START) != 1 or text.count(FIELD_MARKER_END) != 1:
-        raise ValueError('field marker block boundaries drift')
-    a, b = text.index(FIELD_MARKER_START), text.index(FIELD_MARKER_END)
-    body = text[a:b]
-    if b <= a or re.search(r'^L_[0-9A-F]+:', body[len(FIELD_MARKER_START):], re.M):
-        raise ValueError('field marker block boundaries drift')
-    for pc, src, offset in FIELD_MARKER_SITES:
-        value = f'c.r[{src}].w[0]'
-        old = f'    st32((c.r[12].w[0] + {offset}u), {value});\n'
-        new = observed_store(old, f'{SESSION}.field_marker_x(c, {value})')
-        if body.count(old) != 1:
-            raise ValueError(f'field marker X store drift {pc:08X}')
-        hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'field marker X value', 'statement_sha256': sha(old.encode())}
-        if apply:
-            body = body.replace(old, new, 1)
-    if apply:
-        texts[name] = text[:a] + body + text[b:]
     for pc, src in FALLBACK_SITES:
         name = 'unit_000C.cpp'
         load = f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
         store = '    st128((c.r[14].w[0] + 16u) & ~15u, c.r[15]);\n'
         old = load + store
-        new = load + observed_store(store, f'{SESSION}.text_fallback_xyz(c, c.r[15])')
+        new = load + observed_store(store, f'{SESSION}.observe_text_cache_miss(c)')
         if texts[name].count(old) != 1:
             raise ValueError(f'composition fallback XYZ store drift {pc:08X}')
         hooks[f'{pc:08X}'] = {'unit': name, 'kind': 'packed XYZ value', 'statement_sha256': sha(old.encode())}

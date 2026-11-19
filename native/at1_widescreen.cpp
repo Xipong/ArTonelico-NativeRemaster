@@ -275,18 +275,6 @@ bool title_sprite(std::uint32_t sp, std::uint32_t record, std::uint32_t sprite) 
 }
 }
 
-std::uint32_t Patch::field_marker_x(const Cpu &c, std::uint32_t x) noexcept {
-    // The two GS sprite edges share the projected actor anchor (12.4).
-    // Keep that world position; correct only the local displacement.
-    if (!compose_ui()) return x;
-    const auto sp = c.r[29].w[0];
-    if (!stack_fits(sp, 196) || ld32(sp+120) != 0x1c77ec || ld32(sp+192) != 0x1c74e8)
-        return x;
-    const std::int64_t anchor = static_cast<std::int32_t>(ld32(sp+24));
-    const std::int64_t delta = static_cast<std::int32_t>(x) - anchor;
-    return static_cast<std::uint32_t>(anchor + (3*delta + (delta < 0 ? -2 : 2))/4);
-}
-
 std::uint64_t Patch::panel_xyz(const Cpu &c, std::uint32_t sprite, std::uint64_t xyz) noexcept {
     // 118b58 (type 0) -> 114a28 (32-byte wrapper) -> 1147e8 (64).
     // The wrapper leaves s5/r21 intact; its saved value is the descriptor.
@@ -859,16 +847,14 @@ std::uint64_t Patch::text_xyz(std::uint64_t xyz) noexcept {
     return centered_xyz(xyz);
 }
 
-Reg128 Patch::text_fallback_xyz(const Cpu &c, Reg128 xyz) noexcept {
+void Patch::observe_text_cache_miss(const Cpu &c) noexcept {
     const auto stack = std::uint64_t(c.r[29].w[0]);
     // Saved caller at +48 belongs to 13288c's exact 64-byte frame. Only the
     // font-cache-miss call (not arbitrary coloured-rectangle users) is covered.
     if (!compose_ui() || stack > kRamSize-64 || (stack & 15) ||
         ld32(std::uint32_t(stack+48)) != 0x1320ac ||
-        c.r[18].w[0] != 0x58ded0 || c.r[19].w[0] != 0x58dee0) return xyz;
+        c.r[18].w[0] != 0x58ded0 || c.r[19].w[0] != 0x58dee0) return;
     ++frame_ui_;
-    xyz.w[0] = std::uint32_t(centered_xyz(xyz.w[0]));
-    return xyz;
 }
 
 void Patch::movie_packet() noexcept {

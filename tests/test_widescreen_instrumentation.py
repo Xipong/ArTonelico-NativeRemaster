@@ -123,24 +123,17 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         '003424C0', '001A2520', '0010F784', '0010F7BC',
         '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
-        '00120C90', '00120C98', '0012684C', '00126854', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
+        '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
         '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0',
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
     assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
         '    ps2::at1_encounter_gauge::prepare_tint(c);\n', '    // fake prep\n').replace(
         '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
-    owner = 'unit_0009.cpp'
-    expected = wide.INCLUDE + before[owner].decode()
-    for pc, offset, reg, word in [('0012684C', 64, 14, 'AD8E0040'), ('00126854', 96, 15, 'AD8F0060')]:
-        assert result['hooks'][pc]['unit'] == owner
-        assert binding['elf']['words'][pc] == word
-        rhs = f'c.r[{reg}].w[0]'
-        old = f'    st32((c.r[12].w[0] + {offset}u), {rhs});\n'
-        expected = expected.replace(old, old + f'    (void)ps2::at1_widescreen::session().field_marker_x(c, {rhs});\n', 1)
-    assert (output / owner).read_text() == expected
+    # The old field-marker patch is retired; widescreen must not touch its unit.
+    assert (output / 'unit_0009.cpp').read_bytes() == before['unit_0009.cpp']
     # Strip only standalone host observations. Every original UI store and
-    # register operation, including packed fallback glyphs and marker lanes,
+    # register operation, including packed glyph cache misses,
     # must remain byte-identical. The encounter preparation is a separate
     # existing native producer and is checked above.
     import re
@@ -223,7 +216,7 @@ def test_even_a_fresh_snapshot_refuses_unknown_statements_labels_or_owners(bound
     assert not (tmp_path / 'wide').exists()
 
 
-@pytest.mark.parametrize('kind', ['hash', 'word', 'marker-word', 'mapping', 'truncated'])
+@pytest.mark.parametrize('kind', ['hash', 'word', 'glyph-word', 'mapping', 'truncated'])
 def test_elf_full_hash_mapping_and_each_word_gate(bound, tmp_path, monkeypatch, kind):
     source, elf, _ = bound
     data = bytearray(elf.read_bytes())
@@ -231,17 +224,17 @@ def test_elf_full_hash_mapping_and_each_word_gate(bound, tmp_path, monkeypatch, 
         data[-1] ^= 1
     elif kind == 'word':
         data[0x3424c4 - 0xff000] ^= 1
-    elif kind == 'marker-word':
-        data[0x126854 - 0xff000] ^= 1
+    elif kind == 'glyph-word':
+        data[0x1329c8 - 0xff000] ^= 1
     elif kind == 'mapping':
         data[56] ^= 1
     else:
         data = data[:100]
     path = tmp_path / 'wrong.elf'
     path.write_bytes(data)
-    if kind in ['word', 'marker-word', 'mapping']:
+    if kind in ['word', 'glyph-word', 'mapping']:
         monkeypatch.setattr(wide, 'ELF_SHA256', wide.sha(data))
-    with pytest.raises(ValueError, match={'hash': 'SHA-256', 'word': 'instruction drift', 'marker-word': 'instruction drift',
+    with pytest.raises(ValueError, match={'hash': 'SHA-256', 'word': 'instruction drift', 'glyph-word': 'instruction drift',
                                          'mapping': 'mapping drift', 'truncated': 'SHA-256'}[kind]):
         wide.snapshot(source, path)
 
@@ -400,7 +393,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     assert 'PASS production inline session hooks' in actual.stdout
 
 
-@pytest.mark.parametrize('unit', ['0003', '0005', '0006', '0008', '0009', '000C', '0013'])
+@pytest.mark.parametrize('unit', ['0003', '0005', '0006', '0008', '000C', '0013'])
 def test_composition_complete_unit_drift_is_refused_even_after_fresh_snapshot(bound, unit):
     source, elf, _ = bound
     p = source / f'unit_{unit}.cpp'
