@@ -11,7 +11,12 @@ stores for widescreen.
 This moves presentation of **submitted geometry** to a native wide viewport.
 The native renderer also owns horizontal visibility at three authenticated
 scene-actor sprite continuations; see [native actor visibility](native-actor-visibility.md).
-Earlier model visibility decisions remain a separate migration boundary.
+It also admits an original eight-corner model bound in the wider viewport for
+the verified non-sorted model path, types 0 and 5. This requires a supported
+render callback graph, stable control metadata and enough original packet
+buffer capacity; see [native model visibility](native-model-visibility.md).
+The sorted model path, Anime/Skin handlers and the documented additional
+animation/effect paths retain their original early visibility decisions.
 An object rejected before it produces geometry cannot be reconstructed from
 the GS command stream. Full horizontal scene coverage therefore remains an
 open migration requirement, and this change must not be presented as complete
@@ -119,6 +124,14 @@ boundaries are documented with the actor fixture; they do not stand in for a
 complete game session. The HUD endpoint at `0x1205C0` is an original conditional
 branch delay-slot store. Its observer runs after that store on either branch,
 while the branch condition is evaluated before the store exactly once.
+
+Model fixtures execute the original transform, projector and both model
+callers, keeping the complete model render function as an explicit controlled
+boundary. A separate original camera/HiPClip/Shape/DMA fixture checks that
+fringe coordinates survive the hardware guardband and produce the original
+matrix and mesh packet references. The graph admission has independent
+ordinary-input and refusal checks. These establish the documented bounded
+contracts, not coverage of every resource graph in the game.
 
 GPU checks must compile the complete shipping shader and exercise native
 projection with pixel readback, including offscreen fringe geometry, explicit
