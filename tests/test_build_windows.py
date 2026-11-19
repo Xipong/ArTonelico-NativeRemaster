@@ -587,7 +587,7 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
-                        for name in ('at1_native_ui.hpp', 'at1_text_layout.hpp', 'at1_pc_settings_model.hpp'):
+                        for name in ('at1_native_ui.hpp', 'at1_text_layout.hpp', 'at1_pc_settings_model.hpp', 'at1_ui_coordinates.hpp'):
                             public = 'native/' + name
                             result['module_sources'][public] = module.digest(ROOT / public)
                         result['source_profile'] = module.ui_source_profile(ROOT)
@@ -1402,6 +1402,8 @@ def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypat
     ('ui_text', 'native/at1_system_menu.cpp', 'hash'),
     ('ui_text', 'native/at1_native_ui.hpp', 'hash'),
     ('ui_text', 'native/at1_native_ui.hpp', 'missing'),
+    ('ui_text', 'native/at1_ui_coordinates.hpp', 'missing'),
+    ('ui_text', 'native/at1_ui_coordinates.hpp', 'hash'),
     ('ui_text', 'native/at1_native_ui_bridge.hpp', 'unknown'),
     ('ui_text', 'native/unrelated.hpp', 'unknown'),
     ('name_text', 'native/at1_name_text.cpp', 'hash'),

@@ -1333,8 +1333,8 @@ def main() -> int:
                     if mode == 'texture_label':
                         expected.update({name: canonical_sources[name] for name in TEXTURE_LABEL_NATIVE_SOURCES})
                     if mode == 'ui_text':
+                        expected.update({name: canonical_sources[name] for name in SYSTEM_NATIVE_SOURCES})
                         expected['native/at1_text_layout.hpp'] = canonical_sources['native/at1_text_layout.hpp']
-                        expected['native/at1_pc_settings_model.hpp'] = canonical_sources['native/at1_pc_settings_model.hpp']
                     same_binding(transformed.get('module_sources', {}), expected,
                                  ('UI' if mode == 'ui_text' else 'Name')+' module source binding')
                     receipt[mode+'_hooks']['staged_module_sources'] = {
