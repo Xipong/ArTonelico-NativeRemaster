@@ -33,7 +33,23 @@ template<class Condition> void until(Condition ready){
  assert(ready());
 }
 int main(){
- SDL_setenv("SDL_AUDIODRIVER","dummy",1);assert(SDL_Init(SDL_INIT_AUDIO)==0);
+ SDL_setenv("SDL_VIDEODRIVER","dummy",1);
+ SDL_setenv("SDL_AUDIODRIVER","at1-unavailable-audio-backend",1);
+ // Exercise the same SDL subsystem request as open_window. A backend failure
+ // must leave keyboard/controller/window startup available to the player.
+ assert(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER)==0);
+ assert(SDL_WasInit(SDL_INIT_AUDIO)==0);
+ {
+  ps2sound::SoundPipe pipe;g_pipe=&pipe;
+  assert(!g_audio.start(SDL_GetTicks64(),g_audio_ops));
+  assert(!g_audio.id()&&callbacks==0&&SDL_WasInit(SDL_INIT_AUDIO)==0);
+  assert((SDL_WasInit(SDL_INIT_VIDEO)&SDL_INIT_VIDEO)!=0);
+  SDL_setenv("SDL_AUDIODRIVER","dummy",1);
+  g_audio.added(false,SDL_GetTicks64());
+  until([]{recover_audio_device();return g_audio.id()!=0;});
+  until([]{return callbacks.load()>0;});
+  g_audio.stop(g_audio_ops);assert(in_callback==0);
+ }
  for(unsigned buffer:{256u,512u,1024u,2048u})for(bool stretch:{false,true}){
   g_audio_ops.buffer_frames=std::uint16_t(buffer);expected_frames=buffer;
   ps2sound::PipeConfig config;config.stretch=stretch;ps2sound::SoundPipe pipe(config);g_pipe=&pipe;
@@ -64,5 +80,5 @@ int main(){
   g_audio.stop(g_audio_ops);assert(in_callback==0);const auto ended=callbacks.load();
   SDL_Delay(30);recover_audio_device();assert(callbacks==ended&&!g_audio.id());
  }
- SDL_Quit();std::puts("real SDL dummy callback close/reopen, 4 requested buffers, background mute/focus, format, silence and resumed output PASS");
+ SDL_Quit();std::puts("real SDL failed-backend startup/recovery, callback close/reopen, 4 requested buffers, background mute/focus, format, silence and resumed output PASS");
 }

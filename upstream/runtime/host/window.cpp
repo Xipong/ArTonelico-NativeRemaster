@@ -2123,6 +2123,12 @@ struct AudioOutputOps {
     }
     std::uint16_t buffer_frames=1024; // frozen startup request; hotplug keeps it
     std::uint32_t open() {
+        // Audio is optional for starting the player. A missing backend can
+        // recover on a later poll without recreating the window or game state.
+        if(!(SDL_WasInit(SDL_INIT_AUDIO)&SDL_INIT_AUDIO)&&SDL_InitSubSystem(SDL_INIT_AUDIO)!=0) {
+            if(!missing_reported)std::fprintf(stderr,"[audio] backend unavailable, game stays clock-paced; retrying: %s\n",SDL_GetError());
+            missing_reported=true;return 0;
+        }
         SDL_AudioSpec want{},have{};want.freq=48000;want.format=AUDIO_S16SYS;
         want.channels=2;want.samples=buffer_frames;want.callback=audio_callback;
         if(!requested_name.empty()) {
@@ -2370,7 +2376,7 @@ bool open_window(bool fullscreen) {
     g_beep_on = no_beep.empty() || no_beep == "0";
     g_pad_log = !pad_log.empty() && pad_log != "0";
     if (!script.empty()) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMECONTROLLER) != 0) {
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         std::fprintf(stderr, "SDL: %s\n", SDL_GetError());
         return false;
     }
