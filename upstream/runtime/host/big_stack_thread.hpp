@@ -95,7 +95,7 @@ private:
     static void *enter(void *self) {
         reserve_crash_stack();
         auto *me = static_cast<BigStackThread *>(self);
-        // PS2_STACK_EAT_KB=<n> (a test aid of scripts/wine-bench.sh): the thread starts with n KB of its stack already used, to show
+        // PS2_STACK_EAT_KB=<n> (a stack stress test aid): the thread starts with n KB of its stack already used, to show
         // what a game that nests a little deeper than Tekken 5 does on a system with 1 MB stacks (and that the big stack holds).
         if (const char *eat = std::getenv("PS2_STACK_EAT_KB")) me->run_with_used_stack(static_cast<std::size_t>(std::strtoul(eat, nullptr, 10)) << 10);
         else me->body_();
