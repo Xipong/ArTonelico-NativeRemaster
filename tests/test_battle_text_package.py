@@ -33,8 +33,8 @@ def test_battle_text_requires_native_player_labels_and_paired_russian_packages()
         port.validate_ru_options(args)
     args = port.parser().parse_args(['--player', *flags, '--native-labels-package', 'labels'])
     assert port.validate_ru_options(args)
-    args.renderer = 'pcsx2'
-    with pytest.raises(ValueError, match='native PLAYER-only'):
+    args.player = False
+    with pytest.raises(ValueError, match='PLAYER-only'):
         port.validate_ru_options(args)
 
 

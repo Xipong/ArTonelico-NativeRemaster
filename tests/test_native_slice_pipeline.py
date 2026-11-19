@@ -67,21 +67,19 @@ def native_record(stages, labels=False, runtime=R):
                                     'native/at1_native_memory.cpp', 'native/at1_native_memory.hpp',
                                     'native/at1_scene_registry.hpp'])
 def test_atomic_canonical_slice_source_maps(fixture_repo,failure,member):
-    for public,staged in build.SLICE_NATIVE_SOURCES.items():
-        path=fixture_repo/staged;path.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(ROOT/public,path)
-    for name in build.ADX_SOURCES:
-        path=fixture_repo/name;path.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(R/name,path)
+    bw.stage_complete_native_runtime(fixture_repo)
     cmake=fixture_repo/'CMakeLists.txt'
-    cmake.write_text('\n'.join(n for n in (*build.SLICE_NATIVE_SOURCES.values(),*build.ADX_SOURCES) if n.endswith('.cpp')))
-    expected={n:build.digest(ROOT/n) for n in build.SLICE_NATIVE_SOURCES}
-    assert build.validate_native_sources(fixture_repo)==expected
+    profile=dict(ui_text_hooks=True,name_text_hooks=True,battle_pointer_hooks=True,texture_label_hooks=True)
+    expected={n:build.digest(ROOT/n) for n in (*build.native_profile_sources(),build.HD_SAMPLING_SOURCE)}
+    assert build.validate_native_sources(fixture_repo,**profile)==expected
     path=fixture_repo/build.SLICE_NATIVE_SOURCES[member]
     if failure=='missing':path.unlink()
     elif failure=='tampered':path.write_bytes(path.read_bytes()+b'// drift')
     elif failure=='symlink':path.unlink();path.symlink_to(ROOT/member)
     elif failure=='cmake':cmake.write_text('')
     else:(fixture_repo/build.ADX_SOURCES[0]).unlink()
-    with pytest.raises(ValueError,match='canonical|CMake|runtime source missing'):build.validate_native_sources(fixture_repo)
+    with pytest.raises(ValueError,match='canonical|CMake|runtime source missing'):
+        build.validate_native_sources(fixture_repo,**profile)
 
 
 def test_real_selected_receipts_and_strict_generated_tree(composed):

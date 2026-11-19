@@ -124,7 +124,7 @@ def test_scene_capture_delivery():
 
 def test_scene_capture_launcher_target(tmp_path):
     source=(ROOT/'native/port_launcher.cpp').read_text()
-    helper=source[source.index('void scene_capture_target('):source.index('Plan plan(')]
+    helper=source[source.index('void scene_capture_target('):source.index('void present_capture_targets(')]
     assert 'arg == L"--scene-capture"' in source
     assert 'p.environment[L"PS2_SCENE_CAPTURE"]=p.scene_capture;' in source
     assert source.count('scene_capture_target(p);')==2
@@ -134,7 +134,7 @@ def test_scene_capture_launcher_target(tmp_path):
 #include <stdexcept>
 #include <cassert>
 namespace fs=std::filesystem;using W=std::wstring;
-struct Plan{W data=L"/game/user-data",scene_capture,renderer=L"native";};
+struct Plan{W data=L"/game/user-data",scene_capture;};
 void require(bool b,const char*s){if(!b)throw std::runtime_error(s);}
 bool within(const W&c,const W&p){return c==p||c.rfind(p+L"/",0)==0;}
 void no_reparse(const W&p){require(p.find(L"link")==W::npos,"reparse");}
@@ -145,8 +145,7 @@ unsigned GetLastError(){return ERROR_FILE_NOT_FOUND;}
 '''+helper+r'''
 int main(){Plan p;scene_capture_target(p);p.scene_capture=L"/game/user-data/new.json";scene_capture_target(p);
 for(auto bad:{L"/game/out.json",L"/game/user-data",L"/game/user-data/existing.json",L"/game/user-data/new.ppm",L"/game/user-data/link/new.json",L"/game/user-data/missing/new.json"}){
-p.scene_capture=bad;bool rejected=false;try{scene_capture_target(p);}catch(...){rejected=true;}assert(rejected);}
-p.scene_capture=L"/game/user-data/new.json";p.renderer=L"pcsx2";bool rejected=false;try{scene_capture_target(p);}catch(...){rejected=true;}assert(rejected);}
+p.scene_capture=bad;bool rejected=false;try{scene_capture_target(p);}catch(...){rejected=true;}assert(rejected);}}
 '''
     unit=tmp_path/'launcher.cpp';unit.write_text(harness);binary=tmp_path/'launcher'
     subprocess.run(['g++','-std=c++20','-Wall','-Wextra','-Werror','-fsanitize=undefined',str(unit),'-o',str(binary)],check=True)

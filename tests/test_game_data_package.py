@@ -46,7 +46,7 @@ def test_source_export_refuses_retired_runtime_binding(package_case):
     (case.runtime / 'CMakeLists.txt').write_text('add_library(data runtime/src/disc.cpp)\n')
     base.put(case.runtime, 'runtime/src/disc.cpp', b'// Old ISO-only consumer with no PAK reader\n')
     case.rebind_runtime_receipt()
-    assert 'component game-data source absent' in case.call('--check', source=True, success=False)['error']
+    assert 'native source absent from runtime CMake consumer' in case.call('--check', source=True, success=False)['error']
     assert not case.destination.exists()
 
 
