@@ -4,6 +4,11 @@
   "elf_size": 9974324,
   "descriptor_instructions_executed": 470,
   "source_spans": {
+    "strip_texture_allocation": {
+      "begin": "0x00133B5C",
+      "end_exclusive": "0x00133BBC",
+      "sha256": "e8916d590efc01f125bd64d080bfc211303a17e1bae33ef30e97bdf5d79729aa"
+    },
     "title_draw": {
       "begin": "0x002D3504",
       "end_exclusive": "0x002D36E4",
@@ -485,6 +490,8 @@
     "tex0_tbw": 10,
     "upload_and_tex0_base_pointer_global": "0x0058E05C",
     "same_texture_storage_reused_for_each_strip": true,
+    "allocation_blocks_256_bytes": 320,
+    "allocation_pages_8192_bytes": 10,
     "source_bytes_per_strip": 61440
   },
   "sampling_witness": {

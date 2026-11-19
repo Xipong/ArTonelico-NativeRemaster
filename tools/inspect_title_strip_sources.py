@@ -20,6 +20,7 @@ GLOBALS = 0xC3EE20
 MATERIAL = 0xADEC20
 BEGIN, END = 0x133F4C, 0x134024
 SPANS = {
+    'strip_texture_allocation': (0x133B5C, 0x133BBC),
     'title_draw': (0x2D3504, 0x2D36E4),
     'title_background': (0x2D3464, 0x2D3504),
     'background_dispatch': (0x134C34, 0x134D30),
@@ -147,6 +148,8 @@ def inspect(data):
     source.expect_i(0x133EB0, 0x23, 15, 15, -8100)
     source.expect_i(0x133D9C, 0x23, 20, 10, -8100)
     source.expect_i(0x133E08, 0x23, 20, 10, -8100)
+    source.expect_i(0x133B80, 9, 0, 5, 320)
+    source.expect_i(0x133B9C, 9, 0, 5, 320)
     require((0x133ED8, 0x109FAC) in source.calls(0x133E94, BEGIN), 'dimension helper call missing')
     edges = [(0x2D3504, 0x2D36E4, 0x2D3464), (0x2D3464, 0x2D3504, 0x134C34),
              (0x134C34, 0x134D30, 0x1345E8), (0x1345E8, 0x134A38, 0x111844),
@@ -171,6 +174,7 @@ def inspect(data):
                          'tex0_allocation_size': [1024, 32], 'tex0_tbw': 10,
                          'upload_and_tex0_base_pointer_global': '0x0058E05C',
                          'same_texture_storage_reused_for_each_strip': True,
+                         'allocation_blocks_256_bytes': 320, 'allocation_pages_8192_bytes': 10,
                          'source_bytes_per_strip': 61440},
             'sampling_witness': {'canonical_covered_y': [0, 31], 'canonical_v': [0.5, 31.5],
                                  'continuous_tail_example_y': 31.75,

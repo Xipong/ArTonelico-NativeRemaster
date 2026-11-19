@@ -32,6 +32,7 @@ It records exact instruction-span hashes and actual JAL callsites, including:
 | `0x002D3464` → `0x00134C34` → `0x001345E8` | Backdrop animation and strip draw. |
 | `0x00133D20` → `0x00134D6C` | Two sets of 14 upload packets; source advances 61,440 bytes per strip. |
 | `0x00133E94` | Material 1: PSMCT24, authored width 640, height 32. |
+| `0x00133B5C` | Lazily reserves 320 GS blocks for the shared strip texture. |
 | `0x00133F4C` → `0x00134024` | Real descriptor loop, 96-byte stride at `0x00C3EE40`. |
 | `0x00111844` | Ordinary texture sprite packet writer. |
 
@@ -41,6 +42,13 @@ extent is 1024 × 32, while each upload writes 640 × 32. The original draw loop
 replaces this texture's contents before drawing each destination strip. At
 neutral color, full opacity and zero position offset, a separate fast branch can
 transfer the whole backdrop directly.
+
+The allocation at `0x00133B5C` requests 320 256-byte GS blocks: exactly 10 pages
+for 640 × 32 CT24/CT32 storage. The nominal TEX0 extent spans 16 pages. Ownership
+checks over that unused tail can therefore include unrelated render-target
+storage and unnecessarily reject the native scene. Proving the actually sampled
+10-page footprint fixes that admission problem without treating neighboring
+rendered memory as static art.
 
 ## Why this matters to native sampling
 
