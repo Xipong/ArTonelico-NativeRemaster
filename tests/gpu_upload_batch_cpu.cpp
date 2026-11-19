@@ -645,6 +645,10 @@ void wgpuQueueSubmit(WGPUQueue, std::size_t count, const WGPUCommandBuffer *cmd)
     ++fake::submits;
     for (std::size_t i = 0; i < count; ++i) for (auto &op : cmd[i]->ops) op();
 }
+WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue q, std::size_t n, const WGPUCommandBuffer *b) {
+    wgpuQueueSubmit(q, n, b);
+    return fake::submits;
+}
 void wgpuCommandBufferRelease(WGPUCommandBuffer b) { delete b; }
 void wgpuCommandEncoderRelease(WGPUCommandEncoder e) { delete e; }
 void wgpuCommandEncoderCopyBufferToBuffer(WGPUCommandEncoder e, WGPUBuffer from, std::uint64_t off, WGPUBuffer to, std::uint64_t dst, std::uint64_t size) {

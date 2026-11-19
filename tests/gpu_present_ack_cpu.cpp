@@ -13,6 +13,8 @@ std::condition_variable cv;
 std::vector<Ack> acks;
 bool block = false, inside_present = false, release = false;
 int presents = 0, texture_releases = 0, view_releases = 0, acquisitions = 0, submissions = 0;
+bool queue_empty = true;
+std::vector<WGPUSubmissionIndex> waited;
 bool outstanding_image = false;
 WGPUSurfaceGetCurrentTextureStatus acquire = WGPUSurfaceGetCurrentTextureStatus_SuccessOptimal;
 WGPUStatus present_status = WGPUStatus_Success;
@@ -87,9 +89,15 @@ WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder, const WGPUCommand
     return reinterpret_cast<WGPUCommandBuffer>(12);
 }
 void wgpuQueueSubmit(WGPUQueue, std::size_t, const WGPUCommandBuffer *) { ++fake::submissions; }
+WGPUSubmissionIndex wgpuQueueSubmitForIndex(WGPUQueue q, std::size_t n, const WGPUCommandBuffer *b) {
+    wgpuQueueSubmit(q,n,b); return fake::submissions;
+}
 void wgpuCommandBufferRelease(WGPUCommandBuffer) {}
 void wgpuCommandEncoderRelease(WGPUCommandEncoder) {}
-WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool, const WGPUSubmissionIndex *) { return true; }
+WGPUBool wgpuDevicePoll(WGPUDevice, WGPUBool sync, const WGPUSubmissionIndex *index) {
+    if (sync && index) fake::waited.push_back(*index);
+    return fake::queue_empty;
+}
 WGPUFuture wgpuBufferMapAsync(WGPUBuffer, WGPUMapMode, std::size_t, std::size_t, WGPUBufferMapCallbackInfo) { std::abort(); }
 const void *wgpuBufferGetConstMappedRange(WGPUBuffer, std::size_t, std::size_t) { std::abort(); }
 void wgpuBufferUnmap(WGPUBuffer) { std::abort(); }
@@ -105,6 +113,20 @@ int main() {
     using namespace ps2::gs::gpu;
     using fake::check;
     try {
+        // Saturated queue never reuses a still-pending slot. Polling a specific
+        // fence may leave newer work pending; wraparound keeps FIFO order.
+        LiveSubmissions busy;
+        fake::queue_empty = false;
+        const auto start = fake::submissions;
+        for (unsigned i=0; i<LiveSubmissions::limit+3; ++i) {
+            busy.admit(); busy.submit(reinterpret_cast<WGPUCommandBuffer>(12)); busy.poll();
+        }
+        check(busy.size == LiveSubmissions::limit, "in-flight queue was not bounded");
+        check(fake::waited == std::vector<WGPUSubmissionIndex>{unsigned(start+1),unsigned(start+2),unsigned(start+3)},
+              "queue throttling must wait for the oldest indexed submit only");
+        fake::queue_empty = true;
+        busy.poll(); busy.admit();
+        check(!busy.size && fake::waited.size()==3,"empty poll must retire the window without a blocking wait");
         g_surface = reinterpret_cast<WGPUSurface>(1);
         g_surface_width = 1280; g_surface_height = 720;
         g_video_limits.maxTextureDimension2D = 16384;

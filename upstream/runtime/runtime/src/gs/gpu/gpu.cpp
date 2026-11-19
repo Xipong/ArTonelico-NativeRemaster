@@ -2188,6 +2188,32 @@ void query_mapped(WGPUMapAsyncStatus status, WGPUStringView, void *, void *) {
     else g_query_pending = false;
 }
 
+// A CPU submit job is done before Vulkan retires its commands. Bound
+// pending encoders/staging even when no surface acquire throttles compute
+// work. The render owner and post worker are serialized by post::drain.
+struct LiveSubmissions {
+    static constexpr unsigned limit = 8;
+    std::array<WGPUSubmissionIndex, limit> pending{};
+    unsigned size = 0, next = 0;
+    std::atomic<std::uint64_t> waits{0};
+
+    void admit() {
+        if (size < limit) return;
+        if (wgpuDevicePoll(g_device, true, &pending[next])) size = 0;
+        else --size; // Oldest retired; the rest of the queue can remain busy.
+        waits.fetch_add(1, std::memory_order_relaxed);
+        require_live_device();
+    }
+    void submit(WGPUCommandBuffer cmd) {
+        pending[next] = wgpuQueueSubmitForIndex(g_queue, 1, &cmd);
+        next = (next + 1) % limit;
+        ++size;
+    }
+    void poll() {
+        if (wgpuDevicePoll(g_device, false, nullptr)) size = 0;
+    }
+} g_live_submissions;
+
 namespace post {
 // The calls submit() makes after recording, in the same order (upload_data, the parameter records, finish, submit, the timestamps' map,
 // the poll; then present()'s present and releases).
@@ -2208,7 +2234,7 @@ void run(Job &j) {
     const auto finish_from = rb::clock_ns(profile);
     WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(j.enc, nullptr);
     require_live_device();
-    wgpuQueueSubmit(g_queue, 1, &cmd);
+    g_live_submissions.submit(cmd);
     rb::add(profile, rb::queue_submit);
     wgpuCommandBufferRelease(cmd);
     wgpuCommandEncoderRelease(j.enc);
@@ -2221,7 +2247,7 @@ void run(Job &j) {
     }
     {
         rb::Scope polling(profile, rb::post_poll_ns);
-        wgpuDevicePoll(g_device, false, nullptr);
+        g_live_submissions.poll();
     }
     if (j.view) {
         bool presented = false;
@@ -2510,6 +2536,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
         profile_submit(readback);
         return;
     }
+    g_live_submissions.admit();
     ensure_capacity();
     const bool card_work = g_pc_scene && hw::scene_pending();
     if (card_work) hw::scene_prepare(g_data);
@@ -2691,7 +2718,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     {
         wt::Scope s(wt::kSubmit);
         require_live_device();
-        wgpuQueueSubmit(g_queue, 1, &cmd);
+        g_live_submissions.submit(cmd);
         rb::add(profile, rb::queue_submit);
     }
     {
@@ -2713,7 +2740,7 @@ void submit(WGPUTextureView present_view, std::uint64_t present_frame, ReadbackC
     }
     {
         wt::Scope s(wt::kPoll);
-        wgpuDevicePoll(g_device, false, nullptr);
+        g_live_submissions.poll();
     }
     }
     g_commands.clear();
@@ -5027,6 +5054,8 @@ void stats() {
     std::fprintf(stderr, "[gpu] %llu submits, dispatches:", static_cast<unsigned long long>(g_submits));
     for (int i = 0; i < kPipelines; ++i) std::fprintf(stderr, " %s %llu", kEntryPoints[i], static_cast<unsigned long long>(g_dispatches[i]));
     std::fprintf(stderr, "\n");
+    std::fprintf(stderr, "[gpu] live submission limit=%u oldest-fence waits=%llu\n", LiveSubmissions::limit,
+                 static_cast<unsigned long long>(g_live_submissions.waits.load(std::memory_order_relaxed)));
     std::fprintf(stderr, "[gpu] CLUT: %llu requests, %llu current-slot reuses (generation-valid, native no-HD only)\n",
                  static_cast<unsigned long long>(g_clut_requests), static_cast<unsigned long long>(g_clut_reused));
     std::fprintf(stderr, "[gpu] mipmaps: %llu setups (%llu shapes) read levels above 0, %llu setups (%llu shapes) only pick the filter per pixel\n",
