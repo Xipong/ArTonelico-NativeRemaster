@@ -20,7 +20,7 @@ class SystemAudio(unittest.TestCase):
 #include <cassert>
 namespace page=ps2::at1_system_menu;
 
-host_settings::Session g_settings;bool g_system_settings=false,g_system_advanced=false,g_system_audio=false;
+host_settings::Session g_settings;bool g_system_settings=false,g_system_advanced=false,g_system_audio=false,g_system_packs=false;
 struct Desktop {bool focus=true;bool focused()const{return focus;}} g_desktop;
 host_settings::Video g_live_video;
 ps2sound::SoundPipe audio_pipe;ps2sound::SoundPipe* g_pipe=&audio_pipe;

@@ -18,6 +18,7 @@ struct HostView {
     bool next_widescreen = false, aspect_pending = false, render_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
     bool walls_available = false, next_installed_walls = false, walls_pending = false;
+    bool packs=false, packs_available=false, texture_pack_set=false, music_pack_set=false, texture_pack_pending=false, music_pack_pending=false;
     bool soundtrack_available = false, next_installed_soundtrack = false, soundtrack_pending = false;
     bool fullscreen = false;
     bool advanced = false, audio = false, controls = false, key_capture = false;
@@ -56,6 +57,13 @@ inline std::string context_note(const View &view,unsigned selected) {
     if(view.controls)return view.key_capture?"Press a key; Esc cancels":selected==4?"Left/right: next key page":selected==5?"Retry saving bindings":"Select a binding to change";
     if(view.recovery)return selected==6?"Retry restore; back on success":"Restore failed: retry restore";
     if(view.preview)return selected==6?"Restore previous settings":"Keep saves; cancel restores";
+    if(view.packs&&selected<5) {
+        if(selected==0)return view.texture_pack_pending?"Texture change: next launch":view.texture_pack_set?"Custom texture folder saved":"Choose a texture pack folder";
+        if(selected==1)return "Use original textures";
+        if(selected==2)return view.music_pack_pending?"Music change: next launch":view.music_pack_set?"Custom music manifest saved":"Choose a V3 music manifest";
+        if(selected==3)return "Use original soundtrack";
+        return "Return to display settings";
+    }
     if(selected==5)return view.save_for_restart?"Applies on next launch":
                           view.unchanged?"Edit a setting first":"15 s to keep; else restore";
     if(selected==6)return "Back; discard unapplied edits";
@@ -68,7 +76,7 @@ inline std::string context_note(const View &view,unsigned selected) {
         if(selected==2)return "Cursor, present mode and queue";
         if(selected==3)return !view.language_managed?"Language unavailable":
                               (view.next_russian||view.russian_available)?"Language: next launch":"Russian package unavailable";
-        if(selected==4)return "Return to basic settings";
+        if(selected==4)return view.packs_available?"Choose external graphics/music":"Return to basic settings";
     } else if(view.audio) {
         if(selected==0)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
         if(selected==1)return view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
@@ -136,11 +144,22 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
             !view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",
             view.language_pending?" *":"");
     }
+    if(view.advanced&&view.audio&&view.packs_available)std::snprintf(rows[4].data(),128,"Content packs");
+    if(view.packs) {
+        std::snprintf(rows[0].data(),128,"Choose textures...%s",view.texture_pack_pending?" *":"");
+        std::snprintf(rows[1].data(),128,"Use original textures");
+        std::snprintf(rows[2].data(),128,"Choose soundtrack...%s",view.music_pack_pending?" *":"");
+        std::snprintf(rows[3].data(),128,"Use original soundtrack");
+        std::snprintf(rows[4].data(),128,"Game & display settings");
+    }
     std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":
         view.save_for_restart?"Save for restart":view.unchanged?"No changes to save":"Preview for 15 s");
     std::snprintf(rows[6].data(),128,"%s",view.recovery?"Back / retry restore":view.preview?"Cancel / restore":"Back / cancel");
     if(view.advanced&&!view.audio&&!view.controls&&!view.preview&&!view.recovery)
         std::snprintf(rows[6].data(),128,"Back to basic");
+    if(view.advanced&&view.audio&&view.packs_available&&!view.packs&&!view.preview&&!view.recovery)
+        std::snprintf(rows[6].data(),128,"Back to basic");
+    if(view.packs&&!view.preview&&!view.recovery)std::snprintf(rows[6].data(),128,"Back to display");
     if(view.controls) {
         for(unsigned i=0;i<4;++i)std::snprintf(rows[i].data(),128,"%s",bounded(view.key_rows[i]).c_str());
         std::snprintf(rows[4].data(),128,"Keys page: %u / 6",view.controls_page+1);
@@ -171,6 +190,17 @@ struct Message {
     std::u32string_view default_text;
 };
 inline constexpr Message note_translations[]{
+    {"Texture change: next launch","packs.texture_pending",U"Текстуры: после перезапуска"},
+    {"Music change: next launch","packs.music_pending",U"Музыка: после перезапуска"},
+    {"Custom texture folder saved","packs.texture_saved",U"Папка текстур сохранена"},
+    {"Custom music manifest saved","packs.music_saved",U"Манифест музыки сохранён"},
+    {"Choose a texture pack folder","packs.texture_hint",U"Выберите папку текстур"},
+    {"Choose a V3 music manifest","packs.music_hint",U"Выберите манифест музыки V3"},
+    {"Use original textures","packs.texture_original",U"Исходные текстуры"},
+    {"Use original soundtrack","packs.music_original",U"Исходная музыка"},
+    {"Choose external graphics/music","packs.entry_hint",U"Сторонние текстуры и музыка"},
+    {"Invalid or unsupported pack","packs.invalid",U"Пакет недействителен"},
+    {"Cannot open the file picker","packs.picker_error",U"Не удалось открыть диалог"},
     {"Press a key; Esc cancels","controls.capture",U"Нажмите кнопку. Esc: отмена"},
     {"Left/right: next key page","controls.page_hint",U"Влево/вправо: страница"},
     {"Retry saving bindings","controls.save_hint",U"Повторить сохранение кнопок"},
@@ -260,6 +290,9 @@ inline constexpr Message settings_labels[]{
     {"Audio: Unknown", "audio.mode.unknown", U"Звук: неизвестно"},
     {"More settings", "menu.more", U"Дополнительные настройки"},
     {"Display settings", "menu.display", U"Настройки изображения"},
+    {"Content packs","packs.entry",U"Пакеты ресурсов"},
+    {"Use original textures","packs.texture_reset",U"Исходные текстуры"},
+    {"Use original soundtrack","packs.music_reset",U"Исходная музыка"},
     {"Game & display settings", "menu.game_display", U"Настройки игры и экрана"},
     {"Advanced display", "menu.advanced_display", U"Расширенные параметры"},
     {"Basic settings", "menu.basic", U"Основные настройки"},
@@ -309,7 +342,7 @@ inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view
     if (key == "display.aspect.wide" || key == "display.aspect.classic" ||
         key == "language.japanese" || key == "language.russian" || key == "language.no_package" ||
         key == "walls.original" || key == "walls.installed" ||
-        key == "soundtrack.original" || key == "soundtrack.installed") return Fields(pending_fields);
+        key == "soundtrack.original" || key == "soundtrack.installed" || key == "packs.texture_choose" || key == "packs.music_choose") return Fields(pending_fields);
     if (key == "display.fps.cap" || key == "display.fps.old") return Fields(fps_fields);
     if (key == "audio.buffer.frames" || key == "display.queue.frames") return Fields(frames_fields);
     if (key == "cursor.size.percent" || key == "cursor.legacy.percent") return Fields(percent_fields);
@@ -391,6 +424,8 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
     const auto pending_label = [&](std::string_view key, std::u32string_view label) {
         return append(key, std::u32string(label) + std::u32string(pending), {pending});
     };
+    if (displayed == "Choose textures...") return pending_label("packs.texture_choose",U"Выбрать текстуры...");
+    if (displayed == "Choose soundtrack...") return pending_label("packs.music_choose",U"Выбрать музыку...");
     if (displayed == "Soundtrack: Installed") return pending_label("soundtrack.installed", U"Музыка: установленная");
     if (displayed == "Soundtrack: Original") return pending_label("soundtrack.original", U"Музыка: оригинальная");
     if (displayed == "Wall textures: Installed") return pending_label("walls.installed", U"Стены: установленные");

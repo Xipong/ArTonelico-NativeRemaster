@@ -1,5 +1,6 @@
 #include "window.hpp"
 #include <ostream>
+#include <sstream>
 #include "at1_audio_trace.hpp"
 #include "big_stack_thread.hpp"
 #include "audio_output_device.hpp"
@@ -13,6 +14,7 @@
 #include <psapi.h>
 #include <shellapi.h>
 #ifdef AT1_EMBEDDED_PLAYER
+#include <shobjidl.h>
 namespace port { void complete_embedded_window(int code) noexcept; }
 #endif
 #endif
@@ -39,6 +41,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <filesystem>
@@ -60,6 +63,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "simulation_clock.hpp"
 #include "at1_scene_capture.hpp"
 #include "ps2/native_pointer.hpp"
+#include "ps2/native_lossless_game.hpp"
 #include "native_snapshot.hpp"
 #include "quickmenu.hpp"
 #include "keymap_file.hpp"
@@ -73,6 +77,7 @@ namespace port { void complete_embedded_window(int code) noexcept; }
 #include "ps2/native_video.hpp"
 #include "stretch.hpp"
 #ifdef PS2_GPU
+#include "../runtime/src/gs/gpu/at1_hd_textures.hpp"
 #include "../runtime/src/gs/gpu/gpu.hpp"  // retained presentation/deadline owner
 #include "../runtime/src/gs/gpu/overlay.hpp"  // the quick menu's panel in the WebGPU present pass
 #endif
@@ -993,7 +998,128 @@ void load_pc_settings_text(const std::filesystem::path &settings_path) {
 }
 
 std::string audio_output_label(const std::string&);
-bool g_system_settings = false, g_system_advanced = false, g_system_audio = false;
+bool g_system_settings = false, g_system_advanced = false, g_system_audio = false, g_system_packs = false;
+bool content_packs_available() {
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+    return !g_settings.path.empty();
+#else
+    return false;
+#endif
+}
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+template<class T> struct PickCom {
+    T* ptr=nullptr;
+    ~PickCom() { if(ptr)ptr->Release(); }
+};
+std::optional<std::filesystem::path> choose_pack(bool texture) {
+    SDL_SysWMinfo info{};
+    SDL_VERSION(&info.version);
+    if(!SDL_GetWindowWMInfo(g_window,&info)||info.subsystem!=SDL_SYSWM_WINDOWS)
+        throw std::runtime_error("no native owner window");
+    // Windows supplies the picker. No second frontend/process, extra packaged
+    // DLL, COM registration or dependence on the global linker flags.
+    struct Library {
+        HMODULE handle=LoadLibraryExW(L"ole32.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+        ~Library(){if(handle)FreeLibrary(handle);}
+    } dll;
+    if(!dll.handle)throw std::runtime_error("cannot load Windows COM");
+    const auto address=[&](const char* name){return GetProcAddress(dll.handle,name);};
+    const auto co_initialize=std::bit_cast<decltype(&CoInitializeEx)>(address("CoInitializeEx"));
+    const auto co_uninitialize=std::bit_cast<decltype(&CoUninitialize)>(address("CoUninitialize"));
+    const auto co_create=std::bit_cast<decltype(&CoCreateInstance)>(address("CoCreateInstance"));
+    const auto co_free=std::bit_cast<decltype(&CoTaskMemFree)>(address("CoTaskMemFree"));
+    if(!co_initialize||!co_uninitialize||!co_create||!co_free)throw std::runtime_error("missing Windows COM entry point");
+    struct Apartment { decltype(&CoUninitialize) close; ~Apartment(){close();} };
+    if(FAILED(co_initialize(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE)))throw std::runtime_error("cannot initialize COM apartment");
+    Apartment apartment{co_uninitialize};
+    // IFileOpenDialog CLSID and IID from the Windows SDK. Inline identities
+    // avoid the separately linked UUID library on MinGW and on MSVC.
+    constexpr GUID file_open{0xDC1C5A9C,0xE88A,0x4DDE,{0xA5,0xA1,0x60,0xF8,0x2A,0x20,0xAE,0xF7}};
+    constexpr GUID iid{0xD57C7288,0xD4AD,0x4768,{0xBE,0x02,0x9D,0x96,0x95,0x32,0xD9,0x60}};
+    PickCom<IFileOpenDialog> dialog;
+    if(FAILED(co_create(file_open,nullptr,CLSCTX_INPROC_SERVER,iid,reinterpret_cast<void**>(&dialog.ptr)))||!dialog.ptr)
+        throw std::runtime_error("cannot create picker");
+    FILEOPENDIALOGOPTIONS options{};
+    if(FAILED(dialog.ptr->GetOptions(&options)) ||
+       FAILED(dialog.ptr->SetOptions(options|FOS_FORCEFILESYSTEM|FOS_PATHMUSTEXIST|FOS_NOCHANGEDIR|FOS_DONTADDTORECENT|
+                                    (texture?FOS_PICKFOLDERS:FOS_FILEMUSTEXIST))))
+        throw std::runtime_error("cannot configure picker");
+    if(!texture) {
+        const COMDLG_FILTERSPEC types[]={{L"Music manifests (*.txt)",L"*.txt"},{L"All files",L"*.*"}};
+        if(FAILED(dialog.ptr->SetFileTypes(2,types)))throw std::runtime_error("cannot select manifest filter");
+    }
+    if(FAILED(dialog.ptr->SetTitle(texture?L"Choose texture pack folder":L"Choose music pack manifest")))throw std::runtime_error("cannot set picker title");
+    g_desktop.suppress();
+    g_port_gate[0].suspend();g_port_gate[1].suspend();
+    const auto hr=dialog.ptr->Show(info.info.win.window);
+    if(hr==HRESULT_FROM_WIN32(ERROR_CANCELLED))return std::nullopt;
+    PickCom<IShellItem> item;
+    if(FAILED(hr)||FAILED(dialog.ptr->GetResult(&item.ptr))||!item.ptr)
+        throw std::runtime_error("cannot read picker result");
+    struct PickPath { decltype(&CoTaskMemFree) free; PWSTR value=nullptr; ~PickPath(){free(value);} } result{co_free};
+    if(FAILED(item.ptr->GetDisplayName(SIGDN_FILESYSPATH,&result.value))||!result.value)
+        throw std::runtime_error("no filesystem path selected");
+    return std::filesystem::path(result.value);
+}
+bool pack_contains(const std::filesystem::path &root,const std::filesystem::path &child) {
+    auto r=root.begin(),c=child.begin();
+    for(;r!=root.end();++r,++c) {
+        if(c==child.end() || CompareStringOrdinal(r->c_str(),-1,c->c_str(),-1,TRUE)!=CSTR_EQUAL)return false;
+    }
+    return true;
+}
+std::string validate_pack_path(std::filesystem::path selected,bool texture) {
+    namespace fs=std::filesystem;
+    selected=selected.lexically_normal();
+    while(!selected.has_filename() && selected!=selected.root_path())selected=selected.parent_path();
+    at1_player_settings::require(selected.is_absolute()&&selected!=selected.root_path(),"pack must be a distinct absolute location");
+    at1_player_settings::no_reparse(selected);
+    // Resolve alternative drive/share representations before comparing ownership.
+    const auto path=fs::canonical(selected);
+    const auto root=fs::canonical(g_settings.path.parent_path());
+    const auto pack=texture?path:path.parent_path();
+    at1_player_settings::require(!pack_contains(root,pack)&&!pack_contains(pack,root),"pack and user-data must be separate");
+    const auto bytes=path.u8string();
+    std::string value(bytes.begin(),bytes.end());
+    at1_player_settings::require(!value.empty()&&value.size()<=4096&&value==at1_player_settings::trim(value)&&
+        std::none_of(value.begin(),value.end(),[](unsigned char c){return c<32||c==127;}),"path cannot be saved in player settings");
+    if(texture) {
+        at1_player_settings::require(value.find(';')==std::string::npos,"texture path contains a reserved delimiter");
+        ::at1::hd::OverrideResolver check;
+        check.configure(value); // exact runtime layout and key checks, no GPU or DDS decoding
+        at1_player_settings::require(check.indexed()!=0,"no supported replacement textures");
+    } else {
+        std::ostringstream report;
+        at1_player_settings::require(fs::is_regular_file(path)&&ps2::iop::native_music::inspect_game_lossless_pack(path,report)==0,
+                                    "no supported V3 music cues");
+    }
+    return value;
+}
+#endif
+bool edit_content_pack(ps2::at1_system_menu::Command command) {
+#if defined(_WIN32) && defined(AT1_EMBEDDED_PLAYER) && defined(PS2_GPU)
+    using Command=ps2::at1_system_menu::Command;
+    const bool texture=command==Command::choose_textures||command==Command::clear_textures;
+    const bool clear=command==Command::clear_textures||command==Command::clear_music;
+    std::optional<std::filesystem::path> selected;
+    if(!clear){
+        try { selected=choose_pack(texture); }
+        catch(const std::exception &e) {std::fprintf(stderr,"[settings] pack picker: %s\n",e.what());g_settings.note="Cannot open the file picker";return false;}
+        if(!selected)return false; // cancel leaves draft and status untouched
+    }
+    std::string value;
+    try { if(selected)value=validate_pack_path(*selected,texture); }
+    catch(const std::exception &e) {std::fprintf(stderr,"[settings] rejected pack: %s\n",e.what());g_settings.note="Invalid or unsupported pack";return false;}
+    auto &draft=g_settings.draft;
+    if(texture) { draft.texture_pack=std::move(value); if(clear)draft.wall_textures=at1_player_settings::WallTextures::original; }
+    else { draft.music_pack=std::move(value); if(clear)draft.soundtrack=at1_player_settings::Soundtrack::original; }
+    g_settings.note.clear();
+    return true;
+#else
+    (void)command;
+    return false;
+#endif
+}
 ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
     result.available = g_window && !g_menu.is_open();
@@ -1003,19 +1129,24 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.unchanged = !g_system_settings || g_settings.draft == g_settings.current;
     result.advanced = g_system_settings && g_system_advanced;result.audio=g_system_settings&&g_system_audio;
     result.widescreen = ps2::g_options.widescreen;
+    result.packs=g_system_settings&&g_system_packs;result.packs_available=content_packs_available();
     const auto &video = g_system_settings ? g_settings.draft : g_settings.current;
     result.next_widescreen=video.widescreen;
+    result.texture_pack_set=video.texture_pack&&!video.texture_pack->empty();
+    result.music_pack_set=video.music_pack&&!video.music_pack->empty();
+    result.texture_pack_pending=video.texture_pack!=g_settings.boot.texture_pack;
+    result.music_pack_pending=video.music_pack!=g_settings.boot.music_pack;
     result.aspect_pending=video.widescreen!=g_settings.boot.widescreen;
     result.language_managed=video.language!=at1_player_settings::Language::unspecified && !g_settings.path.empty();
     result.next_russian=video.language==at1_player_settings::Language::russian_opening;
     result.language_pending=video.language!=g_settings.boot.language;
     result.russian_available=g_settings.russian_available;
     using WallTextures = at1_player_settings::WallTextures;
-    result.walls_available = video.wall_textures != WallTextures::unavailable && !g_settings.path.empty();
+    result.walls_available = !result.texture_pack_set && g_settings.boot.wall_textures != WallTextures::unavailable && !g_settings.path.empty();
     result.next_installed_walls = video.wall_textures == WallTextures::installed;
     result.walls_pending = video.wall_textures != g_settings.boot.wall_textures;
     using Soundtrack = at1_player_settings::Soundtrack;
-    result.soundtrack_available = video.soundtrack != Soundtrack::unavailable && !g_settings.path.empty();
+    result.soundtrack_available = !result.music_pack_set && g_settings.boot.soundtrack != Soundtrack::unavailable && !g_settings.path.empty();
     result.next_installed_soundtrack = video.soundtrack == Soundtrack::installed;
     result.soundtrack_pending = video.soundtrack != g_settings.boot.soundtrack;
     result.render_percent=video.render_percent;
@@ -1063,7 +1194,7 @@ ps2::at1_system_menu::HostView system_settings_view() {
 bool reset_system_settings() {
     if (g_system_settings && !g_settings.cancel(set_player_video)) return false;
     g_system_controls=false;g_controls_capture=-1;g_controls_note.clear();
-    g_system_settings = false;g_system_advanced=false;g_system_audio=false;
+    g_system_settings = false;g_system_advanced=false;g_system_audio=false;g_system_packs=false;
     ps2::at1_system_menu::host_reset();
     return true;
 }
@@ -1102,6 +1233,24 @@ void service_system_settings() {
                 return;
             }
             if(g_system_controls) {page::host_complete(request,system_settings_view(),false);return;}
+            const bool pack_command=request.command==page::Command::packs||request.command==page::Command::packs_back||
+                request.command==page::Command::choose_textures||request.command==page::Command::clear_textures||
+                request.command==page::Command::choose_music||request.command==page::Command::clear_music;
+            if(pack_command) {
+                if(g_system_settings&&content_packs_available()&&!g_settings.preview&&!g_settings.recovery) {
+                    if(g_system_advanced&&g_system_audio&&request.command==page::Command::packs&&!g_system_packs) {
+                        g_system_packs=true;g_settings.note.clear();accepted=true;
+                    } else if(g_system_packs) {
+                        if(request.command==page::Command::packs_back) {g_system_packs=false;g_settings.note.clear();accepted=true;}
+                        else if(request.command!=page::Command::packs) accepted=edit_content_pack(request.command);
+                    }
+                }
+                page::host_complete(request,system_settings_view(),accepted);
+                return;
+            }
+            if(g_system_packs&&request.command!=page::Command::apply&&request.command!=page::Command::cancel) {
+                page::host_complete(request,system_settings_view(),false);return;
+            }
             quickmenu::Command action = quickmenu::Command::none;
             switch (request.command) {
             case page::Command::begin: action=quickmenu::Command::settings; break;
@@ -1117,7 +1266,9 @@ void service_system_settings() {
             case page::Command::present_mode:case page::Command::frame_latency:case page::Command::audio_mode:
             case page::Command::audio:case page::Command::background_audio:case page::Command::audio_buffer:case page::Command::audio_output:break;
             case page::Command::language:case page::Command::wall_textures:case page::Command::soundtrack:break;
-            case page::Command::controls:case page::Command::controls_back:case page::Command::key_edit:case page::Command::key_page:case page::Command::key_save:break;
+            case page::Command::controls:case page::Command::controls_back:case page::Command::packs:case page::Command::packs_back:
+            case page::Command::choose_textures:case page::Command::clear_textures:case page::Command::choose_music:case page::Command::clear_music:
+            case page::Command::key_edit:case page::Command::key_page:case page::Command::key_save:break;
             }
             const bool page_request=page::navigation_command(request.command);
             const bool advanced_field=request.command==page::Command::present_mode||request.command==page::Command::frame_latency;
@@ -1180,8 +1331,8 @@ void service_system_settings() {
                        !(g_system_advanced&&g_system_audio))g_settings.note="Open Display settings first.";
             else if (request.command == page::Command::begin || request.command == page::Command::cancel || g_system_settings) {
                 accepted=edit_player_setting(action, request.step);
-                if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;}
-                if (request.command==page::Command::cancel && accepted) {g_system_settings=false;g_system_advanced=false;g_system_audio=false;}
+                if (request.command==page::Command::begin) {g_system_settings=accepted;g_system_advanced=false;g_system_audio=false;g_system_packs=false;}
+                if (request.command==page::Command::cancel && accepted) {g_system_settings=false;g_system_advanced=false;g_system_audio=false;g_system_packs=false;}
             }
         }
         page::host_complete(request, system_settings_view(), accepted);
@@ -2449,6 +2600,9 @@ bool open_window(bool fullscreen) {
             at1_player_settings::require(path.is_absolute()&&path==expected,"settings handoff must be game-dir/player-settings.ini");
             at1_player_settings::no_reparse(path);g_settings.path=path;
             g_settings.expected=at1_player_settings::read_player(path);
+            // Show what is persisted, not an ephemeral CLI override from this run.
+            if(const auto i=g_settings.expected.find("textures");i!=g_settings.expected.end())g_settings.current.texture_pack=i->second;
+            if(const auto i=g_settings.expected.find("music_pack");i!=g_settings.expected.end())g_settings.current.music_pack=i->second;
         }
     }catch(const std::exception &e){std::fprintf(stderr,"[settings] %s\n",e.what());return false;}
     if (!g_settings.path.empty()) load_pc_settings_text(g_settings.path);
