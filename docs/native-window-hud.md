@@ -27,10 +27,13 @@ available until their complete owners can be verified.
 ## Source stores, real DMA and graphics ownership
 
 `instrument_widescreen_units.py` appends witnesses after the existing pinned
-XYZ stores. The callback records both the original pre-wide XYZ and the value
-actually written to scratchpad. It does not rewrite coordinates, registers,
-cycle budget, texture data, packet accounting, or the original DMA call.
-These witnesses work independently of the widescreen preference.
+XYZ stores and read-only geometry observations. The original stores remain
+unchanged. The callback records the original XYZ and the value actually written
+to scratchpad, and requires them to be equal. A legacy coordinate rewrite is
+rejected. Coordinates, registers, cycle budget, texture data, packet accounting
+and the original DMA call retain their original owners. These witnesses work
+independently of the widescreen preference; native projection stays in the
+renderer introduced by the preceding widescreen change.
 
 `at1_hud_packets.hpp` binds each 64-bit endpoint lane to a scratchpad write
 revision. A later identical overwrite invalidates the witness; a UV write in
@@ -68,13 +71,26 @@ content match and source-asset ownership as their established renderer.
 The graphics gate admits the pinned flat FST sprites and untextured bars,
 source-over blending, the original XYOFFSET, an unmasked nonwrapping CT32/24
 target, and disabled depth writes. It rejects unsupported depth/alpha/scanline
-operations, linear/mip sampling of original image materials, region repeat, unknown texture bits and unsupported material
-environments. TEX0 modulation/decal and TCC are applied before raw GS alpha
+operations, linear/mip sampling of original image materials, region repeat,
+unknown texture bits and unsupported material environments. Disabled alpha
+testing and an enabled ALWAYS test are equivalent admitted states for both
+the original material and prepared-caption paths. TEX0 modulation/decal and
+TCC are applied before raw GS alpha
 (`128` means unity) is converted to conventional straight RGBA8.
 
-Only the selected texel rectangle is copied into each window image. Atlas UVs
-and mirrored axes are explicit. The window pipeline evaluates output coverage
-directly; it does not enlarge a HUD cutout from the game framebuffer.
+Only the required texel rectangle and used latched palette entries must be
+known. Unknown padding elsewhere in an original atlas does not prevent a HUD
+sprite from being admitted. Original pixels and integer-scale DDS replacements
+are decoded only for that rectangle. A fractional-scale DDS crop expands to
+the nearest exact source/DDS grid; its returned source rectangle preserves the
+original sampling density. The existing resolver's key/selection requirements
+are unchanged. Atlas UVs and mirrored axes are explicit. The window pipeline
+evaluates output coverage directly; it does not enlarge a HUD cutout from the
+game framebuffer.
+
+Original material tracking is separate from replacement planning. Keeping the
+uploaded shadow for HUD does not allocate HD material tables for ordinary
+scene batches when neither a replacement nor source tracing is enabled.
 
 ## Logical positions and texel centres
 

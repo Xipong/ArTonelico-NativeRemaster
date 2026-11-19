@@ -280,8 +280,12 @@ def test_system_cmake_reference_requires_both_absent_modules_even_in_clean_runti
     subprocess.run(['git', '-C', str(fixture_repo), '-c', 'user.name=Test fixture',
                     '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'unresolved System consumer'], check=True)
     assert module.source_identity(fixture_repo, None)
-    with pytest.raises(ValueError, match='source missing or symlink: .*at1_system_menu'):
+    # Shared host headers can be checked before the System implementation.
+    # Every reported omission must still belong to the removed System closure.
+    with pytest.raises(ValueError, match='source missing or symlink: ') as error:
         module.validate_native_sources(fixture_repo)
+    assert any(str(fixture_repo / staged) in str(error.value)
+               for staged in module.SYSTEM_NATIVE_SOURCES.values())
 
 
 @pytest.mark.parametrize('public', module.SYSTEM_NATIVE_SOURCES)

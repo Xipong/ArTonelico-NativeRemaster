@@ -11,7 +11,7 @@ The original GS 640 × 448 domain is confined to `ui_coordinates::source`.
 Those adapters describe original packets and controls. They are not the window
 canvas and are not enlarged by replacing their constants globally.
 
-The original party status HUD and field encounter meter are connected through
+The original party status HUD, field encounter meter and dialogue advance cue are connected through
 the source-owned native layer described in [native-window-hud.md](native-window-hud.md).
 
 ## Window canvas and actual compositor
@@ -88,8 +88,10 @@ reset and a newly sealed source retire old receipts.
 Existing dialogue, main-menu, battle, shop, recipe, item, category,
 confirmation and target controls that are still captured from original packets
 use the explicit source inverse map. Their original 640 × 448 geometry,
-XYOFFSET and settled-state admission remain unchanged. The source affine
-`x' = 80 + 3*x/4` and established right HUD anchor are adapter rules only.
+XYOFFSET and settled-state admission remain unchanged. Original packet stores
+retain their original values; the native widescreen renderer owns projection.
+The source affine `x' = 80 + 3*x/4` and established right HUD anchor describe
+host display observations and pointer adapters only.
 They are not applied to modern `WindowCanvas` positions or modern PC-page hits.
 
 The source-native glyph path retains `x24,y24` origins through its owned atlas,
@@ -143,7 +145,9 @@ substitutes for this modern-window readback.
 This PR does not enable camera interpolation or claim extra animation poses.
 The current presentation owner in `host/presentation.hpp` and `gs/gpu/gpu.cpp`
 retains completed raster pictures. Repeating those at 120/240 Hz does not recover
-world geometry or a camera.
+world geometry or a camera. The native widescreen scene projects original
+primitives without modifying source cameras, but does not retain independent
+previous/current camera poses for interpolation.
 
 The existing source-bound scene observation in `at1_scene_capture.hpp` covers the
 actor wrapper `0x1b248c..0x1b24b0`. Its actor renderer `0x1b5034` temporarily changes
