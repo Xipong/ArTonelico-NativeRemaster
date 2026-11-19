@@ -1887,7 +1887,6 @@ void show_notice() {
                 menu_paint(false);
             }
         }
-        if (n.kind == 2 && g_pipe) g_pipe->flush();  // the sound from before the load (the tone comes on top of the game's sound, so it stays)
         if (g_beep_on && n.kind > 0) g_beep_request = n.kind;
         refresh_title();
     } else if (!g_notice_text.empty() && static_cast<Sint32>(SDL_GetTicks() - g_notice_until) >= 0) {
@@ -2807,6 +2806,10 @@ bool open_window(bool fullscreen) {
     std::fprintf(stderr, "[audio] %s\n", config.stretch ? "when the game runs slower than real time its sound is played slower, with the same pitch (PS2_AUDIO_STRETCH=0 switches that off)"
                                                       : "stretching is off: the sound is played as it comes, with silence where the game was too slow");
     ps2::set_audio_sink(queue_audio);
+    ps2::set_audio_discontinuity_sink([] {
+        if(g_pipe)g_pipe->flush();
+        g_beep_request.store(-1);
+    });
     g_audio_ops.buffer_frames=static_cast<std::uint16_t>(g_settings.current.audio_buffer);
     g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");
     g_pipe->request_muted(g_live_video.audio_background==1&&!g_desktop.focused());
