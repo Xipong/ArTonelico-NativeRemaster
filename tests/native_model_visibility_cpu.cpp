@@ -29,6 +29,8 @@ void slow_st128(unsigned, const Reg128&) { throw std::runtime_error("slow write1
 bool preempt(Cpu&) { throw std::runtime_error("preempt"); }
 void model_call(Cpu&, unsigned);
 unsigned draws{}, auxiliary{}, materials{}, render_v0{};
+std::array<unsigned, 8> draw_order{};
+void (*after_draw)() = nullptr;
 unsigned g_vi24{};
 void drain_vu_thread() { throw std::runtime_error("unexpected VU1 drain"); }
 void start_vu1(unsigned) { throw std::runtime_error("unexpected VU1 start"); }
@@ -43,7 +45,11 @@ void model_call(Cpu &c, unsigned address) {
     if (address == 0x341c70) return original_clip_matrix::run(c);
     if (address == 0x342898) return original_clip_bounds::run(c);
     switch (address) {
-    case 0x14f7c4: ++draws; render_v0=c.r[2].w[0]; break;
+    case 0x14f7c4:
+        draw_order.at(draws++) = c.r[4].w[0];
+        render_v0 = c.r[2].w[0];
+        if (after_draw) after_draw();
+        break;
     case 0x1511f0: ++auxiliary; break;
     case 0x100388: c.r[2].w[0]=0x1900000; break;
     case 0x1003c0: break;
@@ -58,6 +64,7 @@ void model_call(Cpu &c, unsigned address) {
 namespace {
 using namespace ps2;
 constexpr unsigned sp=0x1e00000, object=0x1a00000, list=0x1a10000;
+constexpr unsigned interior=object+0x1000;
 constexpr unsigned camera=0xc26870, matrix=camera+192;
 constexpr unsigned graph_root=0x1b40000,graph_micro=0x1b40100,graph_hrchy=0x1b40200;
 constexpr unsigned graph_shape=0x1b40300,graph_clip=0x1b40400;
@@ -129,6 +136,7 @@ void setup(float x,float y,float width=32,float height=48,float w=1,unsigned typ
         store(g_ram+p+8,bits(i&4?1.f:0.f));store(g_ram+p+12,bits(1));
     }
     draws=auxiliary=materials=render_v0=0;
+    after_draw = nullptr;
 }
 
 Cpu projected(unsigned continuation=0x14fcec,unsigned parent=0x150018) {
@@ -155,6 +163,53 @@ bool decision(const Cpu &c,unsigned pc=0x14fcec) {
     check(!std::memcmp(&before,&c,sizeof c),"predicate changed CPU");
     check(!std::memcmp(ram.data(),g_ram,kRamSize),"predicate changed RAM");
     check(!std::memcmp(spr.data(),g_spr,kScratchpadSize),"predicate changed scratchpad");return result;
+}
+
+Cpu sorted_caller(unsigned count) {
+    Cpu c{};
+    c.budget = 10000000;
+    c.r[4].w[0] = list;
+    c.r[5].w[0] = count;
+    c.r[6].w[0] = 1;
+    c.r[29].w[0] = sp;
+    c.r[31].w[0] = 0x150084;
+    c.vu0.vf[0].w[3] = bits(1);
+    return c;
+}
+
+void paired_sorted(float x, float y, unsigned type, bool admitted,
+                   void (*interrupt)() = nullptr) {
+    setup(x,y,32,48,1,type);
+    store(g_ram + object + 308, 1u);
+    std::memcpy(g_ram + interior, g_ram + object, 608);
+    store(g_ram + interior + 88, 3u);
+    for (unsigned i=0; i<8; ++i) {
+        store(g_ram + interior + 144 + 16*i, bits(i&1 ? 112.f : 80.f));
+        store(g_ram + interior + 148 + 16*i, bits(i&2 ? 144.f : 96.f));
+    }
+    store(g_ram + list + 4, interior);
+    const std::vector<std::uint8_t> before(g_ram, g_ram+kRamSize);
+    auto original = sorted_caller(2), native = original;
+    original_sorted::run(original);
+    check(draws==1 && draw_order[0]==interior,"original sorted draw order");
+    check(ld32(object + 108)==1 && !auxiliary,"original sorted reject");
+    const auto baseline_materials = materials;
+    const std::vector<std::uint8_t> expected(g_ram, g_ram+kRamSize);
+
+    std::memcpy(g_ram,before.data(),kRamSize);
+    draws=auxiliary=materials=0;
+    after_draw = interrupt;
+    native_sorted::run(native);
+    after_draw = nullptr;
+    check(draws==1u+unsigned(admitted) && draw_order[0]==interior,"native sorted draw order");
+    if (admitted) check(draw_order[1]==object,"fringe missing from original sorted batch");
+    check(ld32(object + 108)==1 && !auxiliary,"native sorted changed source visibility or update");
+    check(!std::memcmp(expected.data()+object, g_ram+object,608),"sorted object metadata changed");
+    check(materials==baseline_materials,"native sorted changed ordinary material callbacks");
+    if (!admitted && !interrupt) {
+        check(!std::memcmp(expected.data(),g_ram,kRamSize),"sorted refusal changed RAM");
+        check(!std::memcmp(&original,&native,sizeof native),"sorted refusal changed CPU");
+    }
 }
 
 template<class Mutation> void refused(const char*name,Mutation mutate) {
@@ -326,13 +381,21 @@ int main(int argc,char**argv) { try {
     clip_to_packets(-80,false);clip_to_packets(680,false);
     clip_to_packets(-1800,true);clip_to_packets(2500,true);
     graph_refusals();graph_variants();
+    paired_sorted(-80,96,3,true);
+    paired_sorted(680,96,3,true);
+    paired_sorted(-180,96,3,false);
+    paired_sorted(-80,-96,3,false);
+    paired_sorted(-80,96,2,false);
+    paired_sorted(-80,96,3,false, [] { at1_widescreen::session().finish_frame(frame); });
+    check(wide.begin_frame(++frame),"new sorted test frame");
+    paired_sorted(-80,96,3,false, [] { store(g_ram + graph_shape + 8,0x339e90u); });
     setup(-80,96);auto c=projected(0x150194);check(c.r[2].w[0]==1&&!decision(c,0x150194),"sorted caller admitted");
     for(unsigned type=1;type<=4;++type) {
-        setup(-80,96,32,48,1,type);Cpu original{};original.budget=10000000;original.r[4].w[0]=list;
-        original.r[5].w[0]=1;original.r[29].w[0]=sp;original.r[31].w[0]=0x150084;original.vu0.vf[0].w[3]=bits(1);
+        setup(-80,96,32,48,1,type);
+        auto original=sorted_caller(1);
         auto native=original;const std::vector<std::uint8_t> before(g_ram,g_ram+kRamSize);
         original_sorted::run(original);const std::vector<std::uint8_t> expected(g_ram,g_ram+kRamSize);
-        std::memcpy(g_ram,before.data(),kRamSize);original_sorted::run(native);
+        std::memcpy(g_ram,before.data(),kRamSize);native_sorted::run(native);
         check(!std::memcmp(&original,&native,sizeof native),"sorted fallback CPU differs");
         check(!std::memcmp(expected.data(),g_ram,kRamSize),"sorted fallback RAM differs");
         check(ld32(object+108)==1&&!draws,"sorted original hidden field/draw differs");

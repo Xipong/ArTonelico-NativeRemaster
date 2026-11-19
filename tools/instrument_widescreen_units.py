@@ -53,6 +53,7 @@ COMPOSITION_UNITS = {
     'unit_0008.cpp': 'a83d52803315076f17d341923b2a6d2c9a44f2e7b81ad9cfee3adc287c77bbdc',
     'unit_000C.cpp': '2b998140d4d3a91928c6cd25d1731558f7feaa15f116411f0733ab5b2d60cd68',
     'unit_0013.cpp': '793cd929ef03f316d8622248045afe0a0c3c2207938d8ccceaf859ec432820e2',
+    'unit_0014.cpp': '0caf6b81a85f1db6e42d12d6c127fb5c06af2602ecb4899441ed2b2f459a8a61',
     'unit_0032.cpp': '6d832a62aaf209d4814ca47c027e851bb5065b77597118d7773bfa38e75229d5',
 }
 # Exact unmodified actor sprite producer/projector units. The native predicate
@@ -95,6 +96,48 @@ MODEL_VISIBILITY_OLD = ('    if (c.r[2].d[0] != 0ull) { c.r[16].d[0] = '
                         'ld64((c.r[29].w[0]));  goto L_0014FD20; }\n')
 MODEL_VISIBILITY_NEW = MODEL_VISIBILITY_OLD.replace(
     '!= 0ull)', f'!= 0ull && !{SESSION}.native_model_visible(c, 0x0014FCECu))')
+SORTED_MODEL_UNIT = 'unit_0014.cpp'
+SORTED_MODEL_TAG = 'ps2::at1_widescreen::Patch::sorted_model_tag'
+SORTED_MODEL_INSERT = (
+    '    set32(c.r[15], ld32((c.r[14].w[0] + 108u)));\n'
+    '    c.budget -= 3;\n'
+    '    if (c.r[15].d[0] != 0ull) { set32(c.r[17], c.r[17].w[0] + 1u);  goto L_001503A0; }\n'
+    '    set32(c.r[15], ld32((c.r[14].w[0] + 512u)));\n'
+    '    c.budget -= 3;\n'
+    '    if (c.r[15].d[0] == 0ull) { set32(c.r[17], c.r[17].w[0] + 1u);  goto L_001503A0; }\n'
+    '    set32(c.r[15], c.r[17].w[0] << 3);\n'
+    '    set32(c.r[15], c.r[15].w[0] + c.r[23].w[0]);\n'
+    '    set32(c.r[14], c.r[17].w[0] + 1u);\n'
+    '    st32((c.r[15].w[0] + 4u), c.r[14].w[0]);\n'
+    '    set32(c.r[15], ld32((c.r[13].w[0])));\n'
+    '    c.f[0] = ld32((c.r[15].w[0] + 124u));\n')
+SORTED_MODEL_INSERT_NATIVE = (
+    '    {\n' + SORTED_MODEL_INSERT
+    .replace('    c.budget -= 3;\n', '    c.budget -= 3;\n'
+             f'    const auto native_depth = c.r[15].d[0] ? {SESSION}.sorted_model_depth(c) : 0u;\n', 1)
+    .replace('if (c.r[15].d[0] != 0ull)', 'if (c.r[15].d[0] != 0ull && !native_depth)')
+    .replace('c.r[14].w[0]);\n', f'c.r[14].w[0] | (native_depth ? {SORTED_MODEL_TAG} : 0u));\n')
+    .replace('c.f[0] = ld32', 'c.f[0] = native_depth ? native_depth : ld32')
+    + '    }\n')
+SORTED_MODEL_DRAW = ('    c.budget -= 2;\n'
+                     '    if (c.r[15].d[0] == 0ull) { set32(c.r[16], ld32((c.r[16].w[0])));'
+                     '  goto L_00150410; }\n')
+SORTED_MODEL_CHANGES = {
+    '00150118': ('    c.r[17].d[0] = 0ull + 0ull;\n',
+                 f'    {SESSION}.begin_sorted_models(c);\n    c.r[17].d[0] = 0ull + 0ull;\n'),
+    '00150194': ('    c.budget -= 2;\n',
+                 f'    {SESSION}.observe_sorted_model(c);\n    c.budget -= 2;\n'),
+    '001502B0': ('    c.r[15].d[0] = 0ull | 32768ull;\n',
+                 f'    {SESSION}.seal_sorted_models(c);\n    c.r[15].d[0] = 0ull | 32768ull;\n'),
+    '00150304': (SORTED_MODEL_INSERT, SORTED_MODEL_INSERT_NATIVE),
+    '001503B8': (SORTED_MODEL_DRAW, SORTED_MODEL_DRAW.replace(
+        'c.r[15].d[0] == 0ull', f'c.r[15].d[0] == 0ull || ((c.r[15].w[0] & {SORTED_MODEL_TAG}) && '
+        f'!{SESSION}.draw_sorted_model(c))')),
+}
+for start, skip in (('00150438', '00150488'), ('001504F4', '00150544')):
+    old = SORTED_MODEL_DRAW.replace('00150410', skip)
+    SORTED_MODEL_CHANGES[start] = (old, old.replace(
+        'c.r[15].d[0] == 0ull', f'c.r[15].d[0] == 0ull || (c.r[15].w[0] & {SORTED_MODEL_TAG})'))
 GAUGE_UNIT = 'unit_0032.cpp'
 # Start label, the original call's return PC, and the call's budget (including
 # its delay slot). Keep that jal and its continuation, remove only data prep.
@@ -334,6 +377,15 @@ def party_bar_stage(source, inverse=False):
 
 def composition_original(name, source):
     """Inverse exact supported producers; authenticate each complete original."""
+    if name == SORTED_MODEL_UNIT:
+        if sha(source.encode()) == COMPOSITION_UNITS[name]:
+            return source
+        if not source.startswith(INCLUDE):
+            raise ValueError('missing sorted model include')
+        raw = sorted_model_stage(source[len(INCLUDE):], inverse=True)
+        if sha(raw.encode()) != COMPOSITION_UNITS[name]:
+            raise ValueError('sorted model inverse complete source drift')
+        return raw
     if name not in ('unit_0003.cpp','unit_0005.cpp','unit_0006.cpp','unit_0013.cpp'):
         raise ValueError('unsupported wide inverse unit')
     if name == 'unit_0013.cpp':
@@ -377,6 +429,22 @@ def model_visibility_stage(source, inverse=False):
     if body.count(old) != 1 or (not inverse and 'native_model_visible' in source):
         raise ValueError('model visibility branch drift')
     return source[:a] + body.replace(old, new, 1) + source[b:]
+
+
+def sorted_model_stage(source, inverse=False):
+    for pc, (old, new) in SORTED_MODEL_CHANGES.items():
+        label = f'L_{pc}:\n'
+        if source.count(label) != 1:
+            raise ValueError('sorted model label drift: ' + pc)
+        start = source.index(label) + len(label)
+        end = source.find('\nL_', start)
+        body = source[start:] if end == -1 else source[start:end + 1]
+        before, after = (new, old) if inverse else (old, new)
+        if body.count(before) != 1:
+            raise ValueError('sorted model statement drift: ' + pc)
+        offset = start + body.index(before)
+        source = source[:offset] + after + source[offset + len(before):]
+    return source
 
 
 def composition_transform(files, apply):
@@ -473,6 +541,11 @@ def composition_transform(files, apply):
     hooks['0014FCEC'] = {'unit': 'unit_0013.cpp', 'kind': 'native static model horizontal visibility',
                           'statement_sha256': sha(MODEL_VISIBILITY_OLD.encode())}
     if apply: texts['unit_0013.cpp'] = model
+    sorted_models = sorted_model_stage(texts[SORTED_MODEL_UNIT])
+    for pc, (old, _) in SORTED_MODEL_CHANGES.items():
+        hooks[pc] = {'unit': SORTED_MODEL_UNIT, 'kind': 'native sorted model horizontal visibility',
+                     'statement_sha256': sha(old.encode())}
+    if apply: texts[SORTED_MODEL_UNIT] = sorted_models
     original_arrow=texts['unit_0005.cpp']
     changed_arrow=category_arrow_stage(original_arrow)
     for pc in ('00114490','001146EC','0011471C'):

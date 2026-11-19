@@ -83,6 +83,8 @@ def put_sources(folder):
         path.write_text(source)
     (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n' + wide.MOVIE_ANCHOR +
         'L_0014FCCC:\nL_0014FCEC:\n' + wide.MODEL_VISIBILITY_OLD + 'L_0014FD2C:\n')
+    (folder / wide.SORTED_MODEL_UNIT).write_text('#include "units.hpp"\n' + ''.join(
+        f'L_{pc}:\n{old}' for pc, (old, _) in wide.SORTED_MODEL_CHANGES.items()))
     (folder / wide.GAUGE_UNIT).write_text('#include "units.hpp"\n' + ''.join(
         f'L_{start:08X}:\n    // fake prep\n    c.budget -= {budget};\n'
         f'    {{ c.r[31].sd[0] = static_cast<std::int32_t>(0x{resume:08X}u); fake_draw(); }}\n'
@@ -210,6 +212,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
         '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
+        *wide.SORTED_MODEL_CHANGES,
     }
     gauge = (output / wide.GAUGE_UNIT).read_text()
     assert gauge.removeprefix(wide.GAUGE_INCLUDE).replace(
@@ -225,6 +228,9 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     # existing native producer and is checked above.
     for owner in wide.COMPOSITION_UNITS:
         if owner == wide.GAUGE_UNIT:
+            continue
+        if owner == wide.SORTED_MODEL_UNIT:
+            assert wide.composition_original(owner, (output / owner).read_text()) == before[owner].decode()
             continue
         restored = (output / owner).read_text().removeprefix(wide.INCLUDE)
         if owner == 'unit_0013.cpp':
@@ -489,7 +495,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
     assert 'PASS production inline session hooks' in actual.stdout
 
 
-@pytest.mark.parametrize('unit', ['0003', '0005', '0006', '0008', '000C', '0013'])
+@pytest.mark.parametrize('unit', ['0003', '0005', '0006', '0008', '000C', '0013', '0014'])
 def test_composition_complete_unit_drift_is_refused_even_after_fresh_snapshot(bound, unit):
     source, elf, _ = bound
     p = source / f'unit_{unit}.cpp'

@@ -38,8 +38,10 @@ def test_original_model_cull_and_callers(tmp_path):
     files = {n: (text_folder / n).read_bytes() for n in wide.COMPOSITION_UNITS}
     transformed, hooks = wide.composition_transform(files, apply=True)
     changed = transformed['unit_0013.cpp'].decode()
+    sorted_changed = transformed[wide.SORTED_MODEL_UNIT].decode()
     assert wide.composition_original('unit_0013.cpp', changed) == raw['0013']
-    assert '0014FCEC' in hooks and '00150194' not in hooks
+    assert wide.composition_original(wide.SORTED_MODEL_UNIT, sorted_changed) == raw['0014']
+    assert {'0014FCEC', *wide.SORTED_MODEL_CHANGES} <= hooks.keys()
     for drift in (changed.replace('!= 0ull && !', '== 0ull && !', 1),
                   changed.replace('native_model_visible(c,', 'native_model_visible(c /*drift*/,', 1),
                   changed.replace('c.budget -=', 'c.budget +=', 1)):
@@ -64,15 +66,15 @@ def test_original_model_cull_and_callers(tmp_path):
     tail = '    [[clang::musttail]] return unit_008F(c, 1u, depth);\n}\n\n}\n'
     assert clip.endswith(tail)
     parts['original_clip'] = clip[:-len(tail)] + span('008F', 0x33c000, 0x33c018)
-    # This exact condition is the only model admission point. The sorted
-    # manager has a persistent visibility field and deliberately stays original.
     parts['native_model'] = changed[changed.index('L_0014FCCC:\n'):changed.index('L_0014FD2C:\n')]
+    parts['native_sorted'] = sorted_changed[sorted_changed.index('L_001500B8:\n'):
+                                           sorted_changed.index('L_001505E8:\n')]
     cop = (ROOT / 'upstream/runtime/runtime/src/cop.cpp').read_text()
     output = 'namespace ps2 {\n' + cop[cop.index('std::uint32_t cfc2('):cop.index('bool vu0_busy(')] + '}\n'
     for name, body in parts.items():
         body = re.sub(r'if \(depth < kMaxDepth\) unit_\w+\(c, \d+u, depth \+ 1u\); else \{ c.pc = (0x[0-9A-F]+u); return; \}',
                       r'model_call(c, \1);', body)
-        assert 'depth' not in body
+        assert not re.search(r'\bdepth\b', body)
         labels = set(re.findall(r'^(L_[0-9A-F]+):', body, re.M))
         assert set(re.findall(r'goto (L_[0-9A-F]+)', body)) <= labels
         resume = 'if (c.pc == 0x14fcec) goto L_0014FCEC;\n' if name in ('original_model', 'native_model') else ''

@@ -12,10 +12,11 @@ This moves presentation of **submitted geometry** to a native wide viewport.
 The native renderer also owns horizontal visibility at three authenticated
 scene-actor sprite continuations; see [native actor visibility](native-actor-visibility.md).
 It also admits an original eight-corner model bound in the wider viewport for
-the verified non-sorted model path, types 0 and 5. This requires a supported
+non-sorted types 0 and 5 and for sorted type 3 models joining an already open
+batch with the same material. This requires a supported
 render callback graph, stable control metadata and enough original packet
 buffer capacity; see [native model visibility](native-model-visibility.md).
-The sorted model path, Anime/Skin handlers and the documented additional
+Other sorted model cases, Anime/Skin handlers and the documented additional
 animation/effect paths retain their original early visibility decisions.
 An object rejected before it produces geometry cannot be reconstructed from
 the GS command stream. Full horizontal scene coverage therefore remains an
