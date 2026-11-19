@@ -150,7 +150,6 @@ WGPUAdapter g_adapter = nullptr;
 WGPUSurface g_surface = nullptr;
 present_capture::Capture g_present_capture; // same owner/handoff as the active swap-chain image
 SurfaceTarget g_surface_target{};
-std::string g_surface_selector;  // owns a canvas selector across init -> attach
 WGPUTextureFormat g_surface_format = WGPUTextureFormat_Undefined;
 WGPUPresentMode g_present_mode = WGPUPresentMode_Fifo;
 std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in flight; 0 = the library's default (2)
@@ -3512,7 +3511,6 @@ static bool open_backend([[maybe_unused]] std::uint32_t backends, const char *na
         g_adapter = nullptr;
         g_surface = nullptr;
         g_surface_target = {};
-        g_surface_selector.clear();
         g_instance = nullptr;
         return false;
     };
@@ -4757,8 +4755,7 @@ static bool prepare_surface(const SurfaceTarget &target) {
         // init and attach must refer to the same native window, not merely two
         // compatible windows. Dimensions may change while startup compiles.
         const bool same = target.kind == g_surface_target.kind && target.display == g_surface_target.display &&
-                          target.window == g_surface_target.window && target.surface == g_surface_target.surface &&
-                          g_surface_selector == (target.selector ? target.selector : "#canvas");
+                          target.window == g_surface_target.window && target.surface == g_surface_target.surface;
         if (!same) std::fprintf(stderr, "[gpu] surface attach refused: target differs from startup surface\n");
         return same;
     }
@@ -4798,8 +4795,6 @@ static bool prepare_surface(const SurfaceTarget &target) {
         return false;
     }
     g_surface_target = target;
-    g_surface_target.selector = nullptr;
-    g_surface_selector = target.selector ? target.selector : "#canvas";
     return true;
 }
 

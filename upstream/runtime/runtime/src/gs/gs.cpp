@@ -565,7 +565,7 @@ static void init_for_window([[maybe_unused]] const WindowTarget *target) {
 #ifdef PS2_GPU
     gpu::SurfaceTarget surface_target{};
     if (target) surface_target = {static_cast<gpu::SurfaceTarget::Kind>(target->kind), target->display, target->window,
-                                  target->surface, target->selector, target->width, target->height};
+                                  target->surface, target->width, target->height};
     if (!gpu::init(gpu::Mode::primary, target ? &surface_target : nullptr))
         throw std::runtime_error("native GPU initialization failed; no alternate renderer is installed");
     at1::native_ui::install(submit_native_ui, at1_system_menu::rasterize_pc_glyph);
@@ -1367,16 +1367,16 @@ void vblank(bool start) {
 
 bool interlaced_odd_field() { return g_odd_field; }
 
-bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height) {
-    const WindowTarget window_target{static_cast<WindowTarget::Kind>(kind), display, window, surface, selector, width, height};
+bool attach_window(int kind, void *display, std::uint64_t window, void *surface, std::uint32_t width, std::uint32_t height) {
+    const WindowTarget window_target{static_cast<WindowTarget::Kind>(kind), display, window, surface, width, height};
     init_for_window(&window_target);
 
 #ifdef PS2_GPU
     if (gpu::mode() != gpu::Mode::primary) return false;
-    const gpu::SurfaceTarget target{static_cast<gpu::SurfaceTarget::Kind>(kind), display, window, surface, selector, width, height};
+    const gpu::SurfaceTarget target{static_cast<gpu::SurfaceTarget::Kind>(kind), display, window, surface, width, height};
     return gpu::attach_surface(target);
 #else
-    (void)kind, (void)display, (void)window, (void)surface, (void)selector, (void)width, (void)height;
+    (void)kind, (void)display, (void)window, (void)surface, (void)width, (void)height;
     return false;
 #endif
 }

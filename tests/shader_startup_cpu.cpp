@@ -10,7 +10,7 @@ WGPUInstance instance = reinterpret_cast<WGPUInstance>(1);
 WGPUAdapter adapter = reinterpret_cast<WGPUAdapter>(2);
 WGPUDevice device = reinterpret_cast<WGPUDevice>(3);
 WGPUSurface surface = reinterpret_cast<WGPUSurface>(4);
-ps2::gs::gpu::SurfaceTarget target{ps2::gs::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, nullptr, 1920, 1080};
+ps2::gs::gpu::SurfaceTarget target{ps2::gs::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, 1920, 1080};
 std::uint32_t incompatible_mask = 0, empty_caps_mask = 0;
 int surfaces_created = 0, surfaces_released = 0, caps_queried = 0, caps_freed = 0, devices_requested = 0;
 bool expect_surface = false, live_surface = false, caps_validated = false;
@@ -30,7 +30,7 @@ void limits(WGPULimits *v) {
 void reset() {
     using namespace ps2::gs::gpu;
     g_instance = nullptr; g_adapter = nullptr; g_device = nullptr; g_surface = nullptr;
-    g_surface_target = {}; g_surface_selector.clear();
+    g_surface_target = {};
     g_blit = nullptr; g_mode = Mode::off;
     incompatible_mask = empty_caps_mask = 0;
     surfaces_created = surfaces_released = caps_queried = caps_freed = devices_requested = 0;
