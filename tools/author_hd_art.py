@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from PIL import Image
+import numpy as np
 
 from build_texture_localization import encode_bc3
 from extract_texture_localization import ELF_SHA256, decode_tm2, preview_rgba, sha
@@ -136,17 +137,99 @@ def read_png(path, size, *, mask=False):
         return image.copy() if mask else image.convert("RGB"), sha(data)
 
 
+def atlas_regions(path, source_size):
+    """Explicit isolated source rectangles; never infer atlas cells from colour."""
+    if path is None:
+        return None, None
+    data = read_bounded(path, 1 << 20)
+    rows = json.loads(data)
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 1024:
+        raise ValueError("atlas regions must be a nonempty JSON list (at most 1024 rectangles)")
+    boxes = []
+    for row in rows:
+        if (not isinstance(row, list) or len(row) != 4 or
+                any(type(value) is not int for value in row)):
+            raise ValueError("atlas region must be [x, y, width, height] in source pixels")
+        x, y, width, height = row
+        if x < 0 or y < 0 or width < 3 or height < 3 or x + width > source_size[0] or y + height > source_size[1]:
+            raise ValueError("atlas region must fit the source and contain a one-pixel guard plus an interior")
+        box = (x, y, x + width, y + height)
+        if any(x < b[2] and box[2] > b[0] and y < b[3] and box[3] > b[1] for b in boxes):
+            raise ValueError("atlas regions must not overlap")
+        boxes.append(box)
+    return boxes, sha(data)
+
+
+def pixel_edges_2x(source):
+    """Conservative equality-only corner reconstruction, never new colours.
+
+    Unlike unrestricted Scale2x, neighbours may replace RGB only when their
+    alpha equals the centre's. Coverage and the outer source-pixel border stay
+    nearest; isolated atlas cells call this independently.
+    """
+    pixels = np.asarray(source.convert("RGBA"), dtype=np.uint8)
+    output = np.repeat(np.repeat(pixels, 2, axis=0), 2, axis=1)
+    if source.width < 3 or source.height < 3:
+        return Image.fromarray(output)
+    centre = pixels[1:-1, 1:-1]
+    above, below = pixels[:-2, 1:-1], pixels[2:, 1:-1]
+    left, right = pixels[1:-1, :-2], pixels[1:-1, 2:]
+    equal = lambda a, b: np.all(a == b, axis=2)
+    corner = ~equal(above, below) & ~equal(left, right)
+    for dy, dx, first, second in ((0, 0, left, above), (0, 1, above, right),
+                                   (1, 0, left, below), (1, 1, below, right)):
+        use = corner & equal(first, second) & (first[:, :, 3] == centre[:, :, 3])
+        target = output[2 + dy:-2:2, 2 + dx:-2:2]
+        target[use] = first[use]
+    return Image.fromarray(output)
+
+
 def render_master(source, size, args):
     alpha = source.getchannel("A").resize(size, Image.Resampling.NEAREST)
     inputs = {}
+    profile = getattr(args, "profile", "painted2d")
+    smooth = getattr(args, "smooth", False)
+    pixel_edges = getattr(args, "pixel_edges", False)
+    if pixel_edges and (profile != "painted2d" or size != (source.width * 2, source.height * 2)):
+        raise ValueError("--pixel-edges requires --profile painted2d and --scale 2")
+    boxes, regions_hash = atlas_regions(getattr(args, "atlas_regions", None), source.size)
+    if regions_hash:
+        inputs["atlas_regions_sha256"] = regions_hash
+        inputs["atlas_guard_source_pixels"] = 1
+    nearest = source.resize(size, Image.Resampling.NEAREST).convert("RGB")
     if args.master:
         rgb, inputs["master_sha256"] = read_png(args.master, size)
         method = "imported-png"
     else:
-        kernel = Image.Resampling.NEAREST if args.nearest else Image.Resampling.LANCZOS
+        hard = args.nearest or (profile == "painted2d" and not smooth)
+        kernel = Image.Resampling.NEAREST if hard else Image.Resampling.LANCZOS
         # Pillow resamples RGBA in premultiplied space for the Lanczos path.
-        rgb = source.resize(size, kernel).convert("RGB")
-        method = "nearest" if args.nearest else "lanczos-rgb-nearest-alpha"
+        rgb = nearest.copy() if boxes or hard else source.resize(size, kernel).convert("RGB")
+        method = "nearest" if hard else "lanczos-rgb-nearest-alpha"
+        if pixel_edges:
+            rgb = nearest.copy() if boxes else pixel_edges_2x(source).convert("RGB")
+            method = "palette-edges-2x-nearest-alpha"
+    if boxes:
+        # Keep UV layout, gutters and a one-source-texel perimeter exactly as
+        # nearest. Filter each cell independently, never across neighbouring art.
+        # An imported master contributes interiors only, not unreviewed gutters.
+        composed = nearest.copy()
+        scale = size[0] // source.width
+        for x0, y0, x1, y1 in boxes:
+            if any((edge * scale) % 4 for edge in (x0, y0, x1, y1)):
+                raise ValueError("scaled atlas boundaries must align to BC3 four-pixel blocks")
+            interior = ((x0 + 1) * scale, (y0 + 1) * scale,
+                        (x1 - 1) * scale, (y1 - 1) * scale)
+            if args.master:
+                patch = rgb.crop(interior)
+            else:
+                original_cell = source.crop((x0, y0, x1, y1))
+                cell = (pixel_edges_2x(original_cell) if pixel_edges else original_cell.resize(
+                    ((x1 - x0) * scale, (y1 - y0) * scale), kernel)).convert("RGB")
+                patch = cell.crop((scale, scale, cell.width - scale, cell.height - scale))
+            composed.paste(patch, interior[:2])
+        rgb = composed
+        method += "-isolated-atlas"
     if args.alpha_mask:
         alpha, inputs["alpha_mask_sha256"] = read_png(args.alpha_mask, size, mask=True)
     rgb.putalpha(alpha)
@@ -181,17 +264,25 @@ def build(args):
         with Image.open(io.BytesIO(data), formats=["DDS"]) as image:
             decoded = image.convert("RGBA")
         path = f"replacements/{key['lookup_name']}.dds"
-        report = {**base, "method": method, **inputs, "size": list(size),
+        report = {**base, "profile": args.profile, "method": method, **inputs, "size": list(size),
                   "alpha": "authored-raw-mask" if args.alpha_mask else "nearest-original-raw",
                   "master_alpha_range": list(master.getchannel("A").getextrema()),
                   "dds_alpha_range": list(decoded.getchannel("A").getextrema()),
                   "dds": path, "dds_format": metadata["color_format"], "dds_sha256": sha(data)}
+        # One legacy BC3 level. Bind runtime sampling policy to the exact
+        # compressed bytes, not a filename hint or an inferred asset category.
+        payload_digest = sha(data[128:])
+        style = (f"AT1STYLE1 {key['lookup_name']} {size[0]} {size[1]} 3 "
+                 f"{payload_digest} {args.profile}\n")
+        report["style"] = path + ".at1style"
+        report["base_payload_sha256"] = payload_digest
         output.mkdir()
         preview_rgba(decoded).save(output / "replacement-preview.png")
         # Publish the DDS last so a failed export cannot leave an indexed partial file.
         pending = output / ".pending"
         pending.write_bytes(data)
         (output / "replacements").mkdir()
+        (output / report["style"]).write_text(style, encoding="ascii")
         (output / "art-receipt.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         pending.rename(output / path)
         return report
@@ -265,6 +356,12 @@ def main(argv=None):
             artist = command.add_mutually_exclusive_group()
             artist.add_argument("--master", type=Path, help="RGB artwork PNG at the requested output size")
             artist.add_argument("--nearest", action="store_true", help="nearest instead of Lanczos RGB")
+            artist.add_argument("--smooth", action="store_true", help="explicitly opt painted RGB into Lanczos; alpha remains nearest")
+            artist.add_argument("--pixel-edges", action="store_true", help="opt-in palette-only 2x corner reconstruction for pixel art; keeps alpha and borders")
+            command.add_argument("--profile", choices=("painted2d", "model"), default="painted2d",
+                                 help="painted2d defaults to nearest; model defaults to Lanczos RGB")
+            command.add_argument("--atlas-regions", type=Path,
+                                 help="JSON list of [x,y,width,height] source rectangles; isolate filtering and protect borders/gutters")
             command.add_argument("--alpha-mask", type=Path, help="optional grayscale PNG of raw GS alpha")
     witness = subcommands.add_parser("witness", help="derive a full-level key with the native CPU probe on Linux/WSL")
     witness.add_argument("--catalog", type=Path, required=True)
@@ -285,3 +382,4 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+

@@ -343,8 +343,12 @@ std::uint32_t plan_hd(std::uint32_t prims,std::uint32_t *rewritten=nullptr) try 
                 if (at == ~0u) at = material_payload(canvas->rgba);
                 if (at != ~0u) {
                     const auto &rect = battle::slots[slot];
+                    // Names own a half-pixel coverage lattice already. Do not
+                    // smooth those taps a second time in the replacement sampler.
+                    const auto format = 4u | (slot >= battle::names && slot < battle::headings
+                                             ? at1::hd::art_nearest_bit : 0u);
                     table[i] = {at, canvas->width*canvas->raster_scale, canvas->height*canvas->raster_scale,
-                                rect.x, rect.y, rect.width, rect.height, 4u};
+                                rect.x, rect.y, rect.width, rect.height, format};
                     any = true;
                     if (battle_material_trace() && ++g_battle_hits[slot] == 1)
                         std::fprintf(stderr, "[at1-battle-material] prepared slot=%u frame=%llu original=%s tex0=%016llx\n",
@@ -381,7 +385,7 @@ std::uint32_t plan_hd(std::uint32_t prims,std::uint32_t *rewritten=nullptr) try 
             if (at==~0u) { g_hd.refuse(); continue; }
             g_hd_payload.emplace(im->key,at);
         }
-        table[i]={at,im->width,im->height,sr.x,sr.y,sw,sh,im->format}; any=true;
+        table[i]={at,im->width,im->height,sr.x,sr.y,sw,sh,at1::hd::art_descriptor_format(im->art_profile,im->format)}; any=true;
         provenance[i] |= 4u;
     }
     for (std::uint32_t i=0;i<prims;++i) ++g_source_draws[provenance[b.prims[i*kPrimWords]] & 3u];

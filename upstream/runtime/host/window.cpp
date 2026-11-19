@@ -1014,6 +1014,7 @@ void load_pc_settings_text(const std::filesystem::path &settings_path) {
     }
 }
 
+std::string audio_output_label(const std::string&);
 bool g_system_settings = false, g_system_advanced = false, g_system_audio = false;
 ps2::at1_system_menu::HostView system_settings_view() {
     ps2::at1_system_menu::HostView result;
@@ -1044,13 +1045,11 @@ ps2::at1_system_menu::HostView system_settings_view() {
     result.width=video.width; result.height=video.height; result.fullscreen=video.fullscreen;
     result.fps=video.fps; result.cursor=video.cursor;result.audio_mode=video.audio_mode;result.audio_background=video.audio_background;result.audio_buffer=video.audio_buffer;
     result.audio_output_default=video.audio_device.empty();
-    // The original text widget is ASCII-only: display a safe preview, never use
-    // it as identity. Unicode names remain exact in the host settings snapshot.
-    if(video.audio_device.size()>30||!std::all_of(video.audio_device.begin(),video.audio_device.end(),[](unsigned char c){return c>=32&&c<127;}))
-        std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"Device name is shortened");
-    else for(std::size_t i=0;i+1<result.audio_output_name.size()&&i<video.audio_device.size();++i){
-        const auto ch=static_cast<unsigned char>(video.audio_device[i]);
-        result.audio_output_name[i]=ch>=32&&ch<127?char(ch):'?';
+    // Keep exact UTF-8 identity in settings; the source widget gets a numbered,
+    // bounded ASCII preview. Enumerate only while displaying the Audio page.
+    if(result.audio&&!result.advanced) {
+        const auto label=audio_output_label(video.audio_device);
+        std::snprintf(result.audio_output_name.data(),result.audio_output_name.size(),"%s",label.c_str());
     }
     result.present_mode=std::max(0,video.present_mode);result.frame_latency=std::max(0,video.frame_latency);
     // Keep the auto-revert deadline visible inside the original 30-glyph page,
@@ -2217,8 +2216,10 @@ struct AudioOutputOps {
     void resume(std::uint32_t id) {SDL_PauseAudioDevice(id,0);}
 };
 AudioOutputOps g_audio_ops;
+ps2sound::OutputChoiceCache g_audio_choices;
 void recover_audio_device() {if(g_pipe)g_audio.poll(SDL_GetTicks64(),g_audio_ops);}
 void audio_device_event(const SDL_AudioDeviceEvent&e) {
+    if(!e.iscapture)g_audio_choices.invalidate();
     if(e.type==SDL_AUDIODEVICEREMOVED)g_audio.removed(e.which,e.iscapture!=0,SDL_GetTicks64(),g_audio_ops);
     else if(e.type==SDL_AUDIODEVICEADDED)g_audio.added(e.iscapture!=0,SDL_GetTicks64());
 }
@@ -2238,15 +2239,16 @@ void write_audio_dumps() {
 }
 
 // SDL owner only, UI editing never opens/closes output or changes startup routing.
+std::string audio_output_label(const std::string& exact) {
+    g_audio_choices.refresh(SDL_GetTicks64(),AudioOutputOps::enumerate);
+    return ps2sound::output_choice_label(g_audio_choices.choices(),exact);
+}
+
 // Keep missing selected names until the user explicitly moves to another choice.
 bool select_audio_output(host_settings::Video& video,int step,std::string& note) {
-    std::vector<std::string> names;
-    const bool listed=AudioOutputOps::enumerate(names);
-    std::vector<std::string> choices{std::string()};
-    if(listed)for(const auto& name:names)
-        if(name.size()<=30 && std::all_of(name.begin(),name.end(),[](unsigned char c){return c>=32&&c<127;})
-           && std::count(names.begin(),names.end(),name)==1)choices.push_back(name);
-    std::sort(choices.begin()+1,choices.end());
+    g_audio_choices.refresh(SDL_GetTicks64(),AudioOutputOps::enumerate,true);
+    const bool listed=g_audio_choices.listed();
+    const auto& choices=g_audio_choices.choices();
     auto found=std::find(choices.begin(),choices.end(),video.audio_device);
     std::size_t index=0;
     if(found!=choices.end()) {
