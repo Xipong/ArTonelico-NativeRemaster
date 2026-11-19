@@ -82,6 +82,12 @@ def verify(directory):
     assert np.array_equal(identity,wide), 'identity feedback lost native fringe or changed samples'
     canvas=read('canvas',1280,720)
     assert np.array_equal(canvas,read('canvas-metadata',1280,720)), 'canvas applied the old wide metadata twice'
+    assert np.array_equal(read('canvas-source',896,672),read('canvas-source-metadata',896,672)), \
+        'legacy wide metadata changed a 4:3 native canvas'
+    canonical_canvas=(directory/'canvas-source.vram').read_bytes()
+    for name in ('canvas-source-metadata','canvas','canvas-metadata'):
+        assert canonical_canvas==(directory/(name+'.vram')).read_bytes(), \
+            (name,'native canvas changed canonical source geometry or pixels')
     # Interior/outer coverage of native source-space glyph and dense canvases.
     x=((np.arange(1280)+0.5)*640/1280-80)*4/3
     y=(np.arange(720)+0.5)*448/720
@@ -91,6 +97,18 @@ def verify(directory):
     assert np.all(canvas[:,:,:3][inner_dense]==[20,220,230])
     outside=(((y<349)|(y>365))[:,None]|((x<79)|(x>95))) & (((y<349)|(y>359))[:,None]|((x<399)|(x>409)))
     assert np.array_equal(canvas[outside],wide[outside]), 'native canvas escaped its owned bounds'
+    fallback=read('fallback',640,448)
+    assert np.array_equal(fallback,read('fallback-metadata',640,448)), \
+        'refused scene fallback depended on obsolete wide metadata'
+    # These are original GS source positions, independent of native camera
+    # projection. The forced-refusal readback must retain the full 14-pixel
+    # glyph instead of the former centered 11-pixel compensated source write.
+    white=np.all(fallback[:,:,:3]==[255,255,255],axis=2)
+    expected_white=np.zeros((448,640),dtype=bool);expected_white[350:364,80:94]=True
+    assert np.array_equal(white,expected_white), \
+        ('canonical fallback glyph geometry',int(np.count_nonzero(white)))
+    assert np.all(fallback[350:358,400:408,:3]==[20,220,230]), 'fallback dense canvas changed source position'
+    assert np.all(fallback[350:364,130:160,:3]==[10,20,30]), 'fallback retained old wide-compensated glyph pixels'
     fade=read('fade',1280,720)
     # The PS2 blend truncates by 128; the native exact blend may differ by one
     # channel level at the card's unorm rounding tie.
@@ -98,7 +116,10 @@ def verify(directory):
     assert int(error.max())<=1, ('fullscreen fade coverage',int(error.max()))
     return {'stable_pixels':counts,'authored_texels':256,'canonical_bytes':len(source_vram),
             'canonical_sha256':hashlib.sha256(source_vram).hexdigest(),
-            'feedback_identical':True,'canvas_single_projection':True,'fade_max_lsb':int(error.max())}
+            'canonical_canvas_sha256':hashlib.sha256(canonical_canvas).hexdigest(),
+            'canonical_canvas_aspect_independent':True,'fallback_glyph_bounds':[80,350,94,364],
+            'fallback_source_ui_unsquashed':True,'feedback_identical':True,
+            'canvas_single_projection':True,'fade_max_lsb':int(error.max())}
 
 
 def main():
@@ -152,6 +173,8 @@ def main():
             'status':'passed','pixel_readback':verify(obj),'output':proc.stdout+proc.stderr,
             'source_sha256':{str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()
                              for p in (G/'gpu.cpp',G/'hwdraw.cpp',G/'hwdraw.wgsl',G/'gs.wgsl',G/'window_ui.wgsl',
+                                       G/'at1_hud_gpu.inc',ROOT/'native/at1_native_ui.hpp',
+                                       ROOT/'native/at1_hud_packets.hpp',ROOT/'native/at1_hud_bridge.hpp',
                                        ROOT/'tests/native_widescreen_wgpu.cpp')}}
     (obj/'native-widescreen.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps(report,indent=2))
