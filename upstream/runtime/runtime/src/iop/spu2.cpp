@@ -705,18 +705,19 @@ void tick() {
         }
     }
     for (unsigned n = 0; n < kBatch; ++n) {
-        std::int32_t mix[2] = {};
+        audio::native_pcm::StereoMixer mix;
         for (int c = 0; c < 2; ++c) {
-            const std::int32_t l = scale15(sum[c][n][0], master(g_cores[c].mvol[0])), r = scale15(sum[c][n][1], master(g_cores[c].mvol[1]));
+            const auto source = mix.add(sum[c][n][0], sum[c][n][1],
+                                        master(g_cores[c].mvol[0]), master(g_cores[c].mvol[1]));
             if (!c) {
-                rings[1][0][n] = clamp16(l);
-                rings[1][1][n] = clamp16(r);
+                const auto ring = source.pcm16();
+                rings[1][0][n] = ring[0];
+                rings[1][1][n] = ring[1];
             }
-            mix[0] += l;
-            mix[1] += r;
         }
-        out[n * 2] = clamp16(mix[0]);
-        out[n * 2 + 1] = clamp16(mix[1]);
+        const auto pcm = mix.pcm16();
+        out[n * 2] = pcm[0];
+        out[n * 2 + 1] = pcm[1];
     }
     write_rings(0, rings[0]);
     write_rings(1, rings[1]);
