@@ -927,9 +927,23 @@ def test_real_windows_producer_patch_and_imported_runtime_consumer(game_cache, t
         pytest.skip('requires existing WSL Windows SDK (never installs one)')
     cache, runtime = game_cache, game_cache['runtime']
     template = cache['old']
+    # The tiny game has no retail hooks. Substitute only the source/producer
+    # boundary; compilation, compile plans, archive admission/patching, link
+    # publication and execution below all use the real Windows toolchain.
+    monkeypatch.setattr(module, 'validate_native_sources', lambda *_a, **_k: {})
+    monkeypatch.setattr(module, 'validate_texture_label_receipt', lambda *_a, **_k: {})
+    monkeypatch.setattr(module, 'validate_ui_profile_receipt', lambda *_a, **_k: {})
+    monkeypatch.setattr(module, 'validate_slice_receipts', lambda *_a, **_k: {})
+    monkeypatch.setattr(module, 'NATIVE_TRANSFORMS', (('fastboot', 'fixture-transform.json'),))
+
+    def stage_generated(_script, source, destination, _elf, **_options):
+        shutil.copytree(source, destination)
+        return {'fixture_transform': 'identity'}
+
+    monkeypatch.setattr(module, 'apply_api_transform', stage_generated)
     (template / 'registry.cpp').write_text('#include "units.hpp"\nint stable() { return 7; }\n')
     (runtime / 'source.cpp').write_text('int runtime_value() { return 7; }\n')
-    (runtime / 'main.cpp').write_text(
+    (runtime / 'port_launcher.cpp').write_text(
         '#include <cstdio>\nint game(); int stable(); int runtime_value();\n'
         'int main() { std::printf("%d %d %d\\n", game(), stable(), runtime_value()); }\n')
     (runtime / 'CMakeLists.txt').write_text('''cmake_minimum_required(VERSION 3.20)
@@ -952,7 +966,8 @@ else()
   target_link_libraries(ps2game PUBLIC ps2runtime)
   target_compile_options(ps2game PRIVATE -Wno-unused-label -Wno-unused-variable)
 endif()
-add_executable(ps2run main.cpp)
+add_executable(ps2run port_launcher.cpp)
+target_compile_definitions(ps2run PRIVATE AT1_EMBEDDED_PLAYER)
 target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
 ''')
     subprocess.run(['git', '-C', str(runtime), 'add', '.'], check=True)
