@@ -111,6 +111,8 @@ def packet_validation_body(source):
     import instrument_widescreen_units as wide
     predecessor = ui.native_list_original(source)  # Exact four-hook inverse/replay.
     body = predecessor[predecessor.index(begin):predecessor.index(end)]
+    if wide.GAUGE_PACKET_CALL in body:
+        body = wide.encounter_packet_stage(body,inverse=True)
     for _, unit, lo, hi, base, offset, expression in wide.VALUE_SITES:
         if (unit, lo, hi) != ('0005', 0x1147e8, 0x114a28):
             continue

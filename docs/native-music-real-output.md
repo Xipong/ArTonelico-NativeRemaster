@@ -102,3 +102,37 @@ log ends with `[at1-music-cue]` counters; the same run exports
 `--qualify-cue 0 MEMBER` option on that file. The PCM witness and shared
 transport trace are complementary: both must pass before making further
 ownership claims. Diagnostic mode does not silence or reroute original audio.
+
+### Isolated original queue → native Session handoff
+
+The same private runner exercises a second route using the same decoded
+input in both paths. In that route the original EE job completion fills the original
+circular queues, then both ready spans are acquired with the original queue
+operation. The fixture transfers 2048 interleaved frames to a single
+`native_cri::Session`, and retires both original spans only after the Session
+accepts the stereo source. It never starts the original IOP host, slot-0 bridge,
+or PCM worker in this route. The alternative reference run still uses those
+paths, in a separate process.
+
+The test waits for genuine Session acknowledgments, checks the complete
+uninterrupted PCM window against the independent signed-floor mixer oracle,
+and requires a channel-swap mutation to fail. It also checks pause/resume
+without changing the queued PCM, gain ACK while paused, stop serialized behind
+a pending control, and a reset/reopen with stale source and control leases
+rejected. Only the uninterrupted runs assert exact silent-frame placement;
+the paused run verifies the ordered audible pairs across the inserted silence.
+No original media or generated module is added to the repository.
+
+This is an isolated PCM ownership transfer after original EE publication,
+not a live device handoff, automatic AFS admission or game save-state restore.
+Pause/gain/stop are the real CRI commands issued by the Session; the fixture
+does not connect those commands to the game's live controller. The public
+compile and ready-queue transfer checks need no retail inputs. The ready-queue
+check covers exact interleave, size/address/alias refusal, stale owner epoch,
+and both source spans retained when the receiving side refuses.
+
+With `AT1_GENERATED`, `AT1_ELF` and `AT1_MODULES_FP`, the runner executes both
+routes plus mutations using deterministic authored ADX blocks with distinct
+stereo signals and nonzero histories. This uses original code and the actual
+native IRX, not the retail soundtrack. The separate retail-disc case still
+requires `AT1_DISC_PAK` and chooses an asymmetric stereo prefix from the disc.

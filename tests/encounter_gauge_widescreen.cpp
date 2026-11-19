@@ -1,6 +1,8 @@
 // The Python driver appends the authenticated generated draw/packet slices.
 #include "at1_widescreen.hpp"
 #include "at1_encounter_gauge.hpp"
+#include "at1_hud_packets.hpp"
+#include "at1_window_ui.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/mmi.hpp"
@@ -118,15 +120,18 @@ struct DrawInput {
 };
 
 Packets draw(const std::vector<std::uint8_t> &elf,DrawInput in,Route route=Route::retail,
-             Gauge gauge=unit_0032, GuestDraw *final=nullptr, std::array<GuestDraw, 2> *resume=nullptr) {
+             Gauge gauge=unit_0032, GuestDraw *final=nullptr, std::array<GuestDraw, 2> *resume=nullptr,
+             bool scratch=false) {
     // Restore the mutable retail fill and descriptor, not synthetic packets.
     std::memcpy(g_ram+kList,elf.data()+kList-0xff000,4*48);
     std::memcpy(g_ram+kFill,elf.data()+kFill-0xff000,20);
     std::memset(g_ram+kWidget,0,96);
     std::memset(g_ram+kContext,0,64);
-    std::memset(g_ram+kBuffer,0x5a,256);
+    auto *packet_memory=scratch?g_spr:g_ram+kBuffer;
+    const auto packet_address=scratch?kScratchpadBase:kBuffer;
+    std::memset(packet_memory,0x5a,256);
     std::memset(g_ram+kSp-4096,0xa5,4096);
-    st32(kContext,kBuffer);
+    st32(kContext,packet_address);
     st32(kContext+48,0);
     st64(kTexture+32,kTex0);
     st32(0xc265dc,128); // Native RGBAQ alpha multiplier (unity).
@@ -190,12 +195,12 @@ Packets draw(const std::vector<std::uint8_t> &elf,DrawInput in,Route route=Route
     }
     const auto return_pc=route==Route::cloned_list || route==Route::wrong_sprite ? 0x1cae58u : kReturn;
     check(c.pc==return_pc && c.r[29].w[0]==kSp,"native draw return/stack ABI");
-    const auto size=ld32(kContext)-kBuffer;
+    const auto size=ld32(kContext)-packet_address;
     check(size==(route!=Route::retail ? 3u : !in.visible ? 0u : !in.percent ? 2u : 3u)
                  *sizeof(SpritePacket),"native packet count");
     if (final) final->capture(c);
     Packets packets(size/sizeof(SpritePacket));
-    if (size) std::memcpy(packets.data(),g_ram+kBuffer,size);
+    if (size) std::memcpy(packets.data(),packet_memory,size);
     return packets;
 }
 
@@ -273,6 +278,72 @@ int main(int argc,char **argv) { try {
     check(draw(elf,{100})==stock[0],"movie must stay classic");
     const auto movie=patch.finish_frame(frame);
     check(movie.aspect==DisplayAspect::native_4_3 && movie.ui_vertices==0,"movie presentation changed");
+    // Exercise the selected replacement on the real source owners. The
+    // exact generated fallback still runs when live guest code drift refuses
+    // the native tail; toggling the checked source word does not alter AOT.
+    namespace hud=at1::hud_packets;
+    hud::enabled=true;
+    hud::frame_provider=+[]()->std::uint64_t{return 77;};
+    constexpr unsigned tail_pc=0x114914;
+    const auto tail_word=ld32(tail_pc);
+    unsigned tails=0;
+    for(unsigned percent=0;percent<=100;++percent) {
+        for(const auto input:{DrawInput{percent,1},DrawInput{percent,99,true,true}}) {
+            check(patch.begin_frame(++frame),"packet tail comparison frame");
+            const auto before=patch.native_encounter_packet_tails();
+            GuestDraw original,native;
+            std::array<GuestDraw,2> original_resume,native_resume;
+            st32(tail_pc,tail_word^1);
+            const auto old=draw(elf,input,Route::retail,unit_0032,&original,&original_resume);
+            check(patch.native_encounter_packet_tails()==before,"live code drift admitted");
+            st32(tail_pc,tail_word);
+            const auto now=draw(elf,input,Route::retail,unit_0032,&native,&native_resume);
+            check(old==now,"native tail changed retail GIF");
+            original.compare_to(native);
+            for(unsigned i=0;i<original_resume.size();++i)original_resume[i].compare_to(native_resume[i]);
+            check(patch.native_encounter_packet_tails()-before==now.size(),"original encounter tail was not bypassed");
+            tails+=unsigned(now.size());
+            patch.finish_frame(frame);
+        }
+    }
+    check(tails>0,"no native producer coverage");
+
+    at1::window_ui::publish_display({1280,720,1920,1080,3});
+    check(patch.begin_frame(++frame),"scratch tail comparison frame");
+    const auto run_scratch=[&](bool native) {
+        std::array<std::uint64_t,30> lanes{};
+        for(unsigned i=0;i<lanes.size();++i)
+            lanes[i]=scratch_revision::snapshot64(i*8).revision;
+        st32(tail_pc,native?tail_word:tail_word^1);
+        const auto before=patch.native_encounter_packet_tails();
+        const auto packets=draw(elf,{61},Route::retail,unit_0032,nullptr,nullptr,true);
+        check(packets.size()==3 && patch.native_encounter_packet_tails()-before==(native?3u:0u),
+            "scratch native tail coverage");
+        for(unsigned i=0;i<lanes.size();++i)
+            check(scratch_revision::snapshot64(i*8).revision-lanes[i]==unsigned(i%10!=9),
+                "scratch lane revision or padding changed");
+        auto claims=hud::seal(0,{g_spr,3*80});
+        check(hud::accept(claims,3*80) && claims.count==6,"authentic scratch XYZ was not sealed");
+        for(unsigned i=0;i<6;++i) {
+            const auto &v=claims.vertices[i];
+            check(v.offset==80*(i/2)+(i%2?64u:48u) &&
+                v.actual==packets[i/2][i%2?8u:6u] && v.original==v.actual &&
+                v.family==hud::Family::encounter,"scratch HUD endpoint proof changed");
+        }
+        return packets;
+    };
+    const auto scratch_old=run_scratch(false);
+    check(scratch_old==run_scratch(true),"native scratch GIF bytes changed");
+    const auto before_watch=patch.native_encounter_packet_tails();
+    g_watch_on=true; // Empty watch range; still refuse the grouped native tail.
+    const auto watched=draw(elf,{61});
+    g_watch_on=false;
+    check(watched==scratch_old && patch.native_encounter_packet_tails()==before_watch,
+        "memory watch mode bypassed original producer");
+    patch.finish_frame(frame);
+
+    std::cout<<"PASS native scratch packet tail: 3 sprites, same lane revisions and 6 sealed XYZ claims\n";
+    std::cout<<"PASS actual native packet tail: "<<tails<<" tails, matched guest state and GIF bytes\n";
     std::cout<<"PASS native encounter draw vs retail AOT: fill 0..100, hue/animation variants, guest state and GIF bytes, depth resumes, wide geometry and ownership\n";
     return 0;
 } catch (const std::exception &e) { std::cerr<<e.what()<<'\n'; return 1; } }

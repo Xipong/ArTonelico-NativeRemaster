@@ -5,9 +5,11 @@
 #include <iostream>
 #include <vector>
 #include <stdexcept>
+#include <string_view>
 #include "ps2/cpu.hpp"
 #include "bozo/native/compiled_libraries.h"
 #include "cri_adxi_descriptor.hpp"
+#include "native_cri_real_cue_handoff.hpp"
 #include <fstream>
 #include <iterator>
 #include "ps2/mmi.hpp"
@@ -105,16 +107,18 @@ void invoke(){auto c=cpu();set32(c.r[4],T);pump(c,0);assert(c.pc==0xdeadbeef&&c.
 void setup(){serialized=responses=dmas=caches=0;st8(T,1);st8(T+2,1);st32(T+12,Buf);st32(T+16,2112);st32(T+20,Ack);st32(T+24,Destination);st32(T+28,2176);st32(T+32,0x123400);st32(T+36,0x55);st32(0x8e84ac,1);st8(Record,1);st32(Record+32,Handle);st8(Record+80,1);st8(Record+82,2);st8(Record+83,2);st32(Record+64,unsigned(-15));st32(Record+68,15);auto c=cpu();set32(c.r[4],T);set32(c.r[5],0x3b7ab0);set32(c.r[6],0);registration(c,0);assert(ld32(T+40)==0x3b7ab0&&ld32(T+44)==0);}
 }
 
-int main(int argc,char**argv){using namespace ps2;using namespace gen;assert(argc==4||(argc==5&&(std::string_view(argv[4])=="--drop-dma"||std::string_view(argv[4])=="--skip-publication"||std::string_view(argv[4])=="--zero-history")));drop_dma=argc==5&&std::string_view(argv[4])=="--drop-dma";const bool skip_publication=argc==5&&std::string_view(argv[4])=="--skip-publication";
+int main(int argc,char**argv){using namespace ps2;using namespace gen;
+ assert(argc==4||argc==5);
+ const std::string_view mode=argc==5?argv[4]:"";
+ assert(mode.empty()||mode=="--drop-dma"||mode=="--skip-publication"||mode=="--zero-history"||
+        mode=="--native-session-handoff"||mode=="--native-session-swap");
+ drop_dma=mode=="--drop-dma";const bool skip_publication=mode=="--skip-publication";
  std::ifstream ef(argv[2],std::ios::binary);std::vector<std::uint8_t> elf{std::istreambuf_iterator<char>(ef),{}};
  auto word=[&](unsigned p){assert(p+4<=elf.size());unsigned v;std::memcpy(&v,elf.data()+p,4);return v;};for(unsigned i=0;i<(elf[44]|unsigned(elf[45])<<8);++i){auto p=word(28)+i*32;if(word(p)!=1)continue;assert(word(p+8)<=ram.size()&&word(p+16)<=ram.size()-word(p+8)&&word(p+4)<=elf.size()&&word(p+16)<=elf.size()-word(p+4));std::memcpy(ram.data()+word(p+8),elf.data()+word(p+4),word(p+16));}
  std::ifstream pf(argv[3],std::ios::binary);std::vector<std::uint8_t> prefix{std::istreambuf_iterator<char>(pf),{}};assert(prefix.size()==16+2304+8192);std::vector<std::int16_t> reference(4096);std::memcpy(reference.data(),prefix.data()+16+2304,8192);
 
  std::ifstream f(argv[1],std::ios::binary);std::vector<std::uint8_t> image{std::istreambuf_iterator<char>(f),{}};assert(image.size()==0x16200);
- bozo::libs::Libraries services(ram.data(),ram.size());services.printOutput=false;bozo::native::irx::CompiledLibraries native(services,0x120000);host=&native;std::uint64_t clock=123456;services.setEeCycle(clock);native.advanceTo(clock);native.addImage(descriptor(image));assert(native.startImage("cri_adxi.irx;1")>=0);
- rpc_words=[&](unsigned method,std::initializer_list<unsigned> words,unsigned replies){std::array<unsigned,4> bytes{};unsigned off=0;for(auto w:words)bytes[off++]=w;bozo::libs::Guest guest(reinterpret_cast<std::uint8_t*>(bytes.data()),16);services.sif.servers.at(0x90000200)(services,guest,{method,0,off*4,0,replies*4});return bytes;};
- auto rpc=[&](unsigned m,std::initializer_list<unsigned>w,unsigned n=0){return rpc_words(m,w,n)[0];};
- rpc(0x40c,{48000},1);const auto pool=native.allocateBuffer(2048);assert(pool);rpc(0x40a,{2,pool,2048});unsigned queues[2],locals[2],buffers[2],sources[2];const unsigned bases[2]={0x70000,0x75000};
+ unsigned sources[2];const unsigned bases[2]={0x70000,0x75000};
  constexpr unsigned QT=0x90000,D=0x91000,J=0x8e1108+15*60,CompData=0xa0000;
  st32(0x8f3b68+24,0x3ba518);st32(0x8f3b68+28,0x3ba8e8);st32(0x8f3b68+32,0x3ba718);st32(0x8f3b68+36,0x3ba4c8);
  auto circular=[&](unsigned base,unsigned size){auto c=cpu();set32(c.r[4],base);set32(c.r[5],size);set32(c.r[6],192);unit_00AE(c,196,0);assert(c.pc==0xdeadbeef&&c.r[2].w[0]);return c.r[2].w[0];};
@@ -122,12 +126,38 @@ int main(int argc,char**argv){using namespace ps2;using namespace gen;assert(arg
  auto commit=[&](unsigned q,unsigned mode,unsigned d){auto c=cpu();set32(c.r[4],q);set32(c.r[5],mode);set32(c.r[6],d);call(c,0x3ba718,0);assert(c.pc==0xdeadbeef);};
  for(unsigned ch=0;ch<2;++ch)sources[ch]=circular(bases[ch],16384);
  unsigned compressed=circular(CompData,4096);acquire(compressed,0,2304,0x64000);assert(ld32(0x64000)==CompData);std::memcpy(ram.data()+CompData,prefix.data()+16,2304);commit(compressed,1,0x64000);
- st32(QT+4,D);st32(QT+8,compressed);st32(QT+12,sources[0]);st32(QT+16,sources[1]);unsigned original_total=0;std::memcpy(&original_total,prefix.data()+12,4);assert(original_total>=2048);st32(D+24,original_total);st8(D+14,2);std::memset(ram.data()+0x8e1108,0,16*60);std::memcpy(ram.data()+J+40,prefix.data(),12);if(argc==5&&std::string_view(argv[4])=="--zero-history")std::memset(ram.data()+J+40,0,8);st32(J,1);st32(0x8fb3e4,0);st32(0x8e1100,0);
+ st32(QT+4,D);st32(QT+8,compressed);st32(QT+12,sources[0]);st32(QT+16,sources[1]);unsigned original_total=0;std::memcpy(&original_total,prefix.data()+12,4);assert(original_total>=2048);st32(D+24,original_total);st8(D+14,2);std::memset(ram.data()+0x8e1108,0,16*60);std::memcpy(ram.data()+J+40,prefix.data(),12);if(mode=="--zero-history")std::memset(ram.data()+J+40,0,8);st32(J,1);st32(0x8fb3e4,0);st32(0x8e1100,0);
  for(unsigned job=0;job<8;++job){acquire(compressed,1,288,QT+20);for(unsigned ch=0;ch<2;++ch){unsigned desc=QT+28+ch*8;acquire(sources[ch],0,512,desc);unsigned addr=ld32(desc);assert(addr==bases[ch]+job*512);std::memset(ram.data()+addr,0xa5,512);}
  st32(J+12,1);st32(J+20,2);st32(J+24,ld32(QT+20));st32(J+28,16);st32(J+32,ld32(QT+28));st32(J+36,ld32(QT+36));auto decode_cpu=cpu();unit_00AB(decode_cpu,18,0);assert(decode_cpu.pc==0xdeadbeef&&decode_cpu.r[29].w[0]==0x1f00000&&ld32(J+12)==3&&ld32(J+16)==16);
  for(unsigned f=0;f<256;++f)for(unsigned ch=0;ch<2;++ch)assert(std::int16_t(ld16(bases[ch]+job*512+2*f))==reference[2*(job*256+f)+ch]);
  st32(D+148,288);st32(D+144,256);st32(D+4,3);st32(D+8,J);st32(D+140,1);assert(ld32(J+12)==3);auto c=cpu();set32(c.r[4],QT);if(skip_publication)c.pc=c.r[31].w[0];else publish(c,0);assert(c.pc==0xdeadbeef&&c.r[29].w[0]==0x1f00000);assert(ld32(QT+52)==(job+1)*256&&ld32(QT+48)==(job+1)*288);assert(ld32(D+4)==0&&ld32(D+140)==0&&ld32(J+12)==0);}
  assert(ld32(compressed+12)==0&&ld32(compressed+16)==4096);for(auto q:sources)assert(ld32(q+12)==4096&&ld32(q+16)==12288);
+ if(mode=="--native-session-handoff"||mode=="--native-session-swap") {
+  constexpr unsigned handoff_desc=0x64200;
+  cue_handoff::ReadyPair ready{};
+  cue_handoff::QueueOwner owner{{bases[0],bases[1]},1};
+  for(unsigned ch=0;ch<2;++ch) {
+   acquire(sources[ch],1,4096,handoff_desc+8*ch);
+   ready[ch]={ld32(handoff_desc+8*ch),ld32(handoff_desc+8*ch+4)};
+  }
+  if(mode=="--native-session-swap") {
+   std::swap(ready[0],ready[1]);
+   std::swap(owner.addresses[0],owner.addresses[1]);
+  }
+  // No original worker, bridge, or IOP host is constructed in this branch.
+  cue_handoff::qualify([&]{return descriptor(image);},ram,ready,owner,reference,[&]{
+   for(unsigned ch=0;ch<2;++ch) {
+    commit(sources[ch],0,handoff_desc+8*ch);
+    assert(ld32(sources[ch]+12)==0&&ld32(sources[ch]+16)==16384);
+   }
+  });
+  std::cout<<"2048 stereo frames decoded by original ADX code -> one native CRI Session; exact PCM, pause/stop/reset/reopen\n";
+  return 0;
+ }
+ bozo::libs::Libraries services(ram.data(),ram.size());services.printOutput=false;bozo::native::irx::CompiledLibraries native(services,0x120000);host=&native;std::uint64_t clock=123456;services.setEeCycle(clock);native.advanceTo(clock);native.addImage(descriptor(image));assert(native.startImage("cri_adxi.irx;1")>=0);
+ rpc_words=[&](unsigned method,std::initializer_list<unsigned> words,unsigned replies){std::array<unsigned,4> bytes{};unsigned off=0;for(auto w:words)bytes[off++]=w;bozo::libs::Guest guest(reinterpret_cast<std::uint8_t*>(bytes.data()),16);services.sif.servers.at(0x90000200)(services,guest,{method,0,off*4,0,replies*4});return bytes;};
+ auto rpc=[&](unsigned m,std::initializer_list<unsigned>w,unsigned n=0){return rpc_words(m,w,n)[0];};
+ rpc(0x40c,{48000},1);const auto pool=native.allocateBuffer(2048);assert(pool);rpc(0x40a,{2,pool,2048});unsigned queues[2],locals[2],buffers[2];
  unsigned channel=0;for(auto&i:queues){auto buffer=native.allocateBuffer(4096);assert(buffer);buffers[channel]=buffer;auto descriptors=native.allocateBuffer(256);assert(descriptors);i=rpc(0x422,{1,descriptors,256},1);assert(i);queue_id=i;Src=sources[channel];Data=bases[channel];producer_dma=0;
 
 
@@ -162,10 +192,9 @@ int main(int argc,char**argv){using namespace ps2;using namespace gen;assert(arg
  bridge_phase=true;T=0x11000;Buf=0x30000;Ack=Buf+2112;Destination=BridgeDestination;st8(T+2,1);invoke();assert(bridge_serialized==2&&ld32(Buf)==0);invoke();assert(bridge_serialized==2);
  unsigned returned_ticks=0;while(ld32(Ack+60)!=4&&returned_ticks++<128){clock+=6144u*128u;services.setEeCycle(clock);native.advanceTo(clock);}assert(ld32(Ack+60)==4);st8(T+2,0);invoke();assert(bridge_responses==2);
  for(unsigned ch=0;ch<2;++ch){auto c=cpu();set32(c.r[4],locals[ch]);set32(c.r[5],0);set32(c.r[6],4096);set32(c.r[7],0x64000);call(c,0x3bb368,0);assert(ld32(0x64000)==buffers[ch]&&ld32(0x64004)==4096);auto r=cpu();set32(r.r[4],locals[ch]);set32(r.r[5],0);set32(r.r[6],0x64000);call(r,0x3bb690,0);}
- const auto gain=[](int value){auto mul=[](int v,int g){const long long x=1ll*v*g;return int(x>=0?x/32768:-((-x+32767)/32768));};return mul(mul(mul(value,32767),32766),32766);};
- std::vector<std::int16_t> expected;for(auto sample:reference)expected.push_back(gain(sample));
+ std::vector<std::int16_t> expected;for(auto sample:reference)expected.push_back(cue_handoff::integer_mix(sample));
  assert(std::any_of(expected.begin(),expected.end(),[](auto v){return v!=0;}));
  auto matched=std::search(captured.begin(),captured.end(),expected.begin(),expected.end());assert(matched!=captured.end()&&((matched-captured.begin())%2)==0);
  assert(std::all_of(captured.begin(),matched,[](auto v){return v==0;}));assert(std::all_of(matched+expected.size(),captured.end(),[](auto v){return v==0;}));
- std::cout<<"2048 real-disc ADX stereo frames through original slot15 scheduler/decoder/publication/circular queues/PCM producer/slot0 bridge and EE pan/run packets, actual IRX queues/ACK and native mixer; no global handoff\n";
+ std::cout<<"2048 ADX stereo frames through original slot15 scheduler/decoder/publication/circular queues/PCM producer/slot0 bridge and EE pan/run packets, actual IRX queues/ACK and native mixer; no global handoff\n";
 }

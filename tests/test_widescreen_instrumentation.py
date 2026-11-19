@@ -45,7 +45,7 @@ def put_sources(folder):
         if unit == '0005':
             text += ('L_00114490:\nL_0011449C:\n'
                      '    st64((c.r[13].w[0] + 48u), c.r[15].d[0]);\n'
-                     '    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\nL_00114720:\n')
+                     '    st64((c.r[13].w[0] + 64u), c.r[15].d[0]);\nL_00114720:\nL_00114914:\n')
         if unit == '000C':
             for _, src in wide.FALLBACK_SITES:
                 text += (f'    ld128((c.r[{src}].w[0]) & ~15u, c.r[15]);\n'
@@ -208,7 +208,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
     assert changed == {'unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS}
     assert set(result['hooks']) == {
         '003424C0', '001A2520', '0010F784', '0010F7BC', '00127E40', '00128144', '001284F8',
-        '00114490', '001146EC', '0011471C', '001149AC', '00114A00',
+        '00114490', '001146EC', '0011471C', '00114914', '001149AC', '00114A00',
         '00114E98', '00114F14', '00115C58', '00115C8C', '0011A110', '0011A1B0',
         '00120C90', '00120C98', '00131E28', '00131ED8', '001329B4', '001329C8', '0014D554',
         '001CAD50', '001CADB4', '00120590', '001205C0', '001209C8', '001209D0', '0014FCEC',
@@ -245,6 +245,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         restored = re.sub(r'^    \(void\)ps2::at1_widescreen::session\(\)\.[^\n]+;\n', '', restored, flags=re.M)
         restored = re.sub(r'^    ps2::at1_widescreen::session\(\)\.hud_(?:panel|number|bar)_store\([^\n]+;\n', '', restored, flags=re.M)
         restored = restored.replace(wide.ARROW_QUAD_CALL, '').replace(wide.MOVIE_CALL, '')
+        restored = restored.replace(wide.GAUGE_PACKET_CALL, '')
         assert restored == before[owner].decode()
     text3 = (output / 'unit_0090.cpp').read_text()
     assert wide.DIV_1 + wide.CALL_3D + wide.DIV_2 in text3

@@ -39,6 +39,7 @@ public:
     std::uint64_t observation_3d_hits() const noexcept { return hits_3d_; }
     std::uint64_t observation_2d_hits() const noexcept { return hits_2d_; }
     std::uint64_t prepared_encounter_vertices() const noexcept { return prepared_encounter_vertices_; }
+    std::uint64_t native_encounter_packet_tails() const noexcept {return native_encounter_packet_tails_;}
 
     // Read-only markers at the original projection consumers. All source
     // instructions run unchanged; the marker owns no guest camera or matrix.
@@ -112,6 +113,9 @@ public:
     // The pinned encounter caller prepares the whole family before entering
     // the old list renderer. Bind that immutable input to its own endpoints.
     void bind_prepared_encounter(const Cpu &,const at1_encounter_gauge::PreparedDraw *) noexcept;
+    // Exact type-0 AT_ENCOUNT leaf. Material setup, queue reservation and any
+    // yield already happened on the retail route; a refusal writes nothing.
+    bool emit_encounter_packet_tail(Cpu &) noexcept;
     void hud_panel_store(const Cpu&,std::uint32_t sprite,std::uint32_t address,std::uint64_t original) noexcept;
     void hud_number_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
     void hud_bar_store(const Cpu&,std::uint32_t address,std::uint64_t original) noexcept;
@@ -134,7 +138,7 @@ private:
         std::uint64_t frame{}, epoch{};
     };
     EncounterInput encounter_input_{};
-    std::uint64_t prepared_encounter_vertices_{};
+    std::uint64_t prepared_encounter_vertices_{}, native_encounter_packet_tails_{};
     bool prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
                                 std::uint64_t &xyz) const noexcept;
     struct SortedModel { std::uint32_t object{}, depth{}; };

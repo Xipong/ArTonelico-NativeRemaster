@@ -87,3 +87,20 @@ This still is not a frame sent to the window. An observed compute prefix is
 not a proven complete scene/UI/presentation owner. Full camera semantics,
 actor allocation-generation proof, external resource lifetime/visibility and
 real game acceptance remain open; no switch or default changes here.
+
+
+### Private comparison image
+
+The optional PS2_GPU_MIDPOINT_OUTPUT diagnostic writes one exclusive P6 PPM
+only after an unmodified baseline replay, a qualified midpoint replay and a
+successful recheck of all live shader bindings. Left is the earlier original
+pose; right is the sampled pose, both from the same captured compute prefix.
+The image is a bounded CT32/CT24 framebuffer crop around the authenticated
+sprite, decoded with the actual GS swizzle (one center sample per logical
+pixel). It is **not a screenshot, presented game frame or complete scene**.
+
+Use only a new .ppm file under the private user-data directory. No qualified
+sprite, unsupported crop, an unchanged/fully obscured sample, reset, or an
+existing destination leaves no newly published image. Artifacts contain game
+pixels and should stay local. No file or extra baseline replay is requested
+unless this output is explicitly selected.

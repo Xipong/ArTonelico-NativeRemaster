@@ -992,6 +992,68 @@ bool Patch::prepared_encounter_xyz(std::uint32_t stack,std::uint32_t sprite,
     return true;
 }
 
+bool Patch::emit_encounter_packet_tail(Cpu &c) noexcept {
+    constexpr unsigned entry=0x114914, bytes=0xf0, retail_fnv=0x14b12068;
+    constexpr unsigned bucket=24, bucket_stride=320, texture_table=0xae0000-5408;
+    constexpr unsigned rgbaq_addr=0xa7a778, depth_addr=0xa7a798;
+    const auto sp=c.r[29].w[0],sprite=c.r[17].w[0],ctx=c.r[16].w[0],packet=c.r[13].w[0];
+    const bool main_output=packet>=0x100000 && packet<=kRamSize-80;
+    const bool scratch_output=packet>=kScratchpadBase && packet<=kScratchpadBase+kScratchpadSize-80;
+    if(!enabled_ || frame_movies_ || g_watch_on || (!main_output && !scratch_output) || (packet&15u) ||
+       ctx<0x100000 || ctx>kRamSize-64 || (ctx&3u) || ld32(ctx)!=packet ||
+       !stack_fits(sp,96) || ld64(sp+48)!=0x114a70 || ld64(sp+80)!=0x118b90 ||
+       !encounter_gauge_sprite(sp,ld32(sp+40),sprite) ||
+       c.r[18].d[0]!=bucket || ld16(sprite)!=bucket ||
+       !match_model_source(entry,bytes,retail_fnv))return false;
+    // Keep both the retail write order and its observed source lane stamps.
+    // Decline on aliasing outside the audited renderer/packet boundaries.
+    const auto overlap=[&](unsigned start,unsigned size) {
+        return packet<start+size && start<packet+80;
+    };
+    if(overlap(ctx,64) || overlap(sp,2384) || overlap(sprite,20) ||
+       overlap(at1_encounter_gauge::kList,4*48) ||
+       overlap(texture_table+bucket*bucket_stride, bucket_stride) ||
+       overlap(rgbaq_addr,8) || overlap(depth_addr,4))return false;
+    const unsigned x0=c.r[20].w[0], y0=c.r[21].w[0];
+    const auto w=unsigned(ld16(sprite+10)),h=unsigned(ld16(sprite+12));
+    if(c.r[20].d[0]>65535 || c.r[21].d[0]>65535 || !w || !h ||
+       x0+w*16>65535 || y0+h*16>65535)return false;
+    const auto u0=unsigned(ld16(sprite+2)), v0=unsigned(ld16(sprite+4));
+    const auto u1=unsigned(ld16(sprite+6)), v1=unsigned(ld16(sprite+8));
+    if(u0>1023 || v0>1023 || u1>1022 || v1>1022)return false;
+    const auto xy0=std::uint64_t(x0)|(std::uint64_t(y0)<<16);
+    const auto xy1=std::uint64_t(x0+w*16)|(std::uint64_t(y0+h*16)<<16);
+    auto first=xy0, second=xy1;
+    if(!prepared_encounter_xyz(sp,sprite,first) || !prepared_encounter_xyz(sp,sprite,second) ||
+       first!=xy0 || second!=xy1)return false;
+
+    const auto tex0=ld64(texture_table+bucket*bucket_stride+32);
+    const auto color=ld64(rgbaq_addr);
+    const auto z=std::uint64_t(ld32(depth_addr))<<32;
+    constexpr std::uint64_t reglist_tag=0x8400000000008001ull;
+    constexpr std::uint64_t fields=0xf5353160ull;
+    const auto uv0=(u0*16+8)|(std::uint64_t(v0*16+8)<<16);
+    const auto uv1=(u1*16+24)|(std::uint64_t(v1*16+24)<<16);
+
+    st32(ctx,packet+80);
+    st64(packet,reglist_tag);st64(packet+8,fields);
+    st64(packet+16,342);st64(packet+24,tex0);st64(packet+32,color);
+    st64(packet+40,uv0);st64(packet+48,first|z);
+    (void)party_panel_xyz(c,sprite,first|z);
+    hud_panel_store(c,sprite,packet+48,first|z);
+    st64(packet+56,uv1);st64(packet+64,second|z);
+    (void)party_panel_xyz(c,sprite,second|z);
+    hud_panel_store(c,sprite,packet+64,second|z);
+
+    // Live-out and instruction budget match the original non-yielding tail.
+    // Preserve the unchanged upper register halves and untouched GIF padding.
+    c.lo.sd[0]=bucket*bucket_stride;c.hi.sd[0]=0;
+    c.r[12].sd[0]=0xa80000;c.r[14].d[0]=second|z;c.r[15].d[0]=z;
+    c.budget-=60;
+    ++native_encounter_packet_tails_;
+    return true;
+}
+
 void Patch::hud_panel_store(const Cpu &c,std::uint32_t sprite,std::uint32_t address,
                             std::uint64_t original) noexcept {
     const auto sp=c.r[29].w[0];

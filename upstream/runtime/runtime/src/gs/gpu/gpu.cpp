@@ -45,6 +45,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <filesystem>
 #include <limits>
 #include <numeric>
 #include <memory>
@@ -3041,17 +3042,90 @@ std::uint64_t fnv_hash(const std::vector<std::uint32_t> &words, std::size_t firs
 
 std::uint64_t bytes_of_vram() { return static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale; }
 
+// Bounded image of the authenticated sprite's private compute target, not
+// the window image. Samples use the production CT32/CT24 swizzle and retain
+// original raster order, including later draws in the same captured VBlank.
+struct MidpointPreview {
+    unsigned x{},y{},width{},height{},scale{},bp{},bw{};
+    std::vector<std::uint8_t> original,midpoint;
+};
+bool read_midpoint_preview(MidpointPreview &preview,const at1_scene_provenance::GpuReceipt &r,
+                           const isolated_replay::SpritePatch &patch,WGPUBuffer source,
+                           std::vector<std::uint8_t> &rgb) {
+    constexpr unsigned max_side=384, max_coord=2047, margin=8;
+    constexpr std::uint64_t max_readback=32u<<20;
+    const auto bp=r.setup[1],bw=r.setup[2],psm=r.setup[3];
+    if(!source||g_scale<1||g_scale>6||bp>=0x4000u||!bw||bw>63||psm>1)return false;
+    std::uint32_t fmt[5];
+    fmt_words(psm,bp,bw,fmt);
+    if(!std::equal(std::begin(fmt),std::end(fmt),r.setup.begin()+30))return false;
+    const unsigned x0=std::min(r.shape[2]&65535u,patch.words[2]&65535u);
+    const unsigned y0=std::min(r.shape[2]>>16,patch.words[2]>>16);
+    const unsigned x1=std::max(r.shape[3]&65535u,patch.words[3]&65535u);
+    const unsigned y1=std::max(r.shape[3]>>16,patch.words[3]>>16);
+    if(x0>x1||y0>y1||x1>max_coord||y1>max_coord||x1>=bw*64)return false;
+    preview.x=x0>margin?x0-margin:0;
+    preview.y=y0>margin?y0-margin:0;
+    preview.width=std::min({max_coord,bw*64-1,x1+margin})-preview.x+1;
+    preview.height=std::min(max_coord,y1+margin)-preview.y+1;
+    if(preview.width>max_side||preview.height>max_side)return false;
+    preview.scale=g_scale;preview.bp=bp;preview.bw=bw;
+
+    const auto offset=[&](unsigned x,unsigned y){
+        // Select one raster-center sample when multiple logical subpixels are
+        // stored. The image never purports to show the presentation upscaler.
+        const auto k=(g_scale/2)*(g_scale+1);
+        return std::uint64_t(gs::address32(bp,bw,x,y))*g_scale*g_scale+k*4;
+    };
+    std::uint64_t first=~std::uint64_t{},last=0;
+    for(unsigned y=preview.y;y<preview.y+preview.height;++y)
+        for(unsigned x=preview.x;x<preview.x+preview.width;++x){
+            const auto at=offset(x,y);first=std::min(first,at);last=std::max(last,at+4);
+        }
+    if(last>std::uint64_t(wgpuBufferGetSize(source))||last-first>max_readback)return false;
+    std::vector<std::uint32_t> words((last-first)/4);
+    if(!read_back(source,last-first,words.data(),first))return false;
+    // Do not return partially copied rows on readback refusal.
+    rgb.resize(std::size_t(preview.width)*preview.height*3);
+    std::size_t i=0;
+    for(unsigned y=preview.y;y<preview.y+preview.height;++y)
+        for(unsigned x=preview.x;x<preview.x+preview.width;++x){
+            const auto value=words[(offset(x,y)-first)/4];
+            for(unsigned shift:{0,8,16})rgb[i++]=std::uint8_t(value>>shift);
+        }
+    return true;
+}
+bool write_midpoint_preview(const std::string &path,const MidpointPreview &preview,
+                            std::uint64_t before,std::uint64_t after) {
+    const auto stride=std::size_t(preview.width)*3;
+    if(!stride||!preview.height||preview.original.size()!=stride*preview.height||
+       preview.midpoint.size()!=preview.original.size()||preview.midpoint==preview.original)return false;
+    auto *file=os::open(path,"wbx");
+    if(!file)return false;
+    bool ok=std::fprintf(file,"P6\n# isolated compute crop: left=original right=midpoint; source=%llu->%llu x=%u y=%u scale=%u bp=%u bw=%u\n%u %u\n255\n",
+        (unsigned long long)before,(unsigned long long)after,preview.x,preview.y,preview.scale,preview.bp,preview.bw,
+        preview.width*2,preview.height)>0;
+    for(std::size_t i=0;ok&&i<preview.original.size();i+=stride){
+        ok=std::fwrite(preview.original.data()+i,1,stride,file)==stride&&
+           std::fwrite(preview.midpoint.data()+i,1,stride,file)==stride;
+    }
+    ok=std::fclose(file)==0&&ok;
+    if(!ok){std::error_code error;std::filesystem::remove(os::path(path),error);}
+    return ok;
+}
+
 // Diagnostic only: source endpoints are copied under the EE observation lock.
 // Never read guest memory or borrow a current actor pointer on this thread.
 // Replay through the earlier completed render VBlank, not merely through the
 // moving actor: later foreground commands must still occlude the sampled sprite.
 // This is an isolated compute replay, not permission to display the result.
-bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints) {
+bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints,MidpointPreview *preview=nullptr) {
     const auto frame_end=g_replay_first_frame_end;
     if(!frame_end||frame_end>=g_bench.subs.size())return false;
     unsigned examined=0;
     std::size_t target=frame_end;
     isolated_replay::SpritePatch patch;
+    const at1_scene_provenance::GpuReceipt *receipt=nullptr;
     for(std::size_t i=0;i<frame_end;++i) {
         const auto &sub=g_bench.subs[i];
         for(const auto &a:sub.scene) {
@@ -3068,15 +3142,21 @@ bool verify_owned_motion_prefix(const at1_scene_capture::Pair &endpoints) {
                     if(!isolated_replay::make_sprite_patch(sub,a,candidate->dx,candidate->dy,
                             g_scale,g_tile,kRaster,next))continue;
                     if(target!=frame_end)return false; // this experiment only owns one sprite
-                    target=i;patch=next;
+                    target=i;patch=next;receipt=&a;
                 }
             }
         }
     }
     if(target==frame_end||!at1_scene_capture::consecutive(endpoints.before,endpoints.after))return false;
-    const bool ran=g_replay->run(std::span<const BenchSubmit>(g_bench.subs.data(),frame_end),
-        [](const Command &c){return pipeline_of(c);},patch.words,patch.offset,target)&&wait_gpu()&&
+    const std::span<const BenchSubmit> prefix(g_bench.subs.data(),frame_end);
+    const auto lookup=[](const Command &c){return pipeline_of(c);};
+    const bool captured=preview&&g_replay->run(prefix,lookup)&&wait_gpu()&&
+        read_midpoint_preview(*preview,*receipt,patch,g_replay->working(0),preview->original);
+    if(!at1_scene_capture::consecutive(endpoints.before,endpoints.after))return false;
+    const bool ran=g_replay->run(prefix,lookup,patch.words,patch.offset,target)&&wait_gpu()&&
         at1_scene_capture::consecutive(endpoints.before,endpoints.after);
+    if(captured&&ran)
+        read_midpoint_preview(*preview,*receipt,patch,g_replay->working(0),preview->midpoint);
     std::fprintf(stderr,"[gpu-motion] owned midpoint VBlank %s; source=%llu->%llu; presentation-disabled\n",
         ran?"RERASTERED":"REFUSED",(unsigned long long)endpoints.before.source_frame,
         (unsigned long long)endpoints.after.source_frame);
@@ -3132,12 +3212,19 @@ void verify_isolated_replay_impl() {
     }
     std::fprintf(stderr,"[gpu-replay] fixed-command reraster %s; mismatch-bindings=0x%x live-mutated=0x%x; NOT animation interpolation\n",ok&&!mismatched&&!mutated?"MATCH":"NOT VERIFIED",mismatched,mutated);
     if(ok&&!mismatched&&!mutated&&at1_scene_capture::enabled.load(std::memory_order_relaxed)) {
-        const bool motion=endpoints&&verify_owned_motion_prefix(*endpoints);
+        const auto output=os::env("PS2_GPU_MIDPOINT_OUTPUT");
+        MidpointPreview preview;
+        const bool motion=endpoints&&verify_owned_motion_prefix(*endpoints,output.empty()?nullptr:&preview);
         // Independently re-check every live binding after the private reraster.
         unsigned motion_mutated=0;
         for(unsigned i=0;i<8;++i)if(i!=2&&i!=3) {
             std::vector<std::uint32_t> unchanged(expected[i].size());
             if(!read_replay_buffer(live[i],g_replay->bytes(i),unchanged.data())||unchanged!=expected[i])motion_mutated|=1u<<i;
+        }
+        if(!output.empty()){
+            const bool saved=motion&&!motion_mutated&&at1_scene_capture::consecutive(endpoints->before,endpoints->after)&&
+                write_midpoint_preview(output,preview,endpoints->before.source_frame,endpoints->after.source_frame);
+            std::fprintf(stderr,"[gpu-motion] private midpoint image: %s; never presented\n",saved?"saved":"refused (no qualified visible crop, unsupported readback, or file unavailable)");
         }
         std::fprintf(stderr,"[gpu-motion] source-pair=%s live-mutated=0x%x; no display authorization\n",
             motion?"RERASTERED":"UNQUALIFIED",motion_mutated);

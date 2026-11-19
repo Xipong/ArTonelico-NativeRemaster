@@ -16,17 +16,29 @@ native data preparation. The source route binds the saved family to its
 caller stack, frame, reset epoch, and exact live records, then admits its
 computed XY only when it reproduces the same original XYZ endpoint. The
 legacy render-stage option to expose qualified failures remains unchanged.
-The original list call and its packet writes still execute; this is not a
-producer skip, a frame-time claim, or visual acceptance.
 
-The next step is to use the pinned JAL and complete AOT source to prove exact
-live-out and rendering side effects. The list call can change texture/CLUT
-state, scratch context and queue order, including across a yield. A producer
-hook must not skip those operations just because source capture succeeded.
-Resolve the exact atlas and palette before accepting the complete native widget
-at the render boundary. Keep the original path when that cannot be proved;
-only then remove an exact, equivalent packet-writing scope and verify the real
-PLAYER against the original visual, side effects, and reset/load behavior.
+## Native type-0 packet emission
+
+For the proved three encounter sprite roles, the native producer replaces the
+non-yielding type-0 tail at `114914..114A04`. It emits the exact existing GIF
+record and then continues at the same guest epilogue. Original texture/CLUT
+setup, queue reservation, capacity checks and any flush/yield still execute
+before the tail. A mismatch in scope, guest code, source data, dimensions or
+memory ranges, or active guest memory watches leave the original writer in charge. This does not disable
+DMA or combine every sprite into one atomically admitted GPU submission.
+
+The exact retail AOT differential exercised 604 native tails across all 101
+fill amounts and two hue/animation paths. It compared against the real
+generated fallback, including all packet bytes, retained padding, final guest
+ABI and budget, plus paused draw/material boundaries. A changed instruction
+refuses the native tail before any write. Three additional scratchpad sprites
+matched every written lane revision, unmodified padding and all six sealed
+XYZ endpoint claims. This is a CPU/component proof, not a
+windowed game or performance result.
+
+The remaining P1 work is to resolve atlas/palette and render-owner acceptance
+before taking over the complete list call. Keep material, queue and side
+effects on their original path until an equivalent owner is proved.
 
 ## Reproduce the local component check
 
@@ -43,7 +55,8 @@ provided. Neither fixture is a windowed acceptance test.
 Add `--qa-native-encounter-only` to an isolated gameplay run. If the
 native compositor refuses a verified textured encounter sprite after
 geometry/state admission, the sprite is missing rather than silently
-drawn by GS. Look for `encounter_qa_hidden` in the launch log. This is
+drawn by GS. Check `matched_prepared_vertices` and `native_packet_tails`
+for source activity, and `encounter_qa_hidden` for visible refusals. This is
 a per-sprite count, not whole-widget acceptance. Zero does not prove
 ownership: an unverified packet, stale geometry, or a run with no
 encounter sprites does not increment it. Other HUD families, normal

@@ -139,6 +139,8 @@ for start, skip in (('00150438', '00150488'), ('001504F4', '00150544')):
     SORTED_MODEL_CHANGES[start] = (old, old.replace(
         'c.r[15].d[0] == 0ull', f'c.r[15].d[0] == 0ull || (c.r[15].w[0] & {SORTED_MODEL_TAG})'))
 GAUGE_UNIT = 'unit_0032.cpp'
+GAUGE_PACKET_LABEL = 'L_00114914:\n'
+GAUGE_PACKET_CALL = f'    if ({SESSION}.emit_encounter_packet_tail(c)) goto L_00114A04;\n'
 # Start label, the original call's return PC, and the call's budget (including
 # its delay slot). Keep that jal and its continuation, remove only data prep.
 GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
@@ -410,7 +412,9 @@ def composition_original(name, source):
     raw=source[len(INCLUDE):]
     raw=raw.replace(".category_panel_xyz(", ".party_panel_xyz(").replace(".list_number_xyz(", ".party_number_xyz(")
     if name=='unit_0003.cpp': raw=party_bar_stage(raw,inverse=True)
-    if name=='unit_0005.cpp': raw=category_arrow_stage(raw,inverse=True)
+    if name=='unit_0005.cpp':
+        raw=encounter_packet_stage(raw,inverse=True)
+        raw=category_arrow_stage(raw,inverse=True)
     for pc, unit, lo, hi, base, offset, expression in VALUE_SITES:
         if name != f'unit_{unit}.cpp': continue
         old=f'    st64((c.r[{base}].w[0] + {offset}u), c.r[14].d[0]);\n'
@@ -425,6 +429,14 @@ def composition_original(name, source):
     if sha(raw.encode()) != COMPOSITION_UNITS[name]:
         raise ValueError('wide inverse complete source drift')
     return raw
+
+
+def encounter_packet_stage(source, inverse=False):
+    hooked = GAUGE_PACKET_LABEL + GAUGE_PACKET_CALL
+    before, after = (hooked, GAUGE_PACKET_LABEL) if inverse else (GAUGE_PACKET_LABEL, hooked)
+    if source.count(before) != 1 or (not inverse and GAUGE_PACKET_CALL in source):
+        raise ValueError('encounter packet tail seam drift')
+    return source.replace(before, after, 1)
 
 
 def model_visibility_stage(source, inverse=False):
@@ -555,7 +567,9 @@ def composition_transform(files, apply):
     changed_arrow=category_arrow_stage(original_arrow)
     for pc in ('00114490','001146EC','0011471C'):
         hooks[pc]={'unit':'unit_0005.cpp','kind':'source-scoped category arrow XYZ'}
-    if apply: texts['unit_0005.cpp']=changed_arrow
+    prepared_leaf = encounter_packet_stage(changed_arrow)
+    hooks['00114914']={'unit':'unit_0005.cpp','kind':'source-scoped native encounter packet tail'}
+    if apply: texts['unit_0005.cpp']=prepared_leaf
 
     gauge = texts[GAUGE_UNIT]
     for start, resume, call_budget, method in GAUGE_SPANS:
