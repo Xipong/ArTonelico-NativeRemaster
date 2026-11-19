@@ -55,6 +55,15 @@ public:
     // completed bounds after the original return; keep r2 and all source data.
     bool native_model_visible(const Cpu &, std::uint32_t continuation) noexcept;
 
+    // Transient admission for the retail sorted draw list. The high bit of a
+    // temporary sort entry identifies a native-only draw even after a yield.
+    static constexpr std::uint32_t sorted_model_tag = 1u << 31;
+    void begin_sorted_models(const Cpu &) noexcept;
+    void observe_sorted_model(const Cpu &) noexcept;
+    void seal_sorted_models(const Cpu &) noexcept;
+    std::uint32_t sorted_model_depth(const Cpu &) const noexcept;
+    bool draw_sorted_model(const Cpu &) noexcept;
+
     // EE owner ONLY, once around the packets belonging to one host frame.
     // No active frame => all NEW composition hooks are inert. IDs are positive
     // and strictly increasing; a bad begin retires the previous open frame.
@@ -114,6 +123,15 @@ public:
     void movie_packet() noexcept;
 
 private:
+    struct SortedModel { std::uint32_t object{}, depth{}; };
+    struct SortedModels {
+        const Cpu *cpu{};
+        std::uint32_t stack{}, list{}, count{}, entries{};
+        bool source_depths{};
+    };
+    bool owns_sorted_models(const Cpu &) const noexcept;
+    SortedModels sorted_models_{};
+    std::array<SortedModel,4096> sorted_candidates_{};
     struct EndpointPair { std::uint32_t first{}, second{}; unsigned count{}; };
     std::array<EndpointPair,9> shop_endpoints_{};
     std::uint32_t shop_owner_{},shop_recording_{},shop_rows_{};

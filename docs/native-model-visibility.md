@@ -6,11 +6,10 @@ the host renderer. It uses the original completed projection and extends the
 horizontal visible interval for 16:9. It does not rewrite a PS2 camera constant,
 matrix, projected vertex, return register, or persistent visibility field.
 
-This is a deliberately bounded model path: the first, non-sorted model caller,
-object types 0 and 5, and a checked HiP resource graph containing six supported
-callbacks. Unsupported model effects, animation callbacks, resource layouts,
-packet states, and the separate sorted-model caller retain the original culling
-decision. The implementation does not claim complete scene coverage.
+The non-sorted path covers model types 0 and 5. The sorted path can admit type 3
+models into an existing draw batch with the same material. Both paths require a
+checked HiP resource graph containing supported callbacks. Other models retain
+the original culling decision.
 
 ## Exact source and admission point
 
@@ -24,8 +23,9 @@ Only source addresses, hashes, native code, and test harnesses are committed.
 | `0x14F4BC..0x14F7C4` | Original model transform, eight-corner projection, W/far tests, and viewport bounds | Executes unchanged |
 | `0x14FCCC`, continuation `0x14FCEC` | First model draw caller | One source rejection condition consults the host predicate |
 | `0x14FE1C..0x1500B8` | Model manager | Exact caller witnesses select type 5 at `0x14FF18` or type 0 at `0x150018` |
-| `0x150194` | Separate sorted-model cull continuation | Remains original |
-| `0x1501A8`, `0x1501B4`, `0x150320` | Sorted visibility writes and subsequent read of object `+108` | Remain original |
+| `0x150194` | Sorted-model cull continuation | Records the owner and depth of a native fringe candidate |
+| `0x1501A8`, `0x1501B4` | Persistent visibility writes to object `+108` | Execute unchanged |
+| `0x150304`, `0x1503B8` | Sort insertion and type 2/3 batch traversal | Insert and validate tagged type 3 fringe candidates |
 | `0x14F7C4` | Additional original render work after a successful native admission | Permitted only after the resource and callback proof |
 
 The source return value remains `r2 == 1` on a newly admitted model. The AOT
@@ -35,14 +35,29 @@ consequence of an additional draw. Therefore an admitted model does not promise
 identity of the entire original render workload. The host predicate itself is
 read-only with respect to CPU registers, RAM, and scratchpad.
 
-The source stage authenticates the complete generated unit before changing its
-single condition. Its strict inverse recovers the complete original unit and
+The source stage authenticates both complete generated units before adding
+the admission hooks. Its strict inverse recovers the original units and
 rejects changes outside the reviewed seam. The known fastboot composition is
 also supported. At runtime, the cold-boot ELF binding, live function witnesses,
 viewport constants, model owner, list slot, saved caller state, and active native
 frame must agree. Movie frames are excluded. The callback registry and live SDK
 helper witnesses are checked for each horizontal fringe candidate; the proof is
 not cached across possible guest writes.
+
+## Sorted type 3 models
+
+The first pass still writes the original rejected flag and leaves the rejected
+model's cached transform at `+112` untouched. The host derives the W lane used
+by the sort key from the cull's original transform and remembers it for that
+list slot. The second pass uses the original visible models' depth range and
+the game's original bucket insertion and traversal. Extra entries carry a
+marker in the temporary sort list.
+
+A tagged entry joins an already open type 2/3 batch when both material fields
+agree with the active material. The renderer verifies the live slot and HiP
+packet capacity before drawing it. Expiration of the native frame invalidates
+the host admission, and the type 1 and type 4 passes skip tagged entries.
+Models that would open a batch or switch material retain original visibility.
 
 ## Geometry contract
 
@@ -172,6 +187,10 @@ return register intact. Unsupported callback/state/alias/capacity cases execute
 the actual original continuation and preserve its fallback. The positive graph
 contains Micro, Hrchy, Shape, and Clip; it is not an empty container.
 
+The sorted fixture verifies left and right fringe admission in the original
+bucket traversal, original visibility and cached transform, and refusal after
+frame expiration or a callback change before emission.
+
 A separate fixture executes the original camera clip-vector writer and copy,
 HiP Clip, Shape callback/helper, and three original DMA/VIF packet writers. It
 checks the emitted matrix REF and mesh CALL for native fringe geometry and
@@ -181,6 +200,5 @@ allocation are explicit controlled sinks in that fixture.
 These tests establish the CPU admission, source fallback, guardband, and packet
 writer contracts. They do not execute an entire model's `0x14F7C4` closure as one
 unbroken asset-loaded run, and they do not constitute an in-game GPU screenshot
-or a full gameplay capture. The sorted path, Anime/Skin models, unsupported
-resource graphs, and other excluded states still use original visibility until
-their semantics receive a separate native implementation and proof.
+or a full gameplay capture. Anime/Skin models, other sorted model types,
+unsupported resource graphs and packet states still use original visibility.

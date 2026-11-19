@@ -271,7 +271,7 @@ def test_actual_text_fastboot_widescreen_composition_preserves_all_prior_bytes(t
     receipt = fast.instrument(source, fast_output, elf)
     output = tmp_path / 'text-fast-wide'
     wide.instrument(fast_output, output, elf, wide.snapshot(fast_output, elf))
-    wide_units = {*wide.COMPOSITION_UNITS, 'unit_0028.cpp', 'unit_0090.cpp'}
+    wide_units = {*wide.COMPOSITION_UNITS, *wide.VISIBILITY_UNITS, 'unit_0028.cpp', 'unit_0090.cpp'}
     for name in receipt['files']:
         if name not in wide_units:
             assert (fast_output / name).read_bytes() == (output / name).read_bytes()

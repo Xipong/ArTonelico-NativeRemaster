@@ -25,8 +25,12 @@ inline bool overlaps(Region a,Region b) noexcept {
 class Proof {
 public:
     explicit Proof(std::span<const std::uint8_t> ram):ram_(ram) {}
-    bool run(std::uint32_t object,std::uint32_t list,std::uint32_t count,std::uint32_t sp) noexcept {
+    bool run(std::uint32_t object,std::uint32_t list,std::uint32_t count,std::uint32_t sp,
+             std::uint32_t sorted_entries) noexcept {
         if(ram_.size()!=ram_size||!control(object,608,owner(1,object))||!control(list,4*count))return false;
+        // The sorted manager still needs its bucket heads, saved registers
+        // and linked entries after a native-only draw returns.
+        if(sorted_entries&&(!control(sorted_entries,8*count)||!control(sp+16,32896-16)))return false;
         pool_=physical(word(0xa83708));buffers_=word(0xa8370c);
         if(!buffers_||buffers_>256||!heap(pool_,36*buffers_,4)||!control(0xa83708,8))return false;
         // The original uncached Shape begin rejects an already active build.
@@ -274,7 +278,8 @@ private:
 };
 }
 inline bool render_graph(std::span<const std::uint8_t> ram,std::uint32_t object,
-                         std::uint32_t list,std::uint32_t count,std::uint32_t sp)noexcept {
-    return detail::Proof(ram).run(object,list,count,sp);
+                         std::uint32_t list,std::uint32_t count,std::uint32_t sp,
+                         std::uint32_t sorted_entries=0)noexcept {
+    return detail::Proof(ram).run(object,list,count,sp,sorted_entries);
 }
 }
