@@ -28,6 +28,9 @@ namespace boundary {
 bool accepting=true, invalidate_on_flush=false;
 unsigned submits=0, flushes=0, fallbacks=0;
 at1::window_ui::Canvas accepted;
+// Optional connected readback fixture installs the real window renderer here.
+// The CPU replay leaves it null and controls only admission/failure results.
+bool (*native_submit)(const at1::window_ui::Canvas &)=nullptr;
 }
 namespace ps2::gs::gpu {
 namespace {
@@ -58,6 +61,7 @@ bool draw_window_ui(const at1::window_ui::Canvas &canvas,const char **) {
     ++boundary::submits;
     if(!boundary::accepting || !at1::window_ui::valid(canvas) ||
        canvas.space.display!=at1::window_ui::display())return false;
+    if(boundary::native_submit && !boundary::native_submit(canvas))return false;
     boundary::accepted=canvas;
     return true;
 }
@@ -468,5 +472,6 @@ int main() {
         std::cout<<"NATIVE_HUD_GPU PASS checks="<<fixture::checks<<" scenarios="<<fixture::scenarios
             <<" actual_adapter=1 real_consumer=1 gs_tables=1 controlled_flush=1 controlled_canvas_submit=1"
             <<" gpu_raster=NOT_TESTED live_game=NOT_OBSERVED\n";
+        return 0;
     }catch(const std::exception &e){std::cerr<<"NATIVE_HUD_GPU FAIL "<<e.what()<<'\n';return 1;}
 }

@@ -29,8 +29,8 @@ def scope(source, marker):
     raise ValueError('Unbalanced C++ scope: ' + marker)
 
 
-def test_production_hud_admission_and_materials(tmp_path):
-    source_root = Path(os.environ.get('AT1_HUD_SOURCE_ROOT', ROOT))
+def prepare_dependencies(source_root, tmp_path):
+    """Keep adapter/material scopes identical for CPU and connected GPU gates."""
     runtime = source_root / 'upstream/runtime/runtime'
     gpu = runtime / 'src/gs/gpu'
     gs_source = (runtime / 'src/gs/gs.cpp').read_text()
@@ -53,6 +53,12 @@ def test_production_hud_admission_and_materials(tmp_path):
     assert 'draw_hud_caption(state,canvas,reason)' in admission
     admission = admission.replace('bool draw_native_ui(', 'bool fixture_native_ui(', 1)
     (tmp_path / 'hud_caption_admission.inc').write_text(admission + '    return false;\n}\n')
+    return runtime, gpu
+
+
+def test_production_hud_admission_and_materials(tmp_path):
+    source_root = Path(os.environ.get('AT1_HUD_SOURCE_ROOT', ROOT))
+    runtime, gpu = prepare_dependencies(source_root, tmp_path)
     binary = tmp_path / 'native-hud-gpu'
     flags = ['-std=c++20', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
              '-Wno-unused-function', '-pthread', '-ffp-contract=off',
