@@ -2478,6 +2478,7 @@ def export(args) -> dict:
     # volume, the hidden staging file belongs to that explicit output folder.
     work_dir = _zip_work_dir(Path(os.environ['AGENT_OUT_DIR']), destination)
     temporary = None
+    original = None
     created = False
     try:
         with tempfile.NamedTemporaryFile(dir=work_dir, prefix='.at1-publish-', suffix='.zip', delete=False) as stream:
@@ -2528,7 +2529,7 @@ def export(args) -> dict:
                 'publication': publication,
                 'game_launched': False, 'deck_proton_tested': False}
     except BaseException:
-        if created:
+        if created and original is not None:
             try:
                 if os.path.samestat(original, destination.stat(follow_symlinks=False)):
                     destination.unlink()
