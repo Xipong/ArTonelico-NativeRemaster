@@ -26,19 +26,9 @@ class SettingsPackageTests(unittest.TestCase):
     call=base.ExportTests.call
     rewrite_archive=base.ExportTests.rewrite_archive
     rebind_runtime_receipt=base.ExportTests.rebind_runtime_receipt
+    hd_stamp=base.ExportTests.hd_stamp
     def setUp(self):
         base.ExportTests.setUp(self)
-        base.put(self.project,'native/port_launcher.cpp','#include "at1_player_settings.hpp"\n')
-        for root,name in ((self.project,'native/at1_player_settings.hpp'),(self.runtime,'host/at1_player_settings.hpp')):
-            base.put(root,name,'// invented shared canonical settings owner\n')
-        for name in ('host/settings.hpp','host/quickmenu.hpp'):
-            base.put(self.runtime,name,'// invented menu consumer\n')
-        sha=port.digest(self.project/'native/at1_player_settings.hpp')
-        self.native_receipt['canonical_native_sources']={'native/at1_player_settings.hpp':sha}
-        self.rebind_runtime_receipt()
-        for name in ('native/port_launcher.cpp','native/at1_player_settings.hpp'):
-            self.launcher_receipt['source_files'][name]=port.digest(self.project/name)
-        base.json_put(self.lb,'launcher-build.json',self.launcher_receipt)
     def test_source_contains_equal_canonical_and_staged_owner(self):
         self.call(source=True)
         with zipfile.ZipFile(self.destination) as z:
@@ -46,10 +36,10 @@ class SettingsPackageTests(unittest.TestCase):
             self.assertIn('upstream/runtime/host/settings.hpp',z.namelist())
             self.assertIn('upstream/runtime/host/quickmenu.hpp',z.namelist())
         self.assertEqual(port.verify_archive(self.destination)['kind'],'source')
-    def test_player_launcher_must_bind_shared_owner(self):
-        self.launcher_receipt['source_files'].pop('native/at1_player_settings.hpp')
-        base.json_put(self.lb,'launcher-build.json',self.launcher_receipt)
-        self.assertIn('in-game settings producer/source inventory mismatch',self.call(success=False)['error'])
+    def test_embedded_player_must_bind_shared_owner(self):
+        self.native_receipt['entrypoint_source_files'].pop('native/at1_player_settings.hpp')
+        base.json_put(self.nb,'build-receipt.json',self.native_receipt)
+        self.assertIn('public startup source inventory incomplete',self.call(success=False)['error'])
     def test_runtime_mirror_drift_refused(self):
         base.put(self.runtime,'host/at1_player_settings.hpp','// changed mirror\n')
         self.rebind_runtime_receipt()
@@ -63,7 +53,7 @@ class SettingsPackageTests(unittest.TestCase):
         self.call(source=True)
         def alter(m):m['provenance']['canonical_native_sources'].pop('native/at1_player_settings.hpp')
         forged=self.rewrite_archive({'native/at1_player_settings.hpp':None},alter)
-        with self.assertRaisesRegex(ValueError,'in-game settings canonical/runtime inventory mismatch'):
+        with self.assertRaisesRegex(ValueError,'archive complete native source inventory mismatch'):
             port.verify_archive(forged)
 
 if __name__=='__main__':

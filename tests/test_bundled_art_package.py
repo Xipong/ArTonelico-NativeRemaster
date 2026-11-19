@@ -17,11 +17,6 @@ def bundled_art():
     case = fixtures.ExportTests()
     case.setUp()
     try:
-        case.hd_sources()
-        case.native_receipt['elf_sha256'] = port.RESOURCE_ELF_SHA
-        case.launcher_receipt['accepted_elf_sha256'] = port.RESOURCE_ELF_SHA
-        fixtures.json_put(case.nb, 'build-receipt.json', case.native_receipt)
-        fixtures.json_put(case.lb, 'launcher-build.json', case.launcher_receipt)
         art = case.root / 'custom art'
         key = '1234-00000000'
         member = f'replacements/{key}.dds'
@@ -49,7 +44,7 @@ def test_bundle_uses_relative_texture_root_and_verifies_manifest(bundled_art):
         cfg = configparser.ConfigParser()
         cfg.read_string(archive.read('config/launcher-defaults.ini').decode())
         assert cfg['launcher']['textures'] == port.BUNDLED_ART_DIR
-        assert cfg['launcher']['renderer'] == 'native'
+        assert 'renderer' not in cfg['launcher']
         assert {n for n in archive.namelist() if n.startswith('HD-Art/')} == {target, port.BUNDLED_ART_MANIFEST}
         assert archive.read(target) == (art / member).read_bytes()
         provenance = json.loads(archive.read('package-manifest.json'))['provenance']
