@@ -9,6 +9,10 @@ class Pabe(unittest.TestCase):
   for start in ['enum Factor {','struct Look {','bool scene_ct24_dest_alpha(','bool blend_of(','Look classify(','Look pabe_unblended(']:
    code+=scope(s,start)+(';' if start.endswith('{') else '')+'\n'
   code+='''int main(){unsigned s[40]{};s[0]=2048|1024|8|512;s[3]=1;s[6]=0x31;s[7]=(2<<14)|(2<<16)|(1<<18)|(2<<8);s[9]=64;
+ s[0]&=~(8u|1024u);const auto no_blend=classify(s,true);
+ s[0]|=1024u;const auto no_blend_pabe=classify(s,true);
+ assert(no_blend.ok&&no_blend_pabe==no_blend&&!no_blend_pabe.blend&&!no_blend_pabe.pabe_pass);
+ s[0]|=8u;
  auto h=classify(s,true);assert(h.ok&&!h.skip&&h.pabe_pass==1&&h.zwrite&&h.mask==7);
  auto l=pabe_unblended(h);assert(l.pabe_pass==2&&!l.blend&&!l.premul&&l.zwrite&&l.ztest==h.ztest&&l.mask==7);assert(!(l==h));
  for(unsigned at=0;at<8;++at) for(unsigned fail=0;fail<4;++fail){

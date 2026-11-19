@@ -31,6 +31,7 @@ struct SceneBatch {
     bool frozen_snapshot = false; // canonical batch shares one pre-draw snapshot
 
 };
+inline constexpr std::uint32_t kSceneStaticTexture = 0x800u; // whole stock texture has no rendered subpixels
 struct SceneDisplay {
     std::uint32_t fbp, fbw, psm, dbx, dby, width, height, scratch_at;
     bool halved, overlay;

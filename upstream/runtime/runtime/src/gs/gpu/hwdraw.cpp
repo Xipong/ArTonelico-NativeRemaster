@@ -331,10 +331,10 @@ Look classify(const std::uint32_t *s, bool decodable) {
         else l.why = "destination alpha test";
         return l;
     }
-    if (flags & 1024u) {
+    if ((flags & (1024u | 8u)) == (1024u | 8u)) {
         // Exclusive gates preserve CT24/CT32 raw alpha. RGB-only failure
         // remains excluded until its separate alpha-write contract is proven.
-        if (fpsm > 1 || !(flags & 8u) ||
+        if (fpsm > 1 ||
             ((flags & 64u) && ((modes >> 4) & 3u) == 3u)) {
             l.why = "per-pixel alpha blend"; return l;
         }
@@ -1139,6 +1139,19 @@ bool scene_texture_ok(const std::uint32_t *s, const std::uint32_t *r, std::span<
     return !(pages & SC.depth_pages).any() && ((upper && SC.fpsm == 1) || !(pages & SC.color_pages).any());
 }
 
+bool scene_material_af(const std::uint32_t *s, const std::uint32_t *r,
+                       std::span<const std::uint32_t> replacement, const Pg &batch_writes) {
+    // This bit belongs to a shape's vertices, not to its shared setup. UI,
+    // feedback and alpha-gated effects keep their authored sampler.
+    if ((r[1]&0x7ffu)!=0 || (s[0]&(2u|8u|64u|512u|16384u))!=(2u|512u|16384u) ||
+        !((s[7]>>8)&2u)) return false;
+    if (!replacement.empty()) return !(replacement[7]&256u); // bounded immutable, not painted2d
+    if (!(r[1]&hw::kSceneStaticTexture) || !(s[14]<=2 || s[14]==0x0au)) return false;
+    Rect source;
+    source.add(0,0,(1u<<(s[15]&255u))-1,(1u<<(s[15]>>8))-1);
+    return !(scene_pages(s[12],s[13],s[14],source) & batch_writes).any();
+}
+
 // First PC sample whose center is on or after a logical scissor edge.
 std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t logical) {
     return static_cast<std::uint32_t>((2ull * edge * size + logical - 1) / (2ull * logical));
@@ -1394,6 +1407,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
     }
     if ((SC.color_pages & SC.depth_pages).any()) { scene_refuse("color/depth alias"); return; }
     if (!SC.gen) SC.gen = make_gen(SC.width, SC.height, SC.logical_w, SC.logical_h);
+    auto material_writes = SC.color_pages | SC.depth_pages | scene_pages(b.fbp,b.fbw,b.fpsm,bounds);
+    if (b.zwrite) material_writes |= scene_pages(b.zbp,b.fbw,b.zpsm,bounds);
 
     const auto v0 = LV.vertices.size(), s0 = LV.setups.size(), r0 = LV.runs.size(), o0 = LV.ops.size();
     const auto fail = [&](const char *why) {
@@ -1508,7 +1523,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             scene_discrete_shape_vertices(r, si);
             scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         }
-        else scene_shape_vertices(r, si);
+        else scene_shape_vertices(r, si | (!feedback && scene_material_af(s,r,rgba8,material_writes) ? 0x80000000u : 0u));
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;
         // Split discrete cells into ordered six-vertex shapes. The uint8

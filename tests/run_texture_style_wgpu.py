@@ -22,7 +22,8 @@ const F_BILINEAR:u32=16384u;
 struct Setup { hd:u32,tw:u32,th:u32,modes:u32,minu:u32,maxu:u32,minv:u32,maxv:u32,flags:u32 }
 '''
     for name in ['fn lerp4(', 'fn has(', 'fn mode(', 'fn blend4(', 'fn hd_rgb565(', 'fn hd_wrap(', 'fn hd_tap(', 'fn sample_hd(']:code+=scope(gs,name)+'\n'
-    for name in ['fn unpack(', 'fn pc_hd_wrap(', 'struct SceneTexture {', 'fn pc_hd_rgb565(', 'fn pc_hd_decode(', 'fn pc_hd_tap(', 'fn pc_hd_sample(']:code+=scope(hw,name)+'\n'
+    for name in ['fn unpack(', 'fn pc_hd_wrap(', 'struct SceneTexture {', 'fn pc_hd_rgb565(', 'fn pc_hd_decode(', 'fn pc_hd_tap(',
+                 'fn pc_hd_texture(', 'fn pc_hd_linear(', 'fn pc_round_sample(', 'fn pc_hd_sample(']:code+=scope(hw,name)+'\n'
     code+='''@compute @workgroup_size(1) fn probe(){
 var s:Setup;s.hd=0u;s.tw=2u;s.th=2u;s.flags=setups[0];
 output[0]=sample_hd(s,1.75,1.75);

@@ -42,11 +42,15 @@ const F_TME: u32 = 2u;
 const F_FGE: u32 = 4u;
 const F_FST: u32 = 16u;
 const F_ATE: u32 = 64u;
+const F_ZTE: u32 = 512u;
 const F_TCC: u32 = 8192u;
 const F_BILINEAR: u32 = 16384u;
 const F_AEM: u32 = 32768u;
 const F_FBA: u32 = 4096u;
 const CLUT_ENTRIES: u32 = 512u;
+// The host opts in per primitive, not per GS setup (which sprites can share).
+const MATERIAL_AF: u32 = 0x80000000u;
+const AF_MAX_TAPS: u32 = 8u;
 
 @vertex
 fn vs(v: VIn) -> VOut {
@@ -331,7 +335,7 @@ fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
     return unpack(pc_hd_decode(t.at, t.size.x, t.format, xy.x, xy.y));
 }
 
-fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
+fn pc_hd_texture(b: u32) -> SceneTexture {
     let h = setups[b + 42u];
     let size = vec2<u32>(scene_arena[h + 1u], scene_arena[h + 2u]);
     let origin = vec2<i32>(i32(scene_arena[h + 3u]), i32(scene_arena[h + 4u]));
@@ -341,10 +345,11 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
     let modes = setups[b + 7u];
     let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
     let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
-    let t = SceneTexture(scene_arena[h], scene_arena[h + 7u] & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
-                         mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
-    let p = (uv - vec2<f32>(origin)) * vec2<f32>(scale);
-    if (!linear || (scene_arena[h + 7u] & 256u) != 0u) { return pc_hd_tap(t, vec2<i32>(floor(p))); }
+    return SceneTexture(scene_arena[h], scene_arena[h + 7u] & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
+                        mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
+}
+
+fn pc_hd_linear(t: SceneTexture, p: vec2<f32>) -> vec4<f32> {
     let center = p - vec2<f32>(0.5);
     let a = vec2<i32>(floor(center));
     let f = center - vec2<f32>(a);
@@ -354,12 +359,89 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
     let c11 = pc_hd_tap(t,a+vec2<i32>(1,1));
     let top = c00 + (c10-c00)*f.x;
     let bottom = c01 + (c11-c01)*f.x;
-    return floor(clamp(top + (bottom-top)*f.y + 0.5, vec4<f32>(0.0), vec4<f32>(255.0)));
+    return top + (bottom-top)*f.y;
+}
+
+fn pc_round_sample(c: vec4<f32>) -> vec4<f32> {
+    return floor(clamp(c + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+}
+
+struct Footprint {
+    count: u32,
+    step: vec2<f32>,
+}
+
+fn pc_material_footprint(dx: vec2<f32>, dy: vec2<f32>) -> Footprint {
+    // dx,dy are columns of the screen-to-texel Jacobian. The eigenvectors
+    // of J*transpose(J) are in texture space, unlike a max(dx,dy) estimate
+    // which misses foreshortening when both screen axes have similar lengths.
+    let single = Footprint(1u, vec2<f32>(0.0));
+    if (!(all(abs(dx) <= vec2<f32>(1e8)) && all(abs(dy) <= vec2<f32>(1e8)))) { return single; }
+    let xx = dx.x*dx.x + dy.x*dy.x;
+    let yy = dx.y*dx.y + dy.y*dy.y;
+    let xy2 = 2.0 * (dx.x*dx.y + dy.x*dy.y);
+    let d = xx - yy;
+    let gap = length(vec2<f32>(d, xy2));
+    let major = sqrt(0.5 * (xx + yy + gap));
+    if (major < 1.5) { return single; }
+    // det(J) = major * minor; avoid cancellation in the smaller eigenvalue.
+    let minor = abs(dx.x*dy.y - dx.y*dy.x) / major;
+    // Only this base level exists: bound the span as well as the number of
+    // bilinear samples, and leave near-isotropic footprints on the old path.
+    let span = min(major, f32(AF_MAX_TAPS));
+    let ratio = span / max(1.0, minor);
+    if (!(ratio >= 1.5)) { return single; }
+    let axis = normalize(select(vec2<f32>(xy2, gap-d), vec2<f32>(gap+d, xy2), d >= 0.0));
+    let count = min(AF_MAX_TAPS, u32(ceil(ratio)));
+    return Footprint(count, axis * (span / f32(count)));
+}
+
+fn pc_material_offset(f: Footprint, i: u32) -> vec2<f32> {
+    // Midpoints of equal intervals; the furthest possible centre is 3.5
+    // texels away. The stock path's host proof includes the bilinear fringe.
+    return clamp((f32(i) - f32(f.count - 1u)*0.5) * f.step, vec2<f32>(-3.5), vec2<f32>(3.5));
+}
+
+fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
+    let t = pc_hd_texture(b);
+    let p = (uv - vec2<f32>(t.origin)) * vec2<f32>(t.scale);
+    if (!linear || (scene_arena[setups[b + 42u] + 7u] & 256u) != 0u) { return pc_hd_tap(t, vec2<i32>(floor(p))); }
+    return pc_round_sample(pc_hd_linear(t, p));
+}
+
+fn pc_hd_material(b: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
+    let t = pc_hd_texture(b);
+    let scale = vec2<f32>(t.scale);
+    let p = (uv - vec2<f32>(t.origin)) * scale;
+    let footprint = pc_material_footprint(dx * scale, dy * scale);
+    if (footprint.count == 1u) { return pc_round_sample(pc_hd_linear(t, p)); }
+    var sum = vec4<f32>(0.0);
+    for (var i = 0u; i < footprint.count; i++) {
+        sum += pc_hd_linear(t, p + pc_material_offset(footprint, i));
+    }
+    return pc_round_sample(sum / f32(footprint.count));
+}
+
+fn pc_vram_linear(t: Tex, uv: vec2<f32>, size: vec2<i32>, mode: vec2<u32>, mn: vec2<u32>, mx: vec2<u32>) -> vec4<f32> {
+    let center = uv - vec2<f32>(0.5);
+    let a = vec2<i32>(floor(center));
+    let xa = axis_x(t, u32(wrap_coord(a.x, size.x, mode.x, mn.x, mx.x)));
+    let xb = axis_x(t, u32(wrap_coord(a.x + 1, size.x, mode.x, mn.x, mx.x)));
+    let ya = axis_y(t, u32(wrap_coord(a.y, size.y, mode.y, mn.y, mx.y)));
+    let yb = axis_y(t, u32(wrap_coord(a.y + 1, size.y, mode.y, mn.y, mx.y)));
+    let f = center - vec2<f32>(a);
+    let c = convert4(t, vec4<u32>(raw_axes(t, xa, ya), raw_axes(t, xb, ya), raw_axes(t, xa, yb), raw_axes(t, xb, yb)));
+    let top = mix(unpack(c.x), unpack(c.y), f.x);
+    let bottom = mix(unpack(c.z), unpack(c.w), f.x);
+    return mix(top, bottom, f.y);
 }
 
 fn shade(in: VOut) -> Shaded {
-
-    let b = in.si * STRIDE;
+    // WGSL derivatives need uniform control flow, including on helper lanes.
+    // Take them before setup-dependent branches and all discard paths.
+    let dsx = dpdxFine(in.st);
+    let dsy = dpdyFine(in.st);
+    let b = (in.si & ~MATERIAL_AF) * STRIDE;
     let flags = setups[b];
     let modes = setups[b + 7u];
     let scan_mask = (modes >> 28u) & 3u;
@@ -399,6 +481,26 @@ fn shade(in: VOut) -> Shaded {
         let sh = i32(1u << th);
         let tex = load_tex(b);
         let source = setups[b + 41u];
+        let linear = (flags & F_BILINEAR) != 0u;
+        let direct_color = tex.tpsm == 0u || tex.tpsm == 1u || tex.tpsm == 2u || tex.tpsm == 0x0Au;
+        let material = (in.si & MATERIAL_AF) != 0u && source == 0u && linear &&
+                       (flags & F_ZTE) != 0u && ((modes >> 8u) & 2u) != 0u && (PC_SCENE_RGBA8 || direct_color);
+        var dx = vec2<f32>(0.0);
+        var dy = vec2<f32>(0.0);
+        if (material) {
+            if ((flags & F_FST) != 0u) {
+                dx = dsx.xy / 16.0;
+                dy = dsy.xy / 16.0;
+            } else if (in.st.z > 0.0) {
+                let inv_q = 1.0 / in.st.z;
+                let normalized = in.st.xy * inv_q;
+                // Quotient rule on S/Q and T/Q measures the local projected
+                // footprint without evaluating a possibly singular neighbour Q.
+                let scale = vec2<f32>(f32(sw), f32(sh)) * inv_q;
+                dx = (dsx.xy - normalized * dsx.z) * scale;
+                dy = (dsy.xy - normalized * dsy.z) * scale;
+            }
+        }
         var t: vec4<f32>;
         if ((source & 8u) != 0u) {
             // CPU admission proves point UVs with only an exact translation.
@@ -423,7 +525,11 @@ fn shade(in: VOut) -> Shaded {
                 t = floor(clamp(top+(bottom-top)*f.y+vec4<f32>(0.5),vec4<f32>(0.0),vec4<f32>(255.0)));
             }
         } else if (PC_SCENE_RGBA8) {
-            t = pc_hd_sample(b, vec2<f32>(u,vv), (flags & F_BILINEAR) != 0u);
+            if (material && (scene_arena[setups[b + 42u] + 7u] & 256u) == 0u) {
+                t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);
+            } else {
+                t = pc_hd_sample(b, vec2<f32>(u,vv), linear);
+            }
         } else if ((flags & F_BILINEAR) == 0u) {
             var xy = vec2<i32>(floor(vec2<f32>(u, vv)));
             if ((source & 4u) != 0u) {
@@ -434,34 +540,22 @@ fn shade(in: VOut) -> Shaded {
             let y = u32(wrap_coord(xy.y, sh, mv, minv, maxv));
             t = texel_axes(tex, axis_x(tex, x), axis_y(tex, y));
         } else {
-            let uu = u - 0.5;
-            let vf = vv - 0.5;
-            let x0 = i32(floor(uu));
-            let y0 = i32(floor(vf));
-            let xa = u32(wrap_coord(x0, sw, mu, minu, maxu));
-            let xb = u32(wrap_coord(x0 + 1, sw, mu, minu, maxu));
-            let ya = u32(wrap_coord(y0, sh, mv, minv, maxv));
-            let yb = u32(wrap_coord(y0 + 1, sh, mv, minv, maxv));
-            let fx = uu - f32(x0);
-            let fy = vf - f32(y0);
-            var t00: vec4<f32>;
-            var t10: vec4<f32>;
-            var t01: vec4<f32>;
-            var t11: vec4<f32>;
-            let axa = axis_x(tex, xa);
-            let axb = axis_x(tex, xb);
-            let aya = axis_y(tex, ya);
-            let ayb = axis_y(tex, yb);
-            let c = convert4(tex, vec4<u32>(raw_axes(tex, axa, aya), raw_axes(tex, axb, aya), raw_axes(tex, axa, ayb), raw_axes(tex, axb, ayb)));
-            t00 = unpack(c.x);
-            t10 = unpack(c.y);
-            t01 = unpack(c.z);
-            t11 = unpack(c.w);
-
-
-            let top = mix(t00, t10, fx);
-            let bottom = mix(t01, t11, fx);
-            t = floor(clamp(mix(top, bottom, fy) + vec4<f32>(0.5), vec4<f32>(0.0), vec4<f32>(255.0)));
+            let uv = vec2<f32>(u, vv);
+            let size = vec2<i32>(sw, sh);
+            let mode = vec2<u32>(mu, mv);
+            let mn = vec2<u32>(minu, minv);
+            let mx = vec2<u32>(maxu, maxv);
+            var footprint = Footprint(1u, vec2<f32>(0.0));
+            if (material) { footprint = pc_material_footprint(dx, dy); }
+            if (footprint.count == 1u) {
+                t = pc_round_sample(pc_vram_linear(tex, uv, size, mode, mn, mx));
+            } else {
+                var sum = vec4<f32>(0.0);
+                for (var i = 0u; i < footprint.count; i++) {
+                    sum += pc_vram_linear(tex, uv + pc_material_offset(footprint, i), size, mode, mn, mx);
+                }
+                t = pc_round_sample(sum / f32(footprint.count));
+            }
         }
         let tr = i32(t.x);
         let tg = i32(t.y);
@@ -597,7 +691,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // the output alpha: the card's blend factor when the draw blends with the shape's alpha (the chip counts 0x80 as 1.0), else the alpha itself
     let s = shade(in);
     var out_a = s.alpha;
-    if ((setups[in.si * STRIDE + 40u] & 1u) != 0u && !ALPHA_ONLY) {
+    if ((setups[(in.si & ~MATERIAL_AF) * STRIDE + 40u] & 1u) != 0u && !ALPHA_ONLY) {
         out_a = s.factor;
     }
     return vec4<f32>(s.rgb, out_a);

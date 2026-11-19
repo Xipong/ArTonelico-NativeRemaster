@@ -1644,6 +1644,28 @@ void plan_decodes(std::uint32_t prims) {
 std::uint32_t mip_top_of(const std::uint32_t *mip);
 Range mip_range(const std::uint32_t *setup, const std::uint32_t *mip, std::uint32_t top);
 
+// TEX1 metadata does not necessarily select another level or another filter.
+// Admit only setups for which the GS mip shader always takes the same base
+// path as the PC shader. The compatibility path still receives its whole table.
+bool scene_requires_mip_selection(std::span<const std::uint32_t> setups,
+                                  std::span<const std::uint32_t> mips) {
+    const auto count = setups.size() / kSetupWords;
+    if (setups.size() % kSetupWords || mips.size() != count * kMipWords) return true;
+    for (std::size_t i = 0; i < count; ++i) {
+        const auto flags = setups[i * kSetupWords];
+        const auto mip = mips[i * kMipWords];
+        if (!(flags & 2u) || !mip) continue;
+        const auto mag = (mip >> 4) & 1u;
+        if (mag != ((flags >> 14) & 1u)) return true;
+        const auto k = (mip >> 16) & 0xfffu; // signed 7.4
+        if ((mip & 1u) && (k == 0 || (k & 0x800u))) continue;
+        const auto max_level = (mip >> 1) & 7u;
+        const auto min = (mip >> 5) & 7u;
+        if ((max_level != 0 && min >= 2) || mag != (min == 1 || min >= 4)) return true;
+    }
+    return false;
+}
+
 std::uint32_t snapshot_batch(std::uint32_t prims, std::uint32_t &lo, std::uint32_t &hi) {
     Batch &b = g_batch;
     lo = hi = 0;
@@ -1819,7 +1841,9 @@ void flush_batch() {
         hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
         const hw::SceneBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
                                b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count(), snapshot_hi > snapshot_lo};
-        hw::scene_batch(lb, b.any_mip, hd_offset, {g_arena.data(), g_arena.size()});
+        const bool mip_selection = b.any_mip && scene_requires_mip_selection(
+            {b.setups.data(), b.setups.size()}, {b.mips.data(), b.mips.size()});
+        hw::scene_batch(lb, mip_selection, hd_offset, {g_arena.data(), g_arena.size()});
     }
     const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, lists.tiles, list_offset, snapshot_lo, snapshot_hi, 1u, 0u, mip_offset, hd_offset});
     note_raster(prims, lists.tiles, lists.total, snapshot);
@@ -4427,6 +4451,14 @@ void draw(const State &st, const Vertex *v, int count) {
                 }
             }
         }
+    }
+    // AF can leave the original texel footprint. Prove the entire stock
+    // texture has no rendered subpixels; scene_batch checks final write pages.
+    if (g_pc_scene && (rec[1]&255u)==0 && (flags&(2u|8u|64u|512u|16384u))==(2u|512u|16384u) &&
+        ((setup[7]>>8)&2u) && (setup[14]<=2 || setup[14]==0x0au)) {
+        const auto source=pages(setup[12],setup[13],setup[14],0,0,
+                                (1u<<(setup[15]&255u))-1,(1u<<(setup[15]>>8))-1);
+        if (source.lo<source.hi && source.hi<=kMemorySize && !rendered(source)) rec[1]|=hw::kSceneStaticTexture;
     }
     rec[0] = setup_index;
     rec[2] = static_cast<std::uint32_t>(minx) | (static_cast<std::uint32_t>(miny) << 16);

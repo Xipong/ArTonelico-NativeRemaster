@@ -55,7 +55,8 @@ For CT24 additive blending with a fixed source factor up to 128, PABE uses
 two mutually exclusive passes per shape. The shaded alpha before FBA decides
 whether the sample blends or replaces RGB. Processing both gates before the
 next shape preserves depth ordering; other PABE blend or alpha-failure
-configurations still fall back.
+configurations still fall back. PABE without ABE does not blend and does not
+disqualify an otherwise supported draw or clear.
 
 Untextured lines and points are rasterized as their discrete GS cells.
 The exact scene snaps each cell's boundaries to the corresponding PC pixel
@@ -65,12 +66,30 @@ textured primitives and unsupported interpolants/depth remain on the original
 path. The offscreen probe checks line/point coverage and color on both QHD
 and a 2557×1439 target.
 
-Identity point-sampled feedback sprites may read the same owned CT24/CT32
-scene. The renderer snapshots the exact PC pixels in the draw's scissor
-before each read, after all earlier draws. This preserves subpixel detail
-and successive effects see each other's writes. Transformed UVs, bilinear
-sampling, other render targets, unproven aliases and unsupported texture
-formats still use the compatibility path. Movie admission is unchanged.
+Feedback sprites may read the same owned CT24/CT32 scene. Identity point
+reads snapshot the exact PC pixels after all earlier draws. The renderer also
+admits single-primitive point translations and bilinear translations when
+the source footprint and exact filter phase are known. It copies the whole
+required source rectangle, including the extra bilinear taps. General UV
+transforms, unproven aliases, other targets and incompatible batch snapshot
+semantics still use the compatibility path. Movie admission is unchanged.
+
+TEX1 metadata alone does not force a scene back to GS. If the setup always
+samples level zero with the same filter as the native base sampler (for
+example, fixed LOD K ≤ 0), it stays eligible for the exact PC scene. A
+possible higher level, a different filter, or missing metadata still force
+fallback. The GS backing path always receives the original TEX1 table.
+
+### Material filtering
+
+The exact PC scene applies up to 8× base-level anisotropic filtering to
+eligible opaque, bilinear, depth-tested triangles. The shader follows the
+projected texture footprint with at most eight bilinear samples. Original
+direct-color textures require disjoint, non-rendered backing across the
+whole texture; immutable HD replacements also qualify unless marked as
+point-sampled art. Sprite and glyph sampling, indexed stock textures,
+feedback, alpha-gated effects and the GS compatibility sampler are unchanged.
+This does not add PC mip-level selection.
 
 ### Audit source routing over a Windows gameplay window
 

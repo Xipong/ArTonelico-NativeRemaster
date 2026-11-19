@@ -70,5 +70,22 @@ t[1]&=~0x100u;check(!scene_bilinear_feedback(s.data()+40,t,false,off,phase));t[1
 setf(16,80*16+9);setf(19,180*16+9);check(!scene_bilinear_feedback(s.data()+40,t,false,off,phase)); // non-dyadic
 setf(16,80*16+15);setf(19,180*16+15);check(!scene_bilinear_feedback(s.data()+40,t,true,off,phase));
 s[40]&=~16u;check(!scene_bilinear_feedback(s.data()+40,t,false,off,phase));
+// AF is gated per shape and the expanded stock footprint may not touch a
+// written page.  The immutable replacement follows its own point policy.
+unsigned material[40]{}, tri[28]{};
+material[0]=2u|512u|16384u; material[7]=2u<<8;
+Pg writes;
+check(!scene_material_af(material,tri,{},writes));
+tri[1]=hw::kSceneStaticTexture;
+check(scene_material_af(material,tri,{},writes));
+writes.set(1);
+check(!scene_material_af(material,tri,{},writes));
+std::array<unsigned,8> hd{};
+check(scene_material_af(material,tri,hd,writes));
+hd[7]=256u; check(!scene_material_af(material,tri,hd,writes)); hd[7]=0;
+for(auto flag:{1u,0x100u,0x200u,0x400u}) {
+  tri[1]|=flag; check(!scene_material_af(material,tri,hd,writes)); tri[1]&=~flag;
+}
+material[0]|=8u; check(!scene_material_af(material,tri,hd,writes));
 std::printf("PASS scene identity feedback %u checks\n",checks);
 }
