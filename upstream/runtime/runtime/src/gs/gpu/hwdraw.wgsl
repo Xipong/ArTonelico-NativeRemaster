@@ -259,6 +259,7 @@ fn pc_hd_wrap(p: i32, scale: i32, size: i32, m: u32, mn: u32, mx: u32) -> i32 {
 
 struct SceneTexture {
     at: u32,
+    format: u32,
     size: vec2<u32>,
     source: vec2<i32>,
     origin: vec2<i32>,
@@ -268,12 +269,66 @@ struct SceneTexture {
     mx: vec2<u32>,
 }
 
+fn pc_hd_rgb565(v: u32) -> vec3<u32> {
+    let r = (v >> 11u) & 31u;
+    let g = (v >> 5u) & 63u;
+    let b = v & 31u;
+    return vec3<u32>((r << 3u) | (r >> 2u), (g << 2u) | (g >> 4u), (b << 3u) | (b >> 2u));
+}
+fn pc_hd_decode(base: u32, width: u32, fmt: u32, x: u32, y: u32) -> u32 {
+    if (fmt == 4u) { return scene_arena[base + y * width + x]; }
+    if (fmt < 1u || fmt > 3u) { return 0u; }
+    let words = select(4u, 2u, fmt == 1u);
+    let at = base + ((y / 4u) * ((width + 3u) / 4u) + x / 4u) * words;
+    if (at > arrayLength(&scene_arena) || words > arrayLength(&scene_arena) - at) { return 0u; }
+    let c = at + select(2u, 0u, fmt == 1u);
+    let a = scene_arena[c] & 65535u;
+    let b = scene_arena[c] >> 16u;
+    let p = (y & 3u) * 4u + (x & 3u);
+    let n = (scene_arena[c + 1u] >> (p * 2u)) & 3u;
+    let ca = pc_hd_rgb565(a);
+    let cb = pc_hd_rgb565(b);
+    var rgb = ca;
+    var alpha = 255u;
+    if (n == 1u) { rgb = cb; }
+    if (n >= 2u) {
+        if (fmt == 1u && a <= b) {
+            rgb = (ca + cb) / 2u;
+            if (n == 3u) { rgb = vec3<u32>(0u); alpha = 0u; }
+        } else {
+            rgb = (ca * select(1u, 2u, n == 2u) + cb * select(2u, 1u, n == 2u)) / 3u;
+        }
+    }
+    if (fmt == 2u) { alpha = ((scene_arena[at + p / 8u] >> ((p % 8u) * 4u)) & 15u) * 17u; }
+    if (fmt == 3u) {
+        let a0 = scene_arena[at] & 255u;
+        let a1 = (scene_arena[at] >> 8u) & 255u;
+        let bit = p * 3u;
+        // Alpha indices start at bit 16; support the tap crossing the 32-bit boundary.
+        var ai = 0u;
+        if (bit < 16u) {
+            ai = scene_arena[at] >> (16u + bit);
+            if (bit > 13u) { ai = ai | (scene_arena[at + 1u] << (16u - bit)); }
+        } else { ai = scene_arena[at + 1u] >> (bit - 16u); }
+        ai = ai & 7u;
+        alpha = a0;
+        if (ai == 1u) { alpha = a1; }
+        if (ai >= 2u) {
+            if (a0 > a1) { alpha = ((8u - ai) * a0 + (ai - 1u) * a1) / 7u; }
+            else if (ai < 6u) { alpha = ((6u - ai) * a0 + (ai - 1u) * a1) / 5u; }
+            else { alpha = select(255u, 0u, ai == 6u); }
+        }
+    }
+    // PCSX2 replacement files already carry raw GS alpha (opaque 0x80 in this pack).
+    return rgb.x | (rgb.y << 8u) | (rgb.z << 16u) | (alpha << 24u);
+}
+
 fn pc_hd_tap(t: SceneTexture, p: vec2<i32>) -> vec4<f32> {
     let offset = t.origin * t.scale;
     let x = pc_hd_wrap(p.x + offset.x, t.scale.x, t.source.x, t.mode.x, t.mn.x, t.mx.x) - offset.x;
     let y = pc_hd_wrap(p.y + offset.y, t.scale.y, t.source.y, t.mode.y, t.mn.y, t.mx.y) - offset.y;
     let xy = vec2<u32>(clamp(vec2<i32>(x,y), vec2<i32>(0), vec2<i32>(t.size) - 1));
-    return unpack(scene_arena[t.at + xy.y * t.size.x + xy.x]);
+    return unpack(pc_hd_decode(t.at, t.size.x, t.format, xy.x, xy.y));
 }
 
 fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
@@ -286,10 +341,10 @@ fn pc_hd_sample(b: u32, uv: vec2<f32>, linear: bool) -> vec4<f32> {
     let modes = setups[b + 7u];
     let mode = vec2<u32>((modes >> 24u) & 3u, (modes >> 26u) & 3u);
     let bounds = vec2<u32>(setups[b + 18u], setups[b + 19u]);
-    let t = SceneTexture(scene_arena[h], size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
+    let t = SceneTexture(scene_arena[h], scene_arena[h + 7u] & ~256u, size, vec2<i32>(vec2<u32>(1u) << exp), origin, scale,
                          mode, bounds & vec2<u32>(65535u), bounds >> vec2<u32>(16u));
     let p = (uv - vec2<f32>(origin)) * vec2<f32>(scale);
-    if (!linear) { return pc_hd_tap(t, vec2<i32>(floor(p))); }
+    if (!linear || (scene_arena[h + 7u] & 256u) != 0u) { return pc_hd_tap(t, vec2<i32>(floor(p))); }
     let center = p - vec2<f32>(0.5);
     let a = vec2<i32>(floor(center));
     let f = center - vec2<f32>(a);
@@ -346,10 +401,27 @@ fn shade(in: VOut) -> Shaded {
         let source = setups[b + 41u];
         var t: vec4<f32>;
         if ((source & 8u) != 0u) {
-            // CPU admission proves identity point UVs into this owned scene.
+            // CPU admission proves point UVs with only an exact translation.
             // The snapshot has the exact target extent: keep its native sample,
             // rather than quantizing through a logical GS texel coordinate.
-            t = unpack(convert(tex, target_raw(i32(in.pos.x), i32(in.pos.y))));
+            let shift = vec2<i32>(bitcast<i32>(setups[b+44u]), bitcast<i32>(setups[b+45u]));
+            let p = vec2<i32>(in.pos.xy) + shift;
+            let c00 = unpack(convert(tex, target_raw(p.x,p.y)));
+            if ((flags & F_BILINEAR) == 0u) {
+                t = c00;
+            } else {
+                let rem = vec2<u32>(setups[b+46u],setups[b+47u]);
+                let f = vec2<f32>(rem) * (1.0/256.0);
+                // Zero phase needs no adjacent tap, including at frame edges.
+                let step = vec2<i32>(select(0,1,rem.x!=0u),select(0,1,rem.y!=0u));
+                let c10 = unpack(convert(tex,target_raw(p.x+step.x,p.y)));
+                let c01 = unpack(convert(tex,target_raw(p.x,p.y+step.y)));
+                let c11 = unpack(convert(tex,target_raw(p.x+step.x,p.y+step.y)));
+                // Same ordered lerp4 + round/clamp as canonical GS blend4.
+                let top = c00 + (c10-c00)*f.x;
+                let bottom = c01 + (c11-c01)*f.x;
+                t = floor(clamp(top+(bottom-top)*f.y+vec4<f32>(0.5),vec4<f32>(0.0),vec4<f32>(255.0)));
+            }
         } else if (PC_SCENE_RGBA8) {
             t = pc_hd_sample(b, vec2<f32>(u,vv), (flags & F_BILINEAR) != 0u);
         } else if ((flags & F_BILINEAR) == 0u) {
@@ -439,9 +511,10 @@ fn shade(in: VOut) -> Shaded {
         bl = (f * bl + (255 - f) * i32((fc >> 16u) & 0xFFu)) >> 8u;
     }
     // Test the shaded alpha, AFTER texture function and BEFORE FBA writes
-    // its forced bit. Discard also suppresses depth for the other gate.
-    if ((PABE_PASS == 1u && (a & 128) == 0) ||
-        (PABE_PASS == 2u && (a & 128) != 0)) { discard; }
+    // its forced bit. For split AFAIL draws, only the colour passes use
+    // this gate; the depth pass must also see samples from the plain gate.
+    if (!DEPTH_ONLY && ((PABE_PASS == 1u && (a & 128) == 0) ||
+                        (PABE_PASS == 2u && (a & 128) != 0))) { discard; }
     var keep_alpha = false;
     if ((flags & F_ATE) != 0u) {
         let av = u32(a);

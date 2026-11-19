@@ -28,6 +28,8 @@ struct SceneBatch {
     const std::uint64_t *reads;    // byte ranges (low, high) of the textures the batch reads
     std::uint32_t read_count;
     std::uint64_t frame;
+    bool frozen_snapshot = false; // canonical batch shares one pre-draw snapshot
+
 };
 struct SceneDisplay {
     std::uint32_t fbp, fbw, psm, dbx, dby, width, height, scratch_at;

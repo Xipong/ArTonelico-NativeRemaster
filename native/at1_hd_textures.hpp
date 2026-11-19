@@ -48,12 +48,22 @@ private:
     Counts counts_;
     bool source_keys_ = false;
 };
+// Per selected replacement, never inferred from dimensions, PSM or draw kind.
+// Both profiles preserve exact DDS texels/alpha; only painted2d overrides taps.
+enum class ArtProfile : std::uint8_t { original_filter, painted2d, model };
 struct Image {
     std::string key;
     std::uint32_t width = 0, height = 0, format = 0; // 1=BC1, 2=BC2, 3=BC3, 4=RGBA8, 5=BGRA8, unorm (not sRGB)
     std::vector<std::uint32_t> blocks; // exact base level, little endian
     OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
+    ArtProfile art_profile = ArtProfile::original_filter;
 };
+// Word 7 of the native HD descriptor keeps format in its low byte. Sampling
+// policy belongs to this replacement descriptor, NOT the original GS setup.
+inline constexpr std::uint32_t art_nearest_bit = 0x100u;
+inline std::uint32_t art_descriptor_format(ArtProfile profile, std::uint32_t format) {
+    return format | (profile == ArtProfile::painted2d ? art_nearest_bit : 0u);
+}
 // This proves exact uploaded image/latched-CLUT content equivalence inside the
 // selected package, NOT EE pointer lineage or uniqueness across the whole disc.
 struct SourceMatch {

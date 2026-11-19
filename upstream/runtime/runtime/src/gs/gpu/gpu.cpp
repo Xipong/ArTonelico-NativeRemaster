@@ -1819,7 +1819,7 @@ void flush_batch() {
     if (g_pc_scene) {
         hw::scene_position(static_cast<std::uint32_t>(g_commands.size()));
         const hw::SceneBatch lb{b.prims.data(), prims, b.setups.data(), static_cast<std::uint32_t>(b.setups.size() / kSetupWords), b.fbp, b.fbw, b.fpsm, b.zbp, b.zpsm, b.zte, b.zwrite,
-                               b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count()};
+                               b.minx, b.miny, b.maxx, b.maxy, nullptr, 0, frame_count(), snapshot_hi > snapshot_lo};
         hw::scene_batch(lb, b.any_mip, hd_offset, {g_arena.data(), g_arena.size()});
     }
     const std::uint32_t param = push_params({tile_offset, prim_offset, setup_offset, lists.tiles, list_offset, snapshot_lo, snapshot_hi, 1u, 0u, mip_offset, hd_offset});
