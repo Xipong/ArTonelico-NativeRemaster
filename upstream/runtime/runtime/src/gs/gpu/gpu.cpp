@@ -4158,7 +4158,7 @@ bool draw_native_ui(const State &state, const at1::native_ui::Canvas &canvas, co
     const auto pixels = arena_append(reinterpret_cast<const std::uint8_t *>(payload.data()), payload.size() * 4);
     const auto param = push_params({target.bp, target.bw, std::uint32_t(x), std::uint32_t(canvas.y),
         width, canvas.height, pixels, target.left, target.right, target.top, target.bottom, target.psm,
-        canvas.raster_scale, direct_high ? (canvas.wide_pc ? 7u : 6u) : at1::native_ui::high_glyphs(canvas) ? (canvas.wide_pc ? 5u : 4u) : canvas.wide_pc ? 3u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
+        canvas.raster_scale, direct_high ? 6u : at1::native_ui::high_glyphs(canvas) ? 4u : canvas.glyph_mode ? 2u : std::uint32_t(compact), count, canvas.width, std::uint32_t(canvas.x),
         scene.logical_w, scene.logical_h, scene.x, scene.y, scene.width, scene.height, std::uint32_t(scene.widescreen)});
     dispatch_linear(kNativeUi, count * g_scale * g_scale, param);
     hd_written(written, target.psm);

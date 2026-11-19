@@ -57,6 +57,12 @@ retain source identity, settled-state evidence and ownership without modifying
 those operands. Existing UI layout helpers can calculate display geometry for
 native consumers; their return values are not written back into source packets.
 
+Source canvases also keep their original X and width in canonical VRAM,
+including when the native scene later refuses the frame. The old canonical
+glyph-affine shader modes are removed. `Canvas::wide_pc` remains temporarily
+as ignored producer metadata; it has no admission, coordinate or sampling
+effect. System no longer sets it, and native scene projection owns the affine.
+
 Modern PC pages and admitted HUD layers use the independent full-window canvas
 described in [native-ui-coordinates.md](native-ui-coordinates.md). Source UI
 adapters remain explicit. For System root controls, `bounds16` retains original
