@@ -1,8 +1,11 @@
 #include "at1_hud_canvas.hpp"
+#include "at1_hud_bridge.hpp"
+#include "gs/gs.hpp"
 #include <cmath>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 
 namespace hud=at1::hud_canvas;
 namespace ui=at1::window_ui;
@@ -58,8 +61,144 @@ static bool submit(const ui::Canvas &candidate) {
     admitted=candidate;return true;
 }
 
-int main() {
+// The native widescreen producer retains the original GS stores. Exercise
+// that identity case through real scratch claims and draw-state admission,
+// independently of the pure compositor's intentionally compensated pairs.
+static void unchanged_source_provenance() {
+    const auto s=space(1920);
+    ui::publish_display(s.display);
+    std::array<std::uint8_t,2*packets::bank_bytes> scratch{};
+    struct Wire {
+        std::array<std::uint8_t,80> bytes{};
+        packets::Claims claims;
+    };
+    const auto raw_pair=[&] {
+        auto p=pair(s);
+        p.first.actual=p.first.original;p.second.actual=p.second.original;
+        return p;
+    };
+    const auto stage=[&](unsigned bank,packets::Pair p) {
+        packets::reset();ps2::scratch_revision::invalidate();
+        packets::enabled.store(true);scratch.fill(0);
+        p.first.offset=bank+48;p.second.offset=bank+64;
+        for(auto *v:{&p.first,&p.second}) {
+            ps2::scratch_revision::written(v->offset,8);
+            std::memcpy(scratch.data()+v->offset,&v->actual,8);
+            check(packets::stage(*v),"unchanged source XYZ stages after its original store");
+            // REGLIST fills the UV half after XYZ. It shares the quadword,
+            // but cannot invalidate the other authenticated 64-bit lane.
+            const std::uint64_t uv=0x000001c800000088ull;
+            ps2::scratch_revision::written(v->offset+8,8);
+            std::memcpy(scratch.data()+v->offset+8,&uv,8);
+        }
+    };
+    const auto seal=[&](unsigned bank) {
+        Wire wire;
+        std::copy_n(scratch.begin()+bank,wire.bytes.size(),wire.bytes.begin());
+        wire.claims=packets::seal(bank,wire.bytes);
+        return wire;
+    };
+    const auto take=[&](const Wire &wire)->std::optional<packets::Pair> {
+        if(!packets::accept(wire.claims,wire.bytes.size()))return {};
+        packets::Walker walker(wire.bytes.data(),wire.claims);
+        std::uint64_t first{},second{};
+        std::memcpy(&first,wire.bytes.data()+48,8);std::memcpy(&second,wire.bytes.data()+64,8);
+        check(!walker.endpoint(wire.bytes.data()+48,first,true),"first endpoint alone cannot authorize HUD");
+        return walker.endpoint(wire.bytes.data()+64,second,false);
+    };
+    const auto state=[](bool textured) {
+        ps2::gs::State value{};
+        value.prim=textured?0x156:0x46;value.prmodecont=value.colclamp=1;
+        auto &c=value.ctx[0];c.alpha=0x44;c.zbuf=1ull<<32;c.frame=10ull<<16;
+        c.xyoffset=1728*16ull|((1824*16ull)<<32);
+        c.scissor=(639ull<<16)|(447ull<<48);c.tex0=1ull<<34;
+        return value;
+    };
+    const auto vertices=[](const packets::Pair &p) {
+        std::array<ps2::gs::Vertex,2> out{};
+        unsigned i=0;
+        for(const auto *v:{&p.first,&p.second}) {
+            auto &vertex=out[i];vertex.x=v->actual&65535;vertex.y=(v->actual>>16)&65535;
+            vertex.z=v->actual>>32;vertex.r=vertex.g=vertex.b=vertex.a=128;
+            vertex.u=vertex.v=(i?28:8)*16+8;++i;
+        }
+        return out;
+    };
+    for(unsigned bank:{0u,packets::bank_bytes})for(bool textured:{false,true}) {
+        auto source=raw_pair();
+        if(!textured)source.first.family=source.second.family=packets::Family::encounter;
+        stage(bank,source);auto wire=seal(bank);
+        check(wire.claims.count==2 && wire.claims.vertices[0].offset==48 && wire.claims.vertices[1].offset==64,
+              "both scratch banks seal exact relative endpoint offsets");
+        for(unsigned i=0;i<2;++i)check(wire.claims.vertices[i].original==wire.claims.vertices[i].actual,
+              "transport preserves original equals actual, without guest compensation");
+        const auto retained_bytes=wire.bytes;
+        ps2::scratch_revision::written(bank,80);std::fill_n(scratch.begin()+bank,80,0xff);
+        const auto owned=take(wire);
+        check(bool(owned),"owned DMA copy survives subsequent scratch reuse");
+        check(!packets::accept(wire.claims,wire.bytes.size()),"replayed DMA claim cannot authorize a second HUD walk");
+        const auto gs=state(textured);const auto quad=vertices(*owned);
+        at1::hud_bridge::Draw draw;
+        {
+            packets::Scope scope(&*owned);
+            check(packets::active && at1::hud_bridge::admit(gs,quad.data(),2,*packets::active,draw),
+                  "original equals actual reaches real GS bridge");
+            check(draw.space==s && draw.source_clip==coord::RectD{0,0,640,448} && draw.textured==textured,
+                  "identity provenance keeps source scissor and material mode");
+            ui::ImageQuad image;
+            if(textured) {
+                const std::vector<std::uint32_t> pixels(64*64,0x80456321);
+                coord::RectD uv;
+                check(hud::gs_uv_to_window(*owned,draw.uv,uv) &&
+                      hud::image(*owned,s,{pixels,64,64,{0,0,64,64}},uv,{draw.rgba,draw.tfx,draw.tcc},image,draw.source_clip),
+                      "unchanged source texture reaches owned native image");
+            } else check(hud::solid(*owned,s,draw.rgba,image,draw.source_clip),
+                         "unchanged source bar reaches owned native image");
+            check(near(image.bounds.left,480+400.125*2.25) && near(image.bounds.right,480+420.875*2.25) &&
+                  near(image.bounds.top,20.25*1080/448) && near(image.bounds.bottom,40.75*1080/448),
+                  "source fractions are right anchored exactly once in native HUD");
+            hud::Builder builder;
+            check(builder.append(*owned,s,image,submit) && admitted.layer==ui::Layer::hud &&
+                  admitted.frame==61 && admitted.owner_epoch==owned->first.epoch && admitted.images.size()==1,
+                  "authenticated identity endpoints publish an independent native HUD canvas");
+        }
+        check(!packets::active && wire.bytes==retained_bytes,"scope retirement and native composition preserve owned source bytes");
+        auto clipped=gs;clipped.ctx[0].scissor=405ull|(414ull<<16)|(25ull<<32)|(34ull<<48);
+        ui::ImageQuad cropped;
+        check(at1::hud_bridge::admit(clipped,quad.data(),2,*owned,draw) &&
+              draw.source_clip==coord::RectD{405,25,415,35} && hud::solid(*owned,s,draw.rgba,cropped,draw.source_clip) &&
+              near(cropped.bounds.left,480+405*2.25) && near(cropped.bounds.right,480+415*2.25),
+              "raw source scissor is mapped once to the right anchored canvas");
+        auto modified=quad;++modified[1].x;
+        const auto old_clip=draw.source_clip;const auto old_color=draw.rgba;
+        check(!at1::hud_bridge::admit(gs,modified.data(),2,*owned,draw) && draw.source_clip==old_clip && draw.rgba==old_color,
+              "modified GS endpoint is refused atomically by the native bridge");
+    }
+    for(unsigned failure=0;failure<8;++failure) {
+        auto source=raw_pair();
+        if(failure==0)++source.second.owner;
+        if(failure==1)source.second.family=packets::Family::encounter;
+        if(failure==2)++source.second.frame;
+        if(failure==3)++source.second.display.revision;
+        const unsigned bank=packets::bank_bytes;stage(bank,source);
+        if(failure==4)ps2::scratch_revision::written(bank+48,8); // identical bytes, new source write
+        if(failure==5)scratch[bank+64]^=1; // copied bytes disagree even if revision was not advanced
+        auto wire=seal(bank);
+        if(failure==6)wire.bytes[48]^=1; // immutable transport corrupted after sealing
+        if(failure==7)packets::reset(); // old epoch/token cannot survive reset
+        check(!take(wire),"mismatched owner/frame/display, source rewrite, changed bytes or stale epoch cannot produce HUD pair");
+        check(!packets::accept(wire.claims,wire.bytes.size()),"a refused source attempt cannot replay its remaining claim");
+    }
+    packets::reset();packets::enabled.store(false);
+}
+
+int main(int argc,char **argv) {
     try {
+        if(argc==2 && std::string_view(argv[1])=="source-integration") {
+            unchanged_source_provenance();
+            std::cout<<"HUD unchanged source integration PASS: "<<checks<<" checks\n";return 0;
+        }
+        if(argc!=1)throw std::runtime_error("unknown HUD fixture mode");
         for(unsigned width:{1440u,1920u,2580u}) {
             const auto s=space(width);const auto p=pair(s);
             ui::ImageQuad q;
