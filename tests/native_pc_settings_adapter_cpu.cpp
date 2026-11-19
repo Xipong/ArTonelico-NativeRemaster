@@ -152,7 +152,7 @@ int main() {
         menu::PointerSnapshot candidate{};
         candidate.generation=1;candidate.frame=10;candidate.viewport=1;
         candidate.epoch=menu::view().epoch;candidate.owner=owner;candidate.header=h;
-        candidate.bounds[5]={0,0,640*4,448*4}; // Apply hit, independent of selected FPS
+        candidate.bounds[5]={0,0,640*menu::pointer_units,448*menu::pointer_units}; // Apply hit, independent of selected FPS
         for(unsigned i=0;i<7;++i)
             std::copy_n(g_ram+h+menu::strings_offset+(i+1)*menu::string_bytes,61,candidate.text[i].begin());
         menu::pointer_draw=candidate;menu::pointer_binding=binding;menu::pointer_pending_draw=true;

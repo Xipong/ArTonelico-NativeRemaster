@@ -98,7 +98,8 @@ int main() {
             "CONTROLLER_CLOSE": window[window.index("void close_pad("):window.index("void controller_button_event(")],
             "CONTROLLER_EVENT": window[window.index("void controller_button_event("):window.index("// --- PS2_PAD_SCRIPT")],
             "MENU_ADMISSION": window[window.index("bool menu_event("):window.index("    const auto side =", window.index("bool menu_event("))] + "    return input;\n}\n",
-            "POLL_PORT": window[window.index("void poll_port("):window.index("// keys.ini with some lines changed")],
+            "POLL_PORT": window[window.index("void poll_port("):window.index("// keys.ini with some lines changed")].replace("void poll_port(", "void poll_port_production("),
+            "ACTION_DRAIN": window[window.index("void drain_native_actions() {"):window.index("// Keys, buttons and the mouse for the menu.")],
         }
         start = window.index("        g_cursor.event(e,")
         parts["EVENT_ROUTING"] = window[window.index("\n", start)+1:window.index("        if (menu_owned)", start)]
@@ -134,11 +135,18 @@ int main() {
             self.skipTest("SDL2 development headers unavailable")
         with tempfile.TemporaryDirectory() as directory:
             binary = str(Path(directory) / "host-input-lifecycle")
+            window = (ROOT / "upstream/runtime/host/window.cpp").read_text()
+            start = window.index("    g_desktop.set_event_sink(")
+            sink = window[start:window.index("    const bool focused=",start)]
+            sink = sink.replace("g_desktop.set_event_sink", "streamed.set_event_sink").replace("[](", "[&](").replace("[] {", "[&] {")
+            fixture = (ROOT / "tests/host_input_lifecycle.cpp").read_text().replace("/*NATIVE_DESKTOP_SINK*/",sink)
+            cpp = Path(directory) / "host-input-lifecycle.cpp"
+            cpp.write_text(fixture)
             subprocess.run([compiler, "-std=c++20", "-O2", *flags,
                             "-I" + str(ROOT / "upstream/runtime/host"),
                             "-I" + str(ROOT / "native"),
                             "-I" + str(ROOT / "upstream/runtime/runtime/include"),
-                            str(ROOT / "tests/host_input_lifecycle.cpp"),
+                            str(cpp),
                             str(ROOT / "upstream/runtime/host/keymap.cpp"),
                             *libs, "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=30)

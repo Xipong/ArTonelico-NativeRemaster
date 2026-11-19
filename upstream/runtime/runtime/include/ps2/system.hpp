@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cpu.hpp"
+#include "at1_input_events.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -169,6 +170,13 @@ double gpu_busy_ms();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged
+// Host adapters submit accepted edges; native consumers receive the exact ordered
+// frame. The original controller adapter projects it once per simulation tick.
+void submit_native_input(at1::input::Event event);
+void revoke_native_input(at1::input::Source source, int port);
+void reset_native_input();
+at1::input::Frame native_input_frame();
+bool native_input_replaying();
 void set_pad_buttons(std::uint16_t pressed, int pad = 0);
 void set_pad_axis(int axis, std::uint8_t value, int pad = 0);
 void set_pad_pressure(int button, std::uint8_t value, int pad = 0);
@@ -177,6 +185,9 @@ std::uint16_t pad_rumble(int pad = 0);
 // The pad state set above goes on to the controller ports at a frame boundary; a test with no frames calls this to take it over now.
 void latch_pads_now();
 void set_audio_sink(std::function<void(const std::int16_t *samples, std::size_t frames)> sink);
+// Producer-owner reset/load notification, independent of UI save/load notices.
+// The host requests a nonblocking discard of its output queue and fade history.
+void set_audio_discontinuity_sink(std::function<void()> sink);
 // Writes the memory card file if the game changed the card since the last write; call it wherever the game can end. hurry: do not wait
 // long for the card (Ctrl+C, a crash).
 void flush_memory_card(bool hurry = false);

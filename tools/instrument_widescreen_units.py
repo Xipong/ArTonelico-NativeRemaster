@@ -92,7 +92,7 @@ GAUGE_UNIT = 'unit_0032.cpp'
 GAUGE_SPANS = ((0x1cad50, 0x1cadb4, 4, 'prepare_tint'),
                (0x1cadb4, 0x1cae58, 18, 'prepare_fill'))
 GAUGE_INCLUDE = '#include "at1_encounter_gauge.hpp"\n'
-ADAPTER_SOURCES = ('native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
+ADAPTER_SOURCES = ('native/at1_ui_coordinates.hpp', 'native/at1_widescreen.hpp', 'native/at1_widescreen.cpp',
                    'native/at1_battle_hud.hpp',
                    'native/at1_encounter_gauge.hpp', 'native/at1_encounter_gauge.cpp')
 

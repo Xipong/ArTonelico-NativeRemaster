@@ -3,6 +3,7 @@ from pathlib import Path
 import os
 import hashlib
 import json
+import re
 import shlex
 import shutil
 import subprocess
@@ -15,7 +16,7 @@ import package_port
 
 
 def test_value_abi_and_isolated_host_header_closure(tmp_path):
-    for name in ('native_input_protocol.hpp','desktop_pointer.hpp'):
+    for name in ('native_input_protocol.hpp','desktop_pointer.hpp','native_input_coordinates.hpp'):
         shutil.copyfile(HOST/name,tmp_path/name)
     shutil.copyfile(ROOT/'tests/native_input_protocol_legacy.hpp',tmp_path/'legacy.hpp')
     fields={
@@ -26,10 +27,13 @@ def test_value_abi_and_isolated_host_header_closure(tmp_path):
     }
     code='#include "native_input_protocol.hpp"\n#include "legacy.hpp"\n#include <cstddef>\n#include <type_traits>\n'
     for t,names in fields.items():
-        code+=f'static_assert(sizeof(desktop_input::{t})==sizeof(original_input::{t}));\n'
+        comparison='>=' if t=='Surface' else '=='
+        code+=f'static_assert(sizeof(desktop_input::{t}){comparison}sizeof(original_input::{t}));\n'
         code+=f'static_assert(alignof(desktop_input::{t})==alignof(original_input::{t}));\n'
         code+=f'static_assert(std::is_standard_layout_v<desktop_input::{t}> && std::is_trivially_copyable_v<desktop_input::{t}> && std::is_aggregate_v<desktop_input::{t}>);\n'
         for n in names:code+=f'static_assert(offsetof(desktop_input::{t},{n})==offsetof(original_input::{t},{n}));\n'
+    code+='static_assert(offsetof(desktop_input::Surface,space)>=sizeof(original_input::Surface));\n'
+    code+='static_assert(desktop_input::Surface{}.space==desktop_input::PointerSpace::source_scene);\n'
     for t,names in {'SurfaceKind':['none','dialogue','menu'],'PointerAction':['activate','cancel','increment','decrement','position']}.items():
         code+=f'static_assert(std::is_same_v<std::underlying_type_t<desktop_input::{t}>,std::underlying_type_t<original_input::{t}>>);\n'
         for n in names:code+=f'static_assert(int(desktop_input::{t}::{n})==int(original_input::{t}::{n}));\n'
@@ -43,18 +47,30 @@ def test_value_abi_and_isolated_host_header_closure(tmp_path):
     subprocess.run([str(binary)],check=True,timeout=10)
 
 
-def test_source_transport_value_definitions_remain_unchanged():
-    # Frozen definitions from desktop_pointer.hpp blob457def46. This also pins
-    # aggregate defaults/comments that ABI sizeof/offset checks alone cannot see.
+def test_source_command_values_and_surface_prefix_remain_unchanged():
+    # Frozen command ABI/defaults from desktop_pointer.hpp blob457def46.
+    # Surface gains a tagged host-only tail; source consumers retain the exact
+    # PointerCommand, result and original aggregate prefix.
     legacy=(ROOT/'tests/native_input_protocol_legacy.hpp').read_text().split('namespace original_input {\n',1)[1].rsplit('}\n',1)[0]
     current=(HOST/'native_input_protocol.hpp').read_text().split('namespace desktop_input {\n',1)[1].rsplit('} // namespace desktop_input\n',1)[0]
-    assert current.split("struct HostEnvironment",1)[0]==legacy.split("struct HostEnvironment",1)[0]
+    def declaration(source,name):
+        source=re.sub(r'//[^\n]*','',source)
+        start=re.search(r'\b(?:struct|enum class)\s+'+name+r'\b',source).start()
+        opening=source.index('{',start);depth=0
+        for end in range(opening,len(source)):
+            depth+=(source[end]=='{')-(source[end]=='}')
+            if not depth:return re.sub(r'\s+','',source[start:end+1])
+        raise AssertionError('unclosed value declaration')
+    for name in ('SurfaceKind','PointerAction','DragRegion','PointerCommand','PointerResult'):
+        assert declaration(current,name)==declaration(legacy,name)
+    surface=declaration(current,'Surface').replace('PointerSpacespace{PointerSpace::source_scene};','')
+    assert surface==declaration(legacy,'Surface')
     assert "external" not in current.split("struct HostEnvironment",1)[1]
 
 
 def test_source_package_collector_preserves_new_host_dependency(tmp_path):
     root=tmp_path/'runtime';(root/'host').mkdir(parents=True)
-    names=['host/desktop_pointer.hpp','host/native_input_protocol.hpp']
+    names=['host/desktop_pointer.hpp','host/native_input_protocol.hpp','host/native_input_coordinates.hpp']
     for name in names:shutil.copyfile(HOST/Path(name).name,root/name)
     files={name:package_port.digest(root/name) for name in names}
     snapshot={'format':'at1-source-tree-v1','base_revision':'0'*40,'root_prefix':'','files':files,'diff_sha256':'0'*64}
@@ -84,7 +100,9 @@ def stage_consumer_sources(tmp_path,current):
         p=project/'tests'/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text('// isolated receipt input\n')
     (project/'native').mkdir();(project/'native/at1_input_prompts.hpp').write_text('// input prompt fixture\n')
     (runtime/'host/desktop_pointer.hpp').write_bytes((HOST/'desktop_pointer.hpp').read_bytes() if current else b'// historical self-contained transport\n')
-    if current:(runtime/'host/native_input_protocol.hpp').write_bytes((HOST/'native_input_protocol.hpp').read_bytes())
+    if current:
+        for name in ('native_input_protocol.hpp','native_input_coordinates.hpp'):
+            (runtime/'host'/name).write_bytes((HOST/name).read_bytes())
     return project,runtime
 
 

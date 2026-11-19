@@ -47,10 +47,13 @@ namespace native_ui_samples {
 // Independent dense paint remains the oracle for the GPU command transport.
 inline at1::native_ui::Canvas glyph_grid(unsigned density, unsigned pattern) {
     namespace ui = at1::native_ui;
-    ui::Canvas c{62,30,28,28,{},density}; c.glyph_mode=true;
+    ui::Canvas c{62,30,29,28,{},density}; c.glyph_mode=true;
     c.glyph_opacity = pattern == 0 ? 0 : pattern == 1 ? 1 : pattern == 2 ? 64 : 128;
     for (unsigned i=0;i<4;++i) {
         ui::Quad q; q.x = i==1 ? 14 : i==2 ? 7 : 0; q.y = i==3 ? 14 : i==2 ? 7 : 0;
+        // Integer and fractional origins, including a trailing partial cell.
+        // The independent painter sees the same exact geometry as the shader.
+        q.fraction24 = pattern == 4 ? 0 : (i*7+pattern*5)%24;
         for (unsigned j=0;j<288;++j) q.glyph.alpha4[j] = pattern==4 ? 0xff : std::uint8_t((j*37+i*19)^0xa5);
         if (i==3) q.glyph = c.glyphs[0].glyph; // shared atlas tile
         c.glyphs.push_back(q);
@@ -89,7 +92,7 @@ inline std::vector<unsigned> direct_samples(const Canvas &c, unsigned scale) {
     std::vector<I> coverage(std::size_t(sw*sh));
     const auto floor_div=[](I n,I d){return n/d-(n%d<0);};
     for(const auto &q:c.glyphs) {
-        const I ox=(c.wide_pc?5120+48*I(c.x+q.x):48*I(c.x+q.x))*scale-tx*scale*ux;
+        const I ox=((c.wide_pc?5120:0)+48*I(c.x+q.x)+2*q.fraction24)*scale-tx*scale*ux;
         const I oy=I(q.y)*48*scale;
         for(I y=0;y<96;++y)for(I x=0;x<96;++x) {
             const I a=((*q.glyph.high)[std::size_t(y*48+x/2)]>>((x&1)*4))&15;

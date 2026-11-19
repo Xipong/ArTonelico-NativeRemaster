@@ -167,7 +167,11 @@ int main(int argc, char **argv) {
                 c.glyphs[i].glyph.high=tile;
             }
             c.glyphs.back().glyph.high=c.glyphs.front().glyph.high;
-            if(direct) for(unsigned i=0;i<c.glyphs.size();++i){c.glyphs[i].x=int(i%2)*14;c.glyphs[i].y=int(i/2)*14;}
+            if(direct) for(unsigned i=0;i<c.glyphs.size();++i){
+                c.glyphs[i].x=int(i%2)*14;c.glyphs[i].y=int(i/2)*14;
+                // Shared fractional phase keeps adjacent ink non-overlapping.
+                c.glyphs[i].fraction24=pattern==4?0:(pattern*5)%24;
+            }
         }
         if (affine) { c.x=2+pattern%4; c.wide_pc=true; }
         const auto target_x=at1::native_ui::target_x(c);

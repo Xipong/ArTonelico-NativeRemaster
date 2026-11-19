@@ -100,10 +100,12 @@ namespace ee::live {void frame_tick(){std::abort();}}
 namespace iop {
 void vblank(bool){std::abort();}
 namespace sio2 {
-void set_buttons(int,std::uint16_t){std::abort();}
-void set_axis(int,int,std::uint8_t){std::abort();}
-void set_pressure(int,int,std::uint8_t){std::abort();}
-void set_connected(int,bool){std::abort();}
+// The input lifecycle fixture now latches real native events as well. These
+// sinks consume the resulting controller projection without emulating a device.
+void set_buttons(int,std::uint16_t){}
+void set_axis(int,int,std::uint8_t){}
+void set_pressure(int,int,std::uint8_t){}
+void set_connected(int,bool){}
 void flush_cards(){std::abort();}
 }
 }
@@ -122,3 +124,4 @@ namespace ps2::at1_native_music {
 void invalidate_replacement_bindings(){}
 void invalidate_loop_capture_owners(){}
 }
+namespace ps2::iop::spu2 {void output_discontinuity(){}}

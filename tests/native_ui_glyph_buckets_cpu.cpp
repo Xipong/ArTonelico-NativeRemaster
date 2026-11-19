@@ -30,7 +30,7 @@ inline bool reference_stream(const Canvas &c, std::vector<std::uint32_t> &out) {
         next[slot] = unsigned(next.size());
         for (unsigned i=0;i<c.glyphs.size();++i) {
             const auto &q = c.glyphs[i];
-            if (unsigned(q.x) < (tx+1)*16 && unsigned(q.x+14) > tx*16 &&
+            if (unsigned(q.x*24+q.fraction24) < (tx+1)*16*24 && unsigned((q.x+14)*24+q.fraction24) > tx*16*24 &&
                 unsigned(q.y) < (ty+1)*16 && unsigned(q.y+14) > ty*16) {
                 next.push_back(i); ++next[slot+1];
             }
@@ -38,7 +38,7 @@ inline bool reference_stream(const Canvas &c, std::vector<std::uint32_t> &out) {
     }
     next[1] = unsigned(next.size());
     for (unsigned i=0;i<c.glyphs.size();++i) {
-        next.push_back(unsigned(c.glyphs[i].x)); next.push_back(unsigned(c.glyphs[i].y)); next.push_back(indices[i]);
+        next.push_back(unsigned(c.glyphs[i].x*24+c.glyphs[i].fraction24)); next.push_back(unsigned(c.glyphs[i].y)*24); next.push_back(indices[i]);
     }
     next[2] = unsigned(next.size());
     for (const auto *g : atlas) {
@@ -59,7 +59,7 @@ int main(){
   c.raster_scale=1;c.glyph_opacity=rng()%129;
   unsigned count=trial<16?trial:(rng()%541);
   auto hi=std::make_shared<HighGlyph>();(*hi)[0]=255;
-  for(unsigned i=0;i<count;++i){Quad q;q.x=rng()%(c.width-13);q.y=rng()%(c.height-13);q.glyph.alpha4[0]=i%255;
+  for(unsigned i=0;i<count;++i){Quad q;q.x=rng()%(c.width-13);q.y=rng()%(c.height-13);q.fraction24=q.x<int(c.width)-14?rng()%24:0;q.glyph.alpha4[0]=i%255;
    if(trial%2) {q.glyph.high=hi;} c.glyphs.push_back(q);}
   std::vector<unsigned>a{123},b{123};
   assert(make_glyph_stream(c,a)==reference_stream(c,b));assert(a==b);

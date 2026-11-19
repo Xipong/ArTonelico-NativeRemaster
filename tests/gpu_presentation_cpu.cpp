@@ -2,6 +2,7 @@
 // controlled boundaries: this is ownership/error coverage, not GPU performance.
 #include "presentation.hpp"
 #include "ps2/native_video.hpp"
+#include "at1_window_ui.hpp"
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -98,6 +99,9 @@ struct {bool busy=false;std::uint64_t frame=0;std::array<std::uint32_t,8> blit{}
 void drain();
 }
 void submit(WGPUTextureView view=nullptr,std::uint64_t frame=0);
+struct WindowLayer {at1::window_ui::Packet packet;};
+at1::window_ui::Pictures<WindowLayer> g_window_pictures;
+std::array<at1::window_ui::PresentTicket,2> g_encoded_window_receipts{};
 #include "gpu_presentation_slice.hpp"
 namespace post {
 void drain(){

@@ -159,8 +159,7 @@ namespace {
 // Both endpoints are transformed, including their subpixel residue. All upper
 // 48 bits (Y/Z) and all separately emitted UV/colour/PRIM words stay identical.
 std::uint64_t centered_xyz(std::uint64_t xyz) noexcept {
-    const auto x = std::uint32_t(xyz & 0xffff);
-    return (xyz & ~std::uint64_t(0xffff)) | ((3*x + 32768)/4);
+    return ::at1::ui_coordinates::source::wide_gs_xyz(xyz);
 }
 }
 

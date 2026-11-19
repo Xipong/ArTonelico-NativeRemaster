@@ -23,8 +23,9 @@ bool accept = true;
 at1::native_ui::Canvas captured;
 void check(bool ok) { ++checks; if (!ok) throw std::runtime_error("PC density check " + std::to_string(checks)); }
 bool high_font=false;
+int advance=12;
 bool raster(char32_t scalar, at1::native_ui::Glyph &glyph) {
-    glyph.advance = 12;
+    glyph.advance = advance;
     if(high_font){auto tile=std::make_shared<at1::native_ui::HighGlyph>();tile->fill(scalar==U' '?0:0xff);glyph.high=tile;}
     // Column 2 exists in the actual 24px glyph ABI but is skipped by the
     // old floor(x*24/14) sampling. A 28px target must retain it.
@@ -54,11 +55,13 @@ int main() {
     page::write(owner, h+page::child_offset); page::write<std::uint64_t>(sp + 32, b.native_list_caller);
     page::write(context, ps2::kScratchpadBase); page::write(context + 4, ps2::kScratchpadBase + 0x2000);
     page::write<std::uint8_t>(b.fade, 128);
-    const char *lines[]{"PC SETTINGS", "> Resolution: 1920 x 1080", "  Fullscreen: OFF",
-        "  Present FPS: 60", "  Cursor: Auto", "  Scale (restart): 4", "  Apply / preview", "  Back / cancel", ""};
+    page::HostView host;host.available=true;host.width=1920;host.height=1080;
+    const auto model=at1::pc_settings::build(host,0);
+    std::array<std::string,9> lines;lines[0]="PC SETTINGS";
+    std::copy(model.rows.begin(),model.rows.end(),lines.begin()+1);
     for (unsigned i = 0; i < 9; ++i) {
         page::text_widget(list + i * 48, h, i, b);
-        page::string(h, i, lines[i]);
+        page::string(h, i, lines[i].c_str());
     }
     ps2::Cpu c{}; c.budget = 1000;
     c.r[16].d[0] = list; c.r[19].d[0] = context; c.r[29].d[0] = sp; c.r[28].d[0] = b.global_pointer;
@@ -70,7 +73,7 @@ int main() {
     check(page::rasterize_pc_glyph(U'Я',preferred) && preferred.advance==12);
     ui::pc_caption_rasterizer.store(nullptr);
     ui::install(submit, raster);
-    auto host=page::view().view;host.widescreen=true;page::host_publish(host);
+    host.widescreen=true;page::host_publish(host);
     page::create_child(h,b);page::decorate_child_chrome(h,b,host,0,false);
     const auto before_wide=c;
     const std::vector<std::uint8_t> widgets(ps2::g_ram+list,ps2::g_ram+list+10*48);
@@ -86,17 +89,17 @@ int main() {
     check(captured.x==211 && captured.width==426);
     const auto wide=captured;
     const auto extremes=[](const ui::Canvas &canvas,int y) {
-        // Compare actual submitted glyph quads in exact quarter-pixels,
+        // Compare actual submitted glyph quads in exact 1/96 logical pixels,
         // independent of the dispatch bounding box and source widget fields.
-        std::array<int,2> result{4*640,0};
-        const int offset=canvas.wide_pc?320:0, step=canvas.wide_pc?3:4;
+        std::array<int,2> result{96*640,0};
+        const int offset=canvas.wide_pc?320*24:0, step=canvas.wide_pc?3:4;
         for(const auto &q:canvas.glyphs)if(q.y==y) {
-            result[0]=std::min(result[0],offset+step*(canvas.x+q.x));
-            result[1]=std::max(result[1],offset+step*(canvas.x+q.x+q.size));
+            result[0]=std::min(result[0],int(offset+step*(canvas.x*24+ui::origin24(q))));
+            result[1]=std::max(result[1],int(offset+step*(canvas.x*24+ui::right24(q))));
         }
         return result;
     };
-    check(extremes(wide,4)[0]==953 && extremes(wide,35)==std::array{953,2231});
+    check(extremes(wide,4)[0]==953*24 && extremes(wide,35)==std::array{953*24,2231*24});
     check(extremes(wide,64)==extremes(wide,35));
     submissions=0;
     c=before_wide;host.widescreen=false;page::host_publish(host);
@@ -107,8 +110,8 @@ int main() {
     check(ui::valid(captured) && captured.x == 179 && captured.y == 52);
     check(captured.width == 432 && captured.height == 268 && captured.raster_scale == 2);
     check(captured.glyph_mode && captured.rgba.empty() && !captured.glyphs.empty());
-    check(extremes(captured,4)[0]==4*191 && extremes(captured,35)==std::array{4*245,4*547});
-    check(extremes(captured,64)==std::array{4*251,4*553});
+    check(extremes(captured,4)[0]==96*191 && extremes(captured,35)==std::array{96*245,96*547});
+    check(extremes(captured,64)==std::array{96*251,96*553});
     check(wide.glyphs.size()==captured.glyphs.size());
     for (unsigned i=0;i<wide.glyphs.size();++i) {
         check(wide.glyphs[i].size==captured.glyphs[i].size && wide.glyphs[i].y==captured.glyphs[i].y);
@@ -152,7 +155,25 @@ int main() {
     check(captured.glyphs.size()==original_quads.size());
     for(unsigned i=0;i<captured.glyphs.size();++i)
         check(captured.glyphs[i].x==original_quads[i].x && captured.glyphs[i].y==original_quads[i].y &&
+              captured.glyphs[i].fraction24==original_quads[i].fraction24 &&
               captured.glyphs[i].glyph.advance==original_quads[i].glyph.advance);
+    // The real page producer preserves 13/24-em advances through both column
+    // alignment and pointer publication. There is no whole-pixel pen rounding.
+    high_font=false;advance=13;
+    check(page::draw_native_list(c,b)==2 && ui::valid(captured));
+    check(std::any_of(captured.glyphs.begin(),captured.glyphs.end(),[](const auto &q){return q.fraction24!=0;}));
+    for(unsigned row=0;row<7;++row) {
+        const int y=35+int(row)*29;
+        const auto x=extremes(captured,y);
+        check(page::pointer_draw.bounds[row]==std::array{x[0],96*(52+y),x[1],96*(52+y+14)});
+    }
+    std::vector<ui::Quad> aligned;
+    check(page::draw_pc_row(U"  AA: BBB",60,370,35,raster,aligned) && aligned.size()==5);
+    check(ui::origin24(aligned[0])==60*24 && ui::origin24(aligned[1])==60*24+182);
+    check(ui::origin24(aligned[2])==370*24-700 && ui::right24(aligned.back())==370*24);
+    aligned.clear();
+    check(page::draw_pc_row(U"  ABC",60,370,35,raster,aligned) && aligned.size()==3);
+    check(ui::origin24(aligned.front())==4810 && ui::right24(aligned.back())==5510);
     std::cout << "{\"checks\":" << checks << ",\"atlas_bytes\":" << atlas_words.size()*4 << ",\"glyph_count\":" << glyph_count << ",\"logical_width\":432,\"logical_height\":268,\"density\":2,\"game_launched\":false}\n";
   } catch (const std::exception &e) { std::cerr << e.what() << '\n'; return 1; }
 }

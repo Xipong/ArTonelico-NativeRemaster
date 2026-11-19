@@ -35,10 +35,11 @@ SPU2 mixes both cores and clamps the final interleaved output to signed 16 bits.
 the SDL callback. SDL is requested as **48000 Hz, two channels, AUDIO_S16SYS**.
 SDL/OS/device conversion may still occur beyond that application boundary.
 
-Accordingly, the source catalog accepts only PCM16/stereo/48000-Hz WAV or native
-FLAC. It rejects 24-bit, 32-bit/float, other rates and other channel layouts instead
-of silently quantizing/downmixing/resampling. FLAC is lossless storage, not proof
-of higher recording quality. No extra lossy codec is introduced, but the current
+The source catalog accepts PCM16 or PCM24/stereo/48000-Hz WAV or native FLAC.
+PCM24 is explicitly quantized to the PCM16 game transport; the checker reports
+`source_bits`, `mixer_bits` and `precision_conversion`. It rejects 32-bit/float,
+other rates and other channel layouts. FLAC is lossless storage, not proof of
+higher recording quality. No extra lossy codec is introduced, but the current
 pipeline is **not a 24-bit/96-kHz or end-to-end bit-perfect output path**. Supporting
 that requires a different verified high-precision mix/output boundary, preserving
 real game gain, transitions, loop clock, effects and fallback. Merely adding a

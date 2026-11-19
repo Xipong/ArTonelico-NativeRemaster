@@ -44,6 +44,7 @@ int main() {
   try {
     namespace page = ps2::at1_system_menu;
     namespace ui = at1::native_ui;
+    constexpr int pu=page::pointer_units;
     constexpr unsigned owner = 0x10000, sp = 0x20000, context = 0x21000;
     page::PageBinding b{};
     b.owner_bytes = 1600; b.wrapper_return_offset = 24; b.wrapper_caller = 0x1230;
@@ -105,8 +106,8 @@ int main() {
     };
     auto click=[&](unsigned row,bool right=false){
         const auto &r=page::pointer_shown.bounds[row];
-        const int x=int((std::int64_t(r[0]+r[2])*65536)/(2*4*640));
-        const int y=int((std::int64_t(r[1]+r[3])*65536)/(2*4*448));
+        const int x=int((std::int64_t(r[0]+r[2])*65536)/(2*pu*640));
+        const int y=int((std::int64_t(r[1]+r[3])*65536)/(2*pu*448));
         const auto result=transport.click(ps2::pc_frame,x,y,right);check(result.owned&&!result.buttons);
     };
     auto update=[&]{
@@ -157,8 +158,8 @@ int main() {
     check(page::host_complete(request,host,true));update();
     draw();seal();
     const auto &wall_row=page::pointer_shown.bounds[1];
-    const int wx=int(std::int64_t(wall_row[0]+wall_row[2])*65536/(8*640));
-    const int wy=int(std::int64_t(wall_row[1]+wall_row[3])*65536/(8*448));
+    const int wx=int(std::int64_t(wall_row[0]+wall_row[2])*65536/(2*pu*640));
+    const int wy=int(std::int64_t(wall_row[1]+wall_row[3])*65536/(2*pu*448));
     check(transport.wheel(ps2::pc_frame,wx,wy,-1).owned);update();
     check(page::host_take(request)&&request.command==page::Command::wall_textures&&request.step==-1);
     check(page::host_complete(request,host,true));update();
@@ -179,7 +180,7 @@ int main() {
     }
     for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
         draw();seal();const auto &r=page::pointer_shown.bounds[row];
-        const int x=int(std::int64_t(r[0]+r[2])*65536/(8*640)),y=int(std::int64_t(r[1]+r[3])*65536/(8*448));
+        const int x=int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),y=int(std::int64_t(r[1]+r[3])*65536/(2*pu*448));
         check(transport.wheel(ps2::pc_frame,x,y,step).owned);update();
         const bool changed=page::host_take(request);check(changed==(row<4));
         if(changed){check(request.step==step);check(page::host_complete(request,host,true));update();}
@@ -193,8 +194,8 @@ int main() {
     check(page::host_complete(request,host,true));update();
     draw();seal();
     const auto &soundtrack_row=page::pointer_shown.bounds[4];
-    const int sx=int(std::int64_t(soundtrack_row[0]+soundtrack_row[2])*65536/(8*640));
-    const int sy=int(std::int64_t(soundtrack_row[1]+soundtrack_row[3])*65536/(8*448));
+    const int sx=int(std::int64_t(soundtrack_row[0]+soundtrack_row[2])*65536/(2*pu*640));
+    const int sy=int(std::int64_t(soundtrack_row[1]+soundtrack_row[3])*65536/(2*pu*448));
     check(transport.wheel(ps2::pc_frame,sx,sy,-1).owned);update();
     check(page::host_take(request)&&request.command==page::Command::soundtrack&&request.step==-1);
     check(page::host_complete(request,host,true));update();
@@ -209,8 +210,8 @@ int main() {
     // Wheel steps use the same displayed settings row, never Apply or Back.
     for(unsigned row=0;row<7;++row)for(int step:{-1,1}){
         draw();seal();const auto &r=page::pointer_shown.bounds[row];
-        const int x=int(std::int64_t(r[0]+r[2])*65536/(8*640));
-        const int y=int(std::int64_t(r[1]+r[3])*65536/(8*448));
+        const int x=int(std::int64_t(r[0]+r[2])*65536/(2*pu*640));
+        const int y=int(std::int64_t(r[1]+r[3])*65536/(2*pu*448));
         check(transport.wheel(ps2::pc_frame,x,y,step).owned);
         check(transport.wheel(ps2::pc_frame,x,y,step).owned); // queue duplicate, consume one
         update();const bool changed=page::host_take(request);check(changed==(row<3));
@@ -226,7 +227,7 @@ int main() {
         co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
         draw();seal();const auto &r=page::pointer_shown.bounds[0];
         SDL_Event e{};e.type=SDL_MOUSEWHEEL;e.wheel.windowID=SDL_GetWindowID(window);
-        e.wheel.mouseX=(r[0]+r[2])/4;e.wheel.mouseY=(r[1]+r[3])/4;
+        e.wheel.mouseX=(r[0]+r[2])/pu;e.wheel.mouseY=(r[1]+r[3])/pu;
         e.wheel.y=sign;e.wheel.direction=convention;
         state.handle(e,true,false,ps2::pc_frame);state.handle(e,true,false,ps2::pc_frame);
         const auto sample=state.sample(ps2::pc_frame);
@@ -269,15 +270,15 @@ int main() {
     // The wide page uses the actual visible plates for hit areas, including
     // padding outside the glyph quads; classic remains glyph-only.
     draw();seal();const auto classic=page::pointer_shown.bounds[0];
-    check(classic[0]==4*245 && classic[1]==4*87 && classic[2]==4*547 && classic[3]==4*101);
+    check(classic[0]==pu*245 && classic[1]==pu*87 && classic[2]==pu*547 && classic[3]==pu*101);
     host.widescreen=true;page::host_publish(host);transport.publish_environment({true,true,true,3});
     co.frame_boundary(std::span<const std::uint8_t>(ps2::g_ram,ps2::kRamSize));
     page::create_child(h,b);page::write<std::uint16_t>(owner+b.selected_offset,0);
     page::decorate_child_chrome(h,b,host,0,false);
     draw();seal();check(co.owner()==ps2::at1_desktop_pointer::Owner::pc_page);
-    check(page::pointer_shown.bounds[0]==std::array{4*222,4*79,4*574,4*105});
-    check(page::pointer_shown.arrows[0]==std::array{4*206,4*82,4*218,4*102});
-    check(page::pointer_shown.arrows[1]==std::array{4*578,4*82,4*590,4*102});
+    check(page::pointer_shown.bounds[0]==std::array{pu*222,pu*79,pu*574,pu*105});
+    check(page::pointer_shown.arrows[0]==std::array{pu*206,pu*82,pu*218,pu*102});
+    check(page::pointer_shown.arrows[1]==std::array{pu*578,pu*82,pu*590,pu*102});
     const auto tap=[&](int x,int y) {
         transport.click(ps2::pc_frame,x*65536/640,y*65536/448,false);update();
     };
@@ -298,9 +299,9 @@ int main() {
     page::write<std::uint16_t>(first_plate+4,44);tap(224,90);check(!page::host_take(request));
     page::write<std::uint16_t>(first_plate+4,43);draw();seal();
     const auto bounds=page::pointer_shown.bounds[2];
-    const int midy=int(std::int64_t(bounds[1]+bounds[3])*65536/(8*448));
-    for(int edge:{bounds[0]-4,bounds[2]+4}){
-        transport.click(ps2::pc_frame,int(std::int64_t(edge)*65536/(4*640)),midy,false);
+    const int midy=int(std::int64_t(bounds[1]+bounds[3])*65536/(2*pu*448));
+    for(int edge:{bounds[0]-pu,bounds[2]+pu}){
+        transport.click(ps2::pc_frame,int(std::int64_t(edge)*65536/(pu*640)),midy,false);
         update();check(!page::host_take(request));
     }
     click(2);update();check(page::host_take(request)&&request.command==page::Command::fps);
@@ -331,11 +332,11 @@ int main() {
         check(page::draw_native_list(c,b)==1 && submissions==before); // real flush required
         c.r[31].d[0]=b.native_list_resume;draw();seal();
         check(page::pointer_shown.root && captured.glyphs.size()==14);
-        check(page::pointer_shown.bounds[0][0]==(wide?320+3*(179+20):4*(179+20)));
+        check(page::pointer_shown.bounds[0][0]==24*(wide?320+3*(179+20):4*(179+20)));
         // Root right-click is deliberately not advertised as Back.
         const auto &r=page::pointer_shown.bounds[0];
-        const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(8*640)),
-            int(std::int64_t(r[1]+r[3])*65536/(8*448)),true);
+        const auto right=transport.click(ps2::pc_frame,int(std::int64_t(r[0]+r[2])*65536/(2*pu*640)),
+            int(std::int64_t(r[1]+r[3])*65536/(2*pu*448)),true);
         check(right.owned && !right.buttons);
         unsigned refused_row=99;bool refused_cancel=false;
         check(!page::pointer_take(refused_row,refused_cancel));

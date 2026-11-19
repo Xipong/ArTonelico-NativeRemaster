@@ -45,6 +45,14 @@ def presentation_scopes(source: str) -> str:
     post::g_presented_async = false;
     const bool measure = false, post_writes = post::mode() == 1;
     const bool post_blit = post::g_blit_pending && post_writes && present_view;
+    // Controlled raster boundary; real immutable picture selection and receipt
+    // handover/completion remain below. No test treats submit as presentation.
+    g_encoded_window_receipts={};
+    if(present_view && fake::window_layer_encoded) {
+        const auto layers=g_window_pictures.shown(at1::window_ui::display());
+        for(unsigned i=0;i<layers.size();++i)if(layers[i])
+            g_encoded_window_receipts[i]={layers[i]->packet.frame,layers[i]->packet.space.display.revision,layers[i]->packet.owner_epoch,layers[i]->packet.layer};
+    }
     WGPUCommandEncoder enc = reinterpret_cast<WGPUCommandEncoder>(11);
     ''' + handover + ''' else {
         WGPUCommandBuffer cmd = wgpuCommandEncoderFinish(enc, nullptr);
@@ -124,6 +132,14 @@ class GPUPresentAcknowledgementCPU(unittest.TestCase):
         proc = self.run_case(mutant, 1)
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.assertIn('queued frame token', proc.stderr)
+
+    def test_lost_window_layer_ticket_is_detected(self):
+        capture='j.window_receipts=g_encoded_window_receipts;'
+        self.assertEqual(self.scoped.count(capture),1)
+        mutant=self.compile(self.scoped.replace(capture,'j.window_receipts={};',1),'gpu-present-lost-window-ticket')
+        proc=self.run_case(mutant,1)
+        self.assertEqual(proc.returncode,1,proc.stdout+proc.stderr)
+        self.assertIn('window layer native acknowledgement',proc.stderr)
 
     def test_reintroduced_late_cap_veto_is_detected(self):
         present = 'presented = wgpuSurfacePresent(g_surface) == WGPUStatus_Success;'

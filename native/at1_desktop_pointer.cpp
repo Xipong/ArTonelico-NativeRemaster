@@ -1205,11 +1205,15 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
     for (const auto &s:ready) {
         if (!s.frame || s.epoch!=epoch_ || s.owner!=owner_) continue;
         if (!s.success || !s.valid || frame_<s.frame || frame_-s.frame>2) { revoke(); continue; }
+        // Native PC children own a separately presented full-window canvas.
+        // Its exact display/geometry/modal receipt is checked by pointer_present;
+        // the game's fitted source aspect cannot admit or reject that layer.
+        const bool native_pc=owner_==Owner::pc_page && !s.pc.root && s.pc.native_canvas;
         // Source keyboard ownership does not depend on a coordinate transform.
-        // Pointer admission does: movie/mixed fallback may use another aspect.
-        if (!s.viewport_matches && owner_!=Owner::main_menu &&
+        // Source pointer admission does: movie/mixed fallback may use another aspect.
+        if (!s.viewport_matches && !native_pc && owner_!=Owner::main_menu &&
             owner_!=Owner::items_target && owner_!=Owner::items_confirmation && owner_!=Owner::recipe && owner_!=Owner::items && owner_!=Owner::battle && owner_!=Owner::save_slots && owner_!=Owner::title && owner_!=Owner::title_extra && owner_!=Owner::music_hall && owner_!=Owner::movie_theater && owner_!=Owner::gallery && owner_!=Owner::grathnode && owner_!=Owner::reyvateil && native_menu_spec(owner_)==nullptr) { revoke(); continue; }
-        if (!s.viewport_matches) {
+        if (!s.viewport_matches && !native_pc) {
             main_cancel_pending_=false;main_cancel_image_={};
             transport_.clear();menu_.cancel();recipe_.cancel();items_.cancel();items_pending_=false;battle_.cancel();
             recipe_pending_=battle_pending_=false;
@@ -1255,14 +1259,11 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
             pc_presented_generation_=s.pc.generation;
             desktop_input::Surface surface{desktop_input::SurfaceKind::menu,menu_surface_,s.frame,false,!s.pc.root,
                 !s.pc.root || std::any_of(s.pc.original.begin(),s.pc.original.end(),[](const auto &t){return t.shown;})};
+            surface.space=native_pc?desktop_input::PointerSpace::native_canvas:desktop_input::PointerSpace::source_scene;
             if(s.pc.root)for(unsigned i=0;i<2;++i)if(s.pc.original[18+i].shown) {
                 const auto &r=s.pc.original[18+i].bounds16;
                 surface.drag_owner=epoch_;
-                surface.drag_regions[i]={4+i,{
-                    int((std::int64_t(r[0])*65536+640*16-1)/(640*16)),
-                    int((std::int64_t(r[1])*65536+448*16-1)/(448*16)),
-                    int(std::int64_t(r[2])*65536/(640*16)),
-                    int(std::int64_t(r[3])*65536/(448*16))}};
+                surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,16)};
             }
             transport_.publish(surface);
         } else if (native_menu_spec(owner_)!=nullptr) {
@@ -1431,7 +1432,7 @@ void Coordinator::before_instruction(Cpu &c, std::uint32_t pc, std::span<const s
     if (pc==0x2bee10 && owner_==Owner::main_menu) {
         collected_valid_=menu_.capture(ram,main_menu_binding(),{pc,c.r[16].w[0],c.r[29].w[0],collection_token_},
                                       // Same source-bound cap/fill/text affine, in normalized fitted-viewport units.
-                                      {environment_.wide_layout()?8192.0:0.0,0,environment_.wide_layout()?49152.0:65536.0,65536,environment_.revision()},collected_);
+                                      ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),collected_);
     }
 }
 void Coordinator::battle_observe(Cpu &c, at1_battle_pointer::Seam seam, std::span<const std::uint8_t> ram) {
@@ -1661,7 +1662,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
             items_collected_valid_=false;
             items_packet_proven_=false;
             if (environment_.wide_layout()) at1_widescreen::session().begin_list_capture();
-            items_.begin_draw(b,collection_token_,{environment_.wide_layout()?8192.0:0.0,0,environment_.wide_layout()?49152.0:65536.0,65536,environment_.revision()});
+            items_.begin_draw(b,collection_token_,::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()));
         } else if (seam==Seam::row_rendered && range(ram,sp,2288) &&
                    u32(ram,sp+2216)==0x1163f4 && u32(ram,sp+2232)==g && u32(ram,sp+2256)==0x1425fc) {
             const bool captured=items_.row_draw(ram,{0x117e68,sp,c.r[21].w[0]});
@@ -1678,7 +1679,7 @@ void Coordinator::recipe_observe(Cpu &c, at1_recipe_pointer::Seam seam, std::spa
         recipe_collected_valid_=false;
         recipe_packet_proven_=false;
             if (environment_.wide_layout()) at1_widescreen::session().begin_list_capture();
-            recipe_.begin_draw(b,collection_token_,{environment_.wide_layout()?8192.0:0.0,0,environment_.wide_layout()?49152.0:65536.0,65536,environment_.revision()});
+            recipe_.begin_draw(b,collection_token_,::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()));
     } else if (seam==Seam::row_rendered && range(ram,sp,2288) &&
                u32(ram,sp+2216)==0x1163f4 && u32(ram,sp+2232)==g && u32(ram,sp+2256)==0x1425fc) {
         const bool captured=recipe_.row_draw(ram,{0x117e68,sp,c.r[21].w[0]});
@@ -1758,7 +1759,7 @@ void Coordinator::items_target_observe(Cpu &c,std::uint32_t pc,std::span<const s
     if(pc==0x2c22a4){
         if(u32(ram,pc)!=0x27bdffe0){cancel();return;}
         item_target_collected_valid_=false;target_packet_proven_=false;
-        const bool began=item_target_.begin(ram,collection_token_,{environment_.wide_layout()?8192.0:0.0,0,environment_.wide_layout()?49152.0:65536.0,65536,environment_.revision()},c.r[5].w[0],c.r[31].w[0]);
+        const bool began=item_target_.begin(ram,collection_token_,::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),c.r[5].w[0],c.r[31].w[0]);
         if(environment_.wide_layout())at1_widescreen::session().begin_party_capture(began?c.r[5].w[0]:0);return;
     }
     if(pc==0x11715c){
@@ -1975,7 +1976,7 @@ void Coordinator::items_observe(Cpu &c, std::uint32_t pc, std::span<const std::u
         item_tabs_collected_valid_=false;
         if(environment_.wide_layout())at1_widescreen::session().begin_category_capture();
         category_packet_proven_=item_tabs_.begin(ram,binding,collection_token_,
-            {environment_.wide_layout()?8192.0:0.0,0,environment_.wide_layout()?49152.0:65536.0,65536,environment_.revision()},c.r[5].w[0],c.r[31].w[0]);return;
+            ::at1::ui_coordinates::source::normalized_viewport(environment_.wide_layout(),environment_.revision()),c.r[5].w[0],c.r[31].w[0]);return;
     }
     if(pc==0x2c479c) {
         if(u32(ram,pc)!=0xdfb00000) {cancel();return;}

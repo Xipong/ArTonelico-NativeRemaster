@@ -157,19 +157,19 @@ int main() {
         events.clear();
         std::vector<unsigned> packed; check(at1::native_ui::make_glyph_stream(c,packed));
         check(draw_native_ui(state,c));
-        check(g_param_records.back()[13]==2 && g_param_records.back()[14]==28*28);
+        check(g_param_records.back()[13]==2 && g_param_records.back()[14]==29*28);
         check(std::equal(packed.begin(),packed.end(),g_arena.data()+glyph_old));
         c.glyphs.clear(); check(std::equal(packed.begin(),packed.end(),g_arena.data()+glyph_old));
         c.glyph_opacity=0; events.clear(); check(draw_native_ui(state,c)); check(events.empty());
         c = native_ui_samples::glyph_grid(2,3); c.x=3; c.wide_pc=true;
         events.clear(); check(draw_native_ui(state,c));
         const auto &affine=g_param_records.back();
-        check(affine[2]==82 && affine[4]==22 && affine[13]==3 && affine[15]==28 && affine[16]==3);
+        check(affine[2]==82 && affine[4]==22 && affine[13]==3 && affine[15]==29 && affine[16]==3);
         c=native_ui_samples::glyph_grid(4,3);
         for(auto &q:c.glyphs){auto tile=std::make_shared<at1::native_ui::HighGlyph>();tile->fill(0xff);q.glyph.high=tile;}
         events.clear(); check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
         c.x=3;c.wide_pc=true;check(draw_native_ui(state,c));check(g_param_records.back()[13]==5);
-        for(unsigned i=0;i<c.glyphs.size();++i){c.glyphs[i].x=int(i%2)*14;c.glyphs[i].y=int(i/2)*14;}
+        for(unsigned i=0;i<c.glyphs.size();++i){c.glyphs[i].x=int(i%2)*14;c.glyphs[i].y=int(i/2)*14;c.glyphs[i].fraction24=12;}
         check(at1::native_ui::direct_high_coverage(c));
         check(draw_native_ui(state,c));check(g_param_records.back()[13]==7);
         c.wide_pc=false;check(draw_native_ui(state,c));check(g_param_records.back()[13]==6);

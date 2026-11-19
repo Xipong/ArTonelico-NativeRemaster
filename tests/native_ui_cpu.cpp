@@ -28,6 +28,20 @@ int main() {
         check(!line(U"W", extreme, 0, glyph, quads) && old == quads.size());
         check(!line(U"W", 0, extreme, glyph, quads) && old == quads.size());
     }
+    // Reference positions are in font metric units; no per-glyph rounding is
+    // allowed before the raster consumer sees the complete proportional line.
+    std::vector<Quad> fractional;
+    const auto proportional=+[](char32_t c,Glyph &g){g.advance=int(c);return true;};
+    std::u32string metrics;
+    for(int i=0;i<48;++i)metrics+=char32_t(1+i%13);
+    check(line(metrics,3,6,proportional,fractional));
+    int expected=3*24;
+    for(unsigned i=0;i<metrics.size();++i) {
+        check(origin24(fractional[i])==expected && fractional[i].fraction24<24);
+        expected+=std::max(24,int(metrics[i])*14);
+    }
+    const auto count=fractional.size();
+    check(!line(std::u32string(2,char32_t(2)),417,6,proportional,fractional) && fractional.size()==count);
     Canvas canvas{179, 52, 432, 268, std::vector<std::uint32_t>(432 * 268)};
     check(canvas.raster_scale == 1); // existing aggregate layout/default unchanged
     check(valid(canvas) && paint(quads, 128, canvas));

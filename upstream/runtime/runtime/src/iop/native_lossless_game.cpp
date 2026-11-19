@@ -2,6 +2,7 @@
 #include "native_lossless_music.hpp"
 #include "native_music_replacement.hpp"
 #include "at1_audio_contract.hpp"
+#include "at1_resource_selection.hpp"
 #include <ostream>
 #include <iomanip>
 #include <exception>
@@ -55,7 +56,10 @@ void disable_game_lossless() {
 }
 bool configure_game_lossless(std::string_view verified_boot_sha256,const std::filesystem::path &manifest) {
     disable_game_lossless();
-    if(verified_boot_sha256!=at1_native_music::retail_sha256 || !catalog.load_manifest(manifest))return false;
+    const auto selected=at1::resource_selection::select(manifest);
+    if(!selected.replaced() || verified_boot_sha256!=at1_native_music::retail_sha256)return false;
+    at1::resource_selection::verify(selected,at1::resource_selection::Shape::file);
+    if(!catalog.load_manifest(selected.path))return false;
     replacement.emplace(catalog);
     return at1_native_music::configure_replacement(verified_boot_sha256,GamePcmReplacement::callback,&*replacement);
 }

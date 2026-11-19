@@ -58,6 +58,27 @@ struct Image {
     OverrideSource source; // assigned by lookup, unknown for a bare parse_dds
     ArtProfile art_profile = ArtProfile::original_filter;
 };
+struct TextureRect {
+    std::uint32_t x = 0, y = 0, width = 0, height = 0;
+    bool operator==(const TextureRect &) const = default;
+};
+// Immutable, owned material for native UI composition. Pixels are 0xAABBGGRR,
+// with raw GS alpha: 0x80 is unity and values above it remain representable.
+// TEXA/AEM and the latched CLUT have been applied exactly as by gs.wgsl;
+// TCC/TFX, vertex colour, alpha testing and blending still belong to the draw.
+struct TextureSnapshot {
+    std::uint32_t width = 0, height = 0; // actual material resolution
+    std::uint32_t source_width = 0, source_height = 0; // full TEX0 dimensions
+    TextureRect source_rect; // nonempty GS texel rectangle covered by pixels
+    std::vector<std::uint32_t> pixels;
+    OverrideSource source; // layer==none for original uploaded pixels
+    ArtProfile art_profile = ArtProfile::original_filter;
+};
+enum class SnapshotStatus : std::uint8_t {
+    ready, tracking_disabled, unsupported_format, unsupported_mipmap,
+    invalid_dimensions, invalid_region, invalid_palette, unknown_texel,
+    unknown_palette, replacement_unavailable, allocation_failure
+};
 // Word 7 of the native HD descriptor keeps format in its low byte. Sampling
 // policy belongs to this replacement descriptor, NOT the original GS setup.
 inline constexpr std::uint32_t art_nearest_bit = 0x100u;
@@ -91,13 +112,18 @@ public:
     explicit Consumer(Locate locate, std::size_t budget = default_budget):locate_(std::move(locate)),budget_(budget) {}
     // Independent roots: locale > native corrections > user HD, by exact key.
     // A corrupt locale hit falls back to native, never a differently worded HD label.
-    // All empty disables. Explicit invalid roots are errors, never silent no-pack.
+    // All empty disables replacements; original/source tracking can continue.
+    // Explicit invalid roots are errors, never silent no-pack.
     // Locale root is the DDS directory, NOT its parent/manifest (validated at export).
     void configure(const std::string &absolute_utf8_root, const std::string &locale_utf8_root = {},
                    const std::string &native_fixes_utf8_root = {});
     bool enabled() const { return enabled_; }
     bool source_keys() const { return overrides_.source_keys(); }
     bool tracking() const { return !memory_.empty(); }
+    // Independent of an installed HD pack or source catalogue. Enabling keeps
+    // an existing shadow; configure/bind_sources preserve it while this is on.
+    // Disabling releases it only when neither of the other consumers needs it.
+    void enable_original_tracking(bool);
     // Render owner binds an immutable boot snapshot. Failure leaves GS intact.
     void bind_sources(std::shared_ptr<const at1::resources::SourceCatalog>);
     // Pointer valid until bind_sources; never cached in a replacement Image.
@@ -113,6 +139,13 @@ public:
     // computed_key is the legacy GS key, possibly empty even on a source-named
     // success. The selected file's stable key is returned in Image::key.
     std::shared_ptr<const Image> lookup(const Request &, std::string *computed_key = nullptr);
+    // Owner-thread operation, like upload/lookup. No readback and no snapshot
+    // cache: every call revalidates source bits/latched entries. A selected DDS
+    // is decoded by the existing codec; failed selection never falls through to
+    // original pixels or another replacement layer. nullptr leaves the GS draw
+    // responsible for fallback. Returned pixels survive subsequent reset/write.
+    static constexpr std::size_t snapshot_pixel_limit = 4u << 20;
+    std::shared_ptr<const TextureSnapshot> snapshot(const Request &, SnapshotStatus * = nullptr);
     void count_draw(std::uint64_t n) { stats_.draw += n; }
     void refuse() { ++stats_.reject; }
     const Stats &stats() const { return stats_; }
@@ -142,7 +175,7 @@ private:
     struct SourcePage { std::uint32_t page; std::uint64_t revision; };
     struct SourceMemo { std::uint64_t digest = 0; std::vector<SourcePage> pages; };
     Locate locate_;
-    bool enabled_ = false;
+    bool enabled_ = false, original_tracking_ = false;
     std::size_t budget_;
     std::uint64_t revision_ = 1, clock_ = 0, generation_ = 0;
     std::vector<std::uint32_t> memory_, valid_;
@@ -171,6 +204,9 @@ private:
     std::uint64_t source_revision(std::uint32_t page, std::uint32_t mask) const;
     std::uint32_t read(Location l, bool &ok) const;
     std::string hash(const Request &);
+    bool ensure_tracking();
+    void clear_tracking();
+    std::shared_ptr<const Image> lookup_selected(const Request &, std::string *, bool *refused);
     bool can_fit(std::size_t bytes) const;
 };
 } // namespace at1::hd

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -10,6 +12,38 @@
 #endif
 
 namespace ps2::audio::native_pcm {
+
+// Decoder-independent stereo summing boundary used by the production mixer.
+// Gains are signed Q15 (-32768..32768); negative gain preserves phase inversion.
+// Never clamp a source before summing: loud sources can cancel each other.
+// A wide accumulator retains headroom for every voice/core; conversion to the
+// current PCM16 device contract happens once, after all contributions are added.
+class StereoMixer {
+public:
+    struct Sample {
+        std::int64_t left{}, right{};
+        std::array<std::int16_t, 2> pcm16() const {
+            return {saturate(left), saturate(right)};
+        }
+    private:
+        static std::int16_t saturate(std::int64_t value) {
+            return static_cast<std::int16_t>(std::clamp<std::int64_t>(value, -32768, 32767));
+        }
+    };
+    // This mixer is stack-local to one output frame and has no cursor, clock,
+    // allocation, decoder or global source ownership.
+    Sample add(std::int32_t left, std::int32_t right,
+               std::int32_t gain_left = 32768, std::int32_t gain_right = 32768) {
+        const Sample source{(std::int64_t(left) * gain_left) >> 15,
+                            (std::int64_t(right) * gain_right) >> 15};
+        total_.left += source.left;
+        total_.right += source.right;
+        return source; // caller may retain its separate pre-master diagnostic ring
+    }
+    std::array<std::int16_t, 2> pcm16() const { return total_.pcm16(); }
+private:
+    Sample total_{};
+};
 
 // Complete, separately owned planar PCM spans -> interleaved host PCM. No
 // guest addresses, alignment requirement, allocation or audio-clock mutation.
