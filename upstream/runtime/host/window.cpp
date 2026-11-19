@@ -333,8 +333,9 @@ void controller_button_event(const SDL_Event &event, bool allowed) {
     if (event.type != SDL_CONTROLLERBUTTONDOWN && event.type != SDL_CONTROLLERBUTTONUP) return;
     for (int port = 0; port < 2; ++port) {
         if (!g_pads[port] || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[port])) != event.cbutton.which) continue;
-        // Select retains its deferred chord policy in PortGate.
-        const auto mask = std::uint16_t(at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button)) & ~kSelect);
+        // Track Select for ordered chord recognition. Only PortGate may
+        // deliver it to gameplay, with the existing deferred Select policy.
+        const auto mask = at1_host_input::pad_mask(SDL_GameControllerButton(event.cbutton.button));
         g_pad_buttons[port].event(mask, event.type == SDL_CONTROLLERBUTTONDOWN, allowed && !g_port_gate[port].blocked());
         return;
     }
@@ -778,12 +779,12 @@ void poll_port(int port) {
     if (pad) {
         std::uint16_t physical_buttons = 0;
         for (int b = SDL_CONTROLLER_BUTTON_A; b <= SDL_CONTROLLER_BUTTON_DPAD_RIGHT; ++b)
-            if (b != SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, SDL_GameControllerButton(b)))
+            if (SDL_GameControllerGetButton(pad, SDL_GameControllerButton(b)))
                 physical_buttons |= at1_host_input::pad_mask(SDL_GameControllerButton(b));
         // Keep raw held buttons in the release-gate check as well: a blocked
         // button must not appear neutral just because its pulse was suppressed.
-        pressed |= physical_buttons | g_pad_buttons[port].sample(physical_buttons, ps2::frames_run(),
-            game_allowed && !g_port_gate[port].blocked());
+        pressed |= (physical_buttons | g_pad_buttons[port].sample(physical_buttons, ps2::frames_run(),
+            game_allowed && !g_port_gate[port].blocked())) & ~kSelect;
         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
         // already have reached the game: the way is Select first.) A Select of the keyboard (F3 by default) is not held back.
@@ -1509,11 +1510,16 @@ bool menu_event(const SDL_Event &e) {
             return true;
         }
         if (e.type == SDL_CONTROLLERBUTTONDOWN) {
-            SDL_GameController *pad = SDL_GameControllerFromInstanceID(e.cbutton.which);
             const int b = e.cbutton.button;
-            const bool both = pad && ((b == SDL_CONTROLLER_BUTTON_START && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_BACK)) ||
-                                      (b == SDL_CONTROLLER_BUTTON_BACK && SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_START)));
+            const bool both = (b == SDL_CONTROLLER_BUTTON_START || b == SDL_CONTROLLER_BUTTON_BACK) &&
+                (g_pad_buttons[0].held() & (kSelect | kStart)) == (kSelect | kStart);
             if (b == SDL_CONTROLLER_BUTTON_GUIDE || both) {
+                if (both) {
+                    // Own the complete chord even if settings recovery
+                    // refuses to open the menu; retained Start is not gameplay.
+                    g_pad_buttons[0].suppress();
+                    g_port_gate[0].suspend();
+                }
                 open_menu(b == SDL_CONTROLLER_BUTTON_GUIDE ? "the controller's Guide button" : "Select + Start on the controller");
                 return true;
             }
@@ -1695,8 +1701,8 @@ void poll() {
         }
         const auto cursor_pad = g_pads[0] ? SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(g_pads[0])) : -1;
         g_cursor.event(e, SDL_GetWindowID(g_window), g_desktop.focused(), cursor_pad);
+        controller_button_event(e, !g_menu.is_open() && (g_desktop.focused() || !g_script.empty()));
         const bool menu_owned = menu_event(e);
-        controller_button_event(e, !menu_owned && !g_menu.is_open() && (g_desktop.focused() || !g_script.empty()));
         if (menu_owned) {
             g_desktop.handle(e, false, ps2::g_options.widescreen, ps2::frames_run());
             continue;
