@@ -44,6 +44,13 @@ public:
     void observe_projection_3d(const Cpu &cpu) noexcept;
     void observe_projection_2d(const Cpu &cpu) noexcept;
 
+    // Host visibility for the three source-bound scene-actor sprite arms.
+    // Called only after the original projector rejected a component. This
+    // replaces its horizontal viewport decision, never its projection, W/Y
+    // tests, source registers or XYZ operands. Successful admission lets the
+    // original material setup and packet writer run once for the native view.
+    bool native_sprite_visible(const Cpu &, std::uint32_t continuation) noexcept;
+
     // EE owner ONLY, once around the packets belonging to one host frame.
     // No active frame => all NEW composition hooks are inert. IDs are positive
     // and strictly increasing; a bad begin retires the previous open frame.
