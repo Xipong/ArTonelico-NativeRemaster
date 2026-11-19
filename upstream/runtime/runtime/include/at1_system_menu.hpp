@@ -109,7 +109,8 @@ struct PageBinding {
 // ACK coordinator may promote a collected image to an interactive surface.
 struct RootTarget {
     bool shown{};
-    std::array<int,4> bounds16{}; // exact XYZ16 output, after source transforms
+    std::array<int,4> bounds16{}; // original XYZ16 packet, with source meter inset
+    std::array<int,4> bounds64{}; // native displayed edges; populated only at publication
     std::array<std::uint8_t,228> source{}; // widget + its original sprite descriptor
     std::uint64_t tex0{};
     bool operator==(const RootTarget &) const = default;
@@ -126,7 +127,7 @@ struct PointerSnapshot {
     unsigned arrow_row = ::at1::pc_settings::row_count;
     std::array<std::array<std::uint8_t,61>,7> text{};
     // Modern child geometry belongs to the full client window. Root widgets
-    // above retain their authenticated source-GS bounds and adapter.
+    // above retain source bounds16 and exact displayed bounds64 separately.
     bool native_canvas{};
     ::at1::ui_coordinates::CanvasSpace canvas_space{};
     std::array<::at1::ui_coordinates::RectD,7> logical_bounds{};

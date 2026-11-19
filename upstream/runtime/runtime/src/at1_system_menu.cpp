@@ -830,6 +830,17 @@ void root_list_step(Cpu &c,const PageBinding &b) {
 }
 }
 namespace {
+RootTarget root_display_target(RootTarget source, bool wide) {
+    if (!source.shown) return source;
+    const auto &r=source.bounds16;
+    // The native scene renderer applies this affine without rounding source
+    // XYZ16. Preserve its quarter-step residue in fixed64 display coordinates.
+    const auto x=[&](int value) {
+        return wide ? int(::at1::ui_coordinates::source::wide_numerator(value,320*16)) : 4*value;
+    };
+    source.bounds64={x(r[0]),4*r[1],x(r[2]),4*r[3]};
+    return source;
+}
 void capture_root_packet(const PageBinding &,unsigned slot,std::uint32_t packet,RootTarget target) {
     const std::uint8_t *bytes=nullptr;
     if(read<std::uint32_t>(root_draw.context)!=packet+80)return;
@@ -838,8 +849,8 @@ void capture_root_packet(const PageBinding &,unsigned slot,std::uint32_t packet,
     if(!bytes)return;
     const auto word=[&](unsigned off){return ps2::load<std::uint64_t>(bytes+off);};
     // Exact original sprite packet, not cached widget dimensions or a guessed
-    // selection rectangle. Alpha must be fully visible. Packet output carries
-    // any actual source widescreen compensation before we collect geometry.
+    // selection rectangle. Alpha must be fully visible. These are unchanged
+    // source coordinates; meter admission and insets happen before display mapping.
     if(word(0)!=0x8400000000008001ull || word(8)!=0xf5353160ull || word(16)!=342 ||
        ((word(32)>>24)&255)!=128 || !word(24))return;
     const auto a=word(48),z=word(64);
@@ -993,7 +1004,10 @@ int draw_native_list(Cpu &c, const PageBinding &b) {
     if(is_root && root_draw.snapshot.owner==owner && root_draw.snapshot.header==h &&
        root_draw.snapshot.frame==pointer.frame && root_draw.snapshot.epoch==pointer.epoch &&
        root_draw.snapshot.viewport==pointer.viewport && root_draw.snapshot.wide==pointer.wide &&
-       root_draw.context==context && root_draw.stack==sp)pointer.original=root_draw.snapshot.original;
+       root_draw.context==context && root_draw.stack==sp) {
+        for(unsigned slot=0;slot<pointer.original.size();++slot)
+            pointer.original[slot]=root_display_target(root_draw.snapshot.original[slot],pointer.wide);
+    }
     for (unsigned slot = 0; slot < (is_root?1u:text_lines); ++slot) {
         const unsigned i=is_root?text_lines:slot;
         const auto [x,y,size] = text_style(i);
@@ -1206,8 +1220,8 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
         if(cmd.action==desktop_input::PointerAction::position) {
             if(!p.root || !level || !cmd.gesture || cmd.target<4 || cmd.target>5)continue;
             const auto &target=p.original[18+cmd.target-4];if(!target.shown)continue;
-            const auto &r=target.bounds16;
-            const auto x=std::int64_t(cmd.x)*640*16-std::int64_t(r[0])*65536;
+            const auto &r=target.bounds64;
+            const auto x=std::int64_t(cmd.x)*640*64-std::int64_t(r[0])*65536;
             const auto extent=std::int64_t(r[2]-r[0])*65536;
             if(extent<=0)continue;
             *level=int(std::clamp((x*100+extent/2)/extent,std::int64_t(0),std::int64_t(100)));
@@ -1232,8 +1246,8 @@ bool pointer_take(unsigned &row,bool &cancel,int *step,int *level) {
             }
         }
         if(p.root)for(unsigned i=0;i<18;++i)if(p.original[i].shown) {
-            const auto &r=p.original[i].bounds16;
-            if(::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,16)) {
+            const auto &r=p.original[i].bounds64;
+            if(::at1::ui_coordinates::source::normalized_hit(cmd.x,cmd.y,r,64)) {
                 row=(i<6?i:(i-6)/2)+1;cancel=false;if(step)*step=cmd.action==desktop_input::PointerAction::decrement?-1:
                     cmd.action==desktop_input::PointerAction::increment?1:i<6?0:(i%2?1:-1);
                 pointer_revoke();bridge.clear();return true;
