@@ -21,12 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 GPU = ROOT / 'upstream/runtime/runtime/src/gs/gpu'
 
 
-def build_producer(work):
+def build_producer(work, legacy_coverage=False):
     hw = (GPU / 'hwdraw.cpp').read_text()
     code = '#include <fstream>\n#include <string>\n' + source()
     code = re.sub(r'struct Vtx\{[^}]*\};', scope(hw, 'struct Vtx {') + ';', code)
     stub = scope(code, 'void scene_shape_vertices(')
     code = code.replace(stub, scope(hw, 'void corner(') + '\n' + scope(hw, 'void scene_shape_vertices('))
+    if not legacy_coverage:
+        stub = scope(code, 'void scene_feedback_target_edges(')
+        code = code.replace(stub, scope(hw, 'void scene_feedback_target_edges('))
     code += r'''
 int main(int argc,char **argv) {
  if(argc!=6)return 2;
