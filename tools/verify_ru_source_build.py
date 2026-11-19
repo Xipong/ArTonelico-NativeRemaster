@@ -179,10 +179,15 @@ def main():
     parser.add_argument('--project', type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument('--elf', type=Path, required=True)
     parser.add_argument('--sdk-root', type=Path, default=WORKSPACE / 'toolchains')
-    parser.add_argument('--jobs', type=int, choices=range(2, 5), default=4)
+    parser.add_argument('--jobs', type=int, help='compiler workers (default: available CPU/memory budget)')
     parser.add_argument('--expected-units', type=int, default=178)
     parser.add_argument('--baseline-receipt', type=Path, help='metadata-only comparison of frozen tool hashes; no old artifacts reused')
     args = parser.parse_args()
+    try:
+        helpers = module(Path(__file__).with_name('build_workspace.py'), '_at1_source_build_workspace')
+        args.jobs = helpers.default_jobs(args.jobs)
+    except ValueError as error:
+        parser.error(str(error))
     if not all(os.environ.get(k) for k in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR')):
         parser.error('run through agent-storage')
     run, out, obj = (Path(os.environ[k]) for k in ('AGENT_RUN_DIR', 'AGENT_OUT_DIR', 'AGENT_OBJ_DIR'))

@@ -1149,7 +1149,7 @@ def main() -> int:
     parser.add_argument('--cache-dir', type=Path,
                         help='persistent build cache (default: SDK_ROOT/at1-build-cache)')
     parser.add_argument('--no-build-cache', action='store_true',
-                        help='compile in the fresh agent-storage directory without reusing objects')
+                        help='disable the persistent Ninja workspace; build in fresh agent-storage')
     parser.add_argument('--source-binding', type=Path, help='exact reviewed private-runtime patch manifest')
     caches = parser.add_mutually_exclusive_group()
     caches.add_argument('--game-cache', type=Path, metavar='PRIOR_BUILD_DIR',
