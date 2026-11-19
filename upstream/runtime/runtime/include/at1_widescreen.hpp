@@ -50,14 +50,15 @@ public:
     bool begin_frame(std::uint64_t frame_id) noexcept;
     FramePresentation finish_frame(std::uint64_t frame_id) noexcept;
 
-    // Inline VALUES at actual XYZ stores; NEVER alter GPR/FPU/UV/advance/origin.
+    // Read-only observers beside original XYZ stores. Return values describe
+    // host display geometry only; NEVER store them back into source packets.
     // Exact style-0 body/fill, name-frame/image and ordinary-tail resources;
     // no global sprite/portrait heuristic. See the bounded consumer coverage.
     std::uint64_t panel_xyz(std::uint32_t sprite, std::uint64_t xyz) noexcept;
     // Dynamic generic-list icons and alternate numeric font use exact saved
     // caller/template witnesses, never a global shared-atlas classification.
     std::uint64_t panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
-    // Complete category producer version. Old generated wrappers remain unchanged.
+    // Complete category producer observation with the original stores retained.
     std::uint64_t category_panel_xyz(const Cpu &, std::uint32_t sprite, std::uint64_t xyz) noexcept;
     std::uint64_t category_arrow_xyz(const Cpu &, std::uint64_t xyz) noexcept;
     void category_arrow_quad(const Cpu &) noexcept;
