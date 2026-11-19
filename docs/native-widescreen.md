@@ -11,11 +11,17 @@ stores for widescreen.
 This moves presentation of **submitted geometry** to a native wide viewport.
 The native renderer also owns horizontal visibility at three authenticated
 scene-actor sprite continuations; see [native actor visibility](native-actor-visibility.md).
-Other earlier object/VU visibility decisions remain outside this migration.
+Earlier model visibility decisions remain a separate migration boundary.
 An object rejected before it produces geometry cannot be reconstructed from
 the GS command stream. Full horizontal scene coverage therefore remains an
 open migration requirement, and this change must not be presented as complete
 native world rendering.
+
+The original VU hardware coordinate guardband is preserved. Its shared camera
+input already covers a larger horizontal range than the native 16:9 view; it
+is not the original 640-pixel screen boundary. The experimental ADC recovery
+observers, queue message and GPU entry point were removed after establishing
+that source relationship. See [the retail VU source audit](native-vu-visibility.md).
 
 Source investigation and the original-AOT tests use the exact retail `game-data/boot.elf`
 (`SLPS-25604`, 9,974,324 bytes, SHA-256
@@ -106,6 +112,13 @@ fixtures preserve original projection instructions and original XYZ stores,
 including strict inverse/source validation. System geometry and presentation
 fixtures exercise production consumers with synthetic source packets and
 controlled presentation boundaries.
+
+The authenticated retail AOT also exercises the original actor projector and
+all three packet writers under ASan/UBSan. Their controlled caller and material
+boundaries are documented with the actor fixture; they do not stand in for a
+complete game session. The HUD endpoint at `0x1205C0` is an original conditional
+branch delay-slot store. Its observer runs after that store on either branch,
+while the branch condition is evaluated before the store exactly once.
 
 GPU checks must compile the complete shipping shader and exercise native
 projection with pixel readback, including offscreen fringe geometry, explicit

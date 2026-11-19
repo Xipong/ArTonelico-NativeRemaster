@@ -18,8 +18,8 @@ would not recover a model that this earlier test has already rejected.
 This audit uses the original 9,974,324-byte retail ELF with SHA-256
 `2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15`.
 Addresses below are EE virtual addresses unless labelled as VU PCs. Game bytes,
-extracted microprograms, and generated game code are private inputs, not
-repository contents.
+extracted microprograms, and generated game code are read locally. This audit
+adds no extracted game data or generated game code to the repository.
 
 ## Camera to VU qword 30
 
@@ -137,8 +137,8 @@ Without `AT1_ELF`, its three tests explicitly skip. With the pinned ELF, the
 three tests pass. They evaluate bounded blocks of the original camera
 arithmetic, copy, format initialization, and DMA/VIF writer; reconstruct the
 twelve private MPG uploads; and check CLIP counts, qword-30 inputs, and the
-unchanged bound-W / scale-X lanes. Unsupported instructions or unexpected
-upload formats fail the audit. The evaluator never executes an external game
+unchanged bound-W / scale-X lanes. Unsupported EE instructions in the evaluated
+blocks or unexpected MPG upload formats fail the audit. The evaluator never executes an external game
 process, prints source bytes, or writes extracted code to the repository.
 
 A retired prototype had separately passed 424 host checks and 135 paired
