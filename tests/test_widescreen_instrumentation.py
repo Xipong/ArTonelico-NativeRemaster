@@ -206,7 +206,7 @@ def test_exact_transform_preserves_every_other_byte_and_original_projection(boun
         '    ps2::at1_encounter_gauge::prepare_fill(c);\n', '    // fake prep\n') == before[wide.GAUGE_UNIT].decode()
     # The old field-marker patch is retired; widescreen must not touch its unit.
     assert (output / 'unit_0009.cpp').read_bytes() == before['unit_0009.cpp']
-    # Strip only standalone host observations. Every original UI store and
+    # Strip only the exact standalone and delay-slot host observations. Every original UI store and
     # register operation, including packed glyph cache misses,
     # must remain byte-identical. The encounter preparation is a separate
     # existing native producer and is checked above.
@@ -409,7 +409,7 @@ def test_actual_private_transformed_slices_use_session_and_preserve_text_guards(
         guards_after += after.count(b'if (ps2::at1_text::observe')
         if name not in ['unit_0090.cpp', 'unit_0028.cpp', *wide.COMPOSITION_UNITS]:
             assert before == after
-    assert guards_before == guards_after == 7
+    assert guards_before == guards_after == 9
     assert result['input'] == wide.snapshot(source, elf)  # complete source unchanged
     text3 = (output / 'unit_0090.cpp').read_text()
     def part(lo, hi):
@@ -595,12 +595,11 @@ const char *stage="sprites";unsigned case_id=0;
 void fixture(){std::memcpy(g_ram,saved.data(),saved.size());st32(Q,BUF);st32(Q+48,0);}
 Cpu cpu(){Cpu c{};c.budget=1000000;c.r[29].w[0]=SP;c.r[31].w[0]=0x11111110;c.r[4].w[0]=Q;return c;}
 std::vector<std::uint8_t> packet(unsigned bytes){return {g_ram+BUF,g_ram+BUF+bytes};}
-void compare(const std::vector<std::uint8_t> &base,const std::vector<std::uint8_t> &wide,std::vector<unsigned> offsets){
- check(base.size()==wide.size(),"packet size");auto expected=base;
- for(auto off:offsets){unsigned x=unsigned(base[off])|(unsigned(base[off+1])<<8);x=corrected(x);expected[off]=x&255;expected[off+1]=x>>8;}
- if(expected!=wide){for(unsigned i=0;i<expected.size();++i)if(expected[i]!=wide[i]){
-  std::cerr<<stage<<" case="<<case_id<<" packet byte "<<i<<" expected="<<unsigned(expected[i])<<" actual="<<unsigned(wide[i])<<'\n';break;}}
- check(expected==wide,"UV/Y/Z/colour/tag or XYZ output mismatch");
+void compare(const std::vector<std::uint8_t> &base,const std::vector<std::uint8_t> &wide){
+ check(base.size()==wide.size(),"packet size");
+ if(base!=wide){for(unsigned i=0;i<base.size();++i)if(base[i]!=wide[i]){
+  std::cerr<<stage<<" case="<<case_id<<" packet byte "<<i<<" expected="<<unsigned(base[i])<<" actual="<<unsigned(wide[i])<<'\n';break;}}
+ check(base==wide,"native observation changed original packet bytes");
 }
 int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream input(argv[1],std::ios::binary);
@@ -618,33 +617,33 @@ int main(int argc,char **argv){try{
   c.r[8].w[0]=186*16;c.r[9].w[0]=66*16;auto initial=c;
   native5(c,e,0);auto base=packet(80);auto original_cpu=c;
   fixture();c=initial;check(p.begin_frame(++frame),"frame begin");native5(c,e,0);
-  compare(base,packet(80),{48,64});check(std::memcmp(&c,&original_cpu,sizeof c)==0,"UI CPU ABI drift");
+  compare(base,packet(80));check(std::memcmp(&c,&original_cpu,sizeof c)==0,"UI CPU ABI drift");
   auto f=p.finish_frame(frame);check(f.ui_vertices==2&&f.aspect==DisplayAspect::hor_plus_16_9,"panel coverage");
  }
  // Actual corner placement producer feeds the full low-level consumer, not a capture stub.
  auto corners=[&](){auto c=cpu();c.r[11].w[0]=CTX;st32(CTX,0x410dd0);st32(CTX+4,gsx(102));st32(CTX+8,gsy(203));
   st32(CTX+12,200*16);st32(CTX+16,80*16);st32(SP+32,Q);st32(SP+36,CTX);native_corners(c,0,0);};
  stage="corners";fixture();corners();auto corners_base=packet(320);fixture();p.begin_frame(++frame);corners();
- compare(corners_base,packet(320),{48,64,128,144,208,224,288,304});check(p.finish_frame(frame).ui_vertices==8,"four corners");
+ compare(corners_base,packet(320));check(p.finish_frame(frame).ui_vertices==8,"four corners");
  // Native tiled emitter: two rows, no origin/register scaling or UV changes.
  auto tiles=[&](){auto c=cpu();st32(SP+36,CTX);st32(CTX,0x410dd0);c.r[13].w[0]=BUF;c.r[19].w[0]=2;
   c.r[17].d[0]=std::uint64_t(gsx(126))|(std::uint64_t(gsy(203))<<16);c.r[16].d[0]=std::uint64_t(gsx(150))|(std::uint64_t(gsy(227))<<16);
   c.r[12].d[0]=std::uint64_t(24*16)<<16;native_tiles(c,0,0);};
  stage="tiles";fixture();tiles();auto tilebase=packet(128);fixture();p.begin_frame(++frame);tiles();
- compare(tilebase,packet(128),{72,88,104,120});check(p.finish_frame(frame).ui_vertices==4,"tiled endpoints");
+ compare(tilebase,packet(128));check(p.finish_frame(frame).ui_vertices==4,"tiled endpoints");
  // Actual native font batch math (two cached CP932 glyph slots; different X).
  auto glyphs=[&](){auto c=cpu();c.r[5].w[0]=T;c.r[6].w[0]=CTX;
   st32(CTX+2096,2);st16(T+22,384);st16(T+24,384);st16(T+174,100);st16(T+176,100);st16(CTX+60,100);st16(CTX+62,100);
   for(unsigned i=0;i<2;++i){st32(CTX+64+i*16,gsx(110)+i*384);st32(CTX+68+i*16,gsy(210));st32(CTX+72+i*16,i+10);}
   native_glyphs(c,0,0);return c;};
  stage="glyphs";fixture();auto baseline_cpu=glyphs();auto glyphbase=packet(128);fixture();p.begin_frame(++frame);auto wide_cpu=glyphs();
- compare(glyphbase,packet(128),{72,88,104,120});check(std::memcmp(&baseline_cpu,&wide_cpu,sizeof(Cpu))==0,"glyph CPU/typewriter ABI");
+ compare(glyphbase,packet(128));check(std::memcmp(&baseline_cpu,&wide_cpu,sizeof(Cpu))==0,"glyph CPU/typewriter ABI");
  check(ld16(T+22)==384&&p.finish_frame(frame).ui_vertices==4,"font metric mutated");
  // Cache-miss packed GIF endpoints: separate 32-bit X/Y/Z lanes, no UV.
  auto fallback=[&](unsigned caller){auto c=cpu();c.r[31].w[0]=caller;c.r[5].w[0]=0x58ded0;c.r[6].w[0]=0x58dee0;
   st32(0x58ded0,gsx(110));st32(0x58ded4,gsy(210));st32(0x58dee0,gsx(134));st32(0x58dee4,gsy(234));native_fallback(c,0,0);};
  stage="fallback";fixture();fallback(0x1320ac);auto missbase=packet(64);fixture();p.begin_frame(++frame);fallback(0x1320ac);
- compare(missbase,packet(64),{32,48});check(p.finish_frame(frame).ui_vertices==2,"cache miss");
+ compare(missbase,packet(64));check(p.finish_frame(frame).ui_vertices==2,"cache miss");
  fixture();p.begin_frame(++frame);fallback(0x9999);check(packet(64)==missbase&&p.finish_frame(frame).ui_vertices==0,"foreign rectangle");
  // Resource/edge identity and all fixed-point residues, independent of counters.
  p.begin_frame(++frame);for(unsigned x=0;x<65536;++x){auto v=std::uint64_t(0xaabbccddeeff0000ull)|x;

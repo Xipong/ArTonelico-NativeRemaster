@@ -122,32 +122,22 @@ void equal_state(const Picture& a,const Picture& b) {
 }
 void verify_composition(const Bytes& base,const Bytes& fixed,unsigned expected) {
     check(base.size()==expected*PACKET && fixed.size()==base.size(),"title primitive count");
-    auto want=base;
+    // The native scene owns the display affine. Source stores keep authored
+    // width, UV, position and tags even when wide ownership is observed.
+    check(fixed==base,"title source packet changed during native observation");
     for(unsigned i=0;i<base.size();i+=PACKET) {
         for(unsigned field:{X0,X1}) {
             const auto original=half(base,i+field);
-            const auto x=80*16+3*(original-BIAS)/4+BIAS;
             check(original>=BIAS && original<=BIAS+640*16,"retail endpoints inside authored canvas");
-            want[i+field]=static_cast<std::uint8_t>(x);
-            want[i+field+1]=static_cast<std::uint8_t>(x>>8);
-        }
-        // Equal physical width when displayed at the same height. Raw wide
-        // presentation was 4/3 wider; this is not an origin-only adjustment.
-        const auto width=half(base,i+X1)-half(base,i+X0);
-        if(4*(half(fixed,i+X1)-half(fixed,i+X0))!=3*width) {
-            std::cerr<<"title packet "<<i/PACKET<<" width "<<width<<" -> "
-                     <<half(fixed,i+X1)-half(fixed,i+X0)<<'\n';
-            throw std::runtime_error("title sprite still stretched at 16:9");
         }
     }
-    check(fixed==want,"title endpoint composition or non-X packet byte drift");
     for(unsigned plane:{0u,5u}) {
         const auto origin=plane*PACKET;
         check(half(fixed,origin+X1)==half(fixed,origin+PACKET+X0),"gap at title artwork tile seam");
         check(half(fixed,origin+2*PACKET+X1)==half(fixed,origin+3*PACKET+X0),"gap at title artwork lower tile seam");
     }
-    check(half(fixed,X0)==BIAS+121*16+4,"left edge safe anchor");
-    check(half(fixed,4*PACKET+X1)==BIAS+518*16+12,"right edge safe anchor");
+    check(half(fixed,X0)==BIAS+55*16,"left edge authored anchor");
+    check(half(fixed,4*PACKET+X1)==BIAS+585*16,"right edge authored anchor");
 }
 }
 
