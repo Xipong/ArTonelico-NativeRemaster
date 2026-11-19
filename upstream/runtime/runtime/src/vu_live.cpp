@@ -3,19 +3,6 @@
 #include "ps2/crash.hpp"
 #include "ps2/os.hpp"
 
-#ifdef __EMSCRIPTEN__
-
-// The browser build has its own compiler for vector programs (vu_jit_web.cpp): nothing to do here.
-namespace ps2::vu::live {
-std::atomic<bool> g_ready{false};
-void start(const std::string &) {}
-bool active() { return false; }
-void unknown(std::uint64_t, std::uint32_t, const std::uint8_t *) {}
-void note_call(std::uint64_t) {}
-std::vector<Program> take() { return {}; }
-}  // namespace ps2::vu::live
-
-#else
 
 #include "live_build.hpp"
 #include "vurecomp_gen.hpp"
@@ -355,5 +342,3 @@ std::vector<Program> take() {
 }
 
 }  // namespace ps2::vu::live
-
-#endif

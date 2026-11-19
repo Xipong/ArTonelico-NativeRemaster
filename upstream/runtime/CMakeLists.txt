@@ -36,8 +36,6 @@ add_executable(eerecomp
 target_include_directories(eerecomp PRIVATE runtime/include)
 target_compile_options(eerecomp PRIVATE -Wall -Wextra)
 
-add_executable(vujit_dump recomp/vujit_dump.cpp runtime/src/vu_jit.cpp)
-target_include_directories(vujit_dump PRIVATE runtime/include runtime/src)
 add_executable(vurecomp recomp/vurecomp.cpp recomp/vurecomp_gen.cpp)
 target_include_directories(vurecomp PRIVATE runtime/include)
 target_compile_options(vurecomp PRIVATE -Wall -Wextra)
@@ -100,8 +98,6 @@ else()
         runtime/src/dmac.cpp
         runtime/src/vif.cpp
         runtime/src/vu_micro.cpp
-        runtime/src/vu_jit.cpp
-        runtime/src/vu_jit_web.cpp
         runtime/src/live_build.cpp
         runtime/src/vu_live.cpp
         runtime/src/ee_live.cpp

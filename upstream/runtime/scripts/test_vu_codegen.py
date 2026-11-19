@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Exercise native and Wasm VU code generation without a game disc.
+"""Exercise native VU code generation without a game disc.
 
-Requires a C++20 compiler with std::format and Node with Wasm SIMD/tail calls.
+Requires a C++20 compiler with std::format.
 Run from any directory: python3 scripts/test_vu_codegen.py [c++ compiler]
 With VU_BENCH=1 in the environment it also times the compiled random programs.
 VU_RANDOM_PROGRAMS=30 VU_BUILD_JOBS=1 provides a bounded low-memory smoke run;
@@ -9,8 +9,8 @@ the default remains 450 programs and three build workers.
 
 Besides the branch and exit regressions, it runs the pipeline stall cases (CLIP, an instruction that has to wait for an
 FMAC result, FCGET three instructions after CLIP, and the same without the wait) through the interpreter of
-runtime/src/vu_micro.cpp, the compiled programs of recomp/vurecomp_gen.cpp and the Wasm translator, and compares the
-interpreters with the compiled programs on random microprograms.
+runtime/src/vu_micro.cpp and the compiled programs of recomp/vurecomp_gen.cpp, and compares the interpreters
+with the compiled programs on random microprograms.
 """
 import contextlib
 import concurrent.futures
@@ -101,9 +101,8 @@ struct Case {
     const char *name;
     std::vector<Pair> pairs;
     unsigned vi1, check, want;
-    bool jit;  // false: the pipeline state depends on the path, the Wasm translator leaves the program to the interpreter
-    // The MAC and status flags the program leaves in the registers (kAny: not checked), and what the Wasm run's flag stand-ins answer.
-    unsigned mac = kAny, status = kAny, stub_mac = 0, stub_status = 0;
+    // The MAC and status flags the program leaves in the registers (kAny: not checked).
+    unsigned mac = kAny, status = kAny;
 };
 
 inline std::vector<Pair> finish(std::vector<Pair> p) {
@@ -117,43 +116,43 @@ inline std::vector<Pair> finish(std::vector<Pair> p) {
 inline std::vector<Case> cases() {
     const Pair W = {kLnop, add(6, 3, 4)}, C = {kLnop, clip(1, 0)}, A = {kLnop, add(7, 6, 4)}, G = {fcget(2), kUnop};
     std::vector<Case> c;
-    c.push_back({"gow2 shape: CLIP, a pair that waits for an FMAC result, a pair, FCGET reads the new flags", finish({W, C, A, kNop, G}), 0, 2, 0xA95, true});
-    c.push_back({"no wait: FCGET three pairs after CLIP reads the old flags", finish({kNop, C, A, kNop, G}), 0, 2, 0x2A, true});
-    c.push_back({"no wait: FCGET four pairs after CLIP reads the new flags", finish({kNop, C, kNop, kNop, kNop, G}), 0, 2, 0xA95, true});
-    c.push_back({"a store of the FMAC result waits too", finish({W, C, {sq(15, 6, 0, 10), kUnop}, kNop, G}), 0, 2, 0xA95, true});
-    c.push_back({"an integer register an ILW loads makes the reader wait", finish({{ilw(15, 3, 0, 4), kUnop}, C, {ialu(0x30, 4, 3, 3), kUnop}, kNop, G}), 0, 2, 0xA95, true});
-    c.push_back({"an integer register nobody loads does not", finish({kNop, C, {ialu(0x30, 4, 3, 3), kUnop}, kNop, G}), 0, 2, 0x2A, true});
-    c.push_back({"a WAITQ waits for the quotient", finish({{divide(3, 0, 3, 0), kUnop}, C, kNop, {waitq(), kUnop}, G}), 0, 2, 0xA95, true});
-    c.push_back({"a divide waits for the previous one", finish({{divide(3, 0, 3, 0), kUnop}, C, {divide(3, 0, 3, 0), kUnop}, kNop, G}), 0, 2, 0xA95, true});
-    c.push_back({"no WAITQ: FCGET three pairs after CLIP reads the old flags", finish({{divide(3, 0, 3, 0), kUnop}, C, kNop, kNop, G}), 0, 2, 0x2A, true});
+    c.push_back({"gow2 shape: CLIP, a pair that waits for an FMAC result, a pair, FCGET reads the new flags", finish({W, C, A, kNop, G}), 0, 2, 0xA95});
+    c.push_back({"no wait: FCGET three pairs after CLIP reads the old flags", finish({kNop, C, A, kNop, G}), 0, 2, 0x2A});
+    c.push_back({"no wait: FCGET four pairs after CLIP reads the new flags", finish({kNop, C, kNop, kNop, kNop, G}), 0, 2, 0xA95});
+    c.push_back({"a store of the FMAC result waits too", finish({W, C, {sq(15, 6, 0, 10), kUnop}, kNop, G}), 0, 2, 0xA95});
+    c.push_back({"an integer register an ILW loads makes the reader wait", finish({{ilw(15, 3, 0, 4), kUnop}, C, {ialu(0x30, 4, 3, 3), kUnop}, kNop, G}), 0, 2, 0xA95});
+    c.push_back({"an integer register nobody loads does not", finish({kNop, C, {ialu(0x30, 4, 3, 3), kUnop}, kNop, G}), 0, 2, 0x2A});
+    c.push_back({"a WAITQ waits for the quotient", finish({{divide(3, 0, 3, 0), kUnop}, C, kNop, {waitq(), kUnop}, G}), 0, 2, 0xA95});
+    c.push_back({"a divide waits for the previous one", finish({{divide(3, 0, 3, 0), kUnop}, C, {divide(3, 0, 3, 0), kUnop}, kNop, G}), 0, 2, 0xA95});
+    c.push_back({"no WAITQ: FCGET three pairs after CLIP reads the old flags", finish({{divide(3, 0, 3, 0), kUnop}, C, kNop, kNop, G}), 0, 2, 0x2A});
     // The two paths into the CLIP differ in what is in flight: only the one that ran the ADD makes its reader wait.
     const std::vector<Pair> join = {{branch(0x28, 1, 0, 0, 24), kUnop}, kNop, W, C, A, kNop, G};
-    c.push_back({"a join: the path with an ADD in flight waits", finish(join), 1, 2, 0xA95, false});
-    c.push_back({"a join: the path without does not", finish(join), 0, 2, 0x2A, false});
+    c.push_back({"a join: the path with an ADD in flight waits", finish(join), 1, 2, 0xA95});
+    c.push_back({"a join: the path without does not", finish(join), 0, 2, 0x2A});
     // Tekken 5: LOI 3 and MAXi vf3, vf0, I in one pair; the denormal 3 must come out as it went in (MTIR vi2, vf3.x reads 3).
     const Pair L3 = {3u, kUnop | kLoi}, M = {kLnop, fmac(0x1D, 15, 3, 0, 0)}, T = {lower_special(0x3C, 0, 2, 3), kUnop};
-    c.push_back({"MAXi keeps a denormal operand", finish({L3, M, kNop, T}), 0, 2, 3, true});
+    c.push_back({"MAXi keeps a denormal operand", finish({L3, M, kNop, T}), 0, 2, 3});
     const Pair N = {kLnop, fmac(0x1F, 15, 3, 0, 0)};
-    c.push_back({"MINIi keeps a denormal operand (vf0.x = 0 against 3: the smaller is 0)", finish({L3, N, kNop, T}), 0, 2, 0, true});
+    c.push_back({"MINIi keeps a denormal operand (vf0.x = 0 against 3: the smaller is 0)", finish({L3, N, kNop, T}), 0, 2, 0});
     // Upstream 701d64b (Metal Gear Solid 2 and 3): the clip flags arrive four cycles after CLIP with the cycles the vector unit
     // waits counted. vf1 = {2, 2, 2, 2} gives the clip flags 0x15, vf2 = {-2, -2, -2, -2} gives 0x2A (against vf0.w = 1).
     const Pair C1 = {kLnop, clip(1, 0)}, C2 = {kLnop, clip(2, 0)}, FIR = {lower_special(0x3D, 8, 5, 0), clip(1, 0)}, TIR = {lower_special(0x3C, 0, 4, 5), kUnop};
     // The shape of upstream's own test: an MTIR waits two cycles for the MFIR before it, so the FCGET after it sees both CLIPs.
-    c.push_back({"an MTIR waits for an MFIR: the FCGET after it sees both CLIPs", finish({FIR, C2, TIR, G}), 0, 2, 0x56A, true});
-    c.push_back({"no wait before it: the FCGET sees the first CLIP only", finish({C1, C2, kNop, kNop, G}), 0, 2, 0xA95, true});
+    c.push_back({"an MTIR waits for an MFIR: the FCGET after it sees both CLIPs", finish({FIR, C2, TIR, G}), 0, 2, 0x56A});
+    c.push_back({"no wait before it: the FCGET sees the first CLIP only", finish({C1, C2, kNop, kNop, G}), 0, 2, 0xA95});
     // Three CLIPs in a row and an FCGET four, five and six pairs later with no wait: each one sees one more.
-    c.push_back({"three CLIPs, FCGET four pairs after the first: one CLIP", finish({C1, C2, C2, kNop, G}), 0, 2, 0xA95, true});
-    c.push_back({"three CLIPs, FCGET five pairs after the first: two CLIPs", finish({C1, C2, C2, kNop, kNop, G}), 0, 2, 0x56A, true});
-    c.push_back({"three CLIPs, FCGET six pairs after the first: three CLIPs", finish({C1, C2, C2, kNop, kNop, kNop, G}), 0, 2, 0xAAA, true});
+    c.push_back({"three CLIPs, FCGET four pairs after the first: one CLIP", finish({C1, C2, C2, kNop, G}), 0, 2, 0xA95});
+    c.push_back({"three CLIPs, FCGET five pairs after the first: two CLIPs", finish({C1, C2, C2, kNop, kNop, G}), 0, 2, 0x56A});
+    c.push_back({"three CLIPs, FCGET six pairs after the first: three CLIPs", finish({C1, C2, C2, kNop, kNop, kNop, G}), 0, 2, 0xAAA});
     // FMOR and FSOR OR the flags into the register (they used to test for all ones). An ADD of -2 and -2 leaves MAC = 0xF0 and
     // status = 0x82 once its four cycles are over.
     const Pair S = {kLnop, add(6, 2, 2)};
-    c.push_back({"FMOR ORs the MAC flags into the register", finish({S, kNop, kNop, kNop, kNop, {fmflag(0x1B, 2, 1), kUnop}}), 0x1200, 2, 0x12F0, true, kAny, kAny, 0xF0, 0x82});
-    c.push_back({"FSOR ORs the status flags into the register", finish({S, kNop, kNop, kNop, kNop, {fsflag(0x17, 2, 0x100), kUnop}}), 0, 2, 0x182, true, kAny, kAny, 0xF0, 0x82});
+    c.push_back({"FMOR ORs the MAC flags into the register", finish({S, kNop, kNop, kNop, kNop, {fmflag(0x1B, 2, 1), kUnop}}), 0x1200, 2, 0x12F0});
+    c.push_back({"FSOR ORs the status flags into the register", finish({S, kNop, kNop, kNop, kNop, {fsflag(0x17, 2, 0x100), kUnop}}), 0, 2, 0x182});
     // FSSET (Metal Gear Solid 3, upstream b7371e8): the sticky bits it sets take effect after the upper instruction of its pair has
     // written its flags (the ADD gives MAC 0xF0 and the sign flag 0x02, and used to bring the sticky 0x80 back after the FSSET).
-    c.push_back({"FSSET clears the sticky flags the upper instruction of its pair set", finish({{fsflag(0x15, 0, 0), add(6, 2, 2)}, kNop}), 0, 2, 0, true, 0xF0, 0x02});
-    c.push_back({"FSSET sets sticky flags next to an upper instruction that wrote flags", finish({{fsflag(0x15, 0, 0x40), add(6, 2, 2)}, kNop}), 0, 2, 0, true, 0xF0, 0x42});
+    c.push_back({"FSSET clears the sticky flags the upper instruction of its pair set", finish({{fsflag(0x15, 0, 0), add(6, 2, 2)}, kNop}), 0, 2, 0, 0xF0, 0x02});
+    c.push_back({"FSSET sets sticky flags next to an upper instruction that wrote flags", finish({{fsflag(0x15, 0, 0x40), add(6, 2, 2)}, kNop}), 0, 2, 0, 0xF0, 0x42});
     // Champions of Norrath: 4-instruction SQI (vi2++) write chain before IBNE vi3, vi2 reads vi2 from 4 cycles back (4*k - 1 == 251).
     const std::vector<Pair> sqi4 = {
         {0x10010040u, kUnop},
@@ -166,7 +165,7 @@ inline std::vector<Case> cases() {
         {0x81E2237Du, kUnop},
         kNop,
     };
-    c.push_back({"Champions of Norrath: 4-cycle SQI (vi2++) chain before IBNE", finish(sqi4), 0, 2, 256, true});
+    c.push_back({"Champions of Norrath: 4-cycle SQI (vi2++) chain before IBNE", finish(sqi4), 0, 2, 256});
     return c;
 }
 
@@ -478,7 +477,6 @@ GENERATOR = r'''
 #define main vurecomp_main
 #include "recomp/vurecomp_gen.cpp"
 #undef main
-#include "runtime/src/vu_jit.hpp"
 #include "cases.h"
 #include <cstddef>
 
@@ -526,9 +524,6 @@ int main(int argc, char **argv) {
         }
         std::string name;
         native << generate(p, name);
-        std::vector<std::uint8_t> wasm;
-        if (!ps2::vu::jit::translate(p.code.data(), 0, {0x1000}, wasm)) return 1;
-        std::ofstream(out / std::format("{}.wasm", test), std::ios::binary).write(reinterpret_cast<const char *>(wasm.data()), wasm.size());
     }
 
     // A branch with a branch in its delay slot is left to the interpreter (upstream c243416): at the entry the program is not
@@ -547,14 +542,12 @@ int main(int argc, char **argv) {
         put(64, nop, unop | end);
         put(72, nop, unop | end);
         if (!ps2::vu::branch_in_delay_slot(p.code.data(), kMask, at)) { std::fprintf(stderr, "branch_in_delay_slot misses the double branch\n"); return 1; }
-        std::vector<std::uint8_t> wasm;
-        if (ps2::vu::jit::translate(p.code.data(), 0, {0x1000}, wasm) == at_entry) { std::fprintf(stderr, "Wasm translation of a double branch %s\n", at_entry ? "worked at the entry" : "failed further in"); return 1; }
         std::string name;
         const std::string text = generate(p, name);
         if (text.find(std::format("vhop(hop, {}u)", at)) == std::string::npos && text.find(std::format("vu::interpret(1, {}u)", at)) == std::string::npos) { std::fprintf(stderr, "the double branch at %u is not left to the interpreter\n", at); return 1; }
     }
 
-    // The pipeline stall cases: compiled here, run by the interpreter harness, the native main and node.
+    // The pipeline stall cases: compiled here, run by the interpreter harness, the native main.
     const auto programs = [&](const std::vector<tc::Pair> &pairs, std::uint64_t key) {
         Program p{key, 0, std::vector<std::uint8_t>(16384)};
         for (std::size_t i = 0; i < pairs.size(); ++i) {
@@ -565,21 +558,13 @@ int main(int argc, char **argv) {
     };
     const std::vector<tc::Case> cases = tc::cases();
     std::string case_table = "static void (*const kCaseFns[])(Vu0Regs &, std::uint8_t *) = {\n", rand_table = "static void (*const kRandFns[])(Vu0Regs &, std::uint8_t *) = {\n";
-    std::ofstream json(out / "cases.json");
-    json << "[";
     for (std::size_t i = 0; i < cases.size(); ++i) {
         const Program p = programs(cases[i].pairs, 100 + i);
         std::string name;
         native << generate(p, name);
         if (name.empty()) { std::fprintf(stderr, "case %zu: no plan\n", i); return 1; }
         case_table += "    " + name + ",\n";
-        std::vector<std::uint8_t> wasm;
-        const bool jit = ps2::vu::jit::translate(p.code.data(), 0, {0x1000}, wasm);
-        if (jit != cases[i].jit) { std::fprintf(stderr, "case %zu: Wasm translation %d, expected %d\n", i, jit, cases[i].jit); return 1; }
-        if (jit) std::ofstream(out / std::format("case{}.wasm", i), std::ios::binary).write(reinterpret_cast<const char *>(wasm.data()), wasm.size());
-        json << std::format("{}{{\"name\":\"{}\",\"jit\":{},\"vi1\":{},\"check\":{},\"want\":{},\"mac\":{},\"status\":{},\"stub_mac\":{},\"stub_status\":{},\"file\":\"case{}.wasm\"}}", i ? "," : "", cases[i].name, jit ? "true" : "false", cases[i].vi1, cases[i].check, cases[i].want, cases[i].mac == tc::kAny ? -1 : static_cast<int>(cases[i].mac), cases[i].status == tc::kAny ? -1 : static_cast<int>(cases[i].status), cases[i].stub_mac, cases[i].stub_status, i);
     }
-    json << "]";
     unsigned tracked = 0;
     for (unsigned i = 0; i < RANDOM_PROGRAMS; ++i) {
         const Program p = programs(tc::random_program(i), 1000 + i);
@@ -746,9 +731,7 @@ static void bench() {
         native << "}\n";
     }
     native << "std::puts(\"8 native VU regressions passed\"); }\n";
-    std::ofstream offsets(out / "offsets.json");
-    offsets << std::format("{{\"vi\":{},\"vf\":{},\"clip\":{},\"mac\":{},\"status\":{},\"tpc\":{},\"fl_t\":{},\"fl_ch\":{},\"fl_clip_ts\":{},\"fl_clip_v\":{}}}", offsetof(ps2::Vu0Regs, vi), offsetof(ps2::Vu0Regs, vf), offsetof(ps2::Vu0Regs, clip), offsetof(ps2::Vu0Regs, mac), offsetof(ps2::Vu0Regs, status), offsetof(ps2::Vu0Regs, tpc),
-                          offsetof(ps2::vuops::FlagPipe, t), offsetof(ps2::vuops::FlagPipe, ch), offsetof(ps2::vuops::FlagPipe, clip_ts), offsetof(ps2::vuops::FlagPipe, clip_v));
+
 }
 '''
 
@@ -875,79 +858,7 @@ int main(int argc, char **argv) {
 }
 '''
 
-WASM_TEST = r'''
-const fs = require('node:fs');
-const path = require('node:path');
-const dir = process.argv[2];
-const off = JSON.parse(fs.readFileSync(path.join(dir, 'offsets.json')));
-for (let test = 0; test < 8; ++test) {
-  const memory = new WebAssembly.Memory({initial: 1, maximum: 65536, shared: true});
-  const view = new DataView(memory.buffer);
-  const r = 0x3000;
-  view.setUint16(r + off.vi + 2, test === 5 ? 0xFFFF : 2, true);
-  view.setUint16(r + off.vi + 6, 2, true);
-  view.setUint32(r + off.clip, 1, true);
-  view.setUint32(r + off.vf + 12, 0x3F800000, true);
-  for (let i = 0; i < 4; ++i) view.setUint32(r + off.vf + 16 + 4*i, 0xBF800000, true);
-  const mod = new WebAssembly.Module(fs.readFileSync(path.join(dir, `${test}.wasm`)));
-  const env = {memory};
-  for (const imp of WebAssembly.Module.imports(mod)) {
-    if (imp.kind !== 'function') continue;
-    env[imp.name] = () => { throw Error(`Unexpected import: ${imp.name}`); };
-  }
-  env.clip = () => 1;
-  env.status = () => 0;
-  new WebAssembly.Instance(mod, {env}).exports.run(r, 0x4000);
-  if (test >= 6) {
-    if (view.getUint32(r + off.tpc, true) !== 8) throw Error(`Register jump regression ${test}`);
-  } else if (test === 4) {
-    if (view.getUint32(r + off.mac, true) !== 0xF0 || view.getUint32(r + off.status, true) !== 0x82)
-      throw Error('Exit flags were dropped');
-  } else if (view.getUint16(r + off.vi + 4, true) !== 2) {
-    throw Error(`Branch VI regression ${test}`);
-  }
-}
-console.log('8 Wasm VU regressions passed');
 
-// The stall cases, with the clip flags read from the flag ring the program keeps (what FlagPipe::clip does).
-const cases = JSON.parse(fs.readFileSync(path.join(dir, 'cases.json')));
-let ran = 0;
-for (const c of cases) {
-  if (!c.jit) continue;
-  const memory = new WebAssembly.Memory({initial: 1, maximum: 65536, shared: true});
-  const view = new DataView(memory.buffer);
-  const r = 0x3000, fl = 0x1000;
-  for (let i = 0; i < 32; ++i)
-    for (let k = 0; k < 4; ++k) view.setUint32(r + off.vf + 16 * i + 4 * k, i === 2 ? 0xC0000000 : 0x40000000, true);
-  for (let k = 0; k < 4; ++k) view.setUint32(r + off.vf + 4 * k, k === 3 ? 0x3F800000 : 0, true);
-  view.setUint32(r + off.clip, 0x2A, true);
-  view.setUint16(r + off.vi + 2, c.vi1, true);
-  const mod = new WebAssembly.Module(fs.readFileSync(path.join(dir, c.file)));
-  const env = {memory};
-  for (const imp of WebAssembly.Module.imports(mod)) {
-    if (imp.kind !== 'function') continue;
-    env[imp.name] = () => { throw Error(`Unexpected import: ${imp.name}`); };
-  }
-  env.clip = (p) => {
-    const t = view.getUint32(p + off.fl_t, true), ch = view.getUint32(p + off.fl_ch, true);
-    for (let k = 1; k <= 8; ++k) {
-      const i = (ch - k) & 7;
-      if (view.getUint32(p + off.fl_clip_ts + 4 * i, true) + 4 <= t) return view.getUint32(p + off.fl_clip_v + 4 * i, true);
-    }
-    return view.getUint32(p + off.fl_clip_v + 4 * ((ch - 8) & 7), true);
-  };
-  env.status = () => c.stub_status;
-  env.mac = () => c.stub_mac;
-  env.force_mac = () => {};
-  new WebAssembly.Instance(mod, {env}).exports.run(r, 0x4000);
-  const got = view.getUint16(r + off.vi + 2 * c.check, true);
-  if (got !== c.want) throw Error(`Wasm stall case "${c.name}": vi${c.check} = ${got.toString(16)}, want ${c.want.toString(16)}`);
-  if (c.mac >= 0 && view.getUint32(r + off.mac, true) !== c.mac) throw Error(`Wasm case "${c.name}": MAC flags ${view.getUint32(r + off.mac, true).toString(16)}, want ${c.mac.toString(16)}`);
-  if (c.status >= 0 && view.getUint32(r + off.status, true) !== c.status) throw Error(`Wasm case "${c.name}": status ${view.getUint32(r + off.status, true).toString(16)}, want ${c.status.toString(16)}`);
-  ++ran;
-}
-console.log(`${ran} Wasm stall cases passed`);
-'''
 
 
 def run(*args, **kwargs):
@@ -971,8 +882,8 @@ with (contextlib.nullcontext(os.environ['VU_KEEP']) if os.environ.get('VU_KEEP')
     (tmp / 'interp.cpp').write_text('#define RANDOM_PROGRAMS %d\n#include <atomic>\n#include <vector>\n#include "ps2/vu_live.hpp"\nnamespace ps2 { std::uint64_t frame_count() { return 0; } bool halted() { return false; } namespace vif { std::uint32_t itop(int) { return 0; } void describe_vu1() {} } namespace vu::live { std::atomic<bool> g_ready{false}; bool active() { return false; } void note_call(std::uint64_t) {} std::vector<Program> take() { return {}; } void unknown(std::uint64_t, std::uint32_t, const std::uint8_t *) {} } }\n' % RANDOM_PROGRAMS + INTERP)
     base = [CXX, '-std=c++20', '-I.', '-Iruntime/include', f'-I{tmp}']
     with concurrent.futures.ThreadPoolExecutor(min(2, BUILD_JOBS)) as pool:
-        interp = pool.submit(compile_, *base, '-O2' if os.environ.get('VU_BENCH') else '-O1', '-Iruntime/src', str(tmp / 'interp.cpp'), 'runtime/src/vu_micro.cpp', 'runtime/src/vu_jit_web.cpp', '-o', str(tmp / 'interp'))
-        generator = pool.submit(compile_, *base, '-O2', str(tmp / 'generator.cpp'), 'runtime/src/vu_jit.cpp', '-o', str(tmp / 'generator'))
+        interp = pool.submit(compile_, *base, '-O2' if os.environ.get('VU_BENCH') else '-O1', '-Iruntime/src', str(tmp / 'interp.cpp'), 'runtime/src/vu_micro.cpp', '-o', str(tmp / 'interp'))
+        generator = pool.submit(compile_, *base, '-O2', str(tmp / 'generator.cpp'), '-o', str(tmp / 'generator'))
         for job in (interp, generator):
             try:
                 job.result()
@@ -1077,6 +988,4 @@ with (contextlib.nullcontext(os.environ['VU_KEEP']) if os.environ.get('VU_KEEP')
     if bad:
         sys.exit(f'{len(bad)} runs of the random programs reading no flags differ')
     print(f'{len(keep)} runs of the random programs reading no flags leave the same flags and state compiled and in the interpreter')
-    (tmp / 'wasm.cjs').write_text(WASM_TEST)
-    run('node', str(tmp / 'wasm.cjs'), str(tmp))
 
