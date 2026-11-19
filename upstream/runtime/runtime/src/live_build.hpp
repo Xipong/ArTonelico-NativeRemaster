@@ -5,8 +5,6 @@
 // side and linking them into a library, loading a library, and the small helpers around that. Moved out of vu_live.cpp unchanged in
 // behaviour when ee_live.cpp needed the same machinery (docs/ee-live.md).
 
-#ifndef __EMSCRIPTEN__
-
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -101,5 +99,3 @@ struct HeaderFile {
 bool write_headers(const fs::path &include_dir, const std::vector<HeaderFile> &files);
 
 }  // namespace ps2::live
-
-#endif

@@ -35,12 +35,8 @@
 #include "at1_desktop_pointer.hpp"
 #include "ps2/native_pointer.hpp"
 
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
-#endif
-
 #include <algorithm>
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#ifndef _WIN32
 #include <dlfcn.h>
 #include <pthread.h>
 #endif
@@ -55,7 +51,6 @@
 #include <iterator>
 #include <mutex>
 #include <stdexcept>
-#ifndef __EMSCRIPTEN__
 #include <condition_variable>
 #include <ctime>
 #include <deque>
@@ -65,7 +60,6 @@
 #include <string>
 #include <thread>
 #include <vector>
-#endif
 
 namespace ps2 {
 
@@ -677,28 +671,7 @@ bool load_state(const std::string &path) {
     return true;
 }
 
-#ifndef __EMSCRIPTEN__
 #include "quick_keys.inc"
-#else
-namespace quick {
-void pads_hook(PadSample (&)[2], unsigned &) {}
-void frame_check() {}
-bool vblank_tick() { return false; }
-void service() {}
-void finish() {}
-void on_present(const gs::DisplayRegs &) {}
-std::string card_note(const std::filesystem::path &) { return {}; }
-}
-bool replay_begin() { return false; }
-bool replay_active() { return false; }
-int replay_status() { return 0; }
-void record_begin_run() {}
-void quick_request(QuickKey) {}
-bool quick_notice(QuickNotice &) { return false; }
-void quick_watchdog() {}
-std::string quick_folder(const char *) { return {}; }
-std::string quick_newest_state() { return {}; }
-#endif
 
 std::uint64_t frame_count() { return g_frames; }
 
@@ -979,7 +952,7 @@ int run() {
         core_sample(Who::Emulation);
         if (const int operation = g_state_operation.load(std::memory_order_acquire)) {
             // Request fields stay immutable until completion; never serialize
-            // from the browser thread while the emulated CPUs are running.
+            // from a host thread while the emulated CPUs are running.
             const bool loading = operation == 2;
             const bool success = loading ? load_state(g_state_path) : save_state(g_state_path);
             const auto complete = g_state_complete;
@@ -1276,21 +1249,6 @@ bool parse_axis(const std::string &spec, AxisPress &press) {
 
 double gpu_busy_ms() { return gs::gpu_busy_ms(); }
 
-#ifdef __EMSCRIPTEN__
-EM_ASYNC_JS(void, ps2_browser_yield, (), {
-    if (!Module.yieldPort) {
-        const channel = new MessageChannel();
-        Module.yieldWaiters = [];
-        channel.port1.onmessage = () => Module.yieldWaiters.shift()();
-        Module.yieldPort = channel.port2;
-    }
-    await new Promise((resolve) => { Module.yieldWaiters.push(resolve); Module.yieldPort.postMessage(0); });
-});
-void browser_yield() { ps2_browser_yield(); }
-#else
-void browser_yield() {}
-#endif
-
 std::uint64_t frames_run() { return g_frames; }
 std::uint64_t primitives_drawn() { return gs::primitives_drawn(); }
 // The host's pad state waits in g_pad_in until the next frame (latch_pads); only the values that change mark a port as changed.
@@ -1444,7 +1402,7 @@ void enter_thread(Thread thread) {
             wide[i] = 0;
             set(GetCurrentThread(), wide);
         }
-#elif !defined(__EMSCRIPTEN__) && defined(__linux__)
+#elif defined(__linux__)
     pthread_setname_np(pthread_self(), info.system);
 #elif defined(__APPLE__)
     pthread_setname_np(info.system);  // macOS names only the calling thread
@@ -1463,7 +1421,7 @@ void note_live_library(Thread kind, const void *inside) {
     const int n = g_live_count.load(std::memory_order_relaxed);
     if (n >= kMaxLive) return;
     std::uint64_t base = 0;
-#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#ifndef _WIN32
     Dl_info info{};
     if (dladdr(inside, &info) && info.dli_fbase) base = reinterpret_cast<std::uint64_t>(info.dli_fbase);
 #endif
@@ -1533,4 +1491,3 @@ void test_here(const char *where) {
 
 
 }
-
