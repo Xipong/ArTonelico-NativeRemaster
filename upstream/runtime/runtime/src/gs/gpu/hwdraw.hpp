@@ -51,7 +51,9 @@ bool scene_unclipped_visible(const std::uint32_t *setup, const std::uint32_t *pr
 // planner has already authenticated the uploaded source and chosen the DDS.
 void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table = ~0u,
                  std::span<const std::uint32_t> arena = {});
-void scene_writer(std::uint64_t lo, std::uint64_t hi);
+// Only canonical pixel uploads/copies may supply their exact destination PSM.
+// Untyped writes retain whole-word invalidation.
+void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm = ~0u);
 // Output clip in physical samples and the logical viewport that maps to them.
 struct SceneCanvas {
     std::uint32_t x = 0, y = 0, width = 0, height = 0, logical_w = 0, logical_h = 0;

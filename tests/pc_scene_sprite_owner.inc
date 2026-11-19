@@ -49,5 +49,31 @@ int main(){
  begin();account(sprite,texture);scene_picture(display(96,30),true);scene_extent(2557,1439,640,448);
  check(!SD.boundary && !SC.valid); // resize cannot inherit older extent
  begin();account(sprite,texture);scene_picture(display(96,40),true);scene_extent(2560,1440,640,448);scene_reset();check(!SD.boundary && !SC.valid);
+ // Same physical page: the three explicitly typed upper-lane transfers
+ // preserve CT24 RGB; CT32, live depth and any other/unknown writes do not.
+ constexpr std::uint64_t color=2*8192;
+ for(unsigned psm:{0x1bu,0x24u,0x2cu}) {
+  begin();account(sprite,texture);
+  scene_writer(color,color+8192,psm);
+  check(scene_picture(display(64,50),true).sprites==1);
+  begin();account(sprite,texture);SC.fpsm=0;
+  scene_writer(color,color+8192,psm);
+  auto failed=scene_picture(display(64,50),true,true);
+  check(!failed.width && failed.detail[2]==psm && failed.detail[4]==0);
+  begin();account(sprite,texture);SC.depth=true;SC.zpsm=0x30;SC.depth_pages.set(3);
+  scene_writer(color,color+8192,psm);check(SC.valid);
+  scene_writer(color+8192,color+8193,psm);check(!SC.valid);
+  for(unsigned fb_psm:{0u,1u}) {
+   begin();account(sprite,texture);SC.fpsm=fb_psm;
+   scene_picture(display(96,60),true);scene_extent(2560,1440,640,448);
+   check(SD.boundary==60 && SD.fpsm==fb_psm);
+   scene_writer(color,color+8192,psm);
+   check((scene_picture(display(64,61),true).width!=0)==(fb_psm==1));
+  }
+ }
+ for(unsigned psm:{0u,1u,2u,0x13u,0x14u,~0u}) {
+  begin();account(sprite,texture);
+  scene_writer(color,color+8192,psm);check(!SC.valid);
+ }
  std::printf("PASS scene sprite ownership %u checks\n",checks);
 }

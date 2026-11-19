@@ -735,7 +735,7 @@ struct DeferredScene {
     std::unique_ptr<Gen> gen;
     Pg color_pages;
     std::uint64_t boundary = 0;
-    std::uint32_t fbp = 0, fbw = 0, triangles = 0, rgba8_draws = 0;
+    std::uint32_t fbp = 0, fbw = 0, fpsm = 0, triangles = 0, rgba8_draws = 0;
     std::uint32_t sprites = 0, canvases = 0, ct16_effects = 0;
     bool non_movie_source = false;
 } SD;
@@ -1344,6 +1344,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         SD.boundary = SC.boundary;
         SD.fbp = SC.fbp;
         SD.fbw = SC.fbw;
+        SD.fpsm = SC.fpsm;
         SD.triangles = SC.triangles;
         SD.rgba8_draws = SC.rgba8_draws;
         SD.sprites = SC.sprites; SD.canvases = SC.canvases;
@@ -1355,14 +1356,26 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
     scene_reset_work();
 }
 
-void scene_writer(std::uint64_t lo, std::uint64_t hi) {
+void scene_writer(std::uint64_t lo, std::uint64_t hi, std::uint32_t psm) {
     using namespace live;
     if (hi <= lo || (!SC.valid && !SD.boundary)) return;
     const Pg writes = pages_bytes(lo, hi);
-    if (SD.boundary && (writes & SD.color_pages).any()) SD.boundary = 0;
-    if (SC.valid && (writes & (SC.color_pages | SC.depth_pages)).any()) {
+    // gs.wgsl::locate + store only change bits 24..31 in these three
+    // indexed formats, independently of pitch/swizzle/wrapping. CT24 owns
+    // bits 0..23; later indexed sampling still reads the actual GS VRAM in
+    // command order. CT32 and any live depth remain conservative.
+    const bool upper = psm == 0x1bu || psm == 0x24u || psm == 0x2cu;
+    const auto colour_conflict = [&](std::uint32_t colour_psm, const Pg &colour) {
+        return !(upper && colour_psm == 1) && (writes & colour).any();
+    };
+    if (SD.boundary && colour_conflict(SD.fpsm,SD.color_pages)) SD.boundary = 0;
+    if (SC.valid && (colour_conflict(SC.fpsm,SC.color_pages) || (writes & SC.depth_pages).any())) {
         SC.culprit[0] = static_cast<std::uint32_t>(lo);
         SC.culprit[1] = static_cast<std::uint32_t>(hi);
+        SC.culprit[2] = psm;
+        SC.culprit[3] = SC.fbp;
+        SC.culprit[4] = SC.fpsm;
+        SC.culprit[5] = SC.depth ? SC.zpsm : ~0u;
         scene_refuse("local-memory write");
     }
 }
