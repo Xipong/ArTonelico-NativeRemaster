@@ -155,22 +155,34 @@ void choice_cases(Cpu &c){
 }
 }
 void streamed_digest_contracts(){
-    for(std::size_t n:{std::size_t(1),std::size_t(55),std::size_t(56),std::size_t(63),std::size_t(64),std::size_t(65),std::size_t(65535),std::size_t(65536),std::size_t(65537),std::size_t(131089)}){
+    constexpr std::size_t chunk=1u<<20;
+    for(std::size_t n:{std::size_t(1),std::size_t(55),std::size_t(56),std::size_t(63),std::size_t(64),std::size_t(65),
+                      std::size_t(65535),std::size_t(65536),std::size_t(65537),std::size_t(131089),
+                      chunk-1,chunk,chunk+1,2*chunk+17}){
         Bytes bytes(n);for(std::size_t i=0;i<n;++i)bytes[i]=std::uint8_t(i*29+i/251+17);
-        auto expected=ps2::at1_text::hash(bytes.data(),bytes.size());std::size_t calls=0;
+        auto expected=ps2::at1_text::hash(bytes.data(),bytes.size());std::size_t calls=0,consumed=0;
         SourceReader reader{n,[&](std::uint64_t offset,std::span<std::uint8_t> out){
-            check(offset<=n&&out.size()<=n-offset&&out.size()<=65536,"bounded digest callback");
-            ++calls;std::copy_n(bytes.data()+offset,out.size(),out.data());return true;
+            check(offset==consumed&&offset<=n&&!out.empty()&&out.size()<=n-offset&&out.size()<=chunk,"bounded ordered digest callback");
+            ++calls;consumed+=out.size();std::copy_n(bytes.data()+offset,out.size(),out.data());return true;
         }};
-        check(source_hash(reader)==expected&&calls==(n+65535)/65536,"streamed SHA256/native provider differs from portable SHA256");
-        if(n>65536){
-            auto good=reader.read;reader.read=[&](std::uint64_t offset,std::span<std::uint8_t> out){return offset==0&&good(offset,out);};
+        check(source_hash(reader)==expected&&consumed==n&&calls==(n+chunk-1)/chunk,
+              "streamed SHA256/native provider differs from portable SHA256 or exact byte coverage");
+        if(n>chunk){
+            auto good=reader.read;calls=0;consumed=0;std::size_t failed_calls=0;
+            reader.read=[&](std::uint64_t offset,std::span<std::uint8_t> out){
+                ++failed_calls;
+                if(offset){check(offset==chunk&&consumed==chunk,"failure did not reach the second digest read");return false;}
+                return good(offset,out);
+            };
             bool failed=false;try{(void)source_hash(reader);}catch(const std::runtime_error &e){failed=std::string(e.what()).find("source input read failed")!=std::string::npos;}
-            check(failed,"source hash ignored callback failure");reader.read=good;
-            check(source_hash(reader)==expected,"source hash did not recover after released failed stream");
+            check(failed&&failed_calls==2&&calls==1&&consumed==chunk,"source hash ignored or retried the second callback failure");
+            reader.read=good;calls=0;consumed=0;
+            check(source_hash(reader)==expected&&consumed==n&&calls==(n+chunk-1)/chunk,
+                  "source hash did not recover after released failed stream");
         }
     }
 }
+
 int main(int argc,char **argv){try{
     streamed_digest_contracts();
     check(argc==7,"MODE PACKAGE UI ELF RPK TTF");std::string mode=argv[1],why;
