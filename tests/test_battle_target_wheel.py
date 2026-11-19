@@ -14,7 +14,7 @@ int main(int argc,char **argv){try{
    [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);},
    [](Cpu&c,unsigned p,bool down){return co.battle_navigation_pressed(c,{g_ram,kRamSize},p,down);}});
  check(co.bind_cold_boot(bp::retail_sha256),"ELF binding");
- transport.publish_environment({true,true,false,false,7});
+ transport.publish_environment({true,true,false,7});
  for(int n:{2,8})for(int initial=0;initial<n;++initial)for(int direction:{-1,1}){
   target_birth();
   for(int i=0;i<n;++i){const unsigned a=A+35904*(i+1);
@@ -37,13 +37,13 @@ int main(int argc,char **argv){try{
  }
 
  for(unsigned fault=1;fault<=10;++fault){
-  transport.publish_environment({true,true,false,false,7});target_birth();target_present();
+  transport.publish_environment({true,true,false,7});target_birth();target_present();
   check(transport.wheel(tick,320*65536/640,140*65536/448,1).owned,"negative wheel queue");
   post_fault=fault;target_accept();
   check(g_cpu.r[2].sw[0]==-1,"stale wheel changed stage");
   if(fault!=5&&fault!=10)check(ld16(TARGET)==0,"stale wheel changed target");
  }
- transport.publish_environment({true,true,false,false,7});target_birth();
+ transport.publish_environment({true,true,false,7});target_birth();
  st16(TARGET+84,1);st16(TARGET+86,1);st16(TARGET+4,202);st16(TARGET+44,202);st16(TARGET,0);st16(TARGET+2,0);
  target_present();transport.wheel(tick,320*65536/640,140*65536/448,1);target_accept();
  check(ld16(TARGET)==0&&g_cpu.r[2].sw[0]==-1,"single target wheel changed state");
@@ -57,9 +57,9 @@ int main(int argc,char **argv){try{
  check(co.selector_pressed(c,{g_ram,kRamSize},0x2000)==0x2000,"native confirmation changed");
  check(co.battle_navigation_pressed(c,{g_ram,kRamSize},0,false)==0&&co.battle_navigation_pressed(c,{g_ram,kRamSize},0,true)==0,"native confirmation left pending wheel");
  target_accept();check(ld16(TARGET)==0&&g_cpu.r[2].sw[0]==-1,"wheel replay after native confirmation");
- transport.publish_environment({true,true,false,true,7});target_birth();target_present();
+ transport.publish_environment({true,true,true,7});target_birth();target_present();
  check(!transport.wheel(tick,100,100,1).owned,"wide wheel enabled without geometry");
- transport.publish_environment({true,true,false,false,7});birth();present();
+ transport.publish_environment({true,true,false,7});birth();present();
  check(transport.wheel(tick,100,100,1).owned,"command wheel surface missing");accept();check(ld16(W+1068)==1,"outside proven ring geometry moved command");
  bp::set_hooks({});Cpu inert{};const auto saved=inert;
  check(bp::scoped_navigation_read(inert,17,false)==17&&bp::scoped_navigation_read(inert,19,true)==19&&!std::memcmp(&inert,&saved,sizeof inert),"default navigation hook not inert");

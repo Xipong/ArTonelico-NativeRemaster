@@ -17,7 +17,6 @@ std::uint16_t buttons(const keymap::Config &config,const Snapshot &state) {
         1u<<10,1u<<11,1u<<8,1u<<9,1u<<1,1u<<2,1u<<3,1u<<0};
     std::uint16_t result=0;
     for(int i=0;i<=keymap::Select;++i)if(action_down(config,state,i))result|=masks[i];
-    if(action_down(config,state,keymap::Rage))result|=(1u<<1)|(1u<<2);
     if(state.test(kPointerConfirm))result|=1u<<13;
     if(state.test(kPointerCancel))result|=1u<<14;
     return result;
@@ -25,7 +24,7 @@ std::uint16_t buttons(const keymap::Config &config,const Snapshot &state) {
 }
 static_assert(std::is_same_v<original::Snapshot,desktop_input::Snapshot>);
 static_assert(desktop_input::kPointerConfirm==1020 && desktop_input::kPointerCancel==1021 && desktop_input::kInputCount==1024);
-static_assert(keymap::DpadUp==0 && keymap::Cross==12 && keymap::Circle==13 && keymap::Select==23 && keymap::Roll==24 && keymap::Rage==25 && keymap::Help==26 && keymap::Menu==27 && keymap::ActionCount==28);
+static_assert(keymap::DpadUp==0 && keymap::Cross==12 && keymap::Circle==13 && keymap::Select==23 && keymap::kChangeableCount==24 && keymap::Help==24 && keymap::Menu==25 && keymap::ActionCount==26);
 static_assert(std::is_same_v<decltype(&desktop_input::buttons),decltype(&original::buttons)>);
 static_assert(std::is_same_v<decltype(&desktop_input::action_down),decltype(&original::action_down)>);
 std::uint64_t cases=0;
@@ -44,12 +43,12 @@ int main() {
         keymap::Config config;config.inputs[action]={-2147483647-1,-1,0,input,input,1024,2147483647};
         original::Snapshot state;state.set(input);check(config,state);
     }
-    // All 16 source pad combinations, with independent Rage/confirm/cancel
-    // overlays. Stick directions/Roll/Help/Menu remain native actions only.
+    // All 16-bit source pad combinations, with independent Help/confirm/cancel
+    // overlays. Stick directions/Help/Menu remain native actions only.
     keymap::Config config;
     const int selected[]={0,1,2,3,12,13,14,15,16,17,18,19,20,21,22,23};
     for(int i=0;i<16;++i)config.inputs[selected[i]]={i+1};
-    config.inputs[keymap::Rage]={17};
+    config.inputs[keymap::Help]={17};
     for(unsigned mask=0;mask<65536;++mask) for(unsigned extras=0;extras<8;++extras) {
         original::Snapshot state(mask<<1);state.set(17,extras&1);state.set(1020,extras&2);state.set(1021,extras&4);check(config,state);
     }

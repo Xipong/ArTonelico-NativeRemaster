@@ -16,8 +16,6 @@ enum Action {
     Cross, Circle, Square, Triangle,
     L1, R1, L2, R2, L3, R3,
     Start, Select,
-    Roll,  // while held, the direction keys of the left stick push the right stick as well (God of War's evade roll)
-    Rage,  // L3 and R3 pressed together, which one key can do and two keys can hardly
     Help,  // a key for the key card (none by default; the quick menu's Keys entry shows it)
     Menu,  // another key for the quick menu (none by default; F1 always opens it), host/quickmenu.cpp
     ActionCount
@@ -34,7 +32,6 @@ struct Config {
     int mouse_invert = 0;      // 0 none, 1 left-right, 2 up-down, 3 both
     double mouse_deadzone = 0; // 0 to 0.9: how far the stick jumps out as soon as the mouse moves
     int look = -1;             // the picture look (F2) written in keys.ini, -1 when the file has no 'look' line
-    int scale = 0;             // the inner resolution (1 to 6 times the console's) used at the next start, 0 when the file has no 'scale' line
     int sharp_2d = -1;         // how upscaled 2D art is filtered (0 soft, 1 sharp, 2 sharpest) at the next start, -1 when the file has no line
     std::string pace;          // the picture pace ('30', '60', 'off', ...; ps2/pace.hpp) used at the next start, "" when the file has no 'pace' line
 };
@@ -46,18 +43,16 @@ const char *look_name(int look);           // "Soft + smooth edges", for the tit
 const char *look_word(int look);           // the word written in keys.ini
 // keys.ini text with its 'look' line set to `look` (other lines untouched; the line is added at the end when missing)
 std::string with_look(const std::string &file_text, int look);
-// the same for the 'scale' line (the quick menu's resolution, used when the game starts the next time)
-std::string with_scale(const std::string &file_text, int scale);
 // the same for the 'sharp_2d' line (the quick menu's 2D art filter, used when the game starts the next time)
 std::string with_sharp_2d(const std::string &file_text, int sharp);
 const char *sharp_2d_word(int sharp);  // "soft", "sharp", "sharpest"
 
 const char *action_name(int action);  // the word used in keys.ini
 
-// The quick menu's "Change keys" page (docs/keys.md): one line for every button of the controller and for roll and rage, in the order of
+// The quick menu's "Change keys" page (docs/keys.md): one line for every button of the controller, in the order of
 // keys.ini (the actions 0 to kChangeableCount - 1; help and menu are left to the file).
-constexpr int kChangeableCount = Rage + 1;
-const char *action_label(int action);                      // "Square", "Left stick Up", "Rage (L3 + R3)"
+constexpr int kChangeableCount = Select + 1;
+const char *action_label(int action);                      // "Square", "Left stick Up", "Select"
 std::string keys_text(const Config &config, int action);   // "Left Mouse", "Space, Enter, Keypad Enter", "none"
 // keys.ini text with the line of `action` set to the keys in `config` (other lines, comments included, untouched; the line is added at the end when missing)
 std::string with_inputs(const std::string &file_text, int action, const std::vector<int> &inputs);
@@ -65,15 +60,9 @@ std::string with_inputs(const std::string &file_text, int action, const std::vec
 // `action` had. Returns false and a reason in `message` when the input belongs to the program. Otherwise `message` says what happened and
 // `changed` holds every action whose keys are different now (the one asked for first).
 bool assign_input(Config &config, int action, int input, std::vector<int> &changed, std::string &message);
-// The keys of the controller's buttons, roll and rage back to the defaults (the mouse and picture lines are not touched). `changed` as above.
+// The controller's bindings back to defaults (host shortcuts and mouse/picture lines are untouched). `changed` as above.
 void restore_default_inputs(Config &config, std::vector<int> &changed);
 Config defaults();
-// Ar tonelico JA desktop profile. Custom keys.ini lines still override it;
-// defaults() remains the upstream raw-controller layout for compatibility.
-Config desktop_defaults();
-// Recognize the entire legacy stock INPUT layout (not a partial/custom remap).
-// Upgrade in memory only: never rewrite an existing user file.
-bool upgrade_stock_desktop(Config &config);
 
 // Reads the text of a key file on top of `config` (which starts as defaults()). Every problem becomes a line in `problems`; the
 // line it is about is ignored, the rest still counts.

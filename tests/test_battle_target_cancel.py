@@ -12,8 +12,8 @@ void observe(Cpu &c,bp::Seam seam){
  if(seam!=bp::Seam::before_target_selector||!post_fault)return;
  const auto fault=post_fault;post_fault=0;
  switch(fault){
- case 1:transport.publish_environment({true,false,false,false,7});break;
- case 2:transport.publish_environment({true,true,false,false,8});break;
+ case 1:transport.publish_environment({true,false,false,7});break;
+ case 2:transport.publish_environment({true,true,false,8});break;
  case 3:tick+=3;break;
  case 4:st32(B+0xcd224,78);break;
  case 5:st16(TARGET,1);st16(TARGET+2,0);break;
@@ -32,7 +32,7 @@ int main(int argc,char **argv){try{
  bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus,
    [](Cpu&c,unsigned p){return co.selector_cancel_pressed(c,{g_ram,kRamSize},p);}});
  check(co.bind_cold_boot(bp::retail_sha256),"ELF binding");
- transport.publish_environment({true,true,false,false,7});
+ transport.publish_environment({true,true,false,7});
  for(int selected:{0,1}){
   target_birth();st16(TARGET,selected);st16(TARGET+2,1-selected);target_present();
   const auto setters=target_setters,dispatches=dispatch_count;
@@ -48,12 +48,12 @@ int main(int argc,char **argv){try{
  }
 
  for(unsigned fault=1;fault<=10;++fault){
-  transport.publish_environment({true,true,false,false,7});target_birth();target_present();
+  transport.publish_environment({true,true,false,7});target_birth();target_present();
   check(transport.click(tick,320*65536/640,140*65536/448,true).owned,"queued negative cancel");
   post_fault=fault;target_accept();
   check(g_cpu.r[2].sw[0]==-1,"post-staging stale state emitted cancel");
  }
- transport.publish_environment({true,true,false,false,7});target_birth();target_present();
+ transport.publish_environment({true,true,false,7});target_birth();target_present();
  check(transport.click(tick,320*65536/640,140*65536/448,true).owned,"queued arbitration cancel");
  setup_cpu();auto &c=g_cpu;c.r[4].w[0]=TARGET;c.r[29].w[0]=SP-48;c.r[31].w[0]=0x1d14f8;
  st32(SP-8,0x1cf874);st32(SP+40,0x1d12d8);bp::notify(c,bp::Seam::before_target_selector);
@@ -62,12 +62,12 @@ int main(int argc,char **argv){try{
  check(co.selector_cancel_pressed(c,{g_ram,kRamSize},0)==0,"native confirm left queued cancel");
  target_accept();check(g_cpu.r[2].sw[0]==-1,"cancel replayed after native confirm");
  for(bool wide:{false,true}){
-  transport.publish_environment({true,true,false,wide,7});target_birth();
+  transport.publish_environment({true,true,wide,7});target_birth();
   check(!transport.click(tick,100,100,true).owned,"target birth invented cancel surface");
   target_present();
   if(wide)check(!transport.click(tick,100,100,true).owned,"wide target cancel enabled");
  }
- transport.publish_environment({true,true,false,false,7});birth();present();
+ transport.publish_environment({true,true,false,7});birth();present();
  const auto blocked=transport.click(tick,100,100,true);desktop_input::PointerCommand command{};
  check(!transport.take(tick,blocked.generation,command),"command stage queued target cancel");
  Cpu inert{};inert.pc=123;inert.budget=42;const auto saved=inert;bp::set_hooks({});

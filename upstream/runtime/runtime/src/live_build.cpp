@@ -1,7 +1,5 @@
 #include "live_build.hpp"
 
-#ifndef __EMSCRIPTEN__
-
 #include "ps2/os.hpp"
 
 #include <algorithm>
@@ -545,5 +543,3 @@ bool compile_and_link(const Job &job, Timing &timing) {
 }
 
 }  // namespace ps2::live
-
-#endif

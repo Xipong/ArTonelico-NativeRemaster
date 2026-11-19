@@ -35,7 +35,7 @@ int main() {
     view.advanced=true;view.cursor=0;view.present_mode=4;
     page=model::build(view,3);
     const std::array<std::string,7> advanced{{"  Cursor size: Auto","  Game & display settings","  Mode (restart): Relaxed",
-        "> Queue (restart): Auto","  Basic settings","  Preview for 15 s","  Back / cancel"}};
+        "> Queue (restart): Auto","  Controls","  Preview for 15 s","  Back to basic"}};
     assert(page.rows==advanced && page.note=="Auto: backend queue depth");
     auto walls=view;
     walls.walls_available=true;
@@ -134,7 +134,6 @@ int main() {
     }
     for(const auto cursor:{0,100,150,200}) {view.cursor=cursor;fits(view);}
     view.audio=true;
-    for(int scale=1;scale<=6;++scale) {view.scale=scale;fits(view);}
     for(bool wide:{false,true})for(bool pending:{false,true})for(const int percent:{50,75,100,125,150,200}){
         view.next_widescreen=wide;view.aspect_pending=pending;view.render_pending=pending;view.render_percent=percent;fits(view);
     }

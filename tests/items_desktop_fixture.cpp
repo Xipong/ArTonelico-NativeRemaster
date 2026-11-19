@@ -65,7 +65,7 @@ int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  check(co.bind_cold_boot(rp::retail_sha256),"cold boot binding");
- transport.publish_environment({true,true,false,false,1});
+ transport.publish_environment({true,true,false,1});
  for(int mode:{3,4})for(int count:{1,9,16,566})for(int scroll:{0,count>10?count-10:-1})for(int row=0;row<std::min(10,count);++row){
   if(scroll<0)continue;
   fixture(mode,count,scroll);setup_cpu();auto saved=g_cpu;auto before=dispatch_count;
@@ -103,8 +103,8 @@ int main(int argc,char **argv){try{
  // Independently exercise invalidation AFTER focus setter staged a confirm.
  for(int fault=0;fault<8;++fault){
   birth_items();present_items();click_items();run_mapping();
-  if(fault==0)transport.publish_environment({true,false,false,false,1});
-  if(fault==1)transport.publish_environment({true,true,false,false,2});
+  if(fault==0)transport.publish_environment({true,false,false,1});
+  if(fault==1)transport.publish_environment({true,true,false,2});
   if(fault==2)tick+=3;
   if(fault==3)st16(R,1);
   if(fault==4)st32(R+1032,2);
@@ -114,7 +114,7 @@ int main(int argc,char **argv){try{
    category.r[31].w[0]=0x2c44c0;category.r[29].w[0]=R-96;
    check(co.selector_pressed(category,std::span<std::uint8_t>(g_ram,kRamSize),0x1000)==0x1000,"category native input changed");}
   check(run_input()!=1,"retired pending Items click confirmed");
-  st32(0xadea30,0);transport.publish_environment({true,true,false,false,1});
+  st32(0xadea30,0);transport.publish_environment({true,true,false,1});
  }
  // Wheel moves focus through the actual setter/clamp and can cross the
  // visible-row boundary. No confirm or global pad word is manufactured.
@@ -136,8 +136,8 @@ int main(int argc,char **argv){try{
  }
  for(int failure=0;failure<10;++failure){
   birth_items();present_items(failure!=0);click_items(failure==1?301:40,failure==2?139:147);
-  if(failure==3) transport.publish_environment({true,false,false,false,1});
-  if(failure==4) transport.publish_environment({true,true,false,false,2});
+  if(failure==3) transport.publish_environment({true,false,false,1});
+  if(failure==4) transport.publish_environment({true,true,false,2});
   if(failure==5) { auto c=g_cpu;c.r[29].w[0]=R;co.items_observe(c,0x2c54bc,ram()); }
   if(failure==6) st16(R,1);
   if(failure==7) st32(R+1032,2);
@@ -145,7 +145,7 @@ int main(int argc,char **argv){try{
   if(failure==9) st32(0xadea30,1);
   auto before=dispatch_count;run_mapping();
   check(before==dispatch_count,"stale/inactive/foreign geometry dispatched");
-  st32(0xadea30,0);transport.publish_environment({true,true,false,false,1});
+  st32(0xadea30,0);transport.publish_environment({true,true,false,1});
  }
  // Nested native dialog blocks pointer and can reacquire a new ACK on return.
  birth_items();present_items();st16(R,1);co.frame_boundary(ram());check(co.owner()==dp::Owner::none,"hidden parent owns input");
@@ -153,7 +153,7 @@ int main(int argc,char **argv){try{
  check(dispatch_count==before+1&&run_input()==1,"returned Items cannot reacquire source ownership");
  // Source-bound keyboard admission survives wide/aspect fallback; pointer
  // never borrows that permission for unproved screen coordinates.
- transport.publish_environment({true,true,false,true,2});birth_items();present_items(true,false);
+ transport.publish_environment({true,true,true,2});birth_items();present_items(true,false);
  check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"Items wide source keyboard lease missing");
  click_items();before=dispatch_count;run_mapping();check(before==dispatch_count,"wide Items pointer admitted");
  st16(R,1);co.frame_boundary(ram());check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"nested Items retained keyboard lease");

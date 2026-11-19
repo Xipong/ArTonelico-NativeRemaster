@@ -26,6 +26,8 @@ struct SDL_DisplayMode {int w=1920,h=1080,refresh_rate=60;};
 int SDL_GetWindowDisplayIndex(int *window) {assert(window==g_window);return 0;}
 int SDL_GetDesktopDisplayMode(int display,SDL_DisplayMode *mode) {assert(display==0);*mode={};return 0;}
 int SDL_GetCurrentDisplayMode(int display,SDL_DisplayMode *mode) {assert(display==0);*mode={};return 0;}
+int SDL_GetNumDisplayModes(int display) {assert(display==0);return 0;}
+int SDL_GetDisplayMode(int,int,SDL_DisplayMode *) {std::abort();}
 struct MenuBoundary { bool open=false; bool is_open() const {return open;} } g_menu;
 host_settings::Session g_settings;
 host_settings::Video g_live_video;
@@ -38,8 +40,6 @@ bool set_player_video(const host_settings::Video &v,std::string &error) {
 }
 namespace ps2 {
 Options g_options;
-bool external=false;
-bool external_gs_selected(){return external;}
 unsigned loads=0;
 void quick_request(QuickKey key){if(key==QuickKey::load)++loads;}
 }
@@ -65,9 +65,9 @@ bool send(page::Command c,int step=1){
 int main(int argc,char **argv){
     assert(argc==2);
     g_settings.path=std::filesystem::path(argv[1])/"player.ini";
-    {std::ofstream f(g_settings.path);f<<"[launcher]\nlanguage=japanese\nwidth=1920\nheight=1080\nfullscreen=0\nfps_limit=60\ncursor_scale=100\nscale=6\n";}
+    {std::ofstream f(g_settings.path);f<<"[launcher]\nlanguage=japanese\nwidth=1920\nheight=1080\nfullscreen=0\nfps_limit=60\ncursor_scale=100\nrender_percent=100\n";}
     g_settings.current.width=1920;g_settings.current.height=1080;
-    g_settings.current.fps=60;g_settings.current.scale=6;g_settings.current.cursor=100;
+    g_settings.current.fps=60;g_settings.current.render_percent=100;g_settings.current.cursor=100;
     g_settings.boot=g_settings.current;
     g_live_video=g_settings.current;
     service_system_settings();assert(page::snapshot.available && !g_system_settings);
@@ -114,17 +114,21 @@ int main(int argc,char **argv){
     assert(send(page::Command::apply) && !page::snapshot.preview && setter_calls==live_calls);
     expected_display["widescreen"]="1";
     auto saved_display=at1_player_settings::read_player(g_settings.path);
-    assert(saved_display==expected_display && saved_display.at("scale")=="6");
+    assert(saved_display==expected_display && saved_display.at("render_percent")=="100");
     assert(page::snapshot.aspect_pending && !g_live_video.widescreen);
     assert(page::snapshot.unchanged && !page::snapshot.save_for_restart);
     assert(send(page::Command::render_percent));
-    assert(page::snapshot.render_percent==50 && page::snapshot.render_pending);
+    assert(page::snapshot.render_percent==125 && page::snapshot.render_pending);
     assert(send(page::Command::render_percent,-1));
-    assert(page::snapshot.render_percent==0 && page::snapshot.scale==6 && !page::snapshot.render_pending);
+    assert(page::snapshot.render_percent==100 && !page::snapshot.render_pending);
     assert(send(page::Command::render_percent));
     assert(send(page::Command::cancel));
     assert(at1_player_settings::read_player(g_settings.path)==saved_display);
     assert(send(page::Command::begin));assert(send(page::Command::display));
+    assert(send(page::Command::render_percent,-1));
+    assert(page::snapshot.render_percent==75);
+    assert(send(page::Command::render_percent,-1));
+    assert(page::snapshot.render_percent==50);
     assert(send(page::Command::render_percent,-1));
     assert(page::snapshot.render_percent==200);
     assert(send(page::Command::apply) && !page::snapshot.preview && setter_calls==live_calls);
@@ -133,20 +137,20 @@ int main(int argc,char **argv){
     assert(!ps2::g_options.widescreen && page::snapshot.render_pending && page::snapshot.aspect_pending);
     assert(send(page::Command::cancel));
     // A launch-only --render-percent/--widescreen override must not rewrite
-    // the saved legacy lane or aspect when the player keeps an FPS change.
-    auto run_override=saved_display;run_override.erase("render_percent");run_override["scale"]="4";run_override["widescreen"]="0";
+    // the saved render percentage or aspect when the player keeps an FPS change.
+    auto run_override=saved_display;run_override["render_percent"]="100";run_override["widescreen"]="0";
     at1_player_settings::atomic_ini(g_settings.path,run_override);
     g_settings.boot=g_settings.current;ps2::g_options.widescreen=true;
     assert(send(page::Command::begin));assert(send(page::Command::fps));
     assert(send(page::Command::apply));assert(send(page::Command::apply));
     const auto unrelated=at1_player_settings::read_player(g_settings.path);
-    assert(unrelated.at("scale")=="4" && unrelated.at("widescreen")=="0" && !unrelated.count("render_percent"));
+    assert(unrelated.at("render_percent")=="100" && unrelated.at("widescreen")=="0");
     assert(send(page::Command::cancel));
     // QHD 75% -> 100% saves in one confirmation, including when the app is unfocused.
     client_w=2560;client_h=1440;
     g_settings.path=std::filesystem::path(argv[1])/"qhd-player.ini";
     g_settings.current.width=client_w;g_settings.current.height=client_h;
-    g_settings.current.scale=0;g_settings.current.render_percent=75;g_settings.current.widescreen=true;
+    g_settings.current.render_percent=75;g_settings.current.widescreen=true;
     g_settings.boot=g_live_video=g_settings.current;
     // Some live fields can originate from one-run overrides. The direct save
     // must not turn them into next-boot choices or change the saved profile.
@@ -209,7 +213,7 @@ int main(int argc,char **argv){
     assert(at1_player_settings::read_player(g_settings.path)==concurrent && setter_calls==qhd_calls+2);
     g_settings.draft.render_percent=76; // invalid request cannot bypass validation by being restart-only
     assert(!send(page::Command::apply) && !page::snapshot.preview && !page::snapshot.recovery);
-    assert(g_settings.note=="invalid render resolution" && g_settings.current.render_percent==75);
+    assert(g_settings.note=="invalid render percentage" && g_settings.current.render_percent==75);
     assert(at1_player_settings::read_player(g_settings.path)==concurrent && setter_calls==qhd_calls+2);
     assert(send(page::Command::cancel));
     const int fps_before_close=g_live_video.fps;
@@ -217,7 +221,7 @@ int main(int argc,char **argv){
     auto v=system_settings_view();assert(std::string(v.note.data())=="bad ?? path");
     assert(send(page::Command::cancel));g_menu.open=true;service_system_settings();
     assert(!page::snapshot.available && !send(page::Command::begin));g_menu.open=false;
-    ps2::external=true;service_system_settings();assert(!page::snapshot.available);ps2::external=false;
+    g_window=nullptr;service_system_settings();assert(!page::snapshot.available);g_window=&window_token;
     g_settings.path.clear();assert(send(page::Command::begin));assert(send(page::Command::fps));
     assert(!send(page::Command::apply) && !g_settings.preview && g_live_video.fps==fps_before_close);
     assert(send(page::Command::display));assert(!send(page::Command::render_percent));assert(send(page::Command::cancel));

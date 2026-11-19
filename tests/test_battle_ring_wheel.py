@@ -10,8 +10,8 @@ def test_actual_ack_ring_wheel(tmp_path):
 void observe(Cpu &c,bp::Seam seam){co.battle_observe(c,seam,ram());
  if(seam!=bp::Seam::before_ring_navigation||!ring_fault)return;
  switch(ring_fault){
- case 1:transport.publish_environment({true,false,false,false,7});break;
- case 2:transport.publish_environment({true,true,false,false,8});break;
+ case 1:transport.publish_environment({true,false,false,7});break;
+ case 2:transport.publish_environment({true,true,false,8});break;
  case 3:tick+=3;break;
  case 4:st16(W+1068,1);break;
  case 5:st32(A+36,999);break;
@@ -43,12 +43,12 @@ void observe(Cpu &c,bp::Seam seam){co.battle_observe(c,seam,ram());
  setup=main.split('  birth();',1)[1].split('present();const auto before=dispatch_count;',1)[0]
  negatives='''
  for(unsigned fault=1;fault<=14;++fault){
-  if(fault==13)continue;transport.publish_environment({true,true,false,false,7});unsigned initial=0;
+  if(fault==13)continue;transport.publish_environment({true,true,false,7});unsigned initial=0;
   birth();SETUP
   present();transport.wheel(tick,300*65536/640,190*65536/448,1);ring_fault=fault;const auto before=dispatch_count;accept();
   check(ld16(W+1068)==(fault==4?1:0),"stale ring wheel moved selector");check(dispatch_count==before,"stale wheel invoked setter");st32(0xa79390,0x3dfa35d9);
  }
- transport.publish_environment({true,true,false,false,7});
+ transport.publish_environment({true,true,false,7});
 '''.replace('SETUP',setup)
  extra=r'''
  {unsigned initial=1;birth();SETUP
@@ -59,12 +59,12 @@ void observe(Cpu &c,bp::Seam seam){co.battle_observe(c,seam,ram());
   st32(0xadea30,0);accept();check(ld16(W+1068)==1,"native confirm left pending wheel");
  }
  for(unsigned mode=0;mode<3;++mode){unsigned initial=0;birth();SETUP
-  transport.publish_environment({true,true,false,mode==2,7});
+  transport.publish_environment({true,true,mode==2,7});
   if(mode==1){render_sword();submit(false);}else present();
   auto result=transport.wheel(tick,mode==0?1:300*65536/640,mode==0?1:190*65536/448,1);
   if(mode)check(!result.owned,"failed ACK/wide ring admitted");accept();check(ld16(W+1068)==0,"unproven ring wheel moved");
  }
- transport.publish_environment({true,true,false,false,7});
+ transport.publish_environment({true,true,false,7});
 '''.replace('SETUP',setup)
  negatives+=extra
  marker=' std::cout<<"battle desktop kernel/coordinator immutable ACK + original setter/command/target PASS'

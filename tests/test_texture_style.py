@@ -21,4 +21,4 @@ def test_real_submit_descriptor_policy_does_not_mutate_guest_setup():
     gpu=ROOT/'upstream/runtime/runtime/src/gs/gpu'
     assert 'let fmt = data[h + 7u] & 255u;' in (gpu/'gs.wgsl').read_text()
     assert '(data[h + 7u] & 256u) != 0u' in (gpu/'gs.wgsl').read_text()
-    assert '(decoded[h + 7u] & 256u) != 0u' in (gpu/'hwdraw.wgsl').read_text()
+    assert '(scene_arena[h + 7u] & 256u) != 0u' in (gpu/'hwdraw.wgsl').read_text()

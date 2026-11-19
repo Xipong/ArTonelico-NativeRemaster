@@ -12,7 +12,7 @@
 #include <iterator>
 #include "ps2/mmi.hpp"
 #include "at1_native_music.hpp"
-#include "native_lossless_game.hpp"
+#include "ps2/native_lossless_game.hpp"
 #include <span>
 namespace ps2 {bool g_watch_on=false;alignas(16) std::uint8_t g_ram[32*1024*1024]{};std::uint8_t g_spr[16384]{};}
 namespace proof {using namespace ps2;

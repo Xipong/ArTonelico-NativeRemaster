@@ -78,7 +78,7 @@ int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  check(co.bind_cold_boot(rp::retail_sha256),"cold boot binding");
- transport.publish_environment({true,true,false,false,1}); // no manual set_environment
+ transport.publish_environment({true,true,false,1}); // no manual set_environment
  // Exact native bounded call: all clicked slots, both modes, both getter routes.
  // Every success compares the ENTIRE CPU and charged native budget, including
  // vector/FPU/COP0/hi/lo/upper lanes, PC/RA and the previously latched r15.
@@ -122,8 +122,8 @@ int main(int argc,char **argv){try{
  }
  for(int failure=0;failure<23;++failure){
   birth_recipe();present_recipe(failure!=0);click_recipe(failure==1?301:40,failure==2?139:147);
-  if(failure==3)transport.publish_environment({true,false,false,false,1});
-  if(failure==4)transport.publish_environment({true,true,false,false,2});
+  if(failure==3)transport.publish_environment({true,false,false,1});
+  if(failure==4)transport.publish_environment({true,true,false,2});
   if(failure==5){g_cpu.r[19].w[0]=R;g_cpu.r[14].sw[0]=0;seam_313558(g_cpu);}
   if(failure==6){g_cpu.r[16].w[0]=R;seam_317490(g_cpu);}
   if(failure==7)st16(L+21554,0),st8(SEL+1,1);
@@ -135,13 +135,13 @@ int main(int argc,char **argv){try{
   if(failure==20){setup_cpu();g_cpu.budget=191;mapping_native(g_cpu,0,0);}else run_mapping();
   if(failure==22){check(ld16(G+1088)==0,"held controller navigation lost arbitration");st32(0xadea28,0);}
   if(failure==21){g_cpu.r[19].w[0]=R;g_cpu.r[14].sw[0]=-1;seam_313558(g_cpu);}
-  if(failure==12)transport.publish_environment({true,true,true,false,1});
-  if(failure==13)transport.publish_environment({true,true,false,true,1});
+  if(failure==12)transport.publish_environment({false,true,false,1});
+  if(failure==13)transport.publish_environment({true,true,true,1});
   if(failure==14)st16(F+28810,104);
   const auto result=run_input(failure==15?1:failure==16?2:failure==17?3:failure==18?4:failure==19?5:0);
   check(result!=1,"failed/foreign/stale recipe input confirmed");
   check(ld32(0xadea30)==unsigned(failure==8?0x20:0),"global pad changed");st32(0xadea30,0);
-  transport.publish_environment({true,true,false,false,1});co.frame_boundary(ram());
+  transport.publish_environment({true,true,false,1});co.frame_boundary(ram());
  }
  // Exact ACK snapshot: a later draw with a disjoint x origin cannot replace
  // the earlier immutable submitted geometry. Restore live geometry to that
@@ -157,28 +157,28 @@ int main(int argc,char **argv){try{
  // Held native input and expired pointer images must not pulse the keyboard
  // lease. Exercise the real mapping with ordinary pad state still intact.
  for(bool wide:{false,true}){
- transport.publish_environment({true,true,false,wide,1});
+ transport.publish_environment({true,true,wide,1});
  birth_recipe();check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe birth inherited lease");
  present_recipe();check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe ACK lacks keyboard lease");
  if(wide)check(!transport.click(tick,5000,20000,false).owned,"wide recipe leaked pointer geometry");
  for(unsigned frame=0;frame<120;++frame){++tick;co.frame_boundary(ram());st32(0xadea28,0x1000);run_mapping();
  check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe held navigation lost lifetime");
  check(ld32(0xadea28)==0x1000,"recipe mapping changed native held pad");}
- st32(0xadea28,0);transport.publish_environment({true,false,false,wide,1});co.frame_boundary(ram());
+ st32(0xadea28,0);transport.publish_environment({true,false,wide,1});co.frame_boundary(ram());
  check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe focus retained lease");
- transport.publish_environment({true,true,false,wide,1});co.frame_boundary(ram());
+ transport.publish_environment({true,true,wide,1});co.frame_boundary(ram());
  check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe focus regain invented ACK");
  present_recipe();check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe new ACK missing");
  g_cpu.r[19].w[0]=R;g_cpu.r[14].sw[0]=0;seam_313558(g_cpu);
  check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"recipe native exit retained lease");
  }
- transport.publish_environment({true,true,false,false,1});
+ transport.publish_environment({true,true,false,1});
  // Actual wide producer + immutable submit/ACK + original setter and confirm.
  std::string wide_error;auto &wide=at1_widescreen::session();
  check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),wide_error),wide_error.c_str());
  packet_mode=true;
  for(int mode:{3,4})for(int scroll:{0,4}) {
-  transport.publish_environment({true,true,false,true,3});birth_recipe(mode,scroll);
+  transport.publish_environment({true,true,true,3});birth_recipe(mode,scroll);
   check(wide.begin_frame(tick+1),"wide packet frame");present_recipe();
   auto prior=dispatch_count;click_recipe(40,147);run_mapping();
   check(dispatch_count==prior,"uncompressed old X hit wide list");
@@ -190,14 +190,14 @@ int main(int argc,char **argv){try{
   birth_recipe();check(wide.begin_frame(tick+1),"wide refusal frame");
   packet_mode=failure!=0;
   present_recipe(failure!=1,failure!=2);
-  if(failure==3)transport.publish_environment({true,true,false,true,4});
+  if(failure==3)transport.publish_environment({true,true,true,4});
   auto prior=dispatch_count;click_recipe(40,147);run_mapping();
   check(dispatch_count==prior,"uncompressed old X hit wide list");
   click_recipe(110,147);run_mapping();
   check(dispatch_count==prior,"unproven/failed ACK/wrong aspect/stale viewport admitted");
-  wide.finish_frame(tick);transport.publish_environment({true,true,false,true,3});
+  wide.finish_frame(tick);transport.publish_environment({true,true,true,3});
  }
- transport.publish_environment({true,true,false,false,5});packet_mode=false;
+ transport.publish_environment({true,true,false,5});packet_mode=false;
  // No detached fallback is installed after reset/unwind/cancel.
  birth_recipe();present_recipe();click_recipe();co.cancel();run_mapping();check(run_input()!=1,"cancel kept recipe click");
  std::cout<<"recipe desktop kernel/coordinator PASS\n";return 0;

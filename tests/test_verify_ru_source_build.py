@@ -39,50 +39,6 @@ class SourceVerificationGuards(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 runner.batch_text('C:\\work', [['tool.exe', value]], 'C:\\temp')
 
-    def test_binding_verifies_content_and_canonical_relative_names(self):
-        (self.root / 'good.hpp').write_bytes(b'original')
-        binding = {'base_revision': runner.BASE, 'files': {'good.hpp': runner.sha(self.root / 'good.hpp')}}
-        self.assertEqual(runner.check_binding(self.root, binding), 1)
-        (self.root / 'good.hpp').write_bytes(b'tampered')
-        with self.assertRaisesRegex(ValueError, 'binding mismatch'):
-            runner.check_binding(self.root, binding)
-        binding['files'] = {'../escape.hpp': '0' * 64}
-        with self.assertRaisesRegex(ValueError, 'unsafe relative'):
-            runner.check_binding(self.root, binding)
-
-
-    def test_name_stage_is_optional_but_follows_ui_for_complete_module(self):
-        self.assertEqual(runner.stages_for(self.root), runner.STAGES)
-        header = self.root / 'runtime/include/at1_name_text.hpp'
-        source = self.root / 'runtime/src/at1_name_text.cpp'
-        header.parent.mkdir(parents=True)
-        header.write_text('// source')
-        with self.assertRaisesRegex(ValueError, 'partial'):
-            runner.stages_for(self.root)
-        source.parent.mkdir(parents=True)
-        source.write_text('// source')
-        self.assertEqual(runner.stages_for(self.root), (*runner.STAGES, 'name_text'))
-        source.unlink()
-        source.symlink_to(header)
-        with self.assertRaisesRegex(ValueError, 'symlink'):
-            runner.stages_for(self.root)
-
-    def test_native_slices_are_atomic_and_last_after_names(self):
-        paths=[self.root/'runtime'/sub/(stem+ext)
-               for stem in ('at1_native_resources','at1_native_lzr','at1_native_music','at1_name_text')
-               for sub,ext in (('include','.hpp'),('src','.cpp'))]
-        paths[0].parent.mkdir(parents=True)
-        paths[0].write_text('// header')
-        with self.assertRaisesRegex(ValueError,'partial'):
-            runner.stages_for(self.root)
-        for path in paths:
-            path.parent.mkdir(parents=True,exist_ok=True)
-            path.write_text('// source')
-        self.assertEqual(runner.stages_for(self.root),(*runner.STAGES,'name_text','resource','audio'))
-        paths[1].unlink();paths[1].symlink_to(paths[0])
-        with self.assertRaisesRegex(ValueError,'symlink'):
-            runner.stages_for(self.root)
-
     def test_inventory_refuses_symlink_inputs(self):
         (self.root / 'plain').write_bytes(b'x')
         (self.root / 'link').symlink_to(self.root / 'plain')
@@ -103,10 +59,12 @@ class SourceVerificationGuards(unittest.TestCase):
             path.mkdir()
         (generated / 'table.cpp').write_bytes(b'// generated fake')
         (native / 'CMakeCache.txt').write_text('PS2_GAME_LIB:FILEPATH=\nPS2_RUNTIME_LIB:FILEPATH=\nCMAKE_CACHEFILE_DIR:INTERNAL=Z:/mapped build\n')
-        (native / 'hw_sync_wgsl.cpp').write_bytes(b'// actual CMake-generated shader unit')
+        (native / 'hw_wgsl.cpp').write_bytes(b'// actual CMake-generated shader unit')
         commands = [{'file': 'C:/generated/table.cpp'},
                     {'file': 'C:/runtime/runtime/src/memory.cpp'},
-                    {'file': 'Z:/mapped build/hw_sync_wgsl.cpp'}]
+                    {'file': 'C:/runtime/host/main.cpp', 'command': '-DAT1_EMBEDDED_PLAYER -DPS2_GPU -DPS2_WINDOW'},
+                    {'file': 'C:/port_launcher.cpp', 'command': '-DAT1_EMBEDDED_PLAYER'},
+                    {'file': 'Z:/mapped build/hw_wgsl.cpp'}]
         (native / 'compile_commands.json').write_text(json.dumps(commands))
         for name in ('libps2game.a', 'libps2runtime.a', 'build.ninja'):
             (native / name).write_bytes(b'new fake evidence')
@@ -120,7 +78,7 @@ class SourceVerificationGuards(unittest.TestCase):
                 runner.compile_contract(native, runtime, generated)
             (objects / 'table.cpp.obj').write_bytes(b'fake object')
             result = runner.compile_contract(native, runtime, generated)
-            commands[-1]['file'] = 'C:/foreign/hw_sync_wgsl.cpp'
+            commands[-1]['file'] = 'C:/foreign/hw_wgsl.cpp'
             (native / 'compile_commands.json').write_text(json.dumps(commands))
             with self.assertRaisesRegex(ValueError, 'foreign compile source'):
                 runner.compile_contract(native, runtime, generated)

@@ -75,9 +75,7 @@ audio.instrument(w/'resource',w/'audio',elf,audio.snapshot(w/'resource',elf))
             ep.put(case.project,'native/'+name,data)
             ep.put(case.runtime,port.runtime_native_path(name),data)
         # Full source closure is obtained from the actual current producer.
-        slice_tools=port.slice_source_tools((producer/'tools/asset_registry.py').read_bytes(),
-            (producer/'tools/artonelico_resources.py').read_bytes(),(producer/'tools/instrument_resource_units.py').read_bytes(),
-            lambda name:(producer/name).read_bytes())
+        slice_tools=port.SLICE_TOOLS
         for name in (*slice_tools,*build.texture_label_source_files(producer),*EDIT_TOOLS,
                      'config/native-resource-package.json','tools/input_source_profiles.py'):
             ep.put(case.project,name,(producer/name).read_bytes())

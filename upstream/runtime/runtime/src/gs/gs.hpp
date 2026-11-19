@@ -1,7 +1,6 @@
 #pragma once
 
 #include "ps2/cpu.hpp"
-#include "pcsx2gs_api.h"
 #include "ps2/system.hpp"
 
 #include <cstdint>
@@ -67,7 +66,7 @@ void write_privileged(std::uint32_t address, std::uint64_t value);
 void vblank(bool start);
 bool interlaced_odd_field();
 
-// Base pointer and buffer width of the texture's mip levels 0 to 6 (TEX0, TEX1 MTBA, MIPTBP1/2), the same for both renderers.
+// Base pointer and buffer width of the texture's mip levels 0 to 6 (TEX0, TEX1 MTBA, MIPTBP1/2), for native texture sampling.
 void mip_levels(const Context &c, std::uint32_t bp[7], std::uint32_t bw[7]);
 std::uint32_t address32(std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y);
 std::uint32_t read_pixel(std::uint32_t psm, std::uint32_t bp, std::uint32_t bw, std::uint32_t x, std::uint32_t y);
@@ -85,8 +84,6 @@ struct DisplayOverlay {
 
 struct DisplayRegs {
     std::uint64_t pmode, smode2, dispfb[2], display[2];
-    // Complete privileged snapshot captured by the producer, never late global reads on render.
-    Pcsx2GsPrivRegs external{};
 };
 DisplayRegs display_regs();
 
@@ -95,7 +92,7 @@ bool display(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uin
 // Frame for hosts that draw it themselves, with interlaced fields blended like present(); may lag a frame.
 bool copy_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 bool copy_frame(const DisplayRegs &regs, std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
-bool attach_window(int kind, void *display, std::uint64_t window, void *surface, const char *selector, std::uint32_t width, std::uint32_t height);
+bool attach_window(int kind, void *display, std::uint64_t window, void *surface, std::uint32_t width, std::uint32_t height);
 void resize_window(std::uint32_t width, std::uint32_t height);
 bool present();
 bool present(const DisplayRegs &regs);

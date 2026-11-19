@@ -7,7 +7,7 @@
 
 Writes into --out: run.log (the runner's output), device.wav (PS2_AUDIO_DUMP: the sound as it went to the device), heard.wav
 (PS2_AUDIO_HEARD: what the speaker played, silence included), chip.wav (PS2_DUMP_AUDIO: what the sound chip made) and prints the
-[audio] lines of the log. Needs the game built (scripts/port.sh) and the saved states of docs/gow2-play.md in games/gow2/play.
+[audio] lines of the log. Needs an existing game runner and the saved states of docs/gow2-play.md in games/gow2/play.
 On the shared laptop start it through wt/slot.py: python wt/slot.py run <lane> -- python scripts/soundcheck.py ...
 docs/sound.md says what the numbers mean.
 """

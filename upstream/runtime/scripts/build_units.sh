@@ -1,4 +1,4 @@
-# Sourced by port.sh: ps2_ninja <build folder> [ninja arguments...] runs ninja on a game's build folder and survives a compiler
+# Compiler recovery helper for prepared Ninja build folders: ps2_ninja <build folder> [ninja arguments...] runs ninja on a game's build folder and survives a compiler
 # that crashes on one generated unit (public issue 50: clang-23 died on unit_0096.cpp of Chronicles of Narnia).
 #
 # What it does when ninja fails:
@@ -14,7 +14,7 @@
 #   3. The steps are kept in <build folder>/lowopt.txt, which cmake/lowopt.cmake reads, so the next rounds build that unit the same way.
 #      A file that compiles fine is never touched: no list, no change to any flag.
 # PS2_LOWOPT=0 turns the retries off (the build then stops at the first crash as it always did).
-# Needs: $py (an array with a Python 3, set by port.sh) and, for the job count, $ninja_jobs (e.g. "-j5", may be empty).
+# Needs: $py (an array with a Python 3) and, for the job count, $ninja_jobs (e.g. "-j5", may be empty).
 
 # ps2_ninja_decide <ninja.log> <lowopt.txt>: reads the log, finds the files that crashed the compiler, moves each one a step down in
 # lowopt.txt and says so. Exit 0: something changed, build again. Exit 1: nothing left to try. Exit 2: no compiler crash in the log.

@@ -3,7 +3,7 @@
 
   python3 scripts/hwdiff.py PAINTER.ppm CARD.ppm
   python3 scripts/hwdiff.py --prefix shot                      # shot-compute.ppm against shot-hw.ppm (what PS2_GPU_BENCH_SHOT writes)
-  python3 scripts/hwdiff.py --pair all a-compute.ppm a-hw.ppm --pair glow b-compute.ppm b-hw.ppm   # one row per pair, e.g. per class of PS2_GPU_HW_ONLY
+  python3 scripts/hwdiff.py --pair all a-compute.ppm a-hw.ppm --pair glow b-compute.ppm b-hw.ppm   # one row per capture pair
   python3 scripts/hwdiff.py A.ppm B.ppm --crop 100,80,64,64 --out crop    # crop-painter.png, crop-card.png, crop-diff4.png (difference times 4)
   python3 scripts/hwdiff.py --self-test
 

@@ -1,0 +1,157 @@
+"""Complete current package inputs, with invented PE/AOT boundaries.
+
+The native code, profiles and transform tools are real. The generated unit and
+receipts describe synthetic exporter data only; they do not certify retail AOT,
+Windows linking, playback or gameplay. Production validators run unchanged.
+"""
+from pathlib import Path
+import json
+
+
+def install(test, port, project, put, json_put):
+    build = port.build_helper()
+    runtime = project / 'upstream/runtime'
+    mappings = {}
+    for group in ('TEXT_NATIVE_SOURCES', 'RU_NATIVE_SOURCES', 'SYSTEM_NATIVE_SOURCES',
+                  'NAME_NATIVE_SOURCES', 'HD_NATIVE_SOURCES', 'TEXTURE_LABEL_NATIVE_SOURCES',
+                  'BATTLE_NATIVE_SOURCES', 'GAME_DATA_NATIVE_SOURCES', 'SLICE_NATIVE_SOURCES',
+                  'POINTER_NATIVE_SOURCES', 'DESKTOP_NATIVE_SOURCES', 'RECIPE_DESKTOP_NATIVE_SOURCES'):
+        mappings.update(getattr(build, group))
+    mappings.update({'native/' + name: 'runtime/include/' + name for name in build.HOST_SUPPORT_HEADERS})
+    mappings['native/at1_player_settings.hpp'] = 'host/at1_player_settings.hpp'
+    for stem in ('at1_widescreen', 'at1_fastboot'):
+        for suffix, folder in (('hpp', 'include'), ('cpp', 'src')):
+            mappings[f'native/{stem}.{suffix}'] = f'runtime/{folder}/{stem}.{suffix}'
+    for public, staged in mappings.items():
+        data = (project / public).read_bytes()
+        put(test.project, public, data)
+        put(test.runtime, staged, data)
+    # These are public source dependencies, never an imported game or binary.
+    for source in (project / 'tools').glob('*.py'):
+        put(test.project, 'tools/' + source.name, source.read_bytes())
+    for name in ('config/native-resource-profile.json', build.UI_PROFILE_SOURCE,
+                 build.TEXTURE_LABEL_PROFILE, port.PC_SETTINGS_TEXT_SAMPLE,
+                 port.PC_SETTINGS_TEXT_GUIDE, 'localization/README.md'):
+        put(test.project, name, (project / name).read_bytes())
+    for name in (*build.ADX_SOURCES, *port.COMPONENT_CONSUMERS,
+                 'runtime/include/ps2/battle_pointer_setter.hpp',
+                 'runtime/include/ps2/recipe_pointer_setter.hpp',
+                 'runtime/include/ps2/items_target_setter.hpp',
+                 'host/main.cpp', 'host/music_capture_file.hpp'):
+        if name != 'CMakeLists.txt':
+            put(test.runtime, name, (runtime / name).read_bytes())
+    put(test.runtime, 'runtime/src/kernel.cpp', '// invented setter boundary; not executed\n')
+    put(test.runtime, 'runtime/src/system.cpp', '// invented source inventory boundary\n')
+    put(test.runtime, 'CMakeLists.txt', '# complete synthetic native source inventory\n' +
+        '\n'.join(sorted({n for n in (*mappings.values(), *build.ADX_SOURCES) if n.endswith('.cpp')})) + '\n')
+    shader = (project / port.HD_SAMPLING_SOURCE).read_bytes()
+    put(test.project, port.HD_SAMPLING_SOURCE, shader)
+    put(test.runtime, 'runtime/src/gs/gpu/gs.wgsl', b'// invented shader consumer\n' + shader + b'\n')
+    test.native_receipt['canonical_native_sources'] = {name: port.digest(test.project / name) for name in mappings}
+    test.native_receipt['canonical_native_sources'][port.HD_SAMPLING_SOURCE] = port.digest(test.project / port.HD_SAMPLING_SOURCE)
+    test.native_receipt['entrypoint_source_files'] = {name: port.digest(test.project / name) for name in port.EMBEDDED_ENTRY_SOURCES}
+    test.native_receipt['build_driver'] = {'path': '/synthetic/build_windows.py', **port.binding(test.project / 'tools/build_windows.py')}
+    test.native_receipt['native_hd'] = test.hd_stamp()
+    generated = test.root / 'synthetic native generated'
+    for name in ('unit_0000.cpp', 'unit_0001.cpp', 'unit_0005.cpp', 'unit_0006.cpp'):
+        put(generated, name, '// invented AOT; package integrity fixture only\n')
+    test.native_receipt['generated'] = str(generated)
+    canonical = test.native_receipt['canonical_native_sources']
+    profile = build.ui_source_profile(test.project)
+    ui_profile = json.loads((test.project / build.UI_PROFILE_SOURCE).read_text())
+    label_sources = build.texture_label_source_files(test.project)
+    resource = build.resource_manifest_binding(test.project)
+    test.native_receipt['resource_manifest'] = resource
+    for mode, filename in build.NATIVE_TRANSFORMS:
+        script = test.project / ('tools/instrument_' + mode + '_units.py')
+        inputs = {p.name: port.digest(p) for p in generated.iterdir()}
+        record = {'format': 'synthetic-exporter-' + mode, 'fixture': True,
+                  'instrumenter_sha256': port.digest(script),
+                  'input': {'elf_sha256': port.RESOURCE_ELF_SHA, 'files': inputs}, 'files': dict(inputs)}
+        hooks = {'script': {'path': '/synthetic/' + script.name, **port.binding(script)},
+                 'raw_inputs': {'generated_files': {name: {'sha256': value} for name, value in inputs.items()
+                                                    if Path(name).suffix in build.CPP_SUFFIXES}}}
+        if mode == 'ui_text':
+            by_group = lambda group: [f"{int(h['address'], 16):08X}" for h in ui_profile['hooks'] if h['group'] == group]
+            modules = ('at1_ui_text.cpp', 'at1_ui_text.hpp', 'at1_input_prompts.cpp',
+                       'at1_input_prompts.hpp', 'at1_text_layout.hpp', *port.SYSTEM_UI_FILES)
+            record.update(format='at1-ui-unit-output-v1', source_profile=profile,
+                          module_sources={'native/' + n: canonical['native/' + n] for n in modules},
+                          hooks={pc: 'unit_0000.cpp' for pc in by_group('ui')},
+                          prompt_hooks={pc: 'unit_0000.cpp' for pc in by_group('prompt')},
+                          delegated_metrics=by_group('metric'), delegated_copies=by_group('copy'),
+                          system_widgets={'unit': 'unit_0000.cpp', 'entry': '002CD860', 'fixture': True})
+            record['input'].update(format='at1-ui-unit-input-v2', profile_id=profile['id'], profile_sha256=profile['sha256'])
+            hooks.update(source_profile=profile,
+                         staged_module_sources={port.runtime_native_path(n): canonical['native/' + n] for n in modules})
+        elif mode == 'name_text':
+            hooks['staged_module_sources'] = {port.runtime_native_path(n): canonical['native/' + n] for n in port.NAME_NATIVE_FILES}
+        elif mode == 'battle_pointer':
+            hooks['staged_module_sources'] = {port.runtime_native_path(n): canonical['native/' + n] for n in port.BATTLE_NATIVE_FILES}
+            hooks['setter_sources'] = {n: port.binding(test.runtime / n) for n in
+                                      ('runtime/src/kernel.cpp', 'runtime/include/ps2/battle_pointer_setter.hpp')}
+        elif mode in ('resource', 'audio'):
+            adapters = (build.resource_profile(test.project).adapter_sources(test.project) if mode == 'resource' else
+                        {'native/' + n: canonical['native/' + n] for n in
+                         ('at1_native_music.hpp', 'at1_native_music.cpp', 'at1_audio_contract.hpp',
+                          'at1_audio_codec.hpp', 'at1_audio_trace.hpp', 'at1_audio_loop_contract.hpp',
+                          'at1_audio_guest_read.inc', 'at1_audio_trace.inc', 'at1_audio_replacement.inc',
+                          'at1_audio_loop.inc', 'at1_audio_adx.inc')})
+            pcs = (set(port.RESOURCE_CURRENT_HOOK_PCS).union(*port.RESOURCE_OPTIONAL_HOOK_PCS.values())
+                   if mode == 'resource' else {f'{i:08X}' for i in range(37)})
+            record.update(format=build.SLICE_FORMATS[mode], adapter_sources=adapters,
+                          hooks={pc: 'unit_0000.cpp' for pc in pcs})
+        elif mode == 'texture_label':
+            modules = {**build.TEXTURE_LABEL_NATIVE_SOURCES,
+                       'native/at1_native_ui.hpp': 'runtime/include/at1_native_ui.hpp'}
+            record.update(format='at1-texture-label-unit-output-v2',
+                          profile_sha256=label_sources[build.TEXTURE_LABEL_PROFILE]['sha256'],
+                          module_sources={n: canonical[n] for n in modules},
+                          hooks={'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp',
+                                 '00114A04': 'unit_0005.cpp', '001069D0': 'unit_0001.cpp',
+                                 '001068C0': 'unit_0001.cpp', '00106A90': 'unit_0001.cpp',
+                                 '00106BF4': 'unit_0001.cpp', '00106320': 'unit_0001.cpp'})
+            record['input']['profile_sha256'] = record['profile_sha256']
+            hooks.update(source_files=label_sources, staged_module_sources={mirror: canonical[n] for n, mirror in modules.items()})
+        receipt = json_put(generated, filename, record)
+        hooks['receipt'] = {'path': str(receipt), **port.binding(receipt)}
+        test.native_receipt[mode + '_hooks'] = hooks
+    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
+    test.native_receipt['native_slices'] = build.validate_slice_receipts(generated, test.runtime, test.native_receipt, test.project)
+    test.rebind_runtime_receipt()
+    test.complete_native_profile = True
+
+
+def bind_invented_elf(test, port, elf_sha256, json_put):
+    """Bind synthetic component bytes without bypassing producer validators.
+
+    Component import/export tests substitute one exact tiny ELF identity at the
+    test seam. Every generated-stage digest and texture profile follows that
+    identity. This does not qualify retail hooks, compiled code or gameplay.
+    """
+    build = port.build_helper()
+    generated = Path(test.native_receipt['generated'])
+    test.native_receipt['elf_sha256'] = elf_sha256
+    profile = json.loads((test.project / build.TEXTURE_LABEL_PROFILE).read_text())
+    profile['elf_sha256'] = elf_sha256
+    json_put(test.project, build.TEXTURE_LABEL_PROFILE, profile)
+    sources = build.texture_label_source_files(test.project)
+    test.native_receipt['texture_label_hooks']['source_files'] = sources
+    inputs = {p.name: port.digest(p) for p in generated.iterdir() if p.suffix in build.CPP_SUFFIXES}
+    for mode, filename in build.NATIVE_TRANSFORMS:
+        path = generated / filename
+        record = json.loads(path.read_text())
+        record['input'].update(elf_sha256=elf_sha256, files=dict(inputs))
+        record['files'] = dict(inputs)
+        if mode == 'texture_label':
+            record['profile_sha256'] = sources[build.TEXTURE_LABEL_PROFILE]['sha256']
+            record['input']['profile_sha256'] = record['profile_sha256']
+        json_put(generated, filename, record)
+        hooks = test.native_receipt[mode + '_hooks']
+        hooks['receipt'] = {'path': str(path), **port.binding(path)}
+        hooks['raw_inputs'] = {'generated_files': {name: {'sha256': value} for name, value in inputs.items()
+                                                 if Path(name).suffix in build.CPP_SUFFIXES}}
+        inputs[filename] = port.digest(path)
+    test.native_receipt['ui_source_profile'] = build.validate_ui_profile_receipt(generated, test.native_receipt, test.project)
+    test.native_receipt['native_slices'] = build.validate_slice_receipts(generated, test.runtime, test.native_receipt, test.project)
+    test.rebind_runtime_receipt()

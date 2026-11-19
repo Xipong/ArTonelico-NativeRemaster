@@ -5,7 +5,7 @@ s={};r={};s[0]=s[40]=2048;s[3]=s[43]=1;s[10]=s[50]=639u<<16;s[11]=s[51]=447u<<16
 s[40]|=2|16;s[52]=64;s[53]=10;s[54]=1;s[55]=10|(9<<8);
 for(int i=0;i<4;++i){auto*q=r.data()+28*i;q[0]=i==0?0:1;q[1]=1;q[6]=std::bit_cast<unsigned>(640.f);q[7]=std::bit_cast<unsigned>(448.f);q[18]=std::bit_cast<unsigned>(640.f*16);q[19]=std::bit_cast<unsigned>(448.f*16);}
 };
-auto run=[&](unsigned count){LiveBatch b{};b.prims=r.data();b.prim_count=count;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;scene_batch(b,false,~0u,{});};
+auto run=[&](unsigned count){SceneBatch b{};b.prims=r.data();b.prim_count=count;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;scene_batch(b,false,~0u,{});};
 reset();run(3);check(SC.valid);check(LV.ops.size()==5); // clear draw, copy, feedback draw, fresh copy, feedback draw
 for(unsigned i=0;i<5;++i){check(LV.ops[i].kind==(i%2?LOp::Copy:LOp::Draw));if(i%2){check(LV.ops[i].rect[2]==2557&&LV.ops[i].rect[3]==1439);}else{check(LV.ops[i].clear==(i==0));check((LV.ops[i].src!=nullptr)==(i!=0));check(LV.ops[i].run_count==1);}}
 check(LV.setups.size()==4*48);check(LV.setups[2*48+41]==8&&LV.setups[3*48+41]==8);check(LV.setups[48+41]==0);
@@ -24,7 +24,7 @@ reset();s[50]=100|(200u<<16);s[51]=50|(99u<<16);run(2);check(SC.valid&&LV.ops.si
 check(LV.ops[1].rect[0]==scene_edge(100,2557,640)&&LV.ops[1].rect[1]==scene_edge(50,1439,448));
 check(LV.ops[1].rect[2]==scene_edge(201,2557,640)-scene_edge(100,2557,640));
 check(LV.ops[1].rect[3]==scene_edge(100,1439,448)-scene_edge(50,1439,448));
-reset();{LiveBatch b{};b.prims=r.data();b.prim_count=3;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;b.frozen_snapshot=true;scene_batch(b,false,~0u,{});}
+reset();{SceneBatch b{};b.prims=r.data();b.prim_count=3;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;b.frozen_snapshot=true;scene_batch(b,false,~0u,{});}
 check(!SC.valid&&LV.ops.empty()); // frozen mixed batch must not gain fresh identity snapshots
 // Signed rational point mapping, including both signs and half ties.
 for(unsigned logical:{448u,640u})for(unsigned physical:{1280u,2557u,2560u,3840u,4093u})
@@ -38,7 +38,7 @@ setf(15,104*16);setf(16,77*16);setf(18,204*16);setf(19,177*16);
 s[50]=100|(199u<<16);s[51]=80|(179u<<16);
 run(2);check(!SC.valid&&LV.ops.empty()); // cannot refresh a canonical shared batch snapshot
 run(1); // establish owned clear in a prior batch
-{LiveBatch b{};b.prims=r.data()+28;b.prim_count=1;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;scene_batch(b,false,~0u,{});}
+{SceneBatch b{};b.prims=r.data()+28;b.prim_count=1;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;scene_batch(b,false,~0u,{});}
 check(SC.valid&&LV.ops.size()==3);
 const int ox=scene_feedback_shift(64,2557,640),oy=scene_feedback_shift(-48,1439,448);
 check(std::bit_cast<int>(LV.setups[192+44])==ox&&std::bit_cast<int>(LV.setups[192+45])==oy);
@@ -60,7 +60,7 @@ setf(4,100);setf(5,80);setf(6,100);setf(7,100);
 setf(15,100*16+9);setf(16,80*16+15);setf(18,200*16+9);setf(19,180*16+15);
 t[1]|=0x100;s[40]|=16384;s[50]=100|(199u<<16);s[51]=80|(179u<<16);
 run(1);
-{LiveBatch b{};b.prims=r.data()+28;b.prim_count=1;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;b.frozen_snapshot=true;scene_batch(b,false,~0u,{});}
+{SceneBatch b{};b.prims=r.data()+28;b.prim_count=1;b.setups=s.data();b.setup_count=2;b.fbp=64;b.fbw=10;b.fpsm=1;b.maxx=639;b.maxy=447;b.frozen_snapshot=true;scene_batch(b,false,~0u,{});}
 check(SC.valid&&LV.ops.size()==3);check(LV.setups[192+44]==0&&LV.setups[192+45]==1);
 check(LV.setups[192+46]==64&&LV.setups[192+47]==104);
 check(LV.ops[1].rect[2]==401);check(LV.ops[1].rect[3]==scene_edge(180,1440,448)-scene_edge(80,1440,448)+1);

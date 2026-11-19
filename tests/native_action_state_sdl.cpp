@@ -13,7 +13,7 @@ int main() {
     desktop_input::State current; original_desktop_input::State original;
     current.bind(w); original.bind(w); current.set_focus(true); original.set_focus(true);
     std::uint64_t seed=17,frame=0; unsigned samples=0;
-    auto config=keymap::desktop_defaults();
+    auto config=keymap::defaults();
     for(unsigned i=0;i<50000;++i) {
         seed=seed*6364136223846793005ull+1;
         const auto op=(seed>>32)%11;
@@ -56,7 +56,7 @@ int main() {
     for (bool cancel : {false,true}) for (int fault=0;fault<5;++fault) {
         desktop_input::State a; original_desktop_input::State b;
         a.bind(w);b.bind(w);a.set_focus(true);b.set_focus(true);
-        a.publish_environment(false,false,true);b.publish_environment(false,false,true);
+        a.publish_environment(false,true);b.publish_environment(false, true);
         auto &bridge=desktop_input::pointer_bridge();
         bridge.publish({desktop_input::SurfaceKind::dialogue,7,10,true,true});
         SDL_Event e{};e.type=SDL_MOUSEBUTTONDOWN;e.button.windowID=SDL_GetWindowID(w);

@@ -10,7 +10,7 @@ WGPUInstance instance = reinterpret_cast<WGPUInstance>(1);
 WGPUAdapter adapter = reinterpret_cast<WGPUAdapter>(2);
 WGPUDevice device = reinterpret_cast<WGPUDevice>(3);
 WGPUSurface surface = reinterpret_cast<WGPUSurface>(4);
-ps2::gs::gpu::SurfaceTarget target{ps2::gs::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, nullptr, 1920, 1080};
+ps2::gs::gpu::SurfaceTarget target{ps2::gs::gpu::SurfaceTarget::X11, reinterpret_cast<void *>(5), 6, nullptr, 1920, 1080};
 std::uint32_t incompatible_mask = 0, empty_caps_mask = 0;
 int surfaces_created = 0, surfaces_released = 0, caps_queried = 0, caps_freed = 0, devices_requested = 0;
 bool expect_surface = false, live_surface = false, caps_validated = false;
@@ -19,7 +19,7 @@ std::vector<std::string> cleanup;
 WGPUBackendType backend = WGPUBackendType_Vulkan;
 std::uint32_t mask = 0, fail_mask = 0;
 int fail_stage = 0, instances_released = 0, adapters_released = 0, devices_released = 0, infos_freed = 0;
-bool software_vulkan = false, software_all = false, card = false, timestamp = true, dual = true;
+bool software_vulkan = false, software_all = false, timestamp = true, dual = true;
 std::vector<std::uint32_t> attempts;
 void limits(WGPULimits *v) {
     *v = WGPU_LIMITS_INIT;
@@ -30,7 +30,7 @@ void limits(WGPULimits *v) {
 void reset() {
     using namespace ps2::gs::gpu;
     g_instance = nullptr; g_adapter = nullptr; g_device = nullptr; g_surface = nullptr;
-    g_surface_target = {}; g_surface_selector.clear();
+    g_surface_target = {};
     g_blit = nullptr; g_mode = Mode::off;
     incompatible_mask = empty_caps_mask = 0;
     surfaces_created = surfaces_released = caps_queried = caps_freed = devices_requested = 0;
@@ -38,7 +38,7 @@ void reset() {
     device_attempts.clear(); cleanup.clear();
     g_dx12_compiler = nullptr;
     attempts.clear(); fail_mask = 0; fail_stage = 0;
-    software_vulkan = software_all = card = false; timestamp = dual = true;
+    software_vulkan = software_all = false; timestamp = dual = true;
     instances_released = adapters_released = devices_released = infos_freed = 0;
     unsetenv("PS2_GPU_BACKEND"); unsetenv("PS2_GPU_FALLBACK"); unsetenv("PS2_GPU_LOW_POWER");
     unsetenv("PS2_PRESENT_MODE"); unsetenv("PS2_FRAME_LATENCY");
@@ -48,7 +48,6 @@ namespace ps2 {
 Options g_options;
 void native_pointer_presented(std::uint64_t, bool) { fake::check(false, "startup retired an unowned picture"); }
 }
-namespace ps2::gs::gpu::hw { bool enabled() { return fake::card; } }
 const char kBlitShader[] = "fake blit WGSL";
 extern "C" {
 WGPUInstance wgpuCreateInstance(const WGPUInstanceDescriptor *d) {
@@ -126,7 +125,7 @@ WGPUFuture wgpuAdapterRequestDevice(WGPUAdapter, const WGPUDeviceDescriptor *d, 
     check(d->requiredLimits->maxStorageBufferBindingSize == 512ull << 20, "storage request changed");
     check(d->requiredLimits->maxBufferSize == 1ull << 30, "buffer request changed");
     check(d->requiredLimits->maxTextureDimension2D == 16384, "texture limit request changed");
-    check(d->requiredFeatureCount == std::size_t(timestamp) + std::size_t(card && dual), "feature count changed");
+    check(d->requiredFeatureCount == std::size_t(timestamp) + std::size_t(dual), "feature count changed");
     for (std::size_t n = 0; n < d->requiredFeatureCount; ++n)
         check(d->requiredFeatures[n] == (timestamp && n == 0 ? WGPUFeatureName_TimestampQuery : WGPUFeatureName_DualSourceBlending), "feature request changed");
     check(d->uncapturedErrorCallbackInfo.callback == ps2::gs::gpu::on_error, "fatal error callback lost");
@@ -282,8 +281,8 @@ int main(int argc, char **argv) {
             check(fake::devices_released == (stage == 6 ? 1 : 0), "surface-aware device cleanup");
             check(fake::caps_freed == fake::caps_queried, "failure capabilities allocation leaked");
         }
-        for (bool card : {false, true}) for (bool timestamp : {false, true}) for (bool dual : {false, true}) {
-            fake::reset(); fake::card = card; fake::timestamp = timestamp; fake::dual = dual;
+        for (bool timestamp : {false, true}) for (bool dual : {false, true}) {
+            fake::reset(); fake::timestamp = timestamp; fake::dual = dual;
             check(open_backend(WGPUInstanceBackend_Vulkan, "Vulkan", false, {}), "feature combination failed");
         }
         g_pipelines[kRaster] = reinterpret_cast<WGPUComputePipeline>(4);

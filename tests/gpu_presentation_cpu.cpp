@@ -58,7 +58,7 @@ void require_live_device(){if(device_lost)throw std::runtime_error("device lost"
 bool pending_guest_batch=false;
 void flush_all(){pending_guest_batch=false;}
 std::uint32_t display_params(const DisplaySource&,std::uint32_t){return 0;}
-void push_display(const DisplaySource&,std::uint32_t,std::uint32_t){++computes;}
+void push_display(const DisplaySource&,std::uint32_t){++computes;}
 void report_raster(const DisplaySource&,native_video::Rect){}
 constexpr std::uint32_t kBlitScene=0x40000000u;
 bool g_pc_scene=false;

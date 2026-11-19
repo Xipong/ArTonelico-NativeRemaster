@@ -17,7 +17,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#elif defined(__linux__) && !defined(__EMSCRIPTEN__)
+#elif defined(__linux__)
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -26,7 +26,7 @@
 
 namespace ps2::at1::data {
 
-#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+#if defined(_WIN32) || defined(__linux__)
 namespace {
 namespace fs = std::filesystem;
 
@@ -280,7 +280,7 @@ std::string path_key(std::string_view name) {
 struct Layout::State {
     std::uint64_t logical = 0;
     bool retail_index = false;
-#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+#if defined(_WIN32) || defined(__linux__)
     struct Extent {
         std::uint64_t end;
         std::string name;
@@ -305,7 +305,7 @@ bool Layout::open(const std::filesystem::path &path, std::string &why) {
     const std::lock_guard lock(mutex_);
     state_.reset();
     why.clear();
-#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+#if defined(_WIN32) || defined(__linux__)
     try {
         SafeRoot root(path.has_parent_path() ? path.parent_path() : fs::path("."));
         const auto index = root.file(path.filename());
@@ -429,7 +429,7 @@ bool Layout::matches_retail_index() const {
 std::vector<Layout::Component> Layout::components() const {
     const std::lock_guard lock(mutex_);
     std::vector<Component> result;
-#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+#if defined(_WIN32) || defined(__linux__)
     if (state_) {
         result.reserve(state_->extents.size());
         std::uint64_t start = 0;
@@ -444,7 +444,7 @@ std::vector<Layout::Component> Layout::components() const {
 
 std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, std::vector<std::uint8_t> *output) const {
     const std::lock_guard lock(mutex_);
-#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+#if defined(_WIN32) || defined(__linux__)
     if (state_ && state_->named_bank) return state_->named_bank->named(name, limit, output);
 #endif
     return 0;
@@ -452,7 +452,7 @@ std::uint32_t Layout::named_resource(std::string_view name, std::size_t limit, s
 
 void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out, std::size_t size) {
     const std::lock_guard lock(mutex_);
-#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+#if defined(_WIN32) || defined(__linux__)
     if (!state_ || ordinal >= state_->extents.size()) fail("invalid component ordinal or closed reader");
     const auto &extent = state_->extents[ordinal];
     const auto length = extent.end - (ordinal ? state_->extents[ordinal - 1].end : 0);
@@ -469,7 +469,7 @@ void Layout::read_component(std::size_t ordinal, std::uint64_t offset, void *out
 
 std::size_t Layout::read(std::uint64_t offset, void *out, std::size_t size) {
     const std::lock_guard lock(mutex_);
-#if defined(_WIN32) || (defined(__linux__) && !defined(__EMSCRIPTEN__))
+#if defined(_WIN32) || defined(__linux__)
     if (!state_ || offset > state_->logical || size > state_->logical - offset || (size && !out))
         fail("read outside logical disc or closed reader");
     if (!size) return 0;

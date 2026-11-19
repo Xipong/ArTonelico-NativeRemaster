@@ -39,12 +39,10 @@ native corrections never inherit a lower-priority file's profile.
 The policy travels in bit 8 of word 7 in the selected HD descriptor; the low byte
 remains the DDS format. GS setup flags and guest TEX1 are NOT mutated. Routes that
 do not consume the replacement descriptor cannot accidentally apply this policy
-to stock textures. Both compatibility HD sampling (BC1/2/3 and RGBA/BGRA) and the
-PC-scene replacement sampler (BC1/2/3 and RGBA8) honor the bit. Exact scene
-intake checks compressed block size separately from raw RGBA size. This
-retains existing compressed texture packs in supported native frames without
-inflating them into new lossless copies. BGRA8 and unverified bounds still
-fall back.
+to stock textures. Native replacement sampling and the PC-scene sampler honor
+the bit. BC format admission and compressed block-size checking remain the native
+renderer owner's responsibility. No legacy renderer, replay backend or alternate
+compatibility presentation route is restored.
 
 ## Validation
 
@@ -53,10 +51,23 @@ fall back.
   layer precedence and pinned/hot cache lifetime preserved.
 - Existing override suite: all 11 tests pass, including allocation-failure
   retries and one-base-allocation DDS intake (no new payload-sized allocation).
-- SwiftShader production sampler functions: eight BC3/RGBA8 cases pass; painted
+- Historical main SwiftShader sampler evidence: eight BC3/RGBA8 cases passed; painted
   nearest retains exact authored transparent red instead of blending adjacent
   green/alpha; model respects both original nearest and bilinear on both routes.
 - No full game/Windows visual acceptance is claimed.
 
 Run `pytest tests/test_texture_style.py` (optional `AT1_HD_SANITIZE=1`) and
-`python tests/run_texture_style_wgpu.py --work-dir <owned-output>` with wgpu/numpy.
+`python -m unittest discover -s tests -p test_author_hd_art_profiles.py` with Pillow/numpy.
+
+## PR3 restoration
+
+Restored from main a200f49 onto PR3 f5a7d40: typed profiles, exact sidecar checksum
+admission and descriptor-only policy, plus the profile/atlas-aware authoring tool.
+Main's battle-name descriptor nearest bit is retained; no broader battle artwork
+filter change is introduced. PR3's native scene_arena binding name is preserved
+in the source contract test. Renderer shader changes are a separately integrated
+PR3 change, not a dependency on a legacy backend.
+
+Focused restoration validation: 16 authoring tests, 560 real Consumer checks under
+ASan/UBSan, two profile/descriptor tests, and the existing override suite. Previous
+main offscreen evidence above is not a claim of a new PR3 gameplay run.

@@ -130,15 +130,14 @@ std::uint64_t frame_count();
 bool display_frame(std::vector<std::uint32_t> &rgba, std::uint32_t &width, std::uint32_t &height);
 
 struct WindowTarget {
-    enum Kind { X11, Wayland, Canvas, Win32, Metal } kind = X11;
+    enum Kind { X11, Wayland, Win32, Metal } kind = X11;
     void *display = nullptr;
     std::uint64_t window = 0;
     void *surface = nullptr;
-    const char *selector = nullptr;
     std::uint32_t width = 0, height = 0;
 };
 
-// Lets the WebGPU renderer present straight to a window or canvas instead of handing frames back.
+// Lets the native GPU renderer present straight to the game's window.
 bool attach_window(const WindowTarget &target);
 void resize_window(std::uint32_t width, std::uint32_t height);
 bool present_frame();
@@ -163,7 +162,6 @@ bool parse_press(const std::string &spec, Press &press);
 bool parse_axis(const std::string &spec, AxisPress &press);
 bool load_patches(const std::string &path);
 double gpu_busy_ms();
-void browser_yield();
 std::uint64_t frames_run();
 std::uint64_t primitives_drawn();
 // pad 0 is the first controller port, pad 1 the second, which starts unplugged

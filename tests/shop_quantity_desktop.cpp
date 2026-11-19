@@ -22,7 +22,7 @@ int main(int argc,char**argv){try{
  check(co.bind_cold_boot(shop::retail_sha256),"cold boot");
  for(unsigned phase:{6u,13u}){quantity_setup(phase);quantity_show();check(transport.click(tick,20000,20000,true).owned,"quantity right-click surface");quantity_run(phase);check(ld16(O)==(phase==6?3:10),"original quantity cancellation phase");check(ld32(N+4)==5&&!ld32(0xadea30),"cancel changed quantity/global pad");}
  for(int fault=0;fault<5;++fault){quantity_setup(6);quantity_show();transport.click(tick,20000,20000,true);
-  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)tick+=3;if(fault==2)st32(Q+76,99);if(fault==3)transport.publish_environment({true,true,false,false,2});if(fault==4)st32(N,ld32(N)&~16u);
+  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)tick+=3;if(fault==2)st32(Q+76,99);if(fault==3)transport.publish_environment({true,true,false,2});if(fault==4)st32(N,ld32(N)&~16u);
   quantity_run(6);check(ld16(O)==6&&ld32(N+4)==5,"stale quantity cancel accepted");}
  for(unsigned phase:{6u,13u})for(unsigned count:{1u,5u,9u})for(bool inc:{false,true}){
   quantity_setup(phase,count);quantity_show();quantity_click(inc);quantity_run(phase);
@@ -39,9 +39,9 @@ int main(int argc,char**argv){try{
   transport.click(tick,(290*65536+639)/640,(185*65536+447)/448,false);
   if(fault==2)st32(Q+76,26);if(fault==3)st16(O+1044,120);if(fault==4)st32(N+12,8);
   if(fault==5)st16(O,13);if(fault==6)st8(Q+40,64);if(fault==7)tick+=3;
-  if(fault==8)transport.publish_environment({true,false,false,false,1});
-  if(fault==9)transport.publish_environment({true,true,false,false,2});
-  if(fault==10)transport.publish_environment({true,true,false,true,2});
+  if(fault==8)transport.publish_environment({true,false,false,1});
+  if(fault==9)transport.publish_environment({true,true,false,2});
+  if(fault==10)transport.publish_environment({true,true,true,2});
   if(fault==11)st32(0xadea30,0x4000);
   if(fault==12){Cpu c{};c.r[4].w[0]=0x1600000;c.r[29].w[0]=O-1024;co.menu_keyboard_observe(c,0x13cc38,ram());}
   quantity_run(6);check(ld32(N+4)==5,"stale quantity mutated");

@@ -13,7 +13,7 @@
 
 #ifdef _WIN32
 #include <io.h>
-#elif !defined(__EMSCRIPTEN__)
+#else
 #include <unistd.h>
 #endif
 
@@ -68,12 +68,10 @@ inline bool set_env(const char *name, const std::string &value) {
 // Returns false (and why, if asked) when the move did not happen. Defined in runtime/src/os.cpp.
 bool move_replacing(const std::string &from, const std::string &to, std::string *why = nullptr);
 
-#ifndef __EMSCRIPTEN__
 // Same-directory durable publication of a new file, never over an existing directory entry (including a dangling link).
 bool create_file_once(const std::filesystem::path &target, const void *data, std::size_t size, std::string &why);
 // Check the leaf and every ancestor below the volume root, without following symlinks/reparse points.
 bool path_without_links(const std::filesystem::path &target);
-#endif
 
 // Holds a lock file for as long as this object lives (in practice: the whole run), so that two runs of the program never use the
 // same memory card at the same time; each would write its own card over the other's saves. On Windows the file is opened with no
@@ -113,7 +111,7 @@ inline bool replace_file(const std::string &target, const void *data, std::size_
     ok = std::fflush(f) == 0 && ok;
 #ifdef _WIN32
     ok = _commit(_fileno(f)) == 0 && ok;
-#elif !defined(__EMSCRIPTEN__)
+#else
     ok = fsync(fileno(f)) == 0 && ok;
 #endif
     ok = std::fclose(f) == 0 && ok;

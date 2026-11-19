@@ -33,12 +33,11 @@ def integration_source() -> str:
     init = between(gs, 'static void init_for_window(', 'void render_reset() {')
     attach = between(gs, 'bool attach_window(int kind,', 'void resize_window(')
     host_attach = between(host, 'bool attach_gpu() {', 'std::uint8_t axis(')
-    prefix = host.split('int run_window(const std::function<int()> &emulate) {', 1)[1].split('    if (!g_gpu_present && !create_renderer())', 1)[0]
+    prefix = host.split('int run_window(const std::function<int()> &emulate) {', 1)[1].split('    const bool threads =', 1)[0]
     wrappers = '\n'.join(line for line in system.splitlines()
                          if line.startswith(('bool attach_window(const WindowTarget &', 'void init_graphics()')))
     return r'''
 #include "gs/gpu/gpu.hpp"
-#include "gs/external.hpp"
 #include "ps2/native_video.hpp"
 #include "ps2/os.hpp"
 #include "at1_native_ui.hpp"
@@ -47,8 +46,8 @@ def integration_source() -> str:
 #include <cstring>
 #include <stdexcept>
 namespace fake {
-int checks = 0, tables = 0, inits = 0, attaches = 0, validations = 0, opens = 0;
-bool external = false, wm_ok = true, expect_target = true, gpu_ready = true;
+int checks = 0, tables = 0, inits = 0, attaches = 0;
+bool wm_ok = true, expect_target = true, gpu_ready = true;
 int subsystem = 1;
 void *hinstance = reinterpret_cast<void *>(10), *hwnd = reinterpret_cast<void *>(11);
 void check(bool ok, const char *why) { ++checks; if (!ok) throw std::runtime_error(why); }
@@ -58,7 +57,6 @@ void reset() { throw std::runtime_error("startup must register, not execute, the
 }
 namespace ps2 {
 Options g_options;
-bool external_gs_selected() { return fake::external; }
 }
 namespace ps2::at1_scene_capture {
 void configure(bool, decltype(&ps2::frames_run)) {}
@@ -76,15 +74,7 @@ bool consume_native_packet(std::uint64_t, std::span<const std::uint8_t, 80>) {
 bool submit_native_ui(const ::at1::native_ui::Canvas &) {
     throw std::runtime_error("startup must register, not execute, the canvas callback");
 }
-namespace external {
-bool selected() { return fake::external; }
-void validate() { ++fake::validations; }
-void open(void *hwnd, std::uint32_t w, std::uint32_t h, int scale, bool) {
-    fake::check(fake::validations == 1, "external GS opened before validation");
-    fake::check(hwnd == fake::hwnd && w == 1920 && h == 1080 && scale == 1, "external HWND/dimensions changed");
-    ++fake::opens;
-}
-}
+
 namespace gpu {
 Mode g_current_mode = Mode::off;
 bool init(Mode m, const SurfaceTarget *target) {
@@ -116,7 +106,7 @@ struct SDL_SysWMinfo {
 };
 void SDL_VERSION(int *v) { *v = 1; }
 bool SDL_GetWindowWMInfo(void *, SDL_SysWMinfo *info) {
-    fake::check(fake::inits == 0 && fake::validations == 0, "graphics started before host target discovery");
+    fake::check(fake::inits == 0, "graphics started before host target discovery");
     info->subsystem = fake::subsystem;
     info->info.win = {fake::hinstance, fake::hwnd};
     return fake::wm_ok;
@@ -134,38 +124,46 @@ int main(int argc, char **argv) {
     using fake::check;
     try {
         if (argc != 2) return 3;
-        for (const char *key : {"PS2_SDL_RENDERER", "PS2_GS", "PS2_SCALE"}) unsetenv(key);
         const std::string mode = argv[1];
-        if (mode == "sdl") { setenv("PS2_SDL_RENDERER", "software", 1); fake::expect_target = false; }
-        else if (mode == "wm-failure") { fake::wm_ok = false; fake::expect_target = false; }
-        else if (mode == "unsupported") { fake::subsystem = 99; fake::expect_target = false; }
-        else if (mode == "mirror") { setenv("PS2_GS", "both", 1); fake::expect_target = false; }
-        else if (mode == "software") { setenv("PS2_GS", "software", 1); fake::expect_target = false; }
+        const bool headless = mode == "headless";
+        const bool refused = mode == "wm-failure" || mode == "unsupported" || mode == "gpu-failure";
+        for (const char *key : {"PS2_SDL_RENDERER", "PS2_GS", "PS2_SCALE"}) unsetenv(key);
+        if (mode == "retired-env") {
+            setenv("PS2_SDL_RENDERER", "software", 1);
+            setenv("PS2_GS", "pcsx2", 1);
+            setenv("PS2_SCALE", "6", 1);
+        } else if (mode == "wm-failure") fake::wm_ok = false;
+        else if (mode == "unsupported") fake::subsystem = 99;
         else if (mode == "gpu-failure") fake::gpu_ready = false;
-        else if (mode == "external") fake::external = true;
-        else if (mode == "headless") fake::expect_target = false;
+        else if (headless) fake::expect_target = false;
         else if (mode != "native") return 3;
-        if (mode == "headless") ps2::init_graphics();
-        else check(host_startup() == 0, "host startup returned early");
-        ps2::init_graphics(); ps2::gs::init(); // repeated/lazy calls must be inert
-        if (fake::external) {
-            check(fake::validations == 1 && fake::opens == 1 && g_gpu_present, "external startup ownership changed");
-            check(fake::tables == 0 && fake::inits == 0 && fake::attaches == 0, "external GS started competing native graphics");
-        } else {
-            check(fake::tables == 1, "raster tables not built exactly once");
-            check(fake::inits == (mode == "software" ? 0 : 1), "GPU was not initialized exactly once");
-            const bool presented = mode == "native";
-            check(g_gpu_present == presented && fake::attaches == int(presented), "host attach/readback route changed");
+        bool failed = false;
+        try {
+            if (headless) ps2::init_graphics();
+            else failed = host_startup() != 0;
+        } catch (const std::runtime_error &e) {
+            check(mode == "gpu-failure" && std::string(e.what()).find("native GPU initialization failed") != std::string::npos,
+                  "unexpected native startup failure");
+            failed = true;
         }
-        const bool native_ink = !fake::external && fake::gpu_ready && mode != "software" && mode != "mirror";
+        check(failed == refused, "native startup failure was not propagated");
+        if (!refused) {
+            ps2::init_graphics(); ps2::gs::init();
+            check(fake::tables == 1 && fake::inits == 1, "GPU startup ownership is not singular");
+            check(g_gpu_present == !headless && fake::attaches == int(!headless), "native target attach contract changed");
+        } else {
+            check(!g_gpu_present && fake::attaches == 0, "failed startup retained a presentation route");
+            check(fake::inits == int(mode == "gpu-failure"), "unusable native window initialized a renderer");
+        }
+        const bool native_ink = !refused;
         check(::at1::native_ui::submitter.load() == (native_ink ? ps2::gs::submit_native_ui : nullptr),
-              "native canvas callback registration does not follow successful primary GPU startup");
+              "native canvas callback registration does not follow successful startup");
         check(::at1::native_ui::rasterizer.load() == (native_ink ? ps2::at1_system_menu::rasterize_pc_glyph : nullptr),
-              "native font callback registration does not follow successful primary GPU startup");
+              "native font callback registration does not follow successful startup");
         check(::at1::native_ui::packet_consumer::consume.load() == (native_ink ? ps2::gs::consume_native_packet : nullptr),
-              "native packet callback registration does not follow successful primary GPU startup");
+              "native packet callback registration does not follow successful startup");
         check(::at1::native_ui::packet_consumer::invalidate_claims.load() == (native_ink ? ::at1::native_packets::reset : nullptr),
-              "native packet reset registration does not follow successful primary GPU startup");
+              "native packet reset registration does not follow successful startup");
         std::printf("graphics startup integration CPU: PASS (%s; %d assertions)\n", mode.c_str(), fake::checks);
         return 0;
     } catch (const std::exception &e) {
@@ -206,9 +204,8 @@ class ShaderStartupCPU(unittest.TestCase):
     def run_case(self, *args):
         return subprocess.run([str(self.binary), *args], capture_output=True, text=True, timeout=20)
 
-    def test_host_target_initialization_once_and_external_validation_order(self):
-        for mode in ('native', 'sdl', 'wm-failure', 'unsupported', 'mirror',
-                     'software', 'gpu-failure', 'headless', 'external'):
+    def test_native_target_initialization_and_required_gpu_failure(self):
+        for mode in ('native', 'retired-env', 'wm-failure', 'unsupported', 'gpu-failure', 'headless'):
             with self.subTest(mode=mode):
                 proc = subprocess.run([str(self.integration), mode], capture_output=True,
                                       text=True, timeout=20)

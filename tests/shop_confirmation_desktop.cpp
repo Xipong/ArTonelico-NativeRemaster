@@ -6,7 +6,7 @@ void cpu(){using namespace ps2::kernel;stopped=false;dispatch_mode=0;g_text_call
 void prepare(unsigned phase,int selected){
  static bool born=false;
  if(born){Cpu c{};c.r[16].w[0]=O;c.r[29].w[0]=O-48;co.menu_keyboard_observe(c,0x13cd68,ram());c.r[16].w[0]=0x1700000;c.r[29].w[0]=O+73584+16;co.menu_keyboard_observe(c,0x13cd68,ram());c.r[29].w[0]=O;co.menu_keyboard_observe(c,0x2dd6c0,ram());}
- born=true;transport.publish_environment({true,true,false,false,1});co.frame_boundary(ram());fixture();std::memset(g_ram+O,0,73584);st32(0xadea30,0);st32(0xadea28,0);cpu();
+ born=true;transport.publish_environment({true,true,false,1});co.frame_boundary(ram());fixture();std::memset(g_ram+O,0,73584);st32(0xadea30,0);st32(0xadea28,0);cpu();
  constexpr unsigned PARENT=0x1700000,SS=O+73584,PSTACK=SS+64;
  st16(PARENT,0);st32(PARENT+432,0x2e4bd4);st16(PARENT+2288,7);
  Cpu c{};c.r[4].w[0]=PARENT;c.r[29].w[0]=PSTACK;co.menu_keyboard_observe(c,0x13cc38,ram());
@@ -40,9 +40,9 @@ int main(int argc,char**argv){try{
 
  for(int fault=0;fault<13;++fault){
   prepare(7,0);show(fault!=0,fault!=1);transport.click(tick,(405*65536+639)/640,(254*65536+447)/448,false);
-  if(fault==2)transport.publish_environment({true,false,false,false,1});if(fault==3)st16(O+1044,120);if(fault==4)st16(O+73360+80,6);
+  if(fault==2)transport.publish_environment({true,false,false,1});if(fault==3)st16(O+1044,120);if(fault==4)st16(O+73360+80,6);
   if(fault==5)st32(O+73360+76,26);if(fault==6)st16(O,14);if(fault==7)tick+=3;
-  if(fault==8)transport.publish_environment({true,true,false,false,2});if(fault==9)transport.publish_environment({true,true,false,true,2});
+  if(fault==8)transport.publish_environment({true,true,false,2});if(fault==9)transport.publish_environment({true,true,true,2});
   if(fault==10)st8(V+1070,64);if(fault==11)st16(O+2194,0);if(fault==12)st32(0xadea30,0x4000);
   update(7);check(ld16(O)==(fault==6?14:fault==12?5:7),"stale confirmation accepted");
  }
@@ -50,9 +50,9 @@ int main(int argc,char**argv){try{
   prepare(7,0);show();click(1);
   g_cpu.r[4].w[0]=V;g_cpu.r[16].w[0]=O;g_cpu.r[29].w[0]=O-64;g_cpu.r[31].w[0]=0x2dc788;st32(O-56,0x13cd18);
   co.items_observe(g_cpu,0x2bec40,ram());check(ld16(S+1030)==1,"original post-focus setup");
-  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(O+73360+76,26);if(fault==2)st16(O+1044,120);
+  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)st32(O+73360+76,26);if(fault==2)st16(O+1044,120);
   if(fault==3)tick+=3;if(fault==4)st16(O,14);if(fault==5)st16(S+1030,0);if(fault==6)st16(O+2194,0);
-  if(fault==7)transport.publish_environment({true,true,false,false,2});if(fault==8)st16(S+1038,0x4000);
+  if(fault==7)transport.publish_environment({true,true,false,2});if(fault==8)st16(S+1038,0x4000);
   update(7);check(ld16(O)==(fault==4?14:7),"post-focus stale confirmation accepted");
  }
  prepare(7,0);show();click(1);show();update(7);check(ld16(O)==5,"identical ACK dropped pending click");

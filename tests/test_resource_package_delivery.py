@@ -25,11 +25,11 @@ class PackageDeliveryTests(unittest.TestCase):
         archive = Archive(files)
         return package.archive_slice_native_files(archive, manifest, set(archive.files))
 
-    def test_historical_player_and_source_need_no_new_translation_unit(self):
-        self.assertNotIn('at1_resource_package.cpp', self.roster(self.manifest()))
+    def test_incomplete_player_and_source_metadata_still_require_translation_unit(self):
+        self.assertIn('at1_resource_package.cpp', self.roster(self.manifest()))
         files = {'upstream/runtime/runtime/src/at1_native_resources.cpp':
                  b'bool Package::load(std::span<const std::uint8_t> b) {}'}
-        self.assertNotIn('at1_resource_package.cpp', self.roster(self.manifest('source'), files))
+        self.assertIn('at1_resource_package.cpp', self.roster(self.manifest('source'), files))
 
     def test_each_retained_player_record_requires_missing_implementation(self):
         public = 'native/at1_resource_package.cpp'
@@ -51,12 +51,10 @@ class PackageDeliveryTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertIn('at1_resource_package.cpp', self.roster(self.manifest('source'), {path: content}))
 
-    def test_producer_historical_and_missing_split_file(self):
+    def test_current_producer_requires_split_file_from_consumer_or_file(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d); (root / 'native').mkdir()
             owner = root / 'native/at1_native_resources.cpp'
-            owner.write_text('bool Package::load() {}')
-            self.assertNotIn('native/at1_resource_package.cpp', profile.build_inputs(root))
             owner.write_text('bool Session::configure() {}')
             self.assertIn('native/at1_resource_package.cpp', profile.build_inputs(root))
             owner.write_text('bool Package::load() {}')

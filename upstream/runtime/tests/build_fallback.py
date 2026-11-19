@@ -93,7 +93,7 @@ exec "$@"
         subprocess.run(['cmake', '-S', posix(work), '-B', posix(build), '-G', 'Ninja', *flags], check=True, capture_output=True, env=env)
 
     def run_ninja(build, extra_env=None):
-        """ps2_ninja the way port.sh calls it; returns (exit code, output)."""
+        """Call the compiler recovery helper; return (exit code, output)."""
         script = ('set -u; . "%s/scripts/build_units.sh"; py=("%s"); ninja_jobs="-j2"; ps2_ninja "%s" ps2run' %
                   (posix(root), posix(sys.executable), posix(build)))
         e = dict(env, **(extra_env or {}))

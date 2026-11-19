@@ -13,9 +13,7 @@
 #include <thread>
 #include <vector>
 
-#ifdef __EMSCRIPTEN__
-// the browser build builds the lists in place
-#elif defined(__linux__)
+#if defined(__linux__)
 #include <climits>
 #include <linux/futex.h>
 #include <pthread.h>
@@ -272,7 +270,6 @@ void print_log() {
 
 // ---- the helper thread ----------------------------------------------------------------------------------------------------------------------
 
-#ifndef __EMSCRIPTEN__
 
 #if defined(__linux__)
 void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen) { syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAIT_PRIVATE, seen, nullptr, nullptr, 0); }
@@ -484,9 +481,6 @@ Shared &shared() {
     return *g_shared.load();
 }
 
-#else
-void memory_note(const char *) {}
-#endif  // !__EMSCRIPTEN__
 
 }  // namespace
 
@@ -523,21 +517,6 @@ void note_lists(const std::uint32_t *words, const Lists &lists) {
     if (g_batches == g_log_batches && g_batches > 1) memory_note("after that");
 }
 
-#ifdef __EMSCRIPTEN__
-
-bool threaded() { return false; }
-Job *start(const std::uint32_t *, std::uint32_t) { return nullptr; }
-Job *open(const std::uint32_t *, std::uint32_t) { return nullptr; }
-void feed(Job *, const std::uint32_t *, std::uint32_t) {}
-void close(Job *, const std::uint32_t *, std::uint32_t) {}
-void cancel(Job *) {}
-bool owner() { return true; }
-std::size_t backlog() { return 0; }
-Job *next_finished(bool) { return nullptr; }
-void build_waiting() {}
-void release(Job *) {}
-
-#else
 
 bool threaded() {
     // PS2_TILE_THREAD: 0 off, 1 on (when there is a render ring), 2 on even without a render ring (a single-thread run builds its lists on the helper: how the lists are
@@ -680,6 +659,5 @@ void release(Job *job) {
     s.idle.push_back(job);
 }
 
-#endif
 
 }

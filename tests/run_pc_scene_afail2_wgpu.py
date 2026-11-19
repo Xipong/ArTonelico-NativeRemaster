@@ -68,7 +68,7 @@ def main():
     attrs=[{'shader_location':i,'format':fmt,'offset':off} for i,(fmt,off) in enumerate([('float32x2',0),('float32',8),('float32x4',12),('float32x3',28),('float32',40),('uint32',44)])]
     @lru_cache(None)
     def pipe(compare,depth_only=False,two_pass=False):
-        return device.create_render_pipeline(layout=pl,vertex={'module':module,'entry_point':'vs','buffers':[{'array_stride':48,'step_mode':'vertex','attributes':attrs}]},fragment={'module':module,'entry_point':'fs','constants':{'DIRECT':True,'DEPTH_ONLY':depth_only},'targets':[{'format':'rgba8unorm','write_mask':0 if depth_only else 7}]},primitive={'topology':'triangle-list','cull_mode':'none'},depth_stencil={'format':'depth32float','depth_write_enabled':depth_only or not two_pass,'depth_compare':compare})
+        return device.create_render_pipeline(layout=pl,vertex={'module':module,'entry_point':'vs','buffers':[{'array_stride':48,'step_mode':'vertex','attributes':attrs}]},fragment={'module':module,'entry_point':'fs','constants':{'DEPTH_ONLY':depth_only},'targets':[{'format':'rgba8unorm','write_mask':0 if depth_only else 7}]},primitive={'topology':'triangle-list','cull_mode':'none'},depth_stencil={'format':'depth32float','depth_write_enabled':depth_only or not two_pass,'depth_compare':compare})
     vertices=device.create_buffer_with_data(data=(work/'vertices.bin').read_bytes(),usage=wgpu.BufferUsage.VERTEX)
     report=[]
     for width,height in [(2560,1440),(2557,1439)]:

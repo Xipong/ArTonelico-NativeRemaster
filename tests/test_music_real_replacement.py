@@ -69,8 +69,8 @@ class RealReplacement(unittest.TestCase):
     with wave.open(str(tmp/name),'wb') as w:
      w.setnchannels(2);w.setsampwidth(2);w.setframerate(48000);w.writeframes(struct.pack('<4096h',*[v for f in range(2048) for v in (1000+f,-2000-f)])+bytes((frames-2048)*4))
    wav('replacement.wav',total);wav('wrong.wav',total+1)
-   (tmp/'prefix.private.manifest').write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 {chosen} "replacement.wav" - -\n')
-   (tmp/'prefix.private.wrong.manifest').write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 {chosen} "wrong.wav" - -\n')
+   (tmp/'prefix.private.manifest').write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 {chosen} "replacement.wav" - - - -\n')
+   (tmp/'prefix.private.wrong.manifest').write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 {chosen} "wrong.wav" - - - -\n')
    private=tmp/'private';prep.prepare(Path(os.environ['AT1_MODULES_FP']),private)
    vendor=ROOT/'third_party/bozo_native_irx';sources=[vendor/'runtime'/p for p in ['native/compiled_libraries.cpp','native/host_services.cpp','audio/libsd.cpp','audio/mixer.cpp','audio/port_stream.cpp']]
    exe=tmp/'proof';cmd=[os.environ.get('CXX','g++'),'-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(tmp),'-I'+str(private),'-I'+str(vendor/'include'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),*map(str,sources),str(private/'cri_adxi_iop.cpp'),str(ROOT/'tests/native_music_real_replacement_cpu.cpp'),'-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/src/iop'),str(ROOT/'native/at1_native_music.cpp'),str(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_game.cpp'),str(ROOT/'upstream/runtime/runtime/src/iop/native_lossless_music.cpp'),'-o',str(exe)]

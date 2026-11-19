@@ -45,7 +45,7 @@ def find_program(game):
     for path in sorted(disc.iterdir()) if disc.is_dir() else []:
         if re.fullmatch(r"[A-Z]{4}_\d{3}\.\d{2}", path.name) or path.name == "core.elf":
             return path
-    sys.exit(f"no game program in {disc}: build the game first (scripts/port.sh)")
+    sys.exit(f"no game program in {disc}: provide the prepared game program and an existing runner")
 
 
 def command(exe, program, disc, card, *more):
@@ -357,7 +357,7 @@ def main():
     program = Path(a.program) if a.program else find_program(a.game)
     disc = Path(a.disc) if a.disc else (ROOT / "games" / a.game / "disc.iso" if not a.program else None)
     if not exe.exists():
-        sys.exit(f"{exe} is missing: build the game first (scripts/port.sh)")
+        sys.exit(f"{exe} is missing: provide the prepared game program and an existing runner")
 
     work = Path(tempfile.mkdtemp(prefix="memcard-test-"))
     try:

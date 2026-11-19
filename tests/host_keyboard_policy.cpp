@@ -3,8 +3,10 @@
 #include <cassert>
 #include <iostream>
 using keyboard_policy::Command;
+keymap::Config g_keys;
+#include "host_menu_keys.inc"
 int main() {
- auto c=at1_host_input::defaults();
+ auto c=keymap::defaults();
  assert(keyboard_policy::command(c,SDL_SCANCODE_RETURN)==Command::confirm);
  assert(keyboard_policy::command(c,SDL_SCANCODE_ESCAPE)==Command::cancel);
  assert(keyboard_policy::command(c,SDL_SCANCODE_W)==Command::up);
@@ -20,9 +22,9 @@ int main() {
  assert(keyboard_policy::command(c,SDL_SCANCODE_U,true)==Command::up);
  assert(keyboard_policy::label(c,Command::confirm)==keymap::input_name(SDL_SCANCODE_H));
  assert(keyboard_policy::label(c,Command::cancel)==keymap::input_name(SDL_SCANCODE_J));
- auto text=at1_host_input::default_file_text();
+ auto text=keymap::default_file_text();
  for(int a=0;a<keymap::ActionCount;++a)text=keymap::with_inputs(text,a,c.inputs[a]);
- auto parsed=at1_host_input::defaults();std::vector<std::string> errors;keymap::parse(text,parsed,errors);
+ auto parsed=keymap::defaults();std::vector<std::string> errors;keymap::parse(text,parsed,errors);
  assert(errors.empty());
  for(int a=0;a<keymap::ActionCount;++a)assert(parsed.inputs[a]==c.inputs[a]);
  assert(keyboard_policy::command(parsed,SDL_SCANCODE_H)==Command::confirm);
@@ -42,36 +44,36 @@ int main() {
   empty.inputs[keymap::Circle]={reserved};
   assert(keyboard_policy::command(empty,reserved)==Command::none);
  }
- // A first explicit edit must settle every in-memory legacy migration.
- for(auto old_profile:{keymap::defaults(),keymap::desktop_defaults()}) {
-  std::string old_text="# retained comment\nlook = soft\n";
-  for(int a=0;a<keymap::ActionCount;++a)old_text=keymap::with_inputs(old_text,a,old_profile.inputs[a]);
-  auto live=old_profile;assert(at1_host_input::upgrade_stock(live));
-  assert(keymap::assign_input(live,keymap::Square,SDL_SCANCODE_N,changed,message));
-  auto saved=at1_host_input::edited_file_text(old_text,live,changed);
-  auto reloaded=at1_host_input::defaults();errors.clear();keymap::parse(saved,reloaded,errors);
-  assert(errors.empty());assert(at1_host_input::same_inputs(reloaded,live));
-  assert(saved.find("# retained comment")!=std::string::npos);
-  assert(saved.find("look = soft")!=std::string::npos);
- }
  // Custom files are not wholesale rewritten; an external unrelated edit wins.
- auto custom=at1_host_input::defaults();custom.inputs[keymap::Triangle]={SDL_SCANCODE_V};
- auto custom_text=at1_host_input::default_file_text();
+ auto custom=keymap::defaults();custom.inputs[keymap::Triangle]={SDL_SCANCODE_V};
+ auto custom_text=keymap::default_file_text();
  custom_text=keymap::with_inputs(custom_text,keymap::Triangle,custom.inputs[keymap::Triangle]);
- auto live=at1_host_input::defaults();assert(keymap::assign_input(live,keymap::Square,SDL_SCANCODE_N,changed,message));
+ auto live=keymap::defaults();assert(keymap::assign_input(live,keymap::Square,SDL_SCANCODE_N,changed,message));
  auto saved=at1_host_input::edited_file_text(custom_text,live,changed);
- auto reloaded=at1_host_input::defaults();errors.clear();keymap::parse(saved,reloaded,errors);
+ auto reloaded=keymap::defaults();errors.clear();keymap::parse(saved,reloaded,errors);
  assert(errors.empty());assert(reloaded.inputs[keymap::Square]==live.inputs[keymap::Square]);
  assert(reloaded.inputs[keymap::Triangle]==custom.inputs[keymap::Triangle]);
+ // Explicit H/M host bindings must reach the real window consumers. They
+ // remain host-only, survive saving, and can be disabled without a migration.
+ g_keys=keymap::defaults();errors.clear();
+ keymap::parse("help = H\nmenu = M\n",g_keys,errors);assert(errors.empty());
+ assert(is_help_key(SDL_SCANCODE_H)&&is_menu_key(SDL_SCANCODE_M));
+ assert(is_menu_key(SDL_SCANCODE_F1)&&!is_help_key(SDL_SCANCODE_M));
+ desktop_input::Snapshot host_keys;host_keys.set(SDL_SCANCODE_H);host_keys.set(SDL_SCANCODE_M);
+ assert(desktop_input::buttons(g_keys,host_keys)==0);
+ auto host_text=keymap::with_inputs(keymap::with_inputs("; user controls\n",keymap::Help,g_keys.inputs[keymap::Help]),keymap::Menu,g_keys.inputs[keymap::Menu]);
+ g_keys=keymap::defaults();keymap::parse(host_text,g_keys,errors);
+ assert(errors.empty()&&is_help_key(SDL_SCANCODE_H)&&is_menu_key(SDL_SCANCODE_M));
+ keymap::parse("help = none\nmenu = none\n",g_keys,errors);
+ assert(!is_help_key(SDL_SCANCODE_H)&&!is_menu_key(SDL_SCANCODE_M)&&is_menu_key(SDL_SCANCODE_F1));
  // Authenticated source lease survives pointer-only redraws, never focus,
- // stale/future clocks, viewport changes, external renderer or explicit revoke.
+ // stale/future clocks, viewport changes or explicit revoke.
  desktop_input::KeyboardNavigation navigation;
- desktop_input::HostEnvironment env{true,true,false,false,7};
+ desktop_input::HostEnvironment env{true,true,false,7};
  assert(!navigation.active(100,env));navigation.publish(100,7);
  assert(navigation.active(100,env)&&navigation.active(102,env));
  assert(!navigation.active(99,env)&&!navigation.active(103,env));
  auto changed_env=env;changed_env.focused=false;assert(!navigation.active(100,changed_env));
- changed_env=env;changed_env.external=true;assert(!navigation.active(100,changed_env));
  changed_env=env;changed_env.viewport_revision=8;assert(!navigation.active(100,changed_env));
  navigation.publish(102,7);assert(navigation.active(104,env));
  navigation.revoke();assert(!navigation.active(104,env));
@@ -82,7 +84,7 @@ int main() {
  transport.publish_environment(env);assert(!lease.active(100,env));
  lease.publish(100,7);desktop_input::State state_owner;state_owner.suppress();
  assert(!lease.active(100,env));
- auto controls=at1_host_input::defaults();desktop_input::Snapshot held;
+ auto controls=keymap::defaults();desktop_input::Snapshot held;
  held.set(SDL_SCANCODE_W);
  assert(!(desktop_input::buttons(controls,held)&(1u<<4))); // gameplay remains stick
  assert(at1_host_input::menu_keyboard_buttons(controls,held)&(1u<<4));

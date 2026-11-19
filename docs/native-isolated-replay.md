@@ -187,14 +187,14 @@ camera/resource lifetime acceptance. Until then the original presentation is the
 only enabled path. Further isolated diagnostics are not a substitute for this
 integration or a working high-refresh game mode.
 
+
 ### Runtime-owned two-endpoint diagnostic
 
-For a direct runtime diagnostic run, set both `PS2_GPU_REPLAY_VERIFY=<vblank>`
-and `PS2_SCENE_CAPTURE=<new-report.json>`. The verifier captures the selected
-boundary and the next one. Without scene capture, the original one-boundary
-verifier is unchanged. The public launcher's `--scene-capture` alone does not
-enable the midpoint probe: the launcher strips inherited `PS2_*` overrides.
-The EE producer retains two value-owned transactions;
+With both `PS2_GPU_REPLAY_VERIFY=<vblank>` and `PS2_SCENE_CAPTURE=<new-report.json>`
+set on a direct diagnostic runtime invocation, the verifier records **two**
+capture boundaries instead of one. The public embedded player cleans inherited
+`PS2_*` variables; its `--scene-capture` option alone does not enable replay or
+motion. Without scene capture, the fixed one-boundary verifier is unchanged. The EE producer retains two value-owned transactions;
 the verifier snapshots them before blocking on the actual queue fence. It joins
 receipts by their captured source frame and transaction, never by the diagnostic
 vblank counter or a guest pointer. Captured scratch epochs, provenance serial
@@ -215,10 +215,8 @@ prefix, receipt completion, source mismatch, bounded refusal and exception/fence
 restoration are checked under ASan/UBSan. The extended sprite test also checks
 immutable pair retention, skipped transactions/ticks, epoch changes, serial
 invalidation, configure reset and 30 capture-bound refusals, in addition to 38
-translation cases. Production GPU syntax and the existing real-shader isolated
-midpoint/immutability regression were separately checked (OpenGL llvmpipe).
-This is not a captured live-game midpoint witness. Vulkan execution was not
-confirmed in this environment.
+translation cases. These are diagnostic fixtures; neither a captured live-game
+midpoint nor visible high-refresh presentation is claimed.
 
 Limits: the two latest transactions can be outrun by a faster EE producer, and
 receipts are bounded; both cases refuse rather than guess. The snapshot covers

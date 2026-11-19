@@ -1,4 +1,4 @@
-# Sourced by setup.sh and port.sh: sets cxx_flags to the CMake arguments for a
+# Sourced by setup.sh: sets cxx_flags to the CMake arguments for a
 # clang C++ compiler that has <format>. $CXX wins when it works; otherwise the
 # newest clang++ (with its own libc++ if the system libstdc++ predates GCC 13).
 # Only clang (Clang, AppleClang, llvm-mingw) builds the project: the vector units
@@ -77,8 +77,8 @@ if [ "${cxx_tools:-0}" != 1 ]; then
     0) cxx_avx2_msg="avx2: off (PS2_AVX2=0)" ;;
     1) cxx_extra="-mavx2 -ffp-contract=off"; cxx_avx2_msg="avx2: on (PS2_AVX2=1): -mavx2 -ffp-contract=off" ;;
     *)
-      # the output goes into a variable and no pipe reads it: "grep -q" ends a pipe early, and under pipefail (port.sh) the
-      # writer's SIGPIPE then made the probe fail at random when several port.sh ran at once
+      # Read the whole compiler output: an early-closing pipe under pipefail
+      # can turn the writer's SIGPIPE into a failed capability probe.
       cxx_macros=$("$cxx_bin" -march=native -dM -E -x c++ - < /dev/null 2> /dev/null || true)
       if [[ $'\n'"$cxx_macros" == *$'\n#define __AVX2__ 1'* ]]; then
         cxx_extra="-mavx2 -ffp-contract=off"; cxx_avx2_msg="avx2: on (this PC has it): -mavx2 -ffp-contract=off, PS2_AVX2=0 turns it off"

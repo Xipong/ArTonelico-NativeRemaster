@@ -72,7 +72,7 @@ def main():
                'alpha':{'src_factor':'one','dst_factor':'zero','operation':'add'}}
         target={'format':'rgba8unorm','write_mask':mask}
         if gate==1 and not depth_only:target['blend']=blend
-        return device.create_render_pipeline(layout=pl,vertex={'module':module,'entry_point':'vs','buffers':[{'array_stride':48,'step_mode':'vertex','attributes':attrs}]},fragment={'module':module,'entry_point':'fs','constants':{'DIRECT':True,'DEPTH_ONLY':depth_only,'PABE_PASS':gate,'BMODE':(3 if reverse else 2) if gate==1 and not depth_only else 0,'BFAC':1 if gate==1 else 0},'targets':[target]},primitive={'topology':'triangle-list','cull_mode':'none'},depth_stencil={'format':'depth32float','depth_write_enabled':depth_only or not two_pass,'depth_compare':compare})
+        return device.create_render_pipeline(layout=pl,vertex={'module':module,'entry_point':'vs','buffers':[{'array_stride':48,'step_mode':'vertex','attributes':attrs}]},fragment={'module':module,'entry_point':'fs','constants':{'DEPTH_ONLY':depth_only,'PABE_PASS':gate,'BMODE':(3 if reverse else 2) if gate==1 and not depth_only else 0,'BFAC':1 if gate==1 else 0},'targets':[target]},primitive={'topology':'triangle-list','cull_mode':'none'},depth_stencil={'format':'depth32float','depth_write_enabled':depth_only or not two_pass,'depth_compare':compare})
     vertices=device.create_buffer_with_data(data=(work/'vertices.bin').read_bytes(),usage=wgpu.BufferUsage.VERTEX)
     report=[]
     cases=[

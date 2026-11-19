@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise a relocated public launcher with native component game data.
+"""Exercise the relocated native player with imported component game data.
 Use through agent-storage. No host keyboard, foreground switching or production saves.
 """
 from __future__ import annotations
@@ -72,7 +72,7 @@ def first_save_ready(card: Path, windows_name: str, text: str) -> bool:
 def external_hd_disabled(plan: dict, text: str) -> bool:
     """A locale-only replacement index is not an external HD pack."""
     env = plan.get('environment', {})
-    if env.get('PS2_NATIVE_TEXTURES') or env.get('PS2_PCSX2_GS_TEXTURES') or '[hd-texture]' in text:
+    if env.get('PS2_NATIVE_TEXTURES') or '[hd-texture]' in text:
         return False
     for line in text.splitlines():
         if '[native-hd] indexed=' not in line:
@@ -93,7 +93,7 @@ def presentation_statistics(text: str) -> dict:
             for key, value in re.findall(r'\b([a-z][a-z0-9_]*)=([0-9]+(?:\.[0-9]+)?)(?= |$)', lines[-1])}
 
 
-def accepted(private: dict, public: dict, text: str, frames: int, snapshot_present: bool, transport_code: int, renderer: str = 'pcsx2', language: str = 'japanese', presentation_required: bool = False) -> bool:
+def accepted(private: dict, public: dict, text: str, frames: int, snapshot_present: bool, transport_code: int, language: str = 'japanese', presentation_required: bool = False) -> bool:
     stopped = re.findall(r'\[ee\] stopped after ([0-9]+) frames', text)
     bad_halts = [line for line in text.splitlines() if '[ee] halted:' in line and 'frame limit reached' not in line]
     # '[pace] ... (pace: off)' is optional picture-repeat/cadence processing,
@@ -110,7 +110,7 @@ def accepted(private: dict, public: dict, text: str, frames: int, snapshot_prese
                 and public.get('launched') is True and public.get('ok') is True
                 and public.get('child_exit_code') == 0 and stopped and int(stopped[-1]) == frames
                 and not bad_halts and '[sys] unhandled' not in text and snapshot_present
-                and (renderer != 'native' or '[window] presenting through WebGPU' in text)
+                and '[window] presenting through WebGPU' in text
                 and '[pace] PS2_NO_LIMIT is set:' not in text)
 
 
@@ -121,7 +121,6 @@ def main() -> int:
     p.add_argument('--frames', type=int, default=1200)
     p.add_argument('--timeout', type=int, default=150)
     p.add_argument('--route', action='store_true', help='explicit bounded controller route through the first battle, up to 30000 frames')
-    p.add_argument('--renderer', choices=['native', 'pcsx2'], help='explicit override; otherwise read actual public dry-run plan')
     p.add_argument('--check-first-save', action='store_true', help='require native initialization and mounting of a fresh default save file (use a route that reaches the card)')
     p.add_argument('--language', choices=['japanese', 'ru-opening'], default='japanese')
     p.add_argument('--no-hd', action='store_true', help='exercise launcher HD disable override against configured INI')
@@ -129,9 +128,7 @@ def main() -> int:
     p.add_argument('--cursor-scale', choices=['auto','100','150','200'], help='explicit cursor policy in public plan')
     p.add_argument('--width', type=int, default=1280, help='actual QA client width, not a performance fallback')
     p.add_argument('--height', type=int, default=800, help='actual QA client height')
-    raster = p.add_mutually_exclusive_group()
-    raster.add_argument('--scale', type=int, choices=range(1,7), help='explicit legacy GS sample grid')
-    raster.add_argument('--render-percent', type=int, choices=(50,75,100,125,150,200), help='public output-relative raster setting')
+    p.add_argument('--render-percent', type=int, choices=(50,75,100,125,150,200), default=100, help='public output-relative raster setting')
     p.add_argument('--widescreen', choices=('0','1'), help='public projection override')
     p.add_argument('--press', action='append', default=[], help='bounded original native input timeline')
     a = p.parse_args()
@@ -150,24 +147,20 @@ def main() -> int:
     runner = root / 'ArTonelico.exe'
     manifest = root / 'package-manifest.json'
     provenance = json.loads(manifest.read_text(encoding='utf-8')).get('provenance', {}) if manifest.is_file() else {}
-    embedded = provenance.get('entrypoint') == {'format': 'at1-embedded-windows-v1', 'public': runner.name}
-    launcher = runner if embedded else root / 'ArTonelicoLauncher.exe'
-    if not launcher.is_file() or not runner.is_file():
-        p.error('root must contain public launcher and native runtime')
+    if manifest.is_file() and provenance.get('entrypoint') != {'format': 'at1-embedded-windows-v1', 'public': runner.name}:
+        p.error('retired package entrypoint; build the embedded native player')
+    launcher = runner
+    if not runner.is_file():
+        p.error('root must contain ArTonelico.exe')
     out = Path(os.environ['AGENT_OUT_DIR'])
     data = Path(os.environ['AGENT_RUN_DIR']) / 'isolated-user-data'
     data.mkdir()
     native = [winpath(launcher), '--non-interactive', *installed_source_args(source if a.game_data is not None else None),
               '--profile', 'custom', '--width', str(a.width), '--height', str(a.height),
               '--user-data', winpath(data)]
-    if a.render_percent is not None:
-        native += ['--render-percent', str(a.render_percent)]
-    else:
-        native += ['--scale', str(a.scale or 2)]
+    native += ['--render-percent', str(a.render_percent)]
     if a.widescreen is not None:
         native += ['--widescreen', a.widescreen]
-    if a.renderer:
-        native += ['--renderer', a.renderer]
     if a.language!='japanese':
         native += ['--language', a.language]
     if a.no_hd:
@@ -187,12 +180,9 @@ def main() -> int:
         raise RuntimeError('public dry-run failed: ' + planned.stdout[-2000:])
     if not planned_files_match(plan, winpath(source)):
         raise RuntimeError('public dry-run chose a different boot source: ' + planned.stdout[-2000:])
-    renderer = plan.get('renderer')
-    if renderer not in ('native', 'pcsx2'):
-        raise RuntimeError('unknown renderer from public plan')
-    if a.check_first_save and (renderer != 'native' or any(data.iterdir())):
+    if a.check_first_save and any(data.iterdir()):
         raise RuntimeError('first-save check requires a native plan and an empty isolated player directory after dry-run')
-    snapshot = data / ('closing.ppm' if renderer == 'native' else 'closing.bmp')
+    snapshot = data / 'closing.ppm'
     native += ['--frames', str(a.frames), '--snapshot', winpath(snapshot), '--silent']
     for press in a.press:
         native += ['--press', press]
@@ -235,8 +225,8 @@ def main() -> int:
     halts = [line for line in text.splitlines() if '[ee] halted:' in line]
 
     pace = [line for line in text.splitlines() if '[pace]' in line]
-    ok = accepted(private, public, text, a.frames, snapshot.is_file(), result.returncode, renderer, a.language,
-                  presentation_required=renderer=='native')
+    ok = accepted(private, public, text, a.frames, snapshot.is_file(), result.returncode, a.language,
+                  presentation_required=True)
     if not source_plan_matches(public) or not mounted_from(text, winpath(source)):
         ok = False
     fresh_save = None
@@ -251,12 +241,12 @@ def main() -> int:
         from PIL import Image
         with Image.open(snapshot) as im:
             im.save(out / 'last-frame.png')
-            capture = {'file': 'last-frame.png', 'size': list(im.size), 'domain': 'native GPU display_frame' if renderer == 'native' else 'actual GS internal frame before display aspect-fit'}
+            capture = {'file': 'last-frame.png', 'size': list(im.size), 'domain': 'native GPU display_frame'}
     report = {'scope': 'public entry -> cold boot -> private HWND -> paced frame; dummy audio',
-              'public_entrypoint': launcher.name, 'single_process_entry': embedded,
+              'public_entrypoint': launcher.name, 'single_process_entry': True,
               'boot_source': {'kind': 'game-data', 'path': str(source),
                               'inside_player': source.is_relative_to(root), 'explicit_override': a.game_data is not None},
-              'renderer': renderer, 'language': a.language,
+              'renderer': 'native', 'language': a.language,
               'first_save_ready': fresh_save,
               'hd_disabled': a.no_hd,
               'presentation_statistics': presentation_statistics(text),
@@ -266,7 +256,7 @@ def main() -> int:
               'elapsed_seconds': round(time.monotonic() - start, 3), 'private_launch': private,
               'public_result': public, 'capture': capture, 'picture_cadence': pace,
               'speed_limiter': 'enabled' if '[pace] PS2_NO_LIMIT is set:' not in text else 'disabled', 'halt_lines': halts,
-              'summary_lines': [s for s in text.splitlines() if any(x in s for x in ['[video]', '[external-gs]', '[native-snapshot]', '[window]', '[gpu]', '[mc]', '[ee]', '[at1-text]'])][-30:],
+              'summary_lines': [s for s in text.splitlines() if any(x in s for x in ['[video]', '[native-snapshot]', '[window]', '[gpu]', '[mc]', '[ee]', '[at1-text]'])][-30:],
               'exit_code': 0 if ok else 2}
     (out / 'public-probe.json').write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
     with zipfile.ZipFile(out / 'public-probe.zip', 'w', zipfile.ZIP_DEFLATED) as archive:

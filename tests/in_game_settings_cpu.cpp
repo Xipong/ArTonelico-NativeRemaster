@@ -12,7 +12,7 @@
 int main(int argc,char **argv){
     assert(argc>=2);namespace s=at1_player_settings;
     const auto path=std::filesystem::path(argv[1])/"player-settings.ini";
-    const s::Settings initial{{"language","ru-opening"},{"no_limit","0"},{"iso","disc 日本.iso"}};
+    const s::Settings initial{{"language","ru-opening"},{"no_limit","0"},{"music_pack","music 日本/pack.txt"}};
     s::atomic_ini(path,initial);auto expected=s::read_player(path);assert(expected==initial);
     s::Video v;v.fps=144;
     // Same real output boundary used by the host, distinct from EE/audio pacing.
@@ -33,19 +33,19 @@ int main(int argc,char **argv){
         host_presentation::boundary.configure(target.fps);return true;
     };
     session.draft.fps=30;session.cancel(setter);assert(calls==0&&session.draft.fps==144);
-    session.draft.fps=30;session.draft.width=1280;session.draft.height=800;session.draft.fullscreen=true;session.draft.cursor=200;session.draft.scale=6;
+    session.draft.fps=30;session.draft.width=1280;session.draft.height=800;session.draft.fullscreen=true;session.draft.cursor=200;session.draft.render_percent=200;
     assert(session.apply(100,setter)&&session.preview&&actual.fps==30&&actual.cursor==200&&actual.fullscreen);
-    assert(s::read_player(path)==persisted&&actual.scale==4); // preview has not saved or hot-switched GS
+    assert(s::read_player(path)==persisted&&actual.render_percent==100); // preview has not saved or changed the startup raster
     assert(session.cancel(setter)&&actual.fps==144&&actual.cursor==0&&!actual.fullscreen);
     session.draft.fps=60;assert(session.apply(0xfffffff0u,setter));
     assert(!session.tick(100,true,setter)); // SDL tick wrap must not expire immediately
     assert(session.tick(15000,true,setter)&&!session.preview&&actual.fps==144);
     session.draft.cursor=150;assert(session.apply(200,setter));
     assert(session.tick(201,false,setter)&&!session.preview&&actual.cursor==0);
-    session.draft.fps=120;session.draft.width=1600;session.draft.height=900;session.draft.scale=5;
+    session.draft.fps=120;session.draft.width=1600;session.draft.height=900;session.draft.render_percent=150;
     assert(session.apply(300,setter));assert(session.apply(301,setter)&&!session.preview);
-    const auto next=s::read_player(path);assert(next.at("fps_limit")=="120"&&next.at("width")=="1600"&&next.at("scale")=="5");
-    assert(next.at("no_limit")=="0"&&next.at("language")=="ru-opening"&&next.at("iso")=="disc 日本.iso");
+    const auto next=s::read_player(path);assert(next.at("fps_limit")=="120"&&next.at("width")=="1600"&&next.at("render_percent")=="150");
+    assert(next.at("no_limit")=="0"&&next.at("language")=="ru-opening"&&next.at("music_pack")=="music 日本/pack.txt");
     auto concurrent=next;concurrent["cursor_scale"]="200";s::atomic_ini(path,concurrent);
     session.draft.fps=30;assert(session.apply(400,setter));assert(!session.apply(401,setter));
     assert(!session.preview&&actual.fps==120&&s::read_player(path)==concurrent);
@@ -53,7 +53,7 @@ int main(int argc,char **argv){
     assert(!session.apply(500,[](const s::Video&,std::string &error){error="unsupported host mode";return false;}));
     assert(session.preview&&session.recovery&&s::read_player(path)==concurrent);
     assert(session.cancel(setter)&&!session.preview);
-    for(const std::string &bad:std::vector<std::string>{"[launcher]\nfps_limit=60\nFPS_LIMIT=144\n","[other]\nfps_limit=60\n",std::string("[launcher]\niso=\xc0\x80\n")}){
+    for(const std::string &bad:std::vector<std::string>{"[launcher]\nfps_limit=60\nFPS_LIMIT=144\n","[other]\nfps_limit=60\n",std::string("[launcher]\nmusic_pack=\xc0\x80\n")}){
         bool rejected=false;try{(void)s::parse(bad);}catch(const std::exception&){rejected=true;}assert(rejected);
     }
     quickmenu::Menu menu;quickmenu::Values values;quickmenu::Picture picture;
@@ -69,7 +69,7 @@ int main(int argc,char **argv){
     menu.move(1);assert(menu.choose()==quickmenu::Command::render_percent);
     menu.move(1);assert(menu.choose()==quickmenu::Command::apply&&menu.side()==quickmenu::Command::none);
     values.video=session.current;values.persistent=true;values.preview=true;values.preview_seconds=13;
-    values.video.widescreen=true;values.video.render_percent=150;values.video.scale=0;
+    values.video.widescreen=true;values.video.render_percent=150;
     values.render_pending=values.aspect_pending=true;
     menu.draw(1280,800,values,picture);
     assert(picture.width<=1280&&picture.height<=800);

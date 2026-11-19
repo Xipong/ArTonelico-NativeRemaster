@@ -5,7 +5,6 @@ namespace ps2::hw {void intc_raise(unsigned){throw std::runtime_error("unexpecte
 namespace ps2::vu {unsigned g_trace_vu1_pc=0;void trace_dump(const char*){throw std::runtime_error("unexpected VU trace");}}
 namespace ps2::gs::queue {bool active(){return false;}}
 namespace ps2 {Options g_options;}
-namespace ps2::gs::external {bool selected(){return false;}void validate(){throw std::runtime_error("unexpected external GS");}}
 #include "gs/queue.hpp"
 #include "ps2/crash.hpp"
 #include "at1_native_ui.hpp"
@@ -24,4 +23,3 @@ namespace ps2::crash {void enter_thread(Thread){}}
 // Experimental hardware raster route is OFF. These are deliberately invalid if
 // unexpectedly reached; the tested compute painter uses the complete gs.wgsl.
 extern const char kHwShader[]="UNREACHABLE_TEST_HARDWARE_ROUTE";
-extern const char kHwSyncShader[]="UNREACHABLE_TEST_HARDWARE_ROUTE";

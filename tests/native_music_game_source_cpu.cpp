@@ -1,5 +1,5 @@
 #include "at1_native_music.hpp"
-#include "native_lossless_game.hpp"
+#include "ps2/native_lossless_game.hpp"
 #include "ps2/memory.hpp"
 #include <cassert>
 #include <cstring>

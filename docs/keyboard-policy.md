@@ -18,7 +18,7 @@ A focus loss aborts key capture without changing its binding, clears/suppresses
 held game input and disarms host hotkeys. Queued keydowns from an unfocused or
 foreign window cannot save, load, change look or toggle fullscreen. If keys.ini
 vanishes during an edit, its reconstructed base is the current Ar tonelico PC
-profile, not the legacy upstream controller layout.
+profile from `keymap::defaults()`.
 
 Qualification: production SDL/keymap policy tests cover reassignment, persistence,
 conflicts, fallback, key labels, repeat, focus, window ownership and reserved keys;
@@ -27,15 +27,29 @@ not a live playthrough of every original game menu. Original-game hints still us
 the existing source-bound prompt adapter; this change does not enable unverified
 prompt hooks or replace unknown game actions with guessed semantics.
 
-## Legacy-profile persistence
+## One PC profile and explicit bindings
 
-An untouched old stock map still upgrades only in memory on load. On the first
-explicit binding edit, the full effective migrated map is written, preserving
-comments and non-binding settings. This prevents the edited file from ceasing to
-match stock and reverting the remaining gameplay keys at the next launch.
-Already-custom profiles still write only changed actions, so unrelated external
-file edits are preserved. Tests reload both old stock profiles after a single
-Square reassignment and compare every gameplay binding with the live profile.
+`keymap::defaults()` is the sole default for startup, new `keys.ini` files and
+Restore Defaults. The raw-controller and earlier desktop profiles and their
+whole-map migration paths have been removed. Existing files are read as written;
+a file does not silently change meaning because it resembles an old stock map.
+Editing a binding writes only the changed actions and preserves unrelated lines,
+comments and non-binding settings. Choose Restore Defaults explicitly to replace
+old bindings with the current PC layout.
+
+Explicit `help = H` and `menu = M` assignments are accepted and reach the same
+window hotkey consumers as other keys. They remain unbound by default. These host
+actions do not produce gamepad-button presses; F1 remains available independently
+of the optional menu binding. The compiled policy test executes the actual
+`is_help_key`/`is_menu_key` consumers and verifies save/reload and explicit `none`.
+
+The Controls pages expose the same 24 physical actions in both player and debug
+menus. The generic runtime's God of War Roll/Rage macros and their synthetic
+right-stick and L3+R3 consumers are removed. Old `roll`/`rage` INI lines are
+reported as unknown and ignored; they never become another action. Bindings are
+stored by name, and the physical action indices 0–23 remain unchanged. Explicit
+L3, R3 and right-stick remaps continue to work. Help/Menu remain independent host
+bindings and survive Restore Defaults.
 
 ## Authenticated original-menu navigation seam
 

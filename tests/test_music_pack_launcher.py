@@ -3,12 +3,13 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from native_player_environment_fixture import environment_harness
 ROOT=Path(__file__).resolve().parents[1]
 class MusicPackLauncher(unittest.TestCase):
     def test_plan_environment_and_ini(self):
         source=(ROOT/'native/port_launcher.cpp').read_text()
-        plan=source[source.index('    // Explicit pack overrides inherited environment.'):source.index('    if (p.renderer == L"pcsx2") {\n        p.environment.insert')]
-        environment=source[source.index('bool replaced_environment('):source.index('void mkdir_owned(')]
+        plan=source[source.index('    // Explicit pack overrides inherited environment.'):source.index('    if (!p.textures.empty()) p.environment[L"PS2_NATIVE_TEXTURES"]')]
+        environment=environment_harness(source)
         lower=source[source.index('W lower('):source.index('W absolute(')]
         self.assertIn('{L"--music-pack", L"music_pack"}',source)
         self.assertIn('--music-pack FILE',source)
@@ -19,6 +20,7 @@ class MusicPackLauncher(unittest.TestCase):
 #include <iostream>
 using W=std::wstring;using Settings=std::map<W,W>;
 void require(bool b,const std::string&s){if(!b)throw std::runtime_error(s);}
+std::string utf8(const W&s){return std::string(s.begin(),s.end());}
 struct Plan{W data=L"C:\\game\\user-data";Settings environment;};
 struct Diagnostics{bool check_music_pack=false,music_pack_override=false;};
 W installed_music_pack(const W&,const W&,bool check){return check?L"C:\\game\\music-pack\\manifest.txt":L"";}
@@ -50,9 +52,9 @@ int main(){
  assert(relative.at(L"at1_lossless_music")==L"C:\\game\\music\\manifest.txt");
  auto absolute=child(run({{L"music_pack",L"D:\\music pack\\manifest.txt"}}));
  assert(absolute.at(L"at1_lossless_music")==L"D:\\music pack\\manifest.txt");
- assert(child(run({{L"music_pack",L""}})).at(L"at1_lossless_music").empty());
+ assert(!child(run({{L"music_pack",L""}})).count(L"at1_lossless_music"));
  const auto original=child(run({}, {true,false}));
- assert(original.at(L"ps2_player_soundtrack")==L"original"&&original.at(L"at1_lossless_music").empty());
+ assert(original.at(L"ps2_player_soundtrack")==L"original"&&!original.count(L"at1_lossless_music"));
  const auto installed=child(run({{L"soundtrack",L"installed"}}, {true,false}));
  assert(installed.at(L"ps2_player_soundtrack")==L"installed"&&installed.at(L"at1_lossless_music").ends_with(L"music-pack\\manifest.txt"));
  assert(!child(run({{L"soundtrack",L"installed"}}, {true,true})).count(L"ps2_player_soundtrack"));

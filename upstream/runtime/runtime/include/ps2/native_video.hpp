@@ -1,5 +1,5 @@
 #pragma once
-// Project-owned, dependency-free contract; copied into runtime/include/ps2/native_video.hpp by the patch.
+// Native presentation sizing shared by the launcher and runtime.
 #include <cstdint>
 #include <string_view>
 
@@ -18,13 +18,10 @@ inline bool decimal(std::string_view text, int maximum, int &out) {
     out = value;
     return true;
 }
-inline bool scale(const char *text, int &out) {
-    if (!text) { out = 1; return true; }
-    return decimal(text, kMaxScale, out);
-}
-// A missing handoff selects legacy PS2_SCALE; the public frontend sends 100.
+
+// Render resolution always follows the native percentage contract.
 inline bool render_percent(const char *text, int &out) {
-    if (!text) { out = 0; return true; }
+    if (!text) { out = 100; return true; }
     const std::string_view word(text);
     if      (word == "50")  out = 50;
     else if (word == "75")  out = 75;
@@ -35,10 +32,7 @@ inline bool render_percent(const char *text, int &out) {
     else return false;
     return true;
 }
-inline int cycle_scale(int current, int step) {
-    const auto n = static_cast<std::int64_t>(current) - 1 + step;
-    return static_cast<int>((n % kMaxScale + kMaxScale) % kMaxScale) + 1;
-}
+
 struct Initial {
     int width = 960, height = 720;
     bool fullscreen = false;

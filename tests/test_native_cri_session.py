@@ -48,7 +48,7 @@ class NativeCriSessionTest(unittest.TestCase):
                 stream.setnchannels(2);stream.setsampwidth(2);stream.setframerate(48000)
                 stream.writeframes(b''.join(struct.pack('<hh',(12000+(i//256)*64)*(1 if i%64<32 else -1),
                                                         (12000+(i//256)*64)*(-1 if i%64<32 else 1)) for i in range(2048+96*256)))
-            manifest.write_text('AT1_LOSSLESS_MUSIC_V1\n0 17 "replacement.wav" - -\n0 18 "long.wav" - -\n')
+            manifest.write_text('AT1_LOSSLESS_MUSIC_V3\n0 17 "replacement.wav" - - - -\n0 18 "long.wav" - - - -\n')
             subprocess.run([str(binary),str(output/'cri_adxi.bin'),str(manifest)],check=True,timeout=30)
             wrong=subprocess.run([str(binary),str(output/'cri_adxi.bin'),str(manifest),'--swap-refill'],capture_output=True,text=True,timeout=30)
             self.assertNotEqual(wrong.returncode,0)

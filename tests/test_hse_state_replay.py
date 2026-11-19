@@ -28,7 +28,7 @@ def test_hse_cpu_compute_parity(tmp_path):
         text=(gpu/name).read_text();assert ')TIM1_SHADER"' not in text
         shader_sources.append('extern const char '+symbol+'[]=R"TIM1_SHADER('+text+')TIM1_SHADER";')
     (tmp_path/'shaders.cpp').write_text('\n'.join(shader_sources))
-    common=[ROOT/'tests/hse_state_replay.cpp', ROOT/'tests/tim1_gs_gpu_boundaries.cpp', runtime/'src/gs/gs.cpp',runtime/'src/gs/raster.cpp']
+    common=[ROOT/'tests/hse_state_replay.cpp', ROOT/'tests/tim1_gs_gpu_boundaries.cpp', runtime/'src/gs/gs.cpp']
     env={k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
     env.update(PS2_GS='gpu',PS2_SCALE='1',PS2_GPU_SUBMIT_THREAD='0',PS2_TILE_THREAD='0')
     env['LD_LIBRARY_PATH']=str(library.parent)+os.pathsep+env.get('LD_LIBRARY_PATH','')
@@ -36,7 +36,7 @@ def test_hse_cpu_compute_parity(tmp_path):
     for mode in ('cpu','gpu'):
         sources=list(common);options=[]
         if mode=='gpu':
-            sources += [tmp_path/'adapter.cpp',tmp_path/'shaders.cpp']+[gpu/(n+'.cpp') for n in ('hwdraw','hwcache','hwstat','tiles','at1_hd_textures')]
+            sources += [tmp_path/'adapter.cpp',tmp_path/'shaders.cpp']+[gpu/(n+'.cpp') for n in ('hwdraw','hwstat','tiles','at1_hd_textures')]
             options=['-DPS2_GPU','-DHSE_GPU',str(library)]
         exe=tmp_path/('replay-'+mode)
         subprocess.run([os.environ.get('CXX','g++'),'-std=c++20','-O0','-mavx2','-ffunction-sections','-fdata-sections','-I'+str(tmp_path),'-I'+str(include),'-I'+str(ROOT/'native'),'-I'+str(runtime/'include'),'-I'+str(runtime/'src'),*map(str,sources),*options,'-Wl,--gc-sections','-pthread','-o',str(exe)],check=True)

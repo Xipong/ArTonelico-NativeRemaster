@@ -10,7 +10,6 @@ private inputs are explicit CLI arguments, never inferred from sibling projects.
 from __future__ import annotations
 
 import argparse
-import ast
 import configparser
 import hashlib
 import importlib.util
@@ -31,8 +30,8 @@ PROJECT = Path(__file__).resolve().parents[1]
 RUNTIME_FILES = ('ArTonelico.exe', 'SDL2.dll', 'libc++.dll', 'libunwind.dll', 'libwinpthread-1.dll')
 EMBEDDED_PLAYER_ENTRY = {'format': 'at1-embedded-windows-v1', 'public': 'ArTonelico.exe'}
 EMBEDDED_ENTRY_SOURCES = {
-    'native/port_launcher.cpp', 'native/at1_launcher_frontend.hpp', 'native/at1_battle_text.hpp',
-    'native/at1_player_settings.hpp', 'native/at1_utf8.hpp',
+    'native/port_launcher.cpp', 'native/at1_battle_text.hpp',
+    'native/at1_player_settings.hpp', 'native/at1_utf8.hpp', 'native/at1_named_text.hpp',
 }
 CURSOR_FILES = tuple('assets/cursors/at1-crystal-' + str(size) + '.rgba' for size in (32, 48, 64))
 COMPONENT_LAYOUT = 'disc.at1layout'
@@ -57,14 +56,6 @@ COMPONENT_LAUNCHER_MAGIC = 'AT1LAY01'
 COMPONENT_BOOT_FILES = ['boot.elf', COMPONENT_LAYOUT]
 RETIRED_DISC_SUFFIXES = {'.iso', '.at1pak', '.pak'}
 RETIRED_PAK_SOURCES = {'at1_game_data_pak.hpp', 'at1_game_data_pak.cpp'}
-FRONTEND_FILES = ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp')
-GS_ROOT = 'third_party/src/pcsx2gs/'
-GS_RESOURCES = (
-    'resources/README.md', 'resources/fonts/Roboto-Regular.ttf', 'resources/fonts/Roboto-Regular-copyright',
-    'resources/shaders/common/ffx_a.h', 'resources/shaders/common/ffx_cas.h', 'resources/shaders/common/fxaa.fx',
-    *('resources/shaders/dx11/' + n for n in ('cas.hlsl', 'convert.fx', 'imgui.fx', 'interlace.fx', 'merge.fx',
-                                            'msaa_depth_resolve.fx', 'present.fx', 'shadeboost.fx', 'tfx.fx')),
-)
 FONT_FILES = ('assets/fonts/profiles.json', 'assets/fonts/mplusrounded1c/MPLUSRounded1c-Medium.ttf',
               'assets/fonts/mplusrounded1c/OFL.txt', 'assets/fonts/mplusrounded1c/NOTICE.txt',
               'assets/fonts/ptserifcaption/PT_Serif-Caption-Web-Regular.ttf', 'assets/fonts/ptserifcaption/OFL.txt')
@@ -103,44 +94,15 @@ SLICE_TOOLS = ('tools/instrument_model_resource_units.py', 'tools/instrument_hse
                'tools/build_windows.py', 'tools/verify_ru_source_build.py', 'tools/instrument_fastboot_units.py',
                'tools/instrument_text_units.py', 'tools/artonelico_resources.py',
                'tools/resource_profile.py', 'tools/asset_registry.py', 'tools/game_source_bindings.py',
-               'config/native-resource-profile.json')
-def resource_codec_tools(resource_bytes):
-    return ('tools/at1_lzr.py',) if b"Path(__file__).with_name('at1_lzr.py')" in resource_bytes else ()
-
-
-def scene_source_tools(instrumenter_bytes):
-    # Source closure follows the bundled consumer, not today's project roster.
-    # Old self-contained resource transforms do not import this module.
-    try:
-        tree = ast.parse(instrumenter_bytes)
-    except (SyntaxError, ValueError):
-        return ()
-    for node in ast.walk(tree):
-        if ((isinstance(node, ast.ImportFrom) and node.module == 'instrument_scene_units')
-                or (isinstance(node, ast.Import) and any(
-                    alias.name == 'instrument_scene_units' for alias in node.names))):
-            return ('tools/instrument_scene_units.py',)
-    return ()
-
-
+               'config/native-resource-profile.json', 'tools/at1_tim2.py', 'tools/at1_lzr.py',
+               'tools/instrument_scene_units.py', 'tools/instrument_battle_pointer_units.py',
+               'tools/input_source_profiles.py', 'tools/at1_pak.py', 'tools/at1_iso_root.py')
 def edited_resource_tools(receipt):
     return ('tools/edit_native_resources.py', 'tools/asset_filesystem.py') if isinstance(receipt, dict) and receipt.get('format') == 'at1-native-resources-edited-v1' else ()
 
 
 def resource_producer_tool(receipt):
     return 'tools/edit_native_resources.py' if edited_resource_tools(receipt) else 'tools/build_native_resources.py'
-
-
-def slice_source_tools(registry_bytes, resource_bytes=b'', instrumenter_bytes=b'', read=None):
-    """Dependency closure for current and legacy byte-bound source modules."""
-    tim2 = ('tools/at1_tim2.py',) if b'from at1_tim2 import inspect_tim2' in registry_bytes else ()
-    scene = scene_source_tools(instrumenter_bytes) if instrumenter_bytes else ()
-    disc = ()
-    if read is not None:
-        if b"_sibling('at1_iso_root.py')" in read('tools/build_native_resources.py'):
-            disc = ('tools/at1_pak.py', 'tools/at1_iso_root.py')
-        scene = build_helper().composition_source_tools(scene, read)
-    return tuple(dict.fromkeys((*SLICE_TOOLS, *tim2, *resource_codec_tools(resource_bytes), *scene, *disc)))
 
 
 ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/native_lossless_game.hpp', 'runtime/src/iop/native_adx.hpp', 'runtime/src/iop/native_adx.cpp',
@@ -150,7 +112,7 @@ ADX_SOURCES = ('runtime/include/ps2/audio_clock.hpp', 'runtime/include/ps2/nativ
                'runtime/src/iop/native_music_source.hpp',
                'runtime/src/iop/native_music_source_block.hpp',
                'runtime/src/iop/native_music_replacement.hpp',
-               'runtime/src/iop/native_lossless_game.hpp', 'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
+               'runtime/src/iop/native_lossless_game.cpp', 'runtime/src/iop/vendor/dr_flac.h')
 SLICE_RECEIPTS = {'resource': 'at1-resource-instrumentation.json', 'audio': 'at1-audio-instrumentation.json'}
 RESOURCE_CURRENT_HOOK_PCS = frozenset({
     '00102298', '0010243C', '001037F0', '001AF104', '001AF14C',
@@ -311,35 +273,8 @@ def git(root: Path, *args: str) -> bytes:
     return subprocess.check_output(['git', '-C', str(root), *args], stderr=subprocess.PIPE)
 
 
-def source_identity(root: Path, binding_path: Path, project: Path) -> dict:
-    cfg = load_json(binding_path)
-    if cfg.get('format') == 'at1-source-tree-v1':
-        return build_helper().source_tree_binding().validate(root, binding_path)
-    revision = cfg.get('base_revision', '')
-    if not re.fullmatch('[0-9a-f]{40}', revision) or git(root, 'rev-parse', 'HEAD').decode().strip() != revision:
-        fail('source binding revision drift: ' + str(root))
-    files = cfg.get('files')
-    if not isinstance(files, dict) or not files:
-        fail('missing source binding files')
-    for name, expected in files.items():
-        path = contained(root, name)
-        if not isinstance(expected, str) or not SHA.fullmatch(expected) or digest(path) != expected:
-            fail('source binding content drift: ' + name)
-    changed = set(git(root, 'diff', '--relative', '--name-only', '-z', 'HEAD', '--', '.').decode().split('\0')) - {''}
-    changed |= set(git(root, 'ls-files', '--others', '--exclude-standard', '-z', '--', '.').decode().split('\0')) - {''}
-    diff = hashlib.sha256(git(root, 'diff', '--relative', '--binary', 'HEAD', '--', '.')).hexdigest()
-    if changed != set(files) or cfg.get('diff_sha256') != diff:
-        fail('source binding path/diff drift: ' + str(root))
-    patches = cfg.get('patches', [])
-    if not isinstance(patches, list) or not patches:
-        fail('missing reviewed source patches')
-    for item in patches:
-        if not isinstance(item, dict) or set(item) != {'path', 'sha256'}:
-            fail('invalid source patch binding')
-        path = contained(project, item['path'])
-        if digest(path) != item.get('sha256'):
-            fail('source patch drift: ' + item['path'])
-    return {'revision': revision, 'modified_files': files, 'diff_sha256': diff, 'patches': patches}
+def source_identity(root: Path, binding_path: Path | None, project: Path) -> dict:
+    return build_helper().source_identity(root, binding_path)
 
 
 def build_helper():
@@ -414,10 +349,8 @@ def verify_resource_directory(archive, names, selected, resource, files):
 
 def verified_source_files(identity: dict) -> dict:
     """Committed native files and reviewed patches have equal provenance."""
-    if 'source_files' not in identity:
-        if identity.get('binding_format') == 'at1-source-tree-v1':
-            fail('complete source-tree inventory missing')
-        return identity['modified_files']
+    if identity.get('binding_format') != 'at1-source-tree-v1' or 'source_files' not in identity:
+        fail('complete current source-tree inventory required')
     files = identity['source_files']
     if (set(identity) != {'revision', 'root_prefix', 'modified_files', 'source_files',
                           'diff_sha256', 'binding_format', 'manifest_sha256'}
@@ -586,6 +519,8 @@ def validate_defaults(project: Path):
         fail('launcher defaults must keep japanese language and empty text/UI packages')
     if any(cfg['launcher'].get(key, '') for key in ('text_edits', 'battle_text')):
         fail('launcher defaults must keep text_edits and battle_text empty')
+    if any(key in cfg['launcher'] for key in ('renderer', 'scale')):
+        fail('retired renderer/GS scale defaults; use render_percent')
     if 'game_data' in cfg['launcher']:
         fail('launcher defaults must use game-data autodetection; use launcher --game-data DIR for an override')
     # Includes future optional translation paths: no source/workspace absolute defaults.
@@ -594,7 +529,7 @@ def validate_defaults(project: Path):
             fail('nonportable launcher default: ' + key)
 
 
-def player_defaults(project: Path, textures: str | None, renderer: str | None = None) -> bytes:
+def player_defaults(project: Path, textures: str | None) -> bytes:
     """Customize only archive bytes; the supplied texture path is never opened."""
     text = contained(project, 'config/launcher-defaults.ini').read_text(encoding='utf-8-sig')
     if textures is not None:
@@ -606,16 +541,6 @@ def player_defaults(project: Path, textures: str | None, renderer: str | None = 
                              text, flags=re.M)
         if count != 1:
             fail('canonical INI must have one explicit textures entry')
-    if renderer not in (None, 'native', 'pcsx2'):
-        fail('renderer must be native or pcsx2')
-    selected_renderer = renderer if renderer is not None else ('native' if textures is not None else None)
-    if selected_renderer is not None:
-        # An asset path must not silently change which renderer executes the game.
-        text, count = re.subn(r'^\s*renderer\s*=[^\r\n]*$', 'renderer='+selected_renderer, text, flags=re.M)
-        if count == 0:
-            text += '\nrenderer='+selected_renderer+'\n'
-        elif count != 1:
-            fail('canonical INI must have at most one renderer entry')
     return text.encode('utf-8')
 
 
@@ -652,7 +577,7 @@ def validate_ru_options(args) -> bool:
     if getattr(args, 'ru_opening_edits', None) is not None and not (args.player and all(present)):
         fail('--ru-opening-edits is PLAYER-only and requires both RU packages')
     if getattr(args, 'ru_battle_text', None) is not None and (not args.player or not all(present)
-            or getattr(args, 'native_labels_package', None) is None or getattr(args, 'renderer', None) not in (None, 'native')):
+            or getattr(args, 'native_labels_package', None) is None):
         fail('--ru-battle-text is native PLAYER-only and requires both RU packages and --native-labels-package')
     return all(present)
 
@@ -777,134 +702,74 @@ def refuse_retired_pak_sources(names, read=None):
         fail('retired AT1PAK runtime consumer; build with AT1LAY01 component data')
 
 
-def validate_native_sources(args, runtime: dict, ru_requested: bool, name_hooks=False, system_hooks=False,
-                            texture_label_hooks=False, component_data=False) -> dict:
-    # A settled legacy runtime without these modules remains exportable. Once
-    # any RU module is staged (or RU payload requested), require the whole set.
-    ru_runtime = ru_requested or any((args.runtime_source / runtime_native_path(n)).exists()
-                                    or (args.runtime_source / runtime_native_path(n)).is_symlink()
-                                    for n in RU_NATIVE_FILES)
-    # Names are a separate optional pair, not an enlargement of the legacy RU
-    # group. Either mirror, a binding or an enabled producer makes it mandatory.
-    name_runtime = name_hooks or any(
-        runtime_native_path(n) in verified_source_files(runtime)
-        or any((root / path).exists() or (root / path).is_symlink() for root, path in (
-            (args.project, 'native/' + n), (args.runtime_source, runtime_native_path(n))))
-        for n in NAME_NATIVE_FILES)
-    # The native original-menu consumer is independent of the legacy RU set.
-    # Public project sources alone do not require an older runtime to stage it.
-    cmake = args.runtime_source / 'CMakeLists.txt'
-    system_source = args.runtime_source / 'runtime/src/system.cpp'
-    labels_runtime = (texture_label_hooks or (cmake.is_file() and 'runtime/src/at1_texture_labels.cpp' in cmake.read_text())
-                      or (system_source.is_file() and 'at1_texture_labels' in system_source.read_text()) or any(
-        runtime_native_path(n) in verified_source_files(runtime)
-        or (args.runtime_source / runtime_native_path(n)).exists()
-        or (args.runtime_source / runtime_native_path(n)).is_symlink() for n in TEXTURE_LABEL_NATIVE_FILES
-        if n not in build_helper().HOST_SUPPORT_HEADERS))
-    system_runtime = system_hooks or labels_runtime or (cmake.is_file() and 'runtime/src/at1_system_menu.cpp' in cmake.read_text()) or any(
-        runtime_native_path(n) in verified_source_files(runtime)
-        or (args.runtime_source / runtime_native_path(n)).exists()
-        or (args.runtime_source / runtime_native_path(n)).is_symlink()
-        for n in SYSTEM_NATIVE_FILES)
-    battle_runtime = any(runtime_native_path(n) in verified_source_files(runtime)
-                         or (args.runtime_source / runtime_native_path(n)).exists()
-                         or (args.runtime_source / runtime_native_path(n)).is_symlink()
-                         for n in BATTLE_NATIVE_FILES)
-    bound_files = verified_source_files(runtime)
+def package_native_sources() -> dict:
+    """One source roster for both current PLAYER and SOURCE packages."""
+    build = build_helper()
+    sources = {**build.native_profile_sources(), **build.DESKTOP_NATIVE_SOURCES,
+               **build.RECIPE_DESKTOP_NATIVE_SOURCES}
+    for stem in ('at1_widescreen', 'at1_fastboot'):
+        for suffix, folder in (('hpp', 'include'), ('cpp', 'src')):
+            sources[f'native/{stem}.{suffix}'] = f'runtime/{folder}/{stem}.{suffix}'
+    return sources
+
+
+def validate_native_sources(args, runtime: dict) -> dict:
+    bound = verified_source_files(runtime)
     def read_runtime(name):
-        path = args.runtime_source / name
-        return contained(args.runtime_source, name).read_bytes() if path.exists() or path.is_symlink() else b''
-    refuse_retired_pak_sources(bound_files, read_runtime)
-    component_runtime = component_data or component_data_reference(read_runtime) or any(
-        runtime_native_path(n) in bound_files or (args.runtime_source / runtime_native_path(n)).exists()
-        or (args.runtime_source / runtime_native_path(n)).is_symlink() for n in COMPONENT_NATIVE_FILES)
-    if component_runtime and b'runtime/src/at1_game_data_layout.cpp' not in read_runtime('CMakeLists.txt'):
-        fail('native component game-data source absent from runtime CMake consumer')
-    split_readers = component_split_readers(bound_files, read_runtime)
-    slices = any(runtime_native_path(n) in verified_source_files(runtime)
-                 or (args.runtime_source/runtime_native_path(n)).exists()
-                 or (args.runtime_source/runtime_native_path(n)).is_symlink() for n in SLICE_NATIVE_FILES)
-    optional_slices = {n for group in SLICE_OPTIONAL_GROUPS if any(
-        runtime_native_path(member) in bound_files or (args.runtime_source / runtime_native_path(member)).exists()
-        or (args.runtime_source / runtime_native_path(member)).is_symlink() for member in group)
-        for n in group}
-    slice_names = tuple(n for n in SLICE_NATIVE_FILES if n not in SLICE_OPTIONAL_FILES or n in optional_slices)
-    names = (*TEXT_NATIVE_FILES, *(RU_NATIVE_FILES if ru_runtime else ()),
-             *(TEXTURE_LABEL_NATIVE_FILES if labels_runtime else ()),
-             *(SYSTEM_NATIVE_FILES if system_runtime else ()),
-             *(NAME_NATIVE_FILES if name_runtime else ()), *(BATTLE_NATIVE_FILES if battle_runtime else ()),
-             *(COMPONENT_NATIVE_FILES if component_runtime else ()), *split_readers,
-             *(slice_names if slices else ()))
-    if any((args.runtime_source / n).exists() or (args.runtime_source / n).is_symlink()
-           for n in ('host/at1_player_settings.hpp', 'host/settings.hpp')):
-        names += ('at1_player_settings.hpp',)
+        return contained(args.runtime_source, name).read_bytes()
+    refuse_retired_pak_sources(bound, read_runtime)
     result = {}
-    for name in names:
-        public, staged = 'native/' + name, runtime_native_path(name)
-        canonical = digest(contained(args.project, public))
-        if canonical != digest(contained(args.runtime_source, staged)):
-            fail('canonical native/runtime source mismatch: ' + name)
-        if (ru_runtime or name in (*SYSTEM_NATIVE_FILES, *TEXTURE_LABEL_NATIVE_FILES, *NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES,
-                                   *COMPONENT_NATIVE_FILES, *SPLIT_NATIVE_FILES, *SLICE_NATIVE_FILES)) and bound_files.get(staged) != canonical:
-            fail('canonical native source missing from runtime binding: ' + staged)
-        result[public] = canonical
-    for public, staged in build_helper().host_support_sources(args.runtime_source, verified_source_files(runtime)).items():
+    for public, staged in package_native_sources().items():
         canonical = digest(contained(args.project, public))
         if digest(contained(args.runtime_source, staged)) != canonical:
-            fail('host support canonical/runtime source mismatch: ' + staged)
-        if verified_source_files(runtime).get(staged) != canonical:
-            fail('host support runtime binding missing or changed: ' + staged)
+            fail('canonical native/runtime source mismatch: ' + staged)
+        if bound.get(staged) != canonical:
+            fail('canonical native source missing from runtime binding: ' + staged)
         result[public] = canonical
-    if system_runtime and 'runtime/src/at1_system_menu.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
-        fail('native System source absent from runtime CMake consumer')
-    if labels_runtime:
-        if 'runtime/src/at1_texture_labels.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
-            fail('native texture-label source absent from runtime CMake consumer')
-        build_helper().texture_label_source_files(args.project)
-    if slices:
-        build_helper().resource_profile(args.project).validate_manifest(args.project)
-        cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
-        for name in (*ADX_SOURCES, *(runtime_native_path(n) for n in slice_names)):
-            path = contained(args.runtime_source, name)
-            if digest(path)!=verified_source_files(runtime).get(name) or (name.endswith('.cpp') and name not in cmake):
-                fail('native slice runtime binding/CMake consumer missing: '+name)
-        for name in slice_source_tools(contained(args.project, 'tools/asset_registry.py').read_bytes(),
-                                       contained(args.project, 'tools/artonelico_resources.py').read_bytes(),
-                                       contained(args.project, 'tools/instrument_resource_units.py').read_bytes(),
-                                       lambda name: contained(args.project, name).read_bytes()):
-            contained(args.project, name)
-    if component_runtime:
-        for name in COMPONENT_CONSUMERS:
-            if digest(contained(args.runtime_source, name)) != bound_files.get(name):
-                fail('native component game-data consumer absent from runtime binding: ' + name)
-        tools = (COMPONENT_TOOLS if component_data else component_tool_closure(
-            lambda n: contained(args.project, n).read_bytes(),
-            lambda n: (args.project / n).exists() or (args.project / n).is_symlink(), split_readers))
-        for name in tools:
-            contained(args.project, name)
-    hd = any(name in bound_files or (args.runtime_source / name).exists()
-             or (args.runtime_source / name).is_symlink()
-             for name in HD_NATIVE_SOURCES.values() if '/at1_hd_' in name)
-    if (getattr(args, 'textures', None) is not None and not hd
-            and getattr(args, 'renderer', None) != 'pcsx2'):
-        fail('native HD textures require a native HD runtime')
-    if hd:
-        for public, mirror in HD_NATIVE_SOURCES.items():
-            canonical = contained(args.project, public)
-            staged = contained(args.runtime_source, mirror)
-            value = digest(canonical)
-            if mirror not in bound_files or digest(staged) != value or bound_files[mirror] != value:
-                fail('canonical native/runtime source binding mismatch: ' + mirror)
-            result[public] = value
-        fragment = contained(args.project, HD_SAMPLING_SOURCE)
-        code = fragment.read_bytes().strip()
-        shader = contained(args.runtime_source, 'runtime/src/gs/gpu/gs.wgsl')
-        if not code or shader.read_bytes().count(code) != 1:
-            fail('canonical native HD sampling/runtime shader mismatch')
-        if 'runtime/src/gs/gpu/at1_hd_textures.cpp' not in contained(args.runtime_source, 'CMakeLists.txt').read_text():
-            fail('native HD source absent from runtime CMake consumer')
-        result[HD_SAMPLING_SOURCE] = digest(fragment)
+    cmake = contained(args.runtime_source, 'CMakeLists.txt').read_text()
+    for name in (*package_native_sources().values(), *ADX_SOURCES):
+        source = contained(args.runtime_source, name)
+        if digest(source) != bound.get(name):
+            fail('native runtime source binding missing: ' + name)
+        if name.endswith('.cpp') and name not in cmake:
+            fail('native source absent from runtime CMake consumer: ' + name)
+    for name in COMPONENT_CONSUMERS:
+        if digest(contained(args.runtime_source, name)) != bound.get(name):
+            fail('native component game-data consumer absent from runtime binding: ' + name)
+    builder = build_helper()
+    builder.resource_profile(args.project).validate_manifest(args.project)
+    builder.texture_label_source_files(args.project)
+    source_tools = SLICE_TOOLS
+    for name in (*source_tools, *COMPONENT_TOOLS,
+                 *('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)):
+        contained(args.project, name)
+    fragment = contained(args.project, HD_SAMPLING_SOURCE)
+    code = fragment.read_bytes().strip()
+    if not code or contained(args.runtime_source, 'runtime/src/gs/gpu/gs.wgsl').read_bytes().count(code) != 1:
+        fail('canonical native HD sampling/runtime shader mismatch')
+    result[HD_SAMPLING_SOURCE] = digest(fragment)
     return result
+
+
+def native_pipeline(args, native, payload):
+    """Publish every producer receipt; a profile name cannot admit a partial build."""
+    builder = build_helper()
+    stages = {}
+    generated = Path(native.get('generated', ''))
+    for mode, filename in builder.NATIVE_TRANSFORMS:
+        hook = native.get(mode + '_hooks')
+        if not isinstance(hook, dict):
+            fail('native PC profile requires producer: ' + mode)
+        script_name = 'tools/instrument_' + mode + '_units.py'
+        validate_project_binding(args.project, hook.get('script'), script_name)
+        receipt = contained(generated, filename)
+        record = hook.get('receipt')
+        if not isinstance(record, dict) or Path(record.get('path', '')).name != filename:
+            fail('native producer receipt path mismatch: ' + mode)
+        check_binding(receipt, {k: record.get(k) for k in ('size', 'sha256')}, 'native ' + mode + ' receipt')
+        stages[mode] = {'script': binding(contained(args.project, script_name)), 'receipt': binding(receipt)}
+        payload.file(generated, filename, 'diagnostics/build/' + filename)
+    return stages
 
 
 def system_hook_sources(hooks: dict, record: dict, canonical: dict, bound: dict) -> dict:
@@ -962,18 +827,16 @@ def non_source_member(name: str) -> bool:
             or re.fullmatch(r'(?:unit_[0-9a-fA-F]{4}|table)\.cpp', Path(name).name) is not None)
 
 
-def included_upstream_source(name: str, gs=False) -> bool:
+def included_upstream_source(name: str) -> bool:
     # Use the same source-only boundary for creation and archive readback.
-    return ((not gs or name.startswith(GS_ROOT) or name in {'LICENSE', 'THIRD_PARTY.md'})
-            and '/shadercache/' not in name)
+    return '/shadercache/' not in name
 
 
-def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str, gs=False):
-    names = set(git(root, 'ls-tree', '-r', '--name-only', '-z', 'HEAD').decode().split('\0')) - {''}
-    names |= set(verified_source_files(identity))
+def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str):
+    names = set(verified_source_files(identity))
     for name in sorted(names):
         safe_name(name)
-        if not included_upstream_source(name, gs):
+        if not included_upstream_source(name):
             continue
         if non_source_member(name):
             fail('non-source upstream member: ' + name)
@@ -981,7 +844,7 @@ def add_source_tree(payload: Payload, root: Path, identity: dict, prefix: str, g
 
 
 def add_project_sources(payload: Payload, project: Path, *, exclude=()):
-    roots = {'tools', 'tests', 'native', 'src', 'patches', 'config', 'docs', 'localization', 'third_party'}
+    roots = {'tools', 'tests', 'native', 'src', 'config', 'docs', 'localization', 'third_party'}
     paths = sorted(project.rglob('*'))
     import_dirs = {path.parent for path in paths if path.name.casefold() in (COMPONENT_LAYOUT, 'disc.at1pak')}
     import_dirs.discard(project)
@@ -1033,15 +896,6 @@ def add_notices(payload: Payload, args):
         if not header.startswith(b'/*') or end < 0 or b'BSD 2-Clause License' not in header[:end]:
             fail('missing xxHash BSD notice')
         payload.add('licenses/runtime/xxhash-LICENSE.txt', header[:end + 2] + b'\n')
-    if not getattr(args, 'native_only', False):
-        # Every upstream GS license/copyright file, retaining relative identity.
-        names = git(args.gs_source, 'ls-tree', '-r', '--name-only', '-z', 'HEAD').decode().split('\0')
-        required = GS_ROOT + 'pcsx2/COPYING.GPLv3'
-        if required not in names:
-            fail('missing PCSX2 GPL source license')
-        for name in sorted(n for n in names if n and (n.startswith(GS_ROOT) or n == 'LICENSE')):
-            if any(word in Path(name).name.lower() for word in ('license', 'copying', 'copyright', 'notice')):
-                payload.file(args.gs_source, name, 'licenses/gs/' + name)
     if args.player:
         for name in ('LICENSE.TXT', 'x86_64-w64-mingw32/share/mingw32/COPYING.MinGW-w64-runtime.txt',
                      'x86_64-w64-mingw32/share/mingw32/COPYING.winpthreads.txt'):
@@ -1055,7 +909,7 @@ def add_notices(payload: Payload, args):
         payload.tree(args.wgpu_notices, 'licenses/wgpu')
 
 
-def inventory_dependencies(payload: Payload, gs_source: Path) -> dict:
+def inventory_dependencies(payload: Payload) -> dict:
     images = {name: path for name, path in payload.files.items() if Path(name).suffix.lower() in {'.exe', '.dll'}}
     roots = {name.casefold(): name for name in images if '/' not in name}
     result = {}
@@ -1068,11 +922,6 @@ def inventory_dependencies(payload: Payload, gs_source: Path) -> dict:
                     resolution = roots[dep]
                 elif dep.removesuffix('.dll') in SYSTEM_DLLS or dep.startswith(('api-ms-win-', 'ext-ms-win-')):
                     resolution = 'Windows 10/11 system component'
-                elif kind == 'delay_imports' and dep == 'dxcompiler.dll' and name == 'gs/pcsx2gs.dll':
-                    bridge = contained(gs_source, GS_ROOT + 'pcsx2-gs/compat/Bridge.cpp').read_text(encoding='utf-8')
-                    if not re.search(r'GSopen\(options,\s*GSRendererType::DX11,', bridge):
-                        fail('unbundled dxcompiler.dll requires reviewed DX11-only GS bridge')
-                    resolution = 'not shipped: DX12-only delayed import; bound bridge opens DX11 explicitly'
                 else:
                     fail('unbundled runtime dependency: ' + name + ' -> ' + dep)
                 resolutions[kind + ':' + dep] = resolution
@@ -1080,8 +929,6 @@ def inventory_dependencies(payload: Payload, gs_source: Path) -> dict:
     result['dynamic_loads'] = {'wgpu': 'statically linked; no wgpu_native.dll requirement',
                                'live_compilers': 'EE/VU live compilation disabled at game startup',
                                'limits': 'PE closure is not a GPU/audio/gameplay/Proton acceptance test'}
-    if 'gs/pcsx2gs.dll' in payload.files:
-        result['dynamic_loads']['gs/pcsx2gs.dll'] = 'explicit launcher path, GS resources bundled'
     return result
 
 
@@ -1122,26 +969,6 @@ def validate_component_data_dir(root: Path, project: Path) -> dict:
                 sys.modules.pop(name, None)
             else:
                 sys.modules[name] = old
-
-
-def input_profile_dependency(source_bytes):
-    # Known current import/load shapes, not arbitrary Python dependency analysis.
-    # Historical self-contained consumers retain their original SOURCE closure.
-    # Archived byte hashes are verified separately; this is not authentication.
-    try:
-        tree = ast.parse(source_bytes)
-    except (SyntaxError, ValueError):
-        return False
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and node.module == 'input_source_profiles':
-            return True
-        if isinstance(node, ast.Import) and any(a.name == 'input_source_profiles' for a in node.names):
-            return True
-        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == 'with_name' and len(node.args) == 1
-                and isinstance(node.args[0], ast.Constant) and node.args[0].value == 'input_source_profiles.py'):
-            return True
-    return False
 
 
 def valid_positive_binding(value):
@@ -1341,7 +1168,7 @@ def texture_locale_manifest(data: bytes) -> dict:
 def add_texture_localization(payload,provenance,args,native,canonical):
     root=getattr(args,'texture_localization',None)
     if root is None:return
-    if not args.player or native.get('elf_sha256')!=RESOURCE_ELF_SHA or getattr(args,'renderer',None) not in (None,'native'):
+    if not args.player or native.get('elf_sha256')!=RESOURCE_ELF_SHA:
         fail('--texture-localization requires exact-retail native PLAYER')
     if any(native.get('canonical_native_sources',{}).get(n)!=canonical.get(n) or n not in canonical for n in HD_NATIVE_SOURCES):
         fail('texture localization native HD producer source binding missing')
@@ -1429,7 +1256,7 @@ def verify_bundled_art(archive, manifest, names, launcher):
                or name.casefold().startswith(prefix.casefold())}
     if record is None and not members:
         return
-    if (manifest['kind'] != 'player' or launcher.get('textures') != BUNDLED_ART_DIR or launcher.get('renderer') != 'native'
+    if (manifest['kind'] != 'player' or launcher.get('textures') != BUNDLED_ART_DIR
             or manifest['provenance'].get('accepted_elf_sha256') != RESOURCE_ELF_SHA
             or 'native_hd' not in manifest['provenance'] or BUNDLED_ART_MANIFEST not in members):
         fail('bundled HD art requires a native retail PLAYER with relative defaults')
@@ -1450,21 +1277,15 @@ def verify_bundled_art(archive, manifest, names, launcher):
 
 
 def prepare(args):
-    native_only = getattr(args, 'native_only', False)
-    embedded = getattr(args, 'embedded_player', False)
-    if embedded and (not args.player or not native_only or getattr(args, 'launcher_build', None) is not None):
-        fail('--embedded-player requires native-only PLAYER without --launcher-build')
-    if type(native_only) is not bool:
-        fail('native-only must be boolean')
-    if native_only:
-        if getattr(args, 'renderer', None) not in (None, 'native'):
-            fail('native-only conflicts with external renderer')
-        if any(getattr(args, key, None) is not None for key in ('gs_source', 'gs_binding', 'gs_build')):
-            fail('native-only does not accept external GS inputs')
+    # The production archive has one native renderer and one embedded entry.
+    if any(getattr(args, key, None) is not None for key in ('gs_source', 'gs_binding', 'gs_build', 'launcher_build')):
+        fail('retired external GS/sidecar launcher package input')
+    if getattr(args, 'renderer', None) is not None:
+        fail('retired renderer selection; the native PC renderer is always used')
     ru_requested = validate_ru_options(args)
     bundled_art = getattr(args, 'bundled_art', None)
     if bundled_art is not None:
-        if not args.player or args.textures is not None or getattr(args, 'renderer', None) not in (None, 'native'):
+        if not args.player or args.textures is not None:
             fail('--bundled-art requires native PLAYER without --textures override')
         bundled_art = bundled_art.absolute()
         if not bundled_art.is_dir() or any(p.is_symlink() for p in (bundled_art, *bundled_art.parents)):
@@ -1484,44 +1305,23 @@ def prepare(args):
     if loose is not None and not (args.player and component_data):
         fail('--loose-resources requires a component PLAYER')
     if component_data:
-        if not args.player or getattr(args, 'renderer', None) not in (None, 'native'):
+        if not args.player:
             fail('--game-data is native PLAYER-only')
         require_component_data_input(game_data)
     payload = Payload()
     runtime = source_identity(args.runtime_source, args.runtime_binding, args.project)
-    gs = {} if native_only else source_identity(args.gs_source, args.gs_binding, args.project)
-    gs_api = gs_receipt = None
-    gr, all_gs = {}, set()
     native_receipt = contained(args.runtime_build, 'build-receipt.json') if args.player else None
     native = load_json(native_receipt) if args.player else {}
-    if embedded and (native.get('entrypoint') != EMBEDDED_PLAYER_ENTRY
+    if args.player and native.get('build_profile') != 'at1-native-pc-v1':
+        fail('PLAYER requires the complete native PC build profile')
+    if args.player and (native.get('entrypoint') != EMBEDDED_PLAYER_ENTRY
                      or not component_launcher_record(native.get('entrypoint_game_data'))):
-        fail('--embedded-player requires an embedded Windows startup receipt with component data support')
-    if not embedded and 'entrypoint' in native:
-        fail('embedded Windows build requires --embedded-player')
-    ui_modules = native.get('ui_text_hooks', {}).get('staged_module_sources', {})
-    canonical_sources = validate_native_sources(args, runtime, ru_requested, 'name_text_hooks' in native,
-        isinstance(ui_modules, dict) and any(runtime_native_path(n) in ui_modules for n in SYSTEM_NATIVE_FILES),
-        'texture_label_hooks' in native, component_data=component_data)
-    if args.player:
-        for public in build_helper().host_support_sources(args.runtime_source, verified_source_files(runtime),
-                                                         native.get('canonical_native_sources', {})):
-            if native.get('canonical_native_sources', {}).get(public) != canonical_sources.get(public) or public not in canonical_sources:
-                fail('host support producer/source inventory mismatch: ' + public)
-    for stem in ('at1_widescreen', 'at1_fastboot', 'at1_pointer', 'at1_pointer_runtime',
-                 'at1_crafting_pointer', 'at1_dialogue_pointer', 'at1_desktop_pointer', 'at1_recipe_pointer'):
-        paths = [('native/' + stem + ext, 'runtime/' + sub + '/' + stem + ext)
-                 for ext, sub in (('.hpp', 'include'), ('.cpp', 'src'))]
-        if any((args.runtime_source / staged).exists() for _, staged in paths):
-            for public, staged in paths:
-                if digest(contained(args.project, public)) != digest(contained(args.runtime_source, staged)):
-                    fail('canonical native/runtime source mismatch: ' + public)
-    if not native_only:
-        runtime_api = contained(args.runtime_source, 'runtime/src/gs/pcsx2gs_api.h')
-        gs_api = contained(args.gs_source, GS_ROOT + 'pcsx2-gs/include/pcsx2gs_api.h')
-        if digest(runtime_api) != digest(gs_api):
-            fail('runtime/GS API header mismatch')
-    provenance: dict = {'runtime_source': runtime, 'producer_receipts': {},
+        fail('PLAYER requires an embedded Windows startup receipt with component data support')
+    canonical_sources = validate_native_sources(args, runtime)
+    if args.player and any(native.get('canonical_native_sources', {}).get(name) != canonical_sources[name]
+            for name in (*build_helper().native_profile_sources(), HD_SAMPLING_SOURCE)):
+        fail('complete native producer/source inventory mismatch')
+    provenance: dict = {'build_profile': 'at1-native-pc-v1', 'runtime_source': runtime, 'producer_receipts': {},
                   'canonical_native_sources': canonical_sources}
     if not args.player and ('native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
                             or (args.project / COMPONENT_BUILDER).is_file()):
@@ -1529,8 +1329,6 @@ def prepare(args):
             lambda n: (args.project / n).exists() or (args.project / n).is_symlink(),
             {n for n in SPLIT_NATIVE_FILES if 'native/' + n in canonical_sources})
         provenance['component_data_tools'] = {n: binding(contained(args.project, n)) for n in tools}
-    if not native_only:
-        provenance['gs_source'] = gs
     if not args.player and (args.project/'tools/instrument_ui_text_units.py').exists():
         builder = build_helper()
         provenance['ui_source_profile'] = {
@@ -1540,19 +1338,14 @@ def prepare(args):
     if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
         provenance['resource_manifest'] = build_helper().resource_manifest_binding(args.project)
         selected = ('config/native-resource-package.json',) if (args.project/'config/native-resource-package.json').exists() else ()
-        provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*slice_source_tools(
-            contained(args.project, 'tools/asset_registry.py').read_bytes(),
-            contained(args.project, 'tools/artonelico_resources.py').read_bytes(),
-            contained(args.project, 'tools/instrument_resource_units.py').read_bytes(),
-            lambda name: contained(args.project, name).read_bytes()),
+        provenance['native_slice_tools'] = {n: binding(contained(args.project,n)) for n in (*SLICE_TOOLS,
             *edited_resource_tools(provenance['resource_manifest']['package']), *selected)}
     if any('native/' + n in canonical_sources for n in TEXTURE_LABEL_NATIVE_FILES
            if n not in build_helper().HOST_SUPPORT_HEADERS):
         provenance['texture_label_source_files'] = build_helper().texture_label_source_files(args.project)
-    if embedded:
+    if args.player:
         provenance['entrypoint'] = EMBEDDED_PLAYER_ENTRY
-    elif any((args.project / name).exists() or (args.project / name).is_symlink() for name in FRONTEND_FILES):
-        provenance['frontend_sources'] = {name: binding(contained(args.project, name)) for name in FRONTEND_FILES}
+        provenance['native_pipeline'] = native_pipeline(args, native, payload)
     cursor_files = CURSOR_FILES if 'host/at1_cursor.hpp' in verified_source_files(runtime) else ()
     if cursor_files:
         provenance['cursor_assets'] = {name: binding(contained(args.project, name)) for name in cursor_files}
@@ -1560,21 +1353,15 @@ def prepare(args):
             for name in (*cursor_files, 'assets/cursors/at1-crystal.svg'):
                 payload.file(args.project, name)
             contained(args.project, 'tools/build_input_cursor.py')
-    source_bindings = [('runtime_binding', args.runtime_binding)]
-    if not native_only:
-        source_bindings.append(('gs_binding', args.gs_binding))
-    for label, path in source_bindings:
-        provenance[label] = binding(path)
+    if args.runtime_binding is not None:
+        provenance['runtime_binding'] = binding(args.runtime_binding)
     validate_fonts(args.project, payload)
     validate_defaults(args.project)
     provenance['canonical_launcher_defaults'] = binding(contained(args.project, 'config/launcher-defaults.ini'))
-    renderer = 'native' if native_only or component_data or bundled_art is not None else getattr(args, 'renderer', None)
     for name in READER_FILES:
-        if name == 'config/launcher-defaults.ini' and args.player and (textures is not None or renderer is not None):
-            payload.add(name, player_defaults(args.project, textures, renderer))
+        if name == 'config/launcher-defaults.ini' and args.player and textures is not None:
+            payload.add(name, player_defaults(args.project, textures))
             provenance['personalized_ini_keys'] = ['textures'] if textures is not None else []
-            if textures is not None or renderer is not None:
-                provenance['personalized_ini_keys'].append('renderer')
         else:
             payload.file(args.project, name)
     if PC_SETTINGS_TEXT_HEADER in canonical_sources:
@@ -1582,46 +1369,37 @@ def prepare(args):
             payload.file(args.project, name)
     add_notices(payload, args)
     if args.player:
-        launcher = {}
-        if not embedded:
-            launcher_receipt = contained(args.launcher_build, 'launcher-build.json')
-            launcher = load_json(launcher_receipt)
-        if not native_only:
-            gs_receipt = contained(args.gs_build, 'build-receipt.json')
-            gr = load_json(gs_receipt)
         if native.get('platform') != 'windows-x64' or native.get('runtime_revision') != runtime['revision'] or native.get('runtime_source') != runtime:
             fail('runtime receipt/source mismatch')
-        if not native_only:
-            assert gs_api is not None
-            if (gr.get('source_revision') != gs['revision'] or gr.get('source_binding') != gs
-                    or gr.get('crt_linkage') != 'static' or gr.get('api_header_sha256') != digest(gs_api)):
-                fail('GS receipt/source/static CRT/API mismatch')
         elf_hash = native.get('elf_sha256', '')
         if not isinstance(elf_hash, str) or not SHA.fullmatch(elf_hash):
             fail('invalid runtime ELF identity')
-        if embedded and elf_hash != RESOURCE_ELF_SHA:
+        if args.player and elf_hash != RESOURCE_ELF_SHA:
             fail('embedded Windows startup requires the exact retail ELF')
-        if not embedded and (elf_hash != launcher.get('accepted_elf_sha256') or launcher.get('accepted_boot2') != 'SLPS_256.04'):
-            fail('launcher/runtime source ELF mismatch')
         runtime_payload = {*RUNTIME_FILES, *cursor_files}
         receipt_payload(args.runtime_build, native, runtime_payload, runtime_payload)
         if cursor_files and native.get('cursor_assets') != provenance['cursor_assets']:
             fail('cursor producer/canonical asset binding mismatch')
-        if not native_only:
-            all_gs = {'pcsx2gs.dll', *GS_RESOURCES}
-            resources = {p.relative_to(args.gs_build).as_posix() for p in (args.gs_build / 'resources').rglob('*') if p.is_file()}
-            if resources != {n for n in gr.get('payload', {}) if n.startswith('resources/')}:
-                fail('GS resource inventory drift')
-            all_gs |= resources
-            receipt_payload(args.gs_build, gr, all_gs, all_gs | {'pcsx2gs.pdb', 'pcsx2gs.map'})
         # The driver digest records how the binary was built. Editing the build
         # helper later does not change the already-bound source or payload.
+        if 'ui_text_hooks' in native:
+            ui_profile = build_helper().validate_ui_profile_receipt(Path(native.get('generated', '')), native, args.project)
+            if ui_profile != native.get('ui_source_profile'):
+                fail('UI source profile producer binding mismatch')
+            provenance['ui_source_profile'] = ui_profile
+            record = load_json(Path(native['generated']) / 'at1-ui-instrumentation.json')
+            system = system_hook_sources(native['ui_text_hooks'], record, canonical_sources, verified_source_files(runtime))
+            if not system:
+                fail('native PC profile requires System UI producer ownership')
+            if system:
+                if any(native.get('canonical_native_sources', {}).get('native/' + n) != canonical_sources['native/' + n]
+                       for n in SYSTEM_NATIVE_FILES):
+                    fail('System UI canonical producer source mismatch')
+                provenance['system_menu_hooks'] = {'staged_module_sources': system}
         labels = build_helper().validate_texture_label_receipt(
             Path(native.get('generated', '')), args.runtime_source, native, args.project)
         if labels:
             provenance['texture_label_hooks'] = labels
-            filename = build_helper().TEXTURE_LABEL_RECEIPT
-            payload.file(Path(native['generated']), filename, 'diagnostics/build/' + filename)
         if any('native/'+n in canonical_sources for n in SLICE_NATIVE_FILES):
             spec = importlib.util.spec_from_file_location('_at1_export_builder', Path(__file__).with_name('build_windows.py'))
             builder = importlib.util.module_from_spec(spec)
@@ -1635,8 +1413,6 @@ def prepare(args):
                    for n in SLICE_NATIVE_FILES if 'native/'+n in canonical_sources):
                 fail('native slices canonical producer mismatch')
             provenance['native_slices'] = slices
-            for mode, filename in SLICE_RECEIPTS.items():
-                payload.file(Path(native['generated']), filename, 'diagnostics/build/'+filename)
         if HD_SAMPLING_SOURCE in canonical_sources:
             expected_hd = {'environment': 'PS2_NATIVE_TEXTURES', 'backend': 'native-wgpu',
                            'source_files': {name: canonical_sources[name]
@@ -1666,25 +1442,10 @@ def prepare(args):
         for mode in ('text', 'ui_text', 'widescreen', 'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'):
             if mode + '_hooks' in native:
                 validate_project_binding(args.project, native[mode + '_hooks']['script'], 'tools/instrument_' + mode + '_units.py')
-        if 'ui_text_hooks' in native:
-            ui_profile = build_helper().validate_ui_profile_receipt(Path(native.get('generated', '')), native, args.project)
-            if ui_profile != native.get('ui_source_profile'):
-                fail('UI source profile producer binding mismatch')
-            provenance['ui_source_profile'] = ui_profile
-            record = load_json(Path(native['generated']) / 'at1-ui-instrumentation.json')
-            system = system_hook_sources(native['ui_text_hooks'], record, canonical_sources, verified_source_files(runtime))
-            if system:
-                if any(native.get('canonical_native_sources', {}).get('native/' + n) != canonical_sources['native/' + n]
-                       for n in SYSTEM_NATIVE_FILES):
-                    fail('System UI canonical producer source mismatch')
-                provenance['system_menu_hooks'] = {'staged_module_sources': system}
-            payload.file(Path(native['generated']), 'at1-ui-instrumentation.json', 'diagnostics/build/at1-ui-instrumentation.json')
-        sources = native.get('entrypoint_source_files') if embedded else launcher.get('source_files', {})
-        required_sources = EMBEDDED_ENTRY_SOURCES if embedded else {'native/port_launcher.cpp', 'tools/build_launcher.py'}
+        sources = native.get('entrypoint_source_files')
+        required_sources = EMBEDDED_ENTRY_SOURCES
         if not isinstance(sources, dict) or not required_sources <= set(sources):
             fail('public startup source inventory incomplete')
-        if 'frontend_sources' in provenance and not set(FRONTEND_FILES) <= set(sources):
-            fail('launcher frontend source inventory incomplete')
         settings_sha = canonical_sources.get('native/at1_player_settings.hpp')
         if settings_sha is not None and (sources.get('native/at1_player_settings.hpp') != settings_sha
                 or native.get('canonical_native_sources', {}).get('native/at1_player_settings.hpp') != settings_sha):
@@ -1694,23 +1455,7 @@ def prepare(args):
                 fail('launcher source binding drift: ' + name)
         for name in (*RUNTIME_FILES, *cursor_files):
             payload.file(args.runtime_build, name)
-        if not embedded:
-            artifact = launcher.get('artifact', {})
-            if (not isinstance(artifact, dict) or artifact.get('name') != 'ArTonelicoLauncher.exe'
-                    or artifact.get('machine') != 'x64'):
-                fail('launcher artifact identity mismatch')
-            check_binding(contained(args.launcher_build, 'ArTonelicoLauncher.exe'),
-                          {'size': artifact.get('bytes'), 'sha256': artifact.get('sha256')}, 'root launcher')
-            payload.file(args.launcher_build, 'ArTonelicoLauncher.exe')
-        if not native_only:
-            for name in sorted(all_gs):
-                payload.file(args.gs_build, name, 'gs/' + name)
         producers = [('runtime', native_receipt)]
-        if not embedded:
-            producers.append(('launcher', launcher_receipt))
-        if not native_only:
-            assert gs_receipt is not None
-            producers.append(('gs', gs_receipt))
         for label, path in producers:
             provenance['producer_receipts'][label] = binding(path)
         provenance['accepted_elf_sha256'] = native['elf_sha256']
@@ -1744,11 +1489,10 @@ def prepare(args):
                 payload.file(native_resources, 'fonts.at1res', 'game-data/fonts.at1res')
             provenance['native_resources'] = resource
         component_runtime = 'native/' + COMPONENT_NATIVE_FILES[0] in canonical_sources
-        if component_runtime or 'game_data' in launcher or embedded:
-            entry_game_data = native.get('entrypoint_game_data') if embedded else launcher.get('game_data')
-            if (not component_launcher_record(entry_game_data)
-                    or COMPONENT_LAYOUT.encode() not in contained(args.project, 'native/port_launcher.cpp').read_bytes()):
-                fail('component game-data launcher producer support missing')
+        entry_game_data = native.get('entrypoint_game_data')
+        if (not component_launcher_record(entry_game_data)
+                or COMPONENT_LAYOUT.encode() not in contained(args.project, 'native/port_launcher.cpp').read_bytes()):
+            fail('component game-data startup producer support missing')
         refuse_retired_pak_sources(native.get('canonical_native_sources', {}))
         if component_runtime:
             expected_data = {'native/' + n: canonical_sources['native/' + n] for n in COMPONENT_NATIVE_FILES}
@@ -1802,25 +1546,22 @@ def prepare(args):
             payload.add(RU_BATTLE_TEXT, content)
             payload.file(args.project, RU_BATTLE_TEXT_DOC)
             provenance['ru_battle_text'] = payload.inventory[RU_BATTLE_TEXT]
-        dependencies = inventory_dependencies(payload, args.gs_source)
+        dependencies = inventory_dependencies(payload)
     else:
         if any('native/' + n in canonical_sources for n in NAME_NATIVE_FILES):
             for name in name_source_tools(lambda name: contained(args.project, name).read_bytes()):
                 contained(args.project, name)
-        add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json'} if native_only else ())
+        add_project_sources(payload, args.project, exclude={'config/gs-portable-source-binding.json', 'config/gs-external-source-binding.json'})
         add_source_tree(payload, args.runtime_source, runtime, 'upstream/runtime')
-        if not native_only:
-            add_source_tree(payload, args.gs_source, gs, 'upstream/gs', gs=True)
         # The docs provide a direct CMake recipe for these patched trees: no .git,
         # absolute build workspace or network source checkout is needed to compile.
         payload.add('SOURCE-BUILD.md', ('# Standalone source build\n\nSee docs/portable-package.md, section "Сборка из SOURCE".\n'
-                                       + ('Patched sources: upstream/runtime only; external GS is excluded.\n' if native_only else
-                                          'Patched sources: upstream/runtime and upstream/gs.\n') +
+                                       + 'Patched sources: upstream/runtime.\n' +
                                        'No game C++, ELF, ISO, libps2game.a, .at1ru/.at1ui/.at1labels, source catalog or workbook is included.\n'
                                        'Import your own matching retail ISO or legacy AT1PAK01 offline with tools/build_component_data.py.\n'
                                        'Regenerate game code privately from the matching boot.elf. The runtime uses only imported component data.\n'
                                        'RU authoring requires your own disc and a separately supplied translation kit; see localization/RU_OPENING.md.\n').encode())
-        dependencies = {'compile_time_only': ['Clang/llvm-mingw', *([] if native_only else ['MSVC + Windows SDK for GS']), 'CMake', 'Ninja',
+        dependencies = {'compile_time_only': ['Clang/llvm-mingw', 'CMake', 'Ninja',
                                                'Python 3.10+', 'SDL2 2.32.10 devel', 'wgpu-native v29.0.1.1 static'],
                         'original_game': 'matching boot.elf for code regeneration; import component data offline for runtime use',
                         'reproducibility': 'source/input provenance; not a bit-for-bit reproducible binary claim'}
@@ -1832,164 +1573,81 @@ def prepare(args):
            if args.player else 'Original game data is not included in SOURCE.\n')
         + 'The PLAYER executable contains recompiled game code by design; SOURCE contains only port/open-source code.\n'
         + ('Open ArTonelico.exe. Display and language are configured in the in-game PC Settings menu.\n'
-           if embedded else '')
+           if args.player else '')
         + ('Russian mode uses text-driven labels and the original artwork for bitmap-only UI.\n'
-           if embedded and 'ru_battle_text' in provenance and 'texture_localization' not in provenance else '')
+           if args.player and 'ru_battle_text' in provenance and 'texture_localization' not in provenance else '')
         + ('PLAYER includes opt-in Russian opening/basic UI packages with source-bound checks and embedded original source bytes; not a full translation.\n'
            if ru_requested else 'No Russian runtime packages are included in this archive.\n')
         + 'SOURCE excludes .at1ru/.at1ui packages, original source catalogs and generated game C++; RU authoring needs your own disc and a separate translation kit.\n'
         'Runtime: exoteric33/ps2-native-recomp; IPU attribution in licenses/runtime.\n'
-        + ('External PCSX2 GS is not included; this is the native-only bundle.\n' if native_only else
-           'GS: w1284603830/PS2Recomp-Fixer standalone PCSX2 GS, GPLv3; full bundled upstream GS source is in the matching SOURCE archive.\n'
-           'PCSX2 and its vendored dependencies retain their individual license/copyright files in licenses/gs and upstream/gs (SOURCE).\n')
-        + 'Bundled dialogue fonts: SIL OFL 1.1, original license/notices at assets/fonts (and gs/resources/fonts when bundled).\n'
+        + 'Rendering uses the native PC renderer.\n'
+        + 'Bundled dialogue fonts: SIL OFL 1.1, original license/notices at assets/fonts.\n'
         'A separately supplied native-label glyph atlas retains its own source-font attribution; it does not inherit the dialogue-font license.\n'
         'PLAYER additionally includes SDL2, LLVM/MinGW notices and wgpu licenses/dependency notices under licenses/.\n'
         'Windows system libraries and GPU drivers are OS prerequisites, not compiler/WSL dependencies.\n'
         'Distribute PLAYER together with its matching SOURCE archive; licenses do not grant rights to original game data.\n'
     ).encode())
     return payload, {'format': 'artonelico-port-package-v1', 'kind': 'player' if args.player else 'source',
-                     **({'native_only': True} if native_only else {}),
+                     'native_only': True,
                      'provenance': provenance, 'dependencies': dependencies, 'files': dict(sorted(payload.inventory.items())),
                      'game_launched': False, 'deck_proton_tested': False}
 
 
-def archive_resource_package_split(archive, manifest, names):
-    """Follow retained split evidence; do not impose today's TU on old bundles.
-
-    PLAYER inventories are consistency evidence, not proof against someone
-    rewriting every provenance record. SOURCE also retains the actual consumer.
-    """
-    public = 'native/at1_resource_package.cpp'
-    staged = runtime_native_path('at1_resource_package.cpp')
-    provenance = manifest['provenance']
-    bound = verified_source_files(provenance['runtime_source'])
-    if (public in provenance.get('canonical_native_sources', {}) or staged in bound or
-            'upstream/runtime/' + staged in names):
-        return True
-    if manifest['kind'] == 'source':
-        cmake = 'upstream/runtime/CMakeLists.txt'
-        owner = 'upstream/runtime/runtime/src/at1_native_resources.cpp'
-        return ((cmake in names and staged.encode() in archive.read(cmake)) or
-                (owner in names and b'bool Package::load(' not in archive.read(owner)))
-    record = provenance.get('native_slices', {})
-    hook = record.get('resource', {}) if isinstance(record, dict) else {}
-    adapters = hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}
-    if isinstance(adapters, dict) and public in adapters:
-        return True
-    receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
-    if receipt in names:
-        transform = json.loads(archive.read(receipt))
-        adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
-        return isinstance(adapters, dict) and public in adapters
-    return False
-
-
-def archive_audio_codec_split(archive, manifest, names):
-    """Historical packages keep their self-contained codec; retained evidence wins."""
-    name = 'at1_audio_codec.hpp'
-    public, staged = 'native/' + name, runtime_native_path(name)
-    provenance = manifest['provenance']
-    if (public in provenance.get('canonical_native_sources', {}) or
-        staged in verified_source_files(provenance['runtime_source']) or
-        'upstream/runtime/' + staged in names):
-        return True
-    if manifest['kind'] == 'source':
-        owner = 'upstream/runtime/runtime/src/at1_native_music.cpp'
-        return owner in names and build_helper().includes_native_header(archive.read(owner), name)
-    record = provenance.get('native_slices', {})
-    hook = record.get('audio', {}) if isinstance(record, dict) else {}
-    adapters = hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}
-    if isinstance(adapters, dict) and public in adapters:
-        return True
-    receipt = 'diagnostics/build/' + SLICE_RECEIPTS['audio']
-    if receipt in names:
-        transform = json.loads(archive.read(receipt))
-        adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
-        return isinstance(adapters, dict) and public in adapters
-    return False
-
-
-def archive_resource_file_split(archive, manifest, names):
-    """Require the transport pair only when retained consumers declare it."""
-    provenance = manifest['provenance']
-    canonical = provenance.get('canonical_native_sources', {})
-    bound = verified_source_files(provenance['runtime_source'])
-    for suffix in ('.hpp', '.cpp'):
-        name = 'at1_resource_file' + suffix
-        if ('native/' + name in canonical or runtime_native_path(name) in bound or
-                'upstream/runtime/' + runtime_native_path(name) in names):
-            return True
-    if manifest['kind'] == 'source':
-        cmake = 'upstream/runtime/CMakeLists.txt'
-        owner = 'upstream/runtime/runtime/src/at1_native_resources.cpp'
-        return ((cmake in names and b'runtime/src/at1_resource_file.cpp' in archive.read(cmake)) or
-                (owner in names and (b'at1_resource_file.hpp' in archive.read(owner) or
-                                    b'read_package_file(' in archive.read(owner))))
-    record = provenance.get('native_slices', {})
-    hook = record.get('resource', {}) if isinstance(record, dict) else {}
-    maps = [hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}]
-    receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
-    if receipt in names:
-        maps.append(json.loads(archive.read(receipt)).get('adapter_sources', {}))
-    return any(isinstance(adapters, dict) and any('native/at1_resource_file' + ext in adapters
-               for ext in ('.hpp', '.cpp')) for adapters in maps)
-
-
-
 def archive_slice_native_files(archive, manifest, names):
-    """Follow archived HSE dependencies, not today's producer-only roster.
+    """The current native profile always ships the complete resource/audio roster."""
+    return SLICE_NATIVE_FILES
 
-    SOURCE contains code, so a retained include prevents deletion of metadata
-    from disguising a current consumer as legacy. PLAYER has no source code;
-    its canonical/runtime and both producer records declare the dependency.
-    These are consistency checks, not authentication of rewritten provenance.
-    """
-    name = 'at1_hse_source_adapter.hpp'
-    public, staged = 'native/' + name, runtime_native_path(name)
+
+def verify_native_profile(archive, manifest, names, required):
     provenance = manifest['provenance']
+    if provenance.get('build_profile') != 'at1-native-pc-v1':
+        fail('archive requires the complete native PC build profile')
     canonical = provenance.get('canonical_native_sources', {})
     bound = verified_source_files(provenance['runtime_source'])
-    member = 'upstream/runtime/' + staged
-    owner = 'upstream/runtime/runtime/include/at1_hse_owner_hooks.hpp'
-    referenced = (public in canonical or staged in bound or member in names)
+    mappings = package_native_sources()
+    if not isinstance(canonical, dict) or set(canonical) != {*mappings, HD_SAMPLING_SOURCE}:
+        fail('archive complete native source inventory mismatch')
+    for public, staged in mappings.items():
+        value = canonical[public]
+        if not isinstance(value, str) or not SHA.fullmatch(value) or bound.get(staged) != value:
+            fail('archive canonical native source binding mismatch: ' + public)
+        if manifest['kind'] == 'source':
+            for member in (public, 'upstream/runtime/' + staged):
+                required.add(member)
+                if member in names and manifest['files'][member]['sha256'] != value:
+                    fail('archive canonical native source binding mismatch: ' + member)
+    builder = build_helper()
     if manifest['kind'] == 'source':
-        referenced = referenced or (owner in names and
-            build_helper().includes_native_header(archive.read(owner), name))
-    else:
-        record = provenance.get('native_slices', {})
-        hook = record.get('resource', {}) if isinstance(record, dict) else {}
-        adapters = hook.get('adapter_sources', {}) if isinstance(hook, dict) else {}
-        referenced = referenced or (isinstance(adapters, dict) and public in adapters)
-        receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
-        if receipt in names:
-            transform = json.loads(archive.read(receipt))
-            adapters = transform.get('adapter_sources', {}) if isinstance(transform, dict) else {}
-            referenced = referenced or (isinstance(adapters, dict) and public in adapters)
-    split = archive_resource_package_split(archive, manifest, names)
-    codec = archive_audio_codec_split(archive, manifest, names)
-    file_split = archive_resource_file_split(archive, manifest, names)
-    adapters = set()
-    if manifest['kind'] == 'player':
-        hook = provenance.get('native_slices', {}).get('resource', {})
-        if isinstance(hook, dict) and isinstance(hook.get('adapter_sources'), dict):
-            adapters.update(hook['adapter_sources'])
-        receipt = 'diagnostics/build/' + SLICE_RECEIPTS['resource']
-        if receipt in names:
-            transform = json.loads(archive.read(receipt))
-            if isinstance(transform.get('adapter_sources'), dict):
-                adapters.update(transform['adapter_sources'])
-    source_consumers = ('upstream/runtime/CMakeLists.txt', 'tools/instrument_resource_units.py')
-    consumers = [archive.read(owner) for owner in source_consumers if owner in names]
-    optional = {entry for group in SLICE_OPTIONAL_GROUPS if any(
-        'native/' + n in canonical or 'native/' + n in names or runtime_native_path(n) in bound
-        or 'upstream/runtime/' + runtime_native_path(n) in names or 'native/' + n in adapters
-        or any(n.encode() in consumer for consumer in consumers) for n in group) for entry in group}
-    return tuple(n for n in SLICE_NATIVE_FILES if (n != name or referenced) and
-                 (n not in SLICE_OPTIONAL_FILES or n in optional) and
-                 (n != 'at1_resource_package.cpp' or split) and
-                 (n != 'at1_audio_codec.hpp' or codec) and
-                 (n not in ('at1_resource_file.hpp','at1_resource_file.cpp') or file_split))
+        cmake = 'upstream/runtime/CMakeLists.txt'
+        if cmake in names and any(name.encode() not in archive.read(cmake)
+                for name in mappings.values() if name.endswith('.cpp')):
+            fail('archive native CMake consumer missing')
+        required.update('tools/instrument_' + mode + '_units.py' for mode, _ in builder.NATIVE_TRANSFORMS)
+        return
+    stages = provenance.get('native_pipeline')
+    if not isinstance(stages, dict) or set(stages) != {mode for mode, _ in builder.NATIVE_TRANSFORMS}:
+        fail('archive complete native producer inventory mismatch')
+    for mode, filename in builder.NATIVE_TRANSFORMS:
+        stage = stages[mode]
+        member = 'diagnostics/build/' + filename
+        required.add(member)
+        if (not isinstance(stage, dict) or set(stage) != {'script', 'receipt'}
+                or not valid_positive_binding(stage['script']) or not valid_positive_binding(stage['receipt'])
+                or manifest['files'].get(member) != stage['receipt']):
+            fail('archive native producer receipt binding mismatch: ' + mode)
+        # Specialized producer records below must bind the very same script
+        # and receipt; deleting them cannot turn a current build into a partial one.
+        if mode in ('resource', 'audio'):
+            record = provenance.get('native_slices', {}).get(mode, {})
+        elif mode == 'texture_label':
+            record = provenance.get('texture_label_hooks', {})
+        elif mode == 'name_text':
+            record = provenance.get('name_text_hooks', {})
+        else:
+            continue
+        if (not isinstance(record, dict) or record.get('script') != stage['script']
+                or (mode != 'name_text' and record.get('receipt') != stage['receipt'])):
+            fail('archive native producer provenance mismatch: ' + mode)
 
 
 def verify_host_support(archive, manifest, names, required):
@@ -2038,14 +1696,7 @@ def verify_texture_labels(archive, manifest, names, required, previous=None):
     if not active and 'texture_label_source_files' not in provenance:
         return
     sources = provenance.get('texture_label_source_files')
-    expected_tools = builder.TEXTURE_LABEL_TOOLS
-    if isinstance(sources, dict):
-        # PLAYER carries hashes, not executable Python. Keep the exact optional
-        # roster recorded by that producer, including historical standalone ones.
-        expected_tools = (*expected_tools, *(name for name in builder.TEXTURE_LABEL_OPTIONAL_TOOLS if name in sources))
-    if manifest['kind'] == 'source' and 'tools/artonelico_resources.py' in names:
-        expected_tools = builder.texture_label_tools(archive.read('tools/artonelico_resources.py'),
-            lambda name: archive.read(name) if name in names else b'')
+    expected_tools = builder.texture_label_tools()
     if not isinstance(sources, dict) or set(sources) != set(expected_tools):
         fail('texture-label source producer inventory missing')
     for name, value in sources.items():
@@ -2231,8 +1882,6 @@ def verify_component_game_data(archive, manifest, record, data_names, launcher):
             or not isinstance(original['files'], list) or original['files'] != rows
             or any(type(row['size']) is not int for row in original['files'])):
         fail('component game-data imported manifest/layout mismatch')
-    if launcher.get('renderer') != 'native':
-        fail('component game-data archive requires native bundled launcher defaults')
     return extents, source_sha, banks
 
 
@@ -2270,38 +1919,37 @@ def verify_archive(path: Path) -> dict:
             fail('archive launcher defaults must keep text_edits and battle_text empty')
         if 'game_data' in launcher:
             fail('retired game_data archive launcher override; use launcher --game-data DIR')
-        native_only = manifest.get('native_only', False)
-        if type(native_only) is not bool:
-            fail('invalid native-only manifest flag')
-        if native_only:
-            if any(name.startswith(('gs/', 'upstream/gs/', 'licenses/gs/')) for name in names):
-                fail('native-only archive contains external GS payload')
-            if ('gs_source' in provenance or 'gs_binding' in provenance or
-                    'gs' in provenance.get('producer_receipts', {})):
-                fail('native-only archive contains external GS provenance')
-            if kind == 'player' and launcher.get('renderer') != 'native':
-                fail('native-only PLAYER must explicitly select native renderer')
+        if manifest.get('native_only') is not True:
+            fail('retired mixed-renderer archive; expected the native PC package')
+        if any(name.startswith(('gs/', 'upstream/gs/', 'licenses/gs/')) for name in names):
+            fail('native-only archive contains external GS payload')
+        if ('gs_source' in provenance or 'gs_binding' in provenance or
+                'gs' in provenance.get('producer_receipts', {})):
+            fail('native-only archive contains external GS provenance')
+        if any(key in launcher for key in ('renderer', 'scale')):
+            fail('retired renderer/GS scale settings in native PC package')
         if set(manifest['files']) | {'package-manifest.json'} != names:
             fail('archive membership mismatch')
         # Complete vendored identities bind ordinary sources too, not only
         # the native modules with feature-specific gates below. Rewriting a
         # ZIP's member hashes must not detach it from the reviewed inventory.
-        for scope in (('runtime',) if native_only else ('runtime', 'gs')):
+        for scope in ('runtime',):
             identity = manifest['provenance'][scope + '_source']
             sources = verified_source_files(identity)
             if manifest['kind'] != 'source' or identity.get('binding_format') != 'at1-source-tree-v1':
                 continue
             prefix = 'upstream/' + scope + '/'
             expected = {prefix + name: value for name, value in sources.items()
-                        if included_upstream_source(name, gs=scope == 'gs')}
-            if {name for name in names if name.startswith(prefix)} != set(expected):
-                fail('archive complete ' + scope + ' source inventory mismatch')
+                        if included_upstream_source(name)}
+            actual = {name for name in names if name.startswith(prefix)}
+            if actual != set(expected):
+                different = sorted(actual.symmetric_difference(expected))
+                fail('archive complete ' + scope + ' source inventory mismatch: ' + ', '.join(different[:8]))
             if any(manifest['files'][name].get('sha256') != value for name, value in expected.items()):
                 fail('archive complete ' + scope + ' source binding mismatch')
-        embedded = 'entrypoint' in provenance
-        if embedded:
+        if kind == 'player':
             startup_sources = provenance.get('project_build_inputs', {}).get('launcher_sources', {})
-            if (kind != 'player' or not native_only or provenance['entrypoint'] != EMBEDDED_PLAYER_ENTRY
+            if (provenance.get('entrypoint') != EMBEDDED_PLAYER_ENTRY
                     or set(provenance.get('producer_receipts', {})) != {'runtime'}
                     or not valid_positive_binding(provenance['producer_receipts']['runtime'])
                     or provenance.get('accepted_elf_sha256') != RESOURCE_ELF_SHA
@@ -2359,6 +2007,7 @@ def verify_archive(path: Path) -> dict:
             component_extents, source_sha, split_components = verify_component_game_data(archive, manifest, game_record, data_names, launcher)
         verify_bundled_art(archive, manifest, names, launcher)
         required = {*FONT_FILES, *READER_FILES, 'NOTICES.md', 'licenses/runtime/LICENSE'}
+        verify_native_profile(archive, manifest, names, required)
         localized=manifest['provenance'].get('texture_localization')
         locale_names={n for n in names if n==TEXTURE_LOCALE_MANIFEST or n.startswith('localization/ru-opening/textures/')}
         if localized is not None or locale_names:
@@ -2382,23 +2031,9 @@ def verify_archive(path: Path) -> dict:
                 with archive.open(name) as f:header=f.read(128)
                 if len(header)!=128 or header[:4]!=b'DDS ' or struct.unpack_from('<I',header,4)[0]!=124 or struct.unpack_from('<II',header,12)!=(row['height'],row['width']):
                     fail('texture localization archive DDS header/dimensions')
-        frontend = manifest['provenance'].get('frontend_sources')
-        frontend_ref = (manifest['kind'] == 'source' and 'native/port_launcher.cpp' in names
-                        and b'at1_launcher_frontend.hpp' in archive.read('native/port_launcher.cpp'))
-        if frontend is not None or frontend_ref or set(FRONTEND_FILES) & names:
-            if not isinstance(frontend, dict) or set(frontend) != set(FRONTEND_FILES):
-                fail('frontend archive inventory mismatch')
-            for name, record in frontend.items():
-                if (not isinstance(record, dict) or set(record) != {'size', 'sha256'}
-                        or type(record['size']) is not int or record['size'] <= 0
-                        or not isinstance(record['sha256'], str) or not SHA.fullmatch(record['sha256'])):
-                    fail('frontend archive source binding missing: ' + name)
-                if manifest['kind'] == 'source':
-                    required.update((*FRONTEND_FILES, 'native/port_launcher.cpp', 'tools/build_launcher.py'))
-                    if name in names and manifest['files'][name] != record:
-                        fail('frontend SOURCE content binding mismatch: ' + name)
-                elif manifest['provenance'].get('project_build_inputs', {}).get('launcher_sources', {}).get(name) != record['sha256']:
-                    fail('frontend PLAYER producer binding mismatch: ' + name)
+        if 'frontend_sources' in provenance or any(name in names for name in
+                ('native/at1_launcher_frontend.hpp', 'native/at1_launcher_frontend.cpp', 'ArTonelicoLauncher.exe')):
+            fail('retired sidecar frontend in native PC package')
         verify_host_support(archive, manifest, names, required)
         bound_runtime = verified_source_files(manifest['provenance']['runtime_source'])
         canonical_settings = manifest['provenance'].get('canonical_native_sources', {}).get('native/at1_player_settings.hpp')
@@ -2430,10 +2065,6 @@ def verify_archive(path: Path) -> dict:
                 required.update(('assets/cursors/at1-crystal.svg', 'tools/build_input_cursor.py'))
         if manifest['kind'] == 'player':
             required |= {*RUNTIME_FILES, 'licenses/wgpu/LICENSE.MIT', 'licenses/wgpu/LICENSE.APACHE', 'licenses/wgpu/NOTICE'}
-            if not embedded:
-                required.add('ArTonelicoLauncher.exe')
-            if not native_only:
-                required |= {'gs/pcsx2gs.dll', *('gs/' + n for n in GS_RESOURCES)}
             ru_names = {name for _, name, *_ in RU_PACKAGES}
             ru_record = manifest['provenance'].get('ru_player_packages')
             if ru_record is not None and (not isinstance(ru_record, dict) or set(ru_record) != ru_names):
@@ -2492,9 +2123,6 @@ def verify_archive(path: Path) -> dict:
                     if hook == 'component_game_data' and any(not isinstance(bound.get(name), str)
                             or not SHA.fullmatch(bound[name]) for name in COMPONENT_CONSUMERS):
                         fail('archive component game data runtime consumer binding mismatch')
-            if component_data and not embedded and not {'native/port_launcher.cpp', 'tools/build_launcher.py'} <= set(
-                    manifest['provenance'].get('project_build_inputs', {}).get('launcher_sources', {})):
-                fail('component game-data archive launcher producer binding missing')
         else:
             required |= {'SOURCE-BUILD.md', 'tools/package_port.py', 'upstream/runtime/CMakeLists.txt'}
             if 'tools/package_port.py' in names:
@@ -2503,83 +2131,29 @@ def verify_archive(path: Path) -> dict:
                     required.update(RESOURCE_DIRECTORY_TOOLS)
                 if b'BUNDLED_ART_FORMAT =' in exporter:
                     required.add(BUNDLED_ART_TOOL)
-            consumers = ('tools/build_windows.py', 'tools/instrument_pointer_units.py',
-                         'tools/instrument_recipe_pointer_units.py', 'tools/instrument_battle_pointer_units.py')
-            if any(input_profile_dependency(archive.read(n)) for n in consumers if n in names):
-                required.add('tools/input_source_profiles.py')
-            if 'tools/instrument_resource_units.py' in names:
-                scene = scene_source_tools(archive.read('tools/instrument_resource_units.py'))
-                required.update(build_helper().composition_source_tools(scene,
-                    lambda name: archive.read(name) if name in names else b''))
-            if not native_only:
-                required.add('upstream/gs/' + GS_ROOT + 'pcsx2-gs/CMakeLists.txt')
             bound = verified_source_files(manifest['provenance']['runtime_source'])
             canonical = manifest['provenance'].get('canonical_native_sources', {})
             authored_catalogs = {PC_SETTINGS_TEXT_SAMPLE} if PC_SETTINGS_TEXT_HEADER in canonical else set()
             if any(non_source_member(n) or (n.startswith('localization/') and Path(n).suffix != '.md'
                                             and n not in authored_catalogs) for n in names):
                 fail('non-source archive member')
-            ru_runtime = any(runtime_native_path(n) in bound
-                             or 'upstream/runtime/' + runtime_native_path(n) in names for n in RU_NATIVE_FILES)
-            cmake = 'upstream/runtime/CMakeLists.txt'
-            system_reference = cmake in names and b'runtime/src/at1_system_menu.cpp' in archive.read(cmake)
-            system_runtime = system_reference or any(runtime_native_path(n) in bound or 'native/' + n in canonical
-                                 or 'upstream/runtime/' + runtime_native_path(n) in names for n in SYSTEM_NATIVE_FILES)
-            if system_runtime and cmake in names and not system_reference:
-                fail('archive native System CMake consumer missing')
-            name_runtime = 'name_text_hooks' in manifest['provenance'] or any(
-                runtime_native_path(n) in bound or 'native/' + n in canonical or 'native/' + n in names
-                or 'upstream/runtime/' + runtime_native_path(n) in names for n in NAME_NATIVE_FILES)
-            if name_runtime:
-                required.update(name_source_tools(lambda name: archive.read(name) if name in names else b''))
-            if 'tools/artonelico_resources.py' in names:
-                required.update(resource_codec_tools(archive.read('tools/artonelico_resources.py')))
-            battle_runtime = any(runtime_native_path(n) in bound or 'native/' + n in canonical
-                                 or 'upstream/runtime/' + runtime_native_path(n) in names for n in BATTLE_NATIVE_FILES)
-            if battle_runtime:
-                required.add('tools/instrument_battle_pointer_units.py')
+            required.update(name_source_tools(lambda name: archive.read(name) if name in names else b''))
+            required.update(('tools/instrument_battle_pointer_units.py', *COMPONENT_TOOLS))
             def read_runtime(name):
                 member = 'upstream/runtime/' + name
                 return archive.read(member) if member in names else b''
             refuse_retired_pak_sources((*names, *bound, *canonical), read_runtime)
-            component_runtime = component_data_reference(read_runtime) or any(
-                runtime_native_path(n) in bound or 'native/' + n in canonical
-                or 'upstream/runtime/' + runtime_native_path(n) in names for n in COMPONENT_NATIVE_FILES)
-            if component_runtime:
-                if b'runtime/src/at1_game_data_layout.cpp' not in read_runtime('CMakeLists.txt'):
-                    fail('archive native component game-data CMake consumer missing')
-                for name in COMPONENT_CONSUMERS:
-                    member = 'upstream/runtime/' + name
-                    required.add(member)
-                    if member in names and manifest['files'][member]['sha256'] != bound.get(name):
-                        fail('archive component game-data runtime consumer binding mismatch: ' + name)
-            split_readers = component_split_readers(bound, read_runtime, lambda n: 'upstream/runtime/' + n in names)
-            tools = manifest['provenance'].get('component_data_tools')
-            if component_runtime or COMPONENT_BUILDER in names or 'component_data_tools' in manifest['provenance']:
-                expected_tools = component_tool_closure(archive.read, names.__contains__, split_readers)
-                if not isinstance(tools, dict) or set(tools) != set(expected_tools):
-                    fail('archive component game-data tool inventory mismatch')
-                required.update(expected_tools)
-                for name, expected in tools.items():
-                    if not valid_positive_binding(expected) or (name in names and manifest['files'][name] != expected):
-                        fail('archive component game-data tool binding mismatch: ' + name)
-            for name in (*TEXT_NATIVE_FILES, *(RU_NATIVE_FILES if ru_runtime else ()),
-                         *(SYSTEM_NATIVE_FILES if system_runtime else ()),
-                         *(NAME_NATIVE_FILES if name_runtime else ()), *(BATTLE_NATIVE_FILES if battle_runtime else ()),
-                         *(COMPONENT_NATIVE_FILES if component_runtime else ()), *split_readers):
-                public, staged = 'native/' + name, runtime_native_path(name)
-                required |= {public, 'upstream/runtime/' + staged}
-                if not {public, 'upstream/runtime/' + staged} <= names:
-                    continue  # report the complete missing inventory below
-                for member in (public, 'upstream/runtime/' + staged):
-                    expected = manifest['files'][member]['sha256']
-                    if (expected != manifest['files'].get(public, {}).get('sha256')
-                            or (staged in bound and expected != bound[staged])
-                            or (canonical and canonical.get(public) != expected)
-                            or (name in (*SYSTEM_NATIVE_FILES, *NAME_NATIVE_FILES, *BATTLE_NATIVE_FILES,
-                                         *COMPONENT_NATIVE_FILES, *SPLIT_NATIVE_FILES) and
-                                (bound.get(staged) != expected or canonical.get(public) != expected))):
-                        fail('archive canonical native source binding mismatch: ' + member)
+            for name in COMPONENT_CONSUMERS:
+                member = 'upstream/runtime/' + name
+                required.add(member)
+                if member in names and manifest['files'][member]['sha256'] != bound.get(name):
+                    fail('archive component game-data runtime consumer binding mismatch: ' + name)
+            tools = provenance.get('component_data_tools')
+            if not isinstance(tools, dict) or set(tools) != set(COMPONENT_TOOLS):
+                fail('archive component game-data tool inventory mismatch')
+            for name, expected in tools.items():
+                if not valid_positive_binding(expected) or (name in names and manifest['files'][name] != expected):
+                    fail('archive component game-data tool binding mismatch: ' + name)
         provenance = manifest['provenance']
         canonical = provenance.get('canonical_native_sources', {})
         if PC_SETTINGS_TEXT_HEADER in canonical:
@@ -2661,19 +2235,7 @@ def verify_archive(path: Path) -> dict:
                 fail('native resource package has no reviewed selection receipt')
             if (selected and resource_manifest['package'].get('resource_profile_sha256')!=pins['config/native-resource-profile.json']):
                 fail('native resource selected profile binding mismatch')
-            # Old player receipts contain the standalone registry; no Python runs in
-            # a player bundle. Source bundles can and must bind their exact closure.
             tool_inventory = SLICE_TOOLS
-            if isinstance(tools,dict):
-                tool_inventory = (*SLICE_TOOLS, *(n for n in (
-                    'tools/at1_tim2.py', 'tools/at1_lzr.py', 'tools/instrument_scene_units.py',
-                    'tools/at1_pak.py', 'tools/at1_iso_root.py') if n in tools),
-                    *(resource_helper.SCENE_OBSERVER_INPUTS if 'tools/instrument_battle_pointer_units.py' in tools else ()))
-            if manifest['kind']=='source' and 'tools/asset_registry.py' in names:
-                tool_inventory = slice_source_tools(archive.read('tools/asset_registry.py'),
-                    archive.read('tools/artonelico_resources.py') if 'tools/artonelico_resources.py' in names else b'',
-                    archive.read('tools/instrument_resource_units.py') if 'tools/instrument_resource_units.py' in names else b'',
-                    lambda name: archive.read(name) if name in names else b'')
             tool_inventory = (*tool_inventory, *edited_resource_tools(resource_manifest['package']))
             if not isinstance(tools,dict) or set(tools)!=set((*tool_inventory,*selected)):
                 fail('native slice tool inventory missing')
@@ -2753,19 +2315,8 @@ def verify_archive(path: Path) -> dict:
                         adapters.update({'native/'+stem+ext: canonical['native/'+stem+ext]
                                          for stem in ('at1_native_lzr', 'at1_native_strings', 'at1_native_memory')
                                          for ext in ('.hpp', '.cpp')})
-                        # Optional observer tools follow this PLAYER's roster;
-                        # fastboot was already shipped before it became a new
-                        # resource adapter pin, so membership alone is not enough.
-                        observer = 'tools/instrument_battle_pointer_units.py' in tools
-                        inputs = tuple(name for name in resource_helper.BUILD_INPUTS
-                                       if (name != 'tools/instrument_scene_units.py' or name in tools)
-                                       and (name != 'native/at1_resource_package.cpp' or 'at1_resource_package.cpp' in archived_slice_files)
-                                       and (name not in ('native/at1_resource_file.hpp','native/at1_resource_file.cpp') or name.removeprefix('native/') in archived_slice_files)
-                                       and (name.removeprefix('native/') not in SLICE_OPTIONAL_FILES
-                                            or name.removeprefix('native/') in archived_slice_files)
-                                       and (observer or name not in resource_helper.SCENE_OBSERVER_INPUTS))
                         adapters.update({name: canonical[name] if name.startswith('native/') else tools[name]['sha256']
-                                         for name in (*inputs,*(name for name in resource_helper.DISC_INPUTS if name in tools),
+                                         for name in (*resource_helper.BUILD_INPUTS, *resource_helper.DISC_INPUTS,
                                                       *edited_resource_tools(resource_manifest['package']),*selected)})
                     if (not isinstance(hook,dict) or set(hook)!={'script','receipt','adapter_sources'}
                             or hook.get('script')!=tools['tools/instrument_'+mode+'_units.py']
@@ -2884,7 +2435,7 @@ def export(args) -> dict:
         fail('refusing to overwrite destination: ' + str(destination))
     if destination.suffix.lower() != '.zip' or not destination.parent.is_dir():
         fail('destination must be a new .zip in an existing directory')
-    for root in (args.project, args.runtime_source, args.gs_source, args.runtime_build, args.gs_build, args.launcher_build,
+    for root in (args.project, args.runtime_source, args.runtime_build,
                  getattr(args, 'game_data', None),
                  getattr(args, 'native_resources', None), getattr(args, 'texture_localization', None),
                  getattr(args, 'loose_resources', None), getattr(args, 'bundled_art', None),
@@ -2952,17 +2503,10 @@ def parser():
     mode.add_argument('--player', action='store_true', help='standalone Windows player ZIP')
     mode.add_argument('--source-only', action='store_true', help='public source ZIP, no game code/data')
     mode.add_argument('--verify', type=Path, metavar='ZIP', help='verify an existing ZIP without extracting or launching it')
-    p.add_argument('--native-only', action='store_true', help='omit external PCSX2 GS inputs/payload from PLAYER or SOURCE; native renderer remains required')
     p.add_argument('--project', type=Path, default=PROJECT)
     p.add_argument('--runtime-source', type=Path)
-    p.add_argument('--gs-source', type=Path)
     p.add_argument('--runtime-binding', type=Path)
-    p.add_argument('--gs-binding', type=Path)
     p.add_argument('--runtime-build', type=Path)
-    p.add_argument('--gs-build', type=Path)
-    p.add_argument('--launcher-build', type=Path)
-    p.add_argument('--embedded-player', action='store_true',
-                   help='native-only PLAYER with embedded Windows startup; ArTonelico.exe is the only executable')
     p.add_argument('--mingw-root', type=Path, help='existing llvm-mingw distribution root, for license texts only')
     p.add_argument('--sdl-root', type=Path, help='existing SDL2 devel root, for SDL.h license only')
     p.add_argument('--wgpu-notices', type=Path, help='reviewed LICENSE.MIT, LICENSE.APACHE, NOTICE plus third-party notices')
@@ -2975,7 +2519,6 @@ def parser():
     p.add_argument('--bundled-art', type=Path,
                    help='native PLAYER: validated HD art manifest and DDS, selected by relative textures=HD-Art; conflicts with --textures')
     p.add_argument('--textures', help='PLAYER only: texture path in archived INI; NEVER reads/copies the pack')
-    p.add_argument('--renderer', choices=['native', 'pcsx2'], help='PLAYER only: explicit archived renderer; use native with --textures for own WGPU HD')
     p.add_argument('--ru-opening-package', type=Path, help='PLAYER only: explicit AT1RU03 package; requires --ru-ui-package')
     p.add_argument('--ru-ui-package', type=Path, help='PLAYER only: explicit AT1UI01 package; requires --ru-opening-package')
     p.add_argument('--ru-opening-edits', type=Path, help='PLAYER only: UTF-8 AT1TEXT1 editable replacements bound to --ru-opening-package')
@@ -2991,34 +2534,21 @@ def main(argv=None) -> int:
     p = parser()
     args = p.parse_args(argv)
     try:
-        if not args.player and (args.textures is not None or args.renderer is not None or args.game_data is not None):
-            fail('--textures/--renderer/--game-data are PLAYER-only, never SOURCE customization')
+        if not args.player and (args.textures is not None or args.game_data is not None):
+            fail('--textures/--game-data are PLAYER-only, never SOURCE customization')
         validate_ru_options(args)
         if args.bundled_art is not None and not args.player:
             fail('--bundled-art is PLAYER-only')
-        if args.embedded_player and (not args.player or not args.native_only or args.launcher_build is not None):
-            fail('--embedded-player requires native-only PLAYER without --launcher-build')
         if args.verify:
-            if args.native_only:
-                fail('--native-only selects an export, not a verifier override')
             result = verify_archive(args.verify)
         else:
             required = ['runtime_source', 'destination']
-            if not args.native_only:
-                required.append('gs_source')
             if args.player:
                 required += ['runtime_build', 'mingw_root', 'sdl_root', 'wgpu_notices']
-                if not args.embedded_player:
-                    required.append('launcher_build')
-                if not args.native_only:
-                    required.append('gs_build')
             for key in required:
                 if getattr(args, key) is None:
                     fail('required --' + key.replace('_', '-'))
             args.project = args.project.resolve(strict=True)
-            args.runtime_binding = args.runtime_binding or args.project / 'config/runtime-text-binding.json'
-            if not args.native_only:
-                args.gs_binding = args.gs_binding or args.project / 'config/gs-portable-source-binding.json'
             for key in required:
                 if key != 'destination':
                     path = getattr(args, key)

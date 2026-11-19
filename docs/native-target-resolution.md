@@ -51,14 +51,11 @@ The PC shader also applies SCANMSK to the logical GS row under each physical
 pixel center. It is not a filter on the final image. A sprite that only
 overwrites alternate rows cannot initialize a new exact scene.
 
-For CT24 and CT32 additive or subtractive blending with a fixed source factor
-up to 128, PABE uses two mutually exclusive passes per shape. The shaded alpha
-before FBA decides whether the sample blends or replaces RGB. In CT32 both
-passes respect the alpha write mask and store raw alpha with FBA applied.
-For frame-only and depth-only alpha failure, the paired colour draws precede
-one ungated depth pass, so both PABE branches get the same depth test. All
-passes finish before the next shape. RGB-only alpha failure and other PABE
-blend setups still fall back.
+For CT24 additive blending with a fixed source factor up to 128, PABE uses
+two mutually exclusive passes per shape. The shaded alpha before FBA decides
+whether the sample blends or replaces RGB. Processing both gates before the
+next shape preserves depth ordering; other PABE blend or alpha-failure
+configurations still fall back.
 
 Untextured lines and points are rasterized as their discrete GS cells.
 The exact scene snaps each cell's boundaries to the corresponding PC pixel
@@ -71,46 +68,32 @@ and a 2557×1439 target.
 Identity point-sampled feedback sprites may read the same owned CT24/CT32
 scene. The renderer snapshots the exact PC pixels in the draw's scissor
 before each read, after all earlier draws. This preserves subpixel detail
-and successive effects see each other's writes. Point-sampled sprites with a signed 1:1 UV translation can also read the
-same target, if the source is in bounds and the original snapshot boundary
-belongs to that one primitive. Mixed draws with a frozen GS batch snapshot
-stay on compatibility; rereading freshly written pixels would change the
-effect. A single 1:1 translated bilinear sprite with integer logical bounds
-can also sample the owned PC scene when the original renderer marks its
-input as an upscaled render target. It preserves the half-logical-pixel
-shift in the GS sprite sampler. The copy includes the adjacent taps, and
-CT24 texture alpha is resolved per tap before filtering. The filter admits
-only phases exactly representable on a 1/256 physical-pixel grid, so
-contraction in the interpolation cannot change its byte rounding. Rotation,
-scale changes, wrap, other targets and unsupported filtering still fall
-back. Movie admission is unchanged.
+and successive effects see each other's writes. Transformed UVs, bilinear
+sampling, other render targets, unproven aliases and unsupported texture
+formats still use the compatibility path. Movie admission is unchanged.
 
-### Capture one useful Windows stretch
+### Audit source routing over a Windows gameplay window
 
-The compact audit records which source was actually sealed for presentation,
-not just which candidate passed scene admission. It does not save screenshots,
-shader caches or game data. Choose up to 4096 consecutive frame numbers.
-The historical opening route hit a busy effect stretch around
-25000–25500; use that window only if running the same route. An arbitrary
-manual route needs a window covering the effect you actually want to inspect.
-
-For a fresh build from this checkout, set the variable before launch. If
-the launcher redirects native output, use the corresponding
-`user-data/logs/ps2run_*.log` instead of the redirected file:
+The packaged player accepts a positive inclusive range of up to 4096 source
+frames. The audit records which source was sealed for display, not merely
+admitted, and does not write screenshots or game assets. Choose a range that
+covers the actual scene under test. This example uses a historical opening
+route's effect-heavy stretch; a different playthrough can reach it at different
+frames.
 
 ```powershell
-$env:PS2_GPU_SCENE_AUDIT = '25000,25500'
-& .\ArTonelico.exe *> scene-audit.log
-Remove-Item Env:PS2_GPU_SCENE_AUDIT
-python tools/summarize_pc_scene_audit.py scene-audit.log --frames 25000,25500 --require-complete
+Start-Process .\ArTonelico.exe -ArgumentList '--no-hd','--scene-audit','25000,25500' -Wait
+# Use this run's user-data/logs/launcher-<PID>-<tick>.log from the launch result.
+python tools/summarize_pc_scene_audit.py user-data/logs/launcher-PID-TICK.log --frames 25000,25500 --require-complete
 ```
 
-Use one run per log. The summary counts sealed PC and GS source frames,
-ranks fallback reasons, and reports any missing interval explicitly.
-`wide_source=false` is not an FMV classification; it also covers 4:3 or
-unidentified source frames. This checks routing, not successful swaps or
-pixel equality. Keep a few displayed-frame captures separately for visual
-acceptance, rather than dumping video or building duplicate packages.
+Use the tool from the matching SOURCE checkout and replace `PID-TICK` with the
+actual log filename. If a different `--user-data` directory was selected, use
+its `logs` directory. Reported raster extents are source sizes, not successful
+swaps or pixel parity. The summary counts PC and GS sources, groups reasons for
+using GS compute, and reports missing frames. `wide_source=false` covers 4:3
+and unidentified sources as well as movies; it is not an FMV classifier.
+Inherited debug environment variables remain cleared; use the explicit option.
 
 ## Cold raster grid, live output rectangle
 

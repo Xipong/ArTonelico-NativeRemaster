@@ -16,13 +16,13 @@ class MusicSourceIndex(unittest.TestCase):
   with self.assertRaises(ValueError):index.track_metadata(85,h,344)
  def test_template_unicode_and_paths(self):
   s={'tracks':[index.track_metadata(0,self.fixture(),308)]}
-  t=index.template(s,0,'Музыка/Track "A".wav');self.assertTrue(t.startswith('AT1_LOSSLESS_MUSIC_V1\n'));self.assertIn('\\"A\\"',t)
+  t=index.template(s,0,'Музыка/Track "A".wav');self.assertTrue(t.startswith('AT1_LOSSLESS_MUSIC_V3\n'));self.assertIn('\\"A\\"',t)
   for name in ('../x.wav','/x.wav','C:/x.wav','x\\y.wav','a\nb.wav','x.mp3'):
    with self.assertRaises(ValueError):index.template(s,0,name)
  def test_template_explicit_source_window(self):
   src={'tracks':[index.track_metadata(0,self.fixture(),308)]}
   text=index.template(src,0,'HD.wav',47)
-  self.assertTrue(text.startswith('AT1_LOSSLESS_MUSIC_V2\n'));self.assertIn('0 0 "HD.wav" - - 47 175',text)
+  self.assertTrue(text.startswith('AT1_LOSSLESS_MUSIC_V3\n'));self.assertIn('0 0 "HD.wav" - - 47 175',text)
   self.assertIn(' 0 128',index.template(src,0,'HD.wav',0))
   self.assertIn(f" {(1<<64)-129} {(1<<64)-1}",index.template(src,0,'HD.wav',(1<<64)-129))
   for value in (-1,True,1.5,'47',(1<<64)-128):
@@ -30,16 +30,15 @@ class MusicSourceIndex(unittest.TestCase):
   src['tracks'][0]['loop']={'begin':32,'end':96}
   self.assertIn('0 0 "HD.wav" 32 96 47 175',index.template(src,0,'HD.wav',47))
  def test_report_matches_and_mismatch(self):
-  row=index.track_metadata(0,self.fixture(),308);src={'tracks':[row]};report={'format':'at1-music-pack-check-v1','valid':True,'tracks':[row]}
+  row=index.track_metadata(0,self.fixture(),308);src={'tracks':[row]};report={'format':'at1-music-pack-check-v1','valid':True,'source_bound_loops_enabled':True,'tracks':[row]}
   self.assertTrue(index.check_report(src,report)['metadata_matches'])
   self.assertFalse(index.check_report(src,report)['live_playback_qualified'])
   looped=dict(row,loop={'begin':32,'end':96},cue='cue.adx')
-  legacy=dict(report,tracks=[looped])
-  v3=dict(legacy,source_bound_loops_enabled=True)
-  self.assertTrue(index.check_report({'tracks':[looped]},legacy)['tracks'][0]['requires_loop_opt_in'])
-  result=index.check_report({'tracks':[looped]},v3)
+  current=dict(report,tracks=[looped])
+  with self.assertRaisesRegex(ValueError,'current native music checker'):
+   index.check_report({'tracks':[looped]},dict(current,source_bound_loops_enabled=False))
+  result=index.check_report({'tracks':[looped]},current)
   self.assertTrue(result['source_bound_loops_enabled'])
-  self.assertFalse(result['tracks'][0]['requires_loop_opt_in'])
   self.assertEqual(result['tracks'][0]['cue'],'cue.adx')
   bad=copy.deepcopy(report);bad['tracks'][0]['frames']+=1;self.assertEqual(index.check_report(src,bad)['tracks'][0]['errors'],['frames_mismatch'])
   bad=copy.deepcopy(report);bad['tracks'][0]['member']=999;self.assertFalse(index.check_report(src,bad)['metadata_matches'])
@@ -57,16 +56,16 @@ class MusicSourceIndex(unittest.TestCase):
   source={'tracks':[looped,finite]}
   self.assertEqual(index.cue_member(source,'CUE_b.ADX'),7)
   self.assertIn('0 7 "album.flac" 32 96 47 175',
-                index.template(source,7,'album.flac',47,enable_loops=True))
+                index.template(source,7,'album.flac',47))
   with tempfile.TemporaryDirectory() as temporary:
    folder=Path(temporary)
    for filename in ('Cue_B.FLAC','cue_a.wav','README.txt'):
     (folder/filename).touch()
    expected=['0 0 "cue_a.wav" - - - -','0 7 "Cue_B.FLAC" 32 96 - -']
-   text=index.named_pack(source,folder,enable_loops=True)
+   text=index.named_pack(source,folder)
    self.assertTrue(text.startswith('AT1_LOSSLESS_MUSIC_V3\n'))
    self.assertEqual([row for row in text.splitlines() if row.startswith('0 ')],expected)
-   self.assertTrue(index.named_pack(source,folder).startswith('AT1_LOSSLESS_MUSIC_V1\n'))
+   self.assertTrue(index.named_pack(source,folder).startswith('AT1_LOSSLESS_MUSIC_V3\n'))
    (folder/'cue_a.flac').touch()
    with self.assertRaisesRegex(ValueError,'multiple files'):
     index.named_pack(source,folder)
@@ -86,7 +85,7 @@ class MusicSourceIndex(unittest.TestCase):
   cue=installed['tracks'][85]['cue']
   outcome=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),
                           '--game-data',os.environ['AT1_INSTALLED_GAME_DATA'],
-                          '--cue',cue,'--file','track.flac','--enable-loops'],
+                          '--cue',cue,'--file','track.flac'],
                          capture_output=True,text=True,timeout=30)
   self.assertEqual(outcome.returncode,0,outcome.stderr)
   self.assertTrue(outcome.stdout.startswith('AT1_LOSSLESS_MUSIC_V3\n'))
@@ -100,11 +99,11 @@ class MusicSourceIndex(unittest.TestCase):
    result=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc',os.environ['AT1_DISC_PAK'],'--hall-entry','1','--file','HD/first.wav'],capture_output=True,text=True,timeout=30)
    self.assertEqual(result.returncode,0,result.stderr);self.assertIn('0 5 \"HD/first.wav\"',result.stdout)
    selected=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc',os.environ['AT1_DISC_PAK'],'--hall-entry','1','--file','HD/first.wav','--source-begin','47'],capture_output=True,text=True,timeout=30)
-   self.assertEqual(selected.returncode,0,selected.stderr);self.assertTrue(selected.stdout.startswith('AT1_LOSSLESS_MUSIC_V2\n'))
+   self.assertEqual(selected.returncode,0,selected.stderr);self.assertTrue(selected.stdout.startswith('AT1_LOSSLESS_MUSIC_V3\n'))
    self.assertTrue(selected.stdout.rstrip().endswith(f"47 {47+src['tracks'][5]['frames']}"))
    invalid=subprocess.run([sys.executable,str(ROOT/'tools/music_pack_source_index.py'),'--disc','does-not-exist','--source-begin','47'],capture_output=True,text=True,timeout=10)
    self.assertEqual(invalid.returncode,2);self.assertIn('requires --member/--hall-entry',invalid.stderr)
-   folder=Path(folder);cpp=folder/'check.cpp';cpp.write_text('#include "native_lossless_game.hpp"\n#include <iostream>\nint main(int argc,char**argv){if(argc!=2)return 9;return ps2::iop::native_music::inspect_game_lossless_pack(argv[1],std::cout);}\n')
+   folder=Path(folder);cpp=folder/'check.cpp';cpp.write_text('#include "ps2/native_lossless_game.hpp"\n#include <iostream>\nint main(int argc,char**argv){if(argc!=2)return 9;return ps2::iop::native_music::inspect_game_lossless_pack(argv[1],std::cout);}\n')
    runtime=ROOT/'upstream/runtime/runtime/src/iop';exe=folder/'check'
    subprocess.run(['g++','-std=c++20','-O1','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'native'),'-I'+str(ROOT/'upstream/runtime/runtime/include'),'-I'+str(runtime),str(cpp),str(runtime/'native_lossless_game.cpp'),str(runtime/'native_lossless_music.cpp'),str(ROOT/'native/at1_native_music.cpp'),'-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-o',str(exe)],check=True,timeout=90)
    for member in (17,32,85,120):

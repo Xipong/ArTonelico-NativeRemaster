@@ -66,7 +66,7 @@ def main():
         report.update(backend=backend, wgpu_version=wgpu.__version__)
         shader = RUNTIME / 'src/gs/gpu/gs.wgsl'
         gs = RUNTIME / 'src/gs/gs.cpp'
-        sources = [shader, gs, RUNTIME / 'src/gs/gs.hpp', RUNTIME / 'src/gs/pcsx2gs_api.h',
+        sources = [shader, gs, RUNTIME / 'src/gs/gs.hpp',
                    RUNTIME / 'include/ps2/cpu.hpp', RUNTIME / 'include/ps2/system.hpp',
                    ROOT / 'native/at1_native_ui.hpp', ROOT / 'tests/native_ui_samples.hpp',
                    ROOT / 'tests/native_ui_wgpu.cpp', ROOT / 'tests/test_gpu_present_ack.py', Path(__file__),

@@ -18,10 +18,9 @@ def test_stale_baseline_and_explicit_retry(tmp_path):
 #include <sys/stat.h>
 std::string g_keys_path,g_keys_save_error,g_key_note;int g_keys=99,remembered=0;
 keymap_file::Snapshot g_keys_disk;bool g_keys_disk_known=false,g_keys_reload_needed=false;
-namespace keymap {constexpr int kChangeableCount=26;}
+namespace keymap {constexpr int kChangeableCount=24;
+std::string default_file_text(){return "defaults";}}
 namespace at1_host_input {
-constexpr int public_action_count=24;
-std::string default_file_text(){return "defaults";}
 std::string edited_file_text(const std::string&,int current,const std::vector<int>&actions){
     assert(actions.size()==24);return "bindings="+std::to_string(current);
 }

@@ -6,7 +6,7 @@
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#elif !defined(__EMSCRIPTEN__)
+#else
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/file.h>
@@ -48,7 +48,6 @@ bool move_replacing(const std::string &from, const std::string &to, std::string 
         if (why) *why = error.message();
         return false;
     }
-#ifndef __EMSCRIPTEN__
     // the new name is part of the folder, so the folder is synced too (a file's own fsync does not cover its name)
     std::filesystem::path folder = path(to).parent_path();
     if (folder.empty()) folder = ".";
@@ -57,12 +56,10 @@ bool move_replacing(const std::string &from, const std::string &to, std::string 
         fsync(fd);
         ::close(fd);
     }
-#endif
     return true;
 #endif
 }
 
-#ifndef __EMSCRIPTEN__
 bool path_without_links(const std::filesystem::path &target) {
     namespace fs = std::filesystem;
     std::error_code error;
@@ -149,7 +146,6 @@ bool create_file_once(const std::filesystem::path &target, const void *data, std
 #endif
     return published;
 }
-#endif
 
 bool FileLock::take(const std::string &file, bool &busy, std::string &why, bool no_links) {
     release();
@@ -176,12 +172,6 @@ bool FileLock::take(const std::string &file, bool &busy, std::string &why, bool 
         remove_on_release_ = true;
     }
     handle_ = reinterpret_cast<std::intptr_t>(h);
-    return true;
-#elif defined(__EMSCRIPTEN__)
-    (void)file;
-    (void)why;
-    (void)no_links;
-    handle_ = 0;  // one page, one run: nothing to lock against
     return true;
 #else
     const int fd = ::open(file.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | (no_links ? O_NOFOLLOW : 0), 0644);
@@ -222,7 +212,7 @@ void FileLock::release() {
         remove_on_release_ = false;
     }
     CloseHandle(h);
-#elif !defined(__EMSCRIPTEN__)
+#else
     ::close(static_cast<int>(handle_));
 #endif
     handle_ = -1;

@@ -33,8 +33,8 @@ def main():
  source+="""
  @group(1) @binding(0) var<storage,read_write> result:array<u32>;
  @compute @workgroup_size(64) fn bc_probe(@builtin(global_invocation_id) id:vec3<u32>){
- let w=decoded[1];let h=decoded[2];if(id.x>=w*h){return;}
- let t=SceneTexture(4u,decoded[0],vec2<u32>(w,h),vec2<i32>(i32(w),i32(h)),vec2<i32>(0),vec2<i32>(1),vec2<u32>(1),vec2<u32>(0),vec2<u32>(0));
+ let w=scene_arena[1];let h=scene_arena[2];if(id.x>=w*h){return;}
+ let t=SceneTexture(4u,scene_arena[0],vec2<u32>(w,h),vec2<i32>(i32(w),i32(h)),vec2<i32>(0),vec2<i32>(1),vec2<u32>(1),vec2<u32>(0),vec2<u32>(0));
  let c=vec4<u32>(pc_hd_tap(t,vec2<i32>(i32(id.x%w),i32(id.x/w))));
  result[id.x]=c.x|(c.y<<8u)|(c.z<<16u)|(c.w<<24u);
  }"""

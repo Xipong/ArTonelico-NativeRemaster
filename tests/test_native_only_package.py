@@ -24,13 +24,13 @@ def fixture(monkeypatch, tmp_path):
 
 
 def arguments(case, player=True):
-    a = port.parser().parse_args(['--player' if player else '--source-only', '--native-only'])
+    a = port.parser().parse_args(['--player' if player else '--source-only'])
     a.project = case.project
     a.runtime_source = case.runtime
     a.runtime_binding = case.project / 'config/runtime-text-binding.json'
     a.destination = case.destination
     if player:
-        for key, value in {'runtime_build': case.nb, 'launcher_build': case.lb,
+        for key, value in {'runtime_build': case.nb,
                            'mingw_root': case.mingw, 'sdl_root': case.sdl,
                            'wgpu_notices': case.notices}.items():
             setattr(a, key, value)
@@ -73,7 +73,7 @@ def test_native_bundle_never_opens_external_gs_inputs(fixture, player):
         assert 'gs_source' not in doc['provenance'] and 'gs_binding' not in doc['provenance']
         assert 'gs' not in doc['provenance']['producer_receipts']
         if player:
-            assert b'renderer=native' in z.read('config/launcher-defaults.ini')
+            assert b'renderer=' not in z.read('config/launcher-defaults.ini')
             assert 'ArTonelico.exe' in z.namelist()
             assert 'gs/pcsx2gs.dll' not in doc['dependencies']['dynamic_loads']
         else:
@@ -86,7 +86,7 @@ def test_native_bundle_never_opens_external_gs_inputs(fixture, player):
 def test_contradictory_native_request_refuses_before_publication(fixture, key, value):
     a = arguments(fixture)
     setattr(a, key, value)
-    with pytest.raises(ValueError, match='native-only'):
+    with pytest.raises(ValueError, match='retired'):
         port.export(a)
     assert not fixture.destination.exists()
 
@@ -103,7 +103,7 @@ def test_native_archive_is_not_an_escape_from_dependency_or_provenance_checks(fi
         mutate = lambda m: m['provenance'].update(gs_source={})
     elif alteration == 'renderer':
         with zipfile.ZipFile(fixture.destination) as z:
-            changes['config/launcher-defaults.ini'] = z.read('config/launcher-defaults.ini').replace(b'renderer=native', b'renderer=pcsx2')
+            changes['config/launcher-defaults.ini'] = z.read('config/launcher-defaults.ini')+ b'\nrenderer=pcsx2\n'
     elif alteration == 'missing-runtime':
         changes['ArTonelico.exe'] = None
     else:
@@ -121,14 +121,14 @@ def test_native_source_omits_unused_external_binding(fixture):
 
 def test_verify_mode_cannot_be_overridden_by_cli(fixture, capsys):
     port.export(arguments(fixture))
-    assert port.main(['--verify', str(fixture.destination), '--native-only']) == 2
-    assert json.loads(capsys.readouterr().out)['status'] == 'refused'
+    with pytest.raises(SystemExit):
+        port.parser().parse_args(['--verify', str(fixture.destination), '--native-only'])
 
 
 def test_native_cli_requires_no_gs_flags(fixture, capsys):
     a = arguments(fixture)
-    argv = ['--player', '--native-only', '--check', '--destination', str(a.destination)]
-    for name in ('project', 'runtime_source', 'runtime_binding', 'runtime_build', 'launcher_build',
+    argv = ['--player', '--check', '--destination', str(a.destination)]
+    for name in ('project', 'runtime_source', 'runtime_binding', 'runtime_build',
                  'mingw_root', 'sdl_root', 'wgpu_notices'):
         argv += ['--' + name.replace('_', '-'), str(getattr(a, name))]
     assert port.main(argv) == 0

@@ -36,15 +36,15 @@ class GameLoopAot(unittest.TestCase):
     if shutil.which('ffmpeg'):
      subprocess.run(['ffmpeg','-y','-nostdin','-v','error','-i',str(tmp/'track.wav'),'-c:a','flac',str(tmp/'track.flac')],check=True,timeout=30);formats.append('flac')
     for fmt in formats:
-     manifest.write_text(f'AT1_LOSSLESS_MUSIC_V2\n0 17 "track.{fmt}" {start} {total} 37 {37+total}\n')
+     manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "track.{fmt}" {start} {total} 37 {37+total}\n')
      for mode in [1,2,3]:
       for version in [3,4]:subprocess.run([str(exe),str(manifest),str(start),str(length),str(mode),str(version)],check=True,timeout=30)
    for fault in [1,2,3,4,5,6,8,9,10]:
     subprocess.run([str(exe),str(manifest),str(start),str(length),'1','4',str(fault)],check=True,timeout=30)
    # A valid album loop with different points must not bind to this ADX header.
-   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V2\n0 17 "track.wav" {start+32} {total} 37 {37+total}\n')
+   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "track.wav" {start+32} {total} 37 {37+total}\n')
    subprocess.run([str(exe),str(manifest),str(start),str(length),'1','4','7'],check=True,timeout=30)
-   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V2\n0 17 "track.wav" {start} {total} 37 {37+total}\n')
+   manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "track.wav" {start} {total} 37 {37+total}\n')
    old='c.r[5].d[0] = c.r[19].d[0] + 0ull;';text=inc.read_text();assert old in text
    inc.write_text(text.replace(old,'c.r[5].d[0] = c.r[19].d[0] + 32ull;',1));subprocess.run(cmd,check=True,timeout=90)
    result=subprocess.run([str(exe),str(manifest),str(start),str(length),'1','4'],capture_output=True,timeout=30)

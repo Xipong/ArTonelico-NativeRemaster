@@ -28,11 +28,11 @@ public:
                 at1_dialogue_pointer::Bridge &);
     bool bind_cold_boot(std::string_view actual_loaded_elf_sha256);
     void cancel(); // BEFORE state-load/reset/replay/ELF replacement; no rebind
-    // EE only. Parent must supply focus/external/wide policy and a nonzero
+    // EE only. Parent must supply focus/wide policy and a nonzero
     // fitted-viewport revision, changed on resize/DPI/crop/transform. Wide is
     // accepted for authenticated PC glyph rows and main-menu cap/fill/text
     // geometry only; other game pointer surfaces retain their refusal.
-    void set_environment(bool focused, bool external, bool widescreen,
+    void set_environment(bool focused, bool widescreen,
                          std::uint64_t viewport_revision);
     // Clock contract: system::vblank does ++g_frames BEFORE on_vblank. During
     // interval N the AOT wrappers capture with immutable present token N+1.

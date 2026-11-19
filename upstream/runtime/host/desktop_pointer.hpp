@@ -21,7 +21,7 @@ public:
     void revoke() { std::lock_guard lock(mutex_);admitted_=false; }
     bool active(std::uint64_t frame,const HostEnvironment &environment) {
         std::lock_guard lock(mutex_);
-        return admitted_ && environment.published && environment.focused && !environment.external && environment.viewport_revision &&
+        return admitted_ && environment.published && environment.focused && environment.viewport_revision &&
             environment.viewport_revision==viewport_ && frame>=frame_ && frame-frame_<=2;
     }
 private:
@@ -38,10 +38,10 @@ class PointerBridge {
 public:
     void publish_environment(const HostEnvironment &environment) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if(!environment.published || !environment.focused || environment.external || !environment.viewport_revision ||
+        if(!environment.published || !environment.focused || !environment.viewport_revision ||
            environment.viewport_revision!=environment_.viewport_revision || environment.widescreen!=environment_.widescreen)
             keyboard_navigation().revoke();
-        if(!environment.published || !environment.focused || environment.external || !environment.viewport_revision ||
+        if(!environment.published || !environment.focused || !environment.viewport_revision ||
            environment.viewport_revision!=environment_.viewport_revision || environment.widescreen!=environment_.widescreen) {
             capture_={};size_=0;surface_admitted_=false;
         }
@@ -151,7 +151,7 @@ public:
 private:
     struct Capture { std::uint64_t gesture{},owner{};std::uint32_t target{}; } capture_;
     std::uint64_t gesture_{};
-    bool allowed() const {return environment_.published && environment_.focused && !environment_.external && environment_.viewport_revision;}
+    bool allowed() const {return environment_.published && environment_.focused && environment_.viewport_revision;}
     void queue_position(std::uint64_t frame,int x,int y) {
         // Coalesce movement without losing the most recent release position.
         // Position owns the queue for the duration of one physical gesture.

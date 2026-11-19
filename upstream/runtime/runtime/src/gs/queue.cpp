@@ -9,10 +9,7 @@
 #include <chrono>
 #include <ctime>
 
-#ifdef __EMSCRIPTEN__
-#include <emscripten.h>
-#include <emscripten/threading.h>
-#elif defined(__linux__)
+#if defined(__linux__)
 #include <ctime>
 #include <linux/futex.h>
 #include <sys/syscall.h>
@@ -53,7 +50,7 @@ void note_size(int ring, std::uint32_t type, std::uint32_t bytes) {
 }
 std::uint64_t now_us() { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
-#if defined(__linux__) && !defined(__EMSCRIPTEN__)
+#if defined(__linux__)
 void futex_wait(std::atomic<std::uint32_t> &word, std::uint32_t seen, int timeout_ms) {
     timespec limit{timeout_ms / 1000, static_cast<long>(timeout_ms % 1000) * 1000000L};
     syscall(SYS_futex, reinterpret_cast<std::uint32_t *>(&word), FUTEX_WAIT_PRIVATE, seen, timeout_ms < 0 ? nullptr : &limit, nullptr, 0);
@@ -70,17 +67,9 @@ void futex_wake(std::atomic<std::uint32_t> &word) { WakeByAddressAll(&word); }
 
 }
 
-#ifdef __EMSCRIPTEN__
-EM_ASYNC_JS(void, ps2_wait_async, (std::atomic<std::uint32_t> *word, std::uint32_t seen, int timeout_ms), {
-    const result = Atomics.waitAsync(HEAP32, word >> 2, seen, timeout_ms);
-    if (result.async) await result.value;
-});
-#endif
 
 void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen) {
-#ifdef __EMSCRIPTEN__
-    emscripten_futex_wait(&value, seen, INFINITY);
-#elif defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32)
     futex_wait(value, seen, -1);
 #else
     value.wait(seen);
@@ -88,9 +77,7 @@ void wait(std::atomic<std::uint32_t> &value, std::uint32_t seen) {
 }
 
 void notify(std::atomic<std::uint32_t> &value) {
-#ifdef __EMSCRIPTEN__
-    emscripten_futex_wake(&value, INT_MAX);
-#elif defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32)
     futex_wake(value);
 #else
     value.notify_all();
@@ -191,9 +178,7 @@ void Ring::wait_for_space(std::uint64_t until_tail) {
         producer_waiting_.store(1, std::memory_order_seq_cst);
         tail_seen_ = tail_.load(std::memory_order_seq_cst);
         if (tail_seen_ >= until_tail) break;
-#if defined(__EMSCRIPTEN__)
-        emscripten_futex_wait(&freed_, seen, 1.0);
-#elif defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32)
         futex_wait(freed_, seen, 1);
 #else
         (void)seen;
@@ -269,7 +254,7 @@ static int spin_us() {
 }
 
 void Ring::wait_for_work(int timeout_ms) {
-#if (defined(__linux__) || defined(_WIN32)) && !defined(__EMSCRIPTEN__)
+#if (defined(__linux__) || defined(_WIN32))
     if (const int us = spin_us(); us > 0) {
         const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
         do {
@@ -292,10 +277,7 @@ void Ring::wait_for_work(int timeout_ms) {
         consumer_waiting_.store(0, std::memory_order_relaxed);
         return;
     }
-#ifdef __EMSCRIPTEN__
-    if (emscripten_is_main_browser_thread()) ps2_wait_async(&posted_, seen, timeout_ms);
-    else emscripten_futex_wait(&posted_, seen, timeout_ms);
-#elif defined(__linux__) || defined(_WIN32)
+#if defined(__linux__) || defined(_WIN32)
     if (qs_on()) {
         QStats &q = g_qs[this == &g_render ? 0 : 1];
         const std::uint64_t t0 = now_us();

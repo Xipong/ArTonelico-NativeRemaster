@@ -3,7 +3,6 @@
 #include "gs/gif.hpp"
 #include "gs/queue.hpp"
 #include "vif.hpp"
-#include "vu_jit_web.hpp"
 #include "hw.hpp"
 #include "ps2/fpu.hpp"
 #include "ps2/os.hpp"
@@ -806,7 +805,6 @@ struct Candidate {
     std::vector<std::uint8_t> code;
     std::uint64_t key = 0;
     ProgramFn function = nullptr;
-    ProgramFn jit = nullptr;
 };
 
 bool candidate_matches(const Candidate &c, const std::uint8_t *unit_code) {
@@ -958,22 +956,12 @@ struct EntryCache {
     std::uint32_t generation = 0;
     std::uint64_t key = 0;
     ProgramFn function = nullptr;
-    ProgramFn jit = nullptr;
     std::vector<Candidate> candidates;
     std::uint32_t next = 0;
 };
 
-std::unordered_map<std::uint64_t, ProgramFn> g_jit_programs;
-std::vector<std::uint32_t> *g_kick_log = nullptr;
 std::int64_t *g_capture = nullptr;
 
-ProgramFn jit_program(std::uint64_t key, std::uint32_t address) {
-    const auto it = g_jit_programs.find(key);
-    if (it != g_jit_programs.end()) return it->second;
-    const ProgramFn fn = jit::compile(g_vu1_code, address & 16383u);
-    g_jit_programs[key] = fn;
-    return fn;
-}
 EntryCache g_entries[2048];
 
 void code_changed(int unit) {
@@ -1000,7 +988,6 @@ void install_live() {
 }
 
 void kick(int unit, std::uint32_t address) {
-    if (g_kick_log && unit == 1) g_kick_log->push_back(address);
     Unit u = unit_of(unit);
     xgkick(u, address);
 }
@@ -1065,48 +1052,6 @@ std::atomic<std::uint64_t> g_interpreted_calls{0};
 
 std::uint64_t interpreted_calls() { return g_interpreted_calls.load(std::memory_order_relaxed); }
 
-void check_jit(ProgramFn compiled, ProgramFn jit) {
-    static std::uint64_t calls = 0, escapes = 0, mismatches = 0;
-    static std::uint8_t before_mem[16384], jit_mem[16384];
-    const Vu0Regs before = g_vu1;
-    std::memcpy(before_mem, g_vu1_mem, sizeof before_mem);
-    std::vector<std::uint32_t> jit_kicks, kicks;
-    jit::g_dry = true;
-    jit::g_escape = -1;
-    jit::g_kicks = &jit_kicks;
-    jit(g_vu1, g_vu1_mem);
-    jit::g_dry = false;
-    const std::int64_t jit_escape = jit::g_escape;
-    const Vu0Regs after = g_vu1;
-    std::memcpy(jit_mem, g_vu1_mem, sizeof jit_mem);
-    g_vu1 = before;
-    std::memcpy(g_vu1_mem, before_mem, sizeof before_mem);
-    std::int64_t escape = -1;
-    g_kick_log = &kicks;
-    g_capture = &escape;
-    compiled(g_vu1, g_vu1_mem);
-    g_capture = nullptr;
-    g_kick_log = nullptr;
-    ++calls;
-    if (escape >= 0) ++escapes;
-    if (escape != jit_escape || std::memcmp(&after, &g_vu1, sizeof after) != 0 || std::memcmp(jit_mem, g_vu1_mem, sizeof jit_mem) != 0 || kicks != jit_kicks) {
-        if (++mismatches <= 10) {
-            int vf = -1;
-            for (int i = 0; i < 32 && vf < 0; ++i)
-                if (std::memcmp(&after.vf[i], &g_vu1.vf[i], 16) != 0) vf = i;
-            std::fprintf(stderr, "[jit] mismatch at tpc 0x%X escape %lld/%lld: vf%d acc %d vi %d q/p/i/r %d flags %d mem %d kicks %zu/%zu\n", before.tpc, static_cast<long long>(jit_escape), static_cast<long long>(escape), vf,
-                         std::memcmp(&after.acc, &g_vu1.acc, 16) != 0, std::memcmp(after.vi, g_vu1.vi, sizeof after.vi) != 0,
-                         after.q != g_vu1.q || after.p != g_vu1.p || after.i != g_vu1.i || after.r != g_vu1.r,
-                         after.mac != g_vu1.mac || after.status != g_vu1.status || after.clip != g_vu1.clip,
-                         std::memcmp(jit_mem, g_vu1_mem, sizeof jit_mem) != 0, jit_kicks.size(), kicks.size());
-        }
-    }
-    if (calls % 2000 == 0)
-        std::fprintf(stderr, "[jit] checked %llu calls, %llu mismatches, %llu through the interpreter\n", static_cast<unsigned long long>(calls),
-                     static_cast<unsigned long long>(mismatches), static_cast<unsigned long long>(escapes));
-    if (escape >= 0) interpret(1, static_cast<std::uint32_t>(escape));
-}
-
 void run_entry(int unit, std::uint32_t pc);
 
 bool g_chaining = false;
@@ -1127,11 +1072,11 @@ void interpret(int unit, std::uint32_t pc) {
         return;
     }
     g_chaining = true;
-    // The plain case (no checking, timing, counting or tracing switch, no JIT) goes straight to the program the entry cache already knows:
+    // The plain case (no checking, timing, counting or tracing switch) goes straight to the program the entry cache already knows:
     // what run_entry and lookup would do for it, without their set-up. Anything else (a new program, a changed code memory, a program
     // that is not compiled) takes the long way.
     static const bool plain = std::getenv("PS2_VU_INTERPRET") == nullptr && std::getenv("PS2_VU_COUNT") == nullptr && std::getenv("PS2_VU_CHECK") == nullptr &&
-                              std::getenv("PS2_VU_TIME") == nullptr && std::getenv("PS2_TRACE_VU1RUN") == nullptr && jit::mode() == 0;
+                              std::getenv("PS2_VU_TIME") == nullptr && std::getenv("PS2_TRACE_VU1RUN") == nullptr;
     for (;;) {
         if (plain && !live::ready()) {
             const EntryCache &e = g_entries[(pc & 16383u) >> 3];
@@ -1224,7 +1169,6 @@ void run_entry(int unit, std::uint32_t pc) {
         const ProgramFn fn = lookup(pc);
         if (fn) {
             ++compiled;
-            const ProgramFn jit = g_entries[(pc & 16383u) >> 3].jit;
             static std::uint64_t sampled = 0;
             static const bool check_vs_interpreter = std::getenv("PS2_VU_CHECK") != nullptr;
             static bool checking = false;
@@ -1283,8 +1227,7 @@ void run_entry(int unit, std::uint32_t pc) {
                 time_note(g_entries[(pc & 16383u) >> 3].key, time_stamp() - t0);
                 return;
             }
-            if (jit && jit != fn && ++sampled % 32 == 0) check_jit(fn, jit);
-            else fn(g_vu1, g_vu1_mem);
+            fn(g_vu1, g_vu1_mem);
             return;
         }
     }
@@ -1309,7 +1252,6 @@ ProgramFn lookup(std::uint32_t address) {
     for (const Candidate &c : e.candidates)
         if (candidate_matches(c, g_vu1_code)) {
             e.function = c.function;
-            e.jit = c.jit;
             e.key = c.key;
             return e.function;
         }
@@ -1319,14 +1261,9 @@ ProgramFn lookup(std::uint32_t address) {
     e.key = key;
     const auto it = g_programs.find(key);
     e.function = it == g_programs.end() ? nullptr : it->second;
-    e.jit = nullptr;
-    const int jit_mode = jit::mode();
-    if (jit_mode == 2 || (jit_mode >= 1 && !e.function)) e.function = jit_program(key, address);
-    else if (jit_mode == 3) e.jit = jit_program(key, address);
     Candidate c = make_candidate(pcs, g_vu1_code);
     c.key = key;
     c.function = e.function;
-    c.jit = e.jit;
     if (e.candidates.size() < 8) e.candidates.push_back(std::move(c));
     else e.candidates[e.next++ % 8] = std::move(c);
     if (!e.function) live::unknown(key, address & 16383u, g_vu1_code);

@@ -37,7 +37,7 @@ class GameAot(unittest.TestCase):
     if shutil.which('ffmpeg'):
      subprocess.run(['ffmpeg','-y','-nostdin','-v','error','-i',str(tmp/'track.wav'),'-c:a','flac',str(tmp/'track.flac')],check=True,timeout=30);formats.append('flac')
     for fmt in formats:
-     manifest.write_text(f'AT1_LOSSLESS_MUSIC_V1\n0 17 "track.{fmt}" - -\n')
+     manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "track.{fmt}" - - - -\n')
      subprocess.run([str(exe),str(manifest),str(total)],check=True,timeout=30)
    # The same original consumer with an explicitly aligned album window.
    # Nonzero prefix is deliberately unrelated; only [37,37+total) may play.
@@ -50,7 +50,7 @@ class GameAot(unittest.TestCase):
     if shutil.which('ffmpeg'):
      subprocess.run(['ffmpeg','-y','-nostdin','-v','error','-i',str(tmp/'album.wav'),'-c:a','flac',str(tmp/'album.flac')],check=True,timeout=30);formats.append('flac')
     for fmt in formats:
-     manifest.write_text(f'AT1_LOSSLESS_MUSIC_V2\n0 17 "album.{fmt}" - - 37 {37+total}\n')
+     manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "album.{fmt}" - - 37 {37+total}\n')
      subprocess.run([str(exe),str(manifest),str(total)],check=True,timeout=30)
    # Genuine 24-bit sources carry nonzero low bits. The existing mixer is16-bit:
    # nearest-even conversion must reproduce the expected original PCM and clocks.
@@ -64,7 +64,7 @@ class GameAot(unittest.TestCase):
     if shutil.which('ffmpeg'):
      subprocess.run(['ffmpeg','-y','-nostdin','-v','error','-i',str(tmp/'album24.wav'),'-c:a','flac','-sample_fmt','s32','-bits_per_raw_sample','24',str(tmp/'album24.flac')],check=True,timeout=30);formats.append('flac')
     for fmt in formats:
-     manifest.write_text(f'AT1_LOSSLESS_MUSIC_V2\n0 17 "album24.{fmt}" - - 37 {37+total}\n')
+     manifest.write_text(f'AT1_LOSSLESS_MUSIC_V3\n0 17 "album24.{fmt}" - - 37 {37+total}\n')
      subprocess.run([str(exe),str(manifest),str(total)],check=True,timeout=30)
    # Retail-compatible v4 finite header is40bytes; its final6bytes are the
    # CRI marker, not a loop extension. Original completion must still replace.
@@ -72,7 +72,7 @@ class GameAot(unittest.TestCase):
     pcm=b''.join(struct.pack('<hh',(i*7919)%65536-32768,32767-(i*7919)%65536) for i in range(total))
     with wave.open(str(tmp/'finite40.wav'),'wb') as wav:
      wav.setnchannels(2);wav.setsampwidth(2);wav.setframerate(48000);wav.writeframes(pcm)
-    manifest.write_text('AT1_LOSSLESS_MUSIC_V1\n0 17 "finite40.wav" - -\n')
+    manifest.write_text('AT1_LOSSLESS_MUSIC_V3\n0 17 "finite40.wav" - - - -\n')
     subprocess.run([str(exe),str(manifest),str(total),'40'],check=True,timeout=30)
    # Mutation gate: accounting source frames incorrectly must break the proof.
    inc=tmp/'native_music_game_aot.inc';body=inc.read_text();old='set32(c.r[3], c.r[3].w[0] + c.r[6].w[0]);';assert old in body

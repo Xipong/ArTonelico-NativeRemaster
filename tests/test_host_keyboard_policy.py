@@ -29,7 +29,12 @@ class HostKeyboardPolicy(unittest.TestCase):
             self.skipTest("SDL2 development headers unavailable")
         with tempfile.TemporaryDirectory() as directory:
             binary = str(Path(directory) / "host-keyboard-policy")
+            window = (ROOT / "upstream/runtime/host/window.cpp").read_text()
+            start = window.index("bool is_help_key(SDL_Scancode k)")
+            end = window.index("// Event-owned position", start)
+            (Path(directory) / "host_menu_keys.inc").write_text(window[start:end])
             subprocess.run([compiler, "-std=c++20", "-O2", *flags,
+                            "-I" + directory,
                             "-I" + str(ROOT / "upstream/runtime/host"),
                             "-I" + str(ROOT / "native"),
                             "-I" + str(ROOT / "upstream/runtime/runtime/include"),
@@ -48,9 +53,9 @@ class HostKeyboardPolicy(unittest.TestCase):
         # The atomic key-file writer now owns default creation; verify the
         # producer/consumer pair instead of the retired direct text assignment.
         loader = window[window.index("void load_keys() {"):window.index("// when the window gets the focus back")]
-        self.assertIn("const auto defaults=at1_host_input::default_file_text();", loader)
+        self.assertIn("const auto defaults=keymap::default_file_text();", loader)
         self.assertIn("keymap_file::commit(path,snapshot,defaults);", loader)
-        self.assertIn("keymap::Config config = at1_host_input::defaults();", loader)
+        self.assertIn("keymap::Config config = keymap::defaults();", loader)
 
 
 if __name__ == "__main__":

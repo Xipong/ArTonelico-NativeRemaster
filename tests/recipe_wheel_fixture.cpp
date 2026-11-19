@@ -103,7 +103,7 @@ int main(int argc,char**argv){try{
   check(fatal&&stopped&&kernel::g_recipe_call,"partial wheel setter was not fatal");
  }
  for(bool w:{false,true})for(int mode:{3,4})for(int direction:{-1,1}){
-  transport.publish_environment({true,true,false,w,1});birth_recipe(mode,4);const int selected=direction<0?13:4;setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,selected,static_cast<std::int16_t>(ld16(L+20416+selected*2))),"seed original selection");packet_mode=w;if(w)check(wide.begin_frame(tick+1),"wheel packet frame");present_recipe();
+  transport.publish_environment({true,true,w,1});birth_recipe(mode,4);const int selected=direction<0?13:4;setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,selected,static_cast<std::int16_t>(ld16(L+20416+selected*2))),"seed original selection");packet_mode=w;if(w)check(wide.begin_frame(tick+1),"wheel packet frame");present_recipe();
   auto calls=dispatch_count;wheel_recipe(direction,w?110:40);click_recipe(w?110:40);run_mapping();
   const int next=selected+(direction>0?-1:1),scroll=direction>0?3:5;
   check(dispatch_count==calls+1&&ld16(G+1088)==next&&ld16(G+1092)==scroll&&ld32(G+2144)==unsigned(scroll),("wheel source scroll across edge: wide="+std::to_string(w)+" mode="+std::to_string(mode)+" direction="+std::to_string(direction)+" calls="+std::to_string(dispatch_count-calls)+" selected="+std::to_string(ld16(G+1088))+" scroll="+std::to_string(ld16(G+1092))).c_str());
@@ -111,14 +111,14 @@ int main(int argc,char**argv){try{
   st32(SP+40,0x13cd18);check(consume_cancel()==unsigned(-1)&&co.recipe_binding().active&&stages.empty(),"wheel confirmed/cancelled crafting");
   run_mapping();check(dispatch_count==calls+1,"stale queued click replayed after wheel");if(w)wide.finish_frame(tick);
  }
- for(int fault=0;fault<11;++fault){transport.publish_environment({true,true,false,false,2});birth_recipe();present_recipe(fault!=0);auto calls=dispatch_count;
-  wheel_recipe(fault==1?1:-1,fault==2?1:40,fault==2?1:147);if(fault==3)transport.publish_environment({true,false,false,false,2});if(fault==4)transport.publish_environment({true,true,false,false,3});if(fault==5)tick+=3;
+ for(int fault=0;fault<11;++fault){transport.publish_environment({true,true,false,2});birth_recipe();present_recipe(fault!=0);auto calls=dispatch_count;
+  wheel_recipe(fault==1?1:-1,fault==2?1:40,fault==2?1:147);if(fault==3)transport.publish_environment({true,false,false,2});if(fault==4)transport.publish_environment({true,true,false,3});if(fault==5)tick+=3;
   if(fault==6)st16(L+20416,77);if(fault==7)st8(L+2304,99);if(fault==8){g_cpu.r[16].w[0]=R;seam_317490(g_cpu);}if(fault==9)st32(0xadea30,0x2000);if(fault==10)st32(0xadea28,0x1000);
   run_mapping();check(dispatch_count==calls,"stale/outside/boundary wheel dispatched");st32(0xadea30,0);st32(0xadea28,0);
  }
- for(int fault=0;fault<4;++fault){transport.publish_environment({true,true,false,true,8});birth_recipe();packet_mode=fault!=0;check(wide.begin_frame(tick+1),"wide wheel refusal frame");present_recipe(fault!=1,fault!=2);
-  if(fault==3)transport.publish_environment({true,true,false,true,9});auto calls=dispatch_count;wheel_recipe(-1,110);run_mapping();check(dispatch_count==calls,"unproven wide wheel dispatched");wide.finish_frame(tick);
+ for(int fault=0;fault<4;++fault){transport.publish_environment({true,true,true,8});birth_recipe();packet_mode=fault!=0;check(wide.begin_frame(tick+1),"wide wheel refusal frame");present_recipe(fault!=1,fault!=2);
+  if(fault==3)transport.publish_environment({true,true,true,9});auto calls=dispatch_count;wheel_recipe(-1,110);run_mapping();check(dispatch_count==calls,"unproven wide wheel dispatched");wide.finish_frame(tick);
  }
- transport.publish_environment({true,true,false,false,10});packet_mode=false;birth_recipe(4,6);setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,15,104),"last row source seed");present_recipe();auto calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls&&ld16(G+1088)==15,"wheel wrapped past last row");
+ transport.publish_environment({true,true,false,10});packet_mode=false;birth_recipe(4,6);setup_cpu();check(kernel::set_recipe_pointer_focus(g_cpu,0x3132e8,R,15,104),"last row source seed");present_recipe();auto calls=dispatch_count;wheel_recipe(-1);run_mapping();check(dispatch_count==calls&&ld16(G+1088)==15,"wheel wrapped past last row");
  std::cout<<"Recipe wheel original clamp/mapping/one-shot PASS\n";return 0;
 }catch(const std::exception&e){std::cerr<<e.what()<<'\n';return 1;}}

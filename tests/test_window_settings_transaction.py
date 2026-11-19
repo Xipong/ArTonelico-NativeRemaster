@@ -42,7 +42,7 @@ int main(int argc,char **argv){
     host_presentation::boundary.configure(60);
     const auto now=host_presentation::Clock::now();assert(host_presentation::boundary.begin(now));
     auto target=g_live_video;target.width=1920;target.height=1080;target.fps=144;target.cursor=150;target.audio_mode=1;target.audio_background=1;
-    target.widescreen=true;target.render_percent=150;target.scale=0;
+    target.widescreen=true;target.render_percent=150;
     std::string error;
     reject_size=1;
     assert(!set_player_video(target,error));
@@ -55,7 +55,7 @@ int main(int argc,char **argv){
     assert(g_live_video.width==1280&&cursor_updates==0);
     error.clear();assert(set_player_video(target,error));
     assert(window.fullscreen&&g_live_video.fps==144&&g_cursor.scale==150);
-    assert(!g_live_video.widescreen&&g_live_video.render_percent==0&&g_live_video.scale==4);
+    assert(!g_live_video.widescreen&&g_live_video.render_percent==100);
     assert(pipe_state.requests==1&&!pipe_state.adaptive&&pipe_state.mute_requests==1&&pipe_state.muted);
     auto before=g_live_video;
     target.width=2560;target.height=1440;reject_size=1;error.clear();

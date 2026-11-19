@@ -26,7 +26,7 @@ float f(unsigned v){return std::bit_cast<float>(v);}float g_round=.496f;
   c+=scope(s,sig)+';\n'
  for sig in ['bool scene_ct24_dest_alpha(','bool blend_of(','Look classify(']:
   if sig in s:c+=scope(s,sig)+'\n'
- c+=scope(h,'struct LiveBatch {')+';\n'
+ c+=scope(h,'struct SceneBatch {')+';\n'
  c+='''namespace live {
 using Pg=std::bitset<512>;
 std::uint64_t g_scene_shadow_bytes=0;
@@ -68,9 +68,9 @@ class Test(unittest.TestCase):
 #include <span>
 #include <cassert>
 namespace hw {
-"""+scope(h,'struct LiveBatch {')+""";
-bool seen=false,frozen=false;void live_position(unsigned p){assert(p==0);}
-void scene_batch(const LiveBatch&b,bool mip,unsigned hd,std::span<const unsigned>){seen=true;frozen=b.frozen_snapshot;assert(!mip&&hd==~0u&&b.frame==42);}
+"""+scope(h,'struct SceneBatch {')+""";
+bool seen=false,frozen=false;void scene_position(unsigned p){assert(p==0);}
+void scene_batch(const SceneBatch&b,bool mip,unsigned hd,std::span<const unsigned>){seen=true;frozen=b.frozen_snapshot;assert(!mip&&hd==~0u&&b.frame==42);}
 }
 struct {std::vector<unsigned>prims{0},setups=std::vector<unsigned>(40);unsigned fbp=0,fbw=0,fpsm=0,zbp=0,zpsm=0;bool zte=false,zwrite=false,any_mip=false;int minx=0,miny=0,maxx=0,maxy=0;}b;
 std::vector<unsigned>g_commands,g_arena;bool g_pc_scene=true;constexpr unsigned kSetupWords=40;

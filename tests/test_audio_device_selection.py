@@ -14,13 +14,12 @@ class AudioDeviceSelection(unittest.TestCase):
    subprocess.run(['g++','-std=c++20','-O1','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-fsanitize=undefined','-fno-sanitize-recover=all','-I'+str(host),'-I'+include,str(src),str(host/'stretch.cpp'),library,'-pthread','-o',str(exe)],check=True,timeout=60)
    result=subprocess.run([str(exe)],check=True,text=True,capture_output=True,timeout=15)
    report=json.loads(result.stdout);self.assertEqual(report['devices'],[{'name':'Наушники "USB"\\音楽','unique':True}]);self.assertEqual(report['default_request'],'');print(result.stderr.splitlines()[-1])
- def test_cli_and_frontend_wiring(self):
-  main=(ROOT/'upstream/runtime/host/main.cpp').read_text();self.assertLess(main.index('== "--list-audio-devices"'),main.index('const bool from_disc'))
+ def test_cli_and_native_output_wiring(self):
+  main=(ROOT/'upstream/runtime/host/main.cpp').read_text();self.assertLess(main.index('== "--list-audio-devices"'),main.index('const std::string program'))
   self.assertIn('return list_audio_outputs(std::cout);',main)
-  frontend=(ROOT/'native/at1_launcher_frontend.cpp').read_text()
-  self.assertIn('next[L"audio_device"]=text(settings,audio_device_id);',frontend)
-  self.assertIn('else if (id == audio_default_id) { set(w,audio_device_id,L""); }',frontend)
-  self.assertIn('Settings next = current;',frontend)
+  window=(ROOT/'upstream/runtime/host/window.cpp').read_text()
+  self.assertIn('g_audio_ops.requested_name=ps2::os::env("PS2_AUDIO_DEVICE");',window)
+  self.assertIn('video.audio_device=choices[index];video.audio_device_known=true;',window)
   self.assertIn('{L"--audio-device", L"audio_device"}',(ROOT/'native/port_launcher.cpp').read_text())
  def test_shared_unicode_validation_and_persistence(self):
   code=r'''
@@ -37,8 +36,12 @@ int main(int argc,char**argv){assert(argc==2);using namespace at1_player_setting
  Settings values{{"audio_device","Наушники 音楽"},{"music_pack","music/pack.txt"}};atomic_ini(argv[1],values);
  auto expected=read_player(argv[1]);Video next;next.fps=144;next.audio_background=1;
  auto saved=save_video(argv[1],expected,next);assert(saved.at("audio_device")=="Наушники 音楽"&&saved.at("music_pack")=="music/pack.txt");
- apply_audio_selection(saved,false,std::string(),true);assert(saved.at("audio_device")=="Наушники 音楽");
- saved["audio_device"]="";atomic_ini(argv[1],saved);assert(audio_environment(read_player(argv[1])).at("PS2_AUDIO_DEVICE").empty());
+ auto direct=next;direct.audio_mode=1;
+ saved=save_video(argv[1],saved,direct,&next);assert(saved.at("audio_device")=="Наушники 音楽"&&saved.at("audio_mode")=="direct");
+ auto system_default=direct;system_default.audio_device_known=true;system_default.audio_device.clear();
+ saved=save_video(argv[1],saved,system_default,&direct);
+ assert(saved.at("audio_device").empty()&&saved.at("music_pack")=="music/pack.txt");
+ assert(audio_environment(read_player(argv[1])).at("PS2_AUDIO_DEVICE").empty());
 }
 '''
   with tempfile.TemporaryDirectory() as folder:

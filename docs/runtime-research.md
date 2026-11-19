@@ -1,3 +1,5 @@
+> Historical checkpoint: this document records its original revision. The current supported build and removed routes are described in [native-only-pipeline.md](native-only-pipeline.md). Commands for retired backends below are not current instructions.
+
 # Ar tonelico: кратчайший путь к нативному static recomp
 
 **Срез источников: 2026-11-14 (MSK); исследование исходников, не результат запуска игры.** Командные блоки проверены `bash -n`, 17 ссылок сверены с task-local citation ledger в памяти; сборка и запуск не выполнялись.

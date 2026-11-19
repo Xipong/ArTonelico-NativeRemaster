@@ -93,20 +93,19 @@ class Inspection(unittest.TestCase):
         def fail(msg): raise ValueError(msg)
         current=(TOOLS/'asset_registry.py').read_bytes()
         for source in (b'def tim2_metadata(data): pass\n',current):
-            expected=ns['slice_source_tools'](source)
+            expected=ns['SLICE_TOOLS']
             buf=io.BytesIO()
             with zipfile.ZipFile(buf,'w') as z: z.writestr('tools/asset_registry.py',source)
             with zipfile.ZipFile(buf) as archive:
                 env={**ns,'manifest':{'kind':'source'},'names':set(archive.namelist()),'archive':archive,
-                     'tools':dict.fromkeys(expected,{}),'selected':(),'fail':fail}
+                     'tools':dict.fromkeys(expected,{}),'resource_manifest':{'package':{}},'selected':(),'fail':fail}
                 exec(gate,env)
                 self.assertEqual(set(env['tool_inventory']),set(expected))
                 wrong=dict(env['tools'])
-                if source==current: wrong.pop('tools/at1_tim2.py')
-                else: wrong['tools/at1_tim2.py']={}
+                wrong.pop('tools/at1_tim2.py')
                 env['tools']=wrong
                 with self.assertRaisesRegex(ValueError,'tool inventory'): exec(gate,env)
-        self.assertIn('tools/at1_tim2.py',ns['slice_source_tools'](current))
+        self.assertIn('tools/at1_tim2.py',ns['SLICE_TOOLS'])
         profile=ast.parse((TOOLS/'resource_profile.py').read_text())
         declaration=next(n for n in profile.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='BUILD_INPUTS' for t in n.targets))
         self.assertIn('tools/at1_tim2.py',ast.literal_eval(declaration.value))

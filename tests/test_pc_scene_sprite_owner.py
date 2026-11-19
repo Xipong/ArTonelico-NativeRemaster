@@ -24,11 +24,12 @@ using WGPUTexture=void*;using WGPUTextureView=void*;
 namespace os {std::string env(const char*){return {};}}
 struct Gen {unsigned id;};
 '''
-    prefix+=scope(h,'struct LiveDisplay {')+';\n'+scope(h,'struct ScenePicture {')+';\n'
+    prefix+=scope(h,'struct SceneDisplay {')+';\n'+scope(h,'struct ScenePicture {')+';\n'
     prefix+=scope(cpp,'std::bitset<512> pages_bytes(')+'\nnamespace live {\nusing Pg=std::bitset<512>;\n'
     prefix+=scope(cpp,'struct Scene {')+' SC;\n'+scope(cpp,'struct DeferredScene {')+' SD;\n'
     prefix+='struct {std::vector<std::unique_ptr<Gen>> retired;} LV;\n'+scope(cpp,'void scene_refuse(')+'\n}\n'
-    for sig in ['static void scene_reset_work(', 'void scene_reset()', 'void scene_extent(', 'void scene_writer(', 'ScenePicture scene_picture(const LiveDisplay &d, bool non_movie_source)']:
+    prefix+=h[h.index('ScenePicture scene_picture('):h.index(';',h.index('ScenePicture scene_picture('))+1]+'\n'
+    for sig in ['static void scene_reset_work(', 'void scene_reset()', 'void scene_extent(', 'void scene_writer(', 'ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool audit)']:
         prefix+=scope(cpp,sig)+'\n'
     # Run the exact production full-clear test and post-admission bookkeeping.
     # GPU pipelines/resources and draw acceptance are NOT modeled here.

@@ -8,7 +8,7 @@
 
 namespace ps2::gs::gpu {
 
-enum class Mode { off, mirror, primary };
+enum class Mode { off, primary };
 
 struct DisplaySource {
     std::uint32_t fbp, fbw, psm, dbx, dby, width, height;
@@ -17,11 +17,10 @@ struct DisplaySource {
 };
 
 struct SurfaceTarget {
-    enum Kind { X11, Wayland, Canvas, Win32, Metal } kind;
+    enum Kind { X11, Wayland, Win32, Metal } kind;
     void *display;
     std::uint64_t window;
     void *surface;
-    const char *selector;
     std::uint32_t width, height;
 };
 

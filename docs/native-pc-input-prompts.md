@@ -65,9 +65,9 @@ Battle pointer dispatch remains a separate owner; this lane did not modify it.
 
 ## Actual input profile
 
-`host/at1_host_input.hpp` layers the game-specific PC profile on the existing
-keymap parser/config; the frozen upstream and previous desktop profiles remain
-available for **whole-input-map exact stock migration**, in memory only.
+`host/keymap.cpp` owns the single PC profile. `host/at1_host_input.hpp` consumes
+its bindings for semantic actions and prompts. The historical raw-controller and
+earlier desktop profiles and their automatic migrations have been removed.
 
 | Action/native consequence | New PC default |
 |---|---|

@@ -33,7 +33,6 @@ using namespace ps2::gs::gpu;
 int checks = 0, submits = 0, cache_writes = 0, uploads = 0, cluts = 0, copies = 0;
 int resolves = 0, buffer_copies = 0, maps = 0, map_completions = 0, unmaps = 0, blocking_polls = 0;
 bool defer_maps = false, null_range = false;
-bool hardware_enabled = false;
 std::function<void()> finish_hook;
 std::size_t tile_backlog = 0;
 WGPUMapAsyncStatus next_map_status = WGPUMapAsyncStatus_Success;
@@ -567,49 +566,23 @@ void local_copy(std::uint32_t, std::uint32_t, std::uint32_t, int, int, std::uint
 void batch(std::uint32_t, const char *) { fake::forbidden(); }
 void clut_load() { fake::forbidden(); }
 }
-namespace ps2::gs::gpu::hwcache {
-bool g_on = false;
-void state_loaded() {}
-bool counting() { return false; }
-void pending_clear() {} // optional HW-cache metadata only, never a VRAM writer
-void capture_pre(std::uint32_t, std::uint32_t, std::size_t, std::size_t) { fake::forbidden(); }
-void write_upload(std::uint32_t, std::uint32_t, std::uint32_t, int, int, int, int, bool, const std::uint8_t *, std::size_t) { fake::forbidden(); }
-void write_region(std::uint32_t, std::uint32_t, std::uint32_t, int, int, int, int, Writer) { fake::forbidden(); }
-void clut_load(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { fake::forbidden(); }
-void batch_textures(const std::uint32_t *, std::uint32_t, std::uint32_t) { fake::forbidden(); }
-}
+
 namespace ps2::gs::gpu::hw {
 bool g_memlog = false;
-bool enabled() { return fake::hardware_enabled; } bool match() { return false; }
-bool left_out(const std::uint32_t *, const std::uint32_t *) { fake::forbidden(); return false; }
-bool live_pending() { return false; } bool live_before(std::uint32_t) { return false; }
+bool scene_pending() { return false; } bool scene_before(std::uint32_t) { return false; }
 bool scene_init(Context &) { fake::forbidden(); return false; }
-void scene_batch(const LiveBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) { fake::forbidden(); }
+void scene_batch(const SceneBatch &, bool, std::uint32_t, std::span<const std::uint32_t>) { fake::forbidden(); }
 void scene_writer(std::uint64_t, std::uint64_t) { fake::forbidden(); }
 SceneCanvas scene_canvas(const native_ui_bridge::Target &, const at1::native_ui::Canvas &,
                          std::uint32_t, std::uint64_t, std::uint64_t) { fake::forbidden(); return {}; }
 void scene_extent(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t) { fake::forbidden(); }
-ScenePicture scene_picture(const LiveDisplay &) { fake::forbidden(); return {}; }
+ScenePicture scene_picture(const SceneDisplay &, bool, bool) { fake::forbidden(); return {}; }
 void scene_seal(WGPUBuffer, std::uint32_t) { fake::forbidden(); }
 void scene_reset() { fake::forbidden(); }
-void live_position(std::uint32_t) { fake::forbidden(); }
-void pal_state(const std::uint32_t *, std::size_t) { fake::forbidden(); }
-void live_state_loaded() { fake::forbidden(); }
-void live_reader(std::uint64_t, std::uint64_t) { fake::forbidden(); }
-void live_writer(std::uint64_t, std::uint64_t) { fake::forbidden(); }
-void live_prepare(WGPUBuffer) { fake::forbidden(); } void live_submitted() { fake::forbidden(); }
-WGPUComputePassEncoder live_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder, WGPUBindGroup) { fake::forbidden(); return nullptr; }
-std::uint64_t live_clock() { return 0; }
-void live_wgpu_time(bool, std::uint64_t, std::uint64_t, std::uint64_t) { fake::forbidden(); }
+void scene_position(std::uint32_t) { fake::forbidden(); }
+void scene_prepare(WGPUBuffer) { fake::forbidden(); } void scene_submitted() { fake::forbidden(); }
+WGPUComputePassEncoder scene_encode(WGPUCommandEncoder, std::uint32_t, WGPUComputePassEncoder, WGPUBindGroup) { fake::forbidden(); return nullptr; }
 void memlog_report(void *, void *, std::uint64_t) { fake::forbidden(); }
-bool live_batch(const LiveBatch &) { fake::forbidden(); return false; }
-bool live_display(const LiveDisplay &, const std::uint32_t *, std::uint32_t) { fake::forbidden(); return false; }
-void live_painter(const LiveBatch &) { fake::forbidden(); }
-void pal_upload(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, const void *, std::size_t, std::uint64_t, std::uint64_t) { fake::forbidden(); }
-void pal_write(std::uint32_t, std::uint32_t, std::uint32_t, int, int, int, int) { fake::forbidden(); }
-void pal_clut(std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, std::uint32_t, bool) { fake::forbidden(); }
-void capture_batch(std::uint32_t, std::uint32_t, const std::uint32_t *, std::uint32_t, const std::uint32_t *, std::uint32_t) { fake::forbidden(); }
-void capture_pre(std::uint32_t, std::uint32_t, bool, std::uint64_t, std::uint64_t) { fake::forbidden(); }
 }
 namespace ps2::gs::gpu::tiles {
 bool threaded() { return false; } std::size_t backlog() { return fake::tile_backlog; } bool logging() { return false; }

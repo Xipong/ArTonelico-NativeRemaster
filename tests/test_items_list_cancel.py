@@ -34,10 +34,10 @@ unsigned consume(){g_cpu={};g_cpu.budget=100000;g_cpu.r[4].w[0]=R;g_cpu.r[29].w[
 void request(){auto p=transport.click(tick,20000,20000,true);check(p.buttons==0,"cancel global buttons");run_mapping();}
 int main(int argc,char**argv){try{
  std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,false,1});
+ check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  for(int mode:{3,4})for(int scroll:{0,4}){birth_items(mode,scroll);present_items();auto before=dispatch_count;const auto selected=ld16(G+1088);request();check(before==dispatch_count&&selected==ld16(G+1088),"cancel moved focus");check(consume()==2&&!(ld16(G+1094)&0x100),"original cancel and widget deactivation");
  g_cpu.r[17].w[0]=R;g_cpu.r[29].w[0]=R-96;st32(R-64,0x13cd18);exit_branch(g_cpu,0,0);check(g_cpu.r[2].w[0]==1&&g_cpu.pc==0x13cd18,"original Items phase exit");check(!ld32(0xadea30),"global pad mutation");}
- for(int fault=0;fault<9;++fault){birth_items();present_items(fault!=0);request();if(fault==1)transport.publish_environment({true,false,false,false,1});if(fault==2)transport.publish_environment({true,true,false,false,2});if(fault==3)tick+=3;if(fault==4)st16(R,1);if(fault==5)st32(R+1032,2);if(fault==6)st32(R+29432,1);if(fault==7)st16(G+1094,ld16(G+1094)&~0x400);if(fault==8)st16(G+1088,1);check(consume()!=2,"stale cancellation escaped");transport.publish_environment({true,true,false,false,1});}
+ for(int fault=0;fault<9;++fault){birth_items();present_items(fault!=0);request();if(fault==1)transport.publish_environment({true,false,false,1});if(fault==2)transport.publish_environment({true,true,false,2});if(fault==3)tick+=3;if(fault==4)st16(R,1);if(fault==5)st32(R+1032,2);if(fault==6)st32(R+29432,1);if(fault==7)st16(G+1094,ld16(G+1094)&~0x400);if(fault==8)st16(G+1088,1);check(consume()!=2,"stale cancellation escaped");transport.publish_environment({true,true,false,1});}
  // Native disabled confirm must retire cancellation before native early return.
  birth_items();st8(SEL,1);st16(L+21552,0);present_items();request();st32(0xadea30,0x2000);check(consume()==3,"native disabled confirm");st32(0xadea30,0);check(consume()!=2,"native arbitration replayed cancel");
  std::cout<<"Items list original cancel, deactivation and exit PASS\\n";

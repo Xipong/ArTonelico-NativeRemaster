@@ -7,7 +7,7 @@ MAIN=r'''
 int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
- bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus});check(co.bind_cold_boot(bp::retail_sha256),"ELF binding");transport.publish_environment({true,true,false,false,7});
+ bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus});check(co.bind_cold_boot(bp::retail_sha256),"ELF binding");transport.publish_environment({true,true,false,7});
  unsigned cases=0;
  for(bool pressed_edge:{false,true})for(unsigned pad:{0x20u,0x80u})for(int initial=0;initial<3;++initial){
   birth();Cpu init{};init.r[4].w[0]=W;init.r[29].w[0]=SP;init.r[31].w[0]=0x77777770;init.budget=100000;ring_ctor_native(init,0,0);

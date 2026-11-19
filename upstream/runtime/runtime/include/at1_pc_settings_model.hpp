@@ -13,14 +13,17 @@ struct HostView {
     bool available = false, preview = false, recovery = false;
     // These compare the draft to the last kept selection, not to the boot raster.
     bool save_for_restart = false, unchanged = false;
-    int width = 0, height = 0, fps = 60, cursor = 100, scale = 1;
-    int render_percent = 0;
+    int width = 0, height = 0, fps = 60, cursor = 100;
+    int render_percent = 100;
     bool next_widescreen = false, aspect_pending = false, render_pending = false;
     bool language_managed = false, next_russian = false, language_pending = false, russian_available = false;
     bool walls_available = false, next_installed_walls = false, walls_pending = false;
+    bool packs=false, packs_available=false, texture_pack_set=false, music_pack_set=false, texture_pack_pending=false, music_pack_pending=false;
     bool soundtrack_available = false, next_installed_soundtrack = false, soundtrack_pending = false;
     bool fullscreen = false;
-    bool advanced = false, audio = false;
+    bool advanced = false, audio = false, controls = false, key_capture = false;
+    unsigned controls_page = 0;
+    std::array<std::array<char,61>,4> key_rows{};
     int present_mode = 0, frame_latency = 0;
     int audio_mode = -1; // 0 adaptive, 1 direct, -1 unknown
     int audio_background = -1, audio_buffer = 1024;
@@ -51,22 +54,29 @@ template<std::size_t N> inline std::string bounded(const std::array<char,N> &tex
 // These are explanations of the requested values, not a claim that a surface
 // supports a mode or that a queued restart-only change is already active.
 inline std::string context_note(const View &view,unsigned selected) {
+    if(view.controls)return view.key_capture?"Press a key; Esc cancels":selected==4?"Left/right: next key page":selected==5?"Retry saving bindings":"Select a binding to change";
     if(view.recovery)return selected==6?"Retry restore; back on success":"Restore failed: retry restore";
     if(view.preview)return selected==6?"Restore previous settings":"Keep saves; cancel restores";
+    if(view.packs&&selected<5) {
+        if(selected==0)return view.texture_pack_pending?"Texture change: next launch":view.texture_pack_set?"Custom texture folder saved":"Choose a texture pack folder";
+        if(selected==1)return "Use original textures";
+        if(selected==2)return view.music_pack_pending?"Music change: next launch":view.music_pack_set?"Custom music manifest saved":"Choose a V3 music manifest";
+        if(selected==3)return "Use original soundtrack";
+        return "Return to display settings";
+    }
     if(selected==5)return view.save_for_restart?"Applies on next launch":
                           view.unchanged?"Edit a setting first":"15 s to keep; else restore";
     if(selected==6)return "Back; discard unapplied edits";
     if(view.advanced&&view.audio) {
         if(selected==0)return view.next_widescreen?"Partial 16:9; restart only":"Original 4:3; restart only";
         if(selected==1) {
-            if(!view.render_percent)return "Choose % to replace legacy";
             if(view.render_percent>100)return "Supersample target; restart";
             return "Target vs fit; restart";
         }
         if(selected==2)return "Cursor, present mode and queue";
         if(selected==3)return !view.language_managed?"Language unavailable":
                               (view.next_russian||view.russian_available)?"Language: next launch":"Russian package unavailable";
-        if(selected==4)return "Return to basic settings";
+        if(selected==4)return view.packs_available?"Choose external graphics/music":"Return to basic settings";
     } else if(view.audio) {
         if(selected==0)return view.audio_mode==1?"Direct: no stretch, may gap":"Adaptive: smooth slowdowns";
         if(selected==1)return view.audio_background==1?"Mute: source keeps running":"Play: sound while unfocused";
@@ -113,7 +123,7 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
         std::snprintf(rows[2].data(),128,"Mode (restart): %s",mode>=0&&mode<5?modes[mode]:"INVALID");
         if(view.frame_latency)std::snprintf(rows[3].data(),128,"Queue (restart): %d frames",view.frame_latency);
         else std::snprintf(rows[3].data(),128,"Queue (restart): Auto");
-        std::snprintf(rows[4].data(),128,"Basic settings");
+        std::snprintf(rows[4].data(),128,"Controls");
     }
     if(view.audio) {
         std::snprintf(rows[0].data(),128,"Audio: %s",view.audio_mode==0?"Adaptive":view.audio_mode==1?"Direct":"Unknown");
@@ -127,17 +137,35 @@ inline Page build(const View &view,unsigned selected,bool waiting=false) {
     }
     if(view.advanced&&view.audio) {
         std::snprintf(rows[0].data(),128,"Aspect: %s%s",view.next_widescreen?"16:9 (partial)":"4:3 (classic)",view.aspect_pending?" *":"");
-        if(view.render_percent)std::snprintf(rows[1].data(),128,"Render: %d%% (%s)%s",view.render_percent,
+        std::snprintf(rows[1].data(),128,"Render: %d%% (%s)%s",view.render_percent,
             view.render_percent>100?"SS target":view.render_percent<100?"upscale":"output",view.render_pending?" *":"");
-        else std::snprintf(rows[1].data(),128,"Render: %dx (legacy)%s",view.scale,view.render_pending?" *":"");
         std::snprintf(rows[2].data(),128,"Advanced display");
         std::snprintf(rows[3].data(),128,"Language: %s%s",
             !view.language_managed?"unavailable":view.next_russian?"Russian opening":"Japanese",
             view.language_pending?" *":"");
     }
+    if(view.advanced&&view.audio&&view.packs_available)std::snprintf(rows[4].data(),128,"Content packs");
+    if(view.packs) {
+        std::snprintf(rows[0].data(),128,"Choose textures...%s",view.texture_pack_pending?" *":"");
+        std::snprintf(rows[1].data(),128,"Use original textures");
+        std::snprintf(rows[2].data(),128,"Choose soundtrack...%s",view.music_pack_pending?" *":"");
+        std::snprintf(rows[3].data(),128,"Use original soundtrack");
+        std::snprintf(rows[4].data(),128,"Game & display settings");
+    }
     std::snprintf(rows[5].data(),128,"%s",view.recovery?"Retry restore":view.preview?"Keep / save changes":
         view.save_for_restart?"Save for restart":view.unchanged?"No changes to save":"Preview for 15 s");
     std::snprintf(rows[6].data(),128,"%s",view.recovery?"Back / retry restore":view.preview?"Cancel / restore":"Back / cancel");
+    if(view.advanced&&!view.audio&&!view.controls&&!view.preview&&!view.recovery)
+        std::snprintf(rows[6].data(),128,"Back to basic");
+    if(view.advanced&&view.audio&&view.packs_available&&!view.packs&&!view.preview&&!view.recovery)
+        std::snprintf(rows[6].data(),128,"Back to basic");
+    if(view.packs&&!view.preview&&!view.recovery)std::snprintf(rows[6].data(),128,"Back to display");
+    if(view.controls) {
+        for(unsigned i=0;i<4;++i)std::snprintf(rows[i].data(),128,"%s",bounded(view.key_rows[i]).c_str());
+        std::snprintf(rows[4].data(),128,"Keys page: %u / 6",view.controls_page+1);
+        std::snprintf(rows[5].data(),128,"Save bindings");
+        std::snprintf(rows[6].data(),128,"Back to display");
+    }
     for(unsigned i=0;i<rows.size();++i) {
         std::array<char,128> line{};
         std::snprintf(line.data(),line.size(),"%c %.124s",selected==i?'>':' ',rows[i].data());
@@ -162,6 +190,26 @@ struct Message {
     std::u32string_view default_text;
 };
 inline constexpr Message note_translations[]{
+    {"Texture change: next launch","packs.texture_pending",U"Текстуры: после перезапуска"},
+    {"Music change: next launch","packs.music_pending",U"Музыка: после перезапуска"},
+    {"Custom texture folder saved","packs.texture_saved",U"Папка текстур сохранена"},
+    {"Custom music manifest saved","packs.music_saved",U"Манифест музыки сохранён"},
+    {"Choose a texture pack folder","packs.texture_hint",U"Выберите папку текстур"},
+    {"Choose a V3 music manifest","packs.music_hint",U"Выберите манифест музыки V3"},
+    {"Use original textures","packs.texture_original",U"Исходные текстуры"},
+    {"Use original soundtrack","packs.music_original",U"Исходная музыка"},
+    {"Choose external graphics/music","packs.entry_hint",U"Сторонние текстуры и музыка"},
+    {"Invalid or unsupported pack","packs.invalid",U"Пакет недействителен"},
+    {"Cannot open the file picker","packs.picker_error",U"Не удалось открыть диалог"},
+    {"Press a key; Esc cancels","controls.capture",U"Нажмите кнопку. Esc: отмена"},
+    {"Left/right: next key page","controls.page_hint",U"Влево/вправо: страница"},
+    {"Retry saving bindings","controls.save_hint",U"Повторить сохранение кнопок"},
+    {"Select a binding to change","controls.edit_hint",U"Выберите кнопку для замены"},
+    {"Binding cancelled","controls.cancelled",U"Назначение отменено"},
+    {"Binding saved","controls.saved",U"Кнопка сохранена"},
+    {"Reserved key; try another","controls.reserved",U"Занято: нажмите другую кнопку"},
+    {"Not saved: session only","controls.unsaved",U"Не сохранено: только до выхода"},
+
     {"Retry restore; back on success", "recovery.retry_then_back", U"Восстановить, затем назад"},
     {"Restore failed: retry restore", "recovery.failed", U"Сбой отмены: повторите возврат"},
     {"Restore previous settings", "restore.previous", U"Вернуть прежние настройки"},
@@ -176,12 +224,11 @@ inline constexpr Message note_translations[]{
     {"Direct: no stretch, may gap", "audio.mode.hint_direct", U"Без растяжения, возможны паузы"},
     {"Adaptive: smooth slowdowns", "audio.mode.hint_adaptive", U"Сглаживание замедлений"},
     {"System default on next launch", "audio.output.hint_default", U"Системный выход при запуске"},
-    {"Full name: launcher frontend", "audio.output.hint_name", U"Полное имя: в окне запуска"},
+    {"Device name is shortened", "audio.output.hint_name", U"Имя устройства сокращено"},
     {"Return to display settings", "menu.return_to_display", U"К параметрам изображения"},
     {"Return to basic settings", "menu.return_to_basic", U"К основным настройкам"},
     {"Partial 16:9; restart only", "display.aspect.hint_wide", U"16:9 не везде; перезапуск"},
     {"Original 4:3; restart only", "display.aspect.hint_classic", U"Исходное 4:3; перезапуск"},
-    {"Choose % to replace legacy", "display.render.hint_legacy", U"Выбор % заменит старый режим"},
     {"Supersample target; restart", "display.render.hint_supersample", U"Цель: суперсэмпл.; перезапуск"},
     {"Target vs fit; restart", "display.render.hint_target", U"Доля области; перезапуск"},
     {"Cursor, present mode and queue", "menu.advanced_hint", U"Курсор, режим и очередь"},
@@ -243,6 +290,9 @@ inline constexpr Message settings_labels[]{
     {"Audio: Unknown", "audio.mode.unknown", U"Звук: неизвестно"},
     {"More settings", "menu.more", U"Дополнительные настройки"},
     {"Display settings", "menu.display", U"Настройки изображения"},
+    {"Content packs","packs.entry",U"Пакеты ресурсов"},
+    {"Use original textures","packs.texture_reset",U"Исходные текстуры"},
+    {"Use original soundtrack","packs.music_reset",U"Исходная музыка"},
     {"Game & display settings", "menu.game_display", U"Настройки игры и экрана"},
     {"Advanced display", "menu.advanced_display", U"Расширенные параметры"},
     {"Basic settings", "menu.basic", U"Основные настройки"},
@@ -276,7 +326,6 @@ using namespace std::string_view_literals;
 inline constexpr std::array resolution_fields{"width"sv, "height"sv};
 inline constexpr std::array percent_fields{"percent"sv};
 inline constexpr std::array render_fields{"percent"sv, "pending"sv};
-inline constexpr std::array scale_pending_fields{"scale"sv, "pending"sv};
 inline constexpr std::array pending_fields{"pending"sv};
 inline constexpr std::array fps_fields{"fps"sv};
 inline constexpr std::array frames_fields{"frames"sv};
@@ -285,19 +334,20 @@ inline constexpr std::array value_fields{"value"sv};
 
 inline std::optional<at1::pc_settings_text::Fields> text_fields(std::string_view key) {
     using at1::pc_settings_text::Fields;
+    if(key=="controls.page")return Fields(value_fields);
+    if(key=="controls.title"||key=="controls.save"||key=="controls.back"||key=="controls.basic")return Fields{};
     if (key == "display.resolution") return Fields(resolution_fields);
     if (key == "display.render.supersample" || key == "display.render.upscale" ||
         key == "display.render.output") return Fields(render_fields);
-    if (key == "display.render.legacy") return Fields(scale_pending_fields);
     if (key == "display.aspect.wide" || key == "display.aspect.classic" ||
         key == "language.japanese" || key == "language.russian" || key == "language.no_package" ||
         key == "walls.original" || key == "walls.installed" ||
-        key == "soundtrack.original" || key == "soundtrack.installed") return Fields(pending_fields);
+        key == "soundtrack.original" || key == "soundtrack.installed" || key == "packs.texture_choose" || key == "packs.music_choose") return Fields(pending_fields);
     if (key == "display.fps.cap" || key == "display.fps.old") return Fields(fps_fields);
     if (key == "audio.buffer.frames" || key == "display.queue.frames") return Fields(frames_fields);
     if (key == "cursor.size.percent" || key == "cursor.legacy.percent") return Fields(percent_fields);
     if (key == "preview.countdown") return Fields(seconds_fields);
-    if (key == "display.scale.old" || key == "display.mode.value" || key == "display.queue.value")
+    if (key == "display.mode.value" || key == "display.queue.value")
         return Fields(value_fields);
     for (const auto &message : note_translations) if (message.key == key) return Fields{};
     for (const auto &message : settings_labels) if (message.key == key) return Fields{};
@@ -328,11 +378,11 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         for (const auto &note : note_translations)
             if (source == note.source) return append(note.key, note.default_text);
         constexpr auto prefix = "Revert in "sv, suffix = " s: keep / cancel"sv;
-        if (source.size() > prefix.size() + suffix.size() && source.starts_with(prefix) && source.ends_with(suffix)) {
+        if (source.size() >= prefix.size() + suffix.size() && source.starts_with(prefix) && source.ends_with(suffix)) {
             const auto seconds = source.substr(prefix.size(), source.size() - prefix.size() - suffix.size());
             // Keep unrelated host diagnostics separate from countdown state.
             unsigned value = 0;
-            if (seconds.size() > 2) return false;
+            if (seconds.empty() || seconds.size() > 2) return false;
             for (const char ch : seconds) {
                 if (ch < '0' || ch > '9') return false;
                 value = value * 10 + unsigned(ch - '0');
@@ -352,6 +402,18 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         if (body == label.source && body != "PC SETTINGS" && body != "PC settings")
             return append(label.key, label.default_text);
 
+    if(body=="Back to basic")return append("controls.basic",U"Назад к основным");
+    if(body=="Controls")return append("controls.title",U"Управление");
+    if(body=="Save bindings")return append("controls.save",U"Сохранить кнопки");
+    if(body=="Back to display")return append("controls.back",U"Назад к экрану");
+    if(body.starts_with("Keys page: "))return append("controls.page",U"Кнопки: "+ascii(body.substr(11)),{ascii(body.substr(11))});
+    // Action labels are bounded host identifiers; SDL key names remain physical
+    // keyboard labels, not strings interpreted as resource/control syntax.
+    constexpr std::array<std::string_view,24> names{"Up","Down","Left","Right","LS Up","LS Down","LS Left","LS Right","RS Up","RS Down","RS Left","RS Right","Cross","Circle","Square","Triangle","L1","R1","L2","R2","L3","R3","Start","Select"};
+    constexpr std::array<std::u32string_view,24> ru{U"Вверх",U"Вниз",U"Влево",U"Вправо",U"ЛС вверх",U"ЛС вниз",U"ЛС влево",U"ЛС вправо",U"ПС вверх",U"ПС вниз",U"ПС влево",U"ПС вправо",U"Крест",U"Круг",U"Квадрат",U"Треугольник",U"L1",U"R1",U"L2",U"R2",U"L3",U"R3",U"Start",U"Select"};
+    for(unsigned i=0;i<names.size();++i)if(body.starts_with(std::string(names[i])+": ")) {
+        out+=ru[i];out+=U": ";out+=ascii(body.substr(names[i].size()+2));return true;
+    }
     const auto value = [&](std::string_view prefix, std::string_view key, std::u32string_view label) {
         if (!body.starts_with(prefix)) return false;
         const auto translated = ascii(body.substr(prefix.size()));
@@ -362,6 +424,8 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
     const auto pending_label = [&](std::string_view key, std::u32string_view label) {
         return append(key, std::u32string(label) + std::u32string(pending), {pending});
     };
+    if (displayed == "Choose textures...") return pending_label("packs.texture_choose",U"Выбрать текстуры...");
+    if (displayed == "Choose soundtrack...") return pending_label("packs.music_choose",U"Выбрать музыку...");
     if (displayed == "Soundtrack: Installed") return pending_label("soundtrack.installed", U"Музыка: установленная");
     if (displayed == "Soundtrack: Original") return pending_label("soundtrack.original", U"Музыка: оригинальная");
     if (displayed == "Wall textures: Installed") return pending_label("walls.installed", U"Стены: установленные");
@@ -382,7 +446,6 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
         if (kind == "(SS target)") { key = "display.render.supersample"; label = U" (суперсэмпл.)"; }
         else if (kind == "(upscale)") { key = "display.render.upscale"; label = U" (апскейл)"; }
         else if (kind == "(output)") { key = "display.render.output"; label = U" (вывод)"; }
-        else if (kind == "(legacy)") { key = "display.render.legacy"; label = U" (старый режим)"; }
         else return false;
         const auto original = ascii(number);
         const auto magnitude = ascii(number.substr(0, number.size() - 1));
@@ -419,7 +482,6 @@ inline bool russian_line(unsigned index, std::string_view source, std::u32string
     return cursor_value(cursor_prefix, "cursor.size.percent", U"Размер курсора: ") ||
            cursor_value(old_cursor_prefix, "cursor.legacy.percent", U"Курсор: ") ||
            value("Buffer (restart): ", "audio.buffer.frames", U"Буфер (перезапуск): ") ||
-           value("Scale (restart): ", "display.scale.old", U"Масштаб (перезапуск): ") ||
            value("Mode (restart): ", "display.mode.value", U"Вывод (рестарт): ") ||
            value("Queue (restart): ", "display.queue.value", U"Очередь (перезапуск): ");
 }

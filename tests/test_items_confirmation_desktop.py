@@ -35,13 +35,13 @@ void click(int target){transport.click(tick,(230*65536+639)/640,((205+25*target)
 void run_update(){g_cpu.r[4].sd[0]=R;g_cpu.r[29].sd[0]=R-144;g_cpu.r[31].sd[0]=0x13cd18;g_cpu.budget=10000;confirm_update(g_cpu,0,0);}
 int main(int argc,char**argv){try{
  std::ifstream f(argv[1],std::ios::binary);std::vector<char>b((std::istreambuf_iterator<char>(f)),{});check(b.size()==9974324,"ELF");std::memcpy(g_ram+0x100000,b.data()+0x1000,9938616);
- check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,false,1});
+ check(co.bind_cold_boot(rp::retail_sha256),"boot");transport.publish_environment({true,true,false,1});
  for(int fault=0;fault<5;++fault){prepare(0);show();transport.click(tick,20000,20000,true);
-  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(R+29436,999);if(fault==2)tick+=3;if(fault==3)transport.publish_environment({true,true,false,false,2});if(fault==4)st16(R+29288,ld16(R+29288)&~0x400u);
-  auto before=effects;run_update();check(g_cpu.r[2].sd[0]!=1&&effects==before,"stale Items confirmation cancel");transport.publish_environment({true,true,false,false,1});}
+  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)st32(R+29436,999);if(fault==2)tick+=3;if(fault==3)transport.publish_environment({true,true,false,2});if(fault==4)st16(R+29288,ld16(R+29288)&~0x400u);
+  auto before=effects;run_update();check(g_cpu.r[2].sd[0]!=1&&effects==before,"stale Items confirmation cancel");transport.publish_environment({true,true,false,1});}
  for(int fault=0;fault<4;++fault){prepare(0);show();transport.click(tick,20000,20000,true);co.items_observe(g_cpu,0x2bec40,ram());
-  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(R+29436,999);if(fault==2)tick+=3;if(fault==3)transport.publish_environment({true,true,false,false,2});
-  auto before=effects;run_update();check(g_cpu.r[2].sd[0]!=1&&effects==before,"post-staged Items confirmation cancel");transport.publish_environment({true,true,false,false,1});}
+  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)st32(R+29436,999);if(fault==2)tick+=3;if(fault==3)transport.publish_environment({true,true,false,2});
+  auto before=effects;run_update();check(g_cpu.r[2].sd[0]!=1&&effects==before,"post-staged Items confirmation cancel");transport.publish_environment({true,true,false,1});}
  prepare(0);show();transport.click(tick,20000,20000,true);co.items_observe(g_cpu,0x2bec40,ram());st8(R+28252,1);st32(0xadea30,0x2000);{auto before=effects;run_update();check(effects==before,"disabled native confirm effect");st32(0xadea30,0);st8(R+28252,3);run_update();check(g_cpu.r[2].sd[0]==-1&&effects==before,"native confirm left stale Items cancel");}
  for(int selected=0;selected<2;++selected){prepare(selected);show();const auto before=effects;check(transport.click(tick,20000,20000,true).owned,"confirmation right-click surface");run_update();check(g_cpu.r[2].sd[0]==1&&effects==before,"original confirmation cancel no effect");check(ld16(R+29282)==selected&&!ld32(0xadea30),"cancel moved focus/global pad");}
  for(unsigned pad_address:{0xadea30u,0xadea28u}){ prepare(0);show();click(0);{const auto before=effects;
@@ -49,11 +49,11 @@ int main(int argc,char**argv){try{
   st32(pad_address,0);run_update();check(effects==before,"Items confirmation click replayed after native input");}}
 
  for(int selected=0;selected<2;++selected)for(int target=0;target<2;++target){prepare(selected);show();click(target);auto before=effects;run_update();check(effects==before+unsigned(target==0),"original confirmation consumer effect count");check(g_cpu.r[2].sd[0]==target,"original yes/no return");if(target==0)check(effect_item==104,"native consumer item ID");check(ld32(0xadea30)==0,"global confirm manufactured");}
- for(int fault=0;fault<5;++fault){prepare(0);show();click(0);if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(R+29436,999);if(fault==2)tick+=3;if(fault==3)st32(R+1032,3);if(fault==4)st32(R+29300,0);auto before=effects;run_update();check(effects==before,"stale confirmation invoked effect");transport.publish_environment({true,true,false,false,1});}
+ for(int fault=0;fault<5;++fault){prepare(0);show();click(0);if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)st32(R+29436,999);if(fault==2)tick+=3;if(fault==3)st32(R+1032,3);if(fault==4)st32(R+29300,0);auto before=effects;run_update();check(effects==before,"stale confirmation invoked effect");transport.publish_environment({true,true,false,1});}
  for(int fault=0;fault<6;++fault){prepare(0);show();click(1);co.items_observe(g_cpu,0x2bec40,ram());check(ld16(R+29282)==1,"pending confirmation original focus");
-  if(fault==0)transport.publish_environment({true,false,false,false,1});if(fault==1)st32(R+29436,999);if(fault==2)tick+=3;if(fault==3)st32(R+1032,3);if(fault==4)transport.publish_environment({true,true,false,false,2});if(fault==5)st16(R+29282,0);
+  if(fault==0)transport.publish_environment({true,false,false,1});if(fault==1)st32(R+29436,999);if(fault==2)tick+=3;if(fault==3)st32(R+1032,3);if(fault==4)transport.publish_environment({true,true,false,2});if(fault==5)st16(R+29282,0);
   g_cpu.r[4].w[0]=R+28252;g_cpu.r[29].w[0]=R-208;g_cpu.r[31].w[0]=0x2bec6c;st32(R-192,0x2c5224);st32(R-160,0x13cd18);
-  check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0,"stale post-focus confirmation pulse");transport.publish_environment({true,true,false,false,1});}
+  check(co.selector_pressed(g_cpu,std::span<std::uint8_t>(g_ram,kRamSize),0)==0,"stale post-focus confirmation pulse");transport.publish_environment({true,true,false,1});}
  std::cout<<"Items confirmation original draw/ACK/selector/consumer PASS\\n";
 }catch(const std::exception&e){std::cerr<<e.what()<<'\\n';return 1;}}
 '''

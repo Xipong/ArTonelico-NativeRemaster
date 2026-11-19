@@ -1,11 +1,56 @@
-# Standalone source build
+# Сборка единственного native PC player
 
-See docs/portable-package.md, section "Сборка из SOURCE".
-Patched sources: upstream/runtime and upstream/gs.
-The original SOURCE archive excludes game C++, ELF, ISO, libps2game.a and compiled localization. This Git repository additionally includes game-data/boot.elf, game-data/fonts.at1res and the compiled RU package under localization/ru-opening/.
-Game code can be regenerated from the included exact boot.elf with the source toolchain. A runnable build requires matching component data (`disc.at1layout` and its named files), which are not tracked. See [game-data/README.md](game-data/README.md) for the one-time import.
-RU authoring requires your own disc and a separately supplied translation kit; the compiled RU files are not an editable source catalog/workbook. See localization/RU_OPENING.md.
+Поддерживается один полный профиль `at1-native-pc-v1`: **SDL2 + WGPU + встроенный `ArTonelico.exe`**. Исходники runtime находятся в `upstream/runtime`; общий список из 13 обязательных преобразований — `NATIVE_TRANSFORMS` в `tools/build_windows.py`.
 
-Native-only builds can enable `--texture-label-hooks`; the optional caption catalog is produced by `tools/build_native_labels.py`, and `tools/texture_label_editor.html` edits existing recipes offline. See docs/native-texture-labels.md. The external Rodin authoring font and its compiled glyph catalog are not included in SOURCE.
+## Windows CI
 
-`config/runtime-text-binding.json` records the reviewed pre-commit development snapshot; it is not a timeless identity for every Git checkout. For a clean Git runtime, omit `--source-binding` when calling `tools/build_windows.py`. If a workflow requires an explicit binding, create a fresh one outside `upstream/runtime` with `tools/source_tree_binding.py snapshot --root upstream/runtime --output <new-binding.json>` and pass that path explicitly (`--source-binding` for the builder, `--runtime-binding` for the exporter). Never edit an old receipt to bless different sources. An extracted SOURCE archive uses its own source-manifest verification route described in docs/portable-package.md.
+Workflow `.github/workflows/windows-runtime.yml` запускается вручную в приватном репозитории для точного 40-символьного commit SHA. Он использует `tools/ci_windows_runtime.py`: скачивает закреплённые SDK, проверяет retail ELF, собирает translator, применяет полный граф преобразований, компилирует и линкует встроенный player, проверяет PE-зависимости и `--help`, затем сохраняет runtime artifact.
+
+Это сборка runtime и проверка запуска интерфейса командной строки. Полный игровой каталог не включается; GPU/gameplay-приёмка в CI не выполняется. Готовый artifact нельзя считать полноценным PLAYER без данных и последующей упаковки.
+
+## Существующее окружение Windows/WSL
+
+`tools/build_windows.py` использует Linux translator и Windows llvm-mingw/CMake/Ninja через WSL interop. Передайте пути явно:
+
+```sh
+python3 tools/build_windows.py \
+  --runtime /absolute/project/upstream/runtime \
+  --translator /absolute/toolchain/eerecomp \
+  --elf /absolute/game-data/boot.elf \
+  --generated /absolute/new-generated \
+  --destination /absolute/new-windows-build \
+  --sdk-root /absolute/toolchains \
+  --jobs 2
+```
+
+Драйвер ожидает новые рабочие каталоги `AGENT_RUN_DIR`, `AGENT_OUT_DIR`, `AGENT_OBJ_DIR`, подготовленные используемым storage runner. `--generated` и `--destination` не должны содержать предыдущую сборку. Схема SDK и закреплённые версии проверяются в драйвере: llvm-mingw, Windows CMake/Ninja, SDL2 и статический wgpu-native. Это не команда для обычного Linux-компилятора без Windows interop.
+
+Для полного runtime нужен Clang C++20: VU использует его встроенные vector operations. CMake требует SDL2/WGPU при сборке player и отклоняет удалённый browser backend. Отдельный native engine остаётся доступен как библиотека:
+
+```sh
+cmake -S upstream/runtime/engine -B /absolute/new-engine-build -DCMAKE_BUILD_TYPE=Release
+cmake --build /absolute/new-engine-build --target at1_engine
+```
+
+Сборка библиотеки `at1_engine` не создаёт полный player.
+
+## Привязка исходников и кэш
+
+Чистый Git runtime получает полный scoped source inventory автоматически. Для изменённого дерева создайте новый snapshot вне `upstream/runtime` и передайте его явно:
+
+```sh
+python3 tools/source_tree_binding.py snapshot \
+  --root upstream/runtime --output /absolute/new-runtime-binding.json
+```
+
+Builder принимает его через `--source-binding`, exporter — через `--runtime-binding`. Используется текущий `at1-source-tree-v1`; старые patch-list bindings и их архивные `config/runtime-*-binding.json` удалены. Snapshot проверяет конкретное дерево; менять старый receipt ради другого дерева нельзя.
+
+`--game-cache PRIOR_BUILD_DIR` и `--game-cache-patch PRIOR_BUILD_DIR` остаются оптимизациями того же полного профиля. Они проверяют исходники, генерацию, compiler и receipts; path-only legacy receipts не принимаются. Сборки с отдельными opt-in hooks, внешним GS или отдельным launcher больше нет.
+
+## Данные и SOURCE ZIP
+
+Git checkout содержит `game-data/boot.elf` и некоторые небольшие ресурсы; SOURCE ZIP исключает retail ELF, сгенерированный игровой C++, оригинальные данные и переводные payloads. Для сборки из SOURCE нужен свой точный ELF и поддержанное окружение. Полный запуск требует matching `game-data`, подготовленного [импортом компонентов](docs/component-data-format.md).
+
+`tools/verify_ru_source_build.py --source-archive FILE --elf FILE` проверяет текущий SOURCE, применяет весь `NATIVE_TRANSFORMS` и собирает новую compile closure без старых game/runtime archives. Реконструкция исторической v10 из patch-наборов удалена. Проверка использует то же подготовленное Windows/WSL окружение и `AGENT_*` каталоги; `--help` перечисляет остальные параметры.
+
+[Упаковка SOURCE/PLAYER](docs/portable-package.md) · [Проверки компонентов](docs/portable-validation.md) · [Границы native pipeline](docs/native-only-pipeline.md)

@@ -58,14 +58,11 @@ class NativeDiscResources(unittest.TestCase):
     def test_exclusive_sources(self):
         with self.assertRaisesRegex(ValueError,'exactly one'):
             producer.build(self.fixture.elf,self.fixture.pak,self.refs,native_disc=self.fixture.pak)
-    def test_source_closure_current_legacy(self):
+    def test_source_closure_requires_native_disc_importers(self):
         import package_port as package
         root=Path(__file__).resolve().parents[1]
-        read=lambda name:(root/name).read_bytes() if (root/name).exists() else b''
-        current=package.slice_source_tools(read('tools/asset_registry.py'),read=read)
+        current=package.SLICE_TOOLS
         self.assertTrue(set(producer.rp.DISC_INPUTS)<=set(current))
-        legacy=lambda name:b'' if name=='tools/build_native_resources.py' else read(name)
-        self.assertTrue(set(producer.rp.DISC_INPUTS).isdisjoint(package.slice_source_tools(read('tools/asset_registry.py'),read=legacy)))
         self.assertTrue(set(producer.rp.DISC_INPUTS)<=set(producer.rp.build_inputs(root)))
 
 if __name__=='__main__': unittest.main()

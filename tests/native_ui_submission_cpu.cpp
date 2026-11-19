@@ -12,8 +12,7 @@
 namespace ps2::gs::gpu {
 #include "native_ui_submit_types.inc"
 Mode g_mode = Mode::primary;
-bool g_device = true, g_live = false, g_pc_scene = false, g_dec_on = true, g_native_ui_dense = true;
-bool g_native_ui_stream = true, g_native_ui_glyphs = true, g_native_ui_affine = true, g_native_ui_high = true, g_native_ui_direct = true;
+bool g_device = true, g_pc_scene = false, g_dec_on = true;
 std::array<bool, kPipelines> g_pipelines;
 unsigned g_scale = 1;
 std::vector<std::string> events;
@@ -26,15 +25,11 @@ Written pages(unsigned bp, unsigned bw, unsigned psm, int x0, int y0, int x1, in
 void hd_written(Written, unsigned) { events.push_back("hd"); }
 void mark_rendered(Written) { events.push_back("rendered"); }
 void stamp_pages(Written, bool) { events.push_back("decode"); }
-namespace hwcache {
-bool g_on = true;
-constexpr unsigned kDraw = 1;
-void write_region(unsigned, unsigned, unsigned, int, int, int, int, unsigned) { events.push_back("hwcache"); }
-}
+
 namespace hw {
 struct SceneCanvas { std::uint32_t x{}, y{}, width{}, height{}, logical_w{}, logical_h{}; };
 SceneCanvas next_scene{};
-void live_position(unsigned pos) {
+void scene_position(unsigned pos) {
     if (pos != g_commands.size()) throw std::runtime_error("scene command ordering");
     events.push_back("scene-pos");
 }
@@ -67,11 +62,11 @@ int main() {
         const auto &scene_params = g_param_records.back();
         check(scene_params[13] == 0 && scene_params[17] == 640 && scene_params[18] == 448 &&
               scene_params[19] == 5 && scene_params[20] == 6 && scene_params[21] == 7 && scene_params[22] == 8);
-        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode", "hwcache"}));
+        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "hd", "rendered", "decode"}));
         events.clear();
         hw::next_scene = {};
         check(draw_native_ui(state, scene_input));
-        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "hd", "rendered", "decode", "hwcache"}));
+        check(events == std::vector<std::string>({"flush", "scene-pos", "scene-canvas", "scene-writer", "hd", "rendered", "decode"}));
         g_pc_scene = false;
         g_arena.clear(); g_commands.clear(); g_param_records.clear();
         for (unsigned scale : {1u, 2u, 3u, 4u, 5u, 6u}) for (unsigned density : {1u, 2u, 4u}) {
@@ -80,7 +75,7 @@ int main() {
             const auto old_words = g_arena.size(), old_commands = g_commands.size();
             events.clear();
             check(draw_native_ui(state, c));
-            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode", "hwcache"}));
+            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode"}));
             check(g_commands.size() == old_commands + 1 && g_param_records.size() == g_commands.size());
             const auto &p = g_param_records.back();
             check(p[2] == 62 && p[3] == 30 && p[4] == 3 && p[5] == 3 && p[6] == old_words && p[12] == density);
@@ -94,29 +89,22 @@ int main() {
             check(std::equal(owned.begin(), owned.end(), g_arena.data() + p[6]));
         }
         auto c = native_ui_samples::grid(4, 3);
-        for (unsigned kind = 0; kind < 9; ++kind) {
+        for (unsigned kind = 0; kind < 6; ++kind) {
             const auto words = g_arena.size(), commands = g_commands.size(), params = g_param_records.size();
             events.clear(); auto bad = c;
             if (kind == 0) g_mode = Mode::off;
-            if (kind == 1) g_mode = Mode::mirror;
-            if (kind == 2) g_device = false;
-            if (kind == 3) g_live = true;
-            if (kind == 4) g_pipelines[kNativeUi] = false;
-            if (kind == 5) bad.raster_scale = 3;
-            if (kind == 6) bad.rgba.back() = 0x81000000;
-            if (kind == 7) bad.rgba.pop_back();
-            if (kind == 8) g_native_ui_dense = false;
+            if (kind == 1) g_device = false;
+            if (kind == 2) g_pipelines[kNativeUi] = false;
+            if (kind == 3) bad.raster_scale = 3;
+            if (kind == 4) bad.rgba.back() = 0x81000000;
+            if (kind == 5) bad.rgba.pop_back();
             const char *reason=nullptr;
             check(!draw_native_ui(state, bad,&reason));
-            const char *expected[]={"non-primary-renderer","non-primary-renderer","native-ui-pipeline-unavailable","experimental-hardware-lane","native-ui-pipeline-unavailable","invalid-canvas","opacity-domain","invalid-canvas","dense-ui-disabled"};
+            const char *expected[]={"non-primary-renderer","native-ui-pipeline-unavailable","native-ui-pipeline-unavailable","invalid-canvas","opacity-domain","invalid-canvas"};
             check(reason && !std::strcmp(reason,expected[kind]));
             check(events.empty() && g_arena.size() == words && g_commands.size() == commands && g_param_records.size() == params);
-            g_mode = Mode::primary; g_device = true; g_live = false; g_pipelines[kNativeUi] = true; g_native_ui_dense = true;
+            g_mode = Mode::primary; g_device = true; g_pipelines[kNativeUi] = true;
         }
-        // Old explicit shaders retain their byte-identical scale1 lane only.
-        g_native_ui_dense = false;
-        check(draw_native_ui(state, native_ui_samples::grid(1, 3)));
-        g_native_ui_dense = true;
         // Force the real Arena growth path at the admitted maximum, preserving
         // previously published payloads. Never store caller pointers in queue.
         std::vector<unsigned> previous(g_arena.data(), g_arena.data() + g_arena.size());
@@ -140,7 +128,7 @@ int main() {
             c.rgba.back() = 0x0177bb11; // low-alpha coverage on the last logical pixel
             const auto words = g_arena.size(), commands = g_commands.size();
             events.clear(); check(draw_native_ui(state, c));
-            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode", "hwcache"}));
+            check(events == std::vector<std::string>({"flush", "hd", "rendered", "decode"}));
             const auto &p = g_param_records.back();
             const auto record = 1 + density * density;
             check(p[13] == 1 && p[14] == 2 && p[12] == density && p[6] == words);
@@ -157,26 +145,16 @@ int main() {
             std::fill(c.rgba.begin(), c.rgba.end(), 0xdeadbeef);
             check(std::equal(owned.begin(), owned.end(), g_arena.data() + words));
         }
-        // Dense-capable custom shaders predating the stream retain exact RGBA
-        // payloads. A transparent page is accepted without invalidating caches
-        // or flushing unrelated preceding draws only on the new stream lane.
+        // A transparent native page is accepted without invalidating caches
+        // or flushing unrelated preceding draws.
         c = {62, 30, 3, 3, std::vector<std::uint32_t>(9, 0x00ffffff)};
         const auto words = g_arena.size(), commands = g_commands.size(), params = g_param_records.size();
         events.clear(); check(draw_native_ui(state, c));
         check(events.empty() && words == g_arena.size() && commands == g_commands.size() && params == g_param_records.size());
-        g_native_ui_stream = false;
-        check(draw_native_ui(state, c));
-        check(g_param_records.back()[13] == 0 && g_param_records.back()[14] == 9);
-        check(g_arena.size() == words + 10 && g_commands.size() == commands + 1);
-        check(std::equal(c.rgba.begin(), c.rgba.end(), g_arena.data() + words));
-        // Actual owner accepts atlas commands, owns payload and refuses old
-        // shader overrides before touching arena/queue/cache state.
+        // Native atlas commands always own their immutable glyph payload.
         c = native_ui_samples::glyph_grid(2,3);
-        const auto glyph_old = g_arena.size(), glyph_commands = g_commands.size();
-        events.clear(); g_native_ui_glyphs=false;
-        check(!draw_native_ui(state,c));
-        check(events.empty() && g_arena.size()==glyph_old && g_commands.size()==glyph_commands);
-        g_native_ui_glyphs=true;
+        const auto glyph_old = g_arena.size();
+        events.clear();
         std::vector<unsigned> packed; check(at1::native_ui::make_glyph_stream(c,packed));
         check(draw_native_ui(state,c));
         check(g_param_records.back()[13]==2 && g_param_records.back()[14]==28*28);
@@ -184,25 +162,17 @@ int main() {
         c.glyphs.clear(); check(std::equal(packed.begin(),packed.end(),g_arena.data()+glyph_old));
         c.glyph_opacity=0; events.clear(); check(draw_native_ui(state,c)); check(events.empty());
         c = native_ui_samples::glyph_grid(2,3); c.x=3; c.wide_pc=true;
-        events.clear(); g_native_ui_affine=false;
-        const auto affine_old=g_arena.size(), affine_commands=g_commands.size();
-        check(!draw_native_ui(state,c));
-        check(events.empty() && g_arena.size()==affine_old && g_commands.size()==affine_commands);
-        g_native_ui_affine=true; check(draw_native_ui(state,c));
+        events.clear(); check(draw_native_ui(state,c));
         const auto &affine=g_param_records.back();
         check(affine[2]==82 && affine[4]==22 && affine[13]==3 && affine[15]==28 && affine[16]==3);
         c=native_ui_samples::glyph_grid(4,3);
         for(auto &q:c.glyphs){auto tile=std::make_shared<at1::native_ui::HighGlyph>();tile->fill(0xff);q.glyph.high=tile;}
-        g_native_ui_high=false;events.clear();
-        const auto high_old=g_arena.size();check(!draw_native_ui(state,c));check(events.empty()&&g_arena.size()==high_old);
-        g_native_ui_high=true;check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
+        events.clear(); check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
         c.x=3;c.wide_pc=true;check(draw_native_ui(state,c));check(g_param_records.back()[13]==5);
         for(unsigned i=0;i<c.glyphs.size();++i){c.glyphs[i].x=int(i%2)*14;c.glyphs[i].y=int(i/2)*14;}
         check(at1::native_ui::direct_high_coverage(c));
         check(draw_native_ui(state,c));check(g_param_records.back()[13]==7);
         c.wide_pc=false;check(draw_native_ui(state,c));check(g_param_records.back()[13]==6);
-        g_native_ui_direct=false;check(draw_native_ui(state,c));check(g_param_records.back()[13]==4);
-        g_native_ui_direct=true;
         c.glyphs.back().glyph.high.reset();events.clear();check(!draw_native_ui(state,c));check(events.empty());
         c = native_ui_samples::glyph_grid(2,3); c.glyphs[0].x=-1;
         events.clear(); check(!draw_native_ui(state,c)); check(events.empty());

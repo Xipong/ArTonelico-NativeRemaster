@@ -2,7 +2,7 @@
 #include <cassert>
 int main(){
  desktop_input::PointerBridge p;
- p.publish_environment({true,true,false,false,7});
+ p.publish_environment({true,true,false,7});
  p.publish({desktop_input::SurfaceKind::menu,11,100,true,true,true});
  desktop_input::PointerCommand c{};
  assert(p.click(100,100,100,false).owned);

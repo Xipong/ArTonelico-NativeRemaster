@@ -14,7 +14,7 @@ def main():
     parser=argparse.ArgumentParser();parser.add_argument('--work-dir',type=Path,required=True);args=parser.parse_args();args.work_dir.mkdir(parents=True,exist_ok=True)
     gs=(G/'gs.wgsl').read_text();hw=(G/'hwdraw.wgsl').read_text()
     code='''@group(0) @binding(0) var<storage,read> data:array<u32>;
-@group(0) @binding(1) var<storage,read> decoded:array<u32>;
+@group(0) @binding(1) var<storage,read> scene_arena:array<u32>;
 @group(0) @binding(2) var<storage,read> setups:array<u32>;
 @group(0) @binding(3) var<storage,read_write> output:array<u32>;
 const EXPLICIT_FMA:bool=false;

@@ -10,7 +10,6 @@
 #include "stretch.hpp"
 #include "ps2/system.hpp"
 #include "ps2/native_pointer.hpp"
-#include "ps2/external_gs.hpp"
 #include "ps2/native_video.hpp"
 #include <psapi.h>
 #include <array>
@@ -29,7 +28,6 @@ Options g_options;
 std::uint32_t picture_frame(){return fixture_frame;}
 void native_pointer_presented(std::uint64_t frame,bool ok){acknowledgements.emplace_back(frame,ok);}
 double gpu_busy_ms(){return 0;}
-bool external_gs_selected(){return false;}
 }
 namespace {
 SDL_Window *g_window=nullptr;

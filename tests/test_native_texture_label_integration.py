@@ -15,9 +15,6 @@ from test_native_only_package import arguments, edit_archive
 from test_native_slice_pipeline import composed, export_fixture, native_record, write_zip, ROOT, R
 
 build, port = bw.module, ep.port
-SPEC = importlib.util.spec_from_file_location('_label_replay', ROOT/'tools/verify_ru_source_build.py')
-replay = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(replay)
 
 
 @pytest.mark.parametrize('failure', ['missing', 'bytes', 'symlink', 'cmake', 'system-reference'])
@@ -53,26 +50,13 @@ def bw_fixture(tmp_path):
     return tmp_path
 
 
-def test_texture_label_flag_requires_real_predecessor_before_io(monkeypatch, capsys):
+def test_retired_texture_label_flag_is_rejected_before_io(monkeypatch, capsys):
     monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', '/missing', '--translator', '/missing',
         '--elf', '/missing', '--generated', '/missing', '--destination', '/missing', '--texture-label-hooks'])
     with pytest.raises(SystemExit) as error: build.main()
     assert error.value.code == 2
-    assert '--texture-label-hooks requires --name-text-hooks' in capsys.readouterr().err
+    assert 'unrecognized arguments: --texture-label-hooks' in capsys.readouterr().err
 
-
-def test_replay_adds_only_complete_label_pair_last(tmp_path):
-    for stem in ('at1_name_text', 'at1_native_resources', 'at1_native_lzr', 'at1_native_music', 'at1_texture_labels'):
-        for folder, ext in (('include', '.hpp'), ('src', '.cpp')):
-            ep.put(tmp_path, 'runtime/'+folder+'/'+stem+ext, '// fixture\n')
-    companions = {public: mirror for public, mirror in build.SLICE_NATIVE_SOURCES.items()
-                  if Path(public).name.startswith('at1_audio_')}
-    assert len(companions) == 8
-    for public, mirror in companions.items():
-        ep.put(tmp_path, mirror, (ROOT/public).read_bytes())
-    assert replay.stages_for(tmp_path)[-4:] == ('name_text', 'resource', 'audio', 'texture_label')
-    (tmp_path/'runtime/src/at1_texture_labels.cpp').unlink()
-    with pytest.raises(ValueError, match='partial or symlink texture-label'): replay.stages_for(tmp_path)
 
 
 @pytest.mark.parametrize('failure', ['missing-producer', 'predecessor', 'script', 'module', 'source', 'raw', 'receipt'])

@@ -55,7 +55,8 @@ def test_native_adx_block_production_binding_and_cpu(tmp_path):
     assert result['cases']==546 and result['native_blocks']==535 and result['preemptions']>0
     # A wrong cycle charge MUST be caught by the entire-CPU differential.
     mutant = tmp_path/'wrong-cost.cpp'
-    mutant.write_text(mutate_adapter(ROOT,'block.cycles=24;','block.cycles=23;'))
+    mutant.write_text(mutate_adapter(ROOT,'c.budget-=24+16*43+3*int(block.clipped_samples);',
+                                    'c.budget-=23+16*43+3*int(block.clipped_samples);'))
     wrong = [str(mutant) if x==str(ROOT/'native/at1_native_music.cpp') else str(tmp_path/'wrong') if x==str(binary) else x for x in cmd]
     built = subprocess.run(wrong,capture_output=True,text=True,timeout=90)
     assert built.returncode == 0,built.stdout+built.stderr

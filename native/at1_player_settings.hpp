@@ -1,12 +1,13 @@
 #pragma once
 #ifndef AT1_PLAYER_SETTINGS_HPP
 #define AT1_PLAYER_SETTINGS_HPP
-// Canonical UTF-8 [launcher] overlay shared by the launcher and in-window menu.
+// Canonical UTF-8 [launcher] overlay shared by the native entrypoint and in-game menu.
 // Staged byte-for-byte as host/at1_player_settings.hpp; no second schema/reader.
 #include <algorithm>
 #include <cstdint>
 #include <cerrno>
 #include <filesystem>
+#include <optional>
 #include <fstream>
 #include <map>
 #include <set>
@@ -43,18 +44,8 @@ template<class Char> inline int parse_render_percent(std::basic_string_view<Char
     return std::find(render_percentages.begin(),render_percentages.end(),value)!=render_percentages.end()?value:0;
 }
 inline void require(bool ok, const std::string &why) { if (!ok) throw std::runtime_error(why); }
-inline const std::set<std::string> player_keys{"iso","game_data","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
-inline const std::set<std::string> ini_keys{"iso","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","scale","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","renderer","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
-// Shared by the Unicode native frontend and portable settings tests. An
-// untouched field preserves absence (including inherited environment packs).
-// Work on the dialog candidate; Save owns persistence and Cancel never calls it.
-template<class Char>
-inline void apply_audio_selection(std::map<std::basic_string<Char>,std::basic_string<Char>>& values,
-                                  bool pack_changed,const std::basic_string<Char>& pack_path,bool direct) {
-    const auto text=[](const char* p){std::basic_string<Char> out;while(*p)out.push_back(static_cast<Char>(*p++));return out;};
-    if(pack_changed)values[text("music_pack")]=pack_path;
-    values[text("audio_mode")]=text(direct?"direct":"adaptive");
-}
+inline const std::set<std::string> player_keys{"game_data","textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","widescreen","fullscreen","language","wall_textures","soundtrack","fps_limit","present_mode","frame_latency","cursor_scale","no_limit"};
+inline const std::set<std::string> ini_keys{"textures","music_pack","audio_mode","audio_device","background_audio","audio_buffer","profile","width","height","render_percent","fullscreen","user_data","language","wall_textures","soundtrack","text_package","ui_text_package","text_edits","battle_text","native_labels_package","native_battle_names","native_battle_commands","text_source","text_mode","text_font_profile","text_proportional","widescreen","skip_opening","game_data","cursor_scale","fps_limit","present_mode","frame_latency","no_limit"};
 inline void valid_utf8(const std::string &s);
 // Exact enumerated device names, never driver-specific paths/network endpoints.
 // Empty explicitly requests SDL's default. Bound and validate both frontend
@@ -96,8 +87,7 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> audio_environme
 // Auto adds no override: the backend keeps its supported-mode/default policy.
 template<class Char>
 inline std::map<std::basic_string<Char>,std::basic_string<Char>> presentation_environment(
-    const std::map<std::basic_string<Char>,std::basic_string<Char>>& values,
-    const std::basic_string<Char>& renderer) {
+    const std::map<std::basic_string<Char>,std::basic_string<Char>>& values) {
     using Text=std::basic_string<Char>;
     const auto text=[](const char*p){Text out;while(*p)out.push_back(Char(*p++));return out;};
     const auto read=[&](const char*key,const char*fallback){auto i=values.find(text(key));return i==values.end()?text(fallback):i->second;};
@@ -105,7 +95,6 @@ inline std::map<std::basic_string<Char>,std::basic_string<Char>> presentation_en
     require(mode==text("auto")||mode==text("fifo")||mode==text("mailbox")||mode==text("immediate")||mode==text("relaxed"),
             "present_mode must be auto, fifo, mailbox, immediate or relaxed");
     require(latency.size()==1&&latency[0]>=Char('0')&&latency[0]<=Char('8'),"frame_latency must be 0..8 (0 = auto)");
-    require(renderer==text("native")||(mode==text("auto")&&latency==text("0")),"presentation mode/latency require renderer=native");
     std::map<Text,Text> environment;
     if(mode!=text("auto"))environment[text("PS2_PRESENT_MODE")]=mode;
     if(latency!=text("0"))environment[text("PS2_FRAME_LATENCY")]=latency;
@@ -226,13 +215,14 @@ inline Soundtrack soundtrack(std::string_view name) {
     return Soundtrack::unavailable;
 }
 struct Video {
-    int width=1920,height=1080,fps=60,cursor=0,scale=4;
+    int width=1920,height=1080,fps=60,cursor=0;
     bool fullscreen=false;
-    int render_percent=0; // 0 is the legacy PS2_SCALE lane; never map nx to n*100%
+    int render_percent=default_render_percent;
     bool widescreen=false;
     int present_mode=-1,frame_latency=-1; // -1 preserves unknown keys; host startup supplies requested values
     int audio_mode=-1; // -1 preserves unknown legacy setting; 0 adaptive, 1 direct
     bool audio_device_known=false; // unknown snapshots preserve the saved exact name
+    std::optional<std::string> texture_pack, music_pack; // persisted paths; nullopt leaves the current setting alone
     std::string audio_device; // requested next-start output, never a live callback handle
     int audio_background=-1,audio_buffer=-1; // unknown, else play/mute and requested frames
     Language language=Language::unspecified;
@@ -242,16 +232,16 @@ struct Video {
 };
 inline Settings video_patch(const Video &v) {
     require(v.width>0&&v.height>0&&v.fps>=0,"invalid video setting");
-    require(v.render_percent ? v.scale==0&&std::find(render_percentages.begin(),render_percentages.end(),v.render_percent)!=render_percentages.end()
-                             : v.scale>=1&&v.scale<=6,"invalid render resolution");
+    require(std::find(render_percentages.begin(),render_percentages.end(),v.render_percent)!=render_percentages.end(),"invalid render percentage");
     require(v.cursor==0||v.cursor==100||v.cursor==150||v.cursor==200,"invalid cursor setting");
     require(v.present_mode>=-1&&v.present_mode<int(presentation_modes.size())&&v.frame_latency>=-1&&v.frame_latency<=8,"invalid presentation setting");
     require(v.audio_mode>=-1&&v.audio_mode<=1,"invalid audio mode");
     require(v.audio_background>=-1&&v.audio_background<=1,"invalid background audio");
     require(v.audio_buffer==-1||std::find(audio_buffers.begin(),audio_buffers.end(),v.audio_buffer)!=audio_buffers.end(),"invalid audio buffer");
     Settings patch{{"profile","custom"},{"width",std::to_string(v.width)},{"height",std::to_string(v.height)},{"fullscreen",v.fullscreen?"1":"0"},{"fps_limit",std::to_string(v.fps)},{"cursor_scale",v.cursor?std::to_string(v.cursor):"auto"},{"widescreen",v.widescreen?"1":"0"}};
-    if(v.render_percent)patch["render_percent"]=std::to_string(v.render_percent);
-    else patch["scale"]=std::to_string(v.scale);
+    patch["render_percent"]=std::to_string(v.render_percent);
+    if(v.texture_pack)patch["textures"]=*v.texture_pack;
+    if(v.music_pack)patch["music_pack"]=*v.music_pack;
     if(v.audio_device_known){valid_audio_device(v.audio_device);patch["audio_device"]=v.audio_device;}
     if(v.audio_background>=0)patch["background_audio"]=v.audio_background?"mute":"play";
     if(v.audio_buffer>=0)patch["audio_buffer"]=std::to_string(v.audio_buffer);
@@ -271,10 +261,10 @@ inline Settings save_video(const fs::path &path,const Settings &expected,const V
     auto next=read_player(path);require(next==expected,"player settings changed externally; reopen the menu");
     auto patch=video_patch(v);
     // Unrelated saves must not turn a one-run CLI override into a migration.
-    if(previous&&v.render_percent==previous->render_percent&&v.scale==previous->scale) {
-        patch.erase("scale");patch.erase("render_percent");
-    } else next.erase(v.render_percent?"scale":"render_percent");
+    if(previous&&v.render_percent==previous->render_percent)patch.erase("render_percent");
     if(previous&&v.widescreen==previous->widescreen)patch.erase("widescreen");
+    if(previous&&v.texture_pack==previous->texture_pack)patch.erase("textures");
+    if(previous&&v.music_pack==previous->music_pack)patch.erase("music_pack");
     if(previous&&v.language==previous->language)patch.erase("language");
     if(previous&&v.wall_textures==previous->wall_textures)patch.erase("wall_textures");
     if(previous&&v.soundtrack==previous->soundtrack)patch.erase("soundtrack");

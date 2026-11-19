@@ -1,7 +1,6 @@
 #include "keymap.hpp"
 
 #include "ps2/pace.hpp"
-#include "ps2/native_video.hpp"
 
 #include <SDL.h>
 
@@ -30,7 +29,7 @@ constexpr Info kInfo[ActionCount] = {
     {"left_down", ""},
     {"left_left", ""},
     {"left_right", ""},
-    {"right_up", "right stick (God of War II: the evade roll; most games: the camera)"},
+    {"right_up", "right stick"},
     {"right_down", ""},
     {"right_left", ""},
     {"right_right", ""},
@@ -46,8 +45,6 @@ constexpr Info kInfo[ActionCount] = {
     {"r3", ""},
     {"start", "Start and Select"},
     {"select", ""},
-    {"roll", "roll: while it is held, the walk keys push the right stick as well, which is God of War's evade roll"},
-    {"rage", "one key that presses L3 and R3 together (God of War's rage)"},
     {"help", "a key that shows the key card at once (none by default: F1 opens the quick menu, whose Keys entry shows the card)"},
     {"menu", "another key for the quick menu (none by default: F1 opens it; on a controller: hold Select, then press Start, or press the Guide button)"},
 };
@@ -160,7 +157,6 @@ std::string with_line(const std::string &file_text, const std::string &name, con
 
 std::string with_look(const std::string &file_text, int look) { return with_line(file_text, "look", std::string("look = ") + look_word(look)); }
 
-std::string with_scale(const std::string &file_text, int scale) { return with_line(file_text, "scale", "scale = " + std::to_string(scale)); }
 
 const char *sharp_2d_word(int sharp) {
     static const char *const kWords[] = {"soft", "sharp", "sharpest"};
@@ -179,48 +175,23 @@ Config defaults() {
     set(DpadUp, {SDL_SCANCODE_UP}), set(DpadDown, {SDL_SCANCODE_DOWN}), set(DpadLeft, {SDL_SCANCODE_LEFT}), set(DpadRight, {SDL_SCANCODE_RIGHT});
     set(LeftUp, {SDL_SCANCODE_W}), set(LeftDown, {SDL_SCANCODE_S}), set(LeftLeft, {SDL_SCANCODE_A}), set(LeftRight, {SDL_SCANCODE_D});
     set(RightUp, {SDL_SCANCODE_I}), set(RightDown, {SDL_SCANCODE_K}), set(RightLeft, {SDL_SCANCODE_J}), set(RightRight, {SDL_SCANCODE_L});
-    set(Cross, {SDL_SCANCODE_SPACE, SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER});
-    set(Circle, {SDL_SCANCODE_E, kMouseMiddle});
-    set(Square, {kMouseLeft});
-    set(Triangle, {kMouseRight});
+    set(Cross, {SDL_SCANCODE_ESCAPE, SDL_SCANCODE_BACKSPACE});
+    set(Circle, {SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, kMouseMiddle});
+    // Pointer activation belongs to the native UI. An unsupported widget must
+    // not send an unrelated Square/Triangle action under the cursor.
+    set(Square, {SDL_SCANCODE_Z});
+    set(Triangle, {SDL_SCANCODE_TAB, SDL_SCANCODE_T});
     set(L1, {SDL_SCANCODE_LSHIFT, kMouseX2});
     set(R1, {SDL_SCANCODE_F});
     set(L2, {SDL_SCANCODE_Q});
     set(R2, {SDL_SCANCODE_R});
     set(L3, {SDL_SCANCODE_X});
     set(R3, {SDL_SCANCODE_C});
-    set(Start, {SDL_SCANCODE_ESCAPE});
-    set(Select, {SDL_SCANCODE_TAB, SDL_SCANCODE_BACKSPACE});
-    set(Roll, {SDL_SCANCODE_LCTRL, kMouseX1});
-    set(Rage, {SDL_SCANCODE_V});
-    set(Help, {});  // H used to be the key card; it was easy to hit by mistake, F1 opens the quick menu now
+    set(Start, {SDL_SCANCODE_P});
+    set(Select, {SDL_SCANCODE_F3});
+    set(Help, {});  // F1 opens the PC menu; a direct help binding is optional.
     set(Menu, {});
     return c;
-}
-
-Config desktop_defaults() {
-    Config c = defaults();
-    c.inputs[Circle] = {SDL_SCANCODE_RETURN, SDL_SCANCODE_KP_ENTER, SDL_SCANCODE_SPACE, SDL_SCANCODE_E, kMouseMiddle};
-    c.inputs[Cross] = {SDL_SCANCODE_BACKSPACE};
-    c.inputs[Select] = {SDL_SCANCODE_TAB};
-    // Native UI owns pointer activation. An unsupported/empty widget is not a
-    // reason to send an unrelated Square/Triangle action under the cursor.
-    c.inputs[Square] = {SDL_SCANCODE_Z};
-    c.inputs[Triangle] = {SDL_SCANCODE_T};
-    return c;
-}
-
-bool upgrade_stock_desktop(Config &config) {
-    const auto old = defaults();
-    for (int action = 0; action < ActionCount; ++action)
-        if (config.inputs[action] != old.inputs[action]) return false;
-    const auto desktop = desktop_defaults();
-    config.inputs[Circle] = desktop.inputs[Circle];
-    config.inputs[Cross] = desktop.inputs[Cross];
-    config.inputs[Select] = desktop.inputs[Select];
-    config.inputs[Square] = desktop.inputs[Square];
-    config.inputs[Triangle] = desktop.inputs[Triangle];
-    return true;
 }
 
 std::string input_name(int input) {
@@ -303,13 +274,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             else config.look = found;
             continue;
         }
-        if (name == "scale") {
-            const std::string &v = value; // preserve signs: squash("-1") would turn it into a valid "1"
-            int parsed = 1;
-            if (ps2::native_video::scale(v.c_str(), parsed)) config.scale = parsed;
-            else bad("scale is an integer from 1 to 6, ignored");
-            continue;
-        }
+
         if (name == "sharp2d") {
             const std::string v = squash(value);
             int found = -1;
@@ -338,10 +303,6 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
             continue;
         }
         std::vector<int> inputs;
-        // 'help = H' and 'menu = M' were the keys of earlier versions (H showed the key card and was easy to hit by mistake): files
-        // that still have them from the old default are not honoured; any other key written there is
-        if (squash(value) == "h" && it->second == Help) continue;
-        if (squash(value) == "m" && it->second == Menu) continue;
         const bool none = squash(value) == "none" || value.empty();
         std::size_t from = 0;
         while (!none && from <= value.size()) {
@@ -378,11 +339,11 @@ std::string list(const Config &c, int action) {
 }  // namespace
 
 std::string default_file_text() {
-    const Config c = desktop_defaults();
+    const Config c = defaults();
     std::string t =
         "# keys.ini: which key or mouse button works which button of the game's controller.\n"
-        "# Ar tonelico JA: Enter/Space/E = Circle (confirm), Backspace = Cross (cancel), Esc = Start.\n"
-        "# Existing custom bindings stay in force. Complete legacy stock layouts upgrade in memory only, never on disk.\n"
+        "# Ar tonelico: Enter/Space/E confirms, Esc/Backspace cancels, Tab/T opens the game menu, P is Start, F3 is Select.\n"
+        "# Existing bindings are read as written; restoring defaults selects this PC layout.\n"
         "#\n"
         "# Change a line, save the file, click back into the game window: the new keys are used at once.\n"
         "# Delete the file to get the original keys back (it is written again the next time the game starts).\n"
@@ -416,9 +377,6 @@ std::string default_file_text() {
         "#   soft          a smooth blend, like an old TV\n"
         "#   soft_edges    soft, and the jagged stairs along edges are smoothed\n"
         "look = " + std::string(look_word(kDefaultLook)) + "\n"
-        "\n# The internal scale: 1 to 6 times the console's (sharper, and more work for the graphics chip). Used when the game\n"
-        "# starts; the quick menu (F1) writes it here. The environment variable PS2_SCALE, when it is set, wins over this line.\n"
-        "# scale = 1\n"
         "\n# Text, icons and menus drawn at the console's own size, when the inner resolution is above 1: soft (plain bilinear, as\n"
         "# before), sharp (the default: each texel keeps its colour, its edges stay smooth) or sharpest. Used when the game starts;\n"
         "# the quick menu (F1) writes it here. PS2_SHARP_2D (0, 1, 2), when it is set, wins over this line.\n"
@@ -434,18 +392,14 @@ std::string card_text(const Config &c) {
     std::string t = "The game window must be in front.\n\n";
     const auto line = [&](const std::string &label, const std::string &keys) { t += label + ":  " + keys + "\n"; };
     line("Walk (up, left, down, right)", list(c, LeftUp) + ", " + list(c, LeftLeft) + ", " + list(c, LeftDown) + ", " + list(c, LeftRight));
-    std::string roll;
-    for (int input : c.inputs[Roll]) roll += (roll.empty() ? "" : " or ") + input_name(input);
-    line("Roll (evade)", roll.empty() ? "none" : "hold " + roll + " and press a walk key");
     line("Cross (JA cancel)", list(c, Cross));
-    line("Square (light attack)", list(c, Square));
+    line("Square", list(c, Square));
     line("Triangle", list(c, Triangle));
     line("Circle (JA confirm / dialogue)", list(c, Circle));
-    line("L1 (block)", list(c, L1));
-    line("R1 (use, open, climb)", list(c, R1));
-    line("L2 (magic)", list(c, L2));
-    line("R2 (sub-weapon)", list(c, R2));
-    line("Rage (L3 and R3 together)", list(c, Rage));
+    line("L1", list(c, L1));
+    line("R1", list(c, R1));
+    line("L2", list(c, L2));
+    line("R2", list(c, R2));
     line("Start (pause, press start)", list(c, Start));
     line("Select", list(c, Select));
     line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
@@ -464,7 +418,7 @@ const char *action_label(int action) {
     static const char *const labels[kChangeableCount] = {
         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left stick Up", "Left stick Down", "Left stick Left", "Left stick Right",
         "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "Cross", "Circle", "Square", "Triangle",
-        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "Roll", "Rage (L3 + R3)"};
+        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select"};
     return action >= 0 && action < kChangeableCount ? labels[action] : action_name(action);
 }
 
@@ -529,7 +483,7 @@ bool assign_input(Config &config, int action, int input, std::vector<int> &chang
 
 void restore_default_inputs(Config &config, std::vector<int> &changed) {
     changed.clear();
-    const Config d = desktop_defaults();
+    const Config d = defaults();
     for (int a = 0; a < kChangeableCount; ++a) {
         if (config.inputs[a] == d.inputs[a]) continue;
         config.inputs[a] = d.inputs[a];

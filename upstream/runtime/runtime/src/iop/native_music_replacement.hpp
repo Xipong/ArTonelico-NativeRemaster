@@ -8,8 +8,8 @@ namespace ps2::iop::native_music {
 // replace only with EE stopped; calls belong to the serialized producer owner.
 class GamePcmReplacement final {
 public:
-    explicit GamePcmReplacement(PcmSource &source,bool allow_source_bound_loops=false)
-        : source_(source),revision_(source.revision()),allow_loops_(allow_source_bound_loops) {}
+    explicit GamePcmReplacement(PcmSource &source)
+        : source_(source),revision_(source.revision()) {}
     GamePcmReplacement(const GamePcmReplacement &)=delete;
     GamePcmReplacement &operator=(const GamePcmReplacement &)=delete;
 
@@ -23,7 +23,7 @@ public:
             const auto info=source_.describe(key);
             if(source_.revision()!=revision_ || !info || !valid_stereo_source(*info) ||
                info->sample_rate!=request.sample_rate || info->frame_count!=request.total_frames ||
-               (info->loop ? (!allow_loops_ || info->loop->begin!=request.loop_begin || info->loop->end!=request.loop_end)
+               (info->loop ? (info->loop->begin!=request.loop_begin || info->loop->end!=request.loop_end)
                            : (request.loop_begin || request.loop_end)))return false;
             if(request.phase==at1_native_music::ReplacementPhase::Header)
                 return !request.original_header.empty(); // the adapter validates the retail header
@@ -44,6 +44,5 @@ public:
 private:
     PcmSource &source_;
     const std::uint64_t revision_;
-    const bool allow_loops_;
 };
 }

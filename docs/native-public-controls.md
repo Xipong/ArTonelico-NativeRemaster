@@ -17,23 +17,22 @@ gameplay or hardware-input acceptance test; no full build was performed.
 
 ## Public action scope
 
-The public editor exposes the 24 physical actions from `DpadUp` through
+Both public and developer editors expose the 24 physical actions from `DpadUp` through
 `Select`: four directions for each stick/D-pad and the actual controller
-buttons. Upstream `Roll` (stick mirroring) and `Rage` (L3+R3 macro) are not
-Ar tonelico actions and are no longer advertised here. They remain supported
-in existing custom `keys.ini` files and the developer editor.
+buttons. The generic runtime's `Roll` (stick mirroring) and `Rage` (L3+R3 macro)
+have been removed. Existing `roll`/`rage` lines are reported as unknown and
+ignored; physical action indices remain unchanged and named custom bindings
+are not reassigned.
 
-Public Restore defaults updates only those 24 displayed bindings. Existing
-macro, Help, and Menu bindings are preserved, including their file lines.
-The developer editor retains its prior 26-binding restore behavior. Ordinary
-binding assignment keeps the existing conflict/swap semantics; this change
-does not delete or reinterpret custom mappings at startup.
+Restore defaults updates only those 24 displayed bindings in either editor.
+Help and Menu bindings are preserved. Ordinary binding assignment keeps the
+existing conflict/swap semantics, and saving edits retains unrelated file lines.
 
 ## Explicit save / retry
 
 Controls also offers Save displayed bindings between Defaults and Back. This
 retries persistence without rebinding a key or resetting defaults, and saves
-only the displayed action scope (24 public / 26 developer). Success and failure
+only the 24 displayed actions. Success and failure
 are shown in the controls panel; this action does not change in-memory bindings.
 The existing automatic save on assignment remains.
 

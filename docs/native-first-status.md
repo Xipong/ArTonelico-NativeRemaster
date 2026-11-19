@@ -1,3 +1,5 @@
+> Historical checkpoint: this document records its original revision. The current supported build and removed routes are described in [native-only-pipeline.md](native-only-pipeline.md). Commands for retired backends below are not current instructions.
+
 # Native-first: состояние архитектуры
 
 ## Проверенный снимок `main`: native consumers, 2026-11-16

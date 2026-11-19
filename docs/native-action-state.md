@@ -7,10 +7,10 @@ keymap declarations. It knows neither SDL event ownership nor source pad masks.
 
 `source_pad_projection.hpp` is the explicit backend adapter for the existing
 16-bit source controller encoding. The original `buttons(config, state)` entry
-point remains an inline compatibility wrapper. Existing masks, action ordering,
-Rage combination and pointer intent overlays are preserved. Roll, stick-direction,
-Help and Menu actions are not newly projected into source button bits. Platform
-bindings, parsing, action ordinals and controller input handling are untouched.
+point delegates to native resolution and this projection. Physical action masks,
+indices 0–23 and pointer intent overlays are preserved. The generic Roll/Rage
+macros are removed; stick-direction, Help and Menu actions do not produce source
+button bits. Explicit L3 and R3 bindings continue to project independently.
 
 The original physical Snapshot type, 1024-bit extent, input constants and query
 signature stay identical. ActionSnapshot is a new host-local value, not a wire
@@ -18,11 +18,11 @@ format or replacement controller ABI. Resolving assumes the same SDL-owner
 thread and stable configuration as the existing caller; concurrent unsynchronized
 configuration mutation is not supported or newly introduced.
 
-The frozen original binding query and complete pad projection serve as the
+The retained binding query and physical pad projection serve as the
 oracle. Tests compare all single input/action bindings including invalid and
 duplicate IDs, all 65,536 source button patterns with eight independent
-Rage/pointer overlays, and 20,000 deterministic randomized configurations. The
-resulting 572,960 comparisons cover both native resolution and the old public
+Help/pointer combinations, and 20,000 deterministic randomized configurations. The
+resulting 570,912 comparisons cover both native resolution and the public
 projection entry point. This is not an exhaustive proof of all configurations.
 
 This decomposition adds no game feature and does not change keyboard mappings.

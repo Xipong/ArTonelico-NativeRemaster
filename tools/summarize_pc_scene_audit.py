@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize a bounded PS2_GPU_SCENE_AUDIT trace, without retaining frames."""
+"""Summarize a bounded --scene-audit trace, without retaining frames."""
 import argparse
 from collections import Counter
 import json

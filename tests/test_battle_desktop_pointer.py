@@ -218,7 +218,7 @@ int main(int argc,char **argv){try{
  check(argc==2,"ELF");std::ifstream file(argv[1],std::ios::binary);std::vector<char> elf((std::istreambuf_iterator<char>(file)),{});
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);
  bp::set_hooks({observe,pressed,kernel::set_battle_target_pointer_focus});check(co.bind_cold_boot(bp::retail_sha256),"actual SHA binding");
- transport.publish_environment({true,true,false,false,7});
+ transport.publish_environment({true,true,false,7});
  target_kernel_proof(elf);
  // Full original setter closure, including the 1024-byte clear and real VU
  // identity/sincos/rotation. Full Cpu (including upper lanes/PC/RA/FCR/VU) restored.
@@ -296,8 +296,8 @@ int main(int argc,char **argv){try{
  // loss and unfinished setup also drop queued mouse intent before guest writes.
  birth();render_sword(0,false);submit();check(!click().owned,"draw_end sealed before label");
  birth();present();click();render_sword();submit(false);before=dispatch_count;accept();check(dispatch_count==before,"failed present retained click");
- birth();present();click();transport.publish_environment({true,false,false,false,7});before=dispatch_count;accept();check(dispatch_count==before,"focus loss retained click");
- transport.publish_environment({true,true,false,false,7});birth();const auto old=co.battle_binding().generation;
+ birth();present();click();transport.publish_environment({true,false,false,7});before=dispatch_count;accept();check(dispatch_count==before,"focus loss retained click");
+ transport.publish_environment({true,true,false,7});birth();const auto old=co.battle_binding().generation;
  c={};c.r[19].w[0]=B;c.r[18].w[0]=A;c.r[29].w[0]=SP-48;bp::notify(c,bp::Seam::command_ready);
  check(!co.battle_binding().active&&co.owner()==dp::Owner::none&&old>0,"ready without entry invented birth");
  // Target uses the SAME immutable ACK history/current EE clock. Click T,
@@ -323,7 +323,7 @@ int main(int argc,char **argv){try{
  desktop_input::PointerCommand command{};check(transport.take(tick,999,command)&&command.frame==tick&&command.presented_frame==tick-1,"transport clocks conflated");
  // Keyboard lease follows authenticated stage/actor/turn, not click age.
  for(bool wide:{false,true})for(bool target:{false,true}){
-  transport.publish_environment({true,true,false,wide,7});
+  transport.publish_environment({true,true,wide,7});
   if(target)target_birth();else birth();
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle birth inherited lease");
   if(target)target_present();else present();
@@ -332,16 +332,16 @@ int main(int argc,char **argv){try{
   for(unsigned f=0;f<120;++f){++tick;co.frame_boundary(ram());
    check(pressed(g_cpu,0x1000)==0x1000,"battle changed native keyboard operand");
    check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle keyboard lifetime oscillated");}
-  transport.publish_environment({true,false,false,wide,7});co.frame_boundary(ram());
+  transport.publish_environment({true,false,wide,7});co.frame_boundary(ram());
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle focus retained lease");
-  transport.publish_environment({true,true,false,wide,7});co.frame_boundary(ram());
+  transport.publish_environment({true,true,wide,7});co.frame_boundary(ram());
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle regain invented ACK");
   if(target)target_present();else present();
   check(desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle fresh ACK missing");
   c={};c.r[4].w[0]=A;bp::notify(c,bp::Seam::actor_reset);co.frame_boundary(ram());
   check(!desktop_input::keyboard_navigation().active(tick,transport.environment()),"battle actor reset retained lease");
  }
- transport.publish_environment({true,true,false,false,7});
+ transport.publish_environment({true,true,false,7});
  target_birth();target_present();click(320,140);bool target_fatal=false;
  try{target_accept(0,4);}catch(...){target_fatal=true;}
  check(target_fatal&&stopped&&kernel::g_battle_call,"coordinator swallowed fatal target call");

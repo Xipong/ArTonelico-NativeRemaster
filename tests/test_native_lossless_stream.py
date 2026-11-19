@@ -29,7 +29,7 @@ class NativeLosslessStreamTest(unittest.TestCase):
             subprocess.run(['g++','-std=c++20','-O0','-fsanitize=undefined','-fno-sanitize-recover=all',
                 '-I',str(vendor/'include'),'-I',str(runtime),'-I',str(output),
                 *map(str,sources),'-o',str(binary)],check=True,timeout=180)
-            rows=['AT1_LOSSLESS_MUSIC_V1']
+            rows=['AT1_LOSSLESS_MUSIC_V3']
             for count in (1,255,13213):
                 wav=Path(tmp)/f'{count}.wav'
                 with wave.open(str(wav),'wb') as stream:
@@ -41,8 +41,8 @@ class NativeLosslessStreamTest(unittest.TestCase):
                     flac=Path(tmp)/f'{count}.flac'
                     subprocess.run(['ffmpeg','-v','error','-i',str(wav),'-c:a','flac',str(flac)],check=True,timeout=30)
                     source=flac.name
-                rows.append(f'0 {count} "{source}" - -')
-            rows.append('0 77 "255.wav" 64 255')
+                rows.append(f'0 {count} "{source}" - - - -')
+            rows.append('0 77 "255.wav" 64 255 - -')
             manifest=Path(tmp)/'replacement.txt' 
             manifest.write_text('\n'.join(rows)+'\n')
             subprocess.run([str(binary),str(output/'cri_adxi.bin'),str(manifest)],check=True,timeout=30)

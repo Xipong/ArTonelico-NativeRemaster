@@ -24,15 +24,15 @@ int main(int argc,char**argv){assert(argc==2);using namespace ps2::iop::native_m
  const auto write=[&](const std::string& value){std::ofstream f(manifest,std::ios::binary);f<<value;assert(f.good());};
  const std::string row="0 17 \"Музыка 音楽.wav\" - -";
  LosslessMusicCatalog catalog;std::string error;const TrackKey key{0,17};
- for(const auto& header:{std::string("AT1_LOSSLESS_MUSIC_V1\n"),std::string("\xef\xbb\xbf")+"AT1_LOSSLESS_MUSIC_V1\r\n"}){
-  write(header+row+"\r\n");assert(catalog.load_manifest(manifest,&error));
+ for(const auto& header:{std::string("AT1_LOSSLESS_MUSIC_V3\n"),std::string("\xef\xbb\xbf")+"AT1_LOSSLESS_MUSIC_V3\r\n"}){
+  write(header+row+" - -\r\n");assert(catalog.load_manifest(manifest,&error));
  }
  std::array<std::int16_t,4> left{},right{};const auto revision=catalog.revision();
- for(const auto& content:{std::string("AT1_LOSSLESS_MUSIC_V1\n0 17 \"bad\xff.wav\" - -\n"),std::string("AT1_LOSSLESS_MUSIC_V1\n")+std::string(4097,'x'),std::string("AT1_LOSSLESS_MUSIC_V1\n")+row+"\n0 17 \"missing.wav\" - -"}){
+ for(const auto& content:{std::string("AT1_LOSSLESS_MUSIC_V3\n0 17 \"bad\xff.wav\" - - - -\n"),std::string("AT1_LOSSLESS_MUSIC_V3\n")+std::string(4097,'x'),std::string("AT1_LOSSLESS_MUSIC_V3\n")+row+" - -\n0 17 \"missing.wav\" - - - -"}){
   write(content);assert(!catalog.load_manifest(manifest,&error));assert(!error.empty());assert(catalog.revision()==revision);
   assert(catalog.replace(key,0,left,right)&&left[0]==1234&&right[0]==-1234);
  }
- write(std::string("\xef\xbb\xbf")+"AT1_LOSSLESS_MUSIC_V2\r\n"+row+" 1 5");
+ write(std::string("\xef\xbb\xbf")+"AT1_LOSSLESS_MUSIC_V3\r\n"+row+" 1 5");
  assert(catalog.load_manifest(manifest,&error)&&catalog.describe(key)->frame_count==4);
 }
 '''

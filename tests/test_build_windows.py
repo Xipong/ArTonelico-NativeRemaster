@@ -10,6 +10,9 @@ import sys
 import os
 import pytest
 
+FIXTURE_FLAGS = ['-DPS2_GPU', '-I$GENERATED', '-I$RUNTIME_INCLUDE', '-ffp-contract=off',
+                 '-O3', '-DNDEBUG', '-std=gnu++20', '-Wno-unused-label', '-Wno-unused-variable']
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('build_windows', ROOT / 'tools' / 'build_windows.py')
 module = importlib.util.module_from_spec(spec)
@@ -77,12 +80,7 @@ def fixture_repo(tmp_path):
 
 
 def make_binding(repo, path):
-    changed = ['source.cpp']
-    diff = subprocess.check_output(['git', '-C', str(repo), 'diff', '--binary', 'HEAD'])
-    binding = {'base_revision': subprocess.check_output(['git', '-C', str(repo), 'rev-parse', 'HEAD'], text=True).strip(),
-               'diff_sha256': hashlib.sha256(diff).hexdigest(),
-               'files': {name: module.digest(repo / name) for name in changed}, 'patches': []}
-    path.write_text(json.dumps(binding))
+    path.write_text(json.dumps(module.source_tree_binding().capture(repo)))
     return path
 
 
@@ -143,7 +141,7 @@ def game_cache(fixture_repo, tmp_path):
     archive.write_bytes(b'!<arch>\ncompiled game')
     source = module.source_identity(runtime, None)
     compile_binding = {'target': module.WINDOWS_TARGET, 'basis': 'cmake-compile-commands',
-                       'units': {name: module.LEGACY_FLAGS.copy() for name in ['registry.cpp', 'unit.cpp']}}
+                       'units': {name: FIXTURE_FLAGS.copy() for name in ['registry.cpp', 'unit.cpp']}}
     receipt = {'status': 'built', 'platform': 'windows-x64', 'elf_sha256': module.digest(elf),
                'bootstrap_entries': {k: hex(v) for k, v in module.bootstrap_entries(elf).items()},
                'compiler': str(compiler), 'compiler_sha256': module.digest(compiler),
@@ -210,13 +208,15 @@ def stage_name_sources(runtime):
 
 
 def stage_system_sources(runtime):
-    for public, staged in module.SYSTEM_NATIVE_SOURCES.items():
+    sources = {**module.SYSTEM_NATIVE_SOURCES,
+               **module.host_support_sources(ROOT / 'upstream/runtime')}
+    for public, staged in sources.items():
         target = runtime / staged
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(ROOT / public, target)
     cmake = runtime / 'CMakeLists.txt'
     cmake.write_text((cmake.read_text() if cmake.exists() else '') + '\nadd_library(system runtime/src/at1_system_menu.cpp)\n')
-    return {public: module.digest(ROOT / public) for public in module.SYSTEM_NATIVE_SOURCES}
+    return {public: module.digest(ROOT / public) for public in sources}
 
 
 def bind_fixture_runtime(cache):
@@ -228,7 +228,7 @@ def bind_fixture_runtime(cache):
     save_receipt(cache)
 
 
-def test_ru_sources_optional_for_legacy_runtime_but_required_for_ui(fixture_repo):
+def test_native_text_sources_require_canonical_ui_ownership(fixture_repo):
     assert module.validate_native_sources(fixture_repo) == {}
     with pytest.raises(ValueError, match='source missing'):
         module.validate_native_sources(fixture_repo, ui_text_hooks=True)
@@ -434,46 +434,12 @@ def test_cache_rejects_real_compile_contract_changes(game_cache, change):
         admit(game_cache)
 
 
-def test_legacy_is_explicitly_pinned_and_carries_weaker_origin_provenance(game_cache, monkeypatch):
-    cache = game_cache
-    del cache['receipt']['compiler_sha256']
-    del cache['receipt']['game_inputs']
-    del cache['receipt']['game_compile']
-    save_receipt(cache)
-    with pytest.raises(ValueError, match='only the pinned known-fresh legacy'):
-        admit(cache)
-    monkeypatch.setattr(module, 'KNOWN_FRESH_LEGACY_RECEIPT', module.digest(cache['prior'] / 'build-receipt.json'))
-    monkeypatch.setattr(module, 'KNOWN_FRESH_LEGACY_COMPILER', module.digest(cache['compiler']))
-    result = admit(cache)
-    assert 'no original compiler digest' in result['provenance']['origin']['compiler_binding']
-    assert result['provenance']['origin']['generated_binding'] == 'known-fresh-legacy-files'
-    assert result['provenance']['origin']['compile_binding'] == 'known-fresh-legacy-recipe'
-    # A later modern receipt must retain the root legacy origin, not relabel it.
-    cache['receipt']['compiler_sha256'] = module.digest(cache['compiler'])
-    cache['receipt']['game_inputs'] = result['inputs']
-    cache['receipt']['game_compile'] = cache['compile']
-    cache['receipt']['game_cache'] = result['provenance']
-    save_receipt(cache)
-    assert admit(cache)['provenance']['origin'] == result['provenance']['origin']
-
-
-@pytest.mark.parametrize('change', ['compiler', 'flags', 'generated', 'header'])
-def test_known_legacy_rejects_later_drift(game_cache, monkeypatch, change):
-    cache = game_cache
-    del cache['receipt']['compiler_sha256']
-    save_receipt(cache)
-    monkeypatch.setattr(module, 'KNOWN_FRESH_LEGACY_RECEIPT', module.digest(cache['prior'] / 'build-receipt.json'))
-    monkeypatch.setattr(module, 'KNOWN_FRESH_LEGACY_COMPILER', module.digest(cache['compiler']))
-    if change == 'compiler':
-        cache['compiler'].write_bytes(b'tampered compiler at same path')
-    elif change == 'flags':
-        cache['compile']['units']['unit.cpp'].append('-ffast-math')
-    elif change == 'generated':
-        (cache['generated'] / 'extra.cpp').write_text('// extra TU\n')
-    else:
-        (cache['runtime'] / 'runtime/include/ps2/detail/abi.hpp').write_text('// changed ABI\n')
-    with pytest.raises(ValueError, match='drift'):
-        admit(cache)
+@pytest.mark.parametrize('patch', [False, True])
+def test_path_only_cache_receipts_are_retired(game_cache, patch):
+    del game_cache['receipt']['compiler_sha256']
+    save_receipt(game_cache)
+    with pytest.raises(ValueError, match='retired path-only cache receipt'):
+        admit(game_cache, patch=patch)
 
 
 @pytest.mark.parametrize('directive,message', [
@@ -492,15 +458,17 @@ def write_compile_database(build, generated, include, compiler, flags=None, impo
     if not imported:
         for source in sorted(generated.glob('*.cpp')):
             actual_flags = [item.replace('$GENERATED', str(generated)).replace('$RUNTIME_INCLUDE', str(include))
-                            for item in (flags or module.LEGACY_FLAGS)]
+                            for item in (flags or FIXTURE_FLAGS)]
             entries.append({'file': str(source), 'directory': str(build),
                             'command': ' '.join([str(compiler), *actual_flags,
                                                  '-o', f'CMakeFiles/ps2game.dir/{source.name}.obj', '-c', str(source)])})
+    entries.append({'file': str(ROOT / 'native/port_launcher.cpp'), 'directory': str(build),
+                    'command': str(compiler) + ' -DAT1_EMBEDDED_PLAYER -c port_launcher.cpp'})
     (build / 'compile_commands.json').write_text(json.dumps(entries))
     (build / 'CMakeCache.txt').write_text('PS2_GAME_LIB:FILEPATH=' + archive + '\n')
     edges = [f'build CMakeFiles/ps2game.dir/{p.name}.obj: CXX_COMPILER__ps2game_Release {p}\n'
              for p in sorted(generated.glob('*.cpp'))] if not imported else []
-    edges.append(f'build ps2run.exe: CXX_EXECUTABLE_LINKER__ps2run_Release main.obj | {archive}\n'
+    edges.append(f'build ps2run.exe: CXX_EXECUTABLE_LINKER__ps2run_Release main.obj port_launcher.cpp.obj | {archive}\n'
                  f'  LINK_LIBRARIES = {archive}\n\n')
     (build / 'build.ninja').write_text(''.join(edges))
 
@@ -513,10 +481,53 @@ def test_actual_cmake_compile_commands_bind_per_unit_flags_and_target(game_cache
     assert actual == cache['compile']
 
 
+API_MODES = {'fastboot', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard', 'battle_pointer'}
+
+
+def expected_transform_events():
+    return [event for mode, _ in module.NATIVE_TRANSFORMS
+            for event in ([mode + '-api'] if mode in API_MODES else [mode + '-snapshot', mode + '-apply'])]
+
+
+def stage_complete_native_runtime(runtime):
+    original = ROOT / 'upstream/runtime'
+    mappings = {**module.TEXT_NATIVE_SOURCES, **module.RU_NATIVE_SOURCES,
+        **module.SYSTEM_NATIVE_SOURCES, **module.NAME_NATIVE_SOURCES,
+        **module.TEXTURE_LABEL_NATIVE_SOURCES, **module.BATTLE_NATIVE_SOURCES,
+        **module.HD_NATIVE_SOURCES, **module.GAME_DATA_NATIVE_SOURCES,
+        **module.SLICE_NATIVE_SOURCES, **module.DESKTOP_NATIVE_SOURCES,
+        **module.RECIPE_DESKTOP_NATIVE_SOURCES, **module.host_support_sources(original),
+        'native/at1_player_settings.hpp': 'host/at1_player_settings.hpp'}
+    for public, staged in mappings.items():
+        target = runtime / staged
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((ROOT / public).read_bytes())
+    for name in (*module.ADX_SOURCES, 'CMakeLists.txt', 'host/game_data_boot.hpp',
+                 'runtime/src/disc.cpp', 'runtime/include/ps2/disc.hpp', 'runtime/src/kernel.cpp',
+                 'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp',
+                 'runtime/include/ps2/battle_pointer_setter.hpp', 'runtime/src/gs/gpu/gs.wgsl'):
+        target = runtime / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes((original / name).read_bytes())
+    subprocess.run(['git', '-C', str(runtime), 'add', '.'], check=True)
+    subprocess.run(['git', '-C', str(runtime), '-c', 'user.name=Test fixture', '-c',
+                    'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'complete native fixture'], check=True)
+
+
 def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import=False, tamper_on_build=None,
                                   changed=False, fail_delta=False, omit_link=False, ar_tamper=False,
                                   real_transforms=False, translation_source=None):
-    """Mock only OS execution; run main's real producer/admission/copy/receipt path."""
+    """Exercise the full producer/cache/publication graph with explicit boundaries.
+
+    Canonical source, cache and receipt integrity checks are real. The synthetic
+    ELF cannot run retail transforms; those are covered by the composition suite.
+    real_transforms=True retains that separate, exact-retail integration fixture.
+    """
+    if not real_transforms:
+        stage_complete_native_runtime(cache['runtime'])
+        monkeypatch.setattr(module, 'validate_ui_profile_receipt', lambda *a, **k: {})
+        monkeypatch.setattr(module, 'validate_slice_receipts', lambda *a, **k: {})
+        monkeypatch.setattr(module, 'validate_texture_label_receipt', lambda *a, **k: {})
     sdk = cache['sdk']
     for name in ['cmake-windows/cmake-3.31.8-windows-x86_64/bin/cmake.exe', 'ninja-windows/ninja.exe',
                  'ps2-native-deps/windows-x64/wgpu-native/lib/libwgpu_native.a',
@@ -568,13 +579,11 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                 source = Path(command[command.index('--input') + 1])
                 target = Path(command[command.index('--output') + 1])
                 shutil.copytree(source, target)
-                with (target / 'unit.cpp').open('a') as stream:
-                    stream.write('// ' + mode + ' transformed root unit\n')
-                result_name = {'ui_text': 'at1-ui-instrumentation.json',
-                               'name_text': 'at1-name-instrumentation.json'}.get(mode, 'at1-'+mode+'-instrumentation.json')
+                result_name = dict(module.NATIVE_TRANSFORMS)[mode]
                 result = {'fixture_receipt': True}
-                if mode in ('ui_text', 'name_text'):
-                    owners = ('at1_ui_text','at1_input_prompts','at1_system_menu') if mode == 'ui_text' else ('at1_name_text',)
+                if mode in ('ui_text', 'name_text', 'texture_label'):
+                    owners = (('at1_ui_text','at1_input_prompts','at1_system_menu') if mode == 'ui_text'
+                              else ('at1_texture_labels',) if mode == 'texture_label' else ('at1_name_text',))
                     result['module_sources'] = {'native/'+owner+ext: module.digest(ROOT/('native/'+owner+ext))
                                                 for owner in owners for ext in ('.hpp','.cpp')}
                     if mode == 'ui_text':
@@ -584,6 +593,9 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
                         result['source_profile'] = module.ui_source_profile(ROOT)
                         result['input'] = {'profile_id': result['source_profile']['id'],
                                            'profile_sha256': result['source_profile']['sha256']}
+                if mode == 'texture_label':
+                    result['module_sources'] = {name: module.digest(ROOT / name) for name in
+                        (*module.TEXTURE_LABEL_NATIVE_SOURCES, 'native/at1_native_ui.hpp')}
                 (target / result_name).write_text(json.dumps(result))
         elif command[0].endswith('/cmd.exe'):
             shell = command[-1]
@@ -635,6 +647,23 @@ def install_fake_windows_boundary(cache, tmp_path, monkeypatch, *, ignore_import
             return real_run(command, **kwargs)
         return subprocess.CompletedProcess(command, 0)
 
+    if not real_transforms:
+        def api(script, source, target, elf, **options):
+            mode = script.stem.removeprefix('instrument_').removesuffix('_units')
+            events.append(mode + '-api')
+            shutil.copytree(source, target)
+            result = {'fixture_receipt': True}
+            if mode in ('pointer', 'recipe_pointer', 'menu_keyboard'):
+                mappings = module.RECIPE_DESKTOP_NATIVE_SOURCES if mode == 'recipe_pointer' else module.DESKTOP_NATIVE_SOURCES
+                result.update(adapter_sources={name: module.digest(ROOT / name) for name in mappings}, desktop_modal=True)
+                if mode == 'recipe_pointer': result['format'] = 'at1-recipe-pointer-output-v1'
+            if mode == 'battle_pointer':
+                result['module'] = {Path(name).name: module.digest(ROOT / name) for name in module.BATTLE_NATIVE_SOURCES}
+            if mode in ('battle_pointer', 'menu_keyboard'):
+                (target / dict(module.NATIVE_TRANSFORMS)[mode]).write_text(json.dumps(result))
+            return result
+        monkeypatch.setattr(module, 'apply_api_transform', api)
+
     monkeypatch.setattr(module.subprocess, 'check_output', output)
     monkeypatch.setattr(module.subprocess, 'run', run)
     argv = ['build_windows.py', '--runtime', str(cache['runtime']), '--translator', str(translator),
@@ -654,12 +683,14 @@ def test_main_producer_to_cmake_consumer_and_successive_cache_reuse(game_cache, 
     assert module.main() == 0
     receipt = json.loads((destination / 'build-receipt.json').read_text())
     assert receipt['status'] == 'built'
+    assert receipt['build_profile'] == 'at1-native-pc-v1'
+    assert [name.removesuffix('_hooks') for name in receipt if name.endswith('_hooks')] == [mode for mode, _ in module.NATIVE_TRANSFORMS]
     assert receipt['compiler_sha256'] == module.digest(cache['compiler'])
     assert receipt['compiler_target'] == module.WINDOWS_TARGET
     assert receipt['game_compile'] == cache['compile']
     assert '-DCMAKE_OBJECT_PATH_MAX=160' in receipt['mapped_configure']
     assert receipt['game_inputs'] == cache['receipt']['game_inputs']
-    assert events == ['translate', 'configure-full', *(['configure-import'] if reuse else []),
+    assert events == ['translate', *expected_transform_events(), 'configure-full', *(['configure-import'] if reuse else []),
                       'configure-import' if reuse else 'configure-full', 'build']
     assert receipt['game_cache']['mode'] == ('reused' if reuse else 'compiled')
     archive_bytes = (destination / 'build-cache/libps2game.a').read_bytes()
@@ -672,6 +703,21 @@ def test_main_producer_to_cmake_consumer_and_successive_cache_reuse(game_cache, 
                                       cache['compiler'], cache['compile'])['archive_binding'] == receipt['build_cache']['libps2game.a']
     assert (cache['prior'] / 'build-receipt.json').read_bytes() == old_receipt
     assert (out / 'build-receipt.json').read_bytes() == (destination / 'build-receipt.json').read_bytes()
+
+
+@pytest.mark.parametrize('mode', ['fastboot', 'menu_keyboard'])
+def test_mandatory_api_refusal_prevents_compilation_and_publication(game_cache, tmp_path, monkeypatch, mode):
+    _, events, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch)
+    apply = module.apply_api_transform
+    def refuse(script, *args, **kwargs):
+        if script.name == 'instrument_' + mode + '_units.py':
+            raise ValueError('controlled mandatory transform refusal')
+        return apply(script, *args, **kwargs)
+    monkeypatch.setattr(module, 'apply_api_transform', refuse)
+    with pytest.raises(ValueError, match='mandatory transform refusal'):
+        module.main()
+    assert 'build' not in events and not destination.exists()
+    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
 @pytest.mark.parametrize('failure', ['tampered_archive', 'ignored_import'])
@@ -709,7 +755,8 @@ def test_main_refuses_changed_inputs_during_execution(game_cache, tmp_path, monk
 def test_real_cmake_import_consumes_game_archive_without_compiling_generated_units(game_cache, tmp_path):
     """Small host-only producer → imported CMake consumer; no Windows/game build."""
     cmake, compiler = shutil.which('cmake'), shutil.which('clang++') or shutil.which('g++')
-    assert cmake and compiler and shutil.which('make'), 'focused integration needs CMake, a host C++20 compiler and make'
+    if not (cmake and compiler and shutil.which('make')):
+        pytest.skip('focused integration needs CMake, a host C++20 compiler and make')
     cache = game_cache
     runtime = cache['runtime']
     (runtime / 'source.cpp').write_text('int runtime_value() { return 7; }\n')
@@ -751,7 +798,7 @@ target_link_libraries(ps2run PRIVATE ps2game ps2runtime)
     contract = module.game_compile_commands(first, str(cache['generated']), str(runtime / 'runtime/include'),
                                             compiler, 'host-only-fixture')
     assert set(contract['units']) == {'unit.cpp', 'registry.cpp'}
-    assert all(set(flags) == set(module.LEGACY_FLAGS) for flags in contract['units'].values())
+    assert all(set(flags) == set(FIXTURE_FLAGS) for flags in contract['units'].values())
     subprocess.run([cmake, '--build', str(first), '--target', 'ps2run', '--parallel', '2'],
                    check=True, capture_output=True, text=True)
     assert subprocess.check_output([str(first / 'ps2run')], text=True).strip() == '42 7'
@@ -899,35 +946,26 @@ def prepare_patch_archive(cache, members=None):
     save_receipt(cache)
 
 
-@pytest.mark.parametrize('changed,hooks', [(False, False), (True, False), (False, True)])
-def test_main_patches_exact_changed_objects_and_binds_consumer(game_cache, tmp_path, monkeypatch, changed, hooks):
+@pytest.mark.parametrize('changed', [False, True])
+def test_main_patches_exact_changed_objects_and_binds_consumer(game_cache, tmp_path, monkeypatch, changed):
     cache = game_cache
     prepare_patch_archive(cache)
     before = {p: p.read_bytes() for p in cache['prior'].rglob('*') if p.is_file()}
     argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch, changed=changed)
     argv += ['--game-cache-patch', str(cache['prior'])]
-    if hooks:
-        argv += ['--text-hooks']
     assert module.main() == 0
     receipt = json.loads((destination / 'build-receipt.json').read_text())
     patch = receipt['game_cache']
     assert patch['mode'] == 'patched'
-    assert patch['rebuilt_units'] == (['unit.cpp'] if changed or hooks else [])
-    assert patch['reused_units'] == (['registry.cpp'] if changed or hooks else ['registry.cpp', 'unit.cpp'])
-    assert ('delta-build' in events) == bool(changed or hooks)
-    assert ('archive-patch' in events) == bool(changed or hooks)
+    assert patch['rebuilt_units'] == (['unit.cpp'] if changed else [])
+    assert patch['reused_units'] == (['registry.cpp'] if changed else ['registry.cpp', 'unit.cpp'])
+    assert ('delta-build' in events) == bool(changed)
+    assert ('archive-patch' in events) == bool(changed)
     assert patch['objects']['registry.cpp']['prior'] == patch['objects']['registry.cpp']['result']
     assert patch['consumer']['archive_windows'].endswith('/w/validated-libps2game.a')
     assert patch['archive_binding'] == receipt['build_cache']['libps2game.a']
     assert {p: p.read_bytes() for p in before} == before
     assert not (tmp_path / 'obj/delta/CMakeFiles/ps2game.dir/registry.cpp.obj').exists()
-    if hooks:
-        assert events[:3] == ['translate', 'text-snapshot', 'text-apply']
-        raw = tmp_path / 'obj/raw-generated'
-        final = Path(receipt['generated'])
-        assert (raw / 'unit.cpp').read_bytes() == (cache['old'] / 'unit.cpp').read_bytes()
-        assert (final / 'unit.cpp').read_bytes() != (raw / 'unit.cpp').read_bytes()
-        assert receipt['text_hooks']['binding']['sha256'] == module.digest(final / 'text-hooks-binding.json')
     assert module.validate_game_cache(destination, cache['runtime'], cache['elf'], Path(receipt['generated']),
                                       cache['compiler'], cache['compile'])['archive_binding'] == patch['archive_binding']
 
@@ -1007,7 +1045,7 @@ def test_patch_admits_only_root_cpp_deltas_and_new_runtime_dependency(game_cache
 @pytest.mark.parametrize('drift,message', [
     ('old_source', 'recorded game input'), ('generated_header', 'shared generated'),
     ('source_set', 'source set'), ('runtime_header', 'original compile-time runtime header'),
-    ('flags', 'compile flags'), ('legacy', 'partial cache requires'),
+    ('flags', 'compile flags'), ('legacy', 'retired path-only cache receipt'),
 ])
 def test_patch_rejects_non_cpp_drift(game_cache, drift, message):
     cache = game_cache
@@ -1028,143 +1066,25 @@ def test_patch_rejects_non_cpp_drift(game_cache, drift, message):
         admit(cache, patch=True)
 
 
-@pytest.mark.parametrize('text', [False, True])
-def test_main_widescreen_flag_composes_fresh_stages_and_partial_cache(game_cache, tmp_path, monkeypatch, text):
-    cache = game_cache
-    prepare_patch_archive(cache)
-    before = {p: p.read_bytes() for p in cache['prior'].rglob('*') if p.is_file()}
-    argv, events, destination, _ = install_fake_windows_boundary(cache, tmp_path, monkeypatch)
-    argv += ['--widescreen-hooks', '--game-cache-patch', str(cache['prior'])]
-    if text:
-        argv += ['--text-hooks']
-    assert module.main() == 0
-    receipt = json.loads((destination / 'build-receipt.json').read_text())
-    assert events[:5 if text else 3] == ['translate', *(['text-snapshot', 'text-apply'] if text else []),
-                                         'widescreen-snapshot', 'widescreen-apply']
-    assert receipt['game_cache']['rebuilt_units'] == ['unit.cpp']
-    assert receipt['game_cache']['reused_units'] == ['registry.cpp']
-    assert receipt['game_cache']['objects']['registry.cpp']['prior'] == receipt['game_cache']['objects']['registry.cpp']['result']
-    raw = tmp_path / 'obj/raw-generated'
-    assert (raw / 'unit.cpp').read_bytes() == (cache['old'] / 'unit.cpp').read_bytes()
-    final = Path(receipt['generated'])
-    for mode in ['widescreen', *(['text'] if text else [])]:
-        hook = receipt[mode + '_hooks']
-        for field in ['binding', 'receipt', 'script', 'interpreter']:
-            assert hook[field]['sha256'] == module.digest(Path(hook[field]['path']))
-    if text:
-        stage = tmp_path / 'obj/text-generated'
-        assert Path(receipt['widescreen_hooks']['raw_generated']) == stage
-        assert not (stage / 'text-hooks-binding.json').exists()  # never mutate an input stage
-        assert (final / 'unit.cpp').read_text().count('transformed root unit') == 2
-    assert {p: p.read_bytes() for p in before} == before
-    assert admit({**cache, 'prior': destination, 'generated': final})['archive_binding'] == receipt['build_cache']['libps2game.a']
-
-
 @pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source'])
 def test_widescreen_receipt_or_source_drift_prevents_publication(game_cache, tmp_path, monkeypatch, artifact):
     def tamper(build, generated):
         path = {'binding': generated / 'widescreen-hooks-binding.json',
                 'receipt': generated / 'at1-widescreen-instrumentation.json',
-                'raw_source': tmp_path / 'obj/raw-generated/unit.cpp'}[artifact]
+                'raw_source': tmp_path / 'obj/fastboot-generated/unit.cpp'}[artifact]
         path.write_bytes(path.read_bytes() + b'\n')
     argv, _, destination, out = install_fake_windows_boundary(game_cache, tmp_path, monkeypatch, tamper_on_build=tamper)
-    argv += ['--widescreen-hooks']
     with pytest.raises(RuntimeError, match='widescreen transform inputs changed'):
         module.main()
     assert not destination.exists()
     assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
 
 
-@pytest.mark.parametrize('text', [False, True, 'prior-text-cache', 'prior-legacy-text-cache'])
-def test_real_hook_clis_to_builder_partial_cache_no_game_compilation(game_cache, tmp_path, monkeypatch, text):
-    """Real snapshot/apply CLIs + exact retail ELF; mock only native OS/build boundary."""
-    private = Path(__import__('os').environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-    elf = private / 'retail-files/SLPS_256.04'
-    if not elf.is_file():
-        pytest.skip('private exact-retail ELF is not available')
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_widescreen_units as wide
-    import instrument_text_units as txt
-    cache, old = game_cache, game_cache['old']
-    # Projection statement witnesses plus exact pinned UI-composition units.
-    generated = private / 'generated/retail-2f0a3fe2-text-ascii'
-    if text:
-        generated = fresh_raw_generated(private)
-    for name in {*wide.COMPOSITION_UNITS, 'unit_000F.cpp', 'unit_0010.cpp', 'unit_0022.cpp', 'unit_0025.cpp'}:
-        shutil.copy2(generated / name, old / name)
-    (old / 'unit_0090.cpp').write_text('#include "units.hpp"\nL_00342450:\n' + wide.ANCHOR_3D + 'L_003424D8:\n')
-    (old / 'unit_0028.cpp').write_text('#include "units.hpp"\nL_001A24E0:\n' + wide.PREFIX_2D + wide.SIX_2D + wide.TAIL_2D + 'L_001A2558:\n')
-    (old / 'unit_0001.cpp').write_text('#include "units.hpp"\n// unrelated unchanged unit\n')
-    for name in ['at1_widescreen.hpp', 'at1_encounter_gauge.hpp', 'at1_text_overlay.hpp']:
-        shutil.copy2(ROOT / 'native' / name, cache['runtime'] / 'runtime/include' / name)
-    subprocess.run(['git', '-C', str(cache['runtime']), 'add', '.'], check=True)
-    subprocess.run(['git', '-C', str(cache['runtime']), '-c', 'user.name=Test fixture',
-                    '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'hook ABI fixture'], check=True)
-    source = module.source_identity(cache['runtime'], None)
-    cache['receipt'].update({'runtime_revision': source['revision'], 'runtime_source': source})
-    template = old
-    if text in ('prior-text-cache', 'prior-legacy-text-cache'):
-        old = tmp_path / 'prior-text-generated'
-        if text == 'prior-text-cache':
-            txt.instrument(template, old, elf, txt.snapshot(template, elf))
-        else:
-            legacy = private / 'generated/retail-2f0a3fe2-text-ascii'
-            if sum(p.read_text().count('if (ps2::at1_text::observe') for p in legacy.glob('*.cpp')) != 7:
-                pytest.skip('genuine historical seven-hook AOT unavailable; fresh nine-hook input is not that oracle')
-            old.mkdir()
-            for path in template.iterdir():
-                source = legacy / path.name if path.name in {*wide.COMPOSITION_UNITS, 'unit_000F.cpp', 'unit_0010.cpp', 'unit_0022.cpp', 'unit_0025.cpp'} else path
-                shutil.copy2(source, old / path.name)
-        cache['old'] = old
-        cache['receipt']['generated'] = str(old)
-    cache['elf'] = elf
-    cache['compile']['units'] = {p.name: module.LEGACY_FLAGS.copy() for p in old.glob('*.cpp')}
-    cache['receipt'].update({'elf_sha256': module.digest(elf),
-        'bootstrap_entries': {k: hex(v) for k, v in module.bootstrap_entries(elf).items()},
-        'game_compile': cache['compile'], 'game_inputs': module.game_inputs(old, cache['runtime'])})
-    prepare_patch_archive(cache, [(p.name + '.obj', ('original:' + p.name).encode()) for p in old.glob('*.cpp')])
-    before = {p: p.read_bytes() for p in cache['prior'].rglob('*') if p.is_file()}
-    argv, events, destination, _ = install_fake_windows_boundary(
-        cache, tmp_path, monkeypatch, real_transforms=True, translation_source=template)
-    argv += ['--widescreen-hooks', '--game-cache-patch', str(cache['prior'])]
-    if text:
-        argv += ['--text-hooks']
-    assert module.main() == 0
-    receipt = json.loads((destination / 'build-receipt.json').read_text())
-    expected = ['unit_0028.cpp', 'unit_0090.cpp', *wide.COMPOSITION_UNITS] + (['unit_000F.cpp', 'unit_0010.cpp', 'unit_0022.cpp', 'unit_0025.cpp'] if text is True else [])
-    if text == 'prior-legacy-text-cache':
-        expected.extend(('unit_0010.cpp','unit_0022.cpp'))
-    assert receipt['game_cache']['rebuilt_units'] == sorted(expected)
-    assert receipt['game_cache']['reused_units'] == sorted({p.name for p in old.glob('*.cpp')} - set(expected))
-    final = Path(receipt['generated'])
-    assert wide.DIV_1 + wide.CALL_3D + wide.DIV_2 in (final / 'unit_0090.cpp').read_text()
-    prior_text_hooks = sum(p.read_text().count('if (ps2::at1_text::observe') for p in old.glob('*.cpp'))
-    if not text:
-        # Wide-only preserves the supplied authenticated text predecessor;
-        # a fresh nine-hook input is not the historical seven-hook fixture.
-        assert prior_text_hooks in (7, 9)
-    assert sum(p.read_text().count('if (ps2::at1_text::observe') for p in final.glob('*.cpp')) == (9 if text else prior_text_hooks)
-    hook = receipt['widescreen_hooks']
-    transform_receipt = json.loads(Path(hook['receipt']['path']).read_text())
-    assert transform_receipt['input']['elf']['sha256'] == module.digest(elf)
-    assert transform_receipt['instrumenter_sha256'] == hook['script']['sha256']
-    assert 'runtime/include/at1_widescreen.hpp' in receipt['game_inputs']['runtime_headers']
-    assert 'runtime/include/at1_encounter_gauge.hpp' in receipt['game_inputs']['runtime_headers']
-    assert 'runtime/include/at1_text_overlay.hpp' in receipt['game_inputs']['runtime_headers']
-    for mode in ['widescreen', *(['text'] if text else [])]:
-        for field in ['binding', 'receipt']:
-            record = receipt[mode + '_hooks'][field]
-            assert record['sha256'] == module.digest(Path(record['path']))
-    assert {p: p.read_bytes() for p in before} == before
-    assert 'delta-build' in events and 'configure-import' in events
-    assert module.validate_game_cache(destination, cache['runtime'], elf, final, cache['compiler'], cache['compile'])
-
-
 def install_fastboot_api_fixture(cache, tmp_path, monkeypatch, *, refuse=False):
     """Temporary helper API boundary, NOT the sibling worker's fastboot semantics."""
     for folder in [cache['old'], cache['generated']]:
         (folder / 'unit_0013.cpp').write_text('#include "units.hpp"\n// original title unit\n')
-    cache['compile']['units']['unit_0013.cpp'] = module.LEGACY_FLAGS.copy()
+    cache['compile']['units']['unit_0013.cpp'] = FIXTURE_FLAGS.copy()
     cache['receipt']['game_inputs'] = module.game_inputs(cache['old'], cache['runtime'])
     prepare_patch_archive(cache, [(p.name + '.obj', ('old:' + p.name).encode()) for p in cache['old'].glob('*.cpp')])
     script = tmp_path / 'instrument_fastboot_units.py'
@@ -1186,57 +1106,6 @@ def instrument(source, destination, elf):
     original = module.hook_script
     monkeypatch.setattr(module, 'hook_script', lambda mode: script if mode == 'fastboot' else original(mode))
     return script
-
-
-@pytest.mark.parametrize('prefix', [[], ['--text-hooks'], ['--widescreen-hooks'], ['--text-hooks', '--widescreen-hooks']])
-def test_fastboot_api_precedes_wide_fresh_stage_and_reuses_unchanged_archive_objects(game_cache, tmp_path, monkeypatch, prefix):
-    cache = game_cache
-    script = install_fastboot_api_fixture(cache, tmp_path, monkeypatch)
-    before = {p: p.read_bytes() for p in cache['prior'].rglob('*') if p.is_file()}
-    argv, events, destination, _ = install_fake_windows_boundary(cache, tmp_path, monkeypatch)
-    argv += [*prefix, '--fastboot-hooks', '--game-cache-patch', str(cache['prior'])]
-    assert module.main() == 0
-    receipt = json.loads((destination / 'build-receipt.json').read_text())
-    hooks = receipt['fastboot_hooks']
-    assert hooks['execution'] == 'instrument(source, destination, elf)'
-    assert hooks['script']['sha256'] == module.digest(script)
-    assert hooks['interpreter']['sha256'] == module.digest(Path(sys.executable))
-    assert hooks['receipt']['sha256'] == module.digest(Path(hooks['receipt']['path']))
-    result = json.loads(Path(hooks['receipt']['path']).read_text())
-    final = Path(receipt['generated'])
-    stage = Path(hooks['raw_generated'])
-    assert result['source'] == str(stage)
-    assert stage != final and stage.name == ('text-generated' if '--text-hooks' in prefix else 'raw-generated')
-    assert result['hook_count'] == 4 and result['elf_sha256'] == module.digest(cache['elf'])
-    assert (final / 'unit.cpp').read_text().count('transformed root unit') == len(prefix)
-    assert (stage / 'unit_0013.cpp').read_bytes() == (cache['old'] / 'unit_0013.cpp').read_bytes()
-    assert (final / 'unit_0013.cpp').read_bytes() != (stage / 'unit_0013.cpp').read_bytes()
-    assert receipt['game_cache']['rebuilt_units'] == sorted(['unit_0013.cpp', *(['unit.cpp'] if prefix else [])])
-    assert receipt['game_cache']['objects']['registry.cpp']['prior'] == receipt['game_cache']['objects']['registry.cpp']['result']
-    assert {p: p.read_bytes() for p in before} == before
-    for mode in ['text', 'widescreen']:
-        if '--' + mode + '-hooks' in prefix:
-            assert Path(receipt[mode + '_hooks']['receipt']['path']).is_file()
-            assert not (stage / (mode + '-hooks-binding.json')).exists()
-    assert admit({**cache, 'prior': destination, 'generated': final})
-
-
-@pytest.mark.parametrize('failure', ['refusal', 'receipt', 'script', 'raw_source'])
-def test_fastboot_api_refusal_or_bound_input_drift_never_publishes(game_cache, tmp_path, monkeypatch, failure):
-    script = install_fastboot_api_fixture(game_cache, tmp_path, monkeypatch, refuse=failure == 'refusal')
-    def tamper(build, generated):
-        path = {'receipt': generated / 'fastboot-hooks-receipt.json', 'script': script,
-                'raw_source': tmp_path / 'obj/raw-generated/unit_0013.cpp'}[failure]
-        path.write_bytes(path.read_bytes() + b'\n')
-    argv, events, destination, out = install_fake_windows_boundary(
-        game_cache, tmp_path, monkeypatch, tamper_on_build=tamper if failure != 'refusal' else None)
-    argv += ['--fastboot-hooks', '--game-cache-patch', str(game_cache['prior'])]
-    with pytest.raises((ValueError, RuntimeError), match='unsupported fastboot source|fastboot transform inputs changed'):
-        module.main()
-    assert not destination.exists()
-    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
-    if failure == 'refusal':
-        assert events == ['translate']
 
 
 def portable_aot_source_roster():
@@ -1363,302 +1232,30 @@ def install_actual_pointer_fixture(cache, *, desktop=False, raw=False, recipe=Fa
                     '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'actual pointer ABI fixture'], check=True)
     source = module.source_identity(cache['runtime'], None)
     cache['elf'] = elf
-    cache['compile']['units'] = {p.name: module.LEGACY_FLAGS.copy() for p in cache['old'].glob('*.cpp')}
+    cache['compile']['units'] = {p.name: FIXTURE_FLAGS.copy() for p in cache['old'].glob('*.cpp')}
     cache['receipt'].update({'runtime_revision': source['revision'], 'runtime_source': source,
         'elf_sha256': module.digest(elf), 'bootstrap_entries': {k: hex(v) for k, v in module.bootstrap_entries(elf).items()},
         'game_compile': cache['compile'], 'game_inputs': module.game_inputs(cache['old'], cache['runtime'])})
     prepare_patch_archive(cache, [(p.name+'.obj', ('old:'+p.name).encode()) for p in cache['old'].glob('*.cpp')])
 
 
-@pytest.mark.parametrize('prefix', [[], ['--text-hooks', '--widescreen-hooks', '--fastboot-hooks']])
-def test_real_pointer_api_composes_last_and_rebuilds_only_its_actual_units(game_cache, tmp_path, monkeypatch, prefix):
-    cache = game_cache
-    if '--fastboot-hooks' in prefix:
-        install_fastboot_api_fixture(cache, tmp_path, monkeypatch)
-    install_actual_pointer_fixture(cache)
-    before = {p: p.read_bytes() for p in cache['prior'].rglob('*') if p.is_file()}
-    argv, events, destination, _ = install_fake_windows_boundary(cache, tmp_path, monkeypatch)
-    argv += [*prefix, '--pointer-hooks', '--game-cache-patch', str(cache['prior'])]
-    assert module.main() == 0
-    receipt = json.loads((destination / 'build-receipt.json').read_text())
-    hooks = receipt['pointer_hooks']
-    stage, final = Path(hooks['raw_generated']), Path(receipt['generated'])
-    assert stage.name == ('widescreen-generated' if prefix else 'raw-generated')
-    assert hooks['execution'] == 'instrument(source, destination, elf)'
-    transform = json.loads(Path(hooks['receipt']['path']).read_text())
-    assert transform['input']['elf']['sha256'] == module.digest(cache['elf'])
-    assert transform['instrumenter_sha256'] == hooks['script']['sha256']
-    assert len(transform['hooks']) == 5
-    assert set(hooks['staged_adapter_sources']) == set(module.POINTER_NATIVE_SOURCES.values())
-    expected = ['unit_0007.cpp', 'unit_0022.cpp', 'unit_0023.cpp', 'unit_0025.cpp', 'unit_006F.cpp']
-    assert receipt['game_cache']['rebuilt_units'] == sorted(expected + (['unit.cpp', 'unit_0013.cpp'] if prefix else []))
-    assert receipt['game_cache']['objects']['registry.cpp']['prior'] == receipt['game_cache']['objects']['registry.cpp']['result']
-    assert (stage / 'units.hpp').read_bytes() == (final / 'units.hpp').read_bytes()
-    assert 'at1_pointer_runtime.hpp' in (final / 'unit_0007.cpp').read_text()
-    for field in ['receipt', 'script', 'interpreter']:
-        assert hooks[field]['sha256'] == module.digest(Path(hooks[field]['path']))
-    assert {p: p.read_bytes() for p in before} == before
-    assert module.validate_game_cache(destination, cache['runtime'], cache['elf'], final, cache['compiler'], cache['compile'])
-
-
-@pytest.mark.parametrize('failure', ['unit', 'staged_source', 'receipt', 'raw_source'])
-def test_pointer_refusal_or_bound_input_drift_never_publishes(game_cache, tmp_path, monkeypatch, failure):
-    cache = game_cache
-    install_actual_pointer_fixture(cache)
-    if failure == 'unit':
-        with (cache['old'] / 'unit_0007.cpp').open('a') as stream:
-            stream.write('// unreviewed source rewrite\n')
-    if failure == 'staged_source':
-        # Even a reviewed dirty runtime cannot compile a different helper than
-        # the real instrumenter's source receipt claims.
-        path = cache['runtime'] / 'runtime/src/at1_pointer_runtime.cpp'
-        path.write_bytes(path.read_bytes() + b'// stale staged helper\n')
-        subprocess.run(['git', '-C', str(cache['runtime']), 'add', '.'], check=True)
-        subprocess.run(['git', '-C', str(cache['runtime']), '-c', 'user.name=Test fixture',
-                        '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'reviewed but stale helper'], check=True)
-    def tamper(build, generated):
-        path = generated / 'pointer-hooks-receipt.json' if failure == 'receipt' else tmp_path / 'obj/raw-generated/unit_0007.cpp'
-        path.write_bytes(path.read_bytes() + b'\n')
-    argv, events, destination, out = install_fake_windows_boundary(
-        cache, tmp_path, monkeypatch, tamper_on_build=tamper if failure in ['receipt', 'raw_source'] else None)
-    argv += ['--pointer-hooks', '--game-cache-patch', str(cache['prior'])]
-    with pytest.raises((ValueError, RuntimeError), match='unit SHA-256 drift|staged adapter source binding drift|pointer transform inputs changed'):
-        module.main()
-    assert not destination.exists()
-    assert json.loads((out / 'build-receipt.json').read_text())['status'] == 'failed'
-    if failure in ['unit', 'staged_source']:
-        assert events == ['translate']
-
-@pytest.mark.parametrize('prefix', [[], ['--text-hooks', '--fastboot-hooks', '--widescreen-hooks']])
-def test_unified_desktop_builder_actual_chain_and_ten_bound_sources(game_cache, tmp_path, monkeypatch, prefix):
-    cache=game_cache
-    install_actual_pointer_fixture(cache, desktop=True, raw=bool(prefix))
-    # All script/API transformations run for real; only Windows execution is a
-    # recording boundary. No native game compile or process launch is claimed.
-    argv, events, destination, _ = install_fake_windows_boundary(cache, tmp_path, monkeypatch, real_transforms=True)
-    argv += [*prefix, '--pointer-hooks', '--dialogue-pointer-hooks', '--game-cache-patch', str(cache['prior'])]
-    assert module.main()==0
-    receipt=json.loads((destination/'build-receipt.json').read_text())
-    assert list(k for k in receipt if k.endswith('_hooks')) == [
-        *(['text_hooks','fastboot_hooks','widescreen_hooks'] if prefix else []),
-        'dialogue_pointer_hooks','pointer_hooks','menu_keyboard_hooks']
-    final=Path(receipt['generated'])
-    transformed=json.loads((final/'pointer-hooks-receipt.json').read_text())
-    assert transformed['desktop_modal'] is True
-    assert len(transformed['hooks'])==14
-    assert set(receipt['pointer_hooks']['staged_adapter_sources'])==set(module.DESKTOP_NATIVE_SOURCES.values())
-    for unit in ['unit_0007.cpp','unit_000F.cpp','unit_0010.cpp','unit_006F.cpp']:
-        text=(final/unit).read_text()
-        assert 'ps2::at1_desktop_pointer::session()' in text
-        assert 'ps2::at1_dialogue_pointer::session()' not in text
-        assert 'ps2::at1_pointer::session()' not in text
-    assert Path(receipt['pointer_hooks']['raw_generated']).name=='dialogue_pointer-generated'
-    assert receipt['pointer_hooks']['execution']=='instrument(source, destination, elf, desktop_modal=True)'
-    # Tainted staged coordinator is refused even if all generated hashes agree.
-    target=cache['runtime']/'runtime/src/at1_desktop_pointer.cpp'
-    target.write_bytes(target.read_bytes()+b'// taint\n')
-    with pytest.raises(ValueError,match='staged adapter source binding drift'):
-        module.validate_pointer_sources(cache['runtime'],transformed)
-
-
-@pytest.mark.parametrize('prefix', [[], ['--text-hooks', '--fastboot-hooks', '--widescreen-hooks']])
-def test_recipe_builder_actual_full_pipeline_and_bound_native_setter(game_cache, tmp_path, monkeypatch, prefix):
-    cache = game_cache
-    install_actual_pointer_fixture(cache, desktop=True, raw=bool(prefix), recipe=True)
-    argv, events, destination, _ = install_fake_windows_boundary(cache, tmp_path, monkeypatch, real_transforms=True)
-    argv += [*prefix, '--pointer-hooks', '--dialogue-pointer-hooks', '--recipe-pointer-hooks',
-             '--game-cache-patch', str(cache['prior'])]
-    assert module.main() == 0
-    receipt = json.loads((destination/'build-receipt.json').read_text())
-    hooks = receipt['recipe_pointer_hooks']
-    final = Path(receipt['generated'])
-    transformed = json.loads((final/'recipe-pointer-hooks-receipt.json').read_text())
-    assert transformed['desktop_modal'] is True and transformed['default_inert'] is False
-    assert transformed['original_setter_adapter_required'] is False
-    assert Path(hooks['raw_generated']).name == 'pointer-generated'
-    monkeypatch.syspath_prepend(str(ROOT/'tools'))
-    import instrument_recipe_pointer_units as recipe
-    current = (final/'unit_0007.cpp').read_text()
-    before = (Path(hooks['raw_generated'])/'unit_0007.cpp').read_text()
-    assert recipe.desktop_selector_original(current) == recipe.desktop_selector_original(before)
-    assert current.count('.shop_quantity_pressed(') == 6
-    assert '.selector_cancel_pressed(' in current
-    assert 'session().recipe_observe' in (final/'unit_0084.cpp').read_text()
-    assert set(hooks['staged_adapter_sources']) == set(module.RECIPE_DESKTOP_NATIVE_SOURCES.values())
-    assert hooks['setter_sources'] == {name: module.file_binding(cache['runtime']/name) for name in
-        ('runtime/src/kernel.cpp', 'runtime/include/ps2/recipe_pointer_setter.hpp', 'runtime/include/ps2/items_target_setter.hpp')}
-    assert module.validate_game_cache(destination, cache['runtime'], cache['elf'], final, cache['compiler'], cache['compile'])
-
-
-def test_recipe_builder_requires_single_desktop_owner(tmp_path, monkeypatch):
+def test_retired_recipe_hook_switch_is_rejected(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', str(tmp_path), '--translator', str(tmp_path),
         '--elf', str(tmp_path), '--generated', str(tmp_path), '--destination', str(tmp_path), '--recipe-pointer-hooks'])
     with pytest.raises(SystemExit) as error:
         module.main()
     assert error.value.code == 2
+    assert 'unrecognized arguments: --recipe-pointer-hooks' in capsys.readouterr().err
 
 
-def test_ui_text_requires_text_hooks_before_touching_inputs(tmp_path, monkeypatch, capsys):
+def test_retired_ui_hook_switch_is_rejected_before_touching_inputs(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', str(tmp_path/'missing'),
         '--translator', str(tmp_path), '--elf', str(tmp_path), '--generated', str(tmp_path),
         '--destination', str(tmp_path), '--ui-text-hooks'])
     with pytest.raises(SystemExit) as error:
         module.main()
     assert error.value.code == 2
-    assert '--ui-text-hooks requires --text-hooks' in capsys.readouterr().err
-
-
-@pytest.mark.parametrize('pipeline', ['text-ui', 'desktop-ui', 'v9-cache'])
-@pytest.mark.parametrize('with_names', [False, True])
-def test_actual_ui_snapshot_apply_is_last_and_preserves_composed_cache_inputs(
-        game_cache, tmp_path, monkeypatch, pipeline, with_names):
-    """Real retail source transforms; only Windows compilation is a fixture."""
-    cache = game_cache
-    full = pipeline != 'text-ui'
-    install_actual_pointer_fixture(cache, desktop=True, raw=True, recipe=True, ru=True)
-    if with_names:
-        stage_name_sources(cache['runtime'])
-        bind_fixture_runtime(cache)
-    template = cache['old']
-    if pipeline == 'v9-cache':
-        private = Path(__import__('os').environ.get('AT1_PRIVATE_ROOT', '/home/xipong/agent-work-main/builds/ArTonelicoNative/private'))
-        v9 = private / 'generated/retail-2f0a3fe2-desktop-v9'
-        if not v9.is_dir():
-            pytest.skip('private desktop-v9 generated fixture is not available')
-        old = tmp_path / 'prior-v9-generated'
-        old.mkdir()
-        for path in template.iterdir():
-            source = v9 / path.name if path.name.startswith('unit_') and path.suffix == '.cpp' else path
-            shutil.copy2(source, old / path.name)
-        cache['old'] = old
-        cache['receipt']['generated'] = str(old)
-        cache['receipt']['game_inputs'] = module.game_inputs(old, cache['runtime'])
-        prepare_patch_archive(cache, [(p.name+'.obj', ('v9:'+p.name).encode()) for p in old.glob('*.cpp')])
-    before = {p: p.read_bytes() for p in [*cache['prior'].rglob('*'), *cache['old'].iterdir()] if p.is_file()}
-    argv, events, destination, _ = install_fake_windows_boundary(
-        cache, tmp_path, monkeypatch, real_transforms=True, translation_source=template)
-    # Deliberately put UI first on argv: transform dependency order is fixed.
-    argv += ['--ui-text-hooks', '--text-hooks', '--game-cache-patch', str(cache['prior'])]
-    if with_names:
-        argv += ['--name-text-hooks']
-    if full:
-        argv += ['--recipe-pointer-hooks', '--pointer-hooks', '--dialogue-pointer-hooks',
-                 '--widescreen-hooks', '--fastboot-hooks']
-    assert module.main() == 0
-    receipt = json.loads((destination/'build-receipt.json').read_text())
-    modes = ['text', *(['fastboot', 'widescreen', 'dialogue_pointer', 'pointer', 'recipe_pointer', 'menu_keyboard'] if full else []), 'ui_text', *(['name_text'] if with_names else [])]
-    assert [key for key in receipt if key.endswith('_hooks')] == [mode+'_hooks' for mode in modes]
-    hook = receipt['ui_text_hooks']
-    stage, final = Path(hook['raw_generated']), Path(receipt['generated'])
-    ui_final = Path(receipt['name_text_hooks']['raw_generated']) if with_names else final
-    assert stage.name == ('menu_keyboard-generated' if full else 'text-generated')
-    assert final != stage and not (stage/'ui_text-hooks-binding.json').exists()
-    transformed = json.loads(Path(hook['receipt']['path']).read_text())
-    assert transformed['format'] == 'at1-ui-unit-output-v1'
-    assert transformed['input']['elf_sha256'] == module.digest(cache['elf'])
-    assert set(transformed['hooks']) == {'0013233C', '001324FC', '00132AF0', '00132C0C', '00132E34'}
-    assert set(transformed['hooks'].values()) == {'unit_000C.cpp'}
-    assert transformed['delegated_metrics'] == ['001321D4', '00132CD8']
-    ui_sources = {**module.RU_NATIVE_SOURCES, **module.SYSTEM_NATIVE_SOURCES}
-    assert hook['staged_module_sources'] == {ui_sources[name]: value
-                                           for name, value in transformed['module_sources'].items()}
-    assert receipt['canonical_native_sources'] == module.validate_native_sources(cache['runtime'], ui_text_hooks=True)
-    assert set(transformed['module_sources']) == {
-        'native/at1_ui_text.hpp', 'native/at1_ui_text.cpp', 'native/at1_text_layout.hpp',
-        'native/at1_input_prompts.hpp', 'native/at1_input_prompts.cpp',
-        'native/at1_system_menu.hpp', 'native/at1_system_menu.cpp', 'native/at1_native_ui.hpp',
-        'native/at1_pc_settings_model.hpp',
-    }
-    # Exact inverse of ONLY the last UI stage recovers every preceding byte,
-    # including widescreen's inlined metric/packet statements and all sidecars.
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_ui_text_units as ui_transform
-    direct = ui_transform.inverse_text_layout((ui_final/'unit_000C.cpp').read_text()).removeprefix('#include "at1_ui_text.hpp"\n#include "at1_input_prompts.hpp"\n')
-    for pc in transformed['hooks']:
-        direct = direct.replace(f'    if (ps2::at1_ui_text::observe(c, 0x{pc}u)) return;\n', '', 1)
-    import re
-    direct = re.sub(r'^    if \(ps2::at1_input_prompts::observe\(c, 0x[0-9A-F]+u(?:, ps2::at1_ui_text::prompt_source_identity\(c, 0x[0-9A-F]+u\))?\)\) return;\n','',direct,flags=re.M)
-    assert direct.encode() == (stage/'unit_000C.cpp').read_bytes()
-    system = transformed['system_widgets']
-    assert system['entry'] == '002CD860' and system['unit'] == 'unit_0073.cpp'
-    monkeypatch.syspath_prepend(str(ROOT / 'tools'))
-    import instrument_ui_text_units as ui_transform
-    prefix = (ui_transform.system_widget_prefix(system['binding']) +
-              ui_transform.system_page_prefix(transformed['system_page']['binding']))
-    system_source = (ui_final/system['unit']).read_text()
-    assert system_source.startswith(prefix)
-    system_inverse = system_source[len(prefix):].replace(
-        '    if (ps2::at1_system_menu::prepare(c, at1_system_menu_binding)) return;\n', '', 1)
-    for call in ui_transform.page_insertions(ui_transform.load_profile()).values():
-        assert system_inverse.count(call) == 1
-        system_inverse = system_inverse.replace(call, '', 1)
-    release = 'ps2::at1_system_menu::release_page(c, at1_system_page_binding); '
-    assert system_inverse.count(release) == 1
-    system_inverse = system_inverse.replace(release, '', 1)
-    system_inverse = ui_transform.page_mouse_reads(system_inverse, inverse=True)
-    assert system_inverse.encode() == (stage/system['unit']).read_bytes()
-    list_unit = 'unit_0005.cpp'
-    list_prefix = '#include "at1_system_menu.hpp"\n' + ui_transform.system_page_prefix(transformed['system_page']['binding'])
-    list_source = (ui_final/list_unit).read_text()
-    assert list_source.startswith(list_prefix)
-    list_inverse = list_source[len(list_prefix):]
-    insertion = ui_transform.native_list_insertion()
-    assert list_inverse.count('L_001163E4:\n' + insertion) == 1
-    list_inverse = ui_transform.native_list_original(list_inverse)
-    assert list_inverse.encode() == (stage/list_unit).read_bytes()
-    for path in stage.iterdir():
-        if path.name not in ('unit_000C.cpp', system['unit'], list_unit):
-            assert (ui_final/path.name).read_bytes() == path.read_bytes()
-    if with_names:
-        name_hook = receipt['name_text_hooks']
-        name_stage = json.loads(Path(name_hook['receipt']['path']).read_text())
-        assert name_stage['hooks'] == {'00116588': 'unit_0005.cpp', '00117640': 'unit_0005.cpp'}
-        assert name_stage['outline']['radius_pixels'] == 1
-        assert (name_stage['outline']['white_passes'], name_stage['outline']['fill_passes']) == (8, 1)
-        assert name_hook['staged_module_sources'] == {
-            module.NAME_NATIVE_SOURCES[name]: value for name, value in name_stage['module_sources'].items()}
-        inverse = (final/'unit_0005.cpp').read_text().removeprefix('#include "at1_name_text.hpp"\n')
-        inverse = inverse.replace('    if (ps2::at1_name_text::observe(c, 0x00116588u)) return;\n', '', 1)
-        inverse = inverse.replace('    if (ps2::at1_name_text::next_pass(c)) goto L_00117638;\n', '', 1)
-        assert inverse.encode() == (ui_final/'unit_0005.cpp').read_bytes()
-        for path in ui_final.iterdir():
-            if path.name != 'unit_0005.cpp':
-                assert (final/path.name).read_bytes() == path.read_bytes()
-        assert sum(p.read_text().count('if (ps2::at1_name_text::observe') for p in final.glob('*.cpp')) == 1
-        assert sum(p.read_text().count('if (ps2::at1_name_text::next_pass') for p in final.glob('*.cpp')) == 1
-    assert sum(p.read_text().count('if (ps2::at1_text::observe') for p in final.glob('*.cpp')) == 9
-    assert sum(p.read_text().count('if (ps2::at1_ui_text::observe') for p in final.glob('*.cpp')) == 5
-    for mode in modes:
-        for field in ['script', 'interpreter', 'receipt', *(['binding'] if mode in ('text', 'widescreen', 'ui_text', 'name_text') else [])]:
-            value = receipt[mode+'_hooks'][field]
-            assert value['sha256'] == module.digest(Path(value['path']))
-    expected = ['unit_000C.cpp', 'unit_000F.cpp', 'unit_0022.cpp', 'unit_0025.cpp']
-    if pipeline == 'desktop-ui':
-        expected += ['unit_0005.cpp', 'unit_0007.cpp', 'unit_0008.cpp', 'unit_0010.cpp', 'unit_0013.cpp',
-                     'unit_0023.cpp', 'unit_0028.cpp', 'unit_006F.cpp', 'unit_0084.cpp',
-                     'unit_0085.cpp', 'unit_0090.cpp']
-    elif pipeline == 'v9-cache':
-        expected = ['unit_000C.cpp', 'unit_0022.cpp']
-    if with_names:
-        expected = sorted(set(expected) | {'unit_0005.cpp'})
-    expected = sorted(set(expected) | {'unit_0005.cpp', 'unit_0010.cpp', 'unit_0073.cpp'}) # native UI list, named dialogue and original System widgets
-    if pipeline == 'desktop-ui':
-        # Current menu/preview observers own additional units. Derive the exact
-        # rebuild oracle from bytes, independently of the build's cache planner,
-        # while retaining the established core-unit coverage assertion.
-        changed = {p.name for p in final.glob('unit_*.cpp')
-                   if p.read_bytes() != (cache['old']/p.name).read_bytes()}
-        assert set(expected) <= changed
-        expected = sorted(changed)
-    patch = receipt['game_cache']
-    assert patch['rebuilt_units'] == sorted(expected)
-    assert patch['reused_units'] == sorted({p.name for p in cache['old'].glob('*.cpp')} - set(expected))
-    for unit in patch['reused_units']:
-        assert patch['objects'][unit]['prior'] == patch['objects'][unit]['result']
-    assert {p: p.read_bytes() for p in before} == before
-    assert 'ui_text-snapshot' in events and 'ui_text-apply' in events and 'delta-build' in events
-    assert module.validate_game_cache(destination, cache['runtime'], cache['elf'], final,
-                                      cache['compiler'], cache['compile'])
+    assert 'unrecognized arguments: --ui-text-hooks' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('artifact', ['binding', 'receipt', 'raw_source', 'staged_source', 'staged_system'])
@@ -1670,12 +1267,11 @@ def test_ui_bound_artifact_drift_never_publishes(game_cache, tmp_path, monkeypat
     def tamper(build, generated):
         path = {'binding': generated/'ui_text-hooks-binding.json',
                 'receipt': generated/'at1-ui-instrumentation.json',
-                'raw_source': tmp_path/'obj/text-generated/unit.cpp',
+                'raw_source': tmp_path/'obj/battle_pointer-generated/unit.cpp',
                 'staged_source': cache['runtime']/'runtime/src/at1_ui_text.cpp',
                 'staged_system': cache['runtime']/'runtime/src/at1_system_menu.cpp'}[artifact]
         path.write_bytes(path.read_bytes()+b'\n')
     argv, events, destination, out = install_fake_windows_boundary(cache, tmp_path, monkeypatch, tamper_on_build=tamper)
-    argv += ['--text-hooks', '--ui-text-hooks']
     with pytest.raises((RuntimeError, ValueError), match='ui_text transform inputs changed|runtime source is modified'):
         module.main()
     assert not destination.exists()
@@ -1712,9 +1308,6 @@ def test_ui_instrumenter_module_source_claim_must_match_staged_canonical_sources
             path.write_text(json.dumps(receipt))
         return result
     monkeypatch.setattr(module.subprocess, 'run', drift)
-    argv += ['--text-hooks', '--ui-text-hooks']
-    if mode == 'name_text':
-        argv += ['--name-text-hooks']
     with pytest.raises(ValueError, match=('UI' if mode=='ui_text' else 'Name')+' module source binding drift') as error:
         module.main()
     assert source in str(error.value)
@@ -1762,17 +1355,17 @@ def test_patch_still_checks_old_header_after_changed_roots_drop_that_include(gam
         admit(cache, patch=True)
 
 
-def test_name_hooks_require_ui_before_touching_inputs(tmp_path, monkeypatch, capsys):
+def test_retired_name_hook_switch_is_rejected_before_touching_inputs(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sys, 'argv', ['build_windows.py', '--runtime', str(tmp_path/'missing'),
         '--translator', str(tmp_path), '--elf', str(tmp_path), '--generated', str(tmp_path),
-        '--destination', str(tmp_path), '--text-hooks', '--name-text-hooks'])
+        '--destination', str(tmp_path), '--name-text-hooks'])
     with pytest.raises(SystemExit) as error:
         module.main()
     assert error.value.code == 2
-    assert '--name-text-hooks requires --ui-text-hooks' in capsys.readouterr().err
+    assert 'unrecognized arguments: --name-text-hooks' in capsys.readouterr().err
 
 
-def test_name_sources_are_an_optional_complete_canonical_group(fixture_repo):
+def test_native_name_sources_require_the_complete_canonical_pair(fixture_repo):
     expected = stage_ru_sources(fixture_repo)
     assert module.validate_native_sources(fixture_repo) == expected
     with pytest.raises(ValueError, match='source missing'):
@@ -1826,7 +1419,6 @@ def test_every_staged_name_mirror_is_required_even_without_flag(fixture_repo, pu
         module.validate_native_sources(fixture_repo)
 
 
-
 @pytest.mark.parametrize('mutation', [None, 'status', 'elf', 'translator', 'source', 'missing-source', 'output', 'bootstrap'])
 def test_portable_raw_reuse_rejects_identity_drift(tmp_path, monkeypatch, mutation):
     # Invented tiny bytes exercise the reuse verifier, not retail translation.
@@ -1858,11 +1450,13 @@ def test_portable_raw_reuse_rejects_identity_drift(tmp_path, monkeypatch, mutati
         with pytest.raises(AssertionError):fresh_raw_generated(tmp_path/'unavailable-history')
 
 
-def test_alternate_battle_flush_receipts_match_their_version():
+def test_only_current_battle_flush_receipts_are_accepted():
     hooks = {pc: 'unit_0001.cpp' for pc in ('001069D0', '001068C0', '00106A90', '00106320')}
     hooks.update({'00118B58': 'unit_0006.cpp', '00116690': 'unit_0005.cpp', '00114A04': 'unit_0005.cpp'})
-    for version, admitted, rejected in ((1, '00106B6C', '00106BF4'), (2, '00106BF4', '00106B6C')):
-        fmt = f'at1-texture-label-unit-output-v{version}'
-        assert module.valid_texture_label_hooks({'format': fmt, 'hooks': {**hooks, admitted: 'unit_0001.cpp'}})
-        assert not module.valid_texture_label_hooks({'format': fmt, 'hooks': {**hooks, rejected: 'unit_0001.cpp'}})
-    assert not module.valid_texture_label_hooks({'format': 'unknown', 'hooks': hooks})
+    current = {'format': 'at1-texture-label-unit-output-v2',
+               'hooks': {**hooks, '00106BF4': 'unit_0001.cpp'}}
+    assert module.valid_texture_label_hooks(current)
+    for fmt, flush in [('at1-texture-label-unit-output-v1', '00106B6C'),
+                       ('at1-texture-label-unit-output-v2', '00106B6C'),
+                       ('unknown', '00106BF4')]:
+        assert not module.valid_texture_label_hooks({'format': fmt, 'hooks': {**hooks, flush: 'unit_0001.cpp'}})

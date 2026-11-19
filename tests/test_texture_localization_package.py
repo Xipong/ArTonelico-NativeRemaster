@@ -12,18 +12,8 @@ import test_package_port as ep
 def texture_export():
     t=ep.ExportTests();t.setUp();p=ep.port
     try:
-        # Entire HD adapter is invented here: no snapshot of the changing lane.
-        for public,staged in p.HD_NATIVE_SOURCES.items():
-            data=b'// controlled native HD fixture\n'
-            if public.endswith('xxhash.h'):data=b'/* xxHash BSD 2-Clause License Copyright fixture AS IS */\n'
-            ep.put(t.project,public,data);ep.put(t.runtime,staged,data)
-        ep.put(t.project,p.HD_SAMPLING_SOURCE,b'// controlled sampler\n')
-        ep.put(t.runtime,'runtime/src/gs/gpu/gs.wgsl',b'// controlled sampler\n')
-        ep.put(t.runtime,'CMakeLists.txt','add_library(runtime runtime/src/gs/gpu/at1_hd_textures.cpp)\n')
-        t.native_receipt['native_hd']=t.hd_stamp()
-        t.native_receipt['canonical_native_sources']=t.hd_stamp()['source_files']
-        t.native_receipt['elf_sha256']=p.RESOURCE_ELF_SHA;t.rebind_runtime_receipt()
-        t.launcher_receipt['accepted_elf_sha256']=p.RESOURCE_ELF_SHA;ep.json_put(t.lb,'launcher-build.json',t.launcher_receipt)
+        # The production HD modules and all native producers are mandatory;
+        # only the localized DDS and its source metadata are invented here.
         root=t.root/'localized input';key='1234-00000000'
         data=bytearray(136);data[:4]=b'DDS ';struct.pack_into('<I',data,4,124);struct.pack_into('<II',data,12,4,4)
         struct.pack_into('<I',data,76,32);data[84:88]=b'DXT1'
@@ -41,7 +31,7 @@ def texture_export():
 
 def test_real_optional_export_inventory_and_source_exclusion(texture_export):
     t,root,_=texture_export;p=ep.port
-    result=t.call('--texture-localization',str(root),'--renderer','native')
+    result=t.call('--texture-localization',str(root))
     assert result['provenance']['texture_localization']['coverage_verified'] is False
     assert p.verify_archive(t.destination)['kind']=='player'
     t.destination=t.root/'source.zip'

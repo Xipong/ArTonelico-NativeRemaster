@@ -38,19 +38,14 @@ def host_case(tmp_path, monkeypatch, *, active=True):
     case = ep.ExportTests()
     case.setUp()
     try:
-        # These headers serve the ordinary host, with no RU or desktop adapters.
-        for name in ep.port.RU_NATIVE_FILES:
-            (case.project / 'native' / name).unlink()
-            (case.runtime / ep.port.runtime_native_path(name)).unlink()
         for name, consumer in HEADERS.items():
             data = (ROOT / 'native' / name).read_bytes()
             ep.put(case.project, 'native/' + name, data)
             ep.put(case.runtime, consumer, '#include "' + name + '"\n' if active else '// self-contained legacy host\n')
             if active:
                 ep.put(case.runtime, 'runtime/include/' + name, data)
-        if active:
-            case.native_receipt['canonical_native_sources'] = {
-                'native/' + name: ep.port.digest(case.project / 'native' / name) for name in HEADERS}
+            else:
+                (case.runtime / 'runtime/include' / name).unlink()
         case.rebind_runtime_receipt()
         yield case
     finally:
@@ -58,11 +53,11 @@ def host_case(tmp_path, monkeypatch, *, active=True):
 
 
 @pytest.mark.parametrize('source', [True, False])
-def test_host_only_exports_bind_support_headers(tmp_path, monkeypatch, source):
+def test_complete_native_exports_bind_host_support_headers(tmp_path, monkeypatch, source):
     with host_case(tmp_path, monkeypatch) as case:
         case.call(source=source)
         manifest = ep.port.verify_archive(case.destination)
-        assert 'texture_label_source_files' not in manifest['provenance']
+        assert 'texture_label_source_files' in manifest['provenance']
         for name in HEADERS:
             assert 'native/' + name in manifest['provenance']['canonical_native_sources']
         if source:
@@ -75,7 +70,7 @@ def test_player_refuses_unbound_host_dependency(tmp_path, monkeypatch):
     with host_case(tmp_path, monkeypatch) as case:
         case.native_receipt['canonical_native_sources'].pop('native/at1_utf8.hpp')
         ep.json_put(case.nb, 'build-receipt.json', case.native_receipt)
-        assert 'host support producer/source inventory mismatch' in case.call(success=False)['error']
+        assert 'complete native producer/source inventory mismatch' in case.call(success=False)['error']
 
 
 def test_source_consumer_still_requires_headers_after_records_are_removed(tmp_path, monkeypatch):
@@ -90,15 +85,16 @@ def test_source_consumer_still_requires_headers_after_records_are_removed(tmp_pa
             'native/' + name: None,
             'upstream/runtime/runtime/include/' + name: None,
         }, remove_bindings)
-        with pytest.raises(ValueError, match='host support canonical/runtime inventory mismatch'):
+        with pytest.raises(ValueError, match='archive complete runtime source inventory mismatch'):
             ep.port.verify_archive(changed)
 
 
 @pytest.mark.parametrize('source', [True, False])
-def test_unused_canonical_headers_do_not_change_legacy_runtime(tmp_path, monkeypatch, source):
+def test_self_contained_host_cannot_omit_native_profile_headers(tmp_path, monkeypatch, source):
     with host_case(tmp_path, monkeypatch, active=False) as case:
-        case.call(source=source)
-        assert ep.port.verify_archive(case.destination)['kind'] == ('source' if source else 'player')
+        result = case.call(source=source, success=False)
+        assert 'missing regular input' in result['error']
+        assert not case.destination.exists()
 
 
 def test_only_real_includes_activate_host_support(tmp_path):

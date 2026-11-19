@@ -172,7 +172,7 @@ void scheduled_ownership_and_deadlines() {
 void persisted_live_rate_changes(const std::filesystem::path &directory) {
     host_settings::Session session;
     session.path = directory / "presentation-settings.ini";
-    const settings::Settings unrelated{{"language", "ru-opening"}, {"no_limit", "0"}, {"iso", "disc 日本.iso"}};
+    const settings::Settings unrelated{{"language", "ru-opening"}, {"no_limit", "0"}, {"music_pack", "music 日本/pack.txt"}};
     settings::atomic_ini(session.path, unrelated);
     hp::Boundary boundary;
     boundary.ee_vblank();

@@ -865,7 +865,7 @@ fn hd_tap(s: Setup, hx: i32, hy: i32) -> u32 {
     let ys = i32(height / data[h + 6u]);
     let x = u32(clamp(hd_wrap(hx + ox * xs, xs, 1 << s.tw, mode(s, 24u, 2u), s.minu, s.maxu) - ox * xs, 0, i32(width) - 1));
     let y = u32(clamp(hd_wrap(hy + oy * ys, ys, 1 << s.th, mode(s, 26u, 2u), s.minv, s.maxv) - oy * ys, 0, i32(height) - 1));
-    let fmt = data[h + 7u] & 255u; // descriptor high bits are replacement-only sampling policy
+    let fmt = data[h + 7u] & 255u; // high bits are replacement sampling policy
     if (fmt == 4u || fmt == 5u) {
         let base = data[h];
         let pixel = y * width + x;

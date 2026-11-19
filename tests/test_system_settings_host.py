@@ -12,7 +12,24 @@ def test_original_system_page_host_transaction(tmp_path):
     source = (ROOT / 'upstream/runtime/host/window.cpp').read_text()
     begin = source.index('bool edit_player_setting(')
     end = source.index('void toggle_fullscreen()', begin)
-    (tmp_path / 'system-settings-owner.inc').write_text(source[begin:end])
+    # The text-catalog loader has its own real-consumer test; keep this fixture
+    # scoped to the transaction and the page bridge.
+    catalog = source.index('void load_pc_settings_text(', begin)
+    bridge = source.index('bool g_system_settings = ', catalog)
+    # These boundaries are unreachable in this display-transaction fixture.
+    # Real controls capture/assignment and audio labels have dedicated tests.
+    boundaries = r'''
+#include "keymap.hpp"
+bool g_system_controls=false,g_controls_wait_release=false;
+unsigned g_controls_page=0;int g_controls_capture=-1;std::string g_controls_note;
+keymap::Config g_keys{};
+namespace keymap {std::string keys_text(const Config&,int){std::abort();}}
+struct ControlsDesktopBoundary {void suppress(){std::abort();}}g_desktop;
+struct ControlsPortBoundary {void suspend(){std::abort();}}g_port_gate[2];
+bool write_key_lines(const std::vector<int>&){std::abort();}
+std::string audio_output_label(const std::string&){std::abort();}
+'''
+    (tmp_path / 'system-settings-owner.inc').write_text(boundaries + source[begin:catalog] + source[bridge:end])
     binary = tmp_path / 'system-settings-host'
     compiler = shlex.split(os.environ.get('CXX') or shutil.which('c++') or '')
     assert compiler, 'C++20 compiler required'

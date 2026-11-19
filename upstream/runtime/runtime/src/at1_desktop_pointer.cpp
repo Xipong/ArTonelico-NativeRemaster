@@ -196,8 +196,8 @@ void Coordinator::cancel() {
     framework_={};framework_depth_=0;equipment_object_=equipment_entry_stack_=0;equipment_ready_=false;
     battle_identity_={}; battle_setup_sp_=battle_setup_owner_=battle_turn_=0;
 }
-void Coordinator::set_environment(bool focus, bool external, bool wide, std::uint64_t revision) {
-    const auto next=::at1::input::InteractionEnvironment::capture(focus,external,wide,revision);
+void Coordinator::set_environment(bool focus, bool wide, std::uint64_t revision) {
+    const auto next=::at1::input::InteractionEnvironment::capture(focus,wide,revision);
     if (environment_!=next) {
         revoke(); owner_=Owner::none;
         serial(epoch_);
@@ -996,7 +996,7 @@ void Coordinator::menu_keyboard_observe(Cpu &c, std::uint32_t pc, std::span<cons
 }
 void Coordinator::refresh(std::span<const std::uint8_t> ram, bool start_collection) {
     const auto env=transport_.environment();
-    if (env.published) set_environment(env.focused,env.external,env.widescreen,env.viewport_revision);
+    if (env.published) set_environment(env.focused,env.widescreen,env.viewport_revision);
     const auto frame=ps2::frame_count();
 
     if (!enabled_ || !environment_.available() || !clock_ok(frame)) { handoff(Owner::none); return; }

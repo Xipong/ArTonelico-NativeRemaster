@@ -18,10 +18,7 @@ struct Config{int look=1,mouse_stick=0,binding=10;};
 enum {Circle,Cross,Triangle};
 void parse(const std::string &text,Config &c,std::vector<std::string>&){c.binding=text=="custom keys"?77:10;}
 std::string keys_text(const Config&,int){return "Key";}
-}
-namespace at1_host_input {
-keymap::Config defaults(){return {};}
-bool upgrade_stock(keymap::Config&){return false;}
+Config defaults(){return {};}
 std::string default_file_text(){return "default keys";}
 }
 keymap::Config g_keys;

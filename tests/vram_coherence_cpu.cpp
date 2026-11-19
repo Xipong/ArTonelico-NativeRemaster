@@ -11,9 +11,7 @@
 constexpr std::uint32_t kMemorySize = 4u << 20, kClutSlots = 2048;
 std::uint8_t g_memory[kMemorySize];
 std::vector<std::uint32_t> g_swizzle;
-bool g_dec_on = true, g_live = false;
-namespace hw { bool on = false; bool enabled() { return on; } }
-namespace hwcache { bool g_on = false; }
+bool g_dec_on = true;
 struct Hd { bool on = false; bool enabled() const { return on; } } g_hd;
 std::uint32_t g_clut_slot = 0;
 struct Batch {
@@ -121,7 +119,7 @@ void clut_oracle() {
             stamp_pages({p*8192ull, p*8192ull+1}, false);
             require(current_clut_reusable(r.data()), "unrelated page needlessly invalidated palette"); unrelated = true;
         }
-        for (bool* gate : {&g_live, &hw::on, &hwcache::g_on, &g_hd.on}) {
+        for (bool* gate : {&g_hd.on}) {
             *gate = true; require(!current_clut_reusable(r.data()), "unsupported VRAM owner accepted"); *gate = false;
         }
         g_dec_on = false; require(!current_clut_reusable(r.data()), "disabled cache accepted certificate"); g_dec_on = true;

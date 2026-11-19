@@ -25,13 +25,13 @@ or access token is needed. Unknown upstreams or missing legal texts fail closed.
 Runtime/IPU and LLVM/MinGW notices are included explicitly.
 
 This applies the documented source-bound pipeline:
-text → fastboot → widescreen → dialogue → pointer → recipe → battle → UI →
+text → fastboot → widescreen → dialogue → pointer → recipe → menu keyboard → battle → UI →
 name → resource → audio → texture labels. It builds fresh game/runtime archives,
 not stale binaries from an old release. The retail ELF already present in this
 private repository is verified by its exact hash and is used only during build.
 
 The 7-day Actions artifact is a **runtime binary bundle**, not a full PLAYER:
-`ArTonelico.exe`, launcher, SDL/compiler DLLs, notices and a receipt. Upload is
+`ArTonelico.exe` with its embedded entrypoint, SDL/compiler DLLs, notices and a receipt. Upload is
 success-only and an explicit artifact allowlist rejects extra files. No disc,
 ELF, imported resources, generated game C++, archive caches, localization or font
 files/catalogs are included. Existing licensed assets/config/localization and
@@ -40,14 +40,14 @@ user-owned game data must be supplied separately in a fresh matching PLAYER copy
 For battle captions add the private, matching `menu.at1labels` locally, then run:
 
 ```text
-ArTonelicoLauncher.exe --renderer native --language ru-opening --native-battle-names 1 --native-battle-commands 1
+ArTonelico.exe --language ru-opening --native-battle-names 1 --native-battle-commands 1
 ```
 
-CI checks launcher `--help` through an actual Windows process, compiles/runs the
-caption preparation and launcher source-function fixtures, and validates source
+CI checks the embedded player `--help` through an actual Windows process, compiles/runs the
+caption preparation and source-function fixtures, and validates source
 mirrors. The retail caption consumer test is explicitly skipped without its
 private catalog. CI does **not** run the game, GPU rendering, sound or a complete
-Windows launcher child/ISO test suite. A green build is not visual acceptance.
+Windows installed-data/input test suite. A green build is not visual acceptance.
 
 Offline workflow/packaging checks:
 

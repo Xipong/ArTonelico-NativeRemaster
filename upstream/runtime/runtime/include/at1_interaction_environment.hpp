@@ -2,7 +2,7 @@
 #include <cstdint>
 namespace at1::input {
 // Native interaction policy value. No guest/source/CPU/render implementation dependency.
-// Compare effective availability, not raw focus/overlay flags: already unavailable
+// Compare effective availability, not raw focus flags: already unavailable
 // transitions must not revoke an otherwise unchanged presentation epoch.
 class InteractionEnvironment {
     bool available_{}, wide_{};
@@ -11,8 +11,8 @@ class InteractionEnvironment {
         :available_(available),wide_(wide),revision_(revision){}
 public:
     constexpr InteractionEnvironment() noexcept=default;
-    static constexpr InteractionEnvironment capture(bool focused,bool external_overlay,bool wide_layout,std::uint64_t revision) noexcept {
-        return {focused&&!external_overlay&&revision,wide_layout,revision};
+    static constexpr InteractionEnvironment capture(bool focused,bool wide_layout,std::uint64_t revision) noexcept {
+        return {focused&&revision,wide_layout,revision};
     }
     constexpr bool available()const noexcept{return available_;}
     constexpr bool wide_layout()const noexcept{return wide_;}

@@ -77,7 +77,7 @@ Generation finishes before the selected test suites start. Its successful
 receipt and raw directory are supplied only to this run's isolated environment,
 so `test_native_system_menu.py` compares the recovered function with the unchanged
 actual AOT body and `test_instrumentation_composition.py` executes the complete
-eleven-stage transform chain using the freshly built translator. Both verify
+thirteen-stage transform chain using the freshly built translator. Both verify
 the exact input/source bindings. Without `--aot`, unavailable generation inputs
 remain explicit skips. A failed translation fails the overall run while
 independent CPU checks continue.

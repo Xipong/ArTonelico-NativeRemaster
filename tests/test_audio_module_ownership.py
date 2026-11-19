@@ -8,7 +8,7 @@ class Ownership(unittest.TestCase):
         for name in ('at1_audio_replacement.inc','at1_audio_loop.inc'):
             self.assertEqual((ROOT/'native'/name).read_bytes(),
                              (ROOT/'upstream/runtime/runtime/include'/name).read_bytes())
-            for tool in ('build_windows.py','package_port.py','instrument_audio_units.py','verify_ru_source_build.py'):
+            for tool in ('build_windows.py','package_port.py','instrument_audio_units.py'):
                 self.assertIn(name,(ROOT/'tools'/tool).read_text())
         replacement=(ROOT/'native/at1_audio_replacement.inc').read_text()
         loop=(ROOT/'native/at1_audio_loop.inc').read_text()

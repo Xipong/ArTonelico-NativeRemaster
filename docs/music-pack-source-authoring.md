@@ -26,24 +26,24 @@ game's user data.
 To replace several cues, give each file the same basename as its original ADX
 cue. For example, use `wm_orika02.flac` for `wm_orika02.adx`. The command below
 matches the filenames in the top level of the pack, copies the exact source
-loop points into the manifest, and opts this pack in to source-bound loops.
+loop points into the current V3 manifest. Source-bound loops use the same
+validated provider as finite cues.
 Unmatched WAV/FLAC files and multiple files for the same cue are reported as
 errors. Cues left out of the pack use their original audio.
 
 ```sh
 python3 tools/music_pack_source_index.py --game-data "/path/to/PLAYER/game-data" \
-  --pack-dir ./music-pack --enable-loops > ./music-pack/manifest.txt
+  --pack-dir ./music-pack > ./music-pack/manifest.txt
 ```
 
 For a single cue, name the replacement file explicitly. Save the manifest in
 the folder containing the replacement file. `--member` and `--hall-entry` are
 also available. Use `--source-begin` for an exact-length window into a larger album
-file. Omitting `--enable-loops` writes a V1 or V2 pack with finite-cue
-replacement enabled by default.
+file. Every generated pack uses V3 with explicit source-window columns.
 
 ```sh
 python3 tools/music_pack_source_index.py --game-data "/path/to/PLAYER/game-data" \
-  --cue wm_orika02 --file "My Orica recording.flac" --enable-loops > ./music-pack/manifest.txt
+  --cue wm_orika02 --file "My Orica recording.flac" > ./music-pack/manifest.txt
 ```
 
 ## Check the pack
@@ -84,3 +84,12 @@ folder containing `ArTonelico.exe`.
 ```powershell
 .\ArTonelico.exe --music-pack "music-pack\manifest.txt"
 ```
+
+## Existing manifests
+
+The player accepts only `AT1_LOSSLESS_MUSIC_V3`. Regenerate V1/V2 manifests
+with the commands above. Each V3 row has seven fields: archive, member,
+quoted relative path, loop begin/end and physical source begin/end. Use `- -`
+for either an absent loop or a whole-file source window. No loop-enable switch
+or process override is needed; actual cue identity, header, frame count, loop
+geometry and publication order still have to match before PCM is replaced.

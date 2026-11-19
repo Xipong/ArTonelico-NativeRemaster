@@ -1,7 +1,6 @@
 #include "gif.hpp"
 
 #include "gs.hpp"
-#include "external.hpp"
 #include "queue.hpp"
 #include "../vif.hpp"
 #include "../vu_micro.hpp"
@@ -219,25 +218,6 @@ struct GsSink {
     void image(const std::uint8_t *data, std::uint32_t qwords) { gs::write_image(data, qwords); }
 };
 
-struct ExternalSink {
-    int path;
-    void tag(const Path &p, const Reg128 &q) {
-        ++g_tags[path][p.flg];
-        g_last_tag[path][0] = q.d[0];
-        g_last_tag[path][1] = q.d[1];
-        if (((q.d[0] >> 46) & 1u) && p.flg == 0) gs::external::note_write(0, (q.d[0] >> 47) & 0x7FFu);
-    }
-    static bool runs(std::uint64_t, std::uint32_t) { return false; }
-    void packed_run(const std::uint8_t *, std::uint32_t, std::uint64_t, std::uint32_t, std::uint32_t) {}
-    void packed(std::uint32_t reg, const Reg128 &q) {
-        if (reg == 0xE) gs::external::note_write(static_cast<std::uint32_t>(q.d[1]) & 0xFFu, q.d[0]);
-        else if (reg == 4 || reg == 5) gs::external::note_write((q.d[1] >> 47) & 1u ? reg + 8 : reg, q.d[0]);
-        else if (reg == 0 || reg == 12 || reg == 13) gs::external::note_write(reg, q.d[0]);
-    }
-    void reglist(std::uint32_t reg, std::uint64_t value) { gs::external::note_write(reg, value); }
-    void image(const std::uint8_t *, std::uint32_t) {}
-};
-
 void scan(Path &p, const std::uint8_t *data, std::uint32_t qwc) {
     std::uint32_t i = 0;
     while (i < qwc) {
@@ -318,7 +298,6 @@ bool hold_here() { return !gs::queue::vu_active() || gs::queue::role() == gs::qu
 void out(int path, const std::uint8_t *data, std::uint32_t qwc) {
     if (!qwc) return;
     if (!gs::queue::active()) {
-        if (gs::external::selected()) scan(g_scan[path], data, qwc);
         render(path, data, qwc);
         return;
     }
@@ -391,7 +370,6 @@ void reset_scan() { for (Path &p : g_scan) p = Path{}; }
 void reset() {
     at1::native_ui::packet_consumer::invalidate();
     g_stat = 0;
-    if (gs::external::selected()) reset_scan();
     if (hold_here()) drop_held();
     if (gs::queue::active()) {
         for (Path &p : g_scan) p = Path{};
@@ -404,7 +382,6 @@ void reset() {
 void render_reset() {
     at1::native_ui::packet_consumer::invalidate();
     for (Path &p : g_paths) p = Path{};
-    if (gs::external::selected()) gs::external::gif_soft_reset(7u);
 }
 
 void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
@@ -412,15 +389,9 @@ void render(int path, const std::uint8_t *data, std::uint32_t qwc) {
         path &= 3;
         note(g_runaway[path], path, 0, 0, qwc);  // qwc carries the kick address here
         g_paths[path].active = false;
-        if (gs::external::selected()) gs::external::gif_soft_reset(1u << (path - 1));
         return;
     }
-    if (gs::external::selected()) {
-        ExternalSink sink{path};
-        walk(g_paths[path], data, qwc, sink); // busy/tag/real primitive counters, not a second full software GS
-        gs::external::gif(path, data, qwc);
-        return;
-    }
+
     GsSink sink{path};
     walk(g_paths[path], data, qwc, sink);
 }
@@ -439,7 +410,7 @@ void transfer_native(const at1::native_packets::Message &message) {
         gs::queue::post(gs::queue::kGifNative, 3, message.qwc, &message, sizeof message);
         return;
     }
-    if (!native_ui_transfer_ready() || gs::external::selected()) {
+    if (!native_ui_transfer_ready()) {
         at1::native_packets::drop_message(message);
         transfer(3, message.packet.data(), message.qwc);
         return;
@@ -461,14 +432,14 @@ void transfer_scene(const at1_scene_provenance::Message &m) {
         scan(g_scan[3],m.stream.data(),m.qwc);
         gs::queue::post(gs::queue::kGifScene,3,m.qwc,&m,sizeof m);return;
     }
-    if(!native_ui_transfer_ready()||gs::external::selected()){transfer(3,m.stream.data(),m.qwc);return;}
+    if(!native_ui_transfer_ready()){transfer(3,m.stream.data(),m.qwc);return;}
     std::uint32_t done=0;while(done<m.qwc)done+=packet_length(m.stream.data()+std::size_t(done)*16,m.qwc-done);
     if(!gs::queue::active()){render_scene(m);return;}
     if(gs::queue::role()!=gs::queue::Role::Vu)scan(g_scan[3],m.stream.data(),m.qwc);
     gs::queue::post(gs::queue::kGifScene,3,m.qwc,&m,sizeof m);
 }
 void render_scene(const at1_scene_provenance::Message &m) {
-    if(!at1_scene_provenance::valid_message(m)||!native_ui_render_ready()||gs::external::selected()||!at1_scene_provenance::render_begin(m)) {
+    if(!at1_scene_provenance::valid_message(m)||!native_ui_render_ready()||!at1_scene_provenance::render_begin(m)) {
         if(m.qwc<=512)render(3,m.stream.data(),m.qwc);
         return;
     }
@@ -485,11 +456,7 @@ void render_native(const at1::native_packets::Message &message) {
         if(message.qwc<=at1::native_packets::kBankBytes/16) render(3,message.packet.data(),message.qwc);
         return;
     }
-    if (gs::external::selected()) {
-        at1::native_packets::drop_message(message);
-        render(3,message.packet.data(),message.qwc);
-        return;
-    }
+
     GsSink sink{3,message.packet.data(),std::span(message.claims).first(message.claim_count)};
     walk(g_paths[3],message.packet.data(),message.qwc,sink);
     // Refusal, incomplete predecessor or malformed identity is also terminal.
@@ -503,7 +470,6 @@ void render_native(const at1::native_packets::Message &message) {
 // packets of many kicks after it and sprayed them over random GS registers.
 void end_runaway_kick(std::uint32_t address) {
     if (!gs::queue::active()) {
-        if (gs::external::selected()) g_scan[1].active = false;
         render(1 | kEndPacket, nullptr, address);
         return;
     }

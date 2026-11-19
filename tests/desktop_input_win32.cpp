@@ -22,7 +22,7 @@ struct Harness {
     SDL_Window *window{};
     HWND hwnd{};
     desktop_input::State state;
-    keymap::Config config = keymap::desktop_defaults();
+    keymap::Config config = keymap::defaults();
     std::uint64_t frame = 100;
     unsigned downs{}, ups{};
     SDL_Scancode last_scan{};
@@ -78,7 +78,7 @@ struct Harness {
         SDL_PushEvent(&e); drain();
     }
     std::uint16_t sample() { return desktop_input::buttons(config, state.sample(frame)); }
-    void reset() { state.set_focus(false); state.set_focus(true); state.publish_environment(false,false,true); ++frame; }
+    void reset() { state.set_focus(false); state.set_focus(true); state.publish_environment(false, true); ++frame; }
 };
 void cases() {
     wchar_t desktop[256]{}; DWORD length = 0;
@@ -89,27 +89,25 @@ void cases() {
     if (input) { GetUserObjectInformationW(input, UOI_NAME, input_name, sizeof input_name, &length); CloseDesktop(input); }
     check(input && std::wstring(input_name) != desktop, "not_user_input_desktop");
     Harness h;
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     auto environment = desktop_input::pointer_bridge().environment();
     check(environment.published && environment.focused && environment.viewport_revision, "host_environment_has_focused_real_viewport");
     const auto revision = environment.viewport_revision;
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     check(desktop_input::pointer_bridge().environment().viewport_revision == revision, "unchanged_geometry_keeps_viewport_revision");
-    h.state.publish_environment(false, false, false);
+    h.state.publish_environment(false, false);
     check(!desktop_input::pointer_bridge().environment().focused, "host_menu_disables_coordinate_context");
-    h.state.publish_environment(true, false, true);
-    check(desktop_input::pointer_bridge().environment().external, "external_renderer_policy_is_explicit");
-    h.state.publish_environment(false, true, true);
+    h.state.publish_environment(true, true);
     check(desktop_input::pointer_bridge().environment().widescreen && desktop_input::pointer_bridge().environment().viewport_revision > revision, "aspect_change_revises_pointer_transform");
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     const auto before_resize = desktop_input::pointer_bridge().environment().viewport_revision;
     SDL_SetWindowSize(h.window, 1000, 600);
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     check(desktop_input::pointer_bridge().environment().viewport_revision > before_resize, "logical_or_physical_resize_revises_pointer_transform");
     h.state.set_focus(false);
     check(!desktop_input::pointer_bridge().environment().focused, "focus_loss_immediately_revokes_host_pointer_context");
     SDL_SetWindowSize(h.window, 960, 540); h.drain(); h.focus(true);
-    h.state.publish_environment(false, false, true);
+    h.state.publish_environment(false, true);
     constexpr std::uint16_t circle = 1u<<13, cross = 1u<<14, square = 1u<<15;
     h.native_key(VK_RETURN, 0x1c, true); h.drain();
     check(h.downs > 0 && h.last_scan == SDL_SCANCODE_RETURN && SDL_GetKeyboardState(nullptr)[SDL_SCANCODE_RETURN], "Win32_WM_KEYDOWN_to_real_SDL_scancode_and_state");
@@ -152,7 +150,7 @@ void cases() {
     std::vector<std::string> problems;
     keymap::parse("circle = Q\ncross = Enter\nsquare = none\nmouse_stick = right\n", h.config, problems);
     h.key(SDL_SCANCODE_RETURN, true); check(problems.empty() && h.sample() == cross, "explicit_keys_ini_remap_overrides_desktop_profile");
-    h.reset(); h.config = keymap::desktop_defaults();
+    h.reset(); h.config = keymap::defaults();
     h.key(SDL_SCANCODE_RETURN, true); ++h.frame;
     check(h.sample() == circle, "held_key_survives_EE_frame_advance");
     ++h.frame; h.key(SDL_SCANCODE_RETURN, true, true);
@@ -162,14 +160,6 @@ void cases() {
     keymap::parse(keymap::default_file_text(), roundtrip, problems);
     check(problems.empty() && roundtrip.inputs[keymap::Circle] == h.config.inputs[keymap::Circle] &&
           roundtrip.inputs[keymap::Cross] == h.config.inputs[keymap::Cross], "new_keys_ini_matches_desktop_defaults");
-    check(keymap::defaults().inputs[keymap::Cross][0] == SDL_SCANCODE_SPACE, "upstream_raw_defaults_remain_available");
-    auto stock = keymap::defaults();
-    stock.mouse_invert = 2;
-    check(keymap::upgrade_stock_desktop(stock) && stock.inputs[keymap::Circle] == h.config.inputs[keymap::Circle] && stock.mouse_invert == 2,
-          "complete_legacy_stock_upgraded_in_memory_without_other_setting_changes");
-    auto custom = keymap::defaults(); custom.inputs[keymap::Square] = {SDL_SCANCODE_Z};
-    check(!keymap::upgrade_stock_desktop(custom) && custom.inputs[keymap::Cross] == keymap::defaults().inputs[keymap::Cross],
-          "any_custom_binding_prevents_legacy_stock_upgrade");
     desktop_input::Surface s{};
     s.kind = desktop_input::SurfaceKind::dialogue; s.generation = 55; s.frame = h.frame;
     s.can_advance = s.can_cancel = true;
@@ -233,29 +223,27 @@ void snapshot_cases(const std::filesystem::path &folder) {
     const auto reader = [&](std::vector<std::uint32_t> &pixels, std::uint32_t &w, std::uint32_t &h) {
         called = true; w = h = 2; pixels = {0xff0000ff, 0xff00ff00, 0xffff0000, 0xffffffff}; return true;
     };
-    check(native_snapshot::capture(target, false, reader, error, width, height) && called && width == 2 && height == 2,
+    check(native_snapshot::capture(target, reader, error, width, height) && called && width == 2 && height == 2,
           "snapshot_native_adapter_writes_exclusive_UTF8_P6");
     const auto read = [&] { std::ifstream in(path, std::ios::binary); return std::string(std::istreambuf_iterator<char>(in), {}); };
     const auto bytes = read();
     const std::string expected = std::string("P6\n2 2\n255\n") + std::string("\xff\0\0\0\xff\0\0\0\xff\xff\xff\xff",12);
     check(bytes == expected, "snapshot_exact_P6_RGB_channel_order_and_payload");
-    check(!native_snapshot::capture(target, false, reader, error, width, height) && read() == bytes,
+    check(!native_snapshot::capture(target, reader, error, width, height) && read() == bytes,
           "snapshot_never_overwrites_existing_target");
     called = false;
-    check(!native_snapshot::capture(target + ".external", true, reader, error, width, height) && !called &&
-          !std::filesystem::exists(path.native()+L".external"), "snapshot_external_GS_refused_without_fake_readback");
-    check(!native_snapshot::capture("relative.ppm", false, reader, error, width, height) && !called,
+    check(!native_snapshot::capture("relative.ppm", reader, error, width, height) && !called,
           "snapshot_relative_path_rejected_before_adapter");
     auto absent = folder / L"absent-parent" / L"frame.ppm"; const auto au8 = absent.u8string();
-    check(!native_snapshot::capture(std::string(au8.begin(),au8.end()), false, reader, error, width, height) && !called,
+    check(!native_snapshot::capture(std::string(au8.begin(),au8.end()), reader, error, width, height) && !called,
           "snapshot_missing_parent_rejected_without_mkdir");
-    check(!native_snapshot::capture(std::string("C:\\invalid-")+char(0xff)+".ppm", false, reader, error, width, height) && !called,
+    check(!native_snapshot::capture(std::string("C:\\invalid-")+char(0xff)+".ppm", reader, error, width, height) && !called,
           "snapshot_invalid_UTF8_refused");
     const auto fail = [](std::vector<std::uint32_t> &, std::uint32_t &, std::uint32_t &) { return false; };
-    check(!native_snapshot::capture(target+".adapter-fail", false, fail, error, width, height) &&
+    check(!native_snapshot::capture(target+".adapter-fail", fail, error, width, height) &&
           !std::filesystem::exists(path.native()+L".adapter-fail"), "snapshot_adapter_failure_does_not_create_zero_image");
     const auto empty = [](std::vector<std::uint32_t> &, std::uint32_t &, std::uint32_t &) { return true; };
-    check(!native_snapshot::capture(target+".empty", false, empty, error, width, height) &&
+    check(!native_snapshot::capture(target+".empty", empty, error, width, height) &&
           !std::filesystem::exists(path.native()+L".empty"), "snapshot_empty_success_refused");
 }
 int worker(const wchar_t *report) {

@@ -24,7 +24,7 @@ class NameOutlineGdiTests(unittest.TestCase):
         match=re.search(r'bool outline_fits\(.*?\n\}',data,re.S)
         self.assertIsNotNone(match)
         (out/'outline_predicate.hpp').write_text(match[0]+'\n')
-        spec=importlib.util.spec_from_file_location('outline_gdi_builder',ROOT/'tools/build_launcher.py')
+        spec=importlib.util.spec_from_file_location('outline_gdi_builder',ROOT/'tools/windows_toolchain.py')
         b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
         headers=Path(os.environ.get('AT1_RUNTIME_INCLUDE','/home/xipong/agent-work-main/builds/ArTonelicoNative/private/runtime-desktop-v2/runtime/include'))
         exe=out/'outline-gdi.exe';env=b.windows_env(out)

@@ -82,16 +82,16 @@ int main(int argc,char**argv){try{
  check(elf.size()==9974324,"ELF size");std::memcpy(g_ram+0x100000,elf.data()+0x1000,9938616);check(co.bind_cold_boot(rp::retail_sha256),"cold boot");
  std::string error;auto &wide=at1_widescreen::session();check(wide.bind_cold_boot(std::span<const std::uint8_t>(reinterpret_cast<const std::uint8_t*>(elf.data()),elf.size()),error),error.c_str());
  for(bool w:{false,true})for(int mode:{3,4})for(int scroll:{0,4}){
-  transport.publish_environment({true,true,false,w,1});birth_recipe(mode,scroll);packet_mode=w;if(w)check(wide.begin_frame(tick+1),"packet frame");present_recipe();
+  transport.publish_environment({true,true,w,1});birth_recipe(mode,scroll);packet_mode=w;if(w)check(wide.begin_frame(tick+1),"packet frame");present_recipe();
   auto before=dispatch_count;auto selected=ld16(G+1088);auto custom=std::vector<std::uint8_t>(g_ram+L+2304,g_ram+L+20416);request_cancel();
   check(dispatch_count==before&&ld16(G+1088)==selected,"cancel dispatched setter/moved focus");check(consume_cancel()==1&&!(ld16(G+1094)&0x100)&&!co.recipe_binding().active,"original Recipe cancel/deactivate/stage return");
   check(std::equal(custom.begin(),custom.end(),g_ram+L+2304)&&stages.empty()&&!ld32(0xadea30),"cancel entered craft/mutated customization/pad");if(w)wide.finish_frame(tick);
  }
  for(bool w:{false,true})for(int fault=0;fault<12;++fault){
-  transport.publish_environment({true,true,false,w,2});birth_recipe();packet_mode=w;if(w)check(wide.begin_frame(tick+1),"negative frame");if(fault==0&&w)packet_mode=false;
+  transport.publish_environment({true,true,w,2});birth_recipe();packet_mode=w;if(w)check(wide.begin_frame(tick+1),"negative frame");if(fault==0&&w)packet_mode=false;
   present_recipe(fault!=1,fault!=2);request_cancel();
-  if(fault==3)transport.publish_environment({true,false,false,w,2});
-  if(fault==4)transport.publish_environment({true,true,false,w,3});
+  if(fault==3)transport.publish_environment({true,false,w,2});
+  if(fault==4)transport.publish_environment({true,true,w,3});
   if(fault==5)tick+=3;
   if(fault==6)st16(G+1094,ld16(G+1094)&~0x400);
   if(fault==7)st16(G+1088,1);
@@ -103,7 +103,7 @@ int main(int argc,char**argv){try{
   if(w)wide.finish_frame(tick);
  }
  // Invalid source getter/frame contexts cannot stage a cancel on a valid image.
- transport.publish_environment({true,true,false,false,7});packet_mode=false;
+ transport.publish_environment({true,true,false,7});packet_mode=false;
  for(int fault=0;fault<7;++fault){
   birth_recipe();present_recipe();transport.click(tick,60000,60000,true);setup_cpu();st32(SP+40,0x13cd18);
   if(fault==0)g_cpu.r[31].w[0]=0x313424;

@@ -20,16 +20,15 @@ namespace memlog {void*new_texture(int,void*){return fail_texture?nullptr:&token
 void*wgpuTextureCreateView(void*,void*){return fail_view?nullptr:&token;}void wgpuTextureViewRelease(void*){}
 struct {int device=0;} context;
 struct {decltype(context)*ctx=&context;}g_gpu;
-struct{std::uint64_t bytes=0;}LV;
 std::uint64_t g_scene_shadow_bytes=0;
 '''+scope(s,'struct Gen {')+';\n'+scope(s,'void make_shadow(')+'''
 int main(){
  for(unsigned n=0;n<10;++n){std::vector<std::unique_ptr<Gen>>retired;
-  for(unsigned i=0;i<3;++i){auto g=std::make_unique<Gen>();g->w=2560;g->h=1440;make_shadow(*g,true);make_shadow(*g,true);retired.push_back(std::move(g));}
-  assert(g_scene_shadow_bytes==3ull*2560*1440*4);assert(LV.bytes==0);retired.clear();assert(g_scene_shadow_bytes==0);
+  for(unsigned i=0;i<3;++i){auto g=std::make_unique<Gen>();g->w=2560;g->h=1440;make_shadow(*g);make_shadow(*g);retired.push_back(std::move(g));}
+  assert(g_scene_shadow_bytes==3ull*2560*1440*4);retired.clear();assert(g_scene_shadow_bytes==0);
  }
- {Gen g;g.w=100;g.h=80;fail_texture=true;make_shadow(g,true);assert(!g.shadow&&!g_scene_shadow_bytes);fail_texture=false;fail_view=true;make_shadow(g,true);assert(g.shadow&&!g.shadow_view&&g_scene_shadow_bytes==32000);fail_view=false;}
- assert(!g_scene_shadow_bytes);{Gen g;g.w=100;g.h=80;make_shadow(g);assert(LV.bytes==32000&&!g_scene_shadow_bytes);}assert(!g_scene_shadow_bytes);
+ {Gen g;g.w=100;g.h=80;fail_texture=true;make_shadow(g);assert(!g.shadow&&!g_scene_shadow_bytes);fail_texture=false;fail_view=true;make_shadow(g);assert(g.shadow&&!g.shadow_view&&g_scene_shadow_bytes==32000);fail_view=false;}
+ assert(!g_scene_shadow_bytes);{Gen g;g.w=100;g.h=80;make_shadow(g);assert(g_scene_shadow_bytes==32000);}assert(!g_scene_shadow_bytes);
  std::puts("PASS scene shadow reservation lifetime, resize/retirement and allocation failures");
 }
 '''

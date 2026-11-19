@@ -14,7 +14,7 @@ int main(){
     Values values;values.preview=true;values.preview_seconds=12;
     values.settings_note="Not saved: ";
     for(int i=0;i<80;++i)values.settings_note+="Очень длинный путь/";
-    values.video.widescreen=true;values.video.render_percent=200;values.video.scale=0;
+    values.video.widescreen=true;values.video.render_percent=200;
     values.aspect_pending=true;values.render_pending=true;
     const Command commands[]{Command::resolution,Command::fullscreen,Command::fps,Command::cursor,Command::aspect,Command::render_percent,Command::apply,Command::cancel};
     for(bool native:{false,true}){

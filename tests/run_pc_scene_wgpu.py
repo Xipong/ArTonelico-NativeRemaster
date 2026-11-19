@@ -141,14 +141,14 @@ def main():
                       + function(gs,'std::uint32_t bits_per_pixel(') + function(gs,'void swizzle_tables(')
                       + function(gs,'std::uint32_t address32(') + function(gs,'void mip_levels(') + '}\n')
     shaders = obj/'shaders.cpp'
-    symbols = [('kHwShader','hwdraw.wgsl'), ('kHwSyncShader','hwdraw_sync.wgsl'), ('kCacheShader','hwcache.wgsl'), ('kGsShader','gs.wgsl'), ('kBlitShader','blit.wgsl')]
+    symbols = [('kHwShader','hwdraw.wgsl'), ('kGsShader','gs.wgsl'), ('kBlitShader','blit.wgsl')]
     shaders.write_text('\n'.join(f'extern const char {sym}[]=R"PCSCENE({(G/name).read_text()})PCSCENE";' for sym,name in symbols))
     exe = obj/'pc-scene.exe'
     env = {k:v for k,v in os.environ.items() if not k.startswith('PS2_')}
     env['TMP'] = env['TEMP'] = winpath(obj)
     env['WSLENV'] = ':'.join([k for k in env.get('WSLENV','').split(':') if k and k.split('/')[0] not in {'TMP','TEMP'}] + ['TMP','TEMP'])
     sources = [ROOT/'tests/pc_scene_wgpu.cpp', bounds, shaders, memory]
-    sources += [G/(name+'.cpp') for name in ('hwdraw','hwcache','hwstat','tiles','at1_hd_textures')]
+    sources += [G/(name+'.cpp') for name in ('hwdraw','hwstat','tiles','at1_hd_textures')]
     flags = [str(COMPILER), '-DPS2_GPU', '-std=c++20', '-O0', '-ffp-contract=off', '-ffunction-sections', '-fdata-sections',
              *['-I'+winpath(p) for p in (R/'src',R/'include',ROOT/'native',obj,WGPU/'include')]]
     def compile_one(src):

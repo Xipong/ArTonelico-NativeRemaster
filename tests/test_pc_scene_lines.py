@@ -1,4 +1,4 @@
-"""Actual PC scene vertex builder versus the compatibility CPU line algorithm."""
+"""Actual PC scene vertex builder versus the source line coverage contract."""
 from pathlib import Path
 import subprocess
 import os
@@ -33,7 +33,7 @@ int main(){
   if(!scene_discrete_shape_ok(s.data(),r.data())){++refused;continue;}++admitted;
   LV.vertices.clear();scene_discrete_shape_vertices(r.data(),9);ck(LV.vertices.size()==size_t(std::max(n,1))*6);
   for(int i=0;i<std::max(n,1);++i){float t=n?float(i)/n:0;
-   // Same guest coverage contract as raster.cpp::line, not hardware lines.
+   // Source coverage contract: discrete cells at integer sample locations.
    float x=std::lround(ax+(bx-ax)*t),y=std::lround(ay+(by-ay)*t);
    const auto &v=LV.vertices[size_t(i)*6];ck(v.x==x&&v.y==y&&v.si==9);
    ck(v.r==float(int(32.f+128.f*t)));

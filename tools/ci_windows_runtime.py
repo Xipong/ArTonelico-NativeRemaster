@@ -23,7 +23,7 @@ DEPS = {
  'wgpu': ('https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-windows-x86_64-gnu-release.zip','d471e3614733c1d4ddd61bfd19868356477d0d37bf531bf8c6cb64a7f579bd2a'),
 }
 ELF_SHA='2f0a3fe2d10574660ce201ce670d4f6e74568e15be83b9d879c58e1717fa5a15'
-BINARIES={'ArTonelico.exe','ArTonelicoLauncher.exe','SDL2.dll','libc++.dll','libunwind.dll','libwinpthread-1.dll'}
+BINARIES={'ArTonelico.exe','SDL2.dll','libc++.dll','libunwind.dll','libwinpthread-1.dll'}
 def digest(path): return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def run(*args, **kwargs):
     print('+', ' '.join(map(str,args)),flush=True)
@@ -76,7 +76,7 @@ def main():
     configure=[cmake,'-S',runtime,'-B',build,'-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DCMAKE_CXX_FLAGS=-ffp-contract=off','-DCMAKE_EXPORT_COMPILE_COMMANDS=ON',f'-DCMAKE_CXX_COMPILER={cc}',f'-DCMAKE_MAKE_PROGRAM={ninja}',f'-DSDL2_DIR={sdl}/lib/cmake/SDL2',f'-DPS2_WGPU_DIR={wgpu}']
     run(*configure);run(cmake,'--build',build,'--target','eerecomp','--parallel','2')
     sys.path.insert(0,str(src/'tools'))
-    from build_windows import bootstrap_entries,apply_api_transform,validate_native_sources
+    from build_windows import bootstrap_entries,apply_api_transform,validate_native_sources,NATIVE_TRANSFORMS
     validate_native_sources(runtime,ui_text_hooks=True,name_text_hooks=True,battle_pointer_hooks=True,texture_label_hooks=True)
     entries=work/'entries.txt';entries.write_text(''.join(f'{v:x}\n' for v in bootstrap_entries(elf).values()))
     current=work/'raw';run(build/'eerecomp.exe',elf,'--entries',entries,'--out',current)
@@ -86,21 +86,32 @@ def main():
         run(sys.executable,script,'snapshot','--input',current,'--elf',elf,'--binding',binding)
         run(sys.executable,script,'apply','--input',current,'--elf',elf,'--binding',binding,'--output',nxt)
         current=nxt
-    def api(stage,**options):
+    def api(stage,receipt_name,**options):
         nonlocal current
-        nxt=work/('generated-'+stage);apply_api_transform(src/f'tools/instrument_{stage}_units.py',current,nxt,elf,**options)
+        nxt=work/('generated-'+stage)
+        result=apply_api_transform(src/f'tools/instrument_{stage}_units.py',current,nxt,elf,**options)
+        receipt=nxt/receipt_name
+        if receipt.exists():
+            if json.loads(receipt.read_text())!=result:
+                raise ValueError(stage+' instrumenter receipt/return mismatch')
+        else:
+            with receipt.open('x',encoding='utf-8') as stream:
+                json.dump(result,stream,indent=2);stream.write('\n')
         current=nxt
-    bound('text');api('fastboot');bound('widescreen');api('dialogue_pointer');api('pointer',desktop_modal=True);api('recipe_pointer',desktop_modal=True);api('battle_pointer')
-    for stage in ['ui_text','name_text','resource','audio','texture_label']:bound(stage)
+    for stage, receipt_name in NATIVE_TRANSFORMS:
+        if stage in ('fastboot','dialogue_pointer','pointer','recipe_pointer','menu_keyboard','battle_pointer'):
+            api(stage, receipt_name, **({'desktop_modal':True} if stage in ('pointer','recipe_pointer') else {}))
+        else:
+            bound(stage)
+    instrumentation={stage:{'script_sha256':digest(src/f'tools/instrument_{stage}_units.py'),
+                            'receipt_sha256':digest(current/receipt_name)}
+                     for stage,receipt_name in NATIVE_TRANSFORMS}
     run(*configure,f'-DPS2_GENERATED={current}','-DPS2_GAME_LIB=','-DPS2_RUNTIME_LIB=')
     commands=json.loads((build/'compile_commands.json').read_text())
     main_commands=[c['command'] for c in commands if c['file'].replace('\\','/').endswith('/host/main.cpp')]
-    if not main_commands or not all('PS2_GPU' in c and 'PS2_WINDOW' in c for c in main_commands):
-        raise ValueError('refusing runtime without actual GPU/window compile definitions')
+    if not main_commands or not all('PS2_GPU' in c and 'PS2_WINDOW' in c and 'AT1_EMBEDDED_PLAYER' in c for c in main_commands):
+        raise ValueError('refusing runtime without native GPU/window/embedded entry definitions')
     run(cmake,'--build',build,'--target','ps2run','--parallel','2')
-    from build_launcher import FLAGS, SOURCES, LIBRARIES, pe_info
-    run(cc,*FLAGS,*(src/name for name in SOURCES),*LIBRARIES,'-o',out/'ArTonelicoLauncher.exe')
-    launcher_pe=pe_info(out/'ArTonelicoLauncher.exe')
     shutil.copy2(build/'ps2run.exe',out/'ArTonelico.exe');shutil.copy2(sdl/'bin/SDL2.dll',out/'SDL2.dll')
     for name in ['libc++.dll','libunwind.dll','libwinpthread-1.dll']:
         if (cc.parent/name).is_file():shutil.copy2(cc.parent/name,out/name)
@@ -114,13 +125,13 @@ def main():
             for dep in deps:
                 if dep.lower() not in available and dep.lower().removesuffix('.dll') not in SYSTEM_DLLS and not dep.lower().startswith(('api-ms-win-','ext-ms-win-')):
                     raise ValueError('unbundled PE dependency: '+binary.name+' -> '+dep)
-    # Exercise real Windows launcher parsing without disc/game/window.
-    help_result=run(out/'ArTonelicoLauncher.exe','--help',capture_output=True,text=True)
-    for flag in ['--native-battle-names','--native-battle-commands']:
-        if flag not in help_result.stdout:raise ValueError('missing launcher opt-in: '+flag)
+    # Exercise the actual embedded player entrypoint without opening the game.
+    help_result=run(out/'ArTonelico.exe','--help',capture_output=True,text=True)
+    for flag in ['--game-data','--render-percent']:
+        if flag not in help_result.stdout:raise ValueError('missing player option: '+flag)
     # Preparation/source-function fixtures, not a GPU/game acceptance claim.
     os.environ['CXX']='"'+str(cc)+'"'
-    for test in ['test_ci_windows_runtime.py','test_ci_wgpu_notices.py','test_native_battle_captions.py','test_native_battle_launcher.py']:
+    for test in ['test_ci_windows_runtime.py','test_ci_wgpu_notices.py','test_native_battle_captions.py']:
         run(sys.executable,'-m','unittest','discover','-s',src/'tests','-p',test,cwd=src)
     shutil.copy2(runtime/'LICENSE',notices/'runtime-LICENSE.txt')
     shutil.copy2(runtime/'runtime/src/ipu/NOTICE',notices/'ipu-NOTICE.txt')
@@ -130,8 +141,8 @@ def main():
                 target=notices/label/p.relative_to(base);target=target.with_name(target.name+'.txt') if not target.suffix else target
                 target.parent.mkdir(parents=True,exist_ok=True);shutil.copy2(p,target)
     shutil.copy2(sdl/'include/SDL2/SDL.h',notices/'SDL.h')
-    (out/'BUILD-README.txt').write_text('Private CI runtime binary bundle, NOT a full PLAYER or validated release.\nAdd to a separate matching PLAYER copy, preserving its assets/config/localization. Supply your own game-data and optional exact caption catalog.\nBattle opt-ins: ArTonelicoLauncher.exe --renderer native --language ru-opening --native-battle-names 1 --native-battle-commands 1\nNo game data, generated game sources, localization or private fonts/catalogs are included. No game/GPU/audio acceptance performed.\n',encoding='utf-8')
-    receipt={'source_sha':head,'wgpu_notice_packages':notice_packages,'launcher_pe':launcher_pe,'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False}
+    (out/'BUILD-README.txt').write_text('Private CI runtime binary bundle, NOT a full PLAYER or validated release.\nAdd to a separate matching PLAYER copy, preserving its assets/config/localization. Supply your own game-data and optional exact caption catalog.\nStart ArTonelico.exe; all native producers are linked. Display options are in the in-game PC menu.\nNo game data, generated game sources, localization or private fonts/catalogs are included. No game/GPU/audio acceptance performed.\n',encoding='utf-8')
+    receipt={'source_sha':head,'wgpu_notice_packages':notice_packages,'build_profile':'at1-native-pc-v1','native_instrumentation':instrumentation,'entrypoint':{'format':'at1-embedded-windows-v1','public':'ArTonelico.exe'},'pe_closure':pe_closure,'dependencies':DEPS,'elf_sha256':ELF_SHA,'files':inventory(out),'tests':'Windows --help and portable caption/source-function fixtures; retail consumer skipped without private catalog','game_gpu_tested':False,'release':False}
     (out/'build-receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
     inventory(out)
 if __name__=='__main__':main()
