@@ -1261,9 +1261,9 @@ void Coordinator::flush(std::span<const std::uint8_t> ram) {
                 !s.pc.root || std::any_of(s.pc.original.begin(),s.pc.original.end(),[](const auto &t){return t.shown;})};
             surface.space=native_pc?desktop_input::PointerSpace::native_canvas:desktop_input::PointerSpace::source_scene;
             if(s.pc.root)for(unsigned i=0;i<2;++i)if(s.pc.original[18+i].shown) {
-                const auto &r=s.pc.original[18+i].bounds16;
+                const auto &r=s.pc.original[18+i].bounds64;
                 surface.drag_owner=epoch_;
-                surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,16)};
+                surface.drag_regions[i]={4+i,::at1::ui_coordinates::source::normalized_bounds(r,64)};
             }
             transport_.publish(surface);
         } else if (native_menu_spec(owner_)!=nullptr) {
