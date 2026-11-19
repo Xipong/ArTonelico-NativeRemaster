@@ -34,6 +34,7 @@ class Case:
     feedback: bool = False
     af: bool = False
     wrap_v: bool = False
+    effect_scale: int = 0
 
 
 SHEAR = ((6.25, 5.375), (0.25, -0.25))
@@ -51,7 +52,14 @@ CASES = (
     Case('sprite_bilinear', ((7, 0), (0, 0.5)), hd=True, sprite=True),
     Case('clut_bilinear', SHEAR, clut=True),
     Case('snapshot_bilinear', SHEAR, feedback=True),
+    Case('ct16_effect_scale2', ((1, 0), (0, 0.5)), wrap_v=True, effect_scale=2),
+    Case('ct16_effect_scale3_mirrored', ((-0.5, 0), (0, 1)), effect_scale=3),
 )
+
+
+def effect_data(x, y, sx, sy):
+    return ((x*5 + sx*11 + sy*6) % 32 | ((y*3 + sy*7 + sx*2) % 32) << 5 |
+            ((x*3+y*5+sx*7+sy*11) % 32) << 10 | ((x^y^sx^sy)&1) << 15)
 
 
 def pack(case, pixels, marked):
@@ -82,8 +90,43 @@ def pack(case, pixels, marked):
     clut = payload + bytes((512 - 64) * 4)
     vram = np.arange(64, dtype='<u4').tobytes() if case.clut else payload
     tables = (np.arange(64, dtype='<u4') * 4).tobytes()
-    view = struct.pack('<4f', SIDE, SIDE, SIDE, 1)
-    return struct.pack('<I', case.hd) + verts + setup.tobytes() + arena + view + vram + tables + clut
+    n = case.effect_scale or 1
+    if case.effect_scale:
+        s[14], s[20] = 2, 0xc040
+        s[25:30] = [0, 1, 0, 0x233, 0xffff]  # 16-bit low/high lanes, padded test table
+        if marked:
+            s[41] = 16
+            s[44:46] = np.asarray(np.diag(case.jacobian) * 0.5, '<f4').view('<u4')
+        packed = np.zeros(32*n*n, '<u4')
+        for y in range(8):
+            for x in range(8):
+                for sy in range(n):
+                    for sx in range(n):
+                        at = ((y*8+x)//2)*n*n + sy*n+sx
+                        packed[at] |= effect_data(x,y,sx,sy) << ((x&1)*16)
+        vram = packed.tobytes()
+        tables = (np.arange(64, dtype='<u4') * 2).tobytes()
+    view = struct.pack('<4f', SIDE, SIDE, SIDE, n*n)
+    return struct.pack('<I', case.hd) + verts + setup.tobytes() + arena + view + vram.ljust(320*4,b'\0') + tables + clut
+
+
+def effect_oracle(case):
+    # Reference to GS sample_upscaled, independent of GPU swizzle/lanes.
+    n = case.effect_scale
+    def tap(ix, iy):
+        x, sx = divmod(ix,n)
+        y, sy = divmod(iy,n)
+        v = effect_data(x%8,y%8 if case.wrap_v else min(7,max(0,y)),sx,sy)
+        return np.array([(v&31)*8, ((v>>5)&31)*8, ((v>>10)&31)*8, 192 if v&0x8000 else 64])
+    output = np.empty((SIDE,SIDE,4),'u1')
+    for y in range(SIDE):
+        for x in range(SIDE):
+            at = (np.array(case.jacobian) @ [x,y] + [0.875,2.125])*n - 0.5
+            i,j = np.floor(at).astype(int)
+            fx,fy = at-[i,j]
+            c = (tap(i,j)*(1-fx) + tap(i+1,j)*fx)*(1-fy) + (tap(i,j+1)*(1-fx) + tap(i+1,j+1)*fx)*fy
+            output[y,x] = np.floor(c+0.5)
+    return output
 
 
 def sample(pixels, p, tap_offset, wrap_v):
@@ -172,7 +215,11 @@ def main():
         assert np.any(old[..., 3]), (case.name, 'must cover actual pixels')
         changed = int(np.count_nonzero(np.any(result != old, axis=-1)))
         row = {'case': case.name, 'changed_pixels': changed}
-        if case.af:
+        if case.effect_scale:
+            err = int(np.max(np.abs(result.astype(int) - effect_oracle(case))))
+            assert changed >= SIDE * SIDE // 2 and err <= 1, (case.name, changed, err)
+            row.update(source_scale=case.effect_scale, max_rgba_error=err)
+        elif case.af:
             expected, taps = oracle(case, pixels)
             err = np.max(np.abs(result.astype(int) - expected))
             assert changed >= SIDE * SIDE // 2 and err <= 1, (case.name, changed, err)

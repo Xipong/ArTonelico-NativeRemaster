@@ -12,7 +12,7 @@
 
 namespace {
 constexpr unsigned side = 16, row = 256;
-constexpr std::array<unsigned, 6> words{96, 72, 4, 64, 64, 512};
+constexpr std::array<unsigned, 6> words{96, 72, 4, 320, 64, 512};
 void check(bool ok, const char *message) { if (!ok) throw std::runtime_error(message); }
 void message(WGPUStringView s) { std::cerr.write(s.data, s.length) << '\n'; }
 WGPUBuffer buffer(WGPUDevice d, unsigned size, WGPUBufferUsage usage) {

@@ -56,6 +56,7 @@ struct ScenePicture {
     std::uint32_t width = 0, height = 0, triangles = 0, rgba8_draws = 0, sprites = 0, canvases = 0;
     const char *reason = "no eligible scene content";
     std::uint32_t detail[6]{};
+    std::uint32_t ct16_effects = 0;
 };
 // Sprite-only promotion requires the queued source's non-movie decision.
 // Unknown ownership and headless probes cannot promote a sprite-only frame.

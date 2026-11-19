@@ -149,13 +149,17 @@ fn axis_y(t: Tex, y: u32) -> Axis {
 }
 
 // the raw texel (palette index, 16-bit colour or 32-bit colour) at one position, no branches, so the four taps of a bilinear sample can be in flight together
-fn raw_axes(t: Tex, ax: Axis, ay: Axis) -> u32 {
+fn raw_sub_axes(t: Tex, ax: Axis, ay: Axis, sub: u32) -> u32 {
     let f = t.tf;
     let n = tables[f.table + ay.lo + ax.lo];
     let nbit = (f.bits >> 10u) & 1u;
     let a = ax.page + ay.page + (n >> nbit);
     let shift = (f.bits >> 11u) + (a & ((f.bits >> 8u) & 3u)) * 8u + (n & nbit) * 4u;
-    return (vram[((a & 0x3FFFFFu) >> 2u) * max(1u, u32(view.w))] >> shift) & f.mask;
+    return (vram[((a & 0x3FFFFFu) >> 2u) * max(1u, u32(view.w)) + sub] >> shift) & f.mask;
+}
+
+fn raw_axes(t: Tex, ax: Axis, ay: Axis) -> u32 {
+    return raw_sub_axes(t, ax, ay, 0u);
 }
 
 // Identity feedback reads the same physical sample from the owned snapshot.
@@ -436,6 +440,28 @@ fn pc_vram_linear(t: Tex, uv: vec2<f32>, size: vec2<i32>, mode: vec2<u32>, mn: v
     return mix(top, bottom, f.y);
 }
 
+fn pc_effect_tap(t: Tex, p: vec2<i32>, n: i32, size: vec2<i32>, mode: vec2<u32>, mn: vec2<u32>, mx: vec2<u32>) -> vec4<f32> {
+    let q = select(p / n, (p - vec2<i32>(n - 1)) / n, p < vec2<i32>(0));
+    let sub = p - q*n;
+    let x = u32(wrap_coord(q.x, size.x, mode.x, mn.x, mx.x));
+    let y = u32(wrap_coord(q.y, size.y, mode.y, mn.y, mx.y));
+    return unpack(convert(t,raw_sub_axes(t,axis_x(t,x),axis_y(t,y),u32(sub.y*n+sub.x))));
+}
+
+fn pc_effect_sample(t: Tex, uv: vec2<f32>, size: vec2<i32>, mode: vec2<u32>, mn: vec2<u32>, mx: vec2<u32>) -> vec4<f32> {
+    let n = max(1,i32(sqrt(view.w)));
+    let p = uv*f32(n)-vec2<f32>(0.5);
+    let a = vec2<i32>(floor(p));
+    let f = p-vec2<f32>(a);
+    let c00 = pc_effect_tap(t,a,n,size,mode,mn,mx);
+    let c10 = pc_effect_tap(t,a+vec2<i32>(1,0),n,size,mode,mn,mx);
+    let c01 = pc_effect_tap(t,a+vec2<i32>(0,1),n,size,mode,mn,mx);
+    let c11 = pc_effect_tap(t,a+vec2<i32>(1,1),n,size,mode,mn,mx);
+    let top = c00+(c10-c00)*f.x;
+    let bottom = c01+(c11-c01)*f.x;
+    return pc_round_sample(top+(bottom-top)*f.y);
+}
+
 fn shade(in: VOut) -> Shaded {
     // WGSL derivatives need uniform control flow, including on helper lanes.
     // Take them before setup-dependent branches and all discard paths.
@@ -524,6 +550,10 @@ fn shade(in: VOut) -> Shaded {
                 let bottom = c01 + (c11-c01)*f.x;
                 t = floor(clamp(top+(bottom-top)*f.y+vec4<f32>(0.5),vec4<f32>(0.0),vec4<f32>(255.0)));
             }
+        } else if ((source & 16u) != 0u) {
+            let phase = vec2<f32>(bitcast<f32>(setups[b+44u]),bitcast<f32>(setups[b+45u]));
+            t = pc_effect_sample(tex,vec2<f32>(u,vv)-phase,vec2<i32>(sw,sh),vec2<u32>(mu,mv),
+                                 vec2<u32>(minu,minv),vec2<u32>(maxu,maxv));
         } else if (PC_SCENE_RGBA8) {
             if (material && (scene_arena[setups[b + 42u] + 7u] & 256u) == 0u) {
                 t = pc_hd_material(b, vec2<f32>(u,vv), dx, dy);

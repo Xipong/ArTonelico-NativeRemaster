@@ -5285,6 +5285,9 @@ bool seal_pc_scene(const DisplaySource &src, const native_video::Rect &rect, std
                              !scene.width ? scene.reason : scene.width != size.width || scene.height != size.height ?
                              "PC target resizing" : "PC seal resources unavailable";
         audit_scene(source_frame, sealed, non_movie_source, blit, reason, scene.detail);
+        if (sealed && scene.ct16_effects)
+            std::fprintf(stderr, "[at1-scene-ct16] frame=%llu draws=%u\n",
+                         static_cast<unsigned long long>(source_frame), scene.ct16_effects);
     }
     // Only source ingest ends a sequence; a timer repeat uses the sealed copy,
     // never the mutable color/depth attachments. Resize takes effect next source.

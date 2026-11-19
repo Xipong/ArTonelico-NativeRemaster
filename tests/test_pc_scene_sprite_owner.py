@@ -41,8 +41,8 @@ float f(std::uint32_t v){return std::bit_cast<float>(v);}
 void account(const std::uint32_t *r,const std::uint32_t *s,Look l={}) {
  struct {unsigned fpsm=1;} b;
  const bool triangle=(r[1]&3u)==0;
- unsigned rgba8_draws=0;
-'''+cpp[a:b]+cpp[q:end]+'(void)rgba8_draws;\n}\n'
+ unsigned rgba8_draws=0, ct16_effects=0;
+'''+cpp[a:b]+cpp[q:end]+'(void)rgba8_draws; (void)ct16_effects;\n}\n'
     return prefix
 class Owner(unittest.TestCase):
     def test_production_owner(self):

@@ -74,6 +74,15 @@ required source rectangle, including the extra bilinear taps. General UV
 transforms, unproven aliases, other targets and incompatible batch snapshot
 semantics still use the compatibility path. Movie admission is unchanged.
 
+An additional path composites an already rendered, disjoint CT16 effect
+surface into CT24 on the PC target. It samples the four actual GS subpixels
+with the original sprite phase rather than filtering sample zero. It only
+admits integer-edged FST sprites with exact dyadic UV slopes, bounded wrap
+and a source separated from the batch's color/depth writes. Near-unity tent
+filters, decoded textures and shared frozen snapshots still fall back. The
+CT16 source is still produced by the GS; `[at1-scene-ct16]` inside an audit
+window counts the effect draws in a sealed PC picture, not successful swaps.
+
 TEX1 metadata alone does not force a scene back to GS. If the setup always
 samples level zero with the same filter as the native base sampler (for
 example, fixed LOD K ≤ 0), it stays eligible for the exact PC scene. A

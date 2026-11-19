@@ -717,7 +717,7 @@ struct Scene {
     bool on = false, valid = false, depth = false;
     std::uint32_t width = 0, height = 0, logical_w = 0, logical_h = 0;
     std::uint32_t fbp = 0, fbw = 0, fpsm = 0, zbp = 0, zpsm = 0, triangles = 0, rgba8_draws = 0;
-    std::uint32_t sprites = 0, canvases = 0;
+    std::uint32_t sprites = 0, canvases = 0, ct16_effects = 0;
     bool non_movie_source = false;
     Pg color_pages, depth_pages;
     std::unique_ptr<Gen> gen;
@@ -736,7 +736,7 @@ struct DeferredScene {
     Pg color_pages;
     std::uint64_t boundary = 0;
     std::uint32_t fbp = 0, fbw = 0, triangles = 0, rgba8_draws = 0;
-    std::uint32_t sprites = 0, canvases = 0;
+    std::uint32_t sprites = 0, canvases = 0, ct16_effects = 0;
     bool non_movie_source = false;
 } SD;
 
@@ -1152,6 +1152,39 @@ bool scene_material_af(const std::uint32_t *s, const std::uint32_t *r,
     return !(scene_pages(s[12],s[13],s[14],source) & batch_writes).any();
 }
 
+// Disjoint CT16 effect targets have already been written by the GS commands
+// preceding this batch. The PC pass reads their actual subpixels, not a
+// sample-zero approximation, before the current GS batch writes anything.
+bool scene_ct16_effect(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
+                       bool frozen, const Pg &batch_writes, float (&shift)[2]) {
+    if (replacement || frozen || r[1] != 0x101u || s[3] != 1u || s[14] != 2u || (s[12]&31u) || s[24]!=~0u ||
+        (s[0]&(2u|8u|16u|16384u))!=(2u|8u|16u|16384u)) return false;
+    UsedTex u;
+    for (unsigned i=0; i<2; ++i) {
+        const unsigned lg = i ? s[15]>>8 : s[15]&255u;
+        const unsigned mode = (s[7]>>(24u+2u*i))&3u;
+        const auto region = s[18+i];
+        if (lg>10 || mode==3 || (mode==2 && ((region&65535u)>(region>>16) || (region>>16)>=(1u<<lg)))) return false;
+        const float origin=f(r[4+i]), extent=f(r[6+i]);
+        const float first=f(r[15+i])/16.0f, last=f(r[18+i])/16.0f;
+        if (!std::isfinite(origin) || std::floor(origin)!=origin || !std::isfinite(extent) ||
+            extent<=0 || std::floor(extent)!=extent || !std::isfinite(first) || !std::isfinite(last) ||
+            std::abs(first)>2048 || std::abs(last)>2048) return false;
+        const float gradient=(last-first)/extent;
+        // Preserve the GS 'near 1:1' tent-filter (rt_copy) fallback. These
+        // dyadic slopes are exactly representable and never take that path.
+        const float speed=std::abs(gradient);
+        if ((speed!=0.5f && speed!=1.0f && speed!=2.0f) || double(gradient)*extent!=double(last)-first) return false;
+        shift[i]=gradient*0.5f; // the GS's sprite sample phase, in logical texels
+        (i ? u.v0 : u.u0)=std::min(first,last)-shift[i];
+        (i ? u.v1 : u.u1)=std::max(first,last)-shift[i];
+    }
+    u.any=true;
+    Rect footprint;
+    if (!used_rect(s,u,footprint)) return false;
+    return !(scene_pages(s[12],s[13],s[14],footprint)&batch_writes).any();
+}
+
 // First PC sample whose center is on or after a logical scissor edge.
 std::uint32_t scene_edge(std::uint32_t edge, std::uint32_t size, std::uint32_t logical) {
     return static_cast<std::uint32_t>((2ull * edge * size + logical - 1) / (2ull * logical));
@@ -1232,7 +1265,7 @@ bool scene_init(Context &ctx) {
 static void scene_reset_work() {
     using namespace live;
     scene_refuse("no full clear");
-    SC.triangles = SC.rgba8_draws = SC.sprites = SC.canvases = 0;
+    SC.triangles = SC.rgba8_draws = SC.sprites = SC.canvases = SC.ct16_effects = 0;
     SC.non_movie_source = false;
     std::fill_n(SC.culprit, 6, 0u);
     SC.boundary = 0;
@@ -1264,6 +1297,7 @@ void scene_extent(std::uint32_t width, std::uint32_t height, std::uint32_t logic
         SD.triangles = SC.triangles;
         SD.rgba8_draws = SC.rgba8_draws;
         SD.sprites = SC.sprites; SD.canvases = SC.canvases;
+        SD.ct16_effects = SC.ct16_effects;
         SD.non_movie_source = SC.non_movie_source;
     } else {
         SD.boundary = 0;
@@ -1394,7 +1428,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         SC.depth = (s[0] & 512u) && !(s[0] & 32u);
         SC.color_pages = scene_pages(b.fbp,b.fbw,b.fpsm,view);
         SC.depth_pages = SC.depth ? scene_pages(b.zbp,b.fbw,b.zpsm,view) : Pg{};
-        SC.triangles = SC.rgba8_draws = SC.sprites = SC.canvases = 0;
+        SC.triangles = SC.rgba8_draws = SC.sprites = SC.canvases = SC.ct16_effects = 0;
         SC.non_movie_source = false;
         SC.valid = opened = true;
     }
@@ -1426,7 +1460,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         pending = LV.runs.size(); opened = false;
     };
     const std::uint32_t base = s0 / kHwSetup;
-    std::uint32_t rgba8_draws = 0;
+    std::uint32_t rgba8_draws = 0, ct16_effects = 0;
     LV.setups.resize(s0 + static_cast<std::size_t>(b.setup_count) * kHwSetup, 0);
     for (std::uint32_t i = first; i < b.prim_count; ++i) {
         const auto *r = b.prims + i * kPrimWords;
@@ -1456,12 +1490,14 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         std::uint32_t feedback_phase[2]{};
         const bool feedback = scene_translated_feedback(s, r, !rgba8.empty(), feedback_offset) ||
                               scene_bilinear_feedback(s,r,!rgba8.empty(),feedback_offset,feedback_phase);
+        float effect_shift[2]{};
+        const bool ct16_effect = !feedback && scene_ct16_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect_shift);
         // Canonical non-identity reads snapshot at the batch boundary. Small
         // cached self-reads may deliberately share that snapshot, so a fresh
         // per-primitive copy is only equivalent for a single-primitive batch.
         if (feedback && b.prim_count != 1 && (b.frozen_snapshot || !scene_identity_feedback(s,r,!rgba8.empty())))
             return fail("feedback needs single-primitive frozen snapshot");
-        if ((s[0] & 2u) && !feedback && !scene_texture_ok(s, r, rgba8))
+        if ((s[0] & 2u) && !feedback && !ct16_effect && !scene_texture_ok(s, r, rgba8))
             return fail("render-target feedback or unknown texture bounds");
         if (!pipelines_ok(l)) return fail("pipeline unavailable");
         const auto axis = [&](std::uint32_t a, std::uint32_t n, std::uint32_t target, std::uint32_t *xy, std::uint32_t *wh) {
@@ -1491,8 +1527,8 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         }
         const bool atlas_bounds = scene_indexed_point_sprite(s, r, l.scene_rgba8);
         std::uint32_t si = base + r[0];
-        if (atlas_bounds || feedback) {
-            // The original GS setup can be shared by different atlas tiles.
+        if (atlas_bounds || feedback || ct16_effect) {
+            // Shape-local texture phase and bounds do not belong to the GS setup.
             si = static_cast<std::uint32_t>(LV.setups.size() / kHwSetup);
             LV.setups.resize(LV.setups.size() + kHwSetup, 0);
         }
@@ -1505,6 +1541,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             w[45] = static_cast<std::uint32_t>(feedback_offset[1]);
             w[46] = feedback_phase[0]; // exact bilinear X phase / 256
             w[47] = feedback_phase[1]; // exact bilinear Y phase / 256
+        } else if (ct16_effect) {
+            w[41] = 16u; // disjoint CT16 texture on the GS subpixel grid
+            std::memcpy(w+44,effect_shift,sizeof effect_shift);
         } else if (atlas_bounds) {
             w[41] = 4u; // original indexed sprite footprint in words 42 and 43
             w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]), (r[1] & 0x400u) != 0);
@@ -1537,17 +1576,19 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         // Every full overwrite retires prior detail evidence. The opening
         // clear itself is a sprite, but a clear-only frame is not a PC scene.
         if (full_clear(r, s, l)) {
-            SC.triangles = SC.sprites = SC.canvases = SC.rgba8_draws = 0;
-            rgba8_draws = 0;
+            SC.triangles = SC.sprites = SC.canvases = SC.rgba8_draws = SC.ct16_effects = 0;
+            rgba8_draws = ct16_effects = 0;
         } else {
             SC.triangles += triangle;
             SC.sprites += !triangle;
         }
         rgba8_draws += l.scene_rgba8;
+        ct16_effects += ct16_effect;
         if (feedback) emit(true); // snapshot cannot be reused by a later self-read
     }
     if (LV.runs.size() != r0) {
         SC.rgba8_draws += rgba8_draws;
+        SC.ct16_effects += ct16_effects;
         emit(false);
     }
 }
@@ -1600,6 +1641,7 @@ ScenePicture scene_picture(const SceneDisplay &d, bool non_movie_source, bool au
     if (audit) {
         picture.reason = why();
         if (!ready) std::copy_n(SC.culprit, 6, picture.detail);
+        picture.ct16_effects = current ? SC.ct16_effects : deferred ? SD.ct16_effects : 0u;
     }
     return picture;
 }
