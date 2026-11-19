@@ -2657,7 +2657,6 @@ int run_window(const std::function<int()> &emulate) {
         if (!write_closing_native_snapshot() && result == 0) result = 1;
         finish_audio();
         report_presentation_statistics();
-        ps2::shutdown_graphics();
 #ifdef __APPLE__
         destroy_metal_view();
 #endif
