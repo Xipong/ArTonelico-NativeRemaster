@@ -89,21 +89,33 @@ for(auto flag:{1u,0x100u,0x200u,0x400u}) {
 material[0]|=8u; check(!scene_material_af(material,tri,hd,writes));
 // An effect can read a disjoint CT16 source, but pending/aliased buffers and
 // the canonical near-unity tent filter must keep their existing route.
-unsigned effect[40]{}, rect[28]{}; float shift[2]{};
+unsigned effect[40]{}, rect[28]{}; SceneCt16 projected;
 effect[0]=2|8|16|16384; effect[3]=1; effect[12]=64; effect[14]=2; effect[15]=8|(8u<<8); effect[24]=~0u;
 rect[1]=0x101; rect[6]=std::bit_cast<unsigned>(64.f); rect[7]=std::bit_cast<unsigned>(64.f);
 rect[15]=std::bit_cast<unsigned>(64.f*16); rect[18]=std::bit_cast<unsigned>(128.f*16);
 rect[19]=std::bit_cast<unsigned>(32.f*16);
-check(scene_ct16_effect(effect,rect,false,false,{},shift)&&shift[0]==0.5f&&shift[1]==0.25f);
+check(scene_ct16_effect(effect,rect,false,false,{},projected)&&projected.shift[0]==0.5f&&projected.shift[1]==0.25f);
 const char *refusal=nullptr;
-check(!scene_ct16_effect(effect,rect,false,false,writes,shift,&refusal)&&std::strstr(refusal,"may alias"));
-check(!scene_ct16_effect(effect,rect,false,true,{},shift,&refusal)&&std::strstr(refusal,"frozen-snapshot"));
-check(!scene_ct16_effect(effect,rect,true,false,{},shift));
+check(!scene_ct16_effect(effect,rect,false,false,writes,projected,&refusal)&&std::strstr(refusal,"may alias"));
+check(!scene_ct16_effect(effect,rect,false,true,{},projected,&refusal)&&std::strstr(refusal,"frozen-snapshot"));
+check(!scene_ct16_effect(effect,rect,true,false,{},projected));
+// Fractional X moves the GS coverage to cells 1..64, not subpixels at X=.25.
+// It does not move the texture: extended X=0 still samples U=63.75.
+rect[4]=std::bit_cast<unsigned>(0.25f);
+check(scene_ct16_effect(effect,rect,false,false,{},projected));
+check(projected.lo[0]==1&&projected.hi[0]==65&&f(projected.prim[4])==0&&f(projected.prim[6])==66);
+check(f(projected.prim[15])/16==63.75f&&f(projected.prim[18])/16==129.75f&&projected.shift[0]==0.5f);
+// Preserve descending UVs when expanding the rectangle.
+std::swap(rect[15],rect[18]);
+check(scene_ct16_effect(effect,rect,false,false,{},projected)&&f(projected.prim[15])/16==128.25f&&projected.shift[0]==-0.5f);
+std::swap(rect[15],rect[18]);
+// Near (but not exact) copies need a different, wider filter, not this lane.
+rect[19]=std::bit_cast<unsigned>(64.f*16);
 rect[18]=std::bit_cast<unsigned>(127.f*16);
-check(!scene_ct16_effect(effect,rect,false,false,{},shift,&refusal)&&std::strstr(refusal,"UV slope"));
+check(!scene_ct16_effect(effect,rect,false,false,{},projected,&refusal)&&std::strstr(refusal,"tent filtering"));
 rect[18]=std::bit_cast<unsigned>(128.f*16);
-effect[7]=3u<<24; check(!scene_ct16_effect(effect,rect,false,false,{},shift));
-effect[7]=0; effect[12]=65; check(!scene_ct16_effect(effect,rect,false,false,{},shift));
-effect[12]=64; effect[24]=0; check(!scene_ct16_effect(effect,rect,false,false,{},shift));
+effect[7]=3u<<24; check(!scene_ct16_effect(effect,rect,false,false,{},projected));
+effect[7]=0; effect[12]=65; check(!scene_ct16_effect(effect,rect,false,false,{},projected));
+effect[12]=64; effect[24]=0; check(!scene_ct16_effect(effect,rect,false,false,{},projected));
 std::printf("PASS scene identity feedback %u checks\n",checks);
 }

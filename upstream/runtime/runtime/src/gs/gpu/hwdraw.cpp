@@ -1155,8 +1155,14 @@ bool scene_material_af(const std::uint32_t *s, const std::uint32_t *r,
 // Disjoint CT16 effect targets have already been written by the GS commands
 // preceding this batch. The PC pass reads their actual subpixels, not a
 // sample-zero approximation, before the current GS batch writes anything.
+struct SceneCt16 {
+    std::array<std::uint32_t,kPrimWords> prim;
+    float shift[2];
+    int lo[2], hi[2]; // GS cell coverage, half-open
+};
+
 bool scene_ct16_effect(const std::uint32_t *s, const std::uint32_t *r, bool replacement,
-                       bool frozen, const Pg &batch_writes, float (&shift)[2], const char **reason = nullptr) {
+                       bool frozen, const Pg &batch_writes, SceneCt16 &effect, const char **reason = nullptr) {
     if (r[1] != 0x101u || s[3] != 1u || s[14] != 2u ||
         (s[0]&(2u|8u|16u|16384u))!=(2u|8u|16u|16384u)) return false;
     const auto refuse = [reason](const char *why) {
@@ -1166,28 +1172,48 @@ bool scene_ct16_effect(const std::uint32_t *s, const std::uint32_t *r, bool repl
     if (replacement) return refuse("CT16 effect has an HD replacement");
     if (frozen) return refuse("CT16 effect in a frozen-snapshot batch");
     if ((s[12]&31u) || s[24]!=~0u) return refuse("CT16 effect source alignment or decode");
+    std::copy_n(r,kPrimWords,effect.prim.begin());
     UsedTex u;
+    bool near[2]{}, exact[2]{};
     for (unsigned i=0; i<2; ++i) {
         const unsigned lg = i ? s[15]>>8 : s[15]&255u;
         const unsigned mode = (s[7]>>(24u+2u*i))&3u;
         const auto region = s[18+i];
         if (lg>10 || mode==3 || (mode==2 && ((region&65535u)>(region>>16) || (region>>16)>=(1u<<lg))))
             return refuse("CT16 effect wrap or texture window");
-        const float origin=f(r[4+i]), extent=f(r[6+i]);
+        const float origin=f(r[4+i]), extent=f(r[6+i]), end=origin+extent;
         const float first=f(r[15+i])/16.0f, last=f(r[18+i])/16.0f;
-        if (!std::isfinite(origin) || std::floor(origin)!=origin || !std::isfinite(extent) ||
-            extent<=0 || std::floor(extent)!=extent || !std::isfinite(first) || !std::isfinite(last) ||
-            std::abs(first)>2048 || std::abs(last)>2048) return refuse("CT16 effect fractional edge or UV bounds");
-        const float gradient=(last-first)/extent;
-        // Preserve the GS 'near 1:1' tent-filter (rt_copy) fallback. These
-        // dyadic slopes are exactly representable and never take that path.
-        const float speed=std::abs(gradient);
-        if ((speed!=0.5f && speed!=1.0f && speed!=2.0f) || double(gradient)*extent!=double(last)-first)
-            return refuse("CT16 effect UV slope");
-        shift[i]=gradient*0.5f; // the GS's sprite sample phase, in logical texels
-        (i ? u.v0 : u.u0)=std::min(first,last)-shift[i];
-        (i ? u.v1 : u.u1)=std::max(first,last)-shift[i];
+        const auto fixed = [](float value, float limit) {
+            return std::abs(value)<=limit && std::floor(value*16.0f)==value*16.0f;
+        };
+        if (!fixed(origin,4096) || !fixed(end,4096) || !fixed(extent,8192) || extent==0 ||
+            !fixed(first,2048) || !fixed(last,2048)) return refuse("CT16 effect invalid fixed-point geometry or UVs");
+        const auto delta=last-first;
+        const double gradient=double(delta)/extent;
+        if (std::abs(gradient)>16) return refuse("CT16 effect UV slope");
+        near[i]=std::abs(std::abs(delta)-std::abs(extent))<=std::abs(extent)*0.05f;
+        exact[i]=std::abs(delta)>=std::abs(extent)*0.999f;
+
+        // GS tests logical cells, not subpixel positions, against fractional
+        // edges. Scissor to the corresponding PC samples. Extend the geometry
+        // beyond that scissor so raster rounding cannot drop boundary samples,
+        // and preserve the original affine UV map at the extended vertices.
+        const auto lo=static_cast<int>(std::ceil(std::min(origin,end)));
+        const auto hi=static_cast<int>(std::ceil(std::max(origin,end)));
+        if (lo>=hi) return refuse("CT16 effect empty logical coverage");
+        effect.lo[i]=lo; effect.hi[i]=hi;
+        const auto uv = [&](double pos) { return first+(pos-origin)*gradient; };
+        const auto store = [&](unsigned word, float value) { std::memcpy(&effect.prim[word],&value,sizeof value); };
+        store(4+i,float(lo-1)); store(6+i,float(hi-lo+2));
+        store(15+i,float(uv(lo-1)*16)); store(18+i,float(uv(hi+1)*16));
+        effect.shift[i]=float(gradient*0.5); // logical PC center minus half a GS pixel
+        const auto a=uv(lo-0.5), b=uv(hi-0.5);
+        (i ? u.v0 : u.u0)=std::min(a,b);
+        (i ? u.v1 : u.u1)=std::max(a,b);
     }
+    // Near but not exact copies use a wider tent in the GS, not bilinear
+    // filtering between adjacent subpixels. Preserve that path.
+    if (near[0] && near[1] && !(exact[0] && exact[1])) return refuse("CT16 effect uses near-copy tent filtering");
     u.any=true;
     Rect footprint;
     if (!used_rect(s,u,footprint)) return refuse("CT16 effect unknown source footprint");
@@ -1501,9 +1527,9 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         std::uint32_t feedback_phase[2]{};
         const bool feedback = scene_translated_feedback(s, r, !rgba8.empty(), feedback_offset) ||
                               scene_bilinear_feedback(s,r,!rgba8.empty(),feedback_offset,feedback_phase);
-        float effect_shift[2]{};
+        SceneCt16 effect;
         const char *effect_refusal = nullptr;
-        const bool ct16_effect = !feedback && scene_ct16_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect_shift,&effect_refusal);
+        const bool ct16_effect = !feedback && scene_ct16_effect(s,r,!rgba8.empty(),b.frozen_snapshot,material_writes,effect,&effect_refusal);
         // Canonical non-identity reads snapshot at the batch boundary. Small
         // cached self-reads may deliberately share that snapshot, so a fresh
         // per-primitive copy is only equivalent for a single-primitive batch.
@@ -1520,6 +1546,15 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
         std::uint32_t sc[4];
         axis(s[10], SC.logical_w, SC.width, sc, sc + 2);
         axis(s[11], SC.logical_h, SC.height, sc + 1, sc + 3);
+        if (ct16_effect) {
+            const std::uint32_t logical[]{SC.logical_w,SC.logical_h}, physical[]{SC.width,SC.height};
+            for (unsigned i=0; i<2; ++i) {
+                const auto edge = [&](int cell) { return scene_edge(std::clamp(cell,0,int(logical[i])),physical[i],logical[i]); };
+                const auto lo=std::max(sc[i],edge(effect.lo[i]));
+                const auto hi=std::min(sc[i]+sc[i+2],edge(effect.hi[i]));
+                sc[i]=lo; sc[i+2]=hi>lo ? hi-lo : 0;
+            }
+        }
         if (!sc[2] || !sc[3]) continue;
         if (feedback) {
             std::uint32_t source_copy[4];
@@ -1555,7 +1590,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             w[47] = feedback_phase[1]; // exact bilinear Y phase / 256
         } else if (ct16_effect) {
             w[41] = 16u; // disjoint CT16 texture on the GS subpixel grid
-            std::memcpy(w+44,effect_shift,sizeof effect_shift);
+            std::memcpy(w+44,effect.shift,sizeof effect.shift);
         } else if (atlas_bounds) {
             w[41] = 4u; // original indexed sprite footprint in words 42 and 43
             w[42] = scene_point_span(f(r[4]), f(r[6]), f(r[15]), f(r[18]), (r[1] & 0x400u) != 0);
@@ -1574,6 +1609,7 @@ void scene_batch(const SceneBatch &b, bool mipmapped, std::uint32_t hd_table,
             scene_discrete_shape_vertices(r, si);
             scene_discrete_target_edges(vertex_begin,SC.width,SC.height,SC.logical_w,SC.logical_h);
         }
+        else if (ct16_effect) scene_shape_vertices(effect.prim.data(),si);
         else scene_shape_vertices(r, si | (!feedback && scene_material_af(s,r,rgba8,material_writes) ? 0x80000000u : 0u));
         Run &run = LV.runs.back();
         const auto count = triangle ? 3u : 6u;

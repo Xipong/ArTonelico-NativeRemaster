@@ -76,9 +76,10 @@ semantics still use the compatibility path. Movie admission is unchanged.
 
 An additional path composites an already rendered, disjoint CT16 effect
 surface into CT24 on the PC target. It samples the four actual GS subpixels
-with the original sprite phase rather than filtering sample zero. It only
-admits integer-edged FST sprites with exact dyadic UV slopes, bounded wrap
-and a source separated from the batch's color/depth writes. Near-unity tent
+with the original sprite phase rather than filtering sample zero. Fractional
+FST sprite edges use the GS's half-open logical-cell coverage, projected to
+an exact PC scissor without moving the original UV map. The source footprint
+must remain separated from the batch's color/depth writes. Near-unity tent
 filters, decoded textures and shared frozen snapshots still fall back. The
 CT16 source is still produced by the GS; `[at1-scene-ct16]` inside an audit
 window counts the effect draws in a sealed PC picture, not successful swaps.

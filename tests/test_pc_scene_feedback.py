@@ -53,7 +53,7 @@ void scene_shape_vertices(const unsigned*r,unsigned){LV.vertices.resize(LV.verti
 '''+ '\n'.join(scope(s,x)+( ';' if x.endswith('{') else '') for x in (
  'struct UsedTex {','bool used_rect(','bool scene_replacement_payload(','bool scene_identity_feedback(',
  'std::int32_t scene_feedback_shift(','bool scene_translated_feedback(','bool scene_feedback_phase(',
- 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_material_af(','bool scene_ct16_effect('))+'\n}\n'+scope(s,'void scene_batch(')+'\n'
+ 'bool scene_bilinear_feedback(','bool scene_feedback_copy(','bool scene_material_af(','struct SceneCt16 {','bool scene_ct16_effect('))+'\n}\n'+scope(s,'void scene_batch(')+'\n'
  return c
 class Test(unittest.TestCase):
  def test_batch(self):
